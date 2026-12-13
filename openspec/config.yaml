@@ -1,0 +1,6 @@
+schema: spec-driven
+context: |
+  doct is a Go CLI for working with local Markdown documents.
+  Plain Markdown is authoritative. Do not embed doct markers or IDs.
+  A byte revision identifies content, not a persistent document or anchor.
+  Future discussions belong in sidecars anchored to the Markdown.

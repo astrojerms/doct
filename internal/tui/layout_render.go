@@ -41,7 +41,7 @@ type pageLayout struct {
 	bullet string
 	pre    bool
 	inRow  bool
-	inCell bool
+	gaps   int // separators waiting for another nonempty table cell
 }
 
 var tagStyle = map[string]string{
@@ -85,12 +85,7 @@ func (p *pageLayout) open(tag html.Token) {
 			p.lists[i]++
 		}
 	case "tr":
-		p.inRow, p.inCell = true, false
-	case "th", "td":
-		if p.inCell {
-			p.write(" │ ", -1, "marker")
-		}
-		p.inCell = true
+		p.inRow = true
 	case "hr":
 		p.write("───", -1, "marker")
 	}
@@ -113,8 +108,10 @@ func (p *pageLayout) close(tag string) {
 		if p.bullet != "" {
 			p.prefix()
 		}
+	case "th", "td":
+		p.gaps++
 	case "tr":
-		p.inRow = false
+		p.inRow, p.gaps = false, 0
 		p.flush()
 	}
 }
@@ -123,6 +120,12 @@ func (p *pageLayout) text(text string) {
 	for text != "" {
 		line, rest, newline := strings.Cut(text, "\n")
 		if line != "" {
+			// Keep interior empty columns, not trailing padding synthesized
+			// by the table parser for short rows.
+			if p.gaps != 0 {
+				p.write(strings.Repeat(" │ ", p.gaps), -1, "marker")
+				p.gaps = 0
+			}
 			p.write(line, p.start, p.styles[len(p.styles)-1])
 		}
 		// Goldmark emits newlines for hard and soft breaks and around

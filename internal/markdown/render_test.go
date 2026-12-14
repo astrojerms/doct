@@ -99,6 +99,26 @@ func TestSourceSpans(t *testing.T) {
 	}
 }
 
+func TestWideSparseTableKeepsMappedText(t *testing.T) {
+	header := strings.Repeat("a|", 95) + "a"
+	delimiter := strings.Repeat("---|", 95) + "---"
+	source := header + "\r\n" + delimiter + "\r\nx\r\nx\r\nlast"
+	fragment := Render([]byte(source))
+	if strings.Contains(fragment, "<table>") {
+		t.Fatal("expanded a wide sparse table instead of keeping its text")
+	}
+	want := []run{
+		{0, header},
+		{len(header) + 2, delimiter},
+		{len(source) - len("x\r\nx\r\nlast"), "x"},
+		{len(source) - len("x\r\nlast"), "x"},
+		{len(source) - len("last"), "last"},
+	}
+	if got := mapped(t, fragment); !slices.Equal(got, want) {
+		t.Fatalf("lost text or offsets: got %v, want %v", got, want)
+	}
+}
+
 func TestInertHTML(t *testing.T) {
 	source := `<script>evil()</script>
 

@@ -61,6 +61,22 @@ func TestEditorOffsetWithoutSelectableCell(t *testing.T) {
 	}
 }
 
+func TestEditorOnMultilineRenderedRow(t *testing.T) {
+	t.Setenv("EDITOR", "vi")
+	m := localModel(t, "`a\nb` &copy;")
+	deliver(t, m, runes("$"))
+	if cell(m.rows, m.cursor).Text != "©" {
+		t.Fatalf("expected cursor on entity, got %v", m.cursor)
+	}
+	if cmd := m.keys(runes("e")); cmd != nil || !strings.Contains(m.View(), "raw Markdown") {
+		t.Fatalf("guessed a source line for an unmapped entity:\n%s", m.View())
+	}
+	deliver(t, m, runes("hh"))
+	if line, ok := m.editorLine(); !ok || line != 2 {
+		t.Fatalf("mapped inline code: line %d, ok=%v", line, ok)
+	}
+}
+
 func TestPartialGraphemeThreadsStayReadableWithoutProjection(t *testing.T) {
 	const joined = "\U0001f469\u200d\U0001f4bb"
 	const last = "\U0001f4bb"

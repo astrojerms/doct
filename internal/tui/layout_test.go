@@ -98,6 +98,24 @@ func TestLayoutStylesAndDecorations(t *testing.T) {
 	}
 }
 
+func TestLayoutSparseTableSeparators(t *testing.T) {
+	const source = "a|b|c|d\n---|---|---|---\nx\ny |   | z\n| | q |\nend"
+	rows := Layout(source, 14, false)
+	want := []string{"a │ b │ c │ d", "x", "y │  │ z", " │ q", "end"}
+	if len(rows) != len(want) {
+		t.Fatalf("unexpected wrapped rows: %v", rows)
+	}
+	for i, line := range want {
+		if got := layoutText(rows[i]); got != line {
+			t.Errorf("row %d: got %q, want %q", i, got, line)
+		}
+	}
+	start, end, err := rows.Range(2, 0, 3, 3)
+	if err != nil || source[start:end] != "y |   | z\n| | q" {
+		t.Errorf("selection across empty columns [%d,%d): %v", start, end, err)
+	}
+}
+
 func TestLayoutTransformedGrapheme(t *testing.T) {
 	for _, source := range []string{"e&#x301;z", "*e*\u0301z"} {
 		rows := Layout(source, 1, false)

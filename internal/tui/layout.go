@@ -35,16 +35,18 @@ func (rows Rows) EditorOffset(row, col int) (int, bool) {
 	if col < 0 || col >= max(1, len(r.Cells)) {
 		return 0, false
 	}
-	if len(r.Cells) > 0 && r.Cells[col].Start >= 0 {
-		return r.Cells[col].Start, true
-	}
-	if r.origin >= 0 {
-		return r.origin, true
-	}
-	for _, ch := range r.Cells {
+	// A generated marker can lead directly to the text it introduces.
+	// Never skip unmapped text: a rendered row can join source lines.
+	for _, ch := range r.Cells[col:] {
 		if ch.Start >= 0 {
 			return ch.Start, true
 		}
+		if ch.Style != "marker" {
+			break
+		}
+	}
+	if r.origin >= 0 {
+		return r.origin, true
 	}
 	return 0, false
 }

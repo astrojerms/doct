@@ -6,6 +6,16 @@ const composer = $('#composer');
 const message = $('#message');
 const author = $('#author');
 const compact = matchMedia('(max-width: 850px)');
+const shared = location.protocol === 'https:';
+const login = $('#login');
+const token = $('#token');
+const permissions = {
+  reader: 'Read only. You can view the document and its discussion, but cannot post or change threads.',
+  commenter: 'You can highlight, comment and reply. Only editors can resolve, reopen or reattach threads.',
+  editor: 'You can highlight, comment, reply, resolve, reopen and reattach threads. Document text is read-only.'
+};
+const canEdit = () => !shared || view?.actor.role === 'editor';
+const canComment = () => canEdit() || view?.actor.role === 'commenter';
 
 let view, selected, moving, draft;
 let saving = false, synced = false;
@@ -25,7 +35,7 @@ let source, runs;
 
 function renderDocument(markdown, html) {
   source = encoder.encode(markdown);
-  // The server emits a safe, inert Markdown fragment. Discussion fields are
+  // The server emits a safe, inert source fragment. Discussion fields are
   // never HTML and are assigned with textContent throughout.
   article.innerHTML = html || '';
   runs = [];
@@ -106,6 +116,7 @@ function mark(name, ranges) {
 }
 
 function showTools(event) {
+  if (!view || !canComment()) return;
   const native = getSelection();
   const range = native.rangeCount && native.getRangeAt(0);
   const inDocument = range && !native.isCollapsed && range.intersectsNode(article);
@@ -142,7 +153,7 @@ $('#dismiss').onclick = clearSelection;
 document.onkeydown = event => {
   if (event.key === 'Escape' && !tools.hidden) clearSelection();
 };
-$('#highlight').onclick = () => save({op: 'highlight', ...selected, author: author.value});
+$('#highlight').onclick = () => save({op: 'highlight', ...selected});
 $('#comment').onclick = () => compose({op: 'comment', ...selected});
 $('#use').onclick = () => compose({op: 'comment', ...selected}, true);
 $('#attach').onclick = () => save({op: 'reattach', id: moving, ...selected});
@@ -181,7 +192,8 @@ function updateComposer() {
   composer.querySelector('blockquote').textContent = reply ? thread?.anchor.quote : draft.quote;
   let warning = '';
   if (reply && !thread) warning = 'This thread is no longer available.';
-  else if (reply && thread.status === 'resolved') warning = 'Reopen this thread to reply.';
+  else if (reply && thread.status === 'resolved') warning = canEdit() ?
+    'Reopen this thread to reply.' : 'An editor must reopen this thread before you can reply.';
   else if (stale) warning = reply ? 'Document changed. Review the new text before replying.' :
     'Document changed. Select the passage again and choose Use selection.';
   $('#warning').textContent = warning;
@@ -205,7 +217,7 @@ composer.onsubmit = event => {
   event.preventDefault();
   if ($('#post').disabled) return;
   if (!message.value.trim()) return notify('Enter a message before posting.');
-  save({...draft, author: author.value, body: message.value});
+  save({...draft, body: message.value});
 };
 
 const ranges = new Map();
@@ -253,7 +265,9 @@ function threadCard(thread, i) {
   const content = find('.messages');
   if (messages[0]?.created_at !== thread.created_at) appendMessage(content, thread);
   for (const item of messages) appendMessage(content, item);
-  find('.reply').hidden = status === 'resolved';
+  find('.reply').hidden = !canComment() || status === 'resolved';
+  find('.resolve').hidden = find('.reattach').hidden = !canEdit();
+  find('footer').hidden = !canEdit() && find('.reply').hidden;
   find('.reply').onclick = () => compose({op: 'reply', id, revision: view.revision});
   find('.resolve').textContent = status === 'open' ? 'Resolve' : 'Reopen';
   find('.resolve').onclick = () => save({op: status === 'open' ? 'resolve' : 'reopen', id, revision: view.revision});
@@ -327,6 +341,15 @@ function render({markdown, html, ...snapshot}) {
   // and no sidecar. Even a matching review needs confirmation after restart.
   const switched = replaced || (!initial && snapshot.instance !== view.instance);
   const changed = snapshot.revision !== view?.revision;
+  if (initial && shared) {
+    const {name, role} = snapshot.actor;
+    $('#name').textContent = $('#name').title = name;
+    $('#role').textContent = role;
+    $('#permissions').textContent = permissions[role];
+    $('#account').hidden = $('#permissions').hidden = false;
+    $('#hint').hidden = role === 'reader';
+  }
+  if (initial) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
   if (renamed) {
     $('#filename').textContent = snapshot.path;
     document.title = `${snapshot.path} · doct`;
@@ -341,7 +364,7 @@ function render({markdown, html, ...snapshot}) {
     if (selected || moving) notify('Document changed. Please select the passage again.');
     if (selected || switched) clearSelection();
   }
-  if (changed) renderDocument(markdown, html);
+  if (changed || renamed) renderDocument(markdown, html);
   view = snapshot;
   updateComposer();
   const count = view.threads.length;
@@ -355,10 +378,20 @@ function render({markdown, html, ...snapshot}) {
   focusThread(initial ? 'card' : null);
 }
 
-async function request(path, options) {
+async function request(path, signal, data) {
+  const options = {signal, mode: 'same-origin', redirect: 'error', cache: 'no-store'};
+  if (path === '/api/logout') options.keepalive = true;
+  if (data) {
+    options.method = 'POST';
+    options.headers = {'Content-Type': 'application/json'};
+    options.body = JSON.stringify(data);
+  }
   const response = await fetch(path, options);
-  if (!response.ok) throw new Error((await response.json()).error);
-  return response;
+  if (response.ok) return response;
+  // A rejected credential invalidates the view even if the body is lost.
+  const error = new Error(response.status === 401 ? 'Sign in required.' : (await response.json()).error);
+  error.status = response.status;
+  throw error;
 }
 
 function setConnection(status, detail = '') {
@@ -372,7 +405,7 @@ function setConnection(status, detail = '') {
 
 // Serialize snapshots and coalesce invalidations during a fetch. Never
 // replay a POST: a lost response does not imply a failed write.
-let updates, displayed, follow;
+let controller, updates, displayed, follow;
 async function refresh() {
   const current = updates;
   if (!current) return;
@@ -380,14 +413,17 @@ async function refresh() {
   current.pending = true;
   if (current.refreshing) return;
   current.refreshing = true;
-  const {signal, events} = current;
-  const connected = () => !signal.aborted && (!events || events.readyState === EventSource.OPEN);
+  const {signal} = current;
+  const streaming = () => !current.events || current.events.readyState === EventSource.OPEN;
+  // A revoked stream looks like a network failure to EventSource. Probe the
+  // authenticated endpoint even while waiting for the stream to reconnect.
+  const connected = () => !signal.aborted && (shared || streaming());
   let delay = 500;
   while (current.pending && connected()) {
     current.pending = false;
     let snapshot;
     try {
-      const response = await request('/api/document', {signal});
+      const response = await request('/api/document', signal);
       const text = await response.text();
       if (!connected()) break;
       // Both polling and stream resyncs can return the same snapshot.
@@ -397,6 +433,10 @@ async function refresh() {
         displayed = text;
       }
     } catch (error) {
+      if (shared && !signal.aborted && error.status === 401) {
+        if (view) return signInRequired('Your session ended. Sign in again to continue.');
+        return signInRequired(current.actor ? 'Sign-in failed. Allow cookies for this site and try again.' : '');
+      }
       // Retry missed reads even without another edit. A disconnected
       // stream will send a new initial event on reconnect.
       if (connected()) {
@@ -408,70 +448,186 @@ async function refresh() {
       continue;
     }
     delay = 500;
-    if (snapshot) render(snapshot);
-    if (!synced && !current.pending) setConnection('Live');
+    if (snapshot) {
+      // A cookie belongs to the browser, not the tab. Never transfer a
+      // selection or draft to a replacement login, even for the same name.
+      const actor = view?.actor || current.actor;
+      if (shared && ((view && view.instance !== snapshot.instance) ||
+          (actor && (actor.name !== snapshot.actor.name || actor.role !== snapshot.actor.role)))) {
+        return signInRequired('The active session changed. Reload to use it, or sign in again.');
+      }
+      render(snapshot);
+    }
+    if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && cardFor(follow)) {
       navigate(follow, 'card');
       follow = null;
     }
   }
   current.refreshing = false;
-  if (!events && !signal.aborted) current.poll = setTimeout(refresh, 1500);
+  if (signal.aborted) return;
+  if (!current.started) subscribe(current);
+  else if (!current.events) current.poll = setTimeout(refresh, 1500);
 }
 
 async function save(action) {
   if (saving) return;
   if (!synced) return notify('Wait for the review to reconnect before saving.');
-  if ('author' in action && !action.author.trim()) {
-    notify('Enter an author name.');
-    return author.focus();
+  const posting = action.op === 'comment' || action.op === 'reply';
+  if (!shared && (posting || action.op === 'highlight')) {
+    if (!author.value.trim()) {
+      notify('Enter an author name.');
+      return author.focus();
+    }
+    action.author = author.value;
   }
   saving = true;
   notify('');
   const originalSelection = selected;
   action.instance = view.instance;
-  const posting = action.op === 'comment' || action.op === 'reply';
+  const signal = shared ? updates.signal : undefined;
   if (posting) message.readOnly = $('#post').disabled = $('#cancel').disabled = true;
   try {
-    const response = await request('/api/threads', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(action)
-    });
+    const response = await request('/api/threads', signal, action);
     const result = await response.json();
+    if (signal?.aborted) return;
     if (posting) closeComposer();
     if (originalSelection && originalSelection === selected) clearSelection();
     if (action.instance === view.instance) follow = result.thread.id;
   } catch (error) {
+    if (signal?.aborted) return;
+    if (shared && error.status === 401) return signInRequired('Your session ended. Sign in again to continue.');
+    if (shared && (error.status === 409 || error.status === 403)) setConnection('Reconnecting');
     notify(`${error.message} Check the review before trying again.`);
   } finally {
-    saving = false;
-    if (posting) {
-      message.readOnly = $('#cancel').disabled = false;
-      updateComposer();
+    if (!signal?.aborted) {
+      saving = false;
+      if (posting) {
+        message.readOnly = $('#cancel').disabled = false;
+        updateComposer();
+      }
+      refresh();
     }
-    refresh();
   }
 }
 
-if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');
+function disconnect() {
+  controller?.abort();
+  clearTimeout(updates?.poll);
+  updates = null;
+  setConnection('Reconnecting');
+}
+
+function clearReview() {
+  clearSelection();
+  ranges.clear();
+  CSS.highlights?.clear();
+  source = runs = view = displayed = draft = follow = null;
+  saving = synced = message.readOnly = $('#cancel').disabled = false;
+  composer.hidden = $('main').hidden = $('nav').hidden = $('#filename').hidden = true;
+  $('#account').hidden = $('#permissions').hidden = true;
+  article.replaceChildren();
+  $('#cards').replaceChildren();
+  for (const element of [$('#filename'), $('#name'), $('#role'), $('#permissions'), $('#count'),
+    $('#total'), $('#warning'), composer.querySelector('blockquote')]) element.textContent = '';
+  $('#name').removeAttribute('title');
+  document.title = 'doct';
+  message.value = token.value = '';
+  notify('');
+}
+
+function signInRequired(note, signingOut = false) {
+  disconnect();
+  if (view && location.hash.startsWith('#thread-')) history.replaceState(null, '', location.pathname + location.search);
+  clearReview();
+  $('#connection').hidden = true;
+  $('#session-note').textContent = note;
+  $('#login-error').textContent = '';
+  $('#retry-logout').hidden = true;
+  $('#retry-logout').onclick = null;
+  login.hidden = false;
+  $('#credentials').hidden = $('#signin').disabled = token.disabled = signingOut;
+  if (!signingOut) token.focus();
+}
+
+login.onsubmit = async event => {
+  event.preventDefault();
+  if (!shared || token.disabled) return;
+  $('#login-error').textContent = '';
+  $('#session-note').textContent = 'Signing in…';
+  token.disabled = $('#signin').disabled = true;
+  controller = new AbortController();
+  const {signal} = controller;
+  const pending = request('/api/login', AbortSignal.any([signal, AbortSignal.timeout(15000)]), {token: token.value});
+  token.value = '';
+  try {
+    const actor = await (await pending).json();
+    if (!signal.aborted) start(actor);
+  } catch (error) {
+    if (signal.aborted) return;
+    signInRequired('');
+    $('#login-error').textContent = error.status === 401 ?
+      'That access token was not accepted. Check it and try again.' :
+      'Could not sign in. Check your connection and access token, then try again.';
+  }
+};
+
+async function signOut(instance) {
+  signInRequired('Signing out…', true);
+  controller = new AbortController();
+  const {signal} = controller;
+  try {
+    // Leaving the page must not cancel revocation. Only ignore the result
+    // if this page is no longer responsible for the sign-out UI.
+    await request('/api/logout', AbortSignal.timeout(15000), {instance});
+    if (!signal.aborted) signInRequired('You signed out.');
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.status === 401) return signInRequired('Your session ended.');
+    if (error.status === 409) return signInRequired('The active session changed. Reload to use it, or sign in again.');
+    $('#session-note').textContent = '';
+    $('#login-error').textContent = 'Could not confirm sign-out. Try again or clear cookies for this site before leaving.';
+    $('#retry-logout').hidden = false;
+    $('#retry-logout').onclick = () => signOut(instance);
+  }
+}
+$('#logout').onclick = () => signOut(view.instance);
+
+function start(actor) {
+  login.hidden = true;
+  $('#connection').hidden = false;
+  $('.identity').hidden = shared;
+  if (!shared) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
+  if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');
+  setConnection('Connecting');
+  controller = new AbortController();
+  updates = {signal: controller.signal, actor};
+  // Don't open a stream until the shared session has been authenticated.
+  if (shared) refresh();
+  else subscribe(updates);
+}
+
+window.onpageshow = () => start();
+window.onpagehide = () => {
+  disconnect();
+  // The back/forward cache must not restore another user's document.
+  if (shared) clearReview();
+};
+document.onvisibilitychange = () => {
+  if (shared && !document.hidden) refresh();
+};
 
 // HTTP/1.1 browsers commonly share six connections across tabs. Reserve
 // room for page loads, snapshots and writes by limiting long-lived streams.
-window.onpageshow = async () => {
-  const controller = new AbortController();
-  const {signal} = controller;
-  window.onpagehide = () => {
-    controller.abort();
-    clearTimeout(updates?.poll);
-    updates = null;
-    setConnection('Reconnecting');
-  };
-
+async function subscribe(current) {
+  current.started = true;
+  const {signal} = current;
   try {
     for (let slot = 0; navigator.locks && slot < 4; slot++) {
       const held = await navigator.locks.request(`doct:events:${slot}`, {ifAvailable: true}, lock => {
         if (!lock || signal.aborted) return;
         const events = new EventSource('/api/events');
-        updates = {events, signal};
+        current.events = events;
         events.onmessage = refresh;
         // Keep the lock through native reconnects. Release it when leaving
         // (including back/forward caching) or if the stream fails permanently.
@@ -481,8 +637,10 @@ window.onpageshow = async () => {
             release(true);
           });
           events.onerror = () => {
+            if (signal.aborted) return;
             setConnection('Reconnecting');
             if (events.readyState === EventSource.CLOSED) release(true);
+            else if (shared) refresh();
           };
         });
       });
@@ -493,7 +651,7 @@ window.onpageshow = async () => {
     if (error.name !== 'SecurityError') throw error;
   }
   if (!signal.aborted) {
-    updates = {signal};
+    current.events = null;
     refresh();
   }
-};
+}

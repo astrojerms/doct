@@ -41,7 +41,7 @@ def receive(fd, *markers):
         assert UNSAFE.encode() not in data, "untrusted terminal escape emitted"
         text = CSI.sub(b"", data).decode(errors="replace")
         if all(marker in text for marker in markers):
-            return text
+            return text, data
     raise AssertionError(f"waiting for {markers!r}, received {text!r}")
 
 
@@ -81,9 +81,10 @@ def terminal(*args, columns=140, quit_keys=b"q"):
                         os.sched_yield()
                     keys = keys[split_at:]
                 os.write(master, keys)
-            receive(master, *markers)
+            _, raw = receive(master, *markers)
             if check_cooked:
                 assert termios.tcgetattr(slave) == cooked, "editor inherited changed terminal settings"
+            return raw
 
         with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
                     preexec_fn=take_tty) as child:
@@ -227,9 +228,14 @@ printf '%s\\n' "$line" > "$2"
     program.chmod(0o700)
     path = DOC.resolve()
 
-    def crash(see):
-        see("Ge", f"editing +3 {path}")
-        see("crash\r", "leaving terminal raw", "Editor failed:")
+    def crash(see, doc=DOC):
+        see("Ge", f"editing +3 {doc.resolve()}")
+        raw = see("crash\r", "leaving terminal raw", "Editor failed:", "doct · local · rendered")
+        # A PTY doesn't emulate keyboard modes. Check the recovery commands
+        # on the alternate screen, then inject reports still in flight.
+        _, alt, resumed = raw.rpartition(b"\x1b[?1049h")
+        assert alt and b"\x1b[>4;0m" in resumed, "xterm modifyOtherKeys not reset"
+        assert b"\x1b[=0u" in resumed, "kitty keyboard flags not reset"
 
     # Quit directly after a failed editor leaves the PTY raw. terminal()
     # compares the shell's full settings before launch and after quit.
@@ -247,6 +253,20 @@ printf '%s\\n' "$line" > "$2"
         assert not REVIEW.exists(), "CSI-u Esc submitted the draft"
         see("vcUnsent", "Comment:", "Unsent")
     assert not REVIEW.exists(), "CSI-u Ctrl-C submitted the draft"
+
+    # xterm modifyOtherKeys reports Shift-H and Ctrl-C in a different order
+    # than CSI-u. Check the persisted text and quit from a second draft.
+    xterm = Path("xterm.md")
+    xterm.write_bytes(DOC.read_bytes())
+    with terminal(xterm, quit_keys=b"\x1b[27;5;99~") as (see, _):
+        see("", "Edit here.")
+        crash(see, xterm)
+        see("vc\x1b[27;2;72~i\r", "Saved comment")
+        saved = cli("threads", xterm)["threads"]
+        thread, = saved
+        assert [m["body"] for m in thread["messages"]] == ["Hi"], thread
+        see("vcUnsent", "Comment:", "Unsent")
+    assert cli("threads", xterm)["threads"] == saved, "xterm Ctrl-C posted another comment"
 
     with terminal(DOC) as (see, pid):
         see("", "Edit here.")
@@ -280,7 +300,8 @@ printf '%s\\n' "$line" > "$2"
 
 def serve(stack, addr="127.0.0.1:0"):
     server = stack.enter_context(launch("serve", DOC, "--addr", addr, stdout=subprocess.PIPE))
-    base = receive(server.stdout.fileno(), "\n").strip()
+    address, _ = receive(server.stdout.fileno(), "\n")
+    base = address.strip()
     assert base.startswith("http://127.0.0.1:"), base
     return server, base
 

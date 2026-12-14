@@ -1,0 +1,176 @@
+package e2e
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Decode the public CLI and MCP results, not the implementation's model.
+func decode[T any](t *testing.T, text string) T {
+	t.Helper()
+	var got T
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatalf("invalid JSON %q: %v", text, err)
+	}
+	return got
+}
+
+type suggestion struct {
+	ID, Author, Replacement, Status string
+	CreatedAt                       time.Time `json:"created_at"`
+	Anchor                          struct {
+		Quote, Revision string
+		Start           int
+	}
+}
+
+type proposal struct {
+	Suggestion suggestion
+	Diff       string
+}
+
+type agentThread struct {
+	thread
+	Assignee    string
+	Suggestions []suggestion
+}
+
+func (d draft) contents(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(d.dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestAgentSuggestions(t *testing.T) {
+	const prefix = "# Café\r\n\r\nKeep **one** here. Use "
+	const quote, suffix = "**one**", " queue.  \r\nEnd"
+	d := newDraft(t, prefix+quote+suffix)
+	initial := d.json(t, "comment", path, "--quote", quote, "--start", strconv.Itoa(len(prefix)), "--body", "How many?", "--json")
+	id := initial.Thread.ID
+	d.rejectUpdate(t, "suggest", path, id, "--json") // Missing --with is not a deletion.
+	d.rejectUpdate(t, "suggest", path, id, "--with", quote)
+	bad := decode[proposal](t, d.ok(t, "suggest", path, id, "--with", "none\x1b[2J", "--json")).Suggestion
+	if bad.Author != "Alex" || bad.Status != "pending" {
+		t.Fatalf("unexpected default author or status: %+v", bad)
+	}
+	rejected := decode[proposal](t, d.ok(t, "reject", path, bad.ID, "--json"))
+	bad.Status = "rejected"
+	if rejected.Suggestion != bad {
+		t.Fatalf("unexpected rejection: %+v", rejected)
+	}
+	d.rejectUpdate(t, "accept", path, bad.ID)
+
+	const replacement = "**two**"
+	p := decode[proposal](t, d.ok(t, "suggest", path, id, "--with", replacement, "--author", "Sam", "--revision", initial.Revision, "--json"))
+	s := p.Suggestion
+	if s.ID == "" || s.ID == bad.ID || s.Author != "Sam" || s.Status != "pending" || s.CreatedAt.IsZero() || s.Replacement != replacement ||
+		s.Anchor.Quote != quote || s.Anchor.Start != len(prefix) || s.Anchor.Revision != initial.Revision {
+		t.Fatalf("unexpected proposal: %+v", p)
+	}
+	contains(t, p.Diff, "- "+quote, "+ "+replacement)
+	d.ok(t, "assign", path, id, "--to", "Jo")
+	out := d.ok(t, "thread", path, id)
+	contains(t, out, "Jo", bad.ID, "rejected", s.ID, "pending", "Sam", "- "+quote, "+ "+replacement)
+	if strings.Contains(out, "\x1b") {
+		t.Fatalf("unescaped suggestion in terminal output: %q", out)
+	}
+	// A later discussion and a new thread target must not redirect the proposal.
+	d.ok(t, "reattach", path, id, "--quote", "Keep")
+	replied := d.json(t, "reply", path, id, "--body", "Agreed.", "--json").Thread
+	d.check(t, true)
+	accepted := decode[proposal](t, d.ok(t, "accept", path, s.ID, "--revision", initial.Revision, "--json"))
+	s.Status = "accepted"
+	if accepted.Suggestion != s || accepted.Diff != p.Diff {
+		t.Fatalf("unexpected acceptance: %+v", accepted)
+	}
+	if got := d.contents(t, path); got != prefix+replacement+suffix {
+		t.Fatalf("accepted the wrong range: %q", got)
+	}
+	stored := decode[struct {
+		Version    int
+		DocumentID string `json:"document_id"`
+		Threads    []agentThread
+	}](t, d.contents(t, path+".doct.json"))
+	if stored.Version != 1 || stored.DocumentID != initial.DocumentID || len(stored.Threads) != 1 {
+		t.Fatalf("changed review identity: %+v", stored)
+	}
+	detail := decode[struct {
+		Thread agentThread
+		Diffs  map[string]string
+	}](t, d.ok(t, "thread", path, id, "--json"))
+	if detail.Diffs[s.ID] != p.Diff || detail.Diffs[bad.ID] != rejected.Diff {
+		t.Fatalf("missing proposal diffs in thread JSON: %+v", detail.Diffs)
+	}
+	for _, got := range []agentThread{stored.Threads[0], detail.Thread} {
+		if got.ID != id || got.Assignee != "Jo" || got.OriginalQuote != quote || got.Anchor.Quote != "Keep" ||
+			!slices.Equal(got.Messages, replied.Messages) || !slices.Equal(got.Suggestions, []suggestion{bad, s}) {
+			t.Fatalf("lost discussion or proposal history: %+v", got)
+		}
+	}
+}
+
+func TestAgentStaleEditAndDeletion(t *testing.T) {
+	d := newDraft(t, "Use a temporary queue.\n")
+	first := d.json(t, "highlight", path, "--quote", "temporary ", "--json")
+	id := first.Thread.ID
+	old := decode[proposal](t, d.ok(t, "suggest", path, id, "--with", "durable ", "--json")).Suggestion
+	// The quote is still attached at exactly the same byte offset.
+	d.edit(t, d.source+"Unrelated edit.\n")
+	current := d.json(t, "thread", path, id, "--json")
+	current.Thread.attached(t, len("Use a "), "temporary ")
+	d.rejectUpdate(t, "accept", path, old.ID, "--json")
+	d.rejectUpdate(t, "accept", path, old.ID, "--revision", current.Revision)
+	d.rejectUpdate(t, "suggest", path, id, "--with", "", "--revision", first.Revision)
+	deletion := decode[proposal](t, d.ok(t, "suggest", path, id, "--with", "", "--json"))
+	if deletion.Suggestion.Anchor.Revision != current.Revision || deletion.Suggestion.Replacement != "" {
+		t.Fatalf("deletion not bound to current text: %+v", deletion)
+	}
+	contains(t, deletion.Diff, "- temporary ")
+	d.rejectUpdate(t, "accept", path, deletion.Suggestion.ID, "--revision", first.Revision)
+	d.ok(t, "accept", path, deletion.Suggestion.ID)
+	if got := d.contents(t, path); got != "Use a queue.\nUnrelated edit.\n" {
+		t.Fatalf("unexpected deletion: %q", got)
+	}
+}
+
+func TestAgentInbox(t *testing.T) {
+	d := newDraft(t, "First. Second. Third.")
+	assigned := d.json(t, "highlight", path, "--quote", "First", "--json").Thread.ID
+	mentioned := d.json(t, "highlight", path, "--quote", "Second", "--json").Thread.ID
+	d.ok(t, "comment", path, "--quote", "Third", "--body", "ask pat@sam or @samuel or @sam.dev")
+	d.ok(t, "reply", path, mentioned, "--body", "Could you check, @sam?")
+	inbox := func(want ...string) {
+		t.Helper()
+		threads := d.json(t, "inbox", path, "--as", "sam", "--json").Threads
+		if threads == nil || len(threads) != len(want) {
+			t.Fatalf("want inbox %v, got %+v", want, threads)
+		}
+		for _, id := range want {
+			if !slices.ContainsFunc(threads, func(th thread) bool { return th.ID == id }) {
+				t.Errorf("missing thread %q in %+v", id, threads)
+			}
+		}
+	}
+	inbox(mentioned)
+	d.rejectUpdate(t, "assign", path, assigned, "--to", "not a handle")
+	d.ok(t, "assign", path, assigned, "--to", "sam")
+	d.ok(t, "assign", path, mentioned, "--to", "sam")
+	inbox(assigned, mentioned)
+	contains(t, d.ok(t, "inbox", path, "--as", "sam"), assigned, mentioned)
+	d.ok(t, "unassign", path, assigned)
+	inbox(mentioned)
+	d.ok(t, "resolve", path, mentioned)
+	inbox()
+	d.ok(t, "reopen", path, mentioned)
+	inbox(mentioned)
+	d.check(t, true)
+}

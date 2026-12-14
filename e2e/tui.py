@@ -85,7 +85,7 @@ def terminal(*args, columns=140):
 
         with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
                     preexec_fn=take_tty) as child:
-            yield see
+            yield see, child.pid
             os.write(master, b"q")
             assert child.wait(timeout=LIMIT) == 0
             assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
@@ -97,7 +97,7 @@ def terminal(*args, columns=140):
 def offline():
     source = "é go *go*\r\n\r\nTry **this** next.\r\n\r\n" + "More.\r\n\r\n" * 45 + "Last section"
     DOC.write_bytes(source.encode())
-    with terminal(DOC, "--author", "Mira") as see:
+    with terminal(DOC, "--author", "Mira") as (see, _):
         see("", "doct", "local", "rendered", DOC.name, "é go go", "Threads")
         see("?", "Keyboard help")
         see("\x1b", "Document")
@@ -146,7 +146,7 @@ def utf8():
     pasted = "A\ufffdB".encode()
     prefix = b"a" * 250 + b"split"
     letter = "क".encode()
-    with terminal(DOC) as see:
+    with terminal(DOC) as (see, _):
         see("", "Review this.")
         see("v$H", "Saved highlight")
         see("r", "Reply:")
@@ -164,7 +164,7 @@ def utf8():
 
 def paste():
     DOC.write_text("Review this.")
-    with terminal(DOC) as see:
+    with terminal(DOC) as (see, _):
         see("", "Review this.")
         # Only the keys after the paste should run. A standalone Esc must
         # still cancel the resulting draft without waiting for another key.
@@ -191,6 +191,18 @@ def paste():
     assert [m["body"] for m in thread["messages"]] == ["Draftq"], thread
 
 
+def descriptors(pid):
+    fds = list(Path(f"/proc/{pid}/fd").iterdir())
+    polls = 0
+    for fd in fds:
+        try:
+            if os.readlink(fd) == "anon_inode:[eventpoll]":
+                polls += 1
+        except FileNotFoundError:
+            pass  # The local watcher can close a file during enumeration.
+    return len(fds), polls
+
+
 def editor():
     DOC.write_text("First paragraph\n\nEdit **here**.")
     # A line-oriented editor needs a real cooked terminal and one intact path.
@@ -206,14 +218,33 @@ if [ "$line" = abort ]; then exit 7; fi
 printf '%s\\n' "$line" > "$2"
 """)
     program.chmod(0o700)
-    with terminal(DOC) as see:
+    with terminal(DOC) as (see, pid):
         see("", "Edit here.")
-        see("Ge", f"editing +3 {DOC.resolve()}")
-        see("abort\r", "Editor failed:")
-        see("Ge", f"editing +3 {DOC.resolve()}")
-        see("Updated **from editor**\r", "Updated from editor")
-        see("t", "raw", "Updated **from editor**")
-    assert DOC.read_text() == "Updated **from editor**\n"
+        counts = [descriptors(pid)]
+        path = DOC.resolve()
+        for revision, line in enumerate((3, 1, 1, 1), 1):
+            editing = f"editing +{line} {path}"
+            see("Ge", editing)
+            see("abort\r", "Editor failed:")
+            counts.append(descriptors(pid))
+
+            see("Ge", editing)
+            update = f"from editor {revision}"
+            see(f"Updated **{update}**\r", f"Updated {update}")
+            counts.append(descriptors(pid))
+
+        # Also exercise failure to start, with a real key after each return.
+        program.unlink()
+        for _ in range(3):
+            see("e", "Editor failed:")
+            see("t", "doct · local · raw", f"Updated **{update}**")
+            see("t", "doct · local · rendered")
+            counts.append(descriptors(pid))
+
+    # The watcher and a snapshot read may temporarily open a file each.
+    total, polls = counts[0]
+    assert all(n <= total + 2 and p <= polls for n, p in counts), f"(fds, epolls): {counts}"
+    assert DOC.read_text() == f"Updated **{update}**\n"
     assert not REVIEW.exists()
 
 
@@ -229,7 +260,7 @@ def connected():
     DOC.write_text(source)
     with ExitStack() as sessions:
         server, url = serve(sessions)
-        with terminal(url, columns=54) as see:
+        with terminal(url, columns=54) as (see, _):
             see("", "connected", "rendered", DOC.name, "Ship it now.")
             see("e", "Editor is local only")
             see("v$c", "Comment:")

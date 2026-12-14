@@ -103,7 +103,6 @@ func (s Suggestion) Diff() string {
 
 const (
 	handlePattern = `[A-Za-z0-9_][A-Za-z0-9_.-]*`
-	addressDomain = `(?:` + handlePattern + `|\[[^\[\]\r\n]+\])`
 	localMarks    = "!#$%&'*+/=?^`{|}~"
 	formatMarks   = "*~`'"
 )
@@ -158,12 +157,12 @@ func mentionsHandle(body, name string) bool {
 	var tokenEnd int
 	closingQuote := -1
 	// Only defer candidates whose leading marks could be an email local
-	// part. Match entire runs as we pass them, never rescan for a closer.
+	// part. Adjacent runs of different marks are independent, as in **`text`**.
 	pending := make(map[string]bool)
 	for i := 0; i < len(body); i++ {
 		if len(pending) != 0 && strings.IndexByte(formatMarks, body[i]) >= 0 {
 			end := i + 1
-			for end < len(body) && strings.IndexByte(formatMarks, body[end]) >= 0 {
+			for end < len(body) && body[end] == body[i] {
 				end++
 			}
 			marks := body[i:end]
@@ -172,7 +171,11 @@ func mentionsHandle(body, name string) bool {
 			if pending[marks] && !unicode.IsSpace(left) && !wordRune(right) {
 				return true
 			}
-			delete(pending, marks)
+			// A fresh opener supersedes an unpaired local part. Intraword
+			// marks (like the apostrophe in don't) do neither.
+			if !wordRune(left) && !unicode.IsSpace(right) {
+				delete(pending, marks)
+			}
 			i = end - 1
 			continue
 		}
@@ -240,8 +243,14 @@ func mentionStart(body string, tokenEnd, at int, pending map[string]bool) bool {
 	if start == at {
 		return true
 	}
-	if marks := body[start:at]; strings.Trim(marks, formatMarks) == "" {
-		pending[marks] = true
+	if strings.Trim(body[start:at], formatMarks) == "" {
+		// Only the innermost run touches the handle. The entire prefix
+		// still has to pass the email and word boundary checks above.
+		inner := at - 1
+		for inner > start && body[inner-1] == body[inner] {
+			inner--
+		}
+		pending[body[inner:at]] = true
 	}
 	return false
 }

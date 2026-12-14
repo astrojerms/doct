@@ -160,7 +160,8 @@ func TestAgentStaleEditAndDeletion(t *testing.T) {
 }
 
 func TestAgentInboxMentionBoundaries(t *testing.T) {
-	d := newDraft(t, "Literal. Followup. Mailbox. Unpaired. Greeting. Pair. Prose.")
+	d := newDraft(t, "Literal. Followup. Mailbox. Unpaired. Greeting. Pair. Prose. "+
+		"Code. Possessive. Quoted. Nested. Address. Unicode. Punycode. Separate.")
 	comment := func(quote, body string) string {
 		t.Helper()
 		id := d.json(t, "comment", path, "--quote", quote, "--body", body, "--json").Thread.ID
@@ -177,14 +178,24 @@ func TestAgentInboxMentionBoundaries(t *testing.T) {
 	greeting := comment("Greeting", "**@sam:** please review")
 	pair := comment("Pair", "**@alice, @bob**")
 	prose := comment("Prose", `Strip the prefix "TODO: ", then ask @alice and "@bob" to review.`)
+	code := comment("Code", "**@sam: check `plan.md`**")
+	possessive := comment("Possessive", `**@sam**'s feedback is needed`)
+	quoted := comment("Quoted", `'@alice, don't forget @bob'`)
+	nested := comment("Nested", "~~**`@sam`**~~")
+	comment("Address", `*@sam.dev and *other words*`)
+	const international = `Contact <"Support @alice"@例え.テスト>`
+	comment("Unicode", international)
+	comment("Punycode", `Contact <"Support @alice"@xn--r8jz45g.xn--zckzah>`)
+	separate := comment("Separate", international+" (@alice)")
 
 	for _, tc := range []struct {
 		name string
 		want []string
 	}{
-		{"sam", []string{greeting}},
-		{"alice", []string{followup, pair, prose}},
-		{"bob", []string{pair, prose}},
+		{"sam", []string{greeting, code, possessive, nested}},
+		{"sam.dev", nil},
+		{"alice", []string{followup, pair, prose, quoted, separate}},
+		{"bob", []string{pair, prose, quoted}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := func(client string, inbox response) {

@@ -42,10 +42,9 @@ func printable(text string) string {
 	return text
 }
 
-const help = `Read and review Markdown locally or in a live session.
+const help = `Read and review Markdown or HTML locally or in a live session.
 
-Usage:
-  doct serve PATH [--addr 127.0.0.1:7331]
+Usage (PATH is a local file or a session URL):
   doct tui PATH [--author NAME]
   doct read [--json] PATH
   doct init PATH
@@ -58,10 +57,39 @@ Usage:
   doct reopen PATH ID
   doct reattach PATH ID --quote TEXT [--start N]
 
-Serve a local file on loopback and open the printed URL in a browser.
-Use --addr 127.0.0.1:0 for a free port. Stop the server with Ctrl-C.
-Except for serve, the commands above also accept a session URL as PATH.
-In tui, press ? for keyboard help or q to quit.
+In tui, press ? for keyboard help or q to quit. For --quote, use exact source
+including markup. For repeated text, give --start as a zero-based UTF-8 byte
+offset. Use --body=--text for a value beginning with --. Display names default
+to DOCT_AUTHOR or local, except in authenticated sessions.
+
+The first highlight or comment creates PATH.doct.json; init is optional.
+The sidecar can retain quotes after the source text is deleted.
+
+Serve one local document:
+  doct serve PATH [--addr 127.0.0.1:7331]
+  doct serve PATH --addr HOST:PORT --access FILE --cert CERT --key KEY
+
+Open the printed URL in a browser. Stop with Ctrl-C. Default loopback HTTP has
+no authentication: use a trusted machine and don't forward the port.
+To review existing HTML on a free local port:
+  doct serve notes.html --addr 127.0.0.1:0
+
+Sharing beyond loopback requires a dedicated HTTPS host, a matching TLS
+certificate and key, and a private JSON access file. Its users array lists
+each name, role (reader, commenter or editor) and secret token. For example:
+  doct serve plan.md --addr review.example.org:8443 \
+    --access users.json --cert fullchain.pem --key privkey.pem
+
+Sign in with your token in the browser. For CLI or tui, supply DOCT_TOKEN
+securely in the environment, never in a URL or command argument. Set
+DOCT_ORIGIN to the exact trusted HTTPS origin of the session:
+  export DOCT_ORIGIN=https://review.example.org:8443
+  doct threads "$DOCT_ORIGIN" --open
+  doct tui "$DOCT_ORIGIN"
+
+Credentials determine your name and role, not --author. Readers can inspect;
+commenters can also highlight, comment and reply. Editors can manage the
+discussion, not edit the source.
 
 Local files only:
   doct outline PATH
@@ -82,14 +110,24 @@ Suggest proposes a replacement (--with '' for deletion); only accept edits
 Markdown. Inspect proposals with thread. Inbox lists open assignments and
 @mentions. MCP serves one file over stdio, with the reader role by default.
 
-Non-interactive review commands accept --json. Add --revision REV to any write to
-require the Markdown revision from doct read --json PATH.
-Use exact Markdown source for --quote. For repeated text, give --start
-as a zero-based UTF-8 byte offset. Use --body=--text for a value beginning
-with --. Authors are display names, defaulting to DOCT_AUTHOR or local.
+One-shot review commands above accept --json. Add --revision REV to a review
+write to require the source revision from doct read --json PATH.
 
-The first highlight or comment creates PATH.doct.json; init is optional.
-The sidecar can retain quotes after the source text is deleted.
+Share local files offline:
+  doct pack PATH -o FILE.doct [--asset RELATIVE ...] [--with-discussions]
+  doct unpack FILE.doct -o NEW_DIRECTORY
+  doct export PATH --html -o NEW.html [--with-discussions]
+  doct merge BASE OURS THEIRS
+
+Pack the original source and any assets you name relative to its directory
+(repeat --asset for each file). Unpack into a new directory on Linux or macOS.
+Export creates a standalone HTML page for offline reading. Use new output paths.
+Pack and export omit discussions by default. Adding --with-discussions can
+reveal deleted text.
+
+Merge takes three discussion sidecars, not source files. As a Git merge driver
+use doct merge %O %A %B. Only a clean merge replaces OURS; conflicts leave the
+files unchanged and exit nonzero.
 `
 
 var errUsage = errors.New("usage: doct read [--json] PATH or doct --help for review commands")
@@ -107,6 +145,12 @@ func run(args []string, stdout io.Writer) error {
 		return read(args[1:], stdout)
 	case "serve":
 		return serve(args[1:], stdout)
+	case "pack", "unpack":
+		return portableCommand(args, stdout)
+	case "export":
+		return exportCommand(args, stdout)
+	case "merge":
+		return mergeCommand(args, stdout)
 	}
 	cmd := newCommand(args[0])
 	if err := cmd.parse(args[1:]); err != nil {

@@ -7,6 +7,7 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { pathToFileURL } = require('node:url');
+const { button, card, message, edit, confirm, copyLink, change, purge } = require('./discussion');
 
 const test = base.extend({
   tools: [async ({}, use) => {
@@ -77,7 +78,6 @@ const test = base.extend({
   },
 });
 
-const button = (root, name) => root.getByRole('button', { name, exact: true });
 const user = (name, role) => ({ name, role, token: randomBytes(32).toString('hex') });
 const tokenField = page => page.getByLabel('Access token');
 
@@ -305,6 +305,10 @@ test('attribute comments to the signed-in user and erase another tab’s draft o
   await signIn(page, commenter);
   await expect(page.locator('#permissions')).toBeVisible();
   const thread = await postComment(page, session);
+  await expect(button(page, 'Edit')).toBeVisible();
+  await expect(button(page, 'Delete comment')).toBeVisible();
+  await expect(button(page, 'Delete thread')).toBeHidden();
+  await expect(button(page, 'Remove highlight')).toBeHidden();
   await expect(button(page, 'Resolve')).toBeHidden();
   await expect(button(page, 'Reattach')).toBeHidden();
 
@@ -321,6 +325,93 @@ test('attribute comments to the signed-in user and erase another tab’s draft o
   await page.reload();
   await expectSignedOut(page);
   expect(cli('thread', file, thread.id).thread.messages.map(m => m.body)).toEqual(['Which one?', 'The shared queue.']);
+});
+
+test('only verified authors can manage their own replies; follow a protected message across login', { tag: '@origin' }, async ({ page, context, session }) => {
+  const { file, cli, start } = session;
+  const commenter = user('Sam', 'commenter');
+  const editor = user('Morgan', 'editor');
+  const reader = user('Jo', 'reader');
+  writeFileSync(file, proposal);
+  const { thread, document_id } = cli('comment', file, '--quote', 'queue', '--body', 'Private question', '--author', 'Sam');
+  const legacy = cli('reply', file, thread.id, '--body', 'Identical reply', '--author', 'Sam').thread.messages[1];
+  const review = `${file}.doct.json`;
+  const original = readFileSync(review, 'utf8');
+  expect(JSON.parse(original).version).toBe(1);
+  const url = await start([commenter, editor, reader]);
+  await page.goto(url);
+  await signIn(page, commenter);
+  const note = card(page, thread.id);
+  await expect(note).toContainText('Private question');
+  await expect(button(note, 'Edit')).toHaveCount(0);
+  await expect(button(note, 'Delete reply')).toHaveCount(0);
+  await expect(button(page, 'Save name')).toBeHidden();
+  expect(readFileSync(review, 'utf8')).toBe(original);
+
+  await button(note, 'Reply').click();
+  await page.locator('#message').fill(legacy.body);
+  await button(page, 'Post reply').click();
+  await expect(button(note, 'Delete reply')).toBeVisible();
+  const own = cli('thread', file, thread.id).thread.messages[2];
+  expect(own).toMatchObject({ author: 'Sam', body: legacy.body });
+  expect(JSON.parse(readFileSync(review, 'utf8')).version).toBe(2);
+  await expect(button(message(note, legacy.id), 'Edit')).toBeHidden();
+  const entry = message(note, own.id);
+  const link = await copyLink(page, entry);
+  const [base, query] = link.split('#message?');
+  expect(new URL(base).href).toBe(`${url}/`);
+  expect([...new URLSearchParams(query)].sort()).toEqual([
+    ['document', document_id], ['id', own.id], ['thread', thread.id],
+  ]);
+  await edit(page, entry, 'Corrected reply');
+  await expect(button(entry, 'Undo edit')).toBeVisible();
+  await button(entry, 'Edit').click();
+  await page.locator('#message').fill('Private unsent correction');
+  const other = await context.newPage();
+  await other.goto(url);
+  await button(other, 'Sign out').click();
+  await expectSignedOut(other);
+  await expectSignedOut(page);
+  await other.close();
+
+  const moved = `<h1>Updated plan</h1>\n${proposal}`;
+  writeFileSync(file, moved);
+  cli('resolve', file, thread.id);
+  await page.goto(link);
+  await expectSignedOut(page);
+  await signIn(page, reader);
+  await expect(entry).toHaveAttribute('aria-current', 'true');
+  await expect(entry).toBeInViewport();
+  await expect(entry).toContainText('Corrected reply');
+  await expect(message(note, legacy.id)).not.toHaveAttribute('aria-current', 'true');
+  await expect(note.locator('.placement')).toHaveText(/attached/i);
+  await expect(note.locator('.status')).toHaveText(/resolved/i);
+  await expect(button(entry, 'Copy link')).toBeVisible();
+  for (const action of ['Edit', 'Delete reply', 'Undo edit', 'Delete thread', 'Remove highlight']) {
+    await expect(button(page, action)).toHaveCount(0);
+  }
+  await expect(page.locator('#message')).toHaveValue('');
+  await button(page, 'Sign out').click();
+  await signIn(page, editor);
+  await expect(button(note, 'Delete thread')).toBeVisible();
+  await expect(page.getByRole('button', { name: /purge/i })).toHaveCount(0);
+  await button(note, 'Reopen').click();
+  await expect(button(note, 'Reply')).toBeVisible();
+  await edit(page, entry, 'Moderated reply');
+  await page.goto(link);
+  await expect(entry).toHaveAttribute('aria-current', 'true');
+  await expect(entry).toContainText('Sam');
+  await expect(entry.locator('.edited')).toContainText('Morgan');
+  await confirm(page, entry, 'Delete reply');
+  await expect(button(entry, 'Undo deletion')).toBeVisible();
+  await button(page, 'Sign out').click();
+  await signIn(page, commenter);
+  await expect(entry).toContainText('Reply deleted');
+  await expect(button(entry, 'Undo deletion')).toBeHidden();
+  await expect(button(entry, 'Edit')).toBeHidden();
+  await expect(button(note, 'Delete thread')).toBeHidden();
+  await expect(page.locator('body')).not.toContainText('Moderated reply');
+  expect(readFileSync(file, 'utf8')).toBe(moved);
 });
 
 const resource = 'https://127.0.0.1:40123/unsafe';
@@ -458,6 +549,51 @@ test('export no review by default and navigate an explicitly included review off
   await expect(button(detached, 'Show passage')).toBeHidden();
   await expectInert(page);
   expect(network).toEqual([]);
+});
+
+test('read only current discussion offline and skip an overlapping removed mark', async ({ page, context, session }, info) => {
+  const { file, cli, run } = session;
+  writeFileSync(file, proposal);
+  const { thread } = cli('comment', file, '--quote', 'shared queue', '--body', 'Superseded private text');
+  const live = cli('comment', file, '--quote', 'queue', '--body', 'Still marked').thread;
+  const hidden = cli('comment', file, '--quote', 'today', '--body', 'Hidden private thread').thread;
+  cli('reply', file, thread.id, '--body', 'Withdrawn private reply');
+  const { messages } = cli('reply', file, thread.id, '--body', 'Purged private reply').thread;
+  const body = `Current </script><img src="${resource}" onerror="window.didRun=true">`;
+  const current = change(session, 'edit', thread.id, messages[0].id, body).thread.messages[0];
+  change(session, 'delete', thread.id, messages[1].id);
+  change(session, 'delete', thread.id, messages[2].id);
+  purge(session, messages[2].id);
+  change(session, 'unhighlight', thread.id);
+  change(session, 'delete-thread', hidden.id);
+
+  const reviewed = info.outputPath('reviewed.html');
+  run('export', file, '--html', '-o', reviewed, '--with-discussions');
+  const html = readFileSync(reviewed, 'utf8');
+  for (const text of [...messages.map(m => m.body), hidden.messages[0].body, hidden.id]) {
+    expect(html).not.toContain(text);
+  }
+  await context.setOffline(true);
+  await page.goto(pathToFileURL(reviewed).href);
+  const cards = page.locator('#threads .card');
+  await expect(cards).toHaveCount(2);
+  const unmarked = cards.filter({ hasText: 'Highlight removed' });
+  await expect(unmarked.locator('.messages p')).toHaveText([body, 'Message deleted', 'Message deleted']);
+  await expect(unmarked.locator('.messages .edit')).toContainText(`Edited by ${current.edited_by}`);
+  await expect(unmarked.locator('.edit time')).toHaveAttribute('datetime', /^\d{4}-\d\d-\d\dT/);
+  await expect(unmarked.locator('img, script, .jump')).toHaveCount(0);
+  expect(await page.evaluate(() => window.didRun)).toBeUndefined();
+  const mark = page.locator('#document mark');
+  await expect(mark).toHaveText('queue');
+  const active = page.locator('#threads .card[aria-current=true]');
+  for (let i = 0; i < 2; i++) {
+    await mark.click();
+    await expect(active).toContainText(live.messages[0].body);
+  }
+  await button(page, 'Previous thread').click();
+  await expect(active).toContainText('Highlight removed');
+  await expect(active).toContainText(body);
+  await expect(page.locator('#document mark.active')).toHaveCount(0);
 });
 
 test('navigate overlapping passages offline without matching a partial grapheme', async ({ page, context, session }, info) => {

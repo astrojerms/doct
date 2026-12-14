@@ -5,6 +5,7 @@ const { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, wr
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
+const { button, card, message, edit, confirm, copyLink, change, purge } = require('./discussion');
 
 const test = base.extend({
   binary: [async ({}, use) => {
@@ -59,8 +60,8 @@ const test = base.extend({
   },
 });
 
-const button = (root, name) => root.getByRole('button', { name, exact: true });
-const card = (page, id) => page.locator(`#threads [data-thread-id="${id}"]`);
+const painted = (page, name = 'threads') => page.evaluate(key =>
+  [...(CSS.highlights.get(key) || [])].map(range => range.toString()), name);
 
 // Measure the painted text, not the block box. Drag in Chromium so both the
 // selection endpoints and selectionchange come from the browser itself.
@@ -127,6 +128,319 @@ test('select exact source, navigate both ways and resume a resolved thread by li
   expect(thread.status).toBe('resolved');
   expect(thread.messages.map(m => m.body)).toEqual(['Which occurrence?', 'The second one.']);
   expect(readFileSync(file, 'utf8')).toBe(source);
+});
+
+test('keep the open display name across tabs until changed or cleared', async ({ page, context, session }) => {
+  const { file, cli, open } = session;
+  const url = await open('Use a queue.');
+  const { thread } = cli('highlight', file, '--quote', 'queue');
+  const original = readFileSync(`${file}.doct.json`, 'utf8');
+  await page.getByLabel('Author').fill('Personal default');
+  await button(page, 'Save name').click();
+  const tab = await context.newPage();
+  await tab.goto(url);
+  const author = tab.getByLabel('Author');
+  await expect(author).toHaveValue('Personal default');
+  await author.fill('Jo');
+  await button(tab, 'Save name').click();
+  await tab.reload();
+  await expect(author).toHaveValue('Jo');
+  expect(readFileSync(`${file}.doct.json`, 'utf8')).toBe(original);
+
+  const note = card(tab, thread.id);
+  await button(note, 'Reply').click();
+  await tab.getByRole('textbox', { name: 'Reply' }).fill('First reply');
+  await button(tab, 'Post reply').click();
+  await expect(note).toContainText('First reply');
+  await expect(button(note, 'Delete reply')).toBeVisible();
+  await button(tab, 'Clear saved name').click();
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await expect(page.getByLabel('Author')).toHaveValue('local');
+  expect(cli('thread', file, thread.id).thread.messages).toMatchObject([{ author: 'Jo', body: 'First reply' }]);
+});
+
+test('cancel on v1, correct two authors and undo individual withdrawals in place', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const source = 'Use the shared queue.';
+  writeFileSync(file, source);
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Private opening', '--author', 'Jo');
+  cli('reply', file, thread.id, '--body', 'First reply', '--author', 'Sam');
+  const before = cli('reply', file, thread.id, '--body', 'Second reply', '--author', 'Lee').thread;
+  const [opener, reply, last] = before.messages;
+  const original = readFileSync(`${file}.doct.json`, 'utf8');
+  expect(JSON.parse(original).version).toBe(1);
+  await page.goto(await start());
+  const note = card(page, thread.id);
+  const first = message(note, opener.id);
+  const second = message(note, reply.id);
+  await button(first, 'Edit').click();
+  await expect(page.locator('#message')).toHaveValue(opener.body);
+  await page.locator('#message').fill('Not ready');
+  await button(page, 'Cancel').click();
+  const dialog = page.getByRole('dialog');
+  await button(second, 'Delete reply').click();
+  await expect(dialog).toContainText(/retained.*recovery/i);
+  await button(dialog, 'Cancel').click();
+  await button(note, 'Delete thread').click();
+  await expect(dialog).toContainText(thread.id);
+  await expect(dialog).toContainText(/all 3 messages.*retained/i);
+  await button(dialog, 'Cancel').click();
+  expect(readFileSync(`${file}.doct.json`, 'utf8')).toBe(original);
+
+  await edit(page, first, 'Corrected question');
+  const body = '<img src="https://example.invalid/edit" onerror="alert(1)">';
+  await edit(page, second, body);
+  await expect(second.locator('img')).toHaveCount(0);
+  const edited = cli('thread', file, thread.id).thread.messages;
+  for (const [i, entry] of [first, second].entries()) {
+    await expect(entry).toContainText(before.messages[i].author);
+    await expect(entry).toContainText(/edited/i);
+    await expect(entry.locator('.edited time')).toHaveAttribute('datetime', edited[i].edited_at);
+  }
+  await button(first, 'Undo edit').click();
+  await expect(first).toContainText(opener.body);
+  await expect(button(first, 'Undo edit')).toBeHidden();
+  await confirm(page, first, 'Delete comment');
+  await expect(first).toContainText('Comment deleted');
+  await expect(button(first, 'Edit')).toBeHidden();
+  await expect(button(first, 'Copy link')).toBeHidden();
+  await expect(second).toContainText(body);
+  await confirm(page, second, 'Delete reply');
+  await expect(second).toContainText('Reply deleted');
+  await expect(page.locator('body')).not.toContainText(body);
+  await expect(message(note, last.id)).toContainText(last.body);
+  expect(await painted(page)).toEqual(['queue']);
+
+  cli('reply', file, thread.id, '--body', 'Later reply');
+  await page.reload();
+  await button(first, 'Undo deletion').click();
+  await expect(first).toContainText(opener.body);
+  await expect(second).toContainText('Reply deleted');
+  await button(second, 'Undo deletion').click();
+  await expect(second).toContainText(body);
+  await expect(second.locator('img')).toHaveCount(0);
+  expect(cli('thread', file, thread.id).thread.messages).toMatchObject([
+    opener, { ...reply, body, edited_at: edited[1].edited_at }, last, { body: 'Later reply' },
+  ]);
+  expect(readFileSync(file, 'utf8')).toBe(source);
+});
+
+test('never redirect an unavailable message link to another discussion or identical text', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a queue or a worker.');
+  const { thread, document_id } = cli('comment', file, '--quote', 'queue', '--body', 'Same words');
+  const other = cli('comment', file, '--quote', 'worker', '--body', 'Same words').thread;
+  const id = thread.messages[0].id;
+  const url = await start();
+  await page.goto(url);
+  const entry = message(page, id);
+  const link = await copyLink(page, entry);
+  const current = page.locator('#cards [aria-current=true]');
+  for (const mismatch of [{ document: other.id }, { thread: other.id }, { id: thread.id }]) {
+    await page.goto(link);
+    await expect(entry).toHaveAttribute('aria-current', 'true');
+    const params = new URLSearchParams({ document: document_id, thread: thread.id, id, ...mismatch });
+    await page.goto(`${url}/#message?${params}`);
+    await expect(page.locator('#link-warning')).toContainText(/not available/i);
+    await expect(current).toHaveCount(0);
+  }
+
+  await page.goto(link);
+  await expect(entry).toHaveAttribute('aria-current', 'true');
+  change(session, 'delete', thread.id, id);
+  await expect(entry).toContainText('Comment deleted');
+  await expect(current).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('#link-warning')).toBeVisible();
+  await expect(current).toHaveCount(0);
+  change(session, 'undo', thread.id, id);
+  await expect(entry).toContainText('Same words');
+  await page.goto(`${url}/#thread-${thread.id}`);
+  await expect(card(page, thread.id)).toHaveAttribute('aria-current', 'true');
+  await expect(page.locator('[data-message-id][aria-current=true]')).toHaveCount(0);
+  await page.goto(`${url}/${cli('link', file, id).link}`);
+  await expect(entry).toHaveAttribute('aria-current', 'true');
+});
+
+test('reject stale edits and whole-thread confirmations without retrying or losing unsent work', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a queue.');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Question');
+  const reply = cli('reply', file, thread.id, '--body', 'Original answer').thread.messages[1];
+  await page.goto(await start());
+  const note = card(page, thread.id);
+  const entry = message(note, reply.id);
+  await button(entry, 'Edit').click();
+  const draft = page.locator('#message');
+  await draft.fill('My unsent correction');
+
+  // Let the editor win after the browser sent its request but before doct receives it.
+  const writes = [];
+  await page.route('**/api/threads', route => {
+    writes.push(route.request().postDataJSON().op);
+    if (writes.length === 1) change(session, 'edit', thread.id, reply.id, 'Other correction');
+    return route.continue();
+  });
+  const conflict = page.waitForResponse('**/api/threads');
+  await button(page, 'Save changes').click();
+  expect((await conflict).status()).toBe(409);
+  await expect(entry).toContainText('Other correction');
+  await expect(page.locator('#warning')).toContainText(/changed|unavailable/i);
+  await expect(draft).toHaveValue('My unsent correction');
+  await expect(button(page, 'Save changes')).toBeDisabled();
+
+  change(session, 'delete', thread.id, reply.id);
+  await expect(entry).toContainText('Reply deleted');
+  await expect(page.locator('body')).not.toContainText('Other correction');
+  await expect(draft).toHaveValue('My unsent correction');
+  await expect(button(page, 'Save changes')).toBeDisabled();
+  await button(page, 'Cancel').click();
+
+  // Unlike unsent work, the untouched copy in a newly opened editor is
+  // withdrawn content too. Hiding the form without clearing it is not enough.
+  change(session, 'undo', thread.id, reply.id);
+  await expect(entry).toContainText('Other correction');
+  await button(entry, 'Edit').click();
+  await expect(draft).toHaveValue('Other correction');
+  change(session, 'delete', thread.id, reply.id);
+  await expect(entry).toContainText('Reply deleted');
+  await expect(draft).toBeHidden();
+  await expect(draft).toHaveValue('');
+
+  await button(note, 'Delete thread').click();
+  cli('reply', file, thread.id, '--body', 'Reply after review');
+  await expect(note).toContainText('Reply after review');
+  const stale = page.waitForResponse('**/api/threads');
+  await button(page.getByRole('dialog'), 'Delete thread').click();
+  expect((await stale).status()).toBe(409);
+  await expect(page.locator('#notice')).toContainText(/check the review/i);
+  expect(cli('thread', file, thread.id).thread.messages).toMatchObject([
+    { body: 'Question' }, { id: reply.id, deleted: true, body: '' }, { body: 'Reply after review' },
+  ]);
+  expect(writes).toEqual(['edit', 'delete-thread']);
+});
+
+test('undo removing an empty highlight without guessing between copies, then reattach', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const line = 'Use a **queue**.';
+  writeFileSync(file, line);
+  const { thread } = cli('highlight', file, '--quote', 'queue');
+  await page.goto(await start());
+  const note = card(page, thread.id);
+  await confirm(page, note, 'Remove highlight');
+  await expect(note).toContainText('Highlight removed');
+  expect(await painted(page)).toEqual([]);
+  await button(note, 'Reply').click();
+  await page.locator('#message').fill('Which queue?');
+  await button(page, 'Post reply').click();
+  await expect(note).toContainText('Which queue?');
+  writeFileSync(file, `${line}\n\n${line}`);
+  await expect(note).toContainText(/ambiguous/i);
+  await button(note, 'Undo removal').click();
+  await expect(note).not.toContainText('Highlight removed');
+  await expect(note).toContainText(/ambiguous/i);
+  expect(await painted(page)).toEqual([]);
+  const second = page.locator('#document strong').last();
+  await second.dblclick();
+  await button(note, 'Reattach').click();
+  await expect(note.locator('.placement')).toHaveText(/attached/i);
+  expect(await second.evaluate(el => [...CSS.highlights.get('threads')].map(r => el.contains(r.startContainer))))
+    .toEqual([true]);
+});
+
+test.describe('phone review', () => {
+  test.use({ viewport: { width: 390, height: 760 }, hasTouch: true });
+
+  test('keep an overlapping mark, protect a pending proposal and restore only a deleted thread', async ({ page, session }) => {
+    const { file, cli, start, stop } = session;
+    const source = 'Use a shared queue today.';
+    writeFileSync(file, source);
+    const { thread } = cli('comment', file, '--quote', 'shared queue', '--body', 'Recoverable question');
+    const reply = cli('reply', file, thread.id, '--body', 'Withdrawn answer').thread.messages[1];
+    cli('assign', file, thread.id, '--to', 'jo');
+    const { suggestion } = cli('suggest', file, thread.id, '--with', 'private queue');
+    cli('highlight', file, '--quote', 'queue');
+    const url = await start();
+    await page.goto(`${url}/#thread-${thread.id}`);
+    const note = card(page, thread.id);
+    await expect(button(note, 'Delete thread')).toBeDisabled();
+    await expect(note).toContainText(/decide.*pending suggestion/i);
+    const link = await copyLink(page, message(note, thread.messages[0].id));
+    await button(note, 'Remove highlight').tap();
+    await button(page.getByRole('dialog'), 'Remove highlight').tap();
+    await expect(note).toContainText('Highlight removed');
+    expect(cli('thread', file, thread.id).thread.suggestions).toEqual([suggestion]);
+    const moved = `A new heading\n\n${source}`;
+    writeFileSync(file, moved);
+    await page.goto(link);
+    await page.reload();
+    await expect(message(note, thread.messages[0].id)).toHaveAttribute('aria-current', 'true');
+    await expect(note).toContainText('Highlight removed');
+    expect(await painted(page)).toEqual(['queue']);
+    expect(await painted(page, 'active')).toEqual([]);
+    await confirm(page, message(note, reply.id), 'Delete reply');
+    await expect(note).toContainText('Reply deleted');
+    cli('reject', file, suggestion.id);
+    await expect(button(note, 'Delete thread')).toBeEnabled();
+    await button(note, 'Resolve').tap();
+    await expect(button(note, 'Reopen')).toBeVisible();
+    await confirm(page, note, 'Delete thread');
+    await expect(note).toHaveCount(0);
+    await page.goto(link);
+    await expect(page.locator('#link-warning')).toBeVisible();
+    await expect(page.locator('#cards [aria-current=true]')).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText('Recoverable question');
+
+    await stop();
+    await page.goto(await start());
+    await page.getByRole('button', { name: /^Trash\b/i }).tap();
+    const trash = page.locator(`#trash [data-trash-id="${thread.id}"]`);
+    await expect(trash).toContainText(thread.id);
+    await expect(trash).not.toContainText('Recoverable question');
+    await button(trash, 'Restore thread').tap();
+    await expect(note).toContainText('Recoverable question');
+    await expect(note).toContainText('Highlight removed');
+    await expect(note).toContainText('Reply deleted');
+    await expect(button(note, 'Reopen')).toBeVisible();
+    expect(await painted(page)).toEqual(['queue']);
+    expect(cli('thread', file, thread.id).thread).toMatchObject({
+      assignee: 'jo', status: 'resolved', suggestions: [{ ...suggestion, status: 'rejected' }],
+      messages: [thread.messages[0], { id: reply.id, body: '', deleted: true }],
+    });
+    expect(readFileSync(file, 'utf8')).toBe(moved);
+  });
+});
+
+test('reconnect after a missed purge and follow a separate remote restoration', async ({ page, session }) => {
+  const { file, cli, start, stop } = session;
+  writeFileSync(file, 'Queue or worker?');
+  const lost = cli('comment', file, '--quote', 'Queue', '--body', 'Private lost payload').thread;
+  const kept = cli('comment', file, '--quote', 'worker', '--body', 'Recover me').thread;
+  const url = await start();
+  await page.goto(url);
+  const link = await copyLink(page, message(page, lost.messages[0].id));
+  await page.goto(link);
+  await expect(card(page, lost.id)).toHaveAttribute('aria-current', 'true');
+  await stop();
+  await expect(page.locator('#connection')).toHaveText('Reconnecting');
+  change(session, 'delete-thread', lost.id);
+  purge(session, lost.id);
+  change(session, 'delete-thread', kept.id);
+  await start(new URL(url).host);
+  await expect(page.locator('#connection')).toHaveText('Live', { timeout: 15000 });
+  await expect(page.locator('#cards [data-thread-id]')).toHaveCount(0);
+  await expect(page.locator('#link-warning')).toBeVisible();
+  await page.getByRole('button', { name: /^Trash\b/i }).click();
+  await expect(page.locator('#trash [data-trash-id]')).toHaveAttribute('data-trash-id', kept.id);
+  await expect(page.getByRole('button', { name: /purge/i })).toHaveCount(0);
+  expect(await page.content()).not.toContain('Private lost payload');
+  const { trash } = cli('trash', url);
+  expect(trash).toMatchObject([{ id: kept.id }]);
+  cli('undo', url, kept.id, '--guard', trash[0].guard, '--undo', trash[0].undo);
+  await expect(card(page, kept.id)).toContainText('Recover me');
+  await expect(card(page, lost.id)).toHaveCount(0);
+  expect(await painted(page)).toEqual(['worker']);
 });
 
 test('highlight a word after a parser split in a long code line', async ({ page, session }) => {

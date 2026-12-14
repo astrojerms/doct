@@ -1,6 +1,9 @@
+import {createDrafts} from './drafts.js';
+import {createReader} from './reader.js';
+import {createRoom} from './room.js';
+
 const $ = selector => document.querySelector(selector);
 const article = $('#document');
-const rail = $('#threads');
 const tools = $('#tools');
 const composer = $('#composer');
 const message = $('#message');
@@ -21,7 +24,7 @@ const canEdit = () => !shared || view?.actor.role === 'editor';
 const canComment = () => canEdit() || view?.actor.role === 'commenter';
 
 let view, selected, moving, draft;
-let saving = false, synced = false;
+let saving = false, synced = false, submitted = false;
 
 function notify(text) {
   $('#notice span').textContent = text;
@@ -60,6 +63,7 @@ if (!shared) {
     try {
       localStorage.removeItem(key);
       author.value = 'local';
+      author.oninput();
       clear.disabled = true;
       author.focus();
       notify('Saved display name cleared.');
@@ -78,8 +82,7 @@ let source, runs;
 
 function renderDocument(markdown, html) {
   source = encoder.encode(markdown);
-  // The server emits a safe, inert source fragment. Discussion fields are
-  // never HTML and are assigned with textContent throughout.
+  // Only the server's passive document renderer supplies coordinate runs.
   article.innerHTML = html || '';
   runs = [];
   for (const span of article.querySelectorAll('span[data-start]')) {
@@ -154,6 +157,7 @@ function project({start, end}) {
 function mark(name, ranges) {
   if (!CSS.highlights) return;
   const highlight = new Highlight();
+  if (name === 'match') highlight.priority = 1;
   for (const range of ranges) highlight.add(range);
   CSS.highlights.set(name, highlight);
 }
@@ -194,7 +198,7 @@ article.oncontextmenu = showTools;
 tools.onmousedown = event => event.preventDefault();
 $('#dismiss').onclick = clearSelection;
 document.onkeydown = event => {
-  if (event.key === 'Escape' && !tools.hidden) clearSelection();
+  if (event.key === 'Escape' && !event.defaultPrevented && !tools.hidden && !$('dialog[open]')) clearSelection();
 };
 $('#highlight').onclick = () => save({op: 'highlight', ...selected});
 $('#comment').onclick = () => compose({op: 'comment', ...selected});
@@ -209,20 +213,32 @@ function reattach(id) {
 }
 
 // A draft owns its revision and quote independently of incoming snapshots.
-function compose(action, replace = false) {
-  if (saving) return;
+function compose(action, replace = false, restored) {
+  if (saving || !canComment()) return;
+  if (!shared && action.op !== 'edit' && !author.value.trim()) {
+    notify('Enter an author name.');
+    return author.focus();
+  }
   if (draft && !replace) {
     notify('Post or cancel your current draft first.');
   } else {
     draft = action;
-    if (draft.op === 'comment') mark('draft', [getSelection().getRangeAt(0).cloneRange()]);
+    submitted = false;
+    if (restored) message.value = restored.body;
+    else if (draft.op !== 'edit') {
+      draft.instance = view.instance;
+      draft.expected_document_id = view.document_id;
+    }
+    if (draft.op === 'comment') mark('draft', [restored?.range ?? getSelection().getRangeAt(0).cloneRange()]);
     else if (draft.op === 'edit') {
       message.value = currentEdit(view).body;
       navigate(draft.parent, null, draft.id);
     } else navigate(draft.id);
     clearSelection();
     updateComposer();
+    if (!restored) drafts.begin(draft);
   }
+  room.reveal();
   composer.scrollIntoView({block: 'nearest'});
   message.focus({preventScroll: true});
 }
@@ -249,7 +265,8 @@ function updateComposer() {
   const reply = draft.op === 'reply';
   const edit = draft.op === 'edit';
   const thread = draft.id && view.threads.find(t => t.id === (edit ? draft.parent : draft.id));
-  const stale = draft.revision !== view.revision;
+  const stale = draft.revision !== view.revision || draft.instance !== view.instance ||
+    (!edit && draft.expected_document_id !== view.document_id);
   composer.querySelector('label').textContent = edit ? `Edit ${draft.kind}` : reply ? 'Reply' : 'Comment';
   $('#edit-note').hidden = !edit;
   quote.textContent = draft.quote ?? thread?.anchor.quote ?? '';
@@ -276,12 +293,16 @@ function closeComposer() {
 }
 $('#confirm').onclick = () => {
   draft.revision = view.revision;
+  draft.instance = view.instance;
+  draft.expected_document_id = view.document_id;
+  drafts.begin(draft);
   updateComposer();
 };
 $('#cancel').onclick = () => {
   const target = draft.id && (draft.op === 'edit' ? messageFor(draft.id) : cardFor(draft.id));
   closeComposer();
-  (target || article).focus();
+  drafts.finish();
+  (target?.getClientRects().length ? target : article).focus();
 };
 composer.onsubmit = event => {
   event.preventDefault();
@@ -292,12 +313,41 @@ composer.onsubmit = event => {
   save(action);
 };
 
-const ranges = new Map();
+const allRanges = new Map(), ranges = new Map();
 const timestamp = new Intl.DateTimeFormat(undefined, {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
 const fragment = id => `#thread-${encodeURIComponent(id)}`;
 const cardFor = id => document.getElementById(`thread-${id}`);
 const messageFor = id => document.getElementById(`message-${id}`);
 const messageFragment = (thread, id) => `#message?${new URLSearchParams({document: view.document_id, id, thread})}`;
+
+const room = createRoom({
+  ranges, navigate, active, notify, canEdit, canComment,
+  onResolved: () => reader.filtersChanged(),
+  search: () => reader.search(), outline: () => reader.outline(),
+  nextUnread: () => reader.nextUnread(), nextMatch: delta => reader.nextMatch(delta)
+});
+const reader = createReader({
+  shared, room, navigate, active, cardFor, project, mark, passage, notify,
+  onFilter() {
+    ranges.clear();
+    for (const [id, range] of allRanges) {
+      if (!cardFor(id).hidden) ranges.set(id, range);
+    }
+    mark('threads', ranges.values());
+    focusThread();
+    room.layout();
+  }
+});
+const drafts = createDrafts({
+  shared, selection, project, refresh, canComment,
+  getView: () => view, getDraft: () => draft, synced: () => synced,
+  restore: (action, body, range) => compose(action, false, {body, range}),
+  authorChanged() { if (draft) closeComposer(); }
+});
+author.oninput = () => {
+  drafts.update();
+  reader.filtersChanged();
+};
 
 function guarded(op, {id, guard, undo}) {
   const action = {op, id, guard, instance: view.instance, revision: view.revision};
@@ -315,10 +365,11 @@ function button(container, label, activate) {
 
 // Keep just the displayed intent, not a copy of the target's content.
 // Incoming snapshots must not change the guard under a confirmation.
-let pending;
+let pending, statusGuard;
 function closeDialog() {
   dialog.close();
   pending = null;
+  statusGuard = null;
   linkField.value = $('#action-target').textContent = $('#action-note').textContent = '';
 }
 $('#back').onclick = closeDialog;
@@ -332,9 +383,10 @@ $('#proceed').onclick = () => {
   save(action);
 };
 
-function confirmAction(action, label, note) {
+function confirmAction(action, label, note, guard) {
   if (saving) return;
   pending = action;
+  statusGuard = guard;
   $('#action-title').textContent = `${label}?`;
   $('#action-target').textContent = action.id;
   $('#action-note').textContent = note;
@@ -377,7 +429,7 @@ function appendMessage(container, record, parent, control, kind) {
   const row = document.createElement('div');
   const by = document.createElement('strong');
   by.textContent = record.author;
-  const body = document.createElement('p');
+  const body = document.createElement(control && !record.deleted ? 'div' : 'p');
   row.append(by, timeLabel(record.created_at), body);
   container.append(row);
   if (!control) {
@@ -403,7 +455,12 @@ function appendMessage(container, record, parent, control, kind) {
     row.classList.add('deleted');
     body.textContent = kind === 'comment' ? 'Comment deleted' : 'Reply deleted';
   } else {
-    body.textContent = record.body;
+    body.className = 'message-body';
+    // Never parse a message as HTML. The separate server-rendered fragment
+    // contains no controls, IDs or source coordinate runs.
+    const html = view.comment_html?.[id];
+    if (typeof html === 'string') body.innerHTML = html;
+    else body.textContent = record.body;
   }
   const actions = document.createElement('div');
   actions.className = 'message-actions';
@@ -425,7 +482,10 @@ function appendMessage(container, record, parent, control, kind) {
 function showTrash(open) {
   trash.hidden = !open;
   $('#show-trash').setAttribute('aria-expanded', String(open));
-  if (open) trash.scrollIntoView({block: 'start'});
+  if (open) {
+    room.reveal();
+    trash.scrollIntoView({block: 'start'});
+  }
 }
 $('#show-trash').onclick = () => showTrash(trash.hidden);
 
@@ -465,7 +525,7 @@ function threadCard(thread, i) {
     navigate(id, 'passage');
   };
   const range = location.state === 'attached' && project(location);
-  if (range && !thread.unhighlighted) ranges.set(id, range);
+  if (range && !thread.unhighlighted) allRanges.set(id, range);
   find('.placement').textContent = location.state === 'attached' && !range ? 'Attached · source only' : location.state;
   if (thread.unhighlighted) {
     find('.removed').textContent = 'Highlight removed';
@@ -473,6 +533,10 @@ function threadCard(thread, i) {
   }
   card.classList.toggle('unhighlighted', !!thread.unhighlighted);
   find('.status').textContent = status;
+  if (thread.assignee) {
+    find('.assignee').textContent = `Assigned to ${thread.assignee}`;
+    find('.assignee').hidden = false;
+  }
   card.classList.toggle('resolved', status === 'resolved');
   card.classList.toggle('unplaced', location.state !== 'attached');
   find('blockquote').textContent = anchor.quote;
@@ -491,7 +555,11 @@ function threadCard(thread, i) {
   find('footer').hidden = !canEdit() && find('.reply').hidden;
   find('.reply').onclick = () => compose({op: 'reply', id, revision: view.revision});
   find('.resolve').textContent = status === 'open' ? 'Resolve' : 'Reopen';
-  find('.resolve').onclick = () => save({op: status === 'open' ? 'resolve' : 'reopen', id, revision: view.revision});
+  find('.resolve').onclick = () => {
+    const action = {op: status === 'open' ? 'resolve' : 'reopen', id, revision: view.revision, instance: view.instance};
+    if (!room.confirmChanges) return save(action);
+    confirmAction(action, find('.resolve').textContent, `This will ${action.op} the discussion.`, control.guard);
+  };
   find('.reattach').onmousedown = event => event.preventDefault();
   find('.reattach').onclick = () => reattach(id);
   const control = thread.controls[0];
@@ -513,10 +581,15 @@ function threadCard(thread, i) {
       find('.pending').hidden = false;
     }
   }
+  room.prepare(card);
   return card;
 }
 
+// A legacy #thread- link has no review ID. Bind it to the review that was
+// displayed, rather than transferring selection to a reused ID on refresh.
+let linkedReview;
 function active() {
+  if (!view || (linkedReview && linkedReview !== view.document_id)) return {};
   const hash = location.hash;
   if (hash.startsWith('#thread-')) return {thread: view.threads.find(t => fragment(t.id) === hash)};
   if (!hash.startsWith('#message?')) return {};
@@ -545,51 +618,47 @@ function focusThread(destination) {
   card.setAttribute('aria-current', 'true');
   const target = id ? messageFor(id) : card;
   if (id) target.setAttribute('aria-current', 'true');
-  if (!destination) return;
+  if (!destination || card.hidden) return;
+  room.reveal(thread.id);
   if (!compact.matches || destination !== 'passage' || !range) {
     target.focus({preventScroll: true});
-    target.scrollIntoView({block: 'nearest'});
-  }
+    target.scrollIntoView({block: id ? 'center' : 'nearest'});
+  } else article.focus({preventScroll: true});
   if (range && (!compact.matches || destination === 'passage')) {
-    const rect = range.getBoundingClientRect();
-    const table = range.startContainer.parentElement.closest('table');
-    if (table) {
-      const bounds = table.getBoundingClientRect();
-      if (rect.left < bounds.left || rect.right > bounds.right) {
-        table.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
-      }
-    }
-    if (rect.top < $('.bar').offsetHeight || rect.bottom > innerHeight) {
-      window.scrollBy(0, rect.top - innerHeight / 3);
-    }
+    passage(range);
+    if (!id && !compact.matches) room.align(thread.id);
   }
 }
 
-function navigate(id, destination, messageID) {
+function passage(range) {
+  const rect = range.getBoundingClientRect();
+  const table = range.startContainer.parentElement.closest('table');
+  if (table) {
+    const bounds = table.getBoundingClientRect();
+    if (rect.left < bounds.left || rect.right > bounds.right) {
+      table.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
+    }
+  }
+  if (rect.top < $('.bar').offsetHeight || rect.bottom > innerHeight) {
+    window.scrollBy(0, rect.top - innerHeight / 3);
+  }
+}
+
+function navigate(id, destination, messageID, acknowledge = true) {
   const hash = messageID ? messageFragment(id, messageID) : fragment(id);
   if (location.hash !== hash) history.pushState(null, '', hash);
+  linkedReview = view.document_id;
+  reader.select(active(), acknowledge);
   focusThread(destination);
 }
 
-function step(delta) {
-  const threads = view.threads;
-  const i = threads.indexOf(active().thread);
-  const index = i < 0 ? (delta > 0 ? 0 : threads.length - 1) : (i + delta + threads.length) % threads.length;
-  navigate(threads[index].id, 'card');
-}
-$('#prev').onclick = () => step(-1);
-$('#next').onclick = () => step(1);
-$('#read').onclick = () => article.scrollIntoView();
-$('#discuss').onclick = () => rail.scrollIntoView();
-window.onhashchange = () => { if (view) focusThread('card'); };
-article.onclick = event => {
-  if (!getSelection().isCollapsed) return;
-  for (const [id, range] of ranges) {
-    for (const rect of range.getClientRects()) {
-      if (event.clientX >= rect.left && event.clientX < rect.right &&
-          event.clientY >= rect.top && event.clientY < rect.bottom) return navigate(id, 'card');
-    }
-  }
+$('#prev').onclick = () => reader.step(-1);
+$('#next').onclick = () => reader.step(1);
+window.onhashchange = () => {
+  if (!view) return;
+  linkedReview = view.document_id;
+  reader.select(active(), true, true);
+  focusThread('card');
 };
 
 function showAccount({name, role}) {
@@ -624,7 +693,15 @@ function render({markdown, html, ...snapshot}) {
       if (!saving) notify('The message changed or is unavailable. The editor has been closed.');
     }
   }
+  // Preserve a live selection through the first initialization only. Never
+  // migrate a recovered draft, or infer the identity of a replacement review.
+  if (!switched && !changed && !submitted && draft?.op === 'comment' && !drafts.restored() &&
+      draft.revision === snapshot.revision && !view.document_id && snapshot.document_id) {
+    draft.expected_document_id = snapshot.document_id;
+  }
   if (switched) {
+    reader.clear();
+    room.clear();
     follow = null;
     closeDialog();
     showTrash(false);
@@ -635,6 +712,7 @@ function render({markdown, html, ...snapshot}) {
     if (replaced && draft?.op === 'edit') draft.id = draft.parent = null;
   }
   if (changed || switched) {
+    if (draft && draft.op !== 'edit') draft.revision = null;
     CSS.highlights?.delete('draft');
     if (selected || moving) notify('Document changed. Please select the passage again.');
     if (selected || switched) clearSelection();
@@ -644,31 +722,45 @@ function render({markdown, html, ...snapshot}) {
   const focused = document.activeElement;
   const row = !switched && focused.closest('.card, .message, [data-trash-id]');
   view = snapshot;
+  linkedReview ||= view.document_id;
   updateComposer();
   renderTrash();
-  const count = view.threads.length;
-  $('#total').textContent = $('#count').textContent = count;
-  $('#prev').disabled = $('#next').disabled = !count;
-  ranges.clear();
+  allRanges.clear();
+  const ordered = view.threads.map((thread, index) => {
+    const card = threadCard(thread, index);
+    if (!switched && cardFor(thread.id)?.querySelector('details[open]')) card.querySelector('details').open = true;
+    const start = allRanges.has(thread.id) ? thread.location.start : Infinity;
+    return {card, start};
+  });
+  ordered.sort((a, b) => a.start - b.start);
   const cards = document.createDocumentFragment();
-  view.threads.forEach((thread, index) => cards.append(threadCard(thread, index)));
+  for (const {card} of ordered) cards.append(card);
   $('#cards').replaceChildren(cards);
+  drafts.update();
+  reader.update(view, markdown);
   // Invalidate a copied link or prompt if its target disappears. A concurrent
   // change to a still-visible target will be rejected by its original guard.
   if (pending) {
     const isMessage = pending.op === 'delete' || pending.thread;
     const target = isMessage ? messageFor(pending.id) : cardFor(pending.id);
     if (!target || target.classList.contains('deleted')) closeDialog();
+    else if (statusGuard && view.threads.find(t => t.id === pending.id)?.controls[0].guard !== statusGuard) {
+      closeDialog();
+      notify('The discussion changed. Review it before trying again.');
+    }
   }
   if (row) {
     const next = row.id ? document.getElementById(row.id) :
       [...$('#recoveries').children].find(item => item.dataset.trashId === row.dataset.trashId);
     const same = next && [...next.querySelectorAll('button, a, summary')].find(item =>
       !item.hidden && !item.disabled && item.tagName === focused.tagName && item.textContent === focused.textContent);
-    (same || next || $('#show-trash')).focus({preventScroll: true});
+    const target = same || next;
+    (target?.getClientRects().length ? target : $('#search')).focus({preventScroll: true});
   }
-  mark('threads', ranges.values());
-  focusThread(initial ? 'card' : null);
+  if (initial && location.hash) {
+    reader.select(active(), false, true);
+    focusThread('card');
+  }
 }
 
 async function request(path, signal, data) {
@@ -696,6 +788,7 @@ function setConnection(status, detail = '') {
   connection.title = detail;
   connection.classList.toggle('live', synced);
   if (draft) updateComposer();
+  if (view) drafts.update();
 }
 
 // Serialize snapshots and coalesce invalidations during a fetch. Never
@@ -706,8 +799,11 @@ async function refresh() {
   if (!current) return;
   clearTimeout(current.poll);
   current.pending = true;
-  if (current.refreshing) return;
-  current.refreshing = true;
+  current.refreshing ??= Promise.resolve().then(() => readUpdates(current));
+  return current.refreshing;
+}
+
+async function readUpdates(current) {
   const {signal} = current;
   const streaming = () => !current.events || current.events.readyState === EventSource.OPEN;
   // A revoked stream looks like a network failure to EventSource. Probe the
@@ -758,11 +854,11 @@ async function refresh() {
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && !current.pending) {
-      if (cardFor(follow.thread)) navigate(follow.thread, 'card', follow.message);
+      if (follow.review === view.document_id && cardFor(follow.thread)) navigate(follow.thread, 'card', follow.message, false);
       follow = null;
     }
   }
-  current.refreshing = false;
+  current.refreshing = null;
   if (signal.aborted) return;
   if (!current.started) subscribe(current);
   else if (!current.events) current.poll = setTimeout(refresh, 1500);
@@ -786,12 +882,22 @@ async function save(action) {
   const documentID = view.document_id;
   const hash = location.hash;
   const signal = shared ? updates.signal : undefined;
-  if (posting) message.readOnly = $('#post').disabled = $('#cancel').disabled = true;
+  const recoverable = posting && action.op !== 'edit';
+  const clearDisabled = $('#clear-name').disabled;
+  if (posting) {
+    submitted = true;
+    message.readOnly = $('#post').disabled = $('#cancel').disabled = true;
+    author.disabled = $('#clear-name').disabled = true;
+    if (recoverable) drafts.sending();
+  }
   try {
     const response = await request('/api/threads', signal, action);
     const result = await response.json();
     if (signal?.aborted) return;
-    if (posting) closeComposer();
+    if (posting) {
+      closeComposer();
+      drafts.finish();
+    }
     if (originalSelection && originalSelection === selected) clearSelection();
     if (action.instance === view.instance && (!documentID || documentID === view.document_id) && hash === location.hash) {
       if (action.op === 'delete-thread') {
@@ -799,12 +905,16 @@ async function save(action) {
       } else if (action.op !== 'delete') {
         const target = active();
         const preserve = target.thread?.id === result.thread.id && target.id;
-        follow = {thread: result.thread.id, message: action.op === 'edit' ? action.id : preserve};
+        follow = {review: result.document_id, thread: result.thread.id, message: action.op === 'edit' ? action.id : preserve};
       }
     }
   } catch (error) {
     if (signal?.aborted) return;
     if (shared && error.status === 401) return signInRequired('Your session ended. Sign in again to continue.');
+    if (recoverable) {
+      if (error.status >= 400 && error.status < 500) drafts.rejected();
+      else drafts.uncertain();
+    }
     if (shared && (error.status === 409 || error.status === 403)) setConnection('Reconnecting');
     if (error.status === 403 &&
         (error.message === 'untrusted host or origin' || error.message === 'expected same-origin request')) {
@@ -817,7 +927,8 @@ async function save(action) {
     if (!signal?.aborted) {
       saving = false;
       if (posting) {
-        message.readOnly = $('#cancel').disabled = false;
+        message.readOnly = $('#cancel').disabled = author.disabled = false;
+        $('#clear-name').disabled = clearDisabled;
         updateComposer();
       }
       refresh();
@@ -833,15 +944,19 @@ function disconnect() {
 }
 
 function clearReview() {
+  reader.clear();
+  drafts.reset();
+  room.clear();
   closeDialog();
   showTrash(false);
   $('#recoveries').replaceChildren();
   $('#link-warning').hidden = $('#show-trash').hidden = true;
   clearSelection();
   ranges.clear();
+  allRanges.clear();
   CSS.highlights?.clear();
-  source = runs = view = displayed = draft = follow = null;
-  saving = synced = message.readOnly = $('#cancel').disabled = false;
+  source = runs = view = displayed = draft = follow = linkedReview = null;
+  saving = submitted = synced = message.readOnly = $('#cancel').disabled = false;
   composer.hidden = $('main').hidden = $('nav').hidden = $('#filename').hidden = true;
   $('#account').hidden = $('#permissions').hidden = true;
   article.replaceChildren();

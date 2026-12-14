@@ -71,8 +71,14 @@ func (h history) validateMessage(m *Message, current string) error {
 		return nil
 	}
 	lastRemoval := len(h.Steps)
+	// Every withdrawal has the same immutable identity and empty body.
+	// Redacted chains can contain many withdrawals but store the author once.
+	var withdrawal string
 	if m != nil {
 		current = msgDigest(*m)
+		if m.Deleted {
+			withdrawal = current // validState checks the final message below.
+		}
 		for lastRemoval--; lastRemoval >= 0; lastRemoval-- {
 			op := h.Steps[lastRemoval].Op
 			if op == "purge" || op == "archive" {
@@ -98,8 +104,13 @@ func (h history) validateMessage(m *Message, current string) error {
 				return errors.New("invalid message change")
 			}
 			priorEdited, edited, deleted, retained = edited, s.Op == "edit", s.Op == "delete", true
-			if deleted && m != nil && s.After != msgDigest(Message{ID: m.ID, Author: m.Author, CreatedAt: m.CreatedAt, Deleted: true}) {
-				return errors.New("invalid withdrawal state")
+			if deleted && m != nil {
+				if withdrawal == "" {
+					withdrawal = msgDigest(Message{ID: m.ID, Author: m.Author, CreatedAt: m.CreatedAt, Deleted: true})
+				}
+				if s.After != withdrawal {
+					return errors.New("invalid withdrawal state")
+				}
 			}
 		case "undo":
 			if prev.Op != "edit" && prev.Op != "delete" || s.After != prev.Before {

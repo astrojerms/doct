@@ -59,6 +59,68 @@ func TestControlIdentityScope(t *testing.T) {
 	}
 }
 
+func archivedWithdrawals(t testing.TB, n int) File {
+	t.Helper()
+	f := NewFile()
+	th, err := f.Add(anchor.Anchor{Revision: digest([]byte("x")), Quote: "x"}, "Ada", "opener")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := th.Reply(strings.Repeat("a", 256*n), "reply"); err != nil {
+		t.Fatal(err)
+	}
+	m := &th.Messages[1]
+	for range n {
+		if err := f.manageMessage(m, "delete", "", "", Access{}, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.manageMessage(m, "undo", f.history(m.ID).last().ID, "", Access{}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f.SharingCopy()
+}
+
+func TestValidateRedactedWithdrawals(t *testing.T) {
+	f := archivedWithdrawals(t, 32)
+	if err := f.Validate(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Forge just one intermediate withdrawal. Keep its undo, the action
+	// chain and the final reply consistent so only the withdrawal is wrong.
+	h := &f.History[0]
+	const middle = 32
+	h.Steps[middle].After = digest([]byte("not the withdrawn reply"))
+	h.Steps[middle+1].Before = h.Steps[middle].After
+	root := stateDigest([2]string{stateDigest(f.DocumentID), h.Target})
+	for i := middle; i < len(h.Steps); i++ {
+		h.Steps[i].ID = h.Steps[i].actionID(root, h.Steps[i-1].ID)
+	}
+	if err := f.validateIndex(map[string]bool{f.DocumentID: true}); err != nil {
+		t.Fatalf("broken fixture chain: %v", err)
+	}
+	if err := f.Validate(); err == nil {
+		t.Fatal("accepted a forged intermediate withdrawal after redaction")
+	}
+}
+
+// The archived reply stores its author once. Doubling both the author length
+// and the number of delete/undo pairs should double validation work.
+func BenchmarkValidateRedactedWithdrawals(b *testing.B) {
+	for _, n := range []int{64, 128} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			f := archivedWithdrawals(b, n)
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := f.Validate(); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // Double both the one large ID and the number of short targets. Their total
 // input size doubles; hashing the ID per target would quadruple the work.
 func BenchmarkDiscussionIdentity(b *testing.B) {

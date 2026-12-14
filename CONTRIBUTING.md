@@ -36,4 +36,5 @@ go test -count=1 ./e2e/...
 
 Push a topic branch and open a PR against `main`. Include what you ran and any
 remaining uncertainty. Get independent review and passing CI on the latest
-commit before merging. Agents follow the [review and fix loop](AGENTS.md).
+commit before merging. Agents start with the [doct project brief](AGENTS.md)
+for the coordination, review and merge rules.

@@ -80,7 +80,6 @@ func (s *site) events(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
-		var message string
 		select {
 		case <-r.Context().Done():
 			return
@@ -88,12 +87,12 @@ func (s *site) events(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			message = "data: changed\n\n"
 		case <-heartbeat.C:
-			message = ": keep-alive\n\n"
+			// A snapshot can see an edit that is reverted between polls.
+			// Invalidate on heartbeats too so clients reconcile without another edit.
 		}
 		ctrl.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		if _, err := io.WriteString(w, message); err != nil || ctrl.Flush() != nil {
+		if _, err := io.WriteString(w, "data: changed\n\n"); err != nil || ctrl.Flush() != nil {
 			return
 		}
 	}

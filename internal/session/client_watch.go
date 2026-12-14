@@ -86,7 +86,7 @@ func watchStream(ctx context.Context, endpoint string, changed func()) error {
 		if stream.Err() != nil {
 			return nil
 		}
-		// An idle server sends heartbeat comments every 15 seconds.
+		// An idle server sends a refresh notification every 15 seconds.
 		timer.Reset(45 * time.Second)
 		line := scanner.Text()
 		if line == "" {

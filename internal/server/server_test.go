@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/astrojerms/doct/internal/session"
@@ -185,6 +186,43 @@ func TestLoopbackOnly(t *testing.T) {
 			t.Errorf("%s: expected loopback restriction, got %v", addr, err)
 		}
 	}
+}
+
+func TestEventsReconcileTransientSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSite(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		r := httptest.NewRequestWithContext(ctx, "GET", s.origin+"/api/events", nil)
+		w := httptest.NewRecorder()
+		go s.ServeHTTP(w, r)
+		expectEvent := func() {
+			t.Helper()
+			synctest.Wait()
+			data, rest, ok := strings.Cut(w.Body.String(), "\n\n")
+			if !ok || !strings.HasPrefix(data, "data:") || rest != "" {
+				t.Fatalf("expected a snapshot notification, got %q", w.Body)
+			}
+			w.Body.Reset()
+		}
+		expectEvent() // The watcher's baseline is established before this event.
+
+		// The GET succeeds during an edit that starts and ends between polls.
+		if err := os.WriteFile(s.path, []byte("temporary"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if v := getView(t, s); v.Markdown != "temporary" {
+			t.Fatalf("missed transient snapshot: %q", v.Markdown)
+		}
+		if err := os.WriteFile(s.path, []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(15 * time.Second)
+		expectEvent()
+		if v := getView(t, s); v.Markdown != source {
+			t.Fatalf("still stale after refresh: %q", v.Markdown)
+		}
+	})
 }
 
 func TestSharedEventsAndReconnect(t *testing.T) {

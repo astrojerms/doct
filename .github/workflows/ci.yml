@@ -47,3 +47,9 @@ jobs:
           go-version: '1.25.x'
           cache: false
       - run: go test -count=1 ./e2e/...
+      - name: Test live review in Chromium
+        working-directory: browser
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install playwright install --with-deps --only-shell chromium
+          npm test

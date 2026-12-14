@@ -321,6 +321,62 @@ test('reject stale edits and whole-thread confirmations without retrying or losi
   expect(writes).toEqual(['edit', 'delete-thread']);
 });
 
+test('keep a reply edit for copying when a review disappears, returns or is replaced', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const source = 'Use a queue or a worker.';
+  writeFileSync(file, source);
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Question');
+  const reply = cli('reply', file, thread.id, '--body', 'Original answer').thread.messages[1];
+  const review = `${file}.doct.json`;
+  const original = readFileSync(review, 'utf8');
+  const writes = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') writes.push(request.url());
+  });
+  await page.goto(await start());
+  const note = card(page, thread.id);
+  const entry = message(note, reply.id);
+  const draft = page.locator('#message');
+  const expectDetached = async () => {
+    await expect(draft).toBeVisible();
+    await expect(draft).toHaveValue('Unsent correction');
+    await expect(page.locator('#warning')).toContainText(/copy your draft/i);
+    await expect(button(page, 'Save changes')).toBeDisabled();
+    await expect(page.locator('#composer blockquote')).toBeHidden();
+  };
+  await button(entry, 'Edit').click();
+  await draft.fill('Unsent correction');
+  renameSync(review, `${review}.away`);
+  await expect(note).toHaveCount(0);
+  await expectDetached();
+  renameSync(`${review}.away`, review);
+  await expect(entry).toContainText('Original answer');
+  await expectDetached();
+  await button(page, 'Cancel').click();
+  expect(readFileSync(review, 'utf8')).toBe(original);
+
+  // A different review can reuse every thread and message ID. Neither its
+  // passage nor its reply should become the target of the previous edit.
+  await button(entry, 'Edit').click();
+  await draft.fill('Unsent correction');
+  const other = test.info().outputPath('other.md');
+  writeFileSync(other, source);
+  const replacement = JSON.parse(original);
+  replacement.document_id = cli('init', other).document_id;
+  writeFileSync(`${other}.doct.json`, JSON.stringify(replacement));
+  cli('reattach', other, thread.id, '--quote', 'worker');
+  renameSync(`${other}.doct.json`, review);
+  await expect(note.locator(':scope > blockquote')).toHaveText('worker');
+  await expect(page.locator('#link-warning')).toBeVisible();
+  await expectDetached();
+  await button(page, 'Cancel').click();
+  await expect(entry).not.toBeFocused();
+  await button(entry, 'Edit').click();
+  await expect(draft).toHaveValue('Original answer');
+  await expect(button(page, 'Save changes')).toBeEnabled();
+  expect(writes).toEqual([]);
+});
+
 test('undo removing an empty highlight without guessing between copies, then reattach', async ({ page, session }) => {
   const { file, cli, start } = session;
   const line = 'Use a **queue**.';

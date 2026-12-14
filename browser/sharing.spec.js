@@ -414,6 +414,42 @@ test('only verified authors can manage their own replies; follow a protected mes
   expect(readFileSync(file, 'utf8')).toBe(moved);
 });
 
+test('discard a detached edit on a new protected login even for the same account', async ({ page, context, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, proposal);
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Original question');
+  const review = `${file}.doct.json`;
+  const original = readFileSync(review, 'utf8');
+  const editor = user('Morgan', 'editor');
+  const url = await start([editor]);
+  const other = await context.newPage();
+  await other.goto(url);
+  await expect(tokenField(other)).toBeVisible();
+  await page.goto(url);
+  await signIn(page, editor);
+  const entry = message(page, thread.messages[0].id);
+  await button(entry, 'Edit').click();
+  const draft = page.locator('#message');
+  await draft.fill('Private correction');
+  rmSync(review);
+  await expect(entry).toHaveCount(0);
+  await expect(draft).toHaveValue('Private correction');
+  await expect(button(page, 'Save changes')).toBeDisabled();
+
+  // Don't let a stream closure race the replacement cookie: the next
+  // successful read must see the new login, not a transient 401.
+  await page.route('**/api/document', route => route.abort());
+  await signIn(other, editor);
+  await page.unroute('**/api/document');
+  writeFileSync(review, original);
+  await expect(page.locator('#session-note')).toContainText(/session changed/i, { timeout: 10000 });
+  await expect(draft).toHaveValue('');
+  await expect(page.locator('#composer')).toBeHidden();
+  await signIn(page, editor);
+  await expect(entry).toContainText('Original question');
+  await expect(draft).toHaveValue('');
+});
+
 const resource = 'https://127.0.0.1:40123/unsafe';
 const source = `<!doctype html><html><head><style>@import url(${resource});</style></head><body>
 <script>window.didRun = true</script><img src="${resource}" onerror="window.didRun=true">

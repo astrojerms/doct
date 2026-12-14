@@ -229,8 +229,9 @@ function compose(action, replace = false) {
 
 // Never rebase an edit onto an intervening edit, undo or withdrawal.
 function currentEdit(snapshot) {
+  if (!draft.id || snapshot.instance !== draft.instance) return;
   const thread = snapshot.threads.find(t => t.id === draft.parent);
-  if (!thread || snapshot.instance !== draft.instance) return;
+  if (!thread) return;
   const index = thread.messages.findIndex(m => m.id === draft.id);
   if (index < 0) return;
   const control = thread.controls[index + 1];
@@ -247,7 +248,7 @@ function updateComposer() {
   }
   const reply = draft.op === 'reply';
   const edit = draft.op === 'edit';
-  const thread = (reply || edit) && view.threads.find(t => t.id === (edit ? draft.parent : draft.id));
+  const thread = draft.id && view.threads.find(t => t.id === (edit ? draft.parent : draft.id));
   const stale = draft.revision !== view.revision;
   composer.querySelector('label').textContent = edit ? `Edit ${draft.kind}` : reply ? 'Reply' : 'Comment';
   $('#edit-note').hidden = !edit;
@@ -278,7 +279,7 @@ $('#confirm').onclick = () => {
   updateComposer();
 };
 $('#cancel').onclick = () => {
-  const target = draft.op === 'edit' ? messageFor(draft.id) : draft.op === 'reply' ? cardFor(draft.id) : article;
+  const target = draft.id && (draft.op === 'edit' ? messageFor(draft.id) : cardFor(draft.id));
   closeComposer();
   (target || article).focus();
 };
@@ -614,11 +615,11 @@ function render({markdown, html, ...snapshot}) {
     $('#filename').textContent = snapshot.path;
     document.title = `${snapshot.path} · doct`;
   }
-  if (draft?.op === 'edit' && !currentEdit(snapshot)) {
+  if (draft?.op === 'edit' && (switched || !currentEdit(snapshot))) {
     // An untouched textarea is a copy of the old message, not unsent work.
     // Compare before replacing the view (textarea values normalize CRLF).
     const original = currentEdit(view);
-    if (switched || (original && message.value === original.body.replace(/\r\n?/g, '\n'))) {
+    if (draft.instance !== snapshot.instance || (original && message.value === original.body.replace(/\r\n?/g, '\n'))) {
       closeComposer();
       if (!saving) notify('The message changed or is unavailable. The editor has been closed.');
     }
@@ -628,7 +629,10 @@ function render({markdown, html, ...snapshot}) {
     closeDialog();
     showTrash(false);
     if (draft) draft.revision = null;
+    // Keep unsent text for copying, but never bind it to a replacement
+    // review, even if the original sidecar or matching IDs reappear.
     if (replaced && draft?.op === 'reply') draft.id = null;
+    if (replaced && draft?.op === 'edit') draft.id = draft.parent = null;
   }
   if (changed || switched) {
     CSS.highlights?.delete('draft');

@@ -207,6 +207,72 @@ func TestHeadingsAdjacentToTable(t *testing.T) {
 	}
 }
 
+func TestReferenceDefinitionBoundaries(t *testing.T) {
+	for _, tc := range []struct{ name, prefix, title, label string }{
+		{"definition only", "[id]: /a\n", "", ""},
+		{"consecutive definitions", "[1]: /a\n[2]: /b\n", "", ""},
+		{"setext", "[id]: /a\n", "Title\n", "Title"},
+		{"tables disabled", strings.Repeat("|", 33) + "\n\n[id]: /a\n", "Title\n", "Title"},
+		{"quoted multiline", ">\t[a\\]b]: <a b>\r\n>\t'one\r\n>\ttwo'\r\n", ">\tTitle\r\n", "Title"},
+		{"multiline label and destination", "[one\ntwo]:\n/path(a) (title)\n", "First\nSecond\n", "First\nSecond"},
+		{"escaped delimiters", "[a]: <b\\>c> \"a\\\"b\"\n[b]: /c\\)\n", "Title\n", "Title"},
+		{"invalid title on next line", "[id]: /a\n", "\"Title\" text\n", "\"Title\" text"},
+		{"invalid definition", "[id]: /a\n", "[bad]: /b extra\n", "[bad]: /b extra"},
+		{"empty label", "", "[ ]: /a\n", "[ ]: /a"},
+		{"nested label", "", "[[id]]: /a\n", "[[id]]: /a"},
+		{"incomplete destination", "", "[id]: <a\n", "[id]: <a"},
+		{"unterminated title", "", "[id]: /a \"title\n", "[id]: /a \"title"},
+		{"not a prefix", "", "Before\n[id]: /a\n", "Before\n[id]: /a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bar := "---\n"
+			if strings.HasPrefix(tc.title, ">") {
+				bar = ">\t---\r\n"
+			}
+			source := tc.prefix + tc.title + bar
+			got := insight.Outline(source)
+			if tc.title == "" {
+				if len(got) != 0 {
+					t.Fatalf("definitions became headings: %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Heading != tc.label || got[0].Level != 2 ||
+				got[0].Start != len(tc.prefix) || got[0].End != len(source) {
+				t.Fatalf("outline: %+v", got)
+			}
+			if text, err := insight.ReadSection(source, got[0].ID); err != nil || text != tc.title+bar {
+				t.Errorf("section: %q, %v", text, err)
+			}
+		})
+	}
+}
+
+func BenchmarkOutlineReferenceDefinitions(b *testing.B) {
+	for _, count := range []int{256, 1024, 4096} {
+		var footer strings.Builder
+		for i := range count {
+			footer.WriteString("[" + strconv.Itoa(i) + "]: /a\n")
+		}
+		for _, suffix := range []string{"", "Title\n---\n"} {
+			name := "footer"
+			if suffix != "" {
+				name = "setext"
+			}
+			b.Run(name+"/"+strconv.Itoa(count), func(b *testing.B) {
+				source := footer.String() + suffix
+				b.SetBytes(int64(len(source)))
+				for b.Loop() {
+					got := insight.Outline(source)
+					if suffix == "" && len(got) != 0 || suffix != "" && (len(got) != 1 || got[0].Start != footer.Len()) {
+						b.Fatalf("outline: %+v", got)
+					}
+				}
+			})
+		}
+	}
+}
+
 func BenchmarkOutlineEscapedPipeTable(b *testing.B) {
 	for _, rows := range []int{256, 1024, 4096} {
 		b.Run(strconv.Itoa(rows), func(b *testing.B) {

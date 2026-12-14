@@ -33,7 +33,7 @@ func newSectionParser(tables bool) parser.Parser {
 	// renderer's scan of every escaped pipe for each table code span.
 	p := parser.NewParser(
 		parser.WithBlockParsers(parser.DefaultBlockParsers()...),
-		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
+		parser.WithParagraphTransformers(util.Prioritized(sectionReferences{}, 100)),
 	)
 	if tables {
 		t := sectionTableTransformer{extension.NewTableParagraphTransformer()}

@@ -1,0 +1,213 @@
+"""Linux PTY scenarios for the doct binary built by TestMain."""
+
+import fcntl
+import json
+import os
+import pty
+import re
+import select
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+
+DOCT, DIRECTORY, SCENARIO = sys.argv[1:]
+DOC = Path("draft notes.md")
+REVIEW = Path(f"{DOC}.doct.json")
+LIMIT = 8
+UNSAFE = "\x1b]0;untrusted title\x07"
+CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def cli(*args):
+    return json.loads(subprocess.check_output([DOCT, *args, "--json"], timeout=LIMIT))
+
+
+def receive(fd, *markers):
+    # Match new output only, including redraws split across multiple reads.
+    deadline = time.monotonic() + LIMIT
+    data = bytearray()
+    text = ""
+    while (left := deadline - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
+        chunk = os.read(fd, 16384)
+        if not chunk:
+            break
+        data.extend(chunk)
+        assert UNSAFE.encode() not in data, "untrusted terminal escape emitted"
+        text = CSI.sub(b"", data).decode(errors="replace")
+        if all(marker in text for marker in markers):
+            return text
+    raise AssertionError(f"waiting for {markers!r}, received {text!r}")
+
+
+@contextmanager
+def launch(*args, **kwargs):
+    with subprocess.Popen([DOCT, *args], start_new_session=True, **kwargs) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                # Also stop a foreground editor if an assertion failed mid-edit.
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=LIMIT)
+
+
+@contextmanager
+def terminal(*args):
+    master, slave = pty.openpty()
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 140, 0, 0))
+        cooked = termios.tcgetattr(slave)
+
+        def take_tty():
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        def see(keys, *markers):
+            if keys:
+                os.write(master, keys.encode())
+            receive(master, *markers)
+
+        with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
+                    preexec_fn=take_tty) as child:
+            yield see
+            os.write(master, b"q")
+            assert child.wait(timeout=LIMIT) == 0
+            assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
+def offline():
+    source = "é go *go*\r\n\r\nTry **this** next.\r\n\r\n" + "More.\r\n\r\n" * 45 + "Last section"
+    DOC.write_bytes(source.encode())
+    with terminal(DOC, "--author", "Mira") as see:
+        see("", "doct", "local", "rendered", DOC.name, "é go go", "Threads")
+        see("?", "Keyboard help")
+        see("\x1b", "Document")
+        see("G", "Last section")
+        see("g", "é go go")
+        see("t", "raw", "é go *go*")
+        see("t", "rendered", "é go go")
+        assert not REVIEW.exists()
+
+        # Reverse selection with the left arrow: the second go, not the first.
+        see("$v\x1b[Dc", "Comment:")
+        see("Why caféX\x7f?\r", "Saved comment", "Mira", "Why café?", "attached")
+        first, = cli("threads", DOC)["threads"]
+        assert first["anchor"]["quote"] == "go", first
+        assert first["location"] == {"state": "attached", "start": 7, "end": 9}, first
+        see("\t", "Threads focus")
+        see("\t", "Document")
+        see("x", "Saved resolve", "resolved")
+        assert cli("thread", DOC, first["id"])["thread"]["status"] == "resolved"
+        see("x", "Saved reopen", "open")
+
+        see("t", "raw")
+        see("gjj0v$H", "Saved highlight")
+        see("[r", "Reply:")
+        see("Back to go\r", "Saved reply", "Back to go")
+        one, two = cli("threads", DOC)["threads"]
+        assert one["id"] == first["id"] and one["status"] == "open", one
+        assert [(m["author"], m["body"]) for m in one["messages"]] == [
+            ("Mira", "Why café?"), ("Mira", "Back to go")
+        ], one
+        assert two["anchor"]["quote"] == "Try **this** next." and two["messages"] == [], two
+        assert DOC.read_bytes() == source.encode()
+
+        # The selected bytes still match, but another editor changed the revision.
+        before = REVIEW.read_bytes()
+        see("g0v$cHeld locally", "Held locally")
+        DOC.write_bytes(source.replace("Try", "Changed elsewhere").encode())
+        see("", "Changed elsewhere", "stale")
+        see("\r!", "Held locally!")
+        see("\x1b", "Draft kept")
+    assert REVIEW.read_bytes() == before, "posted a stale selection"
+
+
+def editor():
+    DOC.write_text("First paragraph\n\nEdit **here**.")
+    # A line-oriented editor needs a real cooked terminal and one intact path.
+    program = Path(os.environ["EDITOR"])
+    program.write_text("""#!/bin/sh
+set -eu
+test -t 0
+test -t 1
+test "$#" = 2
+echo "editing $1 $2"
+read -r line
+if [ "$line" = abort ]; then exit 7; fi
+printf '%s\\n' "$line" > "$2"
+""")
+    program.chmod(0o700)
+    with terminal(DOC) as see:
+        see("", "Edit here.")
+        see("Ge", f"editing +3 {DOC.resolve()}")
+        see("abort\r", "Editor failed:")
+        see("Ge", f"editing +3 {DOC.resolve()}")
+        see("Updated **from editor**\r", "Updated from editor")
+        see("t", "raw", "Updated **from editor**")
+    assert DOC.read_text() == "Updated **from editor**\n"
+    assert not REVIEW.exists()
+
+
+def serve(stack, addr="127.0.0.1:0"):
+    server = stack.enter_context(launch("serve", DOC, "--addr", addr, stdout=subprocess.PIPE))
+    base = receive(server.stdout.fileno(), "\n").strip()
+    assert base.startswith("http://127.0.0.1:"), base
+    return server, base
+
+
+def connected():
+    source = "Ship **it** now.\n\nSecond paragraph."
+    DOC.write_text(source)
+    with ExitStack() as sessions:
+        server, url = serve(sessions)
+        with terminal(url) as see:
+            see("", "connected", "rendered", DOC.name, "Ship it now.")
+            see("e", "Editor is local only")
+            see("v$c", "Comment:")
+            see("Ready to ship?\r", "Saved comment", "Jo", "Ready to ship?")
+            thread, = cli("threads", DOC)["threads"]
+            assert thread["anchor"]["quote"] == "Ship **it** now.", thread
+            see("rPending answer", "Reply:", "Pending answer")
+            external = "Peer message" + UNSAFE
+            cli("reply", url, thread["id"], "--author", "Sam", "--body", external)
+            see("", "Sam", "Peer message")
+            see("\r", "Saved reply", "Pending answer")
+
+            # Same URL, same Markdown and same sidecar. Only the server instance
+            # changes. A missed reply must arrive without another key or write.
+            see("g0v$cKeep this draft", "Keep this draft")
+            server.terminate()
+            assert server.wait(timeout=LIMIT) == 0
+            see("", "reconnecting")
+            cli("reply", DOC, thread["id"], "--body", "During outage")
+            before = REVIEW.read_bytes()
+            _, restarted = serve(sessions, url.removeprefix("http://"))
+            assert restarted == url
+            see("", "connected", "During outage", "stale")
+            see("\r!", "Keep this draft!")
+            see("\x1b", "Draft kept")
+            assert REVIEW.read_bytes() == before, "replayed a draft across sessions"
+            see("g0v$c", "Comment:", "Keep this draft!")
+            see("\r", "Saved comment")
+            original, resumed = cli("threads", url)["threads"]
+            assert [m["body"] for m in original["messages"]] == [
+                "Ready to ship?", external, "Pending answer", "During outage"
+            ], original
+            assert resumed["author"] == "Jo" and resumed["messages"][0]["body"] == "Keep this draft!", resumed
+            assert DOC.read_text() == source
+            DOC.write_text("Replacement paragraph.")
+            see("", "Replacement paragraph.", "detached")
+    assert all(t["location"]["state"] == "detached" for t in cli("threads", DOC)["threads"])
+
+
+os.chdir(DIRECTORY)
+os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()))
+{"offline": offline, "editor": editor, "connected": connected}[SCENARIO]()

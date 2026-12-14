@@ -4,7 +4,6 @@ package portable
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -28,7 +27,6 @@ const (
 	maxAssets    = 256
 	maxManifest  = 1 << 20
 	maxText      = 16 << 20
-	maxRecords   = 32_768
 	maxPayload   = 128 << 20
 	maxArchive   = 132 << 20
 )
@@ -217,50 +215,12 @@ func validate(entries []entry, discussions bool) error {
 		return fmt.Errorf("%q is not valid UTF-8", entries[0].name)
 	}
 	if discussions {
-		if err := entries[1].read(maxText); err != nil {
+		if err := entries[1].read(review.MaxSharedBytes); err != nil {
 			return err
 		}
-		if err := validateReview(entries[1].data); err != nil {
+		if _, err := review.DecodeShared(entries[1].data); err != nil {
 			return fmt.Errorf("invalid review %q: %w", entries[1].name, err)
 		}
 	}
 	return nil
-}
-
-// Every array in a review holds threads, messages or suggestions. Count
-// elements across all of them before Decode can grow typed slices, even for
-// nulls, malformed records and duplicate or case-folded field names.
-func validateReview(data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	// Deepest v1 container: review.threads[].suggestions[].anchor.
-	var array [6]bool
-	var depth, records int
-	for {
-		token, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if token == json.Delim(']') || token == json.Delim('}') {
-			depth--
-		} else {
-			if depth > 0 && array[depth-1] {
-				records++
-				if records > maxRecords {
-					return fmt.Errorf("review exceeds %d record limit", maxRecords)
-				}
-			}
-			if token == json.Delim('[') || token == json.Delim('{') {
-				if depth == len(array) {
-					return errors.New("review nested too deeply")
-				}
-				array[depth] = token == json.Delim('[')
-				depth++
-			}
-		}
-		if depth == 0 {
-			break
-		}
-	}
-	_, err := review.Decode(data)
-	return err
 }

@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/astrojerms/doct/internal/review"
 )
 
 func put(t *testing.T, path, data string) {
@@ -212,6 +214,7 @@ func TestPortableReviewRecordLimit(t *testing.T) {
 	put(t, "p.md", "text")
 	meta := member{manifestName, `{"version":1,"document":"p.md","assets":[],"discussions":true}`, 0600}
 	records := func(n int) string { return strings.Repeat("{},", n-1) + "{}" }
+	const maxRecords = review.MaxSharedRecords
 	half := records(maxRecords / 2)
 	for name, threads := range map[string]string{
 		"threads":     records(maxRecords + 1),
@@ -238,19 +241,19 @@ func TestPortableReviewNestedSuggestion(t *testing.T) {
 	t.Chdir(t.TempDir())
 	anchor := `{"revision":"sha256:` + strings.Repeat("a", 64) + `","start":0,"quote":"a"}`
 	const author = `"author":"A","created_at":"2025-06-01T12:00:00Z"`
-	review := `{"version":1,"document_id":"d","threads":[{"id":"t",` + author + `,
+	data := `{"version":1,"document_id":"d","threads":[{"id":"t",` + author + `,
 		"status":"open","original_quote":"a","anchor":` + anchor + `,"messages":[],
 		"suggestions":[{"id":"s",` + author + `,"anchor":` + anchor + `,
-		"status":"pending","replacement":"` + strings.Repeat(`{},`, maxRecords) + `"}]}]}`
+		"status":"pending","replacement":"` + strings.Repeat(`{},`, review.MaxSharedRecords) + `"}]}]}`
 	put(t, "p.md", "a")
-	put(t, "p.md.doct.json", review)
+	put(t, "p.md.doct.json", data)
 	if err := Pack("p.md", "review.doct", nil, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := Unpack("review.doct", "out"); err != nil {
 		t.Fatal(err)
 	}
-	wantFile(t, "out/p.md.doct.json", review)
+	wantFile(t, "out/p.md.doct.json", data)
 }
 
 func TestUnpackRejectsMalformedPackagesAndCleansUp(t *testing.T) {

@@ -33,12 +33,19 @@ func Merge(base, ours, theirs string) error {
 	var files [3]File
 	var inputs [3]diskFile
 	for i, name := range [...]string{base, ours, theirs} {
-		files[i], inputs[i], err = load(name)
+		inputs[i], err = readRegularLimit(name, MaxSharedBytes)
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("missing merge input %q", name)
+		}
+		if errors.Is(err, errFileTooLarge) {
+			return fmt.Errorf("merge input %q exceeds %d byte limit", name, MaxSharedBytes)
+		}
 		if err != nil {
 			return err
 		}
-		if inputs[i].info == nil {
-			return fmt.Errorf("missing merge input %q", name)
+		files[i], err = DecodeShared(inputs[i].data)
+		if err != nil {
+			return fmt.Errorf("invalid review %q: %w", name, err)
 		}
 	}
 	if os.SameFile(inputs[1].info, inputs[0].info) || os.SameFile(inputs[1].info, inputs[2].info) {

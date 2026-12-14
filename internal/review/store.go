@@ -45,6 +45,12 @@ type diskFile struct {
 }
 
 func readRegular(name string) (diskFile, error) {
+	return readRegularLimit(name, -1)
+}
+
+var errFileTooLarge = errors.New("file too large")
+
+func readRegularLimit(name string, limit int64) (diskFile, error) {
 	info, err := os.Lstat(name)
 	if err != nil {
 		return diskFile{}, err
@@ -64,9 +70,20 @@ func readRegular(name string) (diskFile, error) {
 	if !opened.Mode().IsRegular() {
 		return diskFile{}, fmt.Errorf("%q is not a regular file", name)
 	}
-	data, err := io.ReadAll(f)
+	var r io.Reader = f
+	if limit >= 0 {
+		if opened.Size() > limit {
+			return diskFile{}, errFileTooLarge
+		}
+		// Bound the read even if the file grows after Stat.
+		r = io.LimitReader(f, limit+1)
+	}
+	data, err := io.ReadAll(r)
 	if err != nil {
 		return diskFile{}, err
+	}
+	if limit >= 0 && int64(len(data)) > limit {
+		return diskFile{}, errFileTooLarge
 	}
 	return diskFile{name, opened, data}, nil
 }
@@ -74,14 +91,14 @@ func readRegular(name string) (diskFile, error) {
 // Metadata alone misses same-size edits on filesystems with coarse timestamps.
 // This detects intervening saves, not writers racing the final check and rename.
 func (original diskFile) check() error {
-	current, err := readRegular(original.name)
+	current, err := readRegularLimit(original.name, int64(len(original.data)))
 	if original.info == nil && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errFileTooLarge) {
 		return err
 	}
-	if original.info == nil || !os.SameFile(original.info, current.info) || !bytes.Equal(original.data, current.data) {
+	if err != nil || original.info == nil || !os.SameFile(original.info, current.info) || !bytes.Equal(original.data, current.data) {
 		return fmt.Errorf("%q changed during update", original.name)
 	}
 	// A rename during the read leaves our descriptor on the old inode.

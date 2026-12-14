@@ -151,6 +151,59 @@ func TestMergeDriverStrictInputs(t *testing.T) {
 	}
 }
 
+func TestMergeDriverRecordLimit(t *testing.T) {
+	empty := strings.Repeat("{},", MaxSharedRecords-1) + "{}"
+	for _, tc := range []struct{ name, threads string }{
+		{"base", empty + ",{}"},
+		{"ours", `{"messages":[` + empty + `]}`},
+		{"theirs", `{"\u0073uggestions":[` + empty + `]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			f := mergeExample(t)
+			before := map[string][]byte{
+				"base":   writeMergeInput(t, "base", f),
+				"ours":   writeMergeInput(t, "ours", f),
+				"theirs": writeMergeInput(t, "theirs", f),
+			}
+			before[tc.name] = []byte(`{"version":1,"document_id":"doc","threads":[` + tc.threads + `]}`)
+			if err := os.WriteFile(tc.name, before[tc.name], 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := Merge("base", "ours", "theirs"); err == nil || !strings.Contains(err.Error(), "record limit") {
+				t.Fatalf("expected rejection before decoding the malformed history, got %v", err)
+			}
+			for name, data := range before {
+				if !bytes.Equal(storeBytes(t, name), data) {
+					t.Fatalf("merge modified %s", name)
+				}
+			}
+			storeFiles(t, ".", "base", "ours", "theirs")
+		})
+	}
+}
+
+func TestMergeDriverByteLimit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	f := mergeExample(t)
+	base := writeMergeInput(t, "base", f)
+	ours := writeMergeInput(t, "ours", f)
+	writeMergeInput(t, "theirs", f)
+	if err := os.Truncate("theirs", MaxSharedBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := Merge("base", "ours", "theirs"); err == nil || !strings.Contains(err.Error(), "byte limit") {
+		t.Fatalf("expected size rejection before decoding, got %v", err)
+	}
+	if !bytes.Equal(storeBytes(t, "base"), base) || !bytes.Equal(storeBytes(t, "ours"), ours) {
+		t.Fatal("oversized input changed another sidecar")
+	}
+	if info, err := os.Stat("theirs"); err != nil || info.Size() != MaxSharedBytes+1 {
+		t.Fatal("oversized input replaced or removed")
+	}
+	storeFiles(t, ".", "base", "ours", "theirs")
+}
+
 func TestMergeDriverInterruptedAcceptanceCaseAlias(t *testing.T) {
 	doc := storeDocument(t)
 	s := propose(t, doc, 0, "café", "tea")

@@ -82,6 +82,8 @@ git check-attr merge -- plan.md.doct.json
 
 Git supplies temporary files for `BASE`, `OURS` and `THEIRS`, in that order. `doct merge BASE OURS THEIRS` is silent on success and atomically replaces **only `OURS`**. It expects regular files from the same review, not source files, symlinks or an output aliased to another input. No hooks or global settings are installed.
 
+Each input is limited to 16 MiB and 32,768 threads, messages and suggestions combined. The driver keeps the full merged history even if the result exceeds either limit. If a later merge needs that larger sidecar as input, reconcile it manually.
+
 **Keep all three settings.** When branches have multiple common ancestors, Git may merge those ancestors first. If that fails, the `doct-base` command replaces only Git's temporary base result with `Conflicting review ancestors`. Otherwise Git could mistake one side of a conflict for an agreed base and silently choose the other side. If stage 1 below contains that message instead of JSON, inspect the actual ancestors with `git merge-base --all HEAD MERGE_HEAD` and `git show COMMIT:plan.md.doct.json`.
 
 Finish any [interrupted acceptance](agent-review.md#interrupted-acceptance) before merging. A direct `doct merge` checks for a recovery file beside a sidecar named as `OURS`, but Git's temporary files don't identify the original document.

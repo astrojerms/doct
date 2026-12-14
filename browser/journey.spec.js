@@ -140,6 +140,38 @@ test('use only the keyboard to find repeated bytes, hidden syntax and headings',
   expect(readFileSync(session.file, 'utf8')).toBe(source);
 });
 
+test('return keyboard focus after filtering out the search opener without stealing a result', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'First and second.');
+  const first = cli('comment', file, '--quote', 'First', '--body', 'Opening question').thread;
+  const second = cli('comment', file, '--quote', 'second', '--body', 'Side topic').thread;
+  await page.goto(await start());
+  const opener = card(page, first.id);
+  const result = message(card(page, second.id), second.messages[0].id);
+  const keys = page.keyboard;
+  await expect(opener).toBeVisible();
+  await keys.press('j');
+  await expect(opener).toBeFocused();
+  await keys.press('/');
+  await expect(page.locator('#query')).toBeFocused();
+  await keys.type('side');
+  await expect(opener).toBeHidden();
+  await keys.press('Escape');
+  const search = button(page, 'Search');
+  await expect(search).toBeFocused();
+  await expect(search).toBeInViewport();
+  await expect(opener).toHaveAttribute('aria-current', 'true');
+  await keys.press('Enter');
+  await expect(page.locator('#query')).toBeFocused();
+  await keys.press('Enter');
+  await expect(result).toBeFocused();
+  await expect(result).toBeInViewport();
+  await keys.press('/');
+  await expect(page.locator('#query')).toBeFocused();
+  await keys.press('Escape');
+  await expect(result).toBeFocused();
+});
+
 test('intersect filters and resurface an active discussion only for the right reader', { tag: '@journey' }, async ({ page, browser, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, 'Sizing: first, second, third or fourth?');

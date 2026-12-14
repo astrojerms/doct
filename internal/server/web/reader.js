@@ -336,7 +336,21 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     filtersChanged();
     query.focus();
   };
-  $('#close-finder').onclick = () => finder.close();
+  // Let the dialog restore its opener first. Filtering can hide or disable
+  // that control. Handle dismissal here, not in the asynchronous close event,
+  // which can run after a deliberate jump to a result.
+  function dismiss() {
+    finder.close();
+    const opener = document.activeElement;
+    if (opener === document.body || opener.disabled || !opener.getClientRects().length) {
+      (headings ? $('#outline') : $('#search')).focus();
+    } else if (opener.closest('.card')) opener.scrollIntoView({block: 'nearest'});
+  }
+  $('#close-finder').onclick = dismiss;
+  finder.oncancel = event => {
+    event.preventDefault();
+    dismiss();
+  };
   more.onclick = () => {
     const next = results.childElementCount;
     limit += pageSize;
@@ -353,7 +367,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     const {target, key} = event;
     if (key === 'Escape') {
       event.preventDefault();
-      finder.close();
+      dismiss();
     } else if (key === 'Enter' && target.tagName === 'INPUT' && target.type !== 'checkbox') {
       event.preventDefault();
       if (count()) jump(0);
@@ -373,7 +387,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
         // Preserve the query and discussion identity. A source position or
         // heading number alone cannot identify a result on another revision.
         if (finder.open && headings) {
-          finder.close();
+          dismiss();
           notify('Document changed. Choose a heading again.');
         } else if (current >= 0 || (finder.open && document.activeElement.dataset.start !== undefined)) {
           if (finder.open) query.focus();

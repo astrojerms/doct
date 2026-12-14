@@ -691,6 +691,14 @@ function showAccount({name, role}) {
   $('#hint').hidden = role === 'reader';
 }
 
+// Anchor only a visible focus target. Readers can scroll away from a
+// keyboard-focused control without moving focus to what they're reading.
+function visibleMarginTop(target) {
+  const {top, bottom} = target.getBoundingClientRect();
+  if (bottom > Math.max(0, $('.rail-heading').getBoundingClientRect().bottom) &&
+      top < Math.min(innerHeight, $('#threads').getBoundingClientRect().bottom)) return top;
+}
+
 function render({markdown, html, ...snapshot}) {
   const initial = !view;
   const renamed = snapshot.path !== view?.path;
@@ -739,10 +747,11 @@ function render({markdown, html, ...snapshot}) {
     if (selected || moving) notify('Document changed. Please select the passage again.');
     if (selected || switched) clearSelection();
   }
-  if (changed || renamed) renderDocument(markdown, html);
-  if (moving && !snapshot.threads.some(t => t.id === moving)) clearSelection();
   const focused = document.activeElement;
   const row = !switched && focused.closest('.card, .message, [data-trash-id]');
+  const focusTop = row && visibleMarginTop(focused);
+  if (changed || renamed) renderDocument(markdown, html);
+  if (moving && !snapshot.threads.some(t => t.id === moving)) clearSelection();
   view = snapshot;
   linkedReview ||= view.document_id;
   updateComposer();
@@ -775,9 +784,16 @@ function render({markdown, html, ...snapshot}) {
     const next = row.id ? document.getElementById(row.id) :
       [...$('#recoveries').children].find(item => item.dataset.trashId === row.dataset.trashId);
     const same = next && [...next.querySelectorAll('button, a, summary')].find(item =>
-      !item.hidden && !item.disabled && item.tagName === focused.tagName && item.textContent === focused.textContent);
+      !item.hidden && !item.disabled && item.tagName === focused.tagName &&
+      (item.tagName === 'A' ? item.href === focused.href : item.textContent === focused.textContent));
     const target = same || next;
-    (target?.getClientRects().length ? target : $('#search')).focus({preventScroll: true});
+    if (target?.getClientRects().length) {
+      target.focus({preventScroll: true});
+      if (focusTop !== undefined) {
+        const shift = target.getBoundingClientRect().top - focusTop;
+        if (shift) (compact.matches ? window : $('#threads')).scrollBy(0, shift);
+      }
+    } else $('#search').focus();
   }
   if (initial && location.hash) {
     reader.select(active(), false, true);

@@ -80,6 +80,43 @@ test('choose overlapping marks and collapse the margin while a peer replies', { 
   expect(await painted(page, 'active')).toEqual([]);
 });
 
+test('keep keyboard focus visible across live card reordering without pulling a reader back', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, `Before.\n\n${'Context.\n\n'.repeat(32)}Target.\n\n${'After.\n\n'.repeat(24)}`);
+  const { thread } = cli('comment', file, '--quote', 'Target', '--body', 'Check this');
+  const url = await start();
+  await page.goto(url);
+  const note = card(page, thread.id);
+  const toggle = button(note, 'Collapse thread');
+  await expect(toggle).toBeVisible();
+  await page.keyboard.press('j');
+  await expect(note).toBeFocused();
+  await page.keyboard.press('Tab');
+  // Some platforms skip links in the tab order.
+  if (await note.getByRole('link').evaluate(link => link.matches(':focus'))) await page.keyboard.press('Tab');
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  const position = await page.evaluate(() => scrollY);
+  expect(position).toBeGreaterThan(0);
+
+  const earlier = cli('comment', url, '--quote', 'Before', '--body', 'A long discussion. '.repeat(160)).thread;
+  await expect(card(page, earlier.id)).toBeVisible();
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  expect(await toggle.evaluate(el => el.getBoundingClientRect().top >=
+    document.querySelector('.rail-heading').getBoundingClientRect().bottom)).toBe(true);
+  expect(await page.evaluate(() => scrollY)).toBe(position);
+
+  // A reader can leave focus on the button while scrolling back in the margin.
+  await toggle.hover();
+  await page.mouse.wheel(0, -900);
+  await expect(toggle).not.toBeInViewport();
+  cli('reply', url, thread.id, '--body', 'Peer reply');
+  await expect(note).toContainText('Peer reply');
+  await expect(toggle).toBeFocused();
+  await expect(toggle).not.toBeInViewport();
+});
+
 test.describe('phone-sized touch review', () => {
   test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
 

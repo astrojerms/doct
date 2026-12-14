@@ -177,7 +177,7 @@ func TestLoopbackOnly(t *testing.T) {
 	s := newSite(t)
 	for _, addr := range []string{":0", "0.0.0.0:0", "[::]:0", "192.0.2.1:0", "foreign.test:0"} {
 		ctx, cancel := context.WithCancel(t.Context())
-		err := Serve(ctx, s.path, addr, func(url string) {
+		err := Serve(ctx, s.path, Config{Addr: addr}, func(url string) {
 			t.Errorf("advertised %s for %s", url, addr)
 			cancel()
 		})
@@ -230,7 +230,7 @@ func TestSharedEventsAndReconnect(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	ready := make(chan string)
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, s.path, "127.0.0.1:0", func(url string) { ready <- url }) }()
+	go func() { done <- Serve(ctx, s.path, Config{Addr: "127.0.0.1:0"}, func(url string) { ready <- url }) }()
 	var base string
 	select {
 	case err := <-done:

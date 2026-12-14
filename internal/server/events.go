@@ -72,7 +72,13 @@ func (f *feed) notify(ctx context.Context, final bool) {
 	}
 }
 
-func (s *site) events(w http.ResponseWriter, r *http.Request) {
+func (s *site) events(w http.ResponseWriter, r *http.Request, p *principal) {
+	var expiry <-chan time.Time
+	if p.revoked != nil {
+		timer := time.NewTimer(time.Until(p.expires))
+		defer timer.Stop()
+		expiry = timer.C
+	}
 	ch := s.feed.subscribe(s.path)
 	defer s.feed.unsubscribe(ch)
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -83,6 +89,10 @@ func (s *site) events(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-p.revoked:
+			return
+		case <-expiry:
+			return
 		case _, ok := <-ch:
 			if !ok {
 				return
@@ -90,6 +100,9 @@ func (s *site) events(w http.ResponseWriter, r *http.Request) {
 		case <-heartbeat.C:
 			// A snapshot can see an edit that is reverted between polls.
 			// Invalidate on heartbeats too so clients reconcile without another edit.
+		}
+		if !p.active() {
+			return
 		}
 		ctrl.SetWriteDeadline(time.Now().Add(30 * time.Second))
 		if _, err := io.WriteString(w, "data: changed\n\n"); err != nil || ctrl.Flush() != nil {

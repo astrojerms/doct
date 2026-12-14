@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/astrojerms/doct/internal/markdown"
+	"github.com/astrojerms/doct/internal/markup"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
@@ -29,6 +29,7 @@ type site struct {
 	host     string
 	origin   string
 	instance string
+	access   *access
 	feed     feed
 }
 
@@ -41,10 +42,17 @@ func newHandler(path, host string) *site {
 	}
 }
 
-// Pin the actual listener even for requests without browser metadata (e.g.
-// CLI clients). A name resolving to this address isn't a trusted Host.
+// Pin the configured origin even when browser metadata is absent. No
+// forwarded headers, other names or other ports can establish trust.
 func (s *site) allowed(r *http.Request) bool {
-	if r.Host != s.host && "http://"+r.Host != s.origin {
+	scheme := "http://"
+	if s.access != nil {
+		if r.TLS == nil {
+			return false
+		}
+		scheme = "https://"
+	}
+	if r.Host != s.host && scheme+r.Host != s.origin {
 		return false
 	}
 	if v := r.Header.Values("Origin"); len(v) != 0 && (len(v) != 1 || v[0] != s.origin) {
@@ -69,12 +77,23 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	method := http.MethodGet
-	if r.URL.Path == "/api/threads" {
+	switch r.URL.Path {
+	case "/api/login", "/api/logout":
+		if s.access == nil {
+			fail(w, http.StatusNotFound, "not found")
+			return
+		}
+		fallthrough
+	case "/api/threads":
 		method = http.MethodPost
 	}
 	if r.Method != method {
 		h.Set("Allow", method)
 		fail(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.access != nil && (r.URL.User != nil || r.URL.RawQuery != "") {
+		fail(w, http.StatusBadRequest, "unexpected URL parameters")
 		return
 	}
 	switch r.URL.Path {
@@ -87,45 +106,109 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/style.css":
 		h.Set("Content-Type", "text/css; charset=utf-8")
 		io.WriteString(w, style)
+	case "/api/login":
+		if r.Header.Get("Origin") != s.origin {
+			fail(w, http.StatusForbidden, "expected same-origin login")
+			return
+		}
+		s.login(w, r)
+	case "/api/document", "/api/events", "/api/threads", "/api/logout":
+		s.api(w, r)
+	default:
+		fail(w, http.StatusNotFound, "not found")
+	}
+}
+
+func (s *site) api(w http.ResponseWriter, r *http.Request) {
+	var p *principal
+	if s.access == nil {
+		p = &principal{instance: s.instance}
+	} else {
+		p = s.access.authenticate(r)
+		if p == nil {
+			unauthorized(w)
+			return
+		}
+		if r.Method == http.MethodPost && p.revoked != nil && r.Header.Get("Origin") != s.origin {
+			fail(w, http.StatusForbidden, "expected same-origin request")
+			return
+		}
+	}
+
+	switch r.URL.Path {
+	case "/api/logout":
+		s.logout(w, r, p)
 	case "/api/document":
 		v, err := session.LocalView(s.path)
 		if err != nil {
 			fail(w, http.StatusInternalServerError, "cannot read document or review")
 			return
 		}
-		v.Instance = s.instance
-		v.HTML = markdown.Render([]byte(v.Markdown))
+		v.Instance, v.Actor = p.instance, p.actor
+		v.HTML = markup.Render(v.Path, []byte(v.Markdown))
+		if !p.active() {
+			unauthorized(w)
+			return
+		}
 		writeJSON(w, http.StatusOK, v)
 	case "/api/threads":
-		s.apply(w, r)
+		s.apply(w, r, p)
 	case "/api/events":
-		s.events(w, r)
-	default:
-		fail(w, http.StatusNotFound, "not found")
+		s.events(w, r, p)
 	}
 }
 
 const maxRequest = 1 << 20
 
-func (s *site) apply(w http.ResponseWriter, r *http.Request) {
+func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || kind != "application/json" || len(r.Header.Values("Content-Type")) != 1 ||
 		(params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
 		fail(w, http.StatusUnsupportedMediaType, "expected application/json")
-		return
+		return false
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		fail(w, http.StatusRequestEntityTooLarge, "request exceeds 1 MiB")
+		return false
+	}
+	if err != nil || strictjson.Decode(data, dst, nil) != nil {
+		fail(w, http.StatusBadRequest, "invalid JSON request")
+		return false
+	}
+	return true
+}
+
+func (s *site) apply(w http.ResponseWriter, r *http.Request, p *principal) {
+	if p.actor != nil && p.actor.Role == "reader" {
+		fail(w, http.StatusForbidden, "reader cannot change the review")
 		return
 	}
 	var a session.Action
-	if err != nil || strictjson.Decode(data, &a, nil) != nil {
-		fail(w, http.StatusBadRequest, "invalid JSON action")
+	if !readJSON(w, r, &a) {
 		return
 	}
-	if a.Instance != "" && a.Instance != s.instance {
+	// A browser login may have been revoked while reading the request.
+	if !p.active() {
+		unauthorized(w)
+		return
+	}
+	if p.actor != nil {
+		switch a.Op {
+		case "highlight", "comment", "reply":
+			a.Author = p.actor.Name
+		case "init", "resolve", "reopen", "reattach":
+			if p.actor.Role != "editor" {
+				fail(w, http.StatusForbidden, "operation requires editor access")
+				return
+			}
+		default:
+			fail(w, http.StatusBadRequest, "unknown operation")
+			return
+		}
+	}
+	if (a.Instance != "" || p.actor != nil) && a.Instance != p.instance {
 		fail(w, http.StatusConflict, "session changed: reload the document")
 		return
 	}

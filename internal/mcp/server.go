@@ -66,8 +66,8 @@ func (s *server) bind(path string) error {
 		(err == nil && u.Scheme != "" && filepath.VolumeName(path) == "") {
 		return errors.New("mcp requires one local file path, not a URL")
 	}
-	// Resolve directory links before cleaning '..' components. Keep the leaf
-	// itself: editors and accept may replace that file by rename.
+	// Pin the directory as opened by the OS, not the leaf: editors and
+	// accept may replace the document by rename.
 	dir, file := filepath.Split(path)
 	if file == "" {
 		return errors.New("mcp requires a regular file")
@@ -75,15 +75,24 @@ func (s *server) bind(path string) error {
 	if dir == "" {
 		dir = "."
 	}
+	s.directory, err = os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	// On Unix, Getwd can preserve links in PWD. Resolve those and the
+	// supplied path together: Join or Abs would clean away '..' too early.
+	if filepath.Separator == '/' && !filepath.IsAbs(dir) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		dir = wd + "/" + dir
+	}
 	dir, err = filepath.EvalSymlinks(dir)
 	if err != nil {
 		return err
 	}
 	dir, err = filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	s.directory, err = os.Stat(dir)
 	if err != nil {
 		return err
 	}

@@ -116,15 +116,49 @@ func TestRelativeScopeKeepsSymlinkParentSemantics(t *testing.T) {
 	if err := os.Mkdir(subdir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(subdir, filepath.Join(dir, "link")); err != nil {
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(subdir, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "plan.md"), []byte("wrong file"), 0600); err != nil {
+	// Both files contain the quote, so a misdirected write would also succeed.
+	other := filepath.Join(dir, "plan.md")
+	const decoy = "private aaa"
+	if err := os.WriteFile(other, []byte(decoy), 0600); err != nil {
 		t.Fatal(err)
+	}
+	checkRead := func(path string) {
+		t.Helper()
+		r := conversation(t, path, "", initialize, ready, invoke(1, "read", `{}`))
+		if !bytes.Contains(r[1].content(t, false), []byte(`"markdown":"éaaa\r\n"`)) {
+			t.Errorf("%s read the wrong document: %s", path, r[1].Result)
+		}
 	}
 	t.Chdir(dir)
-	r := conversation(t, "link/../plan.md", "", initialize, ready, invoke(1, "read", `{}`))
-	if !bytes.Contains(r[1].content(t, false), []byte(`"markdown":"éaaa\r\n"`)) {
-		t.Fatalf("read the wrong document: %s", r[1].Result)
+	checkRead("link/../plan.md")
+
+	t.Chdir(link) // Also sets PWD to the logical directory on Unix.
+	const path = "../plan.md"
+	checkRead(path)
+	conversation(t, path, "commenter", initialize, ready,
+		invoke(1, "comment", `{"quote":"aaa","body":"replace"}`))[1].content(t, false)
+	if _, err := os.Stat(other + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("unexpected sidecar at logical parent: %v", err)
+	}
+	file, err := review.Load(actual)
+	if err != nil || len(file.Threads) != 1 {
+		t.Fatalf("missing comment at physical parent: %+v, %v", file, err)
+	}
+	r := conversation(t, path, "commenter", initialize, ready,
+		invoke(1, "suggest", fmt.Sprintf(`{"id":%q,"replacement":"new"}`, file.Threads[0].ID)))
+	var proposal struct{ Suggestion struct{ ID string } }
+	if err := json.Unmarshal(r[1].content(t, false), &proposal); err != nil {
+		t.Fatal(err)
+	}
+	conversation(t, path, "editor", initialize, ready,
+		invoke(1, "accept", fmt.Sprintf(`{"id":%q}`, proposal.Suggestion.ID)))[1].content(t, false)
+	for name, want := range map[string]string{actual: "énew\r\n", other: decoy} {
+		if got, err := os.ReadFile(name); err != nil || string(got) != want {
+			t.Errorf("after acceptance %s = %q, %v; want %q", name, got, err, want)
+		}
 	}
 }

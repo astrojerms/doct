@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"reflect"
 	"time"
 
@@ -14,35 +16,66 @@ import (
 	"github.com/charmbracelet/x/term"
 )
 
-// Run owns the terminal until the user quits. Only the Bubble Tea update loop
-// mutates the model; commands capture the target and the exact submitted intent.
+// Run owns the terminal until the user quits, yielding it to a local editor
+// only between programs. ExecProcess replaces the input reader without closing
+// it; a normal shutdown closes it and restores the terminal before the handoff.
 func Run(target, author string, out io.Writer) error {
 	file, ok := out.(*os.File)
 	if !ok || !term.IsTerminal(file.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
 		return errors.New("tui requires a terminal for input and output")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	m := newModel(ctx, target, author)
-	p := tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen(), withTerminalInput(os.Stdin))
-	m.send = p.Send
-	if _, err := p.Run(); err != nil {
-		return err
+	m := newModel(context.Background(), target, author)
+	for {
+		ctx, cancel := context.WithCancel(context.Background())
+		p := tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen(), withTerminalInput(os.Stdin))
+		m.ctx, m.send = ctx, p.Send
+		_, err := p.Run()
+		cancel() // Stop this program's watcher, including on an editor handoff.
+		if err != nil {
+			return err
+		}
+		if m.fatal != nil || m.editor == nil {
+			return m.fatal
+		}
+		m.runEditor(out)
 	}
-	return m.fatal
 }
 
-type model struct {
+func (m *model) runEditor(out io.Writer) {
+	cmd := m.editor
+	// Keep the review, not the old program's pending reads or callbacks.
+	// Init will subscribe again and request a fresh snapshot even on failure.
+	m.programState = programState{syncing: true}
+
+	// Ctrl+C in cooked mode goes to the whole foreground process group.
+	// Let the editor handle it without terminating the review as well.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, os.Stderr
+	m.notice = "Editor closed"
+	if err := cmd.Run(); err != nil {
+		m.notice = "Editor failed: " + err.Error()
+	}
+}
+
+type programState struct {
 	ctx                                context.Context
 	send                               func(tea.Msg)
-	target, author                     string
-	remote                             bool
-	view                               session.View
+	editor                             *exec.Cmd
 	fatal, refreshErr                  error
 	streaming, loading, dirty, syncing bool
 	obsolete                           bool
-	task, savedID, savedOp             string
-	notice, noticeHint                 string
+	task                               string
+}
+
+type model struct {
+	programState
+	target, author     string
+	remote             bool
+	view               session.View
+	savedID, savedOp   string
+	notice, noticeHint string
 
 	geometry
 	rows               Rows
@@ -59,8 +92,9 @@ type model struct {
 }
 
 func newModel(ctx context.Context, target, author string) *model {
-	return &model{ctx: ctx, target: target, author: author, remote: session.Remote(target),
-		geometry: panes(80, 24), syncing: true, kept: make(map[string]string)}
+	return &model{programState: programState{ctx: ctx, syncing: true},
+		target: target, author: author, remote: session.Remote(target),
+		geometry: panes(80, 24), kept: make(map[string]string)}
 }
 
 type connectionMsg struct{ online bool }
@@ -74,7 +108,6 @@ type appliedMsg struct {
 	result session.Result
 	err    error
 }
-type editorMsg struct{ err error }
 
 func (m *model) Init() tea.Cmd {
 	ctx, target, send := m.ctx, m.target, m.send
@@ -140,12 +173,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.task = ""
 		return m, m.refresh()
-	case editorMsg:
-		m.task, m.notice = "", "Editor closed"
-		if msg.err != nil {
-			m.notice = "Editor failed: " + msg.err.Error()
-		}
-		return m, m.refresh()
 	}
 	return m, nil
 }
@@ -161,7 +188,7 @@ func (m *model) retry(err error) tea.Cmd {
 }
 
 // Treat notifications as invalidations, not as individual changes. Serialize
-// reads, coalescing notifications during a request or an interactive editor.
+// reads, coalescing notifications during a request.
 func (m *model) refresh() tea.Cmd {
 	if !m.streaming {
 		return nil

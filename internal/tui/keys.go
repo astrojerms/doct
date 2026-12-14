@@ -20,6 +20,7 @@ type draft struct {
 
 func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 	if k.Type == tea.KeyCtrlC {
+		m.editor = nil
 		return tea.Quit
 	}
 	if k.Alt || m.task != "" {
@@ -252,12 +253,8 @@ func (m *model) edit() tea.Cmd {
 		m.notice = "Editor failed: " + err.Error()
 		return nil
 	}
-	m.task, m.syncing, m.obsolete = "editor", true, m.loading
-	// Give the editor the real terminal, not the review's input decoder.
-	cmd.Stdin = os.Stdin
-	// ExecProcess releases raw mode and the alternate screen, including on a
-	// failed exec, then restores them and rechecks the terminal size.
-	return tea.ExecProcess(cmd, func(err error) tea.Msg { return editorMsg{err} })
+	m.task, m.editor = "editor", cmd
+	return tea.Quit
 }
 
 func editorCommand(editor, target string, line int) (*exec.Cmd, error) {

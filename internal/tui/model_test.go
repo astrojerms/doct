@@ -95,6 +95,33 @@ func TestSelectionAndThreadLifecycle(t *testing.T) {
 	}
 }
 
+func TestEditorFailureDuringRefresh(t *testing.T) {
+	t.Setenv("EDITOR", filepath.Join(t.TempDir(), "missing-editor"))
+	m := localModel(t, "Top\n\nBefore")
+	deliver(t, m, runes("tG0v"))
+	// The pending read belongs to the outgoing program. Its result will
+	// never arrive, even if another client changes the file in the meantime.
+	m.Update(connectionMsg{true})
+	deliver(t, m, runes("e"))
+	m.runEditor(os.Stdout)
+	m.ctx = t.Context()
+	if !strings.Contains(m.View(), "Editor failed:") {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, runes("H")) // No writes until the new subscription catches up.
+	if err := os.WriteFile(m.target, []byte("Top\n\nAfter"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, connectionMsg{true})
+	if v := m.View(); !strings.Contains(v, "Selection stale") || m.current() != nil {
+		t.Fatalf("did not reconcile the outstanding snapshot:\n%s", v)
+	}
+	deliver(t, m, runes("vH"))
+	if th := m.current(); !m.raw || th == nil || th.Anchor.Start != 5 || th.Anchor.Quote != "A" {
+		t.Fatalf("lost the source cursor or could not write after restart:\n%s", m.View())
+	}
+}
+
 func TestDraftRequiresFreshSelectionAfterEdit(t *testing.T) {
 	for _, notify := range []bool{false, true} {
 		t.Run(fmt.Sprintf("notified=%t", notify), func(t *testing.T) {

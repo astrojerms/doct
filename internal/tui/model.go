@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"reflect"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/astrojerms/doct/internal/preferences"
@@ -45,6 +46,12 @@ func Run(target, author string, out io.Writer) error {
 	}
 
 	m := newModel(context.Background(), target, author)
+	m.reader, err = preferences.Load()
+	if err != nil {
+		m.cancel()
+		return err
+	}
+	m.persist = true
 	for {
 		p := tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen(), withTerminalInput(os.Stdin))
 		m.send = p.Send
@@ -126,6 +133,10 @@ type model struct {
 	savedID, savedOp    string
 	notice, noticeHint  string
 
+	reader  preferences.Reader
+	persist bool
+	continuity
+	find findState
 	geometry
 	rows               Rows
 	cursor             point
@@ -137,7 +148,6 @@ type model struct {
 	active, threadTop  int
 	discussion         []string
 	draft              *draft
-	kept               map[string]string
 	panel              *discussionPanel
 	edits              []savedEdit
 }
@@ -145,7 +155,7 @@ type model struct {
 func newModel(ctx context.Context, target, author string) *model {
 	return &model{programState: newProgramState(ctx),
 		target: target, author: author, fixedAuthor: author != "", remote: session.Remote(target),
-		geometry: panes(80, 24), kept: make(map[string]string)}
+		geometry: panes(80, 24)}
 }
 
 type connectionMsg struct{ online bool }
@@ -193,7 +203,9 @@ func (m *model) quit() tea.Cmd {
 
 func (m *model) fail(err error) tea.Cmd {
 	m.fatal = err
-	m.draft, m.panel, m.edits, m.kept = nil, nil, nil, nil
+	m.draft, m.panel, m.edits = nil, nil, nil
+	m.continuity, m.find = continuity{}, findState{}
+	m.view, m.rows, m.discussion, m.mark = session.View{}, nil, nil, nil
 	return m.quit()
 }
 
@@ -228,7 +240,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if errors.Is(msg.err, session.ErrAccess) {
 			return m, m.fail(msg.err)
 		}
-		if msg.err == nil && m.view.Revision != "" && !reflect.DeepEqual(m.view.Actor, msg.view.Actor) {
+		if msg.err == nil && m.view.Revision != "" && (!reflect.DeepEqual(m.view.Actor, msg.view.Actor) ||
+			m.view.Actor != nil && m.view.Instance != msg.view.Instance) {
 			return m, m.fail(errors.New("session identity or role changed; reconnect to continue"))
 		}
 		obsolete := m.obsolete
@@ -254,6 +267,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.dirty {
 			return m, m.refresh()
 		}
+		m.finishRecovery()
 	case appliedMsg:
 		if errors.Is(msg.err, session.ErrAccess) {
 			return m, m.fail(msg.err)
@@ -268,6 +282,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice = "Check review before retry: " + msg.err.Error()
 		} else {
 			m.savedOp = m.task
+			if d := m.draft; d != nil {
+				m.discard(d.store, d.record.Key)
+			}
 			if msg.result.Thread != nil {
 				m.savedID = msg.result.Thread.ID
 			}
@@ -314,9 +331,33 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		// The footer already reflects the live connection and refresh state.
 		return nil
 	}
+	if d := m.draft; d != nil && (a.Op == "comment" || a.Op == "reply") {
+		if m.fileChanged() {
+			m.invalidate()
+			return m.refresh()
+		}
+		// An interrupted submit is uncertain even if we never get an
+		// appliedMsg. Do not make the copy on disk immediately resendable.
+		m.checkpoint(d, true)
+	}
 	m.task, m.syncing, m.obsolete = a.Op, true, m.loading
-	ctx, target := m.ctx, m.target
+	ctx, target, actor := m.ctx, m.target, m.view.Actor
 	return func() tea.Msg {
+		if a.ExpectedDocumentID != nil {
+			// Recheck the current session before posting, without refreshing
+			// the guards sent to the writer. It checks them again under lock.
+			v, err := session.Read(ctx, target)
+			if err != nil {
+				return appliedMsg{err: err}
+			}
+			if !reflect.DeepEqual(actor, v.Actor) || actor != nil && v.Instance != a.Instance {
+				return appliedMsg{err: session.ErrAccess}
+			}
+			if v.Instance != a.Instance || v.DocumentID != *a.ExpectedDocumentID || v.Revision != a.Revision ||
+				a.Op == "reply" && replyIndex(v, a.ID) < 0 {
+				return appliedMsg{err: session.ErrStale}
+			}
+		}
 		result, err := session.Apply(ctx, target, a)
 		return appliedMsg{result, err}
 	}
@@ -342,28 +383,54 @@ func (m *model) install(v session.View) {
 		m.author = "" // Authenticated actions never carry a local display name.
 		m.helpTop = 0 // The available commands depend on the authenticated role.
 	}
-	if m.savedOp == "" && reflect.DeepEqual(old, v) {
+	replaced := m.fileChanged()
+	if m.savedOp == "" && !replaced && reflect.DeepEqual(old, v) {
 		return // An idle heartbeat need not rebuild projections or discussion rows.
 	}
 	changed := old.Revision != v.Revision || old.Markdown != v.Markdown
-	switched := old.Instance != v.Instance || old.DocumentID != "" && old.DocumentID != v.DocumentID
+	switched := replaced || old.Instance != v.Instance || old.DocumentID != "" && old.DocumentID != v.DocumentID
+	initialized := old.DocumentID == "" && v.DocumentID != "" && old.Revision != ""
 	if changed || switched {
 		m.invalidate()
+	} else if d := m.draft; initialized && d != nil && d.Op == "comment" {
+		// An ordinary live selection can survive first initialization.
+		// Neither a restored draft nor the on-disk copy changes scope.
+		if d.restored || d.unconfirmed {
+			d.markStale()
+		} else {
+			id := v.DocumentID
+			d.ExpectedDocumentID = &id
+		}
 	}
 	id, messages := "", 0
-	if t := m.current(); t != nil && !switched {
+	if t := m.current(); t != nil && (!switched || old.DocumentID != v.DocumentID) {
 		id, messages = t.ID, len(t.Messages)
 	}
 	if m.savedID != "" && !switched {
 		id = m.savedID
 	}
-	m.view, m.active = v, 0
-	for i := range v.Threads {
-		if v.Threads[i].ID == id {
-			m.active = i
-			break
+	m.view = v
+	if switched || initialized || old.Revision == "" {
+		if switched && m.draft != nil {
+			// Retain live editor text for inspection, but do not write text
+			// typed on a replacement instance to the previous profile.
+			m.draft.store = nil
+			if replaced {
+				m.draft.ExpectedDocumentID = nil
+			}
 		}
+		if m.picker != nil {
+			m.notice = "Review changed · B drafts"
+		}
+		m.bindProfile()
+		m.edits = nil
+		if m.panel != nil && m.panel.recovery {
+			m.panel = nil
+		}
+	} else if m.picker != nil && !m.picker.checking && slices.ContainsFunc(m.saved, func(d preferences.Draft) bool { return !m.eligible(d) }) {
+		m.picker, m.notice = nil, "Draft stale · B drafts"
 	}
+	m.refreshFind(id, switched, changed)
 	if changed || len(m.rows) == 0 {
 		m.reflow()
 	} else {
@@ -377,7 +444,7 @@ func (m *model) install(v session.View) {
 	m.refreshManagement(switched)
 	if d := m.draft; d != nil && d.Op == "reply" {
 		if t == nil || t.ID != d.ID || t.Status != "open" {
-			d.stale = true
+			d.markStale()
 		} else if !d.stale && len(t.Messages) > messages {
 			// Reveal new replies even when the metadata alone filled the pane.
 			// Updates to other threads must not interrupt reading older messages.

@@ -277,7 +277,7 @@ func (d *draft) markStale() {
 		// Subsequent typing must not turn a withdrawn prefill into a draft.
 		d.Body, d.prefix = "", 0
 	}
-	d.stale = true
+	d.stale, d.confirming = true, false
 }
 
 func (m *model) keepEdit(d *draft) {
@@ -329,6 +329,18 @@ func (m *model) saveAuthor(name string) {
 	if m.fixedAuthor {
 		m.notice += " · --author or DOCT_AUTHOR still overrides the default"
 	} else {
+		old := m.author
 		m.useDefault(name)
+		if old != m.author {
+			id := ""
+			if t := m.current(); t != nil {
+				id = t.ID
+			}
+			m.bindProfile()
+			m.find, m.edits = findState{}, nil
+			m.refreshFind(id, false, false)
+			m.project()
+			m.wrapDiscussion()
+		}
 	}
 }

@@ -126,7 +126,10 @@ func (rows Rows) addLine(width int, text string, runs []layoutRun, origin int) R
 		}
 		// Terminal width is independent of cursor boundaries: uniseg can
 		// count multiple glyphs for one Indic conjunct (UAX #29 GB9c).
-		size := uniseg.StringWidth(cluster)
+		size := 0
+		if cluster != "\t" && Safe(cluster) == cluster {
+			size = uniseg.StringWidth(cluster)
+		}
 		cell := Cell{Text: cluster, Width: size, Style: runs[0].style, Start: -1, End: -1}
 		// Segment after joining the runs: even hidden syntax can land inside
 		// a displayed grapheme. Never assign part of it to a cursor stop.
@@ -134,7 +137,7 @@ func (rows Rows) addLine(width int, text string, runs []layoutRun, origin int) R
 			cell.Start = runs[0].source + at - runs[0].at
 			cell.End = cell.Start + len(cluster)
 		}
-		if cluster != "\t" && (size == 0 || size > width || Safe(cluster) != cluster) {
+		if cluster != "\t" && (size == 0 || size > width) {
 			cell.Text, cell.Width, cell.Start, cell.End = "\ufffd", 1, -1, -1
 		}
 		if column == width || column+cell.Width > width {

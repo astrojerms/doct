@@ -2,9 +2,12 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/markdown"
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/rivo/uniseg"
 )
@@ -62,11 +65,42 @@ func wrap(dst []string, text string, width int) []string {
 	return dst
 }
 
+// The tokenizer sees only locally rendered, passive HTML. The layout checks
+// each grapheme for controls and wraps it before we emit trusted ANSI styles.
+func formatMessage(dst []string, prefix string, msg *review.Message, width int) []string {
+	if msg.Deleted {
+		return wrap(dst, prefix+"[deleted]", width)
+	}
+	rows := layoutHTML(markdown.Comment([]byte(msg.Body)), width, Safe(prefix))
+	for _, row := range rows {
+		var b strings.Builder
+		style := ""
+		for _, cell := range row.Cells {
+			if next := textStyle[cell.Style]; style != next {
+				if style != "" {
+					b.WriteString(reset)
+				}
+				b.WriteString(next)
+				style = next
+			}
+			b.WriteString(cell.Text)
+		}
+		if style != "" {
+			b.WriteString(reset)
+		}
+		dst = append(dst, b.String())
+	}
+	return dst
+}
+
 func (m *model) wrapDiscussion() {
 	t := m.current()
 	m.discussion = nil
 	add := func(s string) { m.discussion = wrap(m.discussion, s, m.threadWidth) }
-	if t == nil {
+	focusMatch := m.draft == nil && m.find.message != "" && m.threadTop == m.find.messageTop
+	if t == nil && len(m.view.Threads) > 0 {
+		add("No matches · [ ] choose · C clear")
+	} else if t == nil {
 		add("No threads yet")
 		if !m.readOnly() {
 			add("Select with v, then c or H.")
@@ -80,6 +114,9 @@ func (m *model) wrapDiscussion() {
 		}
 		add("#" + t.ID)
 		add("by " + Safe(t.Author))
+		if t.Assignee != "" {
+			add("Assigned to " + Safe(t.Assignee))
+		}
 		add("“" + t.Anchor.Quote + "”")
 		if t.OriginalQuote != t.Anchor.Quote {
 			add("Original: “" + t.OriginalQuote + "”")
@@ -89,11 +126,17 @@ func (m *model) wrapDiscussion() {
 			if d := m.draft; d != nil && d.Op == "edit" && msg.ID == d.ID {
 				m.threadTop = len(m.discussion)
 			}
-			add(Safe(msg.Author) + ": " + messageText(msg))
+			if msg.ID == m.find.message {
+				m.find.messageTop = len(m.discussion)
+			}
+			m.discussion = formatMessage(m.discussion, msg.Author+": ", msg, m.threadWidth)
 			if msg.EditedAt != nil {
 				add(editMarker(msg))
 			}
 		}
+	}
+	if focusMatch {
+		m.threadTop = m.find.messageTop
 	}
 	m.threadTop = min(m.threadTop, m.lastThreadPage())
 }
@@ -115,6 +158,9 @@ func (m *model) banner() string {
 		state = "refreshing"
 	}
 	label := "doct · " + state + " · " + mode
+	if m.memoryOnly {
+		label = "Memory only · " + label
+	}
 	if actor := m.view.Actor; actor != nil {
 		label += " · as " + Safe(actor.Name) + " (" + Safe(actor.Role) + ") · " + Safe(m.view.Path)
 	} else if !m.remote || m.view.Revision != "" {
@@ -124,6 +170,15 @@ func (m *model) banner() string {
 }
 
 func (m *model) footer() (string, string) {
+	if m.picker != nil {
+		if m.picker.checking {
+			if m.refreshErr != nil {
+				return "Refresh failed · Esc back", Safe(m.refreshErr.Error())
+			}
+			return "Checking drafts…", "Esc back"
+		}
+		return "r restore · d discard · Esc back", "n/p next/previous · j/k scroll"
+	}
 	if m.panel != nil {
 		return m.panelFooter()
 	}
@@ -148,6 +203,15 @@ func (m *model) footer() (string, string) {
 	}
 	if m.mark != nil {
 		hint = "Selection · c comment · H highlight · Esc cancel"
+	}
+	if m.mark == nil && m.draft == nil {
+		hint = ": commands · / search · " + hint
+		if status == "" {
+			status = m.findSummary()
+		}
+		if slices.ContainsFunc(m.saved, m.eligible) {
+			hint = "B drafts · " + hint
+		}
 	}
 	if m.noticeHint != "" {
 		hint = m.noticeHint
@@ -180,7 +244,9 @@ func (m *model) footer() (string, string) {
 				body = body[d.prefix:] // Do not display a superseded or withdrawn prefill.
 			}
 		}
-		if d.unconfirmed {
+		if d.confirming {
+			status = "y send · Esc back"
+		} else if d.unconfirmed {
 			status = "Unconfirmed · Esc keep · " + m.notice
 			if d.stale {
 				label = "Draft stale: "
@@ -237,6 +303,7 @@ func (m *model) helpLines() []string {
 	add("[ ]                 previous / next thread and passage")
 	add("Tab                 switch panes; j/k or g/G scroll the discussion")
 	add("m                   messages: n/p next/previous · L copy link")
+	m.findHelp(add)
 	if m.view.Actor == nil {
 		add("A                   save display author · empty Enter clears")
 	}
@@ -258,7 +325,11 @@ func (m *model) helpLines() []string {
 		add("R                   read saved edits · m then E on same message to retry")
 		add("Enter / Backspace   send / delete last character")
 		add("While composing     ↑/↓ or Home/End scroll discussion; Tab switches panes")
-		add("Esc                 cancel; keep stale or unconfirmed text for next c or r")
+		add("Esc                 cancel; keep stale or unconfirmed text for reselection")
+		if m.view.Actor == nil {
+			add("B                   saved drafts: r restore · d discard · Esc back")
+			add("Ctrl+C              quit and keep unfinished comments and replies")
+		}
 	}
 	if !m.remote {
 		add("e                   open local $EDITOR at passage")
@@ -271,9 +342,35 @@ func (m *model) View() string {
 	if m.fatal != nil {
 		return "" // Do not render cached session content after access loss.
 	}
+	view := m.screen()
+	switch m.reader.Theme {
+	case "light":
+		return lightBase + lightTheme.Replace(view) + reset
+	case "dark":
+		return darkBase + darkTheme.Replace(view) + reset
+	}
+	return view
+}
+
+// System uses the terminal's own palette. Explicit themes restore their
+// background after every styled span, including on modal screens.
+func theme(base string) *strings.Replacer {
+	return strings.NewReplacer(reset, reset+base, "\n", reset+"\n"+base)
+}
+
+const lightBase, darkBase = "\x1b[30;107m", "\x1b[97;40m"
+
+var lightTheme, darkTheme = theme(lightBase), theme(darkBase)
+
+func (m *model) screen() string {
+	if m.find.dialog != nil {
+		return m.findView()
+	}
 	lines := make([]string, 0, m.height)
 	lines = append(lines, m.banner())
-	if p := m.panel; p != nil && !p.stale {
+	if m.picker != nil {
+		lines = append(lines, m.pickerView()...)
+	} else if p := m.panel; p != nil && !p.stale {
 		lines = append(lines, title+line(p.title, m.width)+reset)
 		lines = append(lines, p.lines[p.top:min(len(p.lines), p.top+max(0, m.height-4))]...)
 	} else if m.savedOp != "" {
@@ -329,8 +426,11 @@ func (m *model) threadLine(i int) string {
 		if m.threads {
 			label += " focus"
 		}
-		if n := len(m.view.Threads); n > 0 {
-			label += fmt.Sprintf(" %d/%d", m.active+1, n)
+		if t := m.current(); t != nil {
+			label += fmt.Sprintf(" %d/%d", m.active+1, len(m.view.Threads))
+			if m.unread(t) {
+				label += " · unread"
+			}
 		}
 		if m.lastThreadPage() > 0 {
 			label += fmt.Sprintf(" · %d/%d", m.threadTop+1, m.lastThreadPage()+1)
@@ -402,8 +502,7 @@ func (m *model) style(p point, ch Cell) string {
 	spans := m.highlights.merged
 	if ch.Start >= 0 && len(spans) > 0 {
 		t := m.current()
-		l := t.Location
-		if !t.Unhighlighted && m.highlights.targets[m.active].row >= 0 && ch.Start >= *l.Start && ch.End <= *l.End {
+		if t != nil && !t.Unhighlighted && m.highlights.targets[m.active].row >= 0 && ch.Start >= *t.Location.Start && ch.End <= *t.Location.End {
 			return activeStyle
 		}
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > ch.Start })

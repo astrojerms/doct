@@ -12,11 +12,18 @@ import (
 // Consume only the local renderer's inert HTML, never markup supplied by a
 // session. Its data-start spans are the sole authority for source positions.
 func renderedRows(source string, width int) Rows {
-	z := html.NewTokenizer(strings.NewReader(markdown.Render([]byte(source))))
-	p := pageLayout{width: width, styles: []string{"plain"}, start: -1}
+	return layoutHTML(markdown.Render([]byte(source)), width, "")
+}
+
+func layoutHTML(fragment string, width int, prefix string) Rows {
+	z := html.NewTokenizer(strings.NewReader(fragment))
+	p := pageLayout{width: width, styles: []string{"plain"}, start: -1, author: prefix}
 	for {
 		switch z.Next() {
 		case html.ErrorToken: // end of the in-memory fragment
+			if p.author != "" {
+				p.prefix() // Keep attribution even if the body rendered empty.
+			}
 			p.flush()
 			return p.rows
 		case html.StartTagToken, html.SelfClosingTagToken:
@@ -39,6 +46,7 @@ type pageLayout struct {
 	quotes int
 	lists  []int // next ordinal, -1 for an unordered list
 	bullet string
+	author string
 	pre    bool
 	inRow  bool
 	gaps   int // separators waiting for another nonempty table cell
@@ -138,6 +146,11 @@ func (p *pageLayout) text(text string) {
 }
 
 func (p *pageLayout) prefix() {
+	if p.author != "" {
+		p.line.WriteString(p.author)
+		p.author = ""
+		p.runs = append(p.runs, layoutRun{source: -1, style: "plain"})
+	}
 	if p.quotes == 0 && len(p.lists) == 0 {
 		return
 	}
@@ -156,12 +169,13 @@ func (p *pageLayout) prefix() {
 	}
 	quotes := min(p.quotes, budget/2)
 	indent := min(depth, budget/2-quotes)
+	start := p.line.Len()
 	p.line.WriteString(strings.Repeat("│ ", quotes))
 	p.line.WriteString(strings.Repeat("  ", indent))
 	p.line.WriteString(p.bullet)
 	p.bullet = ""
-	if p.line.Len() != 0 {
-		p.runs = append(p.runs, layoutRun{source: -1, style: "marker"})
+	if p.line.Len() != start {
+		p.runs = append(p.runs, layoutRun{at: start, source: -1, style: "marker"})
 	}
 }
 

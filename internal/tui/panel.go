@@ -71,17 +71,10 @@ func (m *model) drawPanel() {
 		}
 		if !p.trash {
 			add("")
-			add(messageText(&m.current().Messages[p.index]))
+			p.lines = formatMessage(p.lines, "", &m.current().Messages[p.index], m.width)
 		}
 	}
 	p.top = min(p.top, m.lastPanelPage())
-}
-
-func messageText(msg *review.Message) string {
-	if msg.Deleted {
-		return "[deleted]"
-	}
-	return msg.Body
 }
 
 func editMarker(msg *review.Message) string {

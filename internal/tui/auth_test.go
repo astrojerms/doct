@@ -59,7 +59,7 @@ func TestTerminalRoleControls(t *testing.T) {
 }
 
 func TestTerminalEndsSessionOnAccessLoss(t *testing.T) {
-	for _, cause := range []string{"renamed", "demoted", "anonymous", "revoked stream", "revoked snapshot", "revoked write"} {
+	for _, cause := range []string{"replacement login", "renamed", "demoted", "anonymous", "revoked stream", "revoked snapshot", "revoked write"} {
 		t.Run(cause, func(t *testing.T) {
 			m := actorModel(t, "editor")
 			deliver(t, m, runes("vcPrivate draft"))
@@ -75,8 +75,9 @@ func TestTerminalEndsSessionOnAccessLoss(t *testing.T) {
 				msg = appliedMsg{err: session.ErrAccess}
 			default:
 				v := m.view
-				v.Instance = "replacement"
 				switch cause {
+				case "replacement login":
+					v.Instance = "replacement"
 				case "renamed":
 					v.Actor = &session.Actor{Name: "Bob", Role: "editor"}
 				case "demoted":

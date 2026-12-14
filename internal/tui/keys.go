@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/clipperhouse/uax29/v2/graphemes"
@@ -17,7 +18,10 @@ import (
 
 type draft struct {
 	session.Action
-	stale, unconfirmed bool
+	stale, unconfirmed   bool
+	restored, confirming bool
+	store                *preferences.Terminal
+	record               preferences.Draft
 	editTarget
 	prefix   int // Bytes inherited from the current message, not typed text.
 	original [sha256.Size]byte
@@ -30,12 +34,30 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 	if k.Alt || m.task != "" {
 		return nil
 	}
+	if m.picker != nil {
+		return m.pickerKey(k)
+	}
+	if d := m.draft; d != nil && d.confirming {
+		switch {
+		case k.Type == tea.KeyEsc:
+			d.confirming = false
+		case !k.Paste && k.String() == "y" && !d.stale && !m.syncing:
+			d.confirming = false
+			return m.submit(d.Action)
+		}
+		return nil
+	}
 	if k.Type == tea.KeyRunes {
 		// One terminal read can contain a whole sequence of commands followed
 		// by the start of a message. Pasted text is never a command sequence.
 		for i, r := range k.Runes {
 			if m.draft != nil {
 				m.draft.Body += string(k.Runes[i:])
+				m.checkpoint(m.draft, false)
+				return nil
+			}
+			if m.findTyping() {
+				m.findText(string(k.Runes[i:]))
 				return nil
 			}
 			if k.Paste {
@@ -45,7 +67,7 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 				return cmd
 			}
 			// Never confirm in the same input burst that opened a warning.
-			if m.panel != nil && m.panel.pending.Op != "" {
+			if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" {
 				return nil
 			}
 		}
@@ -69,8 +91,10 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 	switch k.Type {
 	case tea.KeyTab:
 		m.threads = !m.threads // Keep the selection and draft target intact.
+		return nil
 	case tea.KeyUp, tea.KeyDown, tea.KeyHome, tea.KeyEnd:
 		m.scrollDraft(k.String())
+		return nil
 	case tea.KeyEsc:
 		m.notice = "Cancelled"
 		if d.Op == "edit" {
@@ -85,18 +109,32 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 			m.notice = "[ ] check · G latest · Check review before retry"
 		}
 		if (d.stale || d.unconfirmed) && d.Body != "" {
-			m.kept[d.Op] = d.Body
+			// Only an explicit reselection within the same review can reuse
+			// the live editor text. Never put it on an adjacent reply.
+			if d.ExpectedDocumentID == nil || *d.ExpectedDocumentID != m.view.DocumentID &&
+				!(*d.ExpectedDocumentID == "" && d.Instance == m.view.Instance && d.Op == "comment") {
+				m.notice = "Review changed · cannot reuse draft"
+				m.mark, m.draft = nil, nil
+				return nil
+			}
+			if m.kept == nil {
+				m.kept = make(map[string]*draft)
+			}
+			m.kept[d.ID] = d
 			kept := "Draft kept · v then c to select again"
 			if d.Op == "reply" {
-				kept = "Draft kept · r on chosen thread"
+				kept = "Draft kept · r on same thread"
 			}
 			if d.unconfirmed {
 				m.noticeHint = kept
 			} else {
 				m.notice = kept
 			}
+		} else {
+			m.discard(d.store, d.record.Key)
 		}
 		m.mark, m.draft = nil, nil
+		return nil
 	case tea.KeyEnter, tea.KeyCtrlJ:
 		if d.stale || d.unconfirmed {
 			return nil
@@ -107,6 +145,10 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		}
 		if strings.TrimSpace(d.Body) == "" {
 			m.notice = "Message cannot be blank"
+			return nil
+		}
+		if m.reader.Confirm && (d.Op == "comment" || d.Op == "reply") {
+			d.confirming = true
 			return nil
 		}
 		return m.submit(d.Action)
@@ -121,7 +163,10 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		}
 		d.Body = d.Body[:last]
 		d.prefix = min(d.prefix, last)
+	default:
+		return nil
 	}
+	m.checkpoint(d, false)
 	return nil
 }
 
@@ -303,9 +348,17 @@ func (m *model) action(op string) session.Action {
 }
 
 func (m *model) beginDraft(a session.Action) {
-	a.Body = m.kept[a.Op]
-	delete(m.kept, a.Op)
-	m.draft = &draft{Action: a}
+	document := m.view.DocumentID
+	a.ExpectedDocumentID = &document
+	m.draft = &draft{Action: a, store: m.store}
+	if old := m.kept[a.ID]; old != nil {
+		delete(m.kept, a.ID)
+		m.draft.Body = old.Body
+		if old.store == m.store {
+			m.draft.record = old.record
+		}
+		m.checkpoint(m.draft, false)
+	}
 	if m.single && a.Op == "reply" {
 		m.threads = true
 	}

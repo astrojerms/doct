@@ -1,0 +1,211 @@
+package tui
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/astrojerms/doct/internal/session"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func privateHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
+		t.Setenv(key, home)
+	}
+	return home
+}
+
+func profileModel(t *testing.T, target, author string) *model {
+	t.Helper()
+	m := newModel(t.Context(), target, author)
+	m.persist = true
+	deliver(t, m, connectionMsg{true})
+	return m
+}
+
+func TestDraftRecoveryChecksAgainAfterPreview(t *testing.T) {
+	privateHome(t)
+	m := localModel(t, "é go *go*")
+	m = profileModel(t, m.target, "Ada")
+	deliver(t, m, runes("$vhcSecond go"))
+	// A fresh process can see the checkpoint even after abrupt exit.
+	m = profileModel(t, m.target, "Ada")
+	deliver(t, m, runes("B"))
+	if v := m.View(); !strings.Contains(v, "byte 7") || !strings.Contains(v, "Second go") {
+		t.Fatal(v)
+	}
+	if err := os.WriteFile(m.target, []byte("é go *go* and more"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, runes("r")) // No watcher event before the explicit choice.
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.draft != nil || strings.Contains(m.View(), "Second go") {
+		t.Fatalf("stale preview turned into a new selection:\n%s", m.View())
+	}
+	if _, err := os.Stat(m.target + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("recovery created or changed a review: %v", err)
+	}
+}
+
+func TestRestoreDoesNotInheritFirstReviewID(t *testing.T) {
+	privateHome(t)
+	m := localModel(t, "go *go*")
+	m = profileModel(t, m.target, "Ada")
+	deliver(t, m, runes("$vhcSecond"))
+	active := profileModel(t, m.target, "Ada")
+	deliver(t, active, runes("B"))
+	deliver(t, active, runes("r"))
+	if d := active.draft; d == nil || d.Start == nil || *d.Start != 4 || d.ExpectedDocumentID == nil || *d.ExpectedDocumentID != "" {
+		t.Fatalf("wrong original target: %+v", d)
+	}
+	if _, err := session.LocalApply(m.target, session.Action{Op: "init"}); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, active, connectionMsg{true})
+	deliver(t, active, tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(active.View(), "Draft stale") || len(active.view.Threads) != 0 {
+		t.Fatal(active.View())
+	}
+	// A still-live, never-restored selection has seen the first writer's
+	// identity and can post against that exact ID. Its cache cannot migrate.
+	deliver(t, m, connectionMsg{true})
+	if d := m.draft; d.stale || *d.ExpectedDocumentID != m.view.DocumentID {
+		t.Fatal("live selection did not adopt the displayed review guard")
+	}
+	other := profileModel(t, m.target, "Ada")
+	deliver(t, other, runes("B"))
+	if !strings.Contains(other.View(), "No saved drafts") {
+		t.Fatal(other.View())
+	}
+}
+
+func TestReplyRecoveryKeepsUnrelatedDraftAndRequiresSeparateSend(t *testing.T) {
+	privateHome(t)
+	original := discussion(t, "opening")
+	id := original.current().ID
+	for _, keys := range []string{"rFirst answer", "rAnother answer"} {
+		m := profileModel(t, original.target, "Ada")
+		deliver(t, m, runes(keys))
+	}
+	m := profileModel(t, original.target, "Ada")
+	m.reader.Confirm = true
+	deliver(t, m, runes("B"))
+	deliver(t, m, runes("r"))
+	if m.draft == nil || m.draft.ID != id || len(m.current().Messages) != 1 {
+		t.Fatal(m.View())
+	}
+	body := m.draft.Body
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	deliver(t, m, enter)
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("y")})
+	if !strings.Contains(m.View(), "y send") || len(m.current().Messages) != 1 {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, runes("y"))
+	m = profileModel(t, original.target, "Ada")
+	deliver(t, m, runes("B"))
+	if got := m.current().Messages; len(got) != 2 || got[1].Body != body || len(m.saved) != 1 || m.saved[0].Body == body {
+		t.Fatalf("posted the wrong reply or discarded unrelated work: %s", m.View())
+	}
+	deliver(t, m, runes("d"))
+	m = profileModel(t, original.target, "Ada")
+	deliver(t, m, runes("B"))
+	if !strings.Contains(m.View(), "No saved drafts") || len(m.current().Messages) != 2 {
+		t.Fatal(m.View())
+	}
+}
+
+func TestUncertainSubmissionSurvivesInterruptWithoutReplay(t *testing.T) {
+	privateHome(t)
+	m := discussion(t, "First")
+	m = profileModel(t, m.target, "Ada")
+	deliver(t, m, runes("rOnly once"))
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	_, post := m.Update(enter)
+	if msg := post().(appliedMsg); msg.err != nil {
+		t.Fatal(msg.err)
+	}
+	// Stop before the client has received confirmation.
+	m = profileModel(t, m.target, "Ada")
+	deliver(t, m, runes("B"))
+	deliver(t, m, runes("r"))
+	deliver(t, m, enter)
+	if v := m.View(); !strings.Contains(v, "Unconfirmed") || !strings.Contains(v, "Only once") || len(m.current().Messages) != 2 {
+		t.Fatal(v)
+	}
+}
+
+func TestStaleReplyDoesNotPrefillNeighbor(t *testing.T) {
+	m := discussion(t, "First")
+	deliver(t, m, runes("$vH"))
+	id := m.current().ID
+	deliver(t, m, runes("rPrivate answer"))
+	peerChange(t, m, "delete-thread", id, "")
+	deliver(t, m, connectionMsg{true})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, runes("]r"))
+	if m.draft == nil || m.draft.ID == id || m.draft.Body != "" {
+		t.Fatalf("draft followed a neighbor:\n%s", m.View())
+	}
+}
+
+func TestReadVisitsBindToProfileAndMessageIDs(t *testing.T) {
+	privateHome(t)
+	m := discussion(t, "First", "Withdraw me")
+	m = profileModel(t, m.target, "Ada")
+	if !m.unread(m.current()) {
+		t.Fatal("initial rendering counted as a visit")
+	}
+	m.visit(m.current())
+	other := profileModel(t, m.target, "Jo")
+	m = profileModel(t, m.target, "Ada")
+	if m.unread(m.current()) || !other.unread(other.current()) {
+		t.Fatal("visit did not survive or leaked to another reviewer")
+	}
+	peerChange(t, m, "delete", m.current().Messages[1].ID, "")
+	deliver(t, m, connectionMsg{true})
+	if m.unread(m.current()) {
+		t.Fatal("withdrawal alone is not a new reply")
+	}
+	if _, err := session.LocalApply(m.target, session.Action{Op: "reply", ID: m.current().ID, Author: "Jo", Body: "New"}); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, connectionMsg{true})
+	if !m.unread(m.current()) {
+		t.Fatal("refresh acknowledged a new message")
+	}
+}
+
+func TestProtectedWorkAndEditsNeverReachProfile(t *testing.T) {
+	home := privateHome(t)
+	m := actorModel(t, "commenter")
+	m.persist = true
+	m.bindProfile()
+	m.visit(m.current())
+	deliver(t, m, runes("rProtected"))
+	_, quit := m.Update(stoppedMsg{err: session.ErrAccess})
+	requireQuit(t, quit)
+	if m.draft != nil || len(m.visits) > 0 || m.View() != "" {
+		t.Fatal("protected state outlived its login")
+	}
+	local := discussion(t, "published")
+	local = profileModel(t, local.target, "Ada")
+	// Start an edit directly: opening the message picker is itself a visit.
+	msg := local.current().Messages[0]
+	control, _ := local.view.Control(msg.ID)
+	local.beginEdit(control, msg.Body)
+	deliver(t, local, runes(" correction"))
+	if err := filepath.WalkDir(home, func(path string, e os.DirEntry, err error) error {
+		if err == nil && !e.IsDir() {
+			t.Errorf("unexpected private record: %s", path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

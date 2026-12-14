@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/astrojerms/doct/internal/session"
@@ -53,6 +54,7 @@ func Serve(ctx context.Context, path string, config Config, ready func(string)) 
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       time.Minute,
 	}
+	drainOnShutdown(ctx, srv)
 	defer srv.Close()
 	done := make(chan error, 1)
 	go func() {
@@ -73,6 +75,43 @@ func Serve(ctx context.Context, path string, config Config, ready func(string)) 
 		defer cancel()
 		return srv.Shutdown(shutdown)
 	}
+}
+
+func drainOnShutdown(ctx context.Context, srv *http.Server) {
+	// Cancellation can race request dispatch, even on an existing connection.
+	handler := srv.Handler
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ctx.Err() != nil {
+			panic(http.ErrAbortHandler)
+		}
+		handler.ServeHTTP(w, r)
+	})
+
+	// Shutdown waits at least five seconds for a browser preconnect to
+	// send its first request. Leave active handlers and keep-alives to Go.
+	var mu sync.Mutex
+	pending := make(map[net.Conn]struct{})
+	srv.ConnState = func(c net.Conn, state http.ConnState) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case state != http.StateNew:
+			delete(pending, c)
+		case pending == nil: // Accept raced the shutdown sweep.
+			c.Close()
+		default:
+			pending[c] = struct{}{}
+		}
+	}
+	srv.RegisterOnShutdown(func() {
+		mu.Lock()
+		conns := pending
+		pending = nil
+		mu.Unlock()
+		for c := range conns {
+			c.Close()
+		}
+	})
 }
 
 func (c Config) prepare(ctx context.Context, path string) (string, *net.TCPAddr, *access, *tls.Config, error) {

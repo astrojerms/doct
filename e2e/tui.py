@@ -58,10 +58,10 @@ def launch(*args, **kwargs):
 
 
 @contextmanager
-def terminal(*args):
+def terminal(*args, columns=140):
     master, slave = pty.openpty()
     try:
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 140, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, 0, 0))
         cooked = termios.tcgetattr(slave)
 
         def take_tty():
@@ -168,18 +168,23 @@ def connected():
     DOC.write_text(source)
     with ExitStack() as sessions:
         server, url = serve(sessions)
-        with terminal(url) as see:
+        with terminal(url, columns=54) as see:
             see("", "connected", "rendered", DOC.name, "Ship it now.")
             see("e", "Editor is local only")
             see("v$c", "Comment:")
             see("Ready to ship?\r", "Saved comment", "Jo", "Ready to ship?")
             thread, = cli("threads", DOC)["threads"]
             assert thread["anchor"]["quote"] == "Ship **it** now.", thread
-            see("rPending answer", "Reply:", "Pending answer")
+            see("rPending answerक्त", "Reply:", "Pending answerक्त")
             external = "Peer message" + UNSAFE
             cli("reply", url, thread["id"], "--author", "Sam", "--body", external)
             see("", "Sam", "Peer message")
-            see("\r", "Saved reply", "Pending answer")
+            # One Backspace removes the whole Indic conjunct, not just its final त.
+            see("\x7f\r", "Saved reply", "Pending answer")
+            saved = cli("thread", DOC, thread["id"])["thread"]
+            assert [m["body"] for m in saved["messages"]] == [
+                "Ready to ship?", external, "Pending answer"
+            ], saved
 
             # Same URL, same Markdown and same sidecar. Only the server instance
             # changes. A missed reply must arrive without another key or write.

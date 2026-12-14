@@ -110,12 +110,68 @@ function fold(card, collapsed) {
   disclosure(card.querySelector('.toggle-card'), !collapsed, collapsed ? 'Expand thread' : 'Collapse thread');
 }
 
+// A snapshot replaces the margin, including the browser's remembered dialog
+// opener. Keep the row identity and control, not a node from the old review.
+function marginFocus(control) {
+  const row = control.closest('.card, .message, [data-trash-id]');
+  if (!row) return;
+  const id = row.id;
+  if (!id) {
+    const trashId = row.dataset.trashId;
+    return () => {
+      for (const item of $('#recoveries').children) {
+        if (item.dataset.trashId === trashId) return item.querySelector('button');
+      }
+    };
+  }
+  if (control === row) return () => document.getElementById(id);
+  const tag = control.tagName;
+  const label = tag === 'A' ? control.href : control.textContent;
+  return () => {
+    const next = document.getElementById(id);
+    if (!next) return;
+    for (const item of next.querySelectorAll('button, a, summary')) {
+      if (!item.hidden && !item.disabled && item.tagName === tag &&
+          (tag === 'A' ? item.href : item.textContent) === label) return item;
+    }
+    return next;
+  };
+}
+
+function modal(dialog) {
+  let opener;
+  return {
+    show() {
+      opener = marginFocus(document.activeElement);
+      dialog.showModal();
+    },
+    close() {
+      if (!dialog.open) return;
+      // Restore synchronously, before a chosen command moves focus elsewhere.
+      dialog.close();
+      const focused = document.activeElement;
+      if (focused === document.body || focused.disabled || !focused.getClientRects().length) {
+        const target = opener?.();
+        if (target?.getClientRects().length) {
+          target.focus({preventScroll: true});
+          target.scrollIntoView({block: 'nearest'});
+        } else $('#commands').focus();
+      }
+      opener = null;
+    }
+  };
+}
+
+const commandDialog = modal(palette);
 function closePicker(dialog) {
-  dialog.close();
   if (dialog === palette) {
+    commandDialog.close();
     query.value = $('#command-count').textContent = '';
     commands.replaceChildren();
-  } else if (dialog === overlap) choices.replaceChildren();
+  } else {
+    dialog.close();
+    choices.replaceChildren();
+  }
 }
 
 function pickCommand() {
@@ -130,7 +186,7 @@ function pickCommand() {
     $('#command-count').textContent = count ? `${count} command${count === 1 ? '' : 's'}` : 'No matching commands';
   };
   query.oninput();
-  palette.showModal();
+  commandDialog.show();
 }
 
 // Ordinary buttons support Tab, touch and screen readers. Arrow keys are a
@@ -198,7 +254,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
   };
   // Remember stable IDs, not DOM nodes carrying the contents of an old view.
   rail.addEventListener('focusin', event => {
-    lastFocus = event.target.closest('[id]').id;
+    if (ready) lastFocus = event.target.closest('[id]').id;
   });
 
   function prepare(card) {
@@ -381,7 +437,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     rail.style.removeProperty('--tail');
     disclosure(toggle, true, 'Hide threads');
   }
-  return {prepare, layout, reveal, align: id => align(ranges, id), clear,
+  return {prepare, layout, reveal, align: id => align(ranges, id), clear, marginFocus, modal,
     get showResolved() { return $('#show-resolved').checked; },
     get confirmChanges() { return $('#confirm-changes').checked; }
   };

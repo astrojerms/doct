@@ -140,6 +140,80 @@ test('use only the keyboard to find repeated bytes, hidden syntax and headings',
   expect(readFileSync(session.file, 'utf8')).toBe(source);
 });
 
+test('return from Commands after a live refresh without overriding a chosen destination', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'First and second.');
+  const [first, second] = ['First', 'second'].map(quote =>
+    cli('comment', file, '--quote', quote, '--body', 'A question').thread);
+  const url = await start();
+  await page.goto(url);
+  const opener = card(page, first.id);
+  const destination = card(page, second.id);
+  const query = page.getByLabel('Find a command');
+  const keys = page.keyboard;
+  await expect(opener).toBeVisible();
+  await keys.press('j');
+  await expect(opener).toBeFocused();
+  await keys.press('?');
+  await expect(query).toBeFocused();
+  cli('reply', url, first.id, '--body', 'Peer response');
+  await expect(opener).toContainText('Peer response');
+  await expect(query).toBeFocused();
+  await keys.press('Escape');
+  await expect(opener).toBeFocused();
+  await expect(opener).toBeInViewport();
+
+  await keys.press('Control+k');
+  await keys.type('next thread');
+  cli('reply', url, first.id, '--body', 'Another response');
+  await expect(opener).toContainText('Another response');
+  await keys.press('Enter');
+  await expect(destination).toBeFocused();
+  await expect(destination).toHaveAttribute('aria-current', 'true');
+
+  await keys.press('?');
+  await expect(query).toBeFocused();
+  change(session, 'delete-thread', second.id);
+  await expect(destination).toHaveCount(0);
+  await button(page.getByRole('dialog'), 'Close').press('Enter');
+  await expect(button(page, 'Commands')).toBeFocused();
+  await expect(button(page, 'Commands')).toBeInViewport();
+  await expect(opener).not.toHaveAttribute('aria-current', 'true');
+});
+
+test('return from message dialogs to the same control after a peer replies', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'First and second.');
+  const { thread } = cli('comment', file, '--quote', 'First', '--body', 'Opening question');
+  const url = await start();
+  await page.goto(url);
+  const note = card(page, thread.id);
+  const entry = message(note, thread.messages[0].id);
+  const dialog = page.getByRole('dialog');
+  for (const action of ['Copy link', 'Delete comment']) {
+    const control = button(entry, action);
+    await control.press('Enter');
+    await expect(dialog).toBeVisible();
+    const body = `Peer reply during ${action}`;
+    cli('reply', url, thread.id, '--body', body);
+    await expect(note).toContainText(body);
+    if (action === 'Copy link') await page.keyboard.press('Escape');
+    else await button(dialog, 'Cancel').press('Enter');
+    await expect(control).toBeFocused();
+    await expect(control).toBeInViewport();
+  }
+  await expect(entry).toContainText('Opening question');
+
+  // A replacement review can reuse both the thread and message IDs.
+  await button(entry, 'Delete comment').press('Enter');
+  await expect(dialog).toBeVisible();
+  const path = `${file}.doct.json`;
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), document_id: 'another-review' }));
+  await expect(dialog).toBeHidden();
+  await expect(button(page, 'Commands')).toBeFocused();
+  await expect(entry).toContainText('Opening question');
+});
+
 test('return keyboard focus after filtering out the search opener without stealing a result', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, 'First and second.');

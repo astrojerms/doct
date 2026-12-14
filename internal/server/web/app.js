@@ -387,9 +387,10 @@ function button(container, label, activate) {
 
 // Keep just the displayed intent, not a copy of the target's content.
 // Incoming snapshots must not change the guard under a confirmation.
+const actionDialog = room.modal(dialog);
 let pending, statusGuard;
 function closeDialog() {
-  dialog.close();
+  actionDialog.close();
   pending = null;
   statusGuard = null;
   linkField.value = $('#action-target').textContent = $('#action-note').textContent = '';
@@ -416,7 +417,7 @@ function confirmAction(action, label, note, guard) {
   $('#proceed').textContent = label;
   $('#proceed').hidden = false;
   linkField.hidden = true;
-  dialog.showModal();
+  actionDialog.show();
 }
 
 async function copyLink(thread, id) {
@@ -428,7 +429,7 @@ async function copyLink(thread, id) {
   $('#proceed').hidden = true;
   linkField.value = `${location.origin}/${messageFragment(thread, id)}`;
   linkField.hidden = false;
-  dialog.showModal();
+  actionDialog.show();
   linkField.focus();
   linkField.select();
   if (!navigator.clipboard) return;
@@ -729,6 +730,7 @@ function render({markdown, html, ...snapshot}) {
       draft.revision === snapshot.revision && !view.document_id && snapshot.document_id) {
     draft.expected_document_id = snapshot.document_id;
   }
+  const dismissed = switched && $('dialog[open]');
   if (switched) {
     reader.clear();
     room.clear();
@@ -748,8 +750,8 @@ function render({markdown, html, ...snapshot}) {
     if (selected || switched) clearSelection();
   }
   const focused = document.activeElement;
-  const row = !switched && focused.closest('.card, .message, [data-trash-id]');
-  const focusTop = row && visibleMarginTop(focused);
+  const replacement = !switched && room.marginFocus(focused);
+  const focusTop = replacement && visibleMarginTop(focused);
   if (changed || renamed) renderDocument(markdown, html);
   if (moving && !snapshot.threads.some(t => t.id === moving)) clearSelection();
   view = snapshot;
@@ -780,13 +782,10 @@ function render({markdown, html, ...snapshot}) {
       notify('The discussion changed. Review it before trying again.');
     }
   }
-  if (row) {
-    const next = row.id ? document.getElementById(row.id) :
-      [...$('#recoveries').children].find(item => item.dataset.trashId === row.dataset.trashId);
-    const same = next && [...next.querySelectorAll('button, a, summary')].find(item =>
-      !item.hidden && !item.disabled && item.tagName === focused.tagName &&
-      (item.tagName === 'A' ? item.href === focused.href : item.textContent === focused.textContent));
-    const target = same || next;
+  // A new review may reuse IDs. Never restore a dismissed dialog to its cards.
+  if (dismissed && document.activeElement === document.body) $('#commands').focus();
+  if (replacement) {
+    const target = replacement();
     if (target?.getClientRects().length) {
       target.focus({preventScroll: true});
       if (focusTop !== undefined) {

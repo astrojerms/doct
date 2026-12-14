@@ -150,6 +150,52 @@ func TestTabIndentedSections(t *testing.T) {
 	}
 }
 
+func TestTableBeforeThematicBreak(t *testing.T) {
+	for _, tc := range []struct{ name, costs, next string }{
+		{"table", "## Costs\n\n| Item | Price |\n| --- | --- |\n| Plan | 5 |\n---\n", "## Next\n"},
+		{"quoted tabs and CR", ">\t## Costs\r>\r>\t| Item | Price |\r>\t| --- | --- |\r>\t| Plan | 5 |\r>\t---\r", ">\t## Next\r"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.costs + tc.next
+			outline := insight.Outline(source)
+			if len(outline) != 2 || outline[0].Heading != "Costs" || outline[0].Level != 2 ||
+				outline[0].Start != 0 || outline[0].End != len(tc.costs) ||
+				outline[1].Heading != "Next" || outline[1].Level != 2 ||
+				outline[1].Start != len(tc.costs) || outline[1].End != len(source) {
+				t.Fatalf("outline: %+v", outline)
+			}
+			if text, err := insight.ReadSection(source, outline[0].ID); err != nil || text != tc.costs {
+				t.Errorf("Costs: %q, %v; want %q", text, err, tc.costs)
+			}
+			snapshot := changes(t, view(source), "")
+			if len(snapshot.Sections) != 2 || snapshot.Sections[0].Section != outline[0] ||
+				snapshot.Sections[0].Markdown != tc.costs || snapshot.Sections[1].Markdown != tc.next {
+				t.Fatalf("snapshot: %+v", snapshot.Sections)
+			}
+			edited := strings.Replace(tc.costs, "5", "12", 1)
+			d := changes(t, view(edited+tc.next), snapshot.Cursor)
+			if len(d.Sections) != 1 || d.Sections[0].ID != outline[0].ID || d.Sections[0].Markdown != edited ||
+				d.Sections[0].End != len(edited) || len(d.RemovedSections) != 0 {
+				t.Errorf("price edit: %+v; removed: %v", d.Sections, d.RemovedSections)
+			}
+		})
+	}
+}
+
+func TestTableWidthGuard(t *testing.T) {
+	for _, pipes := range []int{32, 33} {
+		table := strings.Repeat("a|", pipes) + "b\n" + strings.Repeat("---|", pipes) + "---\nx\n"
+		outline := insight.Outline(table + "---\n")
+		if pipes == 32 {
+			if len(outline) != 0 {
+				t.Errorf("bounded table became a heading: %+v", outline)
+			}
+		} else if len(outline) != 1 || outline[0].Level != 2 || outline[0].Heading != strings.TrimSpace(table) {
+			t.Errorf("expected ordinary setext parsing for wide table: %+v", outline)
+		}
+	}
+}
+
 func TestContainerAndEmptyHeadings(t *testing.T) {
 	const source = "> ## Quoted\n> text\n\n>\t#\n>\t#"
 	sections := insight.Outline(source)

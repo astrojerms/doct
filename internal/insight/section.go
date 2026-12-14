@@ -11,6 +11,7 @@ import (
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/text"
 )
 
@@ -23,7 +24,23 @@ type Section struct {
 	End     int    `json:"end"`
 }
 
-var markdown = goldmark.New().Parser()
+var markdown = goldmark.New(goldmark.WithExtensions(extension.Table)).Parser()
+var markdownWithoutTables = goldmark.New().Parser()
+
+func parse(input []byte) ast.Node {
+	// Match internal/markdown.Render: tables take precedence over setext
+	// headings, but Goldmark pads short rows to the full table width.
+	// Disable tables document-wide before parsing an excessively wide line.
+	const maxPipesPerLine = 32
+	parser := markdown
+	for line := range bytes.Lines(input) {
+		if len(line) > maxPipesPerLine && bytes.Count(line, []byte{'|'}) > maxPipesPerLine {
+			parser = markdownWithoutTables
+			break
+		}
+	}
+	return parser.Parse(text.NewReader(input))
+}
 
 type tabExpansion struct {
 	end   int // parser offset just after the expanded tab
@@ -89,7 +106,7 @@ func split(source string) []Section {
 		rest = rest[i+1:]
 	}
 	input, tabs := expandTabs(data)
-	root := markdown.Parse(text.NewReader(input))
+	root := parse(input)
 	// Heading boundaries and text segments arrive in source order. Map
 	// both back so tabs in the heading text survive in its label and ID.
 	extra := 0

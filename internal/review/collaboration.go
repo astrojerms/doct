@@ -104,9 +104,9 @@ func (s Suggestion) Diff() string {
 const handlePattern = `[A-Za-z0-9_][A-Za-z0-9_.-]*`
 
 var (
-	handle       = regexp.MustCompile(`^` + handlePattern + `$`)
-	handlePrefix = regexp.MustCompile(`^` + handlePattern)
-	quotedString = regexp.MustCompile(`^"(?:[^"\\\r\n]|\\[^\r\n])*"`)
+	handle        = regexp.MustCompile(`^` + handlePattern + `$`)
+	handlePrefix  = regexp.MustCompile(`^` + handlePattern)
+	quotedAddress = regexp.MustCompile(`^"(?:[^"\\\r\n]|\\[^\r\n])*"@` + handlePattern)
 )
 
 // ValidHandle checks an assignment or mention, not a display author.
@@ -148,35 +148,69 @@ func (t *Thread) mentions(name string) bool {
 }
 
 func mentionsHandle(body, name string) bool {
-	// Keep separators between @tokens distinct from punctuation inside
-	// an email local part (e.g. @alice/@bob versus user/@bob).
-	var tokenEnd, quoteEnd int
+	var tokenEnd int
 	for i := 0; i < len(body); i++ {
-		if body[i] == '"' && i >= quoteEnd {
-			// Skip a quoted local part, including any embedded @tokens.
-			// Ordinary quoted prose can still contain mentions.
-			quoteEnd = i + len(quotedString.FindString(body[i:]))
-			if quoteEnd < len(body) && body[quoteEnd] == '@' {
-				i = quoteEnd
+		switch body[i] {
+		case '"':
+			// Only a complete address hides mentions inside its local part.
+			// A failed lookahead stops at the next unescaped quote; escaped
+			// quotes cannot start a lookahead, so no suffix is retried.
+			if quotedAddressStart(body, i) {
+				if address := quotedAddress.FindString(body[i:]); address != "" {
+					tokenEnd = i + len(address)
+					i = tokenEnd - 1
+				}
 			}
-		}
-		if body[i] != '@' {
-			continue
-		}
-		token := handlePrefix.FindString(body[i+1:])
-		end := i + 1 + len(token)
-		if token == name && (i == 0 || i > tokenEnd && i != quoteEnd) {
-			before := body[tokenEnd:i]
-			left, _ := utf8.DecodeLastRuneInString(strings.TrimRight(before, "!#$%&'*+/=?^`{|}~"))
-			right, _ := utf8.DecodeRuneInString(body[end:])
-			if mentionBoundary(left) && mentionBoundary(right) {
-				return true
+		case '@':
+			token := handlePrefix.FindString(body[i+1:])
+			if token == "" {
+				continue
 			}
+			end := i + 1 + len(token)
+			if token == name {
+				right, _ := utf8.DecodeRuneInString(body[end:])
+				if mentionBoundary(right) && mentionStart(body, tokenEnd, i, end) {
+					return true
+				}
+			}
+			tokenEnd = end
+			i = end - 1
 		}
-		tokenEnd = end
-		i = end - 1
 	}
 	return false
+}
+
+func quotedAddressStart(body string, i int) bool {
+	left, _ := utf8.DecodeLastRuneInString(body[:i])
+	if i == 0 || unicode.IsSpace(left) || strings.ContainsRune("(<[{", left) {
+		return true
+	}
+	// An inline delimiter can introduce another address, but a quote
+	// before whitespace in prose like `say "yes," then "@sam"` closes it.
+	if !strings.ContainsRune(":;,=/*~'`", left) {
+		return false
+	}
+	right, _ := utf8.DecodeRuneInString(body[i+1:])
+	return !unicode.IsSpace(right)
+}
+
+func mentionStart(body string, tokenEnd, at, end int) bool {
+	// These punctuation marks can form an entire email local part, as
+	// in <+@sam.dev>. Between two @tokens they instead separate handles.
+	start := at
+	for start > tokenEnd && strings.IndexByte("!#$%&'*+/=?^`{|}~", body[start-1]) >= 0 {
+		start--
+	}
+	if tokenEnd > 0 && start == tokenEnd {
+		return start < at
+	}
+	left, _ := utf8.DecodeLastRuneInString(body[:start])
+	if !mentionBoundary(left) {
+		return false
+	}
+	// Treat paired formatting such as **@sam** as prose, not an address.
+	marks := body[start:at]
+	return marks == "" || strings.Trim(marks, "*~`'") == "" && strings.HasPrefix(body[end:], marks)
 }
 
 func mentionBoundary(r rune) bool {

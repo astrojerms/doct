@@ -67,6 +67,8 @@ A handle is case-sensitive and matches `[A-Za-z0-9_][A-Za-z0-9_.-]*`. Supply it 
 
 `inbox` returns each open thread once, in creation order, if it is assigned to the caller or any message body contains a matching `@handle`. `@sam,` matches `sam`; `user@sam`, `@Sam`, `@sam2` and `@sam.ops` do not. A period or hyphen can be part of the handle, even at the end. Use `@sam:` or `(@sam)` to avoid ambiguity. Resolving hides a thread from the inbox; reopening restores it if it still matches. Reading does not mark anything as seen.
 
+Email addresses such as `+@sam.dev`, `<*@sam.dev>` and `"Support (East)"@sam.dev` do not count, even if the quoted part contains a handle. Punctuation between handles separates them: `@alice/@bob` mentions both. Paired formatting and ordinary quotes work too: `**@sam**` and `"@sam"` mention `sam`, but `*@sam` reads as an address.
+
 `assign` and `unassign` return `path`, `revision`, `document_id` and `thread` in JSON, plus `diffs` if there are suggestions. `inbox` returns `path`, `revision`, `document_id` and a `threads` array. See [thread fields](../README.md#json-for-scripts).
 
 ### Proposals and decisions

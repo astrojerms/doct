@@ -123,14 +123,23 @@ func run(args []string, stdout io.Writer) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		enc := json.NewEncoder(stdout)
-		err := insight.Watch(ctx, cmd.path, cmd.Since, func(d insight.Delta) error {
-			return enc.Encode(d)
-		})
-		if errors.Is(err, context.Canceled) {
-			return nil
+		// Keep delivery serial, but let main exit on a signal even if a
+		// stalled reader leaves the watch blocked in a stdout write.
+		done := make(chan error, 1)
+		go func() {
+			enc := json.NewEncoder(stdout)
+			done <- insight.Watch(ctx, cmd.path, cmd.Since, func(d insight.Delta) error {
+				return enc.Encode(d)
+			})
+		}()
+		select {
+		case <-ctx.Done():
+		case err := <-done:
+			if ctx.Err() == nil {
+				return err
+			}
 		}
-		return err
+		return nil
 	}
 	return cmd.run(stdout)
 }

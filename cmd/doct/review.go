@@ -100,6 +100,7 @@ func printDetail(w io.Writer, t *session.Thread, diffs map[string]string) {
 
 func printSuggestion(w io.Writer, s *review.Suggestion, diff string) {
 	fmt.Fprintf(w, "  Suggestion %q: %s by %q at %s\n", s.ID, printable(s.Status), s.Author, s.CreatedAt.Format(time.RFC3339Nano))
+	fmt.Fprintf(w, "    Saved target: bytes [%d, %d) at revision %s\n", s.Anchor.Start, s.Anchor.Start+len(s.Anchor.Quote), printable(s.Anchor.Revision))
 	for line := range strings.SplitSeq(strings.TrimSuffix(diff, "\n"), "\n") {
 		fmt.Fprintf(w, "    %s\n", printable(line))
 	}

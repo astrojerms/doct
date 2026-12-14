@@ -118,6 +118,23 @@ func TestAgentSuggestions(t *testing.T) {
 	}
 }
 
+func TestAgentSavedSuggestionTarget(t *testing.T) {
+	d := newDraft(t, "café café")
+	initial := d.json(t, "highlight", path, "--quote", "café", "--start", "6", "--json")
+	id := initial.Thread.ID
+	s := decode[proposal](t, d.ok(t, "suggest", path, id, "--with", "tea", "--json")).Suggestion
+	d.ok(t, "reattach", path, id, "--quote", "café", "--start", "0")
+	for _, out := range []string{d.ok(t, "thread", path, id), d.ok(t, "changes", path)} {
+		contains(t, out, "attached bytes [0, 5)", s.ID, "Saved target: bytes [6, 11) at revision "+initial.Revision, "- café", "+ tea")
+	}
+	d.ok(t, "accept", path, s.ID, "--revision", initial.Revision)
+	if got := d.contents(t, path); got != "café tea" {
+		t.Fatalf("accepted outside the displayed range: %q", got)
+	}
+	// The review now has a new revision; the historical target must not follow it.
+	contains(t, d.ok(t, "thread", path, id), "accepted", "Saved target: bytes [6, 11) at revision "+initial.Revision)
+}
+
 func TestAgentStaleEditAndDeletion(t *testing.T) {
 	d := newDraft(t, "Use a temporary queue.\n")
 	first := d.json(t, "highlight", path, "--quote", "temporary ", "--json")

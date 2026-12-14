@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -83,6 +86,44 @@ type delta struct {
 	Threads          []agentThread
 	RemovedSections  []string `json:"removed_sections"`
 	RemovedThreads   []string `json:"removed_threads"`
+}
+
+func TestAgentWatchSignalWithStalledReader(t *testing.T) {
+	d := newDraft(t, strings.Repeat("x", 2<<20))
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, "watch", path, "--json")
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			cmd.Dir, cmd.Stdout, cmd.Stderr = d.dir, w, os.Stderr
+			err = cmd.Start()
+			w.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Wait for the snapshot write to start, then keep the pipe open
+			// without draining the rest of the line until the child exits.
+			var first [1]byte
+			if _, err := io.ReadFull(r, first[:]); err != nil {
+				t.Fatalf("reading watch output: %v (exit: %v)", err, cmd.Wait())
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Errorf("signaling watch: %v", err)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("watch did not exit cleanly on %v: %v (context: %v)", sig, err, ctx.Err())
+			}
+			n, err := io.Copy(io.Discard, r)
+			if err != nil || first[0] != '{' || n+1 >= int64(len(d.source)) {
+				t.Fatalf("expected a partial snapshot, got %q and %d more bytes (%v)", first, n, err)
+			}
+		})
+	}
 }
 
 func TestAgentWatchAndResume(t *testing.T) {

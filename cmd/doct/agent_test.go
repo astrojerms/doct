@@ -105,6 +105,18 @@ func TestAgentTerminalAndJSONDetails(t *testing.T) {
 	}
 }
 
+func TestAgentTerminalEscapesSessionSuggestionRevision(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"revision":"current","threads":[{"id":"thread","location":{"state":"detached"},
+			"suggestions":[{"id":"edit","status":"pending","anchor":{"revision":"old\u001b[2J\r","start":4,"quote":"one"},"replacement":"two"}]}]}`)
+	}))
+	defer server.Close()
+	out := invoke(t, "thread", server.URL, "thread")
+	if !strings.Contains(out, `"old\x1b[2J\r"`) || strings.ContainsAny(out, "\x1b\r") {
+		t.Fatalf("expected escaped suggestion revision in %q", out)
+	}
+}
+
 func TestSectionReadsExactBytesDespiteCorruptReview(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const path = "./notes.md"

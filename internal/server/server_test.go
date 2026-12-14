@@ -93,6 +93,43 @@ func TestReviewAPI(t *testing.T) {
 	}
 }
 
+func TestDocumentFormatsOnlyCurrentMessages(t *testing.T) {
+	s := newSite(t)
+	v := getView(t, s)
+	thread := applyAs(t, s, "", v, session.Action{Op: "comment", Quote: "Plan", Author: "Lee", Body: "**initial**"}, 200)
+	id := thread.Messages[0].ID
+	reply := applyAs(t, s, "", v, session.Action{Op: "reply", ID: thread.ID, Author: "Jo", Body: "`answer`"}, 200)
+	replyID := reply.Messages[1].ID
+	read := func() map[string]string {
+		t.Helper()
+		before := sidecar(t, s)
+		w := request(t, s, httptest.NewRequest("GET", s.origin+"/api/document", nil), 200)
+		var doc struct {
+			CommentHTML map[string]string `json:"comment_html"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if sidecar(t, s) != before {
+			t.Fatal("formatting changed the review")
+		}
+		return doc.CommentHTML
+	}
+	if html := read(); !strings.Contains(html[id], "<strong>initial</strong>") || !strings.Contains(html[replyID], "<code>answer</code>") {
+		t.Fatalf("missing formatted discussion: %v", html)
+	}
+	const body = "*current* <button>Delete</button>"
+	applyAs(t, s, "", v, session.Action{Op: "edit", ID: replyID, Guard: control(t, getView(t, s), replyID).Guard, Body: body}, 200)
+	applyAs(t, s, "", v, session.Action{Op: "delete", ID: id, Guard: control(t, getView(t, s), id).Guard}, 200)
+	html := read()
+	if len(html) != 1 || !strings.Contains(html[replyID], "<em>current</em> &lt;button&gt;Delete&lt;/button&gt;") || strings.Contains(html[replyID], "answer") {
+		t.Fatalf("stale or unsafe discussion: %v", html)
+	}
+	if got := getView(t, s).Threads[0].Messages[1].Body; got != body {
+		t.Fatalf("formatted markup replaced original body: %q", got)
+	}
+}
+
 func TestRejectCommentAfterServerRestart(t *testing.T) {
 	first, second := newSite(t), newSite(t) // Identical plan.md files at the same URL, neither initialized.
 	comment := func(v session.View) *http.Request {
@@ -161,13 +198,28 @@ func TestBrowserBoundary(t *testing.T) {
 
 func TestOnlyEmbeddedFiles(t *testing.T) {
 	s := newSite(t)
-	for _, path := range []string{"/", "/index.html", "/app.js", "/style.css"} {
+	protected, _ := sharedSite(t)
+	for _, path := range []string{"/", "/index.html", "/app.js", "/reader.js", "/drafts.js", "/room.js", "/style.css"} {
 		w := request(t, s, httptest.NewRequest("GET", s.origin+path, nil), 200)
 		if !strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'none'") || w.Body.Len() == 0 {
 			t.Fatalf("missing content or CSP for %s", path)
 		}
+		if strings.HasSuffix(path, ".js") {
+			if w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" ||
+				w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+				w.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" ||
+				w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("unsafe script response for %s: %v", path, w.Header())
+			}
+			r := httptest.NewRequest("GET", s.origin+path, nil)
+			r.Header.Set("Origin", "https://foreign.test")
+			request(t, s, r, 403)
+			request(t, s, httptest.NewRequest("POST", s.origin+path, nil), 405)
+			request(t, protected, httptest.NewRequest("GET", protected.origin+path, nil), 200)
+			request(t, protected, httptest.NewRequest("GET", protected.origin+path+"?token=secret", nil), 400)
+		}
 	}
-	for _, path := range []string{"/plan.md", "/../plan.md", "/web/index.html", "/api/document/plan.md"} {
+	for _, path := range []string{"/plan.md", "/../plan.md", "/web/index.html", "/api/document/plan.md", "/web/room.js", "/other.js"} {
 		request(t, s, httptest.NewRequest("GET", s.origin+path, nil), 404)
 	}
 	request(t, s, httptest.NewRequest("GET", s.origin+"/api/threads", nil), 405)

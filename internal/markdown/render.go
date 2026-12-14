@@ -16,25 +16,43 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-var review = goldmark.New(
-	goldmark.WithExtensions(extension.NewTable(extension.WithTableCellAlignMethod(extension.TableCellAlignAttribute))),
-	goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(sourceRenderer{}, 100))),
-)
+type pipeline struct {
+	withTables, withoutTables goldmark.Markdown
+}
 
-var reviewWithoutTables = goldmark.New(goldmark.WithRenderer(review.Renderer()))
+func newPipeline(nodes renderer.NodeRenderer) pipeline {
+	md := goldmark.New(
+		goldmark.WithExtensions(extension.NewTable(extension.WithTableCellAlignMethod(extension.TableCellAlignAttribute))),
+		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(nodes, 100))),
+	)
+	return pipeline{md, goldmark.New(goldmark.WithRenderer(md.Renderer()))}
+}
+
+var review = newPipeline(sourceRenderer{})
+var discussion = newPipeline(commentRenderer{})
 
 // Render returns inert HTML. Each span[data-start] contains a single text
 // node equal to the original UTF-8 bytes starting at that offset. Syntax and
 // transformed text are gaps in this mapping, never inferred from nearby text.
 func Render(source []byte) string {
+	return review.render(source)
+}
+
+// Comment returns passive discussion HTML. Unlike document text, supplied
+// HTML stays visible and no part of the message is a selection endpoint.
+func Comment(source []byte) string {
+	return discussion.render(source)
+}
+
+func (p pipeline) render(source []byte) string {
 	// Goldmark pads every short table row to the delimiter's column count
 	// during parsing. Bound that multiplier before it allocates any cells.
 	// For extreme lines keep the pipes as ordinary mapped Markdown text.
-	md := review
+	md := p.withTables
 	const maxPipesPerLine = 32
 	for line := range bytes.Lines(source) {
 		if len(line) > maxPipesPerLine && bytes.Count(line, []byte{'|'}) > maxPipesPerLine {
-			md = reviewWithoutTables
+			md = p.withoutTables
 			break
 		}
 	}
@@ -42,6 +60,51 @@ func Render(source []byte) string {
 	// The in-memory writer and node renderers cannot return an error.
 	_ = md.Convert(source, &out)
 	return out.String()
+}
+
+type commentRenderer struct{}
+
+func (commentRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
+	// Keep link labels and alt text, not destinations or user-supplied
+	// attributes (including the language on a fenced code block).
+	reg.Register(ast.KindImage, nil)
+	reg.Register(ast.KindLink, nil)
+	reg.Register(ast.KindAutoLink, commentLiteral)
+	reg.Register(ast.KindRawHTML, commentLiteral)
+	reg.Register(ast.KindHTMLBlock, commentLiteral)
+	reg.Register(ast.KindFencedCodeBlock, commentLiteral)
+}
+
+func commentLiteral(w util.BufWriter, source []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
+	if !entering {
+		return ast.WalkContinue, nil
+	}
+	// RawWrite escapes HTML without interpreting Markdown backslashes or
+	// character references. Multiline HTML may have a separate closing line.
+	writeLines := func(lines *text.Segments) {
+		for i := range lines.Len() {
+			line := lines.At(i)
+			html.DefaultWriter.RawWrite(w, line.Value(source))
+		}
+	}
+	switch n := node.(type) {
+	case *ast.AutoLink:
+		html.DefaultWriter.RawWrite(w, n.Label(source))
+	case *ast.RawHTML:
+		writeLines(n.Segments)
+	case *ast.HTMLBlock:
+		w.WriteString("<pre>")
+		writeLines(n.Lines())
+		if n.HasClosure() {
+			html.DefaultWriter.RawWrite(w, n.ClosureLine.Value(source))
+		}
+		w.WriteString("</pre>\n")
+	case *ast.FencedCodeBlock:
+		w.WriteString("<pre><code>")
+		writeLines(n.Lines())
+		w.WriteString("</code></pre>\n")
+	}
+	return ast.WalkContinue, nil
 }
 
 type sourceRenderer struct{}

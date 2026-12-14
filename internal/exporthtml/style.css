@@ -100,7 +100,17 @@ mark.active, mark[data-thread]:hover { background: #fac449; text-decoration: und
 [data-status=resolved] .status { color: var(--muted); background: #ecefeb; }
 .card blockquote { margin: 14px 0; padding-left: 11px; border-left: 3px solid #e6b742; font: 17px/1.4 var(--prose); max-height: 10em; overflow: auto; }
 .card:not([data-start]) blockquote { border-color: #c7cec9; }
-.card [dir=auto] { white-space: pre-wrap; }
+.card [dir=auto]:not(.comment) { white-space: pre-wrap; }
+.comment { margin-top: 4px; overflow: auto; }
+.comment :is(h1,h2,h3,h4,h5,h6) { font-size: 1.1em; margin-block: .6em .25em; }
+.comment :is(ul,ol) { padding-inline-start: 1.5em; }
+.card .comment blockquote { font: inherit; max-height: none; border-color: var(--rule); }
+.comment pre { white-space: pre-wrap; tab-size: 4; }
+.comment code { background: #f0f2ed; padding: .1em .25em; border-radius: 4px; }
+.comment table { border-collapse: collapse; }
+.comment :is(th,td) { padding: .25em .5em; border: 1px solid var(--rule); }
+.comment > :first-child { margin-top: 0; }
+.comment > :last-child { margin-bottom: 0; }
 .jump { font-size: 13px; }
 summary { cursor: pointer; color: var(--muted); margin-block: 10px; }
 .messages, .suggestion { margin-top: 14px; border-top: 1px solid var(--rule); }

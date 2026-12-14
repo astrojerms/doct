@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/markup"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -81,11 +82,12 @@ func hash(asset string) string {
 	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 }
 
-// The sole trusted HTML input comes from markup.Render and project. All other
-// user content is template data, never interpreted as markup, CSS or script.
+// Trust only projected document HTML and locally rendered discussion Markdown.
+// All other user content remains escaped template data.
 func render(w io.Writer, name string, article template.HTML, threads []session.Thread, split map[int]bool, discussions bool) error {
 	t, err := template.New("export").Funcs(template.FuncMap{
-		"number": func(i int) int { return i + 1 },
+		"number":  func(i int) int { return i + 1 },
+		"comment": func(body string) template.HTML { return template.HTML(markdown.Comment([]byte(body))) },
 	}).Parse(page)
 	if err != nil {
 		return err

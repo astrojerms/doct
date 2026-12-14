@@ -119,6 +119,29 @@ func TestWideSparseTableKeepsMappedText(t *testing.T) {
 	}
 }
 
+func TestCommentFormattingIsPassiveAndUnmapped(t *testing.T) {
+	source := "**bold** *emphasis* `x < y` [label](javascript:evil) ![alt](https://invalid.test/pixel)\n\n" +
+		"before <button data-start=\"5\">click</button> <https://example.org/?a=&amp;>\n\n" +
+		"<script>\nalert('&amp;')\n</script>\n\n" +
+		"```js\"onload=evil\n</code><img>\n```\n\n- [x] item"
+	fragment := Comment([]byte(source))
+	for _, want := range []string{
+		"<strong>bold</strong>", "<em>emphasis</em>", "<code>x &lt; y</code>", "label alt",
+		"&lt;button data-start=", "&gt;click&lt;/button&gt;", "https://example.org/?a=&amp;amp;",
+		"&lt;script&gt;\nalert(", "&amp;amp;", "&lt;/script&gt;",
+		"<pre><code>&lt;/code&gt;&lt;img&gt;", "[x] item",
+	} {
+		if !strings.Contains(fragment, want) {
+			t.Errorf("missing %q in %s", want, fragment)
+		}
+	}
+	for _, forbidden := range []string{"<span", "<a", "<button", "<input", "<img", "<script", "evil", "invalid.test", "class="} {
+		if strings.Contains(fragment, forbidden) {
+			t.Errorf("unexpected %q in %s", forbidden, fragment)
+		}
+	}
+}
+
 func TestInertHTML(t *testing.T) {
 	source := `<script>evil()</script>
 

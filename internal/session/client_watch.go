@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"github.com/astrojerms/doct/internal/review"
 )
 
 // Watch calls changed synchronously on initial connection, reconnection and
@@ -33,7 +35,7 @@ func WatchViews(ctx context.Context, target string, changed func(View, error)) e
 			changed(View{}, err)
 			return
 		}
-		changed(s.view(ThreadFilter{}), nil)
+		changed(s.view(ThreadFilter{}, review.Access{}), nil)
 	}, 0)
 }
 

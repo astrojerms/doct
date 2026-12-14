@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +18,9 @@ import (
 type draft struct {
 	session.Action
 	stale, unconfirmed bool
+	editTarget
+	prefix   int // Bytes inherited from the current message, not typed text.
+	original [sha256.Size]byte
 }
 
 func (m *model) keys(k tea.KeyMsg) tea.Cmd {
@@ -39,6 +43,10 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 			}
 			if cmd := m.command(string(r)); cmd != nil {
 				return cmd
+			}
+			// Never confirm in the same input burst that opened a warning.
+			if m.panel != nil && m.panel.pending.Op != "" {
+				return nil
 			}
 		}
 		return nil
@@ -65,6 +73,13 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		m.scrollDraft(k.String())
 	case tea.KeyEsc:
 		m.notice = "Cancelled"
+		if d.Op == "edit" {
+			if d.stale || d.unconfirmed {
+				m.keepEdit(d)
+			}
+			m.draft = nil
+			return nil
+		}
 		if d.unconfirmed {
 			m.threads = true
 			m.notice = "[ ] check · G latest · Check review before retry"
@@ -86,6 +101,10 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		if d.stale || d.unconfirmed {
 			return nil
 		}
+		if d.Op == "author" {
+			m.saveAuthor(d.Body)
+			return nil
+		}
 		if strings.TrimSpace(d.Body) == "" {
 			m.notice = "Message cannot be blank"
 			return nil
@@ -93,12 +112,15 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		return m.submit(d.Action)
 	case tea.KeySpace:
 		d.Body += " "
+	case tea.KeyCtrlU:
+		d.Body, d.prefix = "", 0
 	case tea.KeyBackspace, tea.KeyCtrlH:
 		last := 0
 		for g := graphemes.FromString(d.Body); g.Next(); {
 			last = g.Start()
 		}
 		d.Body = d.Body[:last]
+		d.prefix = min(d.prefix, last)
 	}
 	return nil
 }
@@ -115,12 +137,29 @@ func (m *model) command(key string) tea.Cmd {
 	if key == "q" {
 		return m.quit()
 	}
+	if m.savedOp != "" {
+		return nil // A successful write is awaiting its first fresh snapshot.
+	}
+	if m.panel != nil {
+		m.notice = ""
+		return m.panelKey(key)
+	}
 	if key == "?" || m.help && key == "esc" {
 		m.help, m.helpTop = !m.help, 0
 		return nil
 	}
 	if m.help {
 		m.helpTop = scroll(key, m.helpTop, max(0, len(m.helpLines())-max(0, m.height-4)))
+		return nil
+	}
+	if key == "R" && m.mark == nil {
+		m.notice, m.noticeHint = "", ""
+		if len(m.edits) == 0 {
+			m.notice = "No saved edits"
+		} else {
+			m.panel = &discussionPanel{recovery: true, index: len(m.edits) - 1}
+			m.pick(0)
+		}
 		return nil
 	}
 	if len(m.rows) == 0 {
@@ -139,6 +178,12 @@ func (m *model) command(key string) tea.Cmd {
 		}
 	}
 	switch key {
+	case "m", "T", "U", "D", "u", "A":
+		if m.mark != nil {
+			m.notice = "Esc to cancel selection first"
+			break
+		}
+		m.manage(key)
 	case "esc":
 		m.mark, m.threads = nil, false
 	case "tab":

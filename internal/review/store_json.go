@@ -28,18 +28,18 @@ func DecodeShared(data []byte) (File, error) {
 	return Decode(data)
 }
 
-// Every array in a review holds threads, messages or suggestions. Count
-// elements across all of them before Decode can grow typed slices, even for
+// Count all array elements, including history and retired records,
+// before Decode can grow typed slices, even for
 // nulls, malformed records and duplicate or case-folded field names.
 func checkSharedRecords(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
-	// Deepest v1 container: review.threads[].suggestions[].anchor.
-	var array [6]bool
+	// Deepest v2 container: review.history[].saved.suggestions[].anchor.
+	var array [7]bool
 	var depth, records int
 	for {
 		token, err := dec.Token()
 		if err != nil {
-			return err
+			return errors.New("malformed review JSON")
 		}
 		if token == json.Delim(']') || token == json.Delim('}') {
 			depth--
@@ -68,7 +68,8 @@ func checkSharedRecords(data []byte) error {
 func Decode(data []byte) (File, error) {
 	var file File
 	if err := strictjson.Decode(data, &file, checkStoredField); err != nil {
-		return File{}, err
+		// Decode errors can quote untrusted keys or private recovery values.
+		return File{}, errors.New("malformed review JSON or unsupported field")
 	}
 	return file, file.Validate()
 }
@@ -79,6 +80,23 @@ var storedTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?
 
 func checkStoredField(field string, value any) error {
 	switch field {
+	case "threads":
+		keys := value.(map[string]bool)
+		if keys["deleted"] && (len(keys) != 3 || !keys["id"] || !keys["created_at"]) {
+			return errors.New("unexpected data on deleted thread")
+		}
+	case "messages", "prior":
+		if !value.(map[string]bool)["body"] {
+			return errors.New("missing message body")
+		}
+	case "deleted", "unhighlighted", "own":
+		if value != true {
+			return errors.New("expected a true marker")
+		}
+	case "edited_by", "owner", "origin", "nonce", "snapshot", "decision", "current":
+		if value == "" {
+			return errors.New("empty history field")
+		}
 	case "assignee":
 		if value.(string) == "" {
 			return errors.New("expected a nonempty assignee")
@@ -93,9 +111,9 @@ func checkStoredField(field string, value any) error {
 		if !value.(map[string]bool)["start"] {
 			return errors.New("missing anchor start")
 		}
-	case "created_at":
+	case "created_at", "edited_at":
 		if !storedTime.MatchString(value.(string)) {
-			return errors.New("expected RFC3339 UTC creation time with at most nanosecond precision")
+			return errors.New("expected RFC3339 UTC time with at most nanosecond precision")
 		}
 	}
 	return nil

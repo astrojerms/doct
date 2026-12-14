@@ -3,7 +3,6 @@ package review
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 )
 
@@ -13,12 +12,21 @@ func mergeReviews(base, ours, theirs File) ([]byte, error) {
 	if base.DocumentID != ours.DocumentID || base.DocumentID != theirs.DocumentID {
 		return nil, errors.New("different document IDs")
 	}
-	threads, err := mergeHistory("thread", base.Threads, ours.Threads, theirs.Threads, threadKey, mergeThread)
+	m := mergeInputs{&base, &ours, &theirs}
+	threads, err := mergeHistory("thread", base.Threads, ours.Threads, theirs.Threads, threadKey, m.mergeThread)
 	if err != nil {
 		return nil, err
 	}
 	ours.Threads = threads
+	ours.History = m.histories(threads)
+	if len(ours.History) != 0 {
+		ours.Version = 2
+	}
 	return encodeReview(&ours)
+}
+
+type mergeInputs struct {
+	base, ours, theirs *File
 }
 
 // Only independent, mutable fields get a three-way choice. In particular an
@@ -36,20 +44,27 @@ func sameOrigin(a, b *Thread) bool {
 	return a.Author == b.Author && a.CreatedAt.Equal(b.CreatedAt) && a.OriginalQuote == b.OriginalQuote
 }
 
-func mergeThread(base, ours, theirs *Thread) error {
-	if !sameOrigin(ours, theirs) || base != nil && !sameOrigin(ours, base) {
-		return errors.New("different author, creation time or original quote")
-	}
+func (m mergeInputs) mergeThread(base, ours, theirs *Thread) error {
 	if base == nil {
 		// No common state from which to infer a change to this ID.
-		if ours.Status != theirs.Status || ours.Assignee != theirs.Assignee || ours.Anchor != theirs.Anchor ||
-			!slices.EqualFunc(ours.Messages, theirs.Messages, sameMessage) ||
-			!slices.EqualFunc(ours.Suggestions, theirs.Suggestions, func(a, b Suggestion) bool {
-				return sameProposal(a, b) && a.Status == b.Status
-			}) {
+		if !discussionAt(m.ours, ours).same(discussionAt(m.theirs, theirs)) {
 			return errors.New("different additions with the same ID")
 		}
 		return nil
+	}
+	if ours.Hidden() || theirs.Hidden() {
+		return m.mergeDeletion(base, ours, theirs)
+	}
+	if base.Hidden() {
+		// Both branches must prove the same restoration in mergeMark. Use the
+		// saved discussion as the common state for subsequent child changes.
+		base = m.base.history(base.ID).Saved
+		if base == nil {
+			return errors.New("retired discussion restored")
+		}
+	}
+	if !sameOrigin(ours, theirs) || !sameOrigin(ours, base) {
+		return errors.New("different author, creation time or original quote")
 	}
 	if err := mergeField("status", base.Status, &ours.Status, theirs.Status); err != nil {
 		return err
@@ -57,10 +72,10 @@ func mergeThread(base, ours, theirs *Thread) error {
 	if err := mergeField("assignee", base.Assignee, &ours.Assignee, theirs.Assignee); err != nil {
 		return err
 	}
-	if err := mergeField("anchor", base.Anchor, &ours.Anchor, theirs.Anchor); err != nil {
+	if err := m.mergeMark(base, ours, theirs); err != nil {
 		return err
 	}
-	messages, err := mergeHistory("message", base.Messages, ours.Messages, theirs.Messages, messageKey, mergeMessage)
+	messages, err := mergeHistory("message", base.Messages, ours.Messages, theirs.Messages, messageKey, m.mergeMessage)
 	if err != nil {
 		return err
 	}
@@ -70,12 +85,41 @@ func mergeThread(base, ours, theirs *Thread) error {
 }
 
 func sameMessage(a, b Message) bool {
-	return a.ID == b.ID && a.Author == b.Author && a.CreatedAt.Equal(b.CreatedAt) && a.Body == b.Body
+	return a.ID == b.ID && a.Author == b.Author && a.CreatedAt.Equal(b.CreatedAt) && a.Body == b.Body &&
+		a.Deleted == b.Deleted && a.EditedBy == b.EditedBy &&
+		(a.EditedAt == b.EditedAt || a.EditedAt != nil && b.EditedAt != nil && a.EditedAt.Equal(*b.EditedAt))
 }
 
-func mergeMessage(base, ours, theirs *Message) error {
-	if !sameMessage(*ours, *theirs) || base != nil && !sameMessage(*ours, *base) {
-		return errors.New("different messages with the same ID")
+func (m mergeInputs) mergeMessage(base, ours, theirs *Message) error {
+	a, b := m.ours.history(ours.ID), m.theirs.history(theirs.ID)
+	if base == nil {
+		if !sameMessage(*ours, *theirs) || !sameEvidence(a, b) {
+			return errors.New("different messages with the same ID")
+		}
+		return nil
+	}
+	root := m.base.history(base.ID)
+	for _, tip := range []struct {
+		msg *Message
+		h   history
+	}{{ours, a}, {theirs, b}} {
+		if tip.msg.Author != base.Author || !tip.msg.CreatedAt.Equal(base.CreatedAt) || tip.h.Owner != root.Owner ||
+			!extends(root, tip.h) {
+			return errors.New("rewritten message origin or history")
+		}
+		if len(tip.h.Steps) == len(root.Steps) {
+			if !sameMessage(*base, *tip.msg) {
+				return errors.New("message rewritten without an action")
+			}
+		} else if tip.h.Steps[len(root.Steps)].Before != msgDigest(*base) {
+			return errors.New("message action does not start at the base")
+		}
+	}
+	if !compatibleActions(a, b) {
+		return errors.New("competing message actions")
+	}
+	if len(b.Steps) > len(a.Steps) {
+		*ours = *theirs
 	}
 	return nil
 }

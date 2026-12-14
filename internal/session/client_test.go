@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -49,6 +51,102 @@ func TestClientStaleWriteIsNeverRetried(t *testing.T) {
 	}
 	if reads.Load() != 1 || writes.Load() != 2 {
 		t.Fatalf("want only one implicit guard read and two writes; got %d and %d", reads.Load(), writes.Load())
+	}
+}
+
+func TestClientGuardsManagementWithoutReplaying(t *testing.T) {
+	t.Setenv("DOCT_TOKEN", "")
+	t.Setenv("DOCT_ORIGIN", "")
+	var reads, writes atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/document":
+			reads.Add(1)
+			fmt.Fprint(w, `{"instance":"current","revision":"today","trash":[{"id":"t","guard":"fresh","undo":"newer"}]}`)
+		case "/api/threads":
+			var a session.Action
+			if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
+				t.Error(err)
+			}
+			switch writes.Add(1) {
+			case 1:
+				if a.Instance != "current" || a.Revision != "selected" || a.Guard != "original" || a.Op != "delete-thread" {
+					t.Errorf("incorrect open-session preconditions: %+v", a)
+				}
+				fmt.Fprint(w, `{"document_id":"d","revision":"selected"}`)
+			case 2:
+				if a.Instance != "displayed" || a.Revision != "today" || a.Guard != "old" || a.Undo != "chosen" || a.Op != "undo" {
+					t.Errorf("silently replaced undo intent: %+v", a)
+				}
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"error":"target changed"}`)
+			case 3:
+				w.WriteHeader(http.StatusForbidden)
+			default:
+				t.Error("unexpected write")
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	ctx := t.Context()
+	r, err := session.Apply(ctx, s.URL, session.Action{Op: "delete-thread", ID: "t", Revision: "selected", Guard: "original"})
+	if err != nil || r.Thread != nil || r.DocumentID != "d" {
+		t.Fatalf("thread deletion: %+v, %v", r, err)
+	}
+	undo := session.Action{Op: "undo", ID: "t", Instance: "displayed", Guard: "old", Undo: "chosen"}
+	if _, err := session.Apply(ctx, s.URL, undo); !errors.Is(err, session.ErrStale) {
+		t.Fatalf("expected conflict: %v", err)
+	}
+	undo.Revision = "today"
+	if _, err := session.Apply(ctx, s.URL, undo); !errors.Is(err, session.ErrDenied) || errors.Is(err, session.ErrAccess) {
+		t.Fatalf("moderation refusal should not terminate the session: %v", err)
+	}
+	for _, action := range []session.Action{
+		{Op: "purge", ID: "t", Guard: "old"},
+		{Op: "delete-thread", ID: "t"},
+		{Op: "undo", ID: "t", Guard: "old"},
+	} {
+		if _, err := session.Apply(ctx, s.URL, action); err == nil {
+			t.Fatalf("accepted malformed or local-only %s", action.Op)
+		}
+	}
+	if reads.Load() != 2 || writes.Load() != 3 {
+		t.Fatalf("unexpected request or replay: %d reads, %d writes", reads.Load(), writes.Load())
+	}
+}
+
+func TestMessageLinkUsesExactVisibleIdentity(t *testing.T) {
+	const doc, thread, id = "doc&+", "thread?=", "é /#&id=other"
+	v := session.View{DocumentID: doc, Threads: []session.Thread{{Thread: review.Thread{
+		ID:       thread,
+		Messages: []review.Message{{ID: "first", Body: "duplicate"}, {ID: id, Body: "duplicate"}, {ID: "gone", Deleted: true}},
+	}}}}
+	fragment, err := v.MessageLink("/private/path", id)
+	if err != nil || !strings.HasPrefix(fragment, "#message?") {
+		t.Fatalf("portable fragment %q: %v", fragment, err)
+	}
+	q, err := url.ParseQuery(strings.TrimPrefix(fragment, "#message?"))
+	if err != nil || len(q) != 3 || q.Get("document") != doc || q.Get("thread") != thread || q.Get("id") != id {
+		t.Fatalf("wrong message identity: %v, %v", q, err)
+	}
+	const origin = "https://review.example:8543"
+	for _, target := range []string{origin, origin + "/"} {
+		link, err := v.MessageLink(target, id)
+		if err != nil || link != origin+"/"+fragment {
+			t.Fatalf("live link %q: %v", link, err)
+		}
+	}
+	for _, target := range []string{"https://user:secret@review.example", origin + "?secret", origin + "/private", origin + "#secret"} {
+		if link, err := v.MessageLink(target, id); link != "" || err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatal("unsafe session root included in link or diagnostic")
+		}
+	}
+	for _, targetID := range []string{"gone", "missing", thread} {
+		if link, err := v.MessageLink(origin, targetID); link != "" || err == nil {
+			t.Fatal("linked an unavailable message")
+		}
 	}
 }
 

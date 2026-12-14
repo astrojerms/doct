@@ -156,6 +156,7 @@ func TestLocalCommandsNeverContactSession(t *testing.T) {
 	u := server.URL
 	for _, args := range [][]string{
 		{"outline", u}, {"section", u, "section"}, {"changes", u}, {"watch", u, "--json"},
+		{"purge", u, "id", "--json"}, {"purge", u, "id", "--confirm=guard"},
 		{"assign", u, "id", "--to=Lee"}, {"unassign", u, "id"}, {"inbox", u, "--as=Lee"},
 		{"suggest", u, "id", "--with="}, {"accept", u, "id"}, {"reject", u, "id"}, {"mcp", u, "--as=Lee"},
 	} {

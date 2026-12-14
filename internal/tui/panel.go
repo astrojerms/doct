@@ -1,0 +1,178 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/astrojerms/doct/internal/review"
+)
+
+func (m *model) lastPanelPage() int {
+	return max(0, len(m.panel.lines)-max(0, m.height-4))
+}
+
+func (m *model) drawPanel() {
+	p := m.panel
+	if p.stale {
+		return
+	}
+	p.lines = nil
+	add := func(s string) { p.lines = wrap(p.lines, s, m.width) }
+	switch {
+	case p.recovery:
+		edit := m.edits[p.index]
+		p.title = fmt.Sprintf("Saved edit %d/%d · read-only", p.index+1, len(m.edits))
+		add(fmt.Sprintf("Message %q in thread %q", edit.message, edit.thread))
+		add(fmt.Sprintf("Document %q", edit.document))
+		add("")
+		add(edit.body)
+		p.hint = "Select text to copy · g/G top/end"
+	case p.pending.Op != "":
+		for _, s := range p.warning {
+			add(s)
+		}
+	case p.link != "":
+		p.title = "Copy link"
+		add(p.link)
+		p.hint = "Select text to copy · join wrapped lines · Esc back"
+	default:
+		c, _ := m.view.Control(p.id)
+		var actions []string
+		if p.trash {
+			p.title = fmt.Sprintf("Trash %d/%d", p.index+1, len(m.view.Trash))
+			add(fmt.Sprintf("Deleted thread %q", p.id))
+		} else {
+			t := m.current()
+			msg := &t.Messages[p.index]
+			p.title = fmt.Sprintf("Messages %d/%d", p.index+1, len(t.Messages))
+			add(fmt.Sprintf("%s %q", m.messageKind(), msg.ID))
+			add(fmt.Sprintf("Thread %q", t.ID))
+			add("by " + Safe(msg.Author) + " · " + msg.CreatedAt.Format(time.RFC3339Nano))
+			if !msg.Deleted {
+				actions = append(actions, "L Copy link")
+				if !m.readOnly() && c.Manage {
+					actions = append(actions, "E Edit", "d Delete")
+				}
+			}
+			if msg.EditedAt != nil {
+				add(editMarker(msg))
+			}
+		}
+		if !m.readOnly() && c.Undo != "" {
+			actions = append(actions, "u Undo")
+		}
+		if !m.remote && c.Purge {
+			actions = append(actions, "P Purge history")
+		}
+		p.hint = strings.Join(actions, " · ")
+		if p.hint != "" {
+			add(p.hint)
+		}
+		if !p.trash {
+			add("")
+			add(messageText(&m.current().Messages[p.index]))
+		}
+	}
+	p.top = min(p.top, m.lastPanelPage())
+}
+
+func messageText(msg *review.Message) string {
+	if msg.Deleted {
+		return "[deleted]"
+	}
+	return msg.Body
+}
+
+func editMarker(msg *review.Message) string {
+	return "edited " + msg.EditedAt.Format(time.RFC3339Nano) + " by " + Safe(msg.EditedBy)
+}
+
+func (m *model) messageKind() string {
+	t, i := m.current(), m.panel.index
+	// A highlight has no opener. Its first message is a later reply.
+	if i == 0 && t.Messages[0].CreatedAt.Equal(t.CreatedAt) {
+		return "comment"
+	}
+	return "reply"
+}
+
+func (m *model) warning(add func(string)) {
+	p := m.panel
+	a := p.pending
+	t := m.current()
+	switch a.Op {
+	case "delete":
+		p.title = "Delete " + m.messageKind()
+		add(fmt.Sprintf("Message %q in thread %q", a.ID, t.ID))
+		add("Only this body will be hidden and retained for undo. Other messages, status and highlights will stay.")
+	case "delete-thread":
+		p.title = "Delete thread"
+		add(fmt.Sprintf("Thread %q · %s", a.ID, t.Status))
+		add(fmt.Sprintf("Hide this entire thread, its highlight and all %d messages. The discussion will be retained for undo in Trash. This does not resolve it.", len(t.Messages)))
+	case "unhighlight":
+		p.title = "Remove highlight"
+		add(fmt.Sprintf("Thread %q", a.ID))
+		add("Remove only this mark. Keep the thread, quote, messages and proposals. Undo restores a mark only at a safe placement.")
+	case "undo":
+		switch {
+		case p.trash:
+			p.title = "Undo thread deletion"
+			add("Restore the discussion, keeping separately withdrawn messages hidden.")
+		case t.ID == a.ID:
+			p.title = "Undo highlight removal"
+			add("Show the mark again only if the placement is safe.")
+		case t.Messages[p.index].Deleted:
+			p.title = "Undo message deletion"
+			add("Make this message visible again.")
+		default:
+			p.title = "Undo message edit"
+			add("Restore the previous version of this message.")
+		}
+		add(fmt.Sprintf("Target %q · action %q", a.ID, a.Undo))
+	case "purge":
+		p.title = "Irreversible purge"
+		if p.trash {
+			add(fmt.Sprintf("Deleted thread %q", a.ID))
+			add("Remove all retained content of this thread and its descendants, including all messages and their history.")
+		} else {
+			add(fmt.Sprintf("Message %q in thread %q", a.ID, t.ID))
+			add("Remove all retained history of this message only. Keep its current state and all other messages.")
+		}
+		add("This cannot be reversed: undo will stop working for this scope.")
+		add("This is not secure disk erasure. It does not erase Git history,")
+		add("other branches, backups, archives, old exports or recipients' copies.")
+	}
+}
+
+func (m *model) panelFooter() (string, string) {
+	p := m.panel
+	status, hint := "n/p next/previous · j/k scroll · Esc cancel", p.hint
+	switch {
+	case p.stale:
+		status, hint = "Action stale · Esc cancel and choose again", "Review the latest state before trying again"
+	case p.pending.Op != "":
+		status = "Esc cancel · j/k scroll · G bottom"
+		hint = "Scroll to the end to confirm"
+		if m.height <= 4 {
+			hint = "Enlarge the terminal to read this warning"
+		} else if p.top == m.lastPanelPage() {
+			hint = p.confirmKey() + " confirm · " + p.title
+		}
+	case p.link != "":
+		status = "j/k scroll · Esc back"
+	}
+	switch {
+	case m.task != "":
+		status, hint = "Saving "+m.task+"…", ""
+	case m.notice != "":
+		if p.stale {
+			hint = Safe(m.notice)
+		} else {
+			status = Safe(m.notice)
+		}
+	case m.syncing:
+		status = "Waiting for refresh · Esc cancel"
+	}
+	return status, hint
+}

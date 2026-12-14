@@ -45,21 +45,28 @@
       </header>
       {{range $i, $t := .Threads}}
       {{$split := index $.Split (number $i)}}
-      <section class="card" tabindex="-1" aria-label="Thread {{number $i}}" data-status="{{.Status}}" data-placement="{{.Location.State}}"{{if and .Location.Start (not $split)}} data-start="{{.Location.Start}}" data-end="{{.Location.End}}"{{end}}>
+      {{$projectable := and .Location.Start (not $split) (not .Unhighlighted)}}
+      <section class="card" tabindex="-1" aria-label="Thread {{number $i}}" data-status="{{.Status}}" data-placement="{{.Location.State}}"{{if $projectable}} data-start="{{.Location.Start}}" data-end="{{.Location.End}}"{{end}}>
         <header>
           <strong>#{{number $i}}</strong>
           <span class="placement">{{.Location.State}}</span>
           <span class="status">{{.Status}}</span>
         </header>
         <blockquote dir="auto">{{.Anchor.Quote}}</blockquote>
-        {{if $split}}Source only · selection splits a character{{else if .Location.Start}}<button class="jump" hidden>Show passage</button>{{end}}
+        {{if .Unhighlighted}}Highlight removed{{else if $split}}Source only · selection splits a character{{else if $projectable}}<button class="jump" hidden>Show passage</button>{{end}}
         {{if ne .Anchor.Quote .OriginalQuote}}<details><summary>Original quote</summary><blockquote dir="auto">{{.OriginalQuote}}</blockquote></details>{{end}}
         {{if .Assignee}}<p>Assigned to <strong>@{{.Assignee}}</strong></p>{{end}}
         <div class="messages">
           {{if or (not .Messages) (ne (index .Messages 0).CreatedAt .CreatedAt) (ne (index .Messages 0).Author .Author)}}
-          {{template "byline" .}}<p>Highlighted this passage</p>
+          {{template "byline" .}}<p>{{if .Unhighlighted}}Started this thread{{else}}Highlighted this passage{{end}}</p>
           {{end}}
-          {{range .Messages}}{{template "byline" .}}<p dir="auto">{{.Body}}</p>{{end}}
+          {{range .Messages}}
+          {{template "byline" .}}
+          {{if .Deleted}}<p><em>Message deleted</em></p>{{else}}
+          {{if .EditedAt}}<small class="edit">Edited by <bdi>{{.EditedBy}}</bdi> <time datetime="{{.EditedAt.Format "2006-01-02T15:04:05.999999999Z07:00"}}">{{.EditedAt.Format "2 Jan 2006 · 15:04:05 UTC"}}</time></small>{{end}}
+          <p dir="auto">{{.Body}}</p>
+          {{end}}
+          {{end}}
         </div>
         {{range .Suggestions}}
         <div class="suggestion">

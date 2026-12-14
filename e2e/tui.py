@@ -378,7 +378,258 @@ def connected():
     assert all(t["location"]["state"] == "detached" for t in cli("threads", DOC)["threads"])
 
 
+def author():
+    del os.environ["DOCT_AUTHOR"]
+    DOC.write_text("Review this.")
+    with terminal(DOC) as (see, _):
+        see("", "as local")
+        see("A", "Author:")
+        see("Mira\r", "Author saved")
+    assert not REVIEW.exists()
+    assert cli("author")["author"] == "Mira"
+
+    with terminal(DOC) as (see, _):
+        see("", "as Mira")
+        see("v$cHello\r", "Saved comment")
+        before = REVIEW.read_bytes()
+        see("A", "Author:")
+        see("Ren\r", "Author saved")
+    assert REVIEW.read_bytes() == before
+    thread, = cli("threads", DOC)["threads"]
+    assert thread["messages"][0]["author"] == "Mira"
+    reply = cli("reply", DOC, thread["id"], "--body", "Thanks")["thread"]
+    assert reply["messages"][-1]["author"] == "Ren"
+
+    os.environ["DOCT_AUTHOR"] = "Sam"
+    with terminal(DOC) as (see, _):
+        see("", "as Sam")
+    with terminal(DOC, "--author", "Jo") as (see, _):
+        see("", "as Jo")
+    del os.environ["DOCT_AUTHOR"]
+    with terminal(DOC) as (see, _):
+        see("", "as Ren")
+        see("A", "Author:")
+        see("\r", "Author cleared")
+    assert cli("author")["author"] == ""
+    with terminal(DOC) as (see, _):
+        see("", "as local")
+
+
+def discussion():
+    source = b"Review this passage.\r\n"
+    DOC.write_bytes(source)
+    tid = cli("comment", DOC, "--quote", "this passage", "--body", "Opening question")["thread"]["id"]
+    for _ in range(2):
+        cli("reply", DOC, tid, "--author", "Sam", "--body", "Same answer")
+    cli("highlight", DOC, "--quote", "this")
+    _, other = cli("threads", DOC)["threads"]
+    snapshot = cli("thread", DOC, tid)
+    opener, sibling, reply = snapshot["thread"]["messages"]
+    mid = reply["id"]
+    fragment = f"#message?document={snapshot['document_id']}&id={mid}&thread={tid}"
+
+    with ExitStack() as sessions:
+        target = serve(sessions)[1] if SCENARIO == "live_discussion" else DOC
+        link = fragment if target == DOC else target + "/" + fragment
+        before = REVIEW.read_bytes()
+        with terminal(target, columns=220) as (see, _):
+            see("", "Opening question", "Same answer")
+            see("m", "Messages 1/3", opener["id"])
+            see("nn", "Messages 3/3", mid)
+            raw = see("L", "Copy link", link)
+            assert str(DOC.resolve()).encode() not in raw
+            if target == DOC:
+                assert b"http" not in raw
+            see("\x1b", "Messages 3/3")
+            see("E", "Edit: Same answer")
+            see("\x15Discard", "Edit: Discard")
+            see("\x1b", "Cancelled")
+            assert REVIEW.read_bytes() == before
+
+            see("mnnE", "Edit: Same answer")
+            see("\x15Corrected\r", "Saved edit", "edited", "Corrected")
+            messages = cli("thread", DOC, tid)["thread"]["messages"]
+            assert messages[:2] == [opener, sibling]
+            edited = messages[2]
+            assert all(edited[k] == reply[k] for k in ("id", "author", "created_at"))
+            assert edited["body"] == "Corrected" and edited["edited_at"] and edited["edited_by"]
+            see("mnn", "Messages 3/3", f"edited {edited['edited_at']} by {edited['edited_by']}")
+            if target != DOC:
+                see("P", "Local path only")
+            see("u", "Undo message edit", mid)
+            see("y", "Saved undo")
+            assert cli("thread", DOC, tid)["thread"]["messages"] == [opener, sibling, reply]
+
+            before = REVIEW.read_bytes()
+            see("md", "Delete comment", opener["id"], "retained")
+            see("\x1b", "Cancelled")
+            assert REVIEW.read_bytes() == before
+            see("md", "Delete comment")
+            see("y", "Saved delete", "[deleted]")
+            see("mnnd", "Delete reply", mid, "retained")
+            see("y", "Saved delete")
+            first, second, third = cli("thread", DOC, tid)["thread"]["messages"]
+            assert second == sibling
+            for withdrawn, original in ((first, opener), (third, reply)):
+                assert withdrawn["id"] == original["id"] and withdrawn["deleted"] and not withdrawn["body"]
+
+        # Recovery is by message ID, not the last operation or an old whole-thread snapshot.
+        later = cli("reply", DOC, tid, "--body", "New evidence")["thread"]["messages"][-1]
+        with terminal(target) as (see, _):
+            raw = see("", "New evidence", "[deleted]")
+            assert b"Opening question" not in raw
+            see("mu", "Undo message deletion", opener["id"])
+            see("y", "Saved undo", "Opening question")
+            restored = [opener, sibling, third, later]
+            assert cli("thread", DOC, tid)["thread"]["messages"] == restored
+            see("U", "Remove highlight", tid)
+            see("y", "Saved unhighlight", "highlight removed")
+            one, two = cli("threads", DOC)["threads"]
+            assert one["id"] == tid and one["unhighlighted"] and one["location"]["state"] == "attached"
+            assert two == other
+            before = REVIEW.read_bytes()
+            see("D", "Delete thread", tid, "all 4 messages", "retained")
+            see("\x1b", "Cancelled")
+            assert REVIEW.read_bytes() == before
+            see("D", "Delete thread")
+            see("y", "Saved delete-thread")
+            assert cli("threads", DOC)["threads"] == [other]
+
+        with terminal(target) as (see, _):
+            assert b"Opening question" not in see("", other["id"])
+            assert b"Opening question" not in see("T", "Trash", tid)
+            see("u", "Undo thread deletion", tid)
+            see("y", "Saved undo", "Opening question", "highlight removed")
+        one, two = cli("threads", DOC)["threads"]
+        assert one["id"] == tid and one["messages"] == restored and one["unhighlighted"]
+        assert two == other
+
+        proposal = cli("suggest", DOC, tid, "--with", "another passage")["suggestion"]
+        with terminal(target) as (see, _):
+            see("", "Opening question", "highlight removed")
+            before = REVIEW.read_bytes()
+            see("D", "Decide pending suggestion")
+            assert REVIEW.read_bytes() == before
+            # Restoring the thread consumed its undo; it cannot expose an older one.
+            see("u", "No authorized undo", "doct reattach")
+            assert REVIEW.read_bytes() == before
+
+        cli("reattach", target, tid, "--quote", "this passage")
+        with terminal(target) as (see, _):
+            see("", "Opening question", tid)
+            see("U", "Remove highlight", tid)
+            see("y", "Saved unhighlight", "highlight removed")
+            unmarked = cli("thread", DOC, tid)["thread"]
+            assert unmarked["unhighlighted"] and unmarked["suggestions"] == [proposal]
+            see("u", "Undo highlight removal", tid)
+            see("y", "Saved undo")
+        marked = cli("thread", DOC, tid)["thread"]
+        assert not marked.get("unhighlighted") and marked["suggestions"] == [proposal]
+    assert DOC.read_bytes() == source
+
+
+def peer(op, tid, mid, *args):
+    thread = cli("thread", DOC, tid)["thread"]
+    control = next(c for c in thread["controls"] if c["id"] == mid)
+    if op == "undo":
+        args = ("--undo", control["undo"])
+    cli(op, DOC, mid, "--guard", control["guard"], *args)
+
+
+def stale():
+    DOC.write_text("Same revision.")
+    thread = cli("comment", DOC, "--quote", "Same", "--body", "Original")["thread"]
+    tid, mid = thread["id"], thread["messages"][0]["id"]
+    with ExitStack() as sessions:
+        server, url = serve(sessions)
+        with terminal(url) as (see, _):
+            see("", "Original")
+            see("mE", "Edit: Original")
+            see("\x15My correction", "Edit: My correction")
+            peer("edit", tid, mid, "--body", "Peer correction" + UNSAFE)
+            before = REVIEW.read_bytes()
+            see("", "Peer correction", "Draft stale")
+            see("\r!", "My correction!")
+            see("\x1b", "Draft kept")
+            see("mE", "Edit: My correction!")
+            see("\x1b", "Cancelled")
+            assert REVIEW.read_bytes() == before, "stale edit replaced peer correction"
+
+            see("D", "Delete thread")
+            cli("reply", DOC, tid, "--body", "Intervening reply")
+            before = REVIEW.read_bytes()
+            see("", "Action stale")
+            see("y\x1b", "Cancelled")
+            assert REVIEW.read_bytes() == before, "confirmed deletion on a newer thread"
+
+            server.terminate()
+            assert server.wait(timeout=LIMIT) == 0
+            see("", "reconnecting")
+            peer("delete", tid, mid)
+            _, restarted = serve(sessions, url.removeprefix("http://"))
+            assert restarted == url
+            raw = see("", "connected", "[deleted]")
+            assert b"Peer correction" not in raw
+            peer("undo", tid, mid)
+            see("", "Peer correction")
+    assert DOC.read_text() == "Same revision."
+
+
+def purge():
+    DOC.write_text("Review this.")
+    tid = cli("comment", DOC, "--quote", "Review", "--body", "prior-secret")["thread"]["id"]
+    thread = cli("reply", DOC, tid, "--body", "withdrawn-secret")["thread"]
+    mid, rid = (m["id"] for m in thread["messages"])
+    peer("edit", tid, mid, "--body", "current-version")
+    peer("delete", tid, rid)
+    other = cli("comment", DOC, "--quote", "this", "--body", "unrelated-secret")["thread"]
+    peer("delete", other["id"], other["messages"][0]["id"])
+    before = REVIEW.read_bytes()
+    assert b"prior-secret" in before and b"withdrawn-secret" in before
+    warning = ("Irreversible purge", "undo", "Git", "branches", "backups", "archives", "exports", "copies")
+    with terminal(DOC) as (see, _):
+        raw = see("", "current-version", "[deleted]")
+        raw += see("mnP", rid, *warning)
+        assert b"withdrawn-secret" not in raw and b"prior-secret" not in raw
+        see("y\x1b", "Cancelled")  # Ordinary deletion's confirmation must not purge.
+        assert REVIEW.read_bytes() == before
+
+        see("mnP", rid, *warning)
+        peer("undo", tid, rid)
+        before = REVIEW.read_bytes()
+        see("", "Action stale")
+        see("Y\x1b", "Cancelled")
+        assert REVIEW.read_bytes() == before
+        see("mnd", "Delete reply")
+        see("y", "Saved delete")
+        see("mP", mid, *warning)
+        see("Y", "Saved purge")
+        data = REVIEW.read_bytes()
+        assert b"prior-secret" not in data and b"current-version" in data and b"withdrawn-secret" in data
+        see("mnP", rid, *warning)
+        see("Y", "Saved purge")
+        assert b"withdrawn-secret" not in REVIEW.read_bytes()
+        see("mnu", "No authorized undo")
+        see("\x1b", "Cancelled")
+
+        see("D", "Delete thread")
+        see("y", "Saved delete-thread")
+        raw = see("TP", tid, *warning)
+        assert b"current-version" not in raw
+        see("Y", "Saved purge")
+    data = REVIEW.read_bytes()
+    assert b"current-version" not in data and b"unrelated-secret" in data
+    with terminal(DOC) as (see, _):
+        see("", "[deleted]")
+        see("T", "Trash empty")
+        see("mu", "Undo message deletion")
+        see("y", "Saved undo", "unrelated-secret")
+    assert DOC.read_text() == "Review this."
+
+
 os.chdir(DIRECTORY)
-os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()))
+os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()),
+                  HOME=os.getcwd(), XDG_CONFIG_HOME=str(Path(".config").resolve()))
 {"offline": offline, "utf8": utf8, "paste": paste, "editor": editor,
- "reader_failure": reader_failure, "connected": connected}[SCENARIO]()
+ "reader_failure": reader_failure, "connected": connected, "author": author,
+ "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge}[SCENARIO]()

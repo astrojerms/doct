@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/astrojerms/doct/internal/session"
@@ -41,8 +40,7 @@ func Serve(ctx context.Context, path string, config Config, ready func(string)) 
 	}
 	handler := newHandler(path, net.JoinHostPort(host, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)))
 	if auth != nil {
-		handler.access = auth
-		handler.origin = "https://" + strings.TrimSuffix(handler.host, ":443")
+		handler.protect(auth)
 	}
 	srv := &http.Server{
 		Handler:   handler,

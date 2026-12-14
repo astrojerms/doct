@@ -9,6 +9,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/astrojerms/doct/internal/review"
 )
 
 func TestWatchLocalSnapshotDuringRewrite(t *testing.T) {
@@ -31,7 +33,7 @@ func TestWatchLocalSnapshotDuringRewrite(t *testing.T) {
 			// The editor truncates after the poll, then restores the source
 			// immediately after the view is built. No more writes follow.
 			write("")
-			v := s.view(ThreadFilter{})
+			v := s.view(ThreadFilter{}, review.Access{})
 			seen = append(seen, v.Markdown)
 			write("stable")
 		}, 0)

@@ -48,6 +48,7 @@ const help = `Read and review Markdown or HTML locally or in a live session.
 Usage (PATH is a local file or a session URL):
   doct version
   doct --version
+  doct author [--set NAME | --clear] [--json]
   doct tui PATH [--author NAME]
   doct read [--json] PATH
   doct init PATH
@@ -59,14 +60,33 @@ Usage (PATH is a local file or a session URL):
   doct resolve PATH ID
   doct reopen PATH ID
   doct reattach PATH ID --quote TEXT [--start N]
+  doct link PATH MESSAGE_ID
+  doct edit PATH MESSAGE_ID --body TEXT --guard TOKEN
+  doct delete PATH MESSAGE_ID --guard TOKEN
+  doct unhighlight PATH THREAD_ID --guard TOKEN
+  doct delete-thread PATH THREAD_ID --guard TOKEN
+  doct trash PATH
+  doct undo PATH ID --guard TOKEN --undo ACTION_ID
 
 In tui, press ? for keyboard help or q to quit. For --quote, use exact source
 including markup. For repeated text, give --start as a zero-based UTF-8 byte
-offset. Use --body=--text for a value beginning with --. Display names default
-to DOCT_AUTHOR or local, except in authenticated sessions.
+offset. Use --body=--text for a value beginning with --. Use doct author to
+inspect, set or clear your saved terminal display name. Contributions use
+--author, DOCT_AUTHOR, the saved name, then local, in that order. A display
+name does not prove ownership.
+
+Inspect thread for message IDs, guards and undo action IDs. Link gives a
+message URL or a portable fragment for a file. Delete withdraws only the
+chosen comment or reply. Unhighlight removes just the mark. Delete-thread
+hides the whole discussion, including all messages; decide pending proposals
+first. Inspect trash for deleted thread IDs and recovery controls. Edit and
+deletion retain earlier text in the sidecar. Undo reverses the latest
+reversible action on one target. If a guard is stale, inspect again.
 
 The first highlight or comment creates PATH.doct.json; init is optional.
-The sidecar can retain quotes after the source text is deleted.
+The sidecar can retain quotes after the source text is deleted. Recording
+discussion history or verified message ownership upgrades the sidecar to
+version 2, which older clients cannot read.
 
 Serve one local document:
   doct serve PATH [--addr 127.0.0.1:7331]
@@ -91,10 +111,12 @@ DOCT_ORIGIN to the exact trusted HTTPS origin of the session:
   doct tui "$DOCT_ORIGIN"
 
 Credentials determine your name and role, not --author. Readers can inspect;
-commenters can also highlight, comment and reply. Editors can manage the
-discussion, not edit the source.
+commenters can also highlight, comment, reply and manage their own verified
+messages. Editors can moderate the discussion, not edit the source.
 
 Local files only:
+  doct purge PATH ID
+  doct purge PATH ID --confirm GUARD
   doct outline PATH
   doct section PATH ID
   doct changes PATH [--since CURSOR]
@@ -106,6 +128,12 @@ Local files only:
   doct unassign PATH THREAD_ID
   doct inbox PATH --as NAME
   doct mcp PATH --as NAME [--role reader|commenter|editor]
+
+Purge first previews one message's retained history or a deleted thread
+and all descendants. Only repeat with --confirm and the preview guard to
+permanently remove that recovery data. Undo will stop working. This is not
+secure disk erasure: Git history, other branches, backups, archives, old
+exports and recipients' copies remain. No URL or MCP session can purge.
 
 Use a section ID from outline to read the section including subheadings.
 Changes returns a cursor for --since. Watch streams one JSON object per change.
@@ -125,8 +153,9 @@ Share local files offline:
 Pack the original source and any assets you name relative to its directory
 (repeat --asset for each file). Unpack into a new directory on Linux or macOS.
 Export creates a standalone HTML page for offline reading. Use new output paths.
-Pack and export omit discussions by default. Adding --with-discussions can
-reveal deleted text.
+Pack and export omit discussions by default. Adding --with-discussions
+includes current discussion, not recovery data. Quotes and replies may
+still reveal text removed from the document.
 
 Merge takes three discussion sidecars, not source files. As a Git merge driver
 use doct merge %O %A %B. Only a clean merge replaces OURS; conflicts leave the

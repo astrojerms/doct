@@ -20,7 +20,12 @@
       </div>
       <bdi id="filename" hidden></bdi>
       <span id="connection" role="status">Connecting</span>
-      <label class="identity" hidden>Author <input id="author" value="local" required autocomplete="off" spellcheck="false"></label>
+      <div class="identity" hidden>
+        <label for="author">Author</label>
+        <input id="author" value="local" required autocomplete="off" spellcheck="false">
+        <button id="save-name" title="Remember this display name in this browser for this address">Save name</button>
+        <button id="clear-name" aria-label="Clear saved name" title="Forget this name and reset to local" disabled>Clear</button>
+      </div>
       <div id="account" hidden>
         <bdi id="name"></bdi>
         <span id="role"></span>
@@ -64,6 +69,7 @@
     <aside id="threads" aria-label="Threads">
       <header class="rail-heading">
         <h2>Threads <span id="count"></span></h2>
+        <button id="show-trash" aria-expanded="false" aria-controls="trash" hidden>Trash</button>
         <button id="prev" aria-label="Previous thread" title="Previous thread" disabled>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 12 5-5 5 5"/></svg>
         </button>
@@ -71,10 +77,17 @@
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg>
         </button>
       </header>
+      <p id="link-warning" role="status" hidden></p>
+      <section id="trash" aria-label="Deleted threads" hidden>
+        <h3>Deleted threads</h3>
+        <p id="trash-note"></p>
+        <div id="recoveries"></div>
+      </section>
       <form id="composer" hidden>
         <label for="message"></label>
         <blockquote></blockquote>
-        <textarea id="message" rows="4" required autocomplete="off"></textarea>
+        <p id="edit-note" hidden>Earlier text is retained in the review. Only the latest change can be undone.</p>
+        <textarea id="message" rows="4" required autocomplete="off" aria-describedby="warning"></textarea>
         <div id="warning" role="status"></div>
         <button type="button" id="confirm" hidden>Use latest revision</button>
         <footer>
@@ -96,8 +109,9 @@
   </main>
 
   <template id="thread">
-    <section class="card">
+    <section class="card" tabindex="-1">
       <header><a></a><span class="placement"></span><span class="status"></span></header>
+      <p class="removed" hidden></p>
       <blockquote></blockquote>
       <details hidden><summary>Original quote</summary><blockquote></blockquote></details>
       <div class="messages"></div>
@@ -106,8 +120,21 @@
         <button class="resolve"></button>
         <button class="reattach">Reattach</button>
       </footer>
+      <div class="thread-actions"></div>
+      <p class="pending" hidden></p>
     </section>
   </template>
+
+  <dialog id="action" aria-labelledby="action-title" aria-describedby="action-note action-target">
+    <h2 id="action-title"></h2>
+    <code id="action-target"></code>
+    <p id="action-note" role="status"></p>
+    <textarea id="message-link" rows="4" aria-label="Message link" readonly spellcheck="false" hidden></textarea>
+    <footer>
+      <button id="back" autofocus>Cancel</button>
+      <button id="proceed"></button>
+    </footer>
+  </dialog>
 
   <div id="tools" role="group" aria-label="Selection actions" hidden>
     <span id="guidance" role="status"></span>

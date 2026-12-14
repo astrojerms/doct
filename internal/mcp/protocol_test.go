@@ -131,14 +131,14 @@ func invoke(id int, name, arguments string) string {
 }
 
 func TestRoleCatalogAndDirectCalls(t *testing.T) {
-	const reads = "read outline section threads thread inbox changes"
+	const reads = "read outline section threads thread inbox changes link"
 	const comments = reads + " comment reply suggest"
-	const edits = comments + " assign unassign resolve reopen accept reject"
+	const edits = comments + " assign unassign resolve reopen accept reject edit delete unhighlight delete_thread trash undo"
 	for role, allowed := range map[string]string{"": reads, "reader": reads, "commenter": comments, "editor": edits} {
 		t.Run(role, func(t *testing.T) {
 			lines := []string{initialize, ready, list}
 			want := strings.Fields(allowed)
-			for _, name := range strings.Fields(edits + " init reattach highlight watch") {
+			for _, name := range strings.Fields(edits + " init reattach highlight watch author purge delete-thread") {
 				if !slices.Contains(want, name) {
 					lines = append(lines, invoke(len(lines), name, `{}`))
 				}
@@ -166,6 +166,13 @@ func TestRoleCatalogAndDirectCalls(t *testing.T) {
 				}
 				if tool.Name == "suggest" && (!slices.Contains(s.Required, "replacement") || s.Properties["revision"] == nil) {
 					t.Fatalf("incomplete suggestion schema: %+v", s)
+				}
+				switch tool.Name {
+				case "edit", "delete", "unhighlight", "delete_thread", "undo":
+					if s.Properties["revision"] == nil || !slices.Contains(s.Required, "guard") || !slices.Contains(s.Required, "id") ||
+						slices.Contains(s.Required, "undo") != (tool.Name == "undo") || slices.Contains(s.Required, "body") != (tool.Name == "edit") {
+						t.Fatalf("incomplete discussion schema: %+v", s)
+					}
 				}
 				want = slices.Delete(want, i, i+1)
 			}

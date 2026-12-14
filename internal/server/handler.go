@@ -148,7 +148,7 @@ func (s *site) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/logout":
 		s.logout(w, r, p)
 	case "/api/document":
-		v, err := session.LocalView(s.path)
+		v, err := session.LocalViewAs(s.path, p.reviewAccess())
 		if err != nil {
 			fail(w, http.StatusInternalServerError, "cannot read document or review")
 			return
@@ -169,7 +169,7 @@ func (s *site) api(w http.ResponseWriter, r *http.Request) {
 
 const maxRequest = 1 << 20
 
-func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+func readJSON(w http.ResponseWriter, r *http.Request, dst any, check func(string, any) error) bool {
 	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || kind != "application/json" || len(r.Header.Values("Content-Type")) != 1 ||
 		(params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
@@ -182,7 +182,7 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		fail(w, http.StatusRequestEntityTooLarge, "request exceeds 1 MiB")
 		return false
 	}
-	if err != nil || strictjson.Decode(data, dst, nil) != nil {
+	if err != nil || strictjson.Decode(data, dst, check) != nil {
 		fail(w, http.StatusBadRequest, "invalid JSON request")
 		return false
 	}
@@ -195,7 +195,26 @@ func (s *site) apply(w http.ResponseWriter, r *http.Request, p *principal) {
 		return
 	}
 	var a session.Action
-	if !readJSON(w, r, &a) {
+	// Reject inapplicable keys even when their values are explicitly empty.
+	// Decode populates the action before checking fields, in any key order.
+	check := func(field string, _ any) error {
+		switch field {
+		case "guard":
+			if !a.Managed() {
+				return session.ErrInvalid
+			}
+		case "undo":
+			if a.Op != "undo" {
+				return session.ErrInvalid
+			}
+		case "author", "quote", "start", "body":
+			if a.Managed() && !(field == "body" && a.Op == "edit") {
+				return session.ErrInvalid
+			}
+		}
+		return nil
+	}
+	if !readJSON(w, r, &a, check) {
 		return
 	}
 	// A browser login may have been revoked while reading the request.
@@ -203,21 +222,23 @@ func (s *site) apply(w http.ResponseWriter, r *http.Request, p *principal) {
 		unauthorized(w)
 		return
 	}
-	if p.actor != nil {
-		switch a.Op {
-		case "highlight", "comment", "reply":
-			a.Author = p.actor.Name
-		case "init", "resolve", "reopen", "reattach":
-			if p.actor.Role != "editor" {
-				fail(w, http.StatusForbidden, "operation requires editor access")
-				return
-			}
-		default:
-			fail(w, http.StatusBadRequest, "unknown operation")
+	switch a.Op {
+	case "highlight", "comment", "reply", "edit", "delete", "undo":
+		// Session derives the contribution author and checks target-specific
+		// authority (including ownership and moderation) under the write lock.
+	case "init", "resolve", "reopen", "reattach", "unhighlight", "delete-thread":
+		if p.actor != nil && p.actor.Role != "editor" {
+			fail(w, http.StatusForbidden, "operation requires editor access")
 			return
 		}
+	case "purge":
+		fail(w, http.StatusForbidden, "purge requires local file access")
+		return
+	default:
+		fail(w, http.StatusBadRequest, "unknown operation")
+		return
 	}
-	if (a.Instance != "" || p.actor != nil) && a.Instance != p.instance {
+	if (a.Instance != "" || p.actor != nil || a.Managed()) && a.Instance != p.instance {
 		fail(w, http.StatusConflict, "session changed: reload the document")
 		return
 	}
@@ -225,12 +246,16 @@ func (s *site) apply(w http.ResponseWriter, r *http.Request, p *principal) {
 		fail(w, http.StatusBadRequest, "revision is required")
 		return
 	}
-	result, err := session.LocalApply(s.path, a)
+	result, err := session.LocalApplyAs(s.path, a, p.reviewAccess())
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, result)
+	case errors.Is(err, session.ErrAccess):
+		unauthorized(w)
+	case errors.Is(err, session.ErrDenied):
+		fail(w, http.StatusForbidden, "not permitted to change this discussion")
 	case errors.Is(err, session.ErrStale):
-		fail(w, http.StatusConflict, "stale revision: reload the document")
+		fail(w, http.StatusConflict, "stale revision or discussion: reload the document")
 	case errors.Is(err, session.ErrInvalid):
 		fail(w, http.StatusBadRequest, err.Error())
 	default:

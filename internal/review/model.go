@@ -14,30 +14,36 @@ import (
 )
 
 type File struct {
-	Version    int      `json:"version"`
-	DocumentID string   `json:"document_id"`
-	Threads    []Thread `json:"threads"`
+	Version    int       `json:"version"`
+	DocumentID string    `json:"document_id"`
+	Threads    []Thread  `json:"threads"`
+	History    []history `json:"history,omitempty"`
 }
 
 // Thread keeps the first quote even when the reviewer selects a new anchor.
 // Location is derived from the current source, independently of Status.
 type Thread struct {
 	ID            string        `json:"id"`
-	Author        string        `json:"author"`
+	Author        string        `json:"author,omitempty"`
 	CreatedAt     time.Time     `json:"created_at"`
-	Status        string        `json:"status"`
-	OriginalQuote string        `json:"original_quote"`
-	Anchor        anchor.Anchor `json:"anchor"`
-	Messages      []Message     `json:"messages"`
+	Status        string        `json:"status,omitempty"`
+	OriginalQuote string        `json:"original_quote,omitempty"`
+	Anchor        anchor.Anchor `json:"anchor,omitzero"`
+	Messages      []Message     `json:"messages,omitzero"`
+	Deleted       bool          `json:"deleted,omitempty"`
+	Unhighlighted bool          `json:"unhighlighted,omitempty"`
 	Assignee      string        `json:"assignee,omitempty"`
 	Suggestions   []Suggestion  `json:"suggestions,omitempty"`
 }
 
 type Message struct {
-	ID        string    `json:"id"`
-	Author    string    `json:"author"`
-	CreatedAt time.Time `json:"created_at"`
-	Body      string    `json:"body"`
+	ID        string     `json:"id"`
+	Author    string     `json:"author"`
+	CreatedAt time.Time  `json:"created_at"`
+	Body      string     `json:"body"`
+	Deleted   bool       `json:"deleted,omitempty"`
+	EditedAt  *time.Time `json:"edited_at,omitempty"`
+	EditedBy  string     `json:"edited_by,omitempty"`
 }
 
 func NewFile() File {
@@ -65,10 +71,20 @@ func validateAnchor(a anchor.Anchor) error {
 	return nil
 }
 
+func validTime(t time.Time) bool {
+	_, offset := t.Zone()
+	return !t.IsZero() && offset == 0 && t.Year() >= 0 && t.Year() <= 9999
+}
+
+func (t *Thread) Hidden() bool { return t.Deleted }
+
 // Validate checks stored data without requiring the original Markdown.
 func (f *File) Validate() error {
-	if f.Version != 1 {
-		return fmt.Errorf("unsupported review version %d", f.Version)
+	if f.Version != 1 && f.Version != 2 || f.Version == 2 && len(f.History) == 0 {
+		return fmt.Errorf("unsupported review version %d or missing history", f.Version)
+	}
+	if f.Version == 1 && f.History != nil {
+		return errors.New("unexpected history in version 1")
 	}
 	if !validText(f.DocumentID) {
 		return errors.New("invalid document ID")
@@ -77,30 +93,60 @@ func (f *File) Validate() error {
 		return errors.New("expected a threads array")
 	}
 	ids := map[string]bool{f.DocumentID: true}
-	checkRecord := func(id, author string, created time.Time) error {
+	if err := f.validateIndex(ids); err != nil {
+		return err
+	}
+	used := 0
+	lookup := func(id string) history {
+		h := f.history(id)
+		if h.Target != "" {
+			used++
+		}
+		return h
+	}
+	checkID := func(id string, created time.Time) error {
 		if !validText(id) {
 			return errors.New("invalid ID")
 		}
 		if ids[id] {
-			return fmt.Errorf("duplicate ID %q", id)
+			return errors.New("duplicate ID")
 		}
 		ids[id] = true
-		if !validText(author) {
-			return errors.New("invalid author")
-		}
-		_, offset := created.Zone()
-		if created.IsZero() || offset != 0 || created.Year() < 0 || created.Year() > 9999 {
+		if !validTime(created) {
 			return errors.New("invalid UTC creation time")
 		}
 		return nil
 	}
 	for i := range f.Threads {
 		t := &f.Threads[i]
-		if err := checkRecord(t.ID, t.Author, t.CreatedAt); err != nil {
+		if err := checkID(t.ID, t.CreatedAt); err != nil {
 			return fmt.Errorf("thread %d: %w", i, err)
 		}
+		h := lookup(t.ID)
+		if err := h.validateThread(*t); err != nil {
+			return fmt.Errorf("thread %d: %w", i, err)
+		}
+		if t.Hidden() {
+			if h.Saved == nil {
+				for _, r := range h.Retired {
+					if err := checkID(r.ID, r.CreatedAt); err != nil {
+						return fmt.Errorf("thread %d retired record: %w", i, err)
+					}
+					if r.Decision == "" {
+						if err := lookup(r.ID).validateMessage(nil, r.Current); err != nil {
+							return fmt.Errorf("thread %d retired message: %w", i, err)
+						}
+					}
+				}
+				continue
+			}
+			t = h.Saved
+		}
+		if !validText(t.Author) {
+			return fmt.Errorf("thread %d: invalid author", i)
+		}
 		if t.Status != "open" && t.Status != "resolved" {
-			return fmt.Errorf("thread %d: invalid status %q", i, t.Status)
+			return fmt.Errorf("thread %d: invalid status", i)
 		}
 		if t.OriginalQuote == "" || !utf8.ValidString(t.OriginalQuote) {
 			return fmt.Errorf("thread %d: invalid original quote", i)
@@ -116,25 +162,31 @@ func (f *File) Validate() error {
 		}
 		for j := range t.Messages {
 			m := &t.Messages[j]
-			if err := checkRecord(m.ID, m.Author, m.CreatedAt); err != nil {
+			if err := checkID(m.ID, m.CreatedAt); err != nil {
 				return fmt.Errorf("thread %d message %d: %w", i, j, err)
 			}
-			if !validText(m.Body) {
-				return fmt.Errorf("thread %d message %d: invalid body", i, j)
+			if err := lookup(m.ID).validateMessage(m, ""); err != nil {
+				return fmt.Errorf("thread %d message %d: %w", i, j, err)
 			}
 		}
 		for j := range t.Suggestions {
 			s := &t.Suggestions[j]
-			if err := checkRecord(s.ID, s.Author, s.CreatedAt); err != nil {
+			if !validText(s.Author) || h.Saved != nil && s.Status == "pending" {
+				return fmt.Errorf("thread %d suggestion %d: invalid author or pending in deleted thread", i, j)
+			}
+			if err := checkID(s.ID, s.CreatedAt); err != nil {
 				return fmt.Errorf("thread %d suggestion %d: %w", i, j, err)
 			}
 			if err := validateEdit(s.Anchor, s.Replacement); err != nil {
 				return fmt.Errorf("thread %d suggestion %d: %w", i, j, err)
 			}
 			if s.Status != "pending" && s.Status != "accepted" && s.Status != "rejected" {
-				return fmt.Errorf("thread %d suggestion %d: invalid status %q", i, j, s.Status)
+				return fmt.Errorf("thread %d suggestion %d: invalid status", i, j)
 			}
 		}
+	}
+	if used != len(f.History) {
+		return errors.New("history references an unknown target")
 	}
 	return nil
 }
@@ -144,7 +196,7 @@ func (f *File) Find(id string) (*Thread, error) {
 		return nil, errors.New("expected a nonblank UTF-8 thread ID")
 	}
 	for i := range f.Threads {
-		if f.Threads[i].ID == id {
+		if f.Threads[i].ID == id && !f.Threads[i].Hidden() {
 			return &f.Threads[i], nil
 		}
 	}
@@ -186,14 +238,6 @@ func (t *Thread) Reply(author, body string) error {
 		return errors.New("expected a nonblank UTF-8 body")
 	}
 	t.Messages = append(t.Messages, Message{ID: rand.Text(), Author: author, CreatedAt: time.Now().UTC(), Body: body})
-	return nil
-}
-
-func (t *Thread) Reattach(a anchor.Anchor) error {
-	if err := validateAnchor(a); err != nil {
-		return err
-	}
-	t.Anchor = a
 	return nil
 }
 

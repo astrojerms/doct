@@ -42,11 +42,11 @@ func TestDiscussionHistory(t *testing.T) {
 	if err := thread.Reply("Bo", "not yet"); err == nil {
 		t.Fatal("accepted reply to resolved thread")
 	}
-	if err := thread.Reattach(modelSelection(t, "replacement")); err != nil {
+	if err := f.Reattach(thread, modelSelection(t, "replacement")); err != nil {
 		t.Fatal(err)
 	}
 	latest := modelSelection(t, "revised")
-	if err := thread.Reattach(latest); err != nil {
+	if err := f.Reattach(thread, latest); err != nil {
 		t.Fatal(err)
 	}
 	if thread.Status != "resolved" {
@@ -164,11 +164,11 @@ func TestInvalidEditsPreserveReview(t *testing.T) {
 		if _, err := f.Add(bad, "Ada", "comment"); err == nil {
 			t.Errorf("accepted bad selection: %+v", bad)
 		}
-		if err := thread.Reattach(bad); err == nil {
+		if err := f.Reattach(thread, bad); err == nil {
 			t.Errorf("reattached to bad selection: %+v", bad)
 		}
 	}
-	if len(f.Threads) != 1 || !reflect.DeepEqual(f.Threads[0], before) {
+	if f.Version != 1 || f.History != nil || len(f.Threads) != 1 || !reflect.DeepEqual(f.Threads[0], before) {
 		t.Fatalf("invalid edits changed review: %+v", f)
 	}
 }

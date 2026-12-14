@@ -14,6 +14,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/markup"
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -27,13 +28,13 @@ var style string
 var script string
 
 // Export never opens a sidecar without explicit permission. With discussions,
-// use the very same bytes that LocalView used to locate each thread.
+// project the exact source bytes used to locate each thread for a reader.
 func Export(path, output string, discussions bool) error {
 	var fragment string
 	var threads []session.Thread
 	var split map[int]bool
 	if discussions {
-		view, err := session.LocalView(path)
+		view, err := session.LocalViewAs(path, review.Access{Role: "reader"})
 		if err != nil {
 			return err
 		}

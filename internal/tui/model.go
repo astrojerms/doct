@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/term"
@@ -119,11 +120,11 @@ func newProgramState(parent context.Context) programState {
 
 type model struct {
 	programState
-	target, author     string
-	remote             bool
-	view               session.View
-	savedID, savedOp   string
-	notice, noticeHint string
+	target, author      string
+	remote, fixedAuthor bool
+	view                session.View
+	savedID, savedOp    string
+	notice, noticeHint  string
 
 	geometry
 	rows               Rows
@@ -137,11 +138,13 @@ type model struct {
 	discussion         []string
 	draft              *draft
 	kept               map[string]string
+	panel              *discussionPanel
+	edits              []savedEdit
 }
 
 func newModel(ctx context.Context, target, author string) *model {
 	return &model{programState: newProgramState(ctx),
-		target: target, author: author, remote: session.Remote(target),
+		target: target, author: author, fixedAuthor: author != "", remote: session.Remote(target),
 		geometry: panes(80, 24), kept: make(map[string]string)}
 }
 
@@ -190,6 +193,7 @@ func (m *model) quit() tea.Cmd {
 
 func (m *model) fail(err error) tea.Cmd {
 	m.fatal = err
+	m.draft, m.panel, m.edits, m.kept = nil, nil, nil, nil
 	return m.quit()
 }
 
@@ -238,6 +242,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			return m, m.retry(msg.err)
 		}
+		if m.view.Revision == "" && msg.view.Actor == nil && !m.fixedAuthor {
+			author, err := preferences.Author()
+			if err != nil {
+				return m, m.fail(err)
+			}
+			m.useDefault(author)
+		}
 		m.refreshErr, m.syncing = nil, false
 		m.install(msg.view)
 		if m.dirty {
@@ -248,7 +259,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.fail(msg.err)
 		}
 		if msg.err != nil {
-			if errors.Is(msg.err, session.ErrStale) {
+			if errors.Is(msg.err, session.ErrStale) || errors.Is(msg.err, session.ErrDenied) || m.panel != nil {
 				m.invalidate()
 			} else if m.draft != nil {
 				// A second Enter could duplicate a write that actually succeeded.
@@ -256,8 +267,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.notice = "Check review before retry: " + msg.err.Error()
 		} else {
-			m.savedOp, m.savedID = m.task, msg.result.Thread.ID
-			m.mark, m.draft = nil, nil
+			m.savedOp = m.task
+			if msg.result.Thread != nil {
+				m.savedID = msg.result.Thread.ID
+			}
+			m.mark, m.draft, m.panel = nil, nil, nil
 		}
 		m.task = ""
 		return m, m.refresh()
@@ -309,9 +323,12 @@ func (m *model) submit(a session.Action) tea.Cmd {
 }
 
 func (m *model) invalidate() {
-	if m.draft != nil {
+	if m.panel != nil && m.panel.pending.Op != "" {
+		m.panel.stale = true
+	}
+	if m.draft != nil && m.draft.Op != "author" {
 		// Losing the target doesn't resolve an earlier write failure.
-		m.draft.stale = true
+		m.draft.markStale()
 	} else if m.mark != nil {
 		m.notice = "Selection stale; use v to select again"
 	}
@@ -357,6 +374,7 @@ func (m *model) install(v session.View) {
 		m.threadTop = 0
 	}
 	m.wrapDiscussion()
+	m.refreshManagement(switched)
 	if d := m.draft; d != nil && d.Op == "reply" {
 		if t == nil || t.ID != d.ID || t.Status != "open" {
 			d.stale = true

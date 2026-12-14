@@ -17,6 +17,9 @@ import (
 
 var binary, binaryVersion string
 
+// os.UserConfigDir uses a different variable on each supported platform.
+var configEnv = [...]string{"HOME", "XDG_CONFIG_HOME", "AppData"}
+
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "doct-e2e-")
 	if err != nil {
@@ -34,6 +37,18 @@ func TestMain(m *testing.M) {
 	binaryVersion = info.Main.Version
 	if binaryVersion == "" || binaryVersion == "(devel)" {
 		binaryVersion = "devel"
+	}
+	// Build with the usual Go caches, then isolate all child processes from
+	// the developer's preferences and live-session credentials.
+	for _, key := range configEnv {
+		if err := os.Setenv(key, dir); err != nil {
+			panic(err)
+		}
+	}
+	for _, key := range []string{"DOCT_AUTHOR", "DOCT_ORIGIN", "DOCT_TOKEN"} {
+		if err := os.Unsetenv(key); err != nil {
+			panic(err)
+		}
 	}
 	m.Run()
 }

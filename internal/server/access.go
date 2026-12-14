@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
@@ -25,6 +27,7 @@ const (
 // and each browser login has a different one, including after a restart.
 type principal struct {
 	actor    *session.Actor
+	key      []byte
 	instance string
 	expires  time.Time
 	revoked  chan struct{}
@@ -46,6 +49,27 @@ type access struct {
 	users  map[[sha256.Size]byte]*principal
 	mu     sync.Mutex
 	logins map[string]*principal
+}
+
+// Derive once after binding: an ephemeral port is part of the authority.
+// A browser login shares its account's ownership key, never its instance.
+// Neither the public actor nor anything supplied in a write contains a key.
+func (s *site) protect(a *access) {
+	s.access = a
+	s.origin = "https://" + strings.TrimSuffix(s.host, ":443")
+	for credential, user := range a.users {
+		mac := hmac.New(sha256.New, credential[:])
+		mac.Write([]byte("doct:ownership:v1\x00" + s.origin + "\x00" + user.actor.Name))
+		user.key = mac.Sum(nil)
+	}
+}
+
+func (p *principal) reviewAccess() review.Access {
+	if p.actor == nil {
+		// Even trusted loopback moderation is not trusted local file access.
+		return review.Access{Role: "open"}
+	}
+	return review.Access{Role: p.actor.Role, Name: p.actor.Name, Key: p.key, Active: p.active}
 }
 
 func readAccess(path string) (*access, error) {
@@ -134,7 +158,7 @@ func (a *access) revokeLocked(id string) {
 	}
 }
 
-func (a *access) issue(previous string, actor *session.Actor) string {
+func (a *access) issue(previous string, user *principal) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	// One credential must not be able to exhaust everyone else's logins.
@@ -143,7 +167,7 @@ func (a *access) issue(previous string, actor *session.Actor) string {
 		for id, p := range a.logins {
 			if !p.active() {
 				a.revokeLocked(id)
-			} else if p.actor == actor && id != previous {
+			} else if p.actor == user.actor && id != previous {
 				active++
 			}
 		}
@@ -153,7 +177,10 @@ func (a *access) issue(previous string, actor *session.Actor) string {
 	}
 	a.revokeLocked(previous)
 	id := rand.Text()
-	a.logins[id] = &principal{actor: actor, instance: rand.Text(), expires: time.Now().Add(loginLifetime), revoked: make(chan struct{})}
+	a.logins[id] = &principal{
+		actor: user.actor, key: user.key, instance: rand.Text(),
+		expires: time.Now().Add(loginLifetime), revoked: make(chan struct{}),
+	}
 	return id
 }
 
@@ -174,7 +201,7 @@ func (s *site) login(w http.ResponseWriter, r *http.Request) {
 	var credentials struct {
 		Token string `json:"token"`
 	}
-	if !readJSON(w, r, &credentials) {
+	if !readJSON(w, r, &credentials, nil) {
 		return
 	}
 	user := s.access.users[sha256.Sum256([]byte(credentials.Token))]
@@ -186,7 +213,7 @@ func (s *site) login(w http.ResponseWriter, r *http.Request) {
 	if len(cookies) == 1 {
 		previous = cookies[0].Value
 	}
-	id := s.access.issue(previous, user.actor)
+	id := s.access.issue(previous, user)
 	if id == "" {
 		fail(w, http.StatusTooManyRequests, "too many active logins")
 		return
@@ -199,7 +226,7 @@ func (s *site) logout(w http.ResponseWriter, r *http.Request, p *principal) {
 	var guard struct {
 		Instance string `json:"instance"`
 	}
-	if !readJSON(w, r, &guard) {
+	if !readJSON(w, r, &guard, nil) {
 		return
 	}
 	if guard.Instance != "" && guard.Instance != p.instance {

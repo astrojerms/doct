@@ -73,12 +73,12 @@ func (d draft) mcp(t *testing.T, identity, role string) *mcpClient {
 	for _, tool := range list.Result.Tools {
 		names = append(names, tool.Name)
 	}
-	want := "changes inbox outline read section thread threads"
+	want := "changes inbox link outline read section thread threads"
 	if role == "commenter" || role == "editor" {
 		want += " comment reply suggest"
 	}
 	if role == "editor" {
-		want += " accept assign reject reopen resolve unassign"
+		want += " accept assign delete delete_thread edit reject reopen resolve trash unassign undo unhighlight"
 	}
 	slices.Sort(names)
 	expected := strings.Fields(want)

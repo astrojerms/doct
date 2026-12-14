@@ -1,67 +1,7 @@
-const { test: base, expect } = require('@playwright/test');
-const { execFileSync, spawn } = require('node:child_process');
-const { once } = require('node:events');
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
-const { tmpdir } = require('node:os');
-const { join } = require('node:path');
-const { createInterface } = require('node:readline');
+const { expect } = require('@playwright/test');
+const { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { test, painted } = require('./open');
 const { button, card, message, edit, confirm, copyLink, change, purge } = require('./discussion');
-
-const test = base.extend({
-  binary: [async ({}, use) => {
-    const dir = mkdtempSync(join(tmpdir(), 'doct-browser-'));
-    const binary = join(dir, 'doct');
-    try {
-      execFileSync('go', ['build', '-o', binary, './cmd/doct'], { cwd: join(__dirname, '..') });
-      await use(binary);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }, { scope: 'worker' }],
-
-  session: async ({ binary, page }, use, info) => {
-    const file = info.outputPath('plan.md');
-    const cli = (...args) => JSON.parse(execFileSync(binary, [...args, '--json'], { timeout: 10000 }));
-    let server;
-    async function start(addr = '127.0.0.1:0', path = file) {
-      server = spawn(binary, ['serve', path, '--addr', addr], { stdio: ['ignore', 'pipe', 'inherit'] });
-      const timer = setTimeout(() => server.kill('SIGKILL'), 10000);
-      try {
-        for await (const url of createInterface({ input: server.stdout })) return url;
-        throw new Error('doct serve exited without printing a URL');
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    async function stop() {
-      if (!server || server.exitCode !== null || server.signalCode !== null) return;
-      const exited = once(server, 'exit');
-      const timer = setTimeout(() => server.kill('SIGKILL'), 5000);
-      try {
-        server.kill('SIGINT');
-        const [code, signal] = await exited;
-        expect(code, `doct serve stopped by ${signal}`).toBe(0);
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    async function open(source) {
-      writeFileSync(file, source);
-      const url = await start();
-      await page.goto(url);
-      await expect(page.locator('#document p').first()).toBeVisible();
-      return url;
-    }
-    try {
-      await use({ file, cli, open, start, stop });
-    } finally {
-      await stop();
-    }
-  },
-});
-
-const painted = (page, name = 'threads') => page.evaluate(key =>
-  [...(CSS.highlights.get(key) || [])].map(range => range.toString()), name);
 
 // Measure the painted text, not the block box. Drag in Chromium so both the
 // selection endpoints and selectionchange come from the browser itself.
@@ -84,7 +24,7 @@ test('select exact source, navigate both ways and resume a resolved thread by li
   const { open, cli, file } = session;
   const source = 'é go *go*\r\n\r\na *bold* word';
   const url = await open(source);
-  await page.getByLabel('Author').fill('Sam');
+  await page.getByLabel('Author', { exact: true }).fill('Sam');
   const go = page.locator('#document em').first();
   await go.dblclick();
   await go.click({ button: 'right' });
@@ -135,11 +75,11 @@ test('keep the open display name across tabs until changed or cleared', async ({
   const url = await open('Use a queue.');
   const { thread } = cli('highlight', file, '--quote', 'queue');
   const original = readFileSync(`${file}.doct.json`, 'utf8');
-  await page.getByLabel('Author').fill('Personal default');
+  await page.getByLabel('Author', { exact: true }).fill('Personal default');
   await button(page, 'Save name').click();
   const tab = await context.newPage();
   await tab.goto(url);
-  const author = tab.getByLabel('Author');
+  const author = tab.getByLabel('Author', { exact: true });
   await expect(author).toHaveValue('Personal default');
   await author.fill('Jo');
   await button(tab, 'Save name').click();
@@ -156,7 +96,7 @@ test('keep the open display name across tabs until changed or cleared', async ({
   await button(tab, 'Clear saved name').click();
   await page.reload();
   await expect(page.locator('#connection')).toHaveText('Live');
-  await expect(page.getByLabel('Author')).toHaveValue('local');
+  await expect(page.getByLabel('Author', { exact: true })).toHaveValue('local');
   expect(cli('thread', file, thread.id).thread.messages).toMatchObject([{ author: 'Jo', body: 'First reply' }]);
 });
 

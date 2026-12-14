@@ -26,6 +26,23 @@ func Run(target, author string, out io.Writer) error {
 	if !ok || !term.IsTerminal(file.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
 		return errors.New("tui requires a terminal for input and output")
 	}
+	// Keep the shell's modes across every takeover, including a crashed
+	// editor or a partial console setup. Windows has separate console modes.
+	input, err := term.GetState(os.Stdin.Fd())
+	if err != nil {
+		return fmt.Errorf("save terminal input: %w", err)
+	}
+	output, err := term.GetState(file.Fd())
+	if err != nil {
+		return fmt.Errorf("save terminal output: %w", err)
+	}
+	restore := func() error {
+		if err := errors.Join(term.Restore(os.Stdin.Fd(), input), term.Restore(file.Fd(), output)); err != nil {
+			return fmt.Errorf("restore terminal modes: %w", err)
+		}
+		return nil
+	}
+
 	m := newModel(context.Background(), target, author)
 	for {
 		p := tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen(), withTerminalInput(os.Stdin))
@@ -33,38 +50,36 @@ func Run(target, author string, out io.Writer) error {
 		_, err := p.Run()
 		m.cancel() // Also stop the watcher if Bubble Tea exited on its own.
 		if err != nil {
-			return err
+			// Bubble Tea starts the renderer before Init, then creates the
+			// input reader. Reader setup errors bypass shutdown. Release stops
+			// the renderer and undoes paste, cursor and alternate-screen modes.
+			// Before Init it would block on an unstarted renderer; killed
+			// programs have already shut down and closed their reader.
+			if m.rendererStarted && !errors.Is(err, tea.ErrProgramKilled) {
+				err = errors.Join(err, p.ReleaseTerminal())
+			}
+			return errors.Join(err, restore())
 		}
 		if m.fatal != nil || m.editor == nil {
 			return m.fatal
 		}
-		if err := m.runEditorInTerminal(file); err != nil {
+		if err := m.runEditorInTerminal(file, restore); err != nil {
+			m.cancel()
 			return err
 		}
 	}
 }
 
-func (m *model) runEditorInTerminal(out *os.File) error {
+func (m *model) runEditorInTerminal(out *os.File, restore func() error) error {
 	// Ctrl+C in cooked mode goes to the whole foreground process group.
 	// Let the editor handle it without terminating the review as well.
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
 	defer signal.Stop(interrupts)
 
-	// A crashed editor can leave the terminal raw. Don't let the next
-	// program adopt that as its baseline. Windows has separate console modes.
-	input, err := term.GetState(os.Stdin.Fd())
-	if err != nil {
-		return fmt.Errorf("save terminal input before editing: %w", err)
-	}
-	output, err := term.GetState(out.Fd())
-	if err != nil {
-		return fmt.Errorf("save terminal output before editing: %w", err)
-	}
-
 	m.runEditor(out)
-	if err := errors.Join(term.Restore(os.Stdin.Fd(), input), term.Restore(out.Fd(), output)); err != nil {
-		return fmt.Errorf("restore terminal after editing: %w", err)
+	if err := restore(); err != nil {
+		return err
 	}
 	if runtime.GOOS != "windows" {
 		m.resume = out
@@ -90,6 +105,7 @@ type programState struct {
 	send                               func(tea.Msg)
 	editor                             *exec.Cmd
 	resume                             *os.File
+	rendererStarted                    bool
 	fatal, refreshErr                  error
 	streaming, loading, dirty, syncing bool
 	obsolete                           bool
@@ -142,6 +158,7 @@ type appliedMsg struct {
 }
 
 func (m *model) Init() tea.Cmd {
+	m.rendererStarted = true
 	if out := m.resume; out != nil {
 		// Termios doesn't restore emulator modes. Bubble Tea has now entered
 		// the alternate screen and enabled bracketed paste, but hasn't started

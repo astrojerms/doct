@@ -129,6 +129,41 @@ test('select exact source, navigate both ways and resume a resolved thread by li
   expect(readFileSync(file, 'utf8')).toBe(source);
 });
 
+test('highlight a word after a parser split in a long code line', async ({ page, session }) => {
+  // Reproduce WebKit's 65,536 UTF-16 unit text node limit before the
+  // application can index the parsed fragment, even if Chromium keeps it whole.
+  await page.addInitScript(() => {
+    const html = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+    Object.defineProperty(Element.prototype, 'innerHTML', {
+      ...html,
+      set(value) {
+        html.set.call(this, value);
+        if (this.id !== 'document') return;
+        const first = this.querySelector('pre code span[data-start]').firstChild;
+        if (first.length > 65536) first.splitText(65536);
+        window.splitTail = first.nextSibling?.data;
+      },
+    });
+  });
+
+  const prefix = `~~~\n${'x'.repeat(65535)}é `;
+  await session.open(`${prefix}target\n~~~\n\nEnd`);
+  expect(await page.evaluate(() => window.splitTail)).toBe(' target');
+  expect(await page.evaluate(() => {
+    window.find('target');
+    return getSelection().toString();
+  })).toBe('target');
+  await button(page, 'Highlight').click();
+  await expect(page.locator('#threads [data-thread-id]')).toHaveCount(1);
+
+  const start = Buffer.byteLength(prefix);
+  expect(session.cli('threads', session.file).threads).toMatchObject([{
+    original_quote: 'target', location: { state: 'attached', start, end: start + 6 },
+  }]);
+  expect(await page.evaluate(() => [...CSS.highlights.get('threads')].map(range => range.toString())))
+    .toEqual(['target']);
+});
+
 test('refresh on CLI writes, editor saves and SSE reconnect without losing a reply', async ({ page, session }) => {
   const { open, cli, file, stop, start } = session;
   const remote = [];

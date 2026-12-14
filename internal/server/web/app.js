@@ -112,7 +112,8 @@ function byteOffset(node, offset) {
   const run = runs[runAfter(start)];
   if (run?.start !== start || run.span !== span || !intact(run)) return;
   // Element offsets count children, not UTF-16 units.
-  if (node === span) return offset === 0 ? run.start : run.end;
+  if (offset === 0) return run.start;
+  if (node === span || offset === run.text.length) return run.end;
   if (!boundary(run.text, offset)) return;
   return run.start + encoder.encode(run.text.slice(0, offset)).length;
 }
@@ -144,9 +145,30 @@ function project({start, end}) {
   let i = runAfter(end - 1);
   if (!runs[i] || runs[i].start >= end) i--;
   const last = runs[i];
+  return mappedRange(first, last, Math.max(start, first.start), Math.min(end, last.end));
+}
+
+// Unlike a highlight, a selection can start at the end of a run or end
+// at the start of one. Both endpoints must exist, even across a syntax gap.
+function restoreSelection(start, end, quote) {
+  const first = runs[runAfter(start - 1)];
+  const last = runs[runAfter(end - 1)];
+  if (!first || start < first.start || !last || end < last.start) return;
+  const range = mappedRange(first, last, start, end);
+  const exact = range && selection(range);
+  if (exact?.start === start && exact.quote === quote) return range;
+}
+
+function domOffset(run, byte) {
+  if (byte === run.start) return 0;
+  if (byte === run.end) return run.text.length;
+  return decoder.decode(source.subarray(run.start, byte)).length;
+}
+
+function mappedRange(first, last, start, end) {
   if (!intact(first) || (last !== first && !intact(last))) return;
-  const from = start <= first.start ? 0 : decoder.decode(source.subarray(first.start, start)).length;
-  const to = end >= last.end ? last.node.length : decoder.decode(source.subarray(last.start, end)).length;
+  const from = domOffset(first, start);
+  const to = domOffset(last, end);
   if (!boundary(first.node.data, from) || !boundary(last.node.data, to)) return;
   const range = new Range();
   range.setStart(first.node, from);
@@ -339,7 +361,7 @@ const reader = createReader({
   }
 });
 const drafts = createDrafts({
-  shared, selection, project, refresh, canComment,
+  shared, restoreSelection, refresh, canComment,
   getView: () => view, getDraft: () => draft, synced: () => synced,
   restore: (action, body, range) => compose(action, false, {body, range}),
   authorChanged() { if (draft) closeComposer(); }

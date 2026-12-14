@@ -58,7 +58,7 @@ def launch(*args, **kwargs):
 
 
 @contextmanager
-def terminal(*args, columns=140):
+def terminal(*args, columns=140, quit_keys=b"q"):
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, 0, 0))
@@ -88,7 +88,7 @@ def terminal(*args, columns=140):
         with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
                     preexec_fn=take_tty) as child:
             yield see, child.pid
-            os.write(master, b"q")
+            os.write(master, quit_keys)
             assert child.wait(timeout=LIMIT) == 0
             assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
     finally:
@@ -226,18 +226,32 @@ printf '%s\\n' "$line" > "$2"
 """)
     program.chmod(0o700)
     path = DOC.resolve()
+
+    def crash(see):
+        see("Ge", f"editing +3 {path}")
+        see("crash\r", "leaving terminal raw", "Editor failed:")
+
     # Quit directly after a failed editor leaves the PTY raw. terminal()
     # compares the shell's full settings before launch and after quit.
     with terminal(DOC) as (see, _):
         see("", "Edit here.")
-        see("Ge", f"editing +3 {path}")
-        see("crash\r", "leaving terminal raw", "Editor failed:")
+        crash(see)
+
+    # An editor can also leave the emulator sending CSI-u keys. Send Esc
+    # alone, then quit from a new draft with Ctrl-C instead of normal-mode q.
+    with terminal(DOC, quit_keys=b"\x1b[99;5u") as (see, _):
+        see("", "Edit here.")
+        crash(see)
+        see("vcDraft", "Comment:", "Draft")
+        see("\x1b[27u", "Cancelled")
+        assert not REVIEW.exists(), "CSI-u Esc submitted the draft"
+        see("vcUnsent", "Comment:", "Unsent")
+    assert not REVIEW.exists(), "CSI-u Ctrl-C submitted the draft"
 
     with terminal(DOC) as (see, pid):
         see("", "Edit here.")
         counts = [descriptors(pid)]
-        see("Ge", f"editing +3 {path}")
-        see("crash\r", "leaving terminal raw", "Editor failed:")
+        crash(see)
         for revision, line in enumerate((3, 1, 1, 1), 1):
             editing = f"editing +{line} {path}"
             see("Ge", editing, check_cooked=True)

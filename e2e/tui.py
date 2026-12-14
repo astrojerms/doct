@@ -25,6 +25,13 @@ UNSAFE = "\x1b]0;untrusted title\x07"
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
+def profile(name):
+    home = Path(name).resolve()
+    return dict(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+                XDG_STATE_HOME=str(home / ".local/state"), XDG_DATA_HOME=str(home / ".local/share"),
+                XDG_CACHE_HOME=str(home / ".cache"))
+
+
 def cli(*args):
     return json.loads(subprocess.check_output([DOCT, *args, "--json"], timeout=LIMIT))
 
@@ -59,7 +66,7 @@ def launch(*args, **kwargs):
 
 
 @contextmanager
-def terminal(*args, columns=140, quit_keys=b"q", expected_status=0):
+def terminal(*args, columns=140, quit_keys=b"q", expected_status=0, home=None):
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, 0, 0))
@@ -68,7 +75,9 @@ def terminal(*args, columns=140, quit_keys=b"q", expected_status=0):
         def take_tty():
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-        def see(keys, *markers, split_at=None, check_cooked=False):
+        def see(keys, *markers, split_at=None, check_cooked=False, resize=None):
+            if resize:
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", *resize, 0, 0))
             if keys:
                 keys = keys if isinstance(keys, bytes) else keys.encode()
                 if split_at:
@@ -87,8 +96,9 @@ def terminal(*args, columns=140, quit_keys=b"q", expected_status=0):
                 assert termios.tcgetattr(slave) == cooked, "editor inherited changed terminal settings"
             return raw
 
+        env = dict(os.environ, **profile(home)) if home else None
         with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
-                    preexec_fn=take_tty) as child:
+                    preexec_fn=take_tty, env=env) as child:
             yield see, child.pid
             if quit_keys:
                 os.write(master, quit_keys)
@@ -627,9 +637,353 @@ def purge():
     assert DOC.read_text() == "Review this."
 
 
+def navigate():
+    source = ("# Repeat\n\nFirst needle.\n\n" + "More.\n\n" * 40
+              + "Approaching second.\n\n# Repeat\n\nSecond needle.")
+    DOC.write_text(source)
+    with terminal(DOC, columns=52) as (see, _):
+        see("", "First needle.")
+        see("?", "command palette")
+        see("\x1b", "Document")
+        see("o", "Outline 1/2", "Repeat")
+        see("j", "Outline 2/2")
+        see("\r", "Approaching second.")
+        see(":", "Commands:")
+        # Even a pasted Enter cannot dispatch a palette command.
+        see("\x1b[200~qvHDy\r\x1b[201~", "Commands: qvHDy", split_at=2)
+        see("\x15search", "Commands: search", "Search")
+        see("\r", "Search:")
+        see("NEEDLE\r", "Match 1/2", "First needle.")
+        see("n", "Match 2/2", "Second needle.")
+        see("N", "Match 1/2", "First needle.")
+        see("/\x15missing\r", "No matches")
+        see(":", "Commands:")
+        see("\x1b", "Document", "First needle.")
+    assert DOC.read_text() == source and not REVIEW.exists()
+
+
+def filters():
+    DOC.write_text("Needs tests: wrong person, other team, finished, unrelated, intended.")
+    for quote, author, assignee in [
+            ("wrong person", "Kai", "Pat"), ("other team", "Jo", "Sam"),
+            ("finished", "Jo", "Pat"), ("unrelated", "Jo", "Pat"), ("intended", "Jo", "Pat")]:
+        thread = cli("comment", DOC, "--quote", quote, "--author", "Mira", "--body", "Question")["thread"]
+        tid = thread["id"]
+        body = "Different topic" if quote == "unrelated" else f"Needs tests for {quote}"
+        cli("reply", DOC, tid, "--author", author, "--body", body)
+        cli("assign", DOC, tid, "--to", assignee)
+        if quote == "finished":
+            cli("resolve", DOC, tid)
+
+    def find(see, *markers):
+        see("", "connected", "Question")
+        see("aPat\rs", "Status: open", "3 matches")
+        see("fJo\rw", "Unread: on")
+        see("/", "Search:")
+        see("needs tests\r", *markers)
+
+    before = REVIEW.read_bytes()
+    with ExitStack() as sessions:
+        _, url = serve(sessions)
+        with terminal(url) as (see, _):
+            find(see, "Match 1/1", tid, "Needs tests for intended")
+            see("z", "No unread")
+            assert REVIEW.read_bytes() == before
+            cli("reply", url, tid, "--author", "Mira", "--body", "Fresh evidence")
+            see("", "Fresh evidence")
+            # An event, including one on the selected thread, isn't a visit.
+            before = REVIEW.read_bytes()
+            see("z", "Unread", tid)
+            see("z", "No unread")
+        with terminal(url) as (see, _):
+            find(see, "No matches")
+        with terminal(url, home="second-profile") as (see, _):
+            find(see, "Match 1/1", tid, "Fresh evidence")
+    assert REVIEW.read_bytes() == before, "personal read state changed the discussion"
+
+
+def detached():
+    source = "Start here.\n\nOriginal anchor.\n\n" + "More.\n\n" * 44 + "Stray anchor.\n\nBottom."
+    DOC.write_text(source)
+    first = cli("comment", DOC, "--quote", "Start", "--body", "Follow first")["thread"]["id"]
+    tid = cli("comment", DOC, "--quote", "anchor", "--start", str(source.index("anchor")),
+              "--body", "Follow selected")["thread"]["id"]
+    other = cli("comment", DOC, "--quote", "Bottom", "--body", "Neighbor")["thread"]["id"]
+    with terminal(DOC) as (see, _):
+        see("", "Follow first")
+        see("/follow\r", "Match 1/2")
+        see("n", "Match 2/2", tid, "Follow selected")
+        peer("delete-thread", first, first)
+        see("", "Threads focus 1/2")
+        DOC.write_text(source.replace("Original anchor.", "Edited."))
+        see("", "detached")
+        see("m", tid, "Follow selected")
+        see("\x1b", "Cancelled")
+        see("\tG", "Bottom.")
+        see("g", "Start here.")
+        see("n", "Match 1/1", "detached")
+        see("?", "Keyboard help")
+        # The remaining copy far below the cursor isn't relocation evidence.
+        see("\x1b", "Document 1/", tid, "Start here.")
+        see("rStay here", "Reply: Stay here")
+        peer("delete-thread", tid, tid)
+        see("", "Draft stale")
+        before = REVIEW.read_bytes()
+        see("\r!", "Stay here!")
+        see("\x1b", "Draft kept")
+    assert REVIEW.read_bytes() == before
+    remaining, = cli("threads", DOC)["threads"]
+    assert remaining["id"] == other and len(remaining["messages"]) == 1
+
+
+def narrow():
+    DOC.write_text("Exact passage.")
+    tid = cli("comment", DOC, "--quote", "Exact", "--body", "A long discussion. " * 60)["thread"]["id"]
+    cli("reply", DOC, tid, "--body", "Last answer")
+    with terminal(DOC) as (see, _):
+        see("", "Exact passage.")
+        see("\t", "Threads focus")
+        see("", "attached", tid, resize=(8, 34))
+        see("G", "Last answer")
+        see("rCancel", "Reply: Cancel", "Esc cancel")
+        see("\t", "Document focus", "Exact passage.")
+        see("\t", "Last answer")
+        see("\x1b", "Cancelled")
+        see("rq:/nD", "Reply: q:/nD", "Enter send")
+        see("", "Document", "Threads focus", resize=(12, 42))
+        cli("reply", DOC, tid, "--author", "Peer", "--body", "Just arrived")
+        see("", "Just arrived")
+        see("\x1b[H", "attached")
+        see("\x1b[F", "Just arrived")
+        see("!", "Reply: q:/nD!")
+        see("\r", "Saved reply", "q:/nD!")
+        see("\t", "Document focus")
+    messages = cli("thread", DOC, tid)["thread"]["messages"]
+    assert [m["body"] for m in messages[1:]] == ["Last answer", "Just arrived", "q:/nD!"]
+
+
+def settings():
+    DOC.write_text("01234567890123456789more\n\nOld and current.")
+    closed = cli("comment", DOC, "--quote", "Old", "--body", "Past question")["thread"]["id"]
+    cli("resolve", DOC, closed)
+    current = cli("comment", DOC, "--quote", "current", "--body", "Active question")["thread"]["id"]
+    settings = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps(dict(theme="light", width=20, hide_resolved=True, confirm=True)))
+    before = REVIEW.read_bytes()
+    with terminal(DOC) as (see, _):
+        raw = see("", "Active question", "01234567890123456789")
+        assert b"\x1b[30;107m" in raw and b"01234567890123456789more" not in CSI.sub(b"", raw)
+        assert b"Past question" not in raw
+        see("s]", "Past question")
+        see("s", "Status: any")
+        see("]", "Active question")
+        see("rCheck me\r", "y send")
+        see("\x1b[200~y\r\x1b[201~\x1b", "Enter send")
+        assert REVIEW.read_bytes() == before
+        see("\r", "y send")
+        see("y", "Saved reply", "Check me")
+
+    settings.write_text(json.dumps(dict(theme="dark", hide_resolved=True, confirm=False)))
+    before = REVIEW.read_bytes()
+    with terminal(DOC) as (see, _):
+        assert b"\x1b[97;40m" in see("", "Active question", "Check me")
+        see(":delete thread\r", "Delete thread", current, "retained")
+        see("\x1b[200~y\x1b[201~\x1b", "Cancelled")
+    with terminal(DOC, home="defaults") as (see, _):
+        see("", "Past question", "01234567890123456789more")
+    assert REVIEW.read_bytes() == before
+
+
+def formatting():
+    DOC.write_text("Discuss.")
+    body = "**ready** `build` <script>literal</script> " + UNSAFE
+    tid = cli("comment", DOC, "--quote", "Discuss", "--body", body)["thread"]["id"]
+    with terminal(DOC, columns=200) as (see, _):
+        raw = see("", "ready build", "<script>literal</script>")
+        assert b"\x1b[1mready" in raw and b"\x1b[35mbuild" in raw
+        assert cli("thread", DOC, tid)["thread"]["messages"][0]["body"] == body
+        see("mE", "Edit: **ready** `build` <script>literal</script>")
+        see("\x15**later** `ship`\r", "Saved edit", "edited", "later ship")
+        assert cli("thread", DOC, tid)["thread"]["messages"][0]["body"] == "**later** `ship`"
+        see("md", "Delete comment")
+        see("y", "Saved delete", "[deleted]")
+        see("/ready\r", "No matches")
+        see("/", "Search:")
+        see("\x15later\r", "No matches")
+
+
+def no_drafts(target, *args, home=None):
+    with terminal(target, *args, home=home) as (see, _):
+        raw = see("", "Document focus")
+        raw += see("B", "No saved drafts")
+        assert b"Private answer" not in raw
+
+
+def recovery():
+    source = "é go *go*\r\n"
+    DOC.write_bytes(source.encode())
+    with ExitStack() as sessions:
+        target = DOC
+        if SCENARIO == "live_recovery":
+            server, target = serve(sessions)
+        with terminal(target, quit_keys=b"\x03") as (see, _):
+            see("", "é go go")
+            see("$v\x1b[DcSecond occurrence", "Comment: Second occurrence")
+        assert not REVIEW.exists()
+        with terminal(target) as (see, _):
+            see("", "B drafts")
+            see("B", "Saved draft", "Second occurrence")
+            see("r", "Comment: Second occurrence")
+            assert not REVIEW.exists()
+            see("\r", "Saved comment")
+            see("B", "No saved drafts")
+        first, = cli("threads", DOC)["threads"]
+        assert first["location"] == {"state": "attached", "start": 7, "end": 9}
+        assert first["anchor"]["quote"] == "go"
+        second = cli("comment", DOC, "--quote", "é", "--body", "Question")["thread"]["id"]
+        before = REVIEW.read_bytes()
+        with terminal(target, quit_keys=b"\x03") as (see, _):
+            see("", "Second occurrence")
+            see("]rPrivate answer", "Reply: Private answer", second)
+        assert REVIEW.read_bytes() == before
+        cli("reply", DOC, second, "--author", "Peer", "--body", "Anything else?")
+        before = REVIEW.read_bytes()
+        with terminal(target, quit_keys=b"\x03") as (see, _):
+            see("", "Second occurrence")
+            see("rSeparate note", "Reply: Separate note")
+        with terminal(target) as (see, _):
+            see("", "B drafts")
+            # Neither a particular listing order nor the initially active
+            # thread should determine which reply gets restored.
+            raw = see("B", "Saved draft 1/2", "r restore")
+            if b"Separate note" in raw:
+                see("n", "Private answer")
+            see("r", "Reply: Private answer", second, "Anything else?")
+            assert REVIEW.read_bytes() == before
+            see("!\r", "Saved reply")
+        with terminal(target) as (see, _):
+            see("", "B drafts")
+            see("B", "Saved draft 1/1", "Separate note")
+            see("d", "Draft discarded")
+        no_drafts(target)
+        one, two = cli("threads", DOC)["threads"]
+        assert one == first and two["id"] == second
+        assert [m["body"] for m in two["messages"]] == ["Question", "Anything else?", "Private answer!"]
+        assert DOC.read_bytes() == source.encode()
+
+        if target != DOC:
+            with terminal(target, quit_keys=b"\x03") as (see, _):
+                see("", "Second occurrence")
+                see("rInstance-bound note", "Reply: Instance-bound note")
+            before = REVIEW.read_bytes()
+            server.terminate()
+            assert server.wait(timeout=LIMIT) == 0
+            _, restarted = serve(sessions, target.removeprefix("http://"))
+            assert restarted == target
+            no_drafts(target)
+            assert REVIEW.read_bytes() == before
+
+
+def draft_scope():
+    DOC.write_text("Original passage.")
+    with terminal(DOC, quit_keys=b"\x03") as (see, _):
+        see("", "Original passage.")
+        see("v$cOriginal question", "Comment: Original question")
+    DOC.write_text("Original passage.\n\nChanged elsewhere.")
+    no_drafts(DOC)
+    assert not REVIEW.exists()
+
+    tid = cli("comment", DOC, "--quote", "Original", "--body", "Question")["thread"]["id"]
+    before = REVIEW.read_bytes()
+    del os.environ["DOCT_AUTHOR"]
+    with terminal(DOC, quit_keys=b"\x03") as (see, _):
+        see("", "as local", "Question")
+        see("rPrivate answer", "Reply: Private answer")
+    no_drafts(DOC, "--author", "Other")
+    no_drafts(DOC, home="other-profile")
+    twin = Path("copy") / DOC
+    twin.parent.mkdir()
+    twin.write_bytes(DOC.read_bytes())
+    (twin.parent / REVIEW).write_bytes(before)
+    no_drafts(twin)
+    replacement = json.loads(before)
+    replacement["document_id"] = "other-review"
+    REVIEW.write_text(json.dumps(replacement))
+    no_drafts(DOC)
+    REVIEW.write_bytes(before)
+    with terminal(DOC) as (see, _):
+        see("", "B drafts")
+        see("AOther\r", "Author saved", "as Other")
+        see("B", "No saved drafts")
+        see("A\r", "Author cleared", "as local")
+        see("B", "Saved draft", "Private answer")
+        see("d", "Draft discarded")
+    no_drafts(DOC)
+    assert REVIEW.read_bytes() == before
+
+    with terminal(DOC, quit_keys=b"\x03") as (see, _):
+        see("", "Question")
+        see("rPrivate answer", "Reply: Private answer")
+    cli("resolve", DOC, tid)
+    before = REVIEW.read_bytes()
+    no_drafts(DOC)
+    assert REVIEW.read_bytes() == before
+
+
+def unavailable():
+    blocker = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/terminal"
+    blocker.parent.mkdir(parents=True)
+    blocker.touch()
+    DOC.write_text("Local only.")
+    with terminal(DOC) as (see, _):
+        see("", "Memory only", "Local only.")
+        see("v$cIn memory", "Comment: In memory")
+        see("!", "Comment: In memory!")
+        see("\r", "Saved comment")
+    thread, = cli("threads", DOC)["threads"]
+    assert [m["body"] for m in thread["messages"]] == ["In memory!"]
+
+
+def interrupted_post():
+    target = os.environ["TEST_ORIGIN"]
+    if SCENARIO == "restored_reply":
+        with terminal(target, quit_keys=b"\x03") as (see, _):
+            see("", "Original")
+            see("rGuard me", "Reply: Guard me")
+    lost = SCENARIO == "lost_response"
+    with terminal(target, quit_keys=b"\x03") as (see, _):
+        see("", "Stable source.")
+        if SCENARIO == "restored_reply":
+            see("B", "Saved draft", "Guard me")
+            see("r", "Reply: Guard me")
+        elif lost:
+            see("rOnly once", "Reply: Only once")
+        else:
+            see("v$cGuard me", "Comment: Guard me")
+        if lost:
+            see("\r", "Unconfirmed", "before retry")
+            see("\r!", "Only once!")
+        else:
+            see("\r", "Draft stale")
+            see("\r!", "Guard me!")
+    if lost:
+        with terminal(target, quit_keys=b"\x03") as (see, _):
+            see("", "Only once")
+            see("B", "Unconfirmed", "Only once!")
+            see("r", "Unconfirmed", "Reply: Only once!")
+            see("\r?", "Only once!?")
+        thread, = cli("threads", DOC)["threads"]
+        assert [m["body"] for m in thread["messages"]] == ["Original", "Only once"]
+
+
 os.chdir(DIRECTORY)
 os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()),
-                  HOME=os.getcwd(), XDG_CONFIG_HOME=str(Path(".config").resolve()))
+                  **profile("home"))
 {"offline": offline, "utf8": utf8, "paste": paste, "editor": editor,
  "reader_failure": reader_failure, "connected": connected, "author": author,
- "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge}[SCENARIO]()
+ "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge,
+ "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow,
+ "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
+ "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
+ "restored_reply": interrupted_post, "lost_response": interrupted_post}[SCENARIO]()

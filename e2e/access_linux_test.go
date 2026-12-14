@@ -6,6 +6,10 @@ import (
 )
 
 func TestAccessTUI(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"} {
+		t.Setenv(name, home)
+	}
 	s := newAccess(t)
 	s.start(t, "127.0.0.1")
 	terminal := func(role, token string) {
@@ -25,9 +29,11 @@ func TestAccessTUI(t *testing.T) {
 	terminal("commenter", s.commenter)
 	before := s.contents(t, path+".doct.json")
 	s.noSecrets(t, before)
+	terminal("private", s.commenter)
 	terminal("reader", s.reader)
+	terminal("returning", s.commenter)
 	if s.contents(t, path+".doct.json") != before {
-		t.Fatal("read-only TUI changed the review")
+		t.Fatal("reading or leaving a protected draft changed the review")
 	}
 	terminal("editor", s.editor)
 	if s.contents(t, path+".doct.json") != before {

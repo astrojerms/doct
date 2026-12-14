@@ -11,6 +11,7 @@ import subprocess
 import sys
 import termios
 import time
+from pathlib import Path
 
 
 DOCT, DIRECTORY, ROLE = sys.argv[1:]
@@ -46,8 +47,14 @@ def withdraw_reply():
     return mid.encode()
 
 
+def check_profile():
+    # TestAccessTUI points every user directory at a dedicated empty home.
+    assert not any(p.is_file() for p in Path.home().rglob("*")), "protected data persisted to profile"
+
+
 def review(master, child):
     output = bytearray()
+    quit_key = b"q"
 
     def see(keys, *markers):
         start = len(output)
@@ -65,8 +72,22 @@ def review(master, child):
         assert child.wait(timeout=LIMIT) > 0, "invalid token accepted"
     elif ROLE == "reader":
         see(b"", b"connected", b"as Lee (reader)", b"Ship it now.", b"I will check")
+        see(b":reply", b"No commands")
+        see(b"\x1b", b"Document")
+        see(b":search\r", b"Search:")
+        see(b"tomorrow\r", b"Match 1/1")
         see(b"x", b"Read-only")
         see(b"mE", b"Not permitted")
+        see(b"\x1b", b"Cancelled")
+    elif ROLE == "private":
+        see(b"", b"as Mina (commenter)", b"I will check")
+        see(b"rVolatile response", b"Reply: Volatile response")
+        check_profile()
+        quit_key = b"\x03"
+    elif ROLE == "returning":
+        see(b"", b"as Mina (commenter)", b"I will check")
+        see(b"B", b"No saved drafts")
+        see(b"rAnother", b"Reply: Another")
         see(b"\x1b", b"Cancelled")
     elif ROLE == "moderated":
         see(b"", b"connected", b"as Mina (commenter)", b"I will check")
@@ -105,11 +126,14 @@ def review(master, child):
         see(b"mE", b"Edit: Ship today?")
         see(b"\x15Ship tomorrow?\r", b"Saved edit", b"Ship tomorrow?")
     if ROLE != "denied":
-        os.write(master, b"q")
+        os.write(master, quit_key)
         assert child.wait(timeout=LIMIT) == 0, "failed to quit TUI"
     while select.select([master], [], [], 0)[0]:
         output.extend(os.read(master, 16384))
     assert TOKEN not in output, "terminal disclosed a token"
+    check_profile()
+    if ROLE != "private":
+        assert b"Volatile response" not in output, "another login inherited a protected draft"
     if ROLE == "denied":
         assert b"Ship" not in output and b"doct:" in output, "expected only an access error"
 

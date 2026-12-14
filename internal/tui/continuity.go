@@ -20,11 +20,58 @@ type continuity struct {
 	saved      []preferences.Draft
 	picker     *draftPicker
 	kept       map[string]*draft // explicit stale reselection, keyed by thread (empty for a new passage)
+	prior      []keptText        // read-only comments from before this review was initialized
+}
+
+// A first review ID invalidates the old selection and checkpoint. Only
+// retain the text for inspection, never an action that could be retargeted.
+type keptText struct {
+	body        string
+	unconfirmed bool
+}
+
+func (m *model) keepPriorComment(d *draft) {
+	m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
+}
+
+func (m *model) keptCount() int {
+	return len(m.edits) + len(m.prior) + len(m.kept)
 }
 
 type draftPicker struct {
 	checking, restoring bool
 	index, top          int
+}
+
+func (m *model) switchProfile(firstID bool) {
+	var prior *draft
+	if firstID {
+		prior = m.kept[""]
+	}
+	if p := m.panel; p != nil && p.recovery {
+		// Only a comment kept in the same session can survive this change.
+		if prior == nil || p.index < len(m.edits) {
+			m.panel = nil
+		}
+	}
+	if m.picker != nil {
+		m.notice = "Review changed · B drafts"
+	} else if prior != nil && m.panel == nil {
+		m.notice = "Review initialized"
+	}
+	m.noticeHint = ""
+	m.edits = nil
+	m.bindProfile()
+	if prior != nil {
+		m.keepPriorComment(prior)
+		if p := m.panel; p != nil && p.recovery {
+			// Keep the reader's place if a peer initializes while R is open.
+			p.index, p.keptIDs = 0, nil
+			m.drawPanel()
+		} else {
+			m.noticeHint = "Draft kept · R read-only"
+		}
+	}
 }
 
 func (m *model) bindProfile() {
@@ -229,7 +276,10 @@ func (m *model) restoreDraft(d preferences.Draft) {
 	}
 	document := m.view.DocumentID
 	a.Body, a.ExpectedDocumentID = d.Body, &document
-	delete(m.kept, a.ID)
+	// A different checkpoint can have the same thread (or no thread).
+	if old := m.kept[a.ID]; old != nil && reflect.DeepEqual(old.record, d) {
+		delete(m.kept, a.ID)
+	}
 	m.draft = &draft{Action: a, store: m.store, record: d, restored: true, unconfirmed: d.Unconfirmed}
 	if d.Unconfirmed {
 		m.notice = "Check review before retry"

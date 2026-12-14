@@ -5,7 +5,8 @@ import (
 	"testing"
 )
 
-func TestAccessTUI(t *testing.T) {
+func accessTerminal(t *testing.T) (*accessSession, func(string, string)) {
+	t.Helper()
 	home := t.TempDir()
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"} {
 		t.Setenv(name, home)
@@ -24,6 +25,22 @@ func TestAccessTUI(t *testing.T) {
 			t.Fatalf("%s terminal: %v\n%s", role, err, out)
 		}
 	}
+	return s, terminal
+}
+
+func TestAccessTUIFirstHighlight(t *testing.T) {
+	s, terminal := accessTerminal(t)
+	terminal("first-highlight", s.commenter)
+	terminal("after-highlight", s.commenter)
+	threads := s.json(t, "threads", path, "--json").Threads
+	if len(threads) != 1 || len(threads[0].Messages) != 0 {
+		t.Fatal("kept text was posted instead of a single empty highlight")
+	}
+	threads[0].attached(t, 0, "S")
+}
+
+func TestAccessTUI(t *testing.T) {
+	s, terminal := accessTerminal(t)
 	terminal("denied", accessToken())
 	s.check(t, false)
 	terminal("commenter", s.commenter)

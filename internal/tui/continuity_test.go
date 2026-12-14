@@ -184,6 +184,115 @@ func TestStaleReplyDoesNotPrefillNeighbor(t *testing.T) {
 	}
 }
 
+func TestKeptCommentAcrossFirstInitialization(t *testing.T) {
+	for _, timing := range []string{"before Escape", "after Escape", "reading kept text"} {
+		t.Run(timing, func(t *testing.T) {
+			privateHome(t)
+			target := localModel(t, "go *go*").target
+			m := profileModel(t, target, "Ada")
+			deliver(t, m, runes("$vhcOld selection"))
+			if err := os.WriteFile(target, []byte("go *go* again"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, m, connectionMsg{true})
+			esc, enter := tea.KeyMsg{Type: tea.KeyEsc}, tea.KeyMsg{Type: tea.KeyEnter}
+			if timing != "before Escape" {
+				deliver(t, m, esc)
+			}
+			if timing == "reading kept text" {
+				deliver(t, m, runes("R"))
+			}
+			if _, err := session.LocalApply(target, session.Action{Op: "init"}); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, m, connectionMsg{true})
+			if timing == "before Escape" {
+				deliver(t, m, esc)
+			}
+			if timing != "reading kept text" {
+				if strings.Contains(m.View(), "v then c") {
+					t.Fatalf("offered to reuse a prior selection:\n%s", m.View())
+				}
+				deliver(t, m, runes("R"))
+			}
+			if screen := m.View(); !strings.Contains(screen, "read-only") || !strings.Contains(screen, "Old selection") {
+				t.Fatal(screen)
+			}
+			deliver(t, m, enter)
+			deliver(t, m, esc)
+			deliver(t, m, runes("g0vlc"))
+			deliver(t, m, enter)
+			if m.draft == nil || m.draft.Body != "" || len(m.view.Threads) != 0 {
+				t.Fatalf("old text followed a repeated quote:\n%s", m.View())
+			}
+			deliver(t, m, esc)
+			deliver(t, m, runes("R"))
+			if !strings.Contains(m.View(), "Old selection") {
+				t.Fatal(m.View())
+			}
+			other := profileModel(t, target, "Ada")
+			deliver(t, other, runes("B"))
+			if !strings.Contains(other.View(), "No saved drafts") {
+				t.Fatalf("checkpoint migrated to the new review:\n%s", other.View())
+			}
+		})
+	}
+}
+
+func TestFirstPostDoesNotConsumeUnrelatedKeptComment(t *testing.T) {
+	privateHome(t)
+	target := localModel(t, "old").target
+	m := profileModel(t, target, "Ada")
+	deliver(t, m, runes("vcKeep this"))
+	if err := os.WriteFile(target, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, connectionMsg{true})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, profileModel(t, target, "Ada"), runes("v$cPost this"))
+	deliver(t, m, runes("B"))
+	deliver(t, m, runes("r"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if th := m.current(); th == nil || th.Anchor.Quote != "new" || len(th.Messages) != 1 || th.Messages[0].Body != "Post this" {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, runes("R"))
+	if screen := m.View(); !strings.Contains(screen, "read-only") || !strings.Contains(screen, "Keep this") {
+		t.Fatalf("posting another draft lost kept text:\n%s", screen)
+	}
+}
+
+func TestProtectedKeptCommentEndsWithLogin(t *testing.T) {
+	m := actorModel(t, "commenter")
+	v := m.view
+	v.Threads = nil
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, runes("vcProtected question"))
+	v.Revision, v.Markdown = "new", "Private text again"
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	v.DocumentID = "first"
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, runes("vcNew question"))
+	v.Revision, v.Markdown = "later", "Private text once more"
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, runes("R"))
+	if screen := m.View(); !strings.Contains(screen, "New question") || strings.Contains(screen, "Protected question") {
+		t.Fatalf("a fresh draft inherited old text:\n%s", screen)
+	}
+	deliver(t, m, runes("p"))
+	if !strings.Contains(m.View(), "Protected question") {
+		t.Fatal(m.View())
+	}
+	v.Instance = "next login"
+	_, quit := m.Update(snapshotMsg{view: v})
+	requireQuit(t, quit)
+	if m.View() != "" || m.panel != nil || m.keptCount() != 0 {
+		t.Fatal("kept text survived a replacement login")
+	}
+}
+
 func TestReadProtectedReplyAfterThreadLoss(t *testing.T) {
 	m := actorModel(t, "commenter")
 	deliver(t, m, tea.WindowSizeMsg{Width: 32, Height: 10})

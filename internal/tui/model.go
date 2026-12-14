@@ -415,18 +415,11 @@ func (m *model) install(v session.View) {
 			// Retain live editor text for inspection, but do not write text
 			// typed on a replacement instance to the previous profile.
 			m.draft.store = nil
-			if replaced {
+			if replaced || old.DocumentID != v.DocumentID {
 				m.draft.ExpectedDocumentID = nil
 			}
 		}
-		if m.picker != nil {
-			m.notice = "Review changed · B drafts"
-		}
-		m.bindProfile()
-		m.edits = nil
-		if m.panel != nil && m.panel.recovery {
-			m.panel = nil
-		}
+		m.switchProfile(initialized && !switched)
 	} else if m.picker != nil && !m.picker.checking && slices.ContainsFunc(m.saved, func(d preferences.Draft) bool { return !m.eligible(d) }) {
 		m.picker, m.notice = nil, "Draft stale · B drafts"
 	}

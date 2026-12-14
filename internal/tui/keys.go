@@ -112,22 +112,25 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		if (d.stale || d.unconfirmed) && d.Body != "" {
 			// Only an explicit reselection within the same review can reuse
 			// the live editor text. Never put it on an adjacent reply.
-			if d.ExpectedDocumentID == nil || *d.ExpectedDocumentID != m.view.DocumentID &&
-				!(*d.ExpectedDocumentID == "" && d.Instance == m.view.Instance && d.Op == "comment") {
+			kept := "Draft kept · R read-only"
+			switch {
+			case d.ExpectedDocumentID != nil && *d.ExpectedDocumentID == m.view.DocumentID:
+				if m.kept == nil {
+					m.kept = make(map[string]*draft)
+				}
+				m.kept[d.ID] = d
+				if d.Op == "comment" {
+					kept = "Draft kept · v then c to select again · R read-only"
+				} else if replyIndex(m.view, d.ID) >= 0 {
+					kept = "Draft kept · r on same thread · R read-only"
+				}
+			case d.ExpectedDocumentID != nil && *d.ExpectedDocumentID == "" && d.Instance == m.view.Instance && d.Op == "comment":
+				// The first ID arrived before Escape rather than after it.
+				m.keepPriorComment(d)
+			default:
 				m.notice = "Review changed · cannot reuse draft"
 				m.mark, m.draft = nil, nil
 				return nil
-			}
-			if m.kept == nil {
-				m.kept = make(map[string]*draft)
-			}
-			m.kept[d.ID] = d
-			kept := "Draft kept · v then c to select again · R read-only"
-			if d.Op == "reply" {
-				kept = "Draft kept · R read-only"
-				if replyIndex(m.view, d.ID) >= 0 {
-					kept = "Draft kept · r on same thread · R read-only"
-				}
 			}
 			if d.unconfirmed {
 				m.noticeHint = kept
@@ -223,7 +226,7 @@ func (m *model) command(key string) tea.Cmd {
 	}
 	if key == "R" && m.mark == nil {
 		m.notice, m.noticeHint = "", ""
-		if n := len(m.edits) + len(m.kept); n == 0 {
+		if n := m.keptCount(); n == 0 {
 			m.notice = "No kept drafts"
 		} else {
 			m.panel = &discussionPanel{recovery: true, keptIDs: slices.Sorted(maps.Keys(m.kept)), index: n - 1}

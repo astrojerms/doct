@@ -79,6 +79,29 @@ def review(master, child):
         see(b"x", b"Read-only")
         see(b"mE", b"Not permitted")
         see(b"\x1b", b"Cancelled")
+    elif ROLE == "first-highlight":
+        see(b"", b"connected", b"as Mina (commenter)", b"No threads yet")
+        see(b"v$cPrivate before init", b"Comment: Private before init")
+        Path("draft notes.md").write_text("Same words: Ship **it** now.\n")
+        see(b"", b"Draft stale")
+        see(b"\x1b", b"Draft kept")
+        see(b"g0vH", b"Saved highlight")
+        before = Path("draft notes.md.doct.json").read_bytes()
+        see(b"R", b"read-only", b"Private before init")
+        see(b"\rrEduy\x1b", b"Cancelled")
+        see(b"g0vc\r", b"Message cannot be blank")
+        see(b"\x1b", b"Cancelled")
+        see(b"r\r", b"Message cannot be blank")
+        see(b"\x1b", b"Cancelled")
+        see(b"B", b"No saved drafts")
+        see(b":read kept\r", b"read-only", b"Private before init")
+        see(b"\x1b", b"Cancelled")
+        assert Path("draft notes.md.doct.json").read_bytes() == before, "kept comment changed the review"
+    elif ROLE == "after-highlight":
+        see(b"", b"connected", b"as Mina (commenter)", b"attached")
+        see(b"R", b"No kept drafts")
+        see(b"B", b"No saved drafts")
+        assert b"Private before init" not in output, "new login inherited kept text"
     elif ROLE == "private":
         see(b"", b"as Mina (commenter)", b"I will check")
         see(b"rVolatile response", b"Reply: Volatile response")

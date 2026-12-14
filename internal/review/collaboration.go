@@ -149,17 +149,29 @@ func (t *Thread) mentions(name string) bool {
 
 func mentionsHandle(body, name string) bool {
 	var tokenEnd int
+	var inProseQuote bool
 	for i := 0; i < len(body); i++ {
 		switch body[i] {
+		case '\r', '\n':
+			inProseQuote = false
+		case '\\':
+			// Skip escaped quotes and paired backslashes, just as the
+			// address pattern does. No escaped quote retries a lookahead.
+			if i+1 < len(body) && (body[i+1] == '"' || body[i+1] == '\\') {
+				i++
+			}
 		case '"':
-			// Only a complete address hides mentions inside its local part.
-			// A failed lookahead stops at the next unescaped quote; escaped
-			// quotes cannot start a lookahead, so no suffix is retried.
-			if quotedAddressStart(body, i) {
-				if address := quotedAddress.FindString(body[i:]); address != "" {
-					tokenEnd = i + len(address)
-					i = tokenEnd - 1
-				}
+			if !quotedAddressStart(body, i, inProseQuote) {
+				inProseQuote = false
+				continue
+			}
+			// Look only as far as the next unescaped quote and domain.
+			// A prose quote never hides mentions inside it.
+			address := quotedAddress.FindString(body[i:])
+			inProseQuote = address == ""
+			if address != "" {
+				tokenEnd = i + len(address)
+				i = tokenEnd - 1
 			}
 		case '@':
 			token := handlePrefix.FindString(body[i+1:])
@@ -180,18 +192,18 @@ func mentionsHandle(body, name string) bool {
 	return false
 }
 
-func quotedAddressStart(body string, i int) bool {
+func quotedAddressStart(body string, i int, inProseQuote bool) bool {
 	left, _ := utf8.DecodeLastRuneInString(body[:i])
-	if i == 0 || unicode.IsSpace(left) || strings.ContainsRune("(<[{", left) {
-		return true
-	}
-	// An inline delimiter can introduce another address, but a quote
-	// before whitespace in prose like `say "yes," then "@sam"` closes it.
-	if !strings.ContainsRune(":;,=/*~'`", left) {
+	if wordRune(left) { // Includes inch marks like 5" after a number.
 		return false
 	}
+	if !inProseQuote {
+		return true
+	}
+	// Between delimiters, prefer closing prose (`"yes!", then "@sam"`)
+	// unless the quote starts a word or opens a new token after space.
 	right, _ := utf8.DecodeRuneInString(body[i+1:])
-	return !unicode.IsSpace(right)
+	return wordRune(right) || unicode.IsSpace(left) && !unicode.IsSpace(right)
 }
 
 func mentionStart(body string, tokenEnd, at, end int) bool {
@@ -213,6 +225,10 @@ func mentionStart(body string, tokenEnd, at, end int) bool {
 	return marks == "" || strings.Trim(marks, "*~`'") == "" && strings.HasPrefix(body[end:], marks)
 }
 
+func wordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r)
+}
+
 func mentionBoundary(r rune) bool {
-	return !strings.ContainsRune("@_.-", r) && !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
+	return !strings.ContainsRune("@_.-", r) && !wordRune(r)
 }

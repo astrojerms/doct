@@ -15,7 +15,7 @@ import (
 
 type draft struct {
 	session.Action
-	stale bool
+	stale, unconfirmed bool
 }
 
 func (m *model) keys(k tea.KeyMsg) tea.Cmd {
@@ -64,16 +64,22 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		m.scrollDraft(k.String())
 	case tea.KeyEsc:
 		m.notice = "Cancelled"
-		if d.stale && d.Body != "" {
+		if (d.stale || d.unconfirmed) && d.Body != "" {
 			m.kept[d.Op] = d.Body
-			m.notice = "Draft kept; select again with v then c"
+			m.notice = "Draft kept · "
+			if d.unconfirmed && !d.stale {
+				m.threads = true
+				m.notice += "[ ] check · "
+			}
 			if d.Op == "reply" {
-				m.notice = "Draft kept; choose a thread and press r"
+				m.notice += "choose a thread and press r"
+			} else {
+				m.notice += "select again with v then c"
 			}
 		}
 		m.mark, m.draft = nil, nil
 	case tea.KeyEnter, tea.KeyCtrlJ:
-		if d.stale {
+		if d.stale || d.unconfirmed {
 			return nil
 		}
 		if strings.TrimSpace(d.Body) == "" {

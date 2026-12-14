@@ -94,8 +94,13 @@ after a live session is interrupted. If the Markdown changes or the server
 restarts while you type, review the new snapshot. Press Esc to leave the
 stale draft, then select again and press `c`, or choose the thread and
 press `r`, to recover the text. Check the target before pressing Enter.
-If a write loses its response, check for the message before resending:
-doct doesn't retry it automatically.
+
+If a comment or reply is **unconfirmed**, pressing Enter again won't resend
+it. Press Esc to keep the text and inspect the discussion. Use `[` and `]`
+to visit threads and `G` to see the latest message. To recover the text,
+select a passage with `v` and press `c`, or choose a thread and press `r`.
+If the message was saved, press Esc in the recovered draft to discard the
+copy. Only press Enter if you're sure the message is missing.
 
 For local editing, set `EDITOR` to a program that accepts `+LINE` and an
 absolute path, for example `export EDITOR=vi`. Arguments are split on

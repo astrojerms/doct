@@ -128,6 +128,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			if errors.Is(msg.err, session.ErrStale) {
 				m.invalidate()
+			} else if m.draft != nil {
+				// A second Enter could duplicate a write that actually succeeded.
+				m.draft.unconfirmed = true
 			}
 			m.notice = "Check review before retry: " + msg.err.Error()
 		} else {
@@ -179,7 +182,7 @@ func (m *model) refresh() tea.Cmd {
 
 func (m *model) submit(a session.Action) tea.Cmd {
 	if m.syncing {
-		m.notice = "Wait for a fresh snapshot before submitting"
+		// The footer already reflects the live connection and refresh state.
 		return nil
 	}
 	m.task, m.syncing, m.obsolete = a.Op, true, m.loading

@@ -134,6 +134,8 @@ func (m *model) footer() (string, string) {
 		hint = label + suffix(Safe(d.Body), m.width-len(label)-1) + "▏"
 		if d.stale {
 			status = "Draft stale · Esc to keep text and choose a new target"
+		} else if d.unconfirmed {
+			status = "Unconfirmed · Esc keep · " + status
 		}
 	}
 	switch {
@@ -177,7 +179,7 @@ func (m *model) helpLines() []string {
 		"r / x               reply / resolve or reopen thread",
 		"Enter / Backspace   send / delete last character",
 		"While composing     ↑/↓ or Home/End scroll discussion; Tab switches panes",
-		"Esc                 cancel; keep stale text for next c or r",
+		"Esc                 cancel; keep stale or unconfirmed text for next c or r",
 		"e                   open local $EDITOR at passage",
 		"? / q / Ctrl+C      help / quit / quit from any mode",
 	} {

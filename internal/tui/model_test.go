@@ -124,6 +124,76 @@ func TestDraftRequiresFreshSelectionAfterEdit(t *testing.T) {
 	}
 }
 
+func TestInspectUnconfirmedComment(t *testing.T) {
+	for _, saved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("saved=%t", saved), func(t *testing.T) {
+			m := localModel(t, "A B")
+			deliver(t, m, tea.WindowSizeMsg{Width: 22, Height: 7})
+			deliver(t, m, runes("vH"))
+			first := m.current().ID
+			deliver(t, m, runes("$vcQuestion"))
+			enter := tea.KeyMsg{Type: tea.KeyEnter}
+			_, send := m.Update(enter)
+			if send == nil {
+				t.Fatal("no initial submission")
+			}
+			// The same lost response can follow a committed or a missed write.
+			if saved {
+				if err := send().(appliedMsg).err; err != nil {
+					t.Fatal(err)
+				}
+			}
+			deliver(t, m, appliedMsg{err: errors.New("connection lost")})
+			deliver(t, m, enter)
+			if v := m.View(); !strings.Contains(v, "Esc keep") || !strings.Contains(v, "Question") {
+				t.Fatal(v)
+			}
+			esc := tea.KeyMsg{Type: tea.KeyEsc}
+			deliver(t, m, esc)
+			if !strings.Contains(m.View(), "[ ] check") {
+				t.Fatal(m.View())
+			}
+			deliver(t, m, runes("]G"))
+			if v := m.View(); strings.Contains(v, "Ada: Question") != saved || (m.current().ID != first) != saved {
+				t.Fatalf("cannot inspect the result:\n%s", v)
+			}
+			deliver(t, m, esc) // Return to the document and choose a target.
+			deliver(t, m, runes("$vc"))
+			if !strings.Contains(m.View(), "Comment: Question") {
+				t.Fatal(m.View())
+			}
+			if saved {
+				deliver(t, m, esc) // Discard the recovered copy.
+			} else {
+				deliver(t, m, enter)
+			}
+			if th := m.current(); len(m.view.Threads) != 2 || th.Anchor.Quote != "B" || len(th.Messages) != 1 || th.Messages[0].Body != "Question" {
+				t.Fatalf("lost or duplicated the comment: %+v", m.view.Threads)
+			}
+		})
+	}
+}
+
+func TestReplyAfterReconnect(t *testing.T) {
+	m := localModel(t, "Passage")
+	deliver(t, m, runes("vH"))
+	deliver(t, m, runes("rStill here"))
+	deliver(t, m, connectionMsg{false})
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	deliver(t, m, enter)
+	if v := m.View(); !strings.Contains(v, "Waiting for connection") || !strings.Contains(v, "Still here") {
+		t.Fatal(v)
+	}
+	deliver(t, m, connectionMsg{true})
+	if v := m.View(); !strings.Contains(v, "Enter send") || len(m.current().Messages) != 0 {
+		t.Fatalf("unchanged snapshot should enable, not send, the draft:\n%s", v)
+	}
+	deliver(t, m, enter)
+	if msgs := m.current().Messages; len(msgs) != 1 || msgs[0].Body != "Still here" {
+		t.Fatalf("unexpected replies: %+v", msgs)
+	}
+}
+
 func TestLostPostAndReplacementServer(t *testing.T) {
 	local := localModel(t, "Same document")
 	if _, err := session.LocalApply(local.target, session.Action{Op: "highlight", Quote: "Same", Author: "Kai"}); err != nil {
@@ -176,6 +246,11 @@ func TestLostPostAndReplacementServer(t *testing.T) {
 	}
 	deliver(t, m, connectionMsg{false})
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	deliver(t, m, connectionMsg{true})
+	if posts.Load() != 1 || !strings.Contains(m.View(), "before retry") {
+		t.Fatalf("lost response warning should survive reconnection:\n%s", m.View())
+	}
+	deliver(t, m, connectionMsg{false})
 	generation.Add(1)
 	deliver(t, m, connectionMsg{true})
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})

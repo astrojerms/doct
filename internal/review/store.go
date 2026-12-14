@@ -14,6 +14,9 @@ import (
 
 const sidecarSuffix = ".doct.json"
 
+// ErrRevisionChanged means the Markdown changed before Update could publish.
+var ErrRevisionChanged = errors.New("revision changed during update")
+
 // Load reads the review beside a Markdown path. A missing review has no ID.
 func Load(path string) (File, error) {
 	file, _, err := load(path + sidecarSuffix)
@@ -120,7 +123,7 @@ func publish(dir, name string, file *File, doc document.Snapshot, original os.Fi
 		return err
 	}
 	if !bytes.Equal(doc.Markdown, current.Markdown) {
-		return fmt.Errorf("document %q revision changed during update", doc.Path)
+		return fmt.Errorf("document %q %w", doc.Path, ErrRevisionChanged)
 	}
 	return os.Rename(tmp.Name(), name)
 }

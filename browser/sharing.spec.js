@@ -91,7 +91,10 @@ async function expectSignedOut(page) {
   await expect(tokenField(page)).toBeVisible({ timeout: 10000 });
   await expect(tokenField(page)).toHaveValue('');
   await expect(page).toHaveTitle('doct');
-  for (const selector of ['#filename', '#document', '#cards']) await expect(page.locator(selector)).toHaveText('');
+  await expect(button(page, 'Sign out')).toBeHidden();
+  for (const selector of ['#name', '#role', '#permissions', '#filename', '#document', '#cards', '#composer blockquote']) {
+    await expect(page.locator(selector)).toHaveText('');
+  }
   await expect(page.locator('#message')).toHaveValue('');
 }
 
@@ -130,6 +133,63 @@ test('reject bad credentials, restrict a reader and allow a new editor to resolv
   await button(page, 'Resolve').click();
   await expect(button(page, 'Reopen')).toBeVisible();
   expect(cli('thread', file, thread.id).thread.status).toBe('resolved');
+});
+
+test('sign out before the first readable snapshot and recover only with a new login', async ({ page, context, session }) => {
+  const { file, start } = session;
+  writeFileSync(file, '<p>Private proposal</p>');
+  const reader = user('Nia', 'reader');
+  const url = await start([reader]);
+  await page.goto(url);
+  await tokenField(page).fill(reader.token);
+  const review = `${file}.doct.json`;
+  writeFileSync(review, '{');
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#connection')).toHaveText('Retrying');
+  await expect(button(page, 'Sign out')).toBeVisible();
+  await expect(page.locator('#account')).toContainText(reader.name);
+  await expect(page.locator('main')).toBeHidden();
+  const cookies = await context.cookies(url);
+  expect(cookies).toHaveLength(1);
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  expect(await context.cookies(url)).toHaveLength(0);
+
+  // A copy of the issued cookie must also stop working after repair.
+  rmSync(review);
+  await context.addCookies(cookies);
+  await page.reload();
+  await expectSignedOut(page);
+  await signIn(page, reader);
+  await expect(page.locator('#document')).toHaveText('Private proposal');
+});
+
+test('revoke from a new tab while the document is missing and clear the previous view', async ({ page, context, session }) => {
+  const { file, start, cli } = session;
+  const source = '<p>Private proposal</p>';
+  writeFileSync(file, source);
+  cli('comment', file, '--quote', 'proposal', '--body', 'Private feedback');
+  const commenter = user('Sam', 'commenter');
+  const url = await start([commenter]);
+  await page.goto(url);
+  await signIn(page, commenter);
+  await button(page, 'Reply').click();
+  await page.getByRole('textbox', { name: 'Reply' }).fill('Private draft');
+  rmSync(file);
+  const other = await context.newPage();
+  await other.goto(url);
+  await expect(other.locator('#connection')).toHaveText('Retrying');
+  await button(other, 'Sign out').click();
+  await expectSignedOut(other);
+  await expectSignedOut(page);
+
+  await tokenField(page).fill(commenter.token);
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#connection')).toHaveText('Retrying');
+  writeFileSync(file, source);
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await expect(page.locator('#cards')).toContainText('Private feedback');
+  await expect(page.locator('#message')).toHaveValue('');
 });
 
 test('attribute comments to the signed-in user and erase another tab’s draft on logout', async ({ page, context, session }) => {

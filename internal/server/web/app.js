@@ -331,6 +331,14 @@ article.onclick = event => {
   }
 };
 
+function showAccount({name, role}) {
+  $('#name').textContent = $('#name').title = name;
+  $('#role').textContent = role;
+  $('#permissions').textContent = permissions[role];
+  $('#account').hidden = $('#permissions').hidden = false;
+  $('#hint').hidden = role === 'reader';
+}
+
 function render({markdown, html, ...snapshot}) {
   const initial = !view;
   const renamed = snapshot.path !== view?.path;
@@ -341,14 +349,6 @@ function render({markdown, html, ...snapshot}) {
   // and no sidecar. Even a matching review needs confirmation after restart.
   const switched = replaced || (!initial && snapshot.instance !== view.instance);
   const changed = snapshot.revision !== view?.revision;
-  if (initial && shared) {
-    const {name, role} = snapshot.actor;
-    $('#name').textContent = $('#name').title = name;
-    $('#role').textContent = role;
-    $('#permissions').textContent = permissions[role];
-    $('#account').hidden = $('#permissions').hidden = false;
-    $('#hint').hidden = role === 'reader';
-  }
   if (initial) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
   if (renamed) {
     $('#filename').textContent = snapshot.path;
@@ -434,12 +434,18 @@ async function refresh() {
       }
     } catch (error) {
       if (shared && !signal.aborted && error.status === 401) {
-        if (view) return signInRequired('Your session ended. Sign in again to continue.');
+        if (view || current.authenticated) return signInRequired('Your session ended. Sign in again to continue.');
         return signInRequired(current.actor ? 'Sign-in failed. Allow cookies for this site and try again.' : '');
       }
       // Retry missed reads even without another edit. A disconnected
       // stream will send a new initial event on reconnect.
       if (connected()) {
+        // A read error comes after authentication. Even a newly opened tab
+        // with only a cookie and no actor or snapshot can end that session.
+        if (shared && !view && error.status === 500) {
+          current.authenticated = true;
+          $('#account').hidden = false;
+        }
         setConnection('Retrying', error.message);
         await new Promise(resolve => setTimeout(resolve, delay));
         delay = Math.min(delay * 2, 10000);
@@ -456,6 +462,7 @@ async function refresh() {
           (actor && (actor.name !== snapshot.actor.name || actor.role !== snapshot.actor.role)))) {
         return signInRequired('The active session changed. Reload to use it, or sign in again.');
       }
+      if (shared && !actor) showAccount(snapshot.actor);
       render(snapshot);
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
@@ -591,12 +598,15 @@ async function signOut(instance) {
     $('#retry-logout').onclick = () => signOut(instance);
   }
 }
-$('#logout').onclick = () => signOut(view.instance);
+// Guard against a changed login whenever a snapshot supplied an instance.
+// Before that, logout revokes the browser's current cookie.
+$('#logout').onclick = () => signOut(view?.instance);
 
 function start(actor) {
   login.hidden = true;
   $('#connection').hidden = false;
   $('.identity').hidden = shared;
+  if (actor) showAccount(actor);
   if (!shared) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
   if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');
   setConnection('Connecting');

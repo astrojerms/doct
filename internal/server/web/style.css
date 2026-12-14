@@ -80,6 +80,7 @@ button.primary:hover:not(:disabled) { background: #094937; }
 #account { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; }
 #name { max-width: 20vw; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #role { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 20px; color: var(--green); background: var(--tint); text-transform: capitalize; }
+#role:empty { display: none; }
 #logout { border-color: var(--rule); white-space: nowrap; }
 #permissions {
   background: var(--tint);

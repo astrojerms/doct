@@ -102,6 +102,54 @@ func TestSectionLineEndings(t *testing.T) {
 	}
 }
 
+func TestTabIndentedSections(t *testing.T) {
+	const before = "# Before\n"
+	const after = "# After\n"
+	for _, tc := range []struct{ name, prefix, section, label, tail string }{
+		{"quoted setext", "", "> Title\n> \t===\n", "Title", after},
+		{"quoted empty ATX", "", "> \t#", "", ""},
+		{"quote marker consumes one column", "", ">\t # Title\n", "Title", after},
+		{"nested quotes", "", ">\t>\t# Nested\n", "Nested", after},
+		{"list continuation", "", "- Title\n  \t===\n", "Title", after},
+		{"list residual indent", "", "- Title\n\t ===\n", "Title", after},
+		{"ordered list and quote", "", "1.\t> \t# A\tB\r\n", "A\tB", after},
+		{"multiline setext", "", "> 123\tA\r> B\tC\r> \t===\r", "123\tA\nB\tC", after},
+		{"quoted fence", "> \t~~~\n> \t# Hidden\n> Title\n> \t===\n> \t~~~\n", "> \t# Visible\n", "Visible", after},
+		{"four residual columns", ">\t  # Code\n", "> # Visible\n", "Visible", after},
+		{"overindented underline", "> Text\n> \t  ===\n", "> # Visible\n", "Visible", after},
+		{"one column tab", "", " > \tTitle\n > \t===\n", "Title", after},
+		{"tab at column four", "> > \t# Code\n", "> > # Visible\n", "Visible", after},
+		{"list fence", "- ~~~\n  \t# Hidden\n\t~~~\n", "  \t# Visible\n", "Visible", after},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks := []string{before + tc.prefix, tc.section}
+			if tc.tail != "" {
+				chunks = append(chunks, tc.tail)
+			}
+			source := strings.Join(chunks, "")
+			outline := insight.Outline(source)
+			snapshot := changes(t, view(source), "")
+			if len(outline) != len(chunks) || len(snapshot.Sections) != len(chunks) {
+				t.Fatalf("outline: %+v; snapshot: %+v", outline, snapshot.Sections)
+			}
+			offset := 0
+			for i, want := range chunks {
+				s := outline[i]
+				if s.Heading != []string{"Before", tc.label, "After"}[i] || s.Level != 1 || s.Start != offset || s.End != offset+len(want) {
+					t.Errorf("heading %d: %+v", i, s)
+				}
+				if got, err := insight.ReadSection(source, s.ID); err != nil || got != want {
+					t.Errorf("section %d: %q, %v; want %q", i, got, err, want)
+				}
+				if c := snapshot.Sections[i]; c.Start != offset || c.End != offset+len(want) || c.Markdown != want {
+					t.Errorf("chunk %d: %+v; want %q", i, c, want)
+				}
+				offset += len(want)
+			}
+		})
+	}
+}
+
 func TestContainerAndEmptyHeadings(t *testing.T) {
 	const source = "> ## Quoted\n> text\n\n>\t#\n>\t#"
 	sections := insight.Outline(source)

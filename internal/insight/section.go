@@ -11,9 +11,7 @@ import (
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
-	"github.com/yuin/goldmark/util"
 )
 
 // Section identifies a half-open byte range in the original Markdown.
@@ -25,23 +23,54 @@ type Section struct {
 	End     int    `json:"end"`
 }
 
-// Inside a container Goldmark's ATX position can include virtual spaces
-// from a tab, even past the newline for a bare '#'. Capture the physical
-// offset before opening the block since an empty heading has no text lines.
-type atxParser struct{ parser.BlockParser }
+var markdown = goldmark.New().Parser()
 
-func (p atxParser) Open(parent ast.Node, r text.Reader, ctx parser.Context) (ast.Node, parser.State) {
-	_, pos := r.Position()
-	n, state := p.BlockParser.Open(parent, r, ctx)
-	if n != nil && pos.Padding != 0 {
-		n.SetAttributeString("source-offset", pos.Start)
-	}
-	return n, state
+type tabExpansion struct {
+	end   int // parser offset just after the expanded tab
+	extra int // cumulative inserted bytes
 }
 
-var markdown = goldmark.New(goldmark.WithParserOptions(parser.WithBlockParsers(
-	util.Prioritized(atxParser{parser.NewATXHeadingParser()}, 550),
-))).Parser()
+// Goldmark's block parsers mix byte offsets and indentation columns. Expand
+// tabs before containers consume any of their width, so even the remaining
+// columns of a partially consumed tab appear as literal spaces.
+func expandTabs(data []byte) ([]byte, []tabExpansion) {
+	var out []byte
+	var tabs []tabExpansion
+	copied := 0
+	for from := 0; ; {
+		i := bytes.IndexByte(data[from:], '\t')
+		if i < 0 {
+			break
+		}
+		i += from
+		// Only indentation and potential quote/list prefixes affect block
+		// structure. Leave tabs following ordinary content alone.
+		prefix := data[from:i]
+		prefix = prefix[bytes.LastIndexByte(prefix, '\n')+1:]
+		if len(bytes.TrimLeft(prefix, " >-+*0123456789.)")) != 0 {
+			end := bytes.IndexByte(data[i:], '\n')
+			if end < 0 {
+				break
+			}
+			from = i + end + 1
+			continue
+		}
+		if out == nil {
+			out = make([]byte, 0, len(data)+3)
+		}
+		// The previous tab ended on a tab stop. All prefix bytes are ASCII.
+		width := 4 - len(prefix)%4
+		out = append(out, data[copied:i]...)
+		out = append(out, "    "[:width]...)
+		copied = i + 1
+		tabs = append(tabs, tabExpansion{len(out), len(out) - copied})
+		from = copied
+	}
+	if out == nil {
+		return data, nil
+	}
+	return append(out, data[copied:]...), tabs
+}
 
 // split partitions the source without overlap. A leading passage without a
 // heading is a separate chunk, so edits there are visible even with no outline.
@@ -59,7 +88,18 @@ func split(source string) []Section {
 		}
 		rest = rest[i+1:]
 	}
-	root := markdown.Parse(text.NewReader(data))
+	input, tabs := expandTabs(data)
+	root := markdown.Parse(text.NewReader(input))
+	// Heading boundaries and text segments arrive in source order. Map
+	// both back so tabs in the heading text survive in its label and ID.
+	extra := 0
+	original := func(pos int) int {
+		for len(tabs) > 0 && tabs[0].end <= pos {
+			extra = tabs[0].extra
+			tabs = tabs[1:]
+		}
+		return pos - extra
+	}
 	parts := []Section{}
 	if source != "" {
 		parts = append(parts, Section{ID: "preamble", End: len(source)})
@@ -72,11 +112,16 @@ func split(source string) []Section {
 		}
 		// Include indentation, container markers and ATX syntax. Goldmark
 		// points setext headings at the first line, not the underline.
-		pos := h.Pos()
-		if offset, ok := h.AttributeString("source-offset"); ok {
-			pos = offset.(int)
+		start := original(bytes.LastIndexByte(input[:h.Pos()], '\n') + 1)
+		if extra != 0 || len(tabs) != 0 {
+			lines := h.Lines()
+			for i := range lines.Len() {
+				line := lines.At(i)
+				line.Start = original(line.Start)
+				line.Stop = original(line.Stop)
+				lines.Set(i, line)
+			}
 		}
-		start := bytes.LastIndexByte(data[:pos], '\n') + 1
 		if start == 0 {
 			parts = parts[:0]
 		} else {

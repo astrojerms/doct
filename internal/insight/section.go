@@ -2,6 +2,7 @@
 package insight
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -46,6 +47,18 @@ var markdown = goldmark.New(goldmark.WithParserOptions(parser.WithBlockParsers(
 // heading is a separate chunk, so edits there are visible even with no outline.
 func split(source string) []Section {
 	data := []byte(source)
+	// Goldmark splits lines at LF. Replace only lone CR in its private
+	// buffer so every parser offset still indexes the original source.
+	for rest := data; ; {
+		i := bytes.IndexByte(rest, '\r')
+		if i < 0 {
+			break
+		}
+		if i+1 == len(rest) || rest[i+1] != '\n' {
+			rest[i] = '\n'
+		}
+		rest = rest[i+1:]
+	}
 	root := markdown.Parse(text.NewReader(data))
 	parts := []Section{}
 	if source != "" {
@@ -63,7 +76,7 @@ func split(source string) []Section {
 		if offset, ok := h.AttributeString("source-offset"); ok {
 			pos = offset.(int)
 		}
-		start := strings.LastIndexByte(source[:pos], '\n') + 1
+		start := bytes.LastIndexByte(data[:pos], '\n') + 1
 		if start == 0 {
 			parts = parts[:0]
 		} else {

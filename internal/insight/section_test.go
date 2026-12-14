@@ -56,6 +56,52 @@ func TestExactSections(t *testing.T) {
 	}
 }
 
+func TestSectionLineEndings(t *testing.T) {
+	for _, tc := range []struct{ name, lead, title, child string }{
+		{"mixed", "Intro\r~~~md\n# Example\n~~~\n", "# Real\n", ""},
+		{"cr", "é\r~~~md\r# Example\r~~~\r", "  # Real\r", "Child\r---\rbody\r"},
+		{"lf", "é\n~~~md\n# Example\n~~~\n", "  # Real\n", "Child\n---\nbody\n"},
+		{"crlf", "é\r\n~~~md\r\n# Example\r\n~~~\r\n", "  # Real\r\n", "Child\r\n---\r\nbody\r\n"},
+		{"combined", "é\r\n~~~md\r# Example\n~~~\r", "  # Real\r\n", "Child\r---\nbody"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.lead + tc.title + tc.child
+			outline := insight.Outline(source)
+			chunks := []string{tc.lead, tc.title}
+			if tc.child != "" {
+				chunks = append(chunks, tc.child)
+			}
+			if len(outline) != len(chunks)-1 {
+				t.Fatalf("outline: %+v", outline)
+			}
+			for i, s := range outline {
+				start := len(tc.lead)
+				if i == 1 {
+					start += len(tc.title)
+				}
+				if s.Heading != []string{"Real", "Child"}[i] || s.Level != i+1 || s.Start != start || s.End != len(source) {
+					t.Errorf("heading %d: %+v", i, s)
+				}
+				if text, err := insight.ReadSection(source, s.ID); err != nil || text != source[start:] {
+					t.Errorf("section %d: %q, %v; want %q", i, text, err, source[start:])
+				}
+			}
+			snapshot := changes(t, view(source), "")
+			if len(snapshot.Sections) != len(chunks) {
+				t.Fatalf("snapshot: %+v", snapshot.Sections)
+			}
+			offset := 0
+			for i, want := range chunks {
+				s := snapshot.Sections[i]
+				if s.Start != offset || s.End != offset+len(want) || s.Markdown != want {
+					t.Errorf("chunk %d: %+v; want %q at %d", i, s, want, offset)
+				}
+				offset += len(want)
+			}
+		})
+	}
+}
+
 func TestContainerAndEmptyHeadings(t *testing.T) {
 	const source = "> ## Quoted\n> text\n\n>\t#\n>\t#"
 	sections := insight.Outline(source)

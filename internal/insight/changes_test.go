@@ -50,6 +50,18 @@ func TestChangedSections(t *testing.T) {
 	}
 }
 
+func TestLineEndingOnlyChange(t *testing.T) {
+	const parent = "# Parent\r"
+	const child = "## Child\rbody"
+	const tail = "# Last\r"
+	before := changes(t, view(parent+child+"\r"+tail), "")
+	after := changes(t, view(parent+child+"\n"+tail), before.Cursor)
+	if len(after.Sections) != 1 || after.Sections[0].Markdown != child+"\n" ||
+		after.Sections[0].Start != len(parent) || len(after.RemovedSections) != 0 {
+		t.Fatalf("line ending edit: %+v", after)
+	}
+}
+
 func TestUnheadedChanges(t *testing.T) {
 	start := changes(t, view(""), "")
 	if len(start.Sections) != 0 || len(insight.Outline("plain")) != 0 {

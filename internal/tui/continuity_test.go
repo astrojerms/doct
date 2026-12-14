@@ -317,6 +317,132 @@ func TestReadProtectedReplyAfterThreadLoss(t *testing.T) {
 	}
 }
 
+func TestReviewLossWhileComposing(t *testing.T) {
+	for _, change := range []string{"removed", "replaced"} {
+		for _, keys := range []string{"r", "vc", "mE"} {
+			t.Run(change+"/"+keys, func(t *testing.T) {
+				m := discussion(t, "Published")
+				original := m.view
+				deliver(t, m, tea.WindowSizeMsg{Width: 32, Height: 9})
+				deliver(t, m, runes(keys+"First line\n"+strings.Repeat("still typing\n", 20)+"Last line"))
+				v := original
+				if change == "removed" {
+					v.DocumentID, v.Threads = "", nil
+				} else {
+					v.DocumentID = "replacement"
+				}
+				deliver(t, m, snapshotMsg{view: v})
+				if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil {
+					t.Fatal("stale action could submit to another review")
+				}
+				deliver(t, m, runes("!"))
+				if screen := m.View(); !strings.Contains(screen, "Esc read-only") || strings.Contains(screen, "Esc keep") {
+					t.Fatalf("misleading stale instructions:\n%s", screen)
+				}
+				esc := tea.KeyMsg{Type: tea.KeyEsc}
+				deliver(t, m, esc)
+				if screen := m.View(); !strings.Contains(screen, "read-only") || !strings.Contains(screen, "First line") || strings.Contains(screen, "Published") {
+					t.Fatalf("lost the beginning or carried over the prefill:\n%s", screen)
+				}
+				deliver(t, m, runes("rEudyYPG"))
+				if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || !strings.Contains(m.View(), "Last line!") {
+					t.Fatalf("unable to inspect the end read-only:\n%s", m.View())
+				}
+				// The original IDs and even the original document can reappear
+				// without reviving an action or closing the text viewer.
+				deliver(t, m, snapshotMsg{view: original})
+				deliver(t, m, runes("g"))
+				if !strings.Contains(m.View(), "First line") {
+					t.Fatal(m.View())
+				}
+				deliver(t, m, esc)
+				deliver(t, m, runes("R"))
+				if !strings.Contains(m.View(), "No kept drafts") {
+					t.Fatalf("dismissed text joined a new profile:\n%s", m.View())
+				}
+				deliver(t, m, runes("]"+keys))
+				want := ""
+				if keys == "mE" {
+					want = "Published"
+				}
+				if m.draft == nil || m.draft.Body != want {
+					t.Fatalf("draft followed a reused target:\n%s", m.View())
+				}
+			})
+		}
+	}
+}
+
+func TestKeptTextSurvivesReviewButNotAuthorChange(t *testing.T) {
+	privateHome(t)
+	m := profileModel(t, discussion(t, "Published").target, "")
+	esc := tea.KeyMsg{Type: tea.KeyEsc}
+	v := m.view
+	deliver(t, m, runes("mE Private edit"))
+	v.Revision, v.Markdown = "new", "New passage"
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, esc)
+	deliver(t, m, runes("rPrivate reply"))
+	v.Revision, v.Markdown = "later", "Another passage"
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, esc)
+	deliver(t, m, runes("R"))
+	v.DocumentID = "another-review"
+	deliver(t, m, snapshotMsg{view: v})
+	if screen := m.View(); !strings.Contains(screen, "Private reply") || !strings.Contains(screen, "read-only") {
+		t.Fatal(screen)
+	}
+	deliver(t, m, runes("p"))
+	if screen := m.View(); !strings.Contains(screen, "Private edit") || strings.Contains(screen, "Published") {
+		t.Fatal(screen)
+	}
+	deliver(t, m, esc)
+	for _, keys := range []string{"]r", "mE"} {
+		deliver(t, m, runes(keys))
+		if m.draft == nil || strings.Contains(m.draft.Body, "Private") {
+			t.Fatalf("reused text from a different review:\n%s", m.View())
+		}
+		deliver(t, m, esc)
+	}
+	deliver(t, m, runes("AAnother"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	deliver(t, m, runes("R"))
+	if !strings.Contains(m.View(), "No kept drafts") {
+		t.Fatalf("another author could recover text:\n%s", m.View())
+	}
+}
+
+func TestReviewLossEndsWithLogin(t *testing.T) {
+	for _, cause := range []string{"revocation", "new login", "different actor"} {
+		t.Run(cause, func(t *testing.T) {
+			m := actorModel(t, "commenter")
+			v := m.view
+			v.DocumentID = "original"
+			deliver(t, m, snapshotMsg{view: v})
+			deliver(t, m, runes("rPrivate answer"))
+			v.DocumentID = "replacement"
+			deliver(t, m, snapshotMsg{view: v})
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+			if !strings.Contains(m.View(), "Private answer") {
+				t.Fatal(m.View())
+			}
+			var lost tea.Msg = stoppedMsg{err: session.ErrAccess}
+			if cause == "new login" {
+				v.Instance = "new"
+				lost = snapshotMsg{view: v}
+			} else if cause == "different actor" {
+				v.Actor = &session.Actor{Name: "Bob", Role: "commenter"}
+				lost = snapshotMsg{view: v}
+			}
+			_, quit := m.Update(lost)
+			requireQuit(t, quit)
+			if m.View() != "" || m.panel != nil || m.draft != nil || m.keptCount() != 0 {
+				t.Fatal("private text survived loss of authority")
+			}
+		})
+	}
+}
+
 func TestReadVisitsBindToProfileAndMessageIDs(t *testing.T) {
 	privateHome(t)
 	m := discussion(t, "First", "Withdraw me")

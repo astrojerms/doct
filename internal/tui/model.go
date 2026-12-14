@@ -150,6 +150,7 @@ type model struct {
 	draft              *draft
 	panel              *discussionPanel
 	edits              []savedEdit
+	prior              []keptText // Text only, scoped to this reviewer and session, not the new review.
 }
 
 func newModel(ctx context.Context, target, author string) *model {
@@ -203,7 +204,7 @@ func (m *model) quit() tea.Cmd {
 
 func (m *model) fail(err error) tea.Cmd {
 	m.fatal = err
-	m.draft, m.panel, m.edits = nil, nil, nil
+	m.draft, m.panel, m.edits, m.prior = nil, nil, nil, nil
 	m.continuity, m.find = continuity{}, findState{}
 	m.view, m.rows, m.discussion, m.mark = session.View{}, nil, nil, nil
 	return m.quit()
@@ -411,15 +412,16 @@ func (m *model) install(v session.View) {
 	}
 	m.view = v
 	if switched || initialized || old.Revision == "" {
-		if switched && m.draft != nil {
-			// Retain live editor text for inspection, but do not write text
-			// typed on a replacement instance to the previous profile.
-			m.draft.store = nil
+		if d := m.draft; switched && d != nil && d.Op != "author" {
+			// An open server restart on the same review still permits
+			// explicit reselection. A different review never does, even
+			// if its thread and message IDs match or the old ID returns.
+			d.store = nil
 			if replaced || old.DocumentID != v.DocumentID {
-				m.draft.ExpectedDocumentID = nil
+				d.detach()
 			}
 		}
-		m.switchProfile(initialized && !switched)
+		m.switchProfile(old.Revision != "" && !replaced && old.Instance == v.Instance)
 	} else if m.picker != nil && !m.picker.checking && slices.ContainsFunc(m.saved, func(d preferences.Draft) bool { return !m.eligible(d) }) {
 		m.picker, m.notice = nil, "Draft stale · B drafts"
 	}

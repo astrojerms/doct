@@ -20,6 +20,12 @@ func (m *model) drawPanel() {
 	p.lines = nil
 	add := func(s string) { p.lines = wrap(p.lines, s, m.width) }
 	switch {
+	case p.detached != nil:
+		p.title = "Draft · read-only · previous review"
+		if p.detached.unconfirmed {
+			add("Unconfirmed · check review before retry")
+		}
+		add(p.detached.body)
 	case p.recovery:
 		p.title = fmt.Sprintf("Kept draft %d/%d · read-only", p.index+1, m.keptCount())
 		if p.index < len(m.edits) {
@@ -32,7 +38,7 @@ func (m *model) drawPanel() {
 			i := p.index - len(m.edits)
 			var text keptText
 			if i < len(m.prior) {
-				add("Comment before review initialization")
+				add("Text from a previous review")
 				text = m.prior[i]
 			} else {
 				d := m.kept[p.keptIDs[i-len(m.prior)]]
@@ -162,6 +168,9 @@ func (m *model) warning(add func(string)) {
 
 func (m *model) panelFooter() (string, string) {
 	p := m.panel
+	if p.detached != nil {
+		return "Esc dismiss text · j/k scroll · g/G top/end", "Copy before closing · cannot send or restore here"
+	}
 	status, hint := "n/p next/previous · j/k scroll · Esc cancel", p.hint
 	switch {
 	case p.stale:

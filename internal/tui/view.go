@@ -244,7 +244,18 @@ func (m *model) footer() (string, string) {
 				body = body[d.prefix:] // Do not display a superseded or withdrawn prefill.
 			}
 		}
-		if d.confirming {
+		if (d.stale || d.unconfirmed) && d.Body == "" {
+			status = "Draft stale · Esc close"
+			if d.unconfirmed {
+				status = "Unconfirmed · Esc close · " + m.notice
+			}
+		} else if d.Op == "" {
+			status = "Esc read-only · Draft stale · review changed"
+			if d.unconfirmed {
+				status = "Esc read-only · Unconfirmed · review changed"
+			}
+			label = "Text: "
+		} else if d.confirming {
 			status = "y send · Esc back"
 		} else if d.unconfirmed {
 			status = "Unconfirmed · Esc keep · " + m.notice
@@ -325,7 +336,8 @@ func (m *model) helpLines() []string {
 		add("R                   read kept drafts · j/k scroll · n/p switch drafts")
 		add("Enter / Backspace   send / delete last character")
 		add("While composing     ↑/↓ or Home/End scroll discussion; Tab switches panes")
-		add("Esc                 cancel; keep stale or unconfirmed text for reselection")
+		add("Esc                 cancel; keep stale or unconfirmed text in this review")
+		add("If review replaced  Esc reads typed text; copy before Esc dismisses it")
 		if m.view.Actor == nil {
 			add("B                   saved drafts: r restore · d discard · Esc back")
 			add("Ctrl+C              quit and keep unfinished comments and replies")

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import termios
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
@@ -50,6 +51,23 @@ def moderate(op):
 def check_profile():
     # TestAccessTUI points every user directory at a dedicated empty home.
     assert not any(p.is_file() for p in Path.home().rglob("*")), "protected data persisted to profile"
+
+
+@contextmanager
+def protected_server(addr="127.0.0.1:0"):
+    # Restart on the same origin without the commenter's credential.
+    args = [DOCT, "serve", "draft notes.md", "--addr", addr, "--access", os.environ["TEST_ACCESS"],
+            "--cert", os.environ["TEST_CERT"], "--key", os.environ["TEST_KEY"]]
+    with subprocess.Popen(args, stdout=subprocess.PIPE) as proc:
+        try:
+            assert select.select([proc.stdout], [], [], LIMIT)[0], "protected server did not start"
+            origin = proc.stdout.readline().decode().strip()
+            assert origin.startswith("https://127.0.0.1:")
+            yield origin
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                assert proc.wait(timeout=LIMIT) == 0
 
 
 def review(master, child):
@@ -102,6 +120,51 @@ def review(master, child):
         see(b"R", b"No kept drafts")
         see(b"B", b"No saved drafts")
         assert b"Private before init" not in output, "new login inherited kept text"
+    elif ROLE in ("removed", "replaced", "revoked"):
+        see(b"", b"connected", b"as Mina (commenter)", b"Opening")
+        see(b"rPrivate first line", b"Reply: Private first line")
+        see(b"\x1b[200~\n" + b"reply notes\n" * 40 + b"private last line\x1b[201~", b"private last line")
+        sidecar = Path("draft notes.md.doct.json")
+        original = sidecar.read_bytes()
+        if ROLE == "removed":
+            sidecar.unlink()
+            see(b"", b"No threads yet", b"Draft stale", b"Esc read-only")
+        else:
+            replacement = json.loads(original)
+            replacement["document_id"] += "-replacement"
+            incoming = sidecar.with_suffix(".incoming")
+            incoming.write_text(json.dumps(replacement))
+            incoming.replace(sidecar)
+            see(b"", b"Draft stale", b"Esc read-only")
+        see(b"\r\x1b", b"read-only", b"Private first line", b"Esc dismiss")
+        see(b"\rrEudyPG", b"private last line")
+        check_profile()
+        if ROLE == "revoked":
+            servers.close()
+            access = Path(os.environ["TEST_ACCESS"])
+            users = json.loads(access.read_bytes())["users"]
+            access.write_text(json.dumps({"users": [u for u in users if u["role"] != "commenter"]}))
+            restarted = servers.enter_context(protected_server(URL.removeprefix("https://")))
+            assert restarted == URL
+            see(b"", b"doct:", b"access denied")
+            assert child.wait(timeout=LIMIT) > 0, "terminal survived credential rejection"
+        else:
+            see(b"g", b"Private first line")
+            see(b"\x1b", b"Dismissed")
+            see(b"R", b"No kept drafts")
+            see(b"B", b"No saved drafts")
+            see(b"vc\r" if ROLE == "removed" else b"]r\r", b"Message cannot be blank")
+            see(b"\x1b", b"Cancelled")
+            if ROLE == "removed":
+                assert not sidecar.exists(), "inspection initialized a review"
+                sidecar.write_bytes(original)
+            else:
+                assert json.loads(sidecar.read_bytes()) == replacement, "inspection changed the review"
+    elif ROLE == "after-loss":
+        see(b"", b"connected", b"as Mina (commenter)", b"Opening")
+        see(b"R", b"No kept drafts")
+        see(b"B", b"No saved drafts")
+        assert b"Private first line" not in output and b"private last line" not in output
     elif ROLE == "private":
         see(b"", b"as Mina (commenter)", b"I will check")
         see(b"rVolatile response", b"Reply: Volatile response")
@@ -164,7 +227,7 @@ def review(master, child):
         see(b"\x1b", b"Cancelled")
         see(b"mE", b"Edit: Ship today?")
         see(b"\x15Ship tomorrow?\r", b"Saved edit", b"Ship tomorrow?")
-    if ROLE != "denied":
+    if ROLE not in ("denied", "revoked"):
         os.write(master, quit_key)
         assert child.wait(timeout=LIMIT) == 0, "failed to quit TUI"
     while select.select([master], [], [], 0)[0]:
@@ -181,7 +244,10 @@ def review(master, child):
 
 os.chdir(DIRECTORY)
 master, slave = pty.openpty()
+servers = ExitStack()
 try:
+    if ROLE == "revoked":
+        URL = os.environ["DOCT_ORIGIN"] = servers.enter_context(protected_server())
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 140, 0, 0))
     cooked = termios.tcgetattr(slave)
     with subprocess.Popen([DOCT, "tui", URL, "--author", "Sam"], start_new_session=True,
@@ -194,5 +260,6 @@ try:
             if child.poll() is None:
                 child.kill()
 finally:
+    servers.close()
     os.close(slave)
     os.close(master)

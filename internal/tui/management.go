@@ -16,7 +16,8 @@ import (
 type discussionPanel struct {
 	trash    bool
 	recovery bool
-	keptIDs  []string // Stable order for live drafts after edits and read-only comments.
+	detached *keptText // Last look at the previous editor, only until this panel closes.
+	keptIDs  []string  // Stable order for live drafts after edits and read-only comments.
 	id       string
 	index    int
 	link     string
@@ -111,7 +112,9 @@ func (m *model) pick(delta int) {
 func (m *model) panelKey(key string) tea.Cmd {
 	p := m.panel
 	if key == "esc" {
-		if p.link != "" {
+		if p.detached != nil {
+			m.panel, m.notice = nil, "Dismissed previous draft"
+		} else if p.link != "" {
 			p.link, p.top = "", 0
 			m.drawPanel()
 		} else {
@@ -129,7 +132,7 @@ func (m *model) panelKey(key string) tea.Cmd {
 		}
 		return nil
 	}
-	if p.link != "" {
+	if p.link != "" || p.detached != nil {
 		return nil
 	}
 	switch key {
@@ -222,7 +225,7 @@ func (m *model) refreshManagement(switched bool) {
 		}
 	}
 	p := m.panel
-	if p == nil || p.recovery {
+	if p == nil || p.recovery || p.detached != nil {
 		return
 	}
 	if a := p.pending; a.Op != "" {
@@ -338,7 +341,7 @@ func (m *model) saveAuthor(name string) {
 				id = t.ID
 			}
 			m.bindProfile()
-			m.find, m.edits = findState{}, nil
+			m.find, m.edits, m.prior = findState{}, nil, nil
 			m.refreshFind(id, false, false)
 			m.project()
 			m.wrapDiscussion()

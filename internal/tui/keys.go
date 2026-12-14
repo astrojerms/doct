@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +17,7 @@ import (
 )
 
 type draft struct {
-	session.Action
+	session.Action       // Empty Op means only the editor text remains.
 	stale, unconfirmed   bool
 	restored, confirming bool
 	store                *preferences.Terminal
@@ -26,6 +25,12 @@ type draft struct {
 	editTarget
 	prefix   int // Bytes inherited from the current message, not typed text.
 	original [sha256.Size]byte
+}
+
+// Forget all targeting and checkpoint state once this review is gone.
+// Preserve typing, not the original message supplied by a previous review.
+func (d *draft) detach() {
+	*d = draft{Action: session.Action{Body: typedText(d.Body, d.prefix)}, stale: true, unconfirmed: d.unconfirmed}
 }
 
 func (m *model) keys(k tea.KeyMsg) tea.Cmd {
@@ -98,6 +103,15 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		return nil
 	case tea.KeyEsc:
 		m.notice = "Cancelled"
+		if d.Op == "" {
+			m.draft = nil
+			if d.Body != "" {
+				m.notice = ""
+				m.panel = &discussionPanel{detached: &keptText{d.Body, d.unconfirmed}}
+				m.drawPanel()
+			}
+			return nil
+		}
 		if d.Op == "edit" {
 			if d.stale || d.unconfirmed {
 				m.keepEdit(d)
@@ -113,8 +127,7 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 			// Only an explicit reselection within the same review can reuse
 			// the live editor text. Never put it on an adjacent reply.
 			kept := "Draft kept · R read-only"
-			switch {
-			case d.ExpectedDocumentID != nil && *d.ExpectedDocumentID == m.view.DocumentID:
+			if *d.ExpectedDocumentID == m.view.DocumentID {
 				if m.kept == nil {
 					m.kept = make(map[string]*draft)
 				}
@@ -124,13 +137,9 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 				} else if replyIndex(m.view, d.ID) >= 0 {
 					kept = "Draft kept · r on same thread · R read-only"
 				}
-			case d.ExpectedDocumentID != nil && *d.ExpectedDocumentID == "" && d.Instance == m.view.Instance && d.Op == "comment":
+			} else {
 				// The first ID arrived before Escape rather than after it.
-				m.keepPriorComment(d)
-			default:
-				m.notice = "Review changed · cannot reuse draft"
-				m.mark, m.draft = nil, nil
-				return nil
+				m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
 			}
 			if d.unconfirmed {
 				m.noticeHint = kept
@@ -229,7 +238,7 @@ func (m *model) command(key string) tea.Cmd {
 		if n := m.keptCount(); n == 0 {
 			m.notice = "No kept drafts"
 		} else {
-			m.panel = &discussionPanel{recovery: true, keptIDs: slices.Sorted(maps.Keys(m.kept)), index: n - 1}
+			m.panel = &discussionPanel{recovery: true, keptIDs: m.keptIDs(), index: n - 1}
 			m.pick(0)
 		}
 		return nil

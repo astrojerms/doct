@@ -406,7 +406,7 @@ or pipes, use [`read`](#read-a-document) and the [review commands](#review-comma
 | `o` | Markdown outline: choose with arrows or `j` / `k`, then Enter |
 | `z` | Next unread discussion |
 | `B` | [Resume a saved comment or reply](#resume-a-draft) |
-| `R` | Read or copy drafts kept with Esc in this session, including edits |
+| `R` | Read or copy drafts kept with Esc in this session, including edits. Use `j`/`k` to scroll, `g`/`G` for top/end and `n`/`p` to switch drafts. |
 | `h` `j` `k` `l` or arrows | Move left, down, up, right |
 | `g` / `G`, `0` / `$` | Go to top / bottom, start / end of row |
 | `t` | Switch between rendered Markdown and raw source |
@@ -456,18 +456,26 @@ When someone replies to the thread you're answering, the discussion
 scrolls to the latest message. Tab switches panes without leaving the draft.
 
 The terminal follows saved edits and discussion changes and reconnects
-after a live session is interrupted. If the Markdown changes or the server
-restarts while you type, review the new snapshot. Press Esc to leave the
-stale draft, then select again and press `c`, or choose the thread and
-press `r`, to recover the text. Check the target before pressing Enter.
+after a live session is interrupted. If the Markdown changes or an open
+server restarts while you type **in the same review**, inspect the new
+snapshot. Press Esc to leave the stale draft, then select again and press
+`c`, or choose the same thread and press `r`, to recover the text. Check
+the target before pressing Enter.
 If a thread closes or disappears, press Esc in the stale reply, then
 `R` to read or copy the full text without sending it. This also works
-during the same protected login. Use `j`/`k` to scroll, `n`/`p` to switch
-drafts and Esc to return.
+during the same protected login.
+
+If the **review itself disappears or is replaced** while you type, Esc
+opens your typed text read-only. Scroll with `j`/`k` or jump to the top
+or end with `g`/`G`. **Copy it before pressing Esc again** to dismiss it.
+The replacement review can't restore or send that draft, even if it uses
+the same thread IDs. Text you already kept with Esc remains readable with
+`R` under the same author and session, without the original targets or
+message prefills. A change of protected login ends the review.
 
 If a comment or reply is **unconfirmed**, pressing Enter again won't resend
 it. Press Esc to keep the text and inspect the discussion. Use `[` and `]`
-to visit threads and `G` to see the latest message. To recover the text,
+to visit threads and `G` to see the latest message. In the same review,
 select a passage with `v` and press `c`, or return to the same thread
 and press `r`.
 If the message was saved, press Esc in the recovered draft to discard the

@@ -20,6 +20,9 @@ func accessTerminal(t *testing.T) (*accessSession, func(string, string)) {
 		if role == "moderated" {
 			cmd.Env = append(cmd.Env, "TEST_MODERATOR="+s.editor)
 		}
+		if role == "revoked" {
+			cmd.Env = append(cmd.Env, "TEST_ACCESS="+s.access, "TEST_CERT="+s.cert, "TEST_KEY="+s.key)
+		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			s.noSecrets(t, string(out))
 			t.Fatalf("%s terminal: %v\n%s", role, err, out)
@@ -37,6 +40,16 @@ func TestAccessTUIFirstHighlight(t *testing.T) {
 		t.Fatal("kept text was posted instead of a single empty highlight")
 	}
 	threads[0].attached(t, 0, "S")
+}
+
+func TestAccessTUIReviewLoss(t *testing.T) {
+	s, terminal := accessTerminal(t)
+	s.ok(t, "comment", path, "--quote", "Ship", "--body", "Opening")
+	for _, change := range []string{"removed", "replaced", "revoked"} {
+		terminal(change, s.commenter)
+		terminal("after-loss", s.commenter)
+	}
+	s.check(t, true)
 }
 
 func TestAccessTUI(t *testing.T) {

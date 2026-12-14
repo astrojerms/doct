@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,18 +21,23 @@ type continuity struct {
 	saved      []preferences.Draft
 	picker     *draftPicker
 	kept       map[string]*draft // explicit stale reselection, keyed by thread (empty for a new passage)
-	prior      []keptText        // read-only comments from before this review was initialized
 }
 
-// A first review ID invalidates the old selection and checkpoint. Only
-// retain the text for inspection, never an action that could be retargeted.
+// No target, checkpoint, published message or permission to send.
 type keptText struct {
 	body        string
 	unconfirmed bool
 }
 
-func (m *model) keepPriorComment(d *draft) {
-	m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
+func typedText(body string, prefix int) string {
+	if prefix == 0 {
+		return body
+	}
+	return strings.Clone(body[prefix:])
+}
+
+func (m *model) keptIDs() []string {
+	return slices.Sorted(maps.Keys(m.kept))
 }
 
 func (m *model) keptCount() int {
@@ -43,33 +49,55 @@ type draftPicker struct {
 	index, top          int
 }
 
-func (m *model) switchProfile(firstID bool) {
-	var prior *draft
-	if firstID {
-		prior = m.kept[""]
-	}
-	if p := m.panel; p != nil && p.recovery {
-		// Only a comment kept in the same session can survive this change.
-		if prior == nil || p.index < len(m.edits) {
-			m.panel = nil
+// Text explicitly kept with Esc belongs to this reviewer, while the
+// ability to reselect a target belongs only to the original review.
+func (m *model) switchProfile(sameSession bool) {
+	p := m.panel
+	reading := p != nil && p.recovery
+	if !sameSession {
+		m.prior = nil
+	} else if len(m.edits)+len(m.kept) > 0 {
+		// Preserve an open R panel's order and selected text. If a
+		// deletion-only edit has no typed text left, don't show a neighbor.
+		var ids []string
+		selected := -1
+		if reading {
+			ids, selected = p.keptIDs, p.index
+		} else {
+			ids = m.keptIDs()
+		}
+		if len(m.edits) > 0 {
+			text := make([]keptText, 0, m.keptCount())
+			for i, edit := range m.edits {
+				if body := typedText(edit.body, edit.prefix); body != "" {
+					text = append(text, keptText{body: body})
+				} else if i == selected {
+					m.panel, reading = nil, false
+				} else if i < selected {
+					p.index--
+				}
+			}
+			m.prior = append(text, m.prior...)
+		}
+		for _, id := range ids {
+			d := m.kept[id]
+			m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
 		}
 	}
+	m.noticeHint = ""
 	if m.picker != nil {
 		m.notice = "Review changed · B drafts"
-	} else if prior != nil && m.panel == nil {
-		m.notice = "Review initialized"
+	} else if len(m.prior) > 0 && !reading {
+		m.notice, m.noticeHint = "Review changed", "Draft kept · R read-only"
 	}
-	m.noticeHint = ""
 	m.edits = nil
 	m.bindProfile()
-	if prior != nil {
-		m.keepPriorComment(prior)
-		if p := m.panel; p != nil && p.recovery {
-			// Keep the reader's place if a peer initializes while R is open.
-			p.index, p.keptIDs = 0, nil
-			m.drawPanel()
+	if reading {
+		if len(m.prior) == 0 {
+			m.panel = nil
 		} else {
-			m.noticeHint = "Draft kept · R read-only"
+			p.keptIDs = nil
+			m.drawPanel()
 		}
 	}
 }

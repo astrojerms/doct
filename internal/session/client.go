@@ -144,7 +144,7 @@ func requestJSON(ctx context.Context, endpoint string, action *Action, out any) 
 	if err := dec.Decode(out); err != nil {
 		return fmt.Errorf("invalid session response: %w", err)
 	}
-	if dec.Decode(nil) != io.EOF {
+	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("unexpected data after session response")
 	}
 	return nil

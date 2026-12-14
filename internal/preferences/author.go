@@ -1,4 +1,4 @@
-// Package preferences stores terminal defaults outside the shared review.
+// Package preferences stores personal defaults outside the shared review.
 package preferences
 
 import (
@@ -10,9 +10,8 @@ import (
 	"unicode/utf8"
 )
 
-// Keep one preference per file. Changing or clearing the author must not
-// overwrite any other setting, even across concurrent CLI and TUI sessions.
-func authorPath() (string, error) {
+// Keep the writable author separate from manually edited settings.
+func preferencePath(name string) (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
@@ -20,7 +19,7 @@ func authorPath() (string, error) {
 	if !filepath.IsAbs(dir) {
 		return "", errors.New("expected an absolute user configuration directory")
 	}
-	return filepath.Join(dir, "doct", "author"), nil
+	return filepath.Join(dir, "doct", name), nil
 }
 
 func checkFile(path string) error {
@@ -29,7 +28,7 @@ func checkFile(path string) error {
 		return err
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("author preference %q must be a regular file, not a link or special file", path)
+		return fmt.Errorf("preference %q must be a regular file, not a link or special file", path)
 	}
 	return nil
 }
@@ -43,7 +42,7 @@ func validate(name string) error {
 
 // Author returns the saved display name only, or "" when none is configured.
 func Author() (string, error) {
-	path, err := authorPath()
+	path, err := preferencePath("author")
 	if err != nil {
 		// Processes without a home or config directory have no saved default.
 		return "", nil
@@ -71,7 +70,7 @@ func readAuthor(path string) ([]byte, error) {
 
 // SetAuthor saves a display name verbatim. An empty name clears the default.
 func SetAuthor(name string) error {
-	path, err := authorPath()
+	path, err := preferencePath("author")
 	if err != nil {
 		return err
 	}

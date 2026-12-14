@@ -19,7 +19,12 @@ import (
 
 func (d draft) serve(t *testing.T) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), binary, "serve", path, "--addr", "127.0.0.1:0")
+	return d.serveWith(t, "--addr", "127.0.0.1:0")
+}
+
+func (d draft) serveWith(t *testing.T, flags ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), binary, append([]string{"serve", path}, flags...)...)
 	cmd.Dir, cmd.Stderr = d.dir, os.Stderr
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second

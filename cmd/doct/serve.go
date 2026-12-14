@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/server"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -42,6 +43,16 @@ func serve(args []string, stdout io.Writer) error {
 			return usage
 		}
 		*dst = value
+	}
+
+	if config.Addr == "" {
+		settings, err := preferences.Load()
+		if err != nil {
+			return err
+		}
+		if settings.Addr != nil {
+			config.Addr = *settings.Addr
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

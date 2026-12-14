@@ -1,0 +1,113 @@
+package e2e
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+var binary string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "doct-e2e-")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	binary = filepath.Join(dir, "doct.exe")
+	if out, err := exec.Command("go", "build", "-o", binary, "../cmd/doct").CombinedOutput(); err != nil {
+		panic(fmt.Sprintf("building doct: %v\n%s", err, out))
+	}
+	m.Run()
+}
+
+const path = "./draft notes.md"
+
+// Make even a same-content rewrite observable.
+var stamp = time.Unix(1_000_000_000, 0)
+
+type draft struct {
+	dir, source string
+}
+
+func newDraft(t *testing.T, source string) draft {
+	t.Helper()
+	d := draft{dir: t.TempDir()}
+	d.edit(t, source)
+	return d
+}
+
+func (d *draft) edit(t *testing.T, source string) {
+	t.Helper()
+	file := filepath.Join(d.dir, path)
+	if err := os.WriteFile(file, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(file, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	d.source = source
+}
+
+func (d draft) check(t *testing.T, wantReview bool) {
+	t.Helper()
+	file := filepath.Join(d.dir, path)
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(contents) != d.source || !info.ModTime().Equal(stamp) {
+		t.Error("doct modified the source file")
+	}
+	entries, err := os.ReadDir(d.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wantReview {
+		if len(entries) != 2 || entries[1].Name() != filepath.Base(file)+".doct.json" {
+			t.Fatalf("expected only Markdown and its review, got %v", entries)
+		}
+	} else if len(entries) != 1 || entries[0].Name() != filepath.Base(file) {
+		t.Fatalf("expected only Markdown, got %v", entries)
+	}
+}
+
+func (d draft) run(t *testing.T, args ...string) (string, string, error) {
+	cmd := exec.CommandContext(t.Context(), binary, args...)
+	cmd.Dir = d.dir
+	cmd.Env = append(cmd.Environ(), "DOCT_AUTHOR=Alex")
+	cmd.Stdin = strings.NewReader("not the document")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	return stdout.String(), stderr.String(), err
+}
+
+func (d draft) ok(t *testing.T, args ...string) string {
+	t.Helper()
+	out, stderr, err := d.run(t, args...)
+	if err != nil || stderr != "" {
+		t.Fatalf("doct %q: %v, stderr %q", args, err, stderr)
+	}
+	return out
+}
+
+func (d draft) reject(t *testing.T, args ...string) string {
+	t.Helper()
+	out, stderr, err := d.run(t, args...)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() <= 0 || out != "" || strings.TrimSpace(stderr) == "" {
+		t.Fatalf("doct %q: want nonzero exit and stderr only; got %v, stdout %q, stderr %q", args, err, out, stderr)
+	}
+	return stderr
+}

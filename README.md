@@ -2,9 +2,42 @@
 
 doct is a local-first tool for Markdown discussions between humans and agents.
 
-The CLI is currently read-only. You can inspect a Markdown file and identify
-the exact revision you're discussing. Selection-based comments, replies and
-live collaboration are [planned](docs/), not available yet.
+Highlight a passage, discuss it and follow the thread across edits. The CLI
+keeps the review in a JSON file beside your Markdown. It never adds markers
+to the document and needs no server.
+
+## Try a review
+
+Run this Bash example from the repository root with Go 1.25 or later and
+`jq` (used here to extract JSON fields). It builds `doct` and creates a
+sample document in a new temporary directory on a [supported system](#storage-and-safety).
+
+```bash
+(
+  set -euo pipefail
+  work=$(mktemp -d)
+  printf 'Review files: %s\n' "$work"
+  go build -o "$work/doct" ./cmd/doct
+  cd "$work"
+  printf 'Use one database per worker.\n' > plan.md
+
+  rev=$(./doct read --json plan.md | jq -er .revision)
+  id=$(./doct comment plan.md --quote 'one database per worker' \
+    --body 'Who coordinates writes?' --author Sam --revision "$rev" \
+    --json | jq -er .thread.id)
+  ./doct reply plan.md "$id" --body 'Each worker owns its writes.' --author Jo
+  ./doct threads plan.md --open
+
+  # Simulate an editor replacing the passage.
+  printf 'Each worker owns a separate database.\n' > plan.md
+  ./doct thread plan.md "$id"
+  ./doct reattach plan.md "$id" --quote 'Each worker owns a separate database'
+  ./doct resolve plan.md "$id" --json
+)
+```
+
+After the edit the thread is `detached`, not deleted. Reattaching selects a
+new passage while keeping the first quote and both messages in `plan.md.doct.json`.
 
 ## Read a document
 
@@ -31,5 +64,95 @@ the same revision, so don't use it as a document ID.
 The command doesn't modify the file, create a sidecar or read from stdin.
 On bad arguments, an unreadable file or invalid UTF-8, it writes a diagnostic
 to stderr, leaves stdout empty and exits nonzero.
+
+## Review commands
+
+Run `doct --help` for usage. Every command below accepts `--json`. Every
+command except `threads` and `thread` can write review data and accepts
+`--revision REV` to require the Markdown revision from `doct read --json PATH`.
+If it no longer matches, reread and reconsider the action before retrying.
+This guard checks Markdown, not whether someone else has replied.
+
+```text
+doct init PATH
+doct highlight PATH --quote TEXT [--start N] [--author NAME]
+doct comment PATH --quote TEXT [--start N] --body TEXT [--author NAME]
+doct threads PATH [--open|--resolved]
+doct thread PATH ID
+doct reply PATH ID --body TEXT [--author NAME]
+doct resolve PATH ID
+doct reopen PATH ID
+doct reattach PATH ID --quote TEXT [--start N]
+```
+
+- `init` is optional. It starts an empty review or keeps the existing one.
+  The first successful `highlight` or `comment` also initializes a review.
+- `highlight` opens a thread without a message. `comment` opens one with a
+  message. `reply` adds to any open thread, including a highlight. Bodies
+  must not be blank. Author names default to `DOCT_AUTHOR`, then `local`;
+  they are display labels, not verified identities.
+- `threads` lists all threads in creation order unless filtered by status.
+  Use the thread ID with `thread` to see the whole discussion. `resolve` and
+  `reopen` set status; repeating either is safe. Reopen before replying to a
+  resolved thread.
+- `reattach` changes the selection, even on a resolved thread. It does not
+  change the thread's ID, original quote, messages or status.
+
+### Selecting and finding a passage
+
+Quote the **exact Markdown source**, including syntax, whitespace and line
+endings. If the text occurs more than once, doct reports candidate starts.
+Choose one with `--start N`, a zero-based UTF-8 byte offset, not a character
+count or screen column. For example, in `éaaa` the two starts for `aa` are
+2 and 3. A supplied start must match the quote.
+
+An `attached` thread has a current byte range, end exclusive. After an edit,
+multiple exact matches are `ambiguous`. A single match needs matching saved
+context to attach; otherwise the thread is `detached`, as it is when the
+quote disappears. A quote originally repeated has no such context evidence.
+Check the passage before acting: nearby edits can prevent a match, and
+identical wording and surroundings cannot prove identity. Use `reattach`
+to choose explicitly.
+
+### JSON for scripts
+
+Review commands return one object with `path`, the current Markdown
+`revision` and an opaque `document_id`. `init` returns just these fields.
+`threads` adds a `threads` array; without a review it returns `[]` and an
+empty `document_id` without creating files. All other review commands add a
+single `thread` object.
+
+| Thread field | Meaning |
+| --- | --- |
+| `id`, `author`, `created_at` | Stable thread ID, creator and RFC 3339 UTC timestamp |
+| `status`, `original_quote` | `open` or `resolved`, and the first selected text |
+| `anchor` | Latest explicit selection: `revision`, `start`, `quote` and optional context evidence |
+| `location` | Current `state`; only `attached` includes `start` and `end` |
+| `messages` | Ordered array of objects with `id`, `author`, `created_at` and `body`; `[]` for a new highlight |
+
+Use `location`, not `anchor.start`, for current offsets. Argument, input
+and stale revision errors exit nonzero with diagnostics on stderr and no
+stdout, including with `--json`. If output delivery fails after a write,
+inspect the review before retrying: the change may already be saved.
+
+## Storage and safety
+
+- For any input path, doct appends `.doct.json` to name the version 1
+  sidecar. Move or copy both files to carry a review. Share just the Markdown
+  to omit discussions. The sidecar can reveal **deleted passages**, names,
+  messages and context hashes. Treat both files as untrusted; plain `read`
+  outputs raw bytes, including terminal controls.
+- Writes support Linux, macOS, FreeBSD, OpenBSD, NetBSD and DragonFly BSD
+  on local filesystems with directory `flock` and atomic rename. The directory
+  must be readable, writable and searchable. Reads do not need locking.
+  Use a regular sidecar file, not a symlink. doct refuses to overwrite
+  corrupt or unsupported reviews.
+- Version 1 uses exact, case-sensitive field names and rejects unknown or
+  duplicate keys, `null` values and malformed Unicode. Creation times use
+  RFC 3339 UTC with at most nine fractional digits.
+- Cooperating doct writers serialize updates in the same directory and
+  recheck the Markdown before publishing. This cannot lock out editors or
+  make two files change atomically. Avoid concurrent manual sidecar edits;
+  don't rely on this coordination on network filesystems.
 
 See [Contributing](CONTRIBUTING.md) for development and testing instructions.

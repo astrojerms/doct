@@ -1,0 +1,382 @@
+//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd
+
+package review
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/document"
+)
+
+func storeDocument(t *testing.T) document.Snapshot {
+	t.Helper()
+	doc := document.Snapshot{Path: filepath.Join(t.TempDir(), "notes"), Markdown: []byte("café\r\n")}
+	if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+func storeFiles(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("directory contains %q, want %q", names, want)
+	}
+}
+
+func storeBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestStoreInitialization(t *testing.T) {
+	doc := storeDocument(t)
+	dir := filepath.Dir(doc.Path)
+	file, err := Load(doc.Path)
+	if err != nil || file.Version != 1 || file.DocumentID != "" || file.Threads == nil || len(file.Threads) != 0 {
+		t.Fatalf("missing review: %+v, %v", file, err)
+	}
+	rejected := errors.New("invalid selection")
+	if err := Update(doc, func(*File) error { return rejected }); !errors.Is(err, rejected) {
+		t.Fatalf("rejected annotation: %v", err)
+	}
+	storeFiles(t, dir, "notes")
+
+	init := func(*File) error { return nil }
+	if err := Update(doc, init); err != nil {
+		t.Fatal(err)
+	}
+	name := doc.Path + ".doct.json"
+	before := storeBytes(t, name)
+	if !bytes.Contains(before, []byte("\n  \"threads\": []\n")) || !bytes.HasSuffix(before, []byte("\n")) {
+		t.Fatalf("expected indented JSON with an empty array and final newline: %s", before)
+	}
+	info, err := os.Stat(name)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatalf("expected a private sidecar: %v, %v", info, err)
+	}
+	if err := Update(doc, init); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(storeBytes(t, name), before) || !bytes.Equal(storeBytes(t, doc.Path), doc.Markdown) {
+		t.Fatal("reinitialization changed the review or source")
+	}
+	storeFiles(t, dir, "notes", "notes.doct.json")
+}
+
+func TestStoreConcurrentReplies(t *testing.T) {
+	doc := storeDocument(t)
+	a, err := anchor.Select(doc.Markdown, doc.Revision(), "café", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := Update(doc, func(f *File) error {
+		thread, err := f.Add(a, "original", "")
+		if err == nil {
+			id = thread.ID
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	name := doc.Path + ".doct.json"
+	before := storeBytes(t, name)
+	reader, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+
+	const writers = 8
+	start := make(chan struct{})
+	results := make(chan error, writers)
+	want := map[string]bool{}
+	for i := range writers {
+		body := fmt.Sprintf("reply %d", i)
+		want[body] = true
+		go func() {
+			<-start
+			results <- Update(doc, func(f *File) error {
+				thread, err := f.Find(id)
+				if err != nil {
+					return err
+				}
+				return thread.Reply("reader", body)
+			})
+		}()
+	}
+	close(start)
+	for range writers {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if got, err := io.ReadAll(reader); err != nil || !bytes.Equal(got, before) {
+		t.Fatalf("open reader did not retain a complete old snapshot: %s, %v", got, err)
+	}
+	file, err := Load(doc.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread, err := file.Find(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range thread.Messages {
+		if !want[m.Body] {
+			t.Errorf("unexpected or duplicate reply %q", m.Body)
+		}
+		delete(want, m.Body)
+	}
+	if len(want) != 0 {
+		t.Errorf("lost replies: %v", want)
+	}
+	storeFiles(t, filepath.Dir(name), "notes", "notes.doct.json")
+}
+
+func TestStoreFailedUpdatePreservesReview(t *testing.T) {
+	doc := storeDocument(t)
+	if err := Update(doc, func(*File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	name := doc.Path + ".doct.json"
+	before := storeBytes(t, name)
+	for _, tc := range []struct {
+		name string
+		fn   func(*File) error
+	}{
+		{"rejected callback", func(f *File) error {
+			f.DocumentID = "discarded"
+			return errors.New("stop")
+		}},
+		{"invalid update", func(f *File) error {
+			f.DocumentID = "\xff"
+			return nil
+		}},
+		{"changed source", func(f *File) error {
+			f.DocumentID = "stale"
+			if err := os.WriteFile(doc.Path, []byte("changed"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := Update(doc, tc.fn); err == nil {
+				t.Fatal("update unexpectedly succeeded")
+			}
+			if !bytes.Equal(storeBytes(t, name), before) {
+				t.Fatal("failed update changed review bytes")
+			}
+			storeFiles(t, filepath.Dir(name), "notes", "notes.doct.json")
+		})
+	}
+}
+
+func TestStoreStaleInitialization(t *testing.T) {
+	doc := storeDocument(t)
+	if err := os.WriteFile(doc.Path, []byte("saved externally"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := Update(doc, func(*File) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "revision") {
+		t.Fatalf("stale source: %v", err)
+	}
+	storeFiles(t, filepath.Dir(doc.Path), "notes")
+}
+
+func TestStoreDestinationReplacedDuringUpdate(t *testing.T) {
+	doc := storeDocument(t)
+	name := doc.Path + ".doct.json"
+	err := Update(doc, func(*File) error { return os.Symlink(doc.Path, name) })
+	if err == nil {
+		t.Fatal("overwrote a symlink created during update")
+	}
+	if target, err := os.Readlink(name); err != nil || target != doc.Path {
+		t.Fatalf("sidecar changed: %q, %v", target, err)
+	}
+	storeFiles(t, filepath.Dir(name), "notes", "notes.doct.json")
+}
+
+func TestStoreTemporaryFileFailure(t *testing.T) {
+	doc := storeDocument(t)
+	if err := Update(doc, func(*File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	before := storeBytes(t, doc.Path+".doct.json")
+	moved := filepath.Join(t.TempDir(), "moved")
+	err := Update(doc, func(f *File) error {
+		// Make the temporary file's parent unavailable, even when run as root.
+		if err := os.Rename(filepath.Dir(doc.Path), moved); err != nil {
+			t.Fatal(err)
+		}
+		f.DocumentID = "discarded"
+		return nil
+	})
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing directory: %v", err)
+	}
+	if !bytes.Equal(storeBytes(t, filepath.Join(moved, "notes.doct.json")), before) {
+		t.Fatal("failed temp creation changed review bytes")
+	}
+	storeFiles(t, moved, "notes", "notes.doct.json")
+}
+
+func TestStoreRejectsInvalidSidecars(t *testing.T) {
+	doc := storeDocument(t)
+	a, err := anchor.Select(doc.Markdown, doc.Revision(), "café", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := NewFile()
+	if _, err := file.Add(a, "author", "comment"); err != nil {
+		t.Fatal(err)
+	}
+	file.Threads[0].CreatedAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := doc.Path + ".doct.json"
+	for _, tc := range []struct{ name, from, to string }{
+		{"truncated", string(data), string(data[:len(data)-1])},
+		{"trailing", string(data), string(data) + ` {}`},
+		{"new version", `"version":1`, `"version":2`},
+		{"unknown nested field", `"body":`, `"other":42,"body":`},
+		{"wrong case", `"document_id":`, `"Document_ID":`},
+		{"duplicate field", `"start":0`, `"st\u0061rt":1,"start":0`},
+		{"missing offset", `"start":0,`, ``},
+		{"null offset", `"start":0`, `"start":null`},
+		{"null optional field", `"start":0`, `"start":0,"before":null`},
+		{"unsupported precision", `03:04:05Z`, `03:04:05.1234567891Z`},
+		{"malformed timestamp", `03:04:05Z`, `03:04:05,01Z`},
+		{"invalid UTF-8", `comment`, "bad\xff"},
+		{"unpaired high surrogate", `comment`, `bad\uD800`},
+		{"unpaired low surrogate", `comment`, `bad\udc00`},
+		{"invalid pair", `comment`, `bad\udc00\ud800`},
+		{"invalid model", `"open"`, `"archived"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := bytes.Replace(data, []byte(tc.from), []byte(tc.to), 1)
+			if err := os.WriteFile(name, bad, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(doc.Path); err == nil {
+				t.Fatal("loaded invalid sidecar")
+			}
+			if err := Update(doc, func(*File) error {
+				t.Fatal("passed invalid sidecar to callback")
+				return nil
+			}); err == nil {
+				t.Fatal("updated invalid sidecar")
+			}
+			if !bytes.Equal(storeBytes(t, name), bad) {
+				t.Fatal("invalid sidecar was overwritten")
+			}
+			storeFiles(t, filepath.Dir(name), "notes", "notes.doct.json")
+		})
+	}
+}
+
+func TestStoreValidUnicodeEscapes(t *testing.T) {
+	doc := storeDocument(t)
+	data := []byte(`{"document_id":"\ud834\uDD1E\\ud800\ufffd","version":1,"threads":[]}`)
+	if err := os.WriteFile(doc.Path+".doct.json", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := Load(doc.Path)
+	if err != nil || file.DocumentID != "\U0001D11E\\ud800\ufffd" {
+		t.Fatalf("lost valid Unicode: %q, %v", file.DocumentID, err)
+	}
+}
+
+func TestStoreRejectsNonregularSidecars(t *testing.T) {
+	for _, kind := range []string{"directory", "fifo", "symlink", "dangling symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			doc := storeDocument(t)
+			name := doc.Path + ".doct.json"
+			target := filepath.Join(t.TempDir(), "other")
+			var err error
+			switch kind {
+			case "directory":
+				err = os.Mkdir(name, 0700)
+			case "fifo":
+				err = syscall.Mkfifo(name, 0600)
+			case "symlink", "dangling symlink":
+				if kind == "symlink" {
+					if err := os.WriteFile(target, []byte(`{"version":1,"document_id":"valid","threads":[]}`), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err = os.Symlink(target, name)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Lstat(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(doc.Path); err == nil {
+				t.Fatal("loaded nonregular sidecar")
+			}
+			if err := Update(doc, func(*File) error { return nil }); err == nil {
+				t.Fatal("updated nonregular sidecar")
+			}
+			after, err := os.Lstat(name)
+			if err != nil || !os.SameFile(before, after) {
+				t.Fatalf("replaced nonregular sidecar: %v", err)
+			}
+			storeFiles(t, filepath.Dir(name), "notes", "notes.doct.json")
+		})
+	}
+}
+
+func TestStoreRefusesSourceAlias(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notes")
+	name := path + ".doct.json"
+	data := []byte(`{"version":1,"document_id":"source","threads":[]}`)
+	if err := os.WriteFile(name, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(name, path); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := document.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Update(doc, func(f *File) error { f.DocumentID = "changed"; return nil })
+	if err == nil || !strings.Contains(err.Error(), "same file") {
+		t.Fatalf("source alias: %v", err)
+	}
+	if !bytes.Equal(storeBytes(t, path), data) {
+		t.Fatal("changed source through sidecar")
+	}
+	storeFiles(t, filepath.Dir(path), "notes", "notes.doct.json")
+}

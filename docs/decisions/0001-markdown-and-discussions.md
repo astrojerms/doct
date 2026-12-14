@@ -21,4 +21,4 @@ Prefer stable identifiers and deterministic formatting so a reviewer can inspect
 
 Markdown can travel alone. Sharing a review means carrying both files, including quotes that may disclose text since removed from the document. Renames can separate the pair, and concurrent JSON edits can still conflict. Readable diffs do not solve merging or make a two-file update atomic.
 
-This decision does not fix filenames, document identity across moves, schema versions, merge rules, or anchor encoding. The [selection and relocation experiments](../roadmap.md#next-prove-selections-and-relocation) inform what evidence the sidecar needs to retain.
+This decision does not fix filenames, document identity across moves, schema versions, merge rules, or anchor encoding. The [selection and relocation experiments](../roadmap.md#selections-and-relocation) inform what evidence the sidecar needs to retain.

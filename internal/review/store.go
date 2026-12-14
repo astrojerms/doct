@@ -183,12 +183,32 @@ func encodeReview(file *File) ([]byte, error) {
 	return data.Bytes(), nil
 }
 
-func stage(dir string, data []byte, mode os.FileMode) (diskFile, error) {
-	tmp, err := os.CreateTemp(dir, ".doct-*")
-	if err != nil {
-		return diskFile{}, err
+type stagedFile struct {
+	diskFile
+	privateDir string
+}
+
+func stage(dir string, data []byte, mode os.FileMode) (stagedFile, error) {
+	var staged stagedFile
+	if mode&0077 != 0 {
+		// Install the final permissions before rename, but keep even a
+		// crash leftover inaccessible until the rename publishes it.
+		private, err := os.MkdirTemp(dir, ".doct-*")
+		if err != nil {
+			return stagedFile{}, err
+		}
+		staged.privateDir = private
+		dir = private
 	}
-	return writeNew(tmp, data, mode)
+	tmp, err := os.CreateTemp(dir, ".doct-*")
+	if err == nil {
+		staged.diskFile, err = writeNew(tmp, data, mode)
+	}
+	if err != nil {
+		staged.discard()
+		return stagedFile{}, err
+	}
+	return staged, nil
 }
 
 // writeNew takes ownership of a newly created file, never an existing path.
@@ -213,7 +233,7 @@ func writeNew(f *os.File, data []byte, mode os.FileMode) (diskFile, error) {
 	return diskFile{f.Name(), info, data}, nil
 }
 
-func (tmp *diskFile) publish(name string) error {
+func (tmp *stagedFile) publish(name string) error {
 	if err := tmp.checkIdentity(); err != nil {
 		return err
 	}
@@ -224,10 +244,15 @@ func (tmp *diskFile) publish(name string) error {
 	return nil
 }
 
-func (tmp *diskFile) discard() {
+func (tmp *stagedFile) discard() {
 	if tmp.name != "" {
 		if info, err := os.Lstat(tmp.name); err == nil && os.SameFile(info, tmp.info) {
 			os.Remove(tmp.name)
 		}
+		tmp.name = ""
+	}
+	if tmp.privateDir != "" {
+		os.Remove(tmp.privateDir)
+		tmp.privateDir = ""
 	}
 }

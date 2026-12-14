@@ -11,7 +11,8 @@ import (
 	"github.com/astrojerms/doct/internal/strictjson"
 )
 
-const intentSuffix = ".doct.accept"
+// A recovery marker must fit wherever the sidecar name fits.
+const intentSuffix = ".doct.txn"
 
 // The journal is evidence, never instructions. In particular, no path or
 // replacement comes from it. Bind both reviews byte-for-byte, not just by ID.
@@ -23,6 +24,15 @@ type acceptIntent struct {
 	EditedFile   string `json:"edited_file"`
 	Pending      string `json:"pending_review"`
 	Accepted     string `json:"accepted_review"`
+	Checksum     string `json:"checksum,omitempty"`
+}
+
+// After a rename the old inode or exact pending JSON may no longer exist.
+// Detect damage to that evidence too; this is not authentication.
+func (intent acceptIntent) checksum() string {
+	intent.Checksum = ""
+	data, _ := json.Marshal(intent) // strings only
+	return digest(data)
 }
 
 func interrupted(path string) error {
@@ -137,7 +147,7 @@ func (tx *acceptance) apply(dir, current string, file *File, s *Suggestion) erro
 			return err
 		}
 		defer source.discard()
-		if err := tx.record(intent, source); err != nil {
+		if err := tx.record(intent, source.info); err != nil {
 			return err
 		}
 		if err := tx.publish(&source, &tx.source); err != nil {
@@ -160,9 +170,10 @@ func splice(data []byte, start int, from, to string) ([]byte, error) {
 	return append(result, data[start+len(from):]...), nil
 }
 
-func (tx *acceptance) record(intent acceptIntent, edited diskFile) error {
+func (tx *acceptance) record(intent acceptIntent, edited os.FileInfo) error {
 	intent.OriginalFile = fileIdentity(tx.source.info)
-	intent.EditedFile = fileIdentity(edited.info)
+	intent.EditedFile = fileIdentity(edited)
+	intent.Checksum = intent.checksum()
 	data, err := json.Marshal(intent)
 	if err != nil {
 		return err
@@ -185,7 +196,7 @@ func (tx *acceptance) verify(want acceptIntent, s *Suggestion, original, pending
 	}
 	conflict := fmt.Errorf("%w; files do not match the recorded operation", interrupted(tx.source.name))
 	if saved.ID != want.ID || saved.Before != want.Before || saved.After != want.After || saved.Accepted != want.Accepted ||
-		saved.OriginalFile == "" || saved.EditedFile == "" || saved.Pending == "" {
+		!validDigest(saved.Pending) || saved.Pending == saved.Accepted || saved.Checksum != saved.checksum() {
 		return conflict
 	}
 	// The sidecar on disk may be either the original pending review, or
@@ -197,14 +208,13 @@ func (tx *acceptance) verify(want acceptIntent, s *Suggestion, original, pending
 	if expectedReview != want.Pending {
 		return conflict
 	}
-	identity := fileIdentity(tx.source.info)
 	if original {
-		if !pending || identity != saved.OriginalFile {
+		if !pending || !validFilePair(tx.source.info, saved.OriginalFile, saved.EditedFile) {
 			return conflict
 		}
 		return nil
 	}
-	if identity != saved.EditedFile {
+	if !validFilePair(tx.source.info, saved.EditedFile, saved.OriginalFile) {
 		return conflict
 	}
 	before, err := splice(tx.source.data, s.Anchor.Start, s.Replacement, s.Anchor.Quote)
@@ -214,7 +224,7 @@ func (tx *acceptance) verify(want acceptIntent, s *Suggestion, original, pending
 	return nil
 }
 
-func (tx *acceptance) publish(tmp, dest *diskFile) error {
+func (tx *acceptance) publish(tmp *stagedFile, dest *diskFile) error {
 	if err := tmp.check(); err != nil {
 		return err
 	}

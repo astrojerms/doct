@@ -48,14 +48,18 @@ func validText(s string) bool {
 	return utf8.ValidString(s) && strings.TrimSpace(s) != ""
 }
 
+func validDigest(revision string) bool {
+	digest, ok := strings.CutPrefix(revision, "sha256:")
+	return ok && len(digest) == 2*sha256.Size && strings.Trim(digest, "0123456789abcdef") == ""
+}
+
 func validateAnchor(a anchor.Anchor) error {
 	if err := a.Validate(); err != nil {
 		return err
 	}
 	// The anchor package accepts opaque revisions, but stored selections
 	// must use the exact digest format of document.Snapshot.Revision.
-	digest, ok := strings.CutPrefix(a.Revision, "sha256:")
-	if !ok || len(digest) != 2*sha256.Size || strings.Trim(digest, "0123456789abcdef") != "" {
+	if !validDigest(a.Revision) {
 		return errors.New("invalid SHA-256 anchor revision")
 	}
 	return nil

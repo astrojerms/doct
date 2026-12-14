@@ -4,12 +4,14 @@ package review
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -234,7 +236,7 @@ func TestAcceptConcurrentEdits(t *testing.T) {
 
 // Stop the real publication protocol between filesystem operations. No failed
 // I/O timing assumptions, process-wide hooks or file permission tricks.
-func stagedAcceptance(t *testing.T, doc document.Snapshot, s Suggestion, edited string) (*acceptance, *diskFile, *diskFile) {
+func stagedAcceptance(t *testing.T, doc document.Snapshot, s Suggestion, edited string) (*acceptance, *stagedFile, *stagedFile) {
 	t.Helper()
 	source, err := readRegular(doc.Path)
 	if err != nil {
@@ -249,23 +251,84 @@ func stagedAcceptance(t *testing.T, doc document.Snapshot, s Suggestion, edited 
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmp := func(data []byte) *diskFile {
-		f, err := stage(filepath.Dir(doc.Path), data, 0600)
+	dir, _ := filepath.Split(doc.Path)
+	tmp := func(data []byte, mode os.FileMode) *stagedFile {
+		f, err := stage(dir, data, mode)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(f.discard)
 		return &f
 	}
-	markdown, sidecar := tmp([]byte(edited)), tmp(accepted)
+	markdown, sidecar := tmp([]byte(edited), source.info.Mode().Perm()), tmp(accepted, 0600)
 	tx := &acceptance{source: source, review: review}
 	if err := tx.record(acceptIntent{
 		ID: s.ID, Before: doc.Revision(), After: digest(markdown.data),
 		Pending: digest(review.data), Accepted: digest(sidecar.data),
-	}, *markdown); err != nil {
+	}, markdown.info); err != nil {
 		t.Fatal(err)
 	}
 	return tx, markdown, sidecar
+}
+
+func TestAcceptKeepsUnpublishedEditPrivate(t *testing.T) {
+	doc := storeDocument(t)
+	dir := filepath.Dir(doc.Path)
+	if err := os.Chmod(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(doc.Path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := propose(t, doc, 0, "café", "private")
+	tx, markdown, sidecar := stagedAcceptance(t, doc, s, "private\r\n")
+	parent, err := os.Stat(filepath.Dir(markdown.name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if markdown.info.Mode().Perm()&0077 != 0 && parent.Mode().Perm()&0011 != 0 {
+		t.Errorf("unpublished proposal accessible via %q: file %s, parent %s", markdown.name, markdown.info.Mode(), parent.Mode())
+	}
+	if err := os.WriteFile(doc.Path, []byte("editor save"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.publish(markdown, &tx.source); !errors.Is(err, ErrRevisionChanged) {
+		t.Fatalf("expected stale source, got %v", err)
+	}
+	if err := tx.clear(); err != nil {
+		t.Fatal(err)
+	}
+	markdown.discard()
+	sidecar.discard()
+	if string(storeBytes(t, doc.Path)) != "editor save" || !bytes.Equal(storeBytes(t, tx.review.name), tx.review.data) {
+		t.Fatal("failed publication replaced source or review")
+	}
+	storeFiles(t, dir, "notes", "notes.doct.json")
+}
+
+func TestAcceptStagingPreservesSymlinkParent(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	child := filepath.Join(realDir, "child")
+	if err := os.MkdirAll(child, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(child, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	doc := document.Snapshot{Path: root + "/link/../notes", Markdown: []byte("old")}
+	if err := os.WriteFile(doc.Path, doc.Markdown, 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := propose(t, doc, 0, "old", "new")
+	if _, err := Accept(doc.Path, s.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(storeBytes(t, filepath.Join(realDir, "notes"))); got != "new" {
+		t.Fatalf("wrong destination: %q", got)
+	}
+	storeFiles(t, root, "link", "real")
+	storeFiles(t, realDir, "child", "notes", "notes.doct.json")
 }
 
 func TestAcceptRecoversExactPublication(t *testing.T) {
@@ -303,6 +366,82 @@ func TestAcceptRecoversExactPublication(t *testing.T) {
 				t.Fatalf("rewrote published Markdown: %v", err)
 			}
 			storeFiles(t, filepath.Dir(doc.Path), "notes", "notes.doct.json")
+		})
+	}
+}
+
+func TestAcceptRejectsDamagedEvidence(t *testing.T) {
+	for phase := range 3 {
+		t.Run(fmt.Sprintf("%d renames", phase), func(t *testing.T) {
+			doc := storeDocument(t)
+			s := propose(t, doc, 0, "café", "tea")
+			tx, markdown, sidecar := stagedAcceptance(t, doc, s, "tea\r\n")
+			if phase > 0 {
+				if err := tx.publish(markdown, &tx.source); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if phase > 1 {
+				if err := tx.publish(sidecar, &tx.review); err != nil {
+					t.Fatal(err)
+				}
+			}
+			markdown.discard()
+			sidecar.discard()
+
+			var saved acceptIntent
+			if err := json.Unmarshal(tx.marker.data, &saved); err != nil {
+				t.Fatal(err)
+			}
+			current := fileIdentity(tx.source.info)
+			dev, rest, _ := strings.Cut(current, ":")
+			inode, _, _ := strings.Cut(rest, ":")
+			for _, tc := range []struct {
+				name, identity, pending string
+				damaged                 bool
+			}{
+				{name: "malformed", identity: "broken"},
+				{name: "identical", identity: current},
+				{name: "same inode", identity: dev + ":" + inode + ":42"},
+				{name: "different device", identity: "1" + dev + ":10:42"},
+				{name: "noncanonical inode", identity: dev + ":010:42"},
+				{name: "overflow timestamp", identity: dev + ":10:9223372036854775808"},
+				{name: "changed identity", identity: dev + ":10:42", damaged: true},
+				{name: "pending malformed", pending: "broken"},
+				{name: "pending identical", pending: saved.Accepted},
+				{name: "pending changed", pending: digest([]byte("other review")), damaged: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					bad := saved
+					switch {
+					case tc.pending != "":
+						bad.Pending = tc.pending
+					case phase == 0:
+						bad.EditedFile = tc.identity
+					default:
+						bad.OriginalFile = tc.identity
+					}
+					if !tc.damaged {
+						// Even a checksummed marker must be internally consistent.
+						bad.Checksum = bad.checksum()
+					}
+					data, err := json.Marshal(bad)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(tx.marker.name, data, 0600); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := Accept(doc.Path, s.ID, ""); err == nil {
+						t.Fatal("resumed with corrupt recovery evidence")
+					}
+					if !bytes.Equal(storeBytes(t, doc.Path), tx.source.data) ||
+						!bytes.Equal(storeBytes(t, tx.review.name), tx.review.data) ||
+						!bytes.Equal(storeBytes(t, tx.marker.name), data) {
+						t.Fatal("replaced source, review or damaged journal")
+					}
+				})
+			}
 		})
 	}
 }

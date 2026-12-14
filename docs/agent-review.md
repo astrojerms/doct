@@ -80,11 +80,11 @@ A handle is case-sensitive and matches `[A-Za-z0-9_][A-Za-z0-9_.-]*`. Supply it 
 
 Use a trusted local directory on a [supported filesystem](../README.md#storage-and-safety). The Markdown must be a regular file, not a symlink. Acceptance replaces the file by rename, preserving ordinary read/write/execute permissions, not necessarily ownership, ACLs or hard links. Avoid simultaneous saves by editors: the final check cannot stop a write after it.
 
-The Markdown and sidecar are **not one atomic transaction**. Readers may briefly see the new text and a still-pending proposal. `PATH.doct.accept` is reserved for recovery. If acceptance is interrupted:
+The Markdown and sidecar are **not one atomic transaction**. Readers may briefly see the new text and a still-pending proposal. `PATH.doct.txn` is reserved for recovery. If acceptance is interrupted:
 
 1. Stop other writers. Inspect the Markdown and `doct thread PATH THREAD_ID --json`. If the decision is already recorded and no recovery marker remains, do not resubmit it.
 2. If the marker remains, other review writes are blocked. To complete the intended decision, retry `doct accept PATH SAME_SUGGESTION_ID` **without a stale `--revision`**. With verified matching files this can apply the edit if neither file was published, finish recording the decision if just the Markdown changed, or clear the marker if both were published. It does not infer success from matching replacement text alone.
-3. If verification fails or the marker is corrupt, back up both files and the marker. Reconcile the exact source and discussion manually before moving the marker aside. Do not discard it just to unblock writes. Private `.doct-*` temporary files may remain after a crash; do not share them.
+3. If verification fails or the marker is corrupt, back up both files and the marker. Reconcile the exact source and discussion manually before moving the marker aside. Do not discard it just to unblock writes. Private `.doct-*` temporary files and directories may remain after a crash; do not share them.
 
 This is not a backup or protection against power loss or hostile changes to the directory.
 

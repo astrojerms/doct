@@ -323,7 +323,7 @@ inspect the review before retrying: the change may already be saved.
   make two files change atomically. Avoid concurrent manual sidecar edits;
   don't rely on this coordination on network filesystems.
 - Acceptance replaces a regular, non-symlink Markdown file and then records
-  the decision in the sidecar. `PATH.doct.accept` is reserved for recovery.
+  the decision in the sidecar. `PATH.doct.txn` is reserved for recovery.
   If interrupted, [inspect both files before retrying](docs/agent-review.md#interrupted-acceptance).
 
 See [Contributing](CONTRIBUTING.md) for development and testing instructions.

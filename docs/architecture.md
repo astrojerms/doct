@@ -18,7 +18,7 @@ This serializes even unrelated reviews in that directory. It requires a [support
 
 Optional assignments and suggestions live on version 1 threads. An inbox is a query over open threads, not a notification log. A suggestion snapshots the currently located passage with a new anchor. Reattaching or relocating the thread never changes the suggestion. Only explicit acceptance can write Markdown; acceptance requires the exact revision and matching bytes, not relocation evidence.
 
-Acceptance holds the same directory lock across two atomic replacements, Markdown first and then review. A temporary recovery record at `PATH.doct.accept` guards against confusing an interrupted operation with an unrelated edit. Readers can observe the intermediate state. See [interrupted acceptance](agent-review.md#interrupted-acceptance) for recovery and filesystem limits.
+Acceptance holds the same directory lock across two atomic replacements, Markdown first and then review. A temporary recovery record at `PATH.doct.txn` guards against confusing an interrupted operation with an unrelated edit. Readers can observe the intermediate state. See [interrupted acceptance](agent-review.md#interrupted-acceptance) for recovery and filesystem limits.
 
 `internal/insight` uses Goldmark heading boundaries to read a section with its descendants, but splits change records at **every** heading to avoid resending nested content. A portable cursor lets another process compare source and discussion snapshots, including placement, without a database. A watch emits differences, not every intervening edit.
 

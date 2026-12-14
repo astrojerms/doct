@@ -129,6 +129,36 @@ func TestPassiveHTML(t *testing.T) {
 	}
 }
 
+func TestHTMLAfterSkippedForeignContent(t *testing.T) {
+	for _, tc := range []struct{ name, skipped string }{
+		{"button icon", `<button><svg><title/></svg></button>`},
+		{"foreign raw names", `<template><math><script/><style/><textarea/><plaintext>é</plaintext></math></template>`},
+		{"nested roots", `<object><object><svg><svg><title/></svg><script/></svg></object>hidden</object>`},
+		{"mixed roots", `<canvas><math><svg/><svg><style/></svg><title/></math><svg><title/></svg></canvas>`},
+		{"return to HTML", `<button><svg><title/></svg><script/></button>hidden</script></button>`},
+		{"empty roots", `<template><math/><svg/><textarea/></template>hidden</textarea></template>`},
+		{"SVG integration", `<svg><foreignObject><script/></svg>hidden</script><math><title/></math></foreignObject><title/></svg>`},
+		{"MathML integration", `<math><mtext><style/></math>hidden</style><svg><title/></svg></mtext><script/></math>`},
+		{"nested SVG title", `<button><svg><title><svg><title/></svg></title><style/></svg></button>`},
+		{"MathML annotation", `<math><annotation-xml id="a" encoding="Text/HTML"><script/></math>hidden</script></annotation-xml><title/></math>`},
+		{"MathML non-HTML children", `<math><mi><mglyph><style/></mglyph></mi><annotation-xml encoding="text/plain"><title/></annotation-xml></math>`},
+		{"foreign CDATA", `<button><svg><![CDATA[> </svg></button>hidden]]><title/></svg></button>`},
+		{"deep nesting", `<video>` + strings.Repeat(`<svg><math>`, 150) + strings.Repeat(`<title/></math><script/></svg>`, 150) + `</video>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.skipped + `<h1>Budget</h1><p>Approved</p>`
+			visible, tags, runs := inspect(t, source, Render("report.html", []byte(source)))
+			want := []run{
+				{len(tc.skipped) + len("<h1>"), "Budget"},
+				{len(tc.skipped) + len("<h1>Budget</h1><p>"), "Approved"},
+			}
+			if visible != "BudgetApproved" || strings.Join(tags, " ") != "h1 p" || !slices.Equal(runs, want) {
+				t.Fatalf("got text %q, tags %v, mappings %v; want only heading and paragraph at %v", visible, tags, runs, want)
+			}
+		})
+	}
+}
+
 func TestOmittedParagraphEnds(t *testing.T) {
 	const paragraph = "<p>Noté."
 	source := strings.Repeat(paragraph, 128) + "<h2>Totals</h2><table><tr><td>12<td>34</table>"

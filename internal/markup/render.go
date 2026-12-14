@@ -31,8 +31,7 @@ func renderHTML(source []byte) string {
 	body := bytes.TrimPrefix(source, []byte("\ufeff"))
 	pos := len(source) - len(body)
 	z := html.NewTokenizer(bytes.NewReader(body))
-	var skip string
-	depth := 0
+	skipped := make([]atom.Atom, 0, 8)
 	for {
 		kind := z.Next()
 		// Raw tokens partition the original bytes. Text() would normalize
@@ -45,35 +44,18 @@ func renderHTML(source []byte) string {
 			f.closeTo(0)
 			return f.out.String()
 		case html.TextToken:
-			if depth == 0 && !f.tableFrame() {
+			if len(skipped) == 0 && !f.tableFrame() {
 				f.text(start, raw)
 			}
 		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
-			name, _ := z.TagName()
-			tag := atom.Lookup(name).String()
-			// In HTML a slash does not close a non-void element, notably
-			// <script/>. SVG and MathML do honor self-closing tags.
-			if kind == html.SelfClosingTagToken {
-				if depth != 0 && (skip == "svg" || skip == "math") {
-					// A foreign <script/> or <title/> has no raw-text body.
-					// Don't consume the document following the foreign tree.
-					z.NextIsNotRawText()
-					continue
-				}
-				if tag == "svg" || tag == "math" {
-					continue
-				}
-			}
-			if depth != 0 {
-				if tag == skip {
-					if kind == html.EndTagToken {
-						depth--
-					} else {
-						depth++
-					}
-				}
+			name, attr := z.TagName()
+			a := atom.Lookup(name)
+			if len(skipped) != 0 || a == atom.Svg || a == atom.Math {
+				skipped = skipTag(z, skipped, kind, a, attr)
+				z.AllowCDATA(len(skipped) != 0 && foreign(skipped[len(skipped)-1]))
 				continue
 			}
+			tag := a.String()
 			// Even blocks we unwrap can end a paragraph, both before the
 			// block and at the end of its contents.
 			switch tag {
@@ -89,14 +71,79 @@ func renderHTML(source []byte) string {
 			}
 			switch tag {
 			case "script", "style", "title", "iframe", "noembed", "noframes", "noscript",
-				"textarea", "plaintext", "xmp", "template", "svg", "math", "object", "applet",
+				"textarea", "plaintext", "xmp", "template", "object", "applet",
 				"audio", "video", "canvas", "button", "select":
-				skip, depth = tag, 1
+				skipped = append(skipped, a)
 			default:
 				f.start(tag)
 			}
 		}
 	}
+}
+
+// Track only the boundaries that affect skipping: another copy of the
+// enclosing tag, a foreign tree, or a return to HTML inside that tree.
+func skipTag(z *html.Tokenizer, stack []atom.Atom, kind html.TokenType, tag atom.Atom, attr bool) []atom.Atom {
+	var top atom.Atom
+	if len(stack) != 0 {
+		top = stack[len(stack)-1]
+	}
+	if kind == html.EndTagToken {
+		if tag == top {
+			stack = stack[:len(stack)-1]
+		}
+		return stack
+	}
+
+	// Only foreign tags honor the slash on non-void elements. An HTML
+	// <script/> must still hide everything through its actual end tag.
+	if foreign(top) {
+		z.NextIsNotRawText()
+		if kind == html.SelfClosingTagToken {
+			return stack
+		}
+		if htmlIntegrationPoint(z, top, tag, attr) {
+			return append(stack, tag)
+		}
+	}
+	if tag == atom.Svg || tag == atom.Math ||
+		((tag == atom.Mglyph || tag == atom.Malignmark) && mathText(top)) {
+		if kind != html.SelfClosingTagToken {
+			stack = append(stack, tag)
+		}
+	} else if tag == top {
+		stack = append(stack, tag)
+	}
+	return stack
+}
+
+func foreign(tag atom.Atom) bool {
+	return tag == atom.Svg || tag == atom.Math || tag == atom.Mglyph || tag == atom.Malignmark
+}
+
+func mathText(tag atom.Atom) bool {
+	switch tag {
+	case atom.Mi, atom.Mo, atom.Mn, atom.Ms, atom.Mtext:
+		return true
+	}
+	return false
+}
+
+// Children of these SVG and MathML elements use HTML tokenization again.
+func htmlIntegrationPoint(z *html.Tokenizer, parent, tag atom.Atom, attr bool) bool {
+	if parent == atom.Svg {
+		return tag == atom.Foreignobject || tag == atom.Desc || tag == atom.Title
+	}
+	if tag == atom.AnnotationXml {
+		for attr {
+			key, value, more := z.TagAttr()
+			if string(key) == "encoding" {
+				return bytes.EqualFold(value, []byte("text/html")) || bytes.EqualFold(value, []byte("application/xhtml+xml"))
+			}
+			attr = more
+		}
+	}
+	return mathText(tag)
 }
 
 // Rebuild just the supported structure, never copying an author attribute or

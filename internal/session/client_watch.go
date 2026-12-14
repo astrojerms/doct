@@ -20,17 +20,22 @@ import (
 // Watch calls changed synchronously on initial connection, reconnection and
 // invalidation. Notifications may coalesce; read a fresh snapshot after each.
 func Watch(ctx context.Context, target string, changed func()) error {
-	return WatchConnection(ctx, target, changed, nil)
+	return watch(ctx, target, changed, nil, 0)
 }
 
-// WatchConnection is Watch with an optional notification when a remote stream
-// drops. The first change after a disconnect signals a fresh connection.
+// WatchConnection also reports remote disconnects and, like the live event
+// stream, periodically invalidates local snapshots even without another edit.
+// The first change after a disconnect signals a fresh connection.
 func WatchConnection(ctx context.Context, target string, changed, disconnected func()) error {
+	return watch(ctx, target, changed, disconnected, 15*time.Second)
+}
+
+func watch(ctx context.Context, target string, changed, disconnected func(), localHeartbeat time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !Remote(target) {
-		return watchLocal(ctx, target, changed)
+		return watchLocal(ctx, target, changed, localHeartbeat)
 	}
 	base, err := sessionURL(target)
 	if err != nil {
@@ -145,11 +150,12 @@ func readState(path string) (localState, error) {
 	return localState{sha256.Sum256(doc.Markdown), file}, nil
 }
 
-func watchLocal(ctx context.Context, path string, changed func()) error {
+func watchLocal(ctx context.Context, path string, changed func(), heartbeat time.Duration) error {
 	last, err := readState(path)
 	if err != nil {
 		return err
 	}
+	notified := time.Now()
 	changed()
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -170,8 +176,11 @@ func watchLocal(ctx context.Context, path string, changed func()) error {
 				}
 				continue
 			}
-			if !failed.IsZero() || current.source != last.source || !reflect.DeepEqual(current.file, last.file) {
-				last, failed = current, time.Time{}
+			// A separate snapshot read can see a save that starts and ends
+			// between polls. The server provides its own per-stream heartbeat.
+			due := heartbeat > 0 && now.Sub(notified) >= heartbeat
+			if due || !failed.IsZero() || current.source != last.source || !reflect.DeepEqual(current.file, last.file) {
+				last, failed, notified = current, time.Time{}, now
 				changed()
 			}
 		}

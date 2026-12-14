@@ -75,6 +75,7 @@ or pipes, use [`read`](#read-a-document) and the [review commands](#review-comma
 | `[` / `]` | Visit the previous / next thread and follow its passage when attached |
 | Tab | Switch focus between document and discussion; scroll with `j` / `k` |
 | `r` / `x` | Reply to an open thread / resolve or reopen the current thread |
+| Up / Down, Home / End while typing | Scroll the discussion by line or jump to its start / end without leaving the draft |
 | Backspace / Enter / Esc | Edit / send / cancel a message; Esc also cancels a selection |
 | `e` | Open the local file in `$EDITOR` at the passage |
 
@@ -84,6 +85,9 @@ Screen wraps add no bytes. A tab or a wide character takes one cursor step.
 If a rendered boundary can't be mapped to source, cancel the selection
 with Esc, press `t` and select in raw mode. Use the browser or
 `doct reattach` to move a thread.
+
+When someone replies to the thread you're answering, the discussion
+scrolls to the latest message. Tab switches panes without leaving the draft.
 
 The terminal follows saved edits and discussion changes and reconnects
 after a live session is interrupted. If the Markdown changes or the server
@@ -96,7 +100,8 @@ doct doesn't retry it automatically.
 For local editing, set `EDITOR` to a program that accepts `+LINE` and an
 absolute path, for example `export EDITOR=vi`. Arguments are split on
 whitespace without shell expansion. Save and exit the editor to return to
-the review. URL sessions never open a local editor.
+the review. If the rendered row has no known source line, press `t`
+and move to the line in raw mode. URL sessions never open a local editor.
 
 ## Live browser review
 

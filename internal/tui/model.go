@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"reflect"
 	"time"
 
 	"github.com/astrojerms/doct/internal/session"
@@ -49,7 +50,7 @@ type model struct {
 	top, column        int
 	raw, threads, help bool
 	helpTop            int
-	highlights         []span
+	highlights         projections
 	active, threadTop  int
 	discussion         []string
 	draft              *draft
@@ -200,20 +201,23 @@ func (m *model) invalidate() {
 }
 
 func (m *model) install(v session.View) {
+	v.HTML = "" // Layout works from the authoritative Markdown in both modes.
 	old := m.view
+	if m.savedOp == "" && reflect.DeepEqual(old, v) {
+		return // An idle heartbeat need not rebuild projections or discussion rows.
+	}
 	changed := old.Revision != v.Revision || old.Markdown != v.Markdown
 	switched := old.Instance != v.Instance || old.DocumentID != "" && old.DocumentID != v.DocumentID
 	if changed || switched {
 		m.invalidate()
 	}
-	id := ""
+	id, messages := "", 0
 	if t := m.current(); t != nil && !switched {
-		id = t.ID
+		id, messages = t.ID, len(t.Messages)
 	}
 	if m.savedID != "" && !switched {
 		id = m.savedID
 	}
-	v.HTML = "" // Layout works from the authoritative Markdown in both modes.
 	m.view, m.active = v, 0
 	for i := range v.Threads {
 		if v.Threads[i].ID == id {
@@ -221,20 +225,26 @@ func (m *model) install(v session.View) {
 			break
 		}
 	}
-	t := m.current()
-	if d := m.draft; d != nil && d.Op == "reply" && (t == nil || t.ID != d.ID || t.Status != "open") {
-		d.stale = true
-	}
 	if changed || len(m.rows) == 0 {
 		m.reflow()
+	} else {
+		m.project()
 	}
-	m.highlights = attached(v.Threads)
+	t := m.current()
 	if t == nil || t.ID != id || m.savedID != "" || switched {
 		m.threadTop = 0
 	}
-	followReply := m.draft != nil && m.draft.Op == "reply" && !m.draft.stale && m.threadTop == m.lastThreadPage()
 	m.wrapDiscussion()
-	if followReply || m.savedOp == "reply" && !switched {
+	if d := m.draft; d != nil && d.Op == "reply" {
+		if t == nil || t.ID != d.ID || t.Status != "open" {
+			d.stale = true
+		} else if !d.stale && len(t.Messages) > messages {
+			// Reveal new replies even when the metadata alone filled the pane.
+			// Updates to other threads must not interrupt reading older messages.
+			m.scrollDraft("end")
+		}
+	}
+	if m.savedOp == "reply" && !switched {
 		m.threadTop = m.lastThreadPage()
 	}
 	if m.savedOp != "" {

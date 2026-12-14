@@ -43,14 +43,25 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	if m.draft != nil {
-		return m.compose(k.Type)
+		return m.compose(k)
 	}
 	return m.command(k.String())
 }
 
-func (m *model) compose(key tea.KeyType) tea.Cmd {
+func (m *model) scrollDraft(key string) {
+	if m.single {
+		m.threads = true
+	}
+	m.threadTop = scroll(key, m.threadTop, m.lastThreadPage())
+}
+
+func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 	d := m.draft
-	switch key {
+	switch k.Type {
+	case tea.KeyTab:
+		m.threads = !m.threads // Keep the selection and draft target intact.
+	case tea.KeyUp, tea.KeyDown, tea.KeyHome, tea.KeyEnd:
+		m.scrollDraft(k.String())
 	case tea.KeyEsc:
 		m.notice = "Cancelled"
 		if d.stale && d.Body != "" {
@@ -112,6 +123,8 @@ func (m *model) command(key string) tea.Cmd {
 		m.reflow()
 		if m.threads && m.current() != nil {
 			m.cycle(0)
+		} else {
+			m.wrapDiscussion()
 		}
 	case "v":
 		m.threads = false
@@ -189,6 +202,31 @@ func (m *model) beginDraft(a session.Action) {
 	a.Body = m.kept[a.Op]
 	delete(m.kept, a.Op)
 	m.draft = &draft{Action: a}
+	if m.single && a.Op == "reply" {
+		m.threads = true
+	}
+}
+
+func (m *model) editorLine() (int, bool) {
+	var offset int
+	if m.threads {
+		t := m.current()
+		if t == nil || t.Location.State != "attached" {
+			return 0, false
+		}
+		offset = *t.Location.Start
+	} else {
+		p := m.cursor
+		if m.mark != nil && m.mark.before(p) {
+			p = *m.mark
+		}
+		var ok bool
+		offset, ok = m.rows.EditorOffset(p.row, p.col)
+		if !ok {
+			return 0, false
+		}
+	}
+	return 1 + strings.Count(m.view.Markdown[:offset], "\n"), true
 }
 
 func (m *model) edit() tea.Cmd {
@@ -196,23 +234,14 @@ func (m *model) edit() tea.Cmd {
 		m.notice = "Editor is local only"
 		return nil
 	}
-	p := m.cursor
-	if m.mark != nil && m.mark.before(p) {
-		p = *m.mark
-	}
-	offset := cell(m.rows, p).Start
-	if t := m.current(); m.threads && t != nil && t.Location.State == "attached" {
-		offset = *t.Location.Start
-	}
-	if offset < 0 {
-		for _, ch := range m.rows[p.row] {
-			if ch.Start >= 0 {
-				offset = ch.Start
-				break
-			}
+	line, ok := m.editorLine()
+	if !ok {
+		m.notice = "No source line; try t for raw Markdown"
+		if m.threads {
+			m.notice = "No attached passage; Tab to document"
 		}
+		return nil
 	}
-	line := 1 + strings.Count(m.view.Markdown[:max(0, offset)], "\n")
 	cmd, err := editorCommand(os.Getenv("EDITOR"), m.target, line)
 	if err != nil {
 		m.notice = "Editor failed: " + err.Error()

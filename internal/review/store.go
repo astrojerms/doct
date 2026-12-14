@@ -14,7 +14,7 @@ import (
 
 const sidecarSuffix = ".doct.json"
 
-// ErrRevisionChanged means the Markdown changed before Update could publish.
+// ErrRevisionChanged means the Markdown no longer matches the expected bytes.
 var ErrRevisionChanged = errors.New("revision changed during update")
 
 // Load reads the review beside a Markdown path. A missing review has no ID.
@@ -23,45 +23,84 @@ func Load(path string) (File, error) {
 	return file, err
 }
 
-func load(name string) (File, os.FileInfo, error) {
-	info, err := os.Lstat(name)
+func load(name string) (File, diskFile, error) {
+	original, err := readRegular(name)
 	if errors.Is(err, os.ErrNotExist) {
-		return File{Version: 1, Threads: []Thread{}}, nil, nil
+		return File{Version: 1, Threads: []Thread{}}, diskFile{name: name}, nil
 	}
 	if err != nil {
-		return File{}, nil, err
+		return File{}, diskFile{}, err
+	}
+	file, err := decodeFile(original.data)
+	if err != nil {
+		return File{}, diskFile{}, fmt.Errorf("invalid review %q: %w", name, err)
+	}
+	return file, original, nil
+}
+
+type diskFile struct {
+	name string
+	info os.FileInfo
+	data []byte
+}
+
+func readRegular(name string) (diskFile, error) {
+	info, err := os.Lstat(name)
+	if err != nil {
+		return diskFile{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return File{}, nil, fmt.Errorf("review %q must be a regular file, not a link or special file", name)
+		return diskFile{}, fmt.Errorf("%q must be a regular file, not a link or special file", name)
 	}
-
 	f, err := os.OpenFile(name, os.O_RDONLY|reviewOpenFlags, 0)
 	if err != nil {
-		return File{}, nil, err
+		return diskFile{}, err
 	}
 	defer f.Close()
-	info, err = f.Stat()
+	opened, err := f.Stat()
 	if err != nil {
-		return File{}, nil, err
+		return diskFile{}, err
 	}
-	if !info.Mode().IsRegular() {
-		return File{}, nil, fmt.Errorf("review %q is not a regular file", name)
+	if !opened.Mode().IsRegular() {
+		return diskFile{}, fmt.Errorf("%q is not a regular file", name)
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return File{}, nil, err
+		return diskFile{}, err
 	}
-	file, err := decodeFile(data)
-	if err != nil {
-		return File{}, nil, fmt.Errorf("invalid review %q: %w", name, err)
-	}
-	return file, info, nil
+	return diskFile{name, opened, data}, nil
 }
 
-// Update applies fn to the latest review under a directory lock. A failed
-// update never publishes the candidate, including on first initialization.
-func Update(doc document.Snapshot, fn func(*File) error) error {
-	name := doc.Path + sidecarSuffix
+// Metadata alone misses same-size edits on filesystems with coarse timestamps.
+// This detects intervening saves, not writers racing the final check and rename.
+func (original diskFile) check() error {
+	current, err := readRegular(original.name)
+	if original.info == nil && errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if original.info == nil || !os.SameFile(original.info, current.info) || !bytes.Equal(original.data, current.data) {
+		return fmt.Errorf("%q changed during update", original.name)
+	}
+	// A rename during the read leaves our descriptor on the old inode.
+	return original.checkIdentity()
+}
+
+func (original diskFile) checkIdentity() error {
+	current, err := os.Lstat(original.name)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(original.info, current) || original.info.Mode() != current.Mode() ||
+		original.info.Size() != current.Size() || !original.info.ModTime().Equal(current.ModTime()) {
+		return fmt.Errorf("%q changed during update", original.name)
+	}
+	return nil
+}
+
+func lockReview(name string) (*os.File, error) {
 	// Unlike filepath.Dir, Split preserves symlink/.. path components.
 	dir, _ := filepath.Split(name)
 	if dir == "" {
@@ -69,54 +108,56 @@ func Update(doc document.Snapshot, fn func(*File) error) error {
 	}
 	lock, err := lockDirectory(dir)
 	if err != nil {
-		return fmt.Errorf("lock review directory %q: %w", dir, err)
+		return nil, fmt.Errorf("lock review directory %q: %w", dir, err)
+	}
+	return lock, nil
+}
+
+// Update applies fn to the latest review under a directory lock. A failed
+// update never publishes the candidate, including on first initialization.
+func Update(doc document.Snapshot, fn func(*File) error) error {
+	name := doc.Path + sidecarSuffix
+	lock, err := lockReview(name)
+	if err != nil {
+		return err
 	}
 	defer lock.Close()
+	if _, err := os.Lstat(doc.Path + intentSuffix); err == nil {
+		return interrupted(doc.Path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 
 	file, original, err := load(name)
 	if err != nil {
 		return err
 	}
-	if original == nil {
+	if original.info == nil {
 		file = NewFile()
 	}
 	if err := fn(&file); err != nil {
 		return err
 	}
-	if err := file.Validate(); err != nil {
-		return fmt.Errorf("invalid review update: %w", err)
+	data, err := encodeReview(&file)
+	if err != nil {
+		return err
 	}
-	if err := publish(dir, name, &file, doc, original); err != nil {
+	tmp, err := stage(lock.Name(), data, 0600)
+	if err != nil {
 		return fmt.Errorf("save review %q: %w", name, err)
 	}
-	return nil
-}
-
-func publish(dir, name string, file *File, doc document.Snapshot, original os.FileInfo) (err error) {
-	tmp, err := os.CreateTemp(dir, ".doct-*")
-	if err != nil {
+	defer tmp.discard()
+	if err := original.check(); err != nil {
 		return err
 	}
-	defer func() {
+	if original.info != nil {
+		info, err := os.Stat(doc.Path)
 		if err != nil {
-			err = errors.Join(err, os.Remove(tmp.Name()))
+			return err
 		}
-	}()
-
-	enc := json.NewEncoder(tmp)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	if err = enc.Encode(file); err == nil {
-		err = tmp.Sync()
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err := checkDestination(name, original, doc.Path); err != nil {
-		return err
+		if os.SameFile(info, original.info) {
+			return errors.New("review and document refer to the same file")
+		}
 	}
 	current, err := document.Read(doc.Path)
 	if err != nil {
@@ -125,29 +166,68 @@ func publish(dir, name string, file *File, doc document.Snapshot, original os.Fi
 	if !bytes.Equal(doc.Markdown, current.Markdown) {
 		return fmt.Errorf("document %q %w", doc.Path, ErrRevisionChanged)
 	}
-	return os.Rename(tmp.Name(), name)
+	return tmp.publish(name)
 }
 
-// Notice replacements while preparing the update. This is not a lock on
-// external writers: only cooperating updates serialize the check and rename.
-func checkDestination(name string, original os.FileInfo, source string) error {
-	current, err := os.Lstat(name)
-	if original == nil && errors.Is(err, os.ErrNotExist) {
-		return nil
+func encodeReview(file *File) ([]byte, error) {
+	if err := file.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid review update: %w", err)
+	}
+	var data bytes.Buffer
+	enc := json.NewEncoder(&data)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(file); err != nil {
+		return nil, err
+	}
+	return data.Bytes(), nil
+}
+
+func stage(dir string, data []byte, mode os.FileMode) (diskFile, error) {
+	tmp, err := os.CreateTemp(dir, ".doct-*")
+	if err != nil {
+		return diskFile{}, err
+	}
+	return writeNew(tmp, data, mode)
+}
+
+// writeNew takes ownership of a newly created file, never an existing path.
+func writeNew(f *os.File, data []byte, mode os.FileMode) (diskFile, error) {
+	_, err := f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	var info os.FileInfo
+	if err == nil {
+		info, err = f.Stat()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
 	}
 	if err != nil {
+		return diskFile{}, errors.Join(err, os.Remove(f.Name()))
+	}
+	return diskFile{f.Name(), info, data}, nil
+}
+
+func (tmp *diskFile) publish(name string) error {
+	if err := tmp.checkIdentity(); err != nil {
 		return err
 	}
-	if original == nil || !current.Mode().IsRegular() || !os.SameFile(original, current) ||
-		original.Size() != current.Size() || !original.ModTime().Equal(current.ModTime()) {
-		return errors.New("review changed during update")
-	}
-	info, err := os.Stat(source)
-	if err != nil {
+	if err := os.Rename(tmp.name, name); err != nil {
 		return err
 	}
-	if os.SameFile(info, current) {
-		return errors.New("review and document refer to the same file")
-	}
+	tmp.name = ""
 	return nil
+}
+
+func (tmp *diskFile) discard() {
+	if tmp.name != "" {
+		if info, err := os.Lstat(tmp.name); err == nil && os.SameFile(info, tmp.info) {
+			os.Remove(tmp.name)
+		}
+	}
 }

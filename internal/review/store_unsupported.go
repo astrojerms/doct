@@ -11,6 +11,11 @@ import (
 
 const reviewOpenFlags = 0
 
+// Unreachable: acceptance requires a directory lock.
+func fileIdentity(os.FileInfo) string {
+	panic(errors.ErrUnsupported)
+}
+
 func lockDirectory(string) (*os.File, error) {
 	return nil, fmt.Errorf("review updates on %s: %w", runtime.GOOS, errors.ErrUnsupported)
 }

@@ -1,0 +1,381 @@
+//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd
+
+package review
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"syscall"
+	"testing"
+
+	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/document"
+)
+
+func propose(t *testing.T, doc document.Snapshot, start int, quote, replacement string) Suggestion {
+	t.Helper()
+	a, err := anchor.Select(doc.Markdown, doc.Revision(), quote, &start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s *Suggestion
+	if err := Update(doc, func(f *File) error {
+		thread, err := f.Add(a, "reader", "What about this?")
+		if err != nil {
+			return err
+		}
+		s, err = thread.Suggest(a, "author", replacement)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return *s
+}
+
+func TestAcceptPreservesSelectionAndHistory(t *testing.T) {
+	doc := storeDocument(t)
+	const prefix = "café\r\n**"
+	doc.Markdown = []byte(prefix + "café**  \r\nEnd")
+	if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(doc.Path, 0751); err != nil {
+		t.Fatal(err)
+	}
+	s := propose(t, doc, len(prefix), "café", "tea\nwith milk")
+	if err := Update(doc, func(f *File) error {
+		thread := &f.Threads[0]
+		if err := thread.Reply("another", "agreed"); err != nil {
+			return err
+		}
+		thread.SetResolved(true)
+		first := 0
+		a, err := anchor.Select(doc.Markdown, doc.Revision(), "café", &first)
+		if err != nil {
+			return err
+		}
+		return thread.Reattach(a)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want, err := Load(doc.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(doc.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	got, err := Accept(doc.Path, s.ID, doc.Revision())
+	s.Status = "accepted"
+	if err != nil || got != s {
+		t.Fatalf("accepted %+v, %v", got, err)
+	}
+	if old, err := io.ReadAll(reader); err != nil || !bytes.Equal(old, doc.Markdown) {
+		t.Fatalf("changed open file in place: %q, %v", old, err)
+	}
+	info, err := os.Stat(doc.Path)
+	if err != nil || info.Mode().Perm() != 0751 {
+		t.Fatalf("changed permissions: %v, %v", info, err)
+	}
+	if got := string(storeBytes(t, doc.Path)); got != prefix+s.Replacement+"**  \r\nEnd" {
+		t.Fatalf("wrong replacement: %q", got)
+	}
+	want.Threads[0].Suggestions[0] = s
+	if file, err := Load(doc.Path); err != nil || !reflect.DeepEqual(file, want) {
+		t.Fatalf("changed discussion: %+v, %v", file, err)
+	}
+	if _, err := Accept(doc.Path, s.ID, ""); err == nil {
+		t.Fatal("accepted a completed suggestion twice")
+	}
+	storeFiles(t, filepath.Dir(doc.Path), "notes", "notes.doct.json")
+}
+
+func TestAcceptRequiresExactProposal(t *testing.T) {
+	for _, cause := range []string{"guard", "stale", "manual replacement", "wrong quote", "wrong start", "rejected", "corrupt review"} {
+		t.Run(cause, func(t *testing.T) {
+			doc := storeDocument(t)
+			s := propose(t, doc, 0, "café", "tea")
+			review := doc.Path + sidecarSuffix
+			guard := ""
+			var err error
+			switch cause {
+			case "guard":
+				guard = digest([]byte("other"))
+			case "stale", "manual replacement":
+				text := "café\r\nmore"
+				if cause == "manual replacement" {
+					text = "tea\r\n"
+				}
+				err = os.WriteFile(doc.Path, []byte(text), 0600)
+			case "corrupt review":
+				err = os.WriteFile(review, append(storeBytes(t, review), []byte("{}")...), 0600)
+			default:
+				err = Update(doc, func(f *File) error {
+					p := &f.Threads[0].Suggestions[0]
+					switch cause {
+					case "wrong quote":
+						p.Anchor.Quote = "CAFE"
+					case "wrong start":
+						p.Anchor.Start = 99999
+					case "rejected":
+						return p.Reject()
+					}
+					return nil
+				})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, history := storeBytes(t, doc.Path), storeBytes(t, review)
+			if _, err := Accept(doc.Path, s.ID, guard); err == nil {
+				t.Fatal("accepted unsafe proposal")
+			}
+			if !bytes.Equal(before, storeBytes(t, doc.Path)) || !bytes.Equal(history, storeBytes(t, review)) {
+				t.Fatal("rejected proposal changed the document or review")
+			}
+			storeFiles(t, filepath.Dir(doc.Path), "notes", "notes.doct.json")
+		})
+	}
+}
+
+func TestAcceptRejectsUnsafeFiles(t *testing.T) {
+	for _, suffix := range []string{"", sidecarSuffix, intentSuffix} {
+		for _, kind := range []string{"symlink", "fifo"} {
+			t.Run(kind+suffix, func(t *testing.T) {
+				doc := storeDocument(t)
+				s := propose(t, doc, 0, "café", "tea")
+				name := doc.Path + suffix
+				target := filepath.Join(t.TempDir(), "target")
+				if suffix == intentSuffix {
+					if err := os.WriteFile(target, []byte("keep"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Rename(name, target); err != nil {
+					t.Fatal(err)
+				}
+				data := storeBytes(t, target)
+				var err error
+				if kind == "symlink" {
+					err = os.Symlink(target, name)
+				} else {
+					err = syscall.Mkfifo(name, 0600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				before, err := os.Lstat(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Accept(doc.Path, s.ID, ""); err == nil {
+					t.Fatal("accepted through a nonregular file")
+				}
+				after, err := os.Lstat(name)
+				if err != nil || !os.SameFile(before, after) || !bytes.Equal(data, storeBytes(t, target)) {
+					t.Fatalf("replaced %s or modified target: %v", kind, err)
+				}
+			})
+		}
+	}
+}
+
+func TestAcceptConcurrentEdits(t *testing.T) {
+	doc := storeDocument(t)
+	a := propose(t, doc, 0, "café", "tea")
+	b := propose(t, doc, 0, "café", "milk")
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, id := range []string{a.ID, b.ID} {
+		go func() {
+			<-start
+			_, err := Accept(doc.Path, id, "")
+			results <- err
+		}()
+	}
+	close(start)
+	reply := Update(doc, func(f *File) error { return f.Threads[0].Reply("reader", "new reply") })
+	first, second := <-results, <-results
+	if (first == nil) == (second == nil) || !errors.Is(errors.Join(first, second), ErrRevisionChanged) {
+		t.Fatalf("expected one winner and one stale edit: %v, %v", first, second)
+	}
+	if reply != nil && !errors.Is(reply, ErrRevisionChanged) {
+		t.Fatal(reply)
+	}
+	f, err := Load(doc.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := f.Threads[0].Messages
+	if (len(messages) == 2 && messages[1].Body == "new reply") != (reply == nil) {
+		t.Fatalf("lost or unexpected reply: %v, %v", messages, reply)
+	}
+	text := string(storeBytes(t, doc.Path))
+	if text != a.Replacement+"\r\n" && text != b.Replacement+"\r\n" {
+		t.Fatalf("unexpected winning edit: %q", text)
+	}
+	for _, th := range f.Threads {
+		p := th.Suggestions[0]
+		expected := "pending"
+		if text == p.Replacement+"\r\n" {
+			expected = "accepted"
+		}
+		if p.Status != expected {
+			t.Fatalf("inconsistent result: %+v", p)
+		}
+	}
+}
+
+// Stop the real publication protocol between filesystem operations. No failed
+// I/O timing assumptions, process-wide hooks or file permission tricks.
+func stagedAcceptance(t *testing.T, doc document.Snapshot, s Suggestion, edited string) (*acceptance, *diskFile, *diskFile) {
+	t.Helper()
+	source, err := readRegular(doc.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, review, err := load(doc.Path + sidecarSuffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Threads[0].Suggestions[0].Status = "accepted"
+	accepted, err := encodeReview(&file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := func(data []byte) *diskFile {
+		f, err := stage(filepath.Dir(doc.Path), data, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(f.discard)
+		return &f
+	}
+	markdown, sidecar := tmp([]byte(edited)), tmp(accepted)
+	tx := &acceptance{source: source, review: review}
+	if err := tx.record(acceptIntent{
+		ID: s.ID, Before: doc.Revision(), After: digest(markdown.data),
+		Pending: digest(review.data), Accepted: digest(sidecar.data),
+	}, *markdown); err != nil {
+		t.Fatal(err)
+	}
+	return tx, markdown, sidecar
+}
+
+func TestAcceptRecoversExactPublication(t *testing.T) {
+	for phase := range 3 {
+		t.Run(fmt.Sprintf("%d renames", phase), func(t *testing.T) {
+			doc := storeDocument(t)
+			s := propose(t, doc, 0, "café", "")
+			tx, markdown, sidecar := stagedAcceptance(t, doc, s, "\r\n")
+			if phase > 0 {
+				if err := tx.publish(markdown, &tx.source); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Accept(doc.Path, s.ID, doc.Revision()); !errors.Is(err, ErrRevisionChanged) {
+					t.Fatalf("ignored stale guard during recovery: %v", err)
+				}
+			}
+			if phase > 1 {
+				if err := tx.publish(sidecar, &tx.review); err != nil {
+					t.Fatal(err)
+				}
+			}
+			markdown.discard()
+			sidecar.discard()
+			if err := Update(doc, func(f *File) error { return f.Threads[0].Reply("a", "interloper") }); err == nil {
+				t.Fatal("updated review during interrupted acceptance")
+			}
+			if _, err := Accept(doc.Path, s.ID, ""); err != nil {
+				t.Fatal(err)
+			}
+			file, err := Load(doc.Path)
+			if err != nil || file.Threads[0].Suggestions[0].Status != "accepted" || string(storeBytes(t, doc.Path)) != "\r\n" {
+				t.Fatalf("incomplete recovery: %+v, %v", file, err)
+			}
+			if info, err := os.Stat(doc.Path); err != nil || phase > 0 && !os.SameFile(info, tx.source.info) {
+				t.Fatalf("rewrote published Markdown: %v", err)
+			}
+			storeFiles(t, filepath.Dir(doc.Path), "notes", "notes.doct.json")
+		})
+	}
+}
+
+func TestAcceptRejectsJournalPaths(t *testing.T) {
+	doc := storeDocument(t)
+	s := propose(t, doc, 0, "café", "juice")
+	tx, _, _ := stagedAcceptance(t, doc, s, "juice\r\n")
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	bad := []byte(fmt.Sprintf(`{"path":%q,%s`, other, tx.marker.data[1:]))
+	if err := os.WriteFile(tx.marker.name, bad, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Accept(doc.Path, s.ID, ""); err == nil {
+		t.Fatal("trusted a journal with an unexpected path")
+	}
+	if !bytes.Equal(storeBytes(t, doc.Path), doc.Markdown) || !bytes.Equal(storeBytes(t, tx.review.name), tx.review.data) ||
+		!bytes.Equal(storeBytes(t, tx.marker.name), bad) || string(storeBytes(t, other)) != "untouched" {
+		t.Fatal("changed files while handling a malformed journal")
+	}
+}
+
+func TestAcceptPreservesInterveningWrites(t *testing.T) {
+	for _, cause := range []string{"independent replacement", "later editor save", "discussion", "forged result"} {
+		t.Run(cause, func(t *testing.T) {
+			doc := storeDocument(t)
+			s := propose(t, doc, 0, "café", "juice")
+			edited := "juice\r\n"
+			if cause == "forged result" {
+				edited += "extra"
+			}
+			tx, markdown, sidecar := stagedAcceptance(t, doc, s, edited)
+			if cause != "independent replacement" {
+				if err := tx.publish(markdown, &tx.source); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// An editor can save different bytes without a size or mtime change.
+			save := func(f diskFile, data []byte) {
+				if err := os.WriteFile(f.name, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(f.name, f.info.ModTime(), f.info.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch cause {
+			case "independent replacement":
+				save(tx.source, []byte(edited))
+				if err := tx.publish(markdown, &tx.source); !errors.Is(err, ErrRevisionChanged) {
+					t.Fatalf("missed last-moment source save: %v", err)
+				}
+			case "later editor save":
+				save(tx.source, []byte("other\r\n"))
+			case "discussion":
+				save(tx.review, bytes.Replace(tx.review.data, []byte("What"), []byte("When"), 1))
+			}
+			if cause == "later editor save" || cause == "discussion" {
+				if err := tx.publish(sidecar, &tx.review); err == nil {
+					t.Fatal("published over an intervening edit")
+				}
+			}
+			before, history := storeBytes(t, doc.Path), storeBytes(t, tx.review.name)
+			if _, err := Accept(doc.Path, s.ID, ""); err == nil {
+				t.Fatal("inferred acceptance from an unrelated save")
+			}
+			if !bytes.Equal(before, storeBytes(t, doc.Path)) || !bytes.Equal(history, storeBytes(t, tx.review.name)) ||
+				!bytes.Equal(tx.marker.data, storeBytes(t, tx.marker.name)) {
+				t.Fatal("overwrote intervening edits or discarded recovery evidence")
+			}
+		})
+	}
+}

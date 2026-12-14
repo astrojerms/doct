@@ -172,6 +172,18 @@ def paste():
         see("\x1b", "Cancelled")
         assert not REVIEW.exists(), "pasted vH created a highlight"
 
+        # One burst, a read between the Escs, and a split inside the opener.
+        # The first Esc cancels; the pasted CR must never submit the draft.
+        for split_at in (None, 1, 2):
+            see("vcDiscard me", "Comment:", "Discard me")
+            see("\x1b\x1b[200~abc\rdef\x1b[201~", "Cancelled", split_at=split_at)
+            assert not REVIEW.exists(), "pasted CR submitted a cancelled draft"
+
+            # Wait for a real command after the frame before inspecting disk.
+            see("\x1b\x1b[200~vH\x1b[201~t", "doct · local · raw", split_at=split_at)
+            assert not REVIEW.exists(), "Esc followed by pasted vH created a highlight"
+            see("t", "doct · local · rendered")
+
         see("vcDraft", "Draft")
         see("\x1b[200~q\x1b[201~", "Draftq", split_at=1)
         see("\r", "Saved comment")

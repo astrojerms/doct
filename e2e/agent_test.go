@@ -159,6 +159,52 @@ func TestAgentStaleEditAndDeletion(t *testing.T) {
 	}
 }
 
+func TestAgentInboxMentionBoundaries(t *testing.T) {
+	d := newDraft(t, "Literal. Followup. Mailbox. Unpaired. Greeting. Pair. Prose.")
+	comment := func(quote, body string) string {
+		t.Helper()
+		id := d.json(t, "comment", path, "--quote", quote, "--body", body, "--json").Thread.ID
+		if id == "" {
+			t.Fatalf("missing thread ID for %q", body)
+		}
+		return id
+	}
+	const literal = `Contact <"Support @alice"@[192.0.2.1]>`
+	comment("Literal", literal)
+	followup := comment("Followup", literal+" (@alice)")
+	comment("Mailbox", `"Support @alice"@bob`)
+	comment("Unpaired", `<*@sam>`)
+	greeting := comment("Greeting", "**@sam:** please review")
+	pair := comment("Pair", "**@alice, @bob**")
+	prose := comment("Prose", `Strip the prefix "TODO: ", then ask @alice and "@bob" to review.`)
+
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"sam", []string{greeting}},
+		{"alice", []string{followup, pair, prose}},
+		{"bob", []string{pair, prose}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(client string, inbox response) {
+				t.Helper()
+				ids := make([]string, len(inbox.Threads))
+				for i, th := range inbox.Threads {
+					ids[i] = th.ID
+				}
+				if !slices.Equal(ids, tc.want) {
+					t.Errorf("%s inbox: got %v, want %v", client, ids, tc.want)
+				}
+			}
+			check("CLI", d.json(t, "inbox", path, "--as", tc.name, "--json"))
+			reader := d.mcp(t, tc.name, "reader")
+			check("MCP", decode[response](t, reader.call(t, "inbox", params{})))
+		})
+	}
+	d.check(t, true)
+}
+
 func TestAgentInbox(t *testing.T) {
 	d := newDraft(t, "First. Second. Third.")
 	assigned := d.json(t, "highlight", path, "--quote", "First", "--json").Thread.ID

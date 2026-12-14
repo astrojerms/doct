@@ -5,6 +5,7 @@ go 1.25.0
 require (
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/x/term v0.2.1
+	github.com/clipperhouse/uax29/v2 v2.7.0
 	github.com/rivo/uniseg v0.4.7
 	github.com/yuin/goldmark v1.8.7
 	golang.org/x/net v0.58.0

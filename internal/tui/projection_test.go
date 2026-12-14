@@ -115,6 +115,45 @@ func TestPartialGraphemeThreadsStayReadableWithoutProjection(t *testing.T) {
 	}
 }
 
+func TestIndicConjunctSelectionAndProjection(t *testing.T) {
+	const partial = "\u0915\u094d"
+	const conjunct = partial + "\u0924" // UAX #29 GB9c
+	for _, mode := range []string{"rendered", "raw"} {
+		t.Run(mode, func(t *testing.T) {
+			m := localModel(t, conjunct+"!")
+			if mode == "raw" {
+				deliver(t, m, runes("t"))
+			}
+			// CLI quotes can end at a rune boundary inside a cursor stop.
+			if _, err := session.LocalApply(m.target, session.Action{Op: "highlight", Author: "Kai", Quote: partial}); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, m, connectionMsg{true})
+			deliver(t, m, runes("l"))
+			if ch := cell(m.rows, m.cursor); ch.Text != "!" || ch.Start != len(conjunct) {
+				t.Fatalf("one right step landed on %+v", ch)
+			}
+			deliver(t, m, runes("]"))
+			view := m.View()
+			if cell(m.rows, m.cursor).Text != "!" || strings.Contains(m.documentLine(0), activeStyle) {
+				t.Fatalf("followed or highlighted a partial quote: %s", view)
+			}
+			if !strings.Contains(view, "“"+partial+"”") || !strings.Contains(view, "No exact highlight") {
+				t.Fatalf("missing partial quote or projection warning: %s", view)
+			}
+
+			deliver(t, m, runes("hvH"))
+			if th := m.current(); th == nil || th.Anchor.Start != 0 || th.Anchor.Quote != conjunct {
+				t.Fatalf("wrong single-stop highlight: %+v", th)
+			}
+			deliver(t, m, runes("l"))
+			if !strings.Contains(m.documentLine(0), activeStyle+conjunct+reset) {
+				t.Fatalf("missing whole-conjunct highlight: %s", m.View())
+			}
+		})
+	}
+}
+
 func TestThreadProjectionReflowsWithVisibleCells(t *testing.T) {
 	m := localModel(t, "start\n\n*界* end")
 	for _, quote := range []string{"*界*", "界"} {

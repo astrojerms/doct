@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/rivo/uniseg"
 )
 
@@ -117,14 +118,15 @@ func (rows Rows) addLine(width int, text string, runs []layoutRun, origin int) R
 	if len(rows) > 0 {
 		row.through = rows[len(rows)-1].through
 	}
-	column, state := 0, -1
-	for at := 0; at < len(text); {
+	column := 0
+	for g := graphemes.FromString(text); g.Next(); {
+		at, end, cluster := g.Start(), g.End(), g.Value()
 		for len(runs) > 1 && runs[1].at <= at {
 			runs = runs[1:]
 		}
-		cluster, _, size, next := uniseg.FirstGraphemeClusterInString(text[at:], state)
-		state = next
-		end := at + len(cluster)
+		// Terminal width is independent of cursor boundaries: uniseg can
+		// count multiple glyphs for one Indic conjunct (UAX #29 GB9c).
+		size := uniseg.StringWidth(cluster)
 		cell := Cell{Text: cluster, Width: size, Style: runs[0].style, Start: -1, End: -1}
 		// Segment after joining the runs: even hidden syntax can land inside
 		// a displayed grapheme. Never assign part of it to a cursor stop.
@@ -153,7 +155,6 @@ func (rows Rows) addLine(width int, text string, runs []layoutRun, origin int) R
 			row.through = cell.End
 		}
 		column += cell.Width
-		at = end
 	}
 	return append(rows, row)
 }

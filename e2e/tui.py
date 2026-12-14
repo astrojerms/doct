@@ -67,9 +67,20 @@ def terminal(*args, columns=140):
         def take_tty():
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-        def see(keys, *markers):
+        def see(keys, *markers, split_at=None):
             if keys:
-                os.write(master, keys if isinstance(keys, bytes) else keys.encode())
+                keys = keys if isinstance(keys, bytes) else keys.encode()
+                if split_at:
+                    os.write(master, keys[:split_at])
+                    # Linux polls the raw slave's input queue. Wait for doct to
+                    # read the prefix, then continue without a redraw or sleep.
+                    deadline = time.monotonic() + LIMIT
+                    while select.select([slave], [], [], 0)[0]:
+                        if time.monotonic() >= deadline:
+                            raise AssertionError("terminal did not read input prefix")
+                        os.sched_yield()
+                    keys = keys[split_at:]
+                os.write(master, keys)
             receive(master, *markers)
 
         with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
@@ -149,6 +160,23 @@ def utf8():
     thread, = cli("threads", DOC)["threads"]
     bodies = [m["body"].encode() for m in thread["messages"]]
     assert bodies == [pasted, prefix + letter], bodies
+
+
+def paste():
+    DOC.write_text("Review this.")
+    with terminal(DOC) as see:
+        see("", "Review this.")
+        # Only the keys after the paste should run. A standalone Esc must
+        # still cancel the resulting draft without waiting for another key.
+        see("\x1b[200~vH\x1b[201~vcDiscard", "Comment:", "Discard", split_at=1)
+        see("\x1b", "Cancelled")
+        assert not REVIEW.exists(), "pasted vH created a highlight"
+
+        see("vcDraft", "Draft")
+        see("\x1b[200~q\x1b[201~", "Draftq", split_at=1)
+        see("\r", "Saved comment")
+    thread, = cli("threads", DOC)["threads"]
+    assert [m["body"] for m in thread["messages"]] == ["Draftq"], thread
 
 
 def editor():
@@ -236,4 +264,4 @@ def connected():
 
 os.chdir(DIRECTORY)
 os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()))
-{"offline": offline, "utf8": utf8, "editor": editor, "connected": connected}[SCENARIO]()
+{"offline": offline, "utf8": utf8, "paste": paste, "editor": editor, "connected": connected}[SCENARIO]()

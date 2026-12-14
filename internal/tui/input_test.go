@@ -122,6 +122,59 @@ func TestTerminalControls(t *testing.T) {
 	checkReadyDraft(t, "Draft", "vcDraft\x1b[20")
 }
 
+func TestTerminalExtendedControls(t *testing.T) {
+	// The editor may leave disambiguation enabled, with lock bits and
+	// explicit event types. Keep even the longer presses across reads.
+	checkReadyDraft(t, "New", "vcDraft\x1b[27u", "vcNew")
+	checkReadyDraft(t, "New", "vcDraft\x1b[27;193:1", "uvcNew")
+	m := checkReadyDraft(t, "A B", "\x1b[1;129:1C\x1b[1;129:3CvcAक्त",
+		"\x1b[127;1:1", "u\x1b[127;1:3u\x1b[32uX\x1b[104;5uB\x1b[9u")
+	if !m.threads || m.draft.Quote != "a" {
+		t.Fatalf("Tab focus %v, selected %q; want discussion and second letter", m.threads, m.draft.Quote)
+	}
+
+	// Releases, repeats, other shortcuts and protocol replies must not
+	// discard, send or edit the draft. Inside a paste even presses are text.
+	const controls = "\x1b[27u\x1b[99;5u\x1b[13u"
+	checkReadyDraft(t, "Draft"+controls,
+		"\x1b[118;3u\x1b[104;2u\x1b[0;;118:72uvcDraft",
+		"\x1b[27;1:3u\x1b[99;5:3u\x1b[13;1:3u\x1b[13;1:2u\x1b[13;2u",
+		"\x1b[27;3u\x1b[99;6u\x1b[?1u\x1b[13;1;120u\x1b[13;1:1:3u",
+		"\x1b[200~"+controls+"\x1b[201~")
+}
+
+func TestTerminalExtendedQuit(t *testing.T) {
+	for _, quit := range []string{"\x1b[99;5u", "\x1b[99;133:1u"} {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		defer w.Close()
+		// Leave the pipe open without a legacy Ctrl-C fallback.
+		if _, err := io.WriteString(w, "vcDraft"+quit); err != nil {
+			t.Fatal(err)
+		}
+		input := &terminalInput{File: r}
+		checkTerminalDraft(t, input, input, "Draft")
+	}
+}
+
+func TestTerminalExtendedSubmit(t *testing.T) {
+	for _, enter := range []string{"\x1b[13u", "\x1b[57414;193:1u", "\x1b[106;5u"} {
+		m := localModel(t, "passage")
+		var input terminalInput
+		input.frame([]byte("vcDraft\x1b[13;1:3u text"+enter), true)
+		for _, key := range input.events {
+			deliver(t, m, key)
+		}
+		thread := m.current()
+		if thread == nil || len(thread.Messages) != 1 || thread.Messages[0].Body != "Draft text" {
+			t.Fatalf("submit with %q: %+v", enter, thread)
+		}
+	}
+}
+
 func TestTerminalPasteBursts(t *testing.T) {
 	const open, close = "\x1b[200~", "\x1b[201~"
 	const text = "\x1b\x1b[A\x03\x7f\x00\r\n\ufffd"

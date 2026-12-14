@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -174,7 +175,7 @@ func (in *terminalInput) keys(b []byte, final bool) []byte {
 				if final {
 					return nil
 				}
-				if len(b) >= 8 { // Longer than any supported key.
+				if len(b) >= 16 { // Even an Alt-prefixed CSI 57414;193:1u fits.
 					in.skipCSI = true
 					return nil
 				}
@@ -254,21 +255,86 @@ func escapeKey(b []byte, final bool) (tea.KeyType, int) {
 	if n > len(b) {
 		return tea.KeyNull, 0
 	}
-	switch string(b[1:n]) {
-	case "[A", "OA":
-		return tea.KeyUp, n
-	case "[B", "OB":
-		return tea.KeyDown, n
-	case "[C", "OC":
-		return tea.KeyRight, n
-	case "[D", "OD":
-		return tea.KeyLeft, n
-	case "[H", "[1~", "[7~":
-		return tea.KeyHome, n
-	case "[F", "[4~", "[8~":
-		return tea.KeyEnd, n
+	if n <= 2 { // Interrupted before the final byte.
+		return tea.KeyNull, n
 	}
-	return tea.KeyNull, n
+	return terminalKey(b[2:n-1], b[n-1]), n
+}
+
+// A crashed editor can leave kitty keyboard reporting enabled. Decode the
+// controls we bind without changing the emulator's keyboard mode stack.
+// Never turn a reported code point or associated text into command letters.
+func terminalKey(params []byte, final byte) tea.KeyType {
+	code, fields, modified := bytes.Cut(params, []byte(";"))
+	if modified {
+		mod, event, explicit := bytes.Cut(fields, []byte(":"))
+		if explicit && string(event) != "1" { // Press only, not repeat or release.
+			return tea.KeyNull
+		}
+		m, err := strconv.ParseUint(string(mod), 10, 16)
+		if err != nil || m == 0 {
+			return tea.KeyNull
+		}
+		// Modifiers are one plus a bit mask. Ignore Caps Lock and Num Lock.
+		switch (m - 1) &^ (64 | 128) {
+		case 0:
+		case 4: // Ctrl
+			if final == 'u' {
+				switch string(code) {
+				case "99":
+					return tea.KeyCtrlC
+				case "104":
+					return tea.KeyCtrlH
+				case "106":
+					return tea.KeyCtrlJ
+				}
+			}
+			return tea.KeyNull
+		default:
+			return tea.KeyNull
+		}
+	}
+	switch final {
+	case 'u':
+		switch string(code) {
+		case "27":
+			return tea.KeyEsc
+		case "9":
+			return tea.KeyTab
+		case "13", "57414": // Enter or keypad Enter
+			return tea.KeyEnter
+		case "127":
+			return tea.KeyBackspace
+		case "32":
+			return tea.KeySpace
+		}
+	case '~':
+		switch string(code) {
+		case "1", "7":
+			return tea.KeyHome
+		case "4", "8":
+			return tea.KeyEnd
+		}
+	default:
+		if len(code) != 0 && string(code) != "1" {
+			return tea.KeyNull
+		}
+		switch final {
+		case 'A':
+			return tea.KeyUp
+		case 'B':
+			return tea.KeyDown
+		case 'C':
+			return tea.KeyRight
+		case 'D':
+			return tea.KeyLeft
+		case 'H':
+			return tea.KeyHome
+		case 'F':
+			return tea.KeyEnd
+		}
+	}
+	return tea.KeyNull
 }
 
 // The CSI parameters end with a final byte, or are interrupted by another

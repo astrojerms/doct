@@ -1,0 +1,169 @@
+package tui
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/astrojerms/doct/internal/markdown"
+	"golang.org/x/net/html"
+)
+
+// Consume only the local renderer's inert HTML, never markup supplied by a
+// session. Its data-start spans are the sole authority for source positions.
+func renderedRows(source string, width int) Rows {
+	z := html.NewTokenizer(strings.NewReader(markdown.Render([]byte(source))))
+	p := pageLayout{width: width, styles: []string{"plain"}, start: -1}
+	for {
+		switch z.Next() {
+		case html.ErrorToken: // end of the in-memory fragment
+			p.flush()
+			return p.rows
+		case html.StartTagToken, html.SelfClosingTagToken:
+			p.open(z.Token())
+		case html.EndTagToken:
+			p.close(z.Token().Data)
+		case html.TextToken:
+			p.text(string(z.Text()))
+		}
+	}
+}
+
+type pageLayout struct {
+	rows   Rows
+	width  int
+	line   strings.Builder
+	runs   []layoutRun
+	start  int
+	styles []string
+	quotes int
+	lists  []int // next ordinal, -1 for an unordered list
+	bullet string
+	pre    bool
+	inRow  bool
+	inCell bool
+}
+
+var tagStyle = map[string]string{
+	"h1": "heading", "h2": "heading", "h3": "heading", "h4": "heading", "h5": "heading", "h6": "heading",
+	"th": "heading", "strong": "strong", "em": "em", "code": "code", "a": "link",
+}
+
+func numericAttr(tag html.Token, key string, fallback int) int {
+	for _, attr := range tag.Attr {
+		if attr.Key == key {
+			if n, err := strconv.Atoi(attr.Val); err == nil {
+				return n
+			}
+		}
+	}
+	return fallback
+}
+
+func (p *pageLayout) open(tag html.Token) {
+	if style := tagStyle[tag.Data]; style != "" {
+		p.styles = append(p.styles, style)
+	}
+	switch tag.Data {
+	case "span":
+		p.start = numericAttr(tag, "data-start", -1)
+	case "pre":
+		p.pre = true
+	case "blockquote":
+		p.quotes++
+	case "ul", "ol":
+		n := -1
+		if tag.Data == "ol" {
+			n = numericAttr(tag, "start", 1)
+		}
+		p.lists = append(p.lists, n)
+	case "li":
+		i := len(p.lists) - 1
+		p.bullet = "• "
+		if p.lists[i] >= 0 {
+			p.bullet = strconv.Itoa(p.lists[i]) + ". "
+			p.lists[i]++
+		}
+	case "tr":
+		p.inRow, p.inCell = true, false
+	case "th", "td":
+		if p.inCell {
+			p.write(" │ ", -1, "marker")
+		}
+		p.inCell = true
+	case "hr":
+		p.write("───", -1, "marker")
+	}
+}
+
+func (p *pageLayout) close(tag string) {
+	if tagStyle[tag] != "" {
+		p.styles = p.styles[:len(p.styles)-1]
+	}
+	switch tag {
+	case "span":
+		p.start = -1
+	case "pre":
+		p.pre = false
+	case "blockquote":
+		p.quotes--
+	case "ol", "ul":
+		p.lists = p.lists[:len(p.lists)-1]
+	case "li":
+		if p.bullet != "" {
+			p.prefix()
+		}
+	case "tr":
+		p.inRow = false
+		p.flush()
+	}
+}
+
+func (p *pageLayout) text(text string) {
+	for text != "" {
+		line, rest, newline := strings.Cut(text, "\n")
+		if line != "" {
+			p.write(line, p.start, p.styles[len(p.styles)-1])
+		}
+		// Goldmark emits newlines for hard and soft breaks and around
+		// blocks. Keep empty lines in code, not between table cells.
+		if newline && !p.inRow {
+			p.flush()
+		}
+		text = rest
+	}
+}
+
+func (p *pageLayout) prefix() {
+	if p.quotes > 0 {
+		p.line.WriteString(strings.Repeat("│ ", p.quotes))
+	}
+	depth := len(p.lists)
+	if p.bullet != "" {
+		depth--
+	}
+	if depth > 0 {
+		p.line.WriteString(strings.Repeat("  ", depth))
+	}
+	p.line.WriteString(p.bullet)
+	p.bullet = ""
+	if p.line.Len() != 0 {
+		p.runs = append(p.runs, layoutRun{source: -1, style: "marker"})
+	}
+}
+
+func (p *pageLayout) write(text string, start int, style string) {
+	if p.line.Len() == 0 {
+		p.prefix()
+	}
+	p.runs = append(p.runs, layoutRun{at: p.line.Len(), source: start, style: style})
+	p.line.WriteString(text)
+}
+
+func (p *pageLayout) flush() {
+	if p.line.Len() == 0 && !p.pre {
+		return
+	}
+	p.rows = p.rows.addLine(p.width, p.line.String(), p.runs)
+	p.runs = p.runs[:0]
+	p.line.Reset()
+}

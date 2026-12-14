@@ -5,8 +5,8 @@ doct is a local-first tool for Markdown discussions between humans and agents.
 Highlight a passage, discuss it and follow the thread across edits. doct
 keeps the review in a JSON file beside your Markdown, never in the document.
 Use the [interactive terminal](#terminal-review) or CLI offline, join
-a [live browser review](#live-browser-review), [review proposed edits
-with an agent](#agent-review) or [share a copy](#share-a-review).
+a [live browser review](#live-browser-review), [manage a discussion](#manage-a-discussion),
+[review proposed edits with an agent](#agent-review) or [share a copy](#share-a-review).
 
 ## Install or upgrade
 
@@ -36,6 +36,11 @@ doct version
 To keep the change, put that directory first on `PATH` in your shell's
 startup file. Restart any running doct servers and MCP sessions to use
 the new binary.
+
+**Before editing or deleting messages:** upgrade everyone sharing the
+review, including servers and Git merge drivers. The first history change
+or verified protected message upgrades the [sidecar to version 2](#storage-and-safety).
+doct v0.5.1 can't open that review.
 
 `doct version` and `doct --version` work offline. Both print `doct` followed
 by the version Go embedded in the binary, including the leading `v` on a
@@ -75,6 +80,127 @@ sample document in a new temporary directory on a [supported system](#storage-an
 
 After the edit the thread is `detached`, not deleted. Reattaching selects a
 new passage while keeping the first quote and both messages in `plan.md.doct.json`.
+
+## Manage a discussion
+
+Choose what should change. None of these actions edits Markdown or HTML.
+
+| To… | Choose | What stays |
+| --- | --- | --- |
+| Correct a message | **Edit** | Its ID, original author, time and position. The editor and edit time appear separately. |
+| Withdraw just one body | **Delete comment** or **Delete reply** | A deletion marker and all other messages, even replies to the opener. Deleting the last message leaves the thread. |
+| Clear one mark | **Remove highlight** | The discussion, quote, assignment, links and placement. An open thread still accepts replies. |
+| Close a discussion | **Resolve** | A readable thread that can be reopened. |
+| Hide the entire conversation | **Delete thread** | A recoverable entry in **Trash**. The thread disappears from lists, inbox, highlights and links and can't receive replies. |
+
+A pending [suggestion](docs/agent-review.md#proposals-and-decisions) blocks
+thread deletion. Review it separately. Removing a highlight doesn't retarget
+a proposal or prevent the passage from being located. Undo restores a mark
+only where placement is safe. Reattach explicitly to choose a new passage.
+
+### Correct a reply and undo a withdrawal
+
+Use `doct thread PATH THREAD_ID` to find the **message ID** and its
+**guard**. A guard identifies the state you inspected, not just the source
+revision. Here's a disposable Bash example with `doct` on `PATH` and `jq`:
+
+```bash
+(
+  set -euo pipefail
+  work=$(mktemp -d)
+  cd "$work"
+  printf 'Use one database per worker.\\n' > plan.md
+  thread=$(doct comment plan.md --quote 'one database' --body 'Shared?' \\
+    --author Sam --json | jq -er .thread.id)
+  view=$(doct reply plan.md "$thread" --body 'One per task.' --author Jo --json)
+  msg=$(jq -er '.thread.messages[-1].id' <<<"$view")
+  control() { jq -ec --arg id "$msg" '.thread.controls[] | select(.id == $id)'; }
+
+  guard=$(control <<<"$view" | jq -er .guard)
+  doct edit plan.md "$msg" --guard "$guard" --body 'One per worker.'
+  doct link plan.md "$msg"
+
+  view=$(doct thread plan.md "$thread" --json)
+  guard=$(control <<<"$view" | jq -er .guard)
+  doct delete plan.md "$msg" --guard "$guard"
+  doct reply plan.md "$thread" --author Sam --body 'Thanks!'
+
+  action=$(doct thread plan.md "$thread" --json | control)
+  doct undo plan.md "$msg" --guard "$(jq -er .guard <<<"$action")" \\
+    --undo "$(jq -er .undo <<<"$action")"
+  doct thread plan.md "$thread"
+)
+```
+
+Jo's corrected reply returns **before** Sam's later reply. Undo names the
+latest reversible action on one target, not the most recent change to the
+file. It works after restart, once. It isn't redo or an older edit stack.
+For a deleted thread use `doct trash PATH` to get its ID, guard and undo
+action ID. Restoring the thread doesn't restore separately withdrawn messages.
+If you removed a highlight before deleting the thread, the restored thread
+stays unmarked. The restore used the thread's one undo; use `doct reattach`
+or the browser's **Reattach** to choose a passage and mark it again.
+
+If someone changes that target, inspect it again. A reply, reattachment or
+proposal can invalidate a whole-thread confirmation even if the source is
+unchanged. Don't retry automatically or substitute a fresh guard for a stale
+one. `--revision` checks source bytes separately.
+
+### Link to a message
+
+Use **Copy link** or `doct link URL MESSAGE_ID` for a live link. Without
+clipboard access, select the displayed text. For a file, use
+`doct link PATH MESSAGE_ID` for a portable `#message?…` fragment. Append it to the base
+URL serving the same review. It identifies the document, thread and message,
+not the wording or position. It survives edits, moves and resolution, but
+won't select a neighbor if the message is withdrawn or missing. Protected
+links still require login. Use the base URL, not the fragment, for CLI writes.
+
+### Remember a display name
+
+`doct author --set 'Jo'` saves or changes the CLI and terminal default.
+`doct author` shows it; `doct author --clear` removes it. The setting lives
+in your user configuration directory under `doct/author` (on Linux,
+`$XDG_CONFIG_HOME` or `~/.config`). The order is `--author`, `DOCT_AUTHOR`,
+saved name, then `local`. The open browser has its own **Save name** and
+**Clear** beside **Author**, for that origin only. The preference
+is private to the client; the name you post under is shared.
+
+| Where you're reviewing | Who can edit, withdraw and undo | Whole-thread actions | Purge |
+| --- | --- | --- | --- |
+| CLI or TUI on a local file | Anyone with write access | Yes | Yes |
+| Open loopback session, including browser and URL clients | Anyone who can reach the port | Yes | No |
+| Protected HTTPS | Commenters for verified own messages and actions; editors for any | Editors only | No |
+| Local MCP | Editors only | Editors only | No |
+
+Readers can inspect and link, not change discussion. A matching label isn't
+proof, including a [fixed MCP handle](docs/agent-review.md#connect-an-mcp-client).
+Protected sessions use the signed-in account. A commenter can't undo someone
+else's moderation or delete a thread by owning the opener. See
+[ownership and credential changes](docs/sharing.md#set-up-access).
+
+### Purge retained content
+
+**Delete hides; it does not erase.** The raw `.doct.json` can contain
+withdrawn text, previous edits and deleted threads. Even older edits that
+can't be undone can remain there. To remove retained copies, use a trusted
+**local file path**, not a URL, browser or MCP tool.
+
+1. Choose one message ID in a visible thread, or one deleted thread ID from
+   `doct trash PATH`. `doct purge PATH ID` previews that scope without
+   printing retained text or writing. A message purge removes all its
+   retained versions, **not** a live body. A deleted-thread purge includes
+   all messages and their histories.
+2. **This stops undo for that scope.** It doesn't erase Git history, other
+   branches, backups, old exports, archives or recipients' copies. It isn't
+   secure disk erasure and won't remove matching text elsewhere.
+3. Only if that's intended, run `doct purge PATH ID --confirm GUARD` with
+   the **preview's** guard, not the ordinary message or trash guard. It
+   covers the scope, target state and source revision. A stale confirmation
+   fails. Inspect again before deciding.
+
+Unrelated actions remain recoverable. IDs, timestamps, digests and decision
+evidence can remain to guard against [resurrection on merge](docs/sharing.md#merge-sidecars-with-git).
 
 ## Agent review
 
@@ -127,8 +253,8 @@ press Enter. Press `r` to reply or `x` to resolve the thread. Quit with
 To join a [live review](#live-browser-review) instead, use its printed base
 URL, for example `go run ./cmd/doct tui http://127.0.0.1:7331 --author Jo`.
 For a local file or an open session, `doct tui PATH|URL [--author NAME]`
-uses `DOCT_AUTHOR`, then `local`, if you omit `--author`. These are display
-labels. A [protected session](docs/sharing.md#join-from-the-cli-or-terminal)
+uses `DOCT_AUTHOR`, the [saved default](#remember-a-display-name), then
+`local` if you omit `--author`. A [protected session](docs/sharing.md#join-from-the-cli-or-terminal)
 uses your authenticated name and role instead.
 
 `tui` needs a terminal for both input and output. In narrow windows the
@@ -146,9 +272,23 @@ or pipes, use [`read`](#read-a-document) and the [review commands](#review-comma
 | `[` / `]` | Visit the previous / next thread and follow its passage when attached |
 | Tab | Switch focus between document and discussion; scroll with `j` / `k` |
 | `r` / `x` | Reply to an open thread / resolve or reopen the current thread |
+| `m` / `T` | Open messages in the current thread / open trash. Use `n` and `p` to choose next and previous, `j` and `k` to scroll. |
+| In messages: `E` / `d` / `L` | Edit the selected message (Ctrl-U clears the text) / withdraw it / show a copyable link |
+| `U` / `D` in normal mode | Remove the current highlight / delete the entire thread |
+| `u` | Undo on the current thread, selected message or trash entry, depending on the view |
+| `P` in messages or trash | Preview [purge](#purge-retained-content) on a local path only |
+| `A` | Save a display name with Enter; submit empty to clear it (not in protected sessions) |
 | Up / Down, Home / End while typing | Scroll the discussion by line or jump to its start / end without leaving the draft |
 | Backspace / Enter / Esc | Edit / send / cancel a message; Esc also cancels a selection |
 | `e` | Open the local file in `$EDITOR` at the passage |
+
+Read the target and scroll to the end of the warning (`G` on a small
+screen). Press `y` for deletion, mark removal or undo; only uppercase `Y`
+confirms irreversible purge. Esc cancels or goes back. If a message changes
+while you're editing, press Esc to keep your typed changes in memory. Use
+`m`, select that same message and press `E` to recover them. If the original
+prefix changed, only your typed text returns. Compare with the current
+message before saving. Drafts aren't saved across restarts.
 
 Selections include the exact Markdown **between** the first and last
 selected characters, including intervening markup and original line endings.
@@ -214,6 +354,14 @@ in your usual editor: the page refreshes the text and thread locations.
 To move a thread, select the new passage and reattach it from its card.
 When source changes during a selection, review the new text before posting.
 
+Choose **Edit** on a message and **Save changes** or **Cancel**. If a newer
+change conflicts, copy your draft before cancelling and starting a fresh
+edit. Use **Delete comment** or **Delete reply** on one message, not
+**Delete thread** on the card. Confirm the intended target or cancel.
+Use **Undo edit** or **Undo deletion** on the message, **Undo removal**
+on an unmarked thread, or **Threads** → **Trash** to restore a deleted
+thread by ID. See [what each action retains](#manage-a-discussion).
+
 Browser selections refer to the exact Markdown **between** their endpoints.
 Selecting just `one database` inside the bold text omits the surrounding
 `**`; selecting the whole sentence includes them. Not all displayed text
@@ -228,21 +376,22 @@ Live readers can see the entire file, even content hidden in the preview.
 
 `doct serve PATH [--addr ADDRESS]` defaults to **unauthenticated loopback
 HTTP**. Use `--addr 127.0.0.1:0` for a free port. Anyone who can reach the
-port can read the document and discussion and post under any name. Use a
-trusted machine and don't expose or forward the port. Press Ctrl-C to stop;
-the discussion remains beside the document.
+port can read, post under any name and moderate anyone's messages and
+threads. Use a trusted machine and don't expose or forward the port.
+Press Ctrl-C to stop; the discussion remains beside the document.
 
 To [invite reviewers over HTTPS](docs/sharing.md#invite-reviewers-over-https),
 use `doct serve PATH --addr HOST:PORT --access FILE --cert CERT --key KEY`.
 A non-loopback listener requires all three security options. Use a dedicated
-trusted host. Even a reader sees the entire review; an editor can manage
+trusted host. Even a reader sees all current discussion; an editor can manage
 the discussion but cannot edit the source. Sign in through the browser or
 set [both `DOCT_ORIGIN` and `DOCT_TOKEN`](docs/sharing.md#join-from-the-cli-or-terminal)
 for CLI and terminal access. Never put a token in a URL or command argument.
 
 Use a trusted HTTP or HTTPS session base URL instead of `PATH` in `tui`,
-`read` or any [review command](#review-commands) your role permits. CLI JSON
-keeps the supplied URL as `path`. For scripted URL writes without `--revision`,
+`read` or any [review command](#review-commands) your role permits except
+local-only `purge`. CLI JSON keeps the supplied URL as `path`.
+For scripted URL writes without `--revision`,
 the CLI fetches a revision just before writing. Pass the revision you inspected
 to guard against earlier edits. If the connection fails during a write, inspect
 the thread before trying again: the change may already be saved.
@@ -260,6 +409,8 @@ doct export plan.md --html -o plan.html
 
 `pack` and `export` **omit discussions by default**. Add `--with-discussions`
 to include them, even resolved threads and quotes from deleted passages.
+Both omit recovery payloads. An archive is editable but doesn't preserve
+previous undo actions; a reading copy is read-only.
 Repeat `--asset` for each file to pack, relative to the document directory.
 Unpacking requires Linux or macOS. Export a standalone HTML page with
 discussions to browse threads and highlighted passages without a server.
@@ -296,11 +447,10 @@ to stderr, leaves stdout empty and exits nonzero.
 
 ## Review commands
 
-Run `doct --help` for usage. Every command below accepts `--json`. Every
-command except `threads` and `thread` can write review data and accepts
-`--revision REV` to require the Markdown revision from `doct read --json PATH`.
-If it no longer matches, reread and reconsider the action before retrying.
-This guard checks Markdown, not whether someone else has replied.
+Run `doct --help` for usage. Every command below accepts `--json`. Writes
+accept `--revision REV` to require the source revision from `doct read --json PATH`.
+This checks the source, not whether someone else has replied. Use the
+[target guard](#correct-a-reply-and-undo-a-withdrawal) where shown.
 
 ```text
 doct init PATH
@@ -312,21 +462,32 @@ doct reply PATH ID --body TEXT [--author NAME]
 doct resolve PATH ID
 doct reopen PATH ID
 doct reattach PATH ID --quote TEXT [--start N]
+doct link PATH MESSAGE_ID
+doct edit PATH MESSAGE_ID --body TEXT --guard TOKEN
+doct delete PATH MESSAGE_ID --guard TOKEN
+doct unhighlight PATH THREAD_ID --guard TOKEN
+doct delete-thread PATH THREAD_ID --guard TOKEN
+doct trash PATH
+doct undo PATH ID --guard TOKEN --undo ACTION_ID
+doct purge PATH ID [--confirm GUARD]
 ```
 
 - `init` is optional. It starts an empty review or keeps the existing one.
   The first successful `highlight` or `comment` also initializes a review.
 - `highlight` opens a thread without a message. `comment` opens one with a
   message. `reply` adds to any open thread, including a highlight. Bodies
-  must not be blank. Local and open-session author names default to
-  `DOCT_AUTHOR`, then `local`. An authenticated session uses the name
-  associated with the token, not `--author`.
-- `threads` lists all threads in creation order unless filtered by status.
+  must not be blank. [Display defaults](#remember-a-display-name) never
+  override authenticated authorship.
+- `threads` lists visible threads in creation order unless filtered by status.
   Use the thread ID with `thread` to see the whole discussion. `resolve` and
   `reopen` set status; repeating either is safe. Reopen before replying to a
   resolved thread.
-- `reattach` changes the selection, even on a resolved thread. It does not
-  change the thread's ID, original quote, messages or status.
+- `reattach` changes the selection and restores a removed mark, even on a
+  resolved thread. It does not change the thread's ID, original quote,
+  messages, status or suggestion targets.
+- `delete` and `delete-thread` are different [recoverable actions](#manage-a-discussion).
+  Check the ID before submitting; a CLI write doesn't prompt.
+  [Purge](#purge-retained-content) needs a separate preview and confirmation.
 
 ### Selecting and finding a passage
 
@@ -346,11 +507,19 @@ to choose explicitly.
 
 ### JSON for scripts
 
-Review commands return one object with `path`, the current Markdown
-`revision` and an opaque `document_id`. `init` returns just these fields.
-`threads` adds a `threads` array; without a review it returns `[]` and an
-empty `document_id` without creating files. All other review commands add a
-single `thread` object.
+Review commands return one object with the current source `revision`, an
+opaque `document_id` and `path` (omitted for a local link). `init` returns
+just these fields. `threads` adds a `threads` array; without a review it
+returns `[]` and an empty `document_id` without creating files. `thread`
+and writes to a single visible thread (except purge) return `thread`.
+Don't expect the hidden thread back after `delete-thread`.
+
+- `link` adds `link`; `trash` adds `trash` controls without discussion text.
+- `purge` identifies `id`, `scope` (`message` or `thread`) and, for a
+  message, `thread_id`. Preview includes `warning` and `guard`; success
+  after confirmation reports `purged: true`.
+- The separate preference command `doct author --json` returns `author`,
+  empty when unset.
 
 | Thread field | Meaning |
 | --- | --- |
@@ -359,8 +528,16 @@ single `thread` object.
 | `anchor` | Latest explicit selection: `revision`, `start`, `quote` and optional context evidence |
 | `location` | Current `state`; only `attached` includes `start` and `end` |
 | `messages` | Ordered array of objects with `id`, `author`, `created_at` and `body`; `[]` for a new highlight |
+| `unhighlighted` | True when the mark was deliberately removed, independent of `location` |
+| `controls` | Thread then message controls. Match by `id`; use `guard` and applicable `manage`, `undo` (action ID) and `purge` fields. |
 | `assignee` | Optional handle of the current assignee |
 | `suggestions` | Optional array of [proposals and decisions](docs/agent-review.md#proposals-and-decisions), each with its own anchor |
+
+A message can also have `edited_at` and `edited_by`. The editor is `local`
+for direct file edits, `open` on open loopback, the account name on HTTPS
+or the launch handle for MCP. It doesn't replace the original author.
+A withdrawn message has `deleted: true` and an empty `body`. Don't treat
+it as a missing thread.
 
 When a single-thread result includes suggestions, it also has a top-level
 `diffs` object keyed by suggestion ID.
@@ -372,10 +549,10 @@ inspect the review before retrying: the change may already be saved.
 
 ## Storage and safety
 
-- For a local file, doct appends `.doct.json` to name the version 1
-  sidecar. Move or copy both files to carry a review. Share just the Markdown
-  to omit discussions. The sidecar can reveal **deleted passages**, names,
-  messages, assignments, proposed edits and context hashes. Treat both
+- For a local file, doct appends `.doct.json` to name the sidecar.
+  Move both files to carry a private review. Share just the source to omit
+  discussions. The raw sidecar can reveal **deleted passages, withdrawn
+  messages and earlier edits**, names, assignments, proposals and hashes. Treat both
   files as untrusted; plain `read` and `section` output raw bytes, including
   terminal controls.
 - Writes support Linux, macOS, FreeBSD, OpenBSD, NetBSD and DragonFly BSD
@@ -383,11 +560,14 @@ inspect the review before retrying: the change may already be saved.
   must be readable, writable and searchable. Reads do not need locking.
   Use a regular sidecar file, not a symlink. doct refuses to overwrite
   corrupt or unsupported reviews.
-- Version 1 uses exact, case-sensitive field names and rejects unknown or
-  duplicate keys, `null` values and malformed Unicode. Creation times use
-  RFC 3339 UTC with at most nine fractional digits.
-  Older strict readers reject the optional `assignee` and `suggestions`
-  fields. Upgrade clients sharing a review before using these features.
+- Reading a version 1 review doesn't rewrite it. The first edit, withdrawal,
+  mark removal, thread deletion or verified protected message saves version 2.
+  Undo and purge don't downgrade it. Upgrade before writing: v0.5.1
+  rejects v2 instead of discarding history. Don't change the version by hand.
+  Both versions use exact, case-sensitive field names and reject unknown or
+  duplicate keys, `null` and malformed Unicode. Times use RFC 3339 UTC
+  with at most nine fractional digits. Older strict readers can also reject
+  `assignee` and `suggestions` in v1.
 - Cooperating doct writers serialize updates in the same directory and
   recheck the Markdown before publishing. This cannot lock out editors or
   make two files change atomically. Avoid concurrent manual sidecar edits;

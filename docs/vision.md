@@ -16,6 +16,6 @@ The discussion remains useful even if the sentence disappears. Reviewers can fin
 
 The initial goal is asynchronous review with live discussion updates, not simultaneous keystroke editing, a hosted workspace, or a new Markdown dialect.
 
-**Available today:** [review from the keyboard](../README.md#terminal-review) or [use the CLI](../README.md#try-a-review) offline. Both can also join a [live browser review](../README.md#live-browser-review). Use the browser or CLI to reattach a thread after edits. Use the [local CLI or MCP tools](agent-review.md) to assign work, read a section, propose changes and decide on exact edits.
+**Available today:** [review from the keyboard](../README.md#terminal-review) or [use the CLI](../README.md#try-a-review) offline. Both can also join a [live browser review](../README.md#live-browser-review). [Correct or withdraw a message](../README.md#manage-a-discussion) without losing replies, or remove a highlight and keep discussing the passage. Use the browser or CLI to reattach a thread after edits. Use the [local CLI or MCP tools](agent-review.md) to assign work, read a section, propose changes and decide on exact edits.
 
 [Share a copy](sharing.md) with or without the discussion, merge sidecars in Git or invite reviewers to a protected live session. The browser can also annotate existing HTML without inserting markers in the file. See the [architecture](architecture.md) for how the clients share a review.

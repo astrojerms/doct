@@ -7,10 +7,12 @@ Choose what the recipient needs. A recipient can keep anything you send.
 | Send the source | The file alone | Omitted |
 | [Continue offline](#pack-an-editable-copy) | A `.doct` archive | Optional, editable after unpacking |
 | [Read in a browser](#export-a-reading-copy) | One HTML file | Optional, read-only |
-| [Combine branches](#merge-sidecars-with-git) | Source and sidecar in Git | In repository history |
-| [Review together](#invite-reviewers-over-https) | A trusted HTTPS URL and a separate credential | Visible in full, writes limited by role |
+| [Combine branches](#merge-sidecars-with-git) | Source and sidecar in Git | Includes private recovery data in repository history |
+| [Review together](#invite-reviewers-over-https) | A trusted HTTPS URL and a separate credential | Current discussion, writes limited by role |
 
 **Check for private material first.** A sidecar can reveal deleted text, names, assignments, messages and proposed edits. A quote can include markup that isn't visible on screen. Neither an archive nor an export is encrypted, signed or a redaction tool. Don't send the whole working directory: it may contain recovery files, keys or other private material.
+
+A raw `.doct.json` can include earlier edits and deleted messages and threads **even when inspection no longer shows them**. Use `pack` or `export` rather than copying the sidecar for a recipient who shouldn't receive recovery data. That won't remove the same words from a surviving reply, quote, suggestion, asset or the source. [Purge](../README.md#purge-retained-content) only removes selected retained content from the current local review; it can't recall a copy.
 
 ## Pack an editable copy
 
@@ -29,11 +31,13 @@ doct threads copy/plan.md
 
 `clean.doct` contains the source and asset but no review. The second archive restores `copy/plan.md`, `copy/img/notes.txt` and `copy/plan.md.doct.json`. Continue with `doct serve copy/plan.md` or a local review command. This is an independent copy; replies don't travel back automatically.
 
-- `doct pack PATH -o FILE.doct [--asset RELATIVE ...] [--with-discussions]` keeps the document basename and the bytes of each file. Repeat `--asset` for each file to include, **relative to the document directory**, not the shell. No crawling, link rewriting or downloads. `--with-discussions` requires a valid existing review. Finish any [interrupted acceptance](agent-review.md#interrupted-acceptance) first.
+**An editable copy is not a backup.** The optional review preserves IDs, current messages, assignments, proposals, placement and mark choices. Both pack and unpack strip previous bodies and deleted discussions from the copy and close previous undo actions, without changing the original. A withdrawn message still has its place, not its text. Non-content evidence remains for merging, including opaque ownership tags on active messages, not passwords or tokens. A recipient can start new edits and undo those. Merging a stripped copy back can remove recovery data or conflict; don't use a public copy as your recovery file.
+
+- `doct pack PATH -o FILE.doct [--asset RELATIVE ...] [--with-discussions]` keeps the document basename and exact source and asset bytes. Repeat `--asset` for each file to include, **relative to the document directory**, not the shell. No crawling, link rewriting or downloads. `--with-discussions` requires a valid existing review. Finish any [interrupted acceptance](agent-review.md#interrupted-acceptance) first.
 - `doct unpack FILE.doct -o NEW_DIRECTORY` requires a destination that doesn't exist, not even an empty directory. Use an existing, trusted parent for both commands. Packing needs local hard links and, for a review, directory locking on a [supported filesystem](../README.md#storage-and-safety). Unpacking requires Linux or macOS and a filesystem that supports renaming a directory without replacing a target. Avoid concurrent edits while taking a copy.
 - Both commands print the output path on success. The `.doct.json` and `.doct.txn` suffixes are reserved, even under Unicode case folding. Don't use them for document, archive, asset or destination names. Unpacking also checks for unexpected review or recovery files on the destination filesystem.
 - Use regular files with portable names and `/` separators. Avoid `./`, `..`, absolute paths, URLs, symlinks, control characters, Windows-reserved names and characters, trailing dots or spaces, names that differ only in case and collisions between file and directory names. Allow at most 32 components, 255 UTF-8 bytes per component and 1,024 bytes per relative path. The document basename has a 245-byte limit to leave room for `.doct.json`, even without discussions.
-- Limits: 256 assets, 16 MiB each for document and review, 128 MiB total payload, 1 MiB manifest and 132 MiB ZIP. A packaged review can contain at most 32,768 threads, messages and suggestions combined. The version 1 ZIP contains `manifest.json` (`version`, `document`, `assets`, `discussions`) and the declared files under `files/`. Invalid inventories, unsafe paths and unsupported reviews fail rather than being extracted selectively.
+- Limits: 256 assets, 16 MiB each for document and review, 128 MiB total payload, 1 MiB manifest and 132 MiB ZIP. A packaged review can contain at most 32,768 array entries in total: threads, messages, suggestions, history records, steps and retired records, including entries inside saved threads. Review and payload limits apply before and after removing recovery data. The version 1 ZIP contains `manifest.json` (`version`, `document`, `assets`, `discussions`) and the declared files under `files/`. Its review can be [version 1 or 2](../README.md#storage-and-safety). Invalid inventories, unsafe paths and unsupported reviews fail rather than being extracted selectively.
 
 **Unpacking is not sanitization.** An archive preserves original files, including executable content in HTML and binary assets. Inspect untrusted files as data; don't run them, open raw HTML in a privileged context or unpack into a served directory.
 
@@ -46,7 +50,7 @@ doct export notes/plan.md --html -o plan.html
 doct export notes/plan.md --html -o discussion.html --with-discussions
 ```
 
-Open the new `.html` or `.htm` file in a browser. No server or companion files are needed. The first command doesn't read the sidecar. The second includes a snapshot of the discussion, including resolved and unplaced threads, quotes, authors, assignments, full messages and suggestions with decisions. If no review exists, the discussion is empty. Export requires a destination filesystem with hard-link support and never overwrites a file.
+Open the new `.html` or `.htm` file in a browser. No server or companion files are needed. The first command doesn't read the sidecar. The second shows the current discussion, including resolved and unplaced threads, quotes, authors, assignments, current messages, edit attribution and suggestions with decisions. Deliberately unmarked threads remain readable without their highlights. The page doesn't embed superseded bodies, withdrawn text, deleted threads or recovery controls. If no review exists, the discussion is empty. Export requires a destination filesystem with hard-link support and never overwrites a file.
 
 Use **Contents** to jump to a heading. Click a highlight or focus it and press Enter to read its thread. Use **Show passage** to return to a mapped passage. Step through threads or filter by status or placement. On a narrow screen use the **Document** and **Threads** links. Detached and ambiguous threads remain readable but don't point to a guessed location. This is a reading copy, not a way to post replies or import changes. The page doesn't run source scripts or fetch external resources.
 
@@ -82,15 +86,21 @@ git check-attr merge -- plan.md.doct.json
 
 Git supplies temporary files for `BASE`, `OURS` and `THEIRS`, in that order. `doct merge BASE OURS THEIRS` is silent on success and atomically replaces **only `OURS`**. It expects regular files from the same review, not source files, symlinks or an output aliased to another input. No hooks or global settings are installed.
 
-Each input is limited to 16 MiB and 32,768 threads, messages and suggestions combined. The driver keeps the full merged history even if the result exceeds either limit. If a later merge needs that larger sidecar as input, reconcile it manually.
+Each input is limited to 16 MiB and 32,768 array entries combined, counted as for [packing](#pack-an-editable-copy). The driver keeps the merged history even if the result exceeds either limit. If a later merge needs that larger sidecar as input, reconcile it manually.
 
 **Keep all three settings.** When branches have multiple common ancestors, Git may merge those ancestors first. If that fails, the `doct-base` command replaces only Git's temporary base result with `Conflicting review ancestors`. Otherwise Git could mistake one side of a conflict for an agreed base and silently choose the other side. If stage 1 below contains that message instead of JSON, inspect the actual ancestors with `git merge-base --all HEAD MERGE_HEAD` and `git show COMMIT:plan.md.doct.json`.
 
 Finish any [interrupted acceptance](agent-review.md#interrupted-acceptance) before merging. A direct `doct merge` checks for a recovery file beside a sidecar named as `OURS`, but Git's temporary files don't identify the original document.
 
-Independent threads, replies and suggestions survive by ID. The driver respects branch order and uses creation time then ID to order independent additions. It compares status, assignee, explicit anchor and suggestion decision separately against the base. For example, one branch can reattach while the other resolves. Moving a thread does not move a proposal. Incompatible assignments, different decisions on one proposal, deletion or rewriting of history, mismatched document IDs and invalid data fail without modifying the inputs.
+Independent threads, replies and suggestions survive by ID. The driver respects branch order and uses creation time then ID to order independent additions. It compares status, assignee, explicit anchor and suggestion decision separately against the base. For example, one branch can reattach while the other resolves. Moving a thread does not move a proposal.
 
-On conflict, Git reports an unmerged path. **Do not rely on conflict markers.** Inspect the three index stages (here for a merge from the repository root):
+- Withdrawing one message and adding an independent reply can merge. Both changes survive: the message stays withdrawn. Corrections to different messages can also merge.
+- Two competing edits of the same message, edit versus withdrawal, thread deletion versus a reply and mark removal versus reattachment conflict. The driver doesn't choose the most recent clock time. Incompatible assignments and proposal decisions, direct rewrites, missing history, mismatched document IDs and invalid data also fail without modifying the inputs.
+- Merging a compatible older copy won't revive a deleted discussion, removed mark or purged recovery payload. An incompatible attempt to restore purged content conflicts. Never fix that by copying an older sidecar over the newer one.
+
+**Limits:** the driver checks transitions against a common base, not signatures on the history. A trusted file writer can fabricate a complete consistent history or replace the file with a backup. Git may fast-forward or choose a side without invoking the driver. Check the result, and keep raw sidecars and Git history private when they contain retained text.
+
+On conflict, Git reports an unmerged path. **Do not rely on conflict markers.** Inspect the three index stages privately (here for a merge from the repository root; these commands can display withdrawn text):
 
 ```sh
 git show :1:plan.md.doct.json
@@ -123,11 +133,13 @@ Use a regular, non-symlink file of at most 1 MiB, owned by the user running `doc
 
 | Role | What it allows over HTTPS |
 | --- | --- |
-| `reader` | Read the entire source and discussion, follow live changes |
-| `commenter` | Reader access plus highlight, comment and reply |
-| `editor` | Commenter access plus initialize, resolve, reopen and reattach |
+| `reader` | Read the entire source and current discussion, follow live changes and copy links |
+| `commenter` | Reader access plus highlight, comment, reply, edit or withdraw verified own messages and undo own changes |
+| `editor` | Commenter access plus initialize, resolve, reopen, reattach, moderate any message, remove marks, delete threads and undo those actions |
 
-An editor edits the **discussion only**. No role can accept suggestions, change source, upload files, choose another server path or run commands. These roles are separate from [local MCP roles](agent-review.md#connect-an-mcp-client) and don't restrict people or programs with filesystem access. Stored author names are not signed proof of identity.
+An editor edits the **discussion only**. No server user can purge recovery data, accept suggestions, change source, upload files, choose another server path or run commands. These roles are separate from [local MCP roles](agent-review.md#connect-an-mcp-client) and don't restrict people or programs with filesystem access.
+
+**Ownership isn't a name match.** A protected comment or reply gets a tag bound to that account, credential, HTTPS authority, document and message. Keeping the same name while changing the token, host or port doesn't prove ownership. Neither does signing in as the author named on a legacy, local or open-session message. Ask an editor to moderate those messages. A commenter can't undo another person's moderation or remove the entire thread just because they wrote the opener. Anyone who can reach an **open** loopback port can moderate the discussion without proving identity. Don't expose that port.
 
 ### Start the server
 
@@ -140,7 +152,7 @@ doct serve notes/plan.md --addr review.example.org:8443 \
 
 Replace the example host with yours. Use brackets for an IPv6 address. Wildcards and incomplete security options fail; doct doesn't fall back to HTTP. The same options protect a loopback listener. Only expose the intended port to intended reviewers. Clients must use the printed `https://` origin, not an IP or alias with different authority. Don't append query parameters.
 
-Press Ctrl-C to stop. To revoke a token, stop the server, replace or remove its entry and restart with the updated file. A restart ends browser sessions but unchanged tokens still work.
+Press Ctrl-C to stop. To revoke a token, stop the server, replace or remove its entry and restart with the updated file. A restart ends browser sessions but unchanged tokens still work. To continue verifying ownership across restarts, keep the same account name, token, host and port. With `:0`, the next port may differ.
 
 ### Join from a browser
 
@@ -167,5 +179,5 @@ Use Bash on a trusted machine. Replace the example URL with the exact printed or
 The subshell limits the lifetime of these settings. Environment variables can be visible to local processes and are inherited by child programs. Don't enable shell tracing or print the environment. Use a trusted certificate store; install your private CA where needed rather than disabling verification.
 
 - If either variable is set, both are required for URL commands. `DOCT_ORIGIN` is `https://HOST[:PORT]` with no credentials, query, fragment or path beyond an optional `/`. Host case doesn't matter; the port must match explicitly, even `:443`. No redirects are followed. Use a clean environment to reconnect to open HTTP. Neither variable changes local file review.
-- `--author` and `DOCT_AUTHOR` cannot override the authenticated name. The terminal shows the account and role and ends the session if authorization is lost or the identity or role changes. Ordinary network interruptions can reconnect.
-- For scripted writes, pass the `--revision` you inspected. That guard checks the source, not the discussion. If a write loses its response, inspect the thread before retrying. See the [live API](architecture.md#live-review) for request and stream details.
+- `--author`, `DOCT_AUTHOR` and saved display names cannot override the authenticated name. The terminal shows the account and role and ends the session if authorization is lost or the identity or role changes. Ordinary network interruptions can reconnect.
+- For scripted writes, pass the `--revision` you inspected. That checks the source, not the discussion. [Discussion changes](../README.md#manage-a-discussion) also require a target guard; undo requires the matching action ID. If a write loses its response, inspect the thread or trash before retrying. See the [live API](architecture.md#live-review) for request and stream details.

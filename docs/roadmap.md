@@ -2,7 +2,7 @@
 
 ## Available in [v0.5.1](https://github.com/astrojerms/doct/releases/tag/v0.5.1)
 
-Review one document at a time. Use the [terminal](../README.md#terminal-review) or CLI offline, or join a [live browser review](../README.md#live-browser-review). Resolving a thread keeps its messages. **You can't yet edit or delete a comment.**
+Review one document at a time. Use the [terminal](../README.md#terminal-review) or CLI offline, or join a [live browser review](../README.md#live-browser-review). Resolving a thread keeps its messages. Version 0.5.1 can't [edit or delete a comment](../README.md#manage-a-discussion) or open a version 2 review.
 
 [Agent review](agent-review.md) keeps assignments, inbox queries, suggestions, decisions, section reads, change streams and role-limited MCP tools local. Only explicit acceptance of an exact suggestion changes the source. Remote editor permission covers the discussion, not the source.
 

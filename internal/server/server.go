@@ -38,10 +38,9 @@ func Serve(ctx context.Context, path, addr string, ready func(string)) error {
 	if err != nil {
 		return err
 	}
-	host := ln.Addr().String()
-	origin := "http://" + strings.TrimSuffix(host, ":80")
+	handler := newHandler(path, ln.Addr().String())
 	srv := &http.Server{
-		Handler:           &site{path: path, host: host, origin: origin},
+		Handler:           handler,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -52,7 +51,7 @@ func Serve(ctx context.Context, path, addr string, ready func(string)) error {
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ln) }()
 	if ready != nil {
-		ready(origin)
+		ready(handler.origin)
 	}
 	select {
 	case err := <-done:

@@ -26,7 +26,7 @@ func newSite(t *testing.T) *site {
 	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return &site{path: path, host: "127.0.0.1:7331", origin: "http://127.0.0.1:7331"}
+	return newHandler(path, "127.0.0.1:7331")
 }
 
 func request(t *testing.T, s *site, r *http.Request, status int) *httptest.ResponseRecorder {
@@ -54,18 +54,19 @@ func post(s *site, body string) *http.Request {
 	return r
 }
 
+func getView(t *testing.T, s *site) session.View {
+	t.Helper()
+	w := request(t, s, httptest.NewRequest("GET", s.origin+"/api/document", nil), 200)
+	var v session.View
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 func TestReviewAPI(t *testing.T) {
 	s := newSite(t)
-	get := func() session.View {
-		t.Helper()
-		w := request(t, s, httptest.NewRequest("GET", s.origin+"/api/document", nil), 200)
-		var v session.View
-		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	v := get()
+	v := getView(t, s)
 	if v.Path != "plan.md" || v.Markdown != source || v.Revision == "" || !strings.Contains(v.HTML, "data-start=") ||
 		v.Threads == nil || len(v.Threads) != 0 || v.DocumentID != "" {
 		t.Fatalf("unexpected initial view: %+v", v)
@@ -86,9 +87,28 @@ func TestReviewAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	request(t, s, post(s, body), 409)
-	if after := get(); len(after.Threads) != 1 || after.Threads[0].ID != result.Thread.ID || after.Revision == v.Revision {
+	if after := getView(t, s); len(after.Threads) != 1 || after.Threads[0].ID != result.Thread.ID || after.Revision == v.Revision {
 		t.Fatalf("stale write or missing edit: %+v", after)
 	}
+}
+
+func TestRejectCommentAfterServerRestart(t *testing.T) {
+	first, second := newSite(t), newSite(t) // Identical plan.md files at the same URL, neither initialized.
+	comment := func(v session.View) *http.Request {
+		return post(second, `{"op":"comment","author":"Lee","quote":"Plan","body":"why?","revision":"` +
+			v.Revision + `","instance":"` + v.Instance + `"}`)
+	}
+	old := getView(t, first)
+	// The POST can reach the replacement server before the browser reconnects.
+	request(t, second, comment(old), 409)
+	if _, err := os.Stat(second.path + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected review after stale comment: %v", err)
+	}
+	current := getView(t, second)
+	if current.Instance == "" || current.Instance == old.Instance || current.Revision != old.Revision {
+		t.Fatalf("expected a new instance with the same revision: %q -> %q", old.Instance, current.Instance)
+	}
+	request(t, second, comment(current), 200)
 }
 
 func TestBrowserBoundary(t *testing.T) {

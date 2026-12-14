@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/rand"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -24,10 +25,20 @@ var style string
 var script string
 
 type site struct {
-	path   string
-	host   string
-	origin string
-	feed   feed
+	path     string
+	host     string
+	origin   string
+	instance string
+	feed     feed
+}
+
+func newHandler(path, host string) *site {
+	return &site{
+		path:     path,
+		host:     host,
+		origin:   "http://" + strings.TrimSuffix(host, ":80"),
+		instance: rand.Text(),
+	}
 }
 
 // Pin the actual listener even for requests without browser metadata (e.g.
@@ -82,6 +93,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusInternalServerError, "cannot read document or review")
 			return
 		}
+		v.Instance = s.instance
 		v.HTML = markdown.Render([]byte(v.Markdown))
 		writeJSON(w, http.StatusOK, v)
 	case "/api/threads":
@@ -111,6 +123,10 @@ func (s *site) apply(w http.ResponseWriter, r *http.Request) {
 	var a session.Action
 	if err != nil || strictjson.Decode(data, &a, nil) != nil {
 		fail(w, http.StatusBadRequest, "invalid JSON action")
+		return
+	}
+	if a.Instance != "" && a.Instance != s.instance {
+		fail(w, http.StatusConflict, "session changed: reload the document")
 		return
 	}
 	if a.Revision == "" {

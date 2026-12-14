@@ -34,6 +34,7 @@ func (f ThreadFilter) matches(t *review.Thread) bool {
 
 type View struct {
 	Path       string   `json:"path"`
+	Instance   string   `json:"instance,omitempty"`
 	Revision   string   `json:"revision"`
 	DocumentID string   `json:"document_id"`
 	Markdown   string   `json:"markdown"`
@@ -44,6 +45,7 @@ type View struct {
 type Action struct {
 	Op       string `json:"op"`
 	ID       string `json:"id,omitempty"`
+	Instance string `json:"instance,omitempty"`
 	Revision string `json:"revision,omitempty"`
 	Quote    string `json:"quote,omitempty"`
 	Body     string `json:"body,omitempty"`

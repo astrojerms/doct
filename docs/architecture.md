@@ -20,9 +20,11 @@ This serializes even unrelated reviews in that directory. It requires a [support
 
 | Endpoint | Contract |
 | --- | --- |
-| `GET /api/document` | Snapshot with basename `path`, `revision`, `document_id`, exact `markdown`, rendered `html` when present and `threads` with current locations. |
-| `POST /api/threads` | JSON `op` (a review command that writes), required `revision` and applicable `id`, `quote`, `start`, `body`, `author`. Returns `document_id`, `revision` and the affected `thread` except on initialization. Request errors include `error`; stale writes return 409. |
+| `GET /api/document` | Snapshot with basename `path`, `instance`, `revision`, `document_id`, exact `markdown`, rendered `html` when present and `threads` with current locations. |
+| `POST /api/threads` | JSON `op` (a review command that writes), required `revision`, optional `instance` and applicable `id`, `quote`, `start`, `body`, `author`. Returns `document_id`, `revision` and the affected `thread` except on initialization. Request errors include `error`; stale writes return 409. |
 | `GET /api/events` | Server-sent events on connection and when Markdown or review content changes, including external saves. |
+
+Each server start gets a fresh opaque `instance` identifier. The browser sends it with writes so that a replacement server at the same URL rejects them with 409 even if the Markdown is identical. This guard is not authentication.
 
 Events tell clients to fetch a fresh snapshot. They are neither durable nor a log of individual edits. Reconnecting recovers current state even if several changes were missed. Repeating a write after a lost response could duplicate a message, so clients must inspect the review first.
 

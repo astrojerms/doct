@@ -85,12 +85,21 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 
 `POST /api/threads` SHALL accept each local review mutation as JSON `op`, requiring `revision`, applicable `id`, `quote`, `body` and explicit `author` for highlights, comments and replies. Byte `start` follows local selection rules. It SHALL use local validation and serialized storage, returning `document_id`, `revision` and the affected `thread` if any. Request errors SHALL include a JSON `error` string, with HTTP 409 for stale revisions.
 
+`GET /api/document` SHALL include an opaque `instance` identifier unique to each server start. The browser SHALL include it in writes. Other clients MAY omit it. A nonempty `instance` that does not match the server SHALL cause HTTP 409 without a write.
+
 #### Scenario: Reject stale intent
 
 - **GIVEN** Markdown changed since a reviewer selected text, even though the quote still matches
 - **WHEN** the old revision is submitted
 - **THEN** the server returns 409 and neither file changes
 - **AND** omitting the revision also fails without a write
+
+#### Scenario: Reuse a session URL for another document
+
+- **GIVEN** a reviewer is drafting a comment on `one/plan.md` and the server restarts at the same URL with a byte-identical `two/plan.md`, neither with a review
+- **WHEN** a comment carrying the previous `instance` arrives before the browser refreshes
+- **THEN** the server returns 409 without creating a review
+- **AND** after refresh the browser preserves the draft but requires a new selection before posting
 
 #### Scenario: Cooperate with offline writers
 

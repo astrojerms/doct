@@ -20,6 +20,14 @@ func (m *model) drawPanel() {
 	p.lines = nil
 	add := func(s string) { p.lines = wrap(p.lines, s, m.width) }
 	switch {
+	case p.recovery:
+		edit := m.edits[p.index]
+		p.title = fmt.Sprintf("Saved edit %d/%d · read-only", p.index+1, len(m.edits))
+		add(fmt.Sprintf("Message %q in thread %q", edit.message, edit.thread))
+		add(fmt.Sprintf("Document %q", edit.document))
+		add("")
+		add(edit.body)
+		p.hint = "Select text to copy · g/G top/end"
 	case p.pending.Op != "":
 		for _, s := range p.warning {
 			add(s)

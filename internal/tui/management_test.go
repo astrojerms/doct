@@ -132,6 +132,49 @@ func TestStaleEditRequiresSameTargetAndFreshChoice(t *testing.T) {
 	}
 }
 
+func TestReadWithdrawnEditAfterPurge(t *testing.T) {
+	m := discussion(t, "opener", "original reply")
+	th := m.current()
+	id := th.Messages[1].ID
+	deliver(t, m, runes("mnE plus my change\n"+strings.Repeat("more text\n", 40)+"last line"))
+	peerChange(t, m, "delete", id, "")
+	deliver(t, m, connectionMsg{true})
+	esc := tea.KeyMsg{Type: tea.KeyEsc}
+	deliver(t, m, esc)
+	deliver(t, m, runes("R"))
+	if v := m.View(); !strings.Contains(v, "original reply plus my change") || !strings.Contains(v, id) {
+		t.Fatalf("lost the beginning of the withdrawn edit:\n%s", v)
+	}
+	peerChange(t, m, "delete-thread", th.ID, "")
+	deliver(t, m, connectionMsg{true})
+	deliver(t, m, runes("G"))
+	if !strings.Contains(m.View(), "last line") {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, esc)
+	peerChange(t, m, "purge", th.ID, "")
+	deliver(t, m, connectionMsg{true})
+	deliver(t, m, runes("REduPyY"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if v := m.View(); !strings.Contains(v, "original reply plus my change") || m.draft != nil || m.current() != nil {
+		t.Fatalf("expected read-only recovery without a thread:\n%s", v)
+	}
+}
+
+func TestUnchangedWithdrawnEditNotKept(t *testing.T) {
+	m := discussion(t, "private")
+	deliver(t, m, runes("mE"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlU})
+	deliver(t, m, runes("private"))
+	peerChange(t, m, "delete", m.current().Messages[0].ID, "")
+	deliver(t, m, connectionMsg{true})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, runes("R"))
+	if v := m.View(); strings.Contains(v, "private") || len(m.edits) != 0 {
+		t.Fatalf("recovered an unchanged message:\n%s", v)
+	}
+}
+
 func TestDeletionWhileEditingHidesPrefillAndLink(t *testing.T) {
 	m := discussion(t, "confidential")
 	id := m.current().Messages[0].ID
@@ -302,10 +345,17 @@ func TestProtectedControlsAndIdentityChange(t *testing.T) {
 	if d := m.draft; d == nil || d.Author != "" || d.Body != "verified!" || d.Instance != "live" || d.Guard == "" {
 		t.Fatalf("authenticated edit: %+v", d)
 	}
+	v.Instance = "reconnected"
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, runes("R"))
+	if !strings.Contains(m.View(), "verified!") {
+		t.Fatal(m.View())
+	}
 	v.Actor = &session.Actor{Name: "different", Role: "commenter"}
 	_, quit := m.Update(snapshotMsg{view: v})
 	requireQuit(t, quit)
-	if m.View() != "" {
+	if m.View() != "" || len(m.edits) != 0 || m.panel != nil {
 		t.Fatal("new actor inherited session content")
 	}
 }

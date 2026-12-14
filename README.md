@@ -286,7 +286,10 @@ or pipes, use [`read`](#read-a-document) and the [review commands](#review-comma
 Read the target and scroll to the end of the warning (`G` on a small
 screen). Press `y` for deletion, mark removal or undo; only uppercase `Y`
 confirms irreversible purge. Esc cancels or goes back. If a message changes
-while you're editing, press Esc to keep your typed changes in memory. Use
+while you're editing, press Esc to keep your changes in memory. Press `R`
+to read or copy the full modified draft, even after withdrawal or purge.
+Use `j`/`k` to scroll and `n`/`p` to switch drafts. This view can't send
+changes. To retry if the message is still available and editable, use
 `m`, select that same message and press `E` to recover them. If the original
 prefix changed, only your typed text returns. Compare with the current
 message before saving. Drafts aren't saved across restarts.

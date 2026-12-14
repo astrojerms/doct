@@ -2,6 +2,7 @@ package tui
 
 import (
 	"crypto/sha256"
+	"slices"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/preferences"
@@ -13,13 +14,14 @@ import (
 // A picker follows a stable ID through refreshes. A confirmation, in contrast,
 // freezes the entire intent, including the target guard and undo action ID.
 type discussionPanel struct {
-	trash   bool
-	id      string
-	index   int
-	link    string
-	pending session.Action
-	warning []string
-	stale   bool
+	trash    bool
+	recovery bool
+	id       string
+	index    int
+	link     string
+	pending  session.Action
+	warning  []string
+	stale    bool
 
 	title, hint string
 	lines       []string
@@ -89,7 +91,10 @@ func (m *model) manage(key string) {
 
 func (m *model) pick(delta int) {
 	p := m.panel
-	if p.trash {
+	if p.recovery {
+		n := len(m.edits)
+		p.index = (p.index + n + delta) % n
+	} else if p.trash {
 		n := len(m.view.Trash)
 		p.index = (p.index + n + delta) % n
 		p.id = m.view.Trash[p.index].ID
@@ -132,6 +137,9 @@ func (m *model) panelKey(key string) tea.Cmd {
 	case "p", "left":
 		m.pick(-1)
 	case "P", "u", "L", "E", "d":
+		if p.recovery {
+			return nil
+		}
 		c, _ := m.view.Control(p.id)
 		switch {
 		case key == "P":
@@ -209,11 +217,11 @@ func (m *model) refreshManagement(switched bool) {
 	if d := m.draft; d != nil && d.Op == "edit" {
 		c, ok := m.view.Control(d.ID)
 		if !ok || !c.Manage || c.Guard != d.Guard {
-			d.stale = true
+			d.markStale()
 		}
 	}
 	p := m.panel
-	if p == nil {
+	if p == nil || p.recovery {
 		return
 	}
 	if a := p.pending; a.Op != "" {
@@ -255,41 +263,48 @@ func (m *model) refreshManagement(switched bool) {
 	m.panel, m.notice = nil, "Selection stale · choose again"
 }
 
-// An edit is an unchanged prefix followed by typed text. Keep only the user's
-// input when leaving a stale edit, never a copy of a withdrawn message. The
-// prefix can be recovered from a reselected message only if still identical.
-type editTarget struct{ document, message string }
+// Recovery is independent of the current selection. Only reselecting the
+// original message with fresh authority can turn a saved edit into a write.
+type editTarget struct{ document, thread, message string }
 type savedEdit struct {
+	editTarget
+	body   string
 	prefix int
-	digest [sha256.Size]byte
-	typed  string
+}
+
+func (d *draft) markStale() {
+	if !d.stale && d.Op == "edit" && sha256.Sum256([]byte(d.Body)) == d.original {
+		// Subsequent typing must not turn a withdrawn prefill into a draft.
+		d.Body, d.prefix = "", 0
+	}
+	d.stale = true
 }
 
 func (m *model) keepEdit(d *draft) {
-	if d.prefix == d.original && len(d.Body) == d.prefix {
+	if d.Body == "" || sha256.Sum256([]byte(d.Body)) == d.original {
 		return
 	}
-	if m.edits == nil {
-		m.edits = make(map[editTarget]savedEdit)
-	}
-	m.edits[d.editTarget] = savedEdit{d.prefix, sha256.Sum256([]byte(d.Body[:d.prefix])), strings.Clone(d.Body[d.prefix:])}
-	m.notice = "Draft kept · m then E on the same message · check before retry"
+	m.edits = append(m.edits, savedEdit{d.editTarget, strings.Clone(d.Body), d.prefix})
+	m.notice = "Draft kept · R read-only · m then E on same message to retry"
 }
 
 func (m *model) beginEdit(c review.Control, body string) {
-	key := editTarget{m.view.DocumentID, c.ID}
-	d := &draft{Action: m.guarded("edit", c), editTarget: key, original: len(body), prefix: len(body)}
+	key := editTarget{m.view.DocumentID, m.current().ID, c.ID}
+	d := &draft{Action: m.guarded("edit", c), editTarget: key, original: sha256.Sum256([]byte(body)), prefix: len(body)}
 	d.Body = body
-	if saved, ok := m.edits[key]; ok {
-		delete(m.edits, key)
-		if saved.prefix <= len(body) && saved.digest == sha256.Sum256([]byte(body[:saved.prefix])) {
-			d.prefix = saved.prefix
-			d.Body = body[:saved.prefix] + saved.typed
+	for i, saved := range m.edits {
+		if saved.editTarget != key {
+			continue
+		}
+		m.edits = slices.Delete(m.edits, i, i+1)
+		if strings.HasPrefix(body, saved.body[:saved.prefix]) {
+			d.prefix, d.Body = saved.prefix, saved.body
 			m.notice = "Recovered draft · check against current message before saving"
 		} else {
-			d.prefix, d.Body = 0, saved.typed
+			d.prefix, d.Body = 0, saved.body[saved.prefix:]
 			m.notice = "Original changed · recovered typed text only · check before saving"
 		}
+		break
 	}
 	m.panel, m.draft, m.threads = nil, d, true
 	m.wrapDiscussion()

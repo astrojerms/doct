@@ -16,6 +16,7 @@ import time
 DOCT, DIRECTORY, ROLE = sys.argv[1:]
 URL = os.environ["DOCT_ORIGIN"]
 TOKEN = os.environ["DOCT_TOKEN"].encode()
+MODERATOR = os.environ.pop("TEST_MODERATOR", None)
 LIMIT = 8
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -31,6 +32,18 @@ def peer_reply():
     subprocess.check_call([DOCT, "reply", doc, thread["id"], "--author", "Peer",
                            "--body", "Waiting for tests"], env=env, timeout=LIMIT,
                           stdout=subprocess.DEVNULL)
+
+
+def withdraw_reply():
+    env = dict(os.environ, DOCT_TOKEN=MODERATOR)
+    data = subprocess.check_output([DOCT, "threads", URL, "--json"], env=env, timeout=LIMIT)
+    thread, = json.loads(data)["threads"]
+    mid = thread["messages"][2]["id"]
+    data = subprocess.check_output([DOCT, "thread", URL, thread["id"], "--json"], env=env, timeout=LIMIT)
+    control = next(c for c in json.loads(data)["thread"]["controls"] if c["id"] == mid)
+    subprocess.check_call([DOCT, "delete", URL, mid, "--guard", control["guard"]],
+                          env=env, timeout=LIMIT, stdout=subprocess.DEVNULL)
+    return mid.encode()
 
 
 def review(master, child):
@@ -55,6 +68,22 @@ def review(master, child):
         see(b"x", b"Read-only")
         see(b"mE", b"Not permitted")
         see(b"\x1b", b"Cancelled")
+    elif ROLE == "moderated":
+        see(b"", b"connected", b"as Mina (commenter)", b"I will check")
+        see(b"mnnE", b"Edit: I will check")
+        see(b"\x1b[200~ the release\n" + b"unsent notes\n" * 40 + b"final note\x1b[201~", b"final note")
+        mid = withdraw_reply()
+        see(b"", b"Draft stale", b"[deleted]")
+        with open("draft notes.md.doct.json", "rb") as review_file:
+            before = review_file.read()
+        see(b"\r\x1b", b"Draft kept", b"R read-only")
+        see(b"R", b"read-only", mid, b"I will check the release")
+        see(b"\rEduG", b"final note")
+        see(b"\x1b", b"Cancelled")
+        see(b"mnnu", b"No authorized undo")
+        see(b"\x1b", b"Cancelled")
+        with open("draft notes.md.doct.json", "rb") as review_file:
+            assert review_file.read() == before, "recovery changed the moderated review"
     elif ROLE == "editor":
         see(b"", b"connected", b"as Sam (editor)", b"Ship tomorrow?")
         see(b"mP", b"Local path only")

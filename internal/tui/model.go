@@ -139,7 +139,7 @@ type model struct {
 	draft              *draft
 	kept               map[string]string
 	panel              *discussionPanel
-	edits              map[editTarget]savedEdit
+	edits              []savedEdit
 }
 
 func newModel(ctx context.Context, target, author string) *model {
@@ -193,6 +193,7 @@ func (m *model) quit() tea.Cmd {
 
 func (m *model) fail(err error) tea.Cmd {
 	m.fatal = err
+	m.draft, m.panel, m.edits, m.kept = nil, nil, nil, nil
 	return m.quit()
 }
 
@@ -327,7 +328,7 @@ func (m *model) invalidate() {
 	}
 	if m.draft != nil && m.draft.Op != "author" {
 		// Losing the target doesn't resolve an earlier write failure.
-		m.draft.stale = true
+		m.draft.markStale()
 	} else if m.mark != nil {
 		m.notice = "Selection stale; use v to select again"
 	}

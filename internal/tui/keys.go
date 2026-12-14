@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -18,7 +19,8 @@ type draft struct {
 	session.Action
 	stale, unconfirmed bool
 	editTarget
-	prefix, original int // Bytes inherited from the current message, not typed text.
+	prefix   int // Bytes inherited from the current message, not typed text.
+	original [sha256.Size]byte
 }
 
 func (m *model) keys(k tea.KeyMsg) tea.Cmd {
@@ -148,6 +150,16 @@ func (m *model) command(key string) tea.Cmd {
 	}
 	if m.help {
 		m.helpTop = scroll(key, m.helpTop, max(0, len(m.helpLines())-max(0, m.height-4)))
+		return nil
+	}
+	if key == "R" && m.mark == nil {
+		m.notice, m.noticeHint = "", ""
+		if len(m.edits) == 0 {
+			m.notice = "No saved edits"
+		} else {
+			m.panel = &discussionPanel{recovery: true, index: len(m.edits) - 1}
+			m.pick(0)
+		}
 		return nil
 	}
 	if len(m.rows) == 0 {

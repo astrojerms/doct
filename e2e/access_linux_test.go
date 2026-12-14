@@ -12,6 +12,9 @@ func TestAccessTUI(t *testing.T) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "python3", "-I", "access.py", binary, s.dir, role)
 		cmd.Env = append(cmd.Environ(), "DOCT_TOKEN="+token, "TERM=xterm-256color")
+		if role == "moderated" {
+			cmd.Env = append(cmd.Env, "TEST_MODERATOR="+s.editor)
+		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			s.noSecrets(t, string(out))
 			t.Fatalf("%s terminal: %v\n%s", role, err, out)
@@ -40,5 +43,6 @@ func TestAccessTUI(t *testing.T) {
 		m[1].Body != "Waiting for tests" || m[2].Author != "Mina" || m[2].Body != "I will check" {
 		t.Fatal("wrong terminal conversation")
 	}
+	terminal("moderated", s.commenter)
 	s.check(t, true)
 }

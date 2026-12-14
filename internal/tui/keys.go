@@ -134,6 +134,9 @@ func (m *model) canResolve() bool {
 }
 
 func (m *model) command(key string) tea.Cmd {
+	if m.find.dialog != nil {
+		return m.findKey(key)
+	}
 	if key == "q" {
 		return m.quit()
 	}
@@ -166,6 +169,7 @@ func (m *model) command(key string) tea.Cmd {
 		return nil
 	}
 	m.notice, m.noticeHint = "", ""
+	m.find.showMatch = false
 	switch key {
 	case "v", "c", "H", "r", "x":
 		if m.readOnly() {
@@ -178,16 +182,45 @@ func (m *model) command(key string) tea.Cmd {
 		}
 	}
 	switch key {
+	case ":":
+		m.openCommands()
+	case "/", "o", "f", "a", "s", "w", "C", "z", "n", "N", "B":
+		if m.mark != nil {
+			m.notice = "Esc to cancel selection first"
+			break
+		}
+		if key == "B" {
+			if m.readOnly() {
+				m.notice = "Read-only · reader access"
+				break
+			}
+			return m.recoverDraft()
+		}
+		m.findCommand(key)
 	case "m", "T", "U", "D", "u", "A":
 		if m.mark != nil {
 			m.notice = "Esc to cancel selection first"
 			break
 		}
 		m.manage(key)
+		if key == "m" && m.panel != nil {
+			m.visitCurrent()
+			if m.find.message != "" {
+				for i := range m.current().Messages {
+					if m.current().Messages[i].ID == m.find.message {
+						m.pick(i)
+						break
+					}
+				}
+			}
+		}
 	case "esc":
 		m.mark, m.threads = nil, false
 	case "tab":
 		m.mark, m.threads = nil, !m.threads
+		if m.threads {
+			m.visitCurrent()
+		}
 	case "t":
 		m.raw = !m.raw
 		m.reflow()
@@ -227,16 +260,14 @@ func (m *model) command(key string) tea.Cmd {
 			break
 		}
 		t := m.current()
-		if t == nil {
-			m.notice = "No threads"
-			break
-		}
-		switch key {
-		case "[":
+		switch {
+		case key == "[":
 			m.cycle(-1)
-		case "]":
+		case key == "]":
 			m.cycle(1)
-		case "r":
+		case t == nil:
+			m.notice = "No thread selected · [ ] choose"
+		case key == "r":
 			if t.Status != "open" {
 				m.notice = "Thread resolved"
 				if m.canResolve() {
@@ -247,7 +278,7 @@ func (m *model) command(key string) tea.Cmd {
 			a := m.action("reply")
 			a.ID = t.ID
 			m.beginDraft(a)
-		case "x":
+		case key == "x":
 			a := m.action("resolve")
 			if t.Status == "resolved" {
 				a.Op = "reopen"

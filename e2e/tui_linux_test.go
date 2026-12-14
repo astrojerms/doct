@@ -6,7 +6,7 @@ import (
 )
 
 func TestTUI(t *testing.T) {
-	for _, scenario := range []string{"offline", "editor", "connected"} {
+	for _, scenario := range []string{"offline", "utf8", "editor", "connected"} {
 		t.Run(scenario, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "python3", "-I", "tui.py", binary, t.TempDir(), scenario)
 			if out, err := cmd.CombinedOutput(); err != nil {

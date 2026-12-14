@@ -69,7 +69,7 @@ def terminal(*args, columns=140):
 
         def see(keys, *markers):
             if keys:
-                os.write(master, keys.encode())
+                os.write(master, keys if isinstance(keys, bytes) else keys.encode())
             receive(master, *markers)
 
         with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
@@ -128,6 +128,27 @@ def offline():
         see("\r!", "Held locally!")
         see("\x1b", "Draft kept")
     assert REVIEW.read_bytes() == before, "posted a stale selection"
+
+
+def utf8():
+    DOC.write_text("Review this.")
+    pasted = "A\ufffdB".encode()
+    prefix = b"a" * 250 + b"split"
+    letter = "क".encode()
+    with terminal(DOC) as see:
+        see("", "Review this.")
+        see("v$H", "Saved highlight")
+        see("r", "Reply:")
+        see(b"\x1b[200~" + pasted + b"\x1b[201~\r", "Saved reply")
+
+        see("r", "Reply:")
+        # Wait for the draft redraw before completing the split UTF-8 character
+        # so the terminal cannot read both writes in one batch.
+        see(prefix + letter[:1], "split")
+        see(letter[1:] + b"\r", "Saved reply")
+    thread, = cli("threads", DOC)["threads"]
+    bodies = [m["body"].encode() for m in thread["messages"]]
+    assert bodies == [pasted, prefix + letter], bodies
 
 
 def editor():
@@ -215,4 +236,4 @@ def connected():
 
 os.chdir(DIRECTORY)
 os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()))
-{"offline": offline, "editor": editor, "connected": connected}[SCENARIO]()
+{"offline": offline, "utf8": utf8, "editor": editor, "connected": connected}[SCENARIO]()

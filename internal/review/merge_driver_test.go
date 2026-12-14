@@ -151,6 +151,43 @@ func TestMergeDriverStrictInputs(t *testing.T) {
 	}
 }
 
+func TestMergeDriverInterruptedAcceptanceCaseAlias(t *testing.T) {
+	doc := storeDocument(t)
+	s := propose(t, doc, 0, "café", "tea")
+	tx, markdown, _ := stagedAcceptance(t, doc, s, "tea\r\n")
+	if err := tx.publish(markdown, &tx.source); err != nil {
+		t.Fatal(err)
+	}
+	ours := doc.Path + ".DOCT.JSON"
+	// On case-sensitive filesystems give the alias the same initial inode.
+	if _, err := os.Stat(ours); os.IsNotExist(err) {
+		if err := os.Link(tx.review.name, ours); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := Load(doc.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, theirs := doc.Path+".base", doc.Path+".theirs"
+	pending := writeMergeInput(t, base, f)
+	f.Threads[0].Suggestions[0].Status = "rejected"
+	rejected := writeMergeInput(t, theirs, f)
+	marker := doc.Path + intentSuffix
+	journal := storeBytes(t, marker)
+	if err := Merge(base, ours, theirs); err == nil || !strings.Contains(err.Error(), "interrupted acceptance") {
+		t.Fatalf("merged over an interrupted acceptance: %v", err)
+	}
+	for name, want := range map[string][]byte{base: pending, ours: pending, theirs: rejected, marker: journal, doc.Path: markdown.data} {
+		if !bytes.Equal(storeBytes(t, name), want) {
+			t.Fatalf("merge modified %s", name)
+		}
+	}
+	if _, err := Accept(doc.Path, s.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMergeDriverUnsafeFiles(t *testing.T) {
 	t.Chdir(t.TempDir())
 	base := mergeExample(t)

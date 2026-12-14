@@ -75,10 +75,16 @@ In **each clone**, with a trusted `doct` executable on Git's `PATH`, configure t
 
 ```sh
 git config --local merge.doct.driver 'doct merge %O %A %B'
+git config --local merge.doct-base.driver 'doct merge %O %A %B || { echo "Conflicting review ancestors" >%A; exit 1; }'
+git config --local merge.doct.recursive doct-base
 git check-attr merge -- plan.md.doct.json
 ```
 
 Git supplies temporary files for `BASE`, `OURS` and `THEIRS`, in that order. `doct merge BASE OURS THEIRS` is silent on success and atomically replaces **only `OURS`**. It expects regular files from the same review, not source files, symlinks or an output aliased to another input. No hooks or global settings are installed.
+
+**Keep all three settings.** When branches have multiple common ancestors, Git may merge those ancestors first. If that fails, the `doct-base` command replaces only Git's temporary base result with `Conflicting review ancestors`. Otherwise Git could mistake one side of a conflict for an agreed base and silently choose the other side. If stage 1 below contains that message instead of JSON, inspect the actual ancestors with `git merge-base --all HEAD MERGE_HEAD` and `git show COMMIT:plan.md.doct.json`.
+
+Finish any [interrupted acceptance](agent-review.md#interrupted-acceptance) before merging. A direct `doct merge` checks for a recovery file beside a sidecar named as `OURS`, but Git's temporary files don't identify the original document.
 
 Independent threads, replies and suggestions survive by ID. The driver respects branch order and uses creation time then ID to order independent additions. It compares status, assignee, explicit anchor and suggestion decision separately against the base. For example, one branch can reattach while the other resolves. Moving a thread does not move a proposal. Incompatible assignments, different decisions on one proposal, deletion or rewriting of history, mismatched document IDs and invalid data fail without modifying the inputs.
 

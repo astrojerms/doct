@@ -36,6 +36,8 @@ func TestSharingGitMerge(t *testing.T) {
 	git("config", "--local", "user.name", "Reviewer")
 	git("config", "--local", "user.email", "reviewer@example.invalid")
 	git("config", "--local", "merge.doct.driver", `"$DOCT_BINARY" merge %O %A %B`)
+	git("config", "--local", "merge.doct-base.driver", `"$DOCT_BINARY" merge %O %A %B || { echo 'Conflicting review ancestors' >%A; exit 1; }`)
+	git("config", "--local", "merge.doct.recursive", "doct-base")
 	d.writeFixture(t, ".gitattributes", "*.doct.json merge=doct\n")
 	sidecar := filepath.Base(path) + ".doct.json"
 	base := d.json(t, "comment", path, "--quote", "one", "--body", "How many?", "--json")
@@ -82,12 +84,17 @@ func TestSharingGitMerge(t *testing.T) {
 	d.ok(t, "assign", path, id, "--to", "Jo")
 	ours := d.contents(t, sidecar)
 	git("commit", "-am", "Assign Jo")
-	out, err := runGit("merge", "--no-edit", "handoff")
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("expected a Git merge conflict, got %v\n%s", err, out)
+	mergeConflict := func(branch string) string {
+		t.Helper()
+		out, err := runGit("merge", "--no-edit", branch)
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("expected a Git merge conflict with %s, got %v\n%s", branch, err, out)
+		}
+		return out
 	}
-	contains(t, out, "merge conflict", "assignee")
+	git("branch", "jo")
+	contains(t, mergeConflict("handoff"), "merge conflict", "assignee")
 	for stage, want := range map[string]string{":1:": ancestor, ":2:": ours, ":3:": theirs} {
 		if git("show", stage+sidecar) != want {
 			t.Errorf("lost original sidecar at index stage %s", stage)
@@ -95,5 +102,25 @@ func TestSharingGitMerge(t *testing.T) {
 	}
 	if d.contents(t, sidecar) != ours || d.contents(t, path) != d.source {
 		t.Fatal("conflict modified the local discussion or document")
+	}
+
+	// Criss-cross: each branch merges the other's original assignment, keeps
+	// its own and adds a reply. Neither resolution is a common ancestor.
+	d.ok(t, "reply", path, id, "--body", "Jo can take this.")
+	ours = d.contents(t, sidecar)
+	git("commit", "-am", "Keep Jo")
+	git("checkout", "handoff")
+	contains(t, mergeConflict("jo"), "merge conflict", "assignee")
+	d.ok(t, "reply", path, id, "--body", "Sam has time.")
+	theirs = d.contents(t, sidecar)
+	git("commit", "-am", "Keep Sam")
+	git("checkout", "main")
+	bases := git("merge-base", "--all", "main", "handoff")
+	contains(t, bases, git("rev-parse", "jo"), git("rev-parse", "handoff^1"))
+	mergeConflict("handoff")
+	contains(t, git("show", ":1:"+sidecar), "Conflicting review ancestors")
+	if git("show", ":2:"+sidecar) != ours || git("show", ":3:"+sidecar) != theirs ||
+		d.contents(t, sidecar) != ours || d.contents(t, path) != d.source {
+		t.Fatal("criss-cross merge lost a resolution or changed the working copy")
 	}
 }

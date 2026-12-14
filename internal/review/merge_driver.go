@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -17,7 +18,11 @@ func Merge(base, ours, theirs string) error {
 		return err
 	}
 	defer lock.Close()
-	if path, ok := strings.CutSuffix(ours, sidecarSuffix); ok {
+	// A case alias of a sidecar can replace the real file. Keep the document
+	// path verbatim and fold only the two extensions when checking its journal.
+	stem := strings.TrimSuffix(ours, filepath.Ext(ours))
+	path := strings.TrimSuffix(stem, filepath.Ext(stem))
+	if strings.EqualFold(ours[len(path):], sidecarSuffix) {
 		if _, err := os.Lstat(path + intentSuffix); err == nil {
 			return interrupted(path)
 		} else if !errors.Is(err, os.ErrNotExist) {

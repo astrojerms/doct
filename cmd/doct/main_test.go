@@ -52,6 +52,24 @@ func TestReadOutput(t *testing.T) {
 	}
 }
 
+func TestReadJSONWithCorruptReview(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("a.md", []byte("source\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("a.md.doct.json", []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"read", "--json", "a.md"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil || got["markdown"] != "source\r\n" || got["revision"] == "" {
+		t.Fatalf("expected an independent Markdown snapshot, got %q (%v)", out.Bytes(), err)
+	}
+}
+
 func TestJSONRejectsLossyPath(t *testing.T) {
 	var out bytes.Buffer
 	err := run([]string{"read", "--json", "bad\xff.md"}, &out)

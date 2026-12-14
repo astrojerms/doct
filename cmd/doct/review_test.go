@@ -17,6 +17,7 @@ func TestReviewHelp(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, text := range []string{
+		"serve PATH [--addr 127.0.0.1:7331]", "session URL",
 		"read [--json] PATH", "init PATH", "highlight PATH", "comment PATH", "threads PATH",
 		"thread PATH ID", "reply PATH ID", "resolve PATH ID", "reopen PATH ID", "reattach PATH ID",
 		"--quote", "--start", "--body", "--author", "--revision", "--open", "--resolved",

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/session"
 )
 
 func main() {
@@ -21,9 +23,12 @@ func main() {
 	}
 }
 
-// File system errors can include literal paths supplied by the caller.
 func diagnostic(err error) string {
-	text := err.Error()
+	return printable(err.Error())
+}
+
+// Errors and session responses can include untrusted terminal controls.
+func printable(text string) string {
 	for _, r := range text {
 		if !unicode.IsPrint(r) {
 			return strconv.Quote(text)
@@ -32,9 +37,10 @@ func diagnostic(err error) string {
 	return text
 }
 
-const help = `Read and review local Markdown.
+const help = `Read and review Markdown locally or in a live session.
 
 Usage:
+  doct serve PATH [--addr 127.0.0.1:7331]
   doct read [--json] PATH
   doct init PATH
   doct highlight PATH --quote TEXT [--start N] [--author NAME]
@@ -45,6 +51,10 @@ Usage:
   doct resolve PATH ID
   doct reopen PATH ID
   doct reattach PATH ID --quote TEXT [--start N]
+
+Serve a local file on loopback and open the printed URL in a browser.
+Use --addr 127.0.0.1:0 for a free port. Stop the server with Ctrl-C.
+For read and all review commands, PATH can also be the session URL.
 
 All review commands accept --json. Add --revision REV to any write to
 require the Markdown revision from doct read --json PATH.
@@ -66,8 +76,11 @@ func run(args []string, stdout io.Writer) error {
 		_, err := io.WriteString(stdout, help)
 		return err
 	}
-	if args[0] == "read" {
+	switch args[0] {
+	case "read":
 		return read(args[1:], stdout)
+	case "serve":
+		return serve(args[1:], stdout)
 	}
 	cmd := command{name: args[0]}
 	if err := cmd.parse(args[1:]); err != nil {
@@ -91,21 +104,37 @@ func read(args []string, stdout io.Writer) error {
 		return fmt.Errorf("cannot represent path %q in JSON: not valid UTF-8", args[0])
 	}
 
-	doc, err := document.Read(args[0])
-	if err != nil {
-		return err
-	}
-	if !asJSON {
-		_, err := stdout.Write(doc.Markdown)
-		return err
+	path := args[0]
+	var revision, markdown string
+	if session.Remote(path) {
+		view, err := session.Read(context.Background(), path)
+		if err != nil {
+			return err
+		}
+		if !asJSON {
+			_, err := io.WriteString(stdout, view.Markdown)
+			return err
+		}
+		revision, markdown = view.Revision, view.Markdown
+	} else {
+		// Reading local Markdown must work even if its review is corrupt.
+		doc, err := document.Read(path)
+		if err != nil {
+			return err
+		}
+		if !asJSON {
+			_, err := stdout.Write(doc.Markdown)
+			return err
+		}
+		revision, markdown = doc.Revision(), string(doc.Markdown)
 	}
 	return json.NewEncoder(stdout).Encode(struct {
 		Path     string `json:"path"`
 		Revision string `json:"revision"`
 		Markdown string `json:"markdown"`
 	}{
-		Path:     doc.Path,
-		Revision: doc.Revision(),
-		Markdown: string(doc.Markdown),
+		Path:     path,
+		Revision: revision,
+		Markdown: markdown,
 	})
 }

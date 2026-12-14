@@ -83,9 +83,14 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 
 ### Requirement: Share revision-guarded operations
 
-`POST /api/threads` SHALL accept each local review mutation as JSON `op`, requiring `revision`, applicable `id`, `quote`, `body` and explicit `author` for highlights, comments and replies. Byte `start` follows local selection rules. It SHALL use local validation and serialized storage, returning `document_id`, `revision` and the affected `thread` if any. Request errors SHALL include a JSON `error` string, with HTTP 409 for stale revisions.
+`POST /api/threads` SHALL accept each local review mutation as JSON `op`, requiring `revision`, applicable `id`, `quote`, `body` and explicit `author` for highlights, comments and replies. Byte `start` follows local selection rules. It SHALL use local validation and serialized storage, returning `document_id`, `revision` and the affected `thread` if any. Request errors SHALL include a JSON `error` string, with HTTP 409 for stale revisions or mismatched nonempty `instance` values.
 
-`GET /api/document` SHALL include an opaque `instance` identifier unique to each server start. The browser SHALL include it in writes. Other clients MAY omit it. A nonempty `instance` that does not match the server SHALL cause HTTP 409 without a write.
+#### Scenario: Guard writes against a server restart
+
+- **WHEN** a client fetches `GET /api/document`
+- **THEN** the snapshot includes an opaque `instance` identifier unique to each server start
+- **AND** the browser includes that identifier in every write, while other clients may omit it
+- **AND** a nonempty `instance` that differs from the server's is rejected without a write
 
 #### Scenario: Reject stale intent
 

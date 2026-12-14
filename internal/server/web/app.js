@@ -710,6 +710,8 @@ function render({markdown, html, ...snapshot}) {
   // and no sidecar. Even a matching review needs confirmation after restart.
   const switched = replaced || (!initial && snapshot.instance !== view.instance);
   const changed = snapshot.revision !== view?.revision;
+  const focused = document.activeElement;
+  const articleFocus = (changed || renamed) && article.contains(focused);
   if (initial) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
   if (renamed) {
     $('#filename').textContent = snapshot.path;
@@ -749,7 +751,6 @@ function render({markdown, html, ...snapshot}) {
     if (selected || moving) notify('Document changed. Please select the passage again.');
     if (selected || switched) clearSelection();
   }
-  const focused = document.activeElement;
   const replacement = !switched && room.marginFocus(focused);
   const focusTop = replacement && visibleMarginTop(focused);
   if (changed || renamed) renderDocument(markdown, html);
@@ -782,8 +783,6 @@ function render({markdown, html, ...snapshot}) {
       notify('The discussion changed. Review it before trying again.');
     }
   }
-  // A new review may reuse IDs. Never restore a dismissed dialog to its cards.
-  if (dismissed && document.activeElement === document.body) $('#commands').focus();
   if (replacement) {
     const target = replacement();
     if (target?.getClientRects().length) {
@@ -792,11 +791,18 @@ function render({markdown, html, ...snapshot}) {
         const shift = target.getBoundingClientRect().top - focusTop;
         if (shift) (compact.matches ? window : $('#threads')).scrollBy(0, shift);
       }
-    } else $('#search').focus();
+    }
   }
   if (initial && location.hash) {
     reader.select(active(), false, true);
     focusThread('card');
+  }
+  // Restore only lost focus. A heading or source match cannot be identified
+  // on a new revision, and a different review may even reuse the card IDs.
+  const current = document.activeElement;
+  if ((dismissed || (!initial && focused !== document.body)) &&
+      (current === document.body || current.disabled || current.closest('[hidden]'))) {
+    $(dismissed ? '#commands' : articleFocus ? '#outline' : '#search').focus();
   }
 }
 

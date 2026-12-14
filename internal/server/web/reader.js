@@ -94,7 +94,7 @@ function visits(shared, notify, changed) {
 export function createReader({shared, room, navigate, active, cardFor, project, mark, passage, notify, onFilter}) {
   const read = visits(shared, notify, filter);
   const threads = new Set();
-  let view, text, pattern, pinned, link, headings;
+  let view, text, pattern, revealed, reading, headings;
   let sources = [], discussions = [];
   let current = -1, limit = pageSize;
   const count = () => headings ? headings.length : sources.length + discussions.length;
@@ -136,7 +136,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
         (!assignee.value || thread.assignee === assignee.value) && (!author.value || thread.author === author.value ||
           messages.some(m => !m.deleted && m.author === author.value));
       let matched = false;
-      if (eligible && (!unread.checked || fresh || pinned === id)) {
+      if (eligible && (!unread.checked || fresh || reading === id)) {
         if (re) {
           for (const [position, m] of messages.entries()) {
             if (m.deleted) continue;
@@ -156,9 +156,9 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       }
       const included = matched && (!unread.checked || fresh);
       if (included) threads.add(thread);
-      // Leave an explicitly visited unread item on screen for reading. It
-      // no longer counts as a result and cannot consume the next unread step.
-      card.hidden = !included && !(pinned === id && (matched || link));
+      // Neither a direct link nor a just-read result adds a filter match.
+      // Only the direct link can override filters other than unread.
+      card.hidden = !included && revealed !== id && !(reading === id && matched);
     }
     const {thread, id} = active();
     const note = $('#filter-note');
@@ -176,15 +176,18 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
   }
 
   function filtersChanged() {
-    pinned = null;
+    revealed = reading = null;
     limit = pageSize;
     filter();
   }
 
   function select({thread}, acknowledge, viaLink = false) {
     clearMatch();
-    link = !!thread && (viaLink ? cardFor(thread.id).hidden : link && pinned === thread.id);
-    pinned = link || unread.checked ? thread?.id : null;
+    // History can move between a message and its already revealed card.
+    // Check membership before acknowledging the visit, not DOM visibility.
+    if (viaLink) revealed = thread && !threads.has(thread) ? thread.id : null;
+    else if (revealed !== thread?.id) revealed = null;
+    reading = unread.checked ? thread?.id : null;
     if (thread && acknowledge) read.visit(thread);
     filter();
   }
@@ -408,7 +411,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       read.clear();
       $('#find-count').textContent = $('#filter-note').textContent = '';
       $('#filter-note').hidden = true;
-      view = text = pattern = pinned = headings = null;
+      view = text = pattern = revealed = reading = headings = null;
       threads.clear();
       sources = discussions = [];
     }

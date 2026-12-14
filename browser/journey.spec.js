@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { existsSync, readFileSync, writeFileSync } = require('node:fs');
 const { test, painted } = require('./open');
-const { button, card, message, change, confirm } = require('./discussion');
+const { button, card, message, change, confirm, copyLink } = require('./discussion');
 
 test('post at the second occurrence, edit a formatted reply and revisit by link', { tag: '@journey' }, async ({ page, session }) => {
   const { open, cli, file } = session;
@@ -75,6 +75,55 @@ test('post at the second occurrence, edit a formatted reply and revisit by link'
   expect(dialogs).toEqual([]);
 });
 
+test('follow a filtered message through Back and Forward without adding it to results', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'First and second.');
+  const [first, second] = ['First', 'second'].map(quote =>
+    cli('comment', file, '--quote', quote, '--body', 'A question').thread);
+  cli('resolve', file, first.id);
+  const url = await start();
+  await page.goto(url);
+  const resolved = card(page, first.id);
+  const entry = message(resolved, first.messages[0].id);
+  const open = card(page, second.id);
+  const link = await copyLink(page, entry);
+  await button(page, 'Settings').click();
+  await page.getByLabel('Show resolved threads').uncheck();
+  await page.keyboard.press('Escape');
+  await expect(resolved).toBeHidden();
+  await page.goto('about:blank');
+  await page.goto(link);
+  await expect(entry).toBeFocused();
+  await expect(resolved.locator('.unread')).toBeVisible();
+  await expect(page.locator('#total')).toHaveText('1');
+
+  await resolved.getByRole('link').click();
+  await expect(resolved).toBeFocused();
+  await expect(resolved.locator('.unread')).toBeHidden();
+  await page.goBack();
+  await expect(entry).toBeFocused();
+  await expect(entry).toHaveAttribute('aria-current', 'true');
+  cli('reply', url, second.id, '--body', 'Peer response');
+  await expect(open).toContainText('Peer response');
+  await expect(entry).toBeFocused();
+  await page.goForward();
+  await expect(resolved).toBeFocused();
+  await expect(entry).not.toHaveAttribute('aria-current', 'true');
+  await expect(page.locator('#total')).toHaveText('1');
+  await page.keyboard.press('j');
+  await expect(open).toBeFocused();
+  await expect(resolved).toBeHidden();
+  await page.goBack();
+  await expect(resolved).toBeFocused();
+  await page.goBack();
+  await expect(entry).toBeFocused();
+  await page.goForward();
+  await expect(resolved).toBeFocused();
+  await page.goForward();
+  await expect(open).toBeFocused();
+  await expect(resolved).toBeHidden();
+});
+
 test('use only the keyboard to find repeated bytes, hidden syntax and headings', { tag: '@journey' }, async ({ page, session }) => {
   const source = `## Plan\n\né Target\n\n${'More context.\n\n'.repeat(24)}## Plan\n\n*Target*\n\n[read](hidden-destination)`;
   const url = await session.open(source);
@@ -138,6 +187,46 @@ test('use only the keyboard to find repeated bytes, hidden syntax and headings',
   expect(new URL(page.url()).origin).toBe(url);
   expect(existsSync(`${session.file}.doct.json`)).toBe(false);
   expect(readFileSync(session.file, 'utf8')).toBe(source);
+});
+
+test('recover lost reading focus on a new revision without disturbing typing', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const source = '## Plan\n\nFirst\n\n## Plan\n\n[read](hidden-destination)\n\n';
+  writeFileSync(file, source);
+  const { thread } = cli('comment', file, '--quote', 'First', '--body', 'A question');
+  await page.goto(await start());
+  const article = page.locator('#document');
+  const keys = page.keyboard;
+  await expect(article).toContainText('First');
+  await keys.press('o');
+  await keys.press('ArrowDown');
+  await keys.press('Enter');
+  await expect(article.getByRole('heading').nth(1)).toBeFocused();
+  writeFileSync(file, source + 'Another paragraph.');
+  await expect(article).toContainText('Another paragraph.');
+  await expect(button(page, 'Outline')).toBeFocused();
+  await expect(button(page, 'Outline')).toBeInViewport();
+
+  await keys.press('/');
+  await keys.type('hidden-destination');
+  await keys.press('Enter');
+  await expect(page.locator('#source-match')).toBeFocused();
+  writeFileSync(file, source + 'Changed again.');
+  await expect(article).toContainText('Changed again.');
+  await expect(button(page, 'Search')).toBeFocused();
+  await keys.press('/');
+  await page.locator('#query').fill('');
+  await keys.press('Escape');
+  await page.getByLabel('Author', { exact: true }).fill('Jo');
+  await button(card(page, thread.id), 'Reply').press('Enter');
+  const editor = page.getByRole('textbox', { name: 'Reply' });
+  await expect(editor).toBeFocused();
+  await keys.type('Still ');
+  writeFileSync(file, source + 'Last change.');
+  await expect(article).toContainText('Last change.');
+  await expect(editor).toBeFocused();
+  await keys.type('typing');
+  await expect(editor).toHaveValue('Still typing');
 });
 
 test('return from Commands after a live refresh without overriding a chosen destination', { tag: '@journey' }, async ({ page, session }) => {

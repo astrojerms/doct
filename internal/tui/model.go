@@ -4,6 +4,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -37,8 +38,35 @@ func Run(target, author string, out io.Writer) error {
 		if m.fatal != nil || m.editor == nil {
 			return m.fatal
 		}
-		m.runEditor(out)
+		if err := m.runEditorInTerminal(file); err != nil {
+			return err
+		}
 	}
+}
+
+func (m *model) runEditorInTerminal(out *os.File) error {
+	// Ctrl+C in cooked mode goes to the whole foreground process group.
+	// Let the editor handle it without terminating the review as well.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+
+	// A crashed editor can leave the terminal raw. Don't let the next
+	// program adopt that as its baseline. Windows has separate console modes.
+	input, err := term.GetState(os.Stdin.Fd())
+	if err != nil {
+		return fmt.Errorf("save terminal input before editing: %w", err)
+	}
+	output, err := term.GetState(out.Fd())
+	if err != nil {
+		return fmt.Errorf("save terminal output before editing: %w", err)
+	}
+
+	m.runEditor(out)
+	if err := errors.Join(term.Restore(os.Stdin.Fd(), input), term.Restore(out.Fd(), output)); err != nil {
+		return fmt.Errorf("restore terminal after editing: %w", err)
+	}
+	return nil
 }
 
 func (m *model) runEditor(out io.Writer) {
@@ -46,12 +74,6 @@ func (m *model) runEditor(out io.Writer) {
 	// Keep the review, not the old program's pending reads or callbacks.
 	// Init will subscribe again and request a fresh snapshot even on failure.
 	m.programState = programState{syncing: true}
-
-	// Ctrl+C in cooked mode goes to the whole foreground process group.
-	// Let the editor handle it without terminating the review as well.
-	interrupts := make(chan os.Signal, 1)
-	signal.Notify(interrupts, os.Interrupt)
-	defer signal.Stop(interrupts)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, os.Stderr
 	m.notice = "Editor closed"
 	if err := cmd.Run(); err != nil {

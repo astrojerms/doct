@@ -39,14 +39,31 @@ func (a Access) editor() string {
 	return a.Name
 }
 
+// Projection shares the document digest across one read of a review. IDs
+// are opaque and can be much larger than all the messages combined.
+type Projection struct {
+	file     *File
+	document string
+	access   Access
+}
+
+func (f *File) Project(a Access) Projection {
+	return Projection{file: f, document: stateDigest(f.DocumentID), access: a}
+}
+
+// Bind child guards and proofs to both IDs, not to the mutable thread state.
+func (p Projection) messageScope(t *Thread) string {
+	return stateDigest([2]string{p.document, t.ID})
+}
+
 // Key is already scoped to the authenticated server authority and credential.
 // Bind it to this particular account and immutable contribution, not the body.
-func (f *File) ownership(t *Thread, m *Message, a Access) string {
+func ownership(scope string, m *Message, a Access) string {
 	if len(a.Key) == 0 || a.Role != "commenter" && a.Role != "editor" || a.Name != m.Author {
 		return ""
 	}
 	mac := hmac.New(sha256.New, a.Key)
-	_ = json.NewEncoder(mac).Encode([5]string{"doct-message-v2", f.DocumentID, t.ID, m.ID, a.Name})
+	_ = json.NewEncoder(mac).Encode([4]string{"doct-message-owner-v2", scope, m.ID, a.Name})
 	return "sha256:" + hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -56,13 +73,13 @@ func (f *File) Stamp(t *Thread, a Access) {
 		return
 	}
 	m := &t.Messages[len(t.Messages)-1]
-	if proof := f.ownership(t, m, a); proof != "" {
+	if proof := ownership(f.Project(a).messageScope(t), m, a); proof != "" {
 		f.ensureHistory(m.ID).Owner = proof
 	}
 }
 
-func (f *File) owns(t *Thread, m *Message, h history, a Access) bool {
-	return h.Owner != "" && hmac.Equal([]byte(h.Owner), []byte(f.ownership(t, m, a)))
+func owns(scope string, m *Message, h history, a Access) bool {
+	return h.Owner != "" && hmac.Equal([]byte(h.Owner), []byte(ownership(scope, m, a)))
 }
 
 // Control describes a projected target, not a transferable permission.
@@ -74,43 +91,54 @@ type Control struct {
 	Purge  bool   `json:"purge,omitempty"`
 }
 
-func (f *File) threadGuard(t *Thread, h history) string {
+func (p Projection) threadGuard(t *Thread, h history) string {
 	// The thread action ID commits to the saved discussion while hidden.
 	// Include child heads even if an intervening undo restored identical text.
 	sum := sha256.New()
 	enc := json.NewEncoder(sum)
-	_ = enc.Encode([2]string{f.DocumentID, h.last().ID})
+	_ = enc.Encode([2]string{p.document, h.last().ID})
 	_ = enc.Encode(t)
 	if h.Saved != nil {
 		t = h.Saved
 	}
 	for _, m := range t.Messages {
-		child := f.history(m.ID)
+		child := p.file.history(m.ID)
 		_ = enc.Encode([2]string{child.last().ID, child.Owner})
 	}
 	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
 }
 
-func (f *File) messageGuard(t *Thread, m *Message, h history) string {
-	return stateDigest([6]string{f.DocumentID, t.ID, f.history(t.ID).last().ID, msgDigest(*m), h.last().ID, h.Owner})
+func messageGuard(scope, threadHead string, m *Message, h history) string {
+	return stateDigest([5]string{scope, threadHead, msgDigest(*m), h.last().ID, h.Owner})
+}
+
+// Controls projects a single thread. For multiple threads share a Projection.
+func (f *File) Controls(t *Thread, a Access) []Control {
+	return f.Project(a).Controls(t)
 }
 
 // Controls returns thread first, then each message in discussion order.
-func (f *File) Controls(t *Thread, a Access) []Control {
+func (p Projection) Controls(t *Thread) []Control {
 	if t.Hidden() {
 		return nil
 	}
-	h := f.history(t.ID)
+	a := p.access
+	h := p.file.history(t.ID)
+	last := h.last()
 	out := make([]Control, len(t.Messages)+1)
-	out[0] = Control{ID: t.ID, Guard: f.threadGuard(t, h), Manage: a.moderates()}
-	if last := h.last(); a.moderates() && last.Op == "unhighlight" {
+	out[0] = Control{ID: t.ID, Guard: p.threadGuard(t, h), Manage: a.moderates()}
+	if a.moderates() && last.Op == "unhighlight" {
 		out[0].Undo = last.ID
 	}
+	if len(t.Messages) == 0 {
+		return out
+	}
+	scope := p.messageScope(t)
 	for i := range t.Messages {
 		m := &t.Messages[i]
-		h := f.history(m.ID)
-		allowed := a.moderates() || f.owns(t, m, h, a)
-		c := Control{ID: m.ID, Guard: f.messageGuard(t, m, h), Manage: allowed && !m.Deleted, Purge: a.Role == "" && h.hasPrior()}
+		h := p.file.history(m.ID)
+		allowed := a.moderates() || owns(scope, m, h, a)
+		c := Control{ID: m.ID, Guard: messageGuard(scope, last.ID, m, h), Manage: allowed && !m.Deleted, Purge: a.Role == "" && h.hasPrior()}
 		if s := h.last(); s.Prior != nil && allowed && (a.moderates() || s.Own) {
 			c.Undo = s.ID
 		}
@@ -121,6 +149,11 @@ func (f *File) Controls(t *Thread, a Access) []Control {
 
 // Trash lists only recoverable threads, never their quotes or children.
 func (f *File) Trash(a Access) []Control {
+	return f.Project(a).Trash()
+}
+
+func (p Projection) Trash() []Control {
+	f, a := p.file, p.access
 	out := []Control{}
 	if !a.moderates() {
 		return out
@@ -132,7 +165,7 @@ func (f *File) Trash(a Access) []Control {
 		}
 		h := f.history(t.ID)
 		if h.Saved != nil {
-			out = append(out, Control{ID: t.ID, Guard: f.threadGuard(t, h), Undo: h.last().ID, Purge: a.Role == ""})
+			out = append(out, Control{ID: t.ID, Guard: p.threadGuard(t, h), Undo: h.last().ID, Purge: a.Role == ""})
 		}
 	}
 	return out
@@ -173,7 +206,7 @@ func (f *File) Manage(op, id, guard, undo, body string, a Access) (*Thread, erro
 			if !a.moderates() {
 				return nil, ErrDenied
 			}
-			if guard != f.threadGuard(t, f.history(id)) {
+			if guard != f.Project(a).threadGuard(t, f.history(id)) {
 				return nil, ErrStale
 			}
 			if err := f.manageThread(t, op, undo); err != nil {
@@ -190,11 +223,12 @@ func (f *File) Manage(op, id, guard, undo, body string, a Access) (*Thread, erro
 				continue
 			}
 			h := f.history(id)
-			own := f.owns(t, m, h, a)
+			scope := f.Project(a).messageScope(t)
+			own := owns(scope, m, h, a)
 			if !a.moderates() && (!own || op == "undo" && h.last().Prior != nil && !h.last().Own) {
 				return nil, ErrDenied
 			}
-			if guard != f.messageGuard(t, m, h) {
+			if guard != messageGuard(scope, f.history(t.ID).last().ID, m, h) {
 				return nil, ErrStale
 			}
 			if err := f.manageMessage(m, op, undo, body, a, own); err != nil {

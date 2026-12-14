@@ -119,12 +119,16 @@ func (s step) actionID(root, previous string) string {
 }
 
 func (f *File) record(h *history, s step) {
+	h.record(stateDigest(f.DocumentID), s)
+}
+
+func (h *history) record(document string, s step) {
 	if s.Op != "archive" {
 		var nonce [16]byte
 		rand.Read(nonce[:])
 		s.Nonce = hex.EncodeToString(nonce[:])
 	}
-	root := stateDigest([2]string{stateDigest(f.DocumentID), h.Target})
+	root := stateDigest([2]string{document, h.Target})
 	s.ID = s.actionID(root, h.last().ID)
 	h.Steps = append(h.Steps, s)
 }
@@ -148,6 +152,10 @@ func (h *history) stripPriors() {
 // redact acts on one message, a recoverable deleted thread, or an undoable
 // mark in a sharing copy. It never stores a second copy of removed content.
 func (f *File) redact(h *history, op string) {
+	f.redactTarget(stateDigest(f.DocumentID), h, op)
+}
+
+func (f *File) redactTarget(document string, h *history, op string) {
 	s := step{Op: op, Before: h.last().After, After: h.last().After}
 	if t := h.Saved; t != nil {
 		h.Retired = retiredRecords(*t)
@@ -163,7 +171,7 @@ func (f *File) redact(h *history, op string) {
 	} else {
 		h.stripPriors()
 	}
-	f.record(h, s)
+	h.record(document, s)
 }
 
 func (f *File) dropEmptyHistory() {
@@ -180,6 +188,10 @@ func (f *File) SharingCopy() File {
 		out.Threads[i].Messages = slices.Clone(t.Messages)
 		out.Threads[i].Suggestions = slices.Clone(t.Suggestions)
 	}
+	if len(f.History) == 0 {
+		return out
+	}
+	document := stateDigest(f.DocumentID)
 	out.History = slices.Clone(f.History)
 	for i := range out.History {
 		h := &out.History[i]
@@ -189,12 +201,12 @@ func (f *File) SharingCopy() File {
 		if i, ok := out.historyIndex(t.ID); ok {
 			h := &out.History[i]
 			if h.Saved != nil || h.last().Op == "unhighlight" {
-				out.redact(h, "archive")
+				out.redactTarget(document, h, "archive")
 			}
 		}
 		for _, m := range t.Messages {
 			if i, ok := out.historyIndex(m.ID); ok && out.History[i].hasPrior() {
-				out.redact(&out.History[i], "archive")
+				out.redactTarget(document, &out.History[i], "archive")
 			}
 		}
 	}

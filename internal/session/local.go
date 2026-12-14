@@ -75,11 +75,11 @@ type Result struct {
 
 // ProjectThread presents a visible discussion with the caller's controls.
 // Placement is independent of whether the reviewer suppressed the mark.
-func ProjectThread(file *review.File, t *review.Thread, source []byte, revision string, access review.Access) Thread {
+func ProjectThread(p review.Projection, t *review.Thread, source []byte, revision string) Thread {
 	return Thread{
 		Thread:   *t,
 		Location: t.Anchor.Locate(source, revision),
-		Controls: file.Controls(t, access),
+		Controls: p.Controls(t),
 	}
 }
 
@@ -123,13 +123,14 @@ func readLocalSnapshot(path string) (localSnapshot, error) {
 
 func (s *localSnapshot) view(filter ThreadFilter, access review.Access) View {
 	doc, file := s.doc, &s.file
+	p := file.Project(access)
 	v := View{
 		Path:       filepath.Base(doc.Path),
 		Revision:   s.revision,
 		DocumentID: file.DocumentID,
 		Markdown:   string(doc.Markdown),
 		Threads:    []Thread{},
-		Trash:      file.Trash(access),
+		Trash:      p.Trash(),
 	}
 	if filter == (ThreadFilter{}) {
 		v.Threads = make([]Thread, 0, len(file.Threads))
@@ -138,7 +139,7 @@ func (s *localSnapshot) view(filter ThreadFilter, access review.Access) View {
 		t := &file.Threads[i]
 		// On a changed revision each placement can scan all of Markdown.
 		if !t.Hidden() && filter.matches(t) {
-			v.Threads = append(v.Threads, ProjectThread(file, t, doc.Markdown, v.Revision, access))
+			v.Threads = append(v.Threads, ProjectThread(p, t, doc.Markdown, v.Revision))
 		}
 	}
 	return v
@@ -213,7 +214,7 @@ func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
 	}
 	r.DocumentID = updated.DocumentID
 	if changed != nil {
-		t := ProjectThread(updated, changed, doc.Markdown, r.Revision, access)
+		t := ProjectThread(updated.Project(access), changed, doc.Markdown, r.Revision)
 		r.Thread = &t
 	}
 	return r, nil

@@ -30,8 +30,9 @@ func inbox(path, name string, access review.Access) (ReviewResult, error) {
 	matches := review.Inbox(file.Threads, name)
 	revision := doc.Revision()
 	threads := make([]session.Thread, len(matches))
+	p := file.Project(access)
 	for i := range matches {
-		threads[i] = session.ProjectThread(&file, &matches[i], doc.Markdown, revision, access)
+		threads[i] = session.ProjectThread(p, &matches[i], doc.Markdown, revision)
 	}
 	return ReviewResult{Path: path, Revision: revision, DocumentID: file.DocumentID, Threads: threads}, nil
 }
@@ -98,6 +99,6 @@ func update(path string, q Request) (any, error) {
 	if suggestion != nil {
 		return SuggestionResult{Suggestion: *suggestion, Diff: suggestion.Diff()}, nil
 	}
-	thread := session.ProjectThread(updated, assigned, doc.Markdown, revision, q.Access)
+	thread := session.ProjectThread(updated.Project(q.Access), assigned, doc.Markdown, revision)
 	return detail(path, session.Result{Revision: revision, DocumentID: updated.DocumentID, Thread: &thread}), nil
 }

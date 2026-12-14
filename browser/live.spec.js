@@ -253,6 +253,38 @@ test('load thread links, post and receive updates in seven tabs without closing 
   expect(cli('thread', file, thread.id).thread.messages.map(m => m.body)).toEqual(['Why this design?', 'One per worker.']);
 });
 
+test('keep a comment draft for manual retry when the server rejects its origin', async ({ page, session }) => {
+  const { open, cli, file } = session;
+  await open('Use a **queue**.');
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  const draft = page.getByRole('textbox', { name: 'Comment' });
+  await draft.fill('Which one?');
+
+  // Send the first write to doct with an opaque origin; let a manual retry through unchanged.
+  let posts = 0;
+  await page.route('**/api/threads', async route => {
+    if (++posts > 1) return route.continue();
+    const response = await route.fetch({ headers: { ...route.request().headers(), origin: 'null' } });
+    await route.fulfill({ response });
+  });
+  const denied = page.waitForResponse('**/api/threads');
+  const post = button(page, 'Post comment');
+  await post.click();
+  expect((await denied).status()).toBe(403);
+  await expect(page.getByRole('alert')).toContainText(/not saved.*origin.*doct serve.*browser/i);
+  await expect(draft).toHaveValue('Which one?');
+  await expect(draft).toBeEditable();
+  await expect(post).toBeEnabled();
+  expect(posts).toBe(1);
+  expect(existsSync(`${file}.doct.json`)).toBe(false);
+
+  await post.click();
+  await expect(page.locator('#cards')).toContainText('Which one?');
+  expect(posts).toBe(2);
+  expect(cli('threads', file).threads).toMatchObject([{ original_quote: 'queue', messages: [{ body: 'Which one?' }] }]);
+});
+
 test('retry reads without reposting when a comment response is lost', async ({ page, session }) => {
   const { open, cli, file } = session;
   await open('Use a **queue**.');

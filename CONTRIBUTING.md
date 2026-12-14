@@ -35,22 +35,24 @@ go test ./internal/... ./cmd/...
 go test -count=1 ./e2e/...
 ```
 
-The end-to-end CI job also runs the browser scenarios in headless Chromium.
+The end-to-end CI job also runs the browser scenarios in headless Chromium
+and repeats open and protected comment scenarios in Firefox.
 The HTTPS scenarios generate temporary loopback certificates with `openssl`
 (OpenSSL 1.1.1+ with `req -addext`). With Node.js 22.20+ and npm, install the
-pinned Playwright runner and its matching browser, then run the tests:
+pinned Playwright runner and its matching browsers, then run the tests:
 
 ```sh
 cd browser
 npm ci --ignore-scripts
-npx --no-install playwright install --only-shell chromium
+npx --no-install playwright install --only-shell chromium firefox
 npm test
+npm test -- --browser=firefox -g @origin
 ```
 
 On Linux hosts missing system libraries, add `--with-deps` to the install
 command (requires administrator access). The tests build `doct`, serve temporary
 documents on loopback and stop their own servers. No running session is needed.
-Run `npm test` again from `browser/` to retest without reinstalling.
+Rerun either `npm test` command from `browser/` without reinstalling.
 
 Push a topic branch and open a PR against `main`. Include what you ran and any
 remaining uncertainty. Get independent review and passing CI on the latest

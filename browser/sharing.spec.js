@@ -25,8 +25,11 @@ const test = base.extend({
     }
   }, { scope: 'worker' }],
 
-  // Trust only this worker's ephemeral public key, not arbitrary invalid certificates.
-  launchOptions: [async ({ tools }, use) => {
+  // Chromium can pin the worker's ephemeral public key. Firefox has no
+  // equivalent flag; allow the self-signed loopback server in its test context.
+  ignoreHTTPSErrors: async ({ browserName }, use) => use(browserName === 'firefox'),
+  launchOptions: [async ({ tools, browserName }, use) => {
+    if (browserName !== 'chromium') return use({});
     const { publicKey } = new X509Certificate(readFileSync(tools.cert));
     const pin = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
     await use({ args: [`--ignore-certificate-errors-spki-list=${pin}`] });
@@ -271,23 +274,39 @@ test('revoke from a new tab while the document is missing and clear the previous
   await expect(page.locator('#message')).toHaveValue('');
 });
 
-test('attribute comments to the signed-in user and erase another tab’s draft on logout', async ({ page, context, session }) => {
-  const { file, start, cli } = session;
-  writeFileSync(file, '<p>Use a <strong>queue</strong>.</p>');
-  const commenter = user('Sam', 'commenter');
-  const url = await start([commenter]);
-  await page.goto(url);
-  await signIn(page, commenter);
-  await expect(page.locator('#permissions')).toBeVisible();
+// Keep the word inside a text run: browsers can place double-click
+// selection endpoints on different sides of the surrounding markup.
+const proposal = '<p>Use a <strong>shared queue today</strong>.</p>';
+
+async function postComment(page, { cli, file }) {
   await page.locator('#document strong').dblclick();
   await button(page, 'Comment').click();
   await page.getByRole('textbox', { name: 'Comment' }).fill('Which one?');
   await button(page, 'Post comment').click();
   await expect(page.locator('#cards')).toContainText('Which one?');
+  const { threads } = cli('threads', file);
+  expect(threads).toMatchObject([{ author: 'Sam', original_quote: 'queue', messages: [{ author: 'Sam', body: 'Which one?' }] }]);
+  return threads[0];
+}
+
+test('save a comment in an open loopback review', { tag: '@origin' }, async ({ page, session }) => {
+  writeFileSync(session.file, proposal);
+  await page.goto(await session.start());
+  await page.getByLabel('Author').fill('Sam');
+  await postComment(page, session);
+});
+
+test('attribute comments to the signed-in user and erase another tab’s draft on logout', { tag: '@origin' }, async ({ page, context, session }) => {
+  const { file, start, cli } = session;
+  writeFileSync(file, proposal);
+  const commenter = user('Sam', 'commenter');
+  const url = await start([commenter]);
+  await page.goto(url);
+  await signIn(page, commenter);
+  await expect(page.locator('#permissions')).toBeVisible();
+  const thread = await postComment(page, session);
   await expect(button(page, 'Resolve')).toBeHidden();
   await expect(button(page, 'Reattach')).toBeHidden();
-  const [thread] = cli('threads', file).threads;
-  expect(thread).toMatchObject({ author: 'Sam', original_quote: 'queue', messages: [{ author: 'Sam', body: 'Which one?' }] });
 
   const other = await context.newPage();
   await other.goto(url);

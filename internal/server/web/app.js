@@ -383,6 +383,8 @@ async function request(path, signal, data) {
   if (path === '/api/logout') options.keepalive = true;
   if (data) {
     options.method = 'POST';
+    // Firefox can send Origin: null on POST under the page's no-referrer policy.
+    options.referrerPolicy = 'same-origin';
     options.headers = {'Content-Type': 'application/json'};
     options.body = JSON.stringify(data);
   }
@@ -501,7 +503,13 @@ async function save(action) {
     if (signal?.aborted) return;
     if (shared && error.status === 401) return signInRequired('Your session ended. Sign in again to continue.');
     if (shared && (error.status === 409 || error.status === 403)) setConnection('Reconnecting');
-    notify(`${error.message} Check the review before trying again.`);
+    if (error.status === 403 &&
+        (error.message === 'untrusted host or origin' || error.message === 'expected same-origin request')) {
+      notify('Change not saved. The server could not verify the request origin. Copy any draft before leaving this page. ' +
+        'Check the URL printed by doct serve or try another browser.');
+    } else {
+      notify(`${error.message} Check the review before trying again.`);
+    }
   } finally {
     if (!signal?.aborted) {
       saving = false;

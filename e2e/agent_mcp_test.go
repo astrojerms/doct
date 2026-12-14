@@ -19,6 +19,7 @@ type rpcReply struct {
 	}
 	Result struct {
 		ProtocolVersion string
+		ServerInfo      struct{ Name, Version string }
 		Capabilities    struct{ Tools map[string]any }
 		Tools           []struct{ Name string }
 		IsError         bool
@@ -60,6 +61,9 @@ func (d draft) mcp(t *testing.T, identity, role string) *mcpClient {
 	})
 	if init.Error != nil || init.Result.ProtocolVersion != version || init.Result.Capabilities.Tools == nil {
 		t.Fatalf("failed MCP handshake: %+v", init)
+	}
+	if server := init.Result.ServerInfo; server.Name != "doct" || server.Version != binaryVersion {
+		t.Fatalf("MCP serverInfo: got %+v, want doct %q", server, binaryVersion)
 	}
 	if err := in.Encode(params{"jsonrpc": "2.0", "method": "notifications/initialized"}); err != nil {
 		t.Fatal(err)

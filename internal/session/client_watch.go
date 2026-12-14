@@ -51,7 +51,7 @@ func watch(ctx context.Context, target string, changed, disconnected func(), loc
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	base, err := sessionURL(target)
+	s, err := remoteFor(target)
 	if err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func watch(ctx context.Context, target string, changed, disconnected func(), loc
 		changed()
 	}
 	for {
-		if err := watchStream(ctx, base+"/api/events", notify); err != nil {
+		if err := s.watchStream(ctx, notify); err != nil {
 			return err
 		}
 		if !retrying && disconnected != nil && ctx.Err() == nil {
@@ -78,17 +78,12 @@ func watch(ctx context.Context, target string, changed, disconnected func(), loc
 
 // A nil return requests a reconnect. The server starts every stream with a
 // data message, closing the gap between the previous read and subscription.
-func watchStream(ctx context.Context, endpoint string, changed func()) error {
+func (s remoteSession) watchStream(ctx context.Context, changed func()) error {
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
 	timer := time.AfterFunc(requestTimeout, cancel)
 	defer timer.Stop()
-	req, err := http.NewRequestWithContext(stream, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "text/event-stream")
-	resp, err := client.Do(req)
+	resp, err := s.send(stream, http.MethodGet, "/api/events", "text/event-stream", nil)
 	if err != nil {
 		var dns *net.DNSError
 		var addr *net.AddrError
@@ -108,7 +103,7 @@ func watchStream(ctx context.Context, endpoint string, changed func()) error {
 	case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return nil
 	default:
-		return responseError(resp)
+		return s.responseError(resp)
 	}
 	typ, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || typ != "text/event-stream" {

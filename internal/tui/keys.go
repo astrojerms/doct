@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/session"
@@ -102,6 +103,14 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
+func (m *model) readOnly() bool {
+	return m.view.Actor != nil && m.view.Actor.Role == "reader"
+}
+
+func (m *model) canResolve() bool {
+	return m.view.Actor == nil || m.view.Actor.Role == "editor"
+}
+
 func (m *model) command(key string) tea.Cmd {
 	if key == "q" {
 		return m.quit()
@@ -118,6 +127,17 @@ func (m *model) command(key string) tea.Cmd {
 		return nil
 	}
 	m.notice, m.noticeHint = "", ""
+	switch key {
+	case "v", "c", "H", "r", "x":
+		if m.readOnly() {
+			m.notice = "Read-only · reader access"
+			return nil
+		}
+		if key == "x" && !m.canResolve() {
+			m.notice = "Only editors can resolve or reopen threads"
+			return nil
+		}
+	}
 	switch key {
 	case "esc":
 		m.mark, m.threads = nil, false
@@ -173,7 +193,10 @@ func (m *model) command(key string) tea.Cmd {
 			m.cycle(1)
 		case "r":
 			if t.Status != "open" {
-				m.notice = "Thread resolved; x to reopen"
+				m.notice = "Thread resolved"
+				if m.canResolve() {
+					m.notice += "; x to reopen"
+				}
 				break
 			}
 			a := m.action("reply")
@@ -270,5 +293,12 @@ func editorCommand(editor, target string, line int) (*exec.Cmd, error) {
 		}
 		target = dir + string(filepath.Separator) + target
 	}
-	return exec.Command(args[0], append(args[1:], fmt.Sprintf("+%d", line), target)...), nil
+	cmd := exec.Command(args[0], append(args[1:], fmt.Sprintf("+%d", line), target)...)
+	if os.Getenv("DOCT_TOKEN") != "" {
+		cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return strings.EqualFold(key, "DOCT_TOKEN")
+		})
+	}
+	return cmd, nil
 }

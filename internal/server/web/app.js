@@ -23,11 +23,11 @@ const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 let source, runs;
 
-function renderDocument(snapshot) {
-  source = encoder.encode(snapshot.markdown);
+function renderDocument(markdown, html) {
+  source = encoder.encode(markdown);
   // The server emits a safe, inert Markdown fragment. Discussion fields are
   // never HTML and are assigned with textContent throughout.
-  article.innerHTML = snapshot.html || '';
+  article.innerHTML = html || '';
   runs = Array.from(article.querySelectorAll('span[data-start]'), span => {
     const node = span.firstChild;
     const start = Number(span.dataset.start);
@@ -305,7 +305,7 @@ article.onclick = event => {
   }
 };
 
-function render(snapshot) {
+function render({markdown, html, ...snapshot}) {
   const initial = !view;
   const renamed = snapshot.path !== view?.path;
   // A first write assigns the review its ID. Replacing an existing ID,
@@ -329,7 +329,7 @@ function render(snapshot) {
     if (selected || moving) notify('Document changed. Please select the passage again.');
     if (selected || switched) clearSelection();
   }
-  if (changed) renderDocument(snapshot);
+  if (changed) renderDocument(markdown, html);
   view = snapshot;
   updateComposer();
   const count = view.threads.length;
@@ -345,9 +345,8 @@ function render(snapshot) {
 
 async function request(path, options) {
   const response = await fetch(path, options);
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error);
-  return data;
+  if (!response.ok) throw new Error((await response.json()).error);
+  return response;
 }
 
 function setConnection(status, detail = '') {
@@ -361,37 +360,51 @@ function setConnection(status, detail = '') {
 
 // Serialize snapshots and coalesce invalidations during a fetch. Never
 // replay a POST: a lost response does not imply a failed write.
-let refreshing, pending, follow;
+let updates, displayed, follow;
 async function refresh() {
-  pending = true;
-  if (refreshing) return;
-  refreshing = true;
+  const current = updates;
+  if (!current) return;
+  clearTimeout(current.poll);
+  current.pending = true;
+  if (current.refreshing) return;
+  current.refreshing = true;
+  const {signal, events} = current;
+  const connected = () => !signal.aborted && (!events || events.readyState === EventSource.OPEN);
   let delay = 500;
-  while (pending) {
-    pending = false;
+  while (current.pending && connected()) {
+    current.pending = false;
     let snapshot;
     try {
-      snapshot = await request('/api/document');
+      const response = await request('/api/document', {signal});
+      const text = await response.text();
+      if (!connected()) break;
+      // Both polling and stream resyncs can return the same snapshot.
+      // Leave the margin, scroll positions and draft controls untouched.
+      if (text !== displayed) {
+        snapshot = JSON.parse(text);
+        displayed = text;
+      }
     } catch (error) {
-      // A healthy stream may have no more changes to announce. Retry the
-      // missed read; a disconnected stream will send a new initial event.
-      if (events.readyState === EventSource.OPEN) {
+      // Retry missed reads even without another edit. A disconnected
+      // stream will send a new initial event on reconnect.
+      if (connected()) {
         setConnection('Retrying', error.message);
         await new Promise(resolve => setTimeout(resolve, delay));
         delay = Math.min(delay * 2, 10000);
-        pending = true;
+        current.pending = true;
       }
       continue;
     }
     delay = 500;
-    render(snapshot);
-    if (!synced && !pending && events.readyState === EventSource.OPEN) setConnection('Live');
+    if (snapshot) render(snapshot);
+    if (!synced && !current.pending) setConnection('Live');
     if (follow && cardFor(follow)) {
       navigate(follow, 'card');
       follow = null;
     }
   }
-  refreshing = false;
+  current.refreshing = false;
+  if (!events && !signal.aborted) current.poll = setTimeout(refresh, 1500);
 }
 
 async function save(action) {
@@ -408,9 +421,10 @@ async function save(action) {
   const posting = action.op === 'comment' || action.op === 'reply';
   if (posting) message.readOnly = $('#post').disabled = $('#cancel').disabled = true;
   try {
-    const result = await request('/api/threads', {
+    const response = await request('/api/threads', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(action)
     });
+    const result = await response.json();
     if (posting) closeComposer();
     if (originalSelection && originalSelection === selected) clearSelection();
     if (action.instance === view.instance) follow = result.thread.id;
@@ -427,6 +441,47 @@ async function save(action) {
 }
 
 if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');
-const events = new EventSource('/api/events');
-events.onmessage = refresh;
-events.onerror = () => setConnection('Reconnecting');
+
+// HTTP/1.1 browsers commonly share six connections across tabs. Reserve
+// room for page loads, snapshots and writes by limiting long-lived streams.
+window.onpageshow = async () => {
+  const controller = new AbortController();
+  const {signal} = controller;
+  window.onpagehide = () => {
+    controller.abort();
+    clearTimeout(updates?.poll);
+    updates = null;
+    setConnection('Reconnecting');
+  };
+
+  try {
+    for (let slot = 0; navigator.locks && slot < 4; slot++) {
+      const held = await navigator.locks.request(`doct:events:${slot}`, {ifAvailable: true}, lock => {
+        if (!lock || signal.aborted) return;
+        const events = new EventSource('/api/events');
+        updates = {events, signal};
+        events.onmessage = refresh;
+        // Keep the lock through native reconnects. Release it when leaving
+        // (including back/forward caching) or if the stream fails permanently.
+        return new Promise(release => {
+          signal.addEventListener('abort', () => {
+            events.close();
+            release(true);
+          });
+          events.onerror = () => {
+            setConnection('Reconnecting');
+            if (events.readyState === EventSource.CLOSED) release(true);
+          };
+        });
+      });
+      if (held || signal.aborted) break;
+    }
+  } catch (error) {
+    // Storage policy can deny Web Locks even where the API is present.
+    if (error.name !== 'SecurityError') throw error;
+  }
+  if (!signal.aborted) {
+    updates = {signal};
+    refresh();
+  }
+};

@@ -181,6 +181,43 @@ test('refresh on CLI writes, editor saves and SSE reconnect without losing a rep
   expect(remote).toEqual([]);
 });
 
+test('load thread links, post and receive updates in seven tabs without closing any', async ({ page, context, session }) => {
+  const { file, start, cli } = session;
+  writeFileSync(file, 'Use a queue or a worker.');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Why this design?');
+  cli('reattach', file, thread.id, '--quote', 'worker');
+  const url = await start();
+  const link = `${url}/#thread-${thread.id}`;
+  await page.goto(link);
+  await button(card(page, thread.id), 'Reply').click();
+  const draft = page.getByRole('textbox', { name: 'Reply' });
+  await draft.fill('Still thinking');
+
+  // These pages share Chromium's HTTP/1.1 connection pool. With a permanent
+  // stream per tab, even the sixth page cannot fetch its initial snapshot.
+  const tabs = [page];
+  while (tabs.length < 7) {
+    const tab = await context.newPage();
+    await tab.goto(link);
+    await expect(card(tab, thread.id)).toHaveAttribute('aria-current', 'true');
+    tabs.push(tab);
+  }
+  const writer = tabs.at(-1);
+  const note = card(writer, thread.id);
+  await note.locator('summary').click();
+  // Wait for an unchanged read to finish and the next poll to start.
+  await writer.waitForResponse(res => res.url() === `${url}/api/document`);
+  await writer.waitForRequest(req => req.url() === `${url}/api/document`);
+  await expect(note.locator('details blockquote')).toBeVisible();
+
+  await button(note, 'Reply').click();
+  await writer.getByRole('textbox', { name: 'Reply' }).fill('One per worker.');
+  await button(writer, 'Post reply').click();
+  await Promise.all(tabs.map(tab => expect(card(tab, thread.id)).toContainText('One per worker.')));
+  await expect(draft).toHaveValue('Still thinking');
+  expect(cli('thread', file, thread.id).thread.messages.map(m => m.body)).toEqual(['Why this design?', 'One per worker.']);
+});
+
 test('retry reads without reposting when a comment response is lost', async ({ page, session }) => {
   const { open, cli, file } = session;
   await open('Use a **queue**.');

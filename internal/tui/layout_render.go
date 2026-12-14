@@ -3,6 +3,7 @@ package tui
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/markdown"
 	"golang.org/x/net/html"
@@ -134,16 +135,26 @@ func (p *pageLayout) text(text string) {
 }
 
 func (p *pageLayout) prefix() {
-	if p.quotes > 0 {
-		p.line.WriteString(strings.Repeat("│ ", p.quotes))
+	if p.quotes == 0 && len(p.lists) == 0 {
+		return
 	}
+	// Lazy continuations can inherit arbitrarily deep nesting without any
+	// source markers. Bound all generated indentation together, reserving
+	// room for a wide first character. Keep the current item label first.
+	budget := min(12, max(0, p.width-2))
 	depth := len(p.lists)
 	if p.bullet != "" {
 		depth--
+		if n := utf8.RuneCountInString(p.bullet); n <= budget {
+			budget -= n
+		} else {
+			p.bullet = ""
+		}
 	}
-	if depth > 0 {
-		p.line.WriteString(strings.Repeat("  ", depth))
-	}
+	quotes := min(p.quotes, budget/2)
+	indent := min(depth, budget/2-quotes)
+	p.line.WriteString(strings.Repeat("│ ", quotes))
+	p.line.WriteString(strings.Repeat("  ", indent))
 	p.line.WriteString(p.bullet)
 	p.bullet = ""
 	if p.line.Len() != 0 {
@@ -163,7 +174,7 @@ func (p *pageLayout) flush() {
 	if p.line.Len() == 0 && !p.pre {
 		return
 	}
-	p.rows = p.rows.addLine(p.width, p.line.String(), p.runs)
+	p.rows = p.rows.addLine(p.width, p.line.String(), p.runs, -1)
 	p.runs = p.runs[:0]
 	p.line.Reset()
 }

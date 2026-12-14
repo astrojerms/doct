@@ -17,7 +17,37 @@ type Cell struct {
 }
 
 // Rows are wrapped for display. A column indexes cells, not terminal columns.
-type Rows [][]Cell
+type Rows []Row
+
+type Row struct {
+	Cells   []Cell
+	origin  int // raw byte offset, even on empty rows; -1 in rendered mode
+	through int // end of the last mapped cell up to and including this row
+}
+
+// EditorOffset finds a source position for the editor, not a selection
+// endpoint. A raw line has an origin even when none of it is selectable.
+func (rows Rows) EditorOffset(row, col int) (int, bool) {
+	if row < 0 || row >= len(rows) {
+		return 0, false
+	}
+	r := rows[row]
+	if col < 0 || col >= max(1, len(r.Cells)) {
+		return 0, false
+	}
+	if len(r.Cells) > 0 && r.Cells[col].Start >= 0 {
+		return r.Cells[col].Start, true
+	}
+	if r.origin >= 0 {
+		return r.origin, true
+	}
+	for _, ch := range r.Cells {
+		if ch.Start >= 0 {
+			return ch.Start, true
+		}
+	}
+	return 0, false
+}
 
 // Range includes both cursor stops. Slice the displayed revision at the
 // returned offsets to retain intervening markup, whitespace and line endings.
@@ -25,10 +55,10 @@ func (rows Rows) Range(r1, c1, r2, c2 int) (start, end int, err error) {
 	if r1 > r2 || r1 == r2 && c1 > c2 {
 		r1, c1, r2, c2 = r2, c2, r1, c1
 	}
-	if r1 < 0 || r2 >= len(rows) || c1 < 0 || c1 >= len(rows[r1]) || c2 < 0 || c2 >= len(rows[r2]) {
+	if r1 < 0 || r2 >= len(rows) || c1 < 0 || c1 >= len(rows[r1].Cells) || c2 < 0 || c2 >= len(rows[r2].Cells) {
 		return 0, 0, errors.New("select text at both ends of the passage")
 	}
-	first, last := rows[r1][c1], rows[r2][c2]
+	first, last := rows[r1].Cells[c1], rows[r2].Cells[c2]
 	if first.Start < 0 || last.Start < 0 {
 		return 0, 0, errors.New("selection endpoint has no exact Markdown position")
 	}
@@ -58,14 +88,17 @@ func Layout(source string, width int, raw bool) Rows {
 		start := 0
 		for line := range strings.Lines(source) {
 			text := strings.TrimSuffix(strings.TrimSuffix(line, "\r\n"), "\n")
-			rows = rows.addLine(width, text, []layoutRun{{source: start, style: "plain"}})
+			rows = rows.addLine(width, text, []layoutRun{{source: start, style: "plain"}}, start)
 			start += len(line)
+		}
+		if len(rows) == 0 {
+			return Rows{{origin: 0}}
 		}
 	} else {
 		rows = renderedRows(source, width)
 	}
 	if len(rows) == 0 {
-		return Rows{nil}
+		return Rows{{origin: -1}}
 	}
 	return rows
 }
@@ -77,8 +110,11 @@ type layoutRun struct {
 	style      string
 }
 
-func (rows Rows) addLine(width int, text string, runs []layoutRun) Rows {
-	row := make([]Cell, 0, min(width, len(text)))
+func (rows Rows) addLine(width int, text string, runs []layoutRun, origin int) Rows {
+	row := Row{Cells: make([]Cell, 0, min(width, len(text))), origin: origin}
+	if len(rows) > 0 {
+		row.through = rows[len(rows)-1].through
+	}
 	column, state := 0, -1
 	for at := 0; at < len(text); {
 		for len(runs) > 1 && runs[1].at <= at {
@@ -99,7 +135,10 @@ func (rows Rows) addLine(width int, text string, runs []layoutRun) Rows {
 		}
 		if column == width || column+cell.Width > width {
 			rows = append(rows, row)
-			row = make([]Cell, 0, min(width, len(text)-at))
+			row.Cells = make([]Cell, 0, min(width, len(text)-at))
+			if origin >= 0 {
+				row.origin = origin + at
+			}
 			column = 0
 		}
 		if cluster == "\t" {
@@ -107,7 +146,10 @@ func (rows Rows) addLine(width int, text string, runs []layoutRun) Rows {
 			cell.Width = min(4-column%4, width-column)
 			cell.Text = "    "[:cell.Width]
 		}
-		row = append(row, cell)
+		row.Cells = append(row.Cells, cell)
+		if cell.Start >= 0 {
+			row.through = cell.End
+		}
 		column += cell.Width
 		at = end
 	}

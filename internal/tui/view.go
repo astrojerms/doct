@@ -70,6 +70,9 @@ func (m *model) wrapDiscussion() {
 		add("Select with v, then c or H.")
 	} else {
 		add(t.Status + " · " + t.Location.State)
+		if t.Location.State == "attached" && m.highlights.targets[m.active].row < 0 {
+			add("No exact highlight in this view")
+		}
 		add("#" + t.ID)
 		add("by " + Safe(t.Author))
 		add("“" + t.Anchor.Quote + "”")
@@ -122,7 +125,7 @@ func (m *model) footer() (string, string) {
 	}
 	if d := m.draft; d != nil {
 		if m.notice == "" {
-			status = "Enter send · Backspace edit · Esc cancel"
+			status = "Enter send · Esc cancel · ↑↓ scroll · Tab panes · Home/End first/last"
 		}
 		label := "Comment: "
 		if d.Op == "reply" {
@@ -173,6 +176,7 @@ func (m *model) helpLines() []string {
 		"Tab                 switch panes; j/k or g/G scroll the discussion",
 		"r / x               reply / resolve or reopen thread",
 		"Enter / Backspace   send / delete last character",
+		"While composing     ↑/↓ or Home/End scroll discussion; Tab switches panes",
 		"Esc                 cancel; keep stale text for next c or r",
 		"e                   open local $EDITOR at passage",
 		"? / q / Ctrl+C      help / quit / quit from any mode",
@@ -261,7 +265,7 @@ func (m *model) documentLine(i int) string {
 	used := 0
 	style := ""
 	if row < len(m.rows) {
-		for c, ch := range m.rows[row] {
+		for c, ch := range m.rows[row].Cells {
 			next := m.style(point{row, c}, ch)
 			if next != style {
 				if style != "" {
@@ -303,13 +307,14 @@ func (m *model) style(p point, ch Cell) string {
 			return selectionStyle
 		}
 	}
-	if ch.Start >= 0 && len(m.highlights) > 0 {
+	spans := m.highlights.merged
+	if ch.Start >= 0 && len(spans) > 0 {
 		l := m.current().Location
-		if l.State == "attached" && ch.Start < *l.End && ch.End > *l.Start {
+		if m.highlights.targets[m.active].row >= 0 && ch.Start >= *l.Start && ch.End <= *l.End {
 			return activeStyle
 		}
-		i := sort.Search(len(m.highlights), func(i int) bool { return m.highlights[i].end > ch.Start })
-		if i < len(m.highlights) && m.highlights[i].start < ch.End {
+		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > ch.Start })
+		if i < len(spans) && spans[i].start <= ch.Start && spans[i].end >= ch.End {
 			return highlightStyle
 		}
 	}

@@ -6,9 +6,9 @@ import (
 	"unicode"
 )
 
-func layoutText(row []Cell) string {
+func layoutText(row Row) string {
 	var line strings.Builder
-	for _, cell := range row {
+	for _, cell := range row.Cells {
 		line.WriteString(cell.Text)
 	}
 	return line.String()
@@ -32,7 +32,7 @@ func TestLayoutWrappedCoordinates(t *testing.T) {
 			{2, 1, 22, 23, 3}, {3, 0, 23, 24, 1}, {4, 1, 28, 29, 2}, {5, 0, 29, 30, 1},
 		} {
 			start, end, err := rows.Range(tc.r, tc.c, tc.r, tc.c)
-			if err != nil || start != tc.start || end != tc.end || rows[tc.r][tc.c].Width != tc.width {
+			if err != nil || start != tc.start || end != tc.end || rows[tc.r].Cells[tc.c].Width != tc.width {
 				t.Errorf("raw=%t: want %+v, got row %v, err %v", raw, tc, rows[tc.r], err)
 			}
 		}
@@ -46,7 +46,7 @@ func TestLayoutWrappedCoordinates(t *testing.T) {
 func TestLayoutHiddenMarkup(t *testing.T) {
 	const source = "é go *go*\r\n[go](u) \\! Z"
 	rows := Layout(source, 60, false)
-	if len(rows) != 2 || layoutText(rows[0]) != "é go go" || layoutText(rows[1]) != "go ! Z" || rows[0][5].Style != "em" || rows[1][0].Style != "link" {
+	if len(rows) != 2 || layoutText(rows[0]) != "é go go" || layoutText(rows[1]) != "go ! Z" || rows[0].Cells[5].Style != "em" || rows[1].Cells[0].Style != "link" {
 		t.Fatalf("unexpected rendering: %v", rows)
 	}
 	for _, tc := range []struct {
@@ -84,7 +84,7 @@ func TestLayoutStylesAndDecorations(t *testing.T) {
 			t.Errorf("row %d: got %q, want %q", i, got, line)
 		}
 	}
-	if rows[0][0].Style != "heading" || rows[0][5].Style != "strong" || rows[1][5].Style != "code" || rows[7][0].Style != "code" {
+	if rows[0].Cells[0].Style != "heading" || rows[0].Cells[5].Style != "strong" || rows[1].Cells[5].Style != "code" || rows[7].Cells[0].Style != "code" {
 		t.Errorf("missing styles: %v", rows)
 	}
 	for _, point := range [][2]int{{1, 0}, {1, 2}, {4, 2}, {6, 0}, {-1, 0}, {0, -1}, {8, 0}, {7, 1}} {
@@ -101,7 +101,7 @@ func TestLayoutStylesAndDecorations(t *testing.T) {
 func TestLayoutTransformedGrapheme(t *testing.T) {
 	for _, source := range []string{"e&#x301;z", "*e*\u0301z"} {
 		rows := Layout(source, 1, false)
-		if len(rows) != 2 || len(rows[0]) != 1 || rows[0][0].Text != "e\u0301" {
+		if len(rows) != 2 || len(rows[0].Cells) != 1 || rows[0].Cells[0].Text != "e\u0301" {
 			t.Fatalf("%q: grapheme split across runs: %v", source, rows)
 		}
 		if _, _, err := rows.Range(0, 0, 1, 0); err == nil {
@@ -138,11 +138,11 @@ func TestLayoutTerminalSafety(t *testing.T) {
 
 func TestLayoutNarrowViewport(t *testing.T) {
 	for _, raw := range []bool{false, true} {
-		if rows := Layout("", 0, raw); len(rows) != 1 || len(rows[0]) != 0 {
+		if rows := Layout("", 0, raw); len(rows) != 1 || len(rows[0].Cells) != 0 {
 			t.Errorf("raw=%t: empty document rows %v", raw, rows)
 		}
 		rows := Layout("界\tz", 1, raw)
-		if len(rows) != 3 || rows[0][0].Width != 1 || rows[1][0].Width != 1 || rows[2][0].Start != 4 {
+		if len(rows) != 3 || rows[0].Cells[0].Width != 1 || rows[1].Cells[0].Width != 1 || rows[2].Cells[0].Start != 4 {
 			t.Fatalf("raw=%t: narrow rows %v", raw, rows)
 		}
 		if _, _, err := rows.Range(0, 0, 0, 0); err == nil {

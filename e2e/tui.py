@@ -67,7 +67,7 @@ def terminal(*args, columns=140):
         def take_tty():
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-        def see(keys, *markers, split_at=None):
+        def see(keys, *markers, split_at=None, check_cooked=False):
             if keys:
                 keys = keys if isinstance(keys, bytes) else keys.encode()
                 if split_at:
@@ -82,6 +82,8 @@ def terminal(*args, columns=140):
                     keys = keys[split_at:]
                 os.write(master, keys)
             receive(master, *markers)
+            if check_cooked:
+                assert termios.tcgetattr(slave) == cooked, "editor inherited changed terminal settings"
 
         with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
                     preexec_fn=take_tty) as child:
@@ -214,17 +216,31 @@ test -t 1
 test "$#" = 2
 echo "editing $1 $2"
 read -r line
+if [ "$line" = crash ]; then
+    stty raw -echo
+    echo "leaving terminal raw"
+    exit 7
+fi
 if [ "$line" = abort ]; then exit 7; fi
 printf '%s\\n' "$line" > "$2"
 """)
     program.chmod(0o700)
+    path = DOC.resolve()
+    # Quit directly after a failed editor leaves the PTY raw. terminal()
+    # compares the shell's full settings before launch and after quit.
+    with terminal(DOC) as (see, _):
+        see("", "Edit here.")
+        see("Ge", f"editing +3 {path}")
+        see("crash\r", "leaving terminal raw", "Editor failed:")
+
     with terminal(DOC) as (see, pid):
         see("", "Edit here.")
         counts = [descriptors(pid)]
-        path = DOC.resolve()
+        see("Ge", f"editing +3 {path}")
+        see("crash\r", "leaving terminal raw", "Editor failed:")
         for revision, line in enumerate((3, 1, 1, 1), 1):
             editing = f"editing +{line} {path}"
-            see("Ge", editing)
+            see("Ge", editing, check_cooked=True)
             see("abort\r", "Editor failed:")
             counts.append(descriptors(pid))
 

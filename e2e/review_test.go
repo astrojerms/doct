@@ -20,6 +20,8 @@ type response struct {
 	DocumentID     string `json:"document_id"`
 	Thread         thread
 	Threads        []thread
+	Trash          []control
+	Link, Instance string
 }
 
 type thread struct {
@@ -30,12 +32,22 @@ type thread struct {
 		State      string
 		Start, End *int
 	}
-	Messages []message
+	Messages      []message
+	Controls      []control
+	Unhighlighted bool
+}
+
+type control struct {
+	ID, Guard, Undo string
+	Manage, Purge   bool
 }
 
 type message struct {
 	ID, Author, Body string
 	CreatedAt        time.Time `json:"created_at"`
+	EditedAt         time.Time `json:"edited_at"`
+	EditedBy         string    `json:"edited_by"`
+	Deleted          bool
 }
 
 func (d draft) json(t *testing.T, args ...string) response {

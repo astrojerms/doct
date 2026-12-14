@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/astrojerms/doct/internal/review"
 )
 
 const requestTimeout = 15 * time.Second
@@ -34,7 +36,7 @@ func ReadThreads(ctx context.Context, target string, filter ThreadFilter) (View,
 		return View{}, err
 	}
 	if !Remote(target) {
-		return localView(target, filter)
+		return LocalThreadsAs(target, filter, review.Access{})
 	}
 	s, err := remoteFor(target)
 	if err != nil {
@@ -72,6 +74,12 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 	if !Remote(target) {
 		return LocalApply(target, a)
 	}
+	if a.Op == "purge" {
+		return Result{}, ErrDenied
+	}
+	if err := a.checkManagement(); err != nil {
+		return Result{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
 	s, err := remoteFor(target)
 	if err != nil {
 		return Result{}, err
@@ -79,7 +87,8 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 	if s.token != "" {
 		a.Author = "" // Only the server can attribute an authenticated action.
 	}
-	if a.Revision == "" || s.token != "" && a.Instance == "" {
+	needInstance := a.Instance == "" && (s.token != "" || a.Managed())
+	if a.Revision == "" || needInstance {
 		// Skip decoding rendered HTML and discussions just to obtain guards.
 		var guard struct {
 			Revision string `json:"revision"`
@@ -98,7 +107,7 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 		if a.Revision == "" {
 			a.Revision = guard.Revision
 		}
-		if s.token != "" && a.Instance == "" {
+		if needInstance {
 			if guard.Instance == "" {
 				return Result{}, errors.New("missing session instance")
 			}
@@ -109,7 +118,8 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 	if err := s.requestJSON(ctx, "/api/threads", &a, &result); err != nil {
 		return Result{}, err
 	}
-	if result.Revision == "" || result.DocumentID == "" || (result.Thread == nil) != (a.Op == "init") {
+	noThread := a.Op == "init" || a.Op == "delete-thread"
+	if result.Revision == "" || result.DocumentID == "" || (result.Thread == nil) != noThread {
 		return Result{}, errors.New("incomplete session result")
 	}
 	if result.Thread != nil {
@@ -145,6 +155,10 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, action *Act
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden && action != nil && action.Managed() {
+		// A moderation denial does not revoke access to the document.
+		return ErrDenied
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return s.responseError(resp)
 	}

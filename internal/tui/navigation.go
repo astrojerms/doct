@@ -49,6 +49,10 @@ func (m *model) resize(w, h int) {
 	}
 	m.threadTop = min(m.threadTop, m.lastThreadPage())
 	m.helpTop = 0
+	if m.panel != nil {
+		m.panel.top = 0
+		m.drawPanel()
+	}
 }
 
 type point struct{ row, col int }
@@ -190,6 +194,9 @@ func (m *model) cycle(delta int) {
 	m.active = (m.active + delta + n) % n
 	m.threadTop = 0
 	m.wrapDiscussion()
+	if m.current().Unhighlighted {
+		m.notice = "Thread highlight removed"
+	}
 	l := m.current().Location
 	if l.State != "attached" {
 		m.notice = "Thread is " + l.State
@@ -197,6 +204,9 @@ func (m *model) cycle(delta int) {
 	}
 	p := m.highlights.targets[m.active]
 	if p.row < 0 {
+		if m.current().Unhighlighted {
+			return
+		}
 		m.notice = "No exact highlight in this view"
 		if !m.raw {
 			m.notice += "; t for raw source"
@@ -258,7 +268,9 @@ func (m *model) project() {
 			continue
 		}
 		h.targets[i] = first
-		spans = append(spans, span{*l.Start, *l.End})
+		if !m.view.Threads[i].Unhighlighted {
+			spans = append(spans, span{*l.Start, *l.End})
+		}
 	}
 	slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a.start, b.start) })
 	merged := spans[:0]

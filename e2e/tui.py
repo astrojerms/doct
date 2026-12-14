@@ -510,6 +510,17 @@ def discussion():
             before = REVIEW.read_bytes()
             see("D", "Decide pending suggestion")
             assert REVIEW.read_bytes() == before
+            # Restoring the thread consumed its undo; it cannot expose an older one.
+            see("u", "No authorized undo", "doct reattach")
+            assert REVIEW.read_bytes() == before
+
+        cli("reattach", target, tid, "--quote", "this passage")
+        with terminal(target) as (see, _):
+            see("", "Opening question", tid)
+            see("U", "Remove highlight", tid)
+            see("y", "Saved unhighlight", "highlight removed")
+            unmarked = cli("thread", DOC, tid)["thread"]
+            assert unmarked["unhighlighted"] and unmarked["suggestions"] == [proposal]
             see("u", "Undo highlight removal", tid)
             see("y", "Saved undo")
         marked = cli("thread", DOC, tid)["thread"]

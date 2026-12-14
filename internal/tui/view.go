@@ -73,7 +73,9 @@ func (m *model) wrapDiscussion() {
 		}
 	} else {
 		add(t.Status + " · " + t.Location.State)
-		if t.Location.State == "attached" && m.highlights.targets[m.active].row < 0 {
+		if t.Unhighlighted {
+			add("Thread highlight removed")
+		} else if t.Location.State == "attached" && m.highlights.targets[m.active].row < 0 {
 			add("No exact highlight in this view")
 		}
 		add("#" + t.ID)
@@ -82,8 +84,15 @@ func (m *model) wrapDiscussion() {
 		if t.OriginalQuote != t.Anchor.Quote {
 			add("Original: “" + t.OriginalQuote + "”")
 		}
-		for _, msg := range t.Messages {
-			add(Safe(msg.Author) + ": " + msg.Body)
+		for i := range t.Messages {
+			msg := &t.Messages[i]
+			if d := m.draft; d != nil && d.Op == "edit" && msg.ID == d.ID {
+				m.threadTop = len(m.discussion)
+			}
+			add(Safe(msg.Author) + ": " + messageText(msg))
+			if msg.EditedAt != nil {
+				add(editMarker(msg))
+			}
 		}
 	}
 	m.threadTop = min(m.threadTop, m.lastThreadPage())
@@ -107,7 +116,7 @@ func (m *model) banner() string {
 	}
 	label := "doct · " + state + " · " + mode
 	if actor := m.view.Actor; actor != nil {
-		label += " · as " + Safe(actor.Name) + " (" + actor.Role + ") · " + Safe(m.view.Path)
+		label += " · as " + Safe(actor.Name) + " (" + Safe(actor.Role) + ") · " + Safe(m.view.Path)
 	} else if !m.remote || m.view.Revision != "" {
 		label += " · " + Safe(m.view.Path) + " · as " + Safe(m.author)
 	}
@@ -115,18 +124,21 @@ func (m *model) banner() string {
 }
 
 func (m *model) footer() (string, string) {
+	if m.panel != nil {
+		return m.panelFooter()
+	}
 	if m.help {
 		return "j/k scroll · Esc close help", "? help · q quit"
 	}
 	status := m.notice
-	hint := "? help · q quit · v select · [ ] threads · r reply · x status · Tab focus"
+	hint := "? help · q quit · v select · [ ] threads · m messages · r reply · x status"
 	if m.readOnly() {
-		hint = "Read-only · ? help · q quit · [ ] threads · Tab focus"
+		hint = "Read-only · ? help · q quit · [ ] threads · m messages · Tab focus"
 	} else if !m.canResolve() {
-		hint = "? help · q quit · v select · [ ] threads · r reply · Tab focus"
+		hint = "? help · q quit · v select · [ ] threads · m messages · r reply · Tab focus"
 	}
 	if m.threads {
-		hint = "? help · Tab document · j/k scroll · [ ] switch"
+		hint = "? help · Tab document · j/k scroll · [ ] switch · m messages"
 		if !m.readOnly() {
 			hint += " · r reply"
 		}
@@ -150,9 +162,23 @@ func (m *model) footer() (string, string) {
 		if m.notice == "" {
 			status = "Enter send · Esc cancel · ↑↓ scroll · Tab panes · Home/End first/last"
 		}
-		label := "Comment: "
-		if d.Op == "reply" {
+		label, body := "Comment: ", d.Body
+		switch d.Op {
+		case "reply":
 			label = "Reply: "
+		case "author":
+			label = "Author: "
+			if m.notice == "" {
+				status = "Enter save default · empty Enter clears · Esc cancel"
+			}
+		case "edit":
+			label = "Edit: "
+			if m.notice == "" {
+				status = "Enter save · Esc cancel · Ctrl+U clear · old body retained · " + d.ID
+			}
+			if d.stale {
+				body = body[d.prefix:] // Do not display a superseded or withdrawn prefill.
+			}
 		}
 		if d.unconfirmed {
 			status = "Unconfirmed · Esc keep · " + m.notice
@@ -161,8 +187,11 @@ func (m *model) footer() (string, string) {
 			}
 		} else if d.stale {
 			status = "Draft stale · Esc to keep text and choose a new target"
+			if d.Op == "edit" {
+				status = "Draft stale · Esc to keep typed text · reselect the same message"
+			}
 		}
-		hint = label + suffix(Safe(d.Body), m.width-len(label)-1) + "▏"
+		hint = label + suffix(Safe(body), m.width-len(label)-1) + "▏"
 	}
 	switch {
 	case m.task == "editor":
@@ -207,12 +236,25 @@ func (m *model) helpLines() []string {
 	}
 	add("[ ]                 previous / next thread and passage")
 	add("Tab                 switch panes; j/k or g/G scroll the discussion")
+	add("m                   messages: n/p next/previous · L copy link")
+	if m.view.Actor == nil {
+		add("A                   save display author · empty Enter clears")
+	}
+	if m.canResolve() {
+		add("U / D               Remove highlight / Delete thread")
+		add("u / T               undo thread action / Trash for deleted threads")
+	}
+	if !m.remote {
+		add("P in m or T         preview irreversible purge of retained history")
+	}
 	if !m.readOnly() {
 		if m.canResolve() {
 			add("r / x               reply / resolve or reopen thread")
 		} else {
 			add("r                   reply to an open thread")
 		}
+		add("In messages         E edit · d delete · u undo where permitted")
+		add("Ctrl+U              clear draft · Esc keeps stale edits for m then E")
 		add("Enter / Backspace   send / delete last character")
 		add("While composing     ↑/↓ or Home/End scroll discussion; Tab switches panes")
 		add("Esc                 cancel; keep stale or unconfirmed text for next c or r")
@@ -230,7 +272,12 @@ func (m *model) View() string {
 	}
 	lines := make([]string, 0, m.height)
 	lines = append(lines, m.banner())
-	if m.help {
+	if p := m.panel; p != nil && !p.stale {
+		lines = append(lines, title+line(p.title, m.width)+reset)
+		lines = append(lines, p.lines[p.top:min(len(p.lines), p.top+max(0, m.height-4))]...)
+	} else if m.savedOp != "" {
+		lines = append(lines, line("Refreshing…", m.width))
+	} else if m.help {
 		lines = append(lines, title+line("Keyboard help", m.width)+reset)
 		help := m.helpLines()
 		lines = append(lines, help[m.helpTop:min(len(help), m.helpTop+max(0, m.height-4))]...)
@@ -274,6 +321,9 @@ func heading(text string, width int, focus, pad bool) string {
 
 func (m *model) threadLine(i int) string {
 	if i < 0 {
+		if d := m.draft; d != nil && d.Op == "edit" && !d.stale {
+			return heading("Edit #"+Safe(d.ID), m.threadWidth, m.threads, false)
+		}
 		label := "Threads"
 		if m.threads {
 			label += " focus"
@@ -350,8 +400,9 @@ func (m *model) style(p point, ch Cell) string {
 	}
 	spans := m.highlights.merged
 	if ch.Start >= 0 && len(spans) > 0 {
-		l := m.current().Location
-		if m.highlights.targets[m.active].row >= 0 && ch.Start >= *l.Start && ch.End <= *l.End {
+		t := m.current()
+		l := t.Location
+		if !t.Unhighlighted && m.highlights.targets[m.active].row >= 0 && ch.Start >= *l.Start && ch.End <= *l.End {
 			return activeStyle
 		}
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > ch.Start })

@@ -16,8 +16,7 @@ func Watch(ctx context.Context, target, since string, send func(Delta) error) er
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	err = session.Watch(ctx, target, func() {
-		v, err := session.Read(ctx, target)
+	err = session.WatchViews(ctx, target, func(v session.View, err error) {
 		if err != nil {
 			cancel(err)
 			return

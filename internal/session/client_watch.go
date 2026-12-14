@@ -3,7 +3,6 @@ package session
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"io"
 	"mime"
@@ -12,15 +11,30 @@ import (
 	"reflect"
 	"strings"
 	"time"
-
-	"github.com/astrojerms/doct/internal/document"
-	"github.com/astrojerms/doct/internal/review"
 )
 
 // Watch calls changed synchronously on initial connection, reconnection and
 // invalidation. Notifications may coalesce; read a fresh snapshot after each.
 func Watch(ctx context.Context, target string, changed func()) error {
 	return watch(ctx, target, changed, nil, 0)
+}
+
+// WatchViews delivers the snapshot that triggered each local notification.
+// A remote event is an invalidation, so fetch a fresh view on each event.
+func WatchViews(ctx context.Context, target string, changed func(View, error)) error {
+	if Remote(target) {
+		return Watch(ctx, target, func() { changed(Read(ctx, target)) })
+	}
+	return watchLocal(ctx, target, func(s localSnapshot, err error) {
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			changed(View{}, err)
+			return
+		}
+		changed(s.view(ThreadFilter{}), nil)
+	}, 0)
 }
 
 // WatchConnection also reports remote disconnects and, like the live event
@@ -31,11 +45,11 @@ func WatchConnection(ctx context.Context, target string, changed, disconnected f
 }
 
 func watch(ctx context.Context, target string, changed, disconnected func(), localHeartbeat time.Duration) error {
+	if !Remote(target) {
+		return watchLocal(ctx, target, func(localSnapshot, error) { changed() }, localHeartbeat)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	if !Remote(target) {
-		return watchLocal(ctx, target, changed, localHeartbeat)
 	}
 	base, err := sessionURL(target)
 	if err != nil {
@@ -131,32 +145,19 @@ func watchStream(ctx context.Context, endpoint string, changed func()) error {
 	return nil
 }
 
-// Compare contents, not timestamps. Reuse the store's safe sidecar reader
-// without relocating every anchor on every poll.
-type localState struct {
-	source [sha256.Size]byte
-	file   review.File
-}
-
-func readState(path string) (localState, error) {
-	doc, err := document.Read(path)
-	if err != nil {
-		return localState{}, err
+// Compare contents without locating anchors on unchanged polls. Keep only
+// the revision and review for comparison, not the previous Markdown bytes.
+func watchLocal(ctx context.Context, path string, changed func(localSnapshot, error), heartbeat time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	file, err := review.Load(path)
-	if err != nil {
-		return localState{}, err
-	}
-	return localState{sha256.Sum256(doc.Markdown), file}, nil
-}
-
-func watchLocal(ctx context.Context, path string, changed func(), heartbeat time.Duration) error {
-	last, err := readState(path)
+	initial, err := readLocalSnapshot(path)
 	if err != nil {
 		return err
 	}
+	revision, file := initial.revision, initial.file
 	notified := time.Now()
-	changed()
+	changed(initial, nil)
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	var failed time.Time
@@ -165,12 +166,12 @@ func watchLocal(ctx context.Context, path string, changed func(), heartbeat time
 		case <-ctx.Done():
 			return ctx.Err()
 		case now := <-ticker.C:
-			current, err := readState(path)
+			current, err := readLocalSnapshot(path)
 			if err != nil {
 				// An editor save can briefly remove or truncate either file.
 				if failed.IsZero() {
 					failed = now
-					changed()
+					changed(localSnapshot{}, err)
 				} else if now.Sub(failed) >= time.Second {
 					return err
 				}
@@ -179,9 +180,10 @@ func watchLocal(ctx context.Context, path string, changed func(), heartbeat time
 			// A separate snapshot read can see a save that starts and ends
 			// between polls. The server provides its own per-stream heartbeat.
 			due := heartbeat > 0 && now.Sub(notified) >= heartbeat
-			if due || !failed.IsZero() || current.source != last.source || !reflect.DeepEqual(current.file, last.file) {
-				last, failed, notified = current, time.Time{}, now
-				changed()
+			if due || !failed.IsZero() || current.revision != revision || !reflect.DeepEqual(current.file, file) {
+				revision, file = current.revision, current.file
+				failed, notified = time.Time{}, now
+				changed(current, nil)
 			}
 		}
 	}

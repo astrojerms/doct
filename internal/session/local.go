@@ -70,17 +70,36 @@ func LocalView(path string) (View, error) {
 }
 
 func localView(path string, filter ThreadFilter) (View, error) {
-	doc, err := document.Read(path)
+	s, err := readLocalSnapshot(path)
 	if err != nil {
 		return View{}, err
+	}
+	return s.view(filter), nil
+}
+
+type localSnapshot struct {
+	doc      document.Snapshot
+	revision string
+	file     review.File
+}
+
+func readLocalSnapshot(path string) (localSnapshot, error) {
+	doc, err := document.Read(path)
+	if err != nil {
+		return localSnapshot{}, err
 	}
 	file, err := review.Load(path)
 	if err != nil {
-		return View{}, err
+		return localSnapshot{}, err
 	}
+	return localSnapshot{doc, doc.Revision(), file}, nil
+}
+
+func (s localSnapshot) view(filter ThreadFilter) View {
+	doc, file := s.doc, s.file
 	v := View{
-		Path:       filepath.Base(path),
-		Revision:   doc.Revision(),
+		Path:       filepath.Base(doc.Path),
+		Revision:   s.revision,
 		DocumentID: file.DocumentID,
 		Markdown:   string(doc.Markdown),
 		Threads:    []Thread{},
@@ -95,7 +114,7 @@ func localView(path string, filter ThreadFilter) (View, error) {
 			v.Threads = append(v.Threads, locate(t, doc.Markdown, v.Revision))
 		}
 	}
-	return v, nil
+	return v
 }
 
 // LocalApply applies a mutation to the latest review. A local caller may omit

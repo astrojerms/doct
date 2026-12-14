@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/astrojerms/doct/internal/insight"
@@ -54,6 +55,63 @@ func TestWatchLocalReview(t *testing.T) {
 	if len(d.Sections) != 0 || len(d.Threads) != 1 || d.Threads[0].Messages[0].Body != "check" || d.Revision != events[1].Revision {
 		t.Fatalf("discussion event: %+v", d)
 	}
+}
+
+func TestWatchLocalReturnsToSavedCursor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "plan.md")
+		write := func(text string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("stable")
+		before := changes(t, view("stable"), "")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var events []insight.Delta
+		done := make(chan error, 1)
+		go func() {
+			done <- insight.Watch(ctx, path, before.Cursor, func(d insight.Delta) error {
+				events = append(events, d)
+				return nil
+			})
+		}()
+		synctest.Wait()
+		for _, text := range []string{"", "stable", "stable"} {
+			write(text)
+			time.Sleep(time.Second)
+			synctest.Wait()
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if len(events) != 2 || events[0].Cursor == before.Cursor || events[1].Cursor != before.Cursor ||
+			len(events[1].Sections) != 1 || events[1].Sections[0].Markdown != "stable" {
+			t.Fatalf("expected a truncation and one restoration: %+v", events)
+		}
+	})
+}
+
+func TestWatchLocalReportsFailedPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "plan.md")
+		if err := os.WriteFile(path, []byte("stable"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		calls := 0
+		err := insight.Watch(ctx, path, "", func(d insight.Delta) error {
+			calls++
+			return os.Remove(path)
+		})
+		if !errors.Is(err, os.ErrNotExist) || calls != 1 {
+			t.Fatalf("expected a read error after the initial snapshot, got %d events and %v", calls, err)
+		}
+	})
 }
 
 func TestWatchReconnectSkipsUnchangedNotifications(t *testing.T) {

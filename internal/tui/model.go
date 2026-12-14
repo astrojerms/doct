@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"runtime"
 	"time"
 
 	"github.com/astrojerms/doct/internal/session"
@@ -24,7 +25,12 @@ func Run(target, author string, out io.Writer) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m := newModel(ctx, target, author)
-	p := tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen())
+	opts := []tea.ProgramOption{tea.WithOutput(out), tea.WithAltScreen()}
+	if runtime.GOOS != "windows" { // The Windows console supplies native key events.
+		input := &terminalInput{File: os.Stdin}
+		opts = append(opts, tea.WithInput(input), tea.WithFilter(input.decode))
+	}
+	p := tea.NewProgram(m, opts...)
 	m.send = p.Send
 	if _, err := p.Run(); err != nil {
 		return err

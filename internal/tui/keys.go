@@ -253,6 +253,8 @@ func (m *model) edit() tea.Cmd {
 		return nil
 	}
 	m.task, m.syncing, m.obsolete = "editor", true, m.loading
+	// Give the editor the real terminal, not the review's input decoder.
+	cmd.Stdin = os.Stdin
 	// ExecProcess releases raw mode and the alternate screen, including on a
 	// failed exec, then restores them and rechecks the terminal size.
 	return tea.ExecProcess(cmd, func(err error) tea.Msg { return editorMsg{err} })

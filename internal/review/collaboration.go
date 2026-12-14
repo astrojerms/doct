@@ -165,8 +165,9 @@ func mentionsHandle(body, name string) bool {
 		}
 		// Skip the entire mailbox before any local-part punctuation can
 		// close a pending mention, or a literal domain can supply one.
-		if i == localStart && i < at && bareMailbox(body[i:at], tokenEnd > 0 && i == tokenEnd) {
-			if domain := domainSuffix.FindString(body[at:]); domain != "" {
+		if i == localStart && i < at {
+			domain := domainSuffix.FindString(body[at:])
+			if domain != "" && bareMailbox(body[i:at], domain, tokenEnd > 0 && i == tokenEnd) {
 				tokenEnd = at + len(domain)
 				i = tokenEnd - 1
 				continue

@@ -27,6 +27,30 @@ func TestInboxInternationalMailboxes(t *testing.T) {
 	}
 }
 
+func TestInboxBracketedDomains(t *testing.T) {
+	for _, local := range []string{"*", "**", "~", "`", "'", "**~`'", "+", "!", "€", "9", "_"} {
+		address := local + "@[tag:@sam.dev]"
+		for _, body := range []string{
+			"Contact " + address,
+			"Contact <" + address + ">",
+			"Contact first@example.com/" + address,
+			"Contact *@sam.dev or " + address,
+		} {
+			if mentionsHandle(body, "sam.dev") {
+				t.Errorf("address routed to sam.dev: %q", body)
+			}
+			if !mentionsHandle(body+" (@sam.dev)", "sam.dev") {
+				t.Errorf("lost mention after %q", body)
+			}
+		}
+	}
+	for _, body := range []string{"Contact *@[tag:@sam.dev", "Ask *@sam.dev*", "@alice/@sam.dev"} {
+		if !mentionsHandle(body, "sam.dev") {
+			t.Errorf("lost mention in %q", body)
+		}
+	}
+}
+
 func TestInboxInternationalProse(t *testing.T) {
 	for _, body := range []string{
 		"Ask\u00a0@sam.dev", "Ask\u3000@sam.dev", "Ask—@sam.dev", "連絡先：「@sam.dev」",

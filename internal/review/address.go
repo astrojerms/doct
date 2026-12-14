@@ -47,7 +47,12 @@ func nextLocal(body string, from int) (start, at int) {
 	return at - len(bareLocal.FindString(prefix)), at
 }
 
-func bareMailbox(local string, followsToken bool) bool {
+func bareMailbox(local, domain string, followsToken bool) bool {
+	// A complete @[literal] cannot start a handle, even when the local
+	// part consists entirely of separators or formatting marks.
+	if strings.HasPrefix(domain, "@[") {
+		return true
+	}
 	// Between handles, punctuation separates them. A word amid those
 	// separators instead belongs to the mailbox, as in @alice/user+@bob.
 	if followsToken {

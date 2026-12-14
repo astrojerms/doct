@@ -80,6 +80,41 @@ func TestAgentSections(t *testing.T) {
 	d.check(t, false)
 }
 
+func TestAgentCaptionedTable(t *testing.T) {
+	const costs = "## Costs\nPrices:\n| Item | Price |\n| --- | --- |\n| Plan | 5 |\n---\n"
+	const next = "## Next\n"
+	d := newDraft(t, costs+next)
+	out := decode[struct{ Sections []section }](t, d.ok(t, "outline", path, "--json")).Sections
+	if len(out) != 2 || out[0].Heading != "Costs" || out[0].End != len(costs) ||
+		out[1].Heading != "Next" || out[1].Start != len(costs) {
+		t.Fatalf("expected only Costs and Next, with the table inside Costs: %+v", out)
+	}
+	if got := d.ok(t, "section", path, out[0].ID); got != costs {
+		t.Fatalf("Costs section: got %q, want %q", got, costs)
+	}
+	base := decode[delta](t, d.ok(t, "changes", path, "--json"))
+	if len(base.Sections) != 2 || base.Sections[0].ID != out[0].ID || base.Sections[0].Markdown != costs ||
+		base.Sections[1].ID != out[1].ID || base.Sections[1].Markdown != next {
+		t.Fatalf("snapshot split the captioned table: %+v", base)
+	}
+
+	updated := strings.Replace(costs, "| 5 |", "| 10 |", 1)
+	d.edit(t, updated+next)
+	edit := decode[delta](t, d.ok(t, "changes", path, "--since", base.Cursor, "--json"))
+	if len(edit.RemovedSections) != 0 || len(edit.Sections) != 1 ||
+		edit.Sections[0].ID != out[0].ID || edit.Sections[0].Markdown != updated {
+		t.Fatalf("price edit should change only Costs: %+v", edit)
+	}
+	reader := d.mcp(t, "reader", "")
+	for i, want := range []string{updated, next} {
+		got := decode[section](t, reader.call(t, "section", params{"id": out[i].ID}))
+		if got.ID != out[i].ID || got.Markdown != want {
+			t.Fatalf("MCP %s section after edit: got %+v, want %q", out[i].Heading, got, want)
+		}
+	}
+	d.check(t, false)
+}
+
 type delta struct {
 	Revision, Cursor string
 	Sections         []section

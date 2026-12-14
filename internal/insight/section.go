@@ -9,10 +9,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 // Section identifies a half-open byte range in the original Markdown.
@@ -24,22 +25,50 @@ type Section struct {
 	End     int    `json:"end"`
 }
 
-var markdown = goldmark.New(goldmark.WithExtensions(extension.Table)).Parser()
-var markdownWithoutTables = goldmark.New().Parser()
+var markdown = newSectionParser(true)
+var markdownWithoutTables = newSectionParser(false)
+
+func newSectionParser(tables bool) parser.Parser {
+	// Heading labels come from source lines. Skip inline parsing and the
+	// renderer's scan of every escaped pipe for each table code span.
+	p := parser.NewParser(
+		parser.WithBlockParsers(parser.DefaultBlockParsers()...),
+		parser.WithParagraphTransformers(parser.DefaultParagraphTransformers()...),
+	)
+	if tables {
+		t := sectionTableTransformer{extension.NewTableParagraphTransformer()}
+		p.AddOptions(parser.WithParagraphTransformers(util.Prioritized(t, 200)))
+	}
+	return p
+}
+
+type sectionTableTransformer struct{ parser.ParagraphTransformer }
+
+func (t sectionTableTransformer) Transform(p *ast.Paragraph, r text.Reader, ctx parser.Context) {
+	before := p.Lines().Len()
+	t.ParagraphTransformer.Transform(p, r, ctx)
+	// When a table consumes only the tail of a paragraph, Goldmark can
+	// still pair the leading prose with an underline *after* the table.
+	// Detach that prose so Goldmark retries the line as a new block, just
+	// as for a table without a caption. Section text uses the source bytes.
+	if parent := p.Parent(); parent != nil && p.Lines().Len() < before {
+		parent.RemoveChild(parent, p)
+	}
+}
 
 func parse(input []byte) ast.Node {
 	// Match internal/markdown.Render: tables take precedence over setext
 	// headings, but Goldmark pads short rows to the full table width.
 	// Disable tables document-wide before parsing an excessively wide line.
 	const maxPipesPerLine = 32
-	parser := markdown
+	p := markdown
 	for line := range bytes.Lines(input) {
 		if len(line) > maxPipesPerLine && bytes.Count(line, []byte{'|'}) > maxPipesPerLine {
-			parser = markdownWithoutTables
+			p = markdownWithoutTables
 			break
 		}
 	}
-	return parser.Parse(text.NewReader(input))
+	return p.Parse(text.NewReader(input))
 }
 
 type tabExpansion struct {

@@ -1,6 +1,7 @@
 package insight_test
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -153,6 +154,11 @@ func TestTabIndentedSections(t *testing.T) {
 func TestTableBeforeThematicBreak(t *testing.T) {
 	for _, tc := range []struct{ name, costs, next string }{
 		{"table", "## Costs\n\n| Item | Price |\n| --- | --- |\n| Plan | 5 |\n---\n", "## Next\n"},
+		{"caption", "## Costs\nPrices:\n| Item | Price |\n| --- | --- |\n| Plan | 5 |\n---\n", "## Next\n"},
+		{"caption and header only", "## Costs\nFor 5 users:\nItem | Price\n--- | ---\n---\n", "Next\n---\n"},
+		{"adjacent prose", "## Costs\nPlans\nand prices:\nItem | Price\n--- | ---\nPlan | 5\nNote\n---\n", "Next\n---\n"},
+		{"escaped pipe", "## Costs\nPrices:\n| Pattern |\n| --- |\n| `a\\|5` |\n---\n", "## Next\n"},
+		{"quoted caption", ">\t## Costs\r\n>\tCoût:\r\n>\tItem | Price\r\n>\t--- | ---\r\n>\tPlan | 5\r\n>\t---\r\n", ">\tNext\r\n>\t---"},
 		{"quoted tabs and CR", ">\t## Costs\r>\r>\t| Item | Price |\r>\t| --- | --- |\r>\t| Plan | 5 |\r>\t---\r", ">\t## Next\r"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -177,6 +183,40 @@ func TestTableBeforeThematicBreak(t *testing.T) {
 			if len(d.Sections) != 1 || d.Sections[0].ID != outline[0].ID || d.Sections[0].Markdown != edited ||
 				d.Sections[0].End != len(edited) || len(d.RemovedSections) != 0 {
 				t.Errorf("price edit: %+v; removed: %v", d.Sections, d.RemovedSections)
+			}
+		})
+	}
+}
+
+func TestHeadingsAdjacentToTable(t *testing.T) {
+	const table = "Prices:\nItem | Price\n--- | ---\nPlan | 5\n"
+	for _, tc := range []struct{ name, before, next, label string }{
+		{"atx", table, "## Next", "Next"},
+		{"setext", table + "\n", "Next\n---", "Next"},
+		{"pipe in heading", table + "\n", "Next | Step\n---", "Next | Step"},
+		{"not a table", "", "Prices:\nItem | Price | Tax\n--- | ---\n---", "Prices:\nItem | Price | Tax\n--- | ---"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.before + tc.next
+			got := insight.Outline(source)
+			if len(got) != 1 || got[0].Heading != tc.label || got[0].Level != 2 ||
+				got[0].Start != len(tc.before) || got[0].End != len(source) {
+				t.Fatalf("outline: %+v", got)
+			}
+		})
+	}
+}
+
+func BenchmarkOutlineEscapedPipeTable(b *testing.B) {
+	for _, rows := range []int{256, 1024, 4096} {
+		b.Run(strconv.Itoa(rows), func(b *testing.B) {
+			source := "## Patterns\n| Pattern |\n| --- |\n" + strings.Repeat("| `a\\|b` |\n", rows) + "---\n"
+			b.SetBytes(int64(len(source)))
+			for b.Loop() {
+				got := insight.Outline(source)
+				if len(got) != 1 || got[0].Heading != "Patterns" || got[0].End != len(source) {
+					b.Fatalf("outline: %+v", got)
+				}
 			}
 		})
 	}

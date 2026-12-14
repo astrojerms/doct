@@ -2,6 +2,7 @@
 package markdown
 
 import (
+	"bytes"
 	"regexp"
 	"strconv"
 	"strings"
@@ -20,13 +21,26 @@ var review = goldmark.New(
 	goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(sourceRenderer{}, 100))),
 )
 
+var reviewWithoutTables = goldmark.New(goldmark.WithRenderer(review.Renderer()))
+
 // Render returns inert HTML. Each span[data-start] contains a single text
 // node equal to the original UTF-8 bytes starting at that offset. Syntax and
 // transformed text are gaps in this mapping, never inferred from nearby text.
 func Render(source []byte) string {
+	// Goldmark pads every short table row to the delimiter's column count
+	// during parsing. Bound that multiplier before it allocates any cells.
+	// For extreme lines keep the pipes as ordinary mapped Markdown text.
+	md := review
+	const maxPipesPerLine = 32
+	for line := range bytes.Lines(source) {
+		if len(line) > maxPipesPerLine && bytes.Count(line, []byte{'|'}) > maxPipesPerLine {
+			md = reviewWithoutTables
+			break
+		}
+	}
 	var out strings.Builder
 	// The in-memory writer and node renderers cannot return an error.
-	_ = review.Convert(source, &out)
+	_ = md.Convert(source, &out)
 	return out.String()
 }
 

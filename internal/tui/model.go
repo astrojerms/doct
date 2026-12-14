@@ -1,0 +1,358 @@
+// Package tui provides a keyboard-driven review of one document.
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"reflect"
+	"runtime"
+	"time"
+
+	"github.com/astrojerms/doct/internal/session"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/term"
+)
+
+// Run owns the terminal until the user quits, yielding it to a local editor
+// only between programs. ExecProcess replaces the input reader without closing
+// it; a normal shutdown closes it and restores the terminal before the handoff.
+func Run(target, author string, out io.Writer) error {
+	file, ok := out.(*os.File)
+	if !ok || !term.IsTerminal(file.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
+		return errors.New("tui requires a terminal for input and output")
+	}
+	// Keep the shell's modes across every takeover, including a crashed
+	// editor or a partial console setup. Windows has separate console modes.
+	input, err := term.GetState(os.Stdin.Fd())
+	if err != nil {
+		return fmt.Errorf("save terminal input: %w", err)
+	}
+	output, err := term.GetState(file.Fd())
+	if err != nil {
+		return fmt.Errorf("save terminal output: %w", err)
+	}
+	restore := func() error {
+		if err := errors.Join(term.Restore(os.Stdin.Fd(), input), term.Restore(file.Fd(), output)); err != nil {
+			return fmt.Errorf("restore terminal modes: %w", err)
+		}
+		return nil
+	}
+
+	m := newModel(context.Background(), target, author)
+	for {
+		p := tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen(), withTerminalInput(os.Stdin))
+		m.send = p.Send
+		_, err := p.Run()
+		m.cancel() // Also stop the watcher if Bubble Tea exited on its own.
+		if err != nil {
+			// Bubble Tea starts the renderer before Init, then creates the
+			// input reader. Reader setup errors bypass shutdown. Release stops
+			// the renderer and undoes paste, cursor and alternate-screen modes.
+			// Before Init it would block on an unstarted renderer; killed
+			// programs have already shut down and closed their reader.
+			if m.rendererStarted && !errors.Is(err, tea.ErrProgramKilled) {
+				err = errors.Join(err, p.ReleaseTerminal())
+			}
+			return errors.Join(err, restore())
+		}
+		if m.fatal != nil || m.editor == nil {
+			return m.fatal
+		}
+		if err := m.runEditorInTerminal(file, restore); err != nil {
+			m.cancel()
+			return err
+		}
+	}
+}
+
+func (m *model) runEditorInTerminal(out *os.File, restore func() error) error {
+	// Ctrl+C in cooked mode goes to the whole foreground process group.
+	// Let the editor handle it without terminating the review as well.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+
+	m.runEditor(out)
+	if err := restore(); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		m.resume = out
+	}
+	return nil
+}
+
+func (m *model) runEditor(out io.Writer) {
+	cmd := m.editor
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, os.Stderr
+	m.notice = "Editor closed"
+	if err := cmd.Run(); err != nil {
+		m.notice = "Editor failed: " + err.Error()
+	}
+	// Keep the review, not the old program's pending reads or callbacks.
+	// Init will subscribe again and request a fresh snapshot even on failure.
+	m.programState = newProgramState(context.Background())
+}
+
+type programState struct {
+	ctx                                context.Context
+	cancel                             context.CancelFunc
+	send                               func(tea.Msg)
+	editor                             *exec.Cmd
+	resume                             *os.File
+	rendererStarted                    bool
+	fatal, refreshErr                  error
+	streaming, loading, dirty, syncing bool
+	obsolete                           bool
+	task                               string
+}
+
+func newProgramState(parent context.Context) programState {
+	ctx, cancel := context.WithCancel(parent)
+	return programState{ctx: ctx, cancel: cancel, syncing: true}
+}
+
+type model struct {
+	programState
+	target, author     string
+	remote             bool
+	view               session.View
+	savedID, savedOp   string
+	notice, noticeHint string
+
+	geometry
+	rows               Rows
+	cursor             point
+	mark               *point
+	top, column        int
+	raw, threads, help bool
+	helpTop            int
+	highlights         projections
+	active, threadTop  int
+	discussion         []string
+	draft              *draft
+	kept               map[string]string
+}
+
+func newModel(ctx context.Context, target, author string) *model {
+	return &model{programState: newProgramState(ctx),
+		target: target, author: author, remote: session.Remote(target),
+		geometry: panes(80, 24), kept: make(map[string]string)}
+}
+
+type connectionMsg struct{ online bool }
+type stoppedMsg struct{ err error }
+type retryMsg struct{ watch bool }
+type snapshotMsg struct {
+	view session.View
+	err  error
+}
+type appliedMsg struct {
+	result session.Result
+	err    error
+}
+
+func (m *model) Init() tea.Cmd {
+	m.rendererStarted = true
+	if out := m.resume; out != nil {
+		// Termios doesn't restore emulator modes. Bubble Tea has now entered
+		// the alternate screen and enabled bracketed paste, but hasn't started
+		// reading yet. Replace kitty's flags on this screen only, without
+		// pushing or popping the shell's keyboard stack.
+		const resetInput = "\x1b[>4;0m\x1b[=0u" + // xterm modifyOtherKeys, kitty
+			"\x1b[?1l\x1b>" + // normal cursor keys and numeric keypad
+			"\x1b[?9;1000;1001;1002;1003;1004;1006l" // mouse and focus reports
+		m.resume = nil
+		if _, err := out.WriteString(resetInput); err != nil {
+			m.fatal = fmt.Errorf("restore terminal input after editing: %w", err)
+			return m.quit()
+		}
+	}
+	ctx, target, send := m.ctx, m.target, m.send
+	return func() tea.Msg {
+		return stoppedMsg{session.WatchConnection(ctx, target,
+			func() { send(connectionMsg{true}) },
+			func() { send(connectionMsg{false}) })}
+	}
+}
+
+func (m *model) quit() tea.Cmd {
+	// Bubble Tea runs Quit asynchronously. Close dispatch now, before any
+	// queued input or callbacks can start more work in this program.
+	m.cancel()
+	return tea.Quit
+}
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.ctx.Err() != nil {
+		return m, nil
+	}
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.resize(msg.Width, msg.Height)
+	case tea.KeyMsg:
+		return m, m.keys(msg)
+	case connectionMsg:
+		m.streaming = msg.online
+		if !msg.online {
+			m.syncing, m.obsolete = true, m.loading
+			break
+		}
+		return m, m.refresh()
+	case stoppedMsg:
+		m.streaming, m.obsolete = false, m.loading
+		return m, m.retry(msg.err)
+	case retryMsg:
+		if msg.watch {
+			return m, m.Init()
+		}
+		if m.refreshErr != nil && m.streaming && !m.loading {
+			return m, m.refresh()
+		}
+	case snapshotMsg:
+		obsolete := m.obsolete
+		m.loading, m.obsolete = false, false
+		if !m.streaming || m.task != "" {
+			break // the next connection or task completion will request a snapshot
+		}
+		if obsolete {
+			return m, m.refresh() // this read predates the write, edit or reconnect
+		}
+		if msg.err != nil {
+			return m, m.retry(msg.err)
+		}
+		m.refreshErr, m.syncing = nil, false
+		m.install(msg.view)
+		if m.dirty {
+			return m, m.refresh()
+		}
+	case appliedMsg:
+		if msg.err != nil {
+			if errors.Is(msg.err, session.ErrStale) {
+				m.invalidate()
+			} else if m.draft != nil {
+				// A second Enter could duplicate a write that actually succeeded.
+				m.draft.unconfirmed = true
+			}
+			m.notice = "Check review before retry: " + msg.err.Error()
+		} else {
+			m.savedOp, m.savedID = m.task, msg.result.Thread.ID
+			m.mark, m.draft = nil, nil
+		}
+		m.task = ""
+		return m, m.refresh()
+	}
+	return m, nil
+}
+
+func (m *model) retry(err error) tea.Cmd {
+	if m.view.Revision == "" {
+		m.fatal = err
+		return m.quit()
+	}
+	m.refreshErr, m.syncing = err, true
+	retry := retryMsg{watch: !m.streaming}
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return retry })
+}
+
+// Treat notifications as invalidations, not as individual changes. Serialize
+// reads, coalescing notifications during a request.
+func (m *model) refresh() tea.Cmd {
+	if !m.streaming {
+		return nil
+	}
+	if m.loading || m.task != "" {
+		m.dirty = true
+		return nil
+	}
+	m.loading, m.dirty = true, false
+	ctx, target, remote := m.ctx, m.target, m.remote
+	return func() tea.Msg {
+		v, err := session.Read(ctx, target)
+		if err == nil && remote && v.Instance == "" {
+			err = errors.New("session document has no server instance")
+		}
+		return snapshotMsg{v, err}
+	}
+}
+
+func (m *model) submit(a session.Action) tea.Cmd {
+	if m.syncing {
+		// The footer already reflects the live connection and refresh state.
+		return nil
+	}
+	m.task, m.syncing, m.obsolete = a.Op, true, m.loading
+	ctx, target := m.ctx, m.target
+	return func() tea.Msg {
+		result, err := session.Apply(ctx, target, a)
+		return appliedMsg{result, err}
+	}
+}
+
+func (m *model) invalidate() {
+	if m.draft != nil {
+		// Losing the target doesn't resolve an earlier write failure.
+		m.draft.stale = true
+	} else if m.mark != nil {
+		m.notice = "Selection stale; use v to select again"
+	}
+	m.mark = nil
+}
+
+func (m *model) install(v session.View) {
+	v.HTML = "" // Layout works from the authoritative Markdown in both modes.
+	old := m.view
+	if m.savedOp == "" && reflect.DeepEqual(old, v) {
+		return // An idle heartbeat need not rebuild projections or discussion rows.
+	}
+	changed := old.Revision != v.Revision || old.Markdown != v.Markdown
+	switched := old.Instance != v.Instance || old.DocumentID != "" && old.DocumentID != v.DocumentID
+	if changed || switched {
+		m.invalidate()
+	}
+	id, messages := "", 0
+	if t := m.current(); t != nil && !switched {
+		id, messages = t.ID, len(t.Messages)
+	}
+	if m.savedID != "" && !switched {
+		id = m.savedID
+	}
+	m.view, m.active = v, 0
+	for i := range v.Threads {
+		if v.Threads[i].ID == id {
+			m.active = i
+			break
+		}
+	}
+	if changed || len(m.rows) == 0 {
+		m.reflow()
+	} else {
+		m.project()
+	}
+	t := m.current()
+	if t == nil || t.ID != id || m.savedID != "" || switched {
+		m.threadTop = 0
+	}
+	m.wrapDiscussion()
+	if d := m.draft; d != nil && d.Op == "reply" {
+		if t == nil || t.ID != d.ID || t.Status != "open" {
+			d.stale = true
+		} else if !d.stale && len(t.Messages) > messages {
+			// Reveal new replies even when the metadata alone filled the pane.
+			// Updates to other threads must not interrupt reading older messages.
+			m.scrollDraft("end")
+		}
+	}
+	if m.savedOp == "reply" && !switched {
+		m.threadTop = m.lastThreadPage()
+	}
+	if m.savedOp != "" {
+		m.notice = "Saved " + m.savedOp
+		m.savedID, m.savedOp = "", ""
+	}
+}

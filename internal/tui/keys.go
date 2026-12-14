@@ -1,0 +1,274 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/astrojerms/doct/internal/session"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/clipperhouse/uax29/v2/graphemes"
+)
+
+type draft struct {
+	session.Action
+	stale, unconfirmed bool
+}
+
+func (m *model) keys(k tea.KeyMsg) tea.Cmd {
+	if k.Type == tea.KeyCtrlC {
+		return m.quit()
+	}
+	if k.Alt || m.task != "" {
+		return nil
+	}
+	if k.Type == tea.KeyRunes {
+		// One terminal read can contain a whole sequence of commands followed
+		// by the start of a message. Pasted text is never a command sequence.
+		for i, r := range k.Runes {
+			if m.draft != nil {
+				m.draft.Body += string(k.Runes[i:])
+				return nil
+			}
+			if k.Paste {
+				return nil
+			}
+			if cmd := m.command(string(r)); cmd != nil {
+				return cmd
+			}
+		}
+		return nil
+	}
+	if m.draft != nil {
+		return m.compose(k)
+	}
+	return m.command(k.String())
+}
+
+func (m *model) scrollDraft(key string) {
+	if m.single {
+		m.threads = true
+	}
+	m.threadTop = scroll(key, m.threadTop, m.lastThreadPage())
+}
+
+func (m *model) compose(k tea.KeyMsg) tea.Cmd {
+	d := m.draft
+	switch k.Type {
+	case tea.KeyTab:
+		m.threads = !m.threads // Keep the selection and draft target intact.
+	case tea.KeyUp, tea.KeyDown, tea.KeyHome, tea.KeyEnd:
+		m.scrollDraft(k.String())
+	case tea.KeyEsc:
+		m.notice = "Cancelled"
+		if d.unconfirmed {
+			m.threads = true
+			m.notice = "[ ] check · G latest · Check review before retry"
+		}
+		if (d.stale || d.unconfirmed) && d.Body != "" {
+			m.kept[d.Op] = d.Body
+			kept := "Draft kept · v then c to select again"
+			if d.Op == "reply" {
+				kept = "Draft kept · r on chosen thread"
+			}
+			if d.unconfirmed {
+				m.noticeHint = kept
+			} else {
+				m.notice = kept
+			}
+		}
+		m.mark, m.draft = nil, nil
+	case tea.KeyEnter, tea.KeyCtrlJ:
+		if d.stale || d.unconfirmed {
+			return nil
+		}
+		if strings.TrimSpace(d.Body) == "" {
+			m.notice = "Message cannot be blank"
+			return nil
+		}
+		return m.submit(d.Action)
+	case tea.KeySpace:
+		d.Body += " "
+	case tea.KeyBackspace, tea.KeyCtrlH:
+		last := 0
+		for g := graphemes.FromString(d.Body); g.Next(); {
+			last = g.Start()
+		}
+		d.Body = d.Body[:last]
+	}
+	return nil
+}
+
+func (m *model) command(key string) tea.Cmd {
+	if key == "q" {
+		return m.quit()
+	}
+	if key == "?" || m.help && key == "esc" {
+		m.help, m.helpTop = !m.help, 0
+		return nil
+	}
+	if m.help {
+		m.helpTop = scroll(key, m.helpTop, max(0, len(m.helpLines())-max(0, m.height-4)))
+		return nil
+	}
+	if len(m.rows) == 0 {
+		return nil
+	}
+	m.notice, m.noticeHint = "", ""
+	switch key {
+	case "esc":
+		m.mark, m.threads = nil, false
+	case "tab":
+		m.mark, m.threads = nil, !m.threads
+	case "t":
+		m.raw = !m.raw
+		m.reflow()
+		if m.threads && m.current() != nil {
+			m.cycle(0)
+		} else {
+			m.wrapDiscussion()
+		}
+	case "v":
+		m.threads = false
+		if cell(m.rows, m.cursor).Start < 0 {
+			m.notice = "Select mapped text, or press t for raw source"
+			break
+		}
+		start := m.cursor
+		m.mark = &start
+	case "c", "H":
+		if m.mark == nil {
+			m.notice = "Use v to select a passage first"
+			break
+		}
+		start, end, err := m.rows.Range(m.mark.row, m.mark.col, m.cursor.row, m.cursor.col)
+		if err != nil {
+			m.notice = err.Error()
+			break
+		}
+		a := m.action("comment")
+		a.Start, a.Quote = &start, m.view.Markdown[start:end]
+		if key == "H" {
+			a.Op = "highlight"
+			return m.submit(a)
+		}
+		m.beginDraft(a)
+	case "[", "]", "r", "x":
+		if m.mark != nil {
+			m.notice = "Esc to cancel selection first"
+			break
+		}
+		t := m.current()
+		if t == nil {
+			m.notice = "No threads"
+			break
+		}
+		switch key {
+		case "[":
+			m.cycle(-1)
+		case "]":
+			m.cycle(1)
+		case "r":
+			if t.Status != "open" {
+				m.notice = "Thread resolved; x to reopen"
+				break
+			}
+			a := m.action("reply")
+			a.ID = t.ID
+			m.beginDraft(a)
+		case "x":
+			a := m.action("resolve")
+			if t.Status == "resolved" {
+				a.Op = "reopen"
+			}
+			a.ID, a.Author = t.ID, ""
+			return m.submit(a)
+		}
+	case "e":
+		return m.edit()
+	default:
+		if m.threads {
+			m.threadTop = scroll(key, m.threadTop, m.lastThreadPage())
+		} else {
+			m.move(key)
+		}
+	}
+	return nil
+}
+
+func (m *model) action(op string) session.Action {
+	return session.Action{Op: op, Author: m.author, Revision: m.view.Revision, Instance: m.view.Instance}
+}
+
+func (m *model) beginDraft(a session.Action) {
+	a.Body = m.kept[a.Op]
+	delete(m.kept, a.Op)
+	m.draft = &draft{Action: a}
+	if m.single && a.Op == "reply" {
+		m.threads = true
+	}
+}
+
+func (m *model) editorLine() (int, bool) {
+	var offset int
+	if m.threads {
+		t := m.current()
+		if t == nil || t.Location.State != "attached" {
+			return 0, false
+		}
+		offset = *t.Location.Start
+	} else {
+		p := m.cursor
+		if m.mark != nil && m.mark.before(p) {
+			p = *m.mark
+		}
+		var ok bool
+		offset, ok = m.rows.EditorOffset(p.row, p.col)
+		if !ok {
+			return 0, false
+		}
+	}
+	return 1 + strings.Count(m.view.Markdown[:offset], "\n"), true
+}
+
+func (m *model) edit() tea.Cmd {
+	if m.remote {
+		m.notice = "Editor is local only"
+		return nil
+	}
+	line, ok := m.editorLine()
+	if !ok {
+		m.notice = "No source line; try t for raw Markdown"
+		if m.threads {
+			m.notice = "No attached passage; Tab to document"
+		}
+		return nil
+	}
+	cmd, err := editorCommand(os.Getenv("EDITOR"), m.target, line)
+	if err != nil {
+		m.notice = "Editor failed: " + err.Error()
+		return nil
+	}
+	m.task, m.editor = "editor", cmd
+	return m.quit()
+}
+
+func editorCommand(editor, target string, line int) (*exec.Cmd, error) {
+	args := strings.Fields(editor)
+	if len(args) == 0 {
+		return nil, errors.New("set EDITOR to an executable")
+	}
+	// Do not pass the path through a shell or reinterpret a leading + as a
+	// command. Preserve path components (including .. across symlinks).
+	if !filepath.IsAbs(target) {
+		dir, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		target = dir + string(filepath.Separator) + target
+	}
+	return exec.Command(args[0], append(args[1:], fmt.Sprintf("+%d", line), target)...), nil
+}

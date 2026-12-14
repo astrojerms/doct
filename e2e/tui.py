@@ -1,0 +1,384 @@
+"""Linux PTY scenarios for the doct binary built by TestMain."""
+
+import fcntl
+import json
+import os
+import pty
+import re
+import resource
+import select
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+
+
+DOCT, DIRECTORY, SCENARIO = sys.argv[1:]
+DOC = Path("draft notes.md")
+REVIEW = Path(f"{DOC}.doct.json")
+LIMIT = 8
+UNSAFE = "\x1b]0;untrusted title\x07"
+CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def cli(*args):
+    return json.loads(subprocess.check_output([DOCT, *args, "--json"], timeout=LIMIT))
+
+
+def receive(fd, *markers):
+    # Match new output only, including redraws split across multiple reads.
+    deadline = time.monotonic() + LIMIT
+    data = bytearray()
+    text = ""
+    while (left := deadline - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
+        chunk = os.read(fd, 16384)
+        if not chunk:
+            break
+        data.extend(chunk)
+        assert UNSAFE.encode() not in data, "untrusted terminal escape emitted"
+        text = CSI.sub(b"", data).decode(errors="replace")
+        if all(marker in text for marker in markers):
+            return text, data
+    raise AssertionError(f"waiting for {markers!r}, received {text!r}")
+
+
+@contextmanager
+def launch(*args, **kwargs):
+    with subprocess.Popen([DOCT, *args], start_new_session=True, **kwargs) as child:
+        try:
+            yield child
+        finally:
+            if child.poll() is None:
+                # Also stop a foreground editor if an assertion failed mid-edit.
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=LIMIT)
+
+
+@contextmanager
+def terminal(*args, columns=140, quit_keys=b"q", expected_status=0):
+    master, slave = pty.openpty()
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, 0, 0))
+        cooked = termios.tcgetattr(slave)
+
+        def take_tty():
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        def see(keys, *markers, split_at=None, check_cooked=False):
+            if keys:
+                keys = keys if isinstance(keys, bytes) else keys.encode()
+                if split_at:
+                    os.write(master, keys[:split_at])
+                    # Linux polls the raw slave's input queue. Wait for doct to
+                    # read the prefix, then continue without a redraw or sleep.
+                    deadline = time.monotonic() + LIMIT
+                    while select.select([slave], [], [], 0)[0]:
+                        if time.monotonic() >= deadline:
+                            raise AssertionError("terminal did not read input prefix")
+                        os.sched_yield()
+                    keys = keys[split_at:]
+                os.write(master, keys)
+            _, raw = receive(master, *markers)
+            if check_cooked:
+                assert termios.tcgetattr(slave) == cooked, "editor inherited changed terminal settings"
+            return raw
+
+        with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
+                    preexec_fn=take_tty) as child:
+            yield see, child.pid
+            if quit_keys:
+                os.write(master, quit_keys)
+            status = child.wait(timeout=LIMIT)
+            assert status == expected_status, status
+            assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
+def offline():
+    source = "é go *go*\r\n\r\nTry **this** next.\r\n\r\n" + "More.\r\n\r\n" * 45 + "Last section"
+    DOC.write_bytes(source.encode())
+    with terminal(DOC, "--author", "Mira") as (see, _):
+        see("", "doct", "local", "rendered", DOC.name, "é go go", "Threads")
+        see("?", "Keyboard help")
+        see("\x1b", "Document")
+        see("G", "Last section")
+        see("g", "é go go")
+        see("t", "raw", "é go *go*")
+        see("t", "rendered", "é go go")
+        assert not REVIEW.exists()
+
+        # Reverse selection with the left arrow: the second go, not the first.
+        see("$v\x1b[Dc", "Comment:")
+        see("Why caféX\x7f?\r", "Saved comment", "Mira", "Why café?", "attached")
+        first, = cli("threads", DOC)["threads"]
+        assert first["anchor"]["quote"] == "go", first
+        assert first["location"] == {"state": "attached", "start": 7, "end": 9}, first
+        see("\t", "Threads focus")
+        see("\t", "Document")
+        see("x", "Saved resolve", "resolved")
+        assert cli("thread", DOC, first["id"])["thread"]["status"] == "resolved"
+        see("x", "Saved reopen", "open")
+
+        see("t", "raw")
+        see("gjj0v$H", "Saved highlight")
+        see("[r", "Reply:")
+        see("Back to go\r", "Saved reply", "Back to go")
+        one, two = cli("threads", DOC)["threads"]
+        assert one["id"] == first["id"] and one["status"] == "open", one
+        assert [(m["author"], m["body"]) for m in one["messages"]] == [
+            ("Mira", "Why café?"), ("Mira", "Back to go")
+        ], one
+        assert two["anchor"]["quote"] == "Try **this** next." and two["messages"] == [], two
+        assert DOC.read_bytes() == source.encode()
+
+        # The selected bytes still match, but another editor changed the revision.
+        before = REVIEW.read_bytes()
+        see("g0v$cHeld locally", "Held locally")
+        DOC.write_bytes(source.replace("Try", "Changed elsewhere").encode())
+        see("", "Changed elsewhere", "stale")
+        see("\r!", "Held locally!")
+        see("\x1b", "Draft kept")
+    assert REVIEW.read_bytes() == before, "posted a stale selection"
+
+
+def utf8():
+    DOC.write_text("Review this.")
+    pasted = "A\ufffdB".encode()
+    prefix = b"a" * 250 + b"split"
+    letter = "क".encode()
+    with terminal(DOC) as (see, _):
+        see("", "Review this.")
+        see("v$H", "Saved highlight")
+        see("r", "Reply:")
+        see(b"\x1b[200~" + pasted + b"\x1b[201~\r", "Saved reply")
+
+        see("r", "Reply:")
+        # Wait for the draft redraw before completing the split UTF-8 character
+        # so the terminal cannot read both writes in one batch.
+        see(prefix + letter[:1], "split")
+        see(letter[1:] + b"\r", "Saved reply")
+    thread, = cli("threads", DOC)["threads"]
+    bodies = [m["body"].encode() for m in thread["messages"]]
+    assert bodies == [pasted, prefix + letter], bodies
+
+
+def paste():
+    DOC.write_text("Review this.")
+    with terminal(DOC) as (see, _):
+        see("", "Review this.")
+        # Only the keys after the paste should run. A standalone Esc must
+        # still cancel the resulting draft without waiting for another key.
+        see("\x1b[200~vH\x1b[201~vcDiscard", "Comment:", "Discard", split_at=1)
+        see("\x1b", "Cancelled")
+        assert not REVIEW.exists(), "pasted vH created a highlight"
+
+        # One burst, a read between the Escs, and a split inside the opener.
+        # The first Esc cancels; the pasted CR must never submit the draft.
+        for split_at in (None, 1, 2):
+            see("vcDiscard me", "Comment:", "Discard me")
+            see("\x1b\x1b[200~abc\rdef\x1b[201~", "Cancelled", split_at=split_at)
+            assert not REVIEW.exists(), "pasted CR submitted a cancelled draft"
+
+            # Wait for a real command after the frame before inspecting disk.
+            see("\x1b\x1b[200~vH\x1b[201~t", "doct · local · raw", split_at=split_at)
+            assert not REVIEW.exists(), "Esc followed by pasted vH created a highlight"
+            see("t", "doct · local · rendered")
+
+        see("vcDraft", "Draft")
+        see("\x1b[200~q\x1b[201~", "Draftq", split_at=1)
+        see("\r", "Saved comment")
+    thread, = cli("threads", DOC)["threads"]
+    assert [m["body"] for m in thread["messages"]] == ["Draftq"], thread
+
+
+def descriptors(pid):
+    fds = list(Path(f"/proc/{pid}/fd").iterdir())
+    polls = 0
+    for fd in fds:
+        try:
+            if os.readlink(fd) == "anon_inode:[eventpoll]":
+                polls += 1
+        except FileNotFoundError:
+            pass  # The local watcher can close a file during enumeration.
+    return len(fds), polls
+
+
+def prepare_editor():
+    DOC.write_text("First paragraph\n\nEdit **here**.")
+    # A line-oriented editor needs a real cooked terminal and one intact path.
+    program = Path(os.environ["EDITOR"])
+    program.write_text("""#!/bin/sh
+set -eu
+test -t 0
+test -t 1
+test "$#" = 2
+echo "editing $1 $2"
+read -r line
+if [ "$line" = crash ]; then
+    stty raw -echo
+    echo "leaving terminal raw"
+    exit 7
+fi
+if [ "$line" = abort ]; then exit 7; fi
+printf '%s\\n' "$line" > "$2"
+""")
+    program.chmod(0o700)
+    return program
+
+
+def reader_failure():
+    prepare_editor()
+    with terminal(DOC, quit_keys=None, expected_status=1) as (see, pid):
+        see("", "Edit here.")
+        see("Ge", f"editing +3 {DOC.resolve()}", check_cooked=True)
+        # Only doct runs out of descriptors, after the editor has started.
+        resource.prlimit(pid, resource.RLIMIT_NOFILE, (3, 3))
+        raw = see("abort\r", "too many open files")
+        # A failed restart may avoid taking over the display altogether.
+        assert raw.rfind(b"\x1b[?25l") <= raw.rfind(b"\x1b[?25h"), "cursor still hidden"
+        assert raw.rfind(b"\x1b[?1049h") <= raw.rfind(b"\x1b[?1049l"), "still on alternate screen"
+        assert raw.rfind(b"\x1b[?2004h") <= raw.rfind(b"\x1b[?2004l"), "bracketed paste still enabled"
+
+
+def editor():
+    program = prepare_editor()
+    path = DOC.resolve()
+
+    def crash(see, doc=DOC):
+        see("Ge", f"editing +3 {doc.resolve()}")
+        raw = see("crash\r", "leaving terminal raw", "Editor failed:", "doct · local · rendered")
+        # A PTY doesn't emulate keyboard modes. Check the recovery commands
+        # on the alternate screen, then inject reports still in flight.
+        _, alt, resumed = raw.rpartition(b"\x1b[?1049h")
+        assert alt and b"\x1b[>4;0m" in resumed, "xterm modifyOtherKeys not reset"
+        assert b"\x1b[=0u" in resumed, "kitty keyboard flags not reset"
+
+    # Quit directly after a failed editor leaves the PTY raw. terminal()
+    # compares the shell's full settings before launch and after quit.
+    with terminal(DOC) as (see, _):
+        see("", "Edit here.")
+        crash(see)
+
+    # An editor can also leave the emulator sending CSI-u keys. Send Esc
+    # alone, then quit from a new draft with Ctrl-C instead of normal-mode q.
+    with terminal(DOC, quit_keys=b"\x1b[99;5u") as (see, _):
+        see("", "Edit here.")
+        crash(see)
+        see("vcDraft", "Comment:", "Draft")
+        see("\x1b[27u", "Cancelled")
+        assert not REVIEW.exists(), "CSI-u Esc submitted the draft"
+        see("vcUnsent", "Comment:", "Unsent")
+    assert not REVIEW.exists(), "CSI-u Ctrl-C submitted the draft"
+
+    # xterm modifyOtherKeys reports Shift-H and Ctrl-C in a different order
+    # than CSI-u. Check the persisted text and quit from a second draft.
+    xterm = Path("xterm.md")
+    xterm.write_bytes(DOC.read_bytes())
+    with terminal(xterm, quit_keys=b"\x1b[27;5;99~") as (see, _):
+        see("", "Edit here.")
+        crash(see, xterm)
+        see("vc\x1b[27;2;72~i\r", "Saved comment")
+        saved = cli("threads", xterm)["threads"]
+        thread, = saved
+        assert [m["body"] for m in thread["messages"]] == ["Hi"], thread
+        see("vcUnsent", "Comment:", "Unsent")
+    assert cli("threads", xterm)["threads"] == saved, "xterm Ctrl-C posted another comment"
+
+    with terminal(DOC) as (see, pid):
+        see("", "Edit here.")
+        counts = [descriptors(pid)]
+        crash(see)
+        for revision, line in enumerate((3, 1, 1, 1), 1):
+            editing = f"editing +{line} {path}"
+            see("Ge", editing, check_cooked=True)
+            see("abort\r", "Editor failed:")
+            counts.append(descriptors(pid))
+
+            see("Ge", editing)
+            update = f"from editor {revision}"
+            see(f"Updated **{update}**\r", f"Updated {update}")
+            counts.append(descriptors(pid))
+
+        # Also exercise failure to start, with a real key after each return.
+        program.unlink()
+        for _ in range(3):
+            see("e", "Editor failed:")
+            see("t", "doct · local · raw", f"Updated **{update}**")
+            see("t", "doct · local · rendered")
+            counts.append(descriptors(pid))
+
+    # The watcher and a snapshot read may temporarily open a file each.
+    total, polls = counts[0]
+    assert all(n <= total + 2 and p <= polls for n, p in counts), f"(fds, epolls): {counts}"
+    assert DOC.read_text() == f"Updated **{update}**\n"
+    assert not REVIEW.exists()
+
+
+def serve(stack, addr="127.0.0.1:0"):
+    server = stack.enter_context(launch("serve", DOC, "--addr", addr, stdout=subprocess.PIPE))
+    address, _ = receive(server.stdout.fileno(), "\n")
+    base = address.strip()
+    assert base.startswith("http://127.0.0.1:"), base
+    return server, base
+
+
+def connected():
+    source = "Ship **it** now.\n\nSecond paragraph."
+    DOC.write_text(source)
+    with ExitStack() as sessions:
+        server, url = serve(sessions)
+        with terminal(url, columns=54) as (see, _):
+            see("", "connected", "rendered", DOC.name, "Ship it now.")
+            see("e", "Editor is local only")
+            see("v$c", "Comment:")
+            see("Ready to ship?\r", "Saved comment", "Jo", "Ready to ship?")
+            thread, = cli("threads", DOC)["threads"]
+            assert thread["anchor"]["quote"] == "Ship **it** now.", thread
+            see("rPending answerक्त", "Reply:", "Pending answerक्त")
+            external = "Peer message" + UNSAFE
+            cli("reply", url, thread["id"], "--author", "Sam", "--body", external)
+            see("", "Sam", "Peer message")
+            # One Backspace removes the whole Indic conjunct, not just its final त.
+            see("\x7f\r", "Saved reply", "Pending answer")
+            saved = cli("thread", DOC, thread["id"])["thread"]
+            assert [m["body"] for m in saved["messages"]] == [
+                "Ready to ship?", external, "Pending answer"
+            ], saved
+
+            # Same URL, same Markdown and same sidecar. Only the server instance
+            # changes. A missed reply must arrive without another key or write.
+            see("g0v$cKeep this draft", "Keep this draft")
+            server.terminate()
+            assert server.wait(timeout=LIMIT) == 0
+            see("", "reconnecting")
+            cli("reply", DOC, thread["id"], "--body", "During outage")
+            before = REVIEW.read_bytes()
+            _, restarted = serve(sessions, url.removeprefix("http://"))
+            assert restarted == url
+            see("", "connected", "During outage", "stale")
+            see("\r!", "Keep this draft!")
+            see("\x1b", "Draft kept")
+            assert REVIEW.read_bytes() == before, "replayed a draft across sessions"
+            see("g0v$c", "Comment:", "Keep this draft!")
+            see("\r", "Saved comment")
+            original, resumed = cli("threads", url)["threads"]
+            assert [m["body"] for m in original["messages"]] == [
+                "Ready to ship?", external, "Pending answer", "During outage"
+            ], original
+            assert resumed["author"] == "Jo" and resumed["messages"][0]["body"] == "Keep this draft!", resumed
+            assert DOC.read_text() == source
+            DOC.write_text("Replacement paragraph.")
+            see("", "Replacement paragraph.", "detached")
+    assert all(t["location"]["state"] == "detached" for t in cli("threads", DOC)["threads"])
+
+
+os.chdir(DIRECTORY)
+os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()))
+{"offline": offline, "utf8": utf8, "paste": paste, "editor": editor,
+ "reader_failure": reader_failure, "connected": connected}[SCENARIO]()

@@ -8,7 +8,7 @@ const author = $('#author');
 const compact = matchMedia('(max-width: 850px)');
 
 let view, selected, moving, draft;
-let saving = false;
+let saving = false, synced = false;
 
 function notify(text) {
   $('#notice span').textContent = text;
@@ -33,8 +33,6 @@ function renderDocument(snapshot) {
     const start = Number(span.dataset.start);
     return {node, start, end: start + encoder.encode(node.data).length};
   });
-  $('#filename').textContent = snapshot.path;
-  document.title = `${snapshot.path} · doct`;
 }
 
 function boundary(text, offset) {
@@ -177,7 +175,7 @@ function updateComposer() {
   $('#warning').textContent = warning;
   $('#confirm').hidden = !stale || thread?.status !== 'open';
   $('#post').textContent = reply ? 'Post reply' : 'Post comment';
-  $('#post').disabled = saving || !!warning;
+  $('#post').disabled = !synced || saving || !!warning;
 }
 
 function closeComposer() {
@@ -193,6 +191,7 @@ $('#confirm').onclick = () => {
 $('#cancel').onclick = closeComposer;
 composer.onsubmit = event => {
   event.preventDefault();
+  if ($('#post').disabled) return;
   if (!message.value.trim()) return notify('Enter a message before posting.');
   save({...draft, author: author.value, body: message.value});
 };
@@ -267,6 +266,13 @@ function focusThread(destination) {
   if (!compact.matches || destination !== 'passage' || !range) card.scrollIntoView({block: 'nearest'});
   if (range && (!compact.matches || destination === 'passage')) {
     const rect = range.getBoundingClientRect();
+    const table = range.startContainer.parentElement.closest('table');
+    if (table) {
+      const bounds = table.getBoundingClientRect();
+      if (rect.left < bounds.left || rect.right > bounds.right) {
+        table.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
+      }
+    }
     if (rect.top < $('.bar').offsetHeight || rect.bottom > innerHeight) {
       window.scrollBy(0, rect.top - innerHeight / 3);
     }
@@ -301,14 +307,26 @@ article.onclick = event => {
 
 function render(snapshot) {
   const initial = !view;
-  if (snapshot.revision !== view?.revision) {
-    CSS.highlights?.delete('draft');
-    if (selected) {
-      clearSelection();
-      notify('Document changed. Please select the passage again.');
-    }
-    renderDocument(snapshot);
+  const renamed = snapshot.path !== view?.path;
+  // A first write assigns the review its ID. Replacing an existing ID,
+  // unlike initializing it, means the draft belongs to another review.
+  const switched = !initial && (renamed || (view.document_id && snapshot.document_id !== view.document_id));
+  const changed = snapshot.revision !== view?.revision;
+  if (renamed) {
+    $('#filename').textContent = snapshot.path;
+    document.title = `${snapshot.path} · doct`;
   }
+  if (switched) {
+    follow = null;
+    if (draft?.op === 'comment') draft.revision = null;
+    if (draft?.op === 'reply') draft.id = null;
+  }
+  if (changed || switched) {
+    CSS.highlights?.delete('draft');
+    if (selected || moving) notify('Document changed. Please select the passage again.');
+    if (selected || switched) clearSelection();
+  }
+  if (changed) renderDocument(snapshot);
   view = snapshot;
   updateComposer();
   const count = view.threads.length;
@@ -329,6 +347,15 @@ async function request(path, options) {
   return data;
 }
 
+function setConnection(status, detail = '') {
+  synced = status === 'Live';
+  const connection = $('#connection');
+  connection.textContent = status;
+  connection.title = detail;
+  connection.classList.toggle('live', synced);
+  if (draft) updateComposer();
+}
+
 // Serialize snapshots and coalesce invalidations during a fetch. Never
 // replay a POST: a lost response does not imply a failed write.
 let refreshing, pending, follow;
@@ -336,17 +363,29 @@ async function refresh() {
   pending = true;
   if (refreshing) return;
   refreshing = true;
+  let delay = 500;
   while (pending) {
     pending = false;
+    let snapshot;
     try {
-      const snapshot = await request('/api/document');
-      render(snapshot);
-      if (follow && cardFor(follow)) {
-        navigate(follow, 'card');
-        follow = null;
-      }
+      snapshot = await request('/api/document');
     } catch (error) {
-      notify(`Could not refresh: ${error.message}`);
+      // A healthy stream may have no more changes to announce. Retry the
+      // missed read; a disconnected stream will send a new initial event.
+      if (events.readyState === EventSource.OPEN) {
+        setConnection('Retrying', error.message);
+        await new Promise(resolve => setTimeout(resolve, delay));
+        delay = Math.min(delay * 2, 10000);
+        pending = true;
+      }
+      continue;
+    }
+    delay = 500;
+    render(snapshot);
+    if (!synced && !pending && events.readyState === EventSource.OPEN) setConnection('Live');
+    if (follow && cardFor(follow)) {
+      navigate(follow, 'card');
+      follow = null;
     }
   }
   refreshing = false;
@@ -354,6 +393,7 @@ async function refresh() {
 
 async function save(action) {
   if (saving) return;
+  if (!synced) return notify('Wait for the review to reconnect before saving.');
   if ('author' in action && !action.author.trim()) {
     notify('Enter an author name.');
     return author.focus();
@@ -384,12 +424,5 @@ async function save(action) {
 
 if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');
 const events = new EventSource('/api/events');
-events.onmessage = () => {
-  $('#connection').textContent = 'Live';
-  $('#connection').classList.add('live');
-  refresh();
-};
-events.onerror = () => {
-  $('#connection').textContent = 'Reconnecting';
-  $('#connection').classList.remove('live');
-};
+events.onmessage = refresh;
+events.onerror = () => setConnection('Reconnecting');

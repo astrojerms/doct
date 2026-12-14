@@ -1,7 +1,7 @@
 const { test: base, expect } = require('@playwright/test');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -22,8 +22,8 @@ const test = base.extend({
     const file = info.outputPath('plan.md');
     const cli = (...args) => JSON.parse(execFileSync(binary, [...args, '--json'], { timeout: 10000 }));
     let server;
-    async function start(addr = '127.0.0.1:0') {
-      server = spawn(binary, ['serve', file, '--addr', addr], { stdio: ['ignore', 'pipe', 'inherit'] });
+    async function start(addr = '127.0.0.1:0', path = file) {
+      server = spawn(binary, ['serve', path, '--addr', addr], { stdio: ['ignore', 'pipe', 'inherit'] });
       const timer = setTimeout(() => server.kill('SIGKILL'), 10000);
       try {
         for await (const url of createInterface({ input: server.stdout })) return url;
@@ -156,8 +156,14 @@ test('refresh on CLI writes, editor saves and SSE reconnect without losing a rep
   // A real disconnect: no HTTP client can observe this write as it happens.
   await stop();
   cli('reply', file, thread.id, '--body', 'Missed while offline');
+  // Lose the one snapshot prompted by reconnect. No further edits or SSE
+  // invalidations are needed to recover it.
+  const failed = page.waitForEvent('requestfailed', req => req.url() === `${url}/api/document`);
+  await page.route('**/api/document', route => route.abort(), { times: 1 });
   expect(await start(new URL(url).host)).toBe(url);
+  await failed;
   await expect(note).toContainText('Missed while offline', { timeout: 15000 });
+  await expect(page.getByRole('alert')).not.toBeVisible();
   await expect(draft).toHaveValue('Still thinking');
   await button(page, 'Cancel').click();
   await page.locator('#document strong').dblclick();
@@ -167,6 +173,89 @@ test('refresh on CLI writes, editor saves and SSE reconnect without losing a rep
   expect(updated).toMatchObject({ original_quote: 'queue', anchor: { quote: 'worker' }, status: 'open' });
   expect(updated.messages.map(m => m.body)).toEqual(['Why this design?', body, 'Missed while offline']);
   expect(remote).toEqual([]);
+});
+
+test('retry reads without reposting when a comment response is lost', async ({ page, session }) => {
+  const { open, cli, file } = session;
+  await open('Use a **queue**.');
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  const draft = page.getByRole('textbox', { name: 'Comment' });
+  await draft.fill('Which one?');
+  let posts = 0;
+  await page.route('**/api/threads', async route => {
+    posts++;
+    await route.fetch();
+    await route.abort();
+  });
+  await page.route('**/api/document', route => route.abort(), { times: 2 });
+  await button(page, 'Post comment').click();
+  await expect(page.locator('#cards')).toContainText('Which one?');
+  await expect(draft).toHaveValue('Which one?');
+  await expect(page.getByRole('alert')).toContainText('Check the review');
+  expect(posts).toBe(1);
+  expect(cli('threads', file).threads).toHaveLength(1);
+});
+
+test('reconnect to identical Markdown in a different file without retargeting a draft', async ({ page, session }) => {
+  const { open, cli, file, stop, start } = session;
+  const source = 'Keep the **queue** or use a *worker*?';
+  const url = await open(source);
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  const draft = page.getByRole('textbox', { name: 'Comment' });
+  await draft.fill('How many?');
+  await stop();
+  await expect(button(page, 'Post comment')).toBeDisabled();
+  const other = test.info().outputPath('other.md');
+  writeFileSync(other, source);
+  expect(await start(new URL(url).host, other)).toBe(url);
+  await expect(page.locator('#filename')).toHaveText('other.md', { timeout: 15000 });
+  await expect(page).toHaveTitle('other.md · doct');
+  await expect(draft).toHaveValue('How many?');
+  await expect(button(page, 'Post comment')).toBeDisabled();
+  await expect(page.locator('#warning')).toContainText('Use selection');
+  expect(await page.evaluate(() => CSS.highlights.has('draft'))).toBe(false);
+  await page.locator('#document em').dblclick();
+  await button(page, 'Use selection').click();
+  await button(page, 'Post comment').click();
+  await expect(page.locator('#threads [data-thread-id]')).toContainText('How many?');
+  expect(cli('threads', file).threads).toEqual([]);
+  expect(cli('threads', other).threads).toMatchObject([{ original_quote: 'worker' }]);
+});
+
+test('keep a selection on review initialization but invalidate it on review replacement', async ({ page, session }) => {
+  const { open, cli, file } = session;
+  const source = 'Use a **queue**.';
+  await open(source);
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  const draft = page.getByRole('textbox', { name: 'Comment' });
+  await draft.fill('How many?');
+  cli('comment', file, '--quote', 'queue', '--body', 'First review');
+  await expect(page.locator('#cards')).toContainText('First review');
+  await expect(button(page, 'Post comment')).toBeEnabled();
+
+  const other = test.info().outputPath('other.md');
+  writeFileSync(other, source);
+  cli('comment', other, '--quote', 'queue', '--body', 'New review');
+  renameSync(`${other}.doct.json`, `${file}.doct.json`);
+  await expect(page.locator('#cards')).toContainText('New review');
+  await expect(draft).toHaveValue('How many?');
+  await expect(button(page, 'Post comment')).toBeDisabled();
+  await expect(page.locator('#warning')).toContainText('Use selection');
+});
+
+test('reveal a passage in a horizontally overflowing table from the margin', async ({ page, session }) => {
+  const { open, cli, file } = session;
+  await page.setViewportSize({ width: 900, height: 720 });
+  await open(`Results\n\n|${' a |'.repeat(20)} Z |\n|${' --- |'.repeat(21)}`);
+  const target = page.locator('#document table').getByText('Z', { exact: true });
+  const { thread } = cli('highlight', file, '--quote', 'Z');
+  await expect(target).toHaveCount(1);
+  await expect(target).not.toBeInViewport();
+  await card(page, thread.id).getByRole('link').click();
+  await expect(target).toBeInViewport({ ratio: 1 });
 });
 
 test('decline unmapped endpoints and require a fresh selection after a stale draft', async ({ page, session }) => {

@@ -73,7 +73,7 @@ func (d draft) mcp(t *testing.T, identity, role string) *mcpClient {
 	for _, tool := range list.Result.Tools {
 		names = append(names, tool.Name)
 	}
-	want := "changes inbox link outline read section thread threads"
+	want := "changes inbox link outline read search section thread threads"
 	if role == "commenter" || role == "editor" {
 		want += " comment reply suggest"
 	}

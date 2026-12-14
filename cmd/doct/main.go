@@ -51,6 +51,7 @@ Usage (PATH is a local file or a session URL):
   doct author [--set NAME | --clear] [--json]
   doct tui PATH [--author NAME]
   doct read [--json] PATH
+  doct search PATH [--query TEXT] [--author NAME] [--assignee NAME] [--status open|resolved] [--json]
   doct init PATH
   doct highlight PATH --quote TEXT [--start N] [--author NAME]
   doct comment PATH --quote TEXT [--start N] --body TEXT [--author NAME]
@@ -74,6 +75,11 @@ offset. Use --body=--text for a value beginning with --. Use doct author to
 inspect, set or clear your saved terminal display name. Contributions use
 --author, DOCT_AUTHOR, the saved name, then local, in that order. A display
 name does not prove ownership.
+
+Search matches literal text ignoring case in source, quotes and current
+messages. Filters combine and limit results to discussions. For search,
+--author filters by exact creator or participant name, not your identity.
+Omit --query to browse threads. Source ranges are UTF-8 bytes, end exclusive.
 
 Inspect thread for message IDs, guards and undo action IDs. Link gives a
 message URL or a portable fragment for a file. Delete withdraws only the

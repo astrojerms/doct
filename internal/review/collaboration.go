@@ -103,7 +103,6 @@ func (s Suggestion) Diff() string {
 
 const (
 	handlePattern = `[A-Za-z0-9_][A-Za-z0-9_.-]*`
-	localMarks    = "!#$%&'*+/=?^`{|}~"
 	formatMarks   = "*~`'"
 )
 
@@ -153,10 +152,26 @@ func (t *Thread) mentions(name string) bool {
 func mentionsHandle(body, name string) bool {
 	var tokenEnd int
 	closingQuote := -1
+	localStart, at := nextLocal(body, 0)
+	if at == len(body) {
+		return false
+	}
 	// Only defer candidates whose leading marks could be an email local
 	// part. Adjacent runs of different marks are independent, as in **`text`**.
 	pending := make(map[string]bool)
 	for i := 0; i < len(body); i++ {
+		if i > at {
+			localStart, at = nextLocal(body, i)
+		}
+		// Skip the entire mailbox before any local-part punctuation can
+		// close a pending mention, or a literal domain can supply one.
+		if i == localStart && i < at && bareMailbox(body[i:at], tokenEnd > 0 && i == tokenEnd) {
+			if domain := domainSuffix.FindString(body[at:]); domain != "" {
+				tokenEnd = at + len(domain)
+				i = tokenEnd - 1
+				continue
+			}
+		}
 		if len(pending) != 0 && strings.IndexByte(formatMarks, body[i]) >= 0 {
 			end := i + 1
 			for end < len(body) && body[end] == body[i] {
@@ -205,7 +220,7 @@ func mentionsHandle(body, name string) bool {
 			end := i + 1 + len(token)
 			if token == name {
 				right, _ := utf8.DecodeRuneInString(body[end:])
-				if mentionBoundary(right) && mentionStart(body, tokenEnd, i, pending) {
+				if mentionBoundary(right) && mentionStart(body, tokenEnd, localStart, i, pending) {
 					return true
 				}
 			}
@@ -216,13 +231,7 @@ func mentionsHandle(body, name string) bool {
 	return false
 }
 
-func mentionStart(body string, tokenEnd, at int, pending map[string]bool) bool {
-	// These punctuation marks can form an entire email local part, as
-	// in <+@sam.dev>. Between two @tokens they instead separate handles.
-	start := at
-	for start > tokenEnd && strings.IndexByte(localMarks, body[start-1]) >= 0 {
-		start--
-	}
+func mentionStart(body string, tokenEnd, start, at int, pending map[string]bool) bool {
 	if tokenEnd > 0 && start == tokenEnd {
 		return start < at
 	}
@@ -233,15 +242,13 @@ func mentionStart(body string, tokenEnd, at int, pending map[string]bool) bool {
 	if start == at {
 		return true
 	}
-	if strings.Trim(body[start:at], formatMarks) == "" {
-		// Only the innermost run touches the handle. The entire prefix
-		// still has to pass the email and word boundary checks above.
-		inner := at - 1
-		for inner > start && body[inner-1] == body[inner] {
-			inner--
-		}
-		pending[body[inner:at]] = true
+	// Only formatting marks remain after mailbox and separator checks.
+	// Defer the innermost run, the one touching the handle.
+	inner := at - 1
+	for inner > start && body[inner-1] == body[inner] {
+		inner--
 	}
+	pending[body[inner:at]] = true
 	return false
 }
 

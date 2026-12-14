@@ -69,7 +69,8 @@ A handle is case-sensitive and matches `[A-Za-z0-9_][A-Za-z0-9_.-]*`. Supply it 
 
 Punctuation between handles separates them: `@alice/@bob` mentions both. For ambiguous text, `inbox` uses these rules:
 - Double quotes pair with the next unescaped double quote on the same line. A quote immediately after a letter or number (as in `5"`) cannot open a pair. Ordinary quotes allow mentions, as in `"@sam"`. If the pair is immediately followed by `@` and a domain, the whole address is ignored, including any handles inside it: `"Support @alice"@sam.dev` and `"Support @alice"@[192.0.2.1]` mention nobody.
-- Addresses such as `+@sam.dev` and `<*@sam.dev>` do not count. Outside an address in angle brackets, matching runs of asterisks, tildes, backticks or single quotes can mark a phrase on one line. `**@sam:**` and `**@alice, @bob**` count as mentions, but an unpaired `*@sam` reads as an address.
+- Addresses such as `+@sam.dev`, `sales€@sam.dev` and `<*@sam.dev>` do not count. Outside angle brackets, non-ASCII spaces and punctuation separate prose from a handle (`Ask—@sam`), but symbols such as `€` can end an address’s local part. Use a space before the `@` to make a mention clear.
+- Outside an address in angle brackets, matching runs of asterisks, tildes, backticks or single quotes can mark a phrase on one line. `**@sam:**` and `**@alice, @bob**` count as mentions, but an unpaired `*@sam` reads as an address.
 
 `assign` and `unassign` return `path`, `revision`, `document_id` and `thread` in JSON, plus `diffs` if there are suggestions. `inbox` returns `path`, `revision`, `document_id` and a `threads` array. See [thread fields](../README.md#json-for-scripts).
 

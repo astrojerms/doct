@@ -5,6 +5,40 @@ import (
 	"testing"
 )
 
+func TestInboxInternationalMailboxes(t *testing.T) {
+	for _, local := range []string{
+		"sales\U0001f4e7", "\U0001f4e7", "東京.営業€", "é_+∑", "a\u200d", "∆*",
+	} {
+		address := local + "@sam.dev"
+		for _, body := range []string{"Contact " + address, "Contact <" + address + ">"} {
+			if mentionsHandle(body, "sam.dev") || !mentionsHandle(body+" (@sam.dev)", "sam.dev") {
+				t.Errorf("failed to distinguish %q from a separate mention", body)
+			}
+		}
+	}
+	for _, body := range []string{
+		"Contact *@sam.dev or sales\U0001f4e7*@example.com",
+		"Contact sales\U0001f4e7@[tag:@sam.dev]",
+		"@alice/sales\U0001f4e7@sam.dev",
+	} {
+		if mentionsHandle(body, "sam.dev") {
+			t.Errorf("address routed to sam.dev: %q", body)
+		}
+	}
+}
+
+func TestInboxInternationalProse(t *testing.T) {
+	for _, body := range []string{
+		"Ask\u00a0@sam.dev", "Ask\u3000@sam.dev", "Ask—@sam.dev", "連絡先：「@sam.dev」",
+		"@alice→@sam.dev", "@alice、@sam.dev", "Ask—**@sam.dev**", "€ @sam.dev",
+		strings.Repeat("sales∑@sam.dev ", 1<<12) + "(@sam.dev)",
+	} {
+		if !mentionsHandle(body, "sam.dev") {
+			t.Errorf("lost mention in %.100q", body)
+		}
+	}
+}
+
 func TestInboxAngleMailboxes(t *testing.T) {
 	for _, body := range []string{
 		"Contact <\U0001f4e7@sam.dev>",

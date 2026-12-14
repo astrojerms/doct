@@ -1,0 +1,289 @@
+const prefix = 'doct.draft.v1:';
+const encoder = new TextEncoder();
+
+// Keep independent editors (even two replies to the same thread) independent
+// in storage too. The key names a piece of work, not a target or an account.
+export function createDrafts({shared, selection, project, restore, getView, getDraft, canComment, synced, authorChanged, refresh}) {
+  const list = document.querySelector('#drafts');
+  const note = document.querySelector('#draft-note');
+  const author = document.querySelector('#author');
+  const message = document.querySelector('#message');
+  const memory = new Map();
+  const rows = new Map();
+  let active, unavailable = false, name = author.value;
+
+  function scope(view, id = view.document_id) {
+    return JSON.stringify([location.origin, location.pathname, view.path, view.instance, id, name]);
+  }
+
+  function status() {
+    const warnings = [];
+    if (unavailable) warnings.push('Browser storage unavailable. Changes may not survive leaving this tab. Copy your draft before leaving.');
+    if (active?.record.uncertain && !active.sending) warnings.push('Your post may have succeeded. Check the review before posting again.');
+    if (active?.changed) warnings.push('This draft changed in another tab. Check the review before posting.');
+    note.textContent = warnings.join(' ');
+    note.hidden = !warnings.length;
+  }
+
+  function storageError(error) {
+    if (!(error instanceof DOMException)) throw error;
+    unavailable = true;
+    status();
+  }
+
+  function read(key) {
+    if (memory.has(key)) return memory.get(key);
+    try {
+      return localStorage.getItem(key);
+    } catch (error) {
+      storageError(error);
+      return null;
+    }
+  }
+
+  function write(key, raw) {
+    try {
+      if (raw === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, raw);
+      memory.delete(key);
+    } catch (error) {
+      storageError(error);
+      memory.set(key, raw);
+    }
+  }
+
+  function remove({key, raw}) {
+    if (key && read(key) === raw) write(key, null);
+  }
+
+  function save() {
+    if (!active) return;
+    const {record} = active;
+    if (!message.value) {
+      remove(active);
+      active.key = null;
+      return;
+    }
+    // Don't overwrite or subsequently delete a newer copy in another tab.
+    if (!active.key || read(active.key) !== active.raw) active.key = prefix + crypto.randomUUID();
+    record.body = message.value;
+    active.raw = JSON.stringify(record);
+    write(active.key, active.raw);
+  }
+
+  function begin({op, revision, id, start, quote}) {
+    if (shared) return;
+    if (op === 'comment' || op === 'reply') {
+      active ??= {};
+      active.restored = false;
+      active.record = {scope: scope(getView()), op, revision, uncertain: active.record?.uncertain || false};
+      if (op === 'comment') Object.assign(active.record, {start, end: start + encoder.encode(quote).length, quote});
+      else active.record.id = id;
+      save();
+    }
+    update();
+  }
+
+  function input() {
+    if (!active) return;
+    // Only subsequent typing in a live, newly composed comment can use a
+    // just-initialized review. Never promote a cached draft on refresh.
+    const view = getView();
+    const draft = getDraft();
+    if (!active.restored && draft.op === 'comment' && view.document_id && draft.expected_document_id === view.document_id &&
+        draft.revision === view.revision && active.record.scope === scope(view, '')) active.record.scope = scope(view);
+    save();
+  }
+
+  // The cache is data, not a request. Reconstruct intent only from known
+  // fields, verifying byte offsets via the very same mapping as a selection.
+  function inspect(raw) {
+    let record;
+    try {
+      record = JSON.parse(raw);
+    } catch (error) {
+      if (error instanceof SyntaxError) return;
+      throw error;
+    }
+    const view = getView();
+    if (record?.scope !== scope(view)) return;
+    const {op, revision, body, uncertain, id, start, end, quote} = record;
+    if (typeof body !== 'string' || !body || typeof uncertain !== 'boolean' ||
+        typeof revision !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(revision)) return;
+    let stale = revision !== view.revision ? 'Document changed.' : '';
+    let range, label;
+    const action = {op, revision, instance: view.instance, expected_document_id: view.document_id};
+    if (op === 'comment') {
+      if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || typeof quote !== 'string' ||
+          !quote || end - start !== encoder.encode(quote).length) return;
+      if (!stale) {
+        range = project({start, end});
+        const exact = range && selection(range);
+        if (exact?.start !== start || exact.quote !== quote) return;
+      }
+      Object.assign(action, {start, quote});
+      label = `Comment at byte ${start}`;
+    } else if (op === 'reply') {
+      if (!view.document_id || typeof id !== 'string' || !id) return;
+      const thread = view.threads.find(t => t.id === id);
+      if (!thread) stale = 'Thread unavailable.';
+      else if (thread.status !== 'open') stale = 'Thread resolved.';
+      action.id = id;
+      label = `Reply to ${id}`;
+    } else return;
+    return {record, action, range, label, stale};
+  }
+
+  async function resume(key, raw, button) {
+    button.disabled = true;
+    await refresh();
+    button.disabled = false;
+    if (!getDraft() && synced() && canComment() && name === author.value && read(key) === raw) {
+      const item = inspect(raw);
+      if (item && !item.stale) {
+        active = {key, raw, record: item.record, restored: true};
+        restore(item.action, item.record.body, item.range);
+        if (!getDraft()) active = null;
+      }
+    }
+    update();
+  }
+
+  function row(key, raw, {label, stale, record}) {
+    const item = document.createElement('div');
+    const summary = document.createElement('p');
+    const preview = record.body.length > 100 ? record.body.slice(0, 100) + '…' : record.body;
+    summary.textContent = `${label}: ${preview}`;
+    if (record.uncertain) summary.append(' Your post may have succeeded. Check the review before posting again.');
+    item.append(summary);
+    if (stale) {
+      summary.append(` ${stale} Copy the text to a new draft.`);
+      const details = document.createElement('details');
+      const title = document.createElement('summary');
+      title.textContent = 'View text';
+      const field = document.createElement('textarea');
+      field.rows = 3;
+      field.readOnly = true;
+      field.autocomplete = 'off';
+      field.setAttribute('aria-label', 'Draft text');
+      field.value = record.body;
+      details.append(title, field);
+      item.append(details);
+    } else {
+      const button = document.createElement('button');
+      button.textContent = 'Restore draft';
+      button.onclick = () => resume(key, raw, button);
+      item.append(button);
+    }
+    const discard = document.createElement('button');
+    discard.textContent = 'Discard draft';
+    discard.className = 'danger';
+    discard.onclick = () => {
+      remove({key, raw});
+      update();
+      (list.querySelector('button, summary') || document.querySelector('#document')).focus();
+    };
+    item.append(discard);
+    return item;
+  }
+
+  function hideList() {
+    rows.clear();
+    list.hidden = true;
+    list.replaceChildren();
+  }
+
+  function update() {
+    if (shared) return;
+    if (name !== author.value) {
+      name = author.value;
+      if (active) {
+        active = null;
+        authorChanged();
+      }
+    }
+    status();
+    if (!getView() || getDraft() || !synced() || !canComment() || !name.trim()) return hideList();
+    const keys = new Set(memory.keys());
+    try {
+      for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) keys.add(key);
+    } catch (error) {
+      storageError(error);
+    }
+    // Leave unrelated rows in place. A refresh or typing in another tab
+    // must not steal focus or close the text someone is trying to copy.
+    for (const [key, previous] of rows) {
+      if (keys.has(key)) continue;
+      previous.node.remove();
+      rows.delete(key);
+    }
+    for (const key of keys) {
+      const raw = read(key);
+      const item = raw && inspect(raw);
+      const previous = rows.get(key);
+      if (!item) {
+        previous?.node.remove();
+        rows.delete(key);
+        continue;
+      }
+      if (raw === previous?.raw && item.stale === previous.stale) continue;
+      if (list.hidden) {
+        const heading = document.createElement('h3');
+        heading.textContent = 'Saved drafts';
+        list.append(heading);
+        list.hidden = false;
+      }
+      const node = row(key, raw, item);
+      if (previous) previous.node.replaceWith(node);
+      else list.append(node);
+      rows.set(key, {node, raw, stale: item.stale});
+    }
+    if (!rows.size) hideList();
+  }
+
+  if (!shared) {
+    message.addEventListener('input', input);
+    window.addEventListener('storage', event => {
+      if (event.key && !event.key.startsWith(prefix)) return;
+      if (active?.key && read(active.key) !== active.raw) active.changed = true;
+      update();
+    });
+  }
+
+  return {
+    begin, update,
+    restored: () => !!active?.restored,
+    finish() {
+      if (active) remove(active);
+      active = null;
+      update();
+    },
+    reset() {
+      active = null;
+      hideList();
+      status();
+    },
+    // Persist uncertainty *before* the request: closing the tab can lose the
+    // response just as easily as losing the network. Only a rejection clears
+    // this attempt's warning; a previous uncertain attempt stays uncertain.
+    sending() {
+      if (!active) return;
+      active.sending = true;
+      active.previous = active.record.uncertain;
+      active.record.uncertain = true;
+      save();
+    },
+    rejected() {
+      if (!active) return;
+      active.sending = false;
+      active.record.uncertain = active.previous;
+      save();
+      status();
+    },
+    uncertain() {
+      if (!active) return;
+      active.sending = false;
+      status();
+    },
+  };
+}

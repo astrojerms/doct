@@ -26,9 +26,9 @@ const test = base.extend({
     }
   }, { scope: 'worker' }],
 
-  // Chromium can pin the worker's ephemeral public key. Firefox has no
-  // equivalent flag; allow the self-signed loopback server in its test context.
-  ignoreHTTPSErrors: async ({ browserName }, use) => use(browserName === 'firefox'),
+  // Chromium can pin the worker's ephemeral public key. Firefox and WebKit
+  // allow the self-signed loopback server only in this test context.
+  ignoreHTTPSErrors: async ({ browserName }, use) => use(browserName !== 'chromium'),
   launchOptions: [async ({ tools, browserName }, use) => {
     if (browserName !== 'chromium') return use({});
     const { publicKey } = new X509Certificate(readFileSync(tools.cert));
@@ -38,7 +38,10 @@ const test = base.extend({
 
   session: async ({ tools }, use, info) => {
     const file = info.outputPath('plan.html');
-    const run = (...args) => execFileSync(tools.binary, args, { timeout: 10000 });
+    const home = info.outputPath('profile');
+    const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, DOCT_AUTHOR: undefined,
+      DOCT_TOKEN: undefined, DOCT_ORIGIN: undefined };
+    const run = (...args) => execFileSync(tools.binary, args, { env, timeout: 10000 });
     const cli = (...args) => JSON.parse(run(...args, '--json'));
     let server;
     async function start(users) {
@@ -48,7 +51,7 @@ const test = base.extend({
         writeFileSync(access, JSON.stringify({ users }), { mode: 0o600 });
         args.push('--access', access, '--cert', tools.cert, '--key', tools.key);
       }
-      server = spawn(tools.binary, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+      server = spawn(tools.binary, args, { env, stdio: ['ignore', 'pipe', 'inherit'] });
       const timer = setTimeout(() => server.kill('SIGKILL'), 10000);
       try {
         for await (const url of createInterface({ input: server.stdout })) {
@@ -292,7 +295,7 @@ async function postComment(page, { cli, file }) {
 test('save a comment in an open loopback review', { tag: '@origin' }, async ({ page, session }) => {
   writeFileSync(session.file, proposal);
   await page.goto(await session.start());
-  await page.getByLabel('Author').fill('Sam');
+  await page.getByLabel('Author', { exact: true }).fill('Sam');
   await postComment(page, session);
 });
 
@@ -325,6 +328,70 @@ test('attribute comments to the signed-in user and erase another tab’s draft o
   await page.reload();
   await expectSignedOut(page);
   expect(cli('thread', file, thread.id).thread.messages.map(m => m.body)).toEqual(['Which one?', 'The shared queue.']);
+});
+
+test('protect drafts across a replacement login and browser history, including reader shortcuts', { tag: '@journey' }, async ({ page, context, session }) => {
+  const { file, start, cli } = session;
+  writeFileSync(file, proposal);
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Question');
+  const before = readFileSync(`${file}.doct.json`, 'utf8');
+  const reviewer = user('Sam', 'commenter');
+  const reader = user('Jo', 'reader');
+  const url = await start([reviewer, reader]);
+  const other = await context.newPage();
+  await other.goto(url);
+  await expect(tokenField(other)).toBeVisible();
+  await page.goto(url);
+  await signIn(page, reviewer);
+  const entry = card(page, thread.id);
+  const message = page.locator('#message');
+  const checkPrivate = async () => {
+    const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage, location.href]));
+    for (const text of [reviewer.token, 'Private reply', 'Private comment', 'queue']) {
+      expect(stored.includes(text)).toBe(false);
+    }
+    await expect(page.locator('#drafts')).toBeHidden();
+  };
+
+  await button(entry, 'Reply').click();
+  await message.fill('Private reply');
+  await checkPrivate();
+  // A replacement login for the *same* name still has a new instance.
+  await signIn(other, reviewer);
+  await expect(tokenField(page)).toBeVisible({ timeout: 10000 });
+  await expect(message).toHaveValue('');
+  await expect(page.locator('#composer blockquote')).toBeEmpty();
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await expect(message).toHaveValue('');
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  await message.fill('Private comment');
+  await checkPrivate();
+
+  // Leave a protected selection in the history entry, then change accounts.
+  await page.goto('about:blank');
+  await button(other, 'Sign out').click();
+  await expectSignedOut(other);
+  await signIn(other, reader);
+  await page.goBack();
+  await expect(page.locator('#account')).toContainText(reader.name);
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await expect(message).toHaveValue('');
+  await expect(page.locator('#composer blockquote')).toBeEmpty();
+  await checkPrivate();
+  await entry.getByRole('link').first().click();
+  await expect(entry).toHaveAttribute('aria-current', 'true');
+  await page.locator('#commands').click();
+  const palette = page.locator('#palette');
+  await expect(palette).toBeVisible();
+  await expect(palette.getByRole('button', { name: /^(reply|resolve|reopen|comment|highlight)\b/i })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await entry.focus();
+  await page.keyboard.press('r');
+  await expect(page.locator('#composer')).toBeHidden();
+  await expect(button(entry, 'Reply')).toHaveCount(0);
+  expect(readFileSync(`${file}.doct.json`, 'utf8')).toBe(before);
 });
 
 test('only verified authors can manage their own replies; follow a protected message across login', { tag: '@origin' }, async ({ page, context, session }) => {

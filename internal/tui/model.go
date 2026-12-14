@@ -41,7 +41,8 @@ type model struct {
 	fatal, refreshErr                  error
 	streaming, loading, dirty, syncing bool
 	obsolete                           bool
-	task, savedID, savedOp, notice     string
+	task, savedID, savedOp             string
+	notice, noticeHint                 string
 
 	geometry
 	rows               Rows
@@ -194,13 +195,13 @@ func (m *model) submit(a session.Action) tea.Cmd {
 }
 
 func (m *model) invalidate() {
-	if m.mark != nil {
-		m.notice = "Selection stale; use v to select again"
-		m.mark = nil
-	}
 	if m.draft != nil {
+		// Losing the target doesn't resolve an earlier write failure.
 		m.draft.stale = true
+	} else if m.mark != nil {
+		m.notice = "Selection stale; use v to select again"
 	}
+	m.mark = nil
 }
 
 func (m *model) install(v session.View) {

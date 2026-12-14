@@ -117,6 +117,9 @@ func (m *model) footer() (string, string) {
 	if m.mark != nil {
 		hint = "Selection · c comment · H highlight · Esc cancel"
 	}
+	if m.noticeHint != "" {
+		hint = m.noticeHint
+	}
 	if status == "" {
 		status = "h/j/k/l or arrows · g/G top/end · 0/$ row · t raw/rendered"
 		if !m.remote {
@@ -131,12 +134,15 @@ func (m *model) footer() (string, string) {
 		if d.Op == "reply" {
 			label = "Reply: "
 		}
-		hint = label + suffix(Safe(d.Body), m.width-len(label)-1) + "▏"
-		if d.stale {
+		if d.unconfirmed {
+			status = "Unconfirmed · Esc keep · " + m.notice
+			if d.stale {
+				label = "Draft stale: "
+			}
+		} else if d.stale {
 			status = "Draft stale · Esc to keep text and choose a new target"
-		} else if d.unconfirmed {
-			status = "Unconfirmed · Esc keep · " + status
 		}
+		hint = label + suffix(Safe(d.Body), m.width-len(label)-1) + "▏"
 	}
 	switch {
 	case m.task == "editor":

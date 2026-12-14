@@ -64,17 +64,20 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		m.scrollDraft(k.String())
 	case tea.KeyEsc:
 		m.notice = "Cancelled"
+		if d.unconfirmed {
+			m.threads = true
+			m.notice = "[ ] check · G latest · Check review before retry"
+		}
 		if (d.stale || d.unconfirmed) && d.Body != "" {
 			m.kept[d.Op] = d.Body
-			m.notice = "Draft kept · "
-			if d.unconfirmed && !d.stale {
-				m.threads = true
-				m.notice += "[ ] check · "
-			}
+			kept := "Draft kept · v then c to select again"
 			if d.Op == "reply" {
-				m.notice += "choose a thread and press r"
+				kept = "Draft kept · r on chosen thread"
+			}
+			if d.unconfirmed {
+				m.noticeHint = kept
 			} else {
-				m.notice += "select again with v then c"
+				m.notice = kept
 			}
 		}
 		m.mark, m.draft = nil, nil
@@ -118,7 +121,7 @@ func (m *model) command(key string) tea.Cmd {
 	if len(m.rows) == 0 {
 		return nil
 	}
-	m.notice = ""
+	m.notice, m.noticeHint = "", ""
 	switch key {
 	case "esc":
 		m.mark, m.threads = nil, false

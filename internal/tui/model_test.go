@@ -125,8 +125,10 @@ func TestDraftRequiresFreshSelectionAfterEdit(t *testing.T) {
 }
 
 func TestInspectUnconfirmedComment(t *testing.T) {
-	for _, saved := range []bool{false, true} {
-		t.Run(fmt.Sprintf("saved=%t", saved), func(t *testing.T) {
+	for _, tc := range []struct{ saved, edited bool }{
+		{false, false}, {true, false}, {false, true}, {true, true},
+	} {
+		t.Run(fmt.Sprintf("saved=%t/edited=%t", tc.saved, tc.edited), func(t *testing.T) {
 			m := localModel(t, "A B")
 			deliver(t, m, tea.WindowSizeMsg{Width: 22, Height: 7})
 			deliver(t, m, runes("vH"))
@@ -138,36 +140,56 @@ func TestInspectUnconfirmedComment(t *testing.T) {
 				t.Fatal("no initial submission")
 			}
 			// The same lost response can follow a committed or a missed write.
-			if saved {
+			if tc.saved {
 				if err := send().(appliedMsg).err; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.edited {
+				if err := os.WriteFile(m.target, []byte("A C"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
 			deliver(t, m, appliedMsg{err: errors.New("connection lost")})
 			deliver(t, m, enter)
-			if v := m.View(); !strings.Contains(v, "Esc keep") || !strings.Contains(v, "Question") {
+			if v := m.View(); !strings.Contains(v, "Unconfirmed") || !strings.Contains(v, "Esc keep") ||
+				!strings.Contains(v, "Question") || strings.Contains(v, "stale") != tc.edited {
 				t.Fatal(v)
 			}
+			deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 7})
+			if v := m.View(); !strings.Contains(v, "before retry") || !strings.Contains(v, "connection lost") {
+				t.Fatal(v)
+			}
+			deliver(t, m, tea.WindowSizeMsg{Width: 22, Height: 7})
 			esc := tea.KeyMsg{Type: tea.KeyEsc}
 			deliver(t, m, esc)
-			if !strings.Contains(m.View(), "[ ] check") {
-				t.Fatal(m.View())
+			if v := m.View(); !strings.Contains(v, "Threads focus") || !strings.Contains(v, "[ ] check") ||
+				!strings.Contains(v, "G latest") || !strings.Contains(v, "Draft kept") || !strings.Contains(v, "v then c") {
+				t.Fatal(v)
 			}
 			deliver(t, m, runes("]G"))
-			if v := m.View(); strings.Contains(v, "Ada: Question") != saved || (m.current().ID != first) != saved {
+			if v := m.View(); strings.Contains(v, "Ada: Question") != tc.saved || (m.current().ID != first) != tc.saved {
 				t.Fatalf("cannot inspect the result:\n%s", v)
 			}
 			deliver(t, m, esc) // Return to the document and choose a target.
+			deliver(t, m, runes("c"))
+			if !strings.Contains(m.View(), "Use v") {
+				t.Fatalf("old selection was reused:\n%s", m.View())
+			}
 			deliver(t, m, runes("$vc"))
 			if !strings.Contains(m.View(), "Comment: Question") {
 				t.Fatal(m.View())
 			}
-			if saved {
+			quote := "B"
+			if tc.saved {
 				deliver(t, m, esc) // Discard the recovered copy.
 			} else {
+				if tc.edited {
+					quote = "C"
+				}
 				deliver(t, m, enter)
 			}
-			if th := m.current(); len(m.view.Threads) != 2 || th.Anchor.Quote != "B" || len(th.Messages) != 1 || th.Messages[0].Body != "Question" {
+			if th := m.current(); len(m.view.Threads) != 2 || th.Anchor.Quote != quote || len(th.Messages) != 1 || th.Messages[0].Body != "Question" {
 				t.Fatalf("lost or duplicated the comment: %+v", m.view.Threads)
 			}
 		})
@@ -254,10 +276,19 @@ func TestLostPostAndReplacementServer(t *testing.T) {
 	generation.Add(1)
 	deliver(t, m, connectionMsg{true})
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	if posts.Load() != 1 || !strings.Contains(m.View(), "stale") {
-		t.Fatalf("posts=%d\n%s", posts.Load(), m.View())
+	if v := m.View(); posts.Load() != 1 || !strings.Contains(v, "stale") ||
+		!strings.Contains(v, "Unconfirmed") || !strings.Contains(v, "before retry") {
+		t.Fatalf("posts=%d\n%s", posts.Load(), v)
 	}
+	deliver(t, m, tea.WindowSizeMsg{Width: 22, Height: 7})
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if v := m.View(); !strings.Contains(v, "Threads focus") || !strings.Contains(v, "[ ] check") || !strings.Contains(v, "Draft kept · r") {
+		t.Fatal(v)
+	}
+	deliver(t, m, runes("G"))
+	if v := m.View(); !strings.Contains(v, "Ada: Hold on") || posts.Load() != 1 {
+		t.Fatalf("could not inspect the saved reply:\n%s", v)
+	}
 	deliver(t, m, runes("r!"))
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	deliver(t, m, runes("x"))

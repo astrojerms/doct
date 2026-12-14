@@ -3,6 +3,7 @@
   --muted: #5c6a65;
   --rule: #dce1db;
   --green: #10634e;
+  --red: #a3372d;
   --tint: #e4f2eb;
   --desk: #f4f5f0;
   --header: 68px;
@@ -75,7 +76,10 @@ button.primary:hover:not(:disabled) { background: #094937; }
   background: #be7c18;
 }
 #connection.live::before { background: #258264; box-shadow: 0 0 0 4px var(--tint); }
-.identity { color: var(--muted); gap: 9px; }
+.identity { color: var(--muted); gap: 6px; white-space: nowrap; }
+.identity button { padding: 7px; font-size: 13px; }
+#save-name { border-color: var(--rule); }
+#clear-name { color: var(--muted); }
 #author { width: 10em; color: var(--ink); padding-block: 6px; }
 #account { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; }
 #name { max-width: 20vw; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -168,6 +172,7 @@ main {
 }
 .rail-heading {
   position: sticky;
+  z-index: 1;
   top: 0;
   padding-bottom: 15px;
   background: var(--desk);
@@ -177,6 +182,16 @@ main {
 #count { font-size: 13px; background: #e5e9e2; padding: 2px 8px; margin-left: 4px; border-radius: 20px; vertical-align: 2px; }
 .rail-heading button { background: white; padding: 6px; border-color: var(--rule); }
 .rail-heading svg { display: block; width: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+#show-trash { font-size: 13px; padding-inline: 9px; }
+#show-trash[aria-expanded="true"] { background: var(--tint); border-color: #94b6a6; }
+#link-warning, #trash { border-radius: 10px; font-size: 14px; margin-bottom: 14px; padding: 14px; }
+#link-warning { color: #754314; background: #fff8e4; border: 1px solid #edd5a3; }
+#trash { background: #fffffd; border: 1px solid var(--rule); }
+#trash h3 { margin-bottom: 4px; font-size: 15px; }
+#trash-note, #edit-note, .pending { color: var(--muted); font-size: 13px; }
+#recoveries > div { border-top: 1px solid var(--rule); padding-top: 10px; margin-top: 10px; }
+#recoveries button { display: block; font-size: 13px; background: var(--tint); margin-top: 6px; }
+#recoveries code, #action-target { display: block; font-size: 13px; unicode-bidi: isolate; }
 #empty { padding: 42px 30px; color: var(--muted); text-align: center; text-wrap: pretty; border: 1px dashed #c6d0c8; border-radius: 12px; }
 #empty svg { color: var(--green); }
 #empty h3 { font: bold 22px/1.3 var(--prose); color: var(--ink); margin: 14px 0 6px; }
@@ -205,20 +220,54 @@ main {
   overflow: auto;
   white-space: pre-wrap;
 }
-.unplaced blockquote, .resolved blockquote { border-color: #c7cec9; }
+#threads :is(.unplaced, .resolved, .unhighlighted) blockquote { border-color: #c7cec9; }
+.removed { margin-top: 8px; color: var(--muted); font-size: 13px; }
 summary { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
 .messages { font-size: 14px; }
 .messages strong { font-weight: 650; unicode-bidi: isolate; }
 time { font-size: 12px; margin-left: 8px; color: var(--muted); }
-.messages p { white-space: pre-wrap; margin: 4px 0 14px; }
-footer { margin: 0 -8px; border-top: 1px solid #edf0eb; padding-top: 6px; }
+.messages p { white-space: pre-wrap; margin: 4px 0 14px; unicode-bidi: plaintext; }
+.message { margin: 0 -8px 7px; padding: 7px 8px; border-radius: 7px; }
+.message + .message { border-top: 1px solid #edf0eb; }
+.message[aria-current] { background: #edf7f1; box-shadow: inset 3px 0 var(--green); }
+.message p { margin-bottom: 2px; }
+.deleted p { color: var(--muted); font-style: italic; }
+.edited { font-size: 12px; color: var(--muted); }
+.thread-actions, .message-actions { display: flex; flex-wrap: wrap; margin-inline: -8px; }
+.message-actions button, .thread-actions button { padding: 5px 7px; font-size: 13px; }
+.message-actions button { color: #41675b; }
+button.danger { color: var(--red); }
+button.danger:hover:not(:disabled) { background: #fff0ec; }
+.pending { margin-block: 4px; }
+footer { flex-wrap: wrap; margin: 0 -8px; border-top: 1px solid #edf0eb; padding-top: 6px; }
 footer button { padding-inline: 8px; font-size: 13px; }
 .reattach { margin-left: auto; color: var(--muted); }
 #composer label { font-weight: 650; }
+#edit-note { margin-block: 8px; }
 textarea { display: block; width: 100%; resize: vertical; min-height: 80px; margin-bottom: 10px; }
 #warning { font-size: 14px; }
 #composer footer { border: none; justify-content: flex-end; gap: 10px; margin: 0; }
 #post { font-size: 14px; }
+
+#action {
+  max-width: min(420px, calc(100% - 28px));
+  padding: clamp(18px, 4vw, 28px);
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  color: var(--ink);
+  box-shadow: 0 14px 50px #1b332634;
+  overflow-wrap: anywhere;
+}
+#action::backdrop { background: #182d2766; }
+#action h2 { font-size: 20px; line-height: 1.3; }
+#action-target:not(:empty) { color: var(--muted); margin-top: 5px; max-height: 6em; overflow: auto; }
+#action-note { margin: 14px 0; }
+#action footer { margin: 20px 0 0; padding: 0; border: 0; gap: 8px; justify-content: flex-end; }
+#action button { font-size: 14px; padding-inline: 13px; }
+#back { border-color: var(--rule); }
+#proceed { background: var(--red); color: white; }
+#proceed:hover { background: #86261e; }
+#message-link { resize: none; margin: 0; font: 14px/1.5 ui-monospace, monospace; border-color: #90a99c; }
 
 #tools, #notice {
   position: fixed;
@@ -259,8 +308,16 @@ textarea { display: block; width: 100%; resize: vertical; min-height: 80px; marg
   #document { font-size: 1.18rem; }
   #threads { position: static; max-height: none; overflow: visible; margin-top: 26px; }
   .rail-heading { top: var(--header); padding: 10px 0; }
-  .card, #composer { scroll-margin-top: 60px; }
+  .card, .message, #composer, #trash, #link-warning { scroll-margin-top: 60px; }
+  .message-actions button, .thread-actions button { padding-block: 8px; }
   textarea { font-size: 16px; }
+}
+@media (max-width: 610px) {
+  :root:has(.identity:not([hidden])) { --header: 132px; }
+  .identity { grid-column: 1 / -1; width: 100%; }
+  .identity button { padding-inline: 5px; }
+  .identity:not([hidden]) ~ nav { grid-column: 1 / -1; justify-self: stretch; justify-content: space-around; }
+  #author { flex: 1; }
 }
 @media (max-width: 530px) {
   :root { --gap: 13px; }

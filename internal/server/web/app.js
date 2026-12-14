@@ -5,14 +5,17 @@ const tools = $('#tools');
 const composer = $('#composer');
 const message = $('#message');
 const author = $('#author');
+const dialog = $('#action');
+const linkField = $('#message-link');
+const trash = $('#trash');
 const compact = matchMedia('(max-width: 850px)');
 const shared = location.protocol === 'https:';
 const login = $('#login');
 const token = $('#token');
 const permissions = {
   reader: 'Read only. You can view the document and its discussion, but cannot post or change threads.',
-  commenter: 'You can highlight, comment and reply. Only editors can resolve, reopen or reattach threads.',
-  editor: 'You can highlight, comment, reply, resolve, reopen and reattach threads. Document text is read-only.'
+  commenter: 'You can highlight, comment, reply and manage your verified messages. Only editors can manage whole threads.',
+  editor: 'You can post, moderate messages and manage threads. Document text is read-only.'
 };
 const canEdit = () => !shared || view?.actor.role === 'editor';
 const canComment = () => canEdit() || view?.actor.role === 'commenter';
@@ -25,6 +28,46 @@ function notify(text) {
   $('#notice').hidden = !text;
 }
 $('#notice button').onclick = () => notify('');
+
+// This is a display preference for this open origin, never an identity.
+if (!shared) {
+  const key = 'doct.author';
+  const clear = $('#clear-name');
+  try {
+    const name = localStorage.getItem(key);
+    if (name) {
+      author.value = name;
+      clear.disabled = false;
+    }
+  } catch {
+    $('#save-name').disabled = true;
+    $('#save-name').title = 'Browser storage is unavailable.';
+  }
+  $('#save-name').onclick = () => {
+    if (!author.value.trim()) {
+      notify('Enter a display name before saving.');
+      return author.focus();
+    }
+    try {
+      localStorage.setItem(key, author.value);
+      clear.disabled = false;
+      notify('Display name saved in this browser for this address.');
+    } catch {
+      notify('Could not save your display name. Check browser storage permissions.');
+    }
+  };
+  clear.onclick = () => {
+    try {
+      localStorage.removeItem(key);
+      author.value = 'local';
+      clear.disabled = true;
+      author.focus();
+      notify('Saved display name cleared.');
+    } catch {
+      notify('Could not clear your display name. Check browser storage permissions.');
+    }
+  };
+}
 
 // Only the renderer's exact text runs carry a source coordinate. DOM offsets
 // count UTF-16 units within that node, not characters in flattened prose.
@@ -173,7 +216,10 @@ function compose(action, replace = false) {
   } else {
     draft = action;
     if (draft.op === 'comment') mark('draft', [getSelection().getRangeAt(0).cloneRange()]);
-    else navigate(draft.id);
+    else if (draft.op === 'edit') {
+      message.value = currentEdit(view).body;
+      navigate(draft.parent, null, draft.id);
+    } else navigate(draft.id);
     clearSelection();
     updateComposer();
   }
@@ -181,24 +227,43 @@ function compose(action, replace = false) {
   message.focus({preventScroll: true});
 }
 
+// Never rebase an edit onto an intervening edit, undo or withdrawal.
+function currentEdit(snapshot) {
+  const thread = snapshot.threads.find(t => t.id === draft.parent);
+  if (!thread || snapshot.instance !== draft.instance) return;
+  const index = thread.messages.findIndex(m => m.id === draft.id);
+  if (index < 0) return;
+  const control = thread.controls[index + 1];
+  if (control.manage && control.guard === draft.guard && !thread.messages[index].deleted) return thread.messages[index];
+}
+
 function updateComposer() {
   composer.hidden = !draft;
   $('#empty').hidden = !!draft || view.threads.length > 0;
-  if (!draft) return;
+  const quote = composer.querySelector('blockquote');
+  if (!draft) {
+    quote.textContent = $('#warning').textContent = '';
+    return;
+  }
   const reply = draft.op === 'reply';
-  const thread = reply && view.threads.find(t => t.id === draft.id);
+  const edit = draft.op === 'edit';
+  const thread = (reply || edit) && view.threads.find(t => t.id === (edit ? draft.parent : draft.id));
   const stale = draft.revision !== view.revision;
-  composer.querySelector('label').textContent = reply ? 'Reply' : 'Comment';
-  composer.querySelector('blockquote').textContent = reply ? thread?.anchor.quote : draft.quote;
+  composer.querySelector('label').textContent = edit ? `Edit ${draft.kind}` : reply ? 'Reply' : 'Comment';
+  $('#edit-note').hidden = !edit;
+  quote.textContent = draft.quote ?? thread?.anchor.quote ?? '';
+  quote.hidden = !quote.textContent;
   let warning = '';
-  if (reply && !thread) warning = 'This thread is no longer available.';
+  if (edit && (stale || !currentEdit(view))) {
+    warning = 'The document or message changed, or this message is unavailable. Copy your draft before cancelling and reviewing the latest version.';
+  } else if (reply && !thread) warning = 'This thread is no longer available.';
   else if (reply && thread.status === 'resolved') warning = canEdit() ?
     'Reopen this thread to reply.' : 'An editor must reopen this thread before you can reply.';
   else if (stale) warning = reply ? 'Document changed. Review the new text before replying.' :
     'Document changed. Select the passage again and choose Use selection.';
   $('#warning').textContent = warning;
-  $('#confirm').hidden = !stale || thread?.status !== 'open';
-  $('#post').textContent = reply ? 'Post reply' : 'Post comment';
+  $('#confirm').hidden = !reply || !stale || thread?.status !== 'open';
+  $('#post').textContent = edit ? 'Save changes' : reply ? 'Post reply' : 'Post comment';
   $('#post').disabled = !synced || saving || !!warning;
 }
 
@@ -212,28 +277,175 @@ $('#confirm').onclick = () => {
   draft.revision = view.revision;
   updateComposer();
 };
-$('#cancel').onclick = closeComposer;
+$('#cancel').onclick = () => {
+  const target = draft.op === 'edit' ? messageFor(draft.id) : draft.op === 'reply' ? cardFor(draft.id) : article;
+  closeComposer();
+  (target || article).focus();
+};
 composer.onsubmit = event => {
   event.preventDefault();
   if ($('#post').disabled) return;
   if (!message.value.trim()) return notify('Enter a message before posting.');
-  save({...draft, body: message.value});
+  const {parent, kind, ...action} = draft;
+  action.body = message.value;
+  save(action);
 };
 
 const ranges = new Map();
 const timestamp = new Intl.DateTimeFormat(undefined, {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
 const fragment = id => `#thread-${encodeURIComponent(id)}`;
 const cardFor = id => document.getElementById(`thread-${id}`);
+const messageFor = id => document.getElementById(`message-${id}`);
+const messageFragment = (thread, id) => `#message?${new URLSearchParams({document: view.document_id, id, thread})}`;
 
-function appendMessage(container, record) {
+function guarded(op, {id, guard, undo}) {
+  const action = {op, id, guard, instance: view.instance, revision: view.revision};
+  if (op === 'undo') action.undo = undo;
+  return action;
+}
+
+function button(container, label, activate) {
+  const item = document.createElement('button');
+  item.textContent = label;
+  item.onclick = activate;
+  container.append(item);
+  return item;
+}
+
+// Keep just the displayed intent, not a copy of the target's content.
+// Incoming snapshots must not change the guard under a confirmation.
+let pending;
+function closeDialog() {
+  dialog.close();
+  pending = null;
+  linkField.value = $('#action-target').textContent = $('#action-note').textContent = '';
+}
+$('#back').onclick = closeDialog;
+dialog.oncancel = event => {
+  event.preventDefault();
+  closeDialog();
+};
+$('#proceed').onclick = () => {
+  const action = pending;
+  closeDialog();
+  save(action);
+};
+
+function confirmAction(action, label, note) {
+  if (saving) return;
+  pending = action;
+  $('#action-title').textContent = `${label}?`;
+  $('#action-target').textContent = action.id;
+  $('#action-note').textContent = note;
+  $('#back').textContent = 'Cancel';
+  $('#proceed').textContent = label;
+  $('#proceed').hidden = false;
+  linkField.hidden = true;
+  dialog.showModal();
+}
+
+async function copyLink(thread, id) {
+  const target = {thread, id};
+  pending = target;
+  $('#action-title').textContent = 'Message link';
+  $('#action-note').textContent = 'Select and copy this link to share it.';
+  $('#back').textContent = 'Close';
+  $('#proceed').hidden = true;
+  linkField.value = `${location.origin}/${messageFragment(thread, id)}`;
+  linkField.hidden = false;
+  dialog.showModal();
+  linkField.focus();
+  linkField.select();
+  if (!navigator.clipboard) return;
+  try {
+    await navigator.clipboard.writeText(linkField.value);
+    if (pending === target) $('#action-note').textContent = 'Link copied to clipboard.';
+  } catch {
+    if (pending === target) $('#action-note').textContent = 'Clipboard unavailable. Copy the selected link manually.';
+  }
+}
+
+function timeLabel(value) {
+  const time = document.createElement('time');
+  time.dateTime = time.title = value;
+  time.textContent = timestamp.format(new Date(value));
+  return time;
+}
+
+function appendMessage(container, record, parent, control, kind) {
+  const row = document.createElement('div');
   const by = document.createElement('strong');
   by.textContent = record.author;
-  const time = document.createElement('time');
-  time.dateTime = time.title = record.created_at;
-  time.textContent = timestamp.format(new Date(record.created_at));
   const body = document.createElement('p');
-  body.textContent = record.body ?? 'Highlighted this passage';
-  container.append(by, time, body);
+  row.append(by, timeLabel(record.created_at), body);
+  container.append(row);
+  if (!control) {
+    body.textContent = 'Highlighted this passage';
+    return;
+  }
+  const {id, deleted} = record;
+  row.className = 'message';
+  row.dataset.messageId = id;
+  row.id = `message-${id}`;
+  row.tabIndex = -1;
+  row.setAttribute('role', 'group');
+  row.setAttribute('aria-label', kind === 'comment' ? 'Comment' : 'Reply');
+  if (record.edited_at) {
+    const edit = document.createElement('div');
+    const editor = document.createElement('bdi');
+    editor.textContent = record.edited_by;
+    edit.className = 'edited';
+    edit.append('edited by ', editor, timeLabel(record.edited_at));
+    row.insertBefore(edit, body);
+  }
+  if (deleted) {
+    row.classList.add('deleted');
+    body.textContent = kind === 'comment' ? 'Comment deleted' : 'Reply deleted';
+  } else {
+    body.textContent = record.body;
+  }
+  const actions = document.createElement('div');
+  actions.className = 'message-actions';
+  if (!deleted) {
+    button(actions, 'Copy link', () => copyLink(parent, id));
+    if (control.manage) {
+      button(actions, 'Edit', () => compose({...guarded('edit', control), parent, kind}));
+      const label = `Delete ${kind}`;
+      button(actions, label, () => confirmAction(guarded('delete', control), label,
+        `Only this ${kind} will be hidden. Its text is retained in the review for recovery. Other messages stay in place.`)).className = 'danger';
+    }
+  }
+  if (control.undo) {
+    button(actions, deleted ? 'Undo deletion' : 'Undo edit', () => save(guarded('undo', control)));
+  }
+  if (actions.childElementCount) row.append(actions);
+}
+
+function showTrash(open) {
+  trash.hidden = !open;
+  $('#show-trash').setAttribute('aria-expanded', String(open));
+  if (open) trash.scrollIntoView({block: 'start'});
+}
+$('#show-trash').onclick = () => showTrash(trash.hidden);
+
+function renderTrash() {
+  const show = $('#show-trash');
+  show.hidden = !canEdit();
+  const items = $('#recoveries');
+  items.replaceChildren();
+  if (show.hidden) return;
+  const entries = view.trash || [];
+  $('#trash-note').textContent = entries.length ?
+    'Restore a thread by ID. Messages deleted separately stay deleted.' : 'No deleted threads to restore.';
+  for (const entry of entries) {
+    const row = document.createElement('div');
+    row.dataset.trashId = entry.id;
+    const id = document.createElement('code');
+    id.textContent = entry.id;
+    row.append(id);
+    button(row, 'Restore thread', () => save(guarded('undo', entry)));
+    items.append(row);
+  }
 }
 
 function threadCard(thread, i) {
@@ -252,8 +464,13 @@ function threadCard(thread, i) {
     navigate(id, 'passage');
   };
   const range = location.state === 'attached' && project(location);
-  if (range) ranges.set(id, range);
+  if (range && !thread.unhighlighted) ranges.set(id, range);
   find('.placement').textContent = location.state === 'attached' && !range ? 'Attached · source only' : location.state;
+  if (thread.unhighlighted) {
+    find('.removed').textContent = 'Highlight removed';
+    find('.removed').hidden = false;
+  }
+  card.classList.toggle('unhighlighted', !!thread.unhighlighted);
   find('.status').textContent = status;
   card.classList.toggle('resolved', status === 'resolved');
   card.classList.toggle('unplaced', location.state !== 'attached');
@@ -263,8 +480,11 @@ function threadCard(thread, i) {
     find('details blockquote').textContent = thread.original_quote;
   }
   const content = find('.messages');
-  if (messages[0]?.created_at !== thread.created_at) appendMessage(content, thread);
-  for (const item of messages) appendMessage(content, item);
+  const opener = messages[0]?.created_at === thread.created_at;
+  if (!opener) appendMessage(content, thread);
+  messages.forEach((item, index) => {
+    appendMessage(content, item, id, thread.controls[index + 1], opener && !index ? 'comment' : 'reply');
+  });
   find('.reply').hidden = !canComment() || status === 'resolved';
   find('.resolve').hidden = find('.reattach').hidden = !canEdit();
   find('footer').hidden = !canEdit() && find('.reply').hidden;
@@ -273,23 +493,62 @@ function threadCard(thread, i) {
   find('.resolve').onclick = () => save({op: status === 'open' ? 'resolve' : 'reopen', id, revision: view.revision});
   find('.reattach').onmousedown = event => event.preventDefault();
   find('.reattach').onclick = () => reattach(id);
+  const control = thread.controls[0];
+  const actions = find('.thread-actions');
+  if (control.undo) button(actions, 'Undo removal', () => save(guarded('undo', control)));
+  if (control.manage) {
+    if (!thread.unhighlighted) {
+      button(actions, 'Remove highlight', () => confirmAction(guarded('unhighlight', control), 'Remove highlight',
+        'Only this mark will be removed. The discussion and its placement are retained.'));
+    }
+    const blocked = thread.suggestions?.some(s => s.status === 'pending');
+    const scope = messages.length === 1 ? 'its only message' : `all ${messages.length} messages`;
+    const remove = button(actions, 'Delete thread', () => confirmAction(guarded('delete-thread', control), 'Delete thread',
+      `This hides the entire thread and ${scope}. The discussion is retained in the review for recovery from Trash.`));
+    remove.className = 'danger';
+    if (blocked) {
+      remove.disabled = true;
+      find('.pending').textContent = 'Decide the pending suggestion locally before deleting this thread.';
+      find('.pending').hidden = false;
+    }
+  }
   return card;
 }
 
 function active() {
-  return view.threads.find(t => fragment(t.id) === location.hash);
+  const hash = location.hash;
+  if (hash.startsWith('#thread-')) return {thread: view.threads.find(t => fragment(t.id) === hash)};
+  if (!hash.startsWith('#message?')) return {};
+  const params = new URLSearchParams(hash.slice('#message?'.length));
+  if (params.size !== 3 || params.get('document') !== view.document_id) return {};
+  const thread = view.threads.find(t => t.id === params.get('thread'));
+  const id = params.get('id');
+  if (!thread?.messages.some(m => m.id === id && !m.deleted)) return {};
+  return {thread, id};
 }
 
 function focusThread(destination) {
-  const thread = active();
-  $('#cards [aria-current]')?.removeAttribute('aria-current');
+  const {thread, id} = active();
+  for (const item of document.querySelectorAll('#cards [aria-current]')) item.removeAttribute('aria-current');
   const range = thread && ranges.get(thread.id);
   mark('active', range ? [range] : []);
+  const warning = $('#link-warning');
+  const linked = location.hash.startsWith('#message?');
+  warning.hidden = !!thread || !(linked || location.hash.startsWith('#thread-'));
+  if (!warning.hidden) {
+    warning.textContent = `This ${linked ? 'message' : 'thread'} is not available in this review.`;
+    if (destination) warning.scrollIntoView({block: 'nearest'});
+  }
   if (!thread) return;
   const card = cardFor(thread.id);
   card.setAttribute('aria-current', 'true');
+  const target = id ? messageFor(id) : card;
+  if (id) target.setAttribute('aria-current', 'true');
   if (!destination) return;
-  if (!compact.matches || destination !== 'passage' || !range) card.scrollIntoView({block: 'nearest'});
+  if (!compact.matches || destination !== 'passage' || !range) {
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: 'nearest'});
+  }
   if (range && (!compact.matches || destination === 'passage')) {
     const rect = range.getBoundingClientRect();
     const table = range.startContainer.parentElement.closest('table');
@@ -305,14 +564,15 @@ function focusThread(destination) {
   }
 }
 
-function navigate(id, destination) {
-  if (location.hash !== fragment(id)) history.pushState(null, '', fragment(id));
+function navigate(id, destination, messageID) {
+  const hash = messageID ? messageFragment(id, messageID) : fragment(id);
+  if (location.hash !== hash) history.pushState(null, '', hash);
   focusThread(destination);
 }
 
 function step(delta) {
   const threads = view.threads;
-  const i = threads.indexOf(active());
+  const i = threads.indexOf(active().thread);
   const index = i < 0 ? (delta > 0 ? 0 : threads.length - 1) : (i + delta + threads.length) % threads.length;
   navigate(threads[index].id, 'card');
 }
@@ -354,8 +614,19 @@ function render({markdown, html, ...snapshot}) {
     $('#filename').textContent = snapshot.path;
     document.title = `${snapshot.path} · doct`;
   }
+  if (draft?.op === 'edit' && !currentEdit(snapshot)) {
+    // An untouched textarea is a copy of the old message, not unsent work.
+    // Compare before replacing the view (textarea values normalize CRLF).
+    const original = currentEdit(view);
+    if (switched || (original && message.value === original.body.replace(/\r\n?/g, '\n'))) {
+      closeComposer();
+      if (!saving) notify('The message changed or is unavailable. The editor has been closed.');
+    }
+  }
   if (switched) {
     follow = null;
+    closeDialog();
+    showTrash(false);
     if (draft) draft.revision = null;
     if (replaced && draft?.op === 'reply') draft.id = null;
   }
@@ -365,8 +636,12 @@ function render({markdown, html, ...snapshot}) {
     if (selected || switched) clearSelection();
   }
   if (changed || renamed) renderDocument(markdown, html);
+  if (moving && !snapshot.threads.some(t => t.id === moving)) clearSelection();
+  const focused = document.activeElement;
+  const row = !switched && focused.closest('.card, .message, [data-trash-id]');
   view = snapshot;
   updateComposer();
+  renderTrash();
   const count = view.threads.length;
   $('#total').textContent = $('#count').textContent = count;
   $('#prev').disabled = $('#next').disabled = !count;
@@ -374,6 +649,20 @@ function render({markdown, html, ...snapshot}) {
   const cards = document.createDocumentFragment();
   view.threads.forEach((thread, index) => cards.append(threadCard(thread, index)));
   $('#cards').replaceChildren(cards);
+  // Invalidate a copied link or prompt if its target disappears. A concurrent
+  // change to a still-visible target will be rejected by its original guard.
+  if (pending) {
+    const isMessage = pending.op === 'delete' || pending.thread;
+    const target = isMessage ? messageFor(pending.id) : cardFor(pending.id);
+    if (!target || target.classList.contains('deleted')) closeDialog();
+  }
+  if (row) {
+    const next = row.id ? document.getElementById(row.id) :
+      [...$('#recoveries').children].find(item => item.dataset.trashId === row.dataset.trashId);
+    const same = next && [...next.querySelectorAll('button, a, summary')].find(item =>
+      !item.hidden && !item.disabled && item.tagName === focused.tagName && item.textContent === focused.textContent);
+    (same || next || $('#show-trash')).focus({preventScroll: true});
+  }
   mark('threads', ranges.values());
   focusThread(initial ? 'card' : null);
 }
@@ -464,8 +753,8 @@ async function refresh() {
       render(snapshot);
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
-    if (follow && cardFor(follow)) {
-      navigate(follow, 'card');
+    if (follow && !current.pending) {
+      if (cardFor(follow.thread)) navigate(follow.thread, 'card', follow.message);
       follow = null;
     }
   }
@@ -478,8 +767,8 @@ async function refresh() {
 async function save(action) {
   if (saving) return;
   if (!synced) return notify('Wait for the review to reconnect before saving.');
-  const posting = action.op === 'comment' || action.op === 'reply';
-  if (!shared && (posting || action.op === 'highlight')) {
+  const posting = action.op === 'comment' || action.op === 'reply' || action.op === 'edit';
+  if (!shared && (action.op === 'comment' || action.op === 'reply' || action.op === 'highlight')) {
     if (!author.value.trim()) {
       notify('Enter an author name.');
       return author.focus();
@@ -489,7 +778,9 @@ async function save(action) {
   saving = true;
   notify('');
   const originalSelection = selected;
-  action.instance = view.instance;
+  action.instance ??= view.instance;
+  const documentID = view.document_id;
+  const hash = location.hash;
   const signal = shared ? updates.signal : undefined;
   if (posting) message.readOnly = $('#post').disabled = $('#cancel').disabled = true;
   try {
@@ -498,7 +789,15 @@ async function save(action) {
     if (signal?.aborted) return;
     if (posting) closeComposer();
     if (originalSelection && originalSelection === selected) clearSelection();
-    if (action.instance === view.instance) follow = result.thread.id;
+    if (action.instance === view.instance && (!documentID || documentID === view.document_id) && hash === location.hash) {
+      if (action.op === 'delete-thread') {
+        showTrash(true);
+      } else if (action.op !== 'delete') {
+        const target = active();
+        const preserve = target.thread?.id === result.thread.id && target.id;
+        follow = {thread: result.thread.id, message: action.op === 'edit' ? action.id : preserve};
+      }
+    }
   } catch (error) {
     if (signal?.aborted) return;
     if (shared && error.status === 401) return signInRequired('Your session ended. Sign in again to continue.');
@@ -530,6 +829,10 @@ function disconnect() {
 }
 
 function clearReview() {
+  closeDialog();
+  showTrash(false);
+  $('#recoveries').replaceChildren();
+  $('#link-warning').hidden = $('#show-trash').hidden = true;
   clearSelection();
   ranges.clear();
   CSS.highlights?.clear();
@@ -549,7 +852,9 @@ function clearReview() {
 
 function signInRequired(note, signingOut = false) {
   disconnect();
-  if (view && location.hash.startsWith('#thread-')) history.replaceState(null, '', location.pathname + location.search);
+  if (view && (location.hash.startsWith('#thread-') || location.hash.startsWith('#message?'))) {
+    history.replaceState(null, '', location.pathname + location.search);
+  }
   clearReview();
   $('#connection').hidden = true;
   $('#session-note').textContent = note;

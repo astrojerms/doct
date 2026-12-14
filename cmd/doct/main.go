@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/buildinfo"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/mcp"
@@ -45,6 +46,8 @@ func printable(text string) string {
 const help = `Read and review Markdown or HTML locally or in a live session.
 
 Usage (PATH is a local file or a session URL):
+  doct version
+  doct --version
   doct tui PATH [--author NAME]
   doct read [--json] PATH
   doct init PATH
@@ -141,6 +144,12 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	}
 	switch args[0] {
+	case "version", "--version":
+		if len(args) != 1 {
+			return errors.New("usage: doct version or doct --version")
+		}
+		_, err := fmt.Fprintln(stdout, "doct", buildinfo.Version())
+		return err
 	case "read":
 		return read(args[1:], stdout)
 	case "serve":

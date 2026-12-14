@@ -2,8 +2,11 @@ package e2e
 
 import (
 	"bytes"
+	"debug/buildinfo"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +15,7 @@ import (
 	"time"
 )
 
-var binary string
+var binary, binaryVersion string
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "doct-e2e-")
@@ -24,7 +27,44 @@ func TestMain(m *testing.M) {
 	if out, err := exec.Command("go", "build", "-o", binary, "../cmd/doct").CombinedOutput(); err != nil {
 		panic(fmt.Sprintf("building doct: %v\n%s", err, out))
 	}
+	info, err := buildinfo.ReadFile(binary)
+	if err != nil {
+		panic(fmt.Sprintf("reading doct build info: %v", err))
+	}
+	binaryVersion = info.Main.Version
+	if binaryVersion == "" || binaryVersion == "(devel)" {
+		binaryVersion = "devel"
+	}
 	m.Run()
+}
+
+func TestVersion(t *testing.T) {
+	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("version contacted a session")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer trap.Close()
+	t.Setenv("DOCT_ORIGIN", trap.URL)
+	t.Setenv("DOCT_TOKEN", "")
+
+	d := draft{dir: t.TempDir()}
+	want := "doct " + binaryVersion + "\n"
+	for _, arg := range []string{"version", "--version"} {
+		if got := d.ok(t, arg); got != want {
+			t.Fatalf("doct %s: stdout %q, want %q", arg, got, want)
+		}
+	}
+	if entries, err := os.ReadDir(d.dir); err != nil || len(entries) != 0 {
+		t.Fatalf("expected an empty directory after version: %v, %v", entries, err)
+	}
+
+	d.edit(t, "# Draft\n")
+	d.reject(t, "version", path)
+	d.reject(t, "--version", "--json")
+	d.reject(t, "version", "--version")
+	d.reject(t, "--version", "init", path)
+	d.reject(t, "version", trap.URL)
+	d.check(t, false)
 }
 
 const path = "./draft notes.md"

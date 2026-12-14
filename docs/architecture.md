@@ -56,6 +56,10 @@ For managed changes each side must extend the common base with coherent per-targ
 
 Each server start gets a fresh opaque `instance` identifier. Browser logins have distinct instances too. The browser and interactive terminal send the displayed instance with writes so that a replacement session rejects them with 409 even if the document is identical. This guard is not authentication.
 
+For `comment` and `reply` only, the browser and terminal also send `expected_document_id` from the snapshot, including `""` if uninitialized. The writer compares it under lock before initializing or modifying the review. A replacement sidecar can reuse a thread ID and source revision; a mismatched review ID still returns 409. Omitting this field preserves the previous behavior. A non-string, `null` or use on another operation returns 400. The local terminal uses the same locked check.
+
+`GET /api/document` can include `comment_html` keyed by visible, non-withdrawn message ID. The server renders the current Markdown body, not HTML fields from review data. This passive formatting is for display only; edit the original `body`. Discussion markup is not a source selection surface.
+
 Only open requests for the original operations (`init` through `reattach`) can omit `instance`. For `edit`, `delete`, `unhighlight`, `delete-thread` and `undo`, send the displayed `instance`, source `revision`, target `id` and its `guard` even on loopback. Include `body` only for `edit` and the control's `undo` action ID only for `undo`. Do not send an author for these operations. Refresh after success, including after deletion when no visible thread is returned. The API has no purge operation.
 
 Events tell clients to fetch a fresh snapshot. They are neither durable nor a log of individual edits. Reconnecting recovers current state even if several changes were missed. Repeating a write after a lost response could duplicate a message, so clients must inspect the review first.
@@ -64,13 +68,19 @@ Events tell clients to fetch a fresh snapshot. They are neither durable nor a lo
 
 ### Access boundary
 
-Open HTTP is loopback-only and unauthenticated. Host and browser-origin checks, bounded JSON requests and a restrictive content security policy limit exposure to other websites. Source cannot supply executable HTML or load remote resources; discussion content is text. These controls do not protect against other users or programs with access to the open port.
+Open HTTP is loopback-only and unauthenticated. Host and browser-origin checks, bounded JSON requests and a restrictive content security policy limit exposure to other websites. Neither source nor discussion can supply executable HTML or load remote resources. Raw HTML in comments is literal text. These controls do not protect against other users or programs with access to the open port.
 
 In a protected review the server records a private message ownership tag keyed to the credential, account and HTTPS authority and bound to the document and message. No credential or proof is returned in a snapshot. A commenter needs matching proof to change a message, and cannot undo someone else's moderation. An editor can moderate without that proof. These checks do not constrain writers with filesystem access or authenticate a historical display name.
 
 [Protected sessions](sharing.md#invite-reviewers-over-https) require direct HTTPS and a private access file, even on loopback. The advertised host must match the certificate, and the server checks the request authority and browser origin without relying on forwarded headers. Protected requests do not accept query strings. Browser login and cookie-based writes require same-origin JSON. A Secure, HttpOnly, SameSite=Strict host-only cookie identifies an in-memory session, not a token. An expired, replaced or revoked browser session cannot retain an event stream. A restart invalidates browser sessions.
 
 CLI and terminal clients use `Authorization: Bearer` only for the configured HTTPS origin, including on event streams. The server checks access on every protected operation: missing or invalid credentials return 401, disallowed operations 403. For highlights, comments and replies, the authenticated account supplies the author; an open session requires an explicit display author instead. The same local storage and revision checks apply to both modes. Neither mode enables remote source edits.
+
+## Personal review state
+
+Search reads one current projection. Source hits are revision-relative UTF-8 ranges; thread hits refer to stable IDs and current placement, not a second attempt at quote relocation. Browser and terminal navigation operate on their own snapshots. The CLI and MCP don't read interactive search history, visits or drafts.
+
+[Personal preferences and draft recovery](../README.md#reading-preferences) are separate from review data. A visit acknowledges a particular thread state, not future replies. Every stored open-session draft is scoped to the server instance as well as the target, reviewer and review identity, even after initialization. The local terminal uses the file location rather than a content digest alone. Before initialization an empty review ID is distinct from a subsequently initialized review. Protected draft and visit state is volatile. Personal state never changes the source or sidecar.
 
 ## Interactive terminal
 

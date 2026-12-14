@@ -97,11 +97,27 @@ This is not a backup or protection against power loss or hostile changes to the 
 ## Read less and follow changes
 
 ```text
+doct search TARGET [--query TEXT] [--author NAME] [--assignee NAME] [--status open|resolved] [--json]
 doct outline PATH [--json]
 doct section PATH ID [--json]
 doct changes PATH [--since CURSOR] [--json]
 doct watch PATH [--since CURSOR] --json
 ```
+
+[Search](../README.md#find-a-discussion) takes a local path **or** a session URL. The other commands here need a local file. For the handoff above, try `doct search plan.md --query ownership --author Jo --assignee sam --status open --json`. Unlike `inbox`, search doesn't assume the caller's handle and can find resolved discussions. Neither tool reads or updates a person's unread list. Source hits use non-overlapping ranges in the original UTF-8 bytes, not screen columns or offsets into lowercased text.
+
+`search --json` and the MCP `search` tool return `path`, `revision`, `document_id` and two arrays. No matches means empty arrays, not an error.
+
+| Array | Result fields |
+| --- | --- |
+| `source` | `start` (inclusive), `end` (exclusive) and `snippet` in source order. An empty query or a discussion filter gives no standalone source hits. |
+| `threads` | `id`, `author`, optional `assignee`, `status`, `quote`, `original_quote`, optional `unhighlighted`, `location`, `snippet` and `messages` in review order. Only an attached `location` gives current coordinates. |
+
+A query returns full current messages whose **body** matches. The author filter selects a thread, not just that author's lines. With an author but no query, `messages` contains that author's current messages. With neither, or for a quote-only match, it can be empty. A snippet is reading context, **not** an anchor. Use `thread` to inspect the full conversation and current controls before acting.
+
+For example, call MCP `search` with `{"query":"ownership","assignee":"sam","status":"open"}`. Use `outline` and `section` to read surrounding Markdown. The MCP server never accepts an alternate path or session URL for these calls.
+
+Only `query` may be explicitly empty. Supply a nonblank `author`, a valid [assignment handle](#assignment-and-mentions) without `@` for `assignee` and `open` or `resolved` for `status`, or omit the corresponding filters. MCP accepts `author` only as a search filter, never to change the launch identity.
 
 `outline --json` returns `path`, `revision` and `sections` in source order. Each has `id`, `heading`, `level`, `start` and `end`. The range uses zero-based UTF-8 bytes, end exclusive. It starts at the heading line and includes nested sections up to the next heading of the same or higher rank. Both `#` and underlined headings count; examples inside fenced code do not. Treat IDs as opaque: they distinguish equal headings by occurrence, so renaming a heading or inserting a duplicate can change which ID to use.
 
@@ -152,6 +168,7 @@ Launch the command directly as the client's stdio server, with an absolute path 
 | Role | Tools added | Arguments |
 | --- | --- | --- |
 | `reader` (default) | `read`, `outline`, `threads`, `inbox` | None; `inbox` uses the launch handle |
+| | `search` | Optional `query`, `author`, `assignee`, `status` (`open` or `resolved`) on the launch file only |
 | | `section`, `thread` | `id` for the section or thread |
 | | `link` | Visible message `id`; returns a portable `link` fragment |
 | | `changes` | Optional `since` cursor |

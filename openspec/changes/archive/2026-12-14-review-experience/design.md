@@ -1,0 +1,29 @@
+# Review experience design
+
+## One snapshot, two kinds of result
+
+Use one authorized current view, not a sidecar scan or a persistent index. Return source matches in document order and discussion matches in review order. Source hits refer to the revision and exact UTF-8 byte ranges. A discussion hit identifies its thread and matching messages; navigate with current placement, never a fresh quote lookup. Preserve the distinction between ambiguous, detached and intentionally unmarked. Use existing heading boundaries for Markdown. For HTML preview, do not turn arbitrary markup into trusted navigation or imply Markdown section support.
+
+`doct search TARGET` works offline or through the existing authenticated or open read path. MCP stays bound to its startup path and role. Expose query, author, assignee and status, not an interactive user's notion of “me”. A viewer can search what they can read. Reuse the local outline operation for agents. Interactive clients can filter the current snapshot locally; do not send queries, read receipts or drafts through mutations, URLs or event streams.
+
+## Reading and focus
+
+Refresh by document, thread and message identity, not array position, snippet, card height or highlight order. Recompute results on change. If a target disappears or drops out of a filter, don't move a pending operation to the next row. An explicit visit acknowledges the displayed thread state; receiving an event, rendering a list or leaving the same thread selected cannot acknowledge a new reply. Compare message identities or the thread guard rather than timestamps or list lengths, so a deletion and addition cannot cancel each other out. Other changes to a tracked guard can also resurface a discussion.
+
+On wide screens order cards by their mapped passage and avoid collisions. Keep an accessible list for unplaced threads and a compact layout when two columns no longer fit. Keep the composer independent of layout, with explicit focus return from transient controls. Shortcuts must not intercept text input. Formatting a discussion must not introduce document selection endpoints, fake controls or terminal escape sequences. Use the existing passive Markdown pipeline, retaining the original message for editing and machine output. Standalone export remains a passive reading copy, not an interactive profile.
+
+## Personal state and trust
+
+Keep terminal settings in the user's configuration area and browser preferences in that browser profile for the origin. No document-supplied configuration. Protected authority wins over every display preference. For local/open CLI and terminal identity keep `--author` > `DOCT_AUTHOR` > saved author > `local`; an open browser uses its own entered name before its own saved default. For other preferences explicit choices override saved user settings, then built-ins. A server default cannot silently expand network access or replace credentials. System appearance follows the available platform signal; document fallback and terminal limitations. A preference can add confirmation to routine actions, never remove a required one.
+
+Partition personal review state by client profile, target and reviewer. For a path use an unambiguous file location; for open HTTP use origin and server instance. Include review ID when present. Before initialization scope work to the known target and snapshot; a basename or revision alone cannot identify a review. Store only necessary recovery data in private user storage, not alongside Markdown. Treat saved data as untrusted. Disclose plaintext local/open storage and how to clear it. If unavailable, keep work in memory and signal that it will not survive exit. No durable protected drafts, source, quotes or credentials; scope volatile state to the authenticated session. Clear on logout, rejection or replacement of identity.
+
+Separate unfinished text from authority to send. Bind a new comment to revision, exact range and quote, and a reply to its review and thread ID. Verify context against a fresh view before offering restoration and before sending. Require explicit restore or discard, then ordinary guarded submission. Do not expose persisted drafts across identities or unverifiable sessions. During an open-session restart a still-open editor can retain unsent text for explicit reselection as before, never silently migrate it. A changed revision requires fresh targeting. Do not automatically retry uncertain writes. A successful submission clears only the matching draft; edits of published messages and destructive prompts are not durable drafts.
+
+For both new and restored interactive posts, carry `expected_document_id` alongside source and instance guards to the locked writer. Use an optional string: absent means no added precondition for old callers, present but empty asserts no initialized review, otherwise require the exact ID. A client-side recheck alone leaves a race if a sidecar is replaced while the source and thread ID stay unchanged. Scope uninitialized local drafts to the same canonical file and open drafts to the same origin and instance; never infer persistence across server restarts.
+
+A new comment still being typed when the first review ID appears can use the newly displayed ID only in the same live editor on the same instance, source and exact selection. This exception does not apply to recovered drafts. Do not promote a stored draft from an empty review ID to a nonempty one.
+
+## Delivery and evidence
+
+No sidecar migration or additional authority. Check both existing versions, uninitialized paths, open and protected sessions, viewer denials and stale state. Pair focused tests with real binary, MCP, terminal and browser journeys. Keep existing browser checks; bound dependency setup separately from test failures. Run the core journey on Chromium, Firefox and WebKit. Record a separate macOS Safari checklist with version, outcome and remaining gaps; Linux WebKit is not a Safari run.

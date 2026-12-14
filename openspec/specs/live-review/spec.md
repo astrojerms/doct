@@ -48,7 +48,7 @@ The server SHALL restrict the request host to the listener, reject cross-origin 
 
 - **GIVEN** Markdown with raw executable HTML, an unsafe link and a remote image, and a reply containing HTML
 - **WHEN** a reader opens the review
-- **THEN** the reply displays as text, supplied code cannot execute and rendering makes no remote request
+- **THEN** the reply can use passive Markdown formatting but supplied HTML remains literal inert text, supplied code cannot execute and rendering makes no remote request
 
 ### Requirement: Select rendered passages on a specific revision
 
@@ -303,7 +303,7 @@ Open loopback sessions SHALL allow reversible moderation without authenticating 
 
 ### Requirement: Manage messages and threads in the browser
 
-The browser SHALL offer permitted actions, show edit time and editor alongside authorship and treat edits as untrusted text. Distinguish **Delete comment**, **Delete reply**, **Remove highlight**, **Delete thread** and resolution. Explain retention, confirm destructive choices and support cancellation, targeted undo and trash recovery. Open sessions SHALL allow a browser-local display default; protected sessions SHALL use the authenticated actor.
+The browser SHALL offer permitted actions, show edit time and editor alongside authorship and render comments, replies and edits as untrusted Markdown. Distinguish **Delete comment**, **Delete reply**, **Remove highlight**, **Delete thread** and resolution. Explain retention, confirm destructive choices and support cancellation, targeted undo and trash recovery. Open sessions SHALL allow a browser-local display default; protected sessions SHALL use the authenticated actor.
 
 #### Scenario: Cancel a destructive choice
 
@@ -314,13 +314,23 @@ The browser SHALL offer permitted actions, show edit time and editor alongside a
 #### Scenario: Keep the right mark and discussion
 
 - **WHEN** a reviewer removes one overlapping highlight, edits a reply containing markup and deletes only the opening comment
-- **THEN** the other mark remains, the unmarked discussion remains reachable and the edited reply is displayed as text with its edit metadata
+- **THEN** the other mark remains, the unmarked discussion remains reachable and the edited reply shows safe formatting with its edit metadata
 - **AND** undo restores the selected comment without rolling back the edit
 
 #### Scenario: Remember an open-session name
 
 - **WHEN** a reviewer saves a display name, returns to the open review, changes it and clears it
 - **THEN** the default follows those choices without storing a preference in the shared review or overriding a protected actor
+
+#### Scenario: Supply formatting without replacing the message source
+
+- **WHEN** a reviewer fetches `/api/document` after an edit and a withdrawal
+- **THEN** `comment_html` offers passive display markup by current message ID, excludes withdrawn bodies and leaves each current `body` in its original Markdown
+
+#### Scenario: Keep a formatted reply out of document selections
+
+- **WHEN** a reviewer selects words in a formatted reply identical to a document passage
+- **THEN** the browser cannot create a document highlight from that reply and editing the reply starts from its original Markdown
 
 ### Requirement: Follow a specific message safely
 
@@ -352,3 +362,30 @@ Snapshots and mutation results SHALL project visible discussions with actor-appr
 - **WHEN** a client reconnects after a thread was deleted and purged locally
 - **THEN** the refreshed document, embedded data, controls and event stream contain no deleted payload or working restore option
 - **AND** after a separate recoverable thread is restored elsewhere it reappears without a manual reload
+
+### Requirement: Guard interactive posts against review replacement
+
+`POST /api/threads` SHALL accept optional string `expected_document_id` on `comment` and `reply`. Browser and terminal SHALL supply the displayed review ID on new and restored comments and replies, including an explicit empty string for a review not yet initialized. Check the expectation against the current review under the write lock for both local and live interactive writes, in addition to existing preconditions. Omission by earlier clients SHALL preserve existing behavior.
+
+#### Scenario: Replace a review between inspection and send
+
+- **GIVEN** an unchanged source and server instance but a replacement sidecar with a different review ID reusing the same thread ID
+- **WHEN** a browser or terminal sends a reply with the previously displayed review ID
+- **THEN** the write fails as stale without modifying either file and HTTP returns 409
+
+#### Scenario: Distinguish missing review from omitted expectation
+
+- **WHEN** another writer initializes a review before a comment carrying `expected_document_id` set to the empty string acquires the lock
+- **THEN** the comment fails without altering that review
+- **AND** the same expectation succeeds on a still-uninitialized target when the other checks pass
+
+#### Scenario: Reject an invalid expectation
+
+- **WHEN** a caller supplies `null`, a non-string value or `expected_document_id` on an operation other than comment or reply
+- **THEN** the server returns 400 and writes nothing
+
+#### Scenario: Observe initialization in a live editor
+
+- **WHEN** an uninitialized review acquires its first ID while a reviewer is typing a new comment
+- **THEN** only a still-active ordinary composer on unchanged instance, source and exact selection may continue against that newly displayed ID
+- **AND** the client never migrates stored or restored drafts to the initialized review

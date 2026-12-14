@@ -5,7 +5,8 @@ doct is a local-first tool for Markdown discussions between humans and agents.
 Highlight a passage, discuss it and follow the thread across edits. doct
 keeps the review in a JSON file beside your Markdown, never in the document.
 Use the [interactive terminal](#terminal-review) or CLI offline, join
-a [live browser review](#live-browser-review), [manage a discussion](#manage-a-discussion),
+a [live browser review](#live-browser-review), [find](#find-a-discussion)
+or [manage a discussion](#manage-a-discussion),
 [review proposed edits with an agent](#agent-review) or [share a copy](#share-a-review).
 
 ## Install or upgrade
@@ -82,9 +83,50 @@ sample document in a new temporary directory on a [supported system](#storage-an
 After the edit the thread is `detached`, not deleted. Reattaching selects a
 new passage while keeping the first quote and both messages in `plan.md.doct.json`.
 
+## Find a discussion
+
+Search one local file or a live session. For example, find every occurrence
+of a phrase, then narrow the discussion to open questions assigned to `sam`:
+
+```sh
+doct search plan.md --query 'database'
+doct search plan.md --assignee sam --status open
+doct search http://127.0.0.1:7331 --author Jo --query 'writes' --json
+```
+
+A query matches **literal text**, ignoring case, in the original source
+(including Markdown syntax), current and original quotes, and visible
+messages. It doesn't search withdrawn bodies, old edits or deleted threads.
+Whitespace counts. Matches don't overlap or normalize accents. Combine
+filters to require **all** of them. Names are case-sensitive. Author
+matches the thread creator or an author of a current message, not
+necessarily the message matching the query. Assignee is the current
+assignment, not an `@mention`. Any discussion filter excludes standalone
+source hits. Omit the query or pass `--query ''` to browse discussions
+without source hits. `doct search plan.md` lists all visible discussions.
+
+Read a result with `doct thread PATH ID` or `doct thread URL ID`. A quote
+can match even when the thread is [detached](#selecting-and-finding-a-passage).
+It isn't evidence that the same words elsewhere are the intended target.
+For a local Markdown file, `doct outline PATH` lists sections in order.
+See [search results and MCP tools](docs/agent-review.md#read-less-and-follow-changes).
+
+Only interactive clients track unread discussions and offer a command
+palette. Visiting a thread in one profile doesn't mark it read in another.
+A new reply brings it back, even when it was still selected. Opening a
+page or refreshing the list is not a visit. Local and open reviews keep
+visits on this device, separate by review and author; protected reviews
+forget visits at session end. Searching, reading and saving personal
+preferences never create or upgrade a sidecar or change the source file.
+
 ## Manage a discussion
 
 Choose what should change. None of these actions edits Markdown or HTML.
+
+Use Markdown such as `**important**` or inline code in comments and replies.
+The browser and terminal format messages without executing HTML or loading
+remote images. Editing a message starts with the original markup. CLI and
+MCP results keep the Markdown body, not rendered HTML.
 
 | To… | Choose | What stays |
 | --- | --- | --- |
@@ -236,6 +278,94 @@ See the [agent review guide](docs/agent-review.md) for a complete handoff,
 JSON fields, cursor examples, MCP roles and a runnable protocol exchange.
 These commands do not accept session URLs.
 
+## Reading preferences
+
+The browser and terminal have **separate** preferences. Neither looks in
+the document for settings. A protected account always takes precedence
+over [display names](#remember-a-display-name).
+
+**Browser:** open **Settings**. Choices save automatically for this
+browser profile and origin. Choose **System** (default, follows your device,
+otherwise light), **Light** or **Dark**. Text size and reading width start
+at medium. Show resolved threads is on; choose an explicit status in
+search to override it. Confirm status changes is off; turn it on for an
+extra prompt before resolving or reopening. Turn off **Single-key
+shortcuts** if they conflict with assistive technology. The **Commands**
+button and Ctrl-K (Command-K on Mac) still work.
+
+**Terminal and server:** optionally create `doct/settings.json` under
+your user configuration directory (`$XDG_CONFIG_HOME` or `~/.config` on
+Linux; `~/Library/Application Support` on macOS). Example:
+
+```json
+{
+  "theme": "dark",
+  "width": 60,
+  "hide_resolved": true,
+  "confirm": true,
+  "addr": "127.0.0.1:0"
+}
+```
+
+- `theme` is `system` (default), `light` or `dark`. `width` is the
+  reading width in columns, `20`–`240` or `0` for automatic (default).
+  System keeps the terminal's palette and background; light and dark
+  set ANSI text and background colors. Change font size in your terminal.
+- `hide_resolved` and `confirm` default to `false`. With `hide_resolved`,
+  start with open discussions; `s` changes status, `C` resets to your
+  default. With `confirm`, Enter on a comment or reply prompts for `y`
+  to send or Esc to go back. Neither client lets you disable required
+  destructive confirmations. CLI writes still don't prompt.
+- `doct serve` uses explicit `--addr`, then saved `addr`, then
+  `127.0.0.1:7331`. Only a loopback IP or `localhost` with port `0`–`65535`
+  can be saved; `0` chooses a free port. Use explicit flags for a protected
+  listener. Never store credentials here.
+- Use a regular file (not a symlink), at most 16 KiB of JSON. All keys
+  are optional. Don't use unknown or duplicate keys, uppercase keys or
+  `null`. Invalid settings stop `tui` and `serve`; an explicit `--addr`
+  skips the file for `serve`. Remove the file to reset these defaults.
+  `doct author` remains separate.
+
+## Resume a draft
+
+A new comment or reply can survive reopening a local file or open HTTP
+review. **Drafts are plaintext on your device.** Use a trusted profile.
+An open review must still be running at the same address in the same
+server instance. Restarting a server, even on the same file and port,
+doesn't restore drafts. Use the same file, review and display name.
+A name separates drafts, not access to the device.
+
+- **Browser:** re-enter your name if you didn't save it. Find **Saved
+  drafts** in the threads pane. Choose **Restore draft** to resume or
+  **Discard draft** to remove it. Posting is a separate step. **Cancel**
+  in the composer discards the draft. Changing **Author** closes the
+  editor; return to the original name to recover saved work. For stale
+  drafts, choose **View text** to copy rather than restore them.
+- **Terminal:** Ctrl-C exits with unfinished work. Reopen with `doct tui`
+  and press `B`. Use `n`/`p` to choose a draft, `r` to restore, `d` to
+  discard or Esc to go back. Check the target and press Enter to send.
+  Esc in an ordinary composer cancels the draft. The terminal only offers
+  drafts with a matching revision and valid target. **Memory only** means
+  storage is unavailable or the saved record (including selection and
+  metadata) would exceed 8 MiB.
+- **Protected HTTPS and edits of posted messages:** no persistent drafts.
+  Protected visits also stay in memory. Reloading, quitting or losing
+  access can lose unfinished work. A replacement login can't recover it.
+
+Restoring checks the source and selection or reply target. If text
+changed, choose a fresh target rather than trusting a repeated phrase.
+A closed or missing thread can't receive a reply. If a send wasn't
+confirmed, inspect the discussion **before** sending again. A saved draft
+from before the review was initialized won't be offered once the review
+has an ID. A new comment still being typed on the same selection in the
+same live session can continue through that first initialization. If
+storage is unavailable, don't count on recovery after exit.
+
+To clear local drafts and visits, close the review and clear that origin's
+browser site data (also resets preferences) or remove `doct/terminal`
+under your user configuration directory. This doesn't erase posted
+messages. Personal state isn't part of a sidecar, archive or HTML export.
+
 ## Terminal review
 
 From the repository root with Go 1.25 or later, try a review without a server:
@@ -265,6 +395,13 @@ or pipes, use [`read`](#read-a-document) and the [review commands](#review-comma
 | Keys | Action |
 | --- | --- |
 | `?` / `q` | Show help / quit in normal mode; Ctrl-C quits from any mode |
+| `:` | Commands: type to narrow the list, use arrows and Enter, Esc to dismiss |
+| `/`, then Enter | Search source and discussion; `n` / `N` for next / previous result |
+| `f` / `a` | Filter by author / assignee. Use Ctrl-U to clear a field, Enter to apply. |
+| `s` / `w` / `C` | Cycle status (any, open, resolved) / toggle unread / clear search and filters |
+| `o` | Markdown outline: choose with arrows or `j` / `k`, then Enter |
+| `z` | Next unread discussion |
+| `B` | [Resume a saved comment or reply](#resume-a-draft) |
 | `h` `j` `k` `l` or arrows | Move left, down, up, right |
 | `g` / `G`, `0` / `$` | Go to top / bottom, start / end of row |
 | `t` | Switch between rendered Markdown and raw source |
@@ -283,6 +420,15 @@ or pipes, use [`read`](#read-a-document) and the [review commands](#review-comma
 | Backspace / Enter / Esc | Edit / send / cancel a message; Esc also cancels a selection |
 | `e` | Open the local file in `$EDITOR` at the passage |
 
+For example, press `a`, type `sam`, press Enter, cycle `s` to open
+threads and press `z` for next unread. Filtering alone doesn't mark a thread
+read. Visiting it with `[` or `]`, entering its discussion with Tab,
+opening messages or navigating to it from search does. Search visits
+each matching discussion once, not each occurrence in its messages.
+Press `m` for controls on the first matching message. A source hit in
+hidden syntax switches to raw mode. If the outline becomes stale,
+press Esc and reopen it with `o`.
+
 Read the target and scroll to the end of the warning (`G` on a small
 screen). Press `y` for deletion, mark removal or undo; only uppercase `Y`
 confirms irreversible purge. Esc cancels or goes back. If a message changes
@@ -292,7 +438,7 @@ Use `j`/`k` to scroll and `n`/`p` to switch drafts. This view can't send
 changes. To retry if the message is still available and editable, use
 `m`, select that same message and press `E` to recover them. If the original
 prefix changed, only your typed text returns. Compare with the current
-message before saving. Drafts aren't saved across restarts.
+message before saving. **Edits to existing messages** are memory-only.
 
 Selections include the exact Markdown **between** the first and last
 selected characters, including intervening markup and original line endings.
@@ -313,7 +459,8 @@ press `r`, to recover the text. Check the target before pressing Enter.
 If a comment or reply is **unconfirmed**, pressing Enter again won't resend
 it. Press Esc to keep the text and inspect the discussion. Use `[` and `]`
 to visit threads and `G` to see the latest message. To recover the text,
-select a passage with `v` and press `c`, or choose a thread and press `r`.
+select a passage with `v` and press `c`, or return to the same thread
+and press `r`.
 If the message was saved, press Esc in the recovered draft to discard the
 copy. Only press Enter if you're sure the message is missing.
 
@@ -334,13 +481,34 @@ printf '# Plan\n\nUse **one database** per worker.\n' > "$work/plan.md"
 go run ./cmd/doct serve "$work/plan.md"
 ```
 
-Open the printed URL (default `http://127.0.0.1:7331`) in a browser. Select
-**one database** and choose **Comment** from the selection controls or the
+Open the printed URL (default `http://127.0.0.1:7331`) in a browser. Enter
+a nonblank **Author** before starting a comment or reply in an open review.
+Select **one database** and choose **Comment** from the selection controls or the
 right-click menu. Enter a question and choose **Post comment**. **Highlight**
 starts a thread without a message.
 
+Open **Commands** with `?` or Ctrl-K (Command-K on Mac) outside inputs
+and dialogs. Press `/` to search, `O` for the Markdown outline or `U`
+for next unread. Use arrows and Enter in the finder, `[` and `]` to
+step through results, `J` and `K` for next and previous threads and `R`
+to reply. In **Commands**, type to narrow choices, use arrows and press
+Enter. Choose **Resume writing** to return to an active draft. Esc closes
+a dialog. Clear filters when you want all results.
+
+The finder shows 50 rows at a time. Choose **More results** or continue
+with Down; stepping through matches reaches every result. **Next unread**
+focuses the latest visible message when available. An edit or other change
+to the thread can also bring it back to the unread list.
+
+Choose between discussions where highlights overlap. **Collapse thread**
+folds one card; **Hide threads** hides the margin. Expand it or choose
+**Show threads** to resume. Opening or refreshing the page alone doesn't
+mark everything read. Use [reading preferences](#reading-preferences)
+to adjust the layout and [resume a draft](#resume-a-draft) after a reload.
+
 In another terminal at the repository root, use the printed URL and `jq`
-to reply to the first open thread:
+to reply to the first open thread. If your [server settings](#reading-preferences)
+changed the port, replace the example URL with the one printed at startup:
 
 ```sh
 url=http://127.0.0.1:7331
@@ -460,6 +628,7 @@ This checks the source, not whether someone else has replied. Use the
 doct init PATH
 doct highlight PATH --quote TEXT [--start N] [--author NAME]
 doct comment PATH --quote TEXT [--start N] --body TEXT [--author NAME]
+doct search PATH [--query TEXT] [--author NAME] [--assignee NAME] [--status open|resolved]
 doct threads PATH [--open|--resolved]
 doct thread PATH ID
 doct reply PATH ID --body TEXT [--author NAME]
@@ -482,6 +651,8 @@ doct purge PATH ID [--confirm GUARD]
   message. `reply` adds to any open thread, including a highlight. Bodies
   must not be blank. [Display defaults](#remember-a-display-name) never
   override authenticated authorship.
+- [`search`](#find-a-discussion) reads one current snapshot. Use a local
+  path or a session URL. Even a protected reader can search.
 - `threads` lists visible threads in creation order unless filtered by status.
   Use the thread ID with `thread` to see the whole discussion. `resolve` and
   `reopen` set status; repeating either is safe. Reopen before replying to a
@@ -518,6 +689,8 @@ returns `[]` and an empty `document_id` without creating files. `thread`
 and writes to a single visible thread (except purge) return `thread`.
 Don't expect the hidden thread back after `delete-thread`.
 
+- `search` adds `source` and `threads` arrays. [Search hits](docs/agent-review.md#read-less-and-follow-changes)
+  contain snippets and matching messages, not the full controls below.
 - `link` adds `link`; `trash` adds `trash` controls without discussion text.
 - `purge` identifies `id`, `scope` (`message` or `thread`) and, for a
   message, `thread_id`. Preview includes `warning` and `guard`; success

@@ -20,8 +20,7 @@ type draft struct {
 
 func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 	if k.Type == tea.KeyCtrlC {
-		m.editor = nil
-		return tea.Quit
+		return m.quit()
 	}
 	if k.Alt || m.task != "" {
 		return nil
@@ -105,7 +104,7 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 
 func (m *model) command(key string) tea.Cmd {
 	if key == "q" {
-		return tea.Quit
+		return m.quit()
 	}
 	if key == "?" || m.help && key == "esc" {
 		m.help, m.helpTop = !m.help, 0
@@ -254,7 +253,7 @@ func (m *model) edit() tea.Cmd {
 		return nil
 	}
 	m.task, m.editor = "editor", cmd
-	return tea.Quit
+	return m.quit()
 }
 
 func editorCommand(editor, target string, line int) (*exec.Cmd, error) {

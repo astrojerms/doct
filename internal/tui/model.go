@@ -28,11 +28,10 @@ func Run(target, author string, out io.Writer) error {
 	}
 	m := newModel(context.Background(), target, author)
 	for {
-		ctx, cancel := context.WithCancel(context.Background())
 		p := tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen(), withTerminalInput(os.Stdin))
-		m.ctx, m.send = ctx, p.Send
+		m.send = p.Send
 		_, err := p.Run()
-		cancel() // Stop this program's watcher, including on an editor handoff.
+		m.cancel() // Also stop the watcher if Bubble Tea exited on its own.
 		if err != nil {
 			return err
 		}
@@ -75,18 +74,19 @@ func (m *model) runEditorInTerminal(out *os.File) error {
 
 func (m *model) runEditor(out io.Writer) {
 	cmd := m.editor
-	// Keep the review, not the old program's pending reads or callbacks.
-	// Init will subscribe again and request a fresh snapshot even on failure.
-	m.programState = programState{syncing: true}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, os.Stderr
 	m.notice = "Editor closed"
 	if err := cmd.Run(); err != nil {
 		m.notice = "Editor failed: " + err.Error()
 	}
+	// Keep the review, not the old program's pending reads or callbacks.
+	// Init will subscribe again and request a fresh snapshot even on failure.
+	m.programState = newProgramState(context.Background())
 }
 
 type programState struct {
 	ctx                                context.Context
+	cancel                             context.CancelFunc
 	send                               func(tea.Msg)
 	editor                             *exec.Cmd
 	resume                             *os.File
@@ -94,6 +94,11 @@ type programState struct {
 	streaming, loading, dirty, syncing bool
 	obsolete                           bool
 	task                               string
+}
+
+func newProgramState(parent context.Context) programState {
+	ctx, cancel := context.WithCancel(parent)
+	return programState{ctx: ctx, cancel: cancel, syncing: true}
 }
 
 type model struct {
@@ -119,7 +124,7 @@ type model struct {
 }
 
 func newModel(ctx context.Context, target, author string) *model {
-	return &model{programState: programState{ctx: ctx, syncing: true},
+	return &model{programState: newProgramState(ctx),
 		target: target, author: author, remote: session.Remote(target),
 		geometry: panes(80, 24), kept: make(map[string]string)}
 }
@@ -148,7 +153,7 @@ func (m *model) Init() tea.Cmd {
 		m.resume = nil
 		if _, err := out.WriteString(resetInput); err != nil {
 			m.fatal = fmt.Errorf("restore terminal input after editing: %w", err)
-			return tea.Quit
+			return m.quit()
 		}
 	}
 	ctx, target, send := m.ctx, m.target, m.send
@@ -159,7 +164,17 @@ func (m *model) Init() tea.Cmd {
 	}
 }
 
+func (m *model) quit() tea.Cmd {
+	// Bubble Tea runs Quit asynchronously. Close dispatch now, before any
+	// queued input or callbacks can start more work in this program.
+	m.cancel()
+	return tea.Quit
+}
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.ctx.Err() != nil {
+		return m, nil
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
@@ -221,7 +236,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *model) retry(err error) tea.Cmd {
 	if m.view.Revision == "" {
 		m.fatal = err
-		return tea.Quit
+		return m.quit()
 	}
 	m.refreshErr, m.syncing = err, true
 	retry := retryMsg{watch: !m.streaming}

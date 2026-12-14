@@ -8,6 +8,27 @@ Use the [interactive terminal](#terminal-review) or CLI offline, join
 a [live browser review](#live-browser-review), [review proposed edits
 with an agent](#agent-review) or [share a copy](#share-a-review).
 
+## Install or upgrade
+
+With Go 1.25 or later, install the latest release and check which copy runs:
+
+```sh
+go install github.com/astrojerms/doct/cmd/doct@latest
+command -v doct
+doct version
+```
+
+If `doct` is missing or stale, put Go's install directory (`go env GOBIN`,
+or `$(go env GOPATH)/bin` when unset) before older copies on `PATH`. Open a
+new shell and check again. Restart any running doct servers and MCP sessions
+to use the new binary.
+
+`doct version` and `doct --version` work offline. Both print `doct` followed
+by the version Go embedded in the binary, including the leading `v` on a
+release tag. A checkout build may show a pseudo-version or a `+dirty` suffix.
+Without version information, as when building from a source ZIP, you'll see
+`doct devel`.
+
 ## Try a review
 
 Run this Bash example from the repository root with Go 1.25 or later and

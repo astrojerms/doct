@@ -335,7 +335,7 @@ function showAccount({name, role}) {
   $('#name').textContent = $('#name').title = name;
   $('#role').textContent = role;
   $('#permissions').textContent = permissions[role];
-  $('#account').hidden = $('#permissions').hidden = false;
+  $('#permissions').hidden = false;
   $('#hint').hidden = role === 'reader';
 }
 
@@ -440,12 +440,8 @@ async function refresh() {
       // Retry missed reads even without another edit. A disconnected
       // stream will send a new initial event on reconnect.
       if (connected()) {
-        // A read error comes after authentication. Even a newly opened tab
-        // with only a cookie and no actor or snapshot can end that session.
-        if (shared && !view && error.status === 500) {
-          current.authenticated = true;
-          $('#account').hidden = false;
-        }
+        // A server-side read error comes after authentication.
+        if (shared && error.status === 500) current.authenticated = true;
         setConnection('Retrying', error.message);
         await new Promise(resolve => setTimeout(resolve, delay));
         delay = Math.min(delay * 2, 10000);
@@ -460,7 +456,7 @@ async function refresh() {
       const actor = view?.actor || current.actor;
       if (shared && ((view && view.instance !== snapshot.instance) ||
           (actor && (actor.name !== snapshot.actor.name || actor.role !== snapshot.actor.role)))) {
-        return signInRequired('The active session changed. Reload to use it, or sign in again.');
+        return sessionChanged();
       }
       if (shared && !actor) showAccount(snapshot.actor);
       render(snapshot);
@@ -557,12 +553,21 @@ function signInRequired(note, signingOut = false) {
   if (!signingOut) token.focus();
 }
 
+function sessionChanged() {
+  signInRequired('The active session changed. Reload to use it, sign out or sign in again.');
+  $('#account').hidden = false;
+}
+
 login.onsubmit = async event => {
   event.preventDefault();
   if (!shared || token.disabled) return;
   $('#login-error').textContent = '';
   $('#session-note').textContent = 'Signing in…';
   token.disabled = $('#signin').disabled = true;
+  // Set-Cookie can take effect before fetch or the actor body completes.
+  // A rejected retry also says nothing about an earlier uncertain login.
+  const previousSession = !$('#account').hidden;
+  $('#account').hidden = false;
   controller = new AbortController();
   const {signal} = controller;
   const pending = request('/api/login', AbortSignal.any([signal, AbortSignal.timeout(15000)]), {token: token.value});
@@ -573,9 +578,13 @@ login.onsubmit = async event => {
   } catch (error) {
     if (signal.aborted) return;
     signInRequired('');
-    $('#login-error').textContent = error.status === 401 ?
-      'That access token was not accepted. Check it and try again.' :
-      'Could not sign in. Check your connection and access token, then try again.';
+    if (error.status === 401 && !previousSession) {
+      $('#login-error').textContent = 'That access token was not accepted. Check it and try again.';
+      return;
+    }
+    $('#account').hidden = false;
+    $('#login-error').textContent = (error.status === 401 ? 'That access token was not accepted.' : 'Could not confirm sign-in.') +
+      ' A session may be active. Reload to check or sign out before leaving.';
   }
 };
 
@@ -591,7 +600,7 @@ async function signOut(instance) {
   } catch (error) {
     if (signal.aborted) return;
     if (error.status === 401) return signInRequired('Your session ended.');
-    if (error.status === 409) return signInRequired('The active session changed. Reload to use it, or sign in again.');
+    if (error.status === 409) return sessionChanged();
     $('#session-note').textContent = '';
     $('#login-error').textContent = 'Could not confirm sign-out. Try again or clear cookies for this site before leaving.';
     $('#retry-logout').hidden = false;
@@ -606,6 +615,9 @@ function start(actor) {
   login.hidden = true;
   $('#connection').hidden = false;
   $('.identity').hidden = shared;
+  // A fresh tab may already have an HttpOnly cookie. Keep sign-out
+  // available even if the first snapshot stalls or never arrives.
+  $('#account').hidden = !shared;
   if (actor) showAccount(actor);
   if (!shared) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
   if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');

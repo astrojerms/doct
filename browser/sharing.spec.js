@@ -135,6 +135,85 @@ test('reject bad credentials, restrict a reader and allow a new editor to resolv
   expect(cli('thread', file, thread.id).thread.status).toBe('resolved');
 });
 
+test('revoke a login whose cookie arrived without the actor response', async ({ page, context, session }) => {
+  const { file, start } = session;
+  writeFileSync(file, '<p>Private proposal</p>');
+  const reader = user('Nia', 'reader');
+  const url = await start([reader]);
+  await page.goto(url);
+  await tokenField(page).fill(reader.token);
+  // Let Chromium handle the real HTTPS response and Set-Cookie, then
+  // interrupt delivery of the actor body to the app.
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await fetch(...args);
+      if (args[0] === '/api/logout') {
+        window.fetch = fetch;
+        throw new TypeError('Interrupted');
+      }
+      if (args[0] !== '/api/login' || !response.ok) return response;
+      return new Response(new ReadableStream({
+        start(controller) {
+          window.interruptLogin = () => controller.error(new TypeError('Interrupted'));
+        },
+      }));
+    };
+  });
+  await button(page, 'Sign in').click();
+  await page.waitForFunction(() => !!window.interruptLogin);
+  const cookies = await context.cookies(url);
+  expect(cookies).toHaveLength(1);
+  const documentStatus = () => page.evaluate(async () => (await fetch('/api/document')).status);
+  expect(await documentStatus()).toBe(200);
+  await expect(tokenField(page)).toHaveValue('');
+  await expect(button(page, 'Sign out')).toBeVisible();
+  await page.evaluate(() => window.interruptLogin());
+  await expect(page.locator('#login-error')).toContainText(/sign out/i);
+  await expect(button(page, 'Sign out')).toBeVisible();
+  await expect(tokenField(page)).toHaveValue('');
+  await expect(page.locator('#name')).toBeEmpty();
+  await expect(page.locator('#role')).toBeEmpty();
+  await expect(page.locator('main')).toBeHidden();
+
+  await tokenField(page).fill(randomBytes(32).toString('hex'));
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#login-error')).toContainText(/token.*sign out/i);
+
+  // Lose a logout request, then lose the response after revocation. The
+  // final retry has no cookie and must accept an already-ended session.
+  await page.route('**/api/logout', route => route.abort(), { times: 1 });
+  await button(page, 'Sign out').click();
+  await expect(page.locator('#login-error')).toContainText(/clear cookies/i);
+  expect(await documentStatus()).toBe(200);
+  await button(page, 'Retry sign out').click();
+  await expect.poll(async () => (await context.cookies(url)).length).toBe(0);
+  await expect(button(page, 'Retry sign out')).toBeVisible();
+  await button(page, 'Retry sign out').click();
+  await expectSignedOut(page);
+  await context.addCookies(cookies);
+  await page.reload();
+  await expectSignedOut(page);
+  await signIn(page, reader);
+});
+
+test('keep sign out available when the first snapshot is interrupted on reload', async ({ page, context, session }) => {
+  writeFileSync(session.file, '<p>Private proposal</p>');
+  const reader = user('Nia', 'reader');
+  const url = await session.start([reader]);
+  await page.goto(url);
+  await signIn(page, reader);
+  await page.route('**/api/document', route => route.abort());
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Retrying');
+  await expect(page.locator('#name')).toBeEmpty();
+  await expect(page.locator('#role')).toBeEmpty();
+  await expect(page.locator('main')).toBeHidden();
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  expect(await context.cookies(url)).toHaveLength(0);
+});
+
 test('sign out before the first readable snapshot and recover only with a new login', async ({ page, context, session }) => {
   const { file, start } = session;
   writeFileSync(file, '<p>Private proposal</p>');

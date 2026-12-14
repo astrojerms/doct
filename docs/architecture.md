@@ -16,7 +16,7 @@ This serializes even unrelated reviews in that directory. It requires a [support
 
 ## Live review
 
-`internal/session` routes CLI reads and review actions to a local path or a session URL. `internal/server` exposes the same local operations for one document and serves the embedded browser client. The sidecar remains authoritative even while the server runs. A local CLI writer can participate without connecting.
+`internal/session` routes CLI and interactive terminal reads and review actions to a local path or a session URL. `internal/server` exposes the same local operations for one document and serves the embedded browser client. The sidecar remains authoritative even while the server runs. Local clients can participate without connecting.
 
 | Endpoint | Contract |
 | --- | --- |
@@ -24,10 +24,16 @@ This serializes even unrelated reviews in that directory. It requires a [support
 | `POST /api/threads` | JSON `op` (a review command that writes), required `revision`, optional `instance` and applicable `id`, `quote`, `start`, `body`, `author`. Returns `document_id`, `revision` and the affected `thread` except on initialization. Request errors include `error`; stale writes return 409. |
 | `GET /api/events` | Server-sent events on connection and when Markdown or review content changes, including external saves. |
 
-Each server start gets a fresh opaque `instance` identifier. The browser sends it with writes so that a replacement server at the same URL rejects them with 409 even if the Markdown is identical. This guard is not authentication.
+Each server start gets a fresh opaque `instance` identifier. The browser and interactive terminal send it with writes so that a replacement server at the same URL rejects them with 409 even if the Markdown is identical. This guard is not authentication.
 
 Events tell clients to fetch a fresh snapshot. They are neither durable nor a log of individual edits. Reconnecting recovers current state even if several changes were missed. Repeating a write after a lost response could duplicate a message, so clients must inspect the review first.
 
 `internal/markdown` uses Goldmark to render the snapshot. Visible text runs that match the source carry their starting byte offsets. The browser converts [selection endpoints](decisions/0003-rendered-coordinates.md) within those runs from DOM offsets to UTF-8 bytes, then slices the original source, not the visible string. This distinguishes repeated passages and preserves intervening syntax. Uncertain endpoints are not rounded. Attached ranges can be projected back onto mapped text; unplaced threads remain in the margin.
 
 The listener is loopback-only. Host and browser-origin checks, bounded JSON requests and a restrictive content security policy limit exposure to other websites. Markdown cannot supply executable HTML or load remote resources; discussion content is text. These controls do not authenticate local users or protect against local programs with access to the port.
+
+## Interactive terminal
+
+`internal/tui` presents the document and its discussion in a [keyboard-driven review](../README.md#terminal-review). It uses the same Markdown renderer as the browser. A visible grapheme or tab has a display width and, where known, a half-open interval of source bytes. The cursor selects whole cells, not individual screen columns. A selection spans the first cell's start through the last cell's end, preserving intervening source syntax but not inserting line breaks at screen wraps. Raw mode exposes Markdown syntax. Neither view passes through untrusted terminal controls.
+
+Local file changes and session events both trigger snapshot refreshes. Drafts stay in the client and remain separate from their selected range or thread. A change of revision or server instance requires a fresh choice of target before posting. For a local path, the user can hand the terminal to an external editor at the source line; doct does not run a shell or treat a remote document name as a local path.

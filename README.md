@@ -4,7 +4,8 @@ doct is a local-first tool for Markdown discussions between humans and agents.
 
 Highlight a passage, discuss it and follow the thread across edits. doct
 keeps the review in a JSON file beside your Markdown, never in the document.
-Use the CLI offline or start a [live browser review](#live-browser-review).
+Use the [interactive terminal](#terminal-review) or CLI offline, or join
+a [live browser review](#live-browser-review).
 
 ## Try a review
 
@@ -38,6 +39,64 @@ sample document in a new temporary directory on a [supported system](#storage-an
 
 After the edit the thread is `detached`, not deleted. Reattaching selects a
 new passage while keeping the first quote and both messages in `plan.md.doct.json`.
+
+## Terminal review
+
+From the repository root with Go 1.25 or later, try a review without a server:
+
+```sh
+work=$(mktemp -d)
+printf 'Use **one database** per worker.\n' > "$work/plan.md"
+go run ./cmd/doct tui "$work/plan.md" --author Sam
+```
+
+Move to the `o` in **one**. Press `v`, then `l` twice to select **one**,
+including the character under the cursor. Press `c`, type a question and
+press Enter. Press `r` to reply or `x` to resolve the thread. Quit with
+`q` and inspect the result with `go run ./cmd/doct threads "$work/plan.md"`.
+
+To join a [live review](#live-browser-review) instead, use its printed base
+URL, for example `go run ./cmd/doct tui http://127.0.0.1:7331 --author Jo`.
+`doct tui PATH|URL [--author NAME]` uses `DOCT_AUTHOR`, then `local`, if
+you omit `--author`. Names are display labels, not verified identities.
+
+`tui` needs a terminal for both input and output. In narrow windows the
+panes stack; if only one fits, press Tab to switch between them. For scripts
+or pipes, use [`read`](#read-a-document) and the [review commands](#review-commands).
+
+| Keys | Action |
+| --- | --- |
+| `?` / `q` | Show help / quit in normal mode; Ctrl-C quits from any mode |
+| `h` `j` `k` `l` or arrows | Move left, down, up, right |
+| `g` / `G`, `0` / `$` | Go to top / bottom, start / end of row |
+| `t` | Switch between rendered Markdown and raw source |
+| `v`, then movement | Select a passage in either direction |
+| `c` / `H` | Comment on the selection / highlight it without a message |
+| `[` / `]` | Visit the previous / next thread and follow its passage when attached |
+| Tab | Switch focus between document and discussion; scroll with `j` / `k` |
+| `r` / `x` | Reply to an open thread / resolve or reopen the current thread |
+| Backspace / Enter / Esc | Edit / send / cancel a message; Esc also cancels a selection |
+| `e` | Open the local file in `$EDITOR` at the passage |
+
+Selections include the exact Markdown **between** the first and last
+selected characters, including intervening markup and original line endings.
+Screen wraps add no bytes. A tab or a wide character takes one cursor step.
+If a rendered boundary can't be mapped to source, cancel the selection
+with Esc, press `t` and select in raw mode. Use the browser or
+`doct reattach` to move a thread.
+
+The terminal follows saved edits and discussion changes and reconnects
+after a live session is interrupted. If the Markdown changes or the server
+restarts while you type, review the new snapshot. Press Esc to leave the
+stale draft, then select again and press `c`, or choose the thread and
+press `r`, to recover the text. Check the target before pressing Enter.
+If a write loses its response, check for the message before resending:
+doct doesn't retry it automatically.
+
+For local editing, set `EDITOR` to a program that accepts `+LINE` and an
+absolute path, for example `export EDITOR=vi`. Arguments are split on
+whitespace without shell expansion. Save and exit the editor to return to
+the review. URL sessions never open a local editor.
 
 ## Live browser review
 
@@ -88,12 +147,13 @@ above. Press Ctrl-C to stop; the discussion remains beside the document.
 the port can read the document and discussion and post under any name.
 Use a trusted machine and don't expose or forward the port.
 
-Use a trusted HTTP or HTTPS session base URL instead of `PATH` in `read`
-or any review command below. The built-in server uses HTTP. CLI JSON keeps
-the URL you supplied as `path`. For URL writes without `--revision`, the
-CLI fetches a revision just before writing. Pass the revision you inspected
-to guard against earlier edits. If the connection fails during a write,
-inspect the thread before trying again: the change may already be saved.
+Use a trusted HTTP or HTTPS session base URL instead of `PATH` in `tui`,
+`read` or any [review command](#review-commands). The built-in server uses
+HTTP. CLI JSON keeps the URL you supplied as `path`. For scripted URL writes
+without `--revision`, the CLI fetches a revision just before writing. Pass
+the revision you inspected to guard against earlier edits. If the connection
+fails during a write, inspect the thread before trying again: the change
+may already be saved.
 
 ## Read a document
 

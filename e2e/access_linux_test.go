@@ -50,5 +50,6 @@ func TestAccessTUI(t *testing.T) {
 		t.Fatal("wrong terminal conversation")
 	}
 	terminal("moderated", s.commenter)
+	terminal("reconnected", s.commenter)
 	s.check(t, true)
 }

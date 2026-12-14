@@ -393,9 +393,9 @@ func (m *model) install(v session.View) {
 	if changed || switched {
 		m.invalidate()
 	} else if d := m.draft; initialized && d != nil && d.Op == "comment" {
-		// An ordinary live selection can survive first initialization.
-		// Neither a restored draft nor the on-disk copy changes scope.
-		if d.restored || d.unconfirmed {
+		// Only the ongoing selection can adopt the first ID. Leave its
+		// checkpoint alone until the reviewer edits the live text again.
+		if d.stale || d.restored || d.unconfirmed {
 			d.markStale()
 		} else {
 			id := v.DocumentID

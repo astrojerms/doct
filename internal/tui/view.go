@@ -252,7 +252,7 @@ func (m *model) footer() (string, string) {
 				label = "Draft stale: "
 			}
 		} else if d.stale {
-			status = "Draft stale · Esc to keep text and choose a new target"
+			status = "Draft stale · Esc keep · R read-only"
 			if d.Op == "edit" {
 				status = "Draft stale · Esc to keep changes · R to read"
 			}
@@ -322,7 +322,7 @@ func (m *model) helpLines() []string {
 		}
 		add("In messages         E edit · d delete · u undo where permitted")
 		add("Ctrl+U              clear draft · Esc keeps stale edits in memory")
-		add("R                   read saved edits · m then E on same message to retry")
+		add("R                   read kept drafts · j/k scroll · n/p switch drafts")
 		add("Enter / Backspace   send / delete last character")
 		add("While composing     ↑/↓ or Home/End scroll discussion; Tab switches panes")
 		add("Esc                 cancel; keep stale or unconfirmed text for reselection")

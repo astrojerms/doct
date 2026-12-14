@@ -35,16 +35,16 @@ def peer_reply():
                           stdout=subprocess.DEVNULL)
 
 
-def withdraw_reply():
+def moderate(op):
     env = dict(os.environ, DOCT_TOKEN=MODERATOR)
     data = subprocess.check_output([DOCT, "threads", URL, "--json"], env=env, timeout=LIMIT)
     thread, = json.loads(data)["threads"]
-    mid = thread["messages"][2]["id"]
+    target = thread["id"] if op == "delete-thread" else thread["messages"][2]["id"]
     data = subprocess.check_output([DOCT, "thread", URL, thread["id"], "--json"], env=env, timeout=LIMIT)
-    control = next(c for c in json.loads(data)["thread"]["controls"] if c["id"] == mid)
-    subprocess.check_call([DOCT, "delete", URL, mid, "--guard", control["guard"]],
+    control = next(c for c in json.loads(data)["thread"]["controls"] if c["id"] == target)
+    subprocess.check_call([DOCT, op, URL, target, "--guard", control["guard"]],
                           env=env, timeout=LIMIT, stdout=subprocess.DEVNULL)
-    return mid.encode()
+    return target.encode()
 
 
 def check_profile():
@@ -93,7 +93,7 @@ def review(master, child):
         see(b"", b"connected", b"as Mina (commenter)", b"I will check")
         see(b"mnnE", b"Edit: I will check")
         see(b"\x1b[200~ the release\n" + b"unsent notes\n" * 40 + b"final note\x1b[201~", b"final note")
-        mid = withdraw_reply()
+        mid = moderate("delete")
         see(b"", b"Draft stale", b"[deleted]")
         with open("draft notes.md.doct.json", "rb") as review_file:
             before = review_file.read()
@@ -105,6 +105,22 @@ def review(master, child):
         see(b"\x1b", b"Cancelled")
         with open("draft notes.md.doct.json", "rb") as review_file:
             assert review_file.read() == before, "recovery changed the moderated review"
+        see(b"rPrivate beginning", b"Reply: Private beginning")
+        see(b"\x1b[200~\n" + b"reply notes\n" * 40 + b"private end\x1b[201~", b"private end")
+        tid = moderate("delete-thread")
+        see(b"", b"Draft stale", b"No threads yet")
+        before = Path("draft notes.md.doct.json").read_bytes()
+        see(b"\r\x1b", b"Draft kept", b"R read-only")
+        see(b"R", b"read-only", tid, b"Private beginning")
+        see(b"\rrEduG", b"private end")
+        see(b"p", mid, b"I will check the release")
+        see(b"n", b"Private beginning")
+        see(b"\x1b", b"Cancelled")
+        assert Path("draft notes.md.doct.json").read_bytes() == before, "stale reply changed the review"
+    elif ROLE == "reconnected":
+        see(b"", b"as Mina (commenter)", b"No threads yet")
+        see(b"R", b"No kept drafts")
+        see(b"B", b"No saved drafts")
     elif ROLE == "editor":
         see(b"", b"connected", b"as Sam (editor)", b"Ship tomorrow?")
         see(b"mP", b"Local path only")
@@ -134,6 +150,8 @@ def review(master, child):
     check_profile()
     if ROLE != "private":
         assert b"Volatile response" not in output, "another login inherited a protected draft"
+    if ROLE == "reconnected":
+        assert b"Private beginning" not in output and b"private end" not in output
     if ROLE == "denied":
         assert b"Ship" not in output and b"doct:" in output, "expected only an access error"
 

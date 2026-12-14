@@ -97,7 +97,7 @@ func (m *model) openCommands() {
 		if !m.readOnly() {
 			add("v", "Select passage")
 			add("B", "Recover draft")
-			add("R", "Read saved edits")
+			add("R", "Read kept drafts and edits")
 		}
 		if m.canResolve() {
 			add("T", "Trash")

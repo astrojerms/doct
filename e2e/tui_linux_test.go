@@ -26,7 +26,7 @@ func TestTUI(t *testing.T) {
 		"offline", "utf8", "paste", "editor", "reader_failure", "connected",
 		"author", "discussion", "live_discussion", "stale", "purge",
 		"navigate", "filters", "detached", "narrow", "settings", "formatting",
-		"recovery", "live_recovery", "draft_scope", "unavailable",
+		"recovery", "live_recovery", "initialized", "draft_scope", "unavailable",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			runTUI(t, t.TempDir(), scenario)

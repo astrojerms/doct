@@ -345,9 +345,12 @@ A name separates drafts, not access to the device.
   and press `B`. Use `n`/`p` to choose a draft, `r` to restore, `d` to
   discard or Esc to go back. Check the target and press Enter to send.
   Esc in an ordinary composer cancels the draft. The terminal only offers
-  drafts with a matching revision and valid target. **Memory only** means
-  storage is unavailable or the saved record (including selection and
-  metadata) would exceed 8 MiB.
+  drafts with a matching revision and valid target for restoration.
+  If you edit the same draft in two terminals, divergent versions are
+  saved separately. Saving requires directory `flock` on the same
+  [supported systems and filesystems](#storage-and-safety) as local review
+  writes. **Memory only** means storage is unavailable or the saved record
+  (including selection and metadata) would exceed 8 MiB.
 - **Protected HTTPS and edits of posted messages:** no persistent drafts.
   Protected visits also stay in memory. Reloading, quitting or losing
   access can lose unfinished work. A replacement login can't recover it.
@@ -358,8 +361,9 @@ A closed or missing thread can't receive a reply. If a send wasn't
 confirmed, inspect the discussion **before** sending again. A saved draft
 from before the review was initialized won't be offered once the review
 has an ID. A new comment still being typed on the same selection in the
-same live session can continue through that first initialization. If
-storage is unavailable, don't count on recovery after exit.
+same live session can continue through that first initialization. In the
+terminal, further typing saves the live draft under the new review ID.
+If storage is unavailable, don't count on recovery after exit.
 
 To clear local drafts and visits, close the review and clear that origin's
 browser site data (also resets preferences) or remove `doct/terminal`
@@ -402,6 +406,7 @@ or pipes, use [`read`](#read-a-document) and the [review commands](#review-comma
 | `o` | Markdown outline: choose with arrows or `j` / `k`, then Enter |
 | `z` | Next unread discussion |
 | `B` | [Resume a saved comment or reply](#resume-a-draft) |
+| `R` | Read or copy drafts kept with Esc in this session, including edits |
 | `h` `j` `k` `l` or arrows | Move left, down, up, right |
 | `g` / `G`, `0` / `$` | Go to top / bottom, start / end of row |
 | `t` | Switch between rendered Markdown and raw source |
@@ -455,6 +460,10 @@ after a live session is interrupted. If the Markdown changes or the server
 restarts while you type, review the new snapshot. Press Esc to leave the
 stale draft, then select again and press `c`, or choose the thread and
 press `r`, to recover the text. Check the target before pressing Enter.
+If a thread closes or disappears, press Esc in the stale reply, then
+`R` to read or copy the full text without sending it. This also works
+during the same protected login. Use `j`/`k` to scroll, `n`/`p` to switch
+drafts and Esc to return.
 
 If a comment or reply is **unconfirmed**, pressing Enter again won't resend
 it. Press Esc to keep the text and inspect the discussion. Use `[` and `]`

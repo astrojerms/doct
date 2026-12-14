@@ -21,12 +21,26 @@ func (m *model) drawPanel() {
 	add := func(s string) { p.lines = wrap(p.lines, s, m.width) }
 	switch {
 	case p.recovery:
-		edit := m.edits[p.index]
-		p.title = fmt.Sprintf("Saved edit %d/%d · read-only", p.index+1, len(m.edits))
-		add(fmt.Sprintf("Message %q in thread %q", edit.message, edit.thread))
-		add(fmt.Sprintf("Document %q", edit.document))
-		add("")
-		add(edit.body)
+		p.title = fmt.Sprintf("Kept draft %d/%d · read-only", p.index+1, len(m.edits)+len(p.keptIDs))
+		if p.index < len(m.edits) {
+			edit := m.edits[p.index]
+			add(fmt.Sprintf("Message %q in thread %q", edit.message, edit.thread))
+			add(fmt.Sprintf("Document %q", edit.document))
+			add("")
+			add(edit.body)
+		} else {
+			d := m.kept[p.keptIDs[p.index-len(m.edits)]]
+			if d.Op == "reply" {
+				add(fmt.Sprintf("Reply to thread %q", d.ID))
+			} else {
+				add(fmt.Sprintf("Comment at byte %d", *d.Start))
+			}
+			if d.unconfirmed {
+				add("Unconfirmed · check review before retry")
+			}
+			add("")
+			add(d.Body)
+		}
 		p.hint = "Select text to copy · g/G top/end"
 	case p.pending.Op != "":
 		for _, s := range p.warning {

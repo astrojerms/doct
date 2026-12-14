@@ -257,7 +257,7 @@ func (m *model) pickerKey(k tea.KeyMsg) tea.Cmd {
 		p.index, p.top = (p.index+delta+len(m.saved))%len(m.saved), 0
 	case "d":
 		m.picker, m.notice = nil, "Draft discarded"
-		m.discard(m.store, m.saved[p.index].Key)
+		m.discard(m.store, m.saved[p.index])
 	case "r":
 		p.checking, p.restoring = true, true
 		return m.refresh()

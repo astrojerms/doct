@@ -16,6 +16,7 @@ import (
 type discussionPanel struct {
 	trash    bool
 	recovery bool
+	keptIDs  []string // Stable order for the live drafts following the edits.
 	id       string
 	index    int
 	link     string
@@ -92,7 +93,7 @@ func (m *model) manage(key string) {
 func (m *model) pick(delta int) {
 	p := m.panel
 	if p.recovery {
-		n := len(m.edits)
+		n := len(m.edits) + len(p.keptIDs)
 		p.index = (p.index + n + delta) % n
 	} else if p.trash {
 		n := len(m.view.Trash)

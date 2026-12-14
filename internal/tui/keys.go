@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +54,7 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 		for i, r := range k.Runes {
 			if m.draft != nil {
 				m.draft.Body += string(k.Runes[i:])
-				m.checkpoint(m.draft, false)
+				m.checkpointInput(m.draft)
 				return nil
 			}
 			if m.findTyping() {
@@ -121,9 +122,12 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 				m.kept = make(map[string]*draft)
 			}
 			m.kept[d.ID] = d
-			kept := "Draft kept · v then c to select again"
+			kept := "Draft kept · v then c to select again · R read-only"
 			if d.Op == "reply" {
-				kept = "Draft kept · r on same thread"
+				kept = "Draft kept · R read-only"
+				if replyIndex(m.view, d.ID) >= 0 {
+					kept = "Draft kept · r on same thread · R read-only"
+				}
 			}
 			if d.unconfirmed {
 				m.noticeHint = kept
@@ -131,7 +135,7 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 				m.notice = kept
 			}
 		} else {
-			m.discard(d.store, d.record.Key)
+			m.discard(d.store, d.record)
 		}
 		m.mark, m.draft = nil, nil
 		return nil
@@ -166,8 +170,25 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 	default:
 		return nil
 	}
-	m.checkpoint(d, false)
+	m.checkpointInput(d)
 	return nil
+}
+
+func (m *model) checkpointInput(d *draft) {
+	if d.Op != "comment" || d.store == m.store {
+		m.checkpoint(d, false)
+		return
+	}
+	// A different profile can only receive subsequent input from an
+	// ordinary live comment that adopted the first review ID in install.
+	if d.stale || d.restored || d.unconfirmed {
+		return
+	}
+	store, record := d.store, d.record
+	d.store, d.record = m.store, preferences.Draft{}
+	if m.checkpoint(d, false) || d.Body == "" {
+		m.discard(store, record)
+	}
 }
 
 func (m *model) readOnly() bool {
@@ -202,10 +223,10 @@ func (m *model) command(key string) tea.Cmd {
 	}
 	if key == "R" && m.mark == nil {
 		m.notice, m.noticeHint = "", ""
-		if len(m.edits) == 0 {
-			m.notice = "No saved edits"
+		if n := len(m.edits) + len(m.kept); n == 0 {
+			m.notice = "No kept drafts"
 		} else {
-			m.panel = &discussionPanel{recovery: true, index: len(m.edits) - 1}
+			m.panel = &discussionPanel{recovery: true, keptIDs: slices.Sorted(maps.Keys(m.kept)), index: n - 1}
 			m.pick(0)
 		}
 		return nil

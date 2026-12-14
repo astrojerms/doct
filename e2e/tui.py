@@ -885,6 +885,30 @@ def recovery():
             assert REVIEW.read_bytes() == before
 
 
+def initialized():
+    DOC.write_text("é go *go*")
+    with ExitStack() as sessions:
+        _, target = serve(sessions)
+        with terminal(target, quit_keys=b"\x03") as (see, _):
+            see("", "é go go")
+            see("$vhc", "Comment:")
+            cli("comment", DOC, "--quote", "é", "--author", "Peer", "--body", "First comment")
+            see("", "Peer: First comment")
+            see("Typed after initialization", "Comment: Typed after initialization")
+        before = REVIEW.read_bytes()
+        with terminal(target) as (see, _):
+            see("", "Peer: First comment")
+            see("B", "Saved draft", "byte 7", "Typed after initialization")
+            see("r", "Comment: Typed after initialization")
+            assert REVIEW.read_bytes() == before, "restoring a draft changed the review"
+            see("\r", "Saved comment")
+        no_drafts(target)
+        first, second = cli("threads", DOC)["threads"]
+        assert first["author"] == "Peer" and second["anchor"]["quote"] == "go"
+        assert second["location"] == {"state": "attached", "start": 7, "end": 9}
+        assert second["messages"][0]["body"] == "Typed after initialization"
+
+
 def draft_scope():
     DOC.write_text("Original passage.")
     with terminal(DOC, quit_keys=b"\x03") as (see, _):
@@ -985,5 +1009,6 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
  "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge,
  "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow,
  "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
+ "initialized": initialized,
  "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
  "restored_reply": interrupted_post, "lost_response": interrupted_post}[SCENARIO]()

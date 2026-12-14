@@ -67,6 +67,7 @@ func TestRestoreDoesNotInheritFirstReviewID(t *testing.T) {
 		t.Fatal(err)
 	}
 	deliver(t, active, connectionMsg{true})
+	deliver(t, active, runes(" not for this review"))
 	deliver(t, active, tea.KeyMsg{Type: tea.KeyEnter})
 	if !strings.Contains(active.View(), "Draft stale") || len(active.view.Threads) != 0 {
 		t.Fatal(active.View())
@@ -81,6 +82,35 @@ func TestRestoreDoesNotInheritFirstReviewID(t *testing.T) {
 	deliver(t, other, runes("B"))
 	if !strings.Contains(other.View(), "No saved drafts") {
 		t.Fatal(other.View())
+	}
+}
+
+func TestLiveInputAfterFirstInitialization(t *testing.T) {
+	for _, prefix := range []string{"", "Before and "} {
+		t.Run(prefix+"after", func(t *testing.T) {
+			privateHome(t)
+			target := localModel(t, "go *go*").target
+			m := profileModel(t, target, "Ada")
+			deliver(t, m, runes("$vhc"+prefix))
+			if _, err := session.LocalApply(target, session.Action{Op: "init"}); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, m, connectionMsg{true})
+			// The refresh alone must not promote an earlier checkpoint.
+			other := profileModel(t, target, "Ada")
+			deliver(t, other, runes("B"))
+			if !strings.Contains(other.View(), "No saved drafts") {
+				t.Fatal(other.View())
+			}
+			deliver(t, m, runes("after"))
+			m = profileModel(t, target, "Ada")
+			deliver(t, m, runes("B"))
+			deliver(t, m, runes("r"))
+			if d := m.draft; d == nil || d.Body != prefix+"after" || d.Start == nil || *d.Start != 4 ||
+				d.Quote != "go" || d.ExpectedDocumentID == nil || *d.ExpectedDocumentID != m.view.DocumentID || len(m.view.Threads) != 0 {
+				t.Fatalf("did not recover the live input on its exact selection:\n%s", m.View())
+			}
+		})
 	}
 }
 
@@ -151,6 +181,30 @@ func TestStaleReplyDoesNotPrefillNeighbor(t *testing.T) {
 	deliver(t, m, runes("]r"))
 	if m.draft == nil || m.draft.ID == id || m.draft.Body != "" {
 		t.Fatalf("draft followed a neighbor:\n%s", m.View())
+	}
+}
+
+func TestReadProtectedReplyAfterThreadLoss(t *testing.T) {
+	m := actorModel(t, "commenter")
+	deliver(t, m, tea.WindowSizeMsg{Width: 32, Height: 10})
+	deliver(t, m, runes("rFirst private line\n"+strings.Repeat("more\n", 20)+"Last private line"))
+	v := m.view
+	v.Threads = nil
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, runes("R"))
+	if screen := m.View(); !strings.Contains(screen, "read-only") || !strings.Contains(screen, "First private line") {
+		t.Fatal(screen)
+	}
+	deliver(t, m, runes("rEudyYG"))
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil || m.draft != nil || !strings.Contains(m.View(), "Last private line") {
+		t.Fatalf("expected read-only access to the whole draft:\n%s", m.View())
+	}
+	v.Instance = "replacement"
+	_, quit := m.Update(snapshotMsg{view: v})
+	requireQuit(t, quit)
+	if m.View() != "" || m.panel != nil || len(m.kept) != 0 {
+		t.Fatal("the new login inherited the reply")
 	}
 }
 

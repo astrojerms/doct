@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/rivo/uniseg"
 )
 
@@ -25,13 +26,13 @@ var textStyle = map[string]string{
 // Fit plain text before adding trusted styles. Clipping at a byte or rune
 // count could overflow a pane or cut a grapheme in half.
 func fit(text string, width int) (string, int) {
-	used, state := 0, -1
-	for rest := text; rest != ""; {
-		_, next, w, s := uniseg.FirstGraphemeClusterInString(rest, state)
+	used := 0
+	for g := graphemes.FromString(text); g.Next(); {
+		w := uniseg.StringWidth(g.Value())
 		if used+w > width {
-			return text[:len(text)-len(rest)], used
+			return text[:g.Start()], used
 		}
-		used, state, rest = used+w, s, next
+		used += w
 	}
 	return text, used
 }
@@ -46,8 +47,8 @@ func wrap(dst []string, text string, width int) []string {
 		part = Safe(part)
 		for {
 			prefix := line(part, width)
-			if prefix == "" && part != "" { // a double-width glyph in a one-column pane
-				_, part, _, _ = uniseg.FirstGraphemeClusterInString(part, -1)
+			if prefix == "" && part != "" { // One grapheme exceeds the pane width.
+				part = part[len(graphemes.FromString(part).First()):]
 				prefix = "…"
 			} else {
 				part = part[len(prefix):]
@@ -163,13 +164,16 @@ func suffix(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	excess := uniseg.StringWidth(s) - width
-	state := -1
-	for excess > 0 {
-		_, rest, w, next := uniseg.FirstGraphemeClusterInString(s, state)
-		s, state, excess = rest, next, excess-w
+	// Keep a sliding window measured one whole grapheme at a time, as in fit.
+	left := graphemes.FromString(s)
+	used := 0
+	for right := graphemes.FromString(s); right.Next(); {
+		used += uniseg.StringWidth(right.Value())
+		for used > width && left.Next() {
+			used -= uniseg.StringWidth(left.Value())
+		}
 	}
-	return s
+	return s[left.End():]
 }
 
 func (m *model) helpLines() []string {

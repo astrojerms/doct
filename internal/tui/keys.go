@@ -10,7 +10,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/rivo/uniseg"
+	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 type draft struct {
@@ -93,15 +93,11 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 	case tea.KeySpace:
 		d.Body += " "
 	case tea.KeyBackspace, tea.KeyCtrlH:
-		if d.Body != "" {
-			g := uniseg.NewGraphemes(d.Body)
-			for g.Next() {
-				if start, end := g.Positions(); end == len(d.Body) {
-					d.Body = d.Body[:start]
-					break
-				}
-			}
+		last := 0
+		for g := graphemes.FromString(d.Body); g.Next(); {
+			last = g.Start()
 		}
+		d.Body = d.Body[:last]
 	}
 	return nil
 }

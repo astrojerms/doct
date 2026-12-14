@@ -57,6 +57,35 @@ func TestThreadScrollingAndDetachedHighlight(t *testing.T) {
 	}
 }
 
+func TestConjunctAtPaneEdges(t *testing.T) {
+	const conjunct = "क्त" // One grapheme, measured as two columns.
+	m := localModel(t, "Passage")
+	deliver(t, m, tea.WindowSizeMsg{Width: 30, Height: 30})
+	tail := strings.Repeat("x", 21)
+	deliver(t, m, runes("vH"))
+	deliver(t, m, runes("r"+conjunct+tail))
+	m.notice = strings.Repeat("a", 29) + conjunct
+	if view := m.View(); !strings.HasSuffix(view, strings.Repeat("a", 29)+"\nReply: "+tail+"▏") {
+		t.Fatalf("clipped inside a status or draft grapheme:\n%s", view)
+	}
+	deliver(t, m, tea.WindowSizeMsg{Width: 31, Height: 30})
+	if view := m.View(); !strings.HasSuffix(view, m.notice+"\nReply: "+conjunct+tail+"▏") {
+		t.Fatalf("lost a grapheme that fits after resize:\n%s", view)
+	}
+
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, tea.WindowSizeMsg{Width: 30, Height: 30})
+	body := strings.Repeat("b", 24)
+	deliver(t, m, runes("r"+body+conjunct+"!"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if view := m.View(); !strings.Contains(view, "Ada: "+body+"\n"+conjunct+"!") {
+		t.Fatalf("discussion split a grapheme across rows:\n%s", view)
+	}
+	if rows := wrap(nil, conjunct+"!", 1); !slices.Equal(rows, []string{"…", "!"}) {
+		t.Fatalf("expected one placeholder for an overwide grapheme, got %q", rows)
+	}
+}
+
 func TestTerminalBoundsAndUntrustedFields(t *testing.T) {
 	const controls = "\x1b]0;hostile\x07\x1b[2J\u009b\u202e"
 	m := localModel(t, "Start 界\n"+controls+"tail")

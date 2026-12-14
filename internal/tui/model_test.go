@@ -80,7 +80,9 @@ func TestSelectionAndThreadLifecycle(t *testing.T) {
 		t.Fatal("cannot reply until reopened")
 	}
 	deliver(t, m, runes("x"))
-	deliver(t, m, runes("rResumed"))
+	deliver(t, m, runes("rResumedक्"))
+	deliver(t, m, runes("त")) // The conjunct can arrive in separate terminal reads.
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyBackspace})
 	if _, err := session.LocalApply(m.target, session.Action{Op: "reply", ID: t1.ID, Author: "Kai", Body: "External"}); err != nil {
 		t.Fatal(err)
 	}

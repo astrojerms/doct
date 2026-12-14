@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/dirlock"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
 
@@ -76,16 +77,8 @@ func (s *Terminal) checkDir(create bool) error {
 	return nil
 }
 
-// One atomic file per draft or visited thread: saving a reply must not
-// overwrite another terminal's work, including on a different thread.
-func (s *Terminal) write(name string, value any) error {
-	if err := s.checkDir(true); err != nil {
-		return err
-	}
-	data, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
+// Publish a complete record in the checked profile directory.
+func (s *Terminal) write(name string, data []byte) error {
 	if len(data) > maxRecord {
 		return errors.New("terminal record too large")
 	}
@@ -103,6 +96,18 @@ func (s *Terminal) write(name string, value any) error {
 
 const maxRecord = 8 << 20
 
+func (s *Terminal) read(name string) ([]byte, error) {
+	path := filepath.Join(s.dir, name)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxRecord || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("unsafe terminal record")
+	}
+	return os.ReadFile(path)
+}
+
 // Draft contains text and evidence only. No cached operation, authority or
 // request is trusted on restore. A reply has a thread instead of a range.
 type Draft struct {
@@ -114,34 +119,92 @@ type Draft struct {
 	Quote       string `json:"quote,omitempty"`
 	Body        string `json:"body"`
 	Unconfirmed bool   `json:"unconfirmed,omitempty"`
+
+	// Distinguish edits even when the text returns to an earlier value.
+	// The digest binds the entire last checkpoint, not just this counter.
+	Generation uint64 `json:"generation,omitempty"`
+	digest     [sha256.Size]byte
 }
 
-func (s *Terminal) SaveDraft(d *Draft) error {
-	if d.Key == "" {
-		d.Key, d.Scope = rand.Text(), s.scope
-	}
+// current compares the last checkpoint we read or wrote, under the
+// directory lock. A missing file also means we've lost ownership.
+func (s *Terminal) current(d *Draft) (bool, error) {
 	if !validKey(d.Key) || d.Scope != s.scope {
-		return errors.New("wrong draft profile")
+		return false, errors.New("wrong draft profile")
 	}
-	return s.write("draft-"+d.Key, d)
+	data, err := s.read("draft-" + d.Key)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return sha256.Sum256(data) == d.digest, nil
+}
+
+func (s *Terminal) lockDrafts(create bool) (*os.File, error) {
+	if err := s.checkDir(create); err != nil {
+		return nil, err
+	}
+	return dirlock.Lock(s.dir)
+}
+
+// SaveDraft forks instead of overwriting another terminal's checkpoint.
+func (s *Terminal) SaveDraft(d *Draft) error {
+	lock, err := s.lockDrafts(true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+
+	next := *d
+	if d.Key != "" {
+		current, err := s.current(d)
+		if err != nil {
+			return err
+		}
+		if !current {
+			next.Key = ""
+		}
+	}
+	if next.Key == "" {
+		next.Key, next.Scope = rand.Text(), s.scope
+	}
+	next.Generation++
+	data, err := json.Marshal(&next)
+	if err != nil {
+		return err
+	}
+	if err := s.write("draft-"+next.Key, data); err != nil {
+		return err
+	}
+	next.digest = sha256.Sum256(data)
+	*d = next
+	return nil
 }
 
 func validKey(key string) bool {
 	return key != "" && strings.Trim(key, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == ""
 }
 
-func (s *Terminal) Discard(key string) error {
-	if !validKey(key) {
-		return errors.New("invalid draft key")
-	}
-	if err := s.checkDir(false); err != nil {
+// ErrDraftChanged means another terminal updated or removed the draft.
+var ErrDraftChanged = errors.New("draft changed")
+
+func (s *Terminal) Discard(d Draft) error {
+	lock, err := s.lockDrafts(false)
+	if err != nil {
 		return err
 	}
-	err := os.Remove(filepath.Join(s.dir, "draft-"+key))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	defer lock.Close()
+
+	current, err := s.current(&d)
+	if err != nil {
+		return err
 	}
-	return err
+	if !current {
+		return ErrDraftChanged
+	}
+	return os.Remove(filepath.Join(s.dir, "draft-"+d.Key))
 }
 
 type visit struct {
@@ -154,7 +217,14 @@ func visitName(thread string) string {
 }
 
 func (s *Terminal) Visit(thread string, messages map[string]bool) error {
-	return s.write(visitName(thread), visit{thread, messages})
+	if err := s.checkDir(true); err != nil {
+		return err
+	}
+	data, err := json.Marshal(visit{thread, messages})
+	if err != nil {
+		return err
+	}
+	return s.write(visitName(thread), data)
 }
 
 // Load skips individual malformed records without hiding other work.
@@ -174,17 +244,14 @@ func (s *Terminal) Load(visits map[string]map[string]bool) ([]Draft, error) {
 		if !strings.HasPrefix(name, "draft-") && (visits == nil || !strings.HasPrefix(name, "visit-")) {
 			continue
 		}
-		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxRecord || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(s.dir, name))
+		data, err := s.read(name)
 		if err != nil {
 			continue
 		}
 		if strings.HasPrefix(name, "draft-") {
 			var d Draft
 			if strictjson.Decode(data, &d, nil) == nil && d.Scope == s.scope && validKey(d.Key) && name == "draft-"+d.Key && d.Body != "" {
+				d.digest = sha256.Sum256(data)
 				drafts = append(drafts, d)
 			}
 		} else {

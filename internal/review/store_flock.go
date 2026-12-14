@@ -30,23 +30,3 @@ func validFilePair(info os.FileInfo, expected, other string) bool {
 	return err == nil && current.Dev == saved.Dev && current.Ino != saved.Ino &&
 		fileIdentity(info) == expected && fmt.Sprintf(identityFormat, saved.Dev, saved.Ino, modified) == other
 }
-
-// The directory stays put across sidecar renames. Closing the descriptor
-// releases the lock; there's no stale lock file to recover after a crash.
-func lockDirectory(dir string) (*os.File, error) {
-	f, err := os.Open(dir)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-		if err != syscall.EINTR {
-			break
-		}
-	}
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
-}

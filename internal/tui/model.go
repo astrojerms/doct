@@ -283,7 +283,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.savedOp = m.task
 			if d := m.draft; d != nil {
-				m.discard(d.store, d.record.Key)
+				m.discard(d.store, d.record)
 			}
 			if msg.result.Thread != nil {
 				m.savedID = msg.result.Thread.ID

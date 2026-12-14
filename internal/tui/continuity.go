@@ -96,35 +96,41 @@ func (m *model) visit(t *session.Thread) {
 
 // Checkpoint each input event, before a signal, handoff or lost response
 // can end the program. Never serialize an edit prefill or authenticated data.
-func (m *model) checkpoint(d *draft, sending bool) {
+func (m *model) checkpoint(d *draft, sending bool) bool {
 	if d.store == nil {
-		return
+		return false
 	}
 	if d.Body == "" {
-		m.discard(d.store, d.record.Key)
+		m.discard(d.store, d.record)
 		d.record = preferences.Draft{}
-		return
+		return true
 	}
 	d.record.Revision, d.record.Thread = d.Revision, d.ID
 	d.record.Start, d.record.Quote, d.record.Body = d.Start, d.Quote, d.Body
 	d.record.Unconfirmed = sending || d.unconfirmed
 	if d.store.SaveDraft(&d.record) != nil {
 		m.memoryOnly = true
+		return false
 	}
+	return true
 }
 
-func (m *model) discard(store *preferences.Terminal, key string) {
-	if store == nil || key == "" {
+func (m *model) discard(store *preferences.Terminal, record preferences.Draft) {
+	if store == nil || record.Key == "" {
 		return
 	}
-	if store.Discard(key) != nil {
+	if err := store.Discard(record); err != nil {
+		if err == preferences.ErrDraftChanged {
+			m.notice = "Draft changed · B drafts"
+			return
+		}
 		m.memoryOnly = true
 		m.notice = "Could not clear saved draft"
 		return
 	}
-	m.saved = slices.DeleteFunc(m.saved, func(d preferences.Draft) bool { return d.Key == key })
+	m.saved = slices.DeleteFunc(m.saved, func(d preferences.Draft) bool { return d.Key == record.Key })
 	for id, d := range m.kept {
-		if d.record.Key == key {
+		if reflect.DeepEqual(d.record, record) {
 			delete(m.kept, id)
 		}
 	}

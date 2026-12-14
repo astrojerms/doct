@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/astrojerms/doct/internal/dirlock"
 	"github.com/astrojerms/doct/internal/document"
 )
 
@@ -123,7 +124,7 @@ func lockReview(name string) (*os.File, error) {
 	if dir == "" {
 		dir = "."
 	}
-	lock, err := lockDirectory(dir)
+	lock, err := dirlock.Lock(dir)
 	if err != nil {
 		return nil, fmt.Errorf("lock review directory %q: %w", dir, err)
 	}

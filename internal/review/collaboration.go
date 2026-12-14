@@ -110,9 +110,6 @@ const (
 var (
 	handle       = regexp.MustCompile(`^` + handlePattern + `$`)
 	handlePrefix = regexp.MustCompile(`^` + handlePattern)
-	quotedSpan   = regexp.MustCompile(`^"(?:[^"\\\r\n]|\\[^\r\n])*"`)
-	domainSuffix = regexp.MustCompile(`^@` + addressDomain)
-	angleAddress = regexp.MustCompile(`^<[A-Za-z0-9.` + regexp.QuoteMeta(localMarks) + `-]+@` + addressDomain + `>`)
 )
 
 // ValidHandle checks an assignment or mention, not a display author.
@@ -184,15 +181,8 @@ func mentionsHandle(body, name string) bool {
 			if len(pending) != 0 {
 				pending = make(map[string]bool)
 			}
-		case '<':
-			if address := angleAddress.FindString(body[i:]); address != "" {
-				i += len(address) - 1
-			}
-		case '\\':
-			// Match quotedSpan's escape parity without retrying at escaped quotes.
-			if i+1 < len(body) && (body[i+1] == '"' || body[i+1] == '\\') {
-				i++
-			}
+		case '<', '\\':
+			i = skipLiteral(body, i)
 		case '"':
 			left, _ := utf8.DecodeLastRuneInString(body[:i])
 			if i == closingQuote || wordRune(left) { // Also ignore inch marks like 5".
@@ -200,8 +190,8 @@ func mentionsHandle(body, name string) bool {
 			}
 			// Reserve the next unescaped quote even for ordinary prose.
 			// Scan its contents for mentions unless the pair forms an address.
-			if span := quotedSpan.FindString(body[i:]); span != "" {
-				closingQuote = i + len(span) - 1
+			closingQuote = findClosingQuote(body, i+1)
+			if closingQuote >= 0 {
 				if domain := domainSuffix.FindString(body[closingQuote+1:]); domain != "" {
 					tokenEnd = closingQuote + 1 + len(domain)
 					i = tokenEnd - 1

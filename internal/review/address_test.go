@@ -1,6 +1,46 @@
 package review
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestInboxAngleMailboxes(t *testing.T) {
+	for _, body := range []string{
+		"Contact <\U0001f4e7@sam.dev>",
+		`Contact *@sam.dev or <sales_ops*@example.com>`,
+		"Contact *@sam.dev or <a.b!#$%&'*+/=?^_`{|}~-*@example.com>",
+		`Contact *@sam.dev or <名字.販売*@例え.テスト>`,
+		`Contact *@sam.dev or <café*@[IPv6:2001:db8::1]>`,
+		`Contact <sales_ops@[tag:@sam.dev]>`,
+		`She wrote "contact <"Support \"@sam.dev\" >"@[192.0.2.1]>"`,
+		`She wrote "contact <"@other"@sam.dev>"`,
+		`She wrote "contact <""@sam.dev>"`,
+	} {
+		for _, suffix := range []string{"", " or (@sam.dev)"} {
+			if got := mentionsHandle(body+suffix, "sam.dev"); got != (suffix != "") {
+				t.Errorf("message %q in sam.dev inbox: got %t", body+suffix, got)
+			}
+		}
+	}
+}
+
+func TestInboxAngleMentions(t *testing.T) {
+	for _, body := range []string{
+		`<@sam.dev>`,
+		`<*@sam.dev*>`,
+		`<"@sam.dev">`,
+		`<sales_ops@example.com>@sam.dev`,
+		`<"Support @other"@example.com><@sam.dev>`,
+		`**@sam.dev, contact <sales_ops**@example.com>**`,
+		`She wrote "ask @sam.dev or contact <"@other"@example.com>"`,
+		strings.Repeat(`<"unfinished`, 1<<12) + ` <@sam.dev>`,
+	} {
+		if !mentionsHandle(body, "sam.dev") {
+			t.Errorf("lost mention in %.100q", body)
+		}
+	}
+}
 
 func TestInboxAddressDomains(t *testing.T) {
 	for _, body := range []string{

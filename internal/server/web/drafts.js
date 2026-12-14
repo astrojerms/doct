@@ -8,7 +8,9 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   const note = document.querySelector('#draft-note');
   const author = document.querySelector('#author');
   const message = document.querySelector('#message');
-  const memory = new Map();
+  // A tab-only edit and a newer durable edit may have the same starting
+  // checkpoint. Keep the former by object identity, never over the latter.
+  const memory = new Set();
   const rows = new Map();
   let active, unavailable = false, name = author.value;
 
@@ -32,7 +34,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   }
 
   function read(key) {
-    if (memory.has(key)) return memory.get(key);
+    if (typeof key !== 'string') return memory.has(key) ? key.raw : null;
     try {
       return localStorage.getItem(key);
     } catch (error) {
@@ -41,34 +43,61 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     }
   }
 
-  function write(key, raw) {
-    try {
-      if (raw === null) localStorage.removeItem(key);
-      else localStorage.setItem(key, raw);
-      memory.delete(key);
-    } catch (error) {
-      storageError(error);
-      memory.set(key, raw);
-    }
+  function checkpoint(key, raw) {
+    return typeof key === 'string' ? {key, saved: raw, raw} : key;
   }
 
-  function remove({key, raw}) {
-    if (key && read(key) === raw) write(key, null);
+  function retire({key, saved}) {
+    if (!key || localStorage.getItem(key) !== saved) return false;
+    localStorage.removeItem(key);
+    return true;
+  }
+
+  // Finish synchronously: reloading can cancel a queued Web Lock request.
+  // Every edit publishes a fresh key and retires only its exact predecessor.
+  // Even simultaneous edits (or a return to identical text) can't clobber
+  // one another, and a failed edit never becomes proof of ownership.
+  function publish(copy, raw) {
+    const key = prefix + crypto.randomUUID();
+    try {
+      localStorage.setItem(key, raw);
+    } catch (error) {
+      // A smaller replacement can still fit at quota. Reclaim space only
+      // from the exact checkpoint we're replacing, never for a larger edit.
+      if (error.name !== 'QuotaExceededError' || !copy.key ||
+          key.length + raw.length > copy.key.length + copy.saved.length || !retire(copy)) throw error;
+      localStorage.setItem(key, raw);
+      return key;
+    }
+    retire(copy);
+    return key;
+  }
+
+  function change(copy, raw) {
+    copy.raw = raw;
+    try {
+      if (raw === null) retire(copy);
+      else {
+        copy.key = publish(copy, raw);
+        copy.saved = raw;
+      }
+      memory.delete(copy);
+    } catch (error) {
+      memory.add(copy);
+      storageError(error);
+    }
   }
 
   function save() {
     if (!active) return;
-    const {record} = active;
+    const {record, copy} = active;
     if (!message.value) {
-      remove(active);
-      active.key = null;
+      active.copy = null;
+      if (copy) change(copy, null);
       return;
     }
-    // Don't overwrite or subsequently delete a newer copy in another tab.
-    if (!active.key || read(active.key) !== active.raw) active.key = prefix + crypto.randomUUID();
     record.body = message.value;
-    active.raw = JSON.stringify(record);
-    write(active.key, active.raw);
+    change(active.copy ??= {}, JSON.stringify(record));
   }
 
   function begin({op, revision, id, start, quote}) {
@@ -140,7 +169,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     if (!getDraft() && synced() && canComment() && name === author.value && read(key) === raw) {
       const item = inspect(raw);
       if (item && !item.stale) {
-        active = {key, raw, record: item.record, restored: true};
+        active = {copy: checkpoint(key, raw), record: item.record, restored: true};
         restore(item.action, item.record.body, item.range);
         if (!getDraft()) active = null;
       }
@@ -178,7 +207,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     discard.textContent = 'Discard draft';
     discard.className = 'danger';
     discard.onclick = () => {
-      remove({key, raw});
+      change(checkpoint(key, raw), null);
       update();
       (list.querySelector('button, summary') || document.querySelector('#document')).focus();
     };
@@ -203,11 +232,15 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     }
     status();
     if (!getView() || getDraft() || !synced() || !canComment() || !name.trim()) return hideList();
-    const keys = new Set(memory.keys());
+    const keys = new Set();
     try {
       for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) keys.add(key);
     } catch (error) {
       storageError(error);
+    }
+    for (const copy of memory) {
+      if (copy.key && read(copy.key) === copy.saved) keys.delete(copy.key);
+      if (copy.raw !== null) keys.add(copy);
     }
     // Leave unrelated rows in place. A refresh or typing in another tab
     // must not steal focus or close the text someone is trying to copy.
@@ -244,7 +277,8 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     message.addEventListener('input', input);
     window.addEventListener('storage', event => {
       if (event.key && !event.key.startsWith(prefix)) return;
-      if (active?.key && read(active.key) !== active.raw) active.changed = true;
+      const copy = active?.copy;
+      if (copy?.key && read(copy.key) !== copy.saved) active.changed = true;
       update();
     });
   }
@@ -253,7 +287,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     begin, update,
     restored: () => !!active?.restored,
     finish() {
-      if (active) remove(active);
+      if (active?.copy) change(active.copy, null);
       active = null;
       update();
     },

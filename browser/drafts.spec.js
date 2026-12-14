@@ -277,8 +277,7 @@ test('ignore corrupted cache and invalid byte boundaries; display draft markup a
   expect(existsSync(`${session.file}.doct.json`)).toBe(false);
 });
 
-test('keep an unsaved draft available in this tab when browser storage fills up', async ({ page, session }) => {
-  await session.open(source);
+async function fillStorage(page) {
   // Exercise a real localStorage quota failure without changing the app API.
   await page.evaluate(() => {
     for (let size = 1024 * 1024, i = 0; size >= 512 && i < 40; ) {
@@ -290,6 +289,11 @@ test('keep an unsaved draft available in this tab when browser storage fills up'
       }
     }
   });
+}
+
+test('keep an unsaved draft available in this tab when browser storage fills up', async ({ page, session }) => {
+  await session.open(source);
+  await fillStorage(page);
   const body = 'Still writing. '.repeat(100);
   await comment(page, body);
   await expect(page.locator('#draft-note')).toContainText('Browser storage unavailable');
@@ -303,3 +307,103 @@ test('keep an unsaved draft available in this tab when browser storage fills up'
   await button(page, 'Cancel').click();
   expect(existsSync(`${session.file}.doct.json`)).toBe(false);
 });
+
+test('reload immediately after updating and discarding a checkpoint', { tag: '@journey' }, async ({ page, session }) => {
+  await session.open(source);
+  await comment(page, 'First idea');
+  await message(page).fill('Revised idea');
+  await reload(page);
+  await button(list(page), 'Restore draft').click();
+  await expect(message(page)).toHaveValue('Revised idea');
+  await message(page).fill('Final idea');
+  await reload(page);
+  await expect(list(page)).toContainText('Final idea');
+  await button(list(page), 'Discard draft').click();
+  await reload(page);
+  await expect(list(page)).toBeHidden();
+  expect(existsSync(`${session.file}.doct.json`)).toBe(false);
+});
+
+async function sharedReply(page, session) {
+  const { file, cli, start } = session;
+  writeFileSync(file, source);
+  const { thread } = cli('comment', file, '--quote', 'shared', '--body', 'Question');
+  const url = await start();
+  await page.goto(url);
+  const seed = 'A reply to finish later';
+  await reply(page, thread.id, seed);
+  await reload(page);
+  const other = await page.context().newPage();
+  await other.goto(url);
+  for (const tab of [page, other]) {
+    await button(list(tab), 'Restore draft').click();
+    await expect(message(tab)).toHaveValue(seed);
+  }
+  return { other, id: thread.id };
+}
+
+for (const action of ['Cancel', 'Post reply']) {
+  test(`${action} after a quota failure preserves another tab's newer reply`, async ({ page, session }) => {
+    const { other, id } = await sharedReply(page, session);
+    await fillStorage(page);
+    const large = 'One more concern. '.repeat(100) + 'Please review.';
+    await message(page).fill(large);
+    await expect(page.locator('#draft-note')).toContainText('Browser storage unavailable');
+    // The smaller replacement still fits. Close the only editor holding it.
+    await message(other).fill('Shorter reply');
+    await expect(page.locator('#draft-note')).toContainText('changed in another tab');
+    await other.close();
+    await button(page, action).click();
+    await expect(message(page)).toBeHidden();
+    await reload(page);
+    await expect(list(page)).toContainText('Shorter reply');
+    await button(list(page), 'Restore draft').click();
+    await expect(message(page)).toHaveValue('Shorter reply');
+    const bodies = session.cli('thread', session.file, id).thread.messages.map(m => m.body);
+    expect(bodies).toEqual(action === 'Cancel' ? ['Question'] : ['Question', large]);
+  });
+}
+
+test('cancel does not remove another editor’s checkpoint even if its text reverted', async ({ page, session }) => {
+  const { other } = await sharedReply(page, session);
+  const seed = await message(page).inputValue();
+  await message(other).fill('Work in progress');
+  await expect(page.locator('#draft-note')).toContainText('changed in another tab');
+  await message(other).fill(seed);
+  await expect.poll(() => stored(page)).toContain(seed);
+  await button(page, 'Cancel').click();
+  await reload(page);
+  await expect(list(page)).toContainText(seed);
+});
+
+for (const full of [false, true]) {
+  test(`fork edits to a shared reply ${full ? 'after storage recovers' : 'in two live tabs'}`, async ({ page, session }) => {
+    const { other, id } = await sharedReply(page, session);
+    const local = 'A longer, unsaved reply. '.repeat(80);
+    if (full) {
+      await fillStorage(page);
+      await message(page).fill(local);
+      await expect(page.locator('#draft-note')).toContainText('Browser storage unavailable');
+      await author(page).fill('Jo');
+      await message(other).fill('Other edit');
+      await page.evaluate(() => localStorage.removeItem('other-0'));
+      await expect(list(page)).toBeHidden();
+      await author(page).fill('local');
+      await expect(list(page)).toContainText('Other edit');
+      await button(list(page).locator('div').filter({ hasText: 'A longer, unsaved reply.' }), 'Restore draft').click();
+      await expect(message(page)).toHaveValue(local);
+      await message(page).fill('My edit');
+    } else {
+      await Promise.all([message(page).fill('My edit'), message(other).fill('Other edit')]);
+    }
+    await reload(page);
+    await expect(list(page)).toContainText('Other edit');
+    await button(list(page).locator('div').filter({ hasText: 'My edit' }), 'Restore draft').click();
+    await button(page, 'Post reply').click();
+    await expect(card(page, id)).toContainText('My edit');
+    await reload(other);
+    await button(list(other), 'Restore draft').click();
+    await expect(message(other)).toHaveValue('Other edit');
+    expect(session.cli('thread', session.file, id).thread.messages.map(m => m.body)).toEqual(['Question', 'My edit']);
+  });
+}

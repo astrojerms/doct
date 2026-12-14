@@ -95,6 +95,67 @@ func TestSelectionAndThreadLifecycle(t *testing.T) {
 	}
 }
 
+func requireQuit(t *testing.T, cmd tea.Cmd) {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("no quit command")
+	}
+	if msg := cmd(); msg != (tea.QuitMsg{}) {
+		t.Fatalf("expected quit, got %T", msg)
+	}
+}
+
+func TestQuitIgnoresQueuedKeys(t *testing.T) {
+	t.Setenv("EDITOR", "vi")
+	ctrlC := tea.KeyMsg{Type: tea.KeyCtrlC}
+	for _, tc := range []struct {
+		name         string
+		quit, queued tea.KeyMsg
+	}{
+		{"interrupt then submit", ctrlC, tea.KeyMsg{Type: tea.KeyEnter}},
+		{"interrupt then edit", ctrlC, runes("e")},
+		{"quit then highlight", runes("q"), runes("vH")},
+		{"quit then edit", runes("q"), runes("e")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := localModel(t, "Passage")
+			if tc.queued.Type == tea.KeyEnter {
+				deliver(t, m, runes("vcUnsent"))
+				if m.draft == nil || m.draft.Body != "Unsent" {
+					t.Fatal("expected a pending comment")
+				}
+			}
+			// Bubble Tea runs commands asynchronously. Let the next input
+			// reach Update before the quit command delivers its message.
+			_, quit := m.Update(tc.quit)
+			deliver(t, m, tc.queued)
+			requireQuit(t, quit)
+			if m.editor != nil {
+				t.Fatalf("queued key requested editor after quit: %v", m.editor.Args)
+			}
+			if _, err := os.Stat(m.target + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("queued key wrote a review after quit: %v", err)
+			}
+		})
+	}
+}
+
+func TestInterruptBeforeSubmissionStarts(t *testing.T) {
+	m := localModel(t, "Passage")
+	deliver(t, m, runes("vcUnsent"))
+	_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if submit == nil {
+		t.Fatal("expected a pending submission")
+	}
+	// Enter reached Update first, but the write hasn't started yet.
+	_, quit := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	submit()
+	requireQuit(t, quit)
+	if _, err := os.Stat(m.target + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pending submission reached storage after interrupt: %v", err)
+	}
+}
+
 func TestEditorFailureDuringRefresh(t *testing.T) {
 	t.Setenv("EDITOR", filepath.Join(t.TempDir(), "missing-editor"))
 	m := localModel(t, "Top\n\nBefore")
@@ -102,9 +163,20 @@ func TestEditorFailureDuringRefresh(t *testing.T) {
 	// The pending read belongs to the outgoing program. Its result will
 	// never arrive, even if another client changes the file in the meantime.
 	m.Update(connectionMsg{true})
-	deliver(t, m, runes("e"))
+	_, quit := m.Update(runes("e"))
+	editor := m.editor
+	if editor == nil {
+		t.Fatal("no editor requested")
+	}
+	// In the reverse order the handoff has already started. Input from
+	// the outgoing program must not cancel it or disable the next one.
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	deliver(t, m, runes("q"))
+	requireQuit(t, quit)
+	if m.editor != editor {
+		t.Fatal("queued input changed the pending editor")
+	}
 	m.runEditor(os.Stdout)
-	m.ctx = t.Context()
 	if !strings.Contains(m.View(), "Editor failed:") {
 		t.Fatal(m.View())
 	}

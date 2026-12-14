@@ -188,12 +188,25 @@ func TestAgentInboxMentionBoundaries(t *testing.T) {
 	comment("Punycode", `Contact <"Support @alice"@xn--r8jz45g.xn--zckzah>`)
 	separate := comment("Separate", international+" (@alice)")
 
+	// A mailbox must neither supply a mention nor close a formatting mark
+	// from an earlier address. A separate handle after it still counts.
+	var afterMail []string
+	for _, body := range []string{
+		"Contact <\U0001F4E7@sam.dev>",
+		`Contact *@sam.dev or <sales_ops*@example.com>`,
+		"Contact ~@sam.dev or <Az09.-_!#$%&'*+/=?^`{|}é中\u0301~@例え.テスト>",
+		`Contact <"Café \"@sam.dev\""@example.com>`,
+	} {
+		comment("Address", body)
+		afterMail = append(afterMail, comment("Address", body+" (@sam.dev)"))
+	}
+
 	for _, tc := range []struct {
 		name string
 		want []string
 	}{
 		{"sam", []string{greeting, code, possessive, nested}},
-		{"sam.dev", nil},
+		{"sam.dev", afterMail},
 		{"alice", []string{followup, pair, prose, quoted, separate}},
 		{"bob", []string{pair, prose, quoted}},
 	} {

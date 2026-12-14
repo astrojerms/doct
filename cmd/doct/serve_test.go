@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/agentops"
 	"github.com/astrojerms/doct/internal/server"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -93,14 +94,14 @@ func TestSessionCommands(t *testing.T) {
 	t.Setenv("DOCT_AUTHOR", "Ada")
 	start := strings.LastIndex(source, "why")
 	invoke("comment", target, "--quote", "why", "--start", strconv.Itoa(start), "--body", "Explain?", "--json")
-	var added result
+	var added agentops.ReviewResult
 	if err := json.Unmarshal(out.Bytes(), &added); err != nil || added.Path != target || added.Revision != snapshot["revision"] ||
 		added.Thread == nil || added.Thread.Author != "Ada" || added.Thread.Location.Start == nil || *added.Thread.Location.Start != start {
 		t.Fatalf("unexpected comment: %v, %s", err, out.Bytes())
 	}
 	invoke("reply", path, added.Thread.ID, "--body", "Because.")
 	invoke("thread", target, added.Thread.ID, "--json")
-	var detail result
+	var detail agentops.ReviewResult
 	if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Thread == nil || len(detail.Thread.Messages) != 2 ||
 		detail.Thread.Messages[1].Body != "Because." || detail.DocumentID != added.DocumentID {
 		t.Fatalf("unexpected discussion: %v, %s", err, out.Bytes())
@@ -111,7 +112,7 @@ func TestSessionCommands(t *testing.T) {
 		t.Fatalf("expected stale error and empty stdout, got %v, %q", err, out.Bytes())
 	}
 	invoke("threads", target, "--resolved", "--json")
-	var filtered result
+	var filtered agentops.ReviewResult
 	if err := json.Unmarshal(out.Bytes(), &filtered); err != nil || filtered.Path != target || filtered.Threads == nil || len(filtered.Threads) != 0 {
 		t.Fatalf("unexpected resolved threads: %v, %s", err, out.Bytes())
 	}

@@ -6,60 +6,57 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
+	"github.com/astrojerms/doct/internal/agentops"
+	"github.com/astrojerms/doct/internal/insight"
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
-type result struct {
-	Path       string           `json:"path"`
-	Revision   string           `json:"revision"`
-	DocumentID string           `json:"document_id"`
-	Thread     *session.Thread  `json:"thread,omitempty"`
-	Threads    []session.Thread `json:"threads,omitzero"` // nil for non-list commands, [] for an empty list
-}
-
 func (c command) run(out io.Writer) error {
 	ctx := context.Background()
-	r := result{Path: c.path}
-	if c.name == "threads" || c.name == "thread" {
-		view, err := session.ReadThreads(ctx, c.path, session.ThreadFilter{ID: c.id, Status: c.status})
-		if err != nil {
-			return err
-		}
-		r.Revision, r.DocumentID = view.Revision, view.DocumentID
-		if c.name == "thread" {
-			if len(view.Threads) == 0 {
-				return fmt.Errorf("thread %q not found", c.id)
-			}
-			r.Thread = &view.Threads[0]
-		} else {
-			r.Threads = view.Threads
-		}
+	var result any
+	var err error
+	if c.status != "" {
+		result, err = agentops.ListThreads(ctx, c.path, c.status)
 	} else {
-		change, err := session.Apply(ctx, c.path, session.Action{
-			Op: c.name, ID: c.id, Revision: c.revision, Quote: c.quote,
-			Body: c.body, Author: c.author, Start: c.start,
-		})
-		if err != nil {
-			return err
-		}
-		r.Revision, r.DocumentID, r.Thread = change.Revision, change.DocumentID, change.Thread
+		result, err = agentops.Execute(ctx, c.path, c.Request)
+	}
+	if err != nil {
+		return err
 	}
 	if c.asJSON {
-		return json.NewEncoder(out).Encode(r)
+		return json.NewEncoder(out).Encode(result)
 	}
-	return r.print(out)
+	if source, ok := result.(agentops.Source); ok {
+		// Like read, section writes exact Markdown bytes, not a formatted view.
+		_, err := io.WriteString(out, source.Markdown)
+		return err
+	}
+	w := bufio.NewWriter(out)
+	switch r := result.(type) {
+	case agentops.Outline:
+		for _, s := range r.Sections {
+			fmt.Fprintf(w, "%s H%d %q bytes [%d, %d)\n", printable(s.ID), s.Level, s.Heading, s.Start, s.End)
+		}
+	case agentops.ReviewResult:
+		printReview(w, &r)
+	case agentops.SuggestionResult:
+		printSuggestion(w, &r.Suggestion, r.Diff)
+	case insight.Delta:
+		printChanges(w, &r)
+	default:
+		return fmt.Errorf("unexpected result for doct %s", c.Op)
+	}
+	return w.Flush()
 }
 
-func (r *result) print(out io.Writer) error {
-	w := bufio.NewWriter(out)
+func printReview(w io.Writer, r *agentops.ReviewResult) {
 	switch {
 	case r.Thread != nil:
-		printThread(w, r.Thread)
-		for _, m := range r.Thread.Messages {
-			fmt.Fprintf(w, "  Message %q by %q at %s: %q\n", m.ID, m.Author, m.CreatedAt.Format(time.RFC3339Nano), m.Body)
-		}
+		printDetail(w, r.Thread, r.Diffs)
 	case r.Threads != nil:
 		if len(r.Threads) == 0 {
 			fmt.Fprintln(w, "No matching threads.")
@@ -70,7 +67,6 @@ func (r *result) print(out io.Writer) error {
 	default:
 		fmt.Fprintf(w, "Review %q for %q at %s\n", r.DocumentID, r.Path, printable(r.Revision))
 	}
-	return w.Flush()
 }
 
 func printThread(w io.Writer, t *session.Thread) {
@@ -82,4 +78,52 @@ func printThread(w io.Writer, t *session.Thread) {
 	if t.OriginalQuote != t.Anchor.Quote {
 		fmt.Fprintf(w, "  Original quote: %q\n", t.OriginalQuote)
 	}
+	if t.Assignee != "" {
+		fmt.Fprintf(w, "  Assigned to %q\n", t.Assignee)
+	}
+}
+
+func printDetail(w io.Writer, t *session.Thread, diffs map[string]string) {
+	printThread(w, t)
+	for _, m := range t.Messages {
+		fmt.Fprintf(w, "  Message %q by %q at %s: %q\n", m.ID, m.Author, m.CreatedAt.Format(time.RFC3339Nano), m.Body)
+	}
+	for i := range t.Suggestions {
+		s := &t.Suggestions[i]
+		diff, ok := diffs[s.ID]
+		if !ok { // Changes carries the stored proposals, not derived diffs.
+			diff = s.Diff()
+		}
+		printSuggestion(w, s, diff)
+	}
+}
+
+func printSuggestion(w io.Writer, s *review.Suggestion, diff string) {
+	fmt.Fprintf(w, "  Suggestion %q: %s by %q at %s\n", s.ID, printable(s.Status), s.Author, s.CreatedAt.Format(time.RFC3339Nano))
+	for line := range strings.SplitSeq(strings.TrimSuffix(diff, "\n"), "\n") {
+		fmt.Fprintf(w, "    %s\n", printable(line))
+	}
+}
+
+func printChanges(w io.Writer, d *insight.Delta) {
+	fmt.Fprintf(w, "Review %q for %q at %s\n", d.DocumentID, d.Path, printable(d.Revision))
+	for _, s := range d.Sections {
+		fmt.Fprintf(w, "Changed span %q bytes [%d, %d): %q\n", s.ID, s.Start, s.End, s.Markdown)
+	}
+	for _, id := range d.RemovedSections {
+		fmt.Fprintf(w, "Removed section %q\n", id)
+	}
+	if len(d.SectionOrder) != 0 {
+		fmt.Fprintf(w, "Section order: %q\n", d.SectionOrder)
+	}
+	for i := range d.Threads {
+		printDetail(w, &d.Threads[i], nil)
+	}
+	for _, id := range d.RemovedThreads {
+		fmt.Fprintf(w, "Removed thread %q\n", id)
+	}
+	if len(d.ThreadOrder) != 0 {
+		fmt.Fprintf(w, "Thread order: %q\n", d.ThreadOrder)
+	}
+	fmt.Fprintf(w, "Cursor: %s\n", printable(d.Cursor))
 }

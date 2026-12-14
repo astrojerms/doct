@@ -93,6 +93,53 @@ func TestLocalReviewAcrossEdits(t *testing.T) {
 	}
 }
 
+func TestFirstCommentGuardsInitialization(t *testing.T) {
+	path := localDocument(t, "passage")
+	v, err := LocalView(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Action{
+		Op: "comment", Quote: "passage", Author: "Jo", Body: "which?", Revision: v.Revision,
+		ExpectedDocumentID: &v.DocumentID,
+	}
+	// Both writers saw no review. Only the first to acquire the lock may
+	// initialize it, even though the Markdown revision never changes.
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			_, err := LocalApply(path, a)
+			results <- err
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if second == nil {
+		first, second = second, first
+	}
+	if first != nil || !errors.Is(second, ErrStale) {
+		t.Fatalf("want one successful write and one conflict, got %v and %v", first, second)
+	}
+	current, err := review.Load(path)
+	if err != nil || current.Version != 1 || current.DocumentID == "" || len(current.Threads) != 1 {
+		t.Fatalf("first comment: %+v, %v", current, err)
+	}
+
+	// A missing sidecar cannot satisfy an expectation from an earlier review.
+	a.ExpectedDocumentID = &current.DocumentID
+	if err := os.Remove(path + ".doct.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LocalApply(path, a); !errors.Is(err, ErrStale) {
+		t.Fatalf("removed review: %v", err)
+	}
+	if _, err := os.Stat(path + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale comment reinitialized the review: %v", err)
+	}
+}
+
 func TestLocalRejectsInvalidActions(t *testing.T) {
 	path := localDocument(t, "éaaa")
 	created, err := LocalApply(path, Action{Op: "comment", Quote: "é", Author: "Jo", Body: "Question?"})
@@ -108,6 +155,9 @@ func TestLocalRejectsInvalidActions(t *testing.T) {
 	for _, a := range []Action{
 		{Op: "unknown", ID: id},
 		{Op: "init", ID: id},
+		{Op: "init", ExpectedDocumentID: &created.DocumentID},
+		{Op: "resolve", ID: id, ExpectedDocumentID: &created.DocumentID},
+		{Op: "delete-thread", ID: id, Guard: created.Thread.Controls[0].Guard, ExpectedDocumentID: &created.DocumentID},
 		{Op: "highlight", Quote: "é"},
 		{Op: "highlight", Quote: "é", Body: "not a comment", Author: "Jo"},
 		{Op: "comment", Quote: "é", Author: "Jo"},

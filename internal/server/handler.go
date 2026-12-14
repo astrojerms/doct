@@ -199,6 +199,10 @@ func (s *site) apply(w http.ResponseWriter, r *http.Request, p *principal) {
 	// Decode populates the action before checking fields, in any key order.
 	check := func(field string, _ any) error {
 		switch field {
+		case "expected_document_id":
+			if !a.PostsMessage() {
+				return session.ErrInvalid
+			}
 		case "guard":
 			if !a.Managed() {
 				return session.ErrInvalid

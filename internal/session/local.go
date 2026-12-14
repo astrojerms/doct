@@ -65,6 +65,9 @@ type Action struct {
 	Start    *int   `json:"start,omitempty"`
 	Guard    string `json:"guard,omitempty"`
 	Undo     string `json:"undo,omitempty"`
+
+	// A non-nil empty ID requires the review to be uninitialized.
+	ExpectedDocumentID *string `json:"expected_document_id,omitempty"`
 }
 
 type Result struct {
@@ -185,11 +188,17 @@ func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
 	}
 	var updated *review.File
 	var changed *review.Thread
-	err = review.Update(doc, func(file *review.File) error {
+	check := func(documentID string) error {
 		// A browser login can be revoked while waiting for the review lock.
 		if access.Active != nil && !access.Active() {
 			return ErrAccess
 		}
+		if a.ExpectedDocumentID != nil && *a.ExpectedDocumentID != documentID {
+			return fmt.Errorf("%w: review changed; reload the document", ErrStale)
+		}
+		return nil
+	}
+	err = review.UpdateChecked(doc, check, func(file *review.File) error {
 		t, err := a.change(file, selection, access)
 		switch {
 		case errors.Is(err, review.ErrStale):
@@ -199,7 +208,7 @@ func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
 		case err != nil:
 			return fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
-		if len(access.Key) != 0 && (a.Op == "comment" || a.Op == "reply") {
+		if len(access.Key) != 0 && a.PostsMessage() {
 			file.Stamp(t, access)
 		}
 		updated, changed = file, t
@@ -220,6 +229,11 @@ func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
 	return r, nil
 }
 
+// PostsMessage reports whether this action creates a comment or reply.
+func (a Action) PostsMessage() bool {
+	return a.Op == "comment" || a.Op == "reply"
+}
+
 // Managed reports whether this operation requires a discussion target guard.
 func (a Action) Managed() bool {
 	switch a.Op {
@@ -229,7 +243,10 @@ func (a Action) Managed() bool {
 	return false
 }
 
-func (a Action) checkManagement() error {
+func (a Action) checkGuards() error {
+	if a.ExpectedDocumentID != nil && !a.PostsMessage() {
+		return fmt.Errorf("%s does not take expected_document_id", a.Op)
+	}
 	if !a.Managed() {
 		if a.Guard != "" || a.Undo != "" {
 			return fmt.Errorf("%s does not take a guard or undo action", a.Op)
@@ -256,7 +273,7 @@ func (a Action) checkManagement() error {
 // Check operation-specific fields before taking the review lock. The model
 // validates the actual ID, author and message text when applying the change.
 func (a Action) prepare(source []byte, revision string) (anchor.Anchor, error) {
-	if err := a.checkManagement(); err != nil || a.Managed() {
+	if err := a.checkGuards(); err != nil || a.Managed() {
 		return anchor.Anchor{}, err
 	}
 	switch a.Op {
@@ -268,7 +285,7 @@ func (a Action) prepare(source []byte, revision string) (anchor.Anchor, error) {
 	default:
 		return anchor.Anchor{}, fmt.Errorf("unknown operation %q", a.Op)
 	}
-	message := a.Op == "comment" || a.Op == "reply"
+	message := a.PostsMessage()
 	switch {
 	case message && a.Body == "":
 		// Add would otherwise treat an empty comment as a highlight.

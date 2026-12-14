@@ -50,11 +50,15 @@ func TestTerminalDraftBytes(t *testing.T) {
 		{"split runes", []string{"vcA\xef", "\xbf", "\xbdB\xe0", "\xa4", "\x95\xf0\x90", "\x80\x80"}, "A\ufffdBक\U00010000"},
 		{"full reads", []string{"vc", strings.Repeat("a", 255) + "क" + strings.Repeat(markers, 40)},
 			strings.Repeat("a", 255) + "क" + strings.Repeat(markers, 40)},
-		{"paste crossing buffer", []string{"vc", strings.Repeat("b", 126) + "\x1b[200~\x03\ry\x1b[201~"},
-			strings.Repeat("b", 126) + "\x03\ry"},
+		{"paste crossing buffer", []string{"vc", strings.Repeat("b", 254) + "\x1b[200~\x03\ry\x1b[201~"},
+			strings.Repeat("b", 254) + "\x03\ry"},
 		{"paste", []string{"\x1b[200~q\x1b[201~vc\x1b[20", "0~A\xef\xbf", "\xbdB\r\x03\x7f" + markers + "\x1b[2", "01~!"}, "A\ufffdB\r\x03\x7f" + markers + "!"},
 		{"keys", []string{"vcold", "\x1b", "vcA\x1b[", "AB\x1bOC\x7f\x1b\ufffdC \x1b\ue000D"}, "AC D"},
-		{"full read ending in Esc", []string{"vc" + strings.Repeat("x", 124) + "\x1b", "vcNew"}, "New"},
+		{"full read ending in Esc", []string{"vc" + strings.Repeat("x", 253) + "\x1b", "vcNew"}, "New"},
+		{"long paste", []string{"vcA\x1b[200~", strings.Repeat("中\x1b[200~\r\ue000\ufffd", 200), "\x1b[201~B"},
+			"A" + strings.Repeat("中\x1b[200~\r\ue000\ufffd", 200) + "B"},
+		{"long control", []string{"vcA\x1b[", strings.Repeat("1", 800), "H\x1b[200~B\x1b[201~C"}, "ABC"},
+		{"incomplete keys before paste", []string{"vcA\x1b[M\x1b[200~q\r\x1b[201~\x1b[1;\x1b[200~\x00\x03\x1b[201~B"}, "Aq\r\x00\x03B"},
 		{"empty paste", []string{"vcA\x1b[200~\x1b[201~B"}, "AB"},
 		{"malformed bytes", []string{"vc\xff\ufffd\x1b[200~\xff\ufffd\x1b[201~"}, "\ufffd\ufffd"},
 	} {
@@ -76,31 +80,80 @@ func TestTerminalPasteMarkers(t *testing.T) {
 	const open, close = "\x1b[200~", "\x1b[201~"
 	for split := 1; split < len(open); split++ {
 		t.Run(fmt.Sprintf("after byte %d", split), func(t *testing.T) {
-			// Datagrams force separate reads while keeping the continuation
-			// ready for poll. The pipe harness writes only after Read returns.
-			fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r := os.NewFile(uintptr(fds[0]), "input")
-			w := os.NewFile(uintptr(fds[1]), "keys")
-			defer r.Close()
-			defer w.Close()
-			for _, chunk := range []string{
-				open[:split], open[split:] + "vH" + close[:split], close[split:],
-				"vcDraft", open[:split], open[split:] + "q" + close[:split], close[split:] + "\x03",
-			} {
-				if _, err := io.WriteString(w, chunk); err != nil {
-					t.Fatal(err)
-				}
-			}
-			input := &terminalInput{File: r}
-			checkTerminalDraft(t, input, input, "Draftq")
+			checkReadyDraft(t, "Draftq",
+				open[:split], open[split:]+"vH"+close[:split], close[split:],
+				"vcDraft", open[:split], open[split:]+"q"+close[:split], close[split:])
 		})
 	}
 }
 
-func checkTerminalDraft(t *testing.T, stream io.Reader, input *terminalInput, body string) {
+func TestTerminalPasteAfterEscape(t *testing.T) {
+	const open, close = "\x1b[200~", "\x1b[201~"
+	const paste = open + "abc\rdef" + close
+	const highlight = open + "vH" + close
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+	}{
+		{"one read", []string{"vcDraft\x1b" + paste + highlight + "vcNew"}},
+		{"ready reads", []string{"vcDraft", "\x1b", paste, highlight, "vcNew"}},
+		{"normal mode", []string{"\x1b", highlight, "\x1b" + highlight + "vcNew"}},
+		{"adjacent pastes", []string{"vcDraft" + paste + "\x1b" + highlight + paste + "vcNew"}},
+		{"both Escs at end", []string{"vcDraft\x1b\x1b", paste[1:] + "\x1b\x1b", highlight[1:] + "vcNew"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkReadyDraft(t, "New", tc.chunks...)
+		})
+	}
+	for split := 1; split < len(open); split++ {
+		t.Run(fmt.Sprintf("after byte %d", split), func(t *testing.T) {
+			checkReadyDraft(t, "New",
+				"vcDraft", "\x1b", open[:split], open[split:]+"abc\rdef"+close[:split], close[split:],
+				"\x1b"+open[:split], open[split:]+"vH"+close[:split], close[split:]+"vcNew")
+		})
+	}
+}
+
+func TestTerminalControls(t *testing.T) {
+	m := checkReadyDraft(t, "A", "\x1b[", "C\x1bOC\x1b[D", "vcA", "\x1b")
+	if m.draft.Quote != "a" {
+		t.Fatalf("arrows selected %q, want second letter", m.draft.Quote)
+	}
+	checkReadyDraft(t, "Draft", "vcDraft\x1b[20")
+}
+
+func TestTerminalPasteBursts(t *testing.T) {
+	const open, close = "\x1b[200~", "\x1b[201~"
+	const text = "\x1b\x1b[A\x03\x7f\x00\r\n\ufffd"
+	checkReadyDraft(t, "AB"+text+"CD",
+		"vcA"+open+"B"+close+open, open[:1], text[1:]+close+open+close+"C"+open+"D"+close)
+	checkReadyDraft(t, "A"+strings.Repeat("bc", 36)+"D", "vcA",
+		strings.Repeat(open+"b"+close+"c", 12), strings.Repeat(open+"b"+close+"c", 12),
+		strings.Repeat(open+"b"+close+"c", 12)+"D")
+}
+
+// Datagrams force separate reads while keeping the continuation ready for
+// poll. The pipe harness writes only after Read returns.
+func checkReadyDraft(t *testing.T, body string, chunks ...string) *model {
+	t.Helper()
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := os.NewFile(uintptr(fds[0]), "input")
+	w := os.NewFile(uintptr(fds[1]), "keys")
+	defer r.Close()
+	defer w.Close()
+	for _, chunk := range append(chunks, "\x03") {
+		if _, err := io.WriteString(w, chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	input := &terminalInput{File: r}
+	return checkTerminalDraft(t, input, input, body)
+}
+
+func checkTerminalDraft(t *testing.T, stream io.Reader, input *terminalInput, body string) *model {
 	t.Helper()
 	m := localModel(t, "passage")
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -113,7 +166,11 @@ func checkTerminalDraft(t *testing.T, stream io.Reader, input *terminalInput, bo
 	if m.draft == nil || m.draft.Body != body {
 		t.Fatalf("got draft %+v, want body %q", m.draft, body)
 	}
+	if m.task != "" || m.savedOp != "" {
+		t.Fatalf("pasted commands triggered a write: %q / %q", m.task, m.savedOp)
+	}
 	if _, err := os.Stat(m.target + ".doct.json"); !os.IsNotExist(err) {
 		t.Fatal("pasted commands initialized a review")
 	}
+	return m
 }

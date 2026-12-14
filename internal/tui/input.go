@@ -1,3 +1,5 @@
+//go:build !windows
+
 package tui
 
 import (
@@ -5,10 +7,20 @@ import (
 	"io"
 	"os"
 	"slices"
+	"time"
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"golang.org/x/sys/unix"
 )
+
+func withTerminalInput(file *os.File) tea.ProgramOption {
+	in := &terminalInput{File: file}
+	return func(p *tea.Program) {
+		tea.WithInput(in)(p)
+		tea.WithFilter(in.decode)(p)
+	}
+}
 
 // Bubble Tea v1 drops U+FFFD (even in a paste) and treats a partial UTF-8
 // encoding as invalid input. Frame complete runes and quote U+FFFD across
@@ -41,6 +53,15 @@ func (in *terminalInput) Read(dst []byte) (int, error) {
 	full := start+n == len(src)
 	src = src[:start+n]
 	end := inputBoundary(src, full)
+	if len(src)-end == 1 && src[end] == '\x1b' {
+		more, err := in.escapeContinues()
+		if err != nil {
+			return 0, err
+		}
+		if !more {
+			end++ // A standalone Esc, even if it filled the read buffer.
+		}
+	}
 	in.pending = append(in.pending[:0], src[end:]...)
 	src = src[:end]
 	out := dst[:0]
@@ -62,6 +83,24 @@ func (in *terminalInput) Read(dst []byte) (int, error) {
 	return len(out) + copy(dst[len(out):], src), err
 }
 
+// A short terminal read can end anywhere, even just after the Esc of a
+// paste marker. Check readiness only: leave the next read to Bubble Tea's
+// cancellable reader, including during editor handoff and shutdown.
+func (in *terminalInput) escapeContinues() (bool, error) {
+	fds := []unix.PollFd{{Fd: int32(in.Fd()), Events: unix.POLLIN}}
+	deadline := time.Now().Add(75 * time.Millisecond)
+	for {
+		left := time.Until(deadline)
+		if left <= 0 {
+			return false, nil
+		}
+		_, err := unix.Poll(fds, int((left+time.Millisecond-1)/time.Millisecond))
+		if err != unix.EINTR {
+			return fds[0].Revents&unix.POLLIN != 0, err
+		}
+	}
+}
+
 func inputBoundary(b []byte, full bool) int {
 	end := len(b)
 	if end > 0 {
@@ -74,7 +113,7 @@ func inputBoundary(b []byte, full bool) int {
 		}
 	}
 	// Don't create a new split in an Alt key, CSI (including paste start)
-	// or SS3 sequence. A lone Esc from a short read is a key of its own.
+	// or SS3 sequence. Read disambiguates a trailing Esc.
 	i := bytes.LastIndexByte(b[:end], '\x1b')
 	if i < 0 || i == 0 && full {
 		// Never hold a whole buffer of CSI-like text (e.g. inside a paste).
@@ -82,11 +121,7 @@ func inputBoundary(b []byte, full bool) int {
 	}
 	tail := b[i+1 : end]
 	switch {
-	case len(tail) == 0:
-		if full || end < len(b) {
-			return i
-		}
-	case bytes.Equal(tail, []byte("O")), bytes.Equal(tail, []byte("[[")):
+	case len(tail) == 0, bytes.Equal(tail, []byte("O")), bytes.Equal(tail, []byte("[[")):
 		return i
 	case tail[0] == '[':
 		for _, c := range tail[1:] {

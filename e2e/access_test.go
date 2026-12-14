@@ -13,12 +13,12 @@ import (
 	"io"
 	"math/big"
 	"net"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +65,7 @@ func newAccess(t *testing.T) *accessSession {
 		t.Fatal(err)
 	}
 	cert := &x509.Certificate{
-		SerialNumber: big.NewInt(1), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		SerialNumber: big.NewInt(1), DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
@@ -96,16 +96,16 @@ func (s *accessSession) noSecrets(t *testing.T, output string) {
 	}
 }
 
-func (s *accessSession) serveCommand(ctx context.Context, flags ...string) *exec.Cmd {
-	args := []string{"serve", path, "--addr", "127.0.0.1:0"}
+func (s *accessSession) serveCommand(ctx context.Context, host string, flags ...string) *exec.Cmd {
+	args := []string{"serve", path, "--addr", net.JoinHostPort(host, "0")}
 	cmd := exec.CommandContext(ctx, binary, append(args, flags...)...)
 	cmd.Dir = s.dir
 	return cmd
 }
 
-func (s *accessSession) start(t *testing.T) {
+func (s *accessSession) start(t *testing.T, host string) {
 	t.Helper()
-	cmd := s.serveCommand(t.Context(), "--access", s.access, "--cert", s.cert, "--key", s.key)
+	cmd := s.serveCommand(t.Context(), host, "--access", s.access, "--cert", s.cert, "--key", s.key)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second
 	var stderr bytes.Buffer
@@ -134,8 +134,9 @@ func (s *accessSession) start(t *testing.T) {
 		t.Fatalf("reading HTTPS session URL: %v", err)
 	}
 	s.base = strings.TrimSuffix(line, "\n")
-	addr, err := netip.ParseAddrPort(strings.TrimPrefix(s.base, "https://"))
-	if err != nil || addr.Addr().String() != "127.0.0.1" || addr.Port() == 0 || s.base != "https://"+addr.String() {
+	port, ok := strings.CutPrefix(s.base, "https://"+host+":")
+	n, err := strconv.ParseUint(port, 10, 16)
+	if !ok || err != nil || n == 0 || port != strconv.FormatUint(n, 10) {
 		t.Fatal("expected a loopback HTTPS URL only")
 	}
 	t.Setenv("DOCT_ORIGIN", s.base)
@@ -147,7 +148,7 @@ func TestAccessRequiresPrivateConfigurationAndTLS(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		cmd := s.serveCommand(ctx, flags...)
+		cmd := s.serveCommand(ctx, "127.0.0.1", flags...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
@@ -195,10 +196,27 @@ func requireTestTrust(t *testing.T) {
 	}
 }
 
+func TestAccessCLIMixedCaseHost(t *testing.T) {
+	requireTestTrust(t)
+	s := newAccess(t)
+	s.start(t, "localhost")
+	target := strings.Replace(s.base, "localhost", "LocalHost", 1)
+	got := decode[struct{ Path, Markdown string }](t, s.cli(t, s.reader, true, "read", "--json", target))
+	if got.Path != target || got.Markdown != s.source {
+		t.Fatal("expected the supplied URL and exact source")
+	}
+	// Even another name covered by the certificate at the same address is a different origin.
+	t.Setenv("DOCT_ORIGIN", strings.Replace(s.base, "localhost", "127.0.0.1", 1))
+	s.cli(t, s.reader, false, "read", target)
+	t.Setenv("DOCT_ORIGIN", "https://localhost:1")
+	s.cli(t, s.reader, false, "read", target)
+	s.check(t, false)
+}
+
 func TestAccessCLIRoles(t *testing.T) {
 	requireTestTrust(t)
 	s := newAccess(t)
-	s.start(t)
+	s.start(t, "127.0.0.1")
 	s.cli(t, "", false, "read", s.base)
 	s.cli(t, accessToken(), false, "read", s.base)
 	t.Setenv("SSL_CERT_FILE", "")

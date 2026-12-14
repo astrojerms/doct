@@ -7,7 +7,7 @@ import (
 
 func TestAccessTUI(t *testing.T) {
 	s := newAccess(t)
-	s.start(t)
+	s.start(t, "127.0.0.1")
 	terminal := func(role, token string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "python3", "-I", "access.py", binary, s.dir, role)

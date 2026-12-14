@@ -55,7 +55,7 @@ func TestAccessCredentialScope(t *testing.T) {
 
 func TestAccessHTTPAndLogout(t *testing.T) {
 	s := newAccess(t)
-	s.start(t)
+	s.start(t, "127.0.0.1")
 	client := &http.Client{
 		Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: s.roots}},
 		Timeout:       10 * time.Second,

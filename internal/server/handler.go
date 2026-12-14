@@ -42,6 +42,15 @@ func newHandler(path, host string) *site {
 	}
 }
 
+func sameAuthority(got, want string) bool {
+	if got == want {
+		return true
+	}
+	// Configured authorities are ASCII with numeric ports. Equal byte length
+	// excludes Unicode folds such as K to k. Keep IP literals exact.
+	return len(got) == len(want) && !strings.HasPrefix(want, "[") && strings.EqualFold(got, want)
+}
+
 // Pin the configured origin even when browser metadata is absent. No
 // forwarded headers, other names or other ports can establish trust.
 func (s *site) allowed(r *http.Request) bool {
@@ -52,7 +61,7 @@ func (s *site) allowed(r *http.Request) bool {
 		}
 		scheme = "https://"
 	}
-	if r.Host != s.host && scheme+r.Host != s.origin {
+	if !sameAuthority(r.Host, s.host) && !sameAuthority(r.Host, strings.TrimPrefix(s.origin, scheme)) {
 		return false
 	}
 	if v := r.Header.Values("Origin"); len(v) != 0 && (len(v) != 1 || v[0] != s.origin) {

@@ -141,6 +141,38 @@ func TestSharedEndpointsRequireAuthentication(t *testing.T) {
 	}
 }
 
+func TestSharedDNSHost(t *testing.T) {
+	s, users := sharedSite(t)
+	check := func(host, origin string, status int) {
+		t.Helper()
+		r := httptest.NewRequest("GET", s.origin+"/api/document", nil)
+		r.Host = host
+		r.Header.Set("Origin", origin)
+		request(t, s, bearer(r, users.reader), status)
+	}
+	s.host = "desk.example.org:8443"
+	s.origin = "https://" + s.host
+	for _, host := range []string{
+		"Desk.Example.org", "Desk.Example.org:443", "Desk.Example.org:08443",
+		"Desk.Example.org.:8443", "Desk.Example.org.other:8443", "DesK.Example.org:8443",
+	} {
+		check(host, s.origin, 403)
+	}
+	check("Desk.Example.org:8443", "https://desk.example.org:8444", 403)
+	check("Desk.Example.org:8443", "https://other.example.org:8443", 403)
+	check("Desk.Example.org:8443", s.origin, 200)
+
+	s.host = "desk.example.org:443"
+	s.origin = "https://desk.example.org"
+	check("Desk.Example.org", s.origin, 200)
+	check("Desk.Example.org:443", s.origin, 200)
+	check("Desk.Example.org:8443", s.origin, 403)
+
+	s.host = "[fd00::a]:8443"
+	s.origin = "https://" + s.host
+	check("[fd00::A]:8443", s.origin, 403)
+}
+
 func TestRoleAndAuthorEnforcement(t *testing.T) {
 	s, users := sharedSite(t)
 	reader := snapshot(t, s, users.reader, nil)

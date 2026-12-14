@@ -101,12 +101,19 @@ func (s Suggestion) Diff() string {
 	return b.String()
 }
 
-const handlePattern = `[A-Za-z0-9_][A-Za-z0-9_.-]*`
+const (
+	handlePattern = `[A-Za-z0-9_][A-Za-z0-9_.-]*`
+	addressDomain = `(?:` + handlePattern + `|\[[^\[\]\r\n]+\])`
+	localMarks    = "!#$%&'*+/=?^`{|}~"
+	formatMarks   = "*~`'"
+)
 
 var (
-	handle        = regexp.MustCompile(`^` + handlePattern + `$`)
-	handlePrefix  = regexp.MustCompile(`^` + handlePattern)
-	quotedAddress = regexp.MustCompile(`^"(?:[^"\\\r\n]|\\[^\r\n])*"@` + handlePattern)
+	handle       = regexp.MustCompile(`^` + handlePattern + `$`)
+	handlePrefix = regexp.MustCompile(`^` + handlePattern)
+	quotedSpan   = regexp.MustCompile(`^"(?:[^"\\\r\n]|\\[^\r\n])*"`)
+	domainSuffix = regexp.MustCompile(`^@` + addressDomain)
+	angleAddress = regexp.MustCompile(`^<[A-Za-z0-9.` + regexp.QuoteMeta(localMarks) + `-]+@` + addressDomain + `>`)
 )
 
 // ValidHandle checks an assignment or mention, not a display author.
@@ -149,29 +156,53 @@ func (t *Thread) mentions(name string) bool {
 
 func mentionsHandle(body, name string) bool {
 	var tokenEnd int
-	var inProseQuote bool
+	closingQuote := -1
+	// Only defer candidates whose leading marks could be an email local
+	// part. Match entire runs as we pass them, never rescan for a closer.
+	pending := make(map[string]bool)
 	for i := 0; i < len(body); i++ {
+		if len(pending) != 0 && strings.IndexByte(formatMarks, body[i]) >= 0 {
+			end := i + 1
+			for end < len(body) && strings.IndexByte(formatMarks, body[end]) >= 0 {
+				end++
+			}
+			marks := body[i:end]
+			left, _ := utf8.DecodeLastRuneInString(body[:i])
+			right, _ := utf8.DecodeRuneInString(body[end:])
+			if pending[marks] && !unicode.IsSpace(left) && !wordRune(right) {
+				return true
+			}
+			delete(pending, marks)
+			i = end - 1
+			continue
+		}
 		switch body[i] {
 		case '\r', '\n':
-			inProseQuote = false
+			if len(pending) != 0 {
+				pending = make(map[string]bool)
+			}
+		case '<':
+			if address := angleAddress.FindString(body[i:]); address != "" {
+				i += len(address) - 1
+			}
 		case '\\':
-			// Skip escaped quotes and paired backslashes, just as the
-			// address pattern does. No escaped quote retries a lookahead.
+			// Match quotedSpan's escape parity without retrying at escaped quotes.
 			if i+1 < len(body) && (body[i+1] == '"' || body[i+1] == '\\') {
 				i++
 			}
 		case '"':
-			if !quotedAddressStart(body, i, inProseQuote) {
-				inProseQuote = false
+			left, _ := utf8.DecodeLastRuneInString(body[:i])
+			if i == closingQuote || wordRune(left) { // Also ignore inch marks like 5".
 				continue
 			}
-			// Look only as far as the next unescaped quote and domain.
-			// A prose quote never hides mentions inside it.
-			address := quotedAddress.FindString(body[i:])
-			inProseQuote = address == ""
-			if address != "" {
-				tokenEnd = i + len(address)
-				i = tokenEnd - 1
+			// Reserve the next unescaped quote even for ordinary prose.
+			// Scan its contents for mentions unless the pair forms an address.
+			if span := quotedSpan.FindString(body[i:]); span != "" {
+				closingQuote = i + len(span) - 1
+				if domain := domainSuffix.FindString(body[closingQuote+1:]); domain != "" {
+					tokenEnd = closingQuote + 1 + len(domain)
+					i = tokenEnd - 1
+				}
 			}
 		case '@':
 			token := handlePrefix.FindString(body[i+1:])
@@ -181,7 +212,7 @@ func mentionsHandle(body, name string) bool {
 			end := i + 1 + len(token)
 			if token == name {
 				right, _ := utf8.DecodeRuneInString(body[end:])
-				if mentionBoundary(right) && mentionStart(body, tokenEnd, i, end) {
+				if mentionBoundary(right) && mentionStart(body, tokenEnd, i, pending) {
 					return true
 				}
 			}
@@ -192,25 +223,11 @@ func mentionsHandle(body, name string) bool {
 	return false
 }
 
-func quotedAddressStart(body string, i int, inProseQuote bool) bool {
-	left, _ := utf8.DecodeLastRuneInString(body[:i])
-	if wordRune(left) { // Includes inch marks like 5" after a number.
-		return false
-	}
-	if !inProseQuote {
-		return true
-	}
-	// Between delimiters, prefer closing prose (`"yes!", then "@sam"`)
-	// unless the quote starts a word or opens a new token after space.
-	right, _ := utf8.DecodeRuneInString(body[i+1:])
-	return wordRune(right) || unicode.IsSpace(left) && !unicode.IsSpace(right)
-}
-
-func mentionStart(body string, tokenEnd, at, end int) bool {
+func mentionStart(body string, tokenEnd, at int, pending map[string]bool) bool {
 	// These punctuation marks can form an entire email local part, as
 	// in <+@sam.dev>. Between two @tokens they instead separate handles.
 	start := at
-	for start > tokenEnd && strings.IndexByte("!#$%&'*+/=?^`{|}~", body[start-1]) >= 0 {
+	for start > tokenEnd && strings.IndexByte(localMarks, body[start-1]) >= 0 {
 		start--
 	}
 	if tokenEnd > 0 && start == tokenEnd {
@@ -220,9 +237,13 @@ func mentionStart(body string, tokenEnd, at, end int) bool {
 	if !mentionBoundary(left) {
 		return false
 	}
-	// Treat paired formatting such as **@sam** as prose, not an address.
-	marks := body[start:at]
-	return marks == "" || strings.Trim(marks, "*~`'") == "" && strings.HasPrefix(body[end:], marks)
+	if start == at {
+		return true
+	}
+	if marks := body[start:at]; strings.Trim(marks, formatMarks) == "" {
+		pending[marks] = true
+	}
+	return false
 }
 
 func wordRune(r rune) bool {

@@ -67,7 +67,9 @@ A handle is case-sensitive and matches `[A-Za-z0-9_][A-Za-z0-9_.-]*`. Supply it 
 
 `inbox` returns each open thread once, in creation order, if it is assigned to the caller or any message body contains a matching `@handle`. `@sam,` matches `sam`; `user@sam`, `@Sam`, `@sam2` and `@sam.ops` do not. A period or hyphen can be part of the handle, even at the end. Use `@sam:` or `(@sam)` to avoid ambiguity. Resolving hides a thread from the inbox; reopening restores it if it still matches. Reading does not mark anything as seen.
 
-Email addresses such as `+@sam.dev`, `<*@sam.dev>` and `"Support (East)"@sam.dev` do not count, even if the quoted part contains a handle. Punctuation between handles separates them: `@alice/@bob` mentions both. Paired formatting and ordinary quotes work too: `**@sam**` and `"@sam"` mention `sam`, but `*@sam` reads as an address.
+Punctuation between handles separates them: `@alice/@bob` mentions both. For ambiguous text, `inbox` uses these rules:
+- Double quotes pair with the next unescaped double quote on the same line. A quote immediately after a letter or number (as in `5"`) cannot open a pair. Ordinary quotes allow mentions, as in `"@sam"`. If the pair is immediately followed by `@` and a domain, the whole address is ignored, including any handles inside it: `"Support @alice"@sam.dev` and `"Support @alice"@[192.0.2.1]` mention nobody.
+- Addresses such as `+@sam.dev` and `<*@sam.dev>` do not count. Outside an address in angle brackets, matching runs of asterisks, tildes, backticks or single quotes can mark a phrase on one line. `**@sam:**` and `**@alice, @bob**` count as mentions, but an unpaired `*@sam` reads as an address.
 
 `assign` and `unassign` return `path`, `revision`, `document_id` and `thread` in JSON, plus `diffs` if there are suggestions. `inbox` returns `path`, `revision`, `document_id` and a `threads` array. See [thread fields](../README.md#json-for-scripts).
 

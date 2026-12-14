@@ -15,6 +15,17 @@ func TestInboxMentionBoundaries(t *testing.T) {
 		{"Please review, @alice/@bob", []string{"alice", "bob"}},
 		{"@alice.dev+@bob&@sam.dev!", []string{"alice.dev", "bob", "sam.dev"}},
 		{"(@sam.dev), [@bob] and **@alice**", []string{"sam.dev", "bob", "alice"}},
+		{`**@sam:** please review`, []string{"sam"}},
+		{`**@alice, @bob**`, []string{"alice", "bob"}},
+		{`**@alice and @bob please review**`, []string{"alice", "bob"}},
+		{`*@sam.dev and *other words*`, nil},
+		{`Contact <*@sam.dev> or *ask @bob*`, []string{"bob"}},
+		{`**@alice, then email "Support @sam**"@bob`, nil},
+		{`Strip the prefix "TODO: ", then ask @alice and "@bob" to review.`, []string{"alice", "bob"}},
+		{`"Support @alice"@bob`, nil},
+		{`Contact <"Support @alice"@[192.0.2.1]>`, nil},
+		{`Contact <"Support @alice"@[192.0.2.1]> or (@alice)`, []string{"alice"}},
+		{`"Support @alice"@[IPv6:2001:db8::1] and "@bob"`, []string{"bob"}},
 		{`"Support (US)"@example.com`, nil},
 		{`"Support (East)"@sam.dev`, nil},
 		{`"Support \"@alice\" (East)"@sam.dev; (@bob)`, []string{"bob"}},
@@ -62,6 +73,16 @@ func TestInboxMentionBoundaries(t *testing.T) {
 				t.Errorf("message %q in %s inbox: got %d threads, want %d", tc.body, name, got, want)
 			}
 		}
+	}
+}
+
+func TestInboxUnpairedFormatting(t *testing.T) {
+	body := strings.Repeat(`**@sam, `, 1<<14) + "\nend**"
+	if mentionsHandle(body, "sam") {
+		t.Error("unpaired formatting must not continue across lines")
+	}
+	if !mentionsHandle(body+" or **@sam please review**", "sam") {
+		t.Error("lost paired mention after unpaired formatting")
 	}
 }
 

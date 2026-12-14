@@ -10,7 +10,7 @@
 
 ### Current discussion and retained history
 
-Reads preserve version 1. The first managed change or protected message ownership record upgrades the review to version 2 in the same write. Old clients must reject the new version: ignoring an unknown history field could otherwise drop the only evidence of a deletion or purge.
+Reads preserve version 1. The first managed change (including explicit reattachment) or protected message ownership record upgrades the review to version 2 in the same write. Old clients must reject the new version: ignoring an unknown history field could otherwise drop the only evidence of a deletion or purge.
 
 Inspection starts from the current discussion, not a copy of the entire sidecar. A withdrawn message keeps its position and identity with `deleted: true` and an empty body. An edited message retains its original author and creation time alongside `edited_by` and `edited_at`. A thread with `unhighlighted: true` can still be attached. A deleted thread leaves an ID and time in order; the discussion itself moves to private recovery. Hidden threads cannot have pending proposals. Visible threads expose per-target `controls`; authorized `trash` entries identify deleted threads without their contents.
 
@@ -20,7 +20,7 @@ Private history separates ordered action evidence from the data needed for undo.
 
 A caller can guard a write with a Markdown revision. This cannot detect two replies racing without changing a single Markdown byte. Cooperating doct writers take an advisory lock on the containing directory and reload the latest review under lock. Locking only the sidecar would not protect its replacement. The writer validates the update, prepares a private temporary file in the same directory, rechecks the Markdown revision and publishes by atomic rename.
 
-For discussion management, the caller supplies a target ID and opaque guard from the inspected view. Check them under the same lock. Guards bind review identity, target state and action history, so changing a body and changing it back need not restore an earlier guard. A whole-thread guard also covers its messages, mark, anchor, status, assignment and proposals. Undo names the specific action as well. A guard is a precondition, not a permission: authorization is checked separately.
+For discussion management, the caller supplies a target ID and opaque guard from the inspected view. Check them under the same lock. Guards bind review identity, target state and action history. Undoing an edit or reattaching a thread back to the same passage does not restore an earlier guard. A whole-thread guard covers its messages, mark, anchor, status, assignment and proposals. Status and assignment remain ordinary version 1 fields: guards compare their current values, not intervening changes that returned them to those values. Undo names the specific action as well. A guard is a precondition, not a permission: authorization is checked separately.
 
 This serializes even unrelated reviews in that directory. It requires a [supported local filesystem](../README.md#storage-and-safety) and cannot prevent a save by another editor after the check. The two files are not a transaction.
 

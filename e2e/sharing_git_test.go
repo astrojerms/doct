@@ -144,7 +144,9 @@ func TestSharingGitManagedDiscussion(t *testing.T) {
 		{"divergent edits", true},
 		{"edit and withdrawal", true},
 		{"delete and reply", true},
+		{"reattach and reply", false},
 		{"remove and reattach", true},
+		{"remove and reattach back", true},
 		{"forged parent", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,8 +185,11 @@ func TestSharingGitManagedDiscussion(t *testing.T) {
 				d.undo(t, path, d.detail(t, path, id).control(t, opener))
 			case "divergent edits", "edit and withdrawal":
 				act("edit", opener, "--body", "peer edit")
-			case "remove and reattach":
+			case "reattach and reply", "remove and reattach", "remove and reattach back":
 				d.ok(t, "reattach", path, id, "--quote", "worker")
+				if tc.name == "remove and reattach back" {
+					d.ok(t, "reattach", path, id, "--quote", "one")
+				}
 			default:
 				if tc.name == "independent edits" {
 					act("edit", third, "--body", "peer correction")
@@ -216,7 +221,10 @@ func TestSharingGitManagedDiscussion(t *testing.T) {
 				act("delete", opener)
 			case "delete and reply":
 				act("delete-thread", id)
-			case "remove and reattach":
+			case "reattach and reply":
+				d.ok(t, "reply", path, id, "--body", "independent reply")
+				d.ok(t, "resolve", path, id)
+			case "remove and reattach", "remove and reattach back":
 				act("unhighlight", id)
 			case "forged parent":
 				d.writeFixture(t, sidecar, strings.Replace(ancestor, "WithdrawnPrivate", "fabricated", 1))
@@ -262,6 +270,14 @@ func TestSharingGitManagedDiscussion(t *testing.T) {
 				merged = stored
 				th := d.detail(t, path, id)
 				msgs := th.Messages
+				if tc.name == "reattach and reply" {
+					th.attached(t, 8, "worker")
+					if th.OriginalQuote != "one" || th.Status != "resolved" || len(msgs) != 2 ||
+						msgs[0] != first.Messages[0] || msgs[1].Body != "independent reply" {
+						t.Fatal("reattachment lost discussion, resolution or independent reply")
+					}
+					continue
+				}
 				if len(msgs) < 2 || msgs[0].ID != opener || !msgs[0].Deleted || msgs[0].Body != "" || msgs[len(msgs)-1].Body != "independent reply" {
 					t.Fatal("withdrawal was reversed or independent reply lost")
 				}

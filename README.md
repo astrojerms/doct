@@ -37,9 +37,10 @@ To keep the change, put that directory first on `PATH` in your shell's
 startup file. Restart any running doct servers and MCP sessions to use
 the new binary.
 
-**Before editing or deleting messages:** upgrade everyone sharing the
-review, including servers and Git merge drivers. The first history change
-or verified protected message upgrades the [sidecar to version 2](#storage-and-safety).
+**Before reattaching a thread or managing a discussion:** upgrade everyone
+sharing the review, including servers and Git merge drivers. The first
+history change (including reattachment) or verified protected message
+upgrades the [sidecar to version 2](#storage-and-safety).
 doct v0.5.1 can't open that review.
 
 `doct version` and `doct --version` work offline. Both print `doct` followed
@@ -561,7 +562,8 @@ inspect the review before retrying: the change may already be saved.
   Use a regular sidecar file, not a symlink. doct refuses to overwrite
   corrupt or unsupported reviews.
 - Reading a version 1 review doesn't rewrite it. The first edit, withdrawal,
-  mark removal, thread deletion or verified protected message saves version 2.
+  reattachment, mark removal, thread deletion or verified protected message
+  saves version 2.
   Undo and purge don't downgrade it. Upgrade before writing: v0.5.1
   rejects v2 instead of discarding history. Don't change the version by hand.
   Both versions use exact, case-sensitive field names and reject unknown or

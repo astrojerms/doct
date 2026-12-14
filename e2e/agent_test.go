@@ -84,8 +84,11 @@ func TestAgentSuggestions(t *testing.T) {
 		t.Fatalf("unescaped suggestion in terminal output: %q", out)
 	}
 	// A later discussion and a new thread target must not redirect the proposal.
-	d.ok(t, "reattach", path, id, "--quote", "Keep")
 	replied := d.json(t, "reply", path, id, "--body", "Agreed.", "--json").Thread
+	if decode[struct{ Version int }](t, d.contents(t, path+".doct.json")).Version != 1 {
+		t.Fatal("assignment, suggestions and reply upgraded a legacy review")
+	}
+	d.ok(t, "reattach", path, id, "--quote", "Keep")
 	d.check(t, true)
 	accepted := decode[proposal](t, d.ok(t, "accept", path, s.ID, "--revision", initial.Revision, "--json"))
 	s.Status = "accepted"
@@ -100,7 +103,7 @@ func TestAgentSuggestions(t *testing.T) {
 		DocumentID string `json:"document_id"`
 		Threads    []agentThread
 	}](t, d.contents(t, path+".doct.json"))
-	if stored.Version != 1 || stored.DocumentID != initial.DocumentID || len(stored.Threads) != 1 {
+	if stored.Version != 2 || stored.DocumentID != initial.DocumentID || len(stored.Threads) != 1 {
 		t.Fatalf("changed review identity: %+v", stored)
 	}
 	detail := decode[struct {

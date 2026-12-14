@@ -61,7 +61,7 @@ func TestAcceptPreservesSelectionAndHistory(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return thread.Reattach(a)
+		return f.Reattach(thread, a)
 	}); err != nil {
 		t.Fatal(err)
 	}

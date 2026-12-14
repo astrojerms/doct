@@ -63,7 +63,7 @@ func TestSuggestionHistory(t *testing.T) {
 		t.Fatalf("changed original discussion: %+v", thread)
 	}
 	thread.SetResolved(true)
-	if err := thread.Reattach(modelSelection(t, "different passage")); err != nil {
+	if err := f.Reattach(thread, modelSelection(t, "different passage")); err != nil {
 		t.Fatal(err)
 	}
 	data, err := json.Marshal(f)

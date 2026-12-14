@@ -241,17 +241,6 @@ func (t *Thread) Reply(author, body string) error {
 	return nil
 }
 
-func (t *Thread) Reattach(a anchor.Anchor) error {
-	if t.Hidden() {
-		return errors.New("cannot reattach a deleted thread")
-	}
-	if err := validateAnchor(a); err != nil {
-		return err
-	}
-	t.Anchor = a
-	return nil
-}
-
 func (t *Thread) SetResolved(resolved bool) {
 	if resolved {
 		t.Status = "resolved"

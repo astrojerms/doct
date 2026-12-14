@@ -149,7 +149,7 @@ func (h history) validateThread(t Thread) error {
 			}
 			unmarked = true
 		case "reattach":
-			if hidden || prev.ID == "" {
+			if hidden {
 				return errors.New("invalid reattachment")
 			}
 			unmarked = false

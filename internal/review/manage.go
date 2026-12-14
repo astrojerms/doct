@@ -138,17 +138,23 @@ func (f *File) Trash(a Access) []Control {
 	return out
 }
 
-// Reattach supersedes intentional mark removal. A thread with no prior
-// management actions continues to use the v1 mutable anchor.
+// Reattach supersedes intentional mark removal. Record every selection,
+// including a return to the original anchor, to invalidate stale confirmations.
 func (f *File) Reattach(t *Thread, a anchor.Anchor) error {
-	old := *t
-	if err := t.Reattach(a); err != nil {
+	if t.Hidden() {
+		return errors.New("cannot reattach a deleted thread")
+	}
+	if err := validateAnchor(a); err != nil {
 		return err
 	}
-	t.Unhighlighted = false
-	if i, ok := f.historyIndex(t.ID); ok {
-		f.record(&f.History[i], step{Op: "reattach", Before: markDigest(old), After: markDigest(*t)})
+	h := f.ensureHistory(t.ID)
+	before := h.last().After
+	if h.Origin == "" {
+		h.Origin = threadOrigin(*t)
+		before = markDigest(*t)
 	}
+	t.Anchor, t.Unhighlighted = a, false
+	f.record(h, step{Op: "reattach", Before: before, After: markDigest(*t)})
 	return nil
 }
 

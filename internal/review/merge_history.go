@@ -26,16 +26,22 @@ func compatibleActions(a, b history) bool {
 	return extends(a, b)
 }
 
+// Existing steps already bind each successor to its predecessor. For a
+// thread's first action the common base supplies that missing anchor digest.
+func extendsMark(root, tip history, base *Thread) bool {
+	return extends(root, tip) && (len(root.Steps) != 0 || len(tip.Steps) == 0 || tip.Steps[0].Before == markDigest(*base))
+}
+
 func (m mergeInputs) mergeMark(base, ours, theirs *Thread) error {
 	root, a, b := m.base.history(base.ID), m.ours.history(base.ID), m.theirs.history(base.ID)
-	if !extends(root, a) || !extends(root, b) || !compatibleActions(a, b) {
+	if !extendsMark(root, a, base) || !extendsMark(root, b, base) || !compatibleActions(a, b) {
 		return errors.New("incompatible highlight history")
 	}
-	if len(a.Steps) == 0 && len(b.Steps) == 0 {
+	// Older clients could change a v1 anchor without recording an action.
+	// Do not combine such a change with a competing managed selection.
+	if m.base.Version == 1 && len(a.Steps) == 0 && len(b.Steps) == 0 {
 		return mergeField("anchor", base.Anchor, &ours.Anchor, theirs.Anchor)
 	}
-	// A reattachment before the first managed action has no stamp. Never
-	// combine such an anchor change with a removal on the other branch.
 	if len(a.Steps) == 0 && ours.Anchor != base.Anchor || len(b.Steps) == 0 && theirs.Anchor != base.Anchor {
 		return errors.New("competing anchor and highlight changes")
 	}
@@ -148,7 +154,7 @@ func (d discussion) same(other discussion) bool {
 // decision. A saved discussion stays frozen until an explicit undo; retirement
 // may then discard only the payloads, not the evidence or the child order.
 func (d discussion) checkFrom(base discussion) error {
-	if d.origin != base.origin || !d.thread.CreatedAt.Equal(base.thread.CreatedAt) || !extends(base.h, d.h) {
+	if d.origin != base.origin || !d.thread.CreatedAt.Equal(base.thread.CreatedAt) || !extendsMark(base.h, d.h, base.thread) {
 		return errors.New("rewritten thread origin or history")
 	}
 	if base.content == nil {

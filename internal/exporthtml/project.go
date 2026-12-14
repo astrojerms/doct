@@ -18,8 +18,9 @@ type boundary struct {
 	at, end, thread int
 }
 
-func boundaries(source string, threads []session.Thread) []boundary {
-	var cuts []boundary
+// Keep the excluded thread numbers for the reader too: a mark from another
+// thread may still start inside an excluded range.
+func boundaries(source string, threads []session.Thread) (cuts []boundary, split map[int]bool) {
 	for i := range threads {
 		loc := threads[i].Location
 		if loc.State == "attached" {
@@ -27,13 +28,12 @@ func boundaries(source string, threads []session.Thread) []boundary {
 		}
 	}
 	if len(cuts) == 0 {
-		return nil
+		return nil, nil
 	}
 	slices.SortFunc(cuts, func(a, b boundary) int { return a.at - b.at })
 
 	// CLI selections may split a joined character. Don't turn a fragment of
 	// a glyph into a clickable target or round the selection to other bytes.
-	var split map[int]bool
 	g := graphemes.FromString(source)
 	end := 0
 	for _, c := range cuts {
@@ -47,7 +47,7 @@ func boundaries(source string, threads []session.Thread) []boundary {
 			split[c.thread] = true
 		}
 	}
-	return slices.DeleteFunc(cuts, func(c boundary) bool { return split[c.thread] })
+	return slices.DeleteFunc(cuts, func(c boundary) bool { return split[c.thread] }), split
 }
 
 type projector struct {
@@ -89,11 +89,11 @@ func (p *projector) writeRun(out *strings.Builder, source string, start, end int
 // Project only through the renderer's exact, source-ordered text spans. Copy
 // structural markup and unmapped gaps verbatim from the inert fragment. In
 // particular never re-emit decoded text without escaping it again.
-func project(fragment, source string, threads []session.Thread) string {
-	p := projector{cuts: boundaries(source, threads)}
-	if len(p.cuts) == 0 {
+func project(fragment, source string, cuts []boundary) string {
+	if len(cuts) == 0 {
 		return fragment
 	}
+	p := projector{cuts: cuts}
 	var out strings.Builder
 	z := xhtml.NewTokenizer(strings.NewReader(fragment))
 	copied, pos, start := 0, 0, -1

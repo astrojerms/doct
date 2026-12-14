@@ -323,3 +323,38 @@ test('export no review by default and navigate an explicitly included review off
   await expectInert(page);
   expect(network).toEqual([]);
 });
+
+test('navigate overlapping passages offline without matching a partial grapheme', async ({ page, context, session }, info) => {
+  const file = info.outputPath('plan.md');
+  const reviewed = info.outputPath('reviewed.html');
+  const word = 'Cafe\u0301';
+  const sentence = `${word} is open`;
+  writeFileSync(file, sentence);
+  for (const [quote, body] of [['Cafe', 'Partial glyph'], [sentence, 'Whole sentence'], [word, 'Whole word']]) {
+    session.cli('comment', file, '--quote', quote, '--body', body);
+  }
+  session.run('export', file, '--html', '-o', reviewed, '--with-discussions');
+
+  await context.setOffline(true);
+  await page.goto(pathToFileURL(reviewed).href);
+  const cards = page.locator('#threads .card');
+  const partial = cards.filter({ hasText: 'Partial glyph' });
+  const active = page.locator('#threads .card[aria-current=true]');
+  const marks = page.locator('#document mark');
+  await expect(marks).toHaveText([word, ' is open']);
+  for (const body of ['Whole sentence', 'Whole word', 'Whole sentence']) {
+    await marks.first().click();
+    await expect(active).toContainText(body);
+  }
+
+  await button(cards.filter({ hasText: 'Whole word' }), 'Show passage').click();
+  await expect(marks.first()).toBeFocused();
+  await expect(page.locator('#document mark.active')).toHaveText([word]);
+  await button(cards.filter({ hasText: 'Whole sentence' }), 'Show passage').click();
+  await expect(page.locator('#document mark.active')).toHaveText([word, ' is open']);
+  await button(page, 'Previous thread').click();
+  await expect(active).toContainText('Partial glyph');
+  await expect(partial).toContainText('Source only');
+  await expect(button(partial, 'Show passage')).toBeHidden();
+  await expect(page.locator('#document mark.active')).toHaveCount(0);
+});

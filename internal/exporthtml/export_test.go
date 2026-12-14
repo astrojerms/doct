@@ -48,6 +48,7 @@ func TestProject(t *testing.T) {
 		{"escaped code", "plan.md", "`</mark><script>!`", []string{"</mark><script>"}, []string{"</mark><script>"}},
 		{"skip invisible syntax", "plan.md", "[label](private)", []string{"private"}, nil},
 		{"do not split glyphs", "plan.md", "e\u0301 plus", []string{"e", "plus"}, []string{"plus"}},
+		{"skip split endpoints in overlaps", "plan.md", "Cafe\u0301 is open", []string{"Cafe", "\u0301 is", "Cafe\u0301 is open", "open"}, []string{"Cafe\u0301 is ", "open"}},
 		{"HTML entities and markup", "plan.html", "<em>α &amp; β</em> <b>ok</b>", []string{"α &amp; β", "ok"}, []string{"α ", " β", "ok"}},
 		{"source start zero", "plan.md", "one & two", []string{"one", "&", "two"}, []string{"one", "&", "two"}},
 	} {
@@ -59,7 +60,8 @@ func TestProject(t *testing.T) {
 				threads = append(threads, session.Thread{Location: anchor.Location{State: "attached", Start: &start, End: &end}})
 			}
 			fragment := markup.Render(tc.path, []byte(tc.source))
-			root := parse(t, []byte(project(fragment, tc.source, threads)))
+			cuts, _ := boundaries(tc.source, threads)
+			root := parse(t, []byte(project(fragment, tc.source, cuts)))
 			if text(root) != text(parse(t, []byte(fragment))) {
 				t.Fatalf("highlighting changed visible text: %q", text(root))
 			}

@@ -44,14 +44,15 @@
         {{end}}
       </header>
       {{range $i, $t := .Threads}}
-      <section class="card" tabindex="-1" aria-label="Thread {{number $i}}" data-status="{{.Status}}" data-placement="{{.Location.State}}"{{if .Location.Start}} data-start="{{.Location.Start}}" data-end="{{.Location.End}}"{{end}}>
+      {{$split := index $.Split (number $i)}}
+      <section class="card" tabindex="-1" aria-label="Thread {{number $i}}" data-status="{{.Status}}" data-placement="{{.Location.State}}"{{if and .Location.Start (not $split)}} data-start="{{.Location.Start}}" data-end="{{.Location.End}}"{{end}}>
         <header>
           <strong>#{{number $i}}</strong>
           <span class="placement">{{.Location.State}}</span>
           <span class="status">{{.Status}}</span>
         </header>
         <blockquote dir="auto">{{.Anchor.Quote}}</blockquote>
-        {{if .Location.Start}}<button class="jump" hidden>Show passage</button>{{end}}
+        {{if $split}}Source only · selection splits a character{{else if .Location.Start}}<button class="jump" hidden>Show passage</button>{{end}}
         {{if ne .Anchor.Quote .OriginalQuote}}<details><summary>Original quote</summary><blockquote dir="auto">{{.OriginalQuote}}</blockquote></details>{{end}}
         {{if .Assignee}}<p>Assigned to <strong>@{{.Assignee}}</strong></p>{{end}}
         <div class="messages">

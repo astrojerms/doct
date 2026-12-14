@@ -31,13 +31,16 @@ var script string
 func Export(path, output string, discussions bool) error {
 	var fragment string
 	var threads []session.Thread
+	var split map[int]bool
 	if discussions {
 		view, err := session.LocalView(path)
 		if err != nil {
 			return err
 		}
 		threads = view.Threads
-		fragment = project(markup.Render(path, []byte(view.Markdown)), view.Markdown, threads)
+		var cuts []boundary
+		cuts, split = boundaries(view.Markdown, threads)
+		fragment = project(markup.Render(path, []byte(view.Markdown)), view.Markdown, cuts)
 	} else {
 		doc, err := document.Read(path)
 		if err != nil {
@@ -58,7 +61,7 @@ func Export(path, output string, discussions bool) error {
 	}
 	defer os.Remove(f.Name())
 	w := bufio.NewWriter(f)
-	if err = render(w, filepath.Base(path), template.HTML(fragment), threads, discussions); err == nil {
+	if err = render(w, filepath.Base(path), template.HTML(fragment), threads, split, discussions); err == nil {
 		err = w.Flush()
 	}
 	closeErr := f.Close()
@@ -79,7 +82,7 @@ func hash(asset string) string {
 
 // The sole trusted HTML input comes from markup.Render and project. All other
 // user content is template data, never interpreted as markup, CSS or script.
-func render(w io.Writer, name string, article template.HTML, threads []session.Thread, discussions bool) error {
+func render(w io.Writer, name string, article template.HTML, threads []session.Thread, split map[int]bool, discussions bool) error {
 	t, err := template.New("export").Funcs(template.FuncMap{
 		"number": func(i int) int { return i + 1 },
 	}).Parse(page)
@@ -90,10 +93,11 @@ func render(w io.Writer, name string, article template.HTML, threads []session.T
 		Name        string
 		Article     template.HTML
 		Threads     []session.Thread
+		Split       map[int]bool
 		Discussions bool
 		Style       template.CSS
 		StyleHash   string
 		Script      template.JS
 		ScriptHash  string
-	}{name, article, threads, discussions, template.CSS(style), hash(style), template.JS(script), hash(script)})
+	}{name, article, threads, split, discussions, template.CSS(style), hash(style), template.JS(script), hash(script)})
 }

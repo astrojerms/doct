@@ -30,9 +30,10 @@ function browse() {
   const filter = $('#filter');
   let current, visible = cards;
 
-  // Projection split every overlap at its endpoints. Any piece starting in a
-  // thread's range belongs to that thread, even if it also belongs to others.
-  const covers = (card, mark) => Number(card.dataset.start) <= Number(mark.dataset.offset) &&
+  // Only projectable cards carry offsets. Projection split every overlap at
+  // its endpoints, so a piece may belong to several such cards.
+  const covers = (card, mark) => card.dataset.start !== undefined &&
+    Number(card.dataset.start) <= Number(mark.dataset.offset) &&
     Number(mark.dataset.offset) < Number(card.dataset.end);
 
   function select(card) {

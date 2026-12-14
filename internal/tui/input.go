@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -175,13 +176,15 @@ func (in *terminalInput) keys(b []byte, final bool) []byte {
 				if final {
 					return nil
 				}
-				if len(b) >= 16 { // Even an Alt-prefixed CSI 57414;193:1u fits.
+				// Leave room in Bubble Tea's 256-byte read for a continuation
+				// while allowing alternate key codes and associated text.
+				if len(b) >= 128 {
 					in.skipCSI = true
 					return nil
 				}
 				return b
 			}
-			k.Type, b = key, b[size:]
+			k, b = key, b[size:]
 		case b[0] < ' ' || b[0] == '\x7f':
 			k.Type, b = tea.KeyType(b[0]), b[1:]
 		default:
@@ -203,36 +206,36 @@ func (in *terminalInput) keys(b []byte, final bool) []byte {
 }
 
 // Return zero width for an unfinished key, KeyNull for an unbound one.
-// Consume modified and unknown sequences whole, never as command letters.
-func escapeKey(b []byte, final bool) (tea.KeyType, int) {
+// Consume unknown sequences whole, never as command letters.
+func escapeKey(b []byte, final bool) (tea.KeyMsg, int) {
 	if len(b) == 1 {
 		if final {
-			return tea.KeyEsc, 1
+			return tea.KeyMsg{Type: tea.KeyEsc}, 1
 		}
-		return tea.KeyNull, 0
+		return tea.KeyMsg{}, 0
 	}
 	var n int
 	switch b[1] {
 	case '\x1b':
 		if len(b) == 2 && !final {
-			return tea.KeyNull, 0
+			return tea.KeyMsg{}, 0
 		}
 		if len(b) > 2 && (b[2] == '[' || b[2] == 'O') {
 			_, w := escapeKey(b[1:], final)
 			if w != 0 {
 				w++
 			}
-			return tea.KeyNull, w // Alt + ANSI key
+			return tea.KeyMsg{}, w // Alt + ANSI key
 		}
-		return tea.KeyEsc, 1
+		return tea.KeyMsg{Type: tea.KeyEsc}, 1
 	case '\x03':
-		return tea.KeyCtrlC, 2
+		return tea.KeyMsg{Type: tea.KeyCtrlC}, 2
 	case 'O':
 		n = 3 // SS3
 	case '[':
 		n = csiWidth(b[2:])
 		if n < 0 {
-			return tea.KeyNull, 0
+			return tea.KeyMsg{}, 0
 		}
 		n += 2
 		switch b[2] {
@@ -245,69 +248,161 @@ func escapeKey(b []byte, final bool) (tea.KeyType, int) {
 		}
 	default:
 		_, size := utf8.DecodeRune(b[1:])
-		return tea.KeyNull, 1 + size // Alt + character
+		return tea.KeyMsg{}, 1 + size // Alt + character
 	}
 	for i := 2; i < min(n, len(b)); i++ {
 		if b[i] < ' ' {
-			return tea.KeyNull, i
+			return tea.KeyMsg{}, i
 		}
 	}
 	if n > len(b) {
-		return tea.KeyNull, 0
+		return tea.KeyMsg{}, 0
 	}
 	if n <= 2 { // Interrupted before the final byte.
-		return tea.KeyNull, n
+		return tea.KeyMsg{}, n
 	}
 	return terminalKey(b[2:n-1], b[n-1]), n
 }
 
-// A crashed editor can leave kitty keyboard reporting enabled. Decode the
-// controls we bind without changing the emulator's keyboard mode stack.
-// Never turn a reported code point or associated text into command letters.
-func terminalKey(params []byte, final byte) tea.KeyType {
+const (
+	shiftKey = 1
+	ctrlKey  = 4
+	capsLock = 64
+	numLock  = 128
+)
+
+// Reports can already be in flight when we reset the emulator. xterm
+// modifyOtherKeys sends CSI 27;modifier;character ~ with the shift applied.
+// Kitty sends CSI key[:shifted[:layout]];modifier[:event];text u, with an
+// unshifted key and optional fields. Both encode modifiers as 1 + a mask.
+func terminalKey(params []byte, final byte) tea.KeyMsg {
 	code, fields, modified := bytes.Cut(params, []byte(";"))
-	if modified {
-		mod, event, explicit := bytes.Cut(fields, []byte(":"))
+	mod, text, extra := bytes.Cut(fields, []byte(";"))
+	if final == '~' && string(code) == "27" {
+		m, err := strconv.ParseUint(string(mod), 10, 8)
+		if err != nil || m == 0 || m > 16 {
+			return tea.KeyMsg{}
+		}
+		return reportedKey(keyRune(text), m-1, nil)
+	}
+
+	if extra && (final != 'u' || len(text) == 0) {
+		return tea.KeyMsg{}
+	}
+	var flags uint64
+	if modified && (!extra || len(mod) != 0) {
+		value, event, explicit := bytes.Cut(mod, []byte(":"))
 		if explicit && string(event) != "1" { // Press only, not repeat or release.
-			return tea.KeyNull
+			return tea.KeyMsg{}
 		}
-		m, err := strconv.ParseUint(string(mod), 10, 16)
+		m, err := strconv.ParseUint(string(value), 10, 16)
 		if err != nil || m == 0 {
-			return tea.KeyNull
+			return tea.KeyMsg{}
 		}
-		// Modifiers are one plus a bit mask. Ignore Caps Lock and Num Lock.
-		switch (m - 1) &^ (64 | 128) {
-		case 0:
-		case 4: // Ctrl
-			if final == 'u' {
-				switch string(code) {
-				case "99":
-					return tea.KeyCtrlC
-				case "104":
-					return tea.KeyCtrlH
-				case "106":
-					return tea.KeyCtrlJ
-				}
+		flags = m - 1
+	}
+	if final == 'u' {
+		r := kittyRune(code, flags)
+		// Only kitty reserves the private-use range for functional keys.
+		// In modifyOtherKeys even the keypad Enter value is literal text.
+		if r == 57414 {
+			r = '\r'
+		} else if r >= 57344 && r <= 63743 && text == nil {
+			return tea.KeyMsg{}
+		}
+		return reportedKey(r, flags, text)
+	}
+	if flags&^(capsLock|numLock) != 0 {
+		return tea.KeyMsg{}
+	}
+	return tea.KeyMsg{Type: navigationKey(code, final)}
+}
+
+func keyRune(field []byte) rune {
+	n, err := strconv.ParseUint(string(field), 10, 21)
+	if err != nil || !utf8.ValidRune(rune(n)) {
+		return -1
+	}
+	return rune(n)
+}
+
+func kittyRune(code []byte, flags uint64) rune {
+	base, alternates, hasAlt := bytes.Cut(code, []byte(":"))
+	r := keyRune(base)
+	if hasAlt {
+		shifted, layout, hasLayout := bytes.Cut(alternates, []byte(":"))
+		if r <= 0 || unicode.IsControl(r) || hasLayout && keyRune(layout) <= 0 {
+			return -1
+		}
+		if len(shifted) != 0 {
+			s := keyRune(shifted)
+			if flags&shiftKey == 0 || s <= 0 || unicode.IsControl(s) {
+				return -1
 			}
-			return tea.KeyNull
-		default:
-			return tea.KeyNull
+			return s
+		}
+		if !hasLayout {
+			return -1
 		}
 	}
-	switch final {
-	case 'u':
-		switch string(code) {
-		case "27":
-			return tea.KeyEsc
-		case "9":
-			return tea.KeyTab
-		case "13", "57414": // Enter or keypad Enter
-			return tea.KeyEnter
-		case "127":
-			return tea.KeyBackspace
-		case "32":
-			return tea.KeySpace
+	if (flags&shiftKey != 0) != (flags&capsLock != 0) {
+		return unicode.ToUpper(r)
+	}
+	return r
+}
+
+func reportedKey(r rune, flags uint64, text []byte) tea.KeyMsg {
+	if r < 0 {
+		return tea.KeyMsg{}
+	}
+	switch flags &^ (capsLock | numLock) {
+	case ctrlKey:
+		if text == nil {
+			switch unicode.ToLower(r) {
+			case 'c':
+				return tea.KeyMsg{Type: tea.KeyCtrlC}
+			case 'h':
+				return tea.KeyMsg{Type: tea.KeyCtrlH}
+			case 'j':
+				return tea.KeyMsg{Type: tea.KeyCtrlJ}
+			}
 		}
+		return tea.KeyMsg{}
+	case 0, shiftKey:
+	default:
+		return tea.KeyMsg{}
+	}
+
+	if text != nil {
+		if r != 0 && unicode.IsControl(r) {
+			return tea.KeyMsg{}
+		}
+		var runes []rune
+		for field := range bytes.SplitSeq(text, []byte(":")) {
+			c := keyRune(field)
+			if c < 0 || unicode.IsControl(c) {
+				return tea.KeyMsg{}
+			}
+			runes = append(runes, c)
+		}
+		// IME text can include several characters or no identifiable key.
+		// Insert it in drafts, but never execute it as a command sequence.
+		return tea.KeyMsg{Type: tea.KeyRunes, Runes: runes, Paste: len(runes) != 1 || runes[0] != r}
+	}
+	if flags&shiftKey == 0 {
+		switch r {
+		case '\t', '\r', '\x1b', '\x7f':
+			return tea.KeyMsg{Type: tea.KeyType(r)}
+		}
+	}
+	if unicode.IsControl(r) {
+		return tea.KeyMsg{}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}}
+}
+
+func navigationKey(code []byte, final byte) tea.KeyType {
+	switch final {
 	case '~':
 		switch string(code) {
 		case "1", "7":

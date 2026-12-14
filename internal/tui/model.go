@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"reflect"
+	"runtime"
 	"time"
 
 	"github.com/astrojerms/doct/internal/session"
@@ -66,6 +67,9 @@ func (m *model) runEditorInTerminal(out *os.File) error {
 	if err := errors.Join(term.Restore(os.Stdin.Fd(), input), term.Restore(out.Fd(), output)); err != nil {
 		return fmt.Errorf("restore terminal after editing: %w", err)
 	}
+	if runtime.GOOS != "windows" {
+		m.resume = out
+	}
 	return nil
 }
 
@@ -85,6 +89,7 @@ type programState struct {
 	ctx                                context.Context
 	send                               func(tea.Msg)
 	editor                             *exec.Cmd
+	resume                             *os.File
 	fatal, refreshErr                  error
 	streaming, loading, dirty, syncing bool
 	obsolete                           bool
@@ -132,6 +137,20 @@ type appliedMsg struct {
 }
 
 func (m *model) Init() tea.Cmd {
+	if out := m.resume; out != nil {
+		// Termios doesn't restore emulator modes. Bubble Tea has now entered
+		// the alternate screen and enabled bracketed paste, but hasn't started
+		// reading yet. Replace kitty's flags on this screen only, without
+		// pushing or popping the shell's keyboard stack.
+		const resetInput = "\x1b[>4;0m\x1b[=0u" + // xterm modifyOtherKeys, kitty
+			"\x1b[?1l\x1b>" + // normal cursor keys and numeric keypad
+			"\x1b[?9;1000;1001;1002;1003;1004;1006l" // mouse and focus reports
+		m.resume = nil
+		if _, err := out.WriteString(resetInput); err != nil {
+			m.fatal = fmt.Errorf("restore terminal input after editing: %w", err)
+			return tea.Quit
+		}
+	}
 	ctx, target, send := m.ctx, m.target, m.send
 	return func() tea.Msg {
 		return stoppedMsg{session.WatchConnection(ctx, target,

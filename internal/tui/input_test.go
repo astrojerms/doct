@@ -143,8 +143,40 @@ func TestTerminalExtendedControls(t *testing.T) {
 		"\x1b[200~"+controls+"\x1b[201~")
 }
 
+func TestTerminalReportedText(t *testing.T) {
+	checkReadyDraft(t, "Hi! Å中\ue046",
+		"vc\x1b[27;2;", "72~i\x1b[27;2;33~\x1b[27;2;32~\x1b[27;2;197~\x1b[27;1;20013~\x1b[27;1;57414~")
+	checkReadyDraft(t, "Hi! Éक्",
+		"\x1b[118u\x1b[99u\x1b[104;2u\x1b[105u\x1b[49:33;2u\x1b[32u",
+		"\x1b[233:201:101;130:1", ";201u\x1b[0;;2325:2381u")
+	checkReadyDraft(t, "New", "vcDraft\x1b[27;1;27~vcNew!\x1b[27;5;104~")
+}
+
+func TestTerminalReportedHighlight(t *testing.T) {
+	for _, keys := range []string{"v\x1b[27;2;72~", "\x1b[118u\x1b[104:72;2;72u"} {
+		m := localModel(t, "passage")
+		var input terminalInput
+		input.frame([]byte(keys), true)
+		for _, key := range input.events {
+			deliver(t, m, key)
+		}
+		if th := m.current(); th == nil || th.Anchor.Quote != "p" || len(th.Messages) != 0 {
+			t.Fatalf("highlight with %q: %+v", keys, th)
+		}
+	}
+}
+
+func TestTerminalReportedNonCommands(t *testing.T) {
+	const reports = "\x1b[27;2;72~\x1b[27;5;99~\x1b[13u"
+	checkReadyDraft(t, "Draft"+reports,
+		"\x1b[0;;118:72u\x1b[118;3u\x1b[27;3;118~\x1b[27;2;72~vcDraft",
+		"\x1b[27;5;120~\x1b[27;2;13~\x1b[27;1;13;99~\x1b[27;0;13~",
+		"\x1b[27;2;55296~\x1b[27;2;1114112~\x1b[118;1:3;118u\x1b[0;;113:13u",
+		"\x1b[200~"+reports+"\x1b[201~")
+}
+
 func TestTerminalExtendedQuit(t *testing.T) {
-	for _, quit := range []string{"\x1b[99;5u", "\x1b[99;133:1u"} {
+	for _, quit := range []string{"\x1b[99;5u", "\x1b[99;133:1u", "\x1b[27;5;99~"} {
 		r, w, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
@@ -161,7 +193,7 @@ func TestTerminalExtendedQuit(t *testing.T) {
 }
 
 func TestTerminalExtendedSubmit(t *testing.T) {
-	for _, enter := range []string{"\x1b[13u", "\x1b[57414;193:1u", "\x1b[106;5u"} {
+	for _, enter := range []string{"\x1b[13u", "\x1b[57414;193:1u", "\x1b[106;5u", "\x1b[27;1;13~", "\x1b[27;5;106~"} {
 		m := localModel(t, "passage")
 		var input terminalInput
 		input.frame([]byte("vcDraft\x1b[13;1:3u text"+enter), true)

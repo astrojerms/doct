@@ -101,7 +101,13 @@ func (s Suggestion) Diff() string {
 	return b.String()
 }
 
-var handle = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+const handlePattern = `[A-Za-z0-9_][A-Za-z0-9_.-]*`
+
+var (
+	handle       = regexp.MustCompile(`^` + handlePattern + `$`)
+	handlePrefix = regexp.MustCompile(`^` + handlePattern)
+	quotedString = regexp.MustCompile(`^"(?:[^"\\\r\n]|\\[^\r\n])*"`)
+)
 
 // ValidHandle checks an assignment or mention, not a display author.
 func ValidHandle(name string) bool {
@@ -134,23 +140,41 @@ func Inbox(threads []Thread, name string) []Thread {
 
 func (t *Thread) mentions(name string) bool {
 	for i := range t.Messages {
-		body := t.Messages[i].Body
-		for j, r := range body {
-			if r != '@' {
-				continue
+		if mentionsHandle(t.Messages[i].Body, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func mentionsHandle(body, name string) bool {
+	// Keep separators between @tokens distinct from punctuation inside
+	// an email local part (e.g. @alice/@bob versus user/@bob).
+	var tokenEnd, quoteEnd int
+	for i := 0; i < len(body); i++ {
+		if body[i] == '"' && i >= quoteEnd {
+			// Skip a quoted local part, including any embedded @tokens.
+			// Ordinary quoted prose can still contain mentions.
+			quoteEnd = i + len(quotedString.FindString(body[i:]))
+			if quoteEnd < len(body) && body[quoteEnd] == '@' {
+				i = quoteEnd
 			}
-			rest, ok := strings.CutPrefix(body[j+1:], name)
-			if !ok {
-				continue
-			}
-			// Look past punctuation that may end an email's local part.
-			prefix := strings.TrimRight(body[:j], "\"!#$%&'*+/=?^`{|}~")
-			left, _ := utf8.DecodeLastRuneInString(prefix)
-			right, _ := utf8.DecodeRuneInString(rest)
+		}
+		if body[i] != '@' {
+			continue
+		}
+		token := handlePrefix.FindString(body[i+1:])
+		end := i + 1 + len(token)
+		if token == name && (i == 0 || i > tokenEnd && i != quoteEnd) {
+			before := body[tokenEnd:i]
+			left, _ := utf8.DecodeLastRuneInString(strings.TrimRight(before, "!#$%&'*+/=?^`{|}~"))
+			right, _ := utf8.DecodeRuneInString(body[end:])
 			if mentionBoundary(left) && mentionBoundary(right) {
 				return true
 			}
 		}
+		tokenEnd = end
+		i = end - 1
 	}
 	return false
 }

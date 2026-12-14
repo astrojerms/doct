@@ -95,8 +95,8 @@ func TestReviewAPI(t *testing.T) {
 func TestRejectCommentAfterServerRestart(t *testing.T) {
 	first, second := newSite(t), newSite(t) // Identical plan.md files at the same URL, neither initialized.
 	comment := func(v session.View) *http.Request {
-		return post(second, `{"op":"comment","author":"Lee","quote":"Plan","body":"why?","revision":"` +
-			v.Revision + `","instance":"` + v.Instance + `"}`)
+		return post(second, `{"op":"comment","author":"Lee","quote":"Plan","body":"why?","revision":"`+
+			v.Revision+`","instance":"`+v.Instance+`"}`)
 	}
 	old := getView(t, first)
 	// The POST can reach the replacement server before the browser reconnects.

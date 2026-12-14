@@ -310,7 +310,10 @@ function render(snapshot) {
   const renamed = snapshot.path !== view?.path;
   // A first write assigns the review its ID. Replacing an existing ID,
   // unlike initializing it, means the draft belongs to another review.
-  const switched = !initial && (renamed || (view.document_id && snapshot.document_id !== view.document_id));
+  const replaced = !initial && (renamed || (view.document_id && snapshot.document_id !== view.document_id));
+  // A reused address can serve identical Markdown with the same basename
+  // and no sidecar. Even a matching review needs confirmation after restart.
+  const switched = replaced || (!initial && snapshot.instance !== view.instance);
   const changed = snapshot.revision !== view?.revision;
   if (renamed) {
     $('#filename').textContent = snapshot.path;
@@ -318,8 +321,8 @@ function render(snapshot) {
   }
   if (switched) {
     follow = null;
-    if (draft?.op === 'comment') draft.revision = null;
-    if (draft?.op === 'reply') draft.id = null;
+    if (draft) draft.revision = null;
+    if (replaced && draft?.op === 'reply') draft.id = null;
   }
   if (changed || switched) {
     CSS.highlights?.delete('draft');
@@ -401,6 +404,7 @@ async function save(action) {
   saving = true;
   notify('');
   const originalSelection = selected;
+  action.instance = view.instance;
   const posting = action.op === 'comment' || action.op === 'reply';
   if (posting) message.readOnly = $('#post').disabled = $('#cancel').disabled = true;
   try {
@@ -409,7 +413,7 @@ async function save(action) {
     });
     if (posting) closeComposer();
     if (originalSelection && originalSelection === selected) clearSelection();
-    follow = result.thread.id;
+    if (action.instance === view.instance) follow = result.thread.id;
   } catch (error) {
     notify(`${error.message} Check the review before trying again.`);
   } finally {

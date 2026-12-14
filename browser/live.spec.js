@@ -1,7 +1,7 @@
 const { test: base, expect } = require('@playwright/test');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -153,6 +153,9 @@ test('refresh on CLI writes, editor saves and SSE reconnect without losing a rep
   await expect(draft).toHaveValue('Still thinking');
   expect(await page.evaluate(() => [...CSS.highlights.values()].some(mark => mark.size > 0))).toBe(false);
 
+  await button(page, 'Use latest revision').click();
+  await expect(button(page, 'Post reply')).toBeEnabled();
+
   // A real disconnect: no HTTP client can observe this write as it happens.
   await stop();
   cli('reply', file, thread.id, '--body', 'Missed while offline');
@@ -165,6 +168,9 @@ test('refresh on CLI writes, editor saves and SSE reconnect without losing a rep
   await expect(note).toContainText('Missed while offline', { timeout: 15000 });
   await expect(page.getByRole('alert')).not.toBeVisible();
   await expect(draft).toHaveValue('Still thinking');
+  await expect(button(page, 'Post reply')).toBeDisabled();
+  await button(page, 'Use latest revision').click();
+  await expect(button(page, 'Post reply')).toBeEnabled();
   await button(page, 'Cancel').click();
   await page.locator('#document strong').dblclick();
   await button(note, 'Reattach').click();
@@ -221,6 +227,47 @@ test('reconnect to identical Markdown in a different file without retargeting a 
   await button(page, 'Post comment').click();
   await expect(page.locator('#threads [data-thread-id]')).toContainText('How many?');
   expect(cli('threads', file).threads).toEqual([]);
+  expect(cli('threads', other).threads).toMatchObject([{ original_quote: 'worker' }]);
+});
+
+test('reject an in-flight comment and clear selection on an identical namesake without a review', async ({ page, session }) => {
+  const { open, file, stop, start, cli } = session;
+  const source = 'Keep the **queue** or use a *worker*?';
+  const url = await open(source);
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  const draft = page.getByRole('textbox', { name: 'Comment' });
+  await draft.fill('How many?');
+
+  // Hold the actual browser request until the same port serves another plan.md.
+  const { promise: pending, resolve } = Promise.withResolvers();
+  await page.route('**/api/threads', route => resolve(route), { times: 1 });
+  await button(page, 'Post comment').click();
+  const post = await pending;
+  await page.locator('#document em').dblclick();
+  await expect(button(page, 'Use selection')).toBeVisible();
+  await stop();
+  await expect(page.locator('#connection')).toHaveText('Reconnecting');
+  mkdirSync(test.info().outputPath('other'));
+  const other = test.info().outputPath('other', 'plan.md');
+  writeFileSync(other, source);
+  expect(await start(new URL(url).host, other)).toBe(url);
+  const response = page.waitForResponse(res => res.url() === `${url}/api/threads`);
+  await post.continue();
+  expect((await response).status()).toBe(409);
+  await expect(page.locator('#connection')).toHaveText('Live', { timeout: 15000 });
+  await expect(draft).toHaveValue('How many?');
+  await expect(page.locator('#warning')).toContainText('Use selection');
+  await expect(button(page, 'Post comment')).toBeDisabled();
+  await expect(button(page, 'Use selection')).toBeHidden();
+  expect(await page.evaluate(() => getSelection().isCollapsed)).toBe(true);
+  expect(existsSync(`${file}.doct.json`)).toBe(false);
+  expect(existsSync(`${other}.doct.json`)).toBe(false);
+
+  await page.locator('#document em').dblclick();
+  await button(page, 'Use selection').click();
+  await button(page, 'Post comment').click();
+  await expect(page.locator('#cards')).toContainText('How many?');
   expect(cli('threads', other).threads).toMatchObject([{ original_quote: 'worker' }]);
 });
 

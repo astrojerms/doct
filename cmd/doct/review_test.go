@@ -77,7 +77,7 @@ func TestTUIAuthor(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"", nil, "local"},
+		{"", nil, ""}, // The TUI can load and change the saved default.
 		{"Ada", nil, "Ada"},
 		{"Ada", []string{"--author=Lin"}, "Lin"},
 	} {
@@ -107,6 +107,7 @@ func TestThreadArgumentErrors(t *testing.T) {
 
 func TestCommentTextAndAuthors(t *testing.T) {
 	t.Chdir(t.TempDir())
+	isolatePreferences(t)
 	if err := os.WriteFile("a.md", []byte(" a123456 "), 0600); err != nil {
 		t.Fatal(err)
 	}

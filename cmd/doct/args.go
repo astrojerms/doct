@@ -9,12 +9,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/agentops"
+	"github.com/astrojerms/doct/internal/preferences"
+	"github.com/astrojerms/doct/internal/session"
 )
 
 type command struct {
 	agentops.Request
-	path, status, role string
-	asJSON             bool
+	path, status, role  string
+	asJSON, clearAuthor bool
 }
 
 func newCommand(op string) command {
@@ -24,9 +26,13 @@ func newCommand(op string) command {
 func (c *command) parse(args []string) error {
 	var idKind string
 	switch c.Op {
-	case "init", "highlight", "comment", "threads", "tui", "outline", "changes", "watch", "inbox", "mcp":
-	case "thread", "reply", "resolve", "reopen", "reattach", "suggest", "assign", "unassign":
+	case "init", "highlight", "comment", "threads", "tui", "outline", "changes", "watch", "inbox", "mcp", "trash", "author":
+	case "thread", "reply", "resolve", "reopen", "reattach", "suggest", "assign", "unassign", "unhighlight", "delete-thread":
 		idKind = "thread"
+	case "edit", "delete", "link":
+		idKind = "message"
+	case "undo", "purge":
+		idKind = "message or thread"
 	case "accept", "reject":
 		idKind = "suggestion"
 	case "section":
@@ -39,10 +45,12 @@ func (c *command) parse(args []string) error {
 			return errors.New("arguments must be valid UTF-8")
 		}
 	}
-	if len(args) == 0 || args[0] == "" || strings.HasPrefix(args[0], "-") {
-		return fmt.Errorf("doct %s requires a path", c.Op)
+	if c.Op != "author" {
+		if len(args) == 0 || args[0] == "" || strings.HasPrefix(args[0], "-") {
+			return fmt.Errorf("doct %s requires a path", c.Op)
+		}
+		c.path, args = args[0], args[1:]
 	}
-	c.path, args = args[0], args[1:]
 	if idKind != "" {
 		if len(args) == 0 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") {
 			return fmt.Errorf("doct %s requires a %s ID after the path", c.Op, idKind)
@@ -51,12 +59,15 @@ func (c *command) parse(args []string) error {
 	}
 
 	selection := c.Op == "highlight" || c.Op == "comment" || c.Op == "reattach"
-	message := c.Op == "comment" || c.Op == "reply"
-	authored := message || c.Op == "highlight" || c.Op == "tui" || c.Op == "suggest"
+	message := c.Op == "comment" || c.Op == "reply" || c.Op == "edit"
+	authored := c.Op == "comment" || c.Op == "reply" || c.Op == "highlight" || c.Op == "tui" || c.Op == "suggest"
 	values := make(map[string]*string)
 	var start string
 	switch c.Op {
-	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach", "suggest", "accept", "reject", "assign", "unassign":
+	case "edit", "delete", "unhighlight", "delete-thread", "undo":
+		values["--guard"] = &c.Guard
+		fallthrough
+	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach", "suggest", "accept", "reject", "assign", "unassign", "purge":
 		values["--revision"] = &c.Revision
 	case "changes", "watch":
 		values["--since"] = &c.Since
@@ -70,6 +81,12 @@ func (c *command) parse(args []string) error {
 		values["--with"] = &c.Replacement
 	case "assign":
 		values["--to"] = &c.Assignee
+	case "undo":
+		values["--undo"] = &c.Undo
+	case "purge":
+		values["--confirm"] = &c.Guard
+	case "author":
+		values["--set"] = &c.Author
 	}
 	if selection {
 		values["--quote"], values["--start"] = &c.Quote, &start
@@ -79,10 +96,6 @@ func (c *command) parse(args []string) error {
 	}
 	if authored {
 		values["--author"] = &c.Author
-		c.Author = os.Getenv("DOCT_AUTHOR")
-		if c.Author == "" {
-			c.Author = "local"
-		}
 	}
 
 	for len(args) != 0 {
@@ -91,6 +104,8 @@ func (c *command) parse(args []string) error {
 		switch {
 		case name == "--json" && !inline && !c.asJSON && c.Op != "tui" && c.Op != "mcp":
 			c.asJSON = true
+		case name == "--clear" && !inline && !c.clearAuthor && c.Op == "author":
+			c.clearAuthor = true
 		case (name == "--open" || name == "--resolved") && !inline && c.Op == "threads":
 			if c.status != "" {
 				return errors.New("choose only one of --open and --resolved")
@@ -106,16 +121,25 @@ func (c *command) parse(args []string) error {
 			if value == "" && name != "--with" {
 				return fmt.Errorf("%s cannot be empty", name)
 			}
+			switch name {
+			case "--guard", "--confirm", "--undo", "--set":
+				if strings.TrimSpace(value) == "" {
+					return fmt.Errorf("%s requires a nonblank value", name)
+				}
+			}
 			*values[name] = value
 			delete(values, name) // Do not silently override an earlier option.
 		default:
 			return fmt.Errorf("unexpected argument %q for doct %s; see doct --help", name, c.Op)
 		}
 	}
-	for _, required := range []string{"--quote", "--with", "--to", "--as"} {
+	for _, required := range []string{"--quote", "--with", "--to", "--as", "--guard", "--undo"} {
 		if values[required] != nil {
 			return fmt.Errorf("%s is required", required)
 		}
+	}
+	if c.clearAuthor && c.Author != "" {
+		return errors.New("choose only one of --set and --clear")
 	}
 	if c.Op == "watch" && !c.asJSON {
 		return errors.New("doct watch requires --json")
@@ -131,8 +155,34 @@ func (c *command) parse(args []string) error {
 	if message && strings.TrimSpace(c.Body) == "" {
 		return errors.New("--body requires nonblank text")
 	}
-	if authored && (strings.TrimSpace(c.Author) == "" || !utf8.ValidString(c.Author)) {
-		return errors.New("--author or DOCT_AUTHOR must be a nonblank UTF-8 name")
+	if authored {
+		return c.resolveAuthor()
 	}
+	return nil
+}
+
+func (c *command) resolveAuthor() error {
+	if c.Author == "" {
+		c.Author = os.Getenv("DOCT_AUTHOR")
+	}
+	if c.Author != "" {
+		if strings.TrimSpace(c.Author) == "" || !utf8.ValidString(c.Author) {
+			return errors.New("--author or DOCT_AUTHOR must be a nonblank UTF-8 name")
+		}
+		return nil
+	}
+	// The TUI loads the preference after learning the session identity,
+	// so it can change the default without overriding a flag or environment.
+	if c.Op == "tui" || session.Remote(c.path) && os.Getenv("DOCT_TOKEN") != "" {
+		return nil
+	}
+	name, err := preferences.Author()
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		name = "local"
+	}
+	c.Author = name
 	return nil
 }

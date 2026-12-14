@@ -3,7 +3,7 @@ const encoder = new TextEncoder();
 
 // Keep independent editors (even two replies to the same thread) independent
 // in storage too. The key names a piece of work, not a target or an account.
-export function createDrafts({shared, selection, project, restore, getView, getDraft, canComment, synced, authorChanged, refresh}) {
+export function createDrafts({shared, restoreSelection, restore, getView, getDraft, canComment, synced, authorChanged, refresh}) {
   const list = document.querySelector('#drafts');
   const note = document.querySelector('#draft-note');
   const author = document.querySelector('#author');
@@ -117,9 +117,8 @@ export function createDrafts({shared, selection, project, restore, getView, getD
       if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || typeof quote !== 'string' ||
           !quote || end - start !== encoder.encode(quote).length) return;
       if (!stale) {
-        range = project({start, end});
-        const exact = range && selection(range);
-        if (exact?.start !== start || exact.quote !== quote) return;
+        range = restoreSelection(start, end, quote);
+        if (!range) return;
       }
       Object.assign(action, {start, quote});
       label = `Comment at byte ${start}`;

@@ -55,6 +55,40 @@ test('restore an exact selection before the first post, not a matching phrase', 
   expect(readFileSync(file, 'utf8')).toBe(source);
 });
 
+for (const quote of ['**oné', 'oné**']) {
+  test(`restore a selection including the hidden delimiter in "${quote}"`, { tag: '@journey' }, async ({ page, session }) => {
+    const text = 'Try **oné** now';
+    const body = 'Check the emphasis';
+    await session.open(text);
+    // The same visible word can start at the end of the preceding run or
+    // end at the start of the following run. Preserve that exact DOM choice.
+    await page.locator('#document p').evaluate((p, leading) => {
+      const [before, word, after] = [...p.querySelectorAll('span[data-start]')].map(span => span.firstChild);
+      const range = new Range();
+      range.setStart(leading ? before : word, leading ? before.length : 0);
+      range.setEnd(leading ? word : after, leading ? word.length : 0);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }, quote.startsWith('*'));
+    await button(page, 'Comment').click();
+    await expect(page.locator('#composer blockquote')).toHaveText(quote);
+    await message(page).fill(body);
+    await reload(page);
+    await expect(list(page)).toContainText(body);
+    await button(list(page), 'Restore draft').click();
+    await expect(message(page)).toHaveValue(body);
+    await expect(page.locator('#composer blockquote')).toHaveText(quote);
+    expect(existsSync(`${session.file}.doct.json`)).toBe(false);
+    await button(page, 'Post comment').click();
+    await expect(page.locator('#cards')).toContainText(body);
+    const start = Buffer.byteLength(text.slice(0, text.indexOf(quote)));
+    expect(session.cli('threads', session.file).threads).toMatchObject([{
+      original_quote: quote, location: { start, end: start + Buffer.byteLength(quote) }, messages: [{ body }],
+    }]);
+  });
+}
+
 test('separate authors, editors and replies to the same thread; clear only the chosen draft', async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, source);
@@ -228,6 +262,12 @@ test('ignore corrupted cache and invalid byte boundaries; display draft markup a
     const key = Object.keys(localStorage).find(k => localStorage[k].includes('Private question'));
     const record = JSON.parse(localStorage[key]);
     localStorage[key] = JSON.stringify({ ...record, start: 1, end: 6 }); // inside é
+    // Matching source bytes alone aren't enough: neither the inside of a
+    // delimiter nor a selection with no visible text is a valid DOM target.
+    const start = record.start - '**shared '.length;
+    localStorage[key + '-inside'] = JSON.stringify({ ...record, start: start + 1, end: record.end, quote: '*shared queue' });
+    localStorage[key + '-empty'] = JSON.stringify({ ...record, start, end: start + 2, quote: '**' });
+    localStorage[key + '-mismatch'] = JSON.stringify({ ...record, quote: 'other' });
     localStorage[key + '-op'] = JSON.stringify({ ...record, op: 'delete-thread' });
     localStorage[key + '-broken'] = '{';
   });

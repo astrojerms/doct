@@ -85,8 +85,7 @@ func sharedSite(t *testing.T) (*site, credentials) {
 		t.Fatal(err)
 	}
 	s := newSite(t)
-	s.access = a
-	s.origin = "https://" + s.host
+	s.protect(a)
 	return s, users
 }
 
@@ -173,6 +172,28 @@ func TestSharedDNSHost(t *testing.T) {
 	check("[fd00::A]:8443", s.origin, 403)
 }
 
+func applyAs(t *testing.T, s *site, token string, v session.View, a session.Action, status int) *session.Thread {
+	t.Helper()
+	a.Revision, a.Instance = v.Revision, v.Instance
+	data, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := post(s, string(data))
+	if token != "" {
+		bearer(r, token)
+	}
+	w := request(t, s, r, status)
+	if status != 200 {
+		return nil
+	}
+	var result session.Result
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result.Thread
+}
+
 func TestRoleAndAuthorEnforcement(t *testing.T) {
 	s, users := sharedSite(t)
 	reader := snapshot(t, s, users.reader, nil)
@@ -183,20 +204,7 @@ func TestRoleAndAuthorEnforcement(t *testing.T) {
 	}
 	apply := func(token string, v session.View, a session.Action, status int) *session.Thread {
 		t.Helper()
-		a.Revision, a.Instance = v.Revision, v.Instance
-		data, err := json.Marshal(a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w := request(t, s, bearer(post(s, string(data)), token), status)
-		if status != 200 {
-			return nil
-		}
-		var result session.Result
-		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
-			t.Fatal(err)
-		}
-		return result.Thread
+		return applyAs(t, s, token, v, a, status)
 	}
 	add := session.Action{Op: "comment", Author: "Eve", Quote: "Plan", Body: "Why?"}
 	apply(users.reader, reader, add, 403)

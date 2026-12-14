@@ -53,6 +53,12 @@ def review(master, child):
     elif ROLE == "reader":
         see(b"", b"connected", b"as Lee (reader)", b"Ship it now.", b"I will check")
         see(b"x", b"Read-only")
+        see(b"mE", b"Not permitted")
+        see(b"\x1b", b"Cancelled")
+    elif ROLE == "editor":
+        see(b"", b"connected", b"as Sam (editor)", b"Ship tomorrow?")
+        see(b"mP", b"Local path only")
+        see(b"\x1b", b"Cancelled")
     else:
         see(b"", b"connected", b"as Mina (commenter)", b"Ship it now.")
         see(b"v$c", b"Comment:")
@@ -62,6 +68,13 @@ def review(master, child):
         see(b"", b"Peer: Waiting for tests")
         see(b"\r", b"Saved reply", b"Mina: I will check")
         see(b"x", b"Only editors")
+        see(b"A", b"Not permitted", b"authenticated")
+        see(b"D", b"Not permitted", b"editors")
+        see(b"mn", b"Messages 2/3")
+        see(b"E", b"Not permitted")  # The local peer's reply.
+        see(b"\x1b", b"Cancelled")
+        see(b"mE", b"Edit: Ship today?")
+        see(b"\x15Ship tomorrow?\r", b"Saved edit", b"Ship tomorrow?")
     if ROLE != "denied":
         os.write(master, b"q")
         assert child.wait(timeout=LIMIT) == 0, "failed to quit TUI"

@@ -18,10 +18,24 @@ command -v doct
 doct version
 ```
 
-If `doct` is missing or stale, put Go's install directory (`go env GOBIN`,
-or `$(go env GOPATH)/bin` when unset) before older copies on `PATH`. Open a
-new shell and check again. Restart any running doct servers and MCP sessions
-to use the new binary.
+If `doct` is missing or stale, put Go's install directory first on `PATH`.
+If `go env GOBIN` prints nothing, Go uses `bin` under the first `GOPATH`
+entry. In a Unix shell:
+
+```sh
+doct_bin=$(go env GOBIN)
+if [ -z "$doct_bin" ]; then
+  go_path=$(go env GOPATH)
+  doct_bin="${go_path%%:*}/bin"
+fi
+export PATH="$doct_bin:$PATH"
+command -v doct
+doct version
+```
+
+To keep the change, put that directory first on `PATH` in your shell's
+startup file. Restart any running doct servers and MCP sessions to use
+the new binary.
 
 `doct version` and `doct --version` work offline. Both print `doct` followed
 by the version Go embedded in the binary, including the leading `v` on a

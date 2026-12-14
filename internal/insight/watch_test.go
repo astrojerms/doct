@@ -1,7 +1,9 @@
 package insight_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +11,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -55,6 +60,120 @@ func TestWatchLocalReview(t *testing.T) {
 	if len(d.Sections) != 0 || len(d.Threads) != 1 || d.Threads[0].Messages[0].Body != "check" || d.Revision != events[1].Revision {
 		t.Fatalf("discussion event: %+v", d)
 	}
+}
+
+func TestWatchDiscussionHistory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		const path = "plan.md"
+		if err := os.WriteFile(path, []byte("stable source"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		apply := func(a session.Action) session.Result {
+			t.Helper()
+			result, err := session.LocalApply(path, a)
+			if errors.Is(err, errors.ErrUnsupported) {
+				t.Skip("local review writes require directory locking")
+			}
+			if err != nil {
+				t.Fatalf("%s: %v", a.Op, err)
+			}
+			return result
+		}
+		snapshot := func() session.View {
+			t.Helper()
+			v, err := session.LocalView(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		thread := apply(session.Action{Op: "comment", Quote: "stable", Body: "visible opener", Author: "Sam"}).Thread
+		reply := apply(session.Action{Op: "reply", ID: thread.ID, Body: "superseded-private", Author: "Jo"}).Thread.Messages[1]
+		apply(session.Action{Op: "comment", Quote: "source", Body: "unrelated", Author: "Lee"})
+		initial := changes(t, snapshot(), "")
+		manage := func(op, id, body string) {
+			t.Helper()
+			c, ok := snapshot().Control(id)
+			if !ok {
+				t.Fatalf("missing control for %s", op)
+			}
+			action := session.Action{Op: op, ID: id, Body: body, Guard: c.Guard}
+			if op == "undo" {
+				action.Undo = c.Undo
+			}
+			apply(action)
+		}
+		// The first edit precedes subscription: catch up, then keep following
+		// the same review without ever changing the source revision.
+		manage("edit", reply.ID, "corrected-private")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var events []insight.Delta
+		done := make(chan error, 1)
+		go func() {
+			done <- insight.Watch(ctx, path, initial.Cursor, func(d insight.Delta) error {
+				events = append(events, d)
+				return nil
+			})
+		}()
+
+		since := initial.Cursor
+		check := func(op string) insight.Delta {
+			t.Helper()
+			synctest.Wait()
+			d := changes(t, snapshot(), since)
+			if len(events) != 1 || !reflect.DeepEqual(events[0], d) || d.Revision != initial.Revision || len(d.Sections) != 0 {
+				t.Fatalf("%s: watch and changes disagree or include unrelated changes: %+v / %+v", op, events, d)
+			}
+			events = nil
+			since = d.Cursor
+			raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(since, "v1."))
+			if err != nil || bytes.Contains(raw, []byte("-private")) || bytes.Contains(raw, []byte("visible opener")) {
+				t.Fatalf("%s: cursor contains discussion or is invalid: %v", op, err)
+			}
+			data, err := json.Marshal(d)
+			if err != nil || bytes.Contains(data, []byte("superseded-private")) || op != "edit" && bytes.Contains(data, []byte("corrected-private")) {
+				t.Fatalf("%s: change contains retained text or could not be encoded: %v", op, err)
+			}
+			if op == "delete-thread" {
+				if !slices.Equal(d.RemovedThreads, []string{thread.ID}) || len(d.Threads) != 0 || bytes.Contains(data, []byte("visible opener")) {
+					t.Fatal("deleted thread was not reported by removed ID alone")
+				}
+			} else if len(d.RemovedThreads) != 0 || len(d.Threads) != 1 || d.Threads[0].ID != thread.ID {
+				t.Fatalf("%s: expected only the current discussion", op)
+			}
+			return d
+		}
+		edited := check("edit").Threads[0].Messages[1]
+		if edited.ID != reply.ID || edited.Body != "corrected-private" || edited.EditedAt == nil || edited.EditedBy == "" {
+			t.Fatal("missed edit in catch-up")
+		}
+		for _, step := range []struct{ op, id string }{
+			{"delete", reply.ID}, {"unhighlight", thread.ID}, {"delete-thread", thread.ID},
+			{"undo", thread.ID}, {"purge", reply.ID},
+		} {
+			manage(step.op, step.id, "")
+			time.Sleep(time.Second)
+			d := check(step.op)
+			if step.op == "delete-thread" {
+				continue
+			}
+			current := d.Threads[0]
+			m := current.Messages[1]
+			if current.Unhighlighted != (step.op != "delete") || !m.Deleted || m.Body != "" || m.ID != reply.ID {
+				t.Fatalf("%s: wrong mark or withdrawn slot", step.op)
+			}
+			c := current.Controls[2]
+			if c.ID != reply.ID || (c.Undo != "") != (step.op != "purge") || c.Purge != (step.op != "purge") {
+				t.Fatalf("%s: stale recovery controls", step.op)
+			}
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestWatchLocalReturnsToSavedCursor(t *testing.T) {

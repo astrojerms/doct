@@ -9,13 +9,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
 )
 
 func put(t *testing.T, path, data string) {
@@ -69,6 +74,166 @@ func TestPortableRoundTrip(t *testing.T) {
 		if err != nil || info.Mode().Perm()&0077 != 0 {
 			t.Fatalf("expected private %q: %v %v", name, info, err)
 		}
+	}
+}
+
+func TestEditableCopyLeavesRecoveryWithSender(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const source = "Original text\r\n"
+	put(t, "p.md", source)
+	doc := document.Snapshot{Markdown: []byte(source)}
+	a, err := anchor.Select(doc.Markdown, doc.Revision(), "text", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := review.NewFile()
+	thread, err := file.Add(a, "Amy", "private-first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"private-reply", "private-purged", "still here"} {
+		if err := thread.Reply("Bob", body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	decision, err := thread.Suggest(a, "Jo", "proposed text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := decision.Reject(); err != nil {
+		t.Fatal(err)
+	}
+	local := review.Access{}
+	change := func(op string, index int, body string) {
+		t.Helper()
+		c := file.Controls(thread, local)[index]
+		if _, err := file.Manage(op, c.ID, c.Guard, "", body, local); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change("edit", 1, "current")
+	change("delete", 2, "")
+	change("delete", 3, "")
+	change("purge", 3, "")
+	change("unhighlight", 0, "")
+	before := file.Controls(thread, local)
+	thread, err = file.Add(a, "private-author", "private-original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread.OriginalQuote = "private-quote"
+	change("edit", 1, "private-correction")
+	change("delete-thread", 0, "")
+
+	raw, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"private-first", "private-reply", "private-author", "private-quote", "private-original", "private-correction"} {
+		if !bytes.Contains(raw, []byte(want)) {
+			t.Fatalf("sender lost %s before sharing", want)
+		}
+	}
+	if bytes.Contains(raw, []byte("private-purged")) {
+		t.Fatal("purged text remains in sender's sidecar")
+	}
+	put(t, "p.md.doct.json", string(raw))
+	if err := Pack("p.md", "share.doct", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, "p.md.doct.json", string(raw))
+	z, err := zip.OpenReader("share.doct")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	var shared []byte
+	for _, entry := range z.File {
+		r, err := entry.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(r)
+		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte("private-")) {
+			t.Fatalf("private payload in ZIP entry %s", entry.Name)
+		}
+		if entry.Name == "files/p.md.doct.json" {
+			shared = data
+		}
+	}
+	if err := Unpack("share.doct", "out"); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, "out/p.md", source)
+	wantFile(t, "out/p.md.doct.json", string(shared))
+	copy, err := review.Load("out/p.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copy.DocumentID != file.DocumentID || !reflect.DeepEqual(copy.Threads, file.Threads) || len(copy.Trash(local)) != 0 {
+		t.Fatal("copy lost current discussion, IDs or decisions, or restored trash")
+	}
+	for i, c := range copy.Controls(&copy.Threads[0], local) {
+		if c.Undo != "" || c.Purge {
+			t.Fatalf("recipient inherited recovery for %s", c.ID)
+		}
+		if before[i].Undo != "" {
+			if _, err := copy.Manage("undo", c.ID, c.Guard, before[i].Undo, "", local); err == nil {
+				t.Fatalf("sender's undo still works on %s", c.ID)
+			}
+		}
+	}
+	result, err := session.LocalApply("out/p.md", session.Action{Op: "reply", ID: file.Threads[0].ID, Author: "Lee", Body: "new reply"})
+	if err != nil || len(result.Thread.Messages) != 5 || result.Thread.Messages[4].Body != "new reply" {
+		t.Fatalf("cannot continue discussion: %+v, %v", result, err)
+	}
+	// An incoming archive may have bypassed Pack entirely.
+	put(t, "raw.doct", string(archive(t,
+		member{manifestName, `{"version":1,"document":"p.md","assets":[],"discussions":true}`, 0600},
+		member{"files/p.md", source, 0600},
+		member{"files/p.md.doct.json", string(raw), 0600},
+	)))
+	if err := Unpack("raw.doct", "incoming"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile("incoming/p.md.doct.json")
+	if err != nil || bytes.Contains(data, []byte("private-")) {
+		t.Fatalf("unpacking exposed recovery data: %v", err)
+	}
+}
+
+func TestSharingEvidenceCountsTowardPayloadLimit(t *testing.T) {
+	doc := document.Snapshot{Markdown: []byte("x")}
+	a, err := anchor.Select(doc.Markdown, doc.Revision(), "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := review.NewFile()
+	thread, err := file.Add(a, "Sam", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := review.Access{}
+	c := file.Controls(thread, local)[0]
+	if _, err := file.Manage("unhighlight", c.ID, c.Guard, "", "", local); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The input fits, but stripping the mark undo adds another transition.
+	files := []entry{
+		{name: "p.md", data: doc.Markdown, size: 1},
+		{name: "p.md.doct.json", data: data, size: int64(len(data))},
+		{name: "asset", size: maxPayload - int64(len(data)) - 1},
+	}
+	if err := validate(files, true); err == nil || !strings.Contains(err.Error(), "payload limit") {
+		t.Fatalf("accepted oversized sharing copy: %v", err)
 	}
 }
 

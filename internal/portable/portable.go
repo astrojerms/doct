@@ -4,6 +4,7 @@ package portable
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -200,11 +201,35 @@ func (e *entry) read(limit int64) error {
 	return nil
 }
 
+// Strip on both pack and unpack: an incoming ZIP may have been made from a
+// raw, recovery-bearing sidecar. V1 has no private history; keep its bytes.
+func (e *entry) shareReview() error {
+	if err := e.read(review.MaxSharedBytes); err != nil {
+		return err
+	}
+	file, err := review.DecodeShared(e.data)
+	if err != nil || file.Version == 1 {
+		return err
+	}
+	out := bytes.NewBuffer(e.data[:0])
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(file.SharingCopy()); err != nil {
+		return err
+	}
+	// Recording the redactions can grow both the byte and record counts.
+	e.data, e.size = out.Bytes(), int64(out.Len())
+	_, err = review.DecodeShared(e.data)
+	return err
+}
+
+var errPayloadLimit = errors.New("package exceeds 128 MiB payload limit")
+
 func validate(entries []entry, discussions bool) error {
 	var total int64
 	for _, e := range entries {
 		if e.size < 0 || e.size > maxPayload-total {
-			return errors.New("package exceeds 128 MiB payload limit")
+			return errPayloadLimit
 		}
 		total += e.size
 	}
@@ -215,11 +240,13 @@ func validate(entries []entry, discussions bool) error {
 		return fmt.Errorf("%q is not valid UTF-8", entries[0].name)
 	}
 	if discussions {
-		if err := entries[1].read(review.MaxSharedBytes); err != nil {
-			return err
+		storage := &entries[1]
+		originalSize := storage.size
+		if err := storage.shareReview(); err != nil {
+			return fmt.Errorf("invalid review %q: %w", storage.name, err)
 		}
-		if _, err := review.DecodeShared(entries[1].data); err != nil {
-			return fmt.Errorf("invalid review %q: %w", entries[1].name, err)
+		if total-originalSize+storage.size > maxPayload {
+			return errPayloadLimit
 		}
 	}
 	return nil

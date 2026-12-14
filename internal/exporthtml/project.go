@@ -23,7 +23,7 @@ type boundary struct {
 func boundaries(source string, threads []session.Thread) (cuts []boundary, split map[int]bool) {
 	for i := range threads {
 		loc := threads[i].Location
-		if loc.State == "attached" {
+		if loc.State == "attached" && !threads[i].Unhighlighted {
 			cuts = append(cuts, boundary{*loc.Start, *loc.End, i + 1}, boundary{*loc.End, *loc.End, i + 1})
 		}
 	}

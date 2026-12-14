@@ -110,7 +110,8 @@ func (previous cursor) compare(v session.View) (Delta, cursor, error) {
 		current.Sections[i] = fingerprint(p.ID, []byte(v.Markdown[p.Start:p.End]))
 	}
 	for i := range v.Threads {
-		// Include computed location and all persisted metadata and discussion.
+		// Fingerprint the same visible thread we send, including placement
+		// and available actions. Losing undo on purge is itself a change.
 		data, err := json.Marshal(&v.Threads[i])
 		if err != nil {
 			return Delta{}, cursor{}, err

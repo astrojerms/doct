@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/document"
@@ -78,6 +79,116 @@ func TestProject(t *testing.T) {
 				t.Fatalf("projected %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestExportCurrentDiscussionOnly(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const path = "plan.md"
+	const body = `</p><script>currentEdit()</script>`
+	doc := document.Snapshot{Markdown: []byte("one two three")}
+	if err := os.WriteFile(path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	file := review.NewFile()
+	add := func(quote, author, message string) *review.Thread {
+		t.Helper()
+		a, err := anchor.Select(doc.Markdown, doc.Revision(), quote, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		thread, err := file.Add(a, author, message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return thread
+	}
+	thread := add("one two", "Original author", "private-previous")
+	file.Stamp(thread, review.Access{Role: "commenter", Name: thread.Author, Key: []byte("private-key")})
+	for _, reply := range []string{"private-withdrawn", "private-purged", "still visible"} {
+		if err := thread.Reply("Sam", reply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	editor := review.Access{Role: "editor", Name: "Moderator"}
+	change := func(op string, index int, body string, access review.Access) {
+		t.Helper()
+		c := file.Controls(thread, access)[index]
+		if _, err := file.Manage(op, c.ID, c.Guard, "", body, access); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change("edit", 1, body, editor)
+	change("delete", 2, "", editor)
+	change("delete", 3, "", editor)
+	change("purge", 3, "", review.Access{})
+	change("unhighlight", 0, "", editor)
+	edited := thread.Messages[0].EditedAt
+	controls := file.Controls(thread, editor)
+	add("two three", "Another author", "overlap")
+	thread = add("one", "private-author", "private-discussion")
+	thread.OriginalQuote = "private-quote"
+	change("delete-thread", 0, "", editor)
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".doct.json", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Export(path, "copy.html", true); err != nil {
+		t.Fatal(err)
+	}
+	page, err := os.ReadFile("copy.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	forbidden := []string{"private-", "<script>currentEdit", file.DocumentID, thread.ID}
+	for _, h := range file.History {
+		if h.Owner != "" {
+			forbidden = append(forbidden, h.Owner)
+		}
+	}
+	for _, c := range controls {
+		forbidden = append(forbidden, c.Guard)
+		if c.Undo != "" {
+			forbidden = append(forbidden, c.Undo)
+		}
+	}
+	for _, value := range forbidden {
+		if value != "" && bytes.Contains(page, []byte(value)) {
+			t.Error("export leaked private data, a control or executable markup")
+		}
+	}
+	var cards []*html.Node
+	var marks []string
+	for n := range parse(t, page).Descendants() {
+		if n.Type != html.ElementNode {
+			continue
+		}
+		switch n.Data {
+		case "section":
+			cards = append(cards, n)
+		case "mark":
+			marks = append(marks, text(n))
+		}
+	}
+	if len(cards) != 2 || !slices.Equal(marks, []string{"two three"}) {
+		t.Fatalf("exported %d discussions with highlights %q", len(cards), marks)
+	}
+	visible := text(cards[0])
+	for _, want := range []string{"one two", "attached", "Highlight removed", "Original author", "Edited by Moderator", body, "still visible"} {
+		if !strings.Contains(visible, want) {
+			t.Errorf("missing %q from discussion", want)
+		}
+	}
+	if strings.Count(visible, "Message deleted") != 2 || !bytes.Contains(page, []byte(`datetime="`+edited.Format(time.RFC3339Nano)+`"`)) {
+		t.Error("missing deletion slots or exact edit time")
+	}
+	for _, a := range cards[0].Attr {
+		if a.Key == "data-start" || a.Key == "data-end" {
+			t.Error("unmarked discussion could still activate a neighboring highlight")
+		}
 	}
 }
 

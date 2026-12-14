@@ -28,11 +28,21 @@ function renderDocument(markdown, html) {
   // The server emits a safe, inert Markdown fragment. Discussion fields are
   // never HTML and are assigned with textContent throughout.
   article.innerHTML = html || '';
-  runs = Array.from(article.querySelectorAll('span[data-start]'), span => {
+  runs = [];
+  for (const span of article.querySelectorAll('span[data-start]')) {
+    // HTML parsers can split a long run into adjacent text nodes. Join them
+    // before measuring bytes or testing grapheme boundaries in either direction.
+    span.normalize();
     const node = span.firstChild;
+    if (node?.nodeType !== Node.TEXT_NODE || node.nextSibling) continue;
+    const text = node.data;
     const start = Number(span.dataset.start);
-    return {node, start, end: start + encoder.encode(node.data).length};
-  });
+    runs.push({span, node, text, start, end: start + encoder.encode(text).length});
+  }
+}
+
+function intact({span, node, text}) {
+  return article.contains(span) && span.firstChild === node && !node.nextSibling && node.data === text;
 }
 
 function boundary(text, offset) {
@@ -40,14 +50,15 @@ function boundary(text, offset) {
 }
 
 function byteOffset(node, offset) {
-  // selectNodeContents on a mapped span addresses its single text child.
-  if (node.nodeType === Node.ELEMENT_NODE && node.matches('span[data-start]')) {
-    node = node.firstChild;
-    if (offset === 1) offset = node.length;
-  }
-  if (node.nodeType !== Node.TEXT_NODE || !article.contains(node) ||
-      !node.parentElement.matches('span[data-start]') || !boundary(node.data, offset)) return;
-  return Number(node.parentElement.dataset.start) + encoder.encode(node.data.slice(0, offset)).length;
+  const span = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+  const start = Number(span?.dataset?.start);
+  if (!Number.isInteger(start)) return;
+  const run = runs[runAfter(start)];
+  if (run?.start !== start || run.span !== span || !intact(run)) return;
+  // Element offsets count children, not UTF-16 units.
+  if (node === span) return offset === 0 ? run.start : run.end;
+  if (!boundary(run.text, offset)) return;
+  return run.start + encoder.encode(run.text.slice(0, offset)).length;
 }
 
 function selection(range) {
@@ -77,6 +88,7 @@ function project({start, end}) {
   let i = runAfter(end - 1);
   if (!runs[i] || runs[i].start >= end) i--;
   const last = runs[i];
+  if (!intact(first) || (last !== first && !intact(last))) return;
   const from = start <= first.start ? 0 : decoder.decode(source.subarray(first.start, start)).length;
   const to = end >= last.end ? last.node.length : decoder.decode(source.subarray(last.start, end)).length;
   if (!boundary(first.node.data, from) || !boundary(last.node.data, to)) return;

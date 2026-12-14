@@ -347,6 +347,44 @@ test('annotate repeated text in inert existing HTML without guessing at entity b
   expect(readFileSync(file, 'utf8')).toBe(source);
 });
 
+test('review and navigate HTML after a skipped button containing an SVG title', async ({ page, context, session }, info) => {
+  const { file, start, cli, run } = session;
+  const html = '<button>Déjà Approved<script>window.didRun=true</script><svg onload="window.didRun=true"><title/></svg></button>' +
+    '<h1>Budget</h1><p>Approved</p>';
+  writeFileSync(file, html);
+  const doc = page.locator('#document');
+  const heading = doc.getByRole('heading', { level: 1, name: 'Budget' });
+  async function expectReading() {
+    await expect(heading).toBeVisible();
+    await expect(doc.locator('p')).toHaveText('Approved');
+    await expect(doc.locator('p')).toBeVisible();
+    await expect(doc).not.toContainText('Déjà');
+    await expect(doc.locator('button, svg, script, [onload]')).toHaveCount(0);
+    expect(await page.evaluate(() => window.didRun)).toBeUndefined();
+  }
+
+  await page.goto(await start());
+  await expectReading();
+  expect(await page.evaluate(() => window.find('Approved') && getSelection().toString())).toBe('Approved');
+  await button(page, 'Highlight').click();
+  await expect(page.locator('#cards [data-thread-id]')).toHaveCount(1);
+  const offset = Buffer.byteLength(html.slice(0, html.lastIndexOf('Approved')));
+  expect(cli('threads', file).threads).toMatchObject([{
+    original_quote: 'Approved', location: { state: 'attached', start: offset, end: offset + Buffer.byteLength('Approved') },
+  }]);
+
+  const reviewed = info.outputPath('reviewed.html');
+  run('export', file, '--html', '-o', reviewed, '--with-discussions');
+  await context.setOffline(true);
+  await page.goto(pathToFileURL(reviewed).href);
+  await expectReading();
+  await expect(doc.locator('p mark')).toHaveText('Approved');
+  const outline = page.getByLabel('Jump to heading');
+  await expect(outline.locator('option')).toHaveText(['Contents', 'Budget']);
+  await outline.selectOption({ label: 'Budget' });
+  await expect(heading).toBeFocused();
+});
+
 test('export no review by default and navigate an explicitly included review offline', async ({ page, context, session }, info) => {
   const { file, run, cli } = session;
   const deleted = 'Retired access plan';

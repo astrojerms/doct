@@ -24,6 +24,10 @@ func TestServeRejectsBadArguments(t *testing.T) {
 		{"serve", "a.md", "--addr"}, {"serve", "a.md", "--addr="},
 		{"serve", "a.md", "--addr", ""}, {"serve", "a.md", "--json"},
 		{"serve", "a.md", "--addr", "127.0.0.1:0", "--addr", "127.0.0.1:0"},
+		{"serve", "a.md", "--access", "--cert", "cert.pem"},
+		{"serve", "a.md", "--access=users", "--access", "others"},
+		{"serve", "a.md", "--access=users", "--cert=cert", "--key="},
+		{"serve", "a.md", "--cert", "\xff"}, {"serve", "a.md", "--token", "secret"},
 	} {
 		var out bytes.Buffer
 		if err := run(args, &out); err == nil || !strings.Contains(err.Error(), "usage: doct serve") || out.Len() != 0 {
@@ -56,7 +60,7 @@ func TestSessionCommands(t *testing.T) {
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- server.Serve(ctx, path, "127.0.0.1:0", func(base string) { ready <- base })
+		done <- server.Serve(ctx, path, server.Config{Addr: "127.0.0.1:0"}, func(base string) { ready <- base })
 	}()
 	var target string
 	select {

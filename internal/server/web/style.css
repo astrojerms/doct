@@ -77,6 +77,35 @@ button.primary:hover:not(:disabled) { background: #094937; }
 #connection.live::before { background: #258264; box-shadow: 0 0 0 4px var(--tint); }
 .identity { color: var(--muted); gap: 9px; }
 #author { width: 10em; color: var(--ink); padding-block: 6px; }
+#account { display: flex; align-items: center; gap: 10px; min-width: 0; flex-shrink: 0; }
+#name { max-width: 20vw; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#role { font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 20px; color: var(--green); background: var(--tint); text-transform: capitalize; }
+#role:empty { display: none; }
+#logout { border-color: var(--rule); white-space: nowrap; }
+#permissions {
+  background: var(--tint);
+  color: #245841;
+  font-size: 14px;
+  padding: 10px max(var(--gap), calc((100% - 1320px) / 2 + var(--gap)));
+}
+#login {
+  max-width: min(410px, calc(100% - 2 * var(--gap)));
+  margin: clamp(30px, 12vh, 120px) auto;
+  padding: clamp(24px, 5vw, 38px);
+  background: #fffffd;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  box-shadow: 0 8px 28px #27362d0a;
+}
+#login svg { color: var(--green); }
+#login h1 { font: bold 32px/1.2 var(--prose); letter-spacing: -.025em; margin: 14px 0 8px; }
+#login p { color: var(--muted); }
+#login #session-note:not(:empty) { color: var(--green); margin-bottom: 10px; }
+#login label { display: block; margin: 24px 0 6px; font-weight: 600; font-size: 14px; }
+#login button, #token { width: 100%; padding-block: 10px; }
+#token { font-size: 16px; border-color: #a7b7ae; }
+#login button { margin-top: 16px; }
+#login #login-error:not(:empty) { color: #963b18; font-size: 14px; margin-top: 14px; }
 nav { display: none; }
 main {
   display: grid;
@@ -220,6 +249,9 @@ textarea { display: block; width: 100%; resize: vertical; min-height: 80px; marg
   #filename { padding-left: 14px; }
   #connection { font-size: 12px; }
   .identity { grid-column: 1 / 3; width: fit-content; max-width: 100%; }
+  #account { grid-column: 1 / 3; }
+  #logout { padding: 5px 8px; font-size: 13px; }
+  #permissions { font-size: 13px; }
   #author { font-size: 16px; width: min(27vw, 150px); min-width: 0; padding: 4px 7px; }
   nav { display: flex; grid-column: 3; justify-self: end; gap: 2px; }
   nav button { font-size: 13px; padding-inline: 6px; }
@@ -238,6 +270,11 @@ textarea { display: block; width: 100%; resize: vertical; min-height: 80px; marg
   #filename { padding-left: 8px; }
   #author { width: 20vw; }
   .identity { font-size: 13px; gap: 5px; }
+  :root:has(#account:not([hidden])) { --header: 132px; }
+  #account { grid-column: 1 / -1; gap: 7px; }
+  #name { max-width: none; }
+  #logout { margin-left: auto; }
+  #account:not([hidden]) + nav { grid-column: 1 / -1; justify-self: stretch; justify-content: space-around; }
   nav button { padding-inline: 3px; }
   #tools, #notice { width: max-content; }
   #tools button { padding-inline: 8px; }

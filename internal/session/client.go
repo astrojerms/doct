@@ -8,16 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
 )
-
-// A redirect could replay a mutation or disclose discussion data to another host.
-var client = &http.Client{
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
 
 const requestTimeout = 15 * time.Second
 
@@ -26,15 +20,6 @@ const requestTimeout = 15 * time.Second
 func Remote(target string) bool {
 	scheme, _, ok := strings.Cut(target, "://")
 	return ok && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https"))
-}
-
-func sessionURL(target string) (string, error) {
-	u, err := url.Parse(target)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.EscapedPath() != "" && u.EscapedPath() != "/" ||
-		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("expected a session root URL such as http://127.0.0.1:7331")
-	}
-	return u.Scheme + "://" + u.Host, nil
 }
 
 // Read returns the Markdown and current placement of every review thread.
@@ -51,12 +36,15 @@ func ReadThreads(ctx context.Context, target string, filter ThreadFilter) (View,
 	if !Remote(target) {
 		return localView(target, filter)
 	}
-	base, err := sessionURL(target)
+	s, err := remoteFor(target)
 	if err != nil {
 		return View{}, err
 	}
 	var view View
-	if err := requestJSON(ctx, base+"/api/document", nil, &view); err != nil {
+	if err := s.requestJSON(ctx, "/api/document", nil, &view); err != nil {
+		return View{}, err
+	}
+	if err := s.checkActor(view.Actor); err != nil {
 		return View{}, err
 	}
 	if view.Revision == "" || view.Threads == nil {
@@ -84,25 +72,41 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 	if !Remote(target) {
 		return LocalApply(target, a)
 	}
-	base, err := sessionURL(target)
+	s, err := remoteFor(target)
 	if err != nil {
 		return Result{}, err
 	}
-	if a.Revision == "" {
-		// Skip decoding rendered HTML and discussions just to obtain a guard.
+	if s.token != "" {
+		a.Author = "" // Only the server can attribute an authenticated action.
+	}
+	if a.Revision == "" || s.token != "" && a.Instance == "" {
+		// Skip decoding rendered HTML and discussions just to obtain guards.
 		var guard struct {
 			Revision string `json:"revision"`
+			Instance string `json:"instance"`
+			Actor    *Actor `json:"actor"`
 		}
-		if err := requestJSON(ctx, base+"/api/document", nil, &guard); err != nil {
+		if err := s.requestJSON(ctx, "/api/document", nil, &guard); err != nil {
+			return Result{}, err
+		}
+		if err := s.checkActor(guard.Actor); err != nil {
 			return Result{}, err
 		}
 		if guard.Revision == "" {
 			return Result{}, errors.New("missing session revision")
 		}
-		a.Revision = guard.Revision
+		if a.Revision == "" {
+			a.Revision = guard.Revision
+		}
+		if s.token != "" && a.Instance == "" {
+			if guard.Instance == "" {
+				return Result{}, errors.New("missing session instance")
+			}
+			a.Instance = guard.Instance
+		}
 	}
 	var result Result
-	if err := requestJSON(ctx, base+"/api/threads", &a, &result); err != nil {
+	if err := s.requestJSON(ctx, "/api/threads", &a, &result); err != nil {
 		return Result{}, err
 	}
 	if result.Revision == "" || result.DocumentID == "" || (result.Thread == nil) != (a.Op == "init") {
@@ -124,7 +128,7 @@ func checkLocation(t *Thread) error {
 	return nil
 }
 
-func requestJSON(ctx context.Context, endpoint string, action *Action, out any) error {
+func (s remoteSession) requestJSON(ctx context.Context, path string, action *Action, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	method := http.MethodGet
@@ -136,21 +140,13 @@ func requestJSON(ctx context.Context, endpoint string, action *Action, out any) 
 		}
 		method, body = http.MethodPost, bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "application/json")
-	if action != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := client.Do(req)
+	resp, err := s.send(ctx, method, path, "application/json", body)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return responseError(resp)
+		return s.responseError(resp)
 	}
 	dec := json.NewDecoder(resp.Body)
 	if err := dec.Decode(out); err != nil {
@@ -162,12 +158,21 @@ func requestJSON(ctx context.Context, endpoint string, action *Action, out any) 
 	return nil
 }
 
-func responseError(resp *http.Response) error {
+func (s remoteSession) responseError(resp *http.Response) error {
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		return fmt.Errorf("%w: session redirects are not allowed", ErrAccess)
+	case resp.StatusCode == http.StatusUnauthorized:
+		return fmt.Errorf("%w: authentication required; check DOCT_ORIGIN and DOCT_TOKEN", ErrAccess)
+	case resp.StatusCode == http.StatusForbidden && s.token != "":
+		return fmt.Errorf("%w: forbidden for this role", ErrAccess)
+	}
 	var problem struct {
 		Error string `json:"error"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&problem); err != nil || problem.Error == "" {
-		problem.Error = resp.Status
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&problem); err != nil ||
+		problem.Error == "" || s.token != "" && strings.Contains(problem.Error, s.token) {
+		problem.Error = fmt.Sprintf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 	}
 	if resp.StatusCode == http.StatusConflict {
 		if problem.Error == ErrStale.Error() {

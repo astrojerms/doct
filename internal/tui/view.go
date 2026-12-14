@@ -68,7 +68,9 @@ func (m *model) wrapDiscussion() {
 	add := func(s string) { m.discussion = wrap(m.discussion, s, m.threadWidth) }
 	if t == nil {
 		add("No threads yet")
-		add("Select with v, then c or H.")
+		if !m.readOnly() {
+			add("Select with v, then c or H.")
+		}
 	} else {
 		add(t.Status + " · " + t.Location.State)
 		if t.Location.State == "attached" && m.highlights.targets[m.active].row < 0 {
@@ -103,7 +105,13 @@ func (m *model) banner() string {
 	case m.syncing && m.task == "":
 		state = "refreshing"
 	}
-	return title + line("doct · "+state+" · "+mode+" · "+Safe(m.view.Path)+" · as "+Safe(m.author), m.width) + reset
+	label := "doct · " + state + " · " + mode
+	if actor := m.view.Actor; actor != nil {
+		label += " · as " + Safe(actor.Name) + " (" + actor.Role + ") · " + Safe(m.view.Path)
+	} else if !m.remote || m.view.Revision != "" {
+		label += " · " + Safe(m.view.Path) + " · as " + Safe(m.author)
+	}
+	return title + line(label, m.width) + reset
 }
 
 func (m *model) footer() (string, string) {
@@ -112,8 +120,19 @@ func (m *model) footer() (string, string) {
 	}
 	status := m.notice
 	hint := "? help · q quit · v select · [ ] threads · r reply · x status · Tab focus"
+	if m.readOnly() {
+		hint = "Read-only · ? help · q quit · [ ] threads · Tab focus"
+	} else if !m.canResolve() {
+		hint = "? help · q quit · v select · [ ] threads · r reply · Tab focus"
+	}
 	if m.threads {
-		hint = "? help · Tab document · j/k scroll · [ ] switch · r reply · x resolve/reopen"
+		hint = "? help · Tab document · j/k scroll · [ ] switch"
+		if !m.readOnly() {
+			hint += " · r reply"
+		}
+		if m.canResolve() {
+			hint += " · x resolve/reopen"
+		}
 	}
 	if m.mark != nil {
 		hint = "Selection · c comment · H highlight · Esc cancel"
@@ -178,27 +197,37 @@ func suffix(s string, width int) string {
 
 func (m *model) helpLines() []string {
 	var lines []string
-	for _, text := range []string{
-		"h j k l / arrows    move left, down, up, right",
-		"g G / 0 $           top, bottom / start, end of row",
-		"t                   toggle raw and rendered Markdown",
-		"v then move         select through the cursor (either direction)",
-		"c / H               comment / highlight selection",
-		"[ ]                 previous / next thread and passage",
-		"Tab                 switch panes; j/k or g/G scroll the discussion",
-		"r / x               reply / resolve or reopen thread",
-		"Enter / Backspace   send / delete last character",
-		"While composing     ↑/↓ or Home/End scroll discussion; Tab switches panes",
-		"Esc                 cancel; keep stale or unconfirmed text for next c or r",
-		"e                   open local $EDITOR at passage",
-		"? / q / Ctrl+C      help / quit / quit from any mode",
-	} {
-		lines = wrap(lines, text, m.width)
+	add := func(text string) { lines = wrap(lines, text, m.width) }
+	add("h j k l / arrows    move left, down, up, right")
+	add("g G / 0 $           top, bottom / start, end of row")
+	add("t                   toggle raw and rendered Markdown")
+	if !m.readOnly() {
+		add("v then move         select through the cursor (either direction)")
+		add("c / H               comment / highlight selection")
 	}
+	add("[ ]                 previous / next thread and passage")
+	add("Tab                 switch panes; j/k or g/G scroll the discussion")
+	if !m.readOnly() {
+		if m.canResolve() {
+			add("r / x               reply / resolve or reopen thread")
+		} else {
+			add("r                   reply to an open thread")
+		}
+		add("Enter / Backspace   send / delete last character")
+		add("While composing     ↑/↓ or Home/End scroll discussion; Tab switches panes")
+		add("Esc                 cancel; keep stale or unconfirmed text for next c or r")
+	}
+	if !m.remote {
+		add("e                   open local $EDITOR at passage")
+	}
+	add("? / q / Ctrl+C      help / quit / quit from any mode")
 	return lines
 }
 
 func (m *model) View() string {
+	if m.fatal != nil {
+		return "" // Do not render cached session content after access loss.
+	}
 	lines := make([]string, 0, m.height)
 	lines = append(lines, m.banner())
 	if m.help {

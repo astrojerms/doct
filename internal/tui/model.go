@@ -188,6 +188,11 @@ func (m *model) quit() tea.Cmd {
 	return tea.Quit
 }
 
+func (m *model) fail(err error) tea.Cmd {
+	m.fatal = err
+	return m.quit()
+}
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.ctx.Err() != nil {
 		return m, nil
@@ -215,6 +220,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.refresh()
 		}
 	case snapshotMsg:
+		// Even an otherwise obsolete read can report a revoked credential.
+		if errors.Is(msg.err, session.ErrAccess) {
+			return m, m.fail(msg.err)
+		}
+		if msg.err == nil && m.view.Revision != "" && !reflect.DeepEqual(m.view.Actor, msg.view.Actor) {
+			return m, m.fail(errors.New("session identity or role changed; reconnect to continue"))
+		}
 		obsolete := m.obsolete
 		m.loading, m.obsolete = false, false
 		if !m.streaming || m.task != "" {
@@ -232,6 +244,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.refresh()
 		}
 	case appliedMsg:
+		if errors.Is(msg.err, session.ErrAccess) {
+			return m, m.fail(msg.err)
+		}
 		if msg.err != nil {
 			if errors.Is(msg.err, session.ErrStale) {
 				m.invalidate()
@@ -251,9 +266,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) retry(err error) tea.Cmd {
-	if m.view.Revision == "" {
-		m.fatal = err
-		return m.quit()
+	if m.view.Revision == "" || errors.Is(err, session.ErrAccess) {
+		return m.fail(err)
 	}
 	m.refreshErr, m.syncing = err, true
 	retry := retryMsg{watch: !m.streaming}
@@ -307,6 +321,10 @@ func (m *model) invalidate() {
 func (m *model) install(v session.View) {
 	v.HTML = "" // Layout works from the authoritative Markdown in both modes.
 	old := m.view
+	if old.Actor == nil && v.Actor != nil {
+		m.author = "" // Authenticated actions never carry a local display name.
+		m.helpTop = 0 // The available commands depend on the authenticated role.
+	}
 	if m.savedOp == "" && reflect.DeepEqual(old, v) {
 		return // An idle heartbeat need not rebuild projections or discussion rows.
 	}

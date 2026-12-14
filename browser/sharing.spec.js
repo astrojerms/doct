@@ -1,0 +1,477 @@
+const { test: base, expect } = require('@playwright/test');
+const { execFileSync, spawn } = require('node:child_process');
+const { createHash, randomBytes, X509Certificate } = require('node:crypto');
+const { once } = require('node:events');
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { createInterface } = require('node:readline');
+const { pathToFileURL } = require('node:url');
+
+const test = base.extend({
+  tools: [async ({}, use) => {
+    const dir = mkdtempSync(join(tmpdir(), 'doct-sharing-'));
+    const binary = join(dir, 'doct');
+    const cert = join(dir, 'cert.pem');
+    const key = join(dir, 'key.pem');
+    try {
+      execFileSync('go', ['build', '-o', binary, './cmd/doct'], { cwd: join(__dirname, '..') });
+      execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+        '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+        '-keyout', key, '-out', cert]);
+      await use({ dir, binary, cert, key });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, { scope: 'worker' }],
+
+  // Trust only this worker's ephemeral public key, not arbitrary invalid certificates.
+  launchOptions: [async ({ tools }, use) => {
+    const { publicKey } = new X509Certificate(readFileSync(tools.cert));
+    const pin = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('base64');
+    await use({ args: [`--ignore-certificate-errors-spki-list=${pin}`] });
+  }, { scope: 'worker' }],
+
+  session: async ({ tools }, use, info) => {
+    const file = info.outputPath('plan.html');
+    const run = (...args) => execFileSync(tools.binary, args, { timeout: 10000 });
+    const cli = (...args) => JSON.parse(run(...args, '--json'));
+    let server;
+    async function start(users) {
+      const args = ['serve', file, '--addr', '127.0.0.1:0'];
+      if (users) {
+        const access = join(tools.dir, 'access.json');
+        writeFileSync(access, JSON.stringify({ users }), { mode: 0o600 });
+        args.push('--access', access, '--cert', tools.cert, '--key', tools.key);
+      }
+      server = spawn(tools.binary, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+      const timer = setTimeout(() => server.kill('SIGKILL'), 10000);
+      try {
+        for await (const url of createInterface({ input: server.stdout })) {
+          expect(url).toMatch(users ? /^https:\/\/127\.0\.0\.1:\d+$/ : /^http:\/\/127\.0\.0\.1:\d+$/);
+          return url;
+        }
+        throw new Error('doct serve exited without printing a URL');
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    try {
+      await use({ file, cli, run, start });
+    } finally {
+      if (server && server.exitCode === null && server.signalCode === null) {
+        const exited = once(server, 'exit');
+        const timer = setTimeout(() => server.kill('SIGKILL'), 5000);
+        try {
+          server.kill('SIGINT');
+          const [code, signal] = await exited;
+          expect(code, `doct serve stopped by ${signal}`).toBe(0);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    }
+  },
+});
+
+const button = (root, name) => root.getByRole('button', { name, exact: true });
+const user = (name, role) => ({ name, role, token: randomBytes(32).toString('hex') });
+const tokenField = page => page.getByLabel('Access token');
+
+async function signIn(page, actor) {
+  await tokenField(page).fill(actor.token);
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#account')).toContainText(actor.name);
+  await expect(page.locator('#account')).toContainText(actor.role);
+  await expect(page.locator('#author')).toBeHidden();
+  await expect(page.locator('#connection')).toHaveText('Live');
+}
+
+async function expectSignedOut(page) {
+  await expect(tokenField(page)).toBeVisible({ timeout: 10000 });
+  await expect(tokenField(page)).toHaveValue('');
+  await expect(page).toHaveTitle('doct');
+  await expect(button(page, 'Sign out')).toBeHidden();
+  for (const selector of ['#name', '#role', '#permissions', '#filename', '#document', '#cards', '#composer blockquote']) {
+    await expect(page.locator(selector)).toHaveText('');
+  }
+  await expect(page.locator('#message')).toHaveValue('');
+}
+
+test('reject bad credentials, restrict a reader and allow a new editor to resolve', async ({ page, context, session }) => {
+  const { file, start, cli } = session;
+  writeFileSync(file, '<p>Private <strong>proposal</strong>.</p>');
+  const { thread } = cli('comment', file, '--quote', 'proposal', '--body', 'Private feedback');
+  const reader = user('Nia', 'reader');
+  const editor = user('Morgan', 'editor');
+  const url = await start([reader, editor]);
+  const urls = [];
+  page.on('request', request => urls.push(request.url()));
+  await page.goto(url);
+  await expect(tokenField(page)).toHaveAttribute('type', 'password');
+  await tokenField(page).fill(randomBytes(32).toString('hex'));
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#login-error')).toContainText(/token/i);
+  await expect(page.locator('body')).not.toContainText('Private');
+
+  await signIn(page, reader);
+  await expect(page.locator('#permissions')).toBeVisible();
+  await expect(page.locator('#cards')).toContainText('Private feedback');
+  await page.locator('#document strong').dblclick();
+  expect(await page.evaluate(() => getSelection().toString())).toBe('proposal');
+  for (const action of ['Comment', 'Highlight', 'Reply', 'Resolve', 'Reattach']) {
+    await expect(button(page, action)).toBeHidden();
+  }
+  const cookies = await context.cookies(url);
+  expect(cookies).toMatchObject([{ secure: true, httpOnly: true, sameSite: 'Strict', domain: '127.0.0.1' }]);
+  const storage = await page.evaluate(() => JSON.stringify([location.href, localStorage, sessionStorage]));
+  expect(JSON.stringify([urls, cookies, storage]).includes(reader.token)).toBe(false);
+
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  await signIn(page, editor);
+  await button(page, 'Resolve').click();
+  await expect(button(page, 'Reopen')).toBeVisible();
+  expect(cli('thread', file, thread.id).thread.status).toBe('resolved');
+});
+
+test('revoke a login whose cookie arrived without the actor response', async ({ page, context, session }) => {
+  const { file, start } = session;
+  writeFileSync(file, '<p>Private proposal</p>');
+  const reader = user('Nia', 'reader');
+  const url = await start([reader]);
+  await page.goto(url);
+  await tokenField(page).fill(reader.token);
+  // Let Chromium handle the real HTTPS response and Set-Cookie, then
+  // interrupt delivery of the actor body to the app.
+  await page.evaluate(() => {
+    const fetch = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await fetch(...args);
+      if (args[0] === '/api/logout') {
+        window.fetch = fetch;
+        throw new TypeError('Interrupted');
+      }
+      if (args[0] !== '/api/login' || !response.ok) return response;
+      return new Response(new ReadableStream({
+        start(controller) {
+          window.interruptLogin = () => controller.error(new TypeError('Interrupted'));
+        },
+      }));
+    };
+  });
+  await button(page, 'Sign in').click();
+  await page.waitForFunction(() => !!window.interruptLogin);
+  const cookies = await context.cookies(url);
+  expect(cookies).toHaveLength(1);
+  const documentStatus = () => page.evaluate(async () => (await fetch('/api/document')).status);
+  expect(await documentStatus()).toBe(200);
+  await expect(tokenField(page)).toHaveValue('');
+  await expect(button(page, 'Sign out')).toBeVisible();
+  await page.evaluate(() => window.interruptLogin());
+  await expect(page.locator('#login-error')).toContainText(/sign out/i);
+  await expect(button(page, 'Sign out')).toBeVisible();
+  await expect(tokenField(page)).toHaveValue('');
+  await expect(page.locator('#name')).toBeEmpty();
+  await expect(page.locator('#role')).toBeEmpty();
+  await expect(page.locator('main')).toBeHidden();
+
+  await tokenField(page).fill(randomBytes(32).toString('hex'));
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#login-error')).toContainText(/token.*sign out/i);
+
+  // Lose a logout request, then lose the response after revocation. The
+  // final retry has no cookie and must accept an already-ended session.
+  await page.route('**/api/logout', route => route.abort(), { times: 1 });
+  await button(page, 'Sign out').click();
+  await expect(page.locator('#login-error')).toContainText(/clear cookies/i);
+  expect(await documentStatus()).toBe(200);
+  await button(page, 'Retry sign out').click();
+  await expect.poll(async () => (await context.cookies(url)).length).toBe(0);
+  await expect(button(page, 'Retry sign out')).toBeVisible();
+  await button(page, 'Retry sign out').click();
+  await expectSignedOut(page);
+  await context.addCookies(cookies);
+  await page.reload();
+  await expectSignedOut(page);
+  await signIn(page, reader);
+});
+
+test('keep sign out available when the first snapshot is interrupted on reload', async ({ page, context, session }) => {
+  writeFileSync(session.file, '<p>Private proposal</p>');
+  const reader = user('Nia', 'reader');
+  const url = await session.start([reader]);
+  await page.goto(url);
+  await signIn(page, reader);
+  await page.route('**/api/document', route => route.abort());
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Retrying');
+  await expect(page.locator('#name')).toBeEmpty();
+  await expect(page.locator('#role')).toBeEmpty();
+  await expect(page.locator('main')).toBeHidden();
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  expect(await context.cookies(url)).toHaveLength(0);
+});
+
+test('sign out before the first readable snapshot and recover only with a new login', async ({ page, context, session }) => {
+  const { file, start } = session;
+  writeFileSync(file, '<p>Private proposal</p>');
+  const reader = user('Nia', 'reader');
+  const url = await start([reader]);
+  await page.goto(url);
+  await tokenField(page).fill(reader.token);
+  const review = `${file}.doct.json`;
+  writeFileSync(review, '{');
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#connection')).toHaveText('Retrying');
+  await expect(button(page, 'Sign out')).toBeVisible();
+  await expect(page.locator('#account')).toContainText(reader.name);
+  await expect(page.locator('main')).toBeHidden();
+  const cookies = await context.cookies(url);
+  expect(cookies).toHaveLength(1);
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  expect(await context.cookies(url)).toHaveLength(0);
+
+  // A copy of the issued cookie must also stop working after repair.
+  rmSync(review);
+  await context.addCookies(cookies);
+  await page.reload();
+  await expectSignedOut(page);
+  await signIn(page, reader);
+  await expect(page.locator('#document')).toHaveText('Private proposal');
+});
+
+test('revoke from a new tab while the document is missing and clear the previous view', async ({ page, context, session }) => {
+  const { file, start, cli } = session;
+  const source = '<p>Private proposal</p>';
+  writeFileSync(file, source);
+  cli('comment', file, '--quote', 'proposal', '--body', 'Private feedback');
+  const commenter = user('Sam', 'commenter');
+  const url = await start([commenter]);
+  await page.goto(url);
+  await signIn(page, commenter);
+  await button(page, 'Reply').click();
+  await page.getByRole('textbox', { name: 'Reply' }).fill('Private draft');
+  rmSync(file);
+  const other = await context.newPage();
+  await other.goto(url);
+  await expect(other.locator('#connection')).toHaveText('Retrying');
+  await button(other, 'Sign out').click();
+  await expectSignedOut(other);
+  await expectSignedOut(page);
+
+  await tokenField(page).fill(commenter.token);
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#connection')).toHaveText('Retrying');
+  writeFileSync(file, source);
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await expect(page.locator('#cards')).toContainText('Private feedback');
+  await expect(page.locator('#message')).toHaveValue('');
+});
+
+test('attribute comments to the signed-in user and erase another tab’s draft on logout', async ({ page, context, session }) => {
+  const { file, start, cli } = session;
+  writeFileSync(file, '<p>Use a <strong>queue</strong>.</p>');
+  const commenter = user('Sam', 'commenter');
+  const url = await start([commenter]);
+  await page.goto(url);
+  await signIn(page, commenter);
+  await expect(page.locator('#permissions')).toBeVisible();
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  await page.getByRole('textbox', { name: 'Comment' }).fill('Which one?');
+  await button(page, 'Post comment').click();
+  await expect(page.locator('#cards')).toContainText('Which one?');
+  await expect(button(page, 'Resolve')).toBeHidden();
+  await expect(button(page, 'Reattach')).toBeHidden();
+  const [thread] = cli('threads', file).threads;
+  expect(thread).toMatchObject({ author: 'Sam', original_quote: 'queue', messages: [{ author: 'Sam', body: 'Which one?' }] });
+
+  const other = await context.newPage();
+  await other.goto(url);
+  await expect(other.locator('#cards')).toContainText('Which one?');
+  await button(page, 'Reply').click();
+  await page.getByRole('textbox', { name: 'Reply' }).fill('Private draft');
+  cli('reply', file, thread.id, '--body', 'The shared queue.');
+  await expect(page.locator('#cards')).toContainText('The shared queue.');
+  await button(other, 'Sign out').click();
+  await expectSignedOut(other);
+  await expectSignedOut(page);
+  await page.reload();
+  await expectSignedOut(page);
+  expect(cli('thread', file, thread.id).thread.messages.map(m => m.body)).toEqual(['Which one?', 'The shared queue.']);
+});
+
+const resource = 'https://127.0.0.1:40123/unsafe';
+const source = `<!doctype html><html><head><style>@import url(${resource});</style></head><body>
+<script>window.didRun = true</script><img src="${resource}" onerror="window.didRun=true">
+<iframe src="${resource}"></iframe><a href="javascript:window.didRun=true">reference</a>
+<p>é <em>&amp;</em> go <strong onclick="window.didRun=true">go</strong>.</p>
+</body></html>`;
+const startOfSecondGo = Buffer.byteLength(source.slice(0, source.lastIndexOf('go')));
+
+async function expectInert(page) {
+  const doc = page.locator('#document');
+  await expect(doc.locator('p').filter({ hasText: 'é' })).toHaveText('é & go go.');
+  await expect(doc.locator('script, style, iframe, [src], [onclick], [onerror], [href^="javascript:" i]')).toHaveCount(0);
+  expect(await page.evaluate(() => window.didRun)).toBeUndefined();
+}
+
+test('annotate repeated text in inert existing HTML without guessing at entity boundaries', async ({ page, session }) => {
+  const { file, start, cli } = session;
+  writeFileSync(file, source);
+  const url = await start();
+  const unexpected = [];
+  page.on('request', request => {
+    if (new URL(request.url()).origin !== url) unexpected.push(request.url());
+  });
+  await page.goto(url);
+  await expect(page.locator('#document em')).toHaveText('&');
+  expect(await page.evaluate(() => window.find('&') && getSelection().toString())).toBe('&');
+  await expect(page.locator('#guidance')).toContainText(/cannot use/i);
+  await expect(button(page, 'Highlight')).toBeHidden();
+  await button(page, 'Clear selection').click();
+  const second = page.locator('#document strong');
+  await second.dblclick();
+  await button(page, 'Highlight').click();
+  await expect(page.locator('#cards [data-thread-id]')).toHaveCount(1);
+  expect(cli('threads', file).threads).toMatchObject([{
+    original_quote: 'go', location: { state: 'attached', start: startOfSecondGo, end: startOfSecondGo + 2 },
+  }]);
+  expect(await second.evaluate(el => [...CSS.highlights.get('threads')].map(range =>
+    [range.toString(), el.contains(range.startContainer)]))).toEqual([['go', true]]);
+  await expectInert(page);
+  expect(unexpected).toEqual([]);
+  expect(readFileSync(file, 'utf8')).toBe(source);
+});
+
+test('review and navigate HTML after a skipped button containing an SVG title', async ({ page, context, session }, info) => {
+  const { file, start, cli, run } = session;
+  const html = '<button>Déjà Approved<script>window.didRun=true</script><svg onload="window.didRun=true"><title/></svg></button>' +
+    '<h1>Budget</h1><p>Approved</p>';
+  writeFileSync(file, html);
+  const doc = page.locator('#document');
+  const heading = doc.getByRole('heading', { level: 1, name: 'Budget' });
+  async function expectReading() {
+    await expect(heading).toBeVisible();
+    await expect(doc.locator('p')).toHaveText('Approved');
+    await expect(doc.locator('p')).toBeVisible();
+    await expect(doc).not.toContainText('Déjà');
+    await expect(doc.locator('button, svg, script, [onload]')).toHaveCount(0);
+    expect(await page.evaluate(() => window.didRun)).toBeUndefined();
+  }
+
+  await page.goto(await start());
+  await expectReading();
+  expect(await page.evaluate(() => window.find('Approved') && getSelection().toString())).toBe('Approved');
+  await button(page, 'Highlight').click();
+  await expect(page.locator('#cards [data-thread-id]')).toHaveCount(1);
+  const offset = Buffer.byteLength(html.slice(0, html.lastIndexOf('Approved')));
+  expect(cli('threads', file).threads).toMatchObject([{
+    original_quote: 'Approved', location: { state: 'attached', start: offset, end: offset + Buffer.byteLength('Approved') },
+  }]);
+
+  const reviewed = info.outputPath('reviewed.html');
+  run('export', file, '--html', '-o', reviewed, '--with-discussions');
+  await context.setOffline(true);
+  await page.goto(pathToFileURL(reviewed).href);
+  await expectReading();
+  await expect(doc.locator('p mark')).toHaveText('Approved');
+  const outline = page.getByLabel('Jump to heading');
+  await expect(outline.locator('option')).toHaveText(['Contents', 'Budget']);
+  await outline.selectOption({ label: 'Budget' });
+  await expect(heading).toBeFocused();
+});
+
+test('export no review by default and navigate an explicitly included review offline', async ({ page, context, session }, info) => {
+  const { file, run, cli } = session;
+  const deleted = 'Retired access plan';
+  writeFileSync(file, `<p>${deleted}</p>`);
+  const old = cli('comment', file, '--quote', deleted, '--body', 'No longer relevant.');
+  // Separate the mark and the discussion by several screens on a phone.
+  writeFileSync(file, source.replace('</body>', '<p>More context.</p>'.repeat(50) + '</body>'));
+  const { thread } = cli('comment', file, '--quote', 'go', '--start', String(startOfSecondGo),
+    '--author', 'PrivateReviewer', '--body', 'Private question');
+  const reply = `Private answer </script><img src="${resource}" onerror="window.didRun=true">`;
+  cli('reply', file, thread.id, '--body', reply);
+  cli('resolve', file, thread.id);
+  const plain = info.outputPath('plain.html');
+  const reviewed = info.outputPath('reviewed.html');
+  run('export', file, '--html', '-o', plain);
+  run('export', file, '--html', '-o', reviewed, '--with-discussions');
+  const html = readFileSync(plain, 'utf8');
+  for (const privateText of [old.document_id, old.thread.id, thread.id, deleted, 'No longer relevant.',
+    'PrivateReviewer', 'Private question', 'Private answer']) {
+    expect(html).not.toContain(privateText);
+  }
+
+  await context.setOffline(true);
+  const network = [];
+  page.on('request', request => {
+    if (!request.url().startsWith('file:')) network.push(request.url());
+  });
+  await page.goto(pathToFileURL(plain).href);
+  await expectInert(page);
+  await expect(page.locator('#threads, #document mark')).toHaveCount(0);
+
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.goto(pathToFileURL(reviewed).href);
+  const mark = page.locator('#document mark[data-thread]');
+  await expect(mark).toHaveText('go');
+  await expect(page.locator('#document strong mark')).toHaveCount(1);
+  await mark.press('Enter');
+  const active = page.locator('#threads .card[aria-current=true]');
+  await expect(active).toBeInViewport();
+  await expect(mark).not.toBeInViewport();
+  await expect(active.locator('.status')).toHaveText(/resolved/i);
+  await expect(active.locator('.placement')).toHaveText(/attached/i);
+  await expect(active).toContainText('Private question');
+  await expect(active).toContainText(reply);
+  await expect(active.locator('img')).toHaveCount(0);
+  await button(active, 'Show passage').click();
+  await expect(mark).toBeInViewport();
+  await page.getByLabel('Filter threads').selectOption('detached');
+  const detached = page.locator('#threads .card:visible');
+  await expect(detached).toContainText(deleted);
+  await expect(detached.locator('.placement')).toHaveText(/detached/i);
+  await expect(button(detached, 'Show passage')).toBeHidden();
+  await expectInert(page);
+  expect(network).toEqual([]);
+});
+
+test('navigate overlapping passages offline without matching a partial grapheme', async ({ page, context, session }, info) => {
+  const file = info.outputPath('plan.md');
+  const reviewed = info.outputPath('reviewed.html');
+  const word = 'Cafe\u0301';
+  const sentence = `${word} is open`;
+  writeFileSync(file, sentence);
+  for (const [quote, body] of [['Cafe', 'Partial glyph'], [sentence, 'Whole sentence'], [word, 'Whole word']]) {
+    session.cli('comment', file, '--quote', quote, '--body', body);
+  }
+  session.run('export', file, '--html', '-o', reviewed, '--with-discussions');
+
+  await context.setOffline(true);
+  await page.goto(pathToFileURL(reviewed).href);
+  const cards = page.locator('#threads .card');
+  const partial = cards.filter({ hasText: 'Partial glyph' });
+  const active = page.locator('#threads .card[aria-current=true]');
+  const marks = page.locator('#document mark');
+  await expect(marks).toHaveText([word, ' is open']);
+  for (const body of ['Whole sentence', 'Whole word', 'Whole sentence']) {
+    await marks.first().click();
+    await expect(active).toContainText(body);
+  }
+
+  await button(cards.filter({ hasText: 'Whole word' }), 'Show passage').click();
+  await expect(marks.first()).toBeFocused();
+  await expect(page.locator('#document mark.active')).toHaveText([word]);
+  await button(cards.filter({ hasText: 'Whole sentence' }), 'Show passage').click();
+  await expect(page.locator('#document mark.active')).toHaveText([word, ' is open']);
+  await button(page, 'Previous thread').click();
+  await expect(active).toContainText('Partial glyph');
+  await expect(partial).toContainText('Source only');
+  await expect(button(partial, 'Show passage')).toBeHidden();
+  await expect(page.locator('#document mark.active')).toHaveCount(0);
+});

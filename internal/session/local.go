@@ -32,9 +32,17 @@ func (f ThreadFilter) matches(t *review.Thread) bool {
 	return (f.ID == "" || f.ID == t.ID) && (f.Status == "" || f.Status == t.Status)
 }
 
+// Actor is the identity authenticated by a shared session, never a local
+// display author or a credential.
+type Actor struct {
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
 type View struct {
 	Path       string   `json:"path"`
 	Instance   string   `json:"instance,omitempty"`
+	Actor      *Actor   `json:"actor,omitempty"`
 	Revision   string   `json:"revision"`
 	DocumentID string   `json:"document_id"`
 	Markdown   string   `json:"markdown"`

@@ -1,46 +1,54 @@
-// Package server serves one local Markdown review over loopback HTTP.
+// Package server serves one local review over loopback HTTP or authenticated HTTPS.
 package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"io"
+	"log"
 	"net"
 	"net/http"
-	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/astrojerms/doct/internal/session"
 )
 
+// Config enables HTTPS when Access, Cert and Key are all set. Addr names
+// both the local bind address and the public host. No proxy is trusted.
+type Config struct {
+	Addr, Access, Cert, Key string
+}
+
 // Serve calls ready with the session URL after binding and returns nil on
 // graceful cancellation. An empty address uses 127.0.0.1:7331.
-func Serve(ctx context.Context, path, addr string, ready func(string)) error {
-	if addr == "" {
-		addr = "127.0.0.1:7331"
-	}
-	if port, ok := strings.CutPrefix(addr, "localhost:"); ok {
-		addr = "127.0.0.1:" + port
-	}
-	// Bind the validated IP itself. Never resolve a supplied hostname, or
-	// briefly expose a wildcard listener while checking its address.
-	ap, err := netip.ParseAddrPort(addr)
-	if err != nil || !ap.Addr().IsLoopback() || ap.Addr().Zone() != "" {
-		return errors.New("expected a loopback address and port, e.g. 127.0.0.1:7331")
-	}
+func Serve(ctx context.Context, path string, config Config, ready func(string)) error {
 	if session.Remote(path) {
-		return errors.New("serve requires a local Markdown file")
+		return errors.New("serve requires a local document")
+	}
+	host, addr, auth, secure, err := config.prepare(ctx, path)
+	if err != nil {
+		return err
 	}
 	if _, err := session.LocalView(path); err != nil {
 		return err
 	}
-	ln, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(ap))
+	ln, err := net.ListenTCP("tcp", addr)
 	if err != nil {
 		return err
 	}
-	handler := newHandler(path, ln.Addr().String())
+	handler := newHandler(path, net.JoinHostPort(host, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)))
+	if auth != nil {
+		handler.access = auth
+		handler.origin = "https://" + strings.TrimSuffix(handler.host, ":443")
+	}
 	srv := &http.Server{
-		Handler:           handler,
+		Handler:   handler,
+		TLSConfig: secure,
+		// Protocol diagnostics can contain arbitrary client-supplied bytes.
+		ErrorLog:          log.New(io.Discard, "", 0),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
@@ -49,7 +57,13 @@ func Serve(ctx context.Context, path, addr string, ready func(string)) error {
 	}
 	defer srv.Close()
 	done := make(chan error, 1)
-	go func() { done <- srv.Serve(ln) }()
+	go func() {
+		if srv.TLSConfig != nil {
+			done <- srv.ServeTLS(ln, "", "")
+		} else {
+			done <- srv.Serve(ln)
+		}
+	}()
 	if ready != nil {
 		ready(handler.origin)
 	}
@@ -61,4 +75,36 @@ func Serve(ctx context.Context, path, addr string, ready func(string)) error {
 		defer cancel()
 		return srv.Shutdown(shutdown)
 	}
+}
+
+func (c Config) prepare(ctx context.Context, path string) (string, *net.TCPAddr, *access, *tls.Config, error) {
+	shared := c.Access != "" || c.Cert != "" || c.Key != ""
+	if shared && (c.Access == "" || c.Cert == "" || c.Key == "") {
+		return "", nil, nil, nil, errors.New("sharing requires --access, --cert and --key together")
+	}
+	host, addr, err := endpoint(c.Addr, shared)
+	if err != nil {
+		return "", nil, nil, nil, err
+	}
+	if !shared {
+		return host, addr, nil, nil, nil
+	}
+	auth, err := readAccess(c.Access)
+	if err != nil {
+		return "", nil, nil, nil, err
+	}
+	secure, err := c.certificate(host, path)
+	if err != nil {
+		return "", nil, nil, nil, err
+	}
+	if addr.IP == nil {
+		// Resolve only a validated, certificate-covered DNS name. Bind a
+		// concrete IP, but keep the original host in the URL and Host check.
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil || len(ips) == 0 || !validIP(ips[0]) {
+			return "", nil, nil, nil, errors.New("cannot resolve sharing host to a unicast address")
+		}
+		addr.IP = ips[0].AsSlice()
+	}
+	return host, addr, auth, secure, nil
 }

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Let reviewers navigate Markdown and discuss exact passages from a terminal, offline or in a live session. Keep the discussion current without losing drafts or posting them against stale selections.
+Let reviewers navigate Markdown and discuss exact passages from a terminal, offline or in a live session. Keep the discussion current, protect drafts from stale submissions and respect the authenticated identity and permissions of a protected session.
 
 ## Requirements
 
@@ -53,7 +53,7 @@ The terminal SHALL support visual selection with `v` in both views. It SHALL inc
 
 ### Requirement: Follow and update threads
 
-The terminal SHALL let a reviewer cycle through threads, follow attached passages, read quotes, authors, messages, status and placement, reply to open threads, resolve and reopen. It SHALL use the existing review operations and display author precedence (`--author`, then `DOCT_AUTHOR`, then `local`). Unplaced threads SHALL remain readable without a guessed highlight.
+The terminal SHALL let reviewers cycle through threads, follow attached passages, read quotes, authors, messages, status and placement and, where permitted, reply to open threads, resolve and reopen. Use the existing review operations and the server's identity and permissions when authenticated. Local and open reviews SHALL use `--author`, then `DOCT_AUTHOR`, then `local`. Unplaced threads SHALL remain readable without a guessed highlight.
 
 #### Scenario: Discuss a highlight across clients
 
@@ -67,6 +67,18 @@ The terminal SHALL let a reviewer cycle through threads, follow attached passage
 - **WHEN** an editor removes the entire selected passage while the terminal is open
 - **THEN** the terminal refreshes the document and shows the detached thread without highlighting unrelated text
 - **AND** a reviewer can still read its messages and reply if it is open
+
+#### Scenario: Join as a commenter
+
+- **GIVEN** a trusted HTTPS origin and a token for a commenter named Jo
+- **WHEN** a reviewer opens `doct tui URL --author Sam`, replies and tries to resolve the thread
+- **THEN** the terminal identifies Jo and the commenter role, the saved reply is attributed to Jo and the thread remains open
+
+#### Scenario: Lose the authenticated identity
+
+- **GIVEN** an authenticated terminal session
+- **WHEN** the server rejects the credentials or reports a different actor or role after reconnection
+- **THEN** the terminal ends the review rather than continue to display its content or submit a previous draft under different authority
 
 ### Requirement: Recover fresh state without replaying stale intent
 

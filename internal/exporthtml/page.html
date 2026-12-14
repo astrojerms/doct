@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src '{{.ScriptHash}}'; style-src '{{.StyleHash}}'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>{{.Name}} · doct</title>
+  <style>{{.Style}}</style>
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-content">
+      <div class="brand">
+        <svg viewBox="0 0 28 30" width="28" height="30" fill="none" aria-hidden="true">
+          <path d="M2 4h17v24H2z" fill="#e9b951"/>
+          <path d="M6 1h20v20h-8l-6 5v-5H6z" fill="currentColor"/>
+          <path d="M10 7h12M10 11h12M10 15h7" stroke="white" stroke-width="1.6"/>
+        </svg>
+        doct
+      </div>
+      <bdi class="filename">{{.Name}}</bdi>
+      <span class="badge">Offline · Read only</span>
+      <nav aria-label="Navigation">
+        <select id="outline" aria-label="Jump to heading" hidden><option>Contents</option></select>
+        {{if .Discussions}}<a href="#document">Document</a><a href="#threads">Threads ({{len .Threads}})</a>{{end}}
+      </nav>
+    </div>
+  </header>
+  <main {{if .Discussions}}class="review"{{end}}>
+    <article id="document" aria-label="Document" tabindex="0">{{.Article}}</article>
+    {{if .Discussions}}
+    <aside id="threads" aria-label="Threads" tabindex="-1">
+      <header class="rail">
+        <h2>Threads <span id="count" aria-live="polite">{{len .Threads}}</span></h2>
+        {{if .Threads}}
+        <select id="filter" aria-label="Filter threads" hidden>
+          <option value="all">All threads</option>
+          <optgroup label="Status"><option value="open">Open</option><option value="resolved">Resolved</option></optgroup>
+          <optgroup label="Placement"><option value="attached">Attached</option><option value="detached">Detached</option><option value="ambiguous">Ambiguous</option></optgroup>
+        </select>
+        <button id="prev" aria-label="Previous thread" title="Previous thread" hidden>↑</button>
+        <button id="next" aria-label="Next thread" title="Next thread" hidden>↓</button>
+        {{end}}
+      </header>
+      {{range $i, $t := .Threads}}
+      {{$split := index $.Split (number $i)}}
+      <section class="card" tabindex="-1" aria-label="Thread {{number $i}}" data-status="{{.Status}}" data-placement="{{.Location.State}}"{{if and .Location.Start (not $split)}} data-start="{{.Location.Start}}" data-end="{{.Location.End}}"{{end}}>
+        <header>
+          <strong>#{{number $i}}</strong>
+          <span class="placement">{{.Location.State}}</span>
+          <span class="status">{{.Status}}</span>
+        </header>
+        <blockquote dir="auto">{{.Anchor.Quote}}</blockquote>
+        {{if $split}}Source only · selection splits a character{{else if .Location.Start}}<button class="jump" hidden>Show passage</button>{{end}}
+        {{if ne .Anchor.Quote .OriginalQuote}}<details><summary>Original quote</summary><blockquote dir="auto">{{.OriginalQuote}}</blockquote></details>{{end}}
+        {{if .Assignee}}<p>Assigned to <strong>@{{.Assignee}}</strong></p>{{end}}
+        <div class="messages">
+          {{if or (not .Messages) (ne (index .Messages 0).CreatedAt .CreatedAt) (ne (index .Messages 0).Author .Author)}}
+          {{template "byline" .}}<p>Highlighted this passage</p>
+          {{end}}
+          {{range .Messages}}{{template "byline" .}}<p dir="auto">{{.Body}}</p>{{end}}
+        </div>
+        {{range .Suggestions}}
+        <div class="suggestion">
+          <strong>Suggestion · {{.Status}}</strong>
+          {{template "byline" .}}
+          <del dir="auto">{{.Anchor.Quote}}</del>
+          {{if .Replacement}}<ins dir="auto">{{.Replacement}}</ins>{{else}}Delete the selection{{end}}
+        </div>
+        {{end}}
+      </section>
+      {{end}}
+      <p id="empty" {{if .Threads}}hidden{{end}}>{{if .Threads}}No matching threads{{else}}No threads in this snapshot{{end}}</p>
+    </aside>
+    {{end}}
+  </main>
+  <script>{{.Script}}</script>
+</body>
+</html>
+{{define "byline"}}<div class="byline"><strong><bdi>{{.Author}}</bdi></strong> <time datetime="{{.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.CreatedAt.Format "2 Jan 2006 · 15:04 UTC"}}</time></div>{{end}}

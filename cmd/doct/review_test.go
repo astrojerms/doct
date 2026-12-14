@@ -117,6 +117,47 @@ func TestCommentTextAndAuthors(t *testing.T) {
 	}
 }
 
+func TestFilteredThreadsAfterEdit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const path = "a.md"
+	if err := os.WriteFile(path, []byte("first second third"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	query := func(args ...string) result {
+		t.Helper()
+		var out bytes.Buffer
+		if err := run(append(args, "--json"), &out); err != nil {
+			t.Fatal(err)
+		}
+		var r result
+		if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	first := query("highlight", path, "--quote", "first").Thread
+	second := query("highlight", path, "--quote", "second").Thread
+	third := query("highlight", path, "--quote", "third").Thread
+	query("resolve", path, first.ID)
+	query("resolve", path, third.ID)
+	if err := os.WriteFile(path, []byte("second second"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	open := query("threads", path, "--open")
+	if len(open.Threads) != 1 || open.Threads[0].ID != second.ID || open.Threads[0].Location.State != "ambiguous" {
+		t.Fatalf("unexpected open threads: %+v", open.Threads)
+	}
+	detail := query("thread", path, third.ID)
+	if detail.Thread == nil || detail.Thread.ID != third.ID || detail.Thread.Location.State != "detached" {
+		t.Fatalf("unexpected thread: %+v", detail.Thread)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"thread", path, "unknown", "--json"}, &out); err == nil || out.Len() != 0 {
+		t.Fatalf("missing ID: got %v, %q", err, out.String())
+	}
+}
+
 func TestReviewTerminalOutput(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const quote, body, author = "passage\x1b[2J", "message\r\x07", "name\u009b"

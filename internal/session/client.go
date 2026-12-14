@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -38,11 +39,17 @@ func sessionURL(target string) (string, error) {
 
 // Read returns the Markdown and current placement of every review thread.
 func Read(ctx context.Context, target string) (View, error) {
+	return ReadThreads(ctx, target, ThreadFilter{})
+}
+
+// ReadThreads selects local threads before placement. A server supplies a
+// complete snapshot, so validate that snapshot before filtering it.
+func ReadThreads(ctx context.Context, target string, filter ThreadFilter) (View, error) {
 	if err := ctx.Err(); err != nil {
 		return View{}, err
 	}
 	if !Remote(target) {
-		return LocalView(target)
+		return localView(target, filter)
 	}
 	base, err := sessionURL(target)
 	if err != nil {
@@ -59,6 +66,11 @@ func Read(ctx context.Context, target string) (View, error) {
 		if err := checkLocation(&view.Threads[i]); err != nil {
 			return View{}, err
 		}
+	}
+	if filter != (ThreadFilter{}) {
+		view.Threads = slices.DeleteFunc(view.Threads, func(t Thread) bool {
+			return !filter.matches(&t.Thread)
+		})
 	}
 	return view, nil
 }

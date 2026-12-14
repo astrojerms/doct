@@ -23,6 +23,15 @@ type Thread struct {
 	Location anchor.Location `json:"location"`
 }
 
+// ThreadFilter matches all threads when both fields are empty.
+type ThreadFilter struct {
+	ID, Status string
+}
+
+func (f ThreadFilter) matches(t *review.Thread) bool {
+	return (f.ID == "" || f.ID == t.ID) && (f.Status == "" || f.Status == t.Status)
+}
+
 type View struct {
 	Path       string   `json:"path"`
 	Revision   string   `json:"revision"`
@@ -55,6 +64,10 @@ func locate(t *review.Thread, source []byte, revision string) Thread {
 // LocalView locates discussions against the exact source returned, without
 // rendering the Markdown or initializing a missing review.
 func LocalView(path string) (View, error) {
+	return localView(path, ThreadFilter{})
+}
+
+func localView(path string, filter ThreadFilter) (View, error) {
 	doc, err := document.Read(path)
 	if err != nil {
 		return View{}, err
@@ -68,10 +81,17 @@ func LocalView(path string) (View, error) {
 		Revision:   doc.Revision(),
 		DocumentID: file.DocumentID,
 		Markdown:   string(doc.Markdown),
-		Threads:    make([]Thread, len(file.Threads)),
+		Threads:    []Thread{},
+	}
+	if filter == (ThreadFilter{}) {
+		v.Threads = make([]Thread, 0, len(file.Threads))
 	}
 	for i := range file.Threads {
-		v.Threads[i] = locate(&file.Threads[i], doc.Markdown, v.Revision)
+		t := &file.Threads[i]
+		// On a changed revision each placement can scan all of Markdown.
+		if filter.matches(t) {
+			v.Threads = append(v.Threads, locate(t, doc.Markdown, v.Revision))
+		}
 	}
 	return v, nil
 }

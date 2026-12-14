@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"slices"
 	"time"
 
 	"github.com/astrojerms/doct/internal/session"
@@ -24,26 +23,18 @@ func (c command) run(out io.Writer) error {
 	ctx := context.Background()
 	r := result{Path: c.path}
 	if c.name == "threads" || c.name == "thread" {
-		view, err := session.Read(ctx, c.path)
+		view, err := session.ReadThreads(ctx, c.path, session.ThreadFilter{ID: c.id, Status: c.status})
 		if err != nil {
 			return err
 		}
 		r.Revision, r.DocumentID = view.Revision, view.DocumentID
 		if c.name == "thread" {
-			for i := range view.Threads {
-				if view.Threads[i].ID == c.id {
-					r.Thread = &view.Threads[i]
-					break
-				}
-			}
-			if r.Thread == nil {
+			if len(view.Threads) == 0 {
 				return fmt.Errorf("thread %q not found", c.id)
 			}
+			r.Thread = &view.Threads[0]
 		} else {
 			r.Threads = view.Threads
-			if c.status != "" {
-				r.Threads = slices.DeleteFunc(r.Threads, func(t session.Thread) bool { return t.Status != c.status })
-			}
 		}
 	} else {
 		change, err := session.Apply(ctx, c.path, session.Action{

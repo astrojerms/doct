@@ -162,5 +162,20 @@ func extract(dir string, files []entry) error {
 			return fmt.Errorf("unpack %q: %w", file.name, err)
 		}
 	}
+	// A volume may equate names that Unicode simple folding doesn't.
+	// A declared sidecar is always second and protected by O_EXCL above.
+	for _, suffix := range []string{sidecar, journal} {
+		name := files[0].name + suffix
+		if suffix == sidecar && len(files) > 1 && files[1].name == name {
+			continue
+		}
+		info, err := optional(root, name)
+		if err != nil {
+			return err
+		}
+		if info != nil {
+			return fmt.Errorf("staged entry aliases reserved path %q", name)
+		}
+	}
 	return nil
 }

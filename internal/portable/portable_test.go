@@ -105,6 +105,7 @@ func TestPackRejectsAliasesAndSpecialFiles(t *testing.T) {
 	}
 	put(t, "src/p.md", "source")
 	put(t, "src/p.md.doct.json", validReview)
+	put(t, "src/cover.doct.jſon", "asset")
 	put(t, "secret", "private")
 	if err := os.Link("src/p.md.doct.json", "src/alias"); err != nil {
 		t.Fatal(err)
@@ -118,17 +119,21 @@ func TestPackRejectsAliasesAndSpecialFiles(t *testing.T) {
 	if err := unix.Mkfifo("src/pipe", 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"link", "parent/secret", "alias", "p.md.doct.json", "pipe", "../secret", "p.md", "/etc/passwd", "https://example.invalid/a"} {
+	for _, name := range []string{"link", "parent/secret", "alias", "p.md.doct.json", "cover.doct.jſon", "pipe", "../secret", "p.md", "/etc/passwd", "https://example.invalid/a"} {
 		if err := Pack("src/p.md", "bad.doct", []string{name}, false); err == nil {
 			t.Errorf("included %q", name)
 		}
 		wantAbsent(t, "bad.doct")
 	}
-	for _, name := range []string{"src/link", "src/pipe", "src/p.md.doct.json", "https://example.invalid/p.md"} {
+	for _, name := range []string{"src/link", "src/pipe", "src/p.md.doct.json", "src/cover.doct.jſon", "https://example.invalid/p.md"} {
 		if err := Pack(name, "bad.doct", nil, false); err == nil {
 			t.Errorf("packed %q", name)
 		}
 	}
+	if err := Pack("src/p.md", "copy.DOCT.JſON", nil, false); err == nil {
+		t.Fatal("packed to a reserved name")
+	}
+	wantAbsent(t, "copy.DOCT.JſON")
 	if err := Pack("src/p.md", "src/p.md", nil, false); err == nil {
 		t.Fatal("overwrote input")
 	}
@@ -164,6 +169,7 @@ func archive(t *testing.T, members ...member) []byte {
 func TestUnpackRequiresSafeDeclaredPaths(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for i, assets := range [][]string{
+		{"p.md.doct.jſon"}, {"p.md.DOCT.JſON/img"}, {"p.md.DOCT.TXN/img"},
 		{"../escaped"}, {"folder/../../escaped"}, {"/abs"}, {`C:\tmp\x`}, {`a\..\x`}, {"a:stream"}, {"a//b"}, {"a/./b"}, {"CON.txt"}, {"COM¹.foo"}, {"a. "}, {"foo\x00"}, {"p.md.doct.json"}, {"p.md.doct.txn"}, {"x", "X"}, {"K", "K"}, {"a", "a/b"}, {"a/b", "A"}, {"p.MD/x"}, {"logo", "logo"}, {strings.Repeat("a/", 32) + "b"},
 	} {
 		data, err := json.Marshal(manifest{1, "p.md", assets, false})
@@ -181,6 +187,70 @@ func TestUnpackRequiresSafeDeclaredPaths(t *testing.T) {
 		wantAbsent(t, "new")
 		wantAbsent(t, "escaped")
 	}
+}
+
+func TestExtractChecksStorageNamesOnDisk(t *testing.T) {
+	// Simulate a volume where another name resolves at a reserved path.
+	for _, suffix := range []string{sidecar, journal} {
+		dir := t.TempDir()
+		files := []entry{{name: "p.md"}}
+		if suffix == journal {
+			files = append(files, entry{name: "p.md" + sidecar, data: []byte(validReview)})
+		}
+		name := "p.md" + suffix
+		if err := os.Mkdir(dir+"/"+name, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := extract(dir, files); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("staged directory at %q: %v", name, err)
+		}
+	}
+}
+
+func TestPortableReviewRecordLimit(t *testing.T) {
+	t.Chdir(t.TempDir())
+	put(t, "p.md", "text")
+	meta := member{manifestName, `{"version":1,"document":"p.md","assets":[],"discussions":true}`, 0600}
+	records := func(n int) string { return strings.Repeat("{},", n-1) + "{}" }
+	half := records(maxRecords / 2)
+	for name, threads := range map[string]string{
+		"threads":     records(maxRecords + 1),
+		"messages":    `{"messages":[` + records(maxRecords) + `]}`,
+		"suggestions": `{"\u0073uggestions":[` + records(maxRecords) + `]}`,
+		"mixed":       `{"messages":[` + half + `]},{"suggestions":[` + half + `]}`,
+		"nulls":       strings.Repeat("null,", maxRecords) + "null",
+	} {
+		data := `{"version":1,"document_id":"id","threads":[` + threads + `]}`
+		put(t, "p.md.doct.json", data)
+		if err := Pack("p.md", "bad.doct", nil, true); err == nil || !strings.Contains(err.Error(), "record limit") {
+			t.Errorf("pack %s: %v", name, err)
+		}
+		wantAbsent(t, "bad.doct")
+		put(t, "incoming.doct", string(archive(t, meta, member{"files/p.md", "text", 0600}, member{"files/p.md.doct.json", data, 0600})))
+		if err := Unpack("incoming.doct", "out"); err == nil || !strings.Contains(err.Error(), "record limit") {
+			t.Errorf("unpack %s: %v", name, err)
+		}
+		wantAbsent(t, "out")
+	}
+}
+
+func TestPortableReviewNestedSuggestion(t *testing.T) {
+	t.Chdir(t.TempDir())
+	anchor := `{"revision":"sha256:` + strings.Repeat("a", 64) + `","start":0,"quote":"a"}`
+	const author = `"author":"A","created_at":"2025-06-01T12:00:00Z"`
+	review := `{"version":1,"document_id":"d","threads":[{"id":"t",` + author + `,
+		"status":"open","original_quote":"a","anchor":` + anchor + `,"messages":[],
+		"suggestions":[{"id":"s",` + author + `,"anchor":` + anchor + `,
+		"status":"pending","replacement":"` + strings.Repeat(`{},`, maxRecords) + `"}]}]}`
+	put(t, "p.md", "a")
+	put(t, "p.md.doct.json", review)
+	if err := Pack("p.md", "review.doct", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unpack("review.doct", "out"); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, "out/p.md.doct.json", review)
 }
 
 func TestUnpackRejectsMalformedPackagesAndCleansUp(t *testing.T) {

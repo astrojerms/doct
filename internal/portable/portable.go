@@ -4,6 +4,7 @@ package portable
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -27,6 +28,7 @@ const (
 	maxAssets    = 256
 	maxManifest  = 1 << 20
 	maxText      = 16 << 20
+	maxRecords   = 32_768
 	maxPayload   = 128 << 20
 	maxArchive   = 132 << 20
 )
@@ -39,8 +41,14 @@ type manifest struct {
 }
 
 func reserved(name string) bool {
-	lower := strings.ToLower(name)
-	return strings.HasSuffix(lower, sidecar) || strings.HasSuffix(lower, journal)
+	// Both suffixes start at the penultimate dot. Equivalent runes can
+	// occupy different numbers of bytes (e.g. s and ſ).
+	last := strings.LastIndexByte(name, '.')
+	if last <= 0 {
+		return false
+	}
+	start := strings.LastIndexByte(name[:last], '.')
+	return start >= 0 && (strings.EqualFold(name[start:], sidecar) || strings.EqualFold(name[start:], journal))
 }
 
 // Keep names unambiguous even when carried to a different operating system.
@@ -212,9 +220,47 @@ func validate(entries []entry, discussions bool) error {
 		if err := entries[1].read(maxText); err != nil {
 			return err
 		}
-		if _, err := review.Decode(entries[1].data); err != nil {
+		if err := validateReview(entries[1].data); err != nil {
 			return fmt.Errorf("invalid review %q: %w", entries[1].name, err)
 		}
 	}
 	return nil
+}
+
+// Every array in a review holds threads, messages or suggestions. Count
+// elements across all of them before Decode can grow typed slices, even for
+// nulls, malformed records and duplicate or case-folded field names.
+func validateReview(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	// Deepest v1 container: review.threads[].suggestions[].anchor.
+	var array [6]bool
+	var depth, records int
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if token == json.Delim(']') || token == json.Delim('}') {
+			depth--
+		} else {
+			if depth > 0 && array[depth-1] {
+				records++
+				if records > maxRecords {
+					return fmt.Errorf("review exceeds %d record limit", maxRecords)
+				}
+			}
+			if token == json.Delim('[') || token == json.Delim('{') {
+				if depth == len(array) {
+					return errors.New("review nested too deeply")
+				}
+				array[depth] = token == json.Delim('[')
+				depth++
+			}
+		}
+		if depth == 0 {
+			break
+		}
+	}
+	_, err := review.Decode(data)
+	return err
 }

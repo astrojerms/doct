@@ -29,6 +29,8 @@ type Thread struct {
 	OriginalQuote string        `json:"original_quote"`
 	Anchor        anchor.Anchor `json:"anchor"`
 	Messages      []Message     `json:"messages"`
+	Assignee      string        `json:"assignee,omitempty"`
+	Suggestions   []Suggestion  `json:"suggestions,omitempty"`
 }
 
 type Message struct {
@@ -102,6 +104,9 @@ func (f *File) Validate() error {
 		if err := validateAnchor(t.Anchor); err != nil {
 			return fmt.Errorf("thread %d: %w", i, err)
 		}
+		if t.Assignee != "" && !ValidHandle(t.Assignee) {
+			return fmt.Errorf("thread %d: invalid assignee", i)
+		}
 		if t.Messages == nil {
 			return fmt.Errorf("thread %d: expected a messages array", i)
 		}
@@ -112,6 +117,18 @@ func (f *File) Validate() error {
 			}
 			if !validText(m.Body) {
 				return fmt.Errorf("thread %d message %d: invalid body", i, j)
+			}
+		}
+		for j := range t.Suggestions {
+			s := &t.Suggestions[j]
+			if err := checkRecord(s.ID, s.Author, s.CreatedAt); err != nil {
+				return fmt.Errorf("thread %d suggestion %d: %w", i, j, err)
+			}
+			if err := validateEdit(s.Anchor, s.Replacement); err != nil {
+				return fmt.Errorf("thread %d suggestion %d: %w", i, j, err)
+			}
+			if s.Status != "pending" && s.Status != "accepted" && s.Status != "rejected" {
+				return fmt.Errorf("thread %d suggestion %d: invalid status %q", i, j, s.Status)
 			}
 		}
 	}

@@ -21,6 +21,15 @@ var storedTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?
 
 func checkStoredField(field string, value any) error {
 	switch field {
+	case "assignee":
+		if value.(string) == "" {
+			return errors.New("expected a nonempty assignee")
+		}
+	case "suggestions":
+		// Only an explicit empty replacement may request a deletion.
+		if !value.(map[string]bool)["replacement"] {
+			return errors.New("missing suggestion replacement")
+		}
 	case "anchor":
 		// Zero is a valid offset; a missing one must not select byte zero.
 		if !value.(map[string]bool)["start"] {

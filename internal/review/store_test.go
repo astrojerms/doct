@@ -88,6 +88,43 @@ func TestStoreInitialization(t *testing.T) {
 	storeFiles(t, dir, "notes", "notes.doct.json")
 }
 
+func TestStoreLongReviewBasename(t *testing.T) {
+	doc := storeDocument(t)
+	s := propose(t, doc, 0, "café", "tea")
+	dir := filepath.Dir(doc.Path)
+	base := strings.Repeat("n", 255-len(sidecarSuffix))
+	long := filepath.Join(dir, base)
+	for _, suffix := range []string{"", sidecarSuffix} {
+		if err := os.Rename(doc.Path+suffix, long+suffix); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc.Path = long
+	reply := func(f *File) error { return f.Threads[0].Reply("reader", "agreed") }
+	if err := Update(doc, reply); err != nil {
+		t.Fatal(err)
+	}
+	_, markdown, review := stagedAcceptance(t, doc, s, "tea\r\n")
+	markdown.discard()
+	review.discard()
+	if err := Update(doc, reply); err == nil {
+		t.Fatal("ignored interrupted acceptance for long basename")
+	}
+	if _, err := Accept(doc.Path, s.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Load(doc.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := f.Threads[0]
+	if len(thread.Messages) != 2 || thread.Messages[1].Body != "agreed" ||
+		thread.Suggestions[0].Status != "accepted" || string(storeBytes(t, doc.Path)) != "tea\r\n" {
+		t.Fatalf("lost review history or edit: %+v", thread)
+	}
+	storeFiles(t, dir, base, base+sidecarSuffix)
+}
+
 func TestStoreConcurrentReplies(t *testing.T) {
 	doc := storeDocument(t)
 	a, err := anchor.Select(doc.Markdown, doc.Revision(), "café", nil)

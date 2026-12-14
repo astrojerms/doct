@@ -4,8 +4,9 @@ doct is a local-first tool for Markdown discussions between humans and agents.
 
 Highlight a passage, discuss it and follow the thread across edits. doct
 keeps the review in a JSON file beside your Markdown, never in the document.
-Use the [interactive terminal](#terminal-review) or CLI offline, or join
-a [live browser review](#live-browser-review).
+Use the [interactive terminal](#terminal-review) or CLI offline, join
+a [live browser review](#live-browser-review), or [review proposed edits
+with an agent](#agent-review).
 
 ## Try a review
 
@@ -39,6 +40,39 @@ sample document in a new temporary directory on a [supported system](#storage-an
 
 After the edit the thread is `detached`, not deleted. Reattaching selects a
 new passage while keeping the first quote and both messages in `plan.md.doct.json`.
+
+## Agent review
+
+Use a **local file** to assign work, propose an exact Markdown replacement
+and inspect it before accepting or rejecting it. In a directory with a
+`plan.md` containing `one database per worker`, try this with `doct` on your
+`PATH` and `jq` installed:
+
+```bash
+rev=$(doct read --json plan.md | jq -er .revision)
+id=$(doct comment plan.md --quote 'one database per worker' \
+  --body '@sam, please clarify ownership.' --revision "$rev" --json | jq -er .thread.id)
+doct assign plan.md "$id" --to sam
+doct inbox plan.md --as sam
+doct suggest plan.md "$id" --author sam --revision "$rev" \
+  --with 'a separate database owned by each worker'
+doct thread plan.md "$id"
+```
+
+Use the **suggestion ID**, not the thread ID, with `doct accept plan.md ID`
+or `doct reject plan.md ID`. Only acceptance writes Markdown. Even an edit
+elsewhere in the file makes the proposal stale. To propose a deletion, pass
+`--with ''` explicitly.
+
+`doct outline plan.md` lists section IDs for `doct section plan.md ID`.
+Use `doct changes plan.md --json` to get a snapshot and cursor, or
+`doct watch plan.md --json` for one JSON object per update. An MCP client
+can launch `doct mcp plan.md --as sam` for read-only access over stdio.
+Add `--role commenter` to allow proposals without allowing acceptance.
+
+See the [agent review guide](docs/agent-review.md) for a complete handoff,
+JSON fields, cursor examples, MCP roles and a runnable protocol exchange.
+These commands do not accept session URLs.
 
 ## Terminal review
 
@@ -255,6 +289,11 @@ single `thread` object.
 | `anchor` | Latest explicit selection: `revision`, `start`, `quote` and optional context evidence |
 | `location` | Current `state`; only `attached` includes `start` and `end` |
 | `messages` | Ordered array of objects with `id`, `author`, `created_at` and `body`; `[]` for a new highlight |
+| `assignee` | Optional handle of the current assignee |
+| `suggestions` | Optional array of [proposals and decisions](docs/agent-review.md#proposals-and-decisions), each with its own anchor |
+
+When a single-thread result includes suggestions, it also has a top-level
+`diffs` object keyed by suggestion ID.
 
 Use `location`, not `anchor.start`, for current offsets. Argument, input
 and stale revision errors exit nonzero with diagnostics on stderr and no
@@ -266,8 +305,9 @@ inspect the review before retrying: the change may already be saved.
 - For a local file, doct appends `.doct.json` to name the version 1
   sidecar. Move or copy both files to carry a review. Share just the Markdown
   to omit discussions. The sidecar can reveal **deleted passages**, names,
-  messages and context hashes. Treat both files as untrusted; plain `read`
-  outputs raw bytes, including terminal controls.
+  messages, assignments, proposed edits and context hashes. Treat both
+  files as untrusted; plain `read` and `section` output raw bytes, including
+  terminal controls.
 - Writes support Linux, macOS, FreeBSD, OpenBSD, NetBSD and DragonFly BSD
   on local filesystems with directory `flock` and atomic rename. The directory
   must be readable, writable and searchable. Reads do not need locking.
@@ -276,9 +316,14 @@ inspect the review before retrying: the change may already be saved.
 - Version 1 uses exact, case-sensitive field names and rejects unknown or
   duplicate keys, `null` values and malformed Unicode. Creation times use
   RFC 3339 UTC with at most nine fractional digits.
+  Older strict readers reject the optional `assignee` and `suggestions`
+  fields. Upgrade clients sharing a review before using these features.
 - Cooperating doct writers serialize updates in the same directory and
   recheck the Markdown before publishing. This cannot lock out editors or
   make two files change atomically. Avoid concurrent manual sidecar edits;
   don't rely on this coordination on network filesystems.
+- Acceptance replaces a regular, non-symlink Markdown file and then records
+  the decision in the sidecar. `PATH.doct.txn` is reserved for recovery.
+  If interrupted, [inspect both files before retrying](docs/agent-review.md#interrupted-acceptance).
 
 See [Contributing](CONTRIBUTING.md) for development and testing instructions.

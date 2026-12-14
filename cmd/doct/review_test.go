@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/astrojerms/doct/internal/agentops"
 )
 
 func TestReviewHelp(t *testing.T) {
@@ -21,6 +23,10 @@ func TestReviewHelp(t *testing.T) {
 		"read [--json] PATH", "init PATH", "highlight PATH", "comment PATH", "threads PATH",
 		"thread PATH ID", "reply PATH ID", "resolve PATH ID", "reopen PATH ID", "reattach PATH ID",
 		"--quote", "--start", "--body", "--author", "--revision", "--open", "--resolved",
+		"outline PATH", "section PATH ID", "changes PATH", "watch PATH", "--since CURSOR",
+		"suggest PATH THREAD_ID --with TEXT", "accept PATH SUGGESTION_ID", "reject PATH SUGGESTION_ID",
+		"assign PATH THREAD_ID --to NAME", "unassign PATH THREAD_ID", "inbox PATH --as NAME",
+		"mcp PATH --as NAME", "reader|commenter|editor",
 	} {
 		if !strings.Contains(out.String(), text) {
 			t.Errorf("missing %q in help", text)
@@ -76,9 +82,9 @@ func TestTUIAuthor(t *testing.T) {
 		{"Ada", []string{"--author=Lin"}, "Lin"},
 	} {
 		t.Setenv("DOCT_AUTHOR", tc.env)
-		cmd := command{name: "tui"}
-		if err := cmd.parse(append([]string{"http://127.0.0.1:7331"}, tc.args...)); err != nil || cmd.author != tc.want {
-			t.Errorf("tui %v: author %q, error %v; want %q", tc.args, cmd.author, err, tc.want)
+		cmd := newCommand("tui")
+		if err := cmd.parse(append([]string{"http://127.0.0.1:7331"}, tc.args...)); err != nil || cmd.Author != tc.want {
+			t.Errorf("tui %v: author %q, error %v; want %q", tc.args, cmd.Author, err, tc.want)
 		}
 	}
 }
@@ -92,7 +98,7 @@ func TestThreadArgumentErrors(t *testing.T) {
 		{"resolve", "a.md", "id", "--author", "a"}, {"reopen", "a.md", "id", "extra"},
 		{"reattach", "a.md", "id"}, {"reattach", "a.md", "id", "--quote", "x", "--body", "x"},
 	} {
-		cmd := command{name: args[0]}
+		cmd := newCommand(args[0])
 		if err := cmd.parse(args[1:]); err == nil {
 			t.Errorf("accepted invalid arguments %q", args)
 		}
@@ -125,7 +131,7 @@ func TestCommentTextAndAuthors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got result
+		var got agentops.ReviewResult
 		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
@@ -143,13 +149,13 @@ func TestFilteredThreadsAfterEdit(t *testing.T) {
 	if err := os.WriteFile(path, []byte("first second third"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	query := func(args ...string) result {
+	query := func(args ...string) agentops.ReviewResult {
 		t.Helper()
 		var out bytes.Buffer
 		if err := run(append(args, "--json"), &out); err != nil {
 			t.Fatal(err)
 		}
-		var r result
+		var r agentops.ReviewResult
 		if err := json.Unmarshal(out.Bytes(), &r); err != nil {
 			t.Fatal(err)
 		}

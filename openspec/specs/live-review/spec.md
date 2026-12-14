@@ -83,7 +83,7 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 
 ### Requirement: Share revision-guarded operations
 
-`POST /api/threads` SHALL accept each local review mutation as JSON `op`, requiring `revision`, applicable `id`, `quote`, `body` and explicit `author` for highlights, comments and replies. Byte `start` follows local selection rules. It SHALL use local validation and serialized storage, returning `document_id`, `revision` and the affected `thread` if any. Request errors SHALL include a JSON `error` string, with HTTP 409 for stale revisions or mismatched nonempty `instance` values.
+`POST /api/threads` SHALL accept JSON `op` only for `init`, `highlight`, `comment`, `reply`, `resolve`, `reopen` and `reattach`. Require `revision`, applicable `id`, `quote`, `body` and explicit `author` on highlights, comments and replies. Use local `start` rules, validation and serialized storage. Return `document_id`, `revision` and any affected `thread`. Request errors SHALL include a JSON `error` string, with HTTP 409 for stale revisions or mismatched nonempty `instance`.
 
 #### Scenario: Guard writes against a server restart
 
@@ -111,9 +111,15 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 - **WHEN** a session client and a local CLI process successfully reply to the same open thread concurrently
 - **THEN** the next document snapshot and the on-disk review include each reply exactly once
 
+#### Scenario: Reject a remote acceptance
+
+- **GIVEN** a pending suggestion on the current revision
+- **WHEN** a client posts `accept` with its ID and the matching revision
+- **THEN** the server rejects the operation without changing either file
+
 ### Requirement: Target a session from the CLI
 
-`doct read` and all local review commands SHALL accept an HTTP or HTTPS session base URL instead of a path, preserving their output and error contracts with the supplied URL as JSON `path`. URL writes SHALL send the explicit revision when given or obtain the current one before writing. The client SHALL NOT automatically replay a mutation on failure.
+`doct read`, `init`, `highlight`, `comment`, `threads`, `thread`, `reply`, `resolve`, `reopen` and `reattach` SHALL accept an HTTP or HTTPS session base URL instead of a path, preserving their output and error contracts with the supplied URL as JSON `path`. URL writes SHALL send the explicit revision when given or obtain the current one before writing. The client SHALL NOT automatically replay a mutation on failure.
 
 #### Scenario: Inspect a browser comment and respond
 

@@ -1,0 +1,260 @@
+package review
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"unicode/utf8"
+
+	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/strictjson"
+)
+
+// A recovery marker must fit wherever the sidecar name fits.
+const intentSuffix = ".doct.txn"
+
+// The journal is evidence, never instructions. In particular, no path or
+// replacement comes from it. Bind both reviews byte-for-byte, not just by ID.
+type acceptIntent struct {
+	ID           string `json:"suggestion_id"`
+	Before       string `json:"before"`
+	After        string `json:"after"`
+	OriginalFile string `json:"original_file"`
+	EditedFile   string `json:"edited_file"`
+	Pending      string `json:"pending_review"`
+	Accepted     string `json:"accepted_review"`
+	Checksum     string `json:"checksum,omitempty"`
+}
+
+// After a rename the old inode or exact pending JSON may no longer exist.
+// Detect damage to that evidence too; this is not authentication.
+func (intent acceptIntent) checksum() string {
+	intent.Checksum = ""
+	data, _ := json.Marshal(intent) // strings only
+	return digest(data)
+}
+
+func interrupted(path string) error {
+	return fmt.Errorf("interrupted acceptance at %q: inspect both files and retry accept with the same suggestion ID", path+intentSuffix)
+}
+
+func digest(data []byte) string {
+	return (document.Snapshot{Markdown: data}).Revision()
+}
+
+// Accept publishes exactly the pending suggestion's selection, never a
+// relocated quote or the current thread anchor. A retry after an interrupted
+// rename pair can finish the review without writing the Markdown again.
+func Accept(path, id, revision string) (Suggestion, error) {
+	lock, err := lockReview(path)
+	if err != nil {
+		return Suggestion{}, err
+	}
+	defer lock.Close()
+
+	source, err := readRegular(path)
+	if err != nil {
+		return Suggestion{}, err
+	}
+	if !utf8.Valid(source.data) {
+		return Suggestion{}, fmt.Errorf("%q is not valid UTF-8", path)
+	}
+	current := digest(source.data)
+	if revision != "" && revision != current {
+		return Suggestion{}, fmt.Errorf("stale revision: %w", ErrRevisionChanged)
+	}
+	file, review, err := load(path + sidecarSuffix)
+	if err != nil {
+		return Suggestion{}, err
+	}
+	_, s, err := file.Suggestion(id)
+	if err != nil {
+		return Suggestion{}, err
+	}
+	if os.SameFile(source.info, review.info) {
+		return Suggestion{}, errors.New("review and document refer to the same file")
+	}
+	marker, err := readRegular(path + intentSuffix)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Suggestion{}, err
+	}
+	tx := acceptance{source, review, marker}
+	if err := tx.apply(lock.Name(), current, &file, s); err != nil {
+		return Suggestion{}, err
+	}
+	return *s, nil
+}
+
+type acceptance struct {
+	source, review, marker diskFile
+}
+
+func (tx *acceptance) apply(dir, current string, file *File, s *Suggestion) error {
+	a := s.Anchor
+	pending := s.Status == "pending"
+	if !pending && !(s.Status == "accepted" && tx.marker.info != nil) {
+		return fmt.Errorf("suggestion %q is not pending", s.ID)
+	}
+	original := current == a.Revision
+	edited, after := tx.source.data, current
+	if original {
+		var err error
+		edited, err = splice(edited, a.Start, a.Quote, s.Replacement)
+		if err != nil {
+			return err
+		}
+		after = digest(edited)
+	} else if tx.marker.info == nil {
+		return fmt.Errorf("stale revision for suggestion %q: %w", s.ID, ErrRevisionChanged)
+	}
+
+	s.Status = "accepted"
+	accepted, err := encodeReview(file)
+	if err != nil {
+		return err
+	}
+	intent := acceptIntent{
+		ID: s.ID, Before: a.Revision, After: after,
+		Pending: digest(tx.review.data), Accepted: digest(accepted),
+	}
+	if tx.marker.info != nil {
+		if err := tx.verify(intent, s, original, pending); err != nil {
+			return err
+		}
+		if !pending {
+			// Both renames completed; only journal cleanup was interrupted.
+			return tx.clear()
+		}
+		if original {
+			// Neither rename happened. Restage under a fresh journal.
+			if err := tx.clear(); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Prepare both files before touching either destination. Once Markdown
+	// has been published, never roll it back over a possible editor save.
+	sidecar, err := stage(dir, accepted, 0600)
+	if err != nil {
+		return err
+	}
+	defer sidecar.discard()
+	if original {
+		source, err := stage(dir, edited, tx.source.info.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		defer source.discard()
+		if err := tx.record(intent, source.info); err != nil {
+			return err
+		}
+		if err := tx.publish(&source, &tx.source); err != nil {
+			return errors.Join(err, tx.clear())
+		}
+	}
+	if err := tx.publish(&sidecar, &tx.review); err != nil {
+		return errors.Join(interrupted(tx.source.name), err)
+	}
+	return tx.clear()
+}
+
+func splice(data []byte, start int, from, to string) ([]byte, error) {
+	if start < 0 || start > len(data)-len(from) || string(data[start:start+len(from)]) != from {
+		return nil, errors.New("suggestion quote does not match its byte range")
+	}
+	result := make([]byte, 0, len(data)-len(from)+len(to))
+	result = append(result, data[:start]...)
+	result = append(result, to...)
+	return append(result, data[start+len(from):]...), nil
+}
+
+func (tx *acceptance) record(intent acceptIntent, edited os.FileInfo) error {
+	intent.OriginalFile = fileIdentity(tx.source.info)
+	intent.EditedFile = fileIdentity(edited)
+	intent.Checksum = intent.checksum()
+	data, err := json.Marshal(intent)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(tx.source.name+intentSuffix, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	tx.marker, err = writeNew(f, data, 0600)
+	return err
+}
+
+// Verify the phase from the current files. The staged inode distinguishes a
+// rename from a manual save of identical text. Even with a forged journal,
+// reversing the exact edit must reproduce the selected Markdown revision.
+func (tx *acceptance) verify(want acceptIntent, s *Suggestion, original, pending bool) error {
+	var saved acceptIntent
+	if err := strictjson.Decode(tx.marker.data, &saved, nil); err != nil {
+		return fmt.Errorf("invalid acceptance journal %q: %w", tx.marker.name, err)
+	}
+	conflict := fmt.Errorf("%w; files do not match the recorded operation", interrupted(tx.source.name))
+	if saved.ID != want.ID || saved.Before != want.Before || saved.After != want.After || saved.Accepted != want.Accepted ||
+		!validDigest(saved.Pending) || saved.Pending == saved.Accepted || saved.Checksum != saved.checksum() {
+		return conflict
+	}
+	// The sidecar on disk may be either the original pending review, or
+	// the exact accepted bytes if cleanup was the only interrupted step.
+	expectedReview := saved.Pending
+	if !pending {
+		expectedReview = saved.Accepted
+	}
+	if expectedReview != want.Pending {
+		return conflict
+	}
+	if original {
+		if !pending || !validFilePair(tx.source.info, saved.OriginalFile, saved.EditedFile) {
+			return conflict
+		}
+		return nil
+	}
+	if !validFilePair(tx.source.info, saved.EditedFile, saved.OriginalFile) {
+		return conflict
+	}
+	before, err := splice(tx.source.data, s.Anchor.Start, s.Replacement, s.Anchor.Quote)
+	if err != nil || digest(before) != s.Anchor.Revision {
+		return conflict
+	}
+	return nil
+}
+
+func (tx *acceptance) publish(tmp *stagedFile, dest *diskFile) error {
+	if err := tmp.check(); err != nil {
+		return err
+	}
+	if err := tx.marker.check(); err != nil {
+		return err
+	}
+	// Recheck the destination last, immediately before its rename.
+	if dest == &tx.source {
+		if err := tx.review.check(); err != nil {
+			return err
+		}
+	}
+	if err := tx.source.check(); err != nil {
+		return fmt.Errorf("%w: %w", ErrRevisionChanged, err)
+	}
+	if dest == &tx.review {
+		if err := tx.review.check(); err != nil {
+			return err
+		}
+	}
+	if err := tmp.publish(dest.name); err != nil {
+		return err
+	}
+	dest.info, dest.data = tmp.info, tmp.data
+	return nil
+}
+
+func (tx *acceptance) clear() error {
+	if err := tx.marker.check(); err != nil {
+		return err
+	}
+	return os.Remove(tx.marker.name)
+}

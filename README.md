@@ -5,8 +5,8 @@ doct is a local-first tool for Markdown discussions between humans and agents.
 Highlight a passage, discuss it and follow the thread across edits. doct
 keeps the review in a JSON file beside your Markdown, never in the document.
 Use the [interactive terminal](#terminal-review) or CLI offline, join
-a [live browser review](#live-browser-review), or [review proposed edits
-with an agent](#agent-review).
+a [live browser review](#live-browser-review), [review proposed edits
+with an agent](#agent-review) or [share a copy](#share-a-review).
 
 ## Try a review
 
@@ -91,8 +91,10 @@ press Enter. Press `r` to reply or `x` to resolve the thread. Quit with
 
 To join a [live review](#live-browser-review) instead, use its printed base
 URL, for example `go run ./cmd/doct tui http://127.0.0.1:7331 --author Jo`.
-`doct tui PATH|URL [--author NAME]` uses `DOCT_AUTHOR`, then `local`, if
-you omit `--author`. Names are display labels, not verified identities.
+For a local file or an open session, `doct tui PATH|URL [--author NAME]`
+uses `DOCT_AUTHOR`, then `local`, if you omit `--author`. These are display
+labels. A [protected session](docs/sharing.md#join-from-the-cli-or-terminal)
+uses your authenticated name and role instead.
 
 `tui` needs a terminal for both input and output. In narrow windows the
 panes stack; if only one fits, press Tab to switch between them. For scripts
@@ -184,20 +186,52 @@ maps back to source. If a boundary is unsupported, select a different range
 or use the CLI with the exact source quote. The preview does not run raw
 HTML or fetch external images.
 
-`doct serve PATH [--addr ADDRESS]` serves one document on loopback. Use
-`--addr 127.0.0.1:0` to pick a free port and substitute the printed URL
-above. Press Ctrl-C to stop; the discussion remains beside the document.
-**There is no authentication.** Other users and processes that can reach
-the port can read the document and discussion and post under any name.
-Use a trusted machine and don't expose or forward the port.
+To [discuss existing HTML](docs/sharing.md#discuss-existing-html), run
+`doct serve plan.html`. The preview shows passive formatting, not a working
+website. Comments anchor the original source in `plan.html.doct.json`.
+Live readers can see the entire file, even content hidden in the preview.
+
+`doct serve PATH [--addr ADDRESS]` defaults to **unauthenticated loopback
+HTTP**. Use `--addr 127.0.0.1:0` for a free port. Anyone who can reach the
+port can read the document and discussion and post under any name. Use a
+trusted machine and don't expose or forward the port. Press Ctrl-C to stop;
+the discussion remains beside the document.
+
+To [invite reviewers over HTTPS](docs/sharing.md#invite-reviewers-over-https),
+use `doct serve PATH --addr HOST:PORT --access FILE --cert CERT --key KEY`.
+A non-loopback listener requires all three security options. Use a dedicated
+trusted host. Even a reader sees the entire review; an editor can manage
+the discussion but cannot edit the source. Sign in through the browser or
+set [both `DOCT_ORIGIN` and `DOCT_TOKEN`](docs/sharing.md#join-from-the-cli-or-terminal)
+for CLI and terminal access. Never put a token in a URL or command argument.
 
 Use a trusted HTTP or HTTPS session base URL instead of `PATH` in `tui`,
-`read` or any [review command](#review-commands). The built-in server uses
-HTTP. CLI JSON keeps the URL you supplied as `path`. For scripted URL writes
-without `--revision`, the CLI fetches a revision just before writing. Pass
-the revision you inspected to guard against earlier edits. If the connection
-fails during a write, inspect the thread before trying again: the change
-may already be saved.
+`read` or any [review command](#review-commands) your role permits. CLI JSON
+keeps the supplied URL as `path`. For scripted URL writes without `--revision`,
+the CLI fetches a revision just before writing. Pass the revision you inspected
+to guard against earlier edits. If the connection fails during a write, inspect
+the thread before trying again: the change may already be saved.
+
+## Share a review
+
+To send an editable copy or a page someone can read offline, use new output
+paths. For a reviewed `plan.md` with an asset at `img/map.png`:
+
+```sh
+doct pack plan.md -o plan.doct --asset img/map.png --with-discussions
+doct unpack plan.doct -o copy
+doct export plan.md --html -o plan.html
+```
+
+`pack` and `export` **omit discussions by default**. Add `--with-discussions`
+to include them, even resolved threads and quotes from deleted passages.
+Repeat `--asset` for each file to pack, relative to the document directory.
+Unpacking requires Linux or macOS. Export a standalone HTML page with
+discussions to browse threads and highlighted passages without a server.
+
+See [sharing](docs/sharing.md) for limits and examples, including how to
+[configure `doct merge BASE OURS THEIRS` in Git](docs/sharing.md#merge-sidecars-with-git)
+to combine independent replies and report conflicting decisions.
 
 ## Read a document
 
@@ -249,8 +283,9 @@ doct reattach PATH ID --quote TEXT [--start N]
   The first successful `highlight` or `comment` also initializes a review.
 - `highlight` opens a thread without a message. `comment` opens one with a
   message. `reply` adds to any open thread, including a highlight. Bodies
-  must not be blank. Author names default to `DOCT_AUTHOR`, then `local`;
-  they are display labels, not verified identities.
+  must not be blank. Local and open-session author names default to
+  `DOCT_AUTHOR`, then `local`. An authenticated session uses the name
+  associated with the token, not `--author`.
 - `threads` lists all threads in creation order unless filtered by status.
   Use the thread ID with `thread` to see the whole discussion. `resolve` and
   `reopen` set status; repeating either is safe. Reopen before replying to a
@@ -260,7 +295,7 @@ doct reattach PATH ID --quote TEXT [--start N]
 
 ### Selecting and finding a passage
 
-Quote the **exact Markdown source**, including syntax, whitespace and line
+Quote the **exact source**, including syntax, whitespace and line
 endings. If the text occurs more than once, doct reports candidate starts.
 Choose one with `--start N`, a zero-based UTF-8 byte offset, not a character
 count or screen column. For example, in `éaaa` the two starts for `aa` are

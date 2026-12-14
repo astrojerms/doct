@@ -26,7 +26,8 @@ or link the relevant scenario. The same review and CI gates apply.
 
 Use Go 1.25 or later. Format changed Go files with `gofmt`. Add unit tests for
 core behavior and end-to-end cases for CLI changes. The end-to-end tests build
-and run the real binary; no installed `doct` is needed.
+and run the real binary; no installed `doct` is needed. Have Git on `PATH`
+for the merge driver scenarios and Python 3 on Linux for terminal scenarios.
 
 ```sh
 go vet ./...
@@ -35,8 +36,9 @@ go test -count=1 ./e2e/...
 ```
 
 The end-to-end CI job also runs the browser scenarios in headless Chromium.
-With Node.js 22.20+ and npm, install the pinned Playwright runner and its
-matching browser, then run the tests:
+The HTTPS scenarios generate temporary loopback certificates with `openssl`
+(OpenSSL 1.1.1+ with `req -addext`). With Node.js 22.20+ and npm, install the
+pinned Playwright runner and its matching browser, then run the tests:
 
 ```sh
 cd browser

@@ -1,0 +1,91 @@
+"""Authenticated Linux PTY client of the loopback server in access_test.go."""
+
+import fcntl
+import json
+import os
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+
+DOCT, DIRECTORY, ROLE = sys.argv[1:]
+URL = os.environ["DOCT_ORIGIN"]
+TOKEN = os.environ["DOCT_TOKEN"].encode()
+LIMIT = 8
+CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def peer_reply():
+    # Write directly to the local review so only a working subscription can
+    # show the new message while the terminal user is composing a reply.
+    env = os.environ.copy()
+    del env["DOCT_TOKEN"], env["DOCT_ORIGIN"]
+    doc = "draft notes.md"
+    data = subprocess.check_output([DOCT, "threads", doc, "--json"], env=env, timeout=LIMIT)
+    thread, = json.loads(data)["threads"]
+    subprocess.check_call([DOCT, "reply", doc, thread["id"], "--author", "Peer",
+                           "--body", "Waiting for tests"], env=env, timeout=LIMIT,
+                          stdout=subprocess.DEVNULL)
+
+
+def review(master, child):
+    output = bytearray()
+
+    def see(keys, *markers):
+        start = len(output)
+        if keys:
+            os.write(master, keys)
+        deadline = time.monotonic() + LIMIT
+        while (left := deadline - time.monotonic()) > 0 and select.select([master], [], [], left)[0]:
+            output.extend(os.read(master, 16384))
+            text = CSI.sub(b"", output[start:])
+            if all(marker in text for marker in markers):
+                return
+        raise AssertionError(f"missing terminal output: {markers!r}")
+
+    if ROLE == "denied":
+        assert child.wait(timeout=LIMIT) > 0, "invalid token accepted"
+    elif ROLE == "reader":
+        see(b"", b"connected", b"as Lee (reader)", b"Ship it now.", b"I will check")
+        see(b"x", b"Read-only")
+    else:
+        see(b"", b"connected", b"as Mina (commenter)", b"Ship it now.")
+        see(b"v$c", b"Comment:")
+        see(b"Ship today?\r", b"Saved comment", b"Mina: Ship today?")
+        see(b"rI will check", b"Reply:", b"I will check")
+        peer_reply()
+        see(b"", b"Peer: Waiting for tests")
+        see(b"\r", b"Saved reply", b"Mina: I will check")
+        see(b"x", b"Only editors")
+    if ROLE != "denied":
+        os.write(master, b"q")
+        assert child.wait(timeout=LIMIT) == 0, "failed to quit TUI"
+    while select.select([master], [], [], 0)[0]:
+        output.extend(os.read(master, 16384))
+    assert TOKEN not in output, "terminal disclosed a token"
+    if ROLE == "denied":
+        assert b"Ship" not in output and b"doct:" in output, "expected only an access error"
+
+
+os.chdir(DIRECTORY)
+master, slave = pty.openpty()
+try:
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 140, 0, 0))
+    cooked = termios.tcgetattr(slave)
+    with subprocess.Popen([DOCT, "tui", URL, "--author", "Sam"], start_new_session=True,
+                          stdin=slave, stdout=slave, stderr=slave,
+                          preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0)) as child:
+        try:
+            review(master, child)
+            assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
+        finally:
+            if child.poll() is None:
+                child.kill()
+finally:
+    os.close(slave)
+    os.close(master)

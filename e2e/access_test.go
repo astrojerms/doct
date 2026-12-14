@@ -1,0 +1,254 @@
+package e2e
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type accessSession struct {
+	draft
+	base, access, cert, key   string
+	reader, commenter, editor string
+	roots                     *x509.CertPool
+}
+
+func accessToken() string { return rand.Text() + rand.Text() }
+
+func newAccess(t *testing.T) *accessSession {
+	t.Helper()
+	// Keep credentials separate from the document, and never use the caller's.
+	t.Setenv("DOCT_TOKEN", "")
+	t.Setenv("DOCT_ORIGIN", "")
+	dir := t.TempDir()
+	write := func(name string, data []byte) string {
+		t.Helper()
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	s := &accessSession{
+		draft: newDraft(t, "Ship **it** now.\n"), roots: x509.NewCertPool(),
+		reader: accessToken(), commenter: accessToken(), editor: accessToken(),
+	}
+	data, err := json.Marshal(map[string][]map[string]string{"users": {
+		{"name": "Lee", "role": "reader", "token": s.reader},
+		{"name": "Mina", "role": "commenter", "token": s.commenter},
+		{"name": "Sam", "role": "editor", "token": s.editor},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.access = write("access.json", data)
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1), IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, public, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	s.cert = write("cert.pem", trust)
+	s.key = write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}))
+	if !s.roots.AppendCertsFromPEM(trust) {
+		t.Fatal("invalid generated certificate")
+	}
+	t.Setenv("SSL_CERT_FILE", s.cert)
+	return s
+}
+
+func (s *accessSession) noSecrets(t *testing.T, output string) {
+	t.Helper()
+	for _, token := range []string{s.reader, s.commenter, s.editor} {
+		if strings.Contains(output, token) {
+			t.Fatal("access token disclosed")
+		}
+	}
+}
+
+func (s *accessSession) serveCommand(ctx context.Context, flags ...string) *exec.Cmd {
+	args := []string{"serve", path, "--addr", "127.0.0.1:0"}
+	cmd := exec.CommandContext(ctx, binary, append(args, flags...)...)
+	cmd.Dir = s.dir
+	return cmd
+}
+
+func (s *accessSession) start(t *testing.T) {
+	t.Helper()
+	cmd := s.serveCommand(t.Context(), "--access", s.access, "--cert", s.cert, "--key", s.key)
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = 5 * time.Second
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(stdout)
+	t.Cleanup(func() {
+		extra, readErr := io.ReadAll(r)
+		err := cmd.Wait()
+		s.noSecrets(t, stderr.String())
+		s.noSecrets(t, string(extra))
+		if readErr != nil || err != nil && err != t.Context().Err() {
+			t.Errorf("stopping TLS server: %v, %v: %s", readErr, err, stderr.Bytes())
+		}
+	})
+	timer := time.AfterFunc(10*time.Second, func() { cmd.Process.Kill() })
+	defer timer.Stop()
+	line, err := r.ReadString('\n')
+	if err != nil {
+		t.Fatalf("reading HTTPS session URL: %v", err)
+	}
+	s.base = strings.TrimSuffix(line, "\n")
+	addr, err := netip.ParseAddrPort(strings.TrimPrefix(s.base, "https://"))
+	if err != nil || addr.Addr().String() != "127.0.0.1" || addr.Port() == 0 || s.base != "https://"+addr.String() {
+		t.Fatal("expected a loopback HTTPS URL only")
+	}
+	t.Setenv("DOCT_ORIGIN", s.base)
+}
+
+func TestAccessRequiresPrivateConfigurationAndTLS(t *testing.T) {
+	s := newAccess(t)
+	refuse := func(flags ...string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		cmd := s.serveCommand(ctx, flags...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		s.noSecrets(t, stderr.String())
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() <= 0 || len(out) != 0 || stderr.Len() == 0 {
+			t.Fatalf("serve %q: expected refusal before announcing URL, got %v", flags, err)
+		}
+	}
+	refuse("--access", s.access)
+	refuse("--cert", s.cert, "--key", s.key)
+	refuse("--access", s.access, "--cert", s.cert, "--key", s.cert)
+	if err := os.Chmod(s.access, 0644); err != nil {
+		t.Fatal(err)
+	}
+	refuse("--access", s.access, "--cert", s.cert, "--key", s.key)
+	s.check(t, false)
+}
+
+func (s *accessSession) cli(t *testing.T, token string, allow bool, args ...string) string {
+	t.Helper()
+	t.Setenv("DOCT_TOKEN", token)
+	out, stderr, err := s.run(t, args...)
+	for _, text := range []string{out, stderr} {
+		s.noSecrets(t, text)
+		if (token != "" && strings.Contains(text, token)) || strings.Contains(text, s.dir) {
+			t.Fatal("CLI disclosed a token or server path")
+		}
+	}
+	var exit *exec.ExitError
+	if allow {
+		if err != nil || stderr != "" {
+			t.Fatalf("doct %q: %v: %s", args, err, stderr)
+		}
+	} else if !errors.As(err, &exit) || exit.ExitCode() <= 0 || out != "" || strings.TrimSpace(stderr) == "" {
+		t.Fatalf("doct %q: want nonzero exit and diagnostic only, got %v", args, err)
+	}
+	return out
+}
+
+func requireTestTrust(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS uses the system keychain instead of SSL_CERT_FILE")
+	}
+}
+
+func TestAccessCLIRoles(t *testing.T) {
+	requireTestTrust(t)
+	s := newAccess(t)
+	s.start(t)
+	s.cli(t, "", false, "read", s.base)
+	s.cli(t, accessToken(), false, "read", s.base)
+	t.Setenv("SSL_CERT_FILE", "")
+	s.cli(t, s.reader, false, "read", s.base)
+	t.Setenv("SSL_CERT_FILE", s.cert)
+	if s.cli(t, s.reader, true, "read", s.base) != s.source {
+		t.Fatal("reader did not receive the exact source")
+	}
+	s.cli(t, s.reader, false, "comment", s.base, "--quote", "Ship", "--body", "Forbidden")
+	s.cli(t, s.commenter, false, "init", s.base)
+	s.check(t, false)
+
+	review := func(token, op string, args ...string) response {
+		t.Helper()
+		cmd := append([]string{op, s.base}, args...)
+		result := decode[response](t, s.cli(t, token, true, append(cmd, "--json")...))
+		if result.Path != s.base || result.Revision == "" || result.DocumentID == "" {
+			t.Fatalf("incomplete session result for %s", op)
+		}
+		return result
+	}
+	rev := review(s.editor, "init").Revision
+	h := review(s.commenter, "highlight", "--quote", "now", "--revision", rev).Thread
+	c := review(s.commenter, "comment", "--quote", "Ship", "--body", "Ready?", "--author", "Sam").Thread
+	if h.Author != "Mina" || c.Author != "Mina" || len(c.Messages) != 1 || c.Messages[0].Author != "Mina" {
+		t.Fatal("authenticated name did not override DOCT_AUTHOR and --author")
+	}
+	review(s.commenter, "reply", c.ID, "--body", "Checking")
+	review(s.editor, "reply", c.ID, "--body", "Yes", "--author", "Lee")
+	before := s.contents(t, path+".doct.json")
+	s.noSecrets(t, before)
+	s.cli(t, s.reader, false, "reply", s.base, c.ID, "--body", "Forbidden")
+	s.cli(t, s.commenter, false, "resolve", s.base, c.ID)
+	s.cli(t, s.commenter, false, "reattach", s.base, c.ID, "--quote", "now")
+	s.cli(t, s.editor, false, "resolve", s.base, c.ID, "--revision", "stale")
+	if before != s.contents(t, path+".doct.json") {
+		t.Fatal("refused requests modified the review")
+	}
+	if review(s.editor, "resolve", c.ID).Thread.Status != "resolved" {
+		t.Fatal("editor did not resolve discussion")
+	}
+	s.cli(t, s.commenter, false, "reopen", s.base, c.ID)
+	review(s.editor, "reopen", c.ID)
+	review(s.editor, "reattach", c.ID, "--quote", "it")
+	got := review(s.reader, "thread", c.ID).Thread
+	got.attached(t, strings.Index(s.source, "it"), "it")
+	local := s.json(t, "thread", path, c.ID, "--json").Thread
+	if got.Status != "open" || !slices.Equal(got.Messages, local.Messages) || len(got.Messages) != 3 ||
+		got.Messages[1].Author != "Mina" || got.Messages[2].Author != "Sam" {
+		t.Fatal("wrong persisted conversation or authenticated authors")
+	}
+	s.check(t, true)
+}

@@ -34,6 +34,22 @@ go test ./internal/... ./cmd/...
 go test -count=1 ./e2e/...
 ```
 
+The end-to-end CI job also runs the browser scenarios in headless Chromium.
+With Node.js 22.20+ and npm, install the pinned Playwright runner and its
+matching browser, then run the tests:
+
+```sh
+cd browser
+npm ci --ignore-scripts
+npx --no-install playwright install --only-shell chromium
+npm test
+```
+
+On Linux hosts missing system libraries, add `--with-deps` to the install
+command (requires administrator access). The tests build `doct`, serve temporary
+documents on loopback and stop their own servers. No running session is needed.
+Run `npm test` again from `browser/` to retest without reinstalling.
+
 Push a topic branch and open a PR against `main`. Include what you ran and any
 remaining uncertainty. Get independent review and passing CI on the latest
 commit before merging. Agents start with the [doct project brief](AGENTS.md)

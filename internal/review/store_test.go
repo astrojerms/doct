@@ -204,7 +204,7 @@ func TestStoreStaleInitialization(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := Update(doc, func(*File) error { return nil })
-	if err == nil || !strings.Contains(err.Error(), "revision") {
+	if !errors.Is(err, ErrRevisionChanged) {
 		t.Fatalf("stale source: %v", err)
 	}
 	storeFiles(t, filepath.Dir(doc.Path), "notes")

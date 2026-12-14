@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>doct</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-content">
+      <div class="brand">
+        <svg viewBox="0 0 28 30" width="28" height="30" fill="none" aria-hidden="true">
+          <path d="M2 4h17v24H2z" fill="#e9b951"/>
+          <path d="M6 1h20v20h-8l-6 5v-5H6z" fill="currentColor"/>
+          <path d="M10 7h12M10 11h12M10 15h7" stroke="white" stroke-width="1.6"/>
+        </svg>
+        doct
+      </div>
+      <bdi id="filename"></bdi>
+      <span id="connection" role="status">Connecting</span>
+      <label class="identity">Author <input id="author" value="local" required autocomplete="off" spellcheck="false"></label>
+      <nav aria-label="Review">
+        <button id="read">Document</button>
+        <button id="discuss">Threads <span id="total"></span></button>
+      </nav>
+    </div>
+  </header>
+
+  <div id="notice" hidden>
+    <span role="alert"></span>
+    <button aria-label="Dismiss">×</button>
+  </div>
+  <main>
+    <article id="document" aria-label="Document" tabindex="0">Loading document…</article>
+    <aside id="threads" aria-label="Threads">
+      <header class="rail-heading">
+        <h2>Threads <span id="count"></span></h2>
+        <button id="prev" aria-label="Previous thread" title="Previous thread" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 12 5-5 5 5"/></svg>
+        </button>
+        <button id="next" aria-label="Next thread" title="Next thread" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg>
+        </button>
+      </header>
+      <form id="composer" hidden>
+        <label for="message"></label>
+        <blockquote></blockquote>
+        <textarea id="message" rows="4" required></textarea>
+        <div id="warning" role="status"></div>
+        <button type="button" id="confirm" hidden>Use latest revision</button>
+        <footer>
+          <button type="button" id="cancel">Cancel</button>
+          <button type="submit" class="primary" id="post"></button>
+        </footer>
+      </form>
+      <div id="empty" hidden>
+        <svg viewBox="0 0 60 48" width="60" height="48" fill="none" aria-hidden="true">
+          <path fill="#f5db99" d="M23 17h32v21h-6v7l-9-7H23z"/>
+          <path d="M5 4h37v24H22l-10 8v-8H5z" fill="white" stroke="currentColor" stroke-width="2"/>
+          <path d="M13 13h21M13 19h14" stroke="currentColor" stroke-width="2"/>
+        </svg>
+        <h3>No threads yet</h3>
+        Select text in the document to leave a comment or highlight a passage.
+      </div>
+      <div id="cards"></div>
+    </aside>
+  </main>
+
+  <template id="thread">
+    <section class="card">
+      <header><a></a><span class="placement"></span><span class="status"></span></header>
+      <blockquote></blockquote>
+      <details hidden><summary>Original quote</summary><blockquote></blockquote></details>
+      <div class="messages"></div>
+      <footer>
+        <button class="reply">Reply</button>
+        <button class="resolve"></button>
+        <button class="reattach">Reattach</button>
+      </footer>
+    </section>
+  </template>
+
+  <div id="tools" role="group" aria-label="Selection actions" hidden>
+    <span id="guidance" role="status"></span>
+    <button id="comment">Comment</button>
+    <button id="highlight">Highlight</button>
+    <button id="use" hidden>Use selection</button>
+    <button id="attach" hidden>Attach here</button>
+    <button id="dismiss" aria-label="Clear selection">×</button>
+  </div>
+</body>
+</html>

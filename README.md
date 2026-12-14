@@ -2,9 +2,9 @@
 
 doct is a local-first tool for Markdown discussions between humans and agents.
 
-Highlight a passage, discuss it and follow the thread across edits. The CLI
-keeps the review in a JSON file beside your Markdown. It never adds markers
-to the document and needs no server.
+Highlight a passage, discuss it and follow the thread across edits. doct
+keeps the review in a JSON file beside your Markdown, never in the document.
+Use the CLI offline or start a [live browser review](#live-browser-review).
 
 ## Try a review
 
@@ -39,6 +39,62 @@ sample document in a new temporary directory on a [supported system](#storage-an
 After the edit the thread is `detached`, not deleted. Reattaching selects a
 new passage while keeping the first quote and both messages in `plan.md.doct.json`.
 
+## Live browser review
+
+From the repository root with Go 1.25 or later, start a review of a sample
+file. Leave this terminal running:
+
+```sh
+work=$(mktemp -d)
+printf '# Plan\n\nUse **one database** per worker.\n' > "$work/plan.md"
+go run ./cmd/doct serve "$work/plan.md"
+```
+
+Open the printed URL (default `http://127.0.0.1:7331`) in a browser. Select
+**one database** and choose **Comment** from the selection controls or the
+right-click menu. Enter a question and choose **Post comment**. **Highlight**
+starts a thread without a message.
+
+In another terminal at the repository root, use the printed URL and `jq`
+to reply to the first open thread:
+
+```sh
+url=http://127.0.0.1:7331
+go run ./cmd/doct read --json "$url"
+review=$(go run ./cmd/doct threads "$url" --open --json)
+id=$(printf '%s' "$review" | jq -er '.threads[0].id')
+rev=$(printf '%s' "$review" | jq -er .revision)
+go run ./cmd/doct reply "$url" "$id" --revision "$rev" \
+  --body 'Each worker owns its writes.' --author Jo
+```
+
+The reply appears in the margin without reloading. Use a thread link
+(`#thread-ID`) to return to it, reply, resolve or reopen it. Save changes
+in your usual editor: the page refreshes the text and thread locations.
+To move a thread, select the new passage and reattach it from its card.
+When source changes during a selection, review the new text before posting.
+
+Browser selections refer to the exact Markdown **between** their endpoints.
+Selecting just `one database` inside the bold text omits the surrounding
+`**`; selecting the whole sentence includes them. Not all displayed text
+maps back to source. If a boundary is unsupported, select a different range
+or use the CLI with the exact source quote. The preview does not run raw
+HTML or fetch external images.
+
+`doct serve PATH [--addr ADDRESS]` serves one document on loopback. Use
+`--addr 127.0.0.1:0` to pick a free port and substitute the printed URL
+above. Press Ctrl-C to stop; the discussion remains beside the document.
+**There is no authentication.** Other users and processes that can reach
+the port can read the document and discussion and post under any name.
+Use a trusted machine and don't expose or forward the port.
+
+Use a trusted HTTP or HTTPS session base URL instead of `PATH` in `read`
+or any review command below. The built-in server uses HTTP. CLI JSON keeps
+the URL you supplied as `path`. For URL writes without `--revision`, the
+CLI fetches a revision just before writing. Pass the revision you inspected
+to guard against earlier edits. If the connection fails during a write,
+inspect the thread before trying again: the change may already be saved.
+
 ## Read a document
 
 From the repository root with Go 1.25 or later:
@@ -48,7 +104,7 @@ go run ./cmd/doct read README.md
 go run ./cmd/doct read --json README.md
 ```
 
-`doct read [--json] PATH` takes one local UTF-8 file. By default it prints the
+`doct read [--json] PATH` takes one local UTF-8 file or session URL. It prints the
 original bytes, preserving line endings and any missing final newline. Use
 `--json` to get one object with three fields:
 
@@ -137,7 +193,7 @@ inspect the review before retrying: the change may already be saved.
 
 ## Storage and safety
 
-- For any input path, doct appends `.doct.json` to name the version 1
+- For a local file, doct appends `.doct.json` to name the version 1
   sidecar. Move or copy both files to carry a review. Share just the Markdown
   to omit discussions. The sidecar can reveal **deleted passages**, names,
   messages and context hashes. Treat both files as untrusted; plain `read`

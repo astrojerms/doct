@@ -15,7 +15,7 @@ type SuggestionResult struct {
 	Diff       string            `json:"diff"`
 }
 
-func inbox(path, name string) (ReviewResult, error) {
+func inbox(path, name string, access review.Access) (ReviewResult, error) {
 	if !review.ValidHandle(name) {
 		return ReviewResult{}, errors.New("inbox requires a valid handle")
 	}
@@ -31,7 +31,7 @@ func inbox(path, name string) (ReviewResult, error) {
 	revision := doc.Revision()
 	threads := make([]session.Thread, len(matches))
 	for i := range matches {
-		threads[i] = session.Thread{Thread: matches[i], Location: matches[i].Anchor.Locate(doc.Markdown, revision)}
+		threads[i] = session.ProjectThread(&file, &matches[i], doc.Markdown, revision, access)
 	}
 	return ReviewResult{Path: path, Revision: revision, DocumentID: file.DocumentID, Threads: threads}, nil
 }
@@ -58,7 +58,7 @@ func update(path string, q Request) (any, error) {
 	}
 	var suggestion *review.Suggestion
 	var assigned *review.Thread
-	var documentID string
+	var updated *review.File
 	err = review.Update(doc, func(file *review.File) error {
 		if q.Op == "reject" {
 			_, s, err := file.Suggestion(q.ID)
@@ -86,7 +86,7 @@ func update(path string, q Request) (any, error) {
 			suggestion, err = t.Suggest(a, q.Author, q.Replacement)
 			return err
 		}
-		documentID, assigned = file.DocumentID, t
+		updated, assigned = file, t
 		if q.Op == "unassign" {
 			return t.Assign("")
 		}
@@ -98,6 +98,6 @@ func update(path string, q Request) (any, error) {
 	if suggestion != nil {
 		return SuggestionResult{Suggestion: *suggestion, Diff: suggestion.Diff()}, nil
 	}
-	thread := session.Thread{Thread: *assigned, Location: assigned.Anchor.Locate(doc.Markdown, revision)}
-	return detail(path, session.Result{Revision: revision, DocumentID: documentID, Thread: &thread}), nil
+	thread := session.ProjectThread(updated, assigned, doc.Markdown, revision, q.Access)
+	return detail(path, session.Result{Revision: revision, DocumentID: updated.DocumentID, Thread: &thread}), nil
 }

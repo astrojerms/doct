@@ -9,6 +9,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/insight"
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -26,6 +27,12 @@ type Request struct {
 	Assignee    string `json:"assignee"`
 	Since       string `json:"since"`
 	Start       *int   `json:"start"`
+	Guard       string `json:"guard"`
+	Undo        string `json:"undo"`
+
+	// Only a trusted launcher can constrain local access. The zero role
+	// means a direct file operation, never the MCP default reader.
+	Access review.Access `json:"-"`
 }
 
 type Source struct {
@@ -63,9 +70,25 @@ func detail(path string, result session.Result) ReviewResult {
 
 // ListThreads applies a status filter before locating local discussions.
 func ListThreads(ctx context.Context, path, status string) (ReviewResult, error) {
-	v, err := session.ReadThreads(ctx, path, session.ThreadFilter{Status: status})
+	return threads(ctx, path, session.ThreadFilter{Status: status}, review.Access{})
+}
+
+func threads(ctx context.Context, path string, filter session.ThreadFilter, access review.Access) (ReviewResult, error) {
+	var v session.View
+	var err error
+	if access.Role != "" {
+		v, err = session.LocalThreadsAs(path, filter, access)
+	} else {
+		v, err = session.ReadThreads(ctx, path, filter)
+	}
 	if err != nil {
 		return ReviewResult{}, err
+	}
+	if filter.ID != "" {
+		if len(v.Threads) == 0 {
+			return ReviewResult{}, fmt.Errorf("thread %q not found", filter.ID)
+		}
+		return detail(path, session.Result{Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]}), nil
 	}
 	return ReviewResult{Path: path, Revision: v.Revision, DocumentID: v.DocumentID, Threads: v.Threads}, nil
 }
@@ -75,6 +98,9 @@ func ListThreads(ctx context.Context, path, status string) (ReviewResult, error)
 func Execute(ctx context.Context, path string, q Request) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if q.Access.Role != "" && session.Remote(path) {
+		return nil, session.ErrDenied
 	}
 	switch q.Op {
 	case "read":
@@ -86,24 +112,27 @@ func Execute(ctx context.Context, path string, q Request) (any, error) {
 			return Source{Path: path, Revision: v.Revision, Markdown: v.Markdown}, nil
 		}
 	case "threads":
-		return ListThreads(ctx, path, "")
+		return threads(ctx, path, session.ThreadFilter{}, q.Access)
 	case "thread":
 		if q.ID == "" {
 			return nil, errors.New("thread ID required")
 		}
-		v, err := session.ReadThreads(ctx, path, session.ThreadFilter{ID: q.ID})
-		if err != nil {
-			return nil, err
-		}
-		if len(v.Threads) == 0 {
-			return nil, fmt.Errorf("thread %q not found", q.ID)
-		}
-		return detail(path, session.Result{Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]}), nil
-	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach":
-		r, err := session.Apply(ctx, path, session.Action{
+		return threads(ctx, path, session.ThreadFilter{ID: q.ID}, q.Access)
+	case "link", "trash":
+		return inspect(ctx, path, q)
+	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach",
+		"edit", "delete", "unhighlight", "delete-thread", "undo":
+		a := session.Action{
 			Op: q.Op, ID: q.ID, Revision: q.Revision, Quote: q.Quote,
-			Body: q.Body, Author: q.Author, Start: q.Start,
-		})
+			Body: q.Body, Author: q.Author, Start: q.Start, Guard: q.Guard, Undo: q.Undo,
+		}
+		var r session.Result
+		var err error
+		if q.Access.Role != "" {
+			r, err = session.LocalApplyAs(path, a, q.Access)
+		} else {
+			r, err = session.Apply(ctx, path, a)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -133,14 +162,16 @@ func Execute(ctx context.Context, path string, q Request) (any, error) {
 			return Source{Path: path, Revision: doc.Revision(), Markdown: source}, nil
 		}
 	case "changes":
-		v, err := session.Read(ctx, path)
+		v, err := session.LocalViewAs(path, q.Access)
 		if err != nil {
 			return nil, err
 		}
 		v.Path = path
 		return insight.Changes(v, q.Since)
 	case "inbox":
-		return inbox(path, q.Author)
+		return inbox(path, q.Author, q.Access)
+	case "purge":
+		return purge(ctx, path, q)
 	case "accept", "reject", "suggest", "assign", "unassign":
 		return update(path, q)
 	default:

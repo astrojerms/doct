@@ -20,11 +20,12 @@ import (
 const maxLine = 8 << 20
 
 type server struct {
-	path, identity string
-	directory      os.FileInfo
-	tools          []tool
-	legacy         phase
-	nextCall       time.Time
+	path      string
+	access    review.Access
+	directory os.FileInfo
+	tools     []tool
+	legacy    phase
+	nextCall  time.Time
 }
 
 // Run serves newline-delimited JSON-RPC until EOF. Calls run serially. Neither
@@ -33,11 +34,15 @@ func Run(ctx context.Context, path, identity, role string, in io.Reader, out io.
 	if !review.ValidHandle(identity) {
 		return errors.New("mcp requires a valid --as handle")
 	}
+	if role == "" {
+		// An empty review.Access role would grant trusted path controls.
+		role = "reader"
+	}
 	tools, err := toolsFor(role)
 	if err != nil {
 		return err
 	}
-	s := server{identity: identity, tools: tools}
+	s := server{access: review.Access{Name: identity, Role: role}, tools: tools}
 	if err := s.bind(path); err != nil {
 		return err
 	}

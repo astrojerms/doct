@@ -35,7 +35,9 @@ type schema struct {
 }
 
 var properties = map[string]object{
-	"id":          {"type": "string", "minLength": 1, "description": "Exact section, thread or suggestion ID returned by doct."},
+	"id":          {"type": "string", "minLength": 1, "description": "Exact section, thread, message or suggestion ID returned by doct."},
+	"guard":       {"type": "string", "minLength": 1, "description": "Current guard for this exact ID from thread.controls or trash. Inspect again after a conflict; do not retry."},
+	"undo":        {"type": "string", "minLength": 1, "description": "Action ID in the target control's undo field."},
 	"quote":       {"type": "string", "minLength": 1, "description": "Exact Markdown source, including any markup."},
 	"start":       {"type": "integer", "minimum": 0, "description": "Zero-based UTF-8 byte start; required for repeated quotes."},
 	"body":        {"type": "string", "minLength": 1, "description": "Nonblank message text."},
@@ -64,9 +66,10 @@ var catalog = []tool{
 	define(reader, "outline", "List Markdown headings, section IDs and source byte ranges.", nil),
 	define(reader, "section", "Read one section by outline ID, including subsections.", []string{"id"}),
 	define(reader, "threads", "List all discussions and their current locations.", nil),
-	define(reader, "thread", "Inspect a thread by ID, including replies and suggested edits.", []string{"id"}),
+	define(reader, "thread", "Inspect a thread by ID, including replies, suggested edits and per-target controls.", []string{"id"}),
 	define(reader, "inbox", "List open threads assigned to or mentioning this reviewer.", nil),
 	define(reader, "changes", "Read section and discussion changes since a cursor, or get an initial snapshot.", nil, "since"),
+	define(reader, "link", "Get a portable reference to a visible message by message ID.", []string{"id"}),
 	define(commenter, "comment", "Start a discussion on an exact source passage.", []string{"quote", "body"}, "start"),
 	define(commenter, "reply", "Append a message to an open thread by ID.", []string{"id", "body"}),
 	define(commenter, "suggest", "Propose replacing the attached passage of a thread by ID, without editing Markdown.", []string{"id", "replacement"}),
@@ -76,13 +79,19 @@ var catalog = []tool{
 	define(editor, "reopen", "Reopen a thread by ID.", []string{"id"}),
 	define(editor, "accept", "Apply a pending suggestion by suggestion ID. This edits the Markdown file.", []string{"id"}),
 	define(editor, "reject", "Reject a pending suggestion by suggestion ID without editing Markdown.", []string{"id"}),
+	define(editor, "edit", "Correct a comment or reply by message ID. The original author stays; prior text is retained privately.", []string{"id", "guard", "body"}),
+	define(editor, "delete", "Withdraw one comment or reply by message ID, retaining its body privately for undo. Other messages stay visible.", []string{"id", "guard"}),
+	define(editor, "unhighlight", "Remove a thread's highlight by thread ID without hiding the discussion or changing its placement.", []string{"id", "guard"}),
+	define(editor, "delete_thread", "Hide the whole thread by thread ID, including all messages and its highlight. Inspect the discussion first. Retained privately for undo via trash; pending suggestions block deletion.", []string{"id", "guard"}),
+	define(editor, "trash", "List recovery controls for deleted threads without their contents.", nil),
+	define(editor, "undo", "Undo the specified latest action on one message or thread. Use the target's guard and undo action ID.", []string{"id", "guard", "undo"}),
 }
 
 // Return only callable tools. Discovery and dispatch share this exact list.
 func toolsFor(role string) ([]tool, error) {
 	var level permission
 	switch role {
-	case "", "reader":
+	case "reader":
 		level = reader
 	case "commenter":
 		level = commenter
@@ -100,7 +109,7 @@ func toolsFor(role string) ([]tool, error) {
 	return tools, nil
 }
 
-func (t tool) request(args json.RawMessage, identity string) (agentops.Request, error) {
+func (t tool) request(args json.RawMessage, access review.Access) (agentops.Request, error) {
 	var q agentops.Request
 	if args == nil {
 		args = json.RawMessage(`{}`)
@@ -136,10 +145,12 @@ func (t tool) request(args json.RawMessage, identity string) (agentops.Request, 
 	if q.Body != "" && strings.TrimSpace(q.Body) == "" {
 		return q, errors.New("body must not be blank")
 	}
-	q.Op = t.Name
+	q.Op, q.Access = t.Name, access
 	switch t.Name {
 	case "comment", "reply", "suggest", "inbox":
-		q.Author = identity
+		q.Author = access.Name
+	case "delete_thread":
+		q.Op = "delete-thread"
 	}
 	return q, nil
 }
@@ -153,7 +164,7 @@ func (s *server) call(ctx context.Context, params fields) (object, *rpcError) {
 		if name != t.Name {
 			continue
 		}
-		q, err := t.request(args, s.identity)
+		q, err := t.request(args, s.access)
 		if err == nil {
 			err = s.beforeCall(ctx)
 		}

@@ -74,6 +74,15 @@ func renderHTML(source []byte) string {
 				}
 				continue
 			}
+			// Even blocks we unwrap can end a paragraph, both before the
+			// block and at the end of its contents.
+			switch tag {
+			case "address", "article", "aside", "details", "dialog", "fieldset",
+				"figcaption", "figure", "footer", "form", "header", "hgroup", "main",
+				"menu", "nav", "search", "section":
+				f.end("p")
+				continue
+			}
 			if kind == html.EndTagToken {
 				f.end(tag)
 				continue
@@ -166,7 +175,12 @@ func (f *fragment) start(tag string) {
 			return
 		}
 	case "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "blockquote", "pre",
-		"ul", "ol", "dl", "table", "br", "hr", "a", "em", "i", "strong", "b", "u",
+		"ul", "ol", "dl", "table", "hr":
+		// A new block ends the preceding paragraph. Count only actual
+		// ancestors against the depth limit, not siblings missing </p>.
+		f.end("p")
+		fallthrough
+	case "br", "a", "em", "i", "strong", "b", "u",
 		"s", "small", "sub", "sup", "del", "ins", "code", "kbd", "samp", "var", "mark":
 		if f.tableFrame() {
 			return

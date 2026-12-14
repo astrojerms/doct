@@ -129,6 +129,50 @@ func TestPassiveHTML(t *testing.T) {
 	}
 }
 
+func TestOmittedParagraphEnds(t *testing.T) {
+	const paragraph = "<p>Noté."
+	source := strings.Repeat(paragraph, 128) + "<h2>Totals</h2><table><tr><td>12<td>34</table>"
+	fragment := Render("report.html", []byte(source))
+	_, tags, runs := inspect(t, source, fragment)
+	if strings.Join(tags, " ") != strings.Repeat("p ", 128)+"h2 table tbody tr td td" {
+		t.Fatalf("expected sibling paragraphs, heading and table, got %v", tags)
+	}
+	if len(runs) != 131 {
+		t.Fatalf("unexpected mapped text: %v", runs)
+	}
+	for i, r := range runs[:128] {
+		if r != (run{i*len(paragraph) + len("<p>"), "Noté."}) {
+			t.Fatalf("paragraph %d mapped to %v", i, r)
+		}
+	}
+	for i, text := range []string{"Totals", "12", "34"} {
+		if runs[128+i] != (run{strings.Index(source, text), text}) {
+			t.Fatalf("wrong source offsets after omitted tags: %v", runs[128:])
+		}
+	}
+	if !strings.Contains(fragment, `>12</span></td><td><span `) {
+		t.Fatal("expected separate cells for 12 and 34")
+	}
+}
+
+func TestImplicitEndsAtDepthLimit(t *testing.T) {
+	for _, tc := range []struct {
+		depth        int
+		source, tags string
+	}{
+		{127, "<p>A<p>B<h3>C</h3><div><em>D</em></div>", "p p h3 div"},
+		{127, "<p>A<section><em>B</em><p>C</section><strong>D</strong>", "p em p strong"},
+		{126, "<ul><li>A<li>B</ul><dl><dt>C<dd>D</dl>", "ul li li dl dt dd"},
+		{125, "<p>A<table><tr><th>B<th>C<tr><td>D<td>E</table>", "p table tbody tr th th tr td td"},
+	} {
+		source := strings.Repeat("<div>", tc.depth) + tc.source + strings.Repeat("</div>", tc.depth)
+		_, tags, _ := inspect(t, source, Render("deep.html", []byte(source)))
+		if strings.Join(tags, " ") != strings.Repeat("div ", tc.depth)+tc.tags {
+			t.Errorf("unexpected nesting for %s: %v", tc.source, tags)
+		}
+	}
+}
+
 func TestTableSourceOrder(t *testing.T) {
 	source := "<table>\n<caption>Title</caption>\n<thead><tr><th>Col A<th>Col B</thead>\n<tbody>\n<tr><td>α</td> <td>β</td>\n<tr><td>γ<td>δ</table>after"
 	visible, tags, runs := inspect(t, source, Render("table.html", []byte(source)))

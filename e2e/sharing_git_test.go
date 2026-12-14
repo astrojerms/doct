@@ -6,11 +6,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
-func TestSharingGitMerge(t *testing.T) {
-	d := newDraft(t, "# Design\n\nUse one worker.\n")
+func newReviewRepository(t *testing.T, d draft) (func(...string) string, func(...string) (string, error)) {
+	t.Helper()
 	// Do not inherit GIT_DIR, the user's config, hooks or attributes. Run the
 	// binary built by TestMain even if another doct is installed on PATH.
 	home := t.TempDir()
@@ -39,6 +40,12 @@ func TestSharingGitMerge(t *testing.T) {
 	git("config", "--local", "merge.doct-base.driver", `"$DOCT_BINARY" merge %O %A %B || { echo 'Conflicting review ancestors' >%A; exit 1; }`)
 	git("config", "--local", "merge.doct.recursive", "doct-base")
 	d.writeFixture(t, ".gitattributes", "*.doct.json merge=doct\n")
+	return git, runGit
+}
+
+func TestSharingGitMerge(t *testing.T) {
+	d := newDraft(t, "# Design\n\nUse one worker.\n")
+	git, runGit := newReviewRepository(t, d)
 	sidecar := filepath.Base(path) + ".doct.json"
 	base := d.json(t, "comment", path, "--quote", "one", "--body", "How many?", "--json")
 	id := base.Thread.ID
@@ -122,5 +129,161 @@ func TestSharingGitMerge(t *testing.T) {
 	if git("show", ":2:"+sidecar) != ours || git("show", ":3:"+sidecar) != theirs ||
 		d.contents(t, sidecar) != ours || d.contents(t, path) != d.source {
 		t.Fatal("criss-cross merge lost a resolution or changed the working copy")
+	}
+}
+
+func TestSharingGitManagedDiscussion(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		conflict bool
+	}{
+		{"independent edits", false},
+		{"v1 peer", false},
+		{"retained peer", false},
+		{"stale undo", true},
+		{"divergent edits", true},
+		{"edit and withdrawal", true},
+		{"delete and reply", true},
+		{"remove and reattach", true},
+		{"forged parent", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDraft(t, "Use one worker.\n")
+			git, runGit := newReviewRepository(t, d)
+			sidecar := filepath.Base(path) + ".doct.json"
+			first := d.json(t, "comment", path, "--quote", "one", "--body", "WithdrawnPrivate", "--json").Thread
+			id, opener := first.ID, first.Messages[0].ID
+			act := func(op, target string, args ...string) {
+				t.Helper()
+				c := d.detail(t, path, id).control(t, target)
+				d.ok(t, append([]string{op, path, target, "--guard", c.Guard}, args...)...)
+			}
+			purge := func(target, scope string) {
+				t.Helper()
+				guard := d.previewPurge(t, target, scope, "WithdrawnPrivate", "DeletedThreadPrivate")
+				d.ok(t, "purge", path, target, "--confirm", guard)
+			}
+			var second, third, other string
+			switch tc.name {
+			case "independent edits":
+				d.ok(t, "reply", path, id, "--body", "left", "--author", "Sam")
+				msgs := d.json(t, "reply", path, id, "--body", "right", "--author", "Jo", "--json").Thread.Messages
+				second, third = msgs[1].ID, msgs[2].ID
+			case "v1 peer":
+				other = d.json(t, "comment", path, "--quote", "worker", "--body", "DeletedThreadPrivate", "--json").Thread.ID
+			case "retained peer", "stale undo":
+				act("delete", opener)
+			}
+			ancestor := d.contents(t, sidecar)
+			git("add", "--", path, sidecar, ".gitattributes")
+			git("commit", "-m", "Shared discussion")
+			git("checkout", "-b", "peer")
+			switch tc.name {
+			case "stale undo":
+				d.undo(t, path, d.detail(t, path, id).control(t, opener))
+			case "divergent edits", "edit and withdrawal":
+				act("edit", opener, "--body", "peer edit")
+			case "remove and reattach":
+				d.ok(t, "reattach", path, id, "--quote", "worker")
+			default:
+				if tc.name == "independent edits" {
+					act("edit", third, "--body", "peer correction")
+				}
+				d.ok(t, "reply", path, id, "--body", "independent reply")
+			}
+			peer := d.contents(t, sidecar)
+			if tc.name == "v1 peer" && decode[struct{ Version int }](t, peer).Version != 1 {
+				t.Fatal("expected legacy reply branch")
+			}
+			git("commit", "-am", "Peer change")
+			git("checkout", "main")
+			switch tc.name {
+			case "independent edits":
+				act("delete", opener)
+				act("edit", second, "--body", "local correction")
+			case "v1 peer":
+				act("delete", opener)
+				purge(opener, "message")
+				act("unhighlight", id)
+				c := d.detail(t, path, other).control(t, other)
+				d.ok(t, "delete-thread", path, other, "--guard", c.Guard)
+				purge(other, "thread")
+			case "retained peer", "stale undo":
+				purge(opener, "message")
+			case "divergent edits":
+				act("edit", opener, "--body", "local edit")
+			case "edit and withdrawal":
+				act("delete", opener)
+			case "delete and reply":
+				act("delete-thread", id)
+			case "remove and reattach":
+				act("unhighlight", id)
+			case "forged parent":
+				d.writeFixture(t, sidecar, strings.Replace(ancestor, "WithdrawnPrivate", "fabricated", 1))
+				act("edit", opener, "--body", "local edit")
+			}
+			local := d.contents(t, sidecar)
+			git("commit", "-am", "Local change")
+
+			// Keep both branch tips fixed. Each merge starts from the original
+			// commit, so both invocations of the driver see the same three files.
+			var merged string
+			for _, from := range []string{"main", "peer"} {
+				to, ours, theirs := "peer", local, peer
+				if from == "peer" {
+					to, ours, theirs = "main", peer, local
+				}
+				git("checkout", "--detach", from)
+				out, err := runGit("merge", "--no-edit", to)
+				if d.contents(t, path) != d.source {
+					t.Fatal("merge changed the document")
+				}
+				if tc.conflict {
+					var exit *exec.ExitError
+					if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+						t.Fatalf("expected merge conflict: %v\n%s", err, out)
+					}
+					contains(t, out, "merge conflict")
+					exclude(t, out, "WithdrawnPrivate", "fabricated", "peer edit", "local edit")
+					if d.contents(t, sidecar) != ours || git("show", ":1:"+sidecar) != ancestor ||
+						git("show", ":2:"+sidecar) != ours || git("show", ":3:"+sidecar) != theirs {
+						t.Fatal("conflict replaced an input")
+					}
+					git("merge", "--abort")
+					continue
+				}
+				if err != nil {
+					t.Fatalf("expected clean merge: %v\n%s", err, out)
+				}
+				stored := d.contents(t, sidecar)
+				if merged != "" && merged != stored {
+					t.Fatal("reversing branch order changed merged bytes")
+				}
+				merged = stored
+				th := d.detail(t, path, id)
+				msgs := th.Messages
+				if len(msgs) < 2 || msgs[0].ID != opener || !msgs[0].Deleted || msgs[0].Body != "" || msgs[len(msgs)-1].Body != "independent reply" {
+					t.Fatal("withdrawal was reversed or independent reply lost")
+				}
+				if tc.name == "independent edits" {
+					if len(msgs) != 4 || msgs[1].ID != second || msgs[1].Body != "local correction" || msgs[1].Author != "Sam" ||
+						msgs[2].ID != third || msgs[2].Body != "peer correction" || msgs[2].Author != "Jo" ||
+						msgs[1].EditedAt.IsZero() || msgs[2].EditedAt.IsZero() || th.control(t, opener).Undo == "" {
+						t.Fatal("independent edits lost their identity, attribution or recovery")
+					}
+				} else {
+					exclude(t, stored, "WithdrawnPrivate", "DeletedThreadPrivate")
+					if len(msgs) != 2 || th.control(t, opener).Undo != "" {
+						t.Fatal("purged recovery or extra messages returned")
+					}
+					if other != "" {
+						d.reject(t, "thread", path, other)
+						if !th.Unhighlighted {
+							t.Fatal("legacy branch restored the removed mark")
+						}
+					}
+				}
+			}
+		})
 	}
 }

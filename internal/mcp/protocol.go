@@ -5,7 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
 	"unicode/utf8"
+
+	"github.com/astrojerms/doct/internal/buildinfo"
 )
 
 type object map[string]any
@@ -114,7 +117,7 @@ func (s *server) handle(ctx context.Context, line []byte) *response {
 	r.Result, r.Error = s.dispatch(ctx, method, params, modern)
 	if modern && r.Error == nil {
 		r.Result["resultType"] = "complete"
-		r.Result["_meta"] = object{namespace + "serverInfo": serverInfo}
+		r.Result["_meta"] = object{namespace + "serverInfo": serverInfo()}
 	}
 	return r
 }
@@ -135,7 +138,9 @@ const (
 )
 
 var (
-	serverInfo   = object{"name": "doct", "version": "0.4.0"}
+	serverInfo = sync.OnceValue(func() object {
+		return object{"name": "doct", "version": buildinfo.Version()}
+	})
 	capabilities = object{"tools": object{}}
 	versions     = []string{current, legacy, previous}
 )
@@ -169,7 +174,7 @@ func (s *server) dispatch(ctx context.Context, method string, params fields, mod
 			version = legacy
 		}
 		s.legacy = negotiated
-		return object{"protocolVersion": version, "capabilities": capabilities, "serverInfo": serverInfo}, nil
+		return object{"protocolVersion": version, "capabilities": capabilities, "serverInfo": serverInfo()}, nil
 	case "server/discover":
 		if len(params) != 0 {
 			return nil, invalidParams("server/discover takes only _meta")

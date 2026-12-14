@@ -16,4 +16,4 @@ The discussion remains useful even if the sentence disappears. Reviewers can fin
 
 The initial goal is asynchronous review with live discussion updates, not simultaneous keystroke editing, a hosted workspace, or a new Markdown dialect.
 
-**Available today:** [review a local Markdown file from the CLI](../README.md#try-a-review). People and agents can read the source, highlight exact quotes, discuss them, resolve or reopen threads and reattach them after edits. Browser and interactive terminal interfaces, live updates and suggested edits are still planned. See the [roadmap](roadmap.md) and [architecture](architecture.md).
+**Available today:** [review locally from the CLI](../README.md#try-a-review) or [discuss rendered Markdown in a browser](../README.md#live-browser-review). People and agents can share a live review, reply, resolve or reopen threads and reattach them after edits. An interactive terminal interface and suggested edits are still planned. See the [roadmap](roadmap.md) and [architecture](architecture.md).

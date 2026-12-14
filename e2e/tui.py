@@ -5,6 +5,7 @@ import json
 import os
 import pty
 import re
+import resource
 import select
 import signal
 import struct
@@ -58,7 +59,7 @@ def launch(*args, **kwargs):
 
 
 @contextmanager
-def terminal(*args, columns=140, quit_keys=b"q"):
+def terminal(*args, columns=140, quit_keys=b"q", expected_status=0):
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, 0, 0))
@@ -89,8 +90,10 @@ def terminal(*args, columns=140, quit_keys=b"q"):
         with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
                     preexec_fn=take_tty) as child:
             yield see, child.pid
-            os.write(master, quit_keys)
-            assert child.wait(timeout=LIMIT) == 0
+            if quit_keys:
+                os.write(master, quit_keys)
+            status = child.wait(timeout=LIMIT)
+            assert status == expected_status, status
             assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
     finally:
         os.close(slave)
@@ -206,7 +209,7 @@ def descriptors(pid):
     return len(fds), polls
 
 
-def editor():
+def prepare_editor():
     DOC.write_text("First paragraph\n\nEdit **here**.")
     # A line-oriented editor needs a real cooked terminal and one intact path.
     program = Path(os.environ["EDITOR"])
@@ -226,6 +229,25 @@ if [ "$line" = abort ]; then exit 7; fi
 printf '%s\\n' "$line" > "$2"
 """)
     program.chmod(0o700)
+    return program
+
+
+def reader_failure():
+    prepare_editor()
+    with terminal(DOC, quit_keys=None, expected_status=1) as (see, pid):
+        see("", "Edit here.")
+        see("Ge", f"editing +3 {DOC.resolve()}", check_cooked=True)
+        # Only doct runs out of descriptors, after the editor has started.
+        resource.prlimit(pid, resource.RLIMIT_NOFILE, (3, 3))
+        raw = see("abort\r", "too many open files")
+        # A failed restart may avoid taking over the display altogether.
+        assert raw.rfind(b"\x1b[?25l") <= raw.rfind(b"\x1b[?25h"), "cursor still hidden"
+        assert raw.rfind(b"\x1b[?1049h") <= raw.rfind(b"\x1b[?1049l"), "still on alternate screen"
+        assert raw.rfind(b"\x1b[?2004h") <= raw.rfind(b"\x1b[?2004l"), "bracketed paste still enabled"
+
+
+def editor():
+    program = prepare_editor()
     path = DOC.resolve()
 
     def crash(see, doc=DOC):
@@ -358,4 +380,5 @@ def connected():
 
 os.chdir(DIRECTORY)
 os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()))
-{"offline": offline, "utf8": utf8, "paste": paste, "editor": editor, "connected": connected}[SCENARIO]()
+{"offline": offline, "utf8": utf8, "paste": paste, "editor": editor,
+ "reader_failure": reader_failure, "connected": connected}[SCENARIO]()

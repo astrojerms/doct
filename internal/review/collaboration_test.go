@@ -70,7 +70,7 @@ func TestSuggestionHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := decodeFile(data)
+	loaded, err := Decode(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestValidateStoredProposals(t *testing.T) {
 		{`"assignee":"team"`, `"assignee":"not a handle"`},
 	} {
 		bad := strings.Replace(string(data), tc.from, tc.to, 1)
-		if _, err := decodeFile([]byte(bad)); err == nil {
+		if _, err := Decode([]byte(bad)); err == nil {
 			t.Errorf("accepted malformed sidecar after %q -> %q", tc.from, tc.to)
 		}
 	}

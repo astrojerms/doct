@@ -7,7 +7,8 @@ import (
 	"github.com/astrojerms/doct/internal/strictjson"
 )
 
-func decodeFile(data []byte) (File, error) {
+// Decode validates an exact sidecar snapshot using the same rules as Load.
+func Decode(data []byte) (File, error) {
 	var file File
 	if err := strictjson.Decode(data, &file, checkStoredField); err != nil {
 		return File{}, err

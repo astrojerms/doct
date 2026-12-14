@@ -31,7 +31,7 @@ func load(name string) (File, diskFile, error) {
 	if err != nil {
 		return File{}, diskFile{}, err
 	}
-	file, err := decodeFile(original.data)
+	file, err := Decode(original.data)
 	if err != nil {
 		return File{}, diskFile{}, fmt.Errorf("invalid review %q: %w", name, err)
 	}

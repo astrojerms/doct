@@ -1,0 +1,299 @@
+package review
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/astrojerms/doct/internal/anchor"
+)
+
+var (
+	ErrStale  = errors.New("discussion changed or action no longer available; inspect again")
+	ErrDenied = errors.New("not authorized to manage this discussion")
+)
+
+// Access comes from the trusted caller, never from an action or sidecar.
+// The zero value denotes direct file access. Open loopback cannot purge.
+type Access struct {
+	Role   string      `json:"-"`
+	Name   string      `json:"-"`
+	Key    []byte      `json:"-"`
+	Active func() bool `json:"-"`
+}
+
+func (a Access) moderates() bool {
+	return a.Role == "" || a.Role == "open" || a.Role == "editor"
+}
+
+func (a Access) editor() string {
+	if a.Role == "" {
+		return "local"
+	}
+	if a.Role == "open" {
+		return "open"
+	}
+	return a.Name
+}
+
+// Key is already scoped to the authenticated server authority and credential.
+// Bind it to this particular account and immutable contribution, not the body.
+func (f *File) ownership(t *Thread, m *Message, a Access) string {
+	if len(a.Key) == 0 || a.Role != "commenter" && a.Role != "editor" || a.Name != m.Author {
+		return ""
+	}
+	mac := hmac.New(sha256.New, a.Key)
+	_ = json.NewEncoder(mac).Encode([5]string{"doct-message-v2", f.DocumentID, t.ID, m.ID, a.Name})
+	return "sha256:" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// Stamp is called only at creation of a comment or reply, under Update.
+func (f *File) Stamp(t *Thread, a Access) {
+	if len(t.Messages) == 0 {
+		return
+	}
+	m := &t.Messages[len(t.Messages)-1]
+	if proof := f.ownership(t, m, a); proof != "" {
+		f.ensureHistory(m.ID).Owner = proof
+	}
+}
+
+func (f *File) owns(t *Thread, m *Message, h history, a Access) bool {
+	return h.Owner != "" && hmac.Equal([]byte(h.Owner), []byte(f.ownership(t, m, a)))
+}
+
+// Control describes a projected target, not a transferable permission.
+type Control struct {
+	ID     string `json:"id"`
+	Guard  string `json:"guard"`
+	Undo   string `json:"undo,omitempty"`
+	Manage bool   `json:"manage,omitempty"`
+	Purge  bool   `json:"purge,omitempty"`
+}
+
+func (f *File) threadGuard(t *Thread, h history) string {
+	// The thread action ID commits to the saved discussion while hidden.
+	// Include child heads even if an intervening undo restored identical text.
+	sum := sha256.New()
+	enc := json.NewEncoder(sum)
+	_ = enc.Encode([2]string{f.DocumentID, h.last().ID})
+	_ = enc.Encode(t)
+	if h.Saved != nil {
+		t = h.Saved
+	}
+	for _, m := range t.Messages {
+		child := f.history(m.ID)
+		_ = enc.Encode([2]string{child.last().ID, child.Owner})
+	}
+	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
+}
+
+func (f *File) messageGuard(t *Thread, m *Message, h history) string {
+	return stateDigest([6]string{f.DocumentID, t.ID, f.history(t.ID).last().ID, msgDigest(*m), h.last().ID, h.Owner})
+}
+
+// Controls returns thread first, then each message in discussion order.
+func (f *File) Controls(t *Thread, a Access) []Control {
+	if t.Hidden() {
+		return nil
+	}
+	h := f.history(t.ID)
+	out := make([]Control, len(t.Messages)+1)
+	out[0] = Control{ID: t.ID, Guard: f.threadGuard(t, h), Manage: a.moderates()}
+	if last := h.last(); a.moderates() && last.Op == "unhighlight" {
+		out[0].Undo = last.ID
+	}
+	for i := range t.Messages {
+		m := &t.Messages[i]
+		h := f.history(m.ID)
+		allowed := a.moderates() || f.owns(t, m, h, a)
+		c := Control{ID: m.ID, Guard: f.messageGuard(t, m, h), Manage: allowed && !m.Deleted, Purge: a.Role == "" && h.hasPrior()}
+		if s := h.last(); s.Prior != nil && allowed && (a.moderates() || s.Own) {
+			c.Undo = s.ID
+		}
+		out[i+1] = c
+	}
+	return out
+}
+
+// Trash lists only recoverable threads, never their quotes or children.
+func (f *File) Trash(a Access) []Control {
+	out := []Control{}
+	if !a.moderates() {
+		return out
+	}
+	for i := range f.Threads {
+		t := &f.Threads[i]
+		if !t.Hidden() {
+			continue
+		}
+		h := f.history(t.ID)
+		if h.Saved != nil {
+			out = append(out, Control{ID: t.ID, Guard: f.threadGuard(t, h), Undo: h.last().ID, Purge: a.Role == ""})
+		}
+	}
+	return out
+}
+
+// Reattach supersedes intentional mark removal. A thread with no prior
+// management actions continues to use the v1 mutable anchor.
+func (f *File) Reattach(t *Thread, a anchor.Anchor) error {
+	old := *t
+	if err := t.Reattach(a); err != nil {
+		return err
+	}
+	t.Unhighlighted = false
+	if i, ok := f.historyIndex(t.ID); ok {
+		f.record(&f.History[i], step{Op: "reattach", Before: markDigest(old), After: markDigest(*t)})
+	}
+	return nil
+}
+
+// Manage applies one guarded transition on the latest review under Update.
+// A hidden result never returns the private saved thread to its caller.
+func (f *File) Manage(op, id, guard, undo, body string, a Access) (*Thread, error) {
+	if !a.moderates() && a.Role != "commenter" || op == "purge" && a.Role != "" {
+		return nil, ErrDenied
+	}
+	if !validText(id) || guard == "" || (op == "undo") != (undo != "") || op != "edit" && body != "" {
+		return nil, errors.New("expected a target, guard and applicable discussion action fields")
+	}
+	for i := range f.Threads {
+		t := &f.Threads[i]
+		if t.ID == id {
+			if !a.moderates() {
+				return nil, ErrDenied
+			}
+			if guard != f.threadGuard(t, f.history(id)) {
+				return nil, ErrStale
+			}
+			if err := f.manageThread(t, op, undo); err != nil {
+				return nil, err
+			}
+			if t.Hidden() {
+				return nil, nil
+			}
+			return t, nil
+		}
+		for j := range t.Messages {
+			m := &t.Messages[j]
+			if m.ID != id {
+				continue
+			}
+			h := f.history(id)
+			own := f.owns(t, m, h, a)
+			if !a.moderates() && (!own || op == "undo" && h.last().Prior != nil && !h.last().Own) {
+				return nil, ErrDenied
+			}
+			if guard != f.messageGuard(t, m, h) {
+				return nil, ErrStale
+			}
+			if err := f.manageMessage(m, op, undo, body, a, own); err != nil {
+				return nil, err
+			}
+			return t, nil
+		}
+	}
+	return nil, ErrStale
+}
+
+func (f *File) manageMessage(m *Message, op, undo, body string, a Access, own bool) error {
+	previous := *m
+	s := step{Op: op}
+	switch op {
+	case "edit", "delete":
+		if m.Deleted {
+			return errors.New("message has been withdrawn")
+		}
+		s.Own, s.Prior = own, &previous
+		if op == "edit" {
+			if !validText(body) {
+				return errors.New("expected a nonblank UTF-8 body")
+			}
+			now := time.Now().UTC()
+			m.Body, m.EditedAt, m.EditedBy = body, &now, a.editor()
+		} else {
+			m.Body, m.EditedAt, m.EditedBy, m.Deleted = "", nil, "", true
+		}
+	case "undo":
+		last := f.history(m.ID).last()
+		if last.ID != undo || last.Prior == nil {
+			return ErrStale
+		}
+		*m = *last.Prior
+	case "purge":
+		if !f.history(m.ID).hasPrior() {
+			return ErrStale
+		}
+		f.redact(f.ensureHistory(m.ID), op)
+		return nil
+	default:
+		return errors.New("not a message action")
+	}
+	s.Before, s.After = msgDigest(previous), msgDigest(*m)
+	f.record(f.ensureHistory(m.ID), s)
+	return nil
+}
+
+func (f *File) manageThread(t *Thread, op, undo string) error {
+	prior := f.history(t.ID)
+	if t.Hidden() && (prior.Saved == nil || op != "undo" && op != "purge") {
+		return ErrStale
+	}
+	switch op {
+	case "delete-thread":
+		for _, s := range t.Suggestions {
+			if s.Status == "pending" {
+				return errors.New("accept or reject pending suggestions before deleting the thread")
+			}
+		}
+	case "unhighlight":
+		if t.Unhighlighted {
+			return errors.New("highlight already removed")
+		}
+	case "undo":
+		last := prior.last()
+		if last.ID != undo || last.Op != "delete-thread" && last.Op != "unhighlight" {
+			return ErrStale
+		}
+	case "purge":
+		if !t.Hidden() {
+			return errors.New("only a deleted thread may be purged")
+		}
+		f.redact(f.ensureHistory(t.ID), op)
+		f.dropEmptyHistory()
+		return nil
+	default:
+		return errors.New("not a thread action")
+	}
+	h := f.ensureHistory(t.ID)
+	if h.Origin == "" {
+		h.Origin = threadOrigin(*t)
+	}
+	mark := prior.last().After
+	if mark == "" {
+		mark = markDigest(*t)
+	}
+	s := step{Op: op, Before: mark, After: mark}
+	switch op {
+	case "unhighlight":
+		t.Unhighlighted = true
+	case "delete-thread":
+		saved := *t
+		h.Saved = &saved
+		s.Snapshot = stateDigest(saved)
+		*t = Thread{ID: saved.ID, CreatedAt: saved.CreatedAt, Deleted: true}
+	case "undo":
+		if h.Saved != nil {
+			*t = *h.Saved
+			h.Saved = nil
+		} else {
+			t.Unhighlighted = false
+		}
+	}
+	f.record(h, s)
+	return nil
+}

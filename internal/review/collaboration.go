@@ -118,6 +118,9 @@ func ValidHandle(name string) bool {
 
 // Assign clears the assignment when name is empty.
 func (t *Thread) Assign(name string) error {
+	if t.Hidden() {
+		return errors.New("cannot assign a deleted thread")
+	}
 	if name != "" && !ValidHandle(name) {
 		return errors.New("expected a valid assignee handle")
 	}

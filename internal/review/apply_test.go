@@ -370,6 +370,59 @@ func TestAcceptRecoversExactPublication(t *testing.T) {
 	}
 }
 
+func TestInterruptedAcceptanceBlocksRecoveryChanges(t *testing.T) {
+	doc := storeDocument(t)
+	s := propose(t, doc, 0, "café", "tea")
+	var action Control
+	if err := Update(doc, func(f *File) error {
+		th := &f.Threads[0]
+		c := f.Controls(th, Access{})[1]
+		if _, err := f.Manage("delete", c.ID, c.Guard, "", "", Access{}); err != nil {
+			return err
+		}
+		action = f.Controls(th, Access{})[1]
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx, source, review := stagedAcceptance(t, doc, s, "tea\r\n")
+	if err := tx.publish(source, &tx.source); err != nil {
+		t.Fatal(err)
+	}
+	review.discard()
+	doc.Markdown = []byte("tea\r\n")
+	for _, op := range []string{"purge", "undo"} {
+		err := Update(doc, func(f *File) error {
+			undo := ""
+			if op == "undo" {
+				undo = action.Undo
+			}
+			_, err := f.Manage(op, action.ID, action.Guard, undo, "", Access{})
+			return err
+		})
+		if err == nil || !strings.Contains(err.Error(), "interrupted acceptance") ||
+			!bytes.Equal(storeBytes(t, tx.review.name), tx.review.data) || !bytes.Equal(storeBytes(t, tx.marker.name), tx.marker.data) {
+			t.Fatalf("%s did not preserve interrupted acceptance: %v", op, err)
+		}
+	}
+	if _, err := Accept(doc.Path, s.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := Update(doc, func(f *File) error {
+		_, err := f.Manage("undo", action.ID, action.Guard, action.Undo, "", Access{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Load(doc.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Threads[0].Suggestions[0].Status != "accepted" || f.Threads[0].Messages[0].Body != "What about this?" || string(storeBytes(t, doc.Path)) != "tea\r\n" {
+		t.Fatal("discussion undo rolled back or reapplied suggestion acceptance")
+	}
+}
+
 func TestAcceptRejectsDamagedEvidence(t *testing.T) {
 	for phase := range 3 {
 		t.Run(fmt.Sprintf("%d renames", phase), func(t *testing.T) {

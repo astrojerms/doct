@@ -58,7 +58,7 @@ From the target repository, set `pr` to the PR number. Capture both commit IDs
 and make sure those objects are available locally before comparing them:
 
 ```sh
-gh pr view "$pr" --json baseRefName,baseRefOid,headRefOid
+gh api "repos/{owner}/{repo}/pulls/$pr" --jq '{base: .base.sha, head: .head.sha}'
 ```
 
 Set `base` and `head` to the returned base and head SHAs. The reviewer inspects
@@ -71,12 +71,12 @@ The merger checks the reviewed SHA against live GitHub state:
 
 ```sh
 gh pr checks "$pr"
-gh pr checks "$pr" --required
 gh pr view "$pr" --json headRefOid,isDraft,reviewDecision,mergeStateStatus
 ```
 
-Compare the actual jobs and run links with **all** requirements in the brief
-and repository rules, not just GitHub's required subset. Verify each required
+Use `gh pr checks "$pr" --required` to see the subset enforced by GitHub,
+which may be empty. Compare the actual jobs and run links with **all**
+requirements in the brief and repository rules. Verify each required
 job passed for this head; missing, skipped, pending or stale results aren't
 passes. Verify approvals and independent review for this SHA. If the head
 changed, repeat review and checks; don't just update `head`.

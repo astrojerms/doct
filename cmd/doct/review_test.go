@@ -17,7 +17,7 @@ func TestReviewHelp(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, text := range []string{
-		"serve PATH [--addr 127.0.0.1:7331]", "session URL",
+		"serve PATH [--addr 127.0.0.1:7331]", "session URL", "tui PATH [--author NAME]",
 		"read [--json] PATH", "init PATH", "highlight PATH", "comment PATH", "threads PATH",
 		"thread PATH ID", "reply PATH ID", "resolve PATH ID", "reopen PATH ID", "reattach PATH ID",
 		"--quote", "--start", "--body", "--author", "--revision", "--open", "--resolved",
@@ -36,6 +36,8 @@ func TestReviewRejectsBadArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
+		{"tui"}, {"tui", path, "--json"}, {"tui", path, "--revision", "old"},
+		{"tui", path, "--author", " "}, {"tui", path, "--body", "a"}, {"tui", path, path},
 		{"init"}, {"init", ""}, {"init", "-"}, {"init", path, path}, {"init", "\xff"},
 		{"init", path, "--author", "x"}, {"init", path, "--revision="}, {"init", path, "--json", "--json"},
 		{"threads", path, "--revision", "x"}, {"threads", path, "--open", "--resolved"},
@@ -60,6 +62,24 @@ func TestReviewRejectsBadArguments(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("rejected invocation created a review: %v", err)
+	}
+}
+
+func TestTUIAuthor(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		args []string
+		want string
+	}{
+		{"", nil, "local"},
+		{"Ada", nil, "Ada"},
+		{"Ada", []string{"--author=Lin"}, "Lin"},
+	} {
+		t.Setenv("DOCT_AUTHOR", tc.env)
+		cmd := command{name: "tui"}
+		if err := cmd.parse(append([]string{"http://127.0.0.1:7331"}, tc.args...)); err != nil || cmd.author != tc.want {
+			t.Errorf("tui %v: author %q, error %v; want %q", tc.args, cmd.author, err, tc.want)
+		}
 	}
 }
 

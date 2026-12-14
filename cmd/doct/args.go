@@ -20,7 +20,7 @@ type command struct {
 func (c *command) parse(args []string) error {
 	var needsID bool
 	switch c.name {
-	case "init", "highlight", "comment", "threads":
+	case "init", "highlight", "comment", "threads", "tui":
 	case "thread", "reply", "resolve", "reopen", "reattach":
 		needsID = true
 	default:
@@ -44,10 +44,10 @@ func (c *command) parse(args []string) error {
 
 	selection := c.name == "highlight" || c.name == "comment" || c.name == "reattach"
 	message := c.name == "comment" || c.name == "reply"
-	authored := message || c.name == "highlight"
+	authored := message || c.name == "highlight" || c.name == "tui"
 	values := make(map[string]*string)
 	var start string
-	if c.name != "threads" && c.name != "thread" {
+	if c.name != "threads" && c.name != "thread" && c.name != "tui" {
 		values["--revision"] = &c.revision
 	}
 	if selection {
@@ -68,7 +68,7 @@ func (c *command) parse(args []string) error {
 		name, value, inline := strings.Cut(args[0], "=")
 		args = args[1:]
 		switch {
-		case name == "--json" && !inline && !c.asJSON:
+		case name == "--json" && !inline && !c.asJSON && c.name != "tui":
 			c.asJSON = true
 		case (name == "--open" || name == "--resolved") && !inline && c.name == "threads":
 			if c.status != "" {

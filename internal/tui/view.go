@@ -1,0 +1,317 @@
+package tui
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/rivo/uniseg"
+)
+
+const (
+	reset          = "\x1b[0m"
+	title          = "\x1b[1;36m"
+	dim            = "\x1b[2m"
+	cursorStyle    = "\x1b[7;1m"
+	selectionStyle = "\x1b[30;46m"
+	activeStyle    = "\x1b[30;43m"
+	highlightStyle = "\x1b[4;33m"
+)
+
+var textStyle = map[string]string{
+	"heading": title, "strong": "\x1b[1m", "em": "\x1b[3m", "link": "\x1b[4;36m", "code": "\x1b[35m", "marker": dim,
+}
+
+// Fit plain text before adding trusted styles. Clipping at a byte or rune
+// count could overflow a pane or cut a grapheme in half.
+func fit(text string, width int) (string, int) {
+	used, state := 0, -1
+	for rest := text; rest != ""; {
+		_, next, w, s := uniseg.FirstGraphemeClusterInString(rest, state)
+		if used+w > width {
+			return text[:len(text)-len(rest)], used
+		}
+		used, state, rest = used+w, s, next
+	}
+	return text, used
+}
+
+func line(text string, width int) string {
+	s, _ := fit(text, width)
+	return s
+}
+
+func wrap(dst []string, text string, width int) []string {
+	for part := range strings.SplitSeq(text, "\n") {
+		part = Safe(part)
+		for {
+			prefix := line(part, width)
+			if prefix == "" && part != "" { // a double-width glyph in a one-column pane
+				_, part, _, _ = uniseg.FirstGraphemeClusterInString(part, -1)
+				prefix = "…"
+			} else {
+				part = part[len(prefix):]
+			}
+			dst = append(dst, prefix)
+			if part == "" {
+				break
+			}
+		}
+	}
+	return dst
+}
+
+func (m *model) wrapDiscussion() {
+	t := m.current()
+	m.discussion = nil
+	add := func(s string) { m.discussion = wrap(m.discussion, s, m.threadWidth) }
+	if t == nil {
+		add("No threads yet")
+		add("Select with v, then c or H.")
+	} else {
+		add(t.Status + " · " + t.Location.State)
+		add("#" + t.ID)
+		add("by " + Safe(t.Author))
+		add("“" + t.Anchor.Quote + "”")
+		if t.OriginalQuote != t.Anchor.Quote {
+			add("Original: “" + t.OriginalQuote + "”")
+		}
+		for _, msg := range t.Messages {
+			add(Safe(msg.Author) + ": " + msg.Body)
+		}
+	}
+	m.threadTop = min(m.threadTop, m.lastThreadPage())
+}
+
+func (m *model) banner() string {
+	mode, state := "rendered", "local"
+	if m.raw {
+		mode = "raw"
+	}
+	if m.remote {
+		state = "connected"
+	}
+	switch {
+	case m.refreshErr != nil || !m.streaming && m.remote:
+		state = "reconnecting"
+	case m.view.Revision == "":
+		state = "loading"
+	case m.syncing && m.task == "":
+		state = "refreshing"
+	}
+	return title + line("doct · "+state+" · "+mode+" · "+Safe(m.view.Path)+" · as "+Safe(m.author), m.width) + reset
+}
+
+func (m *model) footer() (string, string) {
+	if m.help {
+		return "j/k scroll · Esc close help", "? help · q quit"
+	}
+	status := m.notice
+	hint := "? help · q quit · v select · [ ] threads · r reply · x status · Tab focus"
+	if m.threads {
+		hint = "? help · Tab document · j/k scroll · [ ] switch · r reply · x resolve/reopen"
+	}
+	if m.mark != nil {
+		hint = "Selection · c comment · H highlight · Esc cancel"
+	}
+	if status == "" {
+		status = "h/j/k/l or arrows · g/G top/end · 0/$ row · t raw/rendered"
+		if !m.remote {
+			status += " · e editor"
+		}
+	}
+	if d := m.draft; d != nil {
+		if m.notice == "" {
+			status = "Enter send · Backspace edit · Esc cancel"
+		}
+		label := "Comment: "
+		if d.Op == "reply" {
+			label = "Reply: "
+		}
+		hint = label + suffix(Safe(d.Body), m.width-len(label)-1) + "▏"
+		if d.stale {
+			status = "Draft stale · Esc to keep text and choose a new target"
+		}
+	}
+	switch {
+	case m.task == "editor":
+		status = "Opening editor…"
+	case m.task != "":
+		status = "Saving " + m.task + "…"
+	case m.refreshErr != nil && m.notice == "":
+		status = "Refresh failed: " + m.refreshErr.Error()
+	case !m.streaming && m.notice == "":
+		status = "Waiting for connection · Ctrl+C quit"
+	case m.syncing && m.notice == "":
+		status = "Refreshing…"
+	}
+	return Safe(status), hint
+}
+
+func suffix(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	excess := uniseg.StringWidth(s) - width
+	state := -1
+	for excess > 0 {
+		_, rest, w, next := uniseg.FirstGraphemeClusterInString(s, state)
+		s, state, excess = rest, next, excess-w
+	}
+	return s
+}
+
+func (m *model) helpLines() []string {
+	var lines []string
+	for _, text := range []string{
+		"h j k l / arrows    move left, down, up, right",
+		"g G / 0 $           top, bottom / start, end of row",
+		"t                   toggle raw and rendered Markdown",
+		"v then move         select through the cursor (either direction)",
+		"c / H               comment / highlight selection",
+		"[ ]                 previous / next thread and passage",
+		"Tab                 switch panes; j/k or g/G scroll the discussion",
+		"r / x               reply / resolve or reopen thread",
+		"Enter / Backspace   send / delete last character",
+		"Esc                 cancel; keep stale text for next c or r",
+		"e                   open local $EDITOR at passage",
+		"? / q / Ctrl+C      help / quit / quit from any mode",
+	} {
+		lines = wrap(lines, text, m.width)
+	}
+	return lines
+}
+
+func (m *model) View() string {
+	lines := make([]string, 0, m.height)
+	lines = append(lines, m.banner())
+	if m.help {
+		lines = append(lines, title+line("Keyboard help", m.width)+reset)
+		help := m.helpLines()
+		lines = append(lines, help[m.helpTop:min(len(help), m.helpTop+max(0, m.height-4))]...)
+	} else if len(m.rows) > 0 {
+		if m.split {
+			for i := -1; i < m.docHeight; i++ {
+				lines = append(lines, m.documentLine(i)+dim+" │ "+reset+m.threadLine(i))
+			}
+		} else {
+			if !m.single || !m.threads {
+				for i := -1; i < m.docHeight; i++ {
+					lines = append(lines, m.documentLine(i))
+				}
+			}
+			if !m.single || m.threads {
+				for i := -1; i < m.threadHeight; i++ {
+					lines = append(lines, m.threadLine(i))
+				}
+			}
+		}
+	}
+	for len(lines) < m.height-2 {
+		lines = append(lines, "")
+	}
+	status, hint := m.footer()
+	lines = append(lines, line(status, m.width), line(hint, m.width))
+	return strings.Join(lines[:m.height], "\n")
+}
+
+func heading(text string, width int, focus, pad bool) string {
+	style := dim
+	if focus {
+		style = title
+	}
+	label, used := fit(text, width)
+	if pad {
+		label += strings.Repeat(" ", width-used)
+	}
+	return style + label + reset
+}
+
+func (m *model) threadLine(i int) string {
+	if i < 0 {
+		label := "Threads"
+		if m.threads {
+			label += " focus"
+		}
+		if n := len(m.view.Threads); n > 0 {
+			label += fmt.Sprintf(" %d/%d", m.active+1, n)
+		}
+		if m.lastThreadPage() > 0 {
+			label += fmt.Sprintf(" · %d/%d", m.threadTop+1, m.lastThreadPage()+1)
+		}
+		return heading(label, m.threadWidth, m.threads, false)
+	}
+	if row := i + m.threadTop; row < len(m.discussion) {
+		return m.discussion[row]
+	}
+	return ""
+}
+
+func (m *model) documentLine(i int) string {
+	if i < 0 {
+		label := "Document"
+		if !m.threads {
+			label += " focus"
+		}
+		label += fmt.Sprintf(" %d/%d", m.cursor.row+1, len(m.rows))
+		return heading(label, m.docWidth, !m.threads, m.split)
+	}
+	row := m.top + i
+	var b strings.Builder
+	used := 0
+	style := ""
+	if row < len(m.rows) {
+		for c, ch := range m.rows[row] {
+			next := m.style(point{row, c}, ch)
+			if next != style {
+				if style != "" {
+					b.WriteString(reset)
+				}
+				b.WriteString(next)
+				style = next
+			}
+			b.WriteString(ch.Text)
+			used += ch.Width
+		}
+	}
+	if style != "" {
+		b.WriteString(reset)
+	}
+	if used == 0 && row == m.cursor.row && !m.threads {
+		b.WriteString(cursorStyle + " " + reset)
+		used++
+	}
+	if m.split {
+		b.WriteString(strings.Repeat(" ", m.docWidth-used))
+	}
+	return b.String()
+}
+
+func (m *model) style(p point, ch Cell) string {
+	if !m.threads && p == m.cursor {
+		if m.mark != nil {
+			return "\x1b[1;4;7;36m"
+		}
+		return cursorStyle
+	}
+	if m.mark != nil {
+		first, last := *m.mark, m.cursor
+		if last.before(first) {
+			first, last = last, first
+		}
+		if !p.before(first) && !last.before(p) {
+			return selectionStyle
+		}
+	}
+	if ch.Start >= 0 && len(m.highlights) > 0 {
+		l := m.current().Location
+		if l.State == "attached" && ch.Start < *l.End && ch.End > *l.Start {
+			return activeStyle
+		}
+		i := sort.Search(len(m.highlights), func(i int) bool { return m.highlights[i].end > ch.Start })
+		if i < len(m.highlights) && m.highlights[i].start < ch.End {
+			return highlightStyle
+		}
+	}
+	return textStyle[ch.Style]
+}

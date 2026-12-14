@@ -20,6 +20,12 @@ import (
 // Watch calls changed synchronously on initial connection, reconnection and
 // invalidation. Notifications may coalesce; read a fresh snapshot after each.
 func Watch(ctx context.Context, target string, changed func()) error {
+	return WatchConnection(ctx, target, changed, nil)
+}
+
+// WatchConnection is Watch with an optional notification when a remote stream
+// drops. The first change after a disconnect signals a fresh connection.
+func WatchConnection(ctx context.Context, target string, changed, disconnected func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -30,9 +36,18 @@ func Watch(ctx context.Context, target string, changed func()) error {
 	if err != nil {
 		return err
 	}
+	var retrying bool
+	notify := func() {
+		retrying = false
+		changed()
+	}
 	for {
-		if err := watchStream(ctx, base+"/api/events", changed); err != nil {
+		if err := watchStream(ctx, base+"/api/events", notify); err != nil {
 			return err
+		}
+		if !retrying && disconnected != nil && ctx.Err() == nil {
+			retrying = true
+			disconnected()
 		}
 		select {
 		case <-ctx.Done():

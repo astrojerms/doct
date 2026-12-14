@@ -32,8 +32,31 @@
         <button id="logout">Sign out</button>
       </div>
       <nav aria-label="Review" hidden>
-        <button id="read">Document</button>
-        <button id="discuss">Threads <span id="total"></span></button>
+        <button id="read" title="Document" aria-label="Document" aria-controls="document">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2h8l4 4v12H4zM7 8h6m-6 4h6"/></svg>
+          <span>Document</span>
+        </button>
+        <button id="discuss" title="Threads" aria-controls="threads">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 3h16v11H9l-5 4v-4H2z"/></svg>
+          <span class="jump-label">Threads</span> <span id="total"></span>
+        </button>
+        <button id="search" aria-label="Search" title="Search" aria-haspopup="dialog">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/></svg>
+          <span>Search</span>
+        </button>
+        <button id="outline" aria-label="Outline" title="Outline" aria-haspopup="dialog">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h2m3 0h9m-14 5h2m3 0h9"/></svg>
+          <span>Outline</span>
+        </button>
+        <button id="commands" aria-label="Commands" aria-keyshortcuts="Control+k Meta+k" title="Commands (Ctrl or ⌘ + K)" aria-haspopup="dialog">
+          Commands <kbd aria-hidden="true">?</kbd>
+        </button>
+        <button id="settings" aria-label="Settings" title="Settings" aria-haspopup="dialog">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5h4m4 0h8M2 15h8m4 0h4"/><circle cx="8" cy="5" r="2.2"/><circle cx="12" cy="15" r="2.2"/></svg>
+        </button>
+        <button id="toggle-threads" aria-controls="threads" aria-expanded="true" aria-label="Hide threads" title="Hide threads">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M12 3v14"/><path d="M8 7l-3 3 3 3"/></svg>
+        </button>
       </nav>
     </div>
   </header>
@@ -65,11 +88,17 @@
     <button aria-label="Dismiss">×</button>
   </div>
   <main hidden>
-    <article id="document" aria-label="Document" tabindex="0">Loading document…</article>
-    <aside id="threads" aria-label="Threads">
+    <div class="paper">
+      <div id="source-match" role="region" aria-label="Source match" tabindex="-1" hidden></div>
+      <article id="document" aria-label="Document" tabindex="0">Loading document…</article>
+    </div>
+    <aside id="threads" aria-label="Threads" tabindex="-1">
       <header class="rail-heading">
         <h2>Threads <span id="count"></span></h2>
         <button id="show-trash" aria-expanded="false" aria-controls="trash" hidden>Trash</button>
+        <button id="next-unread" aria-label="Next unread" title="Next unread">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v10H9l-4 3v-3H3z"/><circle cx="15" cy="5" r="3.4" fill="currentColor"/></svg>
+        </button>
         <button id="prev" aria-label="Previous thread" title="Previous thread" disabled>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 12 5-5 5 5"/></svg>
         </button>
@@ -78,11 +107,14 @@
         </button>
       </header>
       <p id="link-warning" role="status" hidden></p>
+      <p id="filter-note" role="status" hidden></p>
       <section id="trash" aria-label="Deleted threads" hidden>
         <h3>Deleted threads</h3>
         <p id="trash-note"></p>
         <div id="recoveries"></div>
       </section>
+      <section id="drafts" aria-label="Saved drafts" hidden></section>
+      <p id="draft-note" role="status" hidden></p>
       <form id="composer" hidden>
         <label for="message"></label>
         <blockquote></blockquote>
@@ -110,7 +142,16 @@
 
   <template id="thread">
     <section class="card" tabindex="-1">
-      <header><a></a><span class="placement"></span><span class="status"></span></header>
+      <header>
+        <a></a>
+        <span class="placement"></span>
+        <span class="unread" hidden>Unread</span>
+        <span class="status"></span>
+        <button class="toggle-card" aria-label="Collapse thread" aria-expanded="true" title="Collapse thread">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 12 5-5 5 5"/></svg>
+        </button>
+        <span class="assignee" hidden></span>
+      </header>
       <p class="removed" hidden></p>
       <blockquote></blockquote>
       <details hidden><summary>Original quote</summary><blockquote></blockquote></details>
@@ -124,6 +165,80 @@
       <p class="pending" hidden></p>
     </section>
   </template>
+
+  <dialog id="finder" aria-labelledby="finder-title">
+    <header>
+      <h2 id="finder-title">Search</h2>
+      <button id="close-finder">Close</button>
+    </header>
+    <div id="filters">
+      <label>Search text<input id="query" type="search" autocomplete="off" spellcheck="false" autofocus></label>
+      <label>Filter by author<input id="filter-author" autocomplete="off" spellcheck="false"></label>
+      <label>Assignee<input id="filter-assignee" autocomplete="off" spellcheck="false"></label>
+      <label>Status
+        <select id="filter-status" autocomplete="off">
+          <option value="">All</option>
+          <option value="open">Open</option>
+          <option value="resolved">Resolved</option>
+        </select>
+      </label>
+      <label><input id="filter-unread" type="checkbox" autocomplete="off"> Unread only</label>
+      <button id="clear-filters">Clear filters</button>
+    </div>
+    <p id="find-count" role="status"></p>
+    <div id="results"></div>
+    <button id="more-results" hidden>More results</button>
+  </dialog>
+
+  <dialog id="palette" aria-labelledby="palette-title">
+    <header>
+      <h2 id="palette-title">Commands</h2>
+      <button>Close</button>
+    </header>
+    <input id="command-query" type="search" aria-label="Find a command" placeholder="Find a command" autocomplete="off" spellcheck="false" autofocus>
+    <p id="command-count" role="status"></p>
+    <div id="command-list"></div>
+  </dialog>
+
+  <dialog id="overlap" aria-labelledby="overlap-title">
+    <header>
+      <h2 id="overlap-title">Overlapping highlights</h2>
+      <button>Close</button>
+    </header>
+    <div id="choices"></div>
+  </dialog>
+
+  <dialog id="preferences" aria-labelledby="preferences-title">
+    <header>
+      <h2 id="preferences-title">Settings</h2>
+      <button>Close</button>
+    </header>
+    <label>Theme
+      <select id="theme" autocomplete="off" autofocus>
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </label>
+    <label>Text size
+      <select id="size" autocomplete="off">
+        <option value="small">Small</option>
+        <option value="medium" selected>Medium</option>
+        <option value="large">Large</option>
+      </select>
+    </label>
+    <label>Reading width
+      <select id="width" autocomplete="off">
+        <option value="narrow">Narrow</option>
+        <option value="medium" selected>Medium</option>
+        <option value="wide">Wide</option>
+      </select>
+    </label>
+    <label><input id="show-resolved" type="checkbox" checked autocomplete="off"> Show resolved threads</label>
+    <label><input id="confirm-changes" type="checkbox" autocomplete="off"> Confirm status changes</label>
+    <label><input id="shortcuts" type="checkbox" checked autocomplete="off"> Single-key shortcuts</label>
+    <p id="preferences-note" role="status">Changes are saved in this browser for this address.</p>
+  </dialog>
 
   <dialog id="action" aria-labelledby="action-title" aria-describedby="action-note action-target">
     <h2 id="action-title"></h2>

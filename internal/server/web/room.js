@@ -1,0 +1,388 @@
+const $ = selector => document.querySelector(selector);
+const article = $('#document');
+const rail = $('#threads');
+const cards = $('#cards');
+const compact = matchMedia('(max-width: 850px)');
+const cardFor = id => document.getElementById(`thread-${id}`);
+const toggle = $('#toggle-threads');
+const preferences = $('#preferences');
+const palette = $('#palette');
+const query = $('#command-query');
+const commands = $('#command-list');
+const overlap = $('#overlap');
+const choices = $('#choices');
+
+function settings(onResolved) {
+  const key = 'doct.reader';
+  const fields = preferences.querySelectorAll('select, input');
+  const note = $('#preferences-note');
+  const system = matchMedia('(prefers-color-scheme: dark)');
+  function apply() {
+    const root = document.documentElement;
+    const theme = $('#theme').value;
+    root.dataset.theme = theme === 'system' ? (system.matches ? 'dark' : 'light') : theme;
+    root.dataset.size = $('#size').value;
+    root.dataset.width = $('#width').value;
+    const enabled = $('#shortcuts').checked;
+    $('#commands kbd').hidden = !enabled;
+    for (const [id, key] of [['search', '/'], ['outline', 'O'], ['next-unread', 'U'], ['next', 'J'], ['prev', 'K']]) {
+      const button = document.getElementById(id);
+      button.title = button.getAttribute('aria-label') + (enabled ? ` (${key})` : '');
+      if (enabled) button.setAttribute('aria-keyshortcuts', key);
+      else button.removeAttribute('aria-keyshortcuts');
+    }
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    for (const field of fields) {
+      const value = saved?.[field.id];
+      if (field.type === 'checkbox') {
+        if (typeof value === 'boolean') field.checked = value;
+      } else if ([...field.options].some(option => option.value === value)) field.value = value;
+    }
+  } catch {
+    note.textContent = 'Could not read browser settings. Using defaults.';
+  }
+  system.onchange = apply;
+  apply();
+  preferences.onchange = event => {
+    apply();
+    if (event.target.id === 'show-resolved') onResolved();
+    const values = {};
+    for (const field of fields) values[field.id] = field.type === 'checkbox' ? field.checked : field.value;
+    try {
+      localStorage.setItem(key, JSON.stringify(values));
+      note.textContent = 'Saved in this browser for this address.';
+    } catch {
+      note.textContent = 'Browser storage unavailable. These settings only apply until you leave.';
+    }
+  };
+}
+
+// Leave the rail independently scrollable. Spend only spare space in the
+// visible column on alignment; a distant mark must not leave an empty rail.
+// Read all geometry before writing gaps so cards never need absolute positions.
+function spaceCards(ranges) {
+  if (rail.hidden || compact.matches || !cards.childElementCount) return;
+  const bounds = rail.getBoundingClientRect();
+  const bottom = Math.min(bounds.bottom, innerHeight);
+  const gap = parseFloat(getComputedStyle(cards).rowGap);
+  let cursor = cards.getBoundingClientRect().top + rail.scrollTop;
+  const updates = [];
+  for (const card of cards.children) {
+    if (card.hidden) continue;
+    let space = 0;
+    if (cursor < bottom - 96) {
+      const top = ranges.get(card.dataset.threadId)?.getBoundingClientRect().top;
+      if (top > cursor && top < bottom) space = Math.min(top, bottom - 96) - cursor;
+      cursor += space + card.getBoundingClientRect().height + gap;
+    }
+    if (space || card.style.getPropertyValue('--space')) updates.push([card, space]);
+  }
+  for (const [card, space] of updates) card.style.setProperty('--space', space ? `${space}px` : '');
+}
+
+// A chosen card wins over earlier, taller cards. Allow just enough trailing
+// room to bring the last discussion up to a passage near the top of the page.
+function align(ranges, id) {
+  const range = ranges.get(id);
+  if (!range || rail.hidden || compact.matches) return;
+  spaceCards(ranges);
+  const card = cardFor(id).getBoundingClientRect();
+  const bounds = rail.getBoundingClientRect();
+  const start = bounds.top + $('.rail-heading').offsetHeight;
+  const end = Math.min(innerHeight, bounds.bottom) - 96;
+  const top = Math.max(start, Math.min(range.getBoundingClientRect().top, end));
+  const tail = Math.max(0, bounds.bottom - top - (cards.getBoundingClientRect().bottom - card.top));
+  const scroll = rail.scrollTop + card.top - top;
+  rail.style.setProperty('--tail', `${tail}px`);
+  rail.scrollTop = scroll;
+}
+
+function disclosure(button, expanded, label) {
+  button.setAttribute('aria-expanded', String(expanded));
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+
+function fold(card, collapsed) {
+  card.classList.toggle('collapsed', collapsed);
+  disclosure(card.querySelector('.toggle-card'), !collapsed, collapsed ? 'Expand thread' : 'Collapse thread');
+}
+
+function closePicker(dialog) {
+  dialog.close();
+  if (dialog === palette) {
+    query.value = $('#command-count').textContent = '';
+    commands.replaceChildren();
+  } else if (dialog === overlap) choices.replaceChildren();
+}
+
+function pickCommand() {
+  query.value = '';
+  query.oninput = () => {
+    const text = query.value.trim().toLowerCase();
+    let count = 0;
+    for (const item of commands.children) {
+      item.hidden = !item.firstChild.textContent.toLowerCase().includes(text);
+      if (!item.hidden) count++;
+    }
+    $('#command-count').textContent = count ? `${count} command${count === 1 ? '' : 's'}` : 'No matching commands';
+  };
+  query.oninput();
+  palette.showModal();
+}
+
+// Ordinary buttons support Tab, touch and screen readers. Arrow keys are a
+// convenience, not a separate keyboard-only selection state.
+function picker(dialog, list) {
+  dialog.querySelector('header button').onclick = () => closePicker(dialog);
+  dialog.oncancel = event => {
+    event.preventDefault();
+    closePicker(dialog);
+  };
+  dialog.onkeydown = event => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closePicker(dialog);
+    } else if (event.key === 'Enter' && event.target === query) {
+      event.preventDefault();
+      list.querySelector('button:not([hidden])')?.click();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const items = [...list.querySelectorAll('button:not([hidden])')];
+      if (!items.length) return;
+      event.preventDefault();
+      const index = items.indexOf(event.target);
+      if (index === 0 && event.key === 'ArrowUp' && dialog === palette) query.focus();
+      else if (event.key === 'ArrowDown') items[(index + 1) % items.length].focus();
+      else items[index <= 0 ? items.length - 1 : index - 1].focus();
+    }
+  };
+}
+
+export function createRoom({ranges, navigate, active, onResolved, notify, search, outline, nextUnread, nextMatch, canComment, canEdit}) {
+  const folded = new Set();
+  const space = () => spaceCards(ranges);
+  let ready = false, lastFocus;
+  settings(onResolved);
+  picker(palette, commands);
+  picker(overlap, choices);
+  preferences.querySelector('button').onclick = () => preferences.close();
+  $('#settings').onclick = event => {
+    event.currentTarget.focus();
+    preferences.showModal();
+  };
+
+  function layout() {
+    ready = true;
+    // A peer may have withdrawn one of the passages while the picker was up.
+    if (overlap.open) closePicker(overlap);
+    if (!ranges.has(active().thread?.id)) rail.style.removeProperty('--tail');
+    space();
+  }
+
+  const bar = $('.bar');
+  const resize = new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--header', `${bar.offsetHeight}px`);
+    space();
+  });
+  resize.observe(bar);
+  resize.observe(article);
+  resize.observe(rail);
+  rail.addEventListener('toggle', space, true);
+  compact.onchange = () => {
+    const focused = document.activeElement;
+    if (rail.contains(focused)) focused.scrollIntoView({block: 'nearest'});
+  };
+  // Remember stable IDs, not DOM nodes carrying the contents of an old view.
+  rail.addEventListener('focusin', event => {
+    lastFocus = event.target.closest('[id]').id;
+  });
+
+  function prepare(card) {
+    const id = card.dataset.threadId;
+    const control = card.querySelector('.toggle-card');
+    control.id = `toggle-${card.id}`;
+    card.setAttribute('aria-label', `Thread ${card.querySelector('header a').textContent}`);
+    if (folded.has(id)) fold(card, true);
+    control.onclick = () => {
+      control.focus({preventScroll: true});
+      if (!folded.delete(id)) folded.add(id);
+      fold(card, folded.has(id));
+      space();
+      control.scrollIntoView({block: 'nearest'});
+    };
+  }
+
+  function reveal(id) {
+    if (rail.hidden) {
+      rail.hidden = false;
+      disclosure(toggle, true, 'Hide threads');
+      space();
+    }
+    if (folded.delete(id)) fold(cardFor(id), false);
+  }
+
+  function read() {
+    article.focus({preventScroll: true});
+    article.scrollIntoView({block: 'start'});
+  }
+  function discuss(restore = false) {
+    reveal();
+    let target;
+    if (!$('#composer').hidden) target = $('#message');
+    else if (restore && lastFocus) {
+      const previous = document.getElementById(lastFocus);
+      if (previous?.matches('[tabindex], button:enabled') && previous.getClientRects().length) target = previous;
+    }
+    target ||= cards.querySelector('.card[aria-current]:not([hidden])') || rail;
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: target === rail ? 'start' : 'nearest'});
+  }
+  $('#read').onclick = read;
+  $('#discuss').onclick = () => discuss();
+  toggle.onclick = () => {
+    if (rail.hidden) return discuss(true);
+    toggle.focus({preventScroll: true});
+    rail.hidden = true;
+    disclosure(toggle, false, 'Show threads');
+  };
+
+  article.onclick = event => {
+    if (!getSelection().isCollapsed) return;
+    const ids = [];
+    for (const [id, range] of ranges) {
+      for (const rect of range.getClientRects()) {
+        if (event.clientX >= rect.left && event.clientX < rect.right &&
+            event.clientY >= rect.top && event.clientY < rect.bottom) {
+          ids.push(id);
+          break;
+        }
+      }
+    }
+    if (!ids.length) return;
+    event.preventDefault();
+    if (ids.length === 1) return navigate(ids[0], 'card');
+    for (const id of ids) {
+      const card = cardFor(id);
+      const button = document.createElement('button');
+      const number = card.querySelector('header a').textContent;
+      const quote = card.querySelector('blockquote').textContent;
+      button.textContent = `${number} · ${card.querySelector('.status').textContent} · ${quote.slice(0, 120)}`;
+      button.onclick = () => {
+        closePicker(overlap);
+        navigate(id, 'card');
+      };
+      choices.append(button);
+    }
+    article.focus({preventScroll: true});
+    overlap.showModal();
+    choices.firstElementChild.focus();
+  };
+
+  function withThread(card, control) {
+    // Don't turn an old palette choice into an action on a changed snapshot.
+    if (!control.isConnected || active().thread?.id !== card.dataset.threadId || card.hidden) {
+      return notify('The thread changed. Review it before choosing that command again.');
+    }
+    reveal(card.dataset.threadId);
+    control.click();
+  }
+  const shortcuts = {
+    '/': ['Search', search],
+    o: ['Outline', outline],
+    u: ['Next unread', nextUnread],
+    ']': ['Next result', () => nextMatch(1)],
+    '[': ['Previous result', () => nextMatch(-1)],
+    j: ['Next thread', () => $('#next').click()],
+    k: ['Previous thread', () => $('#prev').click()]
+  };
+  function currentCard() {
+    const {thread} = active();
+    const card = thread && cardFor(thread.id);
+    if (card && !card.hidden) return card;
+  }
+  function command(label, run, key) {
+    const item = document.createElement('button');
+    item.textContent = label;
+    if (key && $('#shortcuts').checked) {
+      const hint = document.createElement('kbd');
+      hint.setAttribute('aria-hidden', 'true');
+      hint.textContent = key.toUpperCase();
+      item.append(hint);
+    }
+    item.onclick = () => {
+      closePicker(palette);
+      run();
+    };
+    commands.append(item);
+  }
+  function launch() {
+    if (!ready) return;
+    for (const [key, [label, run]] of Object.entries(shortcuts)) command(label, run, key);
+    const card = currentCard();
+    if (card) {
+      const reply = card.querySelector('.reply');
+      const status = card.querySelector('.resolve');
+      const foldButton = card.querySelector('.toggle-card');
+      if (canComment() && !reply.hidden) command('Reply', () => withThread(card, reply), 'r');
+      if (canEdit() && !status.hidden) command(status.textContent, () => withThread(card, status));
+      command(foldButton.title, () => {
+        reveal();
+        if (foldButton.isConnected) foldButton.click();
+      });
+    }
+    if (!$('#composer').hidden) command('Resume writing', discuss);
+    command('Document', read);
+    command('Threads', discuss);
+    command(toggle.title, () => toggle.click());
+    command('Settings', () => $('#settings').click());
+    pickCommand();
+  }
+  $('#commands').onclick = event => {
+    event.currentTarget.focus();
+    launch();
+  };
+  document.addEventListener('keydown', event => {
+    if (!ready || event.defaultPrevented || event.isComposing || event.altKey ||
+        event.target.matches('input, textarea, select') || event.target.isContentEditable || $('dialog[open]')) return;
+    const key = event.key.toLowerCase();
+    if (event.ctrlKey || event.metaKey) {
+      if (key !== 'k' || event.shiftKey) return;
+      event.preventDefault();
+      return launch();
+    }
+    if (!$('#shortcuts').checked || (event.shiftKey && key !== '?')) return;
+    if (key === '?') {
+      event.preventDefault();
+      launch();
+    } else if (key === 'r' && canComment()) {
+      const card = currentCard();
+      const reply = card?.querySelector('.reply');
+      if (!reply || reply.hidden) return;
+      event.preventDefault();
+      withThread(card, reply);
+    } else if (Object.hasOwn(shortcuts, key)) {
+      event.preventDefault();
+      shortcuts[key][1]();
+    }
+  });
+
+  function clear() {
+    ready = false;
+    lastFocus = null;
+    folded.clear();
+    closePicker(overlap);
+    closePicker(palette);
+    preferences.close();
+    rail.hidden = false;
+    rail.style.removeProperty('--tail');
+    disclosure(toggle, true, 'Hide threads');
+  }
+  return {prepare, layout, reveal, align: id => align(ranges, id), clear,
+    get showResolved() { return $('#show-resolved').checked; },
+    get confirmChanges() { return $('#confirm-changes').checked; }
+  };
+}

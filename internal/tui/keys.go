@@ -192,7 +192,7 @@ func (m *model) textShortcut(key rune) bool {
 
 func (m *model) scrollDraft(key string) {
 	m.focusDiscussion()
-	m.threadTop = scroll(key, m.threadTop, m.lastThreadPage())
+	m.scrollDiscussion(key)
 }
 
 func (m *model) compose(k tea.KeyMsg) tea.Cmd {
@@ -511,10 +511,9 @@ func (m *model) command(key string) tea.Cmd {
 	case "t":
 		m.raw = !m.raw
 		m.reflow()
+		m.wrapDiscussion()
 		if m.threads && m.current() != nil && m.mark == nil {
-			m.cycle(0)
-		} else {
-			m.wrapDiscussion()
+			m.followThread()
 		}
 	case "v":
 		m.threads = false
@@ -581,7 +580,7 @@ func (m *model) command(key string) tea.Cmd {
 		return m.edit()
 	default:
 		if m.threads {
-			m.threadTop = scroll(key, m.threadTop, m.lastThreadPage())
+			m.scrollDiscussion(key)
 		} else {
 			m.move(key)
 		}

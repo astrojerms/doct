@@ -432,6 +432,7 @@ func (m *model) beginEdit(c review.Control, body string) {
 		break
 	}
 	m.panel, m.draft, m.threads = nil, d, true
+	m.threadPlace = discussionPlace{message: c.ID}
 	m.wrapDiscussion()
 }
 

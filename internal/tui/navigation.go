@@ -184,8 +184,12 @@ func (m *model) cycle(delta int) {
 		m.selectThread(idx[m.nextIndex(delta, 0)], messageFocus{})
 		m.focusDiscussion()
 	}
-	m.threadTop = 0
+	m.threadPlace = discussionPlace{message: m.find.message.id}
 	m.wrapDiscussion()
+	m.followThread()
+}
+
+func (m *model) followThread() {
 	if m.current().Unhighlighted {
 		m.notice = "Thread highlight removed"
 	}

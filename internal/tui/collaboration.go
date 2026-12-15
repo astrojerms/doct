@@ -110,14 +110,12 @@ func (m *model) collaborate(op string) tea.Cmd {
 		}
 		a.ID = msg.ID
 		m.find.message = messageFocus{id: msg.ID}
+		m.threadPlace = discussionPlace{message: msg.ID}
 		m.panel = nil
 	}
 	m.draft = &draft{Action: a, editTarget: editTarget{thread: t.ID}}
 	m.threads = true
 	m.wrapDiscussion()
-	if op == "complete" || op == "approve" {
-		m.threadTop = min(m.find.messageTop, m.lastThreadPage())
-	}
 	return nil
 }
 
@@ -190,7 +188,8 @@ func (m *model) collaborationHelp(add func(string)) {
 func (m *model) messageDetails(t *session.Thread, msg *review.Message, add func(string)) {
 	if r := msg.Request; r != nil {
 		add(fmt.Sprintf("Request to %s · %s", r.To, m.targetState(t, r.Revision, r.Start, r.Quote)))
-		add(fmt.Sprintf("bytes [%d,%d) · %q", r.Start, r.Start+len(r.Quote), r.Quote))
+		quote := fmt.Sprintf("bytes [%d,%d) · %q", r.Start, r.Start+len(r.Quote), r.Quote)
+		m.panel.lines = formatQuote(m.panel.lines, quote, m.width, nil)
 		add("Revision " + r.Revision)
 	} else if r := msg.Response; r != nil {
 		add(fmt.Sprintf("%s · request %q", r.Outcome, r.RequestID))

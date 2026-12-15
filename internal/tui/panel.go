@@ -121,7 +121,7 @@ func (m *model) drawPanel() {
 		}
 		if !p.trash {
 			add("")
-			p.lines = formatMessage(p.lines, "", &m.current().Messages[p.index], m.width)
+			p.lines = formatMessage(p.lines, &m.current().Messages[p.index], m.width, nil)
 		}
 	}
 	p.top = min(p.top, m.lastPanelPage())

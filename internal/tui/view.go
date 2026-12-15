@@ -69,18 +69,62 @@ func wrap(dst []string, text string, width int) []string {
 	return dst
 }
 
+// Reserve the first column before wrapping, including on continuation rows.
+// At one column there is room only for the text: use reverse video, which
+// discussion Markdown can't generate, instead of dropping the content.
+func discussionInset(marker string, width int) (string, int) {
+	switch {
+	case width <= 1:
+		return "", 1
+	case width <= 3:
+		return marker, width - 1
+	default:
+		return marker + " ", width - 2
+	}
+}
+
 // The tokenizer sees only locally rendered, passive HTML. The layout checks
 // each grapheme for controls and wraps it before we emit trusted ANSI styles.
-func formatMessage(dst []string, prefix string, msg *review.Message, width int) []string {
+func formatMessage(dst []string, msg *review.Message, width int, record func(int)) []string {
 	if msg.Deleted {
-		return wrap(dst, prefix+"[deleted]", width)
+		start := len(dst)
+		dst = wrap(dst, "[deleted]", width)
+		if record != nil {
+			for _, row := range dst[start:] {
+				record(len(row))
+			}
+		}
+		return dst
 	}
-	rows := layoutHTML(markdown.Comment([]byte(msg.Body)), width, Safe(prefix))
+	prefix, room := discussionInset("│", width)
+	rows := layoutHTML(markdown.Comment([]byte(msg.Body)), room, "")
+	return formatContent(dst, rows, prefix, "", record)
+}
+
+func formatQuote(dst []string, text string, width int, record func(int)) []string {
+	prefix, room := discussionInset("»", width)
+	return formatContent(dst, layoutPage(text, room, true, true), prefix, dim, record)
+}
+
+func formatContent(dst []string, rows Rows, prefix, fixed string, record func(int)) []string {
+	if prefix == "" {
+		fixed = selectionStyle
+	}
 	for _, row := range rows {
 		var b strings.Builder
-		style := ""
+		b.WriteString(prefix)
+		style, stops := "", 0
 		for _, cell := range row.Cells {
-			if next := textStyle[cell.Style]; style != next {
+			// Count graphemes, not terminal columns, expanded tabs, list
+			// indents or the padding and labels of a reflowed table.
+			if cell.Style != "marker" {
+				stops++
+			}
+			next := fixed
+			if next == "" {
+				next = textStyle[cell.Style]
+			}
+			if style != next {
 				if style != "" {
 					b.WriteString(reset)
 				}
@@ -93,6 +137,12 @@ func formatMessage(dst []string, prefix string, msg *review.Message, width int) 
 			b.WriteString(reset)
 		}
 		dst = append(dst, b.String())
+		if record != nil {
+			if len(row.Cells) == 0 { // Preserve empty lines in code and quotes.
+				stops = 1
+			}
+			record(stops)
+		}
 	}
 	return dst
 }
@@ -104,34 +154,47 @@ func (m *model) discussionWidth() int {
 func (m *model) wrapDiscussion() {
 	t := m.current()
 	m.discussion = nil
-	m.messageRows = m.messageRows[:0]
+	m.places, m.threadRow = nil, 0
+	var place discussionPlace
+	record := func(stops int) {
+		m.record(place)
+		place.offset += stops
+	}
 	width := m.discussionWidth()
 	messageTime := "02 Jan 15:04:05 UTC"
 	if width < 26 {
 		messageTime = "02 Jan 15:04 UTC"
 	}
-	add := func(s string) { m.discussion = wrap(m.discussion, s, width) }
-	styled := func(style, text string) {
+	styled := func(style, prefix, text string, room int) {
 		first := len(m.discussion)
-		add(text)
+		m.discussion = wrap(m.discussion, text, room)
 		for i := first; i < len(m.discussion); i++ {
-			m.discussion[i] = style + m.discussion[i] + reset
+			row := m.discussion[i]
+			record(len(row))
+			if style != "" {
+				m.discussion[i] = prefix + style + row + reset
+			}
 		}
 	}
+	add := func(text string) { styled("", "", text, width) }
 	byline := func(style, name, stamp string) {
+		prefix, room := discussionInset("•", width)
 		// Keep the time together when a long display name needs its own row.
-		if uniseg.StringWidth(name)+3+len(stamp) <= width {
-			styled(style, name+" · "+stamp)
-		} else {
-			styled(style, name)
-			styled(style, stamp)
+		size := uniseg.StringWidth(name) + len(stamp)
+		switch {
+		case size+3 <= room:
+			styled(style, prefix, name+" · "+stamp, room)
+		case size+1 <= room:
+			styled(style, prefix, name+" "+stamp, room)
+		default:
+			styled(style, prefix, name, room)
+			styled(style, prefix, stamp, room)
 		}
 	}
-	focusMatch := m.draft == nil && m.find.message.id != "" && m.threadTop == m.find.messageTop
 	if t == nil && len(m.view.Threads) > 0 {
 		add("No matches · [ ] choose · C clear")
 	} else if t == nil {
-		styled(title, "No threads yet")
+		styled(title, "", "No threads yet", width)
 		if !m.readOnly() {
 			if m.allowed("highlight") {
 				add("Select with v, then c or H.")
@@ -140,14 +203,15 @@ func (m *model) wrapDiscussion() {
 			}
 		}
 	} else {
-		styled(title, t.Status+" · "+t.Location.State)
+		styled(title, "", t.Status+" · "+t.Location.State, width)
 		if t.Unhighlighted {
 			add("Thread highlight removed")
 		} else if t.Location.State == "attached" && m.highlights.targets[m.active].row < 0 {
 			add("No exact highlight in this view")
 		}
 		if !t.HasOpener() {
-			add("Highlight by " + Safe(t.Author))
+			prefix, room := discussionInset("•", width)
+			styled(title, prefix, "Highlight by "+Safe(t.Author), room)
 		}
 		if t.Assignee != "" {
 			add("Assigned to " + Safe(t.Assignee))
@@ -155,38 +219,38 @@ func (m *model) wrapDiscussion() {
 		if len(t.Suggestions) != 0 {
 			add(fmt.Sprintf("p Proposals: %d", len(t.Suggestions)))
 		}
-		styled(dim, "“"+t.Anchor.Quote+"”")
+		place = discussionPlace{part: discussionQuote}
+		m.discussion = formatQuote(m.discussion, "“"+t.Anchor.Quote+"”", width, record)
 		if t.OriginalQuote != t.Anchor.Quote {
-			styled(dim, "Original: “"+t.OriginalQuote+"”")
+			place = discussionPlace{part: discussionOriginal}
+			m.discussion = formatQuote(m.discussion, "Original: “"+t.OriginalQuote+"”", width, record)
 		}
 		for i := range t.Messages {
 			msg := &t.Messages[i]
 			if !m.compact() {
+				m.record(discussionPlace{message: msg.ID, part: discussionGap})
 				m.discussion = append(m.discussion, "")
 			}
-			m.messageRows = append(m.messageRows, len(m.discussion))
-			if d := m.draft; d != nil && d.Op == "edit" && msg.ID == d.ID {
-				m.threadTop = len(m.discussion)
-			}
-			if msg.ID == m.find.message.id {
-				m.find.messageTop = len(m.discussion)
-			}
+			place = discussionPlace{message: msg.ID}
 			byline(title, contributor(msg.Author, msg.Agent), msg.CreatedAt.UTC().Format(messageTime))
+			place = discussionPlace{message: msg.ID, part: discussionDetails}
 			if r := msg.Request; r != nil {
 				add(fmt.Sprintf("Request to %s · %s", r.To, m.targetState(t, r.Revision, r.Start, r.Quote)))
 			} else if r := msg.Response; r != nil {
 				add("Review outcome · " + r.Outcome)
 			}
-			m.discussion = formatMessage(m.discussion, "", msg, width)
+			place = discussionPlace{message: msg.ID, part: discussionBody}
+			m.discussion = formatMessage(m.discussion, msg, width, record)
 			if msg.EditedAt != nil {
+				place = discussionPlace{message: msg.ID, part: discussionEdit}
 				byline(dim, "edited by "+Safe(msg.EditedBy), msg.EditedAt.UTC().Format(messageTime))
 			}
 		}
 	}
-	if focusMatch {
-		m.threadTop = m.find.messageTop
+	if m.threadPlace.message != "" && m.places[m.threadRow].message != m.threadPlace.message {
+		m.threadPlace = discussionPlace{} // The message was removed.
 	}
-	m.threadTop = min(m.threadTop, m.lastThreadPage())
+	m.clampDiscussion()
 }
 
 func (m *model) banner() string {

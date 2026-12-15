@@ -182,10 +182,10 @@ type model struct {
 	highlights         projections
 	active, threadTop  int
 	discussion         []string
-	messageRows        []int // first discussion row of each current message
-	draft              *draft
-	panel              *discussionPanel
-	batch              *privateReview
+	discussionScroll
+	draft *draft
+	panel *discussionPanel
+	batch *privateReview
 }
 
 func newModel(ctx context.Context, target, author string) *model {
@@ -252,6 +252,7 @@ func (m *model) fail(err error) tea.Cmd {
 	m.draft, m.panel = nil, nil
 	m.continuity, m.find = continuity{}, findState{}
 	m.view, m.rows, m.discussion, m.mark = session.View{}, nil, nil, nil
+	m.discussionScroll = discussionScroll{}
 	return m.quit()
 }
 
@@ -582,7 +583,7 @@ func (m *model) install(v session.View) {
 	}
 	t := m.current()
 	if t == nil || t.ID != id || switched || m.savedID != "" && m.find.message.id == "" {
-		m.threadTop = 0
+		m.threadPlace = discussionPlace{}
 	}
 	m.wrapDiscussion()
 	m.refreshManagement(switched)
@@ -592,11 +593,11 @@ func (m *model) install(v session.View) {
 			d.markStale()
 		} else if !d.stale && len(t.Messages) > messages {
 			// Reveal new replies without opening a pane the writer hid.
-			m.threadTop = m.lastThreadPage()
+			m.latestDiscussion()
 		}
 	}
 	if m.savedOp == "reply" && !switched {
-		m.threadTop = m.lastThreadPage()
+		m.latestDiscussion()
 	}
 	if m.savedOp != "" {
 		m.notice = "Saved " + m.savedOp

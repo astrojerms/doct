@@ -1,9 +1,6 @@
 package tui
 
-import (
-	"sort"
-	"strings"
-)
+import "strings"
 
 // A single pane can be intentional (solo) or a temporary collapse of Review.
 // The active pane always determines which one is visible, including after a
@@ -129,50 +126,8 @@ func (m *model) resize(w, h int) {
 	}
 }
 
-// Remember a position within one message, not an absolute row number in
-// all the preceding messages. Rewrapping the same thread keeps their order.
-type discussionPlace struct {
-	message, offset, extent int
-	end, selected           bool
-}
-
-func (m *model) messageBounds(index int) (start, end int) {
-	if index >= 0 {
-		start = m.messageRows[index]
-	}
-	end = len(m.discussion)
-	if index+1 < len(m.messageRows) {
-		end = m.messageRows[index+1]
-	}
-	return start, end
-}
-
-func (m *model) place() discussionPlace {
-	i := sort.Search(len(m.messageRows), func(i int) bool { return m.messageRows[i] > m.threadTop }) - 1
-	start, end := m.messageBounds(i)
-	return discussionPlace{
-		message: i, offset: m.threadTop - start, extent: end - start,
-		end:      m.threadTop > 0 && m.threadTop == m.lastThreadPage(),
-		selected: m.find.message.id != "" && m.find.messageTop >= m.threadTop && m.find.messageTop < m.threadTop+m.threadHeight,
-	}
-}
-
-func (m *model) restorePlace(p discussionPlace) {
-	last := m.lastThreadPage()
-	if p.end {
-		m.threadTop = last
-	} else if p.extent > 0 {
-		start, end := m.messageBounds(p.message)
-		m.threadTop = min(last, start+p.offset*(end-start)/p.extent)
-	}
-	if p.selected && (m.find.messageTop < m.threadTop || m.find.messageTop >= m.threadTop+m.threadHeight) {
-		m.threadTop = min(m.find.messageTop, last)
-	}
-}
-
 func (m *model) arrange(w, h int, recolor bool) {
 	old := m.geometry
-	place := m.place()
 	m.geometry = panes(w, h, m.solo)
 	if len(m.rows) == 0 {
 		return
@@ -193,8 +148,9 @@ func (m *model) arrange(w, h int, recolor bool) {
 	}
 	if old.threadWidth != m.threadWidth || spacing || recolor || reflow {
 		m.wrapDiscussion()
+	} else {
+		m.clampDiscussion()
 	}
-	m.restorePlace(place)
 }
 
 func (m *model) fitComposer() {
@@ -202,8 +158,7 @@ func (m *model) fitComposer() {
 	if height == m.docHeight {
 		return
 	}
-	place := m.place()
 	m.docHeight, m.threadHeight = height, height
 	m.follow()
-	m.restorePlace(place)
+	m.clampDiscussion()
 }

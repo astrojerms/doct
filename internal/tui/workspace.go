@@ -240,7 +240,6 @@ func (m *model) arrive(v session.View) tea.Cmd {
 		m.cycle(0)
 		m.notice = "Thread #" + t.ThreadID
 		if t.Kind == "message" {
-			m.threadTop = min(m.find.messageTop, m.lastThreadPage())
 			m.notice = "Message #" + t.MessageID
 		}
 	case "passage":

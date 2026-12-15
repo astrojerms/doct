@@ -217,9 +217,13 @@ def handle(args, state, client, event):
             return False  # Simulate stopping after publication but before saving the result.
         actions[index] = {"intent": intent, "result_id": item["id"]}
 
+    # Keep confirmed IDs through the handoff. If stdout fails, replay the
+    # event from the old cursor without repeating any of its writes.
+    if actions:
+        save(args.state, state)
+    emit({**event, "task": state["task"]})
     state.update(cursor=event["cursor"], finished=finish, pending=None)
     save(args.state, state)
-    emit({**event, "task": state["task"]})
     return True
 
 

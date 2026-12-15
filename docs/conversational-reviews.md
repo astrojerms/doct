@@ -276,23 +276,27 @@ are not idempotent. Serialize work per task and review:
 1. Validate the page and **each** event against both saved IDs. Process
    consecutive cursors in order, including any submissions before finish.
    When restarting a stream, skip only previously processed events.
-2. Inspect current authorized evidence before acting. For example:
+2. For automated replies and suggestions, use [bound local MCP](#poll-with-mcp)
+   with the saved path and review ID, only if the task permits it:
 
    ```text
-   doct read --json PATH
-   doct thread PATH THREAD_ID --json
-   doct reply PATH THREAD_ID --body TEXT --author Ada --revision REV --json
-   doct thread PATH THREAD_ID --json
-   doct suggest PATH THREAD_ID --with TEXT --author Ada --revision REV --guard GUARD --json
+   doct mcp PATH --as ada --role commenter --review REVIEW_ID
    ```
 
-   Use the actual bound file, visible opening message, open thread,
-   matching document and reviewed revision. Check the current attached
-   range and exact source quote. For `suggest` use the inspected whole-thread
-   `thread.controls[0].guard` **after** the reply. The revision alone can't
-   detect a discussion change. On stale, moved, hidden, ambiguous or
-   conflicting evidence, replacement or denial, stop the affected work and
-   report it. Don't substitute another occurrence, identity or guard.
+   - Call `read` and `thread` (with `id` set to the submitted thread ID).
+     Check the document, reviewed revision, visible opening message, open
+     thread, current attached range and exact source quote.
+   - Call `reply` with `id`, `body`, the inspected `revision` and `guard`
+     from `thread.controls[0].guard`. An ordinary `doct reply --revision`
+     checks source bytes, but it can't detect a thread reattached to another
+     copy of the same passage on that revision.
+   - To propose wording, inspect the thread again **after** the reply.
+     Call `suggest` with `id`, `replacement` and the newly inspected
+     `revision` and whole-thread `guard`.
+
+   If guarded access is unavailable, the evidence is stale, moved, hidden
+   or ambiguous, or a guard conflicts, stop and report it. Don't substitute
+   another occurrence, identity or guard, or retry with an unguarded reply.
 3. **Before each write**, record its intent, submission ID, target IDs and
    pre-write evidence. Record each confirmed message or suggestion ID and
    decision. After interruption, replay from the last processed cursor and
@@ -300,9 +304,12 @@ are not idempotent. Serialize work per task and review:
    continue only work known to be outstanding. If evidence is inconclusive,
    report uncertainty, don't post again. For a separately authorized source
    change see [interrupted acceptance](agent-review.md#interrupted-acceptance).
-4. Save the processed cursor only after the **whole event** is handled,
-   never just because `feedback` returned a later cursor. Replaying a read
-   doesn't acknowledge another consumer's work.
+4. Save the processed cursor only after the **whole event** reaches the
+   task, even for a note alone or finish. The example keeps confirmed action
+   IDs until it flushes the event to stdout. If output fails, poll the same
+   task again. An interruption between delivery and checkpointing can repeat
+   a handoff, so recognize it by `review_id` and `submission_id`. Replaying
+   a read doesn't acknowledge another consumer's work.
 
 ## Command guide
 
@@ -365,8 +372,9 @@ the verified new path after promotion. Use the [existing role limits](agent-revi
 `reader` is the default; local `commenter` can reply and suggest when the
 task permits. A role limits this process, not other programs on the machine.
 
-Only a local MCP server launched with `--review` accepts an optional
-whole-thread `guard` on `reply`. Pass `id`, `body`, the inspected
+Only a local MCP server launched with `--review` accepts a whole-thread
+`guard` on `reply`. It's optional in the protocol, but automated hosts
+should always supply it. Pass `id`, `body`, the inspected
 `revision` (required with the guard) and `thread.controls[0].guard` as
 `guard`. This prevents replying after the thread has changed, for example
 if it was reattached to a different occurrence on the same revision.

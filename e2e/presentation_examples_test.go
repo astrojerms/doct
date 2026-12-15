@@ -150,14 +150,21 @@ func (h *exampleHost) handled(t *testing.T, output string, after string) {
 
 func (h *exampleHost) saved(t *testing.T, cursor int, finished, pending bool) {
 	t.Helper()
-	s := decode[struct {
+	type checkpoint struct {
 		Task, Path string
 		ReviewID   string `json:"review_id"`
 		DocumentID string `json:"document_id"`
 		Cursor     int
 		Finished   bool
 		Pending    any
-	}](t, h.contents(t, filepath.Base(h.state)))
+	}
+	s := decode[checkpoint](t, h.contents(t, filepath.Base(h.state)))
+	// A streaming host flushes the line before replacing its checkpoint.
+	deadline := time.Now().Add(2 * time.Second)
+	for h.server.ProcessState == nil && s.Cursor < cursor && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		s = decode[checkpoint](t, h.contents(t, filepath.Base(h.state)))
+	}
 	if s.Task != exampleTask || s.Path != h.Path || s.ReviewID != h.ReviewID || s.DocumentID != h.DocumentID ||
 		s.Cursor != cursor || s.Finished != finished || (s.Pending != nil) != pending {
 		t.Fatalf("wrong saved task or processed position: %+v", s)
@@ -267,6 +274,56 @@ func TestPresentationExampleReplay(t *testing.T) {
 	}
 	if th := h.detail(t, h.Path, round.ThreadIDs[0]); len(th.Messages) != 2 || th.Messages[1].Author != "ada" {
 		t.Fatalf("skipped or repeated feedback before finish: %+v", th)
+	}
+}
+
+func TestPresentationExampleFailedOutput(t *testing.T) {
+	for _, kind := range []string{"note", "actions", "finish"} {
+		t.Run(kind, func(t *testing.T) {
+			h := startExampleHost(t, "serve", exampleSource)
+			var thread string
+			switch kind {
+			case "note":
+				h.submit(t, "storage-note-only", "Jo", "Include recovery costs.", false)
+			case "actions":
+				r := h.submit(t, "storage-question", "Jo", "", false,
+					presentationComment{Start: 0, Quote: exampleQuote, Body: "Who writes?"})
+				thread = r.ThreadIDs[0]
+			case "finish":
+				h.submit(t, "storage-complete", "Jo", "", true)
+			}
+			h.stopServing(t)
+
+			// The task's reader has gone away before the host flushes its result.
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader.Close()
+			defer writer.Close()
+			cmd := h.command(t, "poll", exampleTask)
+			cmd.Stdout = writer
+			if err := cmd.Run(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() <= 0 {
+				t.Fatalf("expected a failed handoff: %v", err)
+			}
+
+			if thread != "" {
+				h.saved(t, 0, false, true)
+				th := h.detail(t, h.Path, thread)
+				if len(th.Messages) != 2 || len(th.Suggestions) != 1 {
+					t.Fatalf("handoff failed before completing the actions: %+v", th)
+				}
+				// A separate identical proposal must not obscure the confirmed ID.
+				s := th.Suggestions[0]
+				h.ok(t, "suggest", h.Path, thread, "--author", s.Author, "--with", s.Replacement)
+			}
+			before := h.ok(t, "threads", h.Path, "--json")
+			h.handled(t, h.poll(t, exampleTask, true, "--mcp"), "0")
+			h.saved(t, 1, kind == "finish", false)
+			if after := h.ok(t, "threads", h.Path, "--json"); after != before {
+				t.Fatalf("replay changed the discussion: %s", after)
+			}
+		})
 	}
 }
 

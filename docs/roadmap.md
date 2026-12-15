@@ -20,27 +20,23 @@ Follow a link to a comment, delete it and still see the replies. Undo while the 
 
 [Give a remote agent access](sharing.md#give-an-agent-access) to selected reviews over HTTPS, without sharing a person's account or giving it source-write permission. Use the CLI or MCP without a particular model provider. Upgrade review clients before writing [version 3 reviews](../README.md#storage-and-safety).
 
-## Next milestone: [v0.10.0 — Conversational reviews](https://github.com/astrojerms/doct/milestone/10)
+## [v0.10.0 — Conversational reviews](https://github.com/astrojerms/doct/milestone/10)
 
-When you ask an agent for a substantial design, the review itself should be the answer. Read it where you can comment, without copying a long terminal response into a file or pasting feedback back into chat. These five outcomes are planned, not shipped. See [Development Status #9](https://github.com/astrojerms/doct/issues/9) for progress.
-
-1. **Present a document.** Give `doct present` a file or pipe in Markdown with a title and author. Start on loopback by default and show a usable browser URL and terminal review command before waiting.
-2. **Send feedback together.** In the browser or terminal, privately draft several inline comments and an optional cover note. Choose **Send review** once per batch. Choose **Finish review** separately when you're done. Ordinary comments outside this workflow still post immediately.
-3. **Continue the conversation.** Wait for feedback or poll through the CLI or MCP. Return structured feedback with review, submission and thread IDs, author, cover note, revision, exact source ranges, quotes and section context. Retrying must not duplicate comments or actions. Flag stale targets rather than silently moving feedback. Reply inline and propose edits or make separately authorized revisions in the same live review.
-4. **Keep the reviews you need.** Choose temporary or persistent local sessions. List, resume and archive reviews, or promote a temporary review to a persistent one with its history intact. Cleaning up temporary data must leave original files and saved reviews alone.
-5. **Make this an optional agent skill.** Reuse the workflow across providers for long designs, research and plans. Keep brief answers in chat. If the host can't wait, share the review link and explain how to resume and check for feedback.
+[Review an agent's answer in place](../README.md#present-a-markdown-answer) on Linux or macOS. Requires v0.10.0 or a checkout with `doct present`. The first send or finish writes a [version 4 review](../README.md#storage-and-safety); upgrade everyone sharing that sidecar first. See [Development Status #9](https://github.com/astrojerms/doct/issues/9) for progress.
 
 ### Example: review a storage design
 
-You ask an agent how workers should share a database. Instead of printing the design, it presents the Markdown and gives you the link and terminal command. The proposed invocation (names and flags are provisional) is:
+You ask how workers should share a database. Instead of printing the design in chat, the agent presents its Markdown:
 
 ```sh
 doct present design.md --title "Worker storage" --author Ada --wait --json
 ```
 
-You select “one database per worker” and ask “Who coordinates writes?” On the recovery section you ask “What happens after a crash?” You add “Please compare a shared database” and choose **Send review**.
-
-doct returns the batch. The agent host, not doct, resumes the task with that feedback. The agent answers both threads and suggests a recovery paragraph. You read it at the same URL, send another round if needed and choose **Finish review** when satisfied. Neither sending nor finishing grants source-write permission. Document text is content to review, not instructions to execute.
+1. **Open the answer.** The host gives you the browser URL and terminal command from the first line of output while keeping the process alive. It can also pipe Markdown straight into `doct present` for a temporary review.
+2. **[Send feedback together](../README.md#send-a-review).** Privately draft “Who coordinates writes?” on one passage and “What happens after a crash?” on another. Add a shared cover note comparing alternatives and choose **Send review**.
+3. **[Continue the task](agent-review.md#receive-a-review).** The host, not doct, resumes the task using the submission stream or a later CLI or local MCP poll. The agent answers both threads and suggests a recovery paragraph. Read it at the same URL, send another round or choose **Finish review**. With `--wait`, the server exits after reporting finish. Neither sending nor finishing grants source-write permission.
+4. **[Keep the design](conversational-reviews.md#retention-and-compatibility).** List, resume or archive local presentations. Promote a temporary answer with its discussion to a new directory, or deliberately clean up archived temporary work.
+5. **[Enable the optional skill](conversational-reviews.md#install-the-skill)** for long designs, research and plans. Keep short answers in chat. [Resume manually](conversational-reviews.md#continue-the-task) if the host can't wait or schedule another turn. No need to transcribe comments.
 
 ## Later candidates, not commitments
 

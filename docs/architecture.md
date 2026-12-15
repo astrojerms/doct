@@ -10,7 +10,7 @@
 
 ### Current discussion and retained history
 
-Reads never migrate a review. The first managed change (including explicit reattachment) or protected message ownership record needs at least version 2. A review request, response or remote agent attribution needs version 3. Upgrade in the same write and never downgrade. Old clients must reject unsupported versions: dropping an unknown field could lose history, attribution or an outcome.
+Reads never migrate a review. The first managed change (including explicit reattachment) or protected message ownership record needs at least version 2. A review request, response or remote agent attribution needs at least version 3. The first [submitted batch or finish](#presentation-delivery) requires version 4 (doct v0.10.0 or a checkout with presentation support). Starting a presentation or drafting doesn't. Upgrade in the same write and never downgrade. Old clients, including v0.9.0 for v4, must reject unsupported versions: dropping an unknown field could lose history, attribution or an outcome.
 
 Inspection starts from the current discussion, not a copy of the entire sidecar. A withdrawn message keeps its position and identity with `deleted: true` and an empty body. An edited message retains its original author and creation time alongside `edited_by` and `edited_at`. A thread with `unhighlighted: true` can still be attached. A deleted thread leaves an ID and time in order; the discussion itself moves to private recovery. Hidden threads cannot have pending proposals. Visible threads expose per-target `controls`; authorized `trash` entries identify deleted threads without their contents.
 
@@ -26,7 +26,7 @@ This serializes even unrelated reviews in that directory. It requires a [support
 
 ## Agent review
 
-Assignments and suggestions live on threads in all three versions. The [inbox](agent-review.md#assignment-and-mentions) matches visible open discussions by current assignment or mention. Notifications also identify addressed requests, answers to the reviewer's own questions and replies in discussions they participated in. Derive both from current data, not a delivery history. Neither grants authority.
+Assignments and suggestions live on threads in all versions. The [inbox](agent-review.md#assignment-and-mentions) matches visible open discussions by current assignment or mention. Notifications also identify addressed requests, answers to the reviewer's own questions and replies in discussions they participated in. Derive both from current data, not a delivery history. Neither grants authority.
 
 An explicit request is a message with `request: {to, revision, start, quote}`. Its ID identifies the request. One later message in the same thread can carry `response: {request_id, outcome}` with `complete` or `approve`. Their bodies hold the question and evidence. Both messages are immutable; hiding, restoring or purging their entire thread remains possible. Remote agent contributions carry `agent: true` on the message or suggestion. This label in a shared file isn't a credential or signature.
 
@@ -39,6 +39,18 @@ Acceptance holds the same directory lock across two atomic replacements, Markdow
 `internal/insight` uses Goldmark heading boundaries to read a section with its descendants, but splits change records at **every** heading to avoid resending nested content. A portable cursor lets another process compare source and discussion snapshots, including placement, without a database. A watch emits differences, not every intervening edit.
 
 `internal/agentops` shares operations between the CLI and `internal/mcp`. The [stdio server](agent-review.md#connect-an-mcp-client) binds one local file and display handle or a protected HTTPS review and verified agent identity. Tool discovery and calls enforce the launch role and, remotely, the current grant. This isn't a sandbox. Only local MCP editors can moderate or decide proposals. Neither HTTP nor MCP authorizes purge.
+
+## Presentation delivery
+
+A [presentation](conversational-reviews.md) has three independent lifetimes: the foreground listener, the conversation from first send through finish, and the retained files. `internal/presentation` records the binding in private per-user storage. Each `present` creates a new `review_id`, even for the same `document_id`. A file normally keeps its adjacent review; stdin and explicit temporary copies get a managed source and sidecar. A per-presentation lock excludes a competing server or lifecycle change. Resume checks the directory, regular files and document identity, not the previous revision: a normal editor save can replace the Markdown. It retains the presentation ID but issues a new live `instance`.
+
+Archive changes local metadata only. Promotion publishes the inactive temporary pair together in a new directory without overwriting a destination, preserving the original until the new files and binding are durable. Only explicit cleanup can discard verified inactive, archived temporary data. The registry, host task and processed position aren't portable review data.
+
+The version 4 sidecar adds append-only `deliveries`, not a second queue file. Under the same lock as an ordinary discussion write, check the binding and every exact target, then publish all new threads and the delivery in **one** replacement. Finish is a separate delivery that closes just that presentation to further batches. It doesn't resolve threads, approve edits or prevent ordinary discussion.
+
+- Each record identifies the presentation, a client `submission_id`, consecutive `cursor` starting at 1 within that presentation, reviewer, reviewed revision and request digest. It carries either `finish: true` or an optional permanent shared `note` and ordered `items`. Each item identifies the thread and opening message, original byte start, section ID and section start. Never duplicate a body, quote or heading here.
+- [Feedback](conversational-reviews.md#feedback-format) combines the thread's first quote and the original coordinates with the **current visible** opener. Withdrawn openers and hidden threads disappear, not the submission, even after purge. A changed revision or placement marks feedback stale. Only derive a heading from the matching revision. Limit its preview to 512 UTF-8 bytes, cutting between code points and including the ellipsis in that limit. Keep exact section IDs, offsets, quotes and bodies. Bound `document_id` to 256 bytes when admitting a presentation.
+- Local CLI and explicitly [bound stdio MCP](agent-review.md#receive-a-review) can poll without the listener. Recheck the actual binding before disclosure and while waiting. Only the host resumes the task and stores its last processed cursor. Neither a snapshot comparison nor a server-sent invalidation can reconstruct submission boundaries.
 
 ## Sharing copies and merging reviews
 
@@ -84,6 +96,14 @@ Events tell clients to fetch a fresh snapshot. They are neither durable nor a lo
 
 `internal/markup` routes Markdown to the Goldmark-based `internal/markdown` renderer. For existing HTML it emits passive structure without trusting source attributes or active content. Visible runs that match the source carry their starting byte offsets. The browser converts [selection endpoints](decisions/0003-rendered-coordinates.md) within those runs from DOM offsets to UTF-8 bytes, then slices the original source, not the visible string. This distinguishes repeated passages and preserves intervening syntax. Uncertain endpoints such as decoded entities are not rounded. Attached ranges can be projected back onto mapped text; unplaced threads remain in the margin.
 
+### Presentation API
+
+Only `present` and `resume` add `presentation: {review_id, title, author, finished, cursor}` to `GET /api/document`. Here `author` is the presenter and `cursor` is zero before the first delivery. Keep the absolute path in local readiness output, never the HTTP snapshot. The existing `/api/threads` operations remain immediate and independent.
+
+[`POST /api/review`](conversational-reviews.md#live-client-wire) takes one batch or one explicit finish. The client binds an immutable request to a `submission_id` before sending. Match the receipt to that request and live instance before clearing work. Under a valid binding a deliberate identical retry returns the committed receipt, even if the source subsequently changed. It doesn't publish again. Changed intent under that ID conflicts. This guarantee does **not** cover ordinary replies or suggestions.
+
+Open loopback only: no authenticated attribution, source writes, session administration or feedback polling through this API.
+
 ### Access boundary
 
 Open HTTP is loopback-only and unauthenticated. Host and browser-origin checks, bounded JSON requests and a restrictive content security policy limit exposure to other websites. Neither source nor discussion can supply executable HTML or load remote resources. Raw HTML in comments is literal text. These controls do not protect against other users or programs with access to the open port.
@@ -94,7 +114,7 @@ For ordinary protected human messages the server records a private ownership tag
 
 CLI, terminal and remote MCP clients use `Authorization: Bearer` only for the configured HTTPS origin, including on event streams. Don't combine the bearer header and session cookie. The server checks access on every protected operation: missing, conflicting or invalid credentials return 401, disallowed operations 403. A temporarily unavailable source blocks access to data but doesn't prevent a human signing in or out. Protected contributions use the authenticated name; an open session requires an explicit display author instead. Open HTTP has no source writes. Only a named HTTPS human editor with explicit `source_write: true` may accept a guarded proposal remotely. That does not add a general source-edit API.
 
-[Agent grants](sharing.md#give-an-agent-access) are separate from human accounts. They require bearer authentication and match the initialized review ID on the served file **at startup and at use**. Check the loaded review before disclosure and again for locked writes. No agent browser login, moderation or source-write permission. Subscriptions also recheck access while idle. A detected change to the private access file invalidates protected access, sessions and streams until restart; new credentials don't take effect in the running server.
+[Agent grants](sharing.md#give-an-agent-access) are separate from human accounts. They require bearer authentication and match the initialized `document_id` on the served file **at startup and at use**. Check the loaded review before disclosure and again for locked writes. No agent browser login, moderation or source-write permission. Subscriptions also recheck access while idle. A detected change to the private access file invalidates protected access, sessions and streams until restart; new credentials don't take effect in the running server.
 
 ## Workspace boundary
 
@@ -123,6 +143,8 @@ Use canonical literal IDs in routes, not paths or escaped alternatives. No URL q
 Search reads one current projection. Source hits are revision-relative UTF-8 ranges; thread hits refer to stable IDs and current placement, not a second attempt at quote relocation. Browser and terminal navigation operate on their own snapshots. The CLI and MCP don't read interactive search history, visits or drafts.
 
 [Personal preferences and draft recovery](../README.md#reading-preferences) are separate from review data. A visit acknowledges a particular thread state, not future replies. Every stored open-session draft is scoped to the server instance as well as the target, reviewer and review identity, even after initialization. The local terminal uses the file location rather than a content digest alone. Before initialization an empty review ID is distinct from a subsequently initialized review. Protected draft and visit state is volatile. Personal state never changes the source or sidecar.
+
+[Unsent presentation feedback](../README.md#send-a-review) is never a saved draft. The queue, cover note and composition stay only in client memory, scoped to reviewer, presentation, document and live instance. Live refresh preserves the work but a changed source requires explicit reselection. A replacement identity cannot inherit it.
 
 ## Interactive terminal
 

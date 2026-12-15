@@ -46,7 +46,7 @@ func (a *Actor) Allowed(op string) bool {
 }
 
 func checkAccess(a review.Access, documentID string) error {
-	if a.Agent && (documentID == "" || a.DocumentID != documentID) {
+	if (a.Agent || a.DocumentID != "") && (documentID == "" || a.DocumentID != documentID) {
 		return ErrAccess
 	}
 	if a.Active != nil && !a.Active() {

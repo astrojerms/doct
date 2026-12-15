@@ -8,7 +8,6 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"reflect"
 	"strings"
 	"time"
 
@@ -163,48 +162,4 @@ func (s remoteSession) watchStream(ctx context.Context, changed func()) error {
 		return scanner.Err()
 	}
 	return nil
-}
-
-// Compare contents without locating anchors on unchanged polls. Keep only
-// the revision and review for comparison, not the previous Markdown bytes.
-func watchLocal(ctx context.Context, path string, changed func(localSnapshot, error), heartbeat time.Duration) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	initial, err := readLocalSnapshot(path)
-	if err != nil {
-		return err
-	}
-	revision, file := initial.revision, initial.file
-	notified := time.Now()
-	changed(initial, nil)
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	var failed time.Time
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case now := <-ticker.C:
-			current, err := readLocalSnapshot(path)
-			if err != nil {
-				// An editor save can briefly remove or truncate either file.
-				if failed.IsZero() {
-					failed = now
-					changed(localSnapshot{}, err)
-				} else if now.Sub(failed) >= time.Second {
-					return err
-				}
-				continue
-			}
-			// A separate snapshot read can see a save that starts and ends
-			// between polls. The server provides its own per-stream heartbeat.
-			due := heartbeat > 0 && now.Sub(notified) >= heartbeat
-			if due || !failed.IsZero() || current.revision != revision || !reflect.DeepEqual(current.file, file) {
-				revision, file = current.revision, current.file
-				failed, notified = time.Time{}, now
-				changed(current, nil)
-			}
-		}
-	}
 }

@@ -190,6 +190,9 @@ func (f *File) dropEmptyHistory() {
 // recovery capabilities. Repacking an already stripped review is idempotent.
 func (f *File) SharingCopy() File {
 	out := *f
+	// Submitted references and notes are permanent. Share the immutable
+	// prefix, but never let an append in one copy overwrite the other's.
+	out.Deliveries = slices.Clip(f.Deliveries)
 	out.Threads = slices.Clone(f.Threads)
 	for i, t := range out.Threads {
 		out.Threads[i].Messages = slices.Clone(t.Messages)

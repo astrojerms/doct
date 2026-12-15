@@ -14,10 +14,11 @@ import (
 )
 
 type File struct {
-	Version    int       `json:"version"`
-	DocumentID string    `json:"document_id"`
-	Threads    []Thread  `json:"threads"`
-	History    []history `json:"history,omitempty"`
+	Version    int        `json:"version"`
+	DocumentID string     `json:"document_id"`
+	Threads    []Thread   `json:"threads"`
+	History    []history  `json:"history,omitempty"`
+	Deliveries []Delivery `json:"deliveries,omitempty"`
 }
 
 // Thread keeps the first quote even when the reviewer selects a new anchor.
@@ -83,11 +84,14 @@ func (t *Thread) Hidden() bool { return t.Deleted }
 
 // Validate checks stored data without requiring the original Markdown.
 func (f *File) Validate() error {
-	if f.Version < 1 || f.Version > 3 || f.Version == 2 && len(f.History) == 0 {
+	if f.Version < 1 || f.Version > 4 || f.Version == 2 && len(f.History) == 0 {
 		return fmt.Errorf("unsupported review version %d or missing history", f.Version)
 	}
 	if f.Version == 1 && f.History != nil {
 		return errors.New("unexpected history in version 1")
+	}
+	if f.Version < 4 && f.Deliveries != nil || f.Version == 4 && len(f.Deliveries) == 0 {
+		return errors.New("delivery history requires version 4 and at least one delivery")
 	}
 	if !validText(f.DocumentID) {
 		return errors.New("invalid document ID")
@@ -204,7 +208,7 @@ func (f *File) Validate() error {
 	if used != len(f.History) {
 		return errors.New("history references an unknown target")
 	}
-	return nil
+	return f.validateDeliveries(ids)
 }
 
 func (f *File) Find(id string) (*Thread, error) {

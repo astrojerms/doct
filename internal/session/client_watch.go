@@ -59,7 +59,7 @@ func WatchViews(ctx context.Context, target string, changed func(View, error)) e
 // stream, periodically invalidates local snapshots even without another edit.
 // The first change after a disconnect signals a fresh connection.
 func WatchConnection(ctx context.Context, target string, changed, disconnected func()) error {
-	return watch(ctx, target, changed, disconnected, 15*time.Second)
+	return watch(ctx, target, changed, disconnected, localViewHeartbeat)
 }
 
 func watch(ctx context.Context, target string, changed, disconnected func(), localHeartbeat time.Duration) error {

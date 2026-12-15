@@ -8,10 +8,12 @@ import (
 	"github.com/astrojerms/doct/internal/review"
 )
 
+const localViewHeartbeat = 15 * time.Second
+
 // WatchBound sends only invalidations. Even an idle subscription must stop
 // when the grant, configuration or actual review is no longer valid.
 func WatchBound(ctx context.Context, store *review.Store, access review.Access, changed func()) error {
-	return watchBound(ctx, store, access, func(s localSnapshot) error {
+	return watchBound(ctx, store, access, 0, func(s localSnapshot) error {
 		if err := checkAccess(access, s.file.DocumentID); err != nil {
 			return err
 		}
@@ -20,10 +22,10 @@ func WatchBound(ctx context.Context, store *review.Store, access review.Access, 
 	})
 }
 
-// WatchBoundViews projects the exact snapshot that triggered each change.
-// A failed check ends the watch, never switching to a replacement review.
+// WatchBoundViews projects each change and periodically reconciles independent
+// reads. A failed check ends the watch, never switching to a replacement review.
 func WatchBoundViews(ctx context.Context, store *review.Store, access review.Access, changed func(View, error)) error {
-	return watchBound(ctx, store, access, func(s localSnapshot) error {
+	return watchBound(ctx, store, access, localViewHeartbeat, func(s localSnapshot) error {
 		v, err := s.boundView(ThreadFilter{}, access)
 		if err != nil {
 			return err
@@ -36,7 +38,7 @@ func WatchBoundViews(ctx context.Context, store *review.Store, access review.Acc
 	})
 }
 
-func watchBound(ctx context.Context, store *review.Store, access review.Access, changed func(localSnapshot) error) error {
+func watchBound(ctx context.Context, store *review.Store, access review.Access, heartbeat time.Duration, changed func(localSnapshot) error) error {
 	return pollLocal(ctx, func() (localSnapshot, error) {
 		return readBoundSnapshot(store, access)
 	}, func(s localSnapshot, err error) error {
@@ -44,7 +46,7 @@ func watchBound(ctx context.Context, store *review.Store, access review.Access, 
 			return err
 		}
 		return changed(s)
-	}, 0)
+	}, heartbeat)
 }
 
 func watchLocal(ctx context.Context, path string, changed func(localSnapshot, error), heartbeat time.Duration) error {

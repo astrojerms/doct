@@ -193,6 +193,21 @@ func (s *Store) marker() (diskFile, error) {
 // The review must still be readable with the same ID. An ordinary editor
 // save can change the source without changing that binding.
 func (s *Store) Check() error {
+	err := s.check()
+	if s.snapshotReplaced(err) {
+		return s.check()
+	}
+	return err
+}
+
+// Reacquire once only when publication raced an optimistic read. Never
+// wait for a writer (idle watches must recheck authority), retry a write,
+// or treat policy, directory or journal changes as ordinary saves.
+func (s *Store) snapshotReplaced(err error) bool {
+	return err != nil && (boundfs.Replaced(err, s.source) || boundfs.Replaced(err, s.stem+sidecarSuffix))
+}
+
+func (s *Store) check() error {
 	_, review, err := s.currentReview()
 	if err != nil {
 		return err
@@ -217,6 +232,21 @@ func (s *Store) checkRead(review diskFile) error {
 // Read allows inspecting an interrupted acceptance at the selected location
 // so a reviewer can obtain the current guard and revision for recovery.
 func (s *Store) Read(check func(string) error) (document.Snapshot, File, error) {
+	doc, file, err := s.read(check)
+	if !s.snapshotReplaced(err) {
+		return doc, file, err
+	}
+	// Reauthorize before reopening either file as well as against the
+	// actual ID on the fresh snapshot.
+	if check != nil {
+		if err := check(s.id); err != nil {
+			return document.Snapshot{}, File{}, err
+		}
+	}
+	return s.read(check)
+}
+
+func (s *Store) read(check func(string) error) (document.Snapshot, File, error) {
 	w, file, err := s.load()
 	if err != nil {
 		return document.Snapshot{}, File{}, err

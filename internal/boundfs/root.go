@@ -16,11 +16,6 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-var (
-	errChanged = errors.New("workspace file or directory changed")
-	errUnsafe  = errors.New("unsafe workspace file or directory")
-)
-
 const (
 	openFlags = unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_NOCTTY
 	dirFlags  = openFlags | unix.O_RDONLY | unix.O_DIRECTORY

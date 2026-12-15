@@ -25,8 +25,13 @@ func TestFreshReadsButNoStaleWrites(t *testing.T) {
 	}
 	write(t, dir+"/save", "first")
 	must(t, os.Rename(dir+"/save", path))
-	if old.CheckIdentity() == nil {
-		t.Fatal("atomic replacement mistaken for original")
+	if err := old.CheckIdentity(); !Replaced(err, "doc.md") || Replaced(err, "other.md") {
+		t.Fatalf("did not identify the replaced snapshot: %v", err)
+	}
+	// The same save can land after checking an entry but before opening
+	// its descriptor. The stale open must report conflict, not read it.
+	if file, err := openRegular(r.fd, "doc.md", old.stat); file != nil || !Replaced(err, "doc.md") {
+		t.Fatalf("stale open did not report the replacement: %v", err)
 	}
 	current, err := r.Read("doc.md", 5)
 	must(t, err)

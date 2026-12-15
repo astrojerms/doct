@@ -68,6 +68,64 @@ func newBoundCase(t *testing.T, project bool) boundCase {
 	return boundCase{store, doc, proposal, review, filepath.Join(base, JournalPath(source, id, project))}
 }
 
+func TestWorkspaceReadAcrossPublication(t *testing.T) {
+	for _, change := range []string{"adjacent reply", "project reply", "source save", "revoked", "wrong ID", "in place"} {
+		t.Run(change, func(t *testing.T) {
+			b := newBoundCase(t, change != "adjacent reply")
+			published := false
+			doc, file, err := b.Read(func(id string) error {
+				if id != b.DocumentID() || published && change == "revoked" {
+					return ErrDenied
+				}
+				if published {
+					return nil
+				}
+				// The reader has loaded both files but hasn't checked their
+				// identities yet. Publish right here, without racing a timer.
+				published = true
+				switch change {
+				case "adjacent reply":
+					return Update(b.doc, func(f *File) error {
+						return f.Threads[0].Reply("lee", "published")
+					})
+				case "source save":
+					if err := os.WriteFile(b.doc.Path+".new", []byte("saved"), 0600); err != nil {
+						return err
+					}
+					return os.Rename(b.doc.Path+".new", b.doc.Path)
+				case "wrong ID":
+					writeMergeInput(t, b.reviewPath+".new", NewFile())
+					return os.Rename(b.reviewPath+".new", b.reviewPath)
+				case "in place":
+					return os.WriteFile(b.reviewPath, append(storeBytes(t, b.reviewPath), '\n'), 0600)
+				default:
+					return b.UpdateChecked(nil, func(_ document.Snapshot, f *File) (bool, error) {
+						return true, f.Threads[0].Reply("lee", "published")
+					})
+				}
+			})
+			switch change {
+			case "revoked", "wrong ID", "in place":
+				if err == nil || doc.Markdown != nil || file.DocumentID != "" {
+					t.Fatalf("disclosed a failed snapshot: %v", err)
+				}
+				if change == "revoked" && !errors.Is(err, ErrDenied) || change == "wrong ID" && !errors.Is(err, errWrongReview) {
+					t.Fatalf("did not revalidate the new binding: %v", err)
+				}
+			case "source save":
+				if err != nil || file.DocumentID != b.DocumentID() || string(doc.Markdown) != "saved" {
+					t.Fatalf("lost editor save: %q, %v", doc.Markdown, err)
+				}
+			default:
+				if err != nil || file.DocumentID != b.DocumentID() || doc.Revision() != b.doc.Revision() ||
+					len(file.Threads) != 1 || len(file.Threads[0].Messages) != 2 || file.Threads[0].Messages[1].Body != "published" {
+					t.Fatalf("lost published reply: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestWorkspaceRejectsSubstitutionBeforeRevision(t *testing.T) {
 	b := newBoundCase(t, true)
 	deny := func(string) error { return ErrDenied }

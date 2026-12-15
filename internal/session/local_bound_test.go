@@ -212,6 +212,41 @@ func TestWatchBoundViewsDiscussionAndIdleRevocation(t *testing.T) {
 	})
 }
 
+func TestWatchBoundViewsReconcilesIndependentRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, path := boundReview(t, project.Adjacent)
+		ctx, cancel := context.WithTimeout(t.Context(), 31*time.Second)
+		defer cancel()
+		var displayed string
+		err := WatchBoundViews(ctx, store, review.Access{}, func(v View, err error) {
+			if err != nil || v.DocumentID != store.DocumentID() || v.Markdown != "one worker" {
+				t.Fatalf("unexpected watch snapshot: %+v, %v", v, err)
+			}
+			if displayed == "truncated" {
+				displayed = v.Markdown
+				cancel()
+				return
+			}
+			// A focus refresh sees a partial editor save. The source returns
+			// to the watcher's baseline before the next poll, then stays idle.
+			if err := os.WriteFile(path, []byte("truncated"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			refresh, err := BoundViewAs(store, review.Access{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			displayed = refresh.Markdown
+			if err := os.WriteFile(path, []byte(v.Markdown), 0600); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if !errors.Is(err, context.Canceled) || displayed != "one worker" {
+			t.Fatalf("left intermediate source on screen: %q, %v", displayed, err)
+		}
+	})
+}
+
 func TestWatchBoundStopsOnSubstitution(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, path := boundReview(t, project.Adjacent)

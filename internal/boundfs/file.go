@@ -68,7 +68,8 @@ func (r *Root) entry(fd int, base string) (stamp, error) {
 
 // Always check the entry before open (devices), use nonblocking no-follow
 // open (a FIFO or link swapped in meanwhile), then check both sides again.
-func openRegular(parent int, base string, want stamp) (*os.File, error) {
+func openRegular(parent int, name string, want stamp) (*os.File, error) {
+	base := path.Base(name)
 	fd, err := unix.Openat(parent, base, openFlags|unix.O_RDONLY, 0)
 	if err != nil {
 		if err == unix.ENOENT {
@@ -77,12 +78,17 @@ func openRegular(parent int, base string, want stamp) (*os.File, error) {
 		return nil, err
 	}
 	st, err := descriptor(fd)
-	if err == nil && st == want && exactName(fd, base) {
-		if entry, err := regular(parent, base); err == nil && entry == st {
-			return os.NewFile(uintptr(fd), base), nil
-		}
+	opened := err == nil && st == want && exactName(fd, base)
+	// A rename may already have unlinked the opened descriptor. Check
+	// the directory entry even then, without reading either file.
+	entry, err := regular(parent, base)
+	if opened && err == nil && entry == want {
+		return os.NewFile(uintptr(fd), base), nil
 	}
 	unix.Close(fd)
+	if err == nil && entry.identity != want.identity {
+		return nil, replacement(name)
+	}
 	return nil, errChanged
 }
 
@@ -144,7 +150,7 @@ func (r *Root) open(name string, limit int64) (*os.File, stamp, error) {
 	if st.size > limit {
 		return nil, stamp{}, errors.New("workspace file too large")
 	}
-	file, err := openRegular(fd, base, st)
+	file, err := openRegular(fd, name, st)
 	return file, st, err
 }
 
@@ -193,6 +199,9 @@ func (f File) CheckIdentity() error {
 
 func (f File) matches(fd int) error {
 	st, err := f.root.entry(fd, path.Base(f.name))
+	if err == nil && st.identity != f.stat.identity {
+		return replacement(f.name)
+	}
 	if err != nil || st != f.stat {
 		return errChanged
 	}

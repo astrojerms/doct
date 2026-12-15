@@ -1,6 +1,6 @@
 # Roadmap
 
-## Available in [v0.7.0](https://github.com/astrojerms/doct/releases/tag/v0.7.0)
+## Available in [v0.8.0](https://github.com/astrojerms/doct/releases/tag/v0.8.0)
 
 Review one document at a time. Use the [terminal](../README.md#terminal-review) or CLI offline, or join a [live browser review](../README.md#live-browser-review). [Correct or withdraw a message](../README.md#manage-a-discussion) without losing replies. Remove a mark, resolve a thread or delete the discussion separately. Upgrade clients before writing [version 2 reviews](../README.md#storage-and-safety).
 
@@ -12,25 +12,19 @@ Follow a link to a comment, delete it and still see the replies. Undo while the 
 
 [Search one review](../README.md#find-a-discussion) by text, author, assignment and status. Use the browser or terminal to jump to the next unread discussion, navigate headings, adjust reading preferences and resume an unfinished local or open-session reply. Protected drafts stay in memory. Agents can search and read the outline without accessing personal state.
 
-## Release candidate: [v0.8.0 — Agent collaboration](https://github.com/astrojerms/doct/milestone/8)
+[Ask for evidence](agent-review.md#try-a-handoff) on a particular passage and revision. See requests, responses, mentions, assignments and pending proposals in the browser and terminal. Inspect the diff and decide whether to apply it. Approval alone never changes the source. Acceptance requires separate write permission and an exact match to the reviewed revision and current passage.
 
-In this checkout, [ask for evidence](agent-review.md#try-a-handoff) on a particular passage and revision. See requests, responses, mentions, assignments and pending proposals in the browser and terminal. Inspect the diff and decide whether to apply it. Approval alone never changes the source. Acceptance requires separate write permission and an exact match to the reviewed revision and current passage.
+[Give a remote agent access](sharing.md#give-an-agent-access) to one initialized review over HTTPS, without sharing a person's account or giving it source-write permission. Use the CLI or MCP without a particular model provider. Upgrade review clients before writing [version 3 reviews](../README.md#storage-and-safety).
 
-[Give a remote agent access](sharing.md#give-an-agent-access) to one initialized review over HTTPS, without sharing a person's account or giving it source-write permission. Use the CLI or MCP without a particular model provider. Upgrade review clients before writing [version 3 reviews](../README.md#storage-and-safety). See [Development Status #9](https://github.com/astrojerms/doct/issues/9) for release progress.
+## Release candidate: [v0.9.0 — Workspaces](https://github.com/astrojerms/doct/milestone/9)
 
-## Planned milestones
+In this checkout, [choose documents to review together](workspaces.md). See discussion counts in the tree, search across files and combine open work in one inbox. Follow a link from a proposal to its design notes, bookmark the discussion and return through recent documents.
 
-These are plans, not shipped features. Development requires an explicit start.
-
-**What counts as complete:** Agree on [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementing new behavior. Provide equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document any security or permission exceptions. Test real clients against the same review, including denied operations and stale writes.
-
-### [v0.9.0 — Workspaces](https://github.com/astrojerms/doct/milestone/9)
-
-Review selected repository documents together. Show discussion counts in a document tree, search across files and combine work in one inbox. Support cross-document links, bookmarks, recent files, project settings and optional storage outside adjacent sidecars.
-
-**Example:** Follow a link from a proposal to its design notes and bookmark the open discussion. Explicit file allowlists and exclusions keep unrelated files out of the tree, search results, links and agent access.
+[Limit reviewers and agents](workspaces.md#choose-who-can-read-and-write) to specific documents. Keep adjacent sidecars or [move reviews into a project directory](workspaces.md#move-review-storage). Existing single-file commands don't open a workspace. See [Development Status #9](https://github.com/astrojerms/doct/issues/9) for release progress.
 
 ## Later candidates, not commitments
+
+Development requires an explicit start. Agree on [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementing new behavior. Provide equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document any security or permission exceptions. Test real clients against the same review, including denied operations and stale writes.
 
 - **v0.10.0:** Lightweight Markdown editing, revision history, comparisons and restoration alongside external editors.
 - **v0.11.0:** Offline synchronization, conflict resolution and reviewer presence.

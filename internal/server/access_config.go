@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
@@ -23,10 +24,11 @@ type grant struct {
 
 type accessConfig struct {
 	Users []struct {
-		Name        string `json:"name"`
-		Role        string `json:"role"`
-		Token       string `json:"token"`
-		SourceWrite bool   `json:"source_write"`
+		Name        string   `json:"name"`
+		Role        string   `json:"role"`
+		Token       string   `json:"token"`
+		SourceWrite bool     `json:"source_write"`
+		Documents   []string `json:"documents"`
 	} `json:"users"`
 	Agents []struct {
 		Name   string  `json:"name"`
@@ -35,8 +37,8 @@ type accessConfig struct {
 	} `json:"agents"`
 }
 
-func readAccess(path string) (*access, error) {
-	f, info, err := openPrivate(path)
+func readAccessFor(path string, workspace *project.Project, publicNames ...string) (*access, error) {
+	f, info, err := openPrivate(path, workspace)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +48,7 @@ func readAccess(path string) (*access, error) {
 	}
 	policy := policyFile{path: path, info: info, buf: make([]byte, info.Size())}
 	defer clear(policy.buf)
-	if !policy.read(f) {
+	if !policy.read(f, workspace) {
 		return nil, errors.New("cannot read access file or file changed")
 	}
 	policy.digest = sha256.Sum256(policy.buf)
@@ -58,9 +60,15 @@ func readAccess(path string) (*access, error) {
 	size := len(config.Users) + len(config.Agents)
 	a := &access{
 		policy:     policy,
-		document:   servedDocument{credentials: []os.FileInfo{info}},
+		project:    workspace,
 		principals: make(map[[sha256.Size]byte]*principal, size),
 		logins:     make(map[string]*principal),
+	}
+	validID := review.ValidHandle
+	if workspace == nil {
+		a.document.credentials = []os.FileInfo{info}
+	} else {
+		validID = project.ValidID
 	}
 	names := make(map[string]bool, size)
 	var labels []byte
@@ -70,7 +78,19 @@ func readAccess(path string) (*access, error) {
 			labels = append(labels, 0)
 		}
 	}
-	add := func(actor session.Actor, token string, grants []grant) error {
+	if workspace != nil {
+		for _, name := range publicNames {
+			recordLabel(name)
+		}
+		for _, doc := range workspace.Documents() {
+			recordLabel(doc.Path)
+			recordLabel(doc.DocumentID)
+		}
+	}
+	add := func(actor session.Actor, token string, grants map[string]string) error {
+		if workspace != nil && len(actor.Name) > session.MaxActorBytes {
+			return errors.New("workspace access names cannot exceed 4096 bytes")
+		}
 		if !session.ValidToken(token) {
 			return errors.New("expected a random access token of 32–1024 visible ASCII bytes")
 		}
@@ -89,7 +109,23 @@ func readAccess(path string) (*access, error) {
 		if !session.ValidActor(actor) {
 			return nil, errors.New("invalid user name or role; source_write requires a human editor")
 		}
-		if err := add(actor, u.Token, nil); err != nil {
+		var grants map[string]string
+		if workspace != nil {
+			if len(u.Documents) == 0 {
+				return nil, errors.New("each workspace user requires a nonempty documents list")
+			}
+			grants = make(map[string]string, len(u.Documents))
+			for _, id := range u.Documents {
+				if !project.ValidID(id) || grants[id] != "" {
+					return nil, errors.New("expected distinct valid document IDs in user documents")
+				}
+				recordLabel(id)
+				grants[id] = u.Role
+			}
+		} else if u.Documents != nil {
+			return nil, errors.New("user documents require workspace mode")
+		}
+		if err := add(actor, u.Token, grants); err != nil {
 			return nil, err
 		}
 	}
@@ -97,18 +133,18 @@ func readAccess(path string) (*access, error) {
 		if !review.ValidHandle(agent.Name) || len(agent.Grants) == 0 {
 			return nil, errors.New("expected a valid agent handle and at least one document grant")
 		}
-		seen := make(map[string]bool, len(agent.Grants))
+		grants := make(map[string]string, len(agent.Grants))
 		for _, g := range agent.Grants {
-			if !review.ValidHandle(g.DocumentID) || seen[g.DocumentID] {
+			if !validID(g.DocumentID) || grants[g.DocumentID] != "" {
 				return nil, errors.New("expected distinct document IDs in agent grants")
 			}
-			seen[g.DocumentID] = true
 			recordLabel(g.DocumentID)
 			if !session.ValidAgentRole(g.Role) {
 				return nil, errors.New("expected agent role reader, commenter or proposer")
 			}
+			grants[g.DocumentID] = g.Role
 		}
-		if err := add(session.Actor{Name: agent.Name, Agent: true}, agent.Token, agent.Grants); err != nil {
+		if err := add(session.Actor{Name: agent.Name, Agent: true}, agent.Token, grants); err != nil {
 			return nil, err
 		}
 	}
@@ -116,7 +152,7 @@ func readAccess(path string) (*access, error) {
 	// label. Search one index rather than scanning every label per token.
 	if len(labels) != 0 {
 		index := suffixarray.New(labels)
-		exposed := errors.New("access tokens cannot appear in names or document IDs")
+		exposed := errors.New("access tokens cannot appear in names, document IDs or workspace paths")
 		for _, u := range config.Users {
 			if len(index.Lookup([]byte(u.Token), 1)) != 0 {
 				return nil, exposed
@@ -156,24 +192,32 @@ func (p *policyFile) matches(info os.FileInfo) bool {
 		info.Size() == p.info.Size() && info.ModTime().Equal(p.info.ModTime())
 }
 
-func (p *policyFile) read(f *os.File) bool {
+func (p *policyFile) read(f *os.File, workspace *project.Project) bool {
 	if _, err := io.ReadFull(f, p.buf); err != nil {
 		return false
 	}
 	// Catch a rename during the read, while our descriptor still refers to
 	// the old file. Do not accept a link to that file either.
+	if workspace != nil {
+		current, info, err := openPrivate(p.path, workspace)
+		if err != nil {
+			return false
+		}
+		current.Close()
+		return p.matches(info)
+	}
 	info, err := os.Lstat(p.path)
 	return err == nil && p.matches(info)
 }
 
-func (p *policyFile) unchanged() bool {
-	f, info, err := openPrivate(p.path)
+func (p *policyFile) unchanged(workspace *project.Project) bool {
+	f, info, err := openPrivate(p.path, workspace)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
 	defer clear(p.buf)
-	return p.matches(info) && p.read(f) && sha256.Sum256(p.buf) == p.digest
+	return p.matches(info) && p.read(f, workspace) && sha256.Sum256(p.buf) == p.digest
 }
 
 // Editors and explicit acceptance can replace the source by rename. Bind its

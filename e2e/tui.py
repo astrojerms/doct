@@ -70,11 +70,13 @@ def launch(*args, **kwargs):
 
 
 @contextmanager
-def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, home=None):
+def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, home=None,
+             workspace=None, credentials=None, forbidden=()):
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         cooked = termios.tcgetattr(slave)
+        output = bytearray() if forbidden else None
 
         def take_tty():
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -96,12 +98,17 @@ def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, hom
                     keys = keys[split_at:]
                 os.write(master, keys)
             _, raw = receive(master, *markers)
+            if forbidden:
+                output.extend(raw)
             if check_cooked:
                 assert termios.tcgetattr(slave) == cooked, "editor inherited changed terminal settings"
             return raw
 
         env = dict(os.environ, **profile(home)) if home else None
-        with launch("tui", *args, stdin=slave, stdout=slave, stderr=slave,
+        if credentials:
+            env = dict(env or os.environ, **credentials)
+        command = ("workspace", workspace, "tui") if workspace else ("tui",)
+        with launch(*command, *args, stdin=slave, stdout=slave, stderr=slave,
                     preexec_fn=take_tty, env=env) as child:
             yield see, child.pid
             if quit_keys:
@@ -109,6 +116,11 @@ def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, hom
             status = child.wait(timeout=LIMIT)
             assert status == expected_status, status
             assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
+            if forbidden:
+                while select.select([master], [], [], 0)[0]:
+                    output.extend(os.read(master, 16384))
+                visible = CSI.sub(b"", output)
+                assert not any(text.encode() in visible for text in forbidden), "private output in terminal"
     finally:
         os.close(slave)
         os.close(master)
@@ -1302,6 +1314,358 @@ def interrupted_post():
         assert [m["body"] for m in thread["messages"]] == ["Original", "Only once"]
 
 
+# The tree heading appears before its query has populated selectable rows.
+ALPHA_SELECTED = ("Workspace · Tree", "> a/notes.md", "#alpha · 1 open / 1 total")
+
+
+def workspace_split_paste():
+    with terminal(workspace=".") as (see, _):
+        see("", *ALPHA_SELECTED)
+        # Send nothing beyond the opener until a new program owns the PTY.
+        see("\r\x1b[200~", "#alpha", "Ask @bot", " · rendered · ")
+        see("x\x1b[201~t", " · raw · ")
+        see("t", " · rendered · ")
+
+
+def workspace_memory():
+    # A file in place of the state directory also fails under root.
+    blocker = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/workspaces"
+    blocker.parent.mkdir(parents=True)
+    blocker.touch()
+    with terminal(workspace=".") as (see, _):
+        see("", *ALPHA_SELECTED)
+        see("\r", "#alpha", "Ask @bot")
+        see("rLocal draft", "Reply: Local draft")
+        # Force a full redraw while composing, not just the initial banner.
+        see("", "Memory only", "Reply: Local draft", resize=(30, 120))
+        see("\x17", "Workspace · Tree")
+
+
+def workspace_interrupted_edit():
+    source = Path("a/notes.md")
+    with terminal(workspace=".") as (see, _):
+        see("", *ALPHA_SELECTED)
+        see("\r", "#alpha", "Ask @bot")
+        see("mE Private change", "Edit: Ask @bot and @bot Private change")
+        moved = source.rename("away.md")
+        see("", "Workspace · Tree", "Unavailable")
+        moved.rename(source)
+        see("F", "Follow link:")
+        see("#document?document=alpha\r", "#alpha", "Ask @bot")
+        raw = see("R", "Kept draft 1/1", "read-only", "Private change")
+        assert b"Ask @bot and @bot Private change" not in raw, "included message prefill"
+        see("\r\x1b", "Cancelled")
+        see("mE", "Edit: Ask @bot and @bot")
+        see("\x1b", "Cancelled")
+
+
+def workspace_interrupted_reply():
+    source = Path("a/notes.md")
+    with terminal(workspace=".") as (see, _):
+        see("", *ALPHA_SELECTED)
+        see("\r", "#alpha", "Ask @bot")
+        see("rPrivate reply", "Reply: Private reply")
+        moved = source.rename("away.md")
+        see("", "Workspace · Tree", "Unavailable")
+        source.write_text("Changed while away.\n")
+        see("F", "Follow link:")
+        see("#document?document=alpha\r", "#alpha", "Changed while away.")
+        see("R", "Kept draft 1/1", "read-only", "Private reply")
+        see("\x1b", "Cancelled")
+        moved.replace(source)
+        see("B", "Saved draft 1/1", "Private reply")
+        see("d", "Draft discarded")
+        see("R", "No kept drafts")
+
+
+def workspace_kept_replies():
+    source = Path("a/notes.md")
+    original = source.read_bytes()
+    local = ("workspace", ".", "doc", "alpha")
+    thread, = cli(*local, "threads")["threads"]
+    tid = thread["id"]
+
+    def restore_first(see):
+        # Pick by text, not the order of the two same-thread checkpoints.
+        raw = see("B", "Saved draft 1/2", "r restore")
+        if b"Second thought" in raw:
+            see("n", "Saved draft 2/2", "First idea")
+        see("r", "Reply: First idea")
+
+    with terminal("--author", "Sam", workspace=".") as (see, _):
+        see("", *ALPHA_SELECTED)
+        see("\r", "#alpha", "Ask @bot")
+        see("rFirst idea", "Reply: First idea")
+        see("\x17", *ALPHA_SELECTED)
+        see("\r", "#alpha", "Ask @bot", "B drafts")
+        see("rSecond thought", "Reply: Second thought")
+        cli(*local, "resolve", tid)
+        see("", "Draft stale", "resolved")
+        see("\x1b", "Draft kept")
+        see("W", "Workspace · Tree", "> a/notes.md", "#alpha · 0 open / 1 total")
+        cli(*local, "reopen", tid)
+        see("", "#alpha · 1 open / 1 total")
+        see("\r", "#alpha", "Ask @bot", "B drafts")
+        restore_first(see)
+
+        # Neither checkpoint is eligible on the changed revision. Both
+        # replies must still be readable, including the one kept earlier.
+        source.write_bytes(original + b"Later edit.\n")
+        see("", "Later edit.", "Draft stale")
+        see("\r\x1b", "Draft kept")
+        see("B", "No saved drafts")
+        # R opens on the last entry. Enter cannot post from this viewer.
+        see("R", "Kept draft 2/2", "read-only", "First idea")
+        see("\rp", "Kept draft 1/2", "Second thought")
+        see("n", "Kept draft 2/2", "First idea")
+        see("\x1b", "Cancelled")
+
+        source.write_bytes(original)
+        restore_first(see)
+        assert cli(*local, "thread", tid)["thread"]["messages"] == thread["messages"]
+        see("\r", "Saved reply")
+        see("R", "Kept draft 1/1", "Second thought")
+        see("\x1b", "Cancelled")
+        see("B", "Saved draft 1/1", "Second thought")
+        see("d", "Draft discarded")
+        see("R", "No kept drafts")
+        see("B", "No saved drafts")
+    saved, = cli(*local, "threads")["threads"]
+    assert saved["id"] == tid and saved["messages"][:-1] == thread["messages"]
+    assert (saved["messages"][-1]["author"], saved["messages"][-1]["body"]) == ("Sam", "First idea")
+
+
+def workspace_reconnect():
+    origin = os.environ.pop("DOCT_ORIGIN")
+    credentials = dict(DOCT_ORIGIN=origin, DOCT_TOKEN=os.environ.pop("DOCT_TOKEN"))
+    local = ("workspace", ".", "doc", "alpha")
+    thread, = cli(*local, "threads")["threads"]
+    with terminal(workspace=origin, credentials=credentials,
+                  forbidden=(credentials["DOCT_TOKEN"],)) as (see, _):
+        see("", *ALPHA_SELECTED)
+        see("\r", "#alpha", " · connected · ", "Ask @bot")
+        see("rPrivate draft", "Reply: Private draft")
+        print("drop", flush=True)
+        see("", "reconnecting")
+        see("\r!", "Reply: Private draft!")
+        cli(*local, "reply", thread["id"], "--body", "During outage")
+        print("resume", flush=True)
+        see("", " · connected · ", "During outage")
+        see("?", "Reply: Private draft!?")
+        assert not any(p.is_file() for p in Path.home().rglob("*")), "protected draft persisted"
+        see("\r", "Saved reply")
+    saved = cli(*local, "thread", thread["id"])["thread"]
+    assert [(m["author"], m["body"]) for m in saved["messages"][1:]] == [
+        ("Jo", "During outage"), ("Sam", "Private draft!?")
+    ]
+
+
+def workspace():
+    protected = SCENARIO == "workspace_protected"
+    delayed = SCENARIO == "workspace_open"
+    origin = os.environ["TEST_ORIGIN"] if delayed else "."
+    credentials = {}
+    forbidden = ["unlisted.md", "unlisted-source", "vault/", "restricted-source", "restricted-message"]
+    if protected:
+        # Only the PTY is signed in. The other client is an independent local
+        # reviewer working through the public workspace commands.
+        origin = os.environ.pop("DOCT_ORIGIN")
+        credentials = dict(DOCT_ORIGIN=origin, DOCT_TOKEN=os.environ.pop("DOCT_TOKEN"))
+        forbidden.append(credentials["DOCT_TOKEN"])
+
+    def review(*args, **kwargs):
+        return terminal("--author", "Sam", *args, workspace=origin, credentials=credentials,
+                        forbidden=forbidden, **kwargs)
+
+    manifest = json.loads(Path("doct.workspace.json").read_bytes())
+    design, plan = manifest["documents"][:2]
+    a, b = design["document_id"], plan["document_id"]
+    missing = manifest["documents"][2]["document_id"] if protected else "missing"
+    tree = "Workspace · Tree"
+
+    def doc(document, *args):
+        result = cli("workspace", ".", "doc", document["document_id"], *args)
+        assert (result["path"], result["document_id"]) == (document["path"], document["document_id"])
+        return result
+
+    original = doc(design, "threads")
+    first, = original["threads"]
+    tid, mid = first["id"], first["messages"][0]["id"]
+    other, = doc(plan, "threads")["threads"]
+    assert (other["id"], other["messages"][0]["id"]) == (tid, mid)
+    message = doc(design, "link", mid)["link"]
+    thread = doc(plan, "link", "--thread", tid)["link"]
+    source = Path(design["path"])
+    start = source.read_bytes().rindex(b"worker")
+    end = start + len(b"worker")
+    passage = doc(design, "link", "--revision", original["revision"],
+                  "--start", str(start), "--end", str(end))["link"]
+    exact = f"Passage bytes [{start},{end})"
+
+    with review(columns=200) as (see, _):
+        see("", tree + " 1/2", design["path"], plan["path"], "#" + a, "#" + b, "1 open / 1 total")
+        # The footer always advertises "t raw/rendered". Wait for both
+        # the banner and the changed source row before toggling again.
+        see("\r", design["path"], "#" + a, "Design check", " · rendered · ", "Café worker or worker.")
+        if protected:
+            see("\t", "Threads focus")
+            see("W", tree + " 1/2", design["path"])
+            see("\r", design["path"], "Design check")
+            see("z", "No unread discussions")
+        see("t", " · raw · ", "Café *worker* or worker.")
+        see("t", " · rendered · ", "Café worker or worker.")
+        see("L", "Copy link", "#document?document=" + a)
+        see("\x1b", "Threads")
+        see("m", "Messages 1/1", mid)
+        see("L", "Copy link", message)
+        see("\x1b", "Messages 1/1")
+        see("\x1b", "Threads")
+        doc(plan, "reply", tid, "--body", message)
+
+        # Same thread ID and revision: a draft from design cannot follow
+        # the switch, and the plan message opens design only on request.
+        see("rDesign draft", "Reply: Design draft")
+        see("\x17", tree, plan["path"])
+        raw = see("G\r", plan["path"], "#" + b, "Plan check", "W tree · L link")
+        assert b"Design draft" not in raw and b"Design check" not in raw
+        see("mn", "Messages 2/2", message)
+        see("F", "Follow link:", message)
+        see("\r", "Message #" + mid, design["path"], "Design check")
+        see("rDesign answer", "Reply: Design answer")
+        doc(plan, "reply", tid, "--body", "Plan only")
+        doc(design, "reply", tid, "--body", "Live question")
+        assert b"Plan only" not in see("", "Live question")
+        if delayed:
+            see("\r", "Saving reply")
+            assert select.select([sys.stdin], [], [], LIMIT)[0], "no write receipt"
+            assert sys.stdin.buffer.read(1) == b"\x01"
+            see("\x17", tree)
+        else:
+            see("\r", "Saved reply")
+            see("W", tree)
+        see("R", "Recent 1/2", design["path"], plan["path"])
+        raw = see("G\r", plan["path"], "Plan only", "W tree · L link")
+        assert b"Design answer" not in raw and b"Live question" not in raw
+        saved = doc(design, "thread", tid)["thread"]
+        assert [(m["author"], m["body"]) for m in saved["messages"][1:]] == [
+            ("Jo", "Live question"), ("Sam", "Design answer")
+        ]
+        assert [m["body"] for m in doc(plan, "thread", tid)["thread"]["messages"]] == [
+            "Plan check", message, "Plan only"
+        ]
+
+        # Documents can independently add work while the combined panel is
+        # open. Select the request-only row, not the same-ID mention.
+        see("W", tree)
+        see("i", "Inbox 1/1", "mention", design["path"])
+        question = doc(plan, "request", tid, "--to", "Sam", "--body", "Check route?")
+        request_id = question["thread"]["messages"][-1]["id"]
+        see("", "Inbox 1/2", plan["path"], "request")
+        see("G\r", "Thread #" + tid, plan["path"], "Check route?")
+        see("b", "Bookmarked thread")
+        see("L", "Copy link", thread)
+        see("\x1b", "Threads")
+        see("mp", "Messages 4/4", request_id, "c Complete")
+        see("cRoute verified\r", "Saved complete")
+        answer = doc(plan, "thread", tid)["thread"]["messages"][-1]
+        assert answer["author"] == "Sam" and answer["body"] == "Route verified"
+        assert answer["response"] == {"request_id": request_id, "outcome": "complete"}
+
+        see("W", tree)
+        see("/", "Search:")
+        see("WoRkEr\r", "Search 1/4", design["path"], plan["path"])
+        see("j\r", exact, design["path"])
+        see("L", "Copy link", passage)
+        see("\x1b", "Selection")
+        see("b", "Bookmarked passage")
+        see("W", tree)
+        see("b", "Bookmarks 1/2", design["path"], plan["path"])
+        see("\r", exact, design["path"])
+        see("cSecond copy\r", "Saved comment")
+        unchanged, selected = doc(design, "threads")["threads"]
+        assert unchanged == saved
+        assert selected["location"] == {"state": "attached", "start": start, "end": end}
+        assert selected["messages"][0]["body"] == "Second copy"
+        before = doc(plan, "threads")["threads"]
+        assert len(before) == 1
+        see("W", tree, "2 open / 2 total")
+        see("b", "Bookmarks 1/2", design["path"], plan["path"])
+
+        # Both copies still exist at exactly the same offsets in both
+        # documents. Refresh the bookmark while idle, then try to follow it.
+        source.write_bytes(source.read_bytes() + b"Later edit.\n")
+        see("", "Stale passage")
+        see("\r", tree, "Stale passage")
+        see("b", "Bookmarks 1/2", "Stale passage")
+        see("d", "Bookmarks 1/1", plan["path"])
+        see("\r", "Thread #" + tid, plan["path"], "Route verified")
+        see("W", tree)
+        see("b", "Bookmarks 1/1", plan["path"])
+        see("d", "No bookmarks")
+        see("W", tree)
+
+        # Explicit paste must use the same evidence as the bookmark.
+        see("F", "Follow link:")
+        see("\x1b[200~" + passage + "\x1b[201~", passage)
+        raw = see("\r", tree, "Stale passage")
+        assert exact.encode() not in raw and b"Selection" not in raw
+        see("F", "Follow link:")
+        see("#document?document=" + missing + "\r", "Unavailable", tree)
+        current = doc(design, "thread", tid)["thread"]
+        assert current["messages"] == saved["messages"]
+        # Withdrawing the addressed message cannot make the link select
+        # plan's still-visible message with exactly the same IDs instead.
+        guard = next(c["guard"] for c in current["controls"] if c["id"] == mid)
+        see("F", "Follow link:")
+        see(message + "\r", "Message #" + mid, "Design check")
+        see("mE Private correction", "Edit: Design check @Sam Private correction")
+        doc(design, "delete", mid, "--guard", guard)
+        see("", "Draft stale")
+        see("\x1b", "Draft kept", "R read-only")
+        see("W", tree)
+        see("F", "Follow link:")
+        see(message + "\r", "Unavailable", tree)
+        see("F", "Follow link:")
+        see(thread + "\r", plan["path"], "Thread #" + tid)
+        see("R", "No kept drafts")
+        see("W", tree, design["path"])
+        see("\r", design["path"], "#" + a, "[deleted]")
+        # The source edit also made the parked replies ineligible for B.
+        # Protected switches abandon them; only the open save lost its receipt.
+        kept = [("Private correction",)]
+        if not protected:
+            kept.append(("Design draft",))
+        if delayed:
+            kept.append(("Design answer", "Unconfirmed · check review before retry"))
+        for index in range(len(kept), 0, -1):
+            raw = see("R" if index == len(kept) else "p", f"Kept draft {index}/{len(kept)}",
+                      "read-only", *kept[index - 1])
+            assert b"Design check" not in raw, "recovered withdrawn prefill"
+        see("W", tree)
+        assert not any(b"Private correction" in p.read_bytes()
+                       for p in Path.home().rglob("*") if p.is_file()), "edit persisted"
+        after_delete = doc(design, "thread", tid)["thread"]["messages"]
+        assert after_delete[0]["deleted"] and not after_delete[0]["body"]
+        assert doc(plan, "threads")["threads"] == before
+
+    # Follow a CLI link on a narrow terminal. The authenticated reviewer
+    # then loses access while idle in a populated history panel.
+    exit_args = dict(quit_keys=None, expected_status=1) if protected else {}
+    with review("--link", thread, columns=64, **exit_args) as (see, _):
+        see("", plan["path"], "Thread #" + tid)
+        see("rNarrow reply\r", "Saved reply")
+        assert doc(plan, "thread", tid)["thread"]["messages"][-1]["body"] == "Narrow reply"
+        assert doc(design, "thread", tid)["thread"]["messages"] == after_delete
+        if protected:
+            see("b", "Bookmarked thread")
+            see("W", tree)
+            see("R", "Recent 1/1", plan["path"])
+            Path(os.environ["TEST_ACCESS"]).unlink()
+            see("", "Workspace access lost")
+    if protected:
+        assert not any(p.is_file() for p in Path.home().rglob("*")), "protected state persisted"
+
+
 os.chdir(DIRECTORY)
 os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()),
                   **profile("home"))
@@ -1316,4 +1680,8 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
  "replace_reject": interrupted_post, "lost_reject": interrupted_post,
  "proposals": proposals, "proposal_frames": proposal_frames, "decision_races": decision_races,
  "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
- "denied_suggestion": denied_suggestion, "denied_request": denied_request}[SCENARIO]()
+ "denied_suggestion": denied_suggestion, "denied_request": denied_request,
+ "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,
+ "workspace_reconnect": workspace_reconnect, "workspace_interrupted_edit": workspace_interrupted_edit,
+ "workspace_interrupted_reply": workspace_interrupted_reply, "workspace_kept_replies": workspace_kept_replies,
+ "workspace_local": workspace, "workspace_open": workspace, "workspace_protected": workspace}[SCENARIO]()

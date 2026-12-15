@@ -36,7 +36,7 @@ func TestPrivateAccessFile(t *testing.T) {
 	path, users := accessFile(t)
 	bad := func(file string) {
 		t.Helper()
-		_, err := readAccess(file)
+		_, err := readAccessFor(file, nil)
 		if err == nil || strings.Contains(err.Error(), users.reader) {
 			t.Fatal("accepted invalid access configuration or printed a token")
 		}
@@ -80,7 +80,7 @@ func TestPrivateAccessFile(t *testing.T) {
 func sharedSite(t *testing.T) (*site, credentials) {
 	t.Helper()
 	path, users := accessFile(t)
-	a, err := readAccess(path)
+	a, err := readAccessFor(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -136,6 +136,9 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
       note.textContent = shared ? 'Your account name is not a routing handle.' : 'Set Author to a reviewer handle without @ or spaces.';
     } else if (requestedHandle() && name !== loadedFor) {
       note.textContent = `Loading for ${name}…`;
+      // A snapshot requested between dialogs can arrive after we reopened
+      // with cached activity. Fetch for the handle the dialog now needs.
+      refresh();
     } else {
       const positions = new Map(view.threads.map((t, i) => [t.id, i]));
       if (mode === 'summary') {
@@ -200,7 +203,6 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
       $('#activity-title').textContent = button.textContent;
       list();
       modal.show();
-      if (requestedHandle() && identity() !== loadedFor) refresh();
     };
   }
   activity.onkeydown = event => {
@@ -287,6 +289,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
   }
 
   function invalidate(reason) {
+    if (intent) intent.invalid = true;
     context.replaceChildren();
     error.textContent = reason;
     if (document.activeElement === submit) cancel.focus();
@@ -349,7 +352,11 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
       const sourceWrite = shared && canEdit() && view.actor.source_write === true;
       if (sourceWrite && !stale) control(actions, thread, 'accept', suggestion);
       if (canEdit()) control(actions, thread, 'reject', suggestion);
-      if (!sourceWrite) row.append(element('p', 'Ask a local editor to open the original file with doct tui PATH, find this suggestion ID in Summary and check the revision and diff before deciding.', 'handoff'));
+      if (!sourceWrite) {
+        const target = document.documentElement.hasAttribute('data-workspace') ?
+          'the matching review with doct workspace ROOT tui' : 'the original file with doct tui PATH';
+        row.append(element('p', `Ask a local editor to open ${target}, find this suggestion ID in Summary and check the revision and diff before deciding.`, 'handoff'));
+      }
       if (stale) row.append(element('p', 'This proposal cannot be accepted. An editor can reject it so a reviewer can propose again on the current passage.', 'handoff'));
     }
     row.append(actions);
@@ -410,6 +417,15 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
 
   return {
     discussion, requestedHandle: lists.requestedHandle,
+    unsent() {
+      return dialog.open ? [contribution.value, reviewer.value].filter(Boolean) : [];
+    },
+    connected(live) {
+      // Reconnecting cannot revive a stale intent or a submitted decision.
+      if (!intent || intent.invalid || cancel.disabled) return;
+      submit.disabled = !live;
+      error.textContent = live ? '' : 'Wait for the review to reconnect before saving.';
+    },
     authorChanged() {
       for (const choices of document.querySelectorAll('.response-actions')) choices.hidden = identity() !== choices.dataset.recipient;
     },

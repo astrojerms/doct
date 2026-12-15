@@ -3,11 +3,12 @@
 doct is a local-first tool for Markdown discussions between humans and agents.
 
 Highlight a passage, discuss it and follow the thread across edits. doct
-keeps the review in a JSON file beside your Markdown, never in the document.
+keeps the review in a separate JSON file, beside your Markdown by default.
 Use the [interactive terminal](#terminal-review) or CLI offline, join
 a [live browser review](#live-browser-review), [find](#find-a-discussion)
 or [manage a discussion](#manage-a-discussion),
 [review proposed edits with an agent](#agent-review) or [share a copy](#share-a-review).
+To compare several documents, [open a workspace](#review-several-documents).
 
 ## Install or upgrade
 
@@ -81,6 +82,31 @@ sample document in a new temporary directory on a [supported system](#storage-an
 
 After the edit the thread is `detached`, not deleted. Reattaching selects a
 new passage while keeping the first quote and both messages in `plan.md.doct.json`.
+
+## Review several documents
+
+In this checkout, choose which Markdown or HTML files to review together.
+For example, with two initialized reviews in a trusted directory:
+
+```sh
+doct workspace . init proposal.md design/notes.md
+doct workspace . list
+doct workspace . search --query 'worker'
+doct workspace . inbox --as sam
+doct workspace . tui --author sam
+```
+
+Use `doct init PATH` first for a file without a review. Workspace `init`
+creates `doct.workspace.json`, not new discussions. Check the list before
+starting `doct workspace . serve` and opening the printed URL. The default
+server is **unauthenticated loopback**. Don't expose or forward it.
+
+The [workspace guide](docs/workspaces.md) shows how to build this checkout,
+follow a link between discussions, bookmark a passage, limit each
+[person and agent](docs/workspaces.md#choose-who-can-read-and-write)
+to particular documents and optionally
+[move discussions into the project](docs/workspaces.md#move-review-storage).
+Commands without `workspace` never discover project settings.
 
 ## Find a discussion
 
@@ -382,8 +408,10 @@ If storage is unavailable, don't count on recovery after exit.
 
 To clear local drafts and visits, close the review and clear that origin's
 browser site data (also resets preferences) or remove `doct/terminal`
-under your user configuration directory. This doesn't erase posted
-messages. Personal state isn't part of a sidecar, archive or HTML export.
+under your user configuration directory. The terminal keeps
+[workspace profiles](docs/workspaces.md#navigate-and-bookmark) separately.
+This doesn't erase posted messages. Personal state isn't part of a sidecar,
+archive or HTML export.
 
 ## Terminal review
 
@@ -805,6 +833,12 @@ stdout, including with `--json`. If output delivery fails after a write,
 inspect the review before retrying: the change may already be saved.
 
 ## Storage and safety
+
+The rules below cover individual files. For a workspace, check the
+[additional filesystem and size limits](docs/workspaces.md#choose-the-documents).
+Single-file commands look for adjacent reviews even when the project uses
+a separate review directory. Move the review back before using those commands
+or you could start a second discussion history.
 
 - For a local file, doct appends `.doct.json` to name the sidecar.
   Move both files to carry a private review. Share just the source to omit

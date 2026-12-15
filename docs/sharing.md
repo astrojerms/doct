@@ -1,5 +1,7 @@
 # Share one document
 
+For a live review of several selected files, use [workspace access](workspaces.md#choose-who-can-read-and-write). If you keep reviews in the project directory, [move them back beside their sources](workspaces.md#move-review-storage) before using single-file commands to share or update them. Those commands never look up project settings.
+
 Choose what the recipient needs. A recipient can keep anything you send.
 
 | Goal | Share | Discussion |

@@ -10,8 +10,8 @@ import (
 	"github.com/astrojerms/doct/internal/strictjson"
 )
 
-// Limit untrusted inputs from archives and Git, not local edits or the
-// combined history produced by a successful merge.
+// Bound incoming shared reviews and both sides of a workspace edit. Legacy
+// single-file edits and the combined history of a Git merge remain unbounded.
 const (
 	MaxSharedBytes   = 16 << 20
 	MaxSharedRecords = 32_768
@@ -19,19 +19,24 @@ const (
 
 // DecodeShared checks resource limits before decoding an incoming sidecar.
 func DecodeShared(data []byte) (File, error) {
-	if len(data) > MaxSharedBytes {
-		return File{}, fmt.Errorf("review exceeds %d byte limit", MaxSharedBytes)
-	}
-	if err := checkSharedRecords(data); err != nil {
+	if err := checkSharedLimits(data); err != nil {
 		return File{}, err
 	}
 	return Decode(data)
 }
 
-// Count all array elements, including history and retired records,
-// before Decode can grow typed slices, even for
-// nulls, malformed records and duplicate or case-folded field names.
-func checkSharedRecords(data []byte) error {
+func checkSharedLimits(data []byte) error {
+	if len(data) > MaxSharedBytes {
+		return fmt.Errorf("review exceeds %d byte limit", MaxSharedBytes)
+	}
+	return CheckRecordLimit(data, MaxSharedRecords)
+}
+
+// CheckRecordLimit preflights a review or projected response before decoding
+// can grow typed slices. Count all array entries, even nulls, malformed
+// records and entries under duplicate or case-folded field names. Callers
+// still validate the complete JSON value and its schema when decoding.
+func CheckRecordLimit(data []byte, limit int) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	// Saved message requests and suggestion anchors both reach depth seven.
 	var array [7]bool
@@ -46,8 +51,8 @@ func checkSharedRecords(data []byte) error {
 		} else {
 			if depth > 0 && array[depth-1] {
 				records++
-				if records > MaxSharedRecords {
-					return fmt.Errorf("review exceeds %d record limit", MaxSharedRecords)
+				if records > limit {
+					return fmt.Errorf("review exceeds %d record limit", limit)
 				}
 			}
 			if token == json.Delim('[') || token == json.Delim('{') {

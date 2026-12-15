@@ -160,7 +160,11 @@ func (m *model) drawProposal(add func(string)) {
 		add("+ " + strconv.QuoteToASCII(s.Replacement))
 	}
 	if s.Status == "pending" && !m.allowed("accept") {
-		add("Ask a local editor to open the original file with doct tui and inspect this proposal ID with p before deciding.")
+		if m.work != nil {
+			add("Ask an authorized editor to open this workspace review and inspect this proposal ID with p before deciding.")
+		} else {
+			add("Ask a local editor to open the original file with doct tui and inspect this proposal ID with p before deciding.")
+		}
 	}
 }
 

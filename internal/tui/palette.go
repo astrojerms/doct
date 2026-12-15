@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/insight"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/clipperhouse/uax29/v2/graphemes"
@@ -15,7 +16,7 @@ type choice struct{ key, label string }
 type findDialog struct {
 	mode, label, text, status, guard string
 	index                            int
-	stale                            bool
+	stale, oversized                 bool
 	commands                         []choice
 	outline                          []insight.Section
 }
@@ -48,6 +49,12 @@ func (m *model) openCommands() {
 	d := &findDialog{mode: ":", label: "Commands"}
 	m.find.dialog = d
 	add := func(key, label string) { d.commands = append(d.commands, choice{key, label}) }
+	if m.work != nil {
+		add("W", "Workspace tree")
+		add("L", "Copy workspace link")
+		add("b", "Bookmark workspace target")
+		add("F", "Follow workspace link")
+	}
 	if m.mark != nil {
 		if !m.readOnly() {
 			add("c", "Comment on selection")
@@ -116,20 +123,24 @@ func (m *model) openCommands() {
 			}
 		}
 		add("a", "Filter by assignee")
-		if !m.readOnly() {
+		if !m.readOnly() || m.work != nil {
 			add("v", "Select passage")
-			add("B", "Recover draft")
+		}
+		if !m.readOnly() {
+			if m.work == nil || m.view.Actor == nil {
+				add("B", "Recover draft")
+			}
 			add("R", "Read kept drafts and edits")
 		}
 		if m.canResolve() {
 			add("T", "Trash")
 		}
-		if m.view.Actor == nil {
+		if m.view.Actor == nil && m.work == nil {
 			add("A", "Save display author")
 		}
 	}
 	add("t", "Toggle raw source")
-	if !m.remote {
+	if !m.remote && m.work == nil {
 		add("e", "Open editor")
 	}
 	add("?", "Keyboard help")
@@ -142,6 +153,10 @@ func (m *model) findTyping() bool {
 
 func (m *model) findText(text string) {
 	d := m.find.dialog
+	if (m.nav != nil || d.mode == "F") && (d.oversized || len(d.text)+len(text) > catalog.MaxFieldBytes) {
+		d.oversized = true
+		return
+	}
 	d.text += text
 	d.index = 0
 }
@@ -173,7 +188,7 @@ func (m *model) findKey(key string) tea.Cmd {
 	if m.findTyping() {
 		switch key {
 		case "ctrl+u":
-			d.text, d.index = "", 0
+			d.text, d.index, d.oversized = "", 0, false
 			return nil
 		case "backspace", "ctrl+h":
 			last := 0
@@ -200,7 +215,31 @@ func (m *model) findKey(key string) tea.Cmd {
 		d.index = scroll(key, d.index, max(0, n-1))
 		return nil
 	}
+	if d.oversized {
+		return nil
+	}
 	f.dialog = nil
+	if d.mode == "F" {
+		return m.followLink(d.text)
+	}
+	if m.nav != nil {
+		filter := m.nav.filter
+		filter.Op = "search"
+		switch d.mode {
+		case "/":
+			filter.Query = d.text
+		case "f":
+			filter.Author = d.text
+		case "a":
+			filter.Assignee = d.text
+		}
+		if filter.Validate() != nil {
+			m.notice = "Invalid search filter"
+			return nil
+		}
+		m.nav.filter = filter
+		return m.showPage(searchMode, 0)
+	}
 	switch d.mode {
 	case ":":
 		return m.command(choices[d.index].key)
@@ -270,7 +309,17 @@ func (m *model) findView() string {
 		}
 	} else {
 		set(1, "Ctrl+U clear · Backspace erase")
-		set(2, m.findSummary())
+		if d.mode == "F" {
+			hint = "Enter follow · Esc cancel · Ctrl+U clear"
+			if len(rows) > 3 {
+				copy(rows[2:len(rows)-1], wrap(nil, Safe(d.text), m.width))
+			}
+		} else {
+			set(2, m.findSummary())
+		}
+		if d.oversized {
+			hint = "Over 4096 bytes · Ctrl+U clear"
+		}
 	}
 	if m.height > 1 {
 		set(m.height-1, hint)

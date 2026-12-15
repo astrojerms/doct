@@ -20,6 +20,7 @@ type draft struct {
 	session.Action       // Empty Op means only the editor text remains.
 	stale, unconfirmed   bool
 	restored, confirming bool
+	checkpointFailed     bool
 	store                *preferences.Terminal
 	record               preferences.Draft
 	editTarget
@@ -64,10 +65,12 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	if event.read.stopped || k.Alt {
 		return nil
 	}
-	if m.task != "" {
-		// The draft or confirmation being saved can't take new input.
-		// A successful save can dismiss it before the next key arrives.
-		if k.Type == tea.KeyRunes && !k.Paste && slices.ContainsFunc(k.Runes, textShortcut) {
+	if m.work != nil && k.Type == tea.KeyCtrlW && !k.Paste {
+		return m.handoff("", "")
+	}
+	if m.inputBusy() {
+		// A save or share check can finish before the next key arrives.
+		if k.Type == tea.KeyRunes && !k.Paste && slices.ContainsFunc(k.Runes, m.textShortcut) {
 			event.last.stopped = true
 		}
 		return nil
@@ -101,12 +104,16 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 			if k.Paste {
 				return nil
 			}
-			if cmd := m.command(string(r)); cmd != nil {
-				// The same event can start a save and contain the blocked
-				// shortcut, with its text in later events from this read.
-				if m.task != "" && slices.ContainsFunc(k.Runes[i+1:], textShortcut) {
+			cmd := m.command(string(r))
+			if m.inputBusy() {
+				// A grouped shortcut can be blocked even when the check
+				// coalesced with an existing refresh and returned no command.
+				if slices.ContainsFunc(k.Runes[i+1:], m.textShortcut) {
 					event.last.stopped = true
 				}
+				return cmd
+			}
+			if cmd != nil {
 				return cmd
 			}
 			// A warning or recovery picker requires a separate keypress,
@@ -129,10 +136,14 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	return m.command(k.String())
 }
 
+func (m *model) inputBusy() bool {
+	return m.task != "" || m.share != nil
+}
+
 // After a text-entry shortcut the rest of this read is input, never commands.
 // The next iteration delivers it to the editor; if entry failed, discard it.
 func (m *model) refusedInput(key rune) bool {
-	if m.draft != nil || m.find.dialog != nil || m.help {
+	if m.nav != nil || m.draft != nil || m.find.dialog != nil || m.help {
 		return false
 	}
 	if p := m.panel; p != nil {
@@ -143,12 +154,16 @@ func (m *model) refusedInput(key rune) bool {
 		}
 		return key == 'c' || key == 'a' || key == 'E'
 	}
-	return textShortcut(key)
+	return m.textShortcut(key)
 }
 
 // Include the message picker: edit and evidence entry start with m.
-func textShortcut(key rune) bool {
+func (m *model) textShortcut(key rune) bool {
 	switch key {
+	case 'F':
+		return m.work != nil
+	case 'E':
+		return m.panel != nil && m.panel.id != ""
 	case 'm', ':', 'c', 'r', 'A', '=', 'Q', '+', '/', 'f', 'a':
 		return true
 	}
@@ -192,7 +207,7 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		if d.Collaboration() {
 			// Never restore evidence or replacement text as an ordinary reply.
 			if (d.stale || d.unconfirmed) && d.Body != "" {
-				m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
+				m.addKept(m.keepDraft(d))
 				m.notice = "Draft kept · R read-only"
 			}
 			m.draft = nil
@@ -206,20 +221,22 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 			// Only an explicit reselection within the same review can reuse
 			// the live editor text. Never put it on an adjacent reply.
 			kept := "Draft kept · R read-only"
+			saved := m.keepDraft(d)
 			if *d.ExpectedDocumentID == m.view.DocumentID {
-				if m.kept == nil {
-					m.kept = make(map[string]*draft)
+				// Displace only the prefill. The previous version remains
+				// readable, even if it never made it to disk.
+				if old, ok := m.takePrefill(d.ID); ok {
+					m.addKept(keptDraft{text: old.text, record: old.record})
 				}
-				m.kept[d.ID] = d
+				saved.reselect, saved.thread = true, d.ID
 				if d.Op == "comment" {
+					saved.start = *d.Start
 					kept = "Draft kept · v then c to select again · R read-only"
 				} else if replyIndex(m.view, d.ID) >= 0 {
 					kept = "Draft kept · r on same thread · R read-only"
 				}
-			} else {
-				// The first ID arrived before Escape rather than after it.
-				m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
 			}
+			m.addKept(saved)
 			if d.unconfirmed {
 				m.noticeHint = kept
 			} else {
@@ -300,6 +317,12 @@ func (m *model) command(key string) tea.Cmd {
 	if m.find.dialog != nil {
 		return m.findKey(key)
 	}
+	if m.nav != nil {
+		return m.navCommand(key)
+	}
+	if key == "W" && m.work != nil {
+		return m.handoff("", "")
+	}
 	if key == "q" {
 		return m.quit()
 	}
@@ -323,7 +346,7 @@ func (m *model) command(key string) tea.Cmd {
 		if n := m.keptCount(); n == 0 {
 			m.notice = "No kept drafts"
 		} else {
-			m.panel = &discussionPanel{recovery: true, keptIDs: m.keptIDs(), index: n - 1}
+			m.panel = &discussionPanel{recovery: true, index: n - 1}
 			m.pick(0)
 		}
 		return nil
@@ -333,9 +356,21 @@ func (m *model) command(key string) tea.Cmd {
 	}
 	m.notice, m.noticeHint = "", ""
 	m.find.showMatch = false
+	if m.work != nil {
+		switch key {
+		case "F":
+			m.promptLink("")
+			return nil
+		case "L", "b":
+			return m.shareTarget(key, "")
+		case "A":
+			m.notice = "Workspace reviewer is fixed at launch"
+			return nil
+		}
+	}
 	switch key {
 	case "v", "c", "H", "r", "x":
-		if m.readOnly() {
+		if m.readOnly() && !(m.work != nil && key == "v") {
 			m.notice = "Read-only · reader access"
 			return nil
 		}
@@ -485,12 +520,8 @@ func (m *model) beginDraft(a session.Action) {
 	document := m.view.DocumentID
 	a.ExpectedDocumentID = &document
 	m.draft = &draft{Action: a, store: m.store}
-	if old := m.kept[a.ID]; old != nil {
-		delete(m.kept, a.ID)
-		m.draft.Body = old.Body
-		if old.store == m.store {
-			m.draft.record = old.record
-		}
+	if old, ok := m.takePrefill(a.ID); ok {
+		m.draft.Body, m.draft.record = old.text.body, old.record
 		m.checkpoint(m.draft, false)
 	}
 	if m.single && a.Op == "reply" {
@@ -521,6 +552,10 @@ func (m *model) editorLine() (int, bool) {
 }
 
 func (m *model) edit() tea.Cmd {
+	if m.work != nil {
+		m.notice = "Editor unavailable in workspace"
+		return nil
+	}
 	if m.remote {
 		m.notice = "Editor is local only"
 		return nil

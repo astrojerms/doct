@@ -6,16 +6,22 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
 type LinkResult struct {
-	Path       string `json:"path,omitempty"` // session URL only; a local reference is portable
+	Path       string `json:"path,omitempty"` // workspace label or single-review session URL
 	Revision   string `json:"revision"`
 	DocumentID string `json:"document_id"`
 	Link       string `json:"link"`
+	Kind       string `json:"kind,omitempty"`
+	ThreadID   string `json:"thread_id,omitempty"`
+	MessageID  string `json:"message_id,omitempty"`
+	Start      *int   `json:"start,omitempty"`
+	End        *int   `json:"end,omitempty"`
 }
 
 type TrashResult struct {
@@ -25,8 +31,14 @@ type TrashResult struct {
 	Trash      []review.Control `json:"trash"`
 }
 
-func inspect(ctx context.Context, path string, q Request) (any, error) {
-	v, err := q.view(ctx, path, session.ThreadFilter{})
+func (q *operation) inspect(ctx context.Context) (any, error) {
+	if q.doc != nil && q.Op != "trash" {
+		return q.reference(ctx)
+	}
+	if q.Op == "follow" {
+		return nil, errors.New("follow requires a workspace")
+	}
+	v, err := q.view(ctx, session.ThreadFilter{})
 	if err != nil {
 		return nil, err
 	}
@@ -34,15 +46,74 @@ func inspect(ctx context.Context, path string, q Request) (any, error) {
 		if v.Trash == nil {
 			v.Trash = []review.Control{}
 		}
-		return TrashResult{Path: path, Revision: v.Revision, DocumentID: v.DocumentID, Trash: v.Trash}, nil
+		return TrashResult{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Trash: v.Trash}, nil
 	}
-	link, err := v.MessageLink(path, q.ID)
+	link, err := v.MessageLink(q.path, q.ID)
 	if err != nil {
 		return nil, err
 	}
 	r := LinkResult{Revision: v.Revision, DocumentID: v.DocumentID, Link: link}
-	if session.Remote(path) {
-		r.Path = path
+	if session.Remote(q.path) {
+		r.Path = q.path
+	}
+	return r, nil
+}
+
+// A command selects one target or supplies one fragment, never both.
+func (q *Request) destination() (catalog.Target, error) {
+	passage := q.Revision != "" || q.Start != nil || q.End != nil
+	t := catalog.Target{DocumentID: q.DocumentID}
+	switch {
+	case q.Op == "follow":
+		if q.ID != "" || q.ThreadID != "" || passage {
+			return catalog.Target{}, catalog.ErrInvalidLink
+		}
+		return catalog.Parse(q.Fragment)
+	case q.Fragment != "" || q.ID != "" && q.ThreadID != "":
+		return catalog.Target{}, catalog.ErrInvalidLink
+	case passage:
+		if q.ID != "" || q.ThreadID != "" || q.Revision == "" || q.Start == nil || q.End == nil {
+			return catalog.Target{}, catalog.ErrInvalidLink
+		}
+		t.Kind, t.Revision, t.Start, t.End = "passage", q.Revision, *q.Start, *q.End
+	case q.ID != "":
+		t.Kind, t.MessageID = "message", q.ID
+	case q.ThreadID != "":
+		t.Kind, t.ThreadID = "thread", q.ThreadID
+	default:
+		t.Kind = "document"
+	}
+	return t, nil
+}
+
+// Resolve against a current authorized view even when making a link. No
+// placement or discussion data is needed for document and passage links.
+func (q *operation) reference(ctx context.Context) (LinkResult, error) {
+	t, err := q.destination()
+	if err != nil {
+		return LinkResult{}, err
+	}
+	if t.DocumentID != q.DocumentID {
+		return LinkResult{}, catalog.ErrUnavailable
+	}
+	v, err := q.view(ctx, session.ThreadFilter{ID: t.ThreadID, SourceOnly: t.Kind == "document" || t.Kind == "passage"})
+	if err != nil {
+		return LinkResult{}, err
+	}
+	t, err = catalog.Resolve(v, t)
+	if err != nil {
+		return LinkResult{}, err
+	}
+	fragment, err := t.Fragment()
+	if err != nil {
+		return LinkResult{}, err
+	}
+	r := LinkResult{
+		Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Link: fragment,
+		Kind: t.Kind, ThreadID: t.ThreadID, MessageID: t.MessageID,
+	}
+	if t.Kind == "passage" {
+		r.Start, r.End = &t.Start, &t.End
 	}
 	return r, nil
 }

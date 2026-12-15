@@ -44,6 +44,11 @@ func conversation(t *testing.T, path, role string, lines ...string) []reply {
 	if err := Run(t.Context(), path, "bot", role, in, &out); err != nil {
 		t.Fatal(err)
 	}
+	return decodeReplies(t, &out)
+}
+
+func decodeReplies(t *testing.T, out *bytes.Buffer) []reply {
+	t.Helper()
 	var replies []reply
 	for out.Len() > 0 {
 		line, err := out.ReadBytes('\n')

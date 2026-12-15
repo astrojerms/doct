@@ -3,6 +3,7 @@ const { execFileSync, spawn } = require('node:child_process');
 const { createHash, randomBytes, X509Certificate } = require('node:crypto');
 const { once } = require('node:events');
 const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { request } = require('node:https');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -48,8 +49,9 @@ const test = base.extend({
       return JSON.parse(run(...args));
     };
     let server;
-    async function start(users, agents) {
-      const args = ['serve', file, '--addr', '127.0.0.1:0'];
+    async function start(users, agents, root) {
+      const args = root ? ['workspace', root, 'serve'] : ['serve', file];
+      args.push('--addr', '127.0.0.1:0');
       if (users) {
         writeFileSync(access, JSON.stringify({ users, agents }), { mode: 0o600 });
         args.push('--access', access, '--cert', tools.cert, '--key', tools.key);
@@ -111,4 +113,33 @@ async function expectSignedOut(page) {
   await expect(button(page, 'Sign out')).toBeHidden();
 }
 
-module.exports = { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut };
+// An independent bearer client, not a browser cookie or a hand-written review.
+// Trust just this test server; https.request does not follow redirects.
+function agentClient(url, cert, token, documentID) {
+  const ca = readFileSync(cert);
+  const base = documentID ? `${url}/d/${documentID}` : url;
+  async function exchange(action) {
+    const req = request(base + (action ? '/api/threads' : '/api/document'), {
+      ca, method: action ? 'POST' : 'GET',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    });
+    const received = once(req, 'response');
+    req.end(JSON.stringify(action));
+    const [response] = await received;
+    let body = '';
+    for await (const chunk of response.setEncoding('utf8')) body += chunk;
+    expect(response.statusCode).toBe(200);
+    expect(body.includes(token)).toBe(false);
+    const result = JSON.parse(body);
+    if (documentID) expect(result.document_id).toBe(documentID);
+    return result;
+  }
+  return async action => {
+    const snapshot = await exchange();
+    const { instance, revision, document_id, threads: [thread] } = snapshot;
+    return exchange({ instance, revision, document_id: documentID, expected_document_id: document_id,
+      guard: action.op === 'reply' ? undefined : thread.controls[0].guard, ...action });
+  };
+}
+
+module.exports = { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient };

@@ -49,13 +49,17 @@ func OpenTerminal(target, instance, document, author string) (*Terminal, error) 
 		}
 		location = filepath.Join(parent, base)
 	}
+	return terminalProfile(root, location, source, instance, document, author), nil
+}
+
+func terminalProfile(root string, binding ...string) *Terminal {
 	// Length prefixes also distinguish paths containing invalid UTF-8.
 	h := sha256.New()
-	for _, s := range []string{location, source, instance, document, author} {
+	for _, s := range binding {
 		fmt.Fprintf(h, "%d:%s", len(s), s)
 	}
 	scope := fmt.Sprintf("%x", h.Sum(nil))
-	return &Terminal{filepath.Join(root, scope), scope}, nil
+	return &Terminal{filepath.Join(root, scope), scope}
 }
 
 func (s *Terminal) checkDir(create bool) error {

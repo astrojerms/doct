@@ -20,4 +20,4 @@ The initial goal is asynchronous review with live discussion updates, not simult
 
 [Request evidence](agent-review.md#try-a-handoff) from a person or an agent on the exact passage you reviewed. A reply, an approval and a decision to change the source are separate actions. Review the proposed edit in the browser or terminal. A [remote agent](sharing.md#give-an-agent-access) can suggest wording without receiving permission to apply it.
 
-[Share a copy](sharing.md) with or without the discussion, merge sidecars in Git or invite reviewers to a protected live session. The browser can also annotate existing HTML without inserting markers in the file. See the [architecture](architecture.md) for how the clients share a review.
+[Share a copy](sharing.md) with or without the discussion, merge sidecars in Git or invite reviewers to a protected live session. The browser can also annotate existing HTML without inserting markers in the file. To follow a conversation across files in this checkout, [select the documents for a workspace](workspaces.md) without sharing the rest of the repository. See the [architecture](architecture.md) for how the clients share a review.

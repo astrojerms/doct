@@ -10,6 +10,10 @@ import (
 )
 
 type SuggestionResult struct {
+	Path       string            `json:"path,omitempty"`
+	Revision   string            `json:"revision,omitempty"`
+	DocumentID string            `json:"document_id,omitempty"`
+	Instance   string            `json:"instance,omitempty"`
 	Suggestion review.Suggestion `json:"suggestion"`
 	Diff       string            `json:"diff"`
 }
@@ -28,7 +32,7 @@ type NotificationsResult struct {
 	Notifications []session.ThreadNotifications `json:"notifications"`
 }
 
-func (q *Request) activity(ctx context.Context, path string) (any, error) {
+func (q *operation) activity(ctx context.Context) (any, error) {
 	var filter session.ThreadFilter
 	if q.Op != "summary" {
 		if !review.ValidHandle(q.Author) {
@@ -41,28 +45,27 @@ func (q *Request) activity(ctx context.Context, path string) (any, error) {
 			filter.Inbox = q.Author
 		}
 	}
-	v, err := q.view(ctx, path, filter)
+	v, err := q.view(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
 	if q.Op == "summary" {
-		return SummaryResult{Path: path, Revision: v.Revision, DocumentID: v.DocumentID, Summary: session.Summary(v)}, nil
+		return SummaryResult{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Summary: session.Summary(v)}, nil
 	}
-	// People may filter the visible review by handle. An agent's feed is
-	// always scoped to its authenticated identity, not a caller's label.
-	if v.Actor != nil && v.Actor.Agent && q.Author != v.Actor.Name {
+	// Only a human in a single-review session may select another handle.
+	if v.Actor != nil && (q.doc != nil || v.Actor.Agent) && q.Author != v.Actor.Name {
 		return nil, session.ErrDenied
 	}
 	if q.Op == "inbox" {
 		return list(v), nil
 	}
 	return NotificationsResult{
-		Path: path, Revision: v.Revision, DocumentID: v.DocumentID,
+		Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID,
 		Notifications: session.Notifications(v, q.Author),
 	}, nil
 }
 
-func (q *Request) apply(ctx context.Context, path string) (any, error) {
+func (q *operation) apply(ctx context.Context) (any, error) {
 	a := session.Action{
 		Op: q.Op, ID: q.ID, Revision: q.Revision, Quote: q.Quote, Body: q.Body,
 		Author: q.Author, Start: q.Start, Guard: q.Guard, Undo: q.Undo, Assignee: q.Assignee,
@@ -77,19 +80,35 @@ func (q *Request) apply(ctx context.Context, path string) (any, error) {
 	}
 	var r session.Result
 	var err error
-	if q.Access.Role != "" {
-		r, err = session.LocalApplyAs(path, a, q.Access)
-	} else {
-		r, err = session.Apply(ctx, path, a)
+	switch {
+	case q.doc != nil:
+		// A one-shot command has no cached view. The bound client fills
+		// missing live preconditions without refreshing supplied ones.
+		r, err = q.doc.Apply(ctx, session.View{}, a)
+	case q.Access.Role != "":
+		r, err = session.LocalApplyAs(q.path, a, q.Access)
+	default:
+		r, err = session.Apply(ctx, q.path, a)
 	}
 	if err != nil {
 		return nil, err
 	}
 	switch q.Op {
 	case "suggest", "accept", "reject":
-		return q.proposal(r.Thread)
+		proposal, err := q.proposal(r.Thread)
+		if err != nil {
+			return nil, err
+		}
+		if q.doc != nil {
+			proposal.Path, proposal.DocumentID = r.Path, r.DocumentID
+			proposal.Revision, proposal.Instance = r.Revision, r.Instance
+		}
+		return proposal, nil
 	default:
-		return detail(path, r), nil
+		if q.doc == nil {
+			r.Path, r.Instance = q.path, ""
+		}
+		return detail(r), nil
 	}
 }
 

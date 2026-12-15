@@ -2,6 +2,7 @@ package insight
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/astrojerms/doct/internal/session"
+	"github.com/astrojerms/doct/internal/workspace"
 )
 
 // ChangedSection contains only directly owned bytes, up to the next heading
@@ -72,7 +74,7 @@ func valid(records []record) bool {
 	return true
 }
 
-func decode(since string) (cursor, error) {
+func decode(since, documentID string) (cursor, error) {
 	if since == "" {
 		return cursor{}, nil
 	}
@@ -85,13 +87,31 @@ func decode(since string) (cursor, error) {
 		!valid(c.Sections) || !valid(c.Threads) || c.encode() != since {
 		return cursor{}, errors.New("invalid changes cursor")
 	}
+	if documentID != "" && c.DocumentID != documentID {
+		return cursor{}, errors.New("changes cursor is for a different document")
+	}
 	return c, nil
 }
 
 // Changes compares a complete view to a portable cursor. An empty cursor
 // requests a full, non-overlapping snapshot.
 func Changes(v session.View, since string) (Delta, error) {
-	previous, err := decode(since)
+	previous, err := decode(since, "")
+	if err != nil {
+		return Delta{}, err
+	}
+	d, _, err := previous.compare(v)
+	return d, err
+}
+
+// ChangesBound checks the baseline before reading a workspace document.
+// Unlike a file, a bound review cannot change identity or be uninitialized.
+func ChangesBound(ctx context.Context, doc *workspace.Document, since string) (Delta, error) {
+	previous, err := decode(since, doc.DocumentID())
+	if err != nil {
+		return Delta{}, err
+	}
+	v, err := doc.Read(ctx)
 	if err != nil {
 		return Delta{}, err
 	}

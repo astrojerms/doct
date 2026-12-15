@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -53,6 +54,10 @@ func ReadThreads(ctx context.Context, target string, filter ThreadFilter) (View,
 
 // FilterThreads narrows a fresh snapshot in place, after validation.
 func (v *View) FilterThreads(filter ThreadFilter) {
+	if filter.SourceOnly {
+		v.Threads, v.Trash = []Thread{}, nil
+		return
+	}
 	if filter != (ThreadFilter{}) {
 		v.Threads = slices.DeleteFunc(v.Threads, func(t Thread) bool {
 			return !filter.matches(&t.Thread)
@@ -65,6 +70,9 @@ func (s remoteSession) readView(ctx context.Context) (View, error) {
 	if err := s.requestJSON(ctx, "/api/document", nil, &view); err != nil {
 		return View{}, err
 	}
+	if s.workspace && (view.DocumentID != s.documentID || view.Instance == "" || len(view.Markdown) > review.MaxSharedBytes) {
+		return View{}, ErrAccess
+	}
 	if err := s.checkActor(view.Actor); err != nil {
 		return View{}, err
 	}
@@ -75,7 +83,7 @@ func (s remoteSession) readView(ctx context.Context) (View, error) {
 		return View{}, errors.New("incomplete session document")
 	}
 	for i := range view.Threads {
-		if err := checkLocation(&view.Threads[i]); err != nil {
+		if err := s.checkLocation(&view.Threads[i]); err != nil {
 			return View{}, err
 		}
 	}
@@ -214,9 +222,24 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 			a.Instance = guard.Instance
 		}
 	}
+	return s.submit(ctx, &a)
+}
+
+func (s remoteSession) submit(ctx context.Context, a *Action) (Result, error) {
+	var body any = a
+	if s.workspace {
+		body = &struct {
+			*Action
+			DocumentID string `json:"document_id"`
+		}{a, s.documentID}
+	}
 	var result Result
-	if err := s.requestJSON(ctx, "/api/threads", &a, &result); err != nil {
+	if err := s.requestJSON(ctx, "/api/threads", body, &result); err != nil {
 		return Result{}, err
+	}
+	if s.workspace && (result.DocumentID != s.documentID || result.Instance != a.Instance ||
+		a.Op != "accept" && result.Revision != a.Revision) {
+		return Result{}, ErrAccess
 	}
 	noThread := a.Op == "init" || a.Op == "delete-thread"
 	if result.Revision == "" || result.DocumentID == "" || (result.Thread == nil) != noThread {
@@ -226,41 +249,94 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 		return Result{}, fmt.Errorf("%w: unexpected session document", ErrAccess)
 	}
 	if result.Thread != nil {
-		if err := checkLocation(result.Thread); err != nil {
+		if err := s.checkLocation(result.Thread); err != nil {
 			return Result{}, err
 		}
 	}
 	return result, nil
 }
 
-func checkLocation(t *Thread) error {
+func (s remoteSession) checkLocation(t *Thread) error {
 	l := t.Location
 	if l.State == "attached" && (l.Start == nil || l.End == nil || *l.Start < 0 || *l.End <= *l.Start) {
+		if s.workspace {
+			return errors.New("invalid workspace thread location")
+		}
 		return fmt.Errorf("invalid attached location for thread %q", t.ID)
 	}
 	return nil
 }
 
-func (s remoteSession) requestJSON(ctx context.Context, path string, action *Action, out any) error {
+// ErrSnapshotInterrupted marks a temporary failure reading a workspace view,
+// not a lost binding, invalid response or uncertain mutation.
+var ErrSnapshotInterrupted = errors.New("workspace refresh interrupted")
+
+func interrupted(err error) bool {
+	// HTTP handshake and header timeouts implement net.Error without
+	// necessarily wrapping a socket operation or a context deadline.
+	var network net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &network) && network.Timeout() {
+		return true
+	}
+	var dns *net.DNSError
+	var addr *net.AddrError
+	if errors.As(err, &dns) && dns.IsNotFound || errors.As(err, &addr) {
+		return false
+	}
+	// TLS alerts can also be OpErrors, but don't identify a socket network.
+	var op *net.OpError
+	return errors.As(err, &op) && op.Net != ""
+}
+
+// Distinguish an interrupted HTTP body from an incomplete JSON value in
+// a successfully delivered response. Both can give Decode unexpected EOF.
+type snapshotBody struct{ io.Reader }
+
+func (b snapshotBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err != nil && interrupted(err) {
+		return n, ErrSnapshotInterrupted
+	}
+	return n, err
+}
+
+func (s remoteSession) requestJSON(ctx context.Context, path string, input, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	method := http.MethodGet
 	var body io.Reader
-	if action != nil {
-		if s.token != "" && containsCredential(reflect.ValueOf(action), s.token) {
-			return fmt.Errorf("%w: action contains a credential", ErrInvalid)
+	if input != nil {
+		if s.token != "" && containsCredential(reflect.ValueOf(input), s.token) {
+			return fmt.Errorf("%w: request contains a credential", ErrInvalid)
 		}
-		data, err := json.Marshal(action)
+		data, err := json.Marshal(input)
 		if err != nil {
 			return err
 		}
+		if s.workspace && len(data) > 1<<20 {
+			return fmt.Errorf("%w: request exceeds 1 MiB", ErrInvalid)
+		}
 		method, body = http.MethodPost, bytes.NewReader(data)
 	}
+	// Catalog queries are read-only even when posted with a filter. A
+	// threads response, including a timeout after commit, is never a read.
+	snapshot := s.workspace && (path == "/api/workspace" || method == http.MethodGet && path == "/api/document")
 	resp, err := s.send(ctx, method, path, "application/json", body)
 	if err != nil {
+		if snapshot && (errors.Is(err, io.EOF) || interrupted(err)) {
+			return ErrSnapshotInterrupted
+		}
 		return err
 	}
 	defer resp.Body.Close()
+	if snapshot {
+		switch resp.StatusCode {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError,
+			http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return ErrSnapshotInterrupted
+		}
+	}
+	action, _ := input.(*Action)
 	if resp.StatusCode == http.StatusForbidden && action != nil && (action.Managed() || action.Collaboration()) {
 		// A discussion denial does not revoke access to the document.
 		return ErrDenied
@@ -268,13 +344,50 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, action *Act
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return s.responseError(resp)
 	}
-	dec := json.NewDecoder(resp.Body)
-	if err := dec.Decode(out); err != nil {
+	var reader io.Reader = resp.Body
+	if snapshot {
+		reader = snapshotBody{reader}
+	}
+	dst := out
+	var limited io.LimitedReader
+	if s.workspace {
+		// Leave room for worst-case JSON escaping of both 16 MiB inputs
+		// and IDs repeated in controls, plus guards and locations.
+		limit := int64(320 << 20)
+		records := 2 * review.MaxSharedRecords
+		if path == "/api/workspace" {
+			limit = 16 << 20
+			records = 1024 // 200 inbox rows with up to three reasons each
+		}
+		if resp.ContentLength > limit {
+			return errors.New("workspace response too large")
+		}
+		limited = io.LimitedReader{R: reader, N: limit + 1}
+		reader = &limited
+		dst = &workspaceResponse{out, records}
+	}
+	dec := json.NewDecoder(reader)
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, ErrSnapshotInterrupted) {
+			return ErrSnapshotInterrupted
+		}
 		// Decoding errors (notably timestamps) can include response data.
 		return errors.New("invalid session response")
 	}
-	if _, err := dec.Token(); err != io.EOF {
+	if _, err := dec.Token(); err != io.EOF || s.workspace && limited.N == 0 {
+		if errors.Is(err, ErrSnapshotInterrupted) {
+			return ErrSnapshotInterrupted
+		}
 		return errors.New("unexpected data after session response")
+	}
+	if err := ctx.Err(); err != nil {
+		if snapshot && errors.Is(err, context.DeadlineExceeded) {
+			return ErrSnapshotInterrupted
+		}
+		return err
+	}
+	if !s.currentCredentials() {
+		return ErrAccess
 	}
 	if s.token != "" && containsCredential(reflect.ValueOf(out), s.token) {
 		return fmt.Errorf("%w: unsafe session response", ErrAccess)
@@ -313,6 +426,10 @@ func (s remoteSession) responseError(resp *http.Response) error {
 		return fmt.Errorf("%w: session redirects are not allowed", ErrAccess)
 	case resp.StatusCode == http.StatusUnauthorized:
 		return fmt.Errorf("%w: authentication required; check DOCT_ORIGIN and DOCT_TOKEN", ErrAccess)
+	case s.workspace && resp.StatusCode == http.StatusForbidden:
+		return ErrDenied
+	case s.workspace && resp.StatusCode == http.StatusNotFound:
+		return ErrDocumentUnavailable
 	case resp.StatusCode == http.StatusForbidden && s.token != "":
 		return fmt.Errorf("%w: forbidden for this role", ErrAccess)
 	}

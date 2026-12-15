@@ -4,11 +4,13 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -26,7 +28,7 @@ type principal struct {
 	actor      *session.Actor
 	key        []byte
 	documentID string
-	grants     []grant // only until bound at startup
+	grants     map[string]string // immutable document ID -> role before selection
 	instance   string
 	expires    time.Time
 	revoked    chan struct{}
@@ -35,7 +37,7 @@ type principal struct {
 // Data operations, including the final check under a write lock, require
 // both a current credential and a safe document at the selected path.
 func (p *principal) active() bool {
-	return p.authorized() && (p.actor == nil || p.access.document.available())
+	return p.authorized() && (p.actor == nil || p.access.project != nil || p.access.document.available())
 }
 
 // A missing document must not prevent a browser from revoking its cookie.
@@ -63,6 +65,7 @@ func (p *principal) live() bool {
 
 type access struct {
 	principals map[[sha256.Size]byte]*principal
+	project    *project.Project
 	document   servedDocument
 	policy     policyFile
 
@@ -77,7 +80,7 @@ func (a *access) policyActiveLocked() bool {
 	if a.revoked {
 		return false
 	}
-	if !a.policy.unchanged() {
+	if a.project != nil && a.project.Check() != nil || !a.policy.unchanged(a.project) {
 		a.revoked = true
 		for id := range a.logins {
 			a.revokeLocked(id)
@@ -91,24 +94,27 @@ func (a *access) policyActiveLocked() bool {
 // A browser login shares its account's ownership key, never its instance.
 // Neither the public actor nor anything supplied in a write contains a key.
 func (s *site) protect(a *access, documentID string) error {
-	if err := a.document.bind(s.path); err != nil {
-		return err
+	if a.project != s.project {
+		return errors.New("access policy belongs to a different review scope")
+	}
+	if s.project == nil {
+		if err := a.document.bind(s.path); err != nil {
+			return err
+		}
 	}
 	s.access = a
 	s.origin = "https://" + strings.TrimSuffix(s.host, ":443")
 	for credential, user := range a.principals {
 		if user.actor.Agent {
-			// Select exactly one grant at startup. A later initialization or
-			// sidecar substitution must not activate a different grant.
-			for _, g := range user.grants {
-				if g.DocumentID == documentID {
-					user.documentID, user.actor.Role = documentID, g.Role
-					break
+			if s.project == nil {
+				// A single-file server pins one grant at startup. A later
+				// initialization or replacement cannot activate another.
+				if role, ok := user.grants[documentID]; ok {
+					user.documentID, user.actor.Role = documentID, role
+				} else {
+					delete(a.principals, credential)
 				}
-			}
-			user.grants = nil
-			if user.documentID == "" {
-				delete(a.principals, credential)
+				user.grants = nil
 			}
 			continue // agents never acquire ownership keys for moderation
 		}
@@ -119,10 +125,31 @@ func (s *site) protect(a *access, documentID string) error {
 	return nil
 }
 
+// Filter project metadata without opening any candidate or consulting a path.
+func (p *principal) permitsDocument(id string) bool {
+	return p.actor == nil || p.grants[id] != ""
+}
+
+// Each request binds a fresh principal. The credential and login retain their
+// original scope, and revoking either also revokes every outstanding binding.
+func (p *principal) forDocument(id string) *principal {
+	if p.documentID != "" || !p.permitsDocument(id) || !p.authorized() {
+		return nil
+	}
+	bound := *p
+	bound.documentID, bound.grants = id, nil
+	if p.actor != nil && p.actor.Agent {
+		actor := *p.actor
+		actor.Role = p.grants[id]
+		bound.actor = &actor
+	}
+	return &bound
+}
+
 func (p *principal) reviewAccess() review.Access {
 	if p.actor == nil {
 		// Even trusted loopback moderation is not trusted local file access.
-		return review.Access{Role: "open"}
+		return review.Access{Role: "open", DocumentID: p.documentID, Active: p.active}
 	}
 	return review.Access{
 		Role: p.actor.Role, Name: p.actor.Name, Key: p.key, Active: p.active,
@@ -192,7 +219,7 @@ func (a *access) issue(previous, token string) (string, *session.Actor) {
 	a.revokeLocked(previous)
 	id := rand.Text()
 	a.logins[id] = &principal{
-		access: a, actor: user.actor, key: user.key, instance: rand.Text(),
+		access: a, actor: user.actor, key: user.key, grants: user.grants, instance: rand.Text(),
 		expires: time.Now().Add(loginLifetime), revoked: make(chan struct{}),
 	}
 	return id, user.actor

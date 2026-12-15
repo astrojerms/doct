@@ -17,8 +17,8 @@ async function confirm(page, target, action) {
 }
 
 // Read the selectable fallback, without granting the page clipboard access.
-async function copyLink(page, entry) {
-  await button(entry, 'Copy link').click();
+async function copyLink(page, entry, action = 'Copy link') {
+  await button(entry, action).click();
   const field = page.locator('#message-link');
   await expect(field).toBeVisible();
   const value = await field.inputValue();
@@ -43,4 +43,18 @@ function purge({ cli, file }, id) {
   cli('purge', file, id, '--confirm', guard);
 }
 
-module.exports = { button, card, message, edit, confirm, copyLink, change, purge };
+async function fillStorage(page) {
+  // Exercise a real localStorage quota failure without changing the app API.
+  await page.evaluate(() => {
+    for (let size = 1024 * 1024, i = 0; size >= 512 && i < 40; ) {
+      try {
+        localStorage.setItem(`other-${i++}`, 'x'.repeat(size));
+      } catch (error) {
+        if (error.name !== 'QuotaExceededError') throw error;
+        size /= 2;
+      }
+    }
+  });
+}
+
+module.exports = { button, card, message, edit, confirm, copyLink, change, purge, fillStorage };

@@ -95,7 +95,7 @@ func TestAccessChangeRequiresRestart(t *testing.T) {
 			if sidecar(t, s) != before {
 				t.Fatal("revoked request mutated the review")
 			}
-			a, err := readAccess(path)
+			a, err := readAccessFor(path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

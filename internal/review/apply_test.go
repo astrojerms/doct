@@ -299,7 +299,7 @@ func stagedAcceptance(t *testing.T, doc document.Snapshot, s Suggestion, edited 
 		return &f
 	}
 	markdown, sidecar := tmp([]byte(edited), source.info.Mode().Perm()), tmp(accepted, 0600)
-	tx := &acceptance{source: source, review: review}
+	tx := &acceptance{writeSet: writeSet{source: source, review: review}}
 	if err := tx.record(acceptIntent{
 		ID: s.ID, Before: doc.Revision(), After: digest(markdown.data),
 		Pending: digest(review.data), Accepted: digest(sidecar.data),

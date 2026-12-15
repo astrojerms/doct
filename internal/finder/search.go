@@ -53,7 +53,19 @@ func Matches(t *session.Thread, f Filter) bool {
 }
 
 func (m Matcher) Matches(t *session.Thread) bool {
-	return m.match(t, nil)
+	if len(m.query) == 0 {
+		return m.filter.accepts(t)
+	}
+	_, _, ok := m.Preview(t)
+	return ok
+}
+
+// Source streams source hits unless the filters restrict results to discussions.
+func (m Matcher) Source(text string) iter.Seq[Span] {
+	if m.filter.threadsOnly() {
+		return literal(nil).spans(text)
+	}
+	return m.query.spans(text)
 }
 
 // FirstMessage returns the index of the first matching body in a selected
@@ -93,43 +105,42 @@ func (m Matcher) Messages(t *session.Thread) iter.Seq2[int, Span] {
 	}
 }
 
-// A nil hit requests only a decision, not snippets or message records.
-func (m Matcher) match(t *session.Thread, hit *ThreadHit) bool {
+// Preview selects a discussion and its first matching message, if any,
+// without collecting the rest. The snippet aliases the supplied snapshot.
+func (m Matcher) Preview(t *session.Thread) (messageID, text string, ok bool) {
+	return m.match(t, nil)
+}
+
+// Single-review search also collects all matching messages.
+func (m Matcher) match(t *session.Thread, all *[]review.Message) (messageID, text string, ok bool) {
 	if !m.filter.accepts(t) {
-		return false
-	}
-	if hit == nil && len(m.query) == 0 {
-		return true
+		return "", "", false
 	}
 	for i, span := range m.Messages(t) {
-		if hit == nil {
-			return true
-		}
 		msg := &t.Messages[i]
-		if len(hit.Messages) == 0 {
-			hit.Snippet = snippet(msg.Body, span)
+		if !ok {
+			messageID, text, ok = msg.ID, span.Snippet(msg.Body), true
 		}
-		hit.Messages = append(hit.Messages, *msg)
+		if all == nil {
+			return
+		}
+		*all = append(*all, *msg)
 	}
-	if hit != nil && len(hit.Messages) > 0 {
-		return true
+	if ok {
+		return
 	}
 	if len(m.query) == 0 {
-		hit.Snippet = snippet(t.Anchor.Quote, Span{})
-		return true
+		return "", Span{}.Snippet(t.Anchor.Quote), true
 	}
 	for _, quote := range [...]string{t.Anchor.Quote, t.OriginalQuote} {
 		for span := range m.query.spans(quote) {
-			if hit != nil {
-				hit.Snippet = snippet(quote, span)
-			}
-			return true
+			return "", span.Snippet(quote), true
 		}
 		if t.Anchor.Quote == t.OriginalQuote {
 			break
 		}
 	}
-	return false
+	return "", "", false
 }
 
 // Result contains only public matches from the supplied snapshot, in source
@@ -161,33 +172,49 @@ type ThreadHit struct {
 }
 
 func Search(v session.View, f Filter) Result {
-	result := Result{
+	result, _ := SearchLimit(v, f, -1)
+	return result
+}
+
+// SearchLimit preserves the complete single-review result or reports overflow
+// before collecting a row beyond the limit. A negative limit is unbounded.
+func SearchLimit(v session.View, f Filter, limit int) (result Result, overflow bool) {
+	result = Result{
 		Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID,
 		Source: []SourceHit{}, Threads: []ThreadHit{},
 	}
 	m := New(f)
-	if !f.threadsOnly() {
-		for span := range m.query.spans(v.Markdown) {
-			result.Source = append(result.Source, SourceHit{span, snippet(v.Markdown, span)})
+	for span := range m.Source(v.Markdown) {
+		if len(result.Source) == limit {
+			return Result{}, true
 		}
+		result.Source = append(result.Source, SourceHit{span, span.Snippet(v.Markdown)})
 	}
 	for i := range v.Threads {
 		t := &v.Threads[i]
-		hit := ThreadHit{Messages: []review.Message{}}
-		if !m.match(t, &hit) {
+		if len(result.Source)+len(result.Threads) == limit {
+			if m.Matches(t) {
+				return Result{}, true
+			}
 			continue
 		}
+		hit := ThreadHit{Messages: []review.Message{}}
+		_, text, ok := m.match(t, &hit.Messages)
+		if !ok {
+			continue
+		}
+		hit.Snippet = text
 		hit.ID, hit.Author, hit.Assignee, hit.Status = t.ID, t.Author, t.Assignee, t.Status
 		hit.Quote, hit.OriginalQuote = t.Anchor.Quote, t.OriginalQuote
 		hit.Unhighlighted, hit.Location = t.Unhighlighted, t.Location
 		result.Threads = append(result.Threads, hit)
 	}
-	return result
+	return result, false
 }
 
-// Keep the exact match with up to 32 bytes of context on each side, without
-// splitting a UTF-8 character. A filter-only result previews the beginning.
-func snippet(text string, span Span) string {
+// Snippet keeps the exact match with up to 32 bytes of context on each side,
+// without splitting a UTF-8 character. A zero span previews the beginning.
+func (span Span) Snippet(text string) string {
 	const context = 32
 	start := max(0, span.Start-context)
 	end := span.End + min(context, len(text)-span.End)

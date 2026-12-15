@@ -1,0 +1,88 @@
+// Package pathcheck validates portable names for sharing and workspaces.
+package pathcheck
+
+import (
+	"fmt"
+	"io/fs"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	Sidecar = ".doct.json"
+	Journal = ".doct.txn"
+)
+
+// Reserved reports whether name has a review or recovery suffix.
+func Reserved(name string) bool {
+	// Both suffixes start at the penultimate dot. Equivalent runes can
+	// occupy different numbers of bytes (e.g. s and ſ).
+	last := strings.LastIndexByte(name, '.')
+	if last <= 0 {
+		return false
+	}
+	start := strings.LastIndexByte(name[:last], '.')
+	return start >= 0 && (strings.EqualFold(name[start:], Sidecar) || strings.EqualFold(name[start:], Journal))
+}
+
+// Keep names unambiguous even when carried to a different operating system.
+func componentOK(s string) bool {
+	if len(s) > 255 || strings.ContainsAny(s, `\:*?"<>|`) || strings.HasSuffix(s, ".") || strings.HasSuffix(s, " ") || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return false
+	}
+	base, _, _ := strings.Cut(s, ".")
+	base = strings.ToUpper(strings.TrimRight(base, " "))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return false
+	}
+	if strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT") {
+		digit, n := utf8.DecodeRuneInString(base[3:])
+		return n != len(base)-3 || !strings.ContainsRune("123456789¹²³", digit)
+	}
+	return true
+}
+
+// Fold uses the lowest rune in each simple case-fold class (as in EqualFold).
+func Fold(name string) string {
+	return strings.Map(func(r rune) rune {
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			if next < r {
+				return next
+			}
+		}
+		return r
+	}, name)
+}
+
+// Paths records the spelling and kind of each portable path prefix. A file
+// cannot double as a directory, including on case-insensitive volumes.
+type Paths map[string]string
+
+// Check validates a portable name. A non-nil set also checks and records
+// collisions under key. Only a declared review may use a reserved suffix.
+func (seen Paths) Check(name string, key func(string) string, review bool) error {
+	if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.Count(name, "/") >= 32 {
+		return fmt.Errorf("unsafe portable path %q", name)
+	}
+	for pos := 0; pos < len(name); {
+		part, _, dir := strings.Cut(name[pos:], "/")
+		if !componentOK(part) || (Reserved(part) && !review) {
+			return fmt.Errorf("unsafe or reserved portable path %q", name)
+		}
+		pos += len(part)
+		prefix := name[:pos]
+		if dir {
+			pos++
+		}
+		if seen != nil {
+			k := key(prefix)
+			if previous, ok := seen[k]; ok && (!dir || previous != name[:pos]) {
+				return fmt.Errorf("duplicate or conflicting paths %q and %q", previous, name)
+			}
+			seen[k] = name[:pos]
+		}
+	}
+	return nil
+}

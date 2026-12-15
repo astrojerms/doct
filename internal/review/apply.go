@@ -79,18 +79,31 @@ func AcceptChecked(path, id, revision, guard string, check func(string) error) (
 	if !utf8.Valid(source.data) {
 		return AcceptedEdit{}, fmt.Errorf("%q is not valid UTF-8", path)
 	}
-	current := digest(source.data)
-	if revision != "" && revision != current {
-		return AcceptedEdit{}, fmt.Errorf("stale revision: %w", ErrRevisionChanged)
-	}
 	file, review, err := load(path + sidecarSuffix)
 	if err != nil {
 		return AcceptedEdit{}, err
 	}
+	tx := acceptance{writeSet: writeSet{dir: lock.Name(), source: source, review: review}}
+	return tx.accept(file, id, revision, guard, check)
+}
+
+type acceptance struct {
+	writeSet
+	marker    diskFile
+	after     string
+	authorize func() error
+}
+
+func (tx *acceptance) accept(file File, id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
 	if check != nil {
-		if err := check(file.DocumentID); err != nil {
+		tx.authorize = func() error { return check(file.DocumentID) }
+		if err := tx.authorize(); err != nil {
 			return AcceptedEdit{}, err
 		}
+	}
+	current := digest(tx.source.data)
+	if revision != "" && revision != current {
+		return AcceptedEdit{}, fmt.Errorf("stale revision: %w", ErrRevisionChanged)
 	}
 	t, s, err := file.Suggestion(id)
 	if err != nil {
@@ -99,30 +112,31 @@ func AcceptChecked(path, id, revision, guard string, check func(string) error) (
 	if guard != "" && guard != file.Project(Access{}).ThreadGuard(t) {
 		return AcceptedEdit{}, ErrStale
 	}
-	if os.SameFile(source.info, review.info) {
+	if os.SameFile(tx.source.info, tx.review.info) {
 		return AcceptedEdit{}, errors.New("review and document refer to the same file")
 	}
-	marker, err := readRegular(path + intentSuffix)
+	if tx.store != nil {
+		tx.marker, err = tx.store.marker()
+	} else {
+		tx.marker, err = readRegular(tx.source.name + intentSuffix)
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return AcceptedEdit{}, err
 	}
-	tx := acceptance{source: source, review: review, marker: marker}
-	if check != nil {
-		tx.authorize = func() error { return check(file.DocumentID) }
-	}
-	if err := tx.apply(lock.Name(), current, &file, t, s); err != nil {
+	if err := tx.apply(current, &file, t, s); err != nil {
 		return AcceptedEdit{}, err
 	}
 	return AcceptedEdit{&file, t, s, tx.source.data, tx.after}, nil
 }
 
-type acceptance struct {
-	source, review, marker diskFile
-	after                  string
-	authorize              func() error
+func (tx *acceptance) interrupted() error {
+	if tx.store != nil {
+		return interrupted(tx.store.stem)
+	}
+	return interrupted(tx.source.name)
 }
 
-func (tx *acceptance) apply(dir, current string, file *File, t *Thread, s *Suggestion) error {
+func (tx *acceptance) apply(current string, file *File, t *Thread, s *Suggestion) error {
 	a := s.Anchor
 	pending := s.Status == "pending"
 	if !pending && !(s.Status == "accepted" && tx.marker.info != nil) {
@@ -139,7 +153,7 @@ func (tx *acceptance) apply(dir, current string, file *File, t *Thread, s *Sugge
 			return fmt.Errorf("%w: suggestion no longer matches the thread placement", ErrStale)
 		}
 		var err error
-		edited, err = splice(edited, a.Start, a.Quote, s.Replacement)
+		edited, err = tx.splice(a.Start, a.Quote, s.Replacement)
 		if err != nil {
 			return err
 		}
@@ -149,7 +163,7 @@ func (tx *acceptance) apply(dir, current string, file *File, t *Thread, s *Sugge
 	}
 
 	s.Status = "accepted"
-	accepted, err := encodeReview(file)
+	accepted, err := tx.encode(file)
 	if err != nil {
 		return err
 	}
@@ -161,18 +175,18 @@ func (tx *acceptance) apply(dir, current string, file *File, t *Thread, s *Sugge
 		if err := tx.verify(intent, s, original, pending); err != nil {
 			return err
 		}
-		if !pending {
-			// Both renames completed; only journal cleanup was interrupted.
+		if !pending || original {
+			// Both renames completed, or neither happened. In the latter
+			// case restage under a fresh journal and reauthorize at commit.
+			if err := tx.checkFiles(nil); err != nil {
+				return err
+			}
 			if tx.authorize != nil {
 				if err := tx.authorize(); err != nil {
 					return err
 				}
 			}
-			return tx.clear()
-		}
-		if original {
-			// Neither rename happened. Restage under a fresh journal.
-			if err := tx.clear(); err != nil {
+			if err := tx.clear(); err != nil || !pending {
 				return err
 			}
 		}
@@ -180,13 +194,13 @@ func (tx *acceptance) apply(dir, current string, file *File, t *Thread, s *Sugge
 
 	// Prepare both files before touching either destination. Once Markdown
 	// has been published, never roll it back over a possible editor save.
-	sidecar, err := stage(dir, accepted, 0600)
+	sidecar, err := tx.stage(tx.review.name, accepted, 0600)
 	if err != nil {
 		return err
 	}
 	defer sidecar.discard()
 	if original {
-		source, err := stage(dir, edited, tx.source.info.Mode().Perm())
+		source, err := tx.stage(tx.source.name, edited, tx.source.info.Mode().Perm())
 		if err != nil {
 			return err
 		}
@@ -195,18 +209,26 @@ func (tx *acceptance) apply(dir, current string, file *File, t *Thread, s *Sugge
 			return err
 		}
 		if err := tx.publish(&source, &tx.source); err != nil {
+			if os.SameFile(tx.source.info, source.info) {
+				// Renamed but not synced: retain the only recovery evidence.
+				return errors.Join(tx.interrupted(), err)
+			}
 			return errors.Join(err, tx.clear())
 		}
 	}
 	if err := tx.publish(&sidecar, &tx.review); err != nil {
-		return errors.Join(interrupted(tx.source.name), err)
+		return errors.Join(tx.interrupted(), err)
 	}
 	return tx.clear()
 }
 
-func splice(data []byte, start int, from, to string) ([]byte, error) {
+func (tx *acceptance) splice(start int, from, to string) ([]byte, error) {
+	data := tx.source.data
 	if start < 0 || start > len(data)-len(from) || string(data[start:start+len(from)]) != from {
 		return nil, errors.New("suggestion quote does not match its byte range")
+	}
+	if tx.store != nil && len(data)-len(from)+len(to) > MaxSharedBytes {
+		return nil, fmt.Errorf("workspace source would exceed %d byte limit", MaxSharedBytes)
 	}
 	result := make([]byte, 0, len(data)-len(from)+len(to))
 	result = append(result, data[:start]...)
@@ -221,6 +243,23 @@ func (tx *acceptance) record(intent acceptIntent, edited os.FileInfo) error {
 	data, err := json.Marshal(intent)
 	if err != nil {
 		return err
+	}
+	if tx.store != nil {
+		if len(data) > MaxSharedBytes {
+			return errors.New("workspace acceptance journal too large")
+		}
+		name := tx.store.stem + intentSuffix
+		tmp, err := tx.store.root.Stage(name, data, 0600)
+		if err != nil {
+			return err
+		}
+		defer tmp.Discard()
+		marker, err := tmp.PublishChecked(nil, tx.store.ready)
+		if err != nil {
+			return err
+		}
+		tx.marker = boundFile(name, marker)
+		return nil
 	}
 	f, err := os.OpenFile(tx.source.name+intentSuffix, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -238,7 +277,7 @@ func (tx *acceptance) verify(want acceptIntent, s *Suggestion, original, pending
 	if err := strictjson.Decode(tx.marker.data, &saved, nil); err != nil {
 		return fmt.Errorf("invalid acceptance journal %q: %w", tx.marker.name, err)
 	}
-	conflict := fmt.Errorf("%w; files do not match the recorded operation", interrupted(tx.source.name))
+	conflict := fmt.Errorf("%w; files do not match the recorded operation", tx.interrupted())
 	if saved.ID != want.ID || saved.Before != want.Before || saved.After != want.After || saved.Accepted != want.Accepted ||
 		!validDigest(saved.Pending) || saved.Pending == saved.Accepted || saved.Checksum != saved.checksum() {
 		return conflict
@@ -261,51 +300,88 @@ func (tx *acceptance) verify(want acceptIntent, s *Suggestion, original, pending
 	if !validFilePair(tx.source.info, saved.EditedFile, saved.OriginalFile) {
 		return conflict
 	}
-	before, err := splice(tx.source.data, s.Anchor.Start, s.Replacement, s.Anchor.Quote)
+	before, err := tx.splice(s.Anchor.Start, s.Replacement, s.Anchor.Quote)
 	if err != nil || digest(before) != s.Anchor.Revision {
 		return conflict
 	}
 	return nil
 }
 
+func (tx *acceptance) checkFiles(dest *diskFile) error {
+	if tx.store != nil && dest == nil {
+		// Cleanup of an existing marker has no publish callback.
+		if err := tx.store.ready(); err != nil {
+			return err
+		}
+	}
+	// The bound publisher compares destination bytes; check its identity
+	// here too so a prior source save reports a stale revision.
+	if dest != &tx.review {
+		if err := tx.review.check(); err != nil {
+			return err
+		}
+	}
+	if dest == &tx.source && tx.store != nil {
+		if err := tx.source.bound.CheckIdentity(); err != nil {
+			return fmt.Errorf("%w: %w", ErrRevisionChanged, err)
+		}
+	} else if err := tx.source.check(); err != nil {
+		return fmt.Errorf("%w: %w", ErrRevisionChanged, err)
+	}
+	if dest == &tx.review && tx.store == nil {
+		return tx.review.check()
+	}
+	return nil
+}
+
 func (tx *acceptance) publish(tmp *stagedFile, dest *diskFile) error {
-	if err := tmp.check(); err != nil {
-		return err
+	if tmp.prepared == nil {
+		// The rooted publisher verifies its private stage and destination.
+		if err := tmp.check(); err != nil {
+			return err
+		}
 	}
 	if err := tx.marker.check(); err != nil {
 		return err
 	}
-	// Recheck the destination last, immediately before its rename.
-	if dest == &tx.source {
-		if err := tx.review.check(); err != nil {
-			return err
-		}
-	}
-	if err := tx.source.check(); err != nil {
-		return fmt.Errorf("%w: %w", ErrRevisionChanged, err)
-	}
-	if dest == &tx.review {
-		if err := tx.review.check(); err != nil {
-			return err
-		}
+	if err := tx.checkFiles(dest); err != nil {
+		return err
 	}
 	// Authorize after staging and verifying both files, including when
 	// recovering just the sidecar. Once the first rename succeeds the
 	// decision must be recorded even if the login then expires.
-	if tx.authorize != nil {
-		if err := tx.authorize(); err != nil {
+	return tmp.replace(dest, func() error {
+		if tx.authorize != nil {
+			if err := tx.authorize(); err != nil {
+				return err
+			}
+			tx.authorize = nil
+		}
+		if tx.store == nil {
+			return nil
+		}
+		if err := tx.store.ready(); err != nil {
 			return err
 		}
-		tx.authorize = nil
-	}
-	if err := tmp.publish(dest.name); err != nil {
-		return err
-	}
-	dest.info, dest.data = tmp.info, tmp.data
-	return nil
+		if err := tx.marker.bound.CheckIdentity(); err != nil {
+			return err
+		}
+		// The publisher rechecks dest after this callback. Keep the
+		// other half of this decision bound across the same interval.
+		if dest == &tx.source {
+			return tx.review.bound.CheckIdentity()
+		}
+		if err := tx.source.bound.CheckIdentity(); err != nil {
+			return fmt.Errorf("%w: %w", ErrRevisionChanged, err)
+		}
+		return nil
+	})
 }
 
 func (tx *acceptance) clear() error {
+	if tx.marker.bound != nil {
+		return tx.marker.bound.Remove()
+	}
 	if err := tx.marker.check(); err != nil {
 		return err
 	}

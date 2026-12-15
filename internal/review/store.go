@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/dirlock"
 	"github.com/astrojerms/doct/internal/document"
 )
@@ -40,9 +41,14 @@ func load(name string) (File, diskFile, error) {
 }
 
 type diskFile struct {
-	name string
-	info os.FileInfo
-	data []byte
+	name  string
+	info  os.FileInfo
+	data  []byte
+	bound *boundfs.File
+}
+
+func boundFile(name string, f boundfs.File) diskFile {
+	return diskFile{name: name, info: f.Info, data: f.Data, bound: &f}
 }
 
 func readRegular(name string) (diskFile, error) {
@@ -86,12 +92,15 @@ func readRegularLimit(name string, limit int64) (diskFile, error) {
 	if limit >= 0 && int64(len(data)) > limit {
 		return diskFile{}, errFileTooLarge
 	}
-	return diskFile{name, opened, data}, nil
+	return diskFile{name: name, info: opened, data: data}, nil
 }
 
 // Metadata alone misses same-size edits on filesystems with coarse timestamps.
 // This detects intervening saves, not writers racing the final check and rename.
 func (original diskFile) check() error {
+	if original.bound != nil {
+		return original.bound.Check()
+	}
 	current, err := readRegularLimit(original.name, int64(len(original.data)))
 	if original.info == nil && errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -157,59 +166,130 @@ func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*Fil
 	if err != nil {
 		return err
 	}
+	w := writeSet{
+		dir:    lock.Name(),
+		source: diskFile{name: doc.Path, data: doc.Markdown},
+		review: original,
+	}
+	return w.update(file, check, fn)
+}
+
+// A writeSet belongs to one locked operation. Single-file callers supply
+// their inspected Markdown; a workspace loads both files under its locks.
+type writeSet struct {
+	store          *Store
+	dir            string // single-file staging directory, preserving symlink/..
+	source, review diskFile
+}
+
+func (w *writeSet) snapshot() document.Snapshot {
+	return document.Snapshot{Path: w.source.name, Markdown: w.source.data}
+}
+
+func (w *writeSet) encode(file *File) ([]byte, error) {
+	data, err := encodeReview(file)
+	if err != nil {
+		return nil, err
+	}
+	if w.store != nil {
+		if err := checkSharedLimits(data); err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
+}
+
+func (w *writeSet) update(file File, check func(string) error, fn func(*File) (bool, error)) error {
 	documentID := file.DocumentID
 	if check != nil {
 		if err := check(documentID); err != nil {
 			return err
 		}
 	}
-	if original.info == nil {
+	if w.review.info == nil {
 		file = NewFile()
 	}
 	write, err := fn(&file)
 	if err != nil {
 		return err
 	}
+	if w.store != nil && file.DocumentID != documentID {
+		return errWrongReview
+	}
 	var tmp stagedFile
 	if write {
-		data, err := encodeReview(&file)
+		data, err := w.encode(&file)
 		if err != nil {
 			return err
 		}
-		tmp, err = stage(lock.Name(), data, 0600)
+		tmp, err = w.stage(w.review.name, data, 0600)
 		if err != nil {
-			return fmt.Errorf("save review %q: %w", name, err)
+			return fmt.Errorf("save review %q: %w", w.review.name, err)
 		}
 		defer tmp.discard()
 	}
-	if err := original.check(); err != nil {
+	if err := w.checkUpdate(write); err != nil {
 		return err
 	}
-	if original.info != nil {
-		info, err := os.Stat(doc.Path)
+	commit := func() error {
+		if check != nil {
+			if err := check(documentID); err != nil {
+				return err
+			}
+		}
+		if w.store != nil {
+			if err := w.store.ready(); err != nil {
+				return err
+			}
+			if err := w.store.uninterrupted(); err != nil {
+				return err
+			}
+			if err := w.source.bound.CheckIdentity(); err != nil {
+				return fmt.Errorf("%w: %w", ErrRevisionChanged, err)
+			}
+			if !write {
+				return w.review.bound.CheckIdentity()
+			}
+		}
+		return nil
+	}
+	if !write {
+		return commit()
+	}
+	return tmp.replace(&w.review, commit)
+}
+
+func (w *writeSet) checkUpdate(write bool) error {
+	if w.store != nil {
+		if err := w.source.check(); err != nil {
+			return fmt.Errorf("%w: %w", ErrRevisionChanged, err)
+		}
+		if write {
+			// Bound publication rechecks the destination before rename.
+			return nil
+		}
+		return w.review.check()
+	}
+	if err := w.review.check(); err != nil {
+		return err
+	}
+	if w.review.info != nil {
+		info, err := os.Stat(w.source.name)
 		if err != nil {
 			return err
 		}
-		if os.SameFile(info, original.info) {
+		if os.SameFile(info, w.review.info) {
 			return errors.New("review and document refer to the same file")
 		}
 	}
-	current, err := document.Read(doc.Path)
+	current, err := document.Read(w.source.name)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(doc.Markdown, current.Markdown) {
-		return fmt.Errorf("document %q %w", doc.Path, ErrRevisionChanged)
+	if !bytes.Equal(w.source.data, current.Markdown) {
+		return fmt.Errorf("document %q %w", w.source.name, ErrRevisionChanged)
 	}
-	if check != nil {
-		if err := check(documentID); err != nil {
-			return err
-		}
-	}
-	if !write {
-		return nil
-	}
-	return tmp.publish(name)
+	return nil
 }
 
 func encodeReview(file *File) ([]byte, error) {
@@ -229,6 +309,18 @@ func encodeReview(file *File) ([]byte, error) {
 type stagedFile struct {
 	diskFile
 	privateDir string
+	prepared   *boundfs.Stage
+}
+
+func (w *writeSet) stage(name string, data []byte, mode os.FileMode) (stagedFile, error) {
+	if w.store == nil {
+		return stage(w.dir, data, mode)
+	}
+	tmp, err := w.store.root.Stage(name, data, mode)
+	if err != nil {
+		return stagedFile{}, err
+	}
+	return stagedFile{diskFile: diskFile{info: tmp.Info, data: data}, prepared: tmp}, nil
 }
 
 func stage(dir string, data []byte, mode os.FileMode) (stagedFile, error) {
@@ -273,7 +365,7 @@ func writeNew(f *os.File, data []byte, mode os.FileMode) (diskFile, error) {
 	if err != nil {
 		return diskFile{}, errors.Join(err, os.Remove(f.Name()))
 	}
-	return diskFile{f.Name(), info, data}, nil
+	return diskFile{name: f.Name(), info: info, data: data}, nil
 }
 
 func (tmp *stagedFile) publish(name string) error {
@@ -287,7 +379,31 @@ func (tmp *stagedFile) publish(name string) error {
 	return nil
 }
 
+// Even when a directory sync fails, report a successful rename to the
+// acceptance protocol: from that point on, recovery needs the journal.
+func (tmp *stagedFile) replace(dest *diskFile, check func() error) error {
+	if tmp.prepared != nil {
+		published, err := tmp.prepared.PublishChecked(dest.bound, check)
+		if published.Info != nil {
+			*dest = boundFile(dest.name, published)
+		}
+		return err
+	}
+	if err := check(); err != nil {
+		return err
+	}
+	if err := tmp.publish(dest.name); err != nil {
+		return err
+	}
+	dest.info, dest.data = tmp.info, tmp.data
+	return nil
+}
+
 func (tmp *stagedFile) discard() {
+	if tmp.prepared != nil {
+		tmp.prepared.Discard()
+		return
+	}
 	if tmp.name != "" {
 		if info, err := os.Lstat(tmp.name); err == nil && os.SameFile(info, tmp.info) {
 			os.Remove(tmp.name)

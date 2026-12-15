@@ -3,7 +3,7 @@ const encoder = new TextEncoder();
 
 // Keep independent editors (even two replies to the same thread) independent
 // in storage too. The key names a piece of work, not a target or an account.
-export function createDrafts({shared, restoreSelection, restore, getView, getDraft, canComment, synced, authorChanged, refresh, preserveMargin}) {
+export function createDrafts({shared, restoreSelection, restore, getView, getDraft, canComment, synced, authorChanged, detachedCleared, refresh, preserveMargin}) {
   const list = document.querySelector('#drafts');
   const note = document.querySelector('#draft-note');
   const author = document.querySelector('#author');
@@ -11,6 +11,14 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   // A tab-only edit and a newer durable edit may have the same starting
   // checkpoint. Keep the former by object identity, never over the latter.
   const memory = new Set();
+  // Workspace projects each author's detached checkpoints by identity, not
+  // by target or text. A protected login has just one owner until reset.
+  const detached = new Map();
+  const owner = () => shared ? null : author.value;
+  const copies = () => detached.get(owner());
+  // A protected workspace can revisit a review in this login, but must
+  // never read or write durable drafts, including drafts from open mode.
+  const volatile = shared && document.documentElement.hasAttribute('data-workspace');
   const rows = new Map();
   let active, unavailable = false, name = author.value;
 
@@ -44,7 +52,12 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   }
 
   function checkpoint(key, raw) {
-    return typeof key === 'string' ? {key, saved: raw, raw} : key;
+    if (typeof key !== 'string') return key;
+    const work = copies();
+    if (work) for (const copy of work.keys()) {
+      if (!memory.has(copy) && copy.key === key && copy.saved === raw) return copy;
+    }
+    return {key, saved: raw, raw};
   }
 
   function retire({key, saved}) {
@@ -73,8 +86,23 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     return key;
   }
 
-  function change(copy, raw) {
+  function forget(reviewer, copy) {
+    const work = detached.get(reviewer);
+    if (!work?.delete(copy) || work.size) return;
+    detached.delete(reviewer);
+    if (reviewer === owner()) detachedCleared();
+  }
+
+  function change(copy, raw, receiptOnly = false) {
+    // Receipt bookkeeping rewrites storage but isn't a new edit. Keep the
+    // projection until a confirmed finish, deliberate discard or user edit.
+    if (!receiptOnly && detached.size) forget(owner(), copy);
     copy.raw = raw;
+    if (volatile) {
+      if (raw === null) memory.delete(copy);
+      else memory.add(copy);
+      return;
+    }
     try {
       if (raw === null) retire(copy);
       else {
@@ -88,7 +116,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     }
   }
 
-  function save() {
+  function save(receiptOnly = false) {
     if (!active) return;
     const {record, copy} = active;
     if (!message.value) {
@@ -97,11 +125,11 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
       return;
     }
     record.body = message.value;
-    change(active.copy ??= {}, JSON.stringify(record));
+    change(active.copy ??= {}, JSON.stringify(record), receiptOnly);
   }
 
   function begin({op, revision, id, start, quote}, restored) {
-    if (shared) return;
+    if (shared && !volatile) return;
     if (restored) {
       active = {copy: restored.copy, record: restored.record, restored: true};
     } else if (op === 'comment' || op === 'reply') {
@@ -167,6 +195,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   async function resume(key, raw, button) {
     button.disabled = true;
     await refresh();
+    if (!button.isConnected) return;
     button.disabled = false;
     if (!getDraft() && synced() && canComment() && name === author.value && read(key) === raw) {
       const item = inspect(raw);
@@ -224,7 +253,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   // Background changes keep the reader in place. Starting, finishing and
   // discarding work position their own destination after the list settles.
   function update() {
-    if (!shared) preserveMargin(reconcile);
+    if (!shared || volatile) preserveMargin(reconcile);
   }
 
   function reconcile() {
@@ -239,7 +268,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     if (!getView() || getDraft() || !synced() || !canComment() || !name.trim()) return hideList();
     const keys = new Set();
     try {
-      for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) keys.add(key);
+      if (!shared) for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) keys.add(key);
     } catch (error) {
       storageError(error);
     }
@@ -278,10 +307,17 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     if (!rows.size) hideList();
   }
 
+  if (!shared || volatile) message.addEventListener('input', input);
   if (!shared) {
-    message.addEventListener('input', input);
     window.addEventListener('storage', event => {
       if (event.key && !event.key.startsWith(prefix)) return;
+      // A different tab can retire work while its author isn't selected.
+      for (const [reviewer, work] of detached) {
+        for (const copy of work.keys()) {
+          if (memory.has(copy)) continue;
+          if (!event.key || (event.key === copy.key && event.oldValue === copy.saved)) forget(reviewer, copy);
+        }
+      }
       const copy = active?.copy;
       if (copy?.key && read(copy.key) !== copy.saved) active.changed = true;
       update();
@@ -292,12 +328,37 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     begin, update,
     restored: () => !!active?.restored,
     finish() {
-      if (shared) return;
+      if (shared && !volatile) return;
       if (active?.copy) change(active.copy, null);
       active = null;
       reconcile();
     },
-    reset() {
+    detach() {
+      if (!active?.copy) return;
+      const reviewer = owner();
+      if (!detached.has(reviewer)) detached.set(reviewer, new Map());
+      detached.get(reviewer).set(active.copy, active.record.body);
+    },
+    get detachedCount() { return copies()?.size ?? 0; },
+    *detachedText() {
+      const work = copies();
+      if (work) yield* work.values();
+    },
+    discardDetached() {
+      const work = copies();
+      if (!work) return true;
+      let removed = true;
+      for (const copy of work.keys()) {
+        change(copy, null);
+        if (memory.has(copy)) removed = false;
+      }
+      return removed;
+    },
+    reset(endSession = false) {
+      if (endSession) {
+        detached.clear();
+        memory.clear();
+      }
       active = null;
       hideList();
       status();
@@ -310,13 +371,13 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
       active.sending = true;
       active.previous = active.record.uncertain;
       active.record.uncertain = true;
-      save();
+      save(true);
     },
     rejected() {
       if (!active) return;
       active.sending = false;
       active.record.uncertain = active.previous;
-      save();
+      save(true);
       status();
     },
     uncertain() {

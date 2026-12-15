@@ -26,13 +26,15 @@ type Thread struct {
 	Controls []review.Control `json:"controls"`
 }
 
-// ThreadFilter matches all threads when all fields are empty.
+// ThreadFilter matches all threads when all fields are empty. SourceOnly
+// skips discussion projection without skipping review identity checks.
 type ThreadFilter struct {
 	ID, Status, Inbox string
+	SourceOnly        bool
 }
 
 func (f ThreadFilter) matches(t *review.Thread) bool {
-	return (f.ID == "" || f.ID == t.ID) && (f.Status == "" || f.Status == t.Status) &&
+	return !f.SourceOnly && (f.ID == "" || f.ID == t.ID) && (f.Status == "" || f.Status == t.Status) &&
 		(f.Inbox == "" || t.InInbox(f.Inbox))
 }
 
@@ -77,6 +79,8 @@ type Action struct {
 
 type Result struct {
 	DocumentID string  `json:"document_id"`
+	Path       string  `json:"path,omitempty"`
+	Instance   string  `json:"instance,omitempty"`
 	Revision   string  `json:"revision"`
 	Thread     *Thread `json:"thread,omitempty"`
 }
@@ -129,31 +133,42 @@ func readLocalSnapshot(path string) (localSnapshot, error) {
 	if err != nil {
 		return localSnapshot{}, err
 	}
+	doc.Path = filepath.Base(path)
 	return localSnapshot{doc, doc.Revision(), file}, nil
 }
 
+func (s *localSnapshot) header() View {
+	return View{Path: s.doc.Path, Revision: s.revision, DocumentID: s.file.DocumentID, Threads: []Thread{}}
+}
+
 func (s *localSnapshot) view(filter ThreadFilter, access review.Access) View {
-	doc, file := s.doc, &s.file
-	p := file.Project(access)
-	v := View{
-		Path:       filepath.Base(doc.Path),
-		Revision:   s.revision,
-		DocumentID: file.DocumentID,
-		Markdown:   string(doc.Markdown),
-		Threads:    []Thread{},
-		Trash:      p.Trash(),
+	v := s.header()
+	v.Markdown = string(s.doc.Markdown)
+	if filter.SourceOnly {
+		return v
 	}
+	p := s.file.Project(access)
+	v.Threads = s.project(filter, func(t *review.Thread) Thread {
+		return ProjectThread(p, t, s.doc.Markdown, s.revision)
+	})
+	v.Trash = p.Trash()
+	return v
+}
+
+// Filter before projection: locating each changed anchor can scan the entire
+// source. Catalog queries don't need controls or most placements at all.
+func (s *localSnapshot) project(filter ThreadFilter, project func(*review.Thread) Thread) []Thread {
+	out := []Thread{}
 	if filter == (ThreadFilter{}) {
-		v.Threads = make([]Thread, 0, len(file.Threads))
+		out = make([]Thread, 0, len(s.file.Threads))
 	}
-	for i := range file.Threads {
-		t := &file.Threads[i]
-		// On a changed revision each placement can scan all of Markdown.
+	for i := range s.file.Threads {
+		t := &s.file.Threads[i]
 		if !t.Hidden() && filter.matches(t) {
-			v.Threads = append(v.Threads, ProjectThread(p, t, doc.Markdown, v.Revision))
+			out = append(out, project(t))
 		}
 	}
-	return v
+	return out
 }
 
 // LocalApply applies a mutation to the latest review. A local caller may omit
@@ -165,14 +180,45 @@ func LocalApply(path string, a Action) (Result, error) {
 // LocalApplyAs takes authority separately from the untrusted action. A
 // protected contribution is attributed to the account, not a display name.
 func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
+	a.attribute(access)
+	return applyAs(pathWriter(path), a, access)
+}
+
+func (a *Action) attribute(access review.Access) {
+	if access.Role != "" && access.Role != "open" && a.authored() {
+		a.Author = access.Name
+	}
+}
+
+// The writer decides how to acquire the current source and locked review.
+// Neither an action nor a projected path can select the storage location.
+type localWriter interface {
+	UpdateChecked(check func(string) error, fn func(document.Snapshot, *review.File) (bool, error)) error
+	AcceptChecked(id, revision, guard string, check func(string) error) (review.AcceptedEdit, error)
+}
+
+type pathWriter string
+
+func (path pathWriter) UpdateChecked(check func(string) error, fn func(document.Snapshot, *review.File) (bool, error)) error {
+	doc, err := document.Read(string(path))
+	if err != nil {
+		return err
+	}
+	return review.UpdateChecked(doc, check, func(file *review.File) (bool, error) {
+		return fn(doc, file)
+	})
+}
+
+func (path pathWriter) AcceptChecked(id, revision, guard string, check func(string) error) (review.AcceptedEdit, error) {
+	return review.AcceptChecked(string(path), id, revision, guard, check)
+}
+
+func applyAs(writer localWriter, a Action, access review.Access) (Result, error) {
 	if !Allowed(access, a.Op) {
 		if !access.Agent && access.Role == "" {
 			return Result{}, fmt.Errorf("%w: unknown operation %q", ErrInvalid, a.Op)
 		}
 		return Result{}, ErrDenied
-	}
-	if access.Role != "" && access.Role != "open" && a.authored() {
-		a.Author = access.Name
 	}
 	if err := a.checkGuards(); err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -188,20 +234,18 @@ func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
 	}
 
 	if a.Op == "accept" {
-		edit, err := review.AcceptChecked(path, a.ID, a.Revision, a.Guard, check)
+		edit, err := writer.AcceptChecked(a.ID, a.Revision, a.Guard, check)
 		if err != nil {
 			return Result{}, updateError(err)
 		}
 		return result(edit.File, edit.Thread, access, edit.Markdown, edit.Revision), nil
 	}
-	doc, err := document.Read(path)
-	if err != nil {
-		return Result{}, err
-	}
-	revision := doc.Revision()
+	var source []byte
+	var revision string
 	var updated *review.File
 	var changed *review.Thread
-	err = review.UpdateChecked(doc, check, func(file *review.File) (bool, error) {
+	err := writer.UpdateChecked(check, func(doc document.Snapshot, file *review.File) (bool, error) {
+		revision = doc.Revision()
 		// Do not disclose even revision or selection errors before checking
 		// the actual locked review against a remote agent's document grant.
 		if a.Revision != "" && a.Revision != revision {
@@ -217,13 +261,13 @@ func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
 		if a.PostsMessage() && (access.Agent || len(access.Key) != 0) {
 			file.Stamp(t, access)
 		}
-		updated, changed = file, t
+		source, updated, changed = doc.Markdown, file, t
 		return write, nil
 	})
 	if err != nil {
 		return Result{}, updateError(err)
 	}
-	return result(updated, changed, access, doc.Markdown, revision), nil
+	return result(updated, changed, access, source, revision), nil
 }
 
 func updateError(err error) error {

@@ -18,6 +18,7 @@
         </svg>
         doct
       </div>
+      <button id="workspace-open" hidden>Workspace</button>
       <bdi id="filename" hidden></bdi>
       <span id="connection" role="status">Connecting</span>
       <div class="identity" hidden>
@@ -87,8 +88,44 @@
     <span role="alert"></span>
     <button aria-label="Dismiss">×</button>
   </div>
+  <section id="workspace" aria-labelledby="workspace-title" hidden>
+    <header>
+      <h1 id="workspace-title" tabindex="-1">Workspace</h1>
+      <form id="workspace-destination" autocomplete="off">
+        <input id="workspace-link" aria-label="Workspace link" placeholder="Paste a # fragment" required spellcheck="false">
+        <button id="workspace-follow">Follow link</button>
+      </form>
+    </header>
+    <div id="workspace-panels" role="group" aria-label="Browse workspace">
+      <button id="workspace-list">Documents</button>
+      <button id="workspace-search">Search workspace</button>
+      <button id="workspace-inbox">Workspace inbox</button>
+      <button id="workspace-bookmarks">Bookmarks</button>
+      <button id="workspace-recent">Recent documents</button>
+    </div>
+    <form id="workspace-filters" autocomplete="off" hidden>
+      <label>Search text<input id="workspace-query" type="search" spellcheck="false"></label>
+      <label>Author<input id="workspace-author" spellcheck="false"></label>
+      <label>Assignee<input id="workspace-assignee" spellcheck="false"></label>
+      <label>Status<select id="workspace-status">
+        <option value="">All</option>
+        <option value="open">Open</option>
+        <option value="resolved">Resolved</option>
+      </select></label>
+      <button class="primary" id="workspace-submit">Search</button>
+    </form>
+    <p id="workspace-note" role="status"></p>
+    <section id="workspace-drafts" aria-label="Unsent work" hidden></section>
+    <div id="workspace-results"></div>
+    <div id="workspace-pages">
+      <button id="workspace-prev" hidden>Previous page</button>
+      <button id="workspace-next" hidden>Next page</button>
+    </div>
+  </section>
+
   <main hidden>
     <div class="paper">
+      <div id="workspace-document" hidden></div>
       <div id="source-match" role="region" aria-label="Source match" tabindex="-1" hidden></div>
       <article id="document" aria-label="Document" tabindex="0">Loading document…</article>
     </div>
@@ -294,6 +331,8 @@
     <button id="highlight">Highlight</button>
     <button id="use" hidden>Use selection</button>
     <button id="attach" hidden>Attach here</button>
+    <button id="copy-passage" hidden>Copy passage link</button>
+    <button id="bookmark-passage" hidden>Bookmark passage</button>
     <button id="dismiss" aria-label="Clear selection">×</button>
   </div>
 </body>

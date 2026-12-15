@@ -32,28 +32,26 @@ func (m *model) drawPanel() {
 			edit := m.edits[p.index]
 			add(fmt.Sprintf("Message %q in thread %q", edit.message, edit.thread))
 			add(fmt.Sprintf("Document %q", edit.document))
-			add("")
-			add(edit.body)
-		} else {
-			i := p.index - len(m.edits)
-			var text keptText
-			if i < len(m.prior) {
-				add("Text from a previous review")
-				text = m.prior[i]
-			} else {
-				d := m.kept[p.keptIDs[i-len(m.prior)]]
-				if d.Op == "reply" {
-					add(fmt.Sprintf("Reply to thread %q", d.ID))
-				} else {
-					add(fmt.Sprintf("Comment at byte %d", *d.Start))
-				}
-				text = keptText{d.Body, d.unconfirmed}
-			}
-			if text.unconfirmed {
+			if edit.unconfirmed {
 				add("Unconfirmed · check review before retry")
 			}
 			add("")
-			add(text.body)
+			add(m.editPreview(edit))
+		} else {
+			d := m.kept[p.index-len(m.edits)]
+			switch {
+			case !d.reselect:
+				add("Text only · no target")
+			case d.thread != "":
+				add(fmt.Sprintf("Reply to thread %q", d.thread))
+			default:
+				add(fmt.Sprintf("Comment at byte %d", d.start))
+			}
+			if d.text.unconfirmed {
+				add("Unconfirmed · check review before retry")
+			}
+			add("")
+			add(d.text.body)
 		}
 		p.hint = "Select text to copy · g/G top/end"
 	case p.activity == "Proposal":
@@ -87,6 +85,9 @@ func (m *model) drawPanel() {
 			}
 			if !msg.Deleted {
 				actions = append(actions, "L Copy link")
+				if m.work != nil {
+					actions = append(actions, "b Bookmark", "F Follow link")
+				}
 				if m.allowed("edit") && c.Manage {
 					actions = append(actions, "E Edit", "d Delete")
 				}
@@ -98,7 +99,7 @@ func (m *model) drawPanel() {
 		if m.allowed("undo") && c.Undo != "" {
 			actions = append(actions, "u Undo")
 		}
-		if !m.remote && c.Purge {
+		if !m.remote && m.work == nil && c.Purge {
 			actions = append(actions, "P Purge history")
 		}
 		p.hint = strings.Join(actions, " · ")

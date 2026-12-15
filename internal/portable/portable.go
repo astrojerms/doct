@@ -10,21 +10,20 @@ import (
 	"hash"
 	"hash/crc32"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/portable/pathcheck"
 	"github.com/astrojerms/doct/internal/review"
 )
 
 const (
 	manifestName = "manifest.json"
 	prefix       = "files/"
-	sidecar      = ".doct.json"
-	journal      = ".doct.txn"
+	sidecar      = pathcheck.Sidecar
+	journal      = pathcheck.Journal
 	maxAssets    = 256
 	maxManifest  = 1 << 20
 	maxText      = 16 << 20
@@ -39,46 +38,6 @@ type manifest struct {
 	Discussions bool     `json:"discussions"`
 }
 
-func reserved(name string) bool {
-	// Both suffixes start at the penultimate dot. Equivalent runes can
-	// occupy different numbers of bytes (e.g. s and ſ).
-	last := strings.LastIndexByte(name, '.')
-	if last <= 0 {
-		return false
-	}
-	start := strings.LastIndexByte(name[:last], '.')
-	return start >= 0 && (strings.EqualFold(name[start:], sidecar) || strings.EqualFold(name[start:], journal))
-}
-
-// Keep names unambiguous even when carried to a different operating system.
-func componentOK(s string) bool {
-	if len(s) > 255 || strings.ContainsAny(s, `\:*?"<>|`) || strings.HasSuffix(s, ".") || strings.HasSuffix(s, " ") || strings.IndexFunc(s, unicode.IsControl) >= 0 {
-		return false
-	}
-	base, _, _ := strings.Cut(s, ".")
-	base = strings.ToUpper(strings.TrimRight(base, " "))
-	switch base {
-	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
-		return false
-	}
-	if strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT") {
-		digit, n := utf8.DecodeRuneInString(base[3:])
-		return n != len(base)-3 || !strings.ContainsRune("123456789¹²³", digit)
-	}
-	return true
-}
-
-// Use the lowest rune in each simple case-fold class (as in EqualFold).
-func fold(r rune) rune {
-	for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
-		if next < r {
-			return next
-		}
-	}
-	return r
-}
-
-// A file may not double as a directory, including on case-insensitive volumes.
 func (m manifest) paths() ([]string, error) {
 	if m.Version != 1 {
 		return nil, fmt.Errorf("unsupported manifest version %d", m.Version)
@@ -86,7 +45,7 @@ func (m manifest) paths() ([]string, error) {
 	if m.Assets == nil || len(m.Assets) > maxAssets {
 		return nil, fmt.Errorf("manifest requires an array of up to %d assets", maxAssets)
 	}
-	if strings.Contains(m.Document, "/") || len(m.Document)+len(sidecar) > 255 || reserved(m.Document) {
+	if strings.Contains(m.Document, "/") || len(m.Document)+len(sidecar) > 255 || pathcheck.Reserved(m.Document) {
 		return nil, fmt.Errorf("invalid document basename %q", m.Document)
 	}
 	names := make([]string, 0, 2+len(m.Assets))
@@ -95,25 +54,10 @@ func (m manifest) paths() ([]string, error) {
 		names = append(names, m.Document+sidecar)
 	}
 	names = append(names, m.Assets...)
-	seen := make(map[string]string)
+	seen := make(pathcheck.Paths)
 	for i, name := range names {
-		if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.Count(name, "/") >= 32 {
-			return nil, fmt.Errorf("unsafe portable path %q", name)
-		}
-		for pos := 0; pos < len(name); {
-			part, _, dir := strings.Cut(name[pos:], "/")
-			if !componentOK(part) || (reserved(part) && !(m.Discussions && i == 1)) {
-				return nil, fmt.Errorf("unsafe or reserved portable path %q", name)
-			}
-			pos += len(part)
-			key := strings.Map(fold, name[:pos])
-			if dir {
-				pos++
-			}
-			if previous, ok := seen[key]; ok && (!dir || previous != name[:pos]) {
-				return nil, fmt.Errorf("duplicate or conflicting paths %q and %q", previous, name)
-			}
-			seen[key] = name[:pos]
+		if err := seen.Check(name, pathcheck.Fold, m.Discussions && i == 1); err != nil {
+			return nil, err
 		}
 	}
 	return names, nil
@@ -129,7 +73,7 @@ func split(name string) (dir, base string, err error) {
 	if dir == "" {
 		dir = "."
 	}
-	if base == "" || base == "." || base == ".." || reserved(base) {
+	if base == "" || base == "." || base == ".." || pathcheck.Reserved(base) {
 		return "", "", fmt.Errorf("invalid or reserved path %q", name)
 	}
 	return dir, base, nil

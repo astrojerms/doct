@@ -206,6 +206,16 @@ main:has(#threads[hidden]) { display: block; max-width: calc(var(--measure) + 2 
 .rail-heading button:disabled { background: var(--soft); }
 #show-trash { font-size: 13px; padding-inline: 9px; }
 #show-trash[aria-expanded="true"], #search[aria-pressed="true"] { background: var(--tint); border-color: var(--control); }
+#activity-nav {
+  display: flex;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 3px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+}
+#activity-nav button { flex: 1 0 auto; padding: 7px; font-size: 13px; }
 #link-warning, #filter-note, #trash, #drafts, #draft-note { border-radius: 10px; font-size: 14px; margin-bottom: 14px; padding: 14px; }
 #link-warning, #draft-note, #notice { color: var(--amber); background: var(--warm); border: 1px solid var(--rule); }
 #filter-note { color: var(--green); background: var(--tint); }
@@ -271,8 +281,30 @@ time { font-size: 12px; margin-left: 8px; color: var(--muted); }
 .message-body > :last-child { margin-bottom: 0; }
 .deleted .message-body, .deleted > p { color: var(--muted); font-style: italic; }
 .edited { font-size: 12px; color: var(--muted); }
-.thread-actions, .message-actions { display: flex; flex-wrap: wrap; margin-inline: -7px; }
-.message-actions button, .thread-actions button { padding: 6px; font-size: 13px; }
+.thread-actions, .message-actions, .review-actions, .suggestion-actions { display: flex; flex-wrap: wrap; margin-inline: -7px; }
+.message-actions button, .thread-actions button, .review-actions button, .suggestion-actions button { padding: 6px; font-size: 13px; }
+.agent { display: inline-block; margin-right: 6px; font-size: 12px; font-weight: 650; background: var(--tint); color: var(--green); padding: 1px 6px; border-radius: 5px; }
+.review-record, .suggestion { margin: 8px 0; padding: 10px; border-radius: 8px; background: var(--desk); font-size: 14px; }
+.suggestion[aria-current] { box-shadow: inset 3px 0 var(--green); }
+.review-label, .suggestion-heading { font-weight: 650; color: var(--green); }
+.review-target, .review-id, .handoff, #handle-hint { color: var(--muted); font-size: 13px; margin-block: 4px; }
+.review-target code, .review-id code { unicode-bidi: isolate; font: 12px/1.4 ui-monospace, monospace; }
+.stale { font-weight: 600; font-size: 13px; color: var(--amber); }
+.diff { margin-block: 10px; }
+.diff pre, .review-quote {
+  margin: 3px 0 8px;
+  padding: 8px;
+  white-space: break-spaces;
+  unicode-bidi: plaintext;
+  font: 14px/1.5 ui-monospace, monospace;
+  tab-size: 4;
+  border-radius: 6px;
+}
+.review-quote { background: var(--soft); }
+.diff-label { font-size: 13px; font-weight: 600; }
+.removed-text { background: var(--on-red); color: var(--red); }
+.added-text { background: var(--tint); color: var(--green); }
+.escaped { display: block; color: var(--muted); font: 12px/1.5 ui-monospace, monospace; white-space: break-spaces; margin-bottom: 8px; }
 .pending { margin-block: 4px; }
 footer { flex-wrap: wrap; margin: 0 -7px; border-top: 1px solid var(--rule); padding-top: 6px; }
 footer button { padding-inline: 7px; font-size: 13px; }
@@ -307,7 +339,16 @@ dialog label { font-size: 14px; font-weight: 600; }
 dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #action-target:not(:empty) { color: var(--muted); margin-top: 5px; max-height: 6em; overflow: auto; }
 #action-note { margin: 14px 0; }
-#action footer { margin: 20px 0 0; padding: 0; border: 0; gap: 8px; justify-content: flex-end; }
+#action footer, #collaborate footer { margin: 20px 0 0; padding: 0; border: 0; gap: 8px; justify-content: flex-end; }
+#activity, #collaborate { width: 556px; }
+#activity-note, #collaboration-note { margin-block: 10px; color: var(--muted); font-size: 14px; }
+#activity-items button { display: block; text-align: start; width: 100%; padding-block: 12px; border-top-color: var(--rule); }
+#activity-items span { display: block; font-weight: 400; color: var(--muted); }
+#collaborate label { display: block; margin: 12px 0 5px; }
+#reviewer { width: 100%; }
+#collaborate #deletion { display: flex; align-items: center; gap: 8px; }
+#collaboration-error { color: var(--red); font-size: 14px; }
+#collaborate footer button { font-size: 14px; }
 #action button { font-size: 14px; padding-inline: 13px; }
 #proceed { background: #a02d22; color: white; }
 #proceed:hover { background: #822619; }
@@ -380,8 +421,8 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
   main { display: block; max-width: calc(var(--measure) + 2 * var(--gap)); }
   #threads { position: static; height: auto; overflow: visible; margin-top: 24px; }
   .rail-heading { top: var(--header); padding: 10px 0; }
-  .card, .message, #threads :is(button, a, summary, textarea), #composer, #trash, #link-warning, #drafts { scroll-margin-top: 64px; }
-  .message-actions button, .thread-actions button { padding-block: 9px; }
+  .card, .message, .suggestion, #threads :is(button, a, summary, textarea), #composer, #trash, #link-warning, #drafts { scroll-margin-top: 64px; }
+  .message-actions button, .thread-actions button, .review-actions button, .suggestion-actions button { padding-block: 9px; }
   textarea { font-size: 16px; }
 }
 @media (max-width: 650px) {

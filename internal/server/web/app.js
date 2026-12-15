@@ -1,3 +1,4 @@
+import {createCollaboration} from './collaboration.js';
 import {createDrafts} from './drafts.js';
 import {createReader} from './reader.js';
 import {createRoom} from './room.js';
@@ -17,8 +18,8 @@ const login = $('#login');
 const token = $('#token');
 const permissions = {
   reader: 'Read only. You can view the document and its discussion, but cannot post or change threads.',
-  commenter: 'You can highlight, comment, reply and manage your verified messages. Only editors can manage whole threads.',
-  editor: 'You can post, moderate messages and manage threads. Document text is read-only.'
+  commenter: 'You can highlight, comment, reply, manage your own ordinary messages, suggest edits and answer requests addressed to you.',
+  editor: 'You can post, moderate discussions, assign reviewers, request and answer reviews, suggest edits and reject proposals.'
 };
 const canEdit = () => !shared || view?.actor.role === 'editor';
 const canComment = () => canEdit() || view?.actor.role === 'commenter';
@@ -366,7 +367,16 @@ const drafts = createDrafts({
   restore: (action, restored) => compose(action, false, restored),
   authorChanged() { if (draft) closeComposer(); }
 });
+const collaboration = createCollaboration({
+  shared, room, button, getView: () => view, canEdit, canComment, ready: () => synced && !saving, save, refresh, notify,
+  navigate(id, message, suggestion) {
+    selectTarget(id, message, {viaLink: true, acknowledge: true});
+    focusThread('card', suggestion);
+  },
+  showPassage: id => visit(id, 'passage')
+});
 author.oninput = () => {
+  collaboration.authorChanged();
   drafts.update();
   reader.filtersChanged();
 };
@@ -453,6 +463,12 @@ function appendMessage(container, record, parent, control, kind) {
   const by = document.createElement('strong');
   by.textContent = record.author;
   const body = document.createElement(control && !record.deleted ? 'div' : 'p');
+  if (record.agent) {
+    const badge = document.createElement('span');
+    badge.className = 'agent';
+    badge.textContent = 'Agent';
+    row.append(badge);
+  }
   row.append(by, timeLabel(record.created_at), body);
   container.append(row);
   if (!control) {
@@ -489,7 +505,7 @@ function appendMessage(container, record, parent, control, kind) {
   actions.className = 'message-actions';
   if (!deleted) {
     button(actions, 'Copy link', () => copyLink(parent, id));
-    if (control.manage) {
+    if (control.manage && !record.request && !record.response) {
       button(actions, 'Edit', () => compose({...guarded('edit', control), parent, kind}));
       const label = `Delete ${kind}`;
       button(actions, label, () => confirmAction(guarded('delete', control), label,
@@ -600,10 +616,11 @@ function threadCard(thread, i) {
     remove.className = 'danger';
     if (blocked) {
       remove.disabled = true;
-      find('.pending').textContent = 'Decide the pending suggestion locally before deleting this thread.';
+      find('.pending').textContent = 'Decide each pending suggestion before deleting this thread.';
       find('.pending').hidden = false;
     }
   }
+  collaboration.discussion(card, thread, range && !thread.unhighlighted);
   room.prepare(card);
   return card;
 }
@@ -624,7 +641,7 @@ function active() {
   return {thread, id};
 }
 
-function focusThread(destination) {
+function focusThread(destination, suggestion) {
   const {thread, id} = active();
   for (const item of document.querySelectorAll('#cards [aria-current]')) item.removeAttribute('aria-current');
   const range = thread && ranges.get(thread.id);
@@ -639,17 +656,18 @@ function focusThread(destination) {
   if (!thread) return;
   const card = cardFor(thread.id);
   card.setAttribute('aria-current', 'true');
-  const target = id ? messageFor(id) : card;
-  if (id) target.setAttribute('aria-current', 'true');
+  const proposal = suggestion && document.getElementById(`suggestion-${suggestion}`);
+  const target = proposal && card.contains(proposal) ? proposal : id ? messageFor(id) : card;
+  if (target !== card) target.setAttribute('aria-current', 'true');
   if (!destination || card.hidden) return;
   room.reveal(thread.id);
   if (!compact.matches || destination !== 'passage' || !range) {
     target.focus({preventScroll: true});
-    target.scrollIntoView({block: id ? 'center' : 'nearest'});
+    target.scrollIntoView({block: target === card ? 'nearest' : 'center'});
   } else article.focus({preventScroll: true});
   if (range && (!compact.matches || destination === 'passage')) {
     passage(range);
-    if (!id && !compact.matches) room.align(thread.id);
+    if (target === card && !compact.matches) room.align(thread.id);
   }
 }
 
@@ -689,10 +707,11 @@ window.onhashchange = () => {
   focusThread('card');
 };
 
-function showAccount({name, role}) {
+function showAccount({name, role, source_write}) {
   $('#name').textContent = $('#name').title = name;
   $('#role').textContent = role;
-  $('#permissions').textContent = permissions[role];
+  const authority = source_write ? ' You can also accept proposals and change the source.' : ' Document text is read-only.';
+  $('#permissions').textContent = permissions[role] + (role === 'editor' ? authority : '');
   $('#permissions').hidden = false;
   $('#hint').hidden = role === 'reader';
 }
@@ -726,7 +745,7 @@ function focusLost() {
   return current === document.body || current.disabled || current.closest('[hidden]');
 }
 
-function render({markdown, html, ...snapshot}) {
+function render({markdown, html, ...snapshot}, reviewer) {
   const initial = !view;
   const renamed = snapshot.path !== view?.path;
   // A first write assigns the review its ID. Replacing an existing ID,
@@ -760,6 +779,7 @@ function render({markdown, html, ...snapshot}) {
   }
   const dismissed = switched && $('dialog[open]');
   if (switched) {
+    collaboration.clear();
     reader.clear();
     room.clear();
     follow = null;
@@ -798,6 +818,7 @@ function render({markdown, html, ...snapshot}) {
   $('#cards').replaceChildren(cards);
   drafts.update();
   reader.update(view, markdown);
+  collaboration.update(reviewer);
   // Invalidate a copied link or prompt if its target disappears. A concurrent
   // change to a still-visible target will be rejected by its original guard.
   if (pending) {
@@ -827,8 +848,9 @@ function render({markdown, html, ...snapshot}) {
   }
 }
 
-async function request(path, signal, data) {
+async function request(path, signal, data, reviewer) {
   const options = {signal, mode: 'same-origin', redirect: 'error', cache: 'no-store'};
+  if (reviewer) options.headers = {'Doct-Reviewer': reviewer};
   if (path === '/api/logout') options.keepalive = true;
   if (data) {
     options.method = 'POST';
@@ -857,7 +879,7 @@ function setConnection(status, detail = '') {
 
 // Serialize snapshots and coalesce invalidations during a fetch. Never
 // replay a POST: a lost response does not imply a failed write.
-let controller, updates, displayed, follow;
+let controller, updates, displayed, displayedReviewer, follow;
 async function refresh() {
   const current = updates;
   if (!current) return;
@@ -877,15 +899,17 @@ async function readUpdates(current) {
   while (current.pending && connected()) {
     current.pending = false;
     let snapshot;
+    const reviewer = collaboration.requestedHandle();
     try {
-      const response = await request('/api/document', signal);
+      const response = await request('/api/document', signal, undefined, reviewer);
       const text = await response.text();
       if (!connected()) break;
       // Both polling and stream resyncs can return the same snapshot.
       // Leave the margin, scroll positions and draft controls untouched.
-      if (text !== displayed) {
+      if (text !== displayed || reviewer !== displayedReviewer) {
         snapshot = JSON.parse(text);
         displayed = text;
+        displayedReviewer = reviewer;
       }
     } catch (error) {
       if (shared && !signal.aborted && error.status === 401) {
@@ -909,12 +933,13 @@ async function readUpdates(current) {
       // A cookie belongs to the browser, not the tab. Never transfer a
       // selection or draft to a replacement login, even for the same name.
       const actor = view?.actor || current.actor;
-      if (shared && ((view && view.instance !== snapshot.instance) ||
+      if (shared && (snapshot.actor.agent || (view && (view.instance !== snapshot.instance ||
+          view.actor.source_write !== snapshot.actor.source_write)) ||
           (actor && (actor.name !== snapshot.actor.name || actor.role !== snapshot.actor.role)))) {
         return sessionChanged();
       }
-      if (shared && !actor) showAccount(snapshot.actor);
-      render(snapshot);
+      if (shared && !view) showAccount(snapshot.actor);
+      render(snapshot, reviewer);
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && !current.pending) {
@@ -923,7 +948,7 @@ async function readUpdates(current) {
       if (follow.review === view.document_id && follow.hash === location.hash &&
           (!follow.posting || document.activeElement === $('#search')) && cardFor(follow.thread)) {
         selectTarget(follow.thread, follow.message);
-        focusThread('card');
+        focusThread('card', follow.suggestion);
       }
       follow = null;
     }
@@ -978,10 +1003,13 @@ async function save(action) {
       } else if (action.op !== 'delete') {
         const target = active();
         const preserve = target.thread?.id === result.thread.id && target.id;
-        follow = {review: result.document_id, thread: result.thread.id, hash, posting,
-          message: action.op === 'edit' ? action.id : preserve};
+        const suggestion = action.op === 'suggest' ? result.thread.suggestions.at(-1).id :
+          action.op === 'accept' || action.op === 'reject' ? action.id : null;
+        follow = {review: result.document_id, thread: result.thread.id, hash, posting, suggestion,
+          message: action.op === 'edit' ? action.id : suggestion ? null : preserve};
       }
     }
+    return true;
   } catch (error) {
     if (signal?.aborted) return;
     if (shared && error.status === 401) return signInRequired('Your session ended. Sign in again to continue.');
@@ -1019,6 +1047,7 @@ function disconnect() {
 }
 
 function clearReview() {
+  collaboration.clear();
   reader.clear();
   drafts.reset();
   room.clear();
@@ -1030,7 +1059,7 @@ function clearReview() {
   ranges.clear();
   allRanges.clear();
   CSS.highlights?.clear();
-  source = runs = view = displayed = draft = follow = linkedReview = null;
+  source = runs = view = displayed = displayedReviewer = draft = follow = linkedReview = null;
   saving = submitted = synced = message.readOnly = $('#cancel').disabled = false;
   composer.hidden = $('main').hidden = $('nav').hidden = $('#filename').hidden = true;
   $('#account').hidden = $('#permissions').hidden = true;

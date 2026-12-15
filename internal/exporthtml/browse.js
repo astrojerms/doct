@@ -2,7 +2,6 @@ const $ = selector => document.querySelector(selector);
 prepareDiagrams($('#document'));
 
 function jump(target, block = 'start') {
-  revealSource(target);
   target.focus({preventScroll: true});
   target.scrollIntoView({block, inline: 'nearest'});
 }
@@ -43,6 +42,7 @@ function browse() {
     current = card;
     current?.setAttribute('aria-current', 'true');
     for (const mark of marks) mark.classList.toggle('active', !!card && covers(card, mark));
+    if (card) openDiagramSources($('#document'), source => source.querySelector('mark.active'));
   }
 
   function applyFilter() {

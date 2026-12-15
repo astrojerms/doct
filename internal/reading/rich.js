@@ -45,12 +45,19 @@ function prepareDiagrams(article) {
 
 // Projecting marks must not open every disclosure. Only reveal the source
 // on navigation or recovery, before focusing or measuring the passage.
-function revealSource(target) {
-  const element = target instanceof Range ? target.startContainer.parentElement : target;
-  const source = element.closest('.document-diagram details');
-  if (source) source.open = true;
-  if (target instanceof Range && target.endContainer !== target.startContainer) {
-    revealSource(target.endContainer.parentElement);
+function openDiagramSources(root, covered) {
+  for (const source of root.querySelectorAll('.document-diagram details:not([open])')) {
+    if (covered(source)) source.open = true;
   }
-  return element.closest('.table-view, pre[tabindex]');
+}
+
+function revealSource(range) {
+  const start = range.startContainer.parentElement;
+  // Both endpoints are mapped text. A passage can be inside one disclosure
+  // or cross several, including whole diagrams between paragraphs.
+  const root = range.startContainer === range.endContainer ? start : range.commonAncestorContainer;
+  const source = root.closest('.document-diagram details');
+  if (source) source.open = true;
+  else if (root !== start) openDiagramSources(root, details => range.intersectsNode(details));
+  return start.closest('.table-view, pre[tabindex]');
 }

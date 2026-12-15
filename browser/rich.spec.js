@@ -197,6 +197,90 @@ for (const { change, granted, width, edited } of [
   });
 }
 
+test.describe('diagram discussion navigation', () => {
+  test.use({ fileName: 'plan.md' });
+
+  function discussions({ file, cli }) {
+    const diagram = edge => `\`\`\`mermaid\nflowchart LR\n${edge}\n\`\`\``;
+    const passage = ['Follow the request.', diagram('Client --> Proxy'), diagram('Proxy --> Server'),
+      'End of request.'].join('\n\n');
+    const text = [diagram('Probe --> Monitor'), passage, diagram('Cache --> Store')].join('\n\n');
+    writeFileSync(file, text);
+    const comment = (quote, body) => cli('comment', file, '--quote', quote, '--body', body).thread;
+    const whole = comment(passage, 'Both hops');
+    // Every piece of this shorter discussion is shared with the first one.
+    const short = comment(passage.slice(0, passage.indexOf('Proxy') + 'Proxy'.length), 'First hop');
+    const later = comment(text.slice(text.indexOf('Server'), text.indexOf('Store') + 'Store'.length), 'Storage path');
+    comment('Probe', 'Unrelated check');
+    return { whole, short, later };
+  }
+
+  async function sources(page, ...edges) {
+    await expect(page.locator('#document details[open] code')).toHaveText(edges.map(edge => `flowchart LR\n${edge}`));
+  }
+
+  async function collapse(page) {
+    for (const summary of (await page.locator('#document details[open] summary').all()).reverse()) {
+      await summary.press('Enter');
+    }
+  }
+
+  test('follow live links and overlapping highlights across diagrams', { tag: '@journey' }, async ({ page, session }) => {
+    const { whole, short, later } = discussions(session);
+    const url = await session.start();
+    await page.goto(`${url}/#thread-${whole.id}`);
+    const note = card(page, whole.id);
+    await expect(note).toHaveAttribute('aria-current', 'true');
+    await sources(page, 'Client --> Proxy', 'Proxy --> Server');
+
+    await collapse(page);
+    session.cli('reply', session.file, whole.id, '--body', 'A background reply');
+    await expect(note).toContainText('A background reply');
+    await sources(page);
+    await note.locator(`a[href="#thread-${whole.id}"]`).press('Enter');
+    await sources(page, 'Client --> Proxy', 'Proxy --> Server');
+
+    await collapse(page);
+    await page.locator('#document p span').first().click();
+    const chooser = page.getByRole('dialog', { name: 'Overlapping highlights' });
+    await chooser.getByRole('button', { name: /^#2\b/ }).click();
+    await expect(card(page, short.id)).toHaveAttribute('aria-current', 'true');
+    await sources(page, 'Client --> Proxy');
+    await collapse(page);
+    await card(page, later.id).locator(`a[href="#thread-${later.id}"]`).click();
+    await sources(page, 'Proxy --> Server', 'Cache --> Store');
+  });
+
+  test('follow overlapping passages and step between diagrams offline', { tag: '@journey' }, async ({ page, context, session }, info) => {
+    discussions(session);
+    const html = info.outputPath('review.html');
+    session.run('export', session.file, '--html', '--with-discussions', '-o', html);
+    await context.setOffline(true);
+    await page.goto(pathToFileURL(html).href);
+    const first = page.locator('#document p mark').first();
+    const short = page.locator('#threads .card').filter({ hasText: 'First hop' });
+    const show = button(short, 'Show passage');
+    await expect(show).toBeVisible();
+    await sources(page);
+    for (let i = 0; i < 2; i++) {
+      await show.press('Enter');
+      await expect(first).toBeFocused();
+      await sources(page, 'Client --> Proxy');
+      await collapse(page);
+    }
+    await button(page, 'Next thread').click();
+    await expect(page.locator('#threads .card[aria-current=true]')).toContainText('Storage path');
+    await sources(page, 'Proxy --> Server', 'Cache --> Store');
+    await collapse(page);
+    await first.press('Enter');
+    await sources(page, 'Client --> Proxy', 'Proxy --> Server');
+    await collapse(page);
+    await first.click();
+    await expect(short).toHaveAttribute('aria-current', 'true');
+    await sources(page, 'Client --> Proxy');
+  });
+});
+
 test.describe('illustrated Markdown', () => {
   test.use({ fileName: 'plan.md', assets: [assets, { scope: 'test' }] });
 

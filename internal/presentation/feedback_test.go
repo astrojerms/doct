@@ -28,6 +28,7 @@ func newFeedbackReview(t *testing.T, source string) *Lease {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	l, err := Create("", strings.NewReader(source), "Plan", "Presenter", true)
 	if err != nil {
 		t.Fatal(err)

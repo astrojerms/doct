@@ -12,6 +12,7 @@ import (
 )
 
 func TestPresentationLifecycleArguments(t *testing.T) {
+	home := presentationHome(t)
 	var list struct {
 		Sessions []presentation.Record `json:"sessions"`
 	}

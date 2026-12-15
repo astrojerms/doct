@@ -25,6 +25,7 @@ func lifecycleHome(t *testing.T) string {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	lifecycleOK(t, err)
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	return home
 }
 

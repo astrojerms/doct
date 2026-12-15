@@ -28,6 +28,7 @@ func publishedReview(t *testing.T) (*presentation.Lease, review.Receipt) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
 	l, err := presentation.Create("", strings.NewReader(presentationText), "Plan", "Presenter", true)
 	if err != nil {
 		t.Fatal(err)

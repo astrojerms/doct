@@ -40,11 +40,30 @@ func TestPresentationRejectsArgumentsBeforeInput(t *testing.T) {
 	}
 }
 
+func presentationHome(t *testing.T) string {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	// Let doct create a private config directory even under umask 0002.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	return home
+}
+
 func isolatePresentation(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("presentations require Linux or macOS")
 	}
+	presentationHome(t)
+	t.Setenv("DOCT_AUTHOR", "")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
 }
 
 func TestPresentationFailedPipeDoesNotPresentPrefix(t *testing.T) {

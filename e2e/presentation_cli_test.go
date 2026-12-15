@@ -28,6 +28,10 @@ import (
 func isolatePresentation(t *testing.T) string {
 	t.Helper()
 	dir := localProjectDir(t)
+	// t.TempDir's leaf can be group-writable under the invoking umask.
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
 	for _, key := range configEnv {
 		t.Setenv(key, dir)
 	}

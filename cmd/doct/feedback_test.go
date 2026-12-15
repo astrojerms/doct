@@ -16,6 +16,7 @@ import (
 )
 
 func TestFeedbackCommand(t *testing.T) {
+	presentationHome(t)
 	const quote = "worker\x1b[2J"
 	l, err := presentation.Create("", strings.NewReader(quote), "Title", "Presenter", true)
 	if err != nil {

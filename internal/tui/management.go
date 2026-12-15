@@ -380,7 +380,8 @@ func (m *model) saveAuthor(name string) {
 				id = t.ID
 			}
 			m.bindProfile()
-			m.find, m.edits, m.prior = findState{}, nil, nil
+			m.find.clearFilters()
+			m.edits, m.prior = nil, nil
 			m.refreshFind(id, false, false)
 			m.project()
 			m.wrapDiscussion()

@@ -361,7 +361,7 @@ const reader = createReader({
   }
 });
 const drafts = createDrafts({
-  shared, restoreSelection, refresh, canComment,
+  shared, restoreSelection, refresh, canComment, preserveMargin,
   getView: () => view, getDraft: () => draft, synced: () => synced,
   restore: (action, restored) => compose(action, false, restored),
   authorChanged() { if (draft) closeComposer(); }
@@ -711,6 +711,16 @@ function keepMarginTop(target, top) {
   if (shift) (compact.matches ? window : $('#threads')).scrollBy(0, shift);
 }
 
+// Saved rows can change independently of a snapshot. Compensate only for
+// their immediate displacement, never by revisiting or refocusing a target.
+function preserveMargin(change) {
+  const focused = document.activeElement;
+  if (!focused.closest('#cards, #drafts')) return change();
+  const top = visibleMarginTop(focused);
+  change();
+  if (document.activeElement === focused) keepMarginTop(focused, top);
+}
+
 function focusLost() {
   const current = document.activeElement;
   return current === document.body || current.disabled || current.closest('[hidden]');
@@ -955,13 +965,10 @@ async function save(action) {
     const result = await response.json();
     if (signal?.aborted) return;
     if (posting) {
-      // A reader may already be working farther down the margin. Restoring
-      // the other drafts above the cards must not bury that control.
-      const focused = document.activeElement;
-      const top = focused.closest('#cards') ? visibleMarginTop(focused) : undefined;
-      closeComposer();
-      drafts.finish();
-      keepMarginTop(focused, top);
+      preserveMargin(() => {
+        closeComposer();
+        drafts.finish();
+      });
     }
     if (originalSelection && originalSelection === selected) clearSelection();
     if (action.instance === view.instance && (!documentID || documentID === view.document_id) &&

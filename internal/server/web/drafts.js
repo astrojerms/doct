@@ -3,7 +3,7 @@ const encoder = new TextEncoder();
 
 // Keep independent editors (even two replies to the same thread) independent
 // in storage too. The key names a piece of work, not a target or an account.
-export function createDrafts({shared, restoreSelection, restore, getView, getDraft, canComment, synced, authorChanged, refresh}) {
+export function createDrafts({shared, restoreSelection, restore, getView, getDraft, canComment, synced, authorChanged, refresh, preserveMargin}) {
   const list = document.querySelector('#drafts');
   const note = document.querySelector('#draft-note');
   const author = document.querySelector('#author');
@@ -112,7 +112,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
       else active.record.id = id;
       save();
     }
-    update();
+    reconcile();
   }
 
   function input() {
@@ -208,7 +208,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     discard.className = 'danger';
     discard.onclick = () => {
       change(checkpoint(key, raw), null);
-      update();
+      reconcile();
       (list.querySelector('button, summary') || document.querySelector('#document')).focus();
     };
     item.append(discard);
@@ -221,8 +221,13 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     list.replaceChildren();
   }
 
+  // Background changes keep the reader in place. Starting, finishing and
+  // discarding work position their own destination after the list settles.
   function update() {
-    if (shared) return;
+    if (!shared) preserveMargin(reconcile);
+  }
+
+  function reconcile() {
     if (name !== author.value) {
       name = author.value;
       if (active) {
@@ -287,9 +292,10 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     begin, update,
     restored: () => !!active?.restored,
     finish() {
+      if (shared) return;
       if (active?.copy) change(active.copy, null);
       active = null;
-      update();
+      reconcile();
     },
     reset() {
       active = null;

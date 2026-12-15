@@ -15,8 +15,8 @@ import (
 
 type command struct {
 	agentops.Request
-	path, role          string
-	asJSON, clearAuthor bool
+	path, role, reviewID string
+	asJSON, clearAuthor  bool
 }
 
 func newCommand(op string) command {
@@ -111,7 +111,7 @@ func (c *command) parse(args []string) error {
 	}
 	switch c.Op {
 	case "mcp":
-		values["--role"] = &c.role
+		values["--role"], values["--review"] = &c.role, &c.reviewID
 	case "suggest":
 		values["--with"] = &c.Replacement
 	case "assign", "request":

@@ -179,6 +179,9 @@ func (s *server) dispatch(ctx context.Context, method string, params fields, mod
 					return nil, invalidParams("agent session unavailable; cannot discover tools")
 				}
 			}
+			if s.lease != nil && (s.throttle(ctx) != nil || s.lease.Store.Check(nil) != nil) {
+				return nil, invalidParams("presentation unavailable; cannot discover tools")
+			}
 			tools = s.tools
 		}
 	}

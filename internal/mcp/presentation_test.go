@@ -1,0 +1,330 @@
+//go:build darwin || linux
+
+package mcp
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/astrojerms/doct/internal/agentops"
+	docfile "github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/presentation"
+	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
+)
+
+const presentationText = "é word and word\r\n"
+
+func publishedReview(t *testing.T) (*presentation.Lease, review.Receipt) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", dir)
+	l, err := presentation.Create("", strings.NewReader(presentationText), "Plan", "Presenter", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt review.Receipt
+	err = l.Store.UpdateChecked(nil, func(doc docfile.Snapshot, f *review.File) (bool, error) {
+		req := review.Submission{
+			ReviewID: l.ReviewID, DocumentID: l.DocumentID, Instance: "live", Revision: doc.Revision(),
+			SubmissionID: "question-ABCDEFG", Author: "Jo", Note: "cover note",
+			Comments: []review.DraftComment{{Start: strings.LastIndex(presentationText, "word"), Quote: "word", Body: "Which word?"}},
+		}
+		var write bool
+		receipt, write, err = f.Submit(doc, req, func(int) (string, int) { return "preamble", 0 })
+		return write, err
+	})
+	if err != nil {
+		l.Close()
+		t.Fatal(err)
+	}
+	return l, receipt
+}
+
+func presentationConversation(t *testing.T, rec presentation.Record, role string, in io.Reader) []reply {
+	t.Helper()
+	var out bytes.Buffer
+	if err := RunPresentation(t.Context(), rec.Path, "bot", role, rec.ReviewID, in, &out); err != nil {
+		t.Fatal(err)
+	}
+	return decodeReplies(t, &out)
+}
+
+func TestPresentationMCPPollAndRoleCeilings(t *testing.T) {
+	l, batch := publishedReview(t)
+	defer l.Close()
+	page, err := l.Feedback(t.Context(), 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(page)
+	if err != nil || !bytes.Contains(want, []byte(batch.ThreadIDs[0])) {
+		t.Fatalf("missing submission: %s, %v", want, err)
+	}
+	const direct = `{"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"feedback","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	for _, role := range []string{"", "commenter", "editor"} {
+		lines := []string{direct, initialize, ready, list, invoke(3, "feedback", `{"after":1}`), invoke(4, "purge", `{}`), invoke(5, "finish", `{}`)}
+		if role == "" {
+			lines = append(lines, invoke(6, "reply", fmt.Sprintf(`{"id":%q,"body":"forbidden"}`, batch.ThreadIDs[0])))
+		}
+		if role != "editor" {
+			lines = append(lines, invoke(7, "accept", `{"id":"proposal"}`), invoke(8, "delete", `{}`))
+		}
+		r := presentationConversation(t, l.Record, role, workspaceInput(lines...))
+		if got := r[0].content(t, false); !bytes.Equal(got, want) {
+			t.Fatalf("%q direct poll: %s, want %s", role, got, want)
+		}
+		var catalog struct{ Tools []tool }
+		if err := json.Unmarshal(r[2].Result, &catalog); err != nil {
+			t.Fatal(err)
+		}
+		tools := make(map[string]schema)
+		for _, tool := range catalog.Tools {
+			tools[tool.Name] = tool.Input
+		}
+		poll := tools["feedback"]
+		after := poll.Properties["after"]
+		if poll.Type != "object" || poll.AdditionalProperties || len(poll.Properties) != 1 || len(poll.Required) != 0 || after["type"] != "integer" || after["minimum"] != float64(0) ||
+			(tools["reply"].Properties["guard"] != nil) != (role != "") || (tools["accept"].Type != "") != (role == "editor") || tools["purge"].Type != "" {
+			t.Fatalf("wrong presentation catalog for %q: %s", role, r[2].Result)
+		}
+		var idle presentation.Page
+		if err := json.Unmarshal(r[3].content(t, false), &idle); err != nil || idle.Cursor != 1 || idle.Finished || idle.Events == nil || len(idle.Events) != 0 {
+			t.Fatalf("expected empty poll: %+v, %v", idle, err)
+		}
+		for _, denied := range r[4:] {
+			denied.wantError(t, -32602)
+		}
+	}
+	// Starting a presentation server must not mutate the shared schemas.
+	v, err := session.LocalView(l.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guarded := fmt.Sprintf(`{"id":%q,"body":"forbidden","guard":%q,"revision":%q}`, batch.ThreadIDs[0], v.Threads[0].Controls[0].Guard, batch.Revision)
+	r := conversation(t, l.Path, "editor", initialize, ready, list, invoke(3, "feedback", `{}`), invoke(4, "reply", guarded))
+	if bytes.Contains(r[1].Result, []byte(`"feedback"`)) {
+		t.Fatal("ordinary file session advertised feedback")
+	}
+	r[2].wantError(t, -32602)
+	r[3].content(t, true)
+	root, a, _ := twoReviews(t)
+	r = workspaceConversation(t, root, "editor", a.DocumentID, workspaceInput(initialize, ready, list, invoke(3, "feedback", `{}`)))
+	if bytes.Contains(r[1].Result, []byte(`"feedback"`)) {
+		t.Fatal("workspace advertised feedback")
+	}
+	r[2].wantError(t, -32602)
+}
+
+func TestPresentationMCPRejectOverridesAndReplayVisibleOnly(t *testing.T) {
+	l, batch := publishedReview(t)
+	defer l.Close()
+	lines := []string{initialize, ready}
+	for _, arg := range []string{
+		`"after":null`, `"after":-1`, `"after":2`, `"after":0.5`, `"after":"0"`, `"after":true`, `"after":0,"after":1`,
+		`"after":18446744073709551616`, `"After":0`, `"wait":true`, `"finish":true`, `"path":"other"`, `"review_id":"other"`,
+		`"document_id":"other"`, `"author":"Jo"`, `"role":"editor"`, `"instance":"live"`, `"source_write":true`, `"unknown":0`,
+	} {
+		lines = append(lines, invoke(len(lines), "feedback", `{`+arg+`}`))
+	}
+	for _, extra := range []string{`"author":"Jo"`, `"document_id":"other"`, `"review_id":"other"`, `"path":"elsewhere"`} {
+		lines = append(lines, invoke(len(lines), "reply", fmt.Sprintf(`{"id":%q,"body":"forbidden",%s}`, batch.ThreadIDs[0], extra)))
+	}
+	withdraw := func() {
+		v, err := session.LocalView(l.Path)
+		if err != nil || len(v.Threads) != 1 || len(v.Threads[0].Messages) != 1 {
+			t.Fatalf("invalid calls mutated discussion: %+v, %v", v, err)
+		}
+		c := v.Threads[0].Controls[1]
+		if _, err := session.LocalApply(l.Path, session.Action{Op: "delete", ID: c.ID, Guard: c.Guard}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := presentationConversation(t, l.Record, "editor", io.MultiReader(workspaceInput(lines...), betweenCalls(withdraw), workspaceInput(invoke(90, "feedback", `{}`))))
+	for _, denied := range r[1 : len(r)-1] {
+		if bytes.Contains(denied.content(t, true), []byte("Which word?")) {
+			t.Fatal("disclosed feedback on an invalid request")
+		}
+	}
+	data := r[len(r)-1].content(t, false)
+	if !bytes.Contains(data, []byte(`"comments":[]`)) || !bytes.Contains(data, []byte(batch.SubmissionID)) || !bytes.Contains(data, []byte("cover note")) || bytes.Contains(data, []byte("Which word?")) || bytes.Contains(data, []byte(batch.ThreadIDs[0])) {
+		t.Fatalf("withdrawn opener leaked or batch lost: %s", data)
+	}
+}
+
+func TestPresentationMCPGuardedReply(t *testing.T) {
+	l, batch := publishedReview(t)
+	defer l.Close()
+	id := batch.ThreadIDs[0]
+	v, err := session.LocalView(l.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := v.Threads[0].Controls[0].Guard
+	replyTo := func(guard, revision string) string {
+		return invoke(4, "reply", fmt.Sprintf(`{"id":%q,"body":"answer","guard":%q,"revision":%q}`, id, guard, revision))
+	}
+	first := strings.Index(presentationText, "word")
+	moved, err := session.LocalApply(l.Path, session.Action{Op: "reattach", ID: id, Start: &first, Quote: "word"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := moved.Thread.Controls[0].Guard
+	current := replyTo(guard, batch.Revision)
+	missingRevision := invoke(2, "reply", fmt.Sprintf(`{"id":%q,"body":"answer","guard":%q}`, id, guard))
+	r := presentationConversation(t, l.Record, "commenter", workspaceInput(initialize, ready, missingRevision,
+		replyTo(initial, batch.Revision), replyTo(guard, "stale"), current, current, invoke(6, "feedback", `{"after":1}`)))
+	for _, failed := range []reply{r[1], r[2], r[3], r[5]} {
+		failed.content(t, true)
+	}
+	thread := toolThread(t, r[4])
+	if len(thread.Messages) != 2 || thread.Messages[1].Author != "bot" || thread.Messages[1].Body != "answer" || thread.Controls[2].Manage || thread.Anchor.Start != first {
+		t.Fatalf("wrong guarded reply: %+v", thread)
+	}
+	if !bytes.Contains(r[6].content(t, false), []byte(`"events":[]`)) {
+		t.Fatal("reply generated feedback")
+	}
+}
+
+func TestPresentationMCPRejectWrongLaunch(t *testing.T) {
+	l, _ := publishedReview(t)
+	defer l.Close()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias, copyPath := filepath.Join(dir, "alias.md"), filepath.Join(dir, "copy.md")
+	if err := os.Symlink(l.Path, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", ".doct.json"} {
+		data, err := os.ReadFile(l.Path + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(copyPath+suffix, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jump := filepath.Join(filepath.Dir(l.Path), "jump")
+	if err := os.Symlink(dir, jump); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, id, name, role string }{
+		{jump + "/../" + filepath.Base(l.Path), l.ReviewID, "bot", "reader"},
+		{copyPath, l.ReviewID, "bot", "reader"}, {alias, l.ReviewID, "bot", "editor"}, {"file://" + l.Path, l.ReviewID, "bot", "reader"},
+		{"https://example.invalid", l.ReviewID, "bot", "reader"}, {l.Path, "", "bot", "reader"}, {l.Path, l.DocumentID, "bot", "reader"},
+		{l.Path, l.ReviewID, "bad name", "reader"}, {l.Path, l.ReviewID, "bot", "proposer"},
+	} {
+		var out bytes.Buffer
+		if err := RunPresentation(t.Context(), tc.path, tc.name, tc.role, tc.id, workspaceInput(initialize), &out); err == nil || out.Len() != 0 {
+			t.Fatalf("accepted wrong presentation binding %+v: %s, %v", tc, &out, err)
+		}
+	}
+}
+
+func TestPresentationMCPDoesNotFollowPromotion(t *testing.T) {
+	l, _ := publishedReview(t)
+	old := l.Record
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved presentation.Record
+	promote := func() {
+		// A polling client must neither block a move nor silently follow it.
+		saved, err = presentation.Promote(old.ReviewID, filepath.Join(parent, "saved"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Leave a valid pair with the same document identity at the old path.
+		// Checking just that directory and the sidecar would not detect it.
+		for _, suffix := range []string{"", ".doct.json"} {
+			data, err := os.ReadFile(saved.Path + suffix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(old.Path+suffix, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	poll := invoke(2, "feedback", `{}`)
+	r := presentationConversation(t, old, "commenter", io.MultiReader(
+		workspaceInput(initialize, ready, poll), betweenCalls(promote),
+		workspaceInput(list, poll, invoke(3, "read", `{}`), invoke(4, "comment", `{"quote":"and","body":"wrong binding"}`))))
+	r[2].wantError(t, -32602)
+	for _, denied := range r[3:] {
+		denied.content(t, true)
+	}
+	reopened := presentationConversation(t, saved, "", workspaceInput(initialize, ready, poll))
+	if !bytes.Equal(r[1].content(t, false), reopened[1].content(t, false)) {
+		t.Fatal("promoted presentation lost the original submission")
+	}
+}
+
+func TestPresentationMCPRejectReplacementAfterDiscovery(t *testing.T) {
+	l, batch := publishedReview(t)
+	defer l.Close()
+	id := batch.ThreadIDs[0]
+	newWord := "replacement"
+	proposal, err := session.LocalApply(l.Path, session.Action{Op: "suggest", Author: "Jo", ID: id, Replacement: &newWord})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same bytes and same thread and proposal IDs: even an exact acceptance
+	// would succeed if dispatch fell back to the unbound path writer.
+	other := review.NewFile()
+	other.Threads = []review.Thread{proposal.Thread.Thread}
+	other.Threads[0].Messages[0].Body = "private replacement"
+	if err := other.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := json.Marshal(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar := l.Path + ".doct.json"
+	swap := func() {
+		if err := os.WriteFile(sidecar, replacement, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const discover = `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	r := presentationConversation(t, l.Record, "editor", io.MultiReader(
+		workspaceInput(initialize, ready, list, invoke(3, "read", `{}`)), betweenCalls(swap),
+		workspaceInput(list, discover, invoke(4, "feedback", `{}`), invoke(5, "read", `{}`), invoke(6, "outline", `{}`),
+			invoke(7, "thread", fmt.Sprintf(`{"id":%q}`, id)), invoke(8, "changes", `{}`), invoke(9, "search", `{"query":"private"}`),
+			invoke(10, "reply", fmt.Sprintf(`{"id":%q,"body":"forbidden"}`, id)), invoke(11, "comment", `{"quote":"and","body":"forbidden"}`),
+			invoke(12, "accept", fmt.Sprintf(`{"id":%q}`, proposal.Thread.Suggestions[0].ID)))))
+	var source agentops.Source
+	if err := json.Unmarshal(r[2].content(t, false), &source); err != nil || source.Markdown != presentationText || source.DocumentID != batch.DocumentID || source.Path != l.Path {
+		t.Fatalf("bad read before replacement: %+v, %v", source, err)
+	}
+	r[3].wantError(t, -32602)
+	r[4].wantError(t, -32602)
+	for _, denied := range r[5:] {
+		data := denied.content(t, true)
+		if bytes.Contains(data, []byte(other.DocumentID)) || bytes.Contains(data, []byte("private replacement")) || bytes.Contains(data, []byte(l.Path)) {
+			t.Fatalf("disclosed unavailable review: %s", data)
+		}
+	}
+	if after, err := os.ReadFile(sidecar); err != nil || !bytes.Equal(after, replacement) {
+		t.Fatalf("replacement sidecar mutated: %s, %v", after, err)
+	}
+	if after, err := os.ReadFile(l.Path); err != nil || string(after) != presentationText {
+		t.Fatalf("replacement source mutated: %q, %v", after, err)
+	}
+}

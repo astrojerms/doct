@@ -1,0 +1,108 @@
+package review
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/astrojerms/doct/internal/document"
+)
+
+const (
+	mergePresentationA = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	mergePresentationB = "ZYXWVUTSRQPONMLKJIHGFEDCBA"
+)
+
+func mergeSubmit(t *testing.T, f *File, presentation, operation, note string, comments ...DraftComment) {
+	t.Helper()
+	doc := document.Snapshot{Markdown: []byte("one worker")}
+	req := Submission{
+		ReviewID: presentation, DocumentID: f.DocumentID, Revision: doc.Revision(), Instance: "live",
+		SubmissionID: operation, Author: "Sam", Note: note, Comments: comments,
+		Finish: note == "" && len(comments) == 0,
+	}
+	if _, added, err := f.Submit(doc, req, func(int) (string, int) { return "preamble", 0 }); err != nil || !added {
+		t.Fatalf("submit %s: added %v, %v", operation, added, err)
+	}
+}
+
+func TestPresentationMergeStreams(t *testing.T) {
+	legacy := mergeExample(t)
+	first, peer := mergeSnapshot(t, legacy), mergeSnapshot(t, legacy)
+	mergeSubmit(t, &first, mergePresentationB, "operation-number-1", "shared note",
+		DraftComment{Start: 4, Quote: "worker", Body: "withdrawn opener"})
+	mergeQuestion(&peer, "question", 2)
+	base, _ := mergeBothWays(t, legacy, first, peer, false)
+	if base.Version != 4 || !reflect.DeepEqual(base.Deliveries, first.Deliveries) || base.Threads[0].Messages[1].Request == nil {
+		t.Fatal("lost delivery or older branch's request")
+	}
+
+	// Submission IDs are scoped to their own presentation. Neither an older
+	// copy nor a longer delivery stream should resurrect a withdrawn body.
+	left, right := mergeSnapshot(t, base), mergeSnapshot(t, base)
+	item := base.Deliveries[0].Items[0]
+	mergeAction(t, &left, "delete", item.MessageID, "")
+	mergeAction(t, &left, "purge", item.MessageID, "")
+	mergeSubmit(t, &left, mergePresentationA, "operation-number-1", "separate review",
+		DraftComment{Quote: "one", Body: "another question"})
+	mergeSubmit(t, &right, mergePresentationB, "operation-number-2", "second round",
+		DraftComment{Start: 4, Quote: "worker", Body: "another target"})
+	mergeSubmit(t, &right, mergePresentationB, "operation-number-3", "")
+	if err := right.Threads[1].Reply("Jo", "independent reply"); err != nil {
+		t.Fatal(err)
+	}
+	merged, data := mergeBothWays(t, base, left, right, false)
+	want := []Delivery{base.Deliveries[0], left.Deliveries[1], right.Deliveries[1], right.Deliveries[2]}
+	messages := merged.Threads[1].Messages
+	if !reflect.DeepEqual(merged.Deliveries, want) || len(messages) != 2 || !messages[0].Deleted || messages[1].Body != "independent reply" {
+		t.Fatal("merge lost a delivery, withdrawal or independent change")
+	}
+	requireAbsent(t, data, "withdrawn opener")
+
+	// Earlier merges can interleave the same streams differently, even
+	// around base records. Compare ancestry per presentation, not by index.
+	other := mergeSnapshot(t, merged)
+	d := other.Deliveries
+	d[0], d[1] = d[1], d[0]
+	mergeSubmit(t, &other, mergePresentationA, "operation-number-2", "")
+	got, _ := mergeBothWays(t, merged, other, merged, false)
+	if !reflect.DeepEqual(got.Deliveries, append(want, other.Deliveries[4])) {
+		t.Fatal("lost base order or duplicated a shared cursor")
+	}
+}
+
+func TestPresentationMergeConflicts(t *testing.T) {
+	base := mergeExample(t)
+	mergeSubmit(t, &base, mergePresentationA, "operation-number-1", "permanent note",
+		DraftComment{Quote: "one", Body: "first"}, DraftComment{Start: 4, Quote: "worker", Body: "second"})
+	mergeSubmit(t, &base, mergePresentationB, "operation-number-1", "another note")
+	for name, rewrite := range map[string]func(*File){
+		"note":      func(f *File) { f.Deliveries[0].Note = "replacement" },
+		"digest":    func(f *File) { f.Deliveries[0].Digest = digest([]byte("other")) },
+		"operation": func(f *File) { f.Deliveries[0].SubmissionID = "operation-rewritten" },
+		"section": func(f *File) {
+			f.Deliveries[0].Items[1].SectionID = "s0123456789abcdef01234567-1"
+		},
+		"dropped stream": func(f *File) { f.Deliveries = f.Deliveries[:1] },
+		"replaced stream": func(f *File) {
+			f.Deliveries = f.Deliveries[:1]
+			mergeSubmit(t, f, mergePresentationA, "operation-number-2", "independent addition")
+		},
+		"downgrade": func(f *File) { f.Version, f.Deliveries = 1, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			forged := mergeSnapshot(t, base)
+			rewrite(&forged)
+			mergeBothWays(t, base, forged, base, true)
+			mergeBothWays(t, base, forged, forged, true)
+		})
+	}
+	// Even a structurally valid record cannot appropriate preexisting threads.
+	before := mergeSnapshot(t, base)
+	before.Version, before.Deliveries = 1, nil
+	mergeBothWays(t, before, base, before, true)
+
+	left, right := mergeSnapshot(t, base), mergeSnapshot(t, base)
+	mergeSubmit(t, &left, mergePresentationA, "operation-number-2", "")
+	mergeSubmit(t, &right, mergePresentationA, "operation-number-3", "another round")
+	mergeBothWays(t, base, left, right, true)
+}

@@ -61,6 +61,10 @@ func TestMergeConflictPreservesInputs(t *testing.T) {
 		change       func(base, ours, theirs *File)
 	}{
 		{"document", "document", func(_, _, b *File) { b.DocumentID = "unrelated" }},
+		{"divergent submissions", "deliveries", func(_, a, b *File) {
+			mergeSubmit(t, a, mergePresentationA, "operation-number-1", "first intention")
+			mergeSubmit(t, b, mergePresentationA, "operation-number-1", "different intention")
+		}},
 		{"thread deleted", "deleted", func(_, a, _ *File) { a.Threads = []Thread{} }},
 		{"reply deleted on both sides", "deleted", func(_, a, b *File) {
 			a.Threads[0].Messages, b.Threads[0].Messages = []Message{}, []Message{}

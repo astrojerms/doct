@@ -77,6 +77,8 @@ func TestWorkspacePathsAndIDs(t *testing.T) {
 }
 
 func TestWorkspaceRejectsCollisionsEvenWhenExcluded(t *testing.T) {
+	acute := strings.Repeat("\u0301", 30)
+	left, right := "x"+acute+"\u0327", "x\u0327"+acute
 	for _, pair := range [][2]Document{
 		{{"a.md", "a"}, {"a.md", "b"}},
 		{{"a.md", "a"}, {"b.md", "a"}},
@@ -87,6 +89,9 @@ func TestWorkspaceRejectsCollisionsEvenWhenExcluded(t *testing.T) {
 		{{"a/b.md", "a"}, {"A/c.md", "b"}},
 		{{"ſerver.md", "a"}, {"Server.md", "b"}},
 		{{"Cafe\u0301.md", "a"}, {"CAFÉ.md", "b"}},
+		{{left + ".md", "a"}, {right + ".md", "b"}},
+		{{left + "/a.md", "a"}, {right + "/b.md", "b"}},
+		{{left + ".md", "a"}, {right + ".md/b.md", "b"}},
 	} {
 		data, err := json.Marshal(config{Version: 1, Storage: Adjacent, Documents: pair[:], Exclude: []string{pair[1].Path}})
 		if err != nil {
@@ -113,6 +118,48 @@ func TestWorkspaceExclusionsBeforeBinding(t *testing.T) {
 	want := []Document{{"docs/draftsmanship.md", "B"}, {"z/notes.md", "b"}}
 	if c.Storage != Adjacent || !slices.Equal(c.Documents, want) {
 		t.Fatalf("wrong workspace scope: %+v", c)
+	}
+}
+
+func TestWorkspaceLongCombiningSequences(t *testing.T) {
+	acute := strings.Repeat("\u0301", 30)
+	// Each U+0344 decomposes to two marks. Folding Greek capital iota
+	// to the lowest rune in its class produces combining U+0345.
+	double := strings.Repeat("\u0344", 15)
+	capitalIota := strings.Repeat("\u0399", 30)
+	for _, tc := range []struct {
+		name, included, excluded string
+		keep                     bool
+	}{
+		{"file", "x" + acute + "\u0327.md", "x\u0327" + acute + ".md", false},
+		{"directory", "x" + acute + "\u0327/a.md", "X\u0327" + acute, false},
+		{"decomposition", "x" + double + "\u0327.md", "x\u0327" + double + ".md", false},
+		{"fold", "x" + capitalIota + "\u0327.md", "x\u0327" + capitalIota + ".md", false},
+		{"literal joiner", "x" + acute + "\u034f\u0327.md", "x" + acute + "\u0327.md", true},
+		{"same class", "x" + acute + "\u0300.md", "x\u0300" + acute + ".md", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := Document{tc.included, "notes"}
+			data, err := json.Marshal(config{
+				Version: 1, Storage: Adjacent,
+				Documents: []Document{doc},
+				Exclude:   []string{tc.excluded},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := decode(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []Document
+			if tc.keep {
+				want = []Document{doc}
+			}
+			if !slices.Equal(got.Documents, want) {
+				t.Errorf("included %v, want %v", got.Documents, want)
+			}
+		})
 	}
 }
 

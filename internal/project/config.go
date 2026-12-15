@@ -42,10 +42,38 @@ func ValidID(id string) bool {
 	return len(id) <= 128 && review.ValidHandle(id)
 }
 
-// Compare canonical equivalents even on systems where the filesystem would
-// distinguish them. The spelling used for access and display is unchanged.
+// NFD and NFC give identical equality results. Keep the comparison key
+// decomposed, including after folding (which can introduce combining marks).
+// The spelling used for access and display is unchanged.
 func pathKey(name string) string {
-	return norm.NFC.String(pathcheck.Fold(norm.NFD.String(name)))
+	return pathNFD(pathcheck.Fold(pathNFD(name)))
+}
+
+func pathNFD(name string) string {
+	decomposed := norm.NFD.String(name)
+	if !strings.Contains(decomposed, norm.GraphemeJoiner) {
+		return decomposed
+	}
+
+	// Stream-safe normalization can insert a joiner after 30 non-starters.
+	// A literal joiner must survive, so decompose the original bounded path
+	// one rune at a time and order each entire run of marks by combining class.
+	runes := make([]rune, 0, len(name))
+	for _, r := range name {
+		for _, d := range norm.NFD.String(string(r)) {
+			runes = append(runes, d)
+		}
+	}
+	class := func(r rune) int { return int(norm.NFD.PropertiesString(string(r)).CCC()) }
+	for start := 0; start < len(runes); {
+		end := start
+		for end < len(runes) && class(runes[end]) != 0 {
+			end++
+		}
+		slices.SortStableFunc(runes[start:end], func(a, b rune) int { return class(a) - class(b) })
+		start = end + 1
+	}
+	return string(runes)
 }
 
 func validName(name string, seen pathcheck.Paths) bool {

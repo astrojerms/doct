@@ -195,6 +195,92 @@ func TestExportCurrentDiscussionOnly(t *testing.T) {
 	}
 }
 
+func TestExportReviewEvidence(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const path = "plan.md"
+	const quote = "<img src=x>"
+	doc := document.Snapshot{Markdown: []byte(quote + " and " + quote)}
+	if err := os.WriteFile(path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := len(quote + " and ")
+	a, err := anchor.Select(doc.Markdown, doc.Revision(), quote, &start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := review.NewFile()
+	th, err := file.Add(a, "Reviewer", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Version = 3
+	add := func(author, body string) *review.Message {
+		t.Helper()
+		if err := th.Reply(author, body); err != nil {
+			t.Fatal(err)
+		}
+		return &th.Messages[len(th.Messages)-1]
+	}
+	first := add("Reviewer", "Check the first copy")
+	first.Request = &review.ReviewRequest{To: "sam", Quote: quote, Revision: doc.Revision(), Start: 0}
+	second := add("Reviewer", "Check the second copy")
+	second.Request = &review.ReviewRequest{To: "sam", Quote: quote, Revision: doc.Revision(), Start: start}
+	answer := add("sam", "**Evidence** for the second")
+	answer.Response = &review.ReviewResponse{RequestID: second.ID, Outcome: "complete"}
+	answer.Agent = true
+	approval := add("sam", "Verified the first")
+	approval.Response = &review.ReviewResponse{RequestID: first.ID, Outcome: "approve"}
+	proposal, err := th.Suggest(a, "sam", "<script>replacement</script>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proposal.Agent = true
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".doct.json", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, include := range []bool{true, false} {
+		out := "plain.html"
+		if include {
+			out = "review.html"
+		}
+		if err := Export(path, out, include); err != nil {
+			t.Fatal(err)
+		}
+		page, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{first.ID, second.ID, approval.ID, file.DocumentID, doc.Revision(), "<img src=x>", "<script>replacement"} {
+			if bytes.Contains(page, []byte(forbidden)) {
+				t.Fatal("export leaked storage metadata or executable markup")
+			}
+		}
+		var discussion string
+		for n := range parse(t, page).Descendants() {
+			if n.Type == html.ElementNode && n.Data == "aside" {
+				discussion = text(n)
+			}
+		}
+		for _, value := range []string{
+			"Review request #1 for @sam · Stale", "Requested at byte 0", "Review request #2 for @sam",
+			"Check the first copy", "Check the second copy", "Completion for request #2",
+			"Evidence for the second", "Approval for request #1 · Stale", "Verified the first",
+			"Suggestion · pending", "<script>replacement</script>",
+		} {
+			if include && !strings.Contains(discussion, value) || !include && bytes.Contains(page, []byte(value)) {
+				t.Errorf("unexpected inclusion or omission of %q", value)
+			}
+		}
+		if include && (strings.Count(discussion, "Stale") != 2 || strings.Count(discussion, "Agent · sam") != 2) {
+			t.Errorf("wrong stale or agent attribution: %s", discussion)
+		}
+	}
+}
+
 func TestExportIsolation(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const path = "<image onerror=evil>.html"

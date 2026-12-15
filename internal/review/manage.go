@@ -17,16 +17,20 @@ var (
 )
 
 // Access comes from the trusted caller, never from an action or sidecar.
-// The zero value denotes direct file access. Open loopback cannot purge.
+// The zero value denotes direct file access. Open loopback cannot purge
+// or write source. An agent's grant is bound to an initialized review.
 type Access struct {
-	Role   string      `json:"-"`
-	Name   string      `json:"-"`
-	Key    []byte      `json:"-"`
-	Active func() bool `json:"-"`
+	Role        string      `json:"-"`
+	Name        string      `json:"-"`
+	Agent       bool        `json:"-"`
+	DocumentID  string      `json:"-"`
+	SourceWrite bool        `json:"-"`
+	Key         []byte      `json:"-"`
+	Active      func() bool `json:"-"`
 }
 
 func (a Access) moderates() bool {
-	return a.Role == "" || a.Role == "open" || a.Role == "editor"
+	return !a.Agent && (a.Role == "" || a.Role == "open" || a.Role == "editor")
 }
 
 func (a Access) editor() string {
@@ -59,7 +63,7 @@ func (p Projection) messageScope(t *Thread) string {
 // Key is already scoped to the authenticated server authority and credential.
 // Bind it to this particular account and immutable contribution, not the body.
 func ownership(scope string, m *Message, a Access) string {
-	if len(a.Key) == 0 || a.Role != "commenter" && a.Role != "editor" || a.Name != m.Author {
+	if a.Agent || m.Agent || m.typed() || len(a.Key) == 0 || a.Role != "commenter" && a.Role != "editor" || a.Name != m.Author {
 		return ""
 	}
 	mac := hmac.New(sha256.New, a.Key)
@@ -73,6 +77,17 @@ func (f *File) Stamp(t *Thread, a Access) {
 		return
 	}
 	m := &t.Messages[len(t.Messages)-1]
+	if m.typed() {
+		return
+	}
+	if a.Agent {
+		m.Agent = true
+		f.Version = 3
+		return
+	}
+	if len(a.Key) == 0 {
+		return
+	}
 	if proof := ownership(f.Project(a).messageScope(t), m, a); proof != "" {
 		f.ensureHistory(m.ID).Owner = proof
 	}
@@ -89,6 +104,11 @@ type Control struct {
 	Undo   string `json:"undo,omitempty"`
 	Manage bool   `json:"manage,omitempty"`
 	Purge  bool   `json:"purge,omitempty"`
+}
+
+// ThreadGuard covers the full inspected discussion, including its proposals.
+func (p Projection) ThreadGuard(t *Thread) string {
+	return p.threadGuard(t, p.file.history(t.ID))
 }
 
 func (p Projection) threadGuard(t *Thread, h history) string {
@@ -137,8 +157,8 @@ func (p Projection) Controls(t *Thread) []Control {
 	for i := range t.Messages {
 		m := &t.Messages[i]
 		h := p.file.history(m.ID)
-		allowed := a.moderates() || owns(scope, m, h, a)
-		c := Control{ID: m.ID, Guard: messageGuard(scope, last.ID, m, h), Manage: allowed && !m.Deleted, Purge: a.Role == "" && h.hasPrior()}
+		allowed := !m.typed() && (a.moderates() || owns(scope, m, h, a))
+		c := Control{ID: m.ID, Guard: messageGuard(scope, last.ID, m, h), Manage: allowed && !m.Deleted, Purge: allowed && a.Role == "" && h.hasPrior()}
 		if s := h.last(); s.Prior != nil && allowed && (a.moderates() || s.Own) {
 			c.Undo = s.ID
 		}
@@ -194,7 +214,7 @@ func (f *File) Reattach(t *Thread, a anchor.Anchor) error {
 // Manage applies one guarded transition on the latest review under Update.
 // A hidden result never returns the private saved thread to its caller.
 func (f *File) Manage(op, id, guard, undo, body string, a Access) (*Thread, error) {
-	if !a.moderates() && a.Role != "commenter" || op == "purge" && a.Role != "" {
+	if a.Agent || !a.moderates() && a.Role != "commenter" || op == "purge" && a.Role != "" {
 		return nil, ErrDenied
 	}
 	if !validText(id) || guard == "" || (op == "undo") != (undo != "") || op != "edit" && body != "" {
@@ -206,7 +226,7 @@ func (f *File) Manage(op, id, guard, undo, body string, a Access) (*Thread, erro
 			if !a.moderates() {
 				return nil, ErrDenied
 			}
-			if guard != f.Project(a).threadGuard(t, f.history(id)) {
+			if guard != f.Project(a).ThreadGuard(t) {
 				return nil, ErrStale
 			}
 			if err := f.manageThread(t, op, undo); err != nil {
@@ -221,6 +241,9 @@ func (f *File) Manage(op, id, guard, undo, body string, a Access) (*Thread, erro
 			m := &t.Messages[j]
 			if m.ID != id {
 				continue
+			}
+			if m.typed() {
+				return nil, ErrDenied
 			}
 			h := f.history(id)
 			scope := f.Project(a).messageScope(t)

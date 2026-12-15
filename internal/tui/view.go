@@ -97,13 +97,17 @@ func (m *model) wrapDiscussion() {
 	t := m.current()
 	m.discussion = nil
 	add := func(s string) { m.discussion = wrap(m.discussion, s, m.threadWidth) }
-	focusMatch := m.draft == nil && m.find.message != "" && m.threadTop == m.find.messageTop
+	focusMatch := m.draft == nil && m.find.message.id != "" && m.threadTop == m.find.messageTop
 	if t == nil && len(m.view.Threads) > 0 {
 		add("No matches · [ ] choose · C clear")
 	} else if t == nil {
 		add("No threads yet")
 		if !m.readOnly() {
-			add("Select with v, then c or H.")
+			if m.allowed("highlight") {
+				add("Select with v, then c or H.")
+			} else {
+				add("Select with v, then c.")
+			}
 		}
 	} else {
 		add(t.Status + " · " + t.Location.State)
@@ -117,6 +121,9 @@ func (m *model) wrapDiscussion() {
 		if t.Assignee != "" {
 			add("Assigned to " + Safe(t.Assignee))
 		}
+		if len(t.Suggestions) != 0 {
+			add(fmt.Sprintf("p Proposals: %d", len(t.Suggestions)))
+		}
 		add("“" + t.Anchor.Quote + "”")
 		if t.OriginalQuote != t.Anchor.Quote {
 			add("Original: “" + t.OriginalQuote + "”")
@@ -126,10 +133,15 @@ func (m *model) wrapDiscussion() {
 			if d := m.draft; d != nil && d.Op == "edit" && msg.ID == d.ID {
 				m.threadTop = len(m.discussion)
 			}
-			if msg.ID == m.find.message {
+			if msg.ID == m.find.message.id {
 				m.find.messageTop = len(m.discussion)
 			}
-			m.discussion = formatMessage(m.discussion, msg.Author+": ", msg, m.threadWidth)
+			if r := msg.Request; r != nil {
+				add(fmt.Sprintf("Request to %s · %s", r.To, m.targetState(t, r.Revision, r.Start, r.Quote)))
+			} else if r := msg.Response; r != nil {
+				add(r.Outcome + " · request " + r.RequestID)
+			}
+			m.discussion = formatMessage(m.discussion, contributor(msg.Author, msg.Agent)+": ", msg, m.threadWidth)
 			if msg.EditedAt != nil {
 				add(editMarker(msg))
 			}
@@ -162,7 +174,7 @@ func (m *model) banner() string {
 		label = "Memory only · " + label
 	}
 	if actor := m.view.Actor; actor != nil {
-		label += " · as " + Safe(actor.Name) + " (" + Safe(actor.Role) + ") · " + Safe(m.view.Path)
+		label += " · as " + contributor(actor.Name, actor.Agent) + " (" + Safe(actor.Role) + ") · " + Safe(m.view.Path)
 	} else if !m.remote || m.view.Revision != "" {
 		label += " · " + Safe(m.view.Path) + " · as " + Safe(m.author)
 	}
@@ -170,6 +182,9 @@ func (m *model) banner() string {
 }
 
 func (m *model) footer() (string, string) {
+	if m.console != nil && m.console.stopped {
+		return "Esc to resume · Text entry blocked · Ctrl+C quit", Safe(m.notice)
+	}
 	if m.picker != nil {
 		if m.picker.checking {
 			if m.refreshErr != nil {
@@ -202,7 +217,10 @@ func (m *model) footer() (string, string) {
 		}
 	}
 	if m.mark != nil {
-		hint = "Selection · c comment · H highlight · Esc cancel"
+		hint = "Selection · c comment · Esc cancel"
+		if m.allowed("highlight") {
+			hint = "Selection · c comment · H highlight · Esc cancel"
+		}
 	}
 	if m.mark == nil && m.draft == nil {
 		hint = ": commands · / search · " + hint
@@ -230,6 +248,25 @@ func (m *model) footer() (string, string) {
 		switch d.Op {
 		case "reply":
 			label = "Reply: "
+		case "assign":
+			label = "Assign: "
+		case "request":
+			label = "Request to: "
+			if d.Assignee != "" {
+				label = "Question: "
+				if m.notice == "" {
+					status = "Enter send · Esc cancel · to " + d.Assignee
+				}
+			}
+		case "complete":
+			label = "Complete: "
+		case "approve":
+			label = "Approve: "
+		case "suggest":
+			label = "Replacement: "
+			if m.notice == "" {
+				status = "Enter suggest · empty for deletion · Esc cancel"
+			}
 		case "author":
 			label = "Author: "
 			if m.notice == "" {
@@ -257,6 +294,9 @@ func (m *model) footer() (string, string) {
 			label = "Text: "
 		} else if d.confirming {
 			status = "y send · Esc back"
+			if d.Op == "suggest" {
+				status = "y propose deletion · Esc back"
+			}
 		} else if d.unconfirmed {
 			status = "Unconfirmed · Esc keep · " + m.notice
 			if d.stale {
@@ -267,6 +307,9 @@ func (m *model) footer() (string, string) {
 			if d.Op == "edit" {
 				status = "Draft stale · Esc to keep changes · R to read"
 			}
+		}
+		if d.Collaboration() && m.width < len(label)+5 {
+			label = label[:1] + ": "
 		}
 		hint = label + suffix(Safe(body), m.width-len(label)-1) + "▏"
 	}
@@ -309,12 +352,17 @@ func (m *model) helpLines() []string {
 	add("t                   toggle raw and rendered Markdown")
 	if !m.readOnly() {
 		add("v then move         select through the cursor (either direction)")
-		add("c / H               comment / highlight selection")
+		if m.allowed("highlight") {
+			add("c / H               comment / highlight selection")
+		} else {
+			add("c                   comment on selection")
+		}
 	}
 	add("[ ]                 previous / next thread and passage")
 	add("Tab                 switch panes; j/k or g/G scroll the discussion")
 	add("m                   messages: n/p next/previous · L copy link")
 	m.findHelp(add)
+	m.collaborationHelp(add)
 	if m.view.Actor == nil {
 		add("A                   save display author · empty Enter clears")
 	}
@@ -331,7 +379,9 @@ func (m *model) helpLines() []string {
 		} else {
 			add("r                   reply to an open thread")
 		}
-		add("In messages         E edit · d delete · u undo where permitted")
+		if m.allowed("edit") {
+			add("In messages         E edit · d delete · u undo where permitted")
+		}
 		add("Ctrl+U              clear draft · Esc keeps stale edits in memory")
 		add("R                   read kept drafts · j/k scroll · n/p switch drafts")
 		add("Enter / Backspace   send / delete last character")
@@ -384,7 +434,11 @@ func (m *model) screen() string {
 		lines = append(lines, m.pickerView()...)
 	} else if p := m.panel; p != nil && !p.stale {
 		lines = append(lines, title+line(p.title, m.width)+reset)
-		lines = append(lines, p.lines[p.top:min(len(p.lines), p.top+max(0, m.height-4))]...)
+		end := min(len(p.lines), p.top+max(0, m.height-4))
+		lines = append(lines, p.lines[p.top:end]...)
+		if p.activity == "Proposal" {
+			lines[0] = m.markProposal(lines[0], end)
+		}
 	} else if m.savedOp != "" {
 		lines = append(lines, line("Refreshing…", m.width))
 	} else if m.help {

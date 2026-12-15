@@ -26,13 +26,7 @@ type TrashResult struct {
 }
 
 func inspect(ctx context.Context, path string, q Request) (any, error) {
-	var v session.View
-	var err error
-	if session.Remote(path) {
-		v, err = session.Read(ctx, path)
-	} else {
-		v, err = session.LocalViewAs(path, q.Access)
-	}
+	v, err := q.view(ctx, path, session.ThreadFilter{})
 	if err != nil {
 		return nil, err
 	}

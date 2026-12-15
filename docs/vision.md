@@ -18,4 +18,6 @@ The initial goal is asynchronous review with live discussion updates, not simult
 
 **Available today:** [review from the keyboard](../README.md#terminal-review) or [use the CLI](../README.md#try-a-review) offline. Both can also join a [live browser review](../README.md#live-browser-review). [Correct or withdraw a message](../README.md#manage-a-discussion) without losing replies, or remove a highlight and keep discussing the passage. Use the browser or CLI to reattach a thread after edits. Use the [local CLI or MCP tools](agent-review.md) to assign work, read a section, propose changes and decide on exact edits.
 
+[Request evidence](agent-review.md#try-a-handoff) from a person or an agent on the exact passage you reviewed. A reply, an approval and a decision to change the source are separate actions. Review the proposed edit in the browser or terminal. A [remote agent](sharing.md#give-an-agent-access) can suggest wording without receiving permission to apply it.
+
 [Share a copy](sharing.md) with or without the discussion, merge sidecars in Git or invite reviewers to a protected live session. The browser can also annotate existing HTML without inserting markers in the file. See the [architecture](architecture.md) for how the clients share a review.

@@ -1,4 +1,4 @@
-// Package mcp exposes one local review to a client over MCP stdio.
+// Package mcp exposes one local file or protected HTTPS review over MCP stdio.
 package mcp
 
 import (
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
 )
 
 const maxLine = 8 << 20
@@ -23,6 +24,9 @@ type server struct {
 	path      string
 	access    review.Access
 	directory os.FileInfo
+	token     string
+	instance  string
+	grant     string
 	tools     []tool
 	legacy    phase
 	nextCall  time.Time
@@ -38,13 +42,32 @@ func Run(ctx context.Context, path, identity, role string, in io.Reader, out io.
 		// An empty review.Access role would grant trusted path controls.
 		role = "reader"
 	}
-	tools, err := toolsFor(role)
-	if err != nil {
-		return err
-	}
-	s := server{access: review.Access{Name: identity, Role: role}, tools: tools}
-	if err := s.bind(path); err != nil {
-		return err
+	s := server{access: review.Access{Name: identity, Role: role}}
+	if session.Remote(path) {
+		scheme, _, _ := strings.Cut(path, "://")
+		if !strings.EqualFold(scheme, "https") {
+			return errors.New("remote mcp requires HTTPS")
+		}
+		if !session.ValidAgentRole(role) {
+			return errors.New("remote mcp requires role reader, commenter or proposer")
+		}
+		s.path, s.access.Agent = path, true
+		s.token = os.Getenv("DOCT_TOKEN")
+		if s.token == "" {
+			return errors.New("remote mcp requires DOCT_ORIGIN and DOCT_TOKEN for an HTTPS agent")
+		}
+		if _, err := s.refresh(ctx); err != nil {
+			return err
+		}
+	} else {
+		tools, err := toolsFor(role)
+		if err != nil {
+			return err
+		}
+		s.tools, s.access.SourceWrite = tools, role == "editor"
+		if err := s.bind(path); err != nil {
+			return err
+		}
 	}
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(nil, maxLine+1)
@@ -63,6 +86,43 @@ func Run(ctx context.Context, path, identity, role string, in io.Reader, out io.
 		return err
 	}
 	return ctx.Err()
+}
+
+// Check every discovery and invocation against the live grant. Bind on the
+// first successful read; never retain review contents or switch instances.
+func (s *server) refresh(ctx context.Context) (*session.View, error) {
+	if err := s.throttle(ctx); err != nil {
+		return nil, err
+	}
+	if os.Getenv("DOCT_TOKEN") != s.token {
+		return nil, session.ErrAccess
+	}
+	v, err := session.Read(ctx, s.path)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.bindAgent(&v); err != nil {
+		return nil, err
+	}
+	return &v, nil
+}
+
+// The session client has authenticated the snapshot. It may still be a valid
+// human login, another agent or another review at the same trusted origin.
+func (s *server) bindAgent(v *session.View) error {
+	if v.Actor == nil || !v.Actor.Agent || v.Actor.Name != s.access.Name || v.Instance == "" || v.DocumentID == "" {
+		return errors.New("remote mcp requires a matching --as agent on an initialized review")
+	}
+	if s.instance == "" {
+		s.instance, s.access.DocumentID = v.Instance, v.DocumentID
+	} else if s.instance != v.Instance || s.access.DocumentID != v.DocumentID {
+		return session.ErrAccess
+	}
+	if s.grant != v.Actor.Role {
+		s.grant = v.Actor.Role
+		s.tools = agentTools(s.access, s.grant)
+	}
+	return nil
 }
 
 func (s *server) bind(path string) error {
@@ -126,7 +186,7 @@ func (s *server) checkFile() error {
 }
 
 // Cap invocation rate without dropping bursts or retrying mutations.
-func (s *server) beforeCall(ctx context.Context) error {
+func (s *server) throttle(ctx context.Context) error {
 	if delay := time.Until(s.nextCall); delay > 0 {
 		select {
 		case <-ctx.Done():
@@ -135,5 +195,5 @@ func (s *server) beforeCall(ctx context.Context) error {
 		}
 	}
 	s.nextCall = time.Now().Add(time.Second / 100)
-	return s.checkFile()
+	return nil
 }

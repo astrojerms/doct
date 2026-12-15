@@ -13,11 +13,11 @@ import (
 type choice struct{ key, label string }
 
 type findDialog struct {
-	mode, label, text, status string
-	index                     int
-	stale                     bool
-	commands                  []choice
-	outline                   []insight.Section
+	mode, label, text, status, guard string
+	index                            int
+	stale                            bool
+	commands                         []choice
+	outline                          []insight.Section
 }
 
 func (m *model) findHelp(add func(string)) {
@@ -51,7 +51,9 @@ func (m *model) openCommands() {
 	if m.mark != nil {
 		if !m.readOnly() {
 			add("c", "Comment on selection")
-			add("H", "Highlight selection")
+			if m.allowed("highlight") {
+				add("H", "Highlight selection")
+			}
 		}
 		add("esc", "Cancel selection")
 	} else {
@@ -60,8 +62,10 @@ func (m *model) openCommands() {
 		add("N", "Previous match")
 		add("o", "Heading outline")
 		add("z", "Next unread")
+		add("i", "Inbox and mentions")
+		add("I", "Notifications")
+		add("S", "Review summary")
 		add("f", "Filter by author")
-		add("a", "Filter by assignee")
 		add("s", "Cycle status: "+orAny(m.findStatus()))
 		add("w", "Toggle unread filter")
 		add("C", "Clear search and filters")
@@ -69,7 +73,24 @@ func (m *model) openCommands() {
 		add("[", "Previous thread")
 		add("tab", "Switch panes")
 		if t := m.current(); t != nil {
-			d.status = t.Status
+			d.status, d.guard = t.Status, threadGuard(t)
+			if len(t.Suggestions) != 0 {
+				add("p", "Proposals and diffs")
+			}
+			if m.allowed("assign") {
+				add("=", "Assign thread")
+				if t.Assignee != "" {
+					add("-", "Unassign thread")
+				}
+			}
+			if t.Status == "open" && t.Location.State == "attached" {
+				if m.allowed("request") {
+					add("Q", "Request review")
+				}
+				if m.allowed("suggest") {
+					add("+", "Suggest replacement or deletion")
+				}
+			}
 			if len(t.Messages) != 0 {
 				add("m", "Messages")
 			}
@@ -94,6 +115,7 @@ func (m *model) openCommands() {
 				}
 			}
 		}
+		add("a", "Filter by assignee")
 		if !m.readOnly() {
 			add("v", "Select passage")
 			add("B", "Recover draft")

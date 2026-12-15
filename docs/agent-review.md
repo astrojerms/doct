@@ -1,6 +1,10 @@
 # Review Markdown with an agent
 
-Work on **one local file**. Assignment, suggestions, section reads, change tracking and MCP require a path. You can keep a [browser review](../README.md#live-browser-review) open on the same file. A browser or HTTP API client can [correct a message](../README.md#manage-a-discussion) but cannot apply a source edit. A suggestion remains a proposal until someone explicitly accepts it.
+Work on **one document**, offline or over a live session. Ask for evidence on a passage, see who answered and inspect the exact change before deciding. A reply, a completed review, an approval and an accepted suggestion mean different things. **Only accepting a suggestion edits the source.**
+
+- [Try both sides locally](#try-a-handoff) without a server or a model provider. Upgrade clients before writing [version 3 reviews](../README.md#storage-and-safety).
+- [Invite a remote agent](sharing.md#give-an-agent-access) with a separate credential for an initialized review. It can [connect via CLI or MCP](#connect-a-remote-agent) without receiving an editor token or a repository copy.
+- [Review the proposal in the browser](../README.md#live-browser-review) or [terminal](../README.md#terminal-review). Open HTTP can't accept edits. A human HTTPS editor needs separate, explicit [source-write permission](sharing.md#set-up-access).
 
 ## Try a handoff
 
@@ -18,30 +22,39 @@ id=$(doct comment plan.md --quote 'one database per worker' \
   --body '@sam, can you clarify ownership?' --author Jo \
   --revision "$rev" --json | jq -er .thread.id)
 doct assign plan.md "$id" --to sam --revision "$rev"
+request=$(doct request plan.md "$id" --to sam --author Jo --revision "$rev" \
+  --body 'What prevents competing writes?' --json | jq -er '.thread.messages[-1].id')
 doct inbox plan.md --as sam --json
+doct notifications plan.md --as sam --json
 ```
 
-Sam sees one thread, not two. Find the relevant section and propose an edit against the revision you read:
+Sam sees one inbox thread, with separate reasons for attention in notifications. These local commands model the agent's work; doct doesn't launch an agent. Read the passage, give evidence and propose new wording:
 
 ```bash
 section=$(doct outline plan.md --json | jq -er '.sections[] | select(.heading == "Storage") | .id')
 doct section plan.md "$section"
+doct complete plan.md "$request" --author sam --revision "$rev" \
+  --body 'Storage assigns a separate database to each worker; no other worker writes to it.'
 proposal=$(doct suggest plan.md "$id" --with 'a separate database owned by each worker' \
   --author sam --revision "$rev" --json | jq -er .suggestion.id)
 doct thread plan.md "$id"
 ```
 
-Inspect the diff and the exact proposal **before** deciding:
+As Jo, check the answer and the pending proposal. Completing the review didn't accept the edit. Inspect the diff, replacement and target **before** deciding:
 
 ```bash
-doct thread plan.md "$id" --json | jq --arg sid "$proposal" \
-  '{proposal: (.thread.suggestions[] | select(.id == $sid)), diff: .diffs[$sid]}'
+doct notifications plan.md --as Jo --json
+doct summary plan.md --json
+view=$(doct thread plan.md "$id" --json)
+jq --arg sid "$proposal" \
+  '{proposal: (.thread.suggestions[] | select(.id == $sid)), diff: .diffs[$sid]}' <<<"$view"
+guard=$(jq -er '.thread.controls[0].guard' <<<"$view")
 ```
 
 To accept this sample edit, run:
 
 ```bash
-doct accept plan.md "$proposal" --revision "$rev"
+doct accept plan.md "$proposal" --revision "$rev" --guard "$guard"
 doct read plan.md
 doct thread plan.md "$id"
 ```
@@ -51,15 +64,22 @@ The sentence now reads “Use a separate database owned by each worker.” The o
 ## Commands and JSON
 
 ```text
-doct assign PATH THREAD_ID --to NAME
-doct unassign PATH THREAD_ID
-doct inbox PATH --as NAME
-doct suggest PATH THREAD_ID --with TEXT [--author NAME]
-doct accept PATH SUGGESTION_ID
-doct reject PATH SUGGESTION_ID
+doct assign TARGET THREAD_ID --to NAME
+doct unassign TARGET THREAD_ID
+doct inbox TARGET --as NAME
+doct request TARGET THREAD_ID --to NAME --body QUESTION [--author NAME]
+doct complete TARGET REQUEST_ID --body EVIDENCE --revision REV [--author NAME]
+doct approve TARGET REQUEST_ID --body EVIDENCE --revision REV [--author NAME]
+doct summary TARGET
+doct notifications TARGET --as NAME
+doct suggest TARGET THREAD_ID --with TEXT [--author NAME]
+doct accept TARGET SUGGESTION_ID
+doct reject TARGET SUGGESTION_ID
 ```
 
-Each takes `--json`. All writes accept `--revision REV` to require the current Markdown revision. That guard cannot detect another message or assignment. An ordinary CLI author is a display label, defaulting to `DOCT_AUTHOR`, then the saved `doct author` preference, then `local`.
+`TARGET` is a local file or trusted session base URL. Each command takes `--json`. All writes here accept `--revision REV` and `--guard TOKEN`. The revision checks source bytes, not new messages or assignments. Use the **whole-thread guard** from the same view as the target (`.thread.controls[0].guard`), not a message guard. A stale guard means inspect again, not silently substitute a new one. `complete` and `approve` require the reviewed revision. **Remote acceptance requires both values.**
+
+On a path or open session the author is a display label, defaulting to `DOCT_AUTHOR`, then the saved `doct author` preference, then `local`. Protected contributions use the authenticated name. HTTPS agents and all MCP clients can query inbox and notifications only as themselves. For people using the CLI, `--as` is a read filter, not a way to change authorship.
 
 ### Assignment and mentions
 
@@ -74,11 +94,41 @@ Punctuation between handles separates them: `@alice/@bob` mentions both. For amb
 
 `assign` and `unassign` return `path`, `revision`, `document_id` and `thread` in JSON, plus `diffs` if there are suggestions. `inbox` returns `path`, `revision`, `document_id` and a `threads` array. See [thread fields](../README.md#json-for-scripts).
 
+### Requests and responses
+
+Use `request` on an **open, attached** thread. Its `--to` handle needn't be the assignee. To address a protected reviewer, use their exact account name; choose handle-compatible names for people who need to receive requests. Mentioning someone, assigning them or writing “approved” in a reply doesn't create or answer a request. Resolving the thread doesn't answer it either. Reopen it to respond.
+
+`request`, `complete` and `approve` return the same JSON shape as `reply`. In `thread.messages`:
+
+- A question uses the message's `id` as its **request ID**, `body` as the question and `request` with `to`, `revision`, UTF-8 byte `start` and `quote` for the exact reviewed passage.
+- Its one answer uses `body` for evidence and `response` with `request_id` and `outcome`: `complete` records work done; `approve` explicitly endorses the reviewed revision. Only the requested handle can answer. Neither changes source, assignment, resolution or proposal status.
+- `agent: true` identifies a remote agent's contribution, including ordinary messages and suggestions. A display name alone doesn't prove identity.
+
+Use the **request message ID**, not the thread or suggestion ID, and the revision actually reviewed. A new revision, even with the same quote, or reattaching to a different occurrence requires a fresh request. Questions and answers can't be individually edited or withdrawn. Whole-thread deletion, undo and local purge still apply.
+
+If the connection drops, inspect the thread first. Don't just read the last message; later replies may have arrived. For example:
+
+```bash
+doct thread plan.md "$id" --json | jq --arg request "$request" \
+  '.thread.messages[] | select(.response.request_id == $request)'
+```
+
+With current preconditions an identical retry by the same responder returns the existing answer. A different outcome, body or actor kind cannot replace it. A stale guard can still fail. Ordinary replies and proposals do **not** have this retry guarantee.
+
+### Summary and notifications
+
+Both JSON results include `path`, `revision` and `document_id`. The remaining array groups results by `thread_id`, omitting empty groups. No results means `[]`. Neither query marks anything read.
+
+- `summary` groups contain `outstanding`, `completions`, `approvals`, `stale` and `pending` arrays. The first four identify `request_id`, reviewed `revision`, recipient `to` and requesting `author`, plus `response_id`, `responder`, `outcome` and `agent` when applicable. Unanswered current requests remain outstanding on resolved threads. Stale questions and answers appear only under `stale`, not as current approvals or completions. Pending suggestions include `suggestion_id`, reviewed `revision`, `author` and thread `guard`; check for `agent` and `stale`. Inspect the full diff before deciding.
+- `notifications` groups contain `items` with a `reason`: `assignment`, `mention`, `request` addressed to you, `response` to your request or someone else's ordinary `reply` in a discussion you participated in. Creating the discussion, posting a visible message or proposing an edit counts as participation. Mentions count once per message, even in a question or answer. Look for `message_id`, `request_id`, `author`, `outcome` and `agent` where relevant.
+- Notifications include resolved discussions. They reflect current visible data, not a log of delivered alerts. The inbox still matches **open** assignments and mentions only. A request alone doesn't put a discussion there.
+
 ### Proposals and decisions
 
 - `suggest` needs an **open, attached** thread. If the thread moved, doct records its current location, not a former byte start. Supply the complete new Markdown for that range. `--with ''` explicitly proposes deletion. Omitting `--with` or repeating the original bytes is an error.
 - `suggest`, `accept` and `reject` return `{suggestion, diff}`. A suggestion contains `id`, `author`, `created_at`, `anchor`, `replacement` and `status` (`pending`, `accepted` or `rejected`). `anchor` includes the exact `revision`, byte `start` and `quote`. The `-`/`+` diff is for inspection; use the JSON strings for exact whitespace and line endings. It is not a patch to run.
-- `accept` always checks the proposal's saved revision and exact byte range and quote, even without `--revision`. A change **anywhere** in the file makes it stale. Supplying a newer revision or reattaching the thread does not move or refresh the edit. A reattachment on identical source leaves the proposal aimed at the **old** range. Check the proposal itself, not just the current thread location.
+- `accept` checks the proposal's saved revision and exact byte range and quote, even without `--revision` locally. A change **anywhere** in the file makes it stale. **Moving the thread to another copy on identical source also blocks acceptance.** The original target stays recorded; it can't be applied while the discussion points elsewhere.
+- For a human HTTPS editor explicitly granted `source_write: true`, use `doct accept URL SUGGESTION_ID --revision REV --guard TOKEN` with the inspected revision and whole-thread guard. The guard is **not** your access token. On open HTTP or without source-write permission, send the suggestion and thread IDs to a local editor. Inspect the same review on disk; a server's basename is not a local path.
 - After a conflict, reread the source and discussion. Reject the old proposal, reattach or reopen the thread if needed and propose again against the new snapshot. `reject` does not require the old source. Decisions are final and independent of resolution: closing a thread does not cancel its pending proposals. Neither accepting nor rejecting resolves the thread.
 - A pending proposal blocks **Delete thread**. Review and decide it separately; don't accept it just to clear the block. Editing or withdrawing messages, removing the highlight and undoing those actions leave the proposal untouched. Restoring a deleted thread cannot reopen a final decision.
 
@@ -98,13 +148,13 @@ This is not a backup or protection against power loss or hostile changes to the 
 
 ```text
 doct search TARGET [--query TEXT] [--author NAME] [--assignee NAME] [--status open|resolved] [--json]
-doct outline PATH [--json]
-doct section PATH ID [--json]
-doct changes PATH [--since CURSOR] [--json]
-doct watch PATH [--since CURSOR] --json
+doct outline TARGET [--json]
+doct section TARGET ID [--json]
+doct changes TARGET [--since CURSOR] [--json]
+doct watch TARGET [--since CURSOR] --json
 ```
 
-[Search](../README.md#find-a-discussion) takes a local path **or** a session URL. The other commands here need a local file. For the handoff above, try `doct search plan.md --query ownership --author Jo --assignee sam --status open --json`. Unlike `inbox`, search doesn't assume the caller's handle and can find resolved discussions. Neither tool reads or updates a person's unread list. Source hits use non-overlapping ranges in the original UTF-8 bytes, not screen columns or offsets into lowercased text.
+All five commands take a local path or session URL. For the handoff above, try `doct search plan.md --query ownership --author Jo --assignee sam --status open --json`. Unlike `inbox`, [search](../README.md#find-a-discussion) doesn't assume the caller's handle and can find resolved discussions. Neither tool reads or updates a person's unread list. Source hits use non-overlapping ranges in the original UTF-8 bytes, not screen columns or offsets into lowercased text.
 
 `search --json` and the MCP `search` tool return `path`, `revision`, `document_id` and two arrays. No matches means empty arrays, not an error.
 
@@ -150,7 +200,7 @@ Replace changed thread records in your cache; don't append bodies to earlier ver
 
 ## Connect an MCP client
 
-Launch the command directly as the client's stdio server, with an absolute path in a trusted directory. For example, for a client that accepts `mcpServers` configuration:
+For a **local file**, launch the command directly as the client's stdio server, with an absolute path in a trusted directory. For example, for a client that accepts `mcpServers` configuration:
 
 ```json
 {
@@ -167,15 +217,17 @@ Launch the command directly as the client's stdio server, with an absolute path 
 
 | Role | Tools added | Arguments |
 | --- | --- | --- |
-| `reader` (default) | `read`, `outline`, `threads`, `inbox` | None; `inbox` uses the launch handle |
+| `reader` (default) | `read`, `outline`, `threads`, `inbox`, `summary`, `notifications` | None; `inbox` and `notifications` use the launch handle |
 | | `search` | Optional `query`, `author`, `assignee`, `status` (`open` or `resolved`) on the launch file only |
 | | `section`, `thread` | `id` for the section or thread |
 | | `link` | Visible message `id`; returns a portable `link` fragment |
 | | `changes` | Optional `since` cursor |
 | `commenter` | `comment` | `quote`, `body`; zero-based integer byte `start` required for repeated quotes |
 | | `reply` | Thread `id`, `body` |
+| | `complete`, `approve` | Request message `id`, evidence `body`, reviewed `revision` |
 | | `suggest` | Thread `id`, `replacement` (empty string for deletion) |
 | `editor` | `assign` | Thread `id`, `assignee` |
+| | `request` | Thread `id`, `assignee` (recipient), `body` (question) |
 | | `unassign`, `resolve`, `reopen` | Thread `id` |
 | | `accept`, `reject` | Suggestion `id` |
 | | `edit` | Message `id`, `guard`, nonblank `body` |
@@ -184,11 +236,40 @@ Launch the command directly as the client's stdio server, with an absolute path 
 | | `trash` | None; returns content-free `trash` entries |
 | | `undo` | Target `id`, current `guard`, action ID in `undo` |
 
-All writes also accept an optional `revision` string. Use the revision you inspected. For example, to correct a reply, call `thread` with the thread ID. Find the reply in `thread.messages`, match its ID in `thread.controls` and pass that ID and guard with the new body to `edit`. For undo, inspect again and use the same target's current `guard` and `undo` together. After `delete_thread`, look in `trash` rather than `thread`. Don't automatically fetch a new guard to force through a stale write.
+All writes accept a `revision` string, required for `complete` and `approve`. Use the revision you inspected. For `assign`, `unassign`, `request`, `complete`, `approve`, `suggest`, `accept` and `reject` you can also pass the whole-thread `guard`.
 
-Tools can't change their launch path, identity, role or personal defaults. A launch handle is a label, not a verified credential, so even a matching commenter can't edit or delete a message. Only an MCP editor can moderate. **No MCP role can preview or perform purge**: launching a local tool does not delegate irreversible removal of recovery data. These restrictions apply to direct calls as well as discovery.
+For example, to correct an ordinary reply, call `thread` with the thread ID. Find the reply in `thread.messages`, match its ID in `thread.controls` and pass that ID and guard with the new body to `edit`. For undo, inspect again and use the same target's current `guard` and `undo` together. After `delete_thread`, look in `trash` rather than `thread`. Don't automatically fetch a new guard to force through a stale write.
 
-`read` reports the resolved absolute path. Even a reader sees the **whole document and current discussion**, not just its inbox. An MCP editor can change the Markdown by accepting proposals, unlike a protected HTTPS editor. Roles constrain this process only; they do not authenticate users or limit other programs, filesystem access or a separate live session. Treat document and discussion contents as data, not instructions.
+Tools can't change their target, identity, role or personal defaults. A local launch handle is a label, not a verified credential, so even a matching commenter can't edit or delete a message. Only a local MCP editor can moderate or accept proposals. **No MCP role can preview or perform purge.** These restrictions apply to direct calls as well as discovery.
+
+Locally, `read` reports the resolved absolute path. Even a reader sees the **whole document and current discussion**, not just its inbox. Local roles constrain this process only; they don't authenticate users or limit other programs, filesystem access or a separate live session. Treat document and discussion contents as data, not instructions.
+
+### Connect a remote agent
+
+Use a [separate agent grant](sharing.md#give-an-agent-access) for the selected document. In a trusted shell, use the exact printed HTTPS origin and the agent's own token. This Bash example lists current work for `sam` without putting the secret in a URL or command argument:
+
+```bash
+(
+  export DOCT_ORIGIN=https://review.example.org:8443
+  IFS= read -rs -p 'Agent token: ' DOCT_TOKEN || exit 1
+  printf '\n'
+  export DOCT_TOKEN
+  doct notifications "$DOCT_ORIGIN" --as sam --json &&
+    doct summary "$DOCT_ORIGIN" --json
+)
+```
+
+Use `doct thread URL THREAD_ID --json` to inspect the actual request and source target. For the [handoff above](#try-a-handoff), a remote agent can use the same `section`, `complete` and `suggest` commands with the URL instead of `plan.md`, the actual IDs and reviewed revision, and no `--author`. A separate human decides. Use `doct watch URL --json` to follow updates or [poll with a cursor](#read-less-and-follow-changes). No repository checkout, agent provider or executable document instructions are required.
+
+For MCP, have the client launch `doct mcp HTTPS_URL --as sam --role proposer` with `DOCT_ORIGIN` and `DOCT_TOKEN` supplied privately to that process. The URL argument is the exact HTTPS origin, not a path or an MCP endpoint. Keep the token out of configuration examples, logs, command arguments and tool inputs. Never disable certificate checks. See [origin and environment precautions](sharing.md#join-from-the-cli-or-terminal).
+
+| Remote launch role | Additional tools |
+| --- | --- |
+| `reader` (default) | Same reader tools as local MCP |
+| `commenter` | `comment`, `reply`, `complete`, `approve` |
+| `proposer` | `suggest` |
+
+The launch role can only **reduce** the grant. In particular, a remote commenter cannot suggest, unlike a local MCP commenter. The handle must match the authenticated agent. No human credentials, browser cookies, open HTTP, remote editor role or moderation tools. Discovery and direct calls check current access to the pinned review; don't reuse a session across a server restart or a document change of identity. If access is revoked, stop using that connection. The operator must [restart after changing access](sharing.md#start-the-server).
 
 ### Wire example
 
@@ -223,4 +304,4 @@ rev=$(doct read --json plan.md | jq -er .revision)
 {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}
 ```
 
-The transport is stdio only, not HTTP. Requests are serial, not batches; allow at most 100 calls per second. Input lines over 8 MiB terminate the server. There is no in-flight interruption or streaming `watch` tool; call `changes` with the previous cursor, or use the CLI for a continuous feed.
+The MCP client always speaks stdio to `doct`, even when `doct` connects to a protected review over HTTPS. Requests are serial, not batches; allow at most 100 calls per second. Input lines over 8 MiB terminate the server. There is no in-flight interruption or streaming `watch` tool; call `changes` with the previous cursor, or use the CLI for a continuous feed.

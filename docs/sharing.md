@@ -37,7 +37,7 @@ doct threads copy/plan.md
 - `doct unpack FILE.doct -o NEW_DIRECTORY` requires a destination that doesn't exist, not even an empty directory. Use an existing, trusted parent for both commands. Packing needs local hard links and, for a review, directory locking on a [supported filesystem](../README.md#storage-and-safety). Unpacking requires Linux or macOS and a filesystem that supports renaming a directory without replacing a target. Avoid concurrent edits while taking a copy.
 - Both commands print the output path on success. The `.doct.json` and `.doct.txn` suffixes are reserved, even under Unicode case folding. Don't use them for document, archive, asset or destination names. Unpacking also checks for unexpected review or recovery files on the destination filesystem.
 - Use regular files with portable names and `/` separators. Avoid `./`, `..`, absolute paths, URLs, symlinks, control characters, Windows-reserved names and characters, trailing dots or spaces, names that differ only in case and collisions between file and directory names. Allow at most 32 components, 255 UTF-8 bytes per component and 1,024 bytes per relative path. The document basename has a 245-byte limit to leave room for `.doct.json`, even without discussions.
-- Limits: 256 assets, 16 MiB each for document and review, 128 MiB total payload, 1 MiB manifest and 132 MiB ZIP. A packaged review can contain at most 32,768 array entries in total: threads, messages, suggestions, history records, steps and retired records, including entries inside saved threads. Review and payload limits apply before and after removing recovery data. The version 1 ZIP contains `manifest.json` (`version`, `document`, `assets`, `discussions`) and the declared files under `files/`. Its review can be [version 1 or 2](../README.md#storage-and-safety). Invalid inventories, unsafe paths and unsupported reviews fail rather than being extracted selectively.
+- Limits: 256 assets, 16 MiB each for document and review, 128 MiB total payload, 1 MiB manifest and 132 MiB ZIP. A packaged review can contain at most 32,768 array entries in total: threads, messages, suggestions, history records, steps and retired records, including entries inside saved threads. Review and payload limits apply before and after removing recovery data. The version 1 ZIP contains `manifest.json` (`version`, `document`, `assets`, `discussions`) and the declared files under `files/`. Its review can be [version 1, 2 or 3](../README.md#storage-and-safety). Invalid inventories, unsafe paths and unsupported reviews fail rather than being extracted selectively.
 
 **Unpacking is not sanitization.** An archive preserves original files, including executable content in HTML and binary assets. Inspect untrusted files as data; don't run them, open raw HTML in a privileged context or unpack into a served directory.
 
@@ -55,9 +55,11 @@ Open the new `.html` or `.htm` file in a browser. No server or companion files a
 Use **Contents** to jump to a heading. Click a highlight or focus it and press Enter to read its thread. Use **Show passage** to return to a mapped passage. Step through threads or filter by status or placement. On a narrow screen use the **Document** and **Threads** links. Detached and ambiguous threads remain readable but don't point to a guessed location. This is a reading copy, not a way to post replies or import changes. The page doesn't run source scripts or fetch external resources.
 
 In a reading copy with discussions, current comments and replies display
-passive Markdown formatting. Supplied HTML remains literal text. Links,
-images and task boxes in messages aren't interactive. Personal settings,
-unread state and unfinished drafts don't travel with either kind of copy.
+passive Markdown formatting. Requests, completions, approvals and agent
+contributions are labeled, not live actions. Supplied HTML remains literal
+text. Links, images and task boxes in messages aren't interactive. Personal
+settings, unread state, credentials and unfinished drafts don't travel with
+either kind of copy.
 
 ## Discuss existing HTML
 
@@ -100,6 +102,7 @@ Finish any [interrupted acceptance](agent-review.md#interrupted-acceptance) befo
 Independent threads, replies and suggestions survive by ID. The driver respects branch order and uses creation time then ID to order independent additions. It compares status, assignee, explicit anchor and suggestion decision separately against the base. For example, one branch can reattach while the other resolves. Moving a thread does not move a proposal.
 
 - Withdrawing one message and adding an independent reply can merge. Both changes survive: the message stays withdrawn. Corrections to different messages can also merge.
+- A request and its response keep their IDs and original reviewed passage, even if the other branch reattached the thread. Check `doct summary PATH` for stale reviews after merging. The same response ID merges once; **two separate responses to one request conflict**, even if they agree. The merged review retains the highest input version.
 - Two competing edits of the same message, edit versus withdrawal, thread deletion versus a reply and mark removal versus reattachment conflict. Even reattaching back to the original passage records a new choice. The driver doesn't choose the most recent clock time. Incompatible assignments and proposal decisions, direct rewrites, missing history, mismatched document IDs and invalid data also fail without modifying the inputs.
 - Merging a compatible older copy won't revive a deleted discussion, removed mark or purged recovery payload. An incompatible attempt to restore purged content conflicts. Never fix that by copying an older sidecar over the newer one.
 
@@ -132,19 +135,51 @@ private=$(mktemp -d) || exit 1
 )
 ```
 
-The JSON object has a `users` array. Give each person a distinct object with `name`, `role` and `token`. Use unique, trimmed, nonblank names without control characters; names must differ even ignoring case. Generate a **different random secret** per user (32 random bytes encoded as hex works; the token must be 32–1,024 visible ASCII characters without spaces).
+The JSON object can contain `users`, `agents` or both. Include at least one person or agent. Give each person a distinct object with `name`, `role` and `token`. Use unique, trimmed, nonblank names without control characters; names must differ even ignoring case. Choose [handle-compatible names](agent-review.md#assignment-and-mentions) for requests and personal feeds. Generate a **different random secret** per person or agent (32 random bytes encoded as hex works; the token must be 32–1,024 visible ASCII characters without spaces).
 
-Use a regular, non-symlink file of at most 1 MiB, owned by the user running `doct` with mode `0600` or `0400`, on a [supported system](../README.md#storage-and-safety). Never commit it, the TLS key or credentials. Deliver each token privately, separately from the session URL. Anyone holding it can act as that user.
+Use a regular, non-symlink file of at most 1 MiB, owned by the user running `doct` with mode `0600` or `0400`, on a [supported system](../README.md#storage-and-safety). Never commit it, the TLS key or credentials. Never include an access token in a name or document ID; the server rejects such configurations. Deliver each token privately, separately from the session URL. Anyone holding it can act as that person or agent.
 
 | Role | What it allows over HTTPS |
 | --- | --- |
 | `reader` | Read the entire source and current discussion, follow live changes and copy links |
-| `commenter` | Reader access plus highlight, comment, reply, edit or withdraw verified own messages and undo own changes |
-| `editor` | Commenter access plus initialize, resolve, reopen, reattach, moderate any message, remove marks, delete threads and undo those actions |
+| `commenter` | Reader access plus highlight, comment, reply, suggest, answer requests addressed to this account, edit or withdraw verified own ordinary messages and undo own changes |
+| `editor` | Commenter access plus initialize, assign, unassign, request a review, reject suggestions, resolve, reopen, reattach, moderate ordinary messages, remove marks, delete threads and undo those actions |
 
-An editor edits the **discussion only**. No server user can purge recovery data, accept suggestions, change source, upload files, choose another server path or run commands. These roles are separate from [local MCP roles](agent-review.md#connect-an-mcp-client) and don't restrict people or programs with filesystem access.
+**Editors manage the discussion, not the source, by default.** To let a specific person [accept an exact proposal](agent-review.md#proposals-and-decisions) over HTTPS, add `"source_write": true` to that person's `editor` entry in `users`. Anyone with that credential can then change the served source by accepting proposals, including their own. Omit this option unless you trust the person to write the file. No server user can purge recovery data, upload files, select another path or run commands. These roles are separate from [local MCP roles](agent-review.md#connect-an-mcp-client) and don't restrict filesystem access.
 
-**Ownership isn't a name match.** A protected comment or reply gets a tag bound to that account, credential, HTTPS authority, document and message. Keeping the same name while changing the token, host or port doesn't prove ownership. Neither does signing in as the author named on a legacy, local or open-session message. Ask an editor to moderate those messages. A commenter can't undo another person's moderation or remove the entire thread just because they wrote the opener. Anyone who can reach an **open** loopback port can moderate the discussion without proving identity. Don't expose that port.
+**Ownership isn't a name match.** A protected human comment or reply gets a tag bound to that account, credential, HTTPS authority, document and message. Keeping the same name while changing the token, host or port doesn't prove ownership. Neither does signing in as the author named on a legacy, local or open-session message. Ask an editor to moderate those messages. A commenter can't undo another person's moderation or remove the entire thread just because they wrote the opener. Anyone who can reach an **open** loopback port can moderate the discussion without proving identity. Don't expose that port.
+
+### Give an agent access
+
+Don't share a person's token. Use `agents` entries with a unique [handle](agent-review.md#assignment-and-mentions) as `name`, a separate secret `token` and a nonempty `grants` array. Each grant pairs an exact `document_id` from `doct init PATH --json` with one role. IDs must use the same characters as handles. No wildcard, path, content digest or duplicate document grant.
+
+The server still serves only its selected regular file, not a symlink. Agent access is pinned to the review ID at startup. Initialize the file **before** starting the server; a grant doesn't follow a replacement review with a different ID, even if that ID is also listed. Humans can still start an uninitialized review. Restart to use the new ID for agents.
+
+| Agent role | What it adds |
+| --- | --- |
+| `reader` | Entire selected source and visible discussion, section reads, inbox, notifications, summary and change tracking |
+| `commenter` | Comment, reply, complete or approve a request addressed to this handle |
+| `proposer` | Suggest an edit, including deletion of the selected passage |
+
+Agents can't assign, request, resolve, moderate even their own messages, accept or reject suggestions, purge or write source. They use **HTTPS bearer tokens only**, not browser login. An assignment or mention never grants access. Use the least powerful role that will do the job. A recipient can keep anything already read.
+
+For example, extend the **fresh single-user file above** with a proposer named `sam`. This Bash block initializes the example review if necessary and keeps credentials out of command arguments and output. Run it before starting the server:
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  id=$(doct init notes/plan.md --json | jq -er .document_id)
+  openssl rand -hex 32 |
+    jq -R --slurpfile config "$private/access.json" --arg id "$id" '
+      . as $token | $config[0] + {agents: [
+        {name: "sam", token: $token, grants: [{document_id: $id, role: "proposer"}]}
+      ]}' > "$private/next.json"
+  mv "$private/next.json" "$private/access.json"
+)
+```
+
+Deliver only Sam's token privately, separately from the URL. An editor on the local file can [request evidence](agent-review.md#try-a-handoff) from `sam`; the agent can [connect with the CLI or MCP](agent-review.md#connect-a-remote-agent) without a repository copy. A remote contribution is labeled as an agent message or proposal. The label in a copied sidecar is not proof of authorship.
 
 ### Start the server
 
@@ -157,13 +192,17 @@ doct serve notes/plan.md --addr review.example.org:8443 \
 
 Replace the example host with yours. Use brackets for an IPv6 address. Wildcards and incomplete security options fail; doct doesn't fall back to HTTP. The same options protect a loopback listener. Only expose the intended port to intended reviewers. Clients must use the printed `https://` origin, not an IP or alias with different authority. Don't append query parameters.
 
-Press Ctrl-C to stop. To revoke a token, stop the server, replace or remove its entry and restart with the updated file. A restart ends browser sessions but unchanged tokens still work. To continue verifying ownership across restarts, keep the same account name, token, host and port. With `:0`, the next port may differ.
+**Changing access interrupts everyone.** Stop the server with Ctrl-C, remove or replace a credential or grant and restart with the updated file. If the running server detects a change, removal or unsafe access file, it refuses protected requests (401), invalidates browser sessions and closes streams, including idle ones. Even replacing the access file with an identical copy counts. Restoring the file does not reactivate the server. New credentials and grants take effect only after restart. This does not recall copies already received.
+
+A restart ends browser sessions but unchanged tokens still work with their configured permissions. To continue verifying human message ownership across restarts, keep the same account name, token, host and port. With `:0`, the next port may differ.
 
 ### Join from a browser
 
 Open the trusted URL, enter the **Access token** and choose **Sign in**. Check the displayed name and role. The browser receives an opaque, host-only Secure, HttpOnly, SameSite=Strict session cookie, not the token. Choose **Sign out** when finished. Signing out ends that browser session and its live streams, not other people's sessions or the token itself.
 
 Sessions last at most 12 hours. Signing in again in the same browser replaces its session. Each user can have up to 32 active browser sessions. If a new login hits this limit (HTTP 429), sign out from another browser or wait for a session to expire.
+
+If the document temporarily disappears, a sign-in can still succeed even though the review can't load. Retry after the file is available, or sign out. A missing document is not the same as a revoked login.
 
 Protected drafts live **only in memory** in the browser and terminal. A temporary disconnect keeps the draft but posting requires a fresh snapshot. Reloading, signing out, changing login in another tab or losing the session can clear the review **and unsent drafts**. Check the identity before continuing. A new login can't restore a previous login's unfinished work. Don't put credentials in a link, browser storage or a message.
 
@@ -185,4 +224,4 @@ The subshell limits the lifetime of these settings. Environment variables can be
 
 - If either variable is set, both are required for URL commands. `DOCT_ORIGIN` is `https://HOST[:PORT]` with no credentials, query, fragment or path beyond an optional `/`. Host case doesn't matter; the port must match explicitly, even `:443`. No redirects are followed. Use a clean environment to reconnect to open HTTP. Neither variable changes local file review.
 - `--author`, `DOCT_AUTHOR` and saved display names cannot override the authenticated name. The terminal shows the account and role and ends the protected session if authorization is lost, the server instance changes or the identity or role changes. Ordinary network interruptions can reconnect.
-- For scripted writes, pass the `--revision` you inspected. That checks the source, not the discussion. [Discussion changes](../README.md#manage-a-discussion) also require a target guard; undo requires the matching action ID. If a write loses its response, inspect the thread or trash before retrying. See the [live API](architecture.md#live-review) for request and stream details.
+- For scripted writes, pass the `--revision` you inspected. That checks the source, not the discussion. [Discussion changes](../README.md#manage-a-discussion) also require a target guard; undo requires the matching action ID. Remote `accept` needs the explicit revision **and** whole-thread guard; `complete` and `approve` need the reviewed revision. If a write loses its response, inspect the thread or trash before retrying. See the [live API](architecture.md#live-review) for request and stream details.

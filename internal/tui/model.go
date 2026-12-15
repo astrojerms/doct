@@ -52,8 +52,10 @@ func Run(target, author string, out io.Writer) error {
 		return err
 	}
 	m.persist = true
+	m.display.File = file
+	m.display.size = func() (int, int, error) { return term.GetSize(file.Fd()) }
 	for {
-		p := tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen(), withTerminalInput(os.Stdin))
+		p := tea.NewProgram(m, tea.WithOutput(&m.display), tea.WithAltScreen(), withTerminalInput(os.Stdin, m))
 		m.send = p.Send
 		_, err := p.Run()
 		m.cancel() // Also stop the watcher if Bubble Tea exited on its own.
@@ -127,6 +129,10 @@ func newProgramState(parent context.Context) programState {
 
 type model struct {
 	programState
+	display             terminalDisplay
+	keyFrame            *proposalFrame
+	console             *inputRead
+	inspection          uint64
 	target, author      string
 	remote, fixedAuthor bool
 	view                session.View
@@ -217,7 +223,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
+	case inputKey:
+		m.keyFrame = msg.read.frame
+		return m, m.inputKey(msg)
 	case tea.KeyMsg:
+		m.keyFrame = m.display.Load()
+		// Native console events can predate the frame loaded at dispatch.
+		// Treat the entire answer as input, never as a series of commands.
+		if p := m.panel; m.console != nil && p != nil && p.activity == "Proposal" && p.pending.Op != "" &&
+			m.task == "" && !m.console.stopped && msg.Type != tea.KeyCtrlC && msg.Type != tea.KeyEsc {
+			return m, m.consoleDecision(msg)
+		}
 		return m, m.keys(msg)
 	case connectionMsg:
 		m.streaming = msg.online
@@ -332,11 +348,11 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		// The footer already reflects the live connection and refresh state.
 		return nil
 	}
+	if a.ExpectedDocumentID != nil && m.fileChanged() {
+		m.invalidate()
+		return m.refresh()
+	}
 	if d := m.draft; d != nil && (a.Op == "comment" || a.Op == "reply") {
-		if m.fileChanged() {
-			m.invalidate()
-			return m.refresh()
-		}
 		// An interrupted submit is uncertain even if we never get an
 		// appliedMsg. Do not make the copy on disk immediately resendable.
 		m.checkpoint(d, true)
@@ -365,7 +381,7 @@ func (m *model) submit(a session.Action) tea.Cmd {
 }
 
 func (m *model) invalidate() {
-	if m.panel != nil && m.panel.pending.Op != "" {
+	if m.panel != nil && (m.panel.pending.Op != "" || m.panel.activity == "Proposal") {
 		m.panel.stale = true
 	}
 	if m.draft != nil && m.draft.Op != "author" {
@@ -389,7 +405,8 @@ func (m *model) install(v session.View) {
 		return // An idle heartbeat need not rebuild projections or discussion rows.
 	}
 	changed := old.Revision != v.Revision || old.Markdown != v.Markdown
-	switched := replaced || old.Instance != v.Instance || old.DocumentID != "" && old.DocumentID != v.DocumentID
+	restarted := old.Revision != "" && old.Instance != v.Instance
+	switched := replaced || restarted || old.DocumentID != "" && old.DocumentID != v.DocumentID
 	initialized := old.DocumentID == "" && v.DocumentID != "" && old.Revision != ""
 	if changed || switched {
 		m.invalidate()
@@ -403,12 +420,12 @@ func (m *model) install(v session.View) {
 			d.ExpectedDocumentID = &id
 		}
 	}
+	// An open server restart can keep the same discussion by ID, but not
+	// a message selection or a target from a different local profile.
+	sameReview := !replaced && old.DocumentID == v.DocumentID
 	id, messages := "", 0
-	if t := m.current(); t != nil && (!switched || old.DocumentID != v.DocumentID) {
+	if t := m.current(); t != nil && (!switched || sameReview && m.find.message.id == "") {
 		id, messages = t.ID, len(t.Messages)
-	}
-	if m.savedID != "" && !switched {
-		id = m.savedID
 	}
 	m.view = v
 	if switched || initialized || old.Revision == "" {
@@ -417,7 +434,7 @@ func (m *model) install(v session.View) {
 			// explicit reselection. A different review never does, even
 			// if its thread and message IDs match or the old ID returns.
 			d.store = nil
-			if replaced || old.DocumentID != v.DocumentID {
+			if !sameReview {
 				d.detach()
 			}
 		}
@@ -432,7 +449,7 @@ func (m *model) install(v session.View) {
 		m.project()
 	}
 	t := m.current()
-	if t == nil || t.ID != id || m.savedID != "" || switched {
+	if t == nil || t.ID != id || switched || m.savedID != "" && m.find.message.id == "" {
 		m.threadTop = 0
 	}
 	m.wrapDiscussion()

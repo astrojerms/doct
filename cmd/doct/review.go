@@ -84,12 +84,73 @@ func (c command) run(out io.Writer) error {
 		}
 	case agentops.SuggestionResult:
 		printSuggestion(w, &r.Suggestion, r.Diff)
+	case agentops.SummaryResult:
+		printSummary(w, r)
+	case agentops.NotificationsResult:
+		printNotifications(w, r)
 	case insight.Delta:
 		printChanges(w, &r)
 	default:
 		return fmt.Errorf("unexpected result for doct %s", c.Op)
 	}
 	return w.Flush()
+}
+
+func printSummary(w io.Writer, r agentops.SummaryResult) {
+	fmt.Fprintf(w, "Review %q for %q at %s\n", r.DocumentID, r.Path, printable(r.Revision))
+	if len(r.Summary) == 0 {
+		fmt.Fprintln(w, "No review requests or pending suggestions.")
+	}
+	for _, group := range r.Summary {
+		fmt.Fprintf(w, "Thread %q:\n", group.ThreadID)
+		printReviews(w, "Outstanding", group.Outstanding)
+		printReviews(w, "Completion", group.Completions)
+		printReviews(w, "Approval", group.Approvals)
+		printReviews(w, "Stale", group.Stale)
+		for _, s := range group.Pending {
+			fmt.Fprintf(w, "  Pending suggestion %q by %s%q at revision %s", s.SuggestionID, agentLabel(s.Agent), s.Author, printable(s.Revision))
+			if s.Stale {
+				fmt.Fprint(w, " (stale)")
+			}
+			fmt.Fprintln(w)
+		}
+	}
+}
+
+func printReviews(w io.Writer, label string, items []session.ReviewItem) {
+	for _, q := range items {
+		fmt.Fprintf(w, "  %s: request %q from %q to %q at revision %s", label, q.RequestID, q.Author, q.To, printable(q.Revision))
+		if q.ResponseID != "" {
+			fmt.Fprintf(w, "; %s response %q by %s%q", printable(q.Outcome), q.ResponseID, agentLabel(q.Agent), q.Responder)
+		}
+		fmt.Fprintln(w)
+	}
+}
+
+func printNotifications(w io.Writer, r agentops.NotificationsResult) {
+	if len(r.Notifications) == 0 {
+		fmt.Fprintln(w, "No notifications.")
+	}
+	for _, group := range r.Notifications {
+		fmt.Fprintf(w, "Thread %q:\n", group.ThreadID)
+		for _, item := range group.Items {
+			fmt.Fprintf(w, "  %s", printable(item.Reason))
+			if item.MessageID != "" {
+				fmt.Fprintf(w, ": message %q by %s%q", item.MessageID, agentLabel(item.Agent), item.Author)
+			}
+			if item.Outcome != "" {
+				fmt.Fprintf(w, "; %s for request %q", printable(item.Outcome), item.RequestID)
+			}
+			fmt.Fprintln(w)
+		}
+	}
+}
+
+func agentLabel(agent bool) string {
+	if agent {
+		return "agent "
+	}
+	return ""
 }
 
 func printPurge(w io.Writer, r agentops.PurgeResult) {
@@ -144,7 +205,7 @@ func printSearch(w io.Writer, r finder.Result) {
 		}
 		fmt.Fprintf(w, ": %q\n", hit.Snippet)
 		for _, m := range hit.Messages {
-			fmt.Fprintf(w, "  Message %q by %q\n", m.ID, m.Author)
+			fmt.Fprintf(w, "  Message %q by %s%q\n", m.ID, agentLabel(m.Agent), m.Author)
 		}
 	}
 }
@@ -158,7 +219,8 @@ func printPlacement(w io.Writer, id, status string, location anchor.Location) {
 
 func printThread(w io.Writer, t *session.Thread) {
 	printPlacement(w, t.ID, t.Status, t.Location)
-	fmt.Fprintf(w, " by %q at %s: %q\n", t.Author, t.CreatedAt.Format(time.RFC3339Nano), t.Anchor.Quote)
+	agent := t.HasOpener() && t.Messages[0].Agent
+	fmt.Fprintf(w, " by %s%q at %s: %q\n", agentLabel(agent), t.Author, t.CreatedAt.Format(time.RFC3339Nano), t.Anchor.Quote)
 	if t.Unhighlighted {
 		fmt.Fprintln(w, "  Highlight removed (unhighlighted).")
 	}
@@ -172,14 +234,21 @@ func printThread(w io.Writer, t *session.Thread) {
 
 func printDetail(w io.Writer, t *session.Thread, diffs map[string]string) {
 	printThread(w, t)
-	for _, m := range t.Messages {
-		fmt.Fprintf(w, "  Message %q by %q at %s", m.ID, m.Author, m.CreatedAt.Format(time.RFC3339Nano))
+	for i := range t.Messages {
+		m := &t.Messages[i]
+		fmt.Fprintf(w, "  Message %q by %s%q at %s", m.ID, agentLabel(m.Agent), m.Author, m.CreatedAt.Format(time.RFC3339Nano))
 		if m.Deleted {
 			fmt.Fprintln(w, ": [deleted]")
 			continue
 		}
 		if m.EditedAt != nil {
 			fmt.Fprintf(w, " (edited by %q at %s)", m.EditedBy, m.EditedAt.Format(time.RFC3339Nano))
+		}
+		if q := m.Request; q != nil {
+			fmt.Fprintf(w, " (request to %q at revision %s, bytes [%d, %d): %q)", q.To, printable(q.Revision), q.Start, q.Start+len(q.Quote), q.Quote)
+		}
+		if a := m.Response; a != nil {
+			fmt.Fprintf(w, " (%s for request %q)", printable(a.Outcome), a.RequestID)
 		}
 		fmt.Fprintf(w, ": %q\n", m.Body)
 	}
@@ -219,7 +288,7 @@ func printControl(w io.Writer, c review.Control, t *session.Thread) {
 }
 
 func printSuggestion(w io.Writer, s *review.Suggestion, diff string) {
-	fmt.Fprintf(w, "  Suggestion %q: %s by %q at %s\n", s.ID, printable(s.Status), s.Author, s.CreatedAt.Format(time.RFC3339Nano))
+	fmt.Fprintf(w, "  Suggestion %q: %s by %s%q at %s\n", s.ID, printable(s.Status), agentLabel(s.Agent), s.Author, s.CreatedAt.Format(time.RFC3339Nano))
 	fmt.Fprintf(w, "    Saved target: bytes [%d, %d) at revision %s\n", s.Anchor.Start, s.Anchor.Start+len(s.Anchor.Quote), printable(s.Anchor.Revision))
 	for line := range strings.SplitSeq(strings.TrimSuffix(diff, "\n"), "\n") {
 		fmt.Fprintf(w, "    %s\n", printable(line))

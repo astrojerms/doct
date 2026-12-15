@@ -8,7 +8,7 @@ Let people and agents discuss exact passages without modifying Markdown or HTML.
 
 ### Requirement: Keep a separate local review
 
-Only explicit suggestion acceptance SHALL change source bytes. `doct init PATH` or the first successful highlight or comment SHALL create readable JSON at `PATH.doct.json` with a stable opaque `document_id` independent of revision and `threads` in creation order. Preserve valid reviews on init. Use v1 until the first history or verified message ownership write; then atomically store v2 with its evidence. Read both versions without migration. Never downgrade.
+Only explicit suggestion acceptance SHALL change source bytes. `doct init PATH` or the first highlight or comment SHALL create readable `PATH.doct.json` with stable opaque `document_id` independent of revision and `threads` in creation order. Preserve valid reviews on init. Use v1 initially, at least v2 for history or verified ownership and v3 for typed messages or agent attribution. Upgrade atomically on the first write requiring it. Read all three without migration. Never downgrade.
 
 #### Scenario: Inspect before initializing
 
@@ -37,6 +37,19 @@ Only explicit suggestion acceptance SHALL change source bytes. `doct init PATH` 
 - **THEN** inspection alone changes no bytes and the successful write preserves the review ID and upgrades to version 2
 - **AND** a v0.5.1 review client fails closed rather than displaying retained text or writing over the new review
 - **AND** merely changing the version number on a v1 review does not produce a valid v2 review
+
+#### Scenario: Introduce review metadata only when needed
+
+- **GIVEN** valid v1 and v2 discussions with assignments and pending suggestions
+- **WHEN** a reader inspects the summary or notifications, a writer makes an ordinary local reply and then a reviewer posts an explicit request
+- **THEN** inspection writes nothing, the ordinary reply preserves each version and only the request upgrades each review to v3 with its identity, content, proposals and existing history intact
+- **AND** clients supporting at most v2 refuse the new sidecar rather than ignoring metadata or overwriting it
+
+#### Scenario: Preserve agent attribution without upgrading ordinary human activity
+
+- **WHEN** an authorized remote agent makes its first comment, reply or suggestion on a v1 or v2 review
+- **THEN** the stored message or suggestion identifies the agent with `agent: true` in v3, and a later ordinary write preserves the marker and version
+- **AND** a human using the same display label locally does not acquire that marker or authority
 
 ### Requirement: Start a thread on exact source
 
@@ -188,7 +201,7 @@ On supported local filesystems, cooperating doct writers SHALL serialize review 
 
 ### Requirement: Withdraw or correct one message in place
 
-`doct delete PATH MESSAGE_ID --guard TOKEN` SHALL withdraw just that message, retaining its slot with `deleted` true and an empty body. `doct edit PATH MESSAGE_ID --body TEXT --guard TOKEN` SHALL replace only a visible message's body with nonblank text and report an edited marker, UTC time and editor separate from authorship (`edited_at`, `edited_by` in JSON). Retain prior state privately for recovery. Neither action nor undo SHALL edit Markdown or HTML.
+`doct delete PATH MESSAGE_ID --guard TOKEN` SHALL withdraw one ordinary message, keeping its slot with `deleted` true and an empty body. `doct edit PATH MESSAGE_ID --body TEXT --guard TOKEN` SHALL replace a visible ordinary message's body with nonblank text and report an edit marker, UTC time and editor (`edited_at`, `edited_by`) separate from authorship. Retain prior state privately for undo. Neither action nor undo edits source. Requests and responses are immutable.
 
 #### Scenario: Withdraw the opener, a reply and the last message
 
@@ -289,3 +302,19 @@ Only local path CLI and TUI users SHALL be able to preview and purge retained co
 
 - **WHEN** a reviewer gets links to two identical replies in one thread
 - **THEN** each reference identifies its own message ID under the same document and thread and a withdrawn or missing target yields no link
+
+### Requirement: Validate annotated discussion messages
+
+Requests and responses SHALL be immutable discussion messages with additional structured metadata in version 3. Validate the complete relationship, including retained messages where present, before publishing or using a review. Preserve message IDs, original authors, creation order, current-only projection, target guards and the existing whole-thread history, undo and purge boundaries.
+
+#### Scenario: Reject impossible relationships
+
+- **WHEN** a review contains typed or agent metadata under an older version, malformed targets, combined request and response fields, unknown outcomes, a missing or later request, a response in another thread or from the wrong handle, individual edit or withdrawal history for a typed message, or two responses to one request
+- **THEN** review inspection and writes fail without repairing, truncating or replacing the file
+- **AND** independent source reading remains possible
+
+#### Scenario: Preserve evidence through moderation
+
+- **WHEN** a moderator or the original author tries to correct or withdraw a request or response by ID with a valid guard
+- **THEN** individual actions are unavailable and direct calls fail, while ordinary neighboring messages remain manageable
+- **AND** hiding and restoring the whole eligible thread preserves both messages and their identities; purging it removes the retained question, quote and evidence without leaking them through derived views

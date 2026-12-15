@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -42,12 +43,33 @@ func ReadThreads(ctx context.Context, target string, filter ThreadFilter) (View,
 	if err != nil {
 		return View{}, err
 	}
+	view, err := s.readView(ctx)
+	if err != nil {
+		return View{}, err
+	}
+	view.FilterThreads(filter)
+	return view, nil
+}
+
+// FilterThreads narrows a fresh snapshot in place, after validation.
+func (v *View) FilterThreads(filter ThreadFilter) {
+	if filter != (ThreadFilter{}) {
+		v.Threads = slices.DeleteFunc(v.Threads, func(t Thread) bool {
+			return !filter.matches(&t.Thread)
+		})
+	}
+}
+
+func (s remoteSession) readView(ctx context.Context) (View, error) {
 	var view View
 	if err := s.requestJSON(ctx, "/api/document", nil, &view); err != nil {
 		return View{}, err
 	}
 	if err := s.checkActor(view.Actor); err != nil {
 		return View{}, err
+	}
+	if view.Actor != nil && (view.Instance == "" || view.Actor.Agent && !review.ValidHandle(view.DocumentID)) {
+		return View{}, fmt.Errorf("%w: incomplete authenticated session", ErrAccess)
 	}
 	if view.Revision == "" || view.Threads == nil {
 		return View{}, errors.New("incomplete session document")
@@ -57,12 +79,76 @@ func ReadThreads(ctx context.Context, target string, filter ThreadFilter) (View,
 			return View{}, err
 		}
 	}
-	if filter != (ThreadFilter{}) {
-		view.Threads = slices.DeleteFunc(view.Threads, func(t Thread) bool {
-			return !filter.matches(&t.Thread)
-		})
-	}
 	return view, nil
+}
+
+func (a Action) remoteGuards() error {
+	if a.Op == "accept" && (strings.TrimSpace(a.Revision) == "" || strings.TrimSpace(a.Guard) == "") {
+		return fmt.Errorf("%w: remote acceptance requires an explicit revision and discussion guard", ErrInvalid)
+	}
+	if err := a.checkGuards(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	return nil
+}
+
+// Bind supplies missing preconditions from one authorized remote snapshot.
+// Never infer an acceptance guard or the revision a respondent reviewed.
+func (a *Action) Bind(v View) error {
+	if err := a.remoteGuards(); err != nil {
+		return err
+	}
+	if v.Revision == "" || v.Instance == "" || a.Collaboration() && v.DocumentID == "" {
+		return errors.New("incomplete session preconditions")
+	}
+	if a.Collaboration() && a.Guard == "" {
+		for i := range v.Threads {
+			t := &v.Threads[i]
+			if !a.targets(t) {
+				continue
+			}
+			if len(t.Controls) == 0 || t.Controls[0].ID != t.ID || t.Controls[0].Guard == "" {
+				return errors.New("missing session discussion guard")
+			}
+			a.Guard = t.Controls[0].Guard
+			break
+		}
+		if a.Guard == "" {
+			return fmt.Errorf("%w: discussion target not found", ErrInvalid)
+		}
+	}
+	if a.ExpectedDocumentID == nil && (a.Collaboration() || a.PostsMessage()) {
+		id := v.DocumentID
+		a.ExpectedDocumentID = &id
+	}
+	if a.Revision == "" {
+		a.Revision = v.Revision
+	}
+	if a.Instance == "" {
+		a.Instance = v.Instance
+	}
+	return nil
+}
+
+// Decisions and answers name a child, but guard its entire discussion.
+func (a Action) targets(t *Thread) bool {
+	switch a.Op {
+	case "complete", "approve":
+		for i := range t.Messages {
+			if t.Messages[i].ID == a.ID && t.Messages[i].Request != nil {
+				return true
+			}
+		}
+	case "accept", "reject":
+		for i := range t.Suggestions {
+			if t.Suggestions[i].ID == a.ID {
+				return true
+			}
+		}
+	default:
+		return t.ID == a.ID
+	}
+	return false
 }
 
 // Apply submits a single change. Remote writes require a revision, so fetch one
@@ -77,8 +163,8 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 	if a.Op == "purge" {
 		return Result{}, ErrDenied
 	}
-	if err := a.checkGuards(); err != nil {
-		return Result{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	if err := a.remoteGuards(); err != nil {
+		return Result{}, err
 	}
 	s, err := remoteFor(target)
 	if err != nil {
@@ -86,14 +172,25 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 	}
 	if s.token != "" {
 		a.Author = "" // Only the server can attribute an authenticated action.
+	} else if a.Op == "accept" {
+		return Result{}, ErrDenied
 	}
-	needInstance := a.Instance == "" && (s.token != "" || a.Managed())
-	if a.Revision == "" || needInstance {
+	needInstance := a.Instance == "" && (s.token != "" || a.Managed() || a.Collaboration())
+	if a.Collaboration() && a.Guard == "" {
+		view, err := s.readView(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		if err := a.Bind(view); err != nil {
+			return Result{}, err
+		}
+	} else if a.Revision == "" || needInstance || a.Collaboration() && a.ExpectedDocumentID == nil {
 		// Skip decoding rendered HTML and discussions just to obtain guards.
 		var guard struct {
-			Revision string `json:"revision"`
-			Instance string `json:"instance"`
-			Actor    *Actor `json:"actor"`
+			Revision   string `json:"revision"`
+			Instance   string `json:"instance"`
+			Actor      *Actor `json:"actor"`
+			DocumentID string `json:"document_id"`
 		}
 		if err := s.requestJSON(ctx, "/api/document", nil, &guard); err != nil {
 			return Result{}, err
@@ -101,16 +198,19 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 		if err := s.checkActor(guard.Actor); err != nil {
 			return Result{}, err
 		}
-		if guard.Revision == "" {
-			return Result{}, errors.New("missing session revision")
+		if guard.Revision == "" || needInstance && guard.Instance == "" {
+			return Result{}, errors.New("missing session preconditions")
+		}
+		if a.Collaboration() && a.ExpectedDocumentID == nil {
+			if guard.DocumentID == "" {
+				return Result{}, errors.New("missing review identity")
+			}
+			a.ExpectedDocumentID = &guard.DocumentID
 		}
 		if a.Revision == "" {
 			a.Revision = guard.Revision
 		}
 		if needInstance {
-			if guard.Instance == "" {
-				return Result{}, errors.New("missing session instance")
-			}
 			a.Instance = guard.Instance
 		}
 	}
@@ -121,6 +221,9 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 	noThread := a.Op == "init" || a.Op == "delete-thread"
 	if result.Revision == "" || result.DocumentID == "" || (result.Thread == nil) != noThread {
 		return Result{}, errors.New("incomplete session result")
+	}
+	if a.ExpectedDocumentID != nil && *a.ExpectedDocumentID != "" && result.DocumentID != *a.ExpectedDocumentID {
+		return Result{}, fmt.Errorf("%w: unexpected session document", ErrAccess)
 	}
 	if result.Thread != nil {
 		if err := checkLocation(result.Thread); err != nil {
@@ -144,6 +247,9 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, action *Act
 	method := http.MethodGet
 	var body io.Reader
 	if action != nil {
+		if s.token != "" && containsCredential(reflect.ValueOf(action), s.token) {
+			return fmt.Errorf("%w: action contains a credential", ErrInvalid)
+		}
 		data, err := json.Marshal(action)
 		if err != nil {
 			return err
@@ -155,8 +261,8 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, action *Act
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusForbidden && action != nil && action.Managed() {
-		// A moderation denial does not revoke access to the document.
+	if resp.StatusCode == http.StatusForbidden && action != nil && (action.Managed() || action.Collaboration()) {
+		// A discussion denial does not revoke access to the document.
 		return ErrDenied
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -164,12 +270,41 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, action *Act
 	}
 	dec := json.NewDecoder(resp.Body)
 	if err := dec.Decode(out); err != nil {
-		return fmt.Errorf("invalid session response: %w", err)
+		// Decoding errors (notably timestamps) can include response data.
+		return errors.New("invalid session response")
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("unexpected data after session response")
 	}
+	if s.token != "" && containsCredential(reflect.ValueOf(out), s.token) {
+		return fmt.Errorf("%w: unsafe session response", ErrAccess)
+	}
 	return nil
+}
+
+// Inspect the decoded strings, not the wire bytes: the peer can JSON-escape
+// any part of a reflected bearer token. Session records are typed trees of
+// structs, slices and pointers; skip private state such as time.Location.
+func containsCredential(v reflect.Value, token string) bool {
+	switch v.Kind() {
+	case reflect.String:
+		return strings.Contains(v.String(), token)
+	case reflect.Pointer:
+		return containsCredential(v.Elem(), token)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if f := v.Field(i); f.CanInterface() && containsCredential(f, token) {
+				return true
+			}
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			if containsCredential(v.Index(i), token) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s remoteSession) responseError(resp *http.Response) error {

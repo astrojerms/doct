@@ -16,8 +16,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func withTerminalInput(file *os.File) tea.ProgramOption {
-	in := &terminalInput{File: file}
+func withTerminalInput(file *os.File, m *model) tea.ProgramOption {
+	in := &terminalInput{File: file, model: m}
 	return func(p *tea.Program) {
 		tea.WithInput(in)(p)
 		tea.WithFilter(in.decode)(p)
@@ -36,14 +36,17 @@ const (
 // user bytes pass through that transport, and Read never waits on the model.
 type terminalInput struct {
 	*os.File
-	pending []byte
-	paste   []rune // non-nil between the markers
-	skipCSI bool   // ignoring a long, unrecognized control sequence
+	model     *model
+	pending   []byte
+	origins   []*inputRead // one per pending byte, including split escape prefixes
+	paste     []rune       // non-nil between the markers
+	pasteRead *inputRead
+	skipCSI   bool // ignoring a long, unrecognized control sequence
 
 	// The input goroutine can start its next read before the update loop has
 	// filtered the last event from the previous one.
 	mu     sync.Mutex
-	events []tea.KeyMsg
+	events []inputKey
 	next   int
 }
 
@@ -58,6 +61,7 @@ func (in *terminalInput) Read(dst []byte) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	read := &inputRead{frame: in.model.display.Load()}
 	src := dst[:start+n]
 	standalone := false
 	if len(src) > 0 && src[len(src)-1] == '\x1b' {
@@ -87,8 +91,17 @@ func (in *terminalInput) Read(dst []byte) (int, error) {
 		in.events, in.next = in.events[:n], 0
 	}
 	before := len(in.events)
-	tail := in.frame(src[:end], standalone)
-	in.pending = append(in.pending[:0], src[end-len(tail):]...)
+	tail := in.frame(src[:end], standalone, read)
+	from := end - len(tail)
+	in.pending = append(in.pending[:0], src[from:]...)
+	// Retain origins only for undecoded bytes. A long paste needs just its
+	// opening read, not a growing history of reads for the pasted text.
+	kept := copy(in.origins, in.origins[min(from, start):])
+	clear(in.origins[kept:])
+	in.origins = in.origins[:kept]
+	for len(in.origins) < len(in.pending) {
+		in.origins = append(in.origins, read)
+	}
 	count := len(in.events) - before
 	clear(dst[:count])
 	return count, nil
@@ -101,7 +114,7 @@ func (in *terminalInput) decode(_ tea.Model, msg tea.Msg) tea.Msg {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	k := in.events[in.next]
-	in.events[in.next] = tea.KeyMsg{}
+	in.events[in.next] = inputKey{}
 	in.next++
 	if in.next == len(in.events) {
 		in.events, in.next = in.events[:0], 0
@@ -109,10 +122,18 @@ func (in *terminalInput) decode(_ tea.Model, msg tea.Msg) tea.Msg {
 	return k
 }
 
+func (in *terminalInput) origin(offset int, read *inputRead) *inputRead {
+	if offset < len(in.origins) {
+		return in.origins[offset]
+	}
+	return read
+}
+
 // Split at the framing layer first. Neither an Alt prefix nor an incomplete
 // ANSI sequence can consume any part of a marker. Inside a paste only the end
 // marker has meaning; even control keys are part of a single text event.
-func (in *terminalInput) frame(src []byte, standalone bool) []byte {
+func (in *terminalInput) frame(src []byte, standalone bool, read *inputRead) []byte {
+	offset := 0
 	for len(src) > 0 {
 		marker := pasteStart
 		if in.paste != nil {
@@ -131,15 +152,18 @@ func (in *terminalInput) frame(src []byte, standalone bool) []byte {
 			if !complete {
 				return src[len(part):]
 			}
-			in.events = append(in.events, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: in.paste})
-			in.paste = nil
+			k := tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: in.paste}
+			in.events = append(in.events, inputKey{k, in.pasteRead, read})
+			in.paste, in.pasteRead = nil, nil
 		} else {
-			tail := in.keys(part, complete || standalone)
+			tail := in.keys(part, complete || standalone, offset, read)
 			if !complete {
 				return src[len(part)-len(tail):]
 			}
 			in.paste = []rune{}
+			in.pasteRead = in.origin(offset+len(part), read)
 		}
+		offset += len(src) - len(rest)
 		src = rest
 	}
 	return nil
@@ -158,7 +182,8 @@ func appendText(dst []rune, b []byte) []rune {
 
 // Decode only the key spans between pastes. Keep a split escape sequence
 // for the next read, but never carry one across a frame.
-func (in *terminalInput) keys(b []byte, final bool) []byte {
+func (in *terminalInput) keys(b []byte, final bool, offset int, read *inputRead) []byte {
+	end := offset + len(b)
 	if in.skipCSI {
 		w := csiWidth(b)
 		in.skipCSI = w < 0 && !final
@@ -168,6 +193,7 @@ func (in *terminalInput) keys(b []byte, final bool) []byte {
 		b = b[w:]
 	}
 	for len(b) > 0 {
+		first := in.origin(end-len(b), read)
 		var k tea.KeyMsg
 		switch {
 		case b[0] == '\x1b':
@@ -188,9 +214,14 @@ func (in *terminalInput) keys(b []byte, final bool) []byte {
 		case b[0] < ' ' || b[0] == '\x7f':
 			k.Type, b = tea.KeyType(b[0]), b[1:]
 		default:
+			// Do not group a carried UTF-8 prefix with new commands.
 			n := 1
-			for n < len(b) && b[n] >= ' ' && b[n] != '\x7f' {
-				n++
+			if first != read {
+				_, n = utf8.DecodeRune(b)
+			} else {
+				for n < len(b) && b[n] >= ' ' && b[n] != '\x7f' {
+					n++
+				}
 			}
 			k.Runes, b = appendText(nil, b[:n]), b[n:]
 			if len(k.Runes) == 0 {
@@ -199,7 +230,8 @@ func (in *terminalInput) keys(b []byte, final bool) []byte {
 			k.Type = tea.KeyRunes
 		}
 		if k.Type != tea.KeyNull {
-			in.events = append(in.events, k)
+			last := in.origin(end-len(b)-1, read)
+			in.events = append(in.events, inputKey{k, first, last})
 		}
 	}
 	return nil

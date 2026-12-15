@@ -1,0 +1,642 @@
+const { expect } = require('@playwright/test');
+const { randomBytes } = require('node:crypto');
+const { once } = require('node:events');
+const { readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { request } = require('node:https');
+const { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut } = require('./sharing');
+const { button, card, message, change } = require('./discussion');
+
+test.use({ fileName: 'plan.md' });
+
+const proposal = (note, id) => note.locator(`.suggestion[data-suggestion-id="${id}"]`);
+const writer = () => ({ ...user('Jo', 'editor'), source_write: true });
+
+async function openForm(page, target, action) {
+  await button(target, action).press('Enter');
+  const form = page.locator('#collaborate');
+  await expect(form).toBeVisible();
+  return form;
+}
+
+async function activity(page, list) {
+  await button(page, list).press('Enter');
+  const dialog = page.locator('#activity');
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function expectDiff(root, { id, anchor, replacement }) {
+  await expect(root).toContainText(id);
+  await expect(root).toContainText(anchor.revision);
+  await expect(root).toContainText(`bytes ${anchor.start}–${anchor.start + Buffer.byteLength(anchor.quote)}`);
+  await expect(root.locator('.removed-text')).toBeVisible();
+  expect(await root.locator('.removed-text').textContent()).toBe(anchor.quote);
+  if (replacement) {
+    await expect(root.locator('.added-text')).toBeVisible();
+    expect(await root.locator('.added-text').textContent()).toBe(replacement);
+  } else {
+    await expect(root).toContainText(/deletion/i);
+    await expect(root.locator('.added-text')).toHaveCount(0);
+  }
+  await expect(root.locator('img, script, [onerror]')).toHaveCount(0);
+}
+
+async function expectHandoff(row, suggestion) {
+  await expectDiff(row, suggestion);
+  await expect(button(row, 'Accept')).toHaveCount(0);
+  await expect(row).toContainText(/local editor/i);
+}
+
+test.describe('narrow open review', () => {
+  test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
+
+  test('route by keyboard, answer a request and decline a literal diff by touch', { tag: '@journey' }, async ({ page, session }) => {
+    const { file, cli, start } = session;
+    const source = 'Use a queue.';
+    writeFileSync(file, source);
+    const { thread, revision } = cli('comment', file, '--quote', 'queue', '--body', 'Check with @sam, please.');
+    const url = await start();
+    const external = [];
+    page.on('request', req => {
+      if (new URL(req.url()).origin !== url) external.push(req.url());
+    });
+    await page.goto(url);
+    const note = card(page, thread.id);
+    const author = page.getByLabel('Author', { exact: true });
+    await author.fill('sam');
+    await author.press('Tab');
+    await expect(page.locator('#connection')).toHaveText('Live');
+    await page.keyboard.press('j');
+    await expect(note).toBeFocused();
+    const command = async name => {
+      await page.keyboard.press('Control+k');
+      await expect(page.getByLabel('Find a command')).toBeFocused();
+      await page.keyboard.type(name);
+      await page.keyboard.press('Enter');
+    };
+    await command('Assign');
+    const form = page.locator('#collaborate');
+    await form.getByLabel('Reviewer').fill('sam');
+    await button(form, 'Assign').press('Enter');
+    await expect(note.locator('.assignee')).toContainText('sam');
+    expect(cli('thread', file, thread.id).thread.assignee).toBe('sam');
+
+    await command('Inbox');
+    const list = page.locator('#activity');
+    const inbox = list.getByRole('button', { name: /assigned|mentioned/i });
+    await expect(inbox).toHaveCount(1);
+    await button(list, 'Close').press('ArrowDown');
+    await expect(inbox).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(note).toBeFocused();
+    await expect(note).toBeInViewport();
+    await activity(page, 'Notifications');
+    await expect(list.getByRole('button', { name: /assignment/i })).toHaveCount(1);
+    await expect(list.getByRole('button', { name: /mention/i })).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await openForm(page, note, 'Unassign');
+    await button(form, 'Unassign').press('Enter');
+    await expect(note.locator('.assignee')).toBeHidden();
+    await activity(page, 'Inbox');
+    await expect(inbox).toHaveAccessibleName(/mentioned/i);
+    await page.keyboard.press('Escape');
+
+    change(session, 'edit', thread.id, thread.messages[0].id, 'Check with the workers.');
+    cli('request', file, thread.id, '--to', 'sam', '--body', 'Which worker owns it?');
+    await expect(note).toContainText('Which worker owns it?');
+    const question = cli('thread', file, thread.id).thread.messages[1];
+    await activity(page, 'Inbox');
+    await expect(list).toContainText('0 open discussions');
+    await expect(inbox).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await activity(page, 'Notifications');
+    await expect(list.getByRole('button', { name: /mention|assignment/i })).toHaveCount(0);
+    await list.getByRole('button', { name: /request/i }).press('Enter');
+    const entry = message(note, question.id);
+    await expect(entry).toBeFocused();
+    await openForm(page, entry, 'Complete');
+    await form.getByLabel('Evidence').fill('The queue belongs to worker one.');
+    await button(form, 'Complete').press('Enter');
+    await expect(note).toContainText('The queue belongs to worker one.');
+    await expect(button(entry, 'Approve')).toHaveCount(0);
+    await activity(page, 'Summary');
+    await expect(list.getByRole('button', { name: /completion/i })).toHaveCount(1);
+    await expect(list.getByRole('button', { name: /approval|outstanding/i })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    const replacement = '  worker one\n<img src="https://example.invalid/queue" onerror="alert(1)">  ';
+    await button(note, 'Suggest edit').tap();
+    await form.getByLabel('Replacement').fill(replacement);
+    await button(form, 'Suggest edit').tap();
+    await expect(note.locator('.suggestion')).toBeVisible();
+    const { thread: current } = cli('thread', file, thread.id);
+    expect(current.messages).toMatchObject([{}, question, {
+      author: 'sam', response: { request_id: question.id, outcome: 'complete' },
+    }]);
+    const [suggestion] = current.suggestions;
+    expect(suggestion).toMatchObject({ replacement, author: 'sam', status: 'pending', anchor: { revision } });
+    const row = proposal(note, suggestion.id);
+    await expectHandoff(row, suggestion);
+    await button(row, 'Reject').tap();
+    await expectDiff(form, suggestion);
+    for (const target of [page.locator('html'), page.locator('#threads'), form]) {
+      expect(await target.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    await button(form, 'Cancel').tap();
+    expect(cli('thread', file, thread.id).thread.suggestions).toEqual([suggestion]);
+    await button(row, 'Reject').tap();
+    await button(form, 'Confirm reject').tap();
+    await expect(row).toContainText(/rejected/i);
+    expect(cli('thread', url, thread.id).thread.suggestions).toEqual([{ ...suggestion, status: 'rejected' }]);
+    expect(cli('read', file).markdown).toBe(source);
+    expect(external).toEqual([]);
+  });
+});
+
+test('recover a lost approval once and follow a separate local handoff', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const { thread, revision } = discussSecond(session);
+  cli('request', file, thread.id, '--to', 'Sam', '--body', 'Correct destination?');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'station');
+  const question = cli('thread', file, thread.id).thread.messages[1];
+  await page.goto(await start());
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await page.getByLabel('Author', { exact: true }).fill('Sam');
+  const note = card(page, thread.id);
+  const entry = message(note, question.id);
+  const form = await openForm(page, entry, 'Approve');
+  const body = 'Verified against the station map.';
+  await form.getByLabel('Evidence').fill(body);
+  const attempts = [];
+  await page.route('**/api/threads', async route => {
+    attempts.push(route.request().postDataJSON().op);
+    await route.fetch();
+    await route.abort();
+  });
+  await button(form, 'Approve').press('Enter');
+  await expect(note).toContainText(body);
+  await expect(button(form, 'Approve')).toBeDisabled();
+  await page.reload();
+  await expect(button(entry, 'View response')).toBeVisible();
+  await expect(note.getByText(body, { exact: true })).toHaveCount(1);
+  const row = proposal(note, suggestion.id);
+  await expectHandoff(row, suggestion);
+  const approved = cli('thread', file, thread.id).thread;
+  expect(approved).toMatchObject({ status: 'open', suggestions: [suggestion], messages: [thread.messages[0], question,
+    { author: 'Sam', body, response: { request_id: question.id, outcome: 'approve' } }] });
+  expect(cli('read', file).markdown).toBe(repeated);
+
+  cli('accept', file, suggestion.id, '--revision', revision);
+  await expect(row).toContainText(/accepted/i);
+  await expect(entry).toContainText(/stale/i);
+  await expect(page.locator('#document p').last()).toHaveText('Second: station!');
+  expect(cli('read', file).markdown).toBe(prefix + 'station!');
+  expect(cli('thread', file, thread.id).thread).toMatchObject({
+    messages: approved.messages, suggestions: [{ ...suggestion, status: 'accepted' }],
+  });
+  expect(attempts).toEqual(['approve']);
+});
+
+// An independent bearer client, not a browser cookie or a hand-written review.
+// Trust just this test server; https.request does not follow redirects.
+function agentClient(url, cert, token) {
+  const ca = readFileSync(cert);
+  async function exchange(action) {
+    const req = request(url + (action ? '/api/threads' : '/api/document'), {
+      ca, method: action ? 'POST' : 'GET',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    });
+    const received = once(req, 'response');
+    req.end(JSON.stringify(action));
+    const [response] = await received;
+    let body = '';
+    for await (const chunk of response.setEncoding('utf8')) body += chunk;
+    expect(response.statusCode).toBe(200);
+    expect(body.includes(token)).toBe(false);
+    return JSON.parse(body);
+  }
+  return async action => {
+    const snapshot = await exchange();
+    const { instance, revision, document_id, threads: [thread] } = snapshot;
+    return exchange({ instance, revision, expected_document_id: document_id,
+      guard: action.op === 'reply' ? undefined : thread.controls[0].guard, ...action });
+  };
+}
+
+const quote = 'café';
+const prefix = 'First café.\r\n\r\nSecond: ';
+const repeated = prefix + quote + '!';
+const second = Buffer.byteLength(prefix);
+function discussSecond({ cli, file }) {
+  writeFileSync(file, repeated);
+  return cli('comment', file, '--quote', quote, '--start', String(second), '--body', 'Check the second location.');
+}
+
+test('request agent evidence and separately confirm an exact deletion as a source editor', { tag: '@journey' }, async ({ page, session, tools }) => {
+  const { file, cli, start } = session;
+  const { thread, document_id, revision } = discussSecond(session);
+  const editor = user('Morgan', 'editor');
+  const publisher = writer();
+  const agent = { name: 'Scout', token: randomBytes(32).toString('hex'), grants: [{ document_id, role: 'proposer' }] };
+  const url = await start([editor, publisher], [agent]);
+  const act = agentClient(url, tools.cert, agent.token);
+  await page.goto(url);
+  await tokenField(page).fill(agent.token);
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#login-error')).toContainText(/token/i);
+  await expect(page.locator('#cards')).toBeEmpty();
+  await signIn(page, editor);
+  const note = card(page, thread.id);
+  const form = await openForm(page, note, 'Assign');
+  await form.getByLabel('Reviewer').fill(agent.name);
+  await button(form, 'Assign').press('Enter');
+  await expect(note.locator('.assignee')).toContainText(agent.name);
+  const body = 'Does this location match the map?';
+  await openForm(page, note, 'Request review');
+  await form.getByLabel('Reviewer').fill(agent.name);
+  await form.getByLabel('Question').fill(body);
+  await button(form, 'Request review').press('Enter');
+  await expect(note).toContainText(body);
+  const question = cli('thread', file, thread.id).thread.messages[1];
+  expect(question).toMatchObject({ author: editor.name, body, request: { to: agent.name, start: second, quote, revision } });
+  const entry = message(note, question.id);
+  for (const name of ['Approve', 'Complete', 'Edit', 'Delete reply']) await expect(button(entry, name)).toHaveCount(0);
+
+  await act({ op: 'reply', id: thread.id, body: 'Approved in prose.' });
+  await expect(note).toContainText('Approved in prose.');
+  await button(note, 'Resolve').press('Enter');
+  await expect(button(note, 'Reopen')).toBeVisible();
+  const list = await activity(page, 'Summary');
+  await expect(list.getByRole('button', { name: /outstanding/i })).toContainText(question.id);
+  await expect(list.getByRole('button', { name: /approval|completion/i })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await button(note, 'Reopen').press('Enter');
+  await expect(button(note, 'Resolve')).toBeVisible();
+  const evidence = 'Confirmed against map grid B4.';
+  const answer = await act({ op: 'approve', id: question.id, body: evidence });
+  const response = answer.thread.messages.at(-1);
+  expect(response).toMatchObject({ agent: true, author: agent.name, body: evidence,
+    response: { request_id: question.id, outcome: 'approve' } });
+  const replacement = 'B4\nWest entrance';
+  const suggested = await act({ op: 'suggest', id: thread.id, replacement });
+  const [first] = suggested.thread.suggestions;
+  expect(first).toMatchObject({ agent: true, author: agent.name, replacement, status: 'pending',
+    anchor: { start: second, quote, revision } });
+  const row = proposal(note, first.id);
+  await expect(row).toContainText(/agent/i);
+  await expectHandoff(row, first);
+  await expect(button(row, 'Reject')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await activity(page, 'Notifications');
+  await expect(list.getByRole('button', { name: /reply/i })).toBeVisible();
+  await list.getByRole('button', { name: /response/i }).press('Enter');
+  const answerRow = message(note, response.id);
+  await expect(answerRow).toBeFocused();
+  await expect(answerRow).toContainText(/agent/i);
+  await expect(answerRow).toContainText(evidence);
+  await activity(page, 'Summary');
+  await expect(list.getByRole('button', { name: /approval/i })).toHaveCount(1);
+  await expect(list.getByRole('button', { name: /outstanding/i })).toHaveCount(0);
+  await list.getByRole('button', { name: /pending/i }).press('Enter');
+  await expect(row).toBeFocused();
+  await button(row, 'Show passage').press('Enter');
+  expect(await page.locator('#document p').last().evaluate(paragraph =>
+    [...CSS.highlights.get('active')].map(range => [paragraph.contains(range.startContainer), range.toString()])))
+    .toEqual([[true, quote]]);
+  const reviewed = cli('thread', file, thread.id).thread;
+  expect(reviewed).toMatchObject({ status: 'open', assignee: agent.name, suggestions: [first], messages: [
+    thread.messages[0], question, { agent: true, body: 'Approved in prose.' }, response,
+  ] });
+  expect(cli('read', file).markdown).toBe(repeated);
+
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  await signIn(page, publisher);
+  await openForm(page, note, 'Suggest edit');
+  await form.getByLabel('Delete passage').check();
+  await button(form, 'Suggest edit').press('Enter');
+  await expect(note.locator('.suggestion')).toHaveCount(2);
+  const pending = cli('thread', file, thread.id).thread;
+  const deletion = pending.suggestions[1];
+  expect(deletion).toMatchObject({ replacement: '', author: publisher.name, status: 'pending',
+    anchor: { start: second, quote, revision } });
+  const selected = proposal(note, deletion.id);
+  await expectDiff(row, first);
+  await expectDiff(selected, deletion);
+  await openForm(page, selected, 'Accept');
+  await expectDiff(form, deletion);
+  await page.keyboard.press('Escape');
+  await expect(button(selected, 'Accept')).toBeFocused();
+  expect(cli('thread', file, thread.id).thread).toEqual(pending);
+  expect(cli('read', file).markdown).toBe(repeated);
+  await openForm(page, selected, 'Accept');
+  await button(form, 'Confirm accept').press('Enter');
+  await expect(selected).toContainText(/accepted/i);
+  await expect(row).toContainText(/stale/i);
+  await expect(button(row, 'Accept')).toHaveCount(0);
+  const accepted = { ...deletion, status: 'accepted' };
+  expect(cli('read', file).markdown).toBe(prefix + '!');
+  expect(cli('thread', file, thread.id).thread).toMatchObject({ id: thread.id, status: 'open',
+    messages: reviewed.messages, suggestions: [first, accepted] });
+  await activity(page, 'Summary');
+  await expect(list.getByRole('button', { name: /stale/i }).filter({ hasText: question.id })).toHaveCount(1);
+  await expect(list.getByRole('button', { name: /approval/i }).filter({ hasNotText: /stale/i })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await openForm(page, row, 'Reject');
+  await button(form, 'Confirm reject').press('Enter');
+  await expect(row).toContainText(/rejected/i);
+  expect(cli('thread', file, thread.id).thread.suggestions).toEqual([{ ...first, status: 'rejected' }, accepted]);
+  expect(cli('read', file).markdown).toBe(prefix + '!');
+});
+
+test('routing does not grant controls; a commenter approves only their question, without deciding', async ({ page, session }) => {
+  const { file, cli, start, access } = session;
+  const reader = user('Lee', 'reader');
+  const commenter = user('Sam', 'commenter');
+  const { thread } = discussSecond(session);
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'the station');
+  cli('assign', file, thread.id, '--to', reader.name);
+  for (const actor of [reader, commenter]) {
+    cli('request', file, thread.id, '--to', actor.name, '--body', `Can @${actor.name} verify this?`);
+  }
+  const before = cli('thread', file, thread.id).thread;
+  const [, forReader, forCommenter] = before.messages;
+  await page.goto(await start([reader, commenter]));
+  const note = card(page, thread.id);
+  const denied = async names => {
+    for (const name of names) await expect(button(note, name)).toHaveCount(0);
+  };
+  const restricted = ['Assign', 'Unassign', 'Request review', 'Accept', 'Reject'];
+  await signIn(page, reader);
+  await expectHandoff(proposal(note, suggestion.id), suggestion);
+  await denied([...restricted, 'Suggest edit', 'Approve', 'Complete']);
+  const list = await activity(page, 'Notifications');
+  await expect(list.getByRole('button', { name: /assignment/i })).toHaveCount(1);
+  await list.getByRole('button', { name: /request/i }).press('Enter');
+  await expect(message(note, forReader.id)).toBeFocused();
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  await signIn(page, commenter);
+  await denied(restricted);
+  await expect(button(message(note, forReader.id), 'Approve')).toHaveCount(0);
+  const entry = message(note, forCommenter.id);
+  await expect(button(entry, 'Complete')).toBeVisible();
+  const form = await openForm(page, entry, 'Approve');
+  const evidence = 'Checked grid B4.';
+  await form.getByLabel('Evidence').fill(evidence);
+  await button(form, 'Approve').press('Enter');
+  await expect(note).toContainText(evidence);
+  await expect(button(entry, 'View response')).toBeVisible();
+  await button(entry, 'View response').press('Enter');
+  const reviewed = cli('thread', file, thread.id).thread;
+  expect(reviewed).toMatchObject({ status: 'open', assignee: reader.name, suggestions: [suggestion],
+    messages: [...before.messages, { author: commenter.name, body: evidence,
+      response: { request_id: forCommenter.id, outcome: 'approve' } }] });
+  await expect(message(note, reviewed.messages.at(-1).id)).toBeFocused();
+  await denied([...restricted, 'Approve', 'Complete']);
+  expect(cli('read', file).markdown).toBe(repeated);
+
+  // No save or event should be needed to lose access to a protected draft.
+  await openForm(page, note, 'Suggest edit');
+  await form.getByLabel('Replacement').fill('Private wording');
+  writeFileSync(access, '{');
+  await expectSignedOut(page);
+  await expect(form).toBeHidden();
+  await expect(form.locator('textarea')).toHaveValue('');
+  await expect(form).not.toContainText(quote);
+  writeFileSync(access, JSON.stringify({ users: [reader, commenter] }));
+  await tokenField(page).fill(commenter.token);
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#login-error')).not.toBeEmpty();
+  await expect(page.locator('#cards')).toBeEmpty();
+  expect(cli('thread', file, thread.id).thread).toEqual(reviewed);
+});
+
+// Preserve the source and all target IDs while replacing the review atomically.
+function replaceReview({ cli, file }, info, source) {
+  const review = `${file}.doct.json`;
+  const next = info.outputPath('next.md');
+  writeFileSync(next, source);
+  const replacement = JSON.parse(readFileSync(review, 'utf8'));
+  replacement.document_id = cli('init', next).document_id;
+  writeFileSync(`${next}.doct.json`, JSON.stringify(replacement));
+  renameSync(`${next}.doct.json`, review);
+}
+
+for (const event of ['loss', 'replacement']) {
+  test(`keep evidence copy-only after protected sidecar ${event} but erase it on login change`, async ({ page, context, session }, info) => {
+    const { file, cli, start, access } = session;
+    const { thread } = discussSecond(session);
+    const editor = writer();
+    cli('request', file, thread.id, '--to', editor.name, '--body', 'Correct destination?');
+    const question = cli('thread', file, thread.id).thread.messages[1];
+    const review = `${file}.doct.json`;
+    const original = readFileSync(review, 'utf8');
+    const backup = info.outputPath('original.json');
+    const url = await start([editor]);
+    const other = event === 'replacement' ? await context.newPage() : null;
+    if (other) {
+      await other.goto(url);
+      await expect(tokenField(other)).toBeVisible();
+    }
+    await page.goto(url);
+    await signIn(page, editor);
+    const note = card(page, thread.id);
+    const form = await openForm(page, message(note, question.id), 'Approve');
+    const evidence = form.getByLabel('Evidence');
+    const body = 'Private evidence\nChecked grid B4.';
+    await evidence.fill(body);
+    const expectDetached = async () => {
+      await expect(page.locator('#account')).toContainText(editor.name);
+      await expect(evidence).toHaveValue(body);
+      await expect(evidence).toBeVisible();
+      await expect(evidence).not.toBeEditable();
+      await evidence.press('Control+a');
+      expect(await evidence.evaluate(el => [el.selectionStart, el.selectionEnd])).toEqual([0, body.length]);
+      await expect(form.locator('#collaboration-context')).toBeEmpty();
+      await expect(form).toContainText(/copy your draft/i);
+      await expect(button(form, 'Approve')).toBeDisabled();
+      await expect(button(form, 'Cancel')).toBeEnabled();
+    };
+
+    if (event === 'loss') {
+      renameSync(review, backup);
+      await expect(note).toHaveCount(0);
+      await expectDetached();
+      renameSync(backup, review);
+      await expect(note).toContainText(question.body);
+    } else {
+      writeFileSync(backup, original);
+      replaceReview(session, info, repeated);
+      const marker = cli('comment', file, '--quote', 'Second', '--body', 'New review').thread;
+      await expect(card(page, marker.id)).toContainText('New review');
+      await expectDetached();
+      renameSync(backup, review);
+      await expect(card(page, marker.id)).toHaveCount(0);
+    }
+    // Even the exact original review must not revive the old approval.
+    await expectDetached();
+    if (event === 'loss') {
+      writeFileSync(access, '{');
+      await expectSignedOut(page);
+    } else {
+      await page.route('**/api/document', route => route.abort());
+      await signIn(other, editor);
+      await page.unroute('**/api/document');
+      await expectReviewCleared(page);
+      await expect(page.locator('#session-note')).toContainText(/session changed/i);
+    }
+    await expect(form).toBeHidden();
+    await expect(evidence).toHaveValue('');
+    expect(readFileSync(review, 'utf8')).toBe(original);
+  });
+}
+
+for (const [description, replacement, escaped] of [
+  ['a nonbreaking space', '#\u00a0Heading', '#\\u{a0}Heading'],
+  ['a combining grapheme joiner', '#\u034f Heading', '#\\u{34f} Heading'],
+  ['a literal backslash', '#\\u{34f} Heading', '#\\\\u{34f} Heading'],
+]) {
+  test(`expose ${description} in the proposal and acceptance confirmation`, async ({ page, session }) => {
+    const { file, cli, start } = session;
+    writeFileSync(file, '# Heading\n');
+    const { thread } = cli('comment', file, '--quote', '# Heading', '--body', 'Keep this heading?');
+    const { suggestion } = cli('suggest', file, thread.id, '--with', replacement);
+    const editor = writer();
+    await page.goto(await start([editor]));
+    await signIn(page, editor);
+    const row = proposal(card(page, thread.id), suggestion.id);
+    const inspect = async root => {
+      await expectDiff(root, suggestion);
+      await expect.soft(root.getByText(`Escaped: "${escaped}"`, { exact: true })).toBeVisible();
+    };
+    await inspect(row);
+    const form = await openForm(page, row, 'Accept');
+    await inspect(form);
+    await button(form, 'Cancel').click();
+    expect(cli('read', file).markdown).toBe('# Heading\n');
+  });
+}
+
+test('invalidate a confirmation when the same quote moves on unchanged source', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const { thread, revision } = discussSecond(session);
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'station');
+  const editor = writer();
+  await page.goto(await start([editor]));
+  await signIn(page, editor);
+  const note = card(page, thread.id);
+  const row = proposal(note, suggestion.id);
+  const form = await openForm(page, row, 'Accept');
+  await expectDiff(form, suggestion);
+  cli('reattach', file, thread.id, '--quote', quote, '--start', String(Buffer.byteLength('First ')));
+  await expect(row).toContainText(/stale.*moved/i);
+  await expect(button(form, 'Confirm accept')).toBeDisabled();
+  await button(form, 'Cancel').press('Enter');
+  await expect(button(row, 'Accept')).toHaveCount(0);
+  await expectDiff(row, suggestion);
+  expect(cli('thread', file, thread.id)).toMatchObject({ revision, thread: {
+    location: { start: Buffer.byteLength('First ') }, suggestions: [suggestion],
+  } });
+  await openForm(page, row, 'Reject');
+  await button(form, 'Confirm reject').press('Enter');
+  await expect(row).toContainText(/rejected/i);
+  expect(cli('thread', file, thread.id).thread.suggestions).toEqual([{ ...suggestion, status: 'rejected' }]);
+  expect(cli('read', file).markdown).toBe(repeated);
+});
+
+for (const race of ['reply', 'source save', 'replacement review', 'competing rejection']) {
+  test(`do not replay an in-flight acceptance after a ${race}`, async ({ page, session }, info) => {
+    const { file, cli, start } = session;
+    const source = 'Use one queue per worker.\n\nOther notes.';
+    writeFileSync(file, source);
+    const { thread, revision, document_id } = cli('comment', file, '--quote', 'queue', '--body', 'Shared?');
+    const { suggestion } = cli('suggest', file, thread.id, '--with', 'database');
+    const guard = cli('thread', file, thread.id).thread.controls[0].guard;
+    const editor = writer();
+    await page.goto(await start([editor]));
+    await signIn(page, editor);
+    const row = proposal(card(page, thread.id), suggestion.id);
+    const form = await openForm(page, row, 'Accept');
+    const review = `${file}.doct.json`;
+    const writes = [];
+    let preserved;
+    // Interpose a real writer after the browser commits to its request, but
+    // before the server can check it. Never substitute a simulated response.
+    await page.route('**/api/threads', route => {
+      writes.push(route.request().postDataJSON());
+      if (writes.length === 1) {
+        switch (race) {
+          case 'reply':
+            cli('reply', file, thread.id, '--body', 'Wait for my changes.');
+            break;
+          case 'source save':
+            writeFileSync(file, source + ' More notes.');
+            break;
+          case 'replacement review':
+            replaceReview(session, info, source);
+            break;
+          case 'competing rejection':
+            cli('reject', file, suggestion.id);
+            break;
+        }
+        preserved = readFileSync(review, 'utf8');
+      }
+      return route.continue();
+    });
+    const conflict = page.waitForResponse('**/api/threads');
+    await button(form, 'Confirm accept').press('Enter');
+    expect((await conflict).status()).toBe(409);
+    await expect(page.locator('#connection')).toHaveText('Live');
+    if (race === 'reply') await expect(card(page, thread.id)).toContainText('Wait for my changes.');
+    if (race === 'source save') await expect(row).toContainText(/stale.*source changed/i);
+    if (race === 'replacement review') await expect(form).toBeHidden();
+    if (race === 'competing rejection') await expect(row).toContainText(/rejected/i);
+    expect(writes).toMatchObject([{ op: 'accept', id: suggestion.id, revision, expected_document_id: document_id,
+      guard, instance: expect.any(String) }]);
+    expect(readFileSync(review, 'utf8')).toBe(preserved);
+    expect(cli('read', file).markdown).toBe(race === 'source save' ? source + ' More notes.' : source);
+  });
+}
+
+test('a replacement login clears the inspected edit even for the same source editor', async ({ page, context, session }) => {
+  const { file, cli, start } = session;
+  const { thread } = discussSecond(session);
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'Private proposal');
+  const editor = writer();
+  const url = await start([editor]);
+  const other = await context.newPage();
+  await other.goto(url);
+  await expect(tokenField(other)).toBeVisible();
+  await page.goto(url);
+  await signIn(page, editor);
+  const form = await openForm(page, proposal(card(page, thread.id), suggestion.id), 'Accept');
+  await expectDiff(form, suggestion);
+  const drafting = await context.newPage();
+  await drafting.goto(url);
+  const draft = await openForm(drafting, card(drafting, thread.id), 'Request review');
+  await draft.getByLabel('Reviewer').fill('Sam');
+  await draft.getByLabel('Question').fill('Private question');
+  // Let the replacement cookie arrive before the old tabs probe the closed
+  // stream. A transient 401 would exercise logout rather than login replacement.
+  for (const tab of [page, drafting]) await tab.route('**/api/document', route => route.abort());
+  await signIn(other, editor);
+  for (const tab of [page, drafting]) await tab.unroute('**/api/document');
+  await expectReviewCleared(drafting);
+  await expect(drafting.locator('#session-note')).toContainText(/session changed/i);
+  await expect(draft).toBeHidden();
+  await expect(draft.locator('#reviewer')).toHaveValue('');
+  await expect(draft.locator('#contribution')).toHaveValue('');
+  await expectReviewCleared(page);
+  await expect(page.locator('#session-note')).toContainText(/session changed/i);
+  await expect(form).toBeHidden();
+  await expect(form.locator('#collaboration-context')).toBeEmpty();
+  await expect(form).not.toContainText(suggestion.replacement);
+  await expect(button(page, 'Confirm accept')).toHaveCount(0);
+  // The new session is still live. The old tab can revoke it, not act on it.
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  await expectSignedOut(other);
+  expect(cli('thread', file, thread.id).thread.suggestions).toEqual([suggestion]);
+  expect(cli('read', file).markdown).toBe(repeated);
+});

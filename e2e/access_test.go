@@ -26,9 +26,11 @@ import (
 
 type accessSession struct {
 	draft
-	base, access, cert, key   string
-	reader, commenter, editor string
-	roots                     *x509.CertPool
+	base, access, cert, key, clientDir string
+	reader, commenter, editor, writer  string
+	observer, checker, bot, outsider   string
+	otherID, rotated                   string
+	roots                              *x509.CertPool
 }
 
 func accessToken() string { return rand.Text() + rand.Text() }
@@ -48,7 +50,7 @@ func newAccess(t *testing.T) *accessSession {
 		return file
 	}
 	s := &accessSession{
-		draft: newDraft(t, "Ship **it** now.\n"), roots: x509.NewCertPool(),
+		draft: newDraft(t, "Ship **it** now.\n"), clientDir: t.TempDir(), roots: x509.NewCertPool(),
 		reader: accessToken(), commenter: accessToken(), editor: accessToken(),
 	}
 	data, err := json.Marshal(map[string][]map[string]string{"users": {
@@ -87,10 +89,40 @@ func newAccess(t *testing.T) *accessSession {
 	return s
 }
 
+// Keep the existing users (including a discussion-only editor) and grant
+// access to one initialized review. "away" has a valid but unrelated grant.
+func (s *accessSession) enableAgents(t *testing.T, documentID string) {
+	t.Helper()
+	data, err := os.ReadFile(s.access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := decode[map[string][]params](t, string(data))
+	s.writer, s.observer, s.checker, s.bot, s.outsider = accessToken(), accessToken(), accessToken(), accessToken(), accessToken()
+	s.otherID = rand.Text()
+	config["users"] = append(config["users"], params{"name": "Jo", "role": "editor", "source_write": true, "token": s.writer})
+	agent := func(name, token, id, role string) params {
+		return params{"name": name, "token": token, "grants": []params{{"document_id": id, "role": role}}}
+	}
+	config["agents"] = []params{
+		agent("observer", s.observer, documentID, "reader"),
+		agent("checker", s.checker, documentID, "commenter"),
+		agent("bot", s.bot, documentID, "proposer"),
+		agent("away", s.outsider, s.otherID, "reader"),
+	}
+	data, err = json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.access, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (s *accessSession) noSecrets(t *testing.T, output string) {
 	t.Helper()
-	for _, token := range []string{s.reader, s.commenter, s.editor} {
-		if strings.Contains(output, token) {
+	for _, token := range []string{s.reader, s.commenter, s.editor, s.writer, s.observer, s.checker, s.bot, s.outsider, s.rotated} {
+		if token != "" && strings.Contains(output, token) {
 			t.Fatal("access token disclosed")
 		}
 	}
@@ -171,11 +203,11 @@ func TestAccessRequiresPrivateConfigurationAndTLS(t *testing.T) {
 func (s *accessSession) cli(t *testing.T, token string, allow bool, args ...string) string {
 	t.Helper()
 	t.Setenv("DOCT_TOKEN", token)
-	out, stderr, err := s.run(t, args...)
+	out, stderr, err := (draft{dir: s.clientDir}).run(t, args...)
 	for _, text := range []string{out, stderr} {
 		s.noSecrets(t, text)
-		if (token != "" && strings.Contains(text, token)) || strings.Contains(text, s.dir) {
-			t.Fatal("CLI disclosed a token or server path")
+		if (token != "" && strings.Contains(text, token)) || strings.Contains(text, s.dir) || !allow && strings.Contains(text, strings.TrimSpace(s.source)) {
+			t.Fatal("CLI disclosed a token, server path or protected source")
 		}
 	}
 	var exit *exec.ExitError

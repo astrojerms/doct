@@ -103,7 +103,9 @@ func TestOwnershipRequiresCredentialAccountAndAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := newHandler(open.path, host)
-		s.protect(a)
+		if err := s.protect(a, ""); err != nil {
+			t.Fatal(err)
+		}
 		return s
 	}
 	legacy, err := session.LocalApply(open.path, session.Action{Op: "comment", Quote: "Plan", Author: name, Body: "legacy"})

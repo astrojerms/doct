@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -79,9 +80,24 @@ func (s *site) events(w http.ResponseWriter, r *http.Request, p *principal) {
 		defer timer.Stop()
 		expiry = timer.C
 	}
+	var recheck <-chan time.Time
+	if s.access != nil {
+		// Access can be revoked without a change to either watched file.
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		recheck = ticker.C
+	}
 	ch := s.feed.subscribe(s.path)
 	defer s.feed.unsubscribe(ch)
-	w.Header().Set("Content-Type", "text/event-stream")
+	scope := p.reviewAccess().DocumentID
+	started := false
+	defer func() {
+		// Before the first flush, a revoked subscription is still an
+		// ordinary denied HTTP request, not a successful empty stream.
+		if !started && r.Context().Err() == nil {
+			p.denyDocument(w)
+		}
+	}()
 	ctrl := http.NewResponseController(w)
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
@@ -93,6 +109,11 @@ func (s *site) events(w http.ResponseWriter, r *http.Request, p *principal) {
 			return
 		case <-expiry:
 			return
+		case <-recheck:
+			if !p.active() {
+				return
+			}
+			continue
 		case _, ok := <-ch:
 			if !ok {
 				return
@@ -101,8 +122,20 @@ func (s *site) events(w http.ResponseWriter, r *http.Request, p *principal) {
 			// A snapshot can see an edit that is reverted between polls.
 			// Invalidate on heartbeats too so clients reconcile without another edit.
 		}
-		if !p.active() {
+		// Check the actual review before the first event (including on
+		// reconnect) and every invalidation. Never publish even the fact of
+		// a change to a different review. This also covers a failed watch.
+		permitted := true
+		if scope != "" {
+			file, err := review.Load(s.path)
+			permitted = err == nil && file.DocumentID == scope
+		}
+		if !permitted || !p.active() {
 			return
+		}
+		if !started {
+			w.Header().Set("Content-Type", "text/event-stream")
+			started = true
 		}
 		ctrl.SetWriteDeadline(time.Now().Add(30 * time.Second))
 		if _, err := io.WriteString(w, "data: changed\n\n"); err != nil || ctrl.Flush() != nil {

@@ -38,6 +38,10 @@ type Request struct {
 	// Only a trusted launcher can constrain local access. The zero role
 	// means a direct file operation, never the MCP default reader.
 	Access review.Access `json:"-"`
+
+	// Remote MCP supplies the freshly authorized, pinned snapshot for this
+	// call only. Reads consume it; writes bind to it without a second read.
+	Session *session.View `json:"-"`
 }
 
 type Source struct {
@@ -73,47 +77,66 @@ func detail(path string, result session.Result) ReviewResult {
 	return r
 }
 
-// Apply cheap filters before locating discussions on disk. MCP always
-// projects the local file with its launch role, never direct file authority.
-func view(ctx context.Context, path string, filter session.ThreadFilter, access review.Access) (session.View, error) {
-	if access.Role != "" {
-		return session.LocalThreadsAs(path, filter, access)
+// Apply cheap filters before locating discussions on disk. For a session the
+// filter runs on the authorized snapshot, never on a caller-specified file.
+func (q *Request) view(ctx context.Context, path string, filter session.ThreadFilter) (session.View, error) {
+	var v session.View
+	var err error
+	switch {
+	case q.Session != nil:
+		q.Session.FilterThreads(filter)
+		v = *q.Session
+	case q.Access.Role != "":
+		v, err = session.LocalThreadsAs(path, filter, q.Access)
+	default:
+		v, err = session.ReadThreads(ctx, path, filter)
 	}
-	return session.ReadThreads(ctx, path, filter)
+	v.Path = path
+	return v, err
 }
 
-func threads(ctx context.Context, path string, filter session.ThreadFilter, access review.Access) (ReviewResult, error) {
-	v, err := view(ctx, path, filter, access)
-	if err != nil {
-		return ReviewResult{}, err
-	}
-	if filter.ID != "" {
-		if len(v.Threads) == 0 {
-			return ReviewResult{}, fmt.Errorf("thread %q not found", filter.ID)
+func (q *Request) source(ctx context.Context, path string) (any, error) {
+	var source, revision string
+	if session.Remote(path) {
+		v, err := q.view(ctx, path, session.ThreadFilter{})
+		if err != nil {
+			return nil, err
 		}
-		return detail(path, session.Result{Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]}), nil
+		source, revision = v.Markdown, v.Revision
+	} else {
+		// Source-only queries work independently of the discussion sidecar.
+		doc, err := document.Read(path)
+		if err != nil {
+			return nil, err
+		}
+		source, revision = string(doc.Markdown), doc.Revision()
 	}
-	return ReviewResult{Path: path, Revision: v.Revision, DocumentID: v.DocumentID, Threads: v.Threads}, nil
+	switch q.Op {
+	case "outline":
+		return Outline{Path: path, Revision: revision, Sections: insight.Outline(source)}, nil
+	case "section":
+		section, err := insight.ReadSection(source, q.ID)
+		if err != nil {
+			return nil, err
+		}
+		return Source{Path: path, Revision: revision, ID: q.ID, Markdown: section}, nil
+	default:
+		return Source{Path: path, Revision: revision, Markdown: source}, nil
+	}
 }
 
-// Execute returns a single JSON result. Only the existing session operations
-// may use a URL; new local writes must never be forwarded to a server.
+// Execute returns a single JSON result for a file or a session root.
 func Execute(ctx context.Context, path string, q Request) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if q.Access.Role != "" && session.Remote(path) {
+	remote := session.Remote(path)
+	if q.Access.Role != "" && remote || q.Session != nil && !remote {
 		return nil, session.ErrDenied
 	}
 	switch q.Op {
-	case "read":
-		if session.Remote(path) {
-			v, err := session.Read(ctx, path)
-			if err != nil {
-				return nil, err
-			}
-			return Source{Path: path, Revision: v.Revision, Markdown: v.Markdown}, nil
-		}
+	case "read", "outline", "section":
+		return q.source(ctx, path)
 	case "search":
 		if q.Author != "" && strings.TrimSpace(q.Author) == "" {
 			return nil, errors.New("author must not be blank")
@@ -124,76 +147,50 @@ func Execute(ctx context.Context, path string, q Request) (any, error) {
 		if q.Status != "" && q.Status != "open" && q.Status != "resolved" {
 			return nil, errors.New("status must be open or resolved")
 		}
-		v, err := view(ctx, path, session.ThreadFilter{Status: q.Status}, q.Access)
+		v, err := q.view(ctx, path, session.ThreadFilter{Status: q.Status})
 		if err != nil {
 			return nil, err
 		}
-		v.Path = path
 		return finder.Search(v, finder.Filter{Query: q.Query, Author: q.Author, Assignee: q.Assignee, Status: q.Status}), nil
-	case "threads":
-		return threads(ctx, path, session.ThreadFilter{Status: q.Status}, q.Access)
-	case "thread":
-		if q.ID == "" {
+	case "threads", "thread":
+		if q.Op == "thread" && q.ID == "" {
 			return nil, errors.New("thread ID required")
 		}
-		return threads(ctx, path, session.ThreadFilter{ID: q.ID}, q.Access)
+		v, err := q.view(ctx, path, session.ThreadFilter{ID: q.ID, Status: q.Status})
+		if err != nil {
+			return nil, err
+		}
+		if q.Op == "thread" {
+			if len(v.Threads) == 0 {
+				return nil, fmt.Errorf("thread %q not found", q.ID)
+			}
+			return detail(path, session.Result{Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]}), nil
+		}
+		return list(v), nil
 	case "link", "trash":
 		return inspect(ctx, path, q)
-	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach",
-		"edit", "delete", "unhighlight", "delete-thread", "undo":
-		a := session.Action{
-			Op: q.Op, ID: q.ID, Revision: q.Revision, Quote: q.Quote,
-			Body: q.Body, Author: q.Author, Start: q.Start, Guard: q.Guard, Undo: q.Undo,
-		}
-		var r session.Result
-		var err error
-		if q.Access.Role != "" {
-			r, err = session.LocalApplyAs(path, a, q.Access)
-		} else {
-			r, err = session.Apply(ctx, path, a)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return detail(path, r), nil
-	}
-	if session.Remote(path) {
-		return nil, fmt.Errorf("%s requires a local file, not a session URL", q.Op)
-	}
-	switch q.Op {
-	case "read", "outline", "section":
-		// Source-only queries work independently of the discussion sidecar.
-		doc, err := document.Read(path)
-		if err != nil {
-			return nil, err
-		}
-		source := string(doc.Markdown)
-		switch q.Op {
-		case "outline":
-			return Outline{Path: path, Revision: doc.Revision(), Sections: insight.Outline(source)}, nil
-		case "section":
-			section, err := insight.ReadSection(source, q.ID)
-			if err != nil {
-				return nil, err
-			}
-			return Source{Path: path, Revision: doc.Revision(), ID: q.ID, Markdown: section}, nil
-		default:
-			return Source{Path: path, Revision: doc.Revision(), Markdown: source}, nil
-		}
 	case "changes":
-		v, err := session.LocalViewAs(path, q.Access)
+		v, err := q.view(ctx, path, session.ThreadFilter{})
 		if err != nil {
 			return nil, err
 		}
-		v.Path = path
 		return insight.Changes(v, q.Since)
-	case "inbox":
-		return inbox(path, q.Author, q.Access)
+	case "inbox", "notifications", "summary":
+		return q.activity(ctx, path)
 	case "purge":
+		if remote {
+			return nil, errors.New("purge requires a local file, not a session URL")
+		}
 		return purge(ctx, path, q)
-	case "accept", "reject", "suggest", "assign", "unassign":
-		return update(path, q)
+	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach",
+		"edit", "delete", "unhighlight", "delete-thread", "undo",
+		"assign", "unassign", "suggest", "accept", "reject", "request", "complete", "approve":
+		return q.apply(ctx, path)
 	default:
 		return nil, fmt.Errorf("unknown operation %q", q.Op)
 	}
+}
+
+func list(v session.View) ReviewResult {
+	return ReviewResult{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Threads: v.Threads}
 }

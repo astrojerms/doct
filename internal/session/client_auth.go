@@ -13,6 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/astrojerms/doct/internal/review"
 )
 
 // ErrAccess ends an interactive session rather than retrying with an old view.
@@ -109,15 +112,34 @@ func remoteFor(target string) (remoteSession, error) {
 	if !ValidToken(s.token) {
 		return remoteSession{}, fmt.Errorf("%w: DOCT_TOKEN must contain 32–1024 visible ASCII bytes", ErrAccess)
 	}
+	if strings.Contains(target, s.token) || strings.Contains(origin, s.token) {
+		return remoteSession{}, fmt.Errorf("%w: credentials are not permitted in a session URL", ErrAccess)
+	}
 	return s, nil
+}
+
+// ValidAgentRole is separate from the human role hierarchy.
+func ValidAgentRole(role string) bool {
+	return role == "reader" || role == "commenter" || role == "proposer"
+}
+
+// ValidActor checks the same identity/authority combinations in the private
+// configuration and in authenticated snapshots. A human name is not a handle.
+func ValidActor(a Actor) bool {
+	if a.Agent {
+		return !a.SourceWrite && review.ValidHandle(a.Name) && ValidAgentRole(a.Role)
+	}
+	if a.Name == "" || a.Name != strings.TrimSpace(a.Name) || strings.IndexFunc(a.Name, unicode.IsControl) >= 0 {
+		return false
+	}
+	return a.Role == "editor" || !a.SourceWrite && (a.Role == "reader" || a.Role == "commenter")
 }
 
 func (s remoteSession) checkActor(a *Actor) error {
 	if s.token == "" && a == nil {
 		return nil
 	}
-	if s.token == "" || a == nil || strings.TrimSpace(a.Name) == "" ||
-		a.Role != "reader" && a.Role != "commenter" && a.Role != "editor" {
+	if s.token == "" || a == nil || !ValidActor(*a) || strings.Contains(a.Name, s.token) {
 		return fmt.Errorf("%w: invalid authenticated identity", ErrAccess)
 	}
 	return nil

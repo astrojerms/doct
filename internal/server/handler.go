@@ -12,6 +12,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/markup"
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
@@ -34,11 +35,15 @@ var draftsScript string
 //go:embed web/room.js
 var roomScript string
 
+//go:embed web/collaboration.js
+var collaborationScript string
+
 var scripts = map[string]string{
-	"/app.js":    script,
-	"/reader.js": readerScript,
-	"/drafts.js": draftsScript,
-	"/room.js":   roomScript,
+	"/app.js":           script,
+	"/reader.js":        readerScript,
+	"/drafts.js":        draftsScript,
+	"/room.js":          roomScript,
+	"/collaboration.js": collaborationScript,
 }
 
 type site struct {
@@ -118,7 +123,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if s.access != nil && (r.URL.User != nil || r.URL.RawQuery != "") {
+	if s.access != nil && (r.URL.User != nil || r.URL.ForceQuery || r.URL.RawQuery != "") {
 		fail(w, http.StatusBadRequest, "unexpected URL parameters")
 		return
 	}
@@ -161,6 +166,13 @@ func (s *site) api(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusForbidden, "expected same-origin request")
 			return
 		}
+		// Logging out revokes the cookie itself and never opens a document.
+		// For all document operations verify the bound path before reading,
+		// as well as when returning data and under the write lock.
+		if r.URL.Path != "/api/logout" && !s.access.document.available() {
+			p.denyDocument(w)
+			return
+		}
 	}
 
 	switch r.URL.Path {
@@ -168,33 +180,67 @@ func (s *site) api(w http.ResponseWriter, r *http.Request) {
 		s.logout(w, r, p)
 	case "/api/document":
 		v, err := session.LocalViewAs(s.path, p.reviewAccess())
+		if errors.Is(err, session.ErrAccess) {
+			p.denyDocument(w)
+			return
+		}
 		if err != nil {
 			fail(w, http.StatusInternalServerError, "cannot read document or review")
 			return
 		}
 		v.Instance, v.Actor = p.instance, p.actor
 		v.HTML = markup.Render(v.Path, []byte(v.Markdown))
+		// The header routes an open review only. No caller can change a
+		// protected principal's notifications by supplying another name.
+		var name string
+		if v.Actor != nil {
+			name = v.Actor.Name
+		} else if values := r.Header.Values("Doct-Reviewer"); len(values) == 1 {
+			name = values[0]
+		}
+		ids := []string{}
 		comments := make(map[string]string)
+		handle := review.ValidHandle(name)
 		for i := range v.Threads {
-			for _, m := range v.Threads[i].Messages {
+			t := &v.Threads[i]
+			if handle && t.InInbox(name) {
+				ids = append(ids, t.ID)
+			}
+			for j := range t.Messages {
+				m := &t.Messages[j]
 				if !m.Deleted {
 					comments[m.ID] = markdown.Comment([]byte(m.Body))
 				}
 			}
 		}
+		doc := struct {
+			session.View
+			CommentHTML   map[string]string             `json:"comment_html"`
+			Summary       []session.ReviewSummary       `json:"summary"`
+			Notifications []session.ThreadNotifications `json:"notifications"`
+			Inbox         []string                      `json:"inbox"`
+		}{v, comments, session.Summary(v), session.Notifications(v, name), ids}
 		if !p.active() {
-			unauthorized(w)
+			p.denyDocument(w)
 			return
 		}
-		writeJSON(w, http.StatusOK, struct {
-			session.View
-			CommentHTML map[string]string `json:"comment_html"`
-		}{v, comments})
+		writeJSON(w, http.StatusOK, doc)
 	case "/api/threads":
 		s.apply(w, r, p)
 	case "/api/events":
 		s.events(w, r, p)
 	}
+}
+
+// A missing or unsafe source is not evidence that the browser's login
+// expired. Let people retry or sign out, without disclosing the path.
+// For an agent the bound document is part of the grant itself.
+func (p *principal) denyDocument(w http.ResponseWriter) {
+	if p.actor != nil && !p.actor.Agent && p.authorized() {
+		fail(w, http.StatusInternalServerError, "cannot read document or review")
+		return
+	}
+	unauthorized(w)
 }
 
 const maxRequest = 1 << 20
@@ -228,51 +274,50 @@ func (s *site) apply(w http.ResponseWriter, r *http.Request, p *principal) {
 	// Reject inapplicable keys even when their values are explicitly empty.
 	// Decode populates the action before checking fields, in any key order.
 	check := func(field string, _ any) error {
+		var valid bool
 		switch field {
 		case "expected_document_id":
-			if !a.PostsMessage() {
-				return session.ErrInvalid
-			}
+			valid = a.PostsMessage() || a.Collaboration()
 		case "guard":
-			if !a.Managed() {
-				return session.ErrInvalid
-			}
+			valid = a.Managed() || a.Collaboration()
 		case "undo":
-			if a.Op != "undo" {
-				return session.ErrInvalid
-			}
-		case "author", "quote", "start", "body":
-			if a.Managed() && !(field == "body" && a.Op == "edit") {
-				return session.ErrInvalid
-			}
+			valid = a.Op == "undo"
+		case "assignee":
+			valid = a.Op == "assign" || a.Op == "request"
+		case "replacement":
+			valid = a.Op == "suggest"
+		case "author", "body":
+			valid = a.PostsMessage() || a.Op == "request" || a.Op == "complete" || a.Op == "approve" ||
+				field == "author" && (a.Op == "highlight" || a.Op == "suggest") || field == "body" && a.Op == "edit"
+		case "quote", "start":
+			valid = a.Op == "comment" || a.Op == "highlight" || a.Op == "reattach"
+		default:
+			return nil
+		}
+		if !valid {
+			return session.ErrInvalid
 		}
 		return nil
 	}
 	if !readJSON(w, r, &a, check) {
 		return
 	}
-	// A browser login may have been revoked while reading the request.
+	// A login or the bound document can change while reading the request.
 	if !p.active() {
-		unauthorized(w)
+		p.denyDocument(w)
 		return
 	}
-	switch a.Op {
-	case "highlight", "comment", "reply", "edit", "delete", "undo":
-		// Session derives the contribution author and checks target-specific
-		// authority (including ownership and moderation) under the write lock.
-	case "init", "resolve", "reopen", "reattach", "unhighlight", "delete-thread":
-		if p.actor != nil && p.actor.Role != "editor" {
-			fail(w, http.StatusForbidden, "operation requires editor access")
+	access := p.reviewAccess()
+	if !session.Allowed(access, a.Op) {
+		// Even direct file access cannot perform an unknown operation.
+		if !session.Allowed(review.Access{}, a.Op) {
+			fail(w, http.StatusBadRequest, "unknown operation")
 			return
 		}
-	case "purge":
-		fail(w, http.StatusForbidden, "purge requires local file access")
-		return
-	default:
-		fail(w, http.StatusBadRequest, "unknown operation")
+		fail(w, http.StatusForbidden, "not permitted to change this discussion")
 		return
 	}
-	if (a.Instance != "" || p.actor != nil || a.Managed()) && a.Instance != p.instance {
+	if (a.Instance != "" || p.actor != nil || a.Managed() || a.Collaboration()) && a.Instance != p.instance {
 		fail(w, http.StatusConflict, "session changed: reload the document")
 		return
 	}
@@ -280,12 +325,18 @@ func (s *site) apply(w http.ResponseWriter, r *http.Request, p *principal) {
 		fail(w, http.StatusBadRequest, "revision is required")
 		return
 	}
-	result, err := session.LocalApplyAs(s.path, a, p.reviewAccess())
+	if a.Collaboration() && (a.ExpectedDocumentID == nil || strings.TrimSpace(a.Guard) == "" || strings.TrimSpace(a.ID) == "") {
+		fail(w, http.StatusBadRequest, "expected_document_id, guard and id are required")
+		return
+	}
+	// Session checks the current grant, review ID and target under the
+	// write lock. Recheck revocation before returning a discussion.
+	result, err := session.LocalApplyAs(s.path, a, access)
 	switch {
+	case errors.Is(err, session.ErrAccess) || !p.active():
+		p.denyDocument(w)
 	case err == nil:
 		writeJSON(w, http.StatusOK, result)
-	case errors.Is(err, session.ErrAccess):
-		unauthorized(w)
 	case errors.Is(err, session.ErrDenied):
 		fail(w, http.StatusForbidden, "not permitted to change this discussion")
 	case errors.Is(err, session.ErrStale):

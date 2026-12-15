@@ -43,6 +43,13 @@ func TestCredentialOriginMatch(t *testing.T) {
 			t.Errorf("accepted malformed HTTPS origin %q", invalid)
 		}
 	}
+	secretHost := "https://" + token + ".example"
+	for _, pair := range [][2]string{{secretHost, strings.ToLower(secretHost)}, {strings.ToLower(secretHost), secretHost}} {
+		t.Setenv("DOCT_ORIGIN", pair[0])
+		if _, err := remoteFor(pair[1]); !errors.Is(err, ErrAccess) || strings.Contains(err.Error(), token) {
+			t.Fatal("a secret used as a hostname could reach DNS or output")
+		}
+	}
 	t.Setenv("DOCT_ORIGIN", "https://review.example")
 	if _, err := remoteFor("https://review.example:443"); err == nil {
 		t.Fatal("explicit port was not bound to the configured authority")
@@ -228,8 +235,14 @@ func TestSharedSessionRequiresAuthenticatedSnapshot(t *testing.T) {
 		fmt.Fprintf(w, `{"revision":"r","instance":"i","threads":[],"actor":%s}`, actor.Load())
 	}))
 	t.Setenv("DOCT_ORIGIN", s.URL)
-	t.Setenv("DOCT_TOKEN", rand.Text()+rand.Text())
-	for _, invalid := range []string{`null`, `{"role":"editor"}`, `{"name":"Alice","role":"owner"}`} {
+	token := rand.Text() + rand.Text()
+	t.Setenv("DOCT_TOKEN", token)
+	for _, invalid := range []string{
+		`null`, `{"role":"editor"}`, `{"name":"Alice","role":"owner"}`,
+		`{"name":"Alice","role":"proposer"}`, `{"name":"Alice","role":"commenter","source_write":true}`,
+		`{"name":"bot","role":"editor","agent":true}`, `{"name":"bot","role":"proposer","agent":true,"source_write":true}`,
+		`{"name":"@bot","role":"reader","agent":true}`, `{"name":"` + token + `","role":"reader"}`,
+	} {
 		actor.Store(invalid)
 		if _, err := Read(t.Context(), s.URL); !errors.Is(err, ErrAccess) {
 			t.Error("accepted snapshot without a valid session identity")

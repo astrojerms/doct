@@ -113,7 +113,7 @@ function fold(card, collapsed) {
 // A snapshot replaces the margin, including the browser's remembered dialog
 // opener. Keep the row identity and control, not a node from the old review.
 function marginFocus(control) {
-  const row = control.closest('.card, .message, [data-trash-id]');
+  const row = control.closest('.card, .message, .suggestion, [data-trash-id]');
   if (!row) return;
   const id = row.id;
   if (!id) {
@@ -382,6 +382,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
   function launch() {
     if (!ready) return;
     for (const [key, [label, run]] of Object.entries(shortcuts)) command(label, run, key);
+    for (const item of $('#activity-nav').children) command(item.textContent, () => item.click());
     const card = currentCard();
     if (card) {
       const reply = card.querySelector('.reply');
@@ -389,6 +390,9 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
       const foldButton = card.querySelector('.toggle-card');
       if (canComment() && !reply.hidden) command('Reply', () => withThread(card, reply), 'r');
       if (canEdit() && !status.hidden) command(status.textContent, () => withThread(card, status));
+      for (const item of card.querySelectorAll('.review-actions button')) {
+        command(item.textContent, () => withThread(card, item));
+      }
       command(foldButton.title, () => {
         reveal();
         if (foldButton.isConnected) foldButton.click();

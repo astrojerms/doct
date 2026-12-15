@@ -25,7 +25,26 @@ func Watch(ctx context.Context, target string, changed func()) error {
 // A remote event is an invalidation, so fetch a fresh view on each event.
 func WatchViews(ctx context.Context, target string, changed func(View, error)) error {
 	if Remote(target) {
-		return Watch(ctx, target, func() { changed(Read(ctx, target)) })
+		s, err := remoteFor(target)
+		if err != nil {
+			return err
+		}
+		// Keep event and snapshot credentials together across reconnects.
+		// A denied refresh ends the watch even if the stream remains open.
+		ctx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		err = s.watch(ctx, func() {
+			v, err := s.readView(ctx)
+			if errors.Is(err, ErrAccess) {
+				cancel(err)
+				return
+			}
+			changed(v, err)
+		}, nil)
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		return err
 	}
 	return watchLocal(ctx, target, func(s localSnapshot, err error) {
 		if ctx.Err() != nil {
@@ -57,6 +76,10 @@ func watch(ctx context.Context, target string, changed, disconnected func(), loc
 	if err != nil {
 		return err
 	}
+	return s.watch(ctx, changed, disconnected)
+}
+
+func (s remoteSession) watch(ctx context.Context, changed, disconnected func()) error {
 	var retrying bool
 	notify := func() {
 		retrying = false

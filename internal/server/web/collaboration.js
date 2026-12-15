@@ -1,0 +1,442 @@
+const $ = selector => document.querySelector(selector);
+const author = $('#author');
+const activity = $('#activity');
+const items = $('#activity-items');
+const dialog = $('#collaborate');
+const form = dialog.querySelector('form');
+const context = $('#collaboration-context');
+const reviewer = $('#reviewer');
+const contribution = $('#contribution');
+const deletion = $('#delete-passage');
+const submit = $('#submit-collaboration');
+const cancel = $('#cancel-collaboration');
+const error = $('#collaboration-error');
+const validHandle = name => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(name);
+const encoder = new TextEncoder();
+const outcomes = {complete: 'Completion', approve: 'Approval'};
+const names = {
+  assign: 'Assign', unassign: 'Unassign', request: 'Request review', suggest: 'Suggest edit',
+  complete: 'Complete', approve: 'Approve', accept: 'Accept', reject: 'Reject'
+};
+const notes = {
+  assign: 'Route this discussion to a reviewer. Assignment does not grant access.',
+  unassign: 'Clear this assignment without changing the discussion.',
+  request: 'Ask for evidence about this passage on this revision. This does not assign the discussion.',
+  complete: 'Record work completed on this revision, without approving it. This does not resolve the discussion or apply edits.',
+  approve: 'Endorse this revision. Approval does not resolve the discussion or apply edits.',
+  suggest: 'Propose a replacement for this exact passage. The source will not change. New lines use LF.',
+  accept: 'This final decision writes the change below to the source. Check the full diff before confirming.',
+  reject: 'This final decision rejects the proposal without changing the source.'
+};
+
+function element(tag, text, style) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (style) node.className = style;
+  return node;
+}
+
+function identifier(label, id) {
+  const line = element('p', label + ' ', 'review-id');
+  line.append(element('code', id));
+  return line;
+}
+
+function staleReason(thread, anchor, revision) {
+  const {location} = thread;
+  if (location.state !== 'attached') return `Stale · unplaced (${location.state})`;
+  if (location.start !== anchor.start || thread.anchor.quote !== anchor.quote) return 'Stale · passage moved';
+  if (revision !== anchor.revision) return 'Stale · source changed';
+  return '';
+}
+
+function target(container, {start, quote, revision}, stale) {
+  const end = start + encoder.encode(quote).length;
+  const line = element('p', `UTF-8 bytes ${start}–${end} (end exclusive) · revision `, 'review-target');
+  line.append(element('code', revision));
+  container.append(line);
+  if (stale) container.append(element('p', stale, 'stale'));
+}
+
+// Keep the original selectable. Use printable ASCII for the exact reading
+// instead of guessing which Unicode characters a font will make visible.
+const needsLiteral = /[^\x20-\x7e]|\\|^ | $| {2}/;
+function diffText(container, label, text, style) {
+  container.append(element('p', label, 'diff-label'), element('pre', text, style));
+  if (!needsLiteral.test(text)) return;
+
+  // Quote backslashes and controls before introducing our own escapes.
+  const literal = JSON.stringify(text).replace(/[^\x20-\x7e]| +/gu, (part, index, quoted) => {
+    if (part[0] !== ' ') return `\\u{${part.codePointAt(0).toString(16)}}`;
+    // Leave a single space readable unless it touches a delimiting quote.
+    if (part === ' ' && index > 1 && index < quoted.length - 2) return part;
+    return '\\u{20}'.repeat(part.length);
+  });
+  container.append(element('code', `Escaped: ${literal}`, 'escaped'));
+}
+
+function proposal(container, suggestion, stale) {
+  const {id, author, agent, status, anchor, replacement} = suggestion;
+  const heading = element('p', `Proposal · ${status} · `, 'suggestion-heading');
+  if (agent) heading.append(element('span', 'Agent', 'agent'));
+  heading.append(element('bdi', author));
+  container.append(heading, identifier('Suggestion', id));
+  target(container, anchor, stale);
+  const diff = element('div', '', 'diff');
+  diffText(diff, '− Removed', anchor.quote, 'removed-text');
+  if (replacement === '') diff.append(element('p', 'Deletion · no replacement', 'diff-label'));
+  else diffText(diff, '+ Added', replacement, 'added-text');
+  container.append(diff);
+}
+
+function activityList({shared, room, getView, identity, refresh, navigate}) {
+  const modal = room.modal(activity);
+  const close = activity.querySelector('button');
+  const note = $('#activity-note');
+  let mode, loadedFor;
+  // A display preference is not an authenticated identity. Send it only for
+  // an explicit open-session inbox or notifications query, never on HTTPS.
+  const requestedHandle = () => !shared && mode && mode !== 'summary' && validHandle(identity()) ? identity() : '';
+  function dismiss() {
+    modal.close();
+    mode = null;
+    items.replaceChildren();
+    note.textContent = '';
+  }
+  close.onclick = dismiss;
+  activity.oncancel = event => {
+    event.preventDefault();
+    dismiss();
+  };
+  function group(thread, index) {
+    const section = element('section');
+    section.dataset.group = thread.id;
+    const number = `#${index + 1}`;
+    section.append(identifier(`Thread ${number} · ${thread.status} ·`, thread.id));
+    items.append(section);
+    return (reason, label, detail, message, suggestion) => {
+      const item = element('button', `${number} · ${label}`);
+      item.dataset.reason = reason;
+      item.dataset.target = message || suggestion || '';
+      item.append(element('span', detail));
+      item.onclick = () => {
+        dismiss();
+        navigate(thread.id, message, suggestion);
+      };
+      section.append(item);
+    };
+  }
+  function list() {
+    const view = getView();
+    const focused = document.activeElement;
+    const old = items.contains(focused) && focused;
+    items.replaceChildren();
+    const name = identity();
+    if (mode !== 'summary' && !validHandle(name)) {
+      note.textContent = shared ? 'Your account name is not a routing handle.' : 'Set Author to a reviewer handle without @ or spaces.';
+    } else if (requestedHandle() && name !== loadedFor) {
+      note.textContent = `Loading for ${name}…`;
+    } else {
+      const positions = new Map(view.threads.map((t, i) => [t.id, i]));
+      if (mode === 'summary') {
+        const counts = {outstanding: 0, completions: 0, approvals: 0, stale: 0, pending: 0};
+        for (const summary of view.summary) {
+          const index = positions.get(summary.thread_id);
+          const row = group(view.threads[index], index);
+          for (const key of Object.keys(counts)) {
+            counts[key] += summary[key].length;
+            for (const entry of summary[key]) {
+              if (key === 'pending') {
+                row(key, `Pending proposal${entry.stale ? ' · Stale' : ''} · ${entry.agent ? 'Agent ' : ''}${entry.author}`,
+                  `${entry.suggestion_id} · revision ${entry.revision}`, null, entry.suggestion_id);
+              } else {
+                const status = entry.outcome ? `${outcomes[entry.outcome]} · ${entry.agent ? 'Agent ' : ''}${entry.responder}` : 'Outstanding';
+                const response = entry.response_id ? ` · response ${entry.response_id}` : '';
+                row(key, `${key === 'stale' ? 'Stale · ' : ''}${status} · ${entry.author} → ${entry.to}`,
+                  `Request ${entry.request_id}${response} · revision ${entry.revision}`, entry.response_id || entry.request_id);
+              }
+            }
+          }
+        }
+        note.textContent = `Outstanding: ${counts.outstanding} · Completions: ${counts.completions} · Approvals: ${counts.approvals} · Stale reviews: ${counts.stale} · Pending proposals: ${counts.pending}`;
+      } else if (mode === 'inbox') {
+        note.textContent = `${name} · ${view.inbox.length} open discussions assigned to you or mentioning you.`;
+        const mentions = new Set(view.notifications.filter(g => g.items.some(n => n.reason === 'mention')).map(g => g.thread_id));
+        for (const id of view.inbox) {
+          const index = positions.get(id);
+          const thread = view.threads[index];
+          const assigned = thread.assignee === name;
+          const label = assigned && mentions.has(id) ? 'Assigned and mentioned' : assigned ? 'Assigned' : 'Mentioned';
+          group(thread, index)('inbox', label, thread.anchor.quote.slice(0, 160));
+        }
+      } else {
+        const reasons = {assignment: 'Assignment', mention: 'Mention', request: 'Request', response: 'Response', reply: 'Reply'};
+        note.textContent = `${name} · ${view.notifications.length ? 'Current activity, including resolved discussions.' : 'No notifications.'}`;
+        for (const section of view.notifications) {
+          const index = positions.get(section.thread_id);
+          const thread = view.threads[index];
+          const row = group(thread, index);
+          const messages = new Map(thread.messages.map(m => [m.id, m]));
+          for (const n of section.items) {
+            const message = messages.get(n.message_id);
+            const by = message ? ` · ${message.agent ? 'Agent ' : ''}${message.author}` : '';
+            const outcome = n.outcome ? ` · ${outcomes[n.outcome]}` : '';
+            const body = (message?.body ?? thread.anchor.quote).slice(0, 160);
+            row(n.reason, `${reasons[n.reason]}${outcome}${by}`, message ? `${message.id} · ${body}` : body, message?.id);
+          }
+        }
+      }
+    }
+    if (old) {
+      const next = [...items.querySelectorAll('button')].find(item => item.parentElement.dataset.group === old.parentElement.dataset.group &&
+        item.dataset.reason === old.dataset.reason && item.dataset.target === old.dataset.target);
+      (next || close).focus();
+    }
+  }
+  for (const button of $('#activity-nav').children) {
+    button.onclick = () => {
+      if (!getView()) return;
+      mode = button.id;
+      $('#activity-title').textContent = button.textContent;
+      list();
+      modal.show();
+      if (requestedHandle() && identity() !== loadedFor) refresh();
+    };
+  }
+  activity.onkeydown = event => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    const buttons = [...activity.querySelectorAll('button')];
+    const next = buttons.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1);
+    buttons[(next + buttons.length) % buttons.length].focus();
+  };
+  return {
+    requestedHandle,
+    update(handle) {
+      loadedFor = handle;
+      if (mode) list();
+    },
+    clear() {
+      dismiss();
+      loadedFor = null;
+    }
+  };
+}
+
+export function createCollaboration({shared, room, button, getView, canEdit, canComment, ready, save, refresh, navigate, showPassage, notify}) {
+  const identity = () => shared ? getView().actor.name : author.value;
+  const lists = activityList({shared, room, getView, identity, refresh, navigate});
+  const modal = room.modal(dialog);
+  let intent;
+  function close() {
+    modal.close();
+    intent = null;
+    form.reset();
+    reviewer.readOnly = contribution.readOnly = deletion.disabled = false;
+    context.replaceChildren();
+    error.textContent = '';
+  }
+  cancel.onclick = close;
+  dialog.oncancel = event => {
+    event.preventDefault();
+    if (!cancel.disabled) close();
+  };
+  deletion.onchange = () => { contribution.disabled = deletion.checked; };
+
+  function open(thread, op, record) {
+    const {instance, revision, document_id} = getView();
+    if (!ready(instance)) return notify('Wait for the review to be live and finish saving first.');
+    const decision = op === 'accept' || op === 'reject';
+    const fields = {suggest: 'Replacement', request: 'Question', complete: 'Evidence', approve: 'Evidence'};
+    if (fields[op] && !identity().trim()) {
+      notify('Enter an author name.');
+      return author.focus();
+    }
+    const action = {op, id: record?.id ?? thread.id, guard: thread.controls[0].guard, instance, revision, expected_document_id: document_id};
+    if (!shared && fields[op]) action.author = identity();
+    // No snapshot updates this captured action, even after an undo or a failed POST.
+    intent = {thread: thread.id, action};
+    $('#collaboration-title').textContent = decision ? `${names[op]} proposal?` : names[op];
+    $('#collaboration-note').textContent = notes[op];
+    context.append(identifier('Thread', thread.id));
+    if (decision) proposal(context, record, staleReason(thread, record.anchor, revision));
+    else if (op === 'assign' || op === 'unassign') {
+      if (thread.assignee) context.append(element('p', `Assigned to ${thread.assignee}`));
+      context.append(element('pre', thread.anchor.quote, 'review-quote'));
+    } else {
+      if (record) {
+        context.append(identifier('Request', record.id), element('pre', record.body, 'review-quote'));
+      }
+      const selection = record?.request ?? {start: thread.location.start, quote: thread.anchor.quote, revision};
+      target(context, selection);
+      context.append(element('pre', selection.quote, 'review-quote'));
+    }
+    reviewer.required = op === 'assign' || op === 'request';
+    $('#routing').hidden = !reviewer.required;
+    $('#content-label').textContent = fields[op] || '';
+    $('#content-label').hidden = contribution.hidden = !fields[op];
+    contribution.required = !!fields[op];
+    contribution.disabled = false;
+    $('#deletion').hidden = op !== 'suggest';
+    submit.textContent = decision ? `Confirm ${op}` : names[op];
+    submit.disabled = cancel.disabled = false;
+    modal.show();
+    if (reviewer.required) reviewer.focus();
+    else if (fields[op]) contribution.focus();
+    else dialog.scrollTop = 0;
+  }
+
+  function invalidate(reason) {
+    context.replaceChildren();
+    error.textContent = reason;
+    if (document.activeElement === submit) cancel.focus();
+    submit.disabled = true;
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!intent || submit.disabled) return;
+    if (!ready(intent.action.instance)) {
+      error.textContent = 'Wait for the review to reconnect before saving.';
+      return;
+    }
+    const current = intent;
+    const action = {...current.action};
+    if (reviewer.required) {
+      if (!validHandle(reviewer.value)) {
+        error.textContent = 'Start the handle with a letter, number or underscore. Use only A–Z, a–z, 0–9, underscores, periods and hyphens.';
+        return reviewer.focus();
+      }
+      action.assignee = reviewer.value;
+    }
+    if (action.op === 'suggest') action.replacement = deletion.checked ? '' : contribution.value;
+    else if (!contribution.hidden) {
+      if (!contribution.value.trim()) {
+        error.textContent = 'Enter a nonblank message.';
+        return contribution.focus();
+      }
+      action.body = contribution.value;
+    }
+    reviewer.readOnly = contribution.readOnly = deletion.disabled = submit.disabled = cancel.disabled = true;
+    const saved = await save(action);
+    if (current !== intent) return;
+    reviewer.readOnly = contribution.readOnly = deletion.disabled = cancel.disabled = false;
+    if (saved) return close();
+    invalidate(`${$('#notice span').textContent} Copy any draft before cancelling.`);
+    cancel.focus();
+  };
+
+  function control(container, thread, op, record) {
+    const item = button(container, names[op], () => {
+      if (!item.isConnected) return;
+      item.focus({preventScroll: true});
+      open(thread, op, record);
+    });
+    item.setAttribute('aria-haspopup', 'dialog');
+  }
+
+  function addProposal(container, thread, suggestion, mapped) {
+    const view = getView();
+    const stale = staleReason(thread, suggestion.anchor, view.revision);
+    const row = element('section', '', 'suggestion');
+    row.id = `suggestion-${suggestion.id}`;
+    row.dataset.suggestionId = suggestion.id;
+    row.tabIndex = -1;
+    row.setAttribute('aria-label', `Proposal ${suggestion.id}`);
+    proposal(row, suggestion, stale);
+    const actions = element('div', '', 'suggestion-actions');
+    if (!stale && mapped) button(actions, 'Show passage', () => showPassage(thread.id));
+    if (suggestion.status === 'pending') {
+      const sourceWrite = shared && canEdit() && view.actor.source_write === true;
+      if (sourceWrite && !stale) control(actions, thread, 'accept', suggestion);
+      if (canEdit()) control(actions, thread, 'reject', suggestion);
+      if (!sourceWrite) row.append(element('p', 'Ask a local editor to open the original file with doct tui PATH, find this suggestion ID in Summary and check the revision and diff before deciding.', 'handoff'));
+      if (stale) row.append(element('p', 'This proposal cannot be accepted. An editor can reject it so a reviewer can propose again on the current passage.', 'handoff'));
+    }
+    row.append(actions);
+    container.append(row);
+  }
+
+  function discussion(card, thread, mapped) {
+    const actions = card.querySelector('.review-actions');
+    const open = thread.status === 'open' && thread.location.state === 'attached';
+    if (canEdit()) {
+      control(actions, thread, 'assign');
+      if (thread.assignee) control(actions, thread, 'unassign');
+      if (open) control(actions, thread, 'request');
+    }
+    if (open && canComment()) control(actions, thread, 'suggest');
+    if (thread.suggestions?.length) {
+      const suggestions = card.querySelector('.suggestions');
+      suggestions.append(identifier('Thread', thread.id));
+      for (const suggestion of thread.suggestions) addProposal(suggestions, thread, suggestion, mapped);
+    }
+    if (!thread.messages.some(m => m.request)) return;
+    const requests = new Map();
+    const responses = new Map();
+    for (const message of thread.messages) {
+      if (message.request) requests.set(message.id, message);
+      if (message.response) responses.set(message.response.request_id, message);
+    }
+    const rows = card.querySelectorAll('.message');
+    for (const [index, message] of thread.messages.entries()) {
+      if (!message.request && !message.response) continue;
+      const row = rows[index];
+      const question = message.request ? message : requests.get(message.response.request_id);
+      const answer = responses.get(question.id);
+      const request = question.request;
+      const stale = staleReason(thread, request, getView().revision);
+      const label = message.request ? `Review request to ${request.to}` : outcomes[message.response.outcome];
+      row.setAttribute('aria-label', label);
+      const info = element('div', '', 'review-record');
+      info.append(element('p', label, 'review-label'), identifier('Request', question.id));
+      if (answer) info.append(identifier(outcomes[answer.response.outcome], answer.id));
+      else info.append(element('p', 'Outstanding'));
+      target(info, request, stale);
+      if (message.request) info.append(element('pre', request.quote, 'review-quote'));
+      row.querySelector('.message-body').before(info);
+      const tools = row.querySelector('.message-actions');
+      if (answer) {
+        button(tools, message.request ? 'View response' : 'View request', () => navigate(thread.id, message.request ? answer.id : question.id));
+      } else if (canComment() && open && !stale && (!shared || identity() === request.to)) {
+        const choices = element('div', '', 'response-actions');
+        choices.dataset.recipient = request.to;
+        choices.hidden = identity() !== request.to;
+        control(choices, thread, 'complete', question);
+        control(choices, thread, 'approve', question);
+        tools.append(choices);
+      }
+    }
+  }
+
+  return {
+    discussion, requestedHandle: lists.requestedHandle,
+    authorChanged() {
+      for (const choices of document.querySelectorAll('.response-actions')) choices.hidden = identity() !== choices.dataset.recipient;
+    },
+    update(handle) {
+      lists.update(handle);
+      if (!intent) return;
+      const {action} = intent;
+      const view = getView();
+      const thread = view.threads.find(t => t.id === intent.thread);
+      if (action.revision !== view.revision || action.guard !== thread?.controls[0].guard) {
+        invalidate('The source or discussion changed. Copy any draft, cancel and review the latest version before trying again.');
+      }
+    },
+    clear() {
+      lists.clear();
+      close();
+    },
+    detach(reason) {
+      lists.clear();
+      if (!dialog.open || (!reviewer.value && !contribution.value)) return close();
+      // Detach even an in-flight action. A late response must not close this
+      // draft or revive it if the same review and thread IDs reappear.
+      intent = null;
+      cancel.disabled = contribution.disabled = false;
+      if (document.activeElement === deletion) contribution.focus();
+      reviewer.readOnly = contribution.readOnly = deletion.disabled = true;
+      invalidate(`${reason} Copy your draft before cancelling and reviewing the latest version.`);
+    }
+  };
+}

@@ -199,7 +199,7 @@ func (m *model) cycle(delta int) {
 			}
 			return
 		}
-		m.selectThread(idx[m.nextIndex(delta, 0)], false)
+		m.selectThread(idx[m.nextIndex(delta, 0)], messageFocus{})
 		if m.single {
 			m.threads = true
 		}

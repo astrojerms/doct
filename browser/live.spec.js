@@ -617,6 +617,48 @@ test('retry reads without reposting when a comment response is lost', async ({ p
   expect(cli('threads', file).threads).toHaveLength(1);
 });
 
+test('keep an unsent review request for copying after an open server restart', async ({ page, session }) => {
+  const { file, cli, start, stop } = session;
+  writeFileSync(file, 'Use a queue.');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Check the design.');
+  const url = await start();
+  await page.goto(url);
+  const connection = page.locator('#connection');
+  await expect(connection).toHaveText('Live');
+  await page.getByLabel('Author', { exact: true }).fill('Jo');
+  const note = card(page, thread.id);
+  await button(note, 'Request review').click();
+  const form = page.locator('#collaborate');
+  const reviewer = form.getByLabel('Reviewer');
+  const question = form.getByLabel('Question');
+  const text = 'Which worker owns it?\nPlease check both paths.';
+  await reviewer.fill('Sam');
+  await question.fill(text);
+  const submit = button(form, 'Request review');
+  await expect(submit).toBeEnabled();
+
+  await stop();
+  await expect(connection).not.toHaveText('Live');
+  expect(await start(new URL(url).host)).toBe(url);
+  await expect(connection).toHaveText('Live', { timeout: 15000 });
+  await expect(question).toHaveValue(text);
+  await expect(reviewer).toHaveValue('Sam');
+  await expect(form.getByRole('alert')).toContainText(/session changed.*copy/is);
+  await expect(submit).toBeDisabled();
+  for (const field of [reviewer, question]) {
+    await expect(field).toBeVisible();
+    await expect(field).toBeEnabled();
+    await expect(field).not.toBeEditable();
+    await field.press('Control+a');
+    expect(await field.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd))).toBe(await field.inputValue());
+  }
+  await button(form, 'Cancel').click();
+  await expect(form).toBeHidden();
+  await button(note, 'Request review').click();
+  await expect(question).toHaveValue('');
+  expect(cli('thread', file, thread.id).thread.messages).toEqual(thread.messages);
+});
+
 test('reconnect to identical Markdown in a different file without retargeting a draft', async ({ page, session }) => {
   const { open, cli, file, stop, start } = session;
   const source = 'Keep the **queue** or use a *worker*?';

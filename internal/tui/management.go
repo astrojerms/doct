@@ -24,10 +24,24 @@ type discussionPanel struct {
 	pending  session.Action
 	warning  []string
 	stale    bool
+	activity string
+	items    []activityItem
+	guard    string // Frozen whole-thread guard for the inspected proposal.
+	code     string // One console attempt per inspection; empty once consumed.
+	typed    int
 
 	title, hint string
 	lines       []string
 	top         int
+}
+
+func messageIndex(t *session.Thread, id string) int {
+	for i := range t.Messages {
+		if t.Messages[i].ID == id {
+			return i
+		}
+	}
+	return -1
 }
 
 func (m *model) manage(key string) {
@@ -58,12 +72,20 @@ func (m *model) manage(key string) {
 		return
 	}
 	if key == "m" {
-		if len(t.Messages) == 0 {
+		index := 0
+		if id := m.find.message.id; id != "" {
+			index = messageIndex(t, id)
+			if index < 0 {
+				m.notice = "Message disappeared · [ ] choose again"
+				return
+			}
+		} else if len(t.Messages) == 0 {
 			m.notice = "No messages in this thread"
 			return
 		}
+		m.visitCurrent()
 		m.panel = &discussionPanel{}
-		m.pick(0)
+		m.pick(index)
 		return
 	}
 	c, _ := m.view.Control(t.ID)
@@ -125,6 +147,9 @@ func (m *model) panelKey(key string) tea.Cmd {
 	if p.stale {
 		return nil
 	}
+	if p.activity != "" {
+		return m.activityKey(key)
+	}
 	p.top = scroll(key, p.top, m.lastPanelPage())
 	if p.pending.Op != "" {
 		if key == p.confirmKey() && p.top == m.lastPanelPage() && m.height > 4 {
@@ -140,6 +165,13 @@ func (m *model) panelKey(key string) tea.Cmd {
 		m.pick(1)
 	case "p", "left":
 		m.pick(-1)
+	case "c", "a":
+		if !p.trash && !p.recovery && m.current().Messages[p.index].Request != nil {
+			if key == "c" {
+				return m.collaborate("complete")
+			}
+			return m.collaborate("approve")
+		}
 	case "P", "u", "L", "E", "d":
 		if p.recovery {
 			return nil
@@ -162,7 +194,7 @@ func (m *model) panelKey(key string) tea.Cmd {
 			}
 			p.link, p.top = link, 0
 			m.drawPanel()
-		case m.readOnly() || !c.Manage || c.Guard == "":
+		case !m.allowed("edit") || !c.Manage || c.Guard == "":
 			m.notice = "Not permitted to change this message"
 		case key == "E":
 			m.beginEdit(c, m.current().Messages[p.index].Body)
@@ -183,7 +215,7 @@ func (m *model) confirm(op string, c review.Control, trash bool) {
 	case op == "purge" && m.remote:
 		m.notice = "Local path only"
 		return
-	case m.readOnly() || c.Guard == "":
+	case !m.allowed(op) || c.Guard == "":
 		m.notice = "Not permitted · no available action"
 		return
 	case op == "undo":
@@ -218,6 +250,12 @@ func (p *discussionPanel) confirmKey() string {
 }
 
 func (m *model) refreshManagement(switched bool) {
+	if d := m.draft; d != nil && d.Collaboration() {
+		t := m.current()
+		if t == nil || t.ID != d.thread || threadGuard(t) != d.Guard || !m.allowed(d.Op) {
+			d.markStale()
+		}
+	}
 	if d := m.draft; d != nil && d.Op == "edit" {
 		c, ok := m.view.Control(d.ID)
 		if !ok || !c.Manage || c.Guard != d.Guard {
@@ -226,6 +264,10 @@ func (m *model) refreshManagement(switched bool) {
 	}
 	p := m.panel
 	if p == nil || p.recovery || p.detached != nil {
+		return
+	}
+	if p.activity != "" {
+		m.refreshActivity(switched)
 		return
 	}
 	if a := p.pending; a.Op != "" {
@@ -252,15 +294,13 @@ func (m *model) refreshManagement(switched bool) {
 				}
 			}
 		} else if t := m.current(); t != nil {
-			for i := range t.Messages {
-				if t.Messages[i].ID == p.id {
-					p.index = i
-					if t.Messages[i].Deleted {
-						p.link = ""
-					}
-					m.drawPanel()
-					return
+			if i := messageIndex(t, p.id); i >= 0 {
+				p.index = i
+				if t.Messages[i].Deleted {
+					p.link = ""
 				}
+				m.drawPanel()
+				return
 			}
 		}
 	}
@@ -341,7 +381,8 @@ func (m *model) saveAuthor(name string) {
 				id = t.ID
 			}
 			m.bindProfile()
-			m.find, m.edits, m.prior = findState{}, nil, nil
+			m.find.clearFilters()
+			m.edits, m.prior = nil, nil
 			m.refreshFind(id, false, false)
 			m.project()
 			m.wrapDiscussion()

@@ -24,7 +24,11 @@ func TestRejectInvalidCallsWithoutWriting(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"comment","path":"other.md","arguments":{` + message + `}}}`,
 		invoke(3, "comment", `null`), invoke(4, "comment", `[]`),
 	}
-	for _, extra := range []string{`"op":"read"`, `"author":"Eve"`, `"Author":"Eve"`, `"path":"other.md"`, `"role":"editor"`, `"assignee":"bot"`, `"revision":""`, `"start":null`, `"start":-1`, `"start":0.5`, `"body":"duplicate"`, `"\u0062ody":"duplicate"`} {
+	for _, extra := range []string{
+		`"op":"read"`, `"author":"Eve"`, `"Author":"Eve"`, `"path":"other.md"`, `"role":"editor"`,
+		`"agent":true`, `"source_write":true`, `"session":{}`, `"instance":"other"`, `"expected_document_id":"other"`,
+		`"assignee":"bot"`, `"revision":""`, `"start":null`, `"start":-1`, `"start":0.5`, `"body":"duplicate"`, `"\u0062ody":"duplicate"`,
+	} {
 		lines = append(lines, invoke(len(lines), "comment", `{`+message+`,`+extra+`}`))
 	}
 	lines = append(lines, invoke(50, "comment", `{"quote":"é","body":"\ud800"}`),
@@ -41,6 +45,31 @@ func TestRejectInvalidCallsWithoutWriting(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("invalid call created a sidecar: %v", err)
+	}
+}
+
+func TestReviewRequestInputs(t *testing.T) {
+	path := document(t)
+	post := invoke(1, "comment", `{"quote":"aaa","body":"review"}`)
+	th := toolThread(t, conversation(t, path, "commenter", initialize, ready, post)[1])
+	target := fmt.Sprintf(`"id":%q`, th.ID)
+	lines := []string{initialize, ready}
+	for _, fields := range []string{
+		`"body":"what changed?"`, `"assignee":"bot"`, `"body":"   ","assignee":"bot"`,
+		`"body":"what changed?","assignee":"@bot"`, `"body":"what changed?","assignee":"bot","author":"other"`,
+		`"body":"what changed?","assignee":"bot","request":{"to":"other"}`,
+	} {
+		lines = append(lines, invoke(len(lines), "request", `{`+target+`,`+fields+`}`))
+	}
+	before, err := os.ReadFile(path + ".doct.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range conversation(t, path, "editor", lines...)[1:] {
+		r.content(t, true)
+	}
+	if after, err := os.ReadFile(path + ".doct.json"); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("invalid request changed the review: %v", err)
 	}
 }
 

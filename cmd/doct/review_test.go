@@ -26,7 +26,9 @@ func TestReviewHelp(t *testing.T) {
 		"outline PATH", "section PATH ID", "changes PATH", "watch PATH", "--since CURSOR",
 		"suggest PATH THREAD_ID --with TEXT", "accept PATH SUGGESTION_ID", "reject PATH SUGGESTION_ID",
 		"assign PATH THREAD_ID --to NAME", "unassign PATH THREAD_ID", "inbox PATH --as NAME",
-		"mcp PATH --as NAME", "reader|commenter|editor",
+		"request PATH THREAD_ID --to NAME --body QUESTION", "summary PATH", "notifications PATH --as NAME",
+		"complete PATH REQUEST_ID --body EVIDENCE --revision REV", "approve PATH REQUEST_ID --body EVIDENCE --revision REV",
+		"mcp PATH --as NAME", "reader|commenter|editor", "mcp HTTPS_URL --as NAME", "reader|commenter|proposer",
 	} {
 		if !strings.Contains(out.String(), text) {
 			t.Errorf("missing %q in help", text)

@@ -56,12 +56,7 @@ func TestAcceptPreservesSelectionAndHistory(t *testing.T) {
 			return err
 		}
 		thread.SetResolved(true)
-		first := 0
-		a, err := anchor.Select(doc.Markdown, doc.Revision(), "café", &first)
-		if err != nil {
-			return err
-		}
-		return f.Reattach(thread, a)
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +92,49 @@ func TestAcceptPreservesSelectionAndHistory(t *testing.T) {
 		t.Fatal("accepted a completed suggestion twice")
 	}
 	storeFiles(t, filepath.Dir(doc.Path), "notes", "notes.doct.json")
+}
+
+func TestAcceptRefusesMovedThreadButFinishesPublishedEdit(t *testing.T) {
+	doc := storeDocument(t)
+	doc.Markdown = []byte("café\r\ncafé")
+	if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := propose(t, doc, len("café\r\n"), "café", "")
+	if err := Update(doc, func(f *File) error {
+		first := 0
+		a, err := anchor.Select(doc.Markdown, doc.Revision(), "café", &first)
+		if err != nil {
+			return err
+		}
+		return f.Reattach(&f.Threads[0], a)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	history := storeBytes(t, doc.Path+sidecarSuffix)
+	if _, err := Accept(doc.Path, s.ID, ""); !errors.Is(err, ErrStale) {
+		t.Fatalf("accepted a moved proposal: %v", err)
+	}
+	if !bytes.Equal(storeBytes(t, doc.Path), doc.Markdown) || !bytes.Equal(storeBytes(t, doc.Path+sidecarSuffix), history) {
+		t.Fatal("refusing a moved proposal changed the source or decision")
+	}
+
+	// An older writer could have published this edit before interruption.
+	// Once proven, finish recording it without rewriting either occurrence.
+	tx, markdown, _ := stagedAcceptance(t, doc, s, "café\r\n")
+	if err := tx.publish(markdown, &tx.source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Accept(doc.Path, s.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	file, err := Load(doc.Path)
+	if err != nil || file.Threads[0].Suggestions[0].Status != "accepted" {
+		t.Fatalf("interrupted decision not recorded: %v", err)
+	}
+	if err := tx.source.check(); err != nil {
+		t.Fatalf("rewrote published Markdown: %v", err)
+	}
 }
 
 func TestAcceptRequiresExactProposal(t *testing.T) {

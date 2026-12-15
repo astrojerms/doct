@@ -83,7 +83,7 @@ def review(master, child):
             output.extend(os.read(master, 16384))
             text = CSI.sub(b"", output[start:])
             if all(marker in text for marker in markers):
-                return
+                return text
         raise AssertionError(f"missing terminal output: {markers!r}")
 
     if ROLE == "denied":
@@ -97,6 +97,52 @@ def review(master, child):
         see(b"x", b"Read-only")
         see(b"mE", b"Not permitted")
         see(b"\x1b", b"Cancelled")
+    elif ROLE == "questions":
+        see(b"", b"as Sam (editor)", b"@bot")
+        see(b"=bot\r", b"Saved assign", b"Assigned to bot")
+        see(b"Qbot\r", b"Question:")
+        see(b"Which tests?\r", b"Saved request")
+        see(b"QMina\r", b"Question:")
+        see(b"Ready now?\r", b"Saved request")
+    elif ROLE == "answer":
+        see(b"", b"as Mina (commenter)", b"Tests passed")
+        see(b"I", b"Notifications", b"request", b"Ready now?")
+        see(b"\r", b"Threads focus")
+        see(b"m", b"Request to Mina", b"a Approve")
+        see(b"a", b"Approve:")
+        see(b"Timing checked\r", b"Saved approve")
+        see(b"+later\r", b"Saved suggest")
+    elif ROLE in ("inspect", "handoff"):
+        reader = ROLE == "inspect"
+        see(b"", b"as Lee (reader)" if reader else b"as Sam (editor)", b"Timing checked")
+        if not reader:
+            see(b"I", b"reply", b"Approved")
+            see(b"n", b"response", b"complete", b"Tests passed")
+            see(b"n", b"approve", b"Timing checked")
+            see(b"\x1b", b"Cancelled")
+        view = see(b"p", b"Proposal 1/2", b"[agent] bot", b"local editor", b'+ "**this**"', b"Enter thread")
+        assert b"a Accept" not in view
+        assert (b"r Reject" in view) == (not reader)
+        see(b"a", b"Not permitted")
+        see(b"y\x1b", b"Cancelled")
+        see(b"pn", b"Proposal 2/2", b"Mina", b'+ "later"')
+        see(b"r", b"Not permitted" if reader else b"Reject proposal?")
+        see(b"\x1b", b"Cancelled")
+    elif ROLE == "publish":
+        see(b"", b"as Jo (editor)", b"Timing checked")
+        see(b"S", b"Summary 1/4", b"complete", b"[agent] bot", b"Tests passed")
+        see(b"n", b"approve", b"Timing checked")
+        see(b"n", b"pending", b"[agent] bot")
+        see(b"\r", b"Proposal 1/2", b"bytes [5,11)", b'- "**it**"', b'+ "**this**"', b"a Accept")
+        see(b"a", b"Accept proposal?", b"y confirm")
+        see(b"y", b"Saved accept")
+    elif ROLE == "lose-write":
+        see(b"", b"as Jo (editor)", b"Timing?")
+        see(b"p", b"a Accept", b'+ "Delay"')
+        see(b"a", b"Accept proposal?", b"y confirm")
+        Path(os.environ["TEST_ACCESS"]).unlink()
+        see(b"y", b"doct:", b"access denied")
+        assert child.wait(timeout=LIMIT) > 0, "revoked editor stayed connected"
     elif ROLE == "first-highlight":
         see(b"", b"connected", b"as Mina (commenter)", b"No threads yet")
         see(b"v$cPrivate before init", b"Comment: Private before init")
@@ -142,12 +188,15 @@ def review(master, child):
         if ROLE == "revoked":
             servers.close()
             access = Path(os.environ["TEST_ACCESS"])
-            users = json.loads(access.read_bytes())["users"]
+            policy = access.read_bytes()
+            users = json.loads(policy)["users"]
             access.write_text(json.dumps({"users": [u for u in users if u["role"] != "commenter"]}))
             restarted = servers.enter_context(protected_server(URL.removeprefix("https://")))
             assert restarted == URL
             see(b"", b"doct:", b"access denied")
             assert child.wait(timeout=LIMIT) > 0, "terminal survived credential rejection"
+            servers.close()
+            access.write_bytes(policy)
         else:
             see(b"g", b"Private first line")
             see(b"\x1b", b"Dismissed")
@@ -227,7 +276,7 @@ def review(master, child):
         see(b"\x1b", b"Cancelled")
         see(b"mE", b"Edit: Ship today?")
         see(b"\x15Ship tomorrow?\r", b"Saved edit", b"Ship tomorrow?")
-    if ROLE not in ("denied", "revoked"):
+    if ROLE not in ("denied", "revoked", "lose-write"):
         os.write(master, quit_key)
         assert child.wait(timeout=LIMIT) == 0, "failed to quit TUI"
     while select.select([master], [], [], 0)[0]:

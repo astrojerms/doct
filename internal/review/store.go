@@ -134,12 +134,13 @@ func lockReview(name string) (*os.File, error) {
 // Update applies fn to the latest review under a directory lock. A failed
 // update never publishes the candidate, including on first initialization.
 func Update(doc document.Snapshot, fn func(*File) error) error {
-	return UpdateChecked(doc, nil, fn)
+	return UpdateChecked(doc, nil, func(f *File) (bool, error) { return true, fn(f) })
 }
 
-// UpdateChecked runs check under the same lock as fn. It sees the latest
-// document ID, or "" before a missing review is assigned its first ID.
-func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*File) error) error {
+// UpdateChecked checks the original review ID ("" before initialization)
+// under lock, both before fn and at publication. Returning false, nil from
+// fn verifies the same preconditions but skips a redundant publication.
+func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*File) (bool, error)) error {
 	name := doc.Path + sidecarSuffix
 	lock, err := lockReview(name)
 	if err != nil {
@@ -156,26 +157,31 @@ func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*Fil
 	if err != nil {
 		return err
 	}
+	documentID := file.DocumentID
 	if check != nil {
-		if err := check(file.DocumentID); err != nil {
+		if err := check(documentID); err != nil {
 			return err
 		}
 	}
 	if original.info == nil {
 		file = NewFile()
 	}
-	if err := fn(&file); err != nil {
-		return err
-	}
-	data, err := encodeReview(&file)
+	write, err := fn(&file)
 	if err != nil {
 		return err
 	}
-	tmp, err := stage(lock.Name(), data, 0600)
-	if err != nil {
-		return fmt.Errorf("save review %q: %w", name, err)
+	var tmp stagedFile
+	if write {
+		data, err := encodeReview(&file)
+		if err != nil {
+			return err
+		}
+		tmp, err = stage(lock.Name(), data, 0600)
+		if err != nil {
+			return fmt.Errorf("save review %q: %w", name, err)
+		}
+		defer tmp.discard()
 	}
-	defer tmp.discard()
 	if err := original.check(); err != nil {
 		return err
 	}
@@ -194,6 +200,14 @@ func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*Fil
 	}
 	if !bytes.Equal(doc.Markdown, current.Markdown) {
 		return fmt.Errorf("document %q %w", doc.Path, ErrRevisionChanged)
+	}
+	if check != nil {
+		if err := check(documentID); err != nil {
+			return err
+		}
+	}
+	if !write {
+		return nil
 	}
 	return tmp.publish(name)
 }

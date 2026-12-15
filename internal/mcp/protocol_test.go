@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
 )
 
 const (
@@ -131,9 +134,9 @@ func invoke(id int, name, arguments string) string {
 }
 
 func TestRoleCatalogAndDirectCalls(t *testing.T) {
-	const reads = "read search outline section threads thread inbox changes link"
-	const comments = reads + " comment reply suggest"
-	const edits = comments + " assign unassign resolve reopen accept reject edit delete unhighlight delete_thread trash undo"
+	const reads = "read search outline section threads thread inbox changes link summary notifications"
+	const comments = reads + " comment reply suggest complete approve"
+	const edits = comments + " request assign unassign resolve reopen accept reject edit delete unhighlight delete_thread trash undo"
 	for role, allowed := range map[string]string{"": reads, "reader": reads, "commenter": comments, "editor": edits} {
 		t.Run(role, func(t *testing.T) {
 			lines := []string{initialize, ready, list}
@@ -172,6 +175,11 @@ func TestRoleCatalogAndDirectCalls(t *testing.T) {
 					if len(s.Required) != 0 || len(s.Properties) != 4 || s.Properties["query"] == nil || s.Properties["status"] == nil || s.Properties["assignee"] == nil {
 						t.Fatalf("unexpected search filters: %+v", s)
 					}
+				case "request", "complete", "approve":
+					if !slices.Contains(s.Required, "body") || !slices.Contains(s.Required, "id") || s.Properties["guard"] == nil ||
+						slices.Contains(s.Required, "assignee") != (tool.Name == "request") || slices.Contains(s.Required, "revision") != (tool.Name != "request") {
+						t.Fatalf("incomplete review schema: %+v", s)
+					}
 				case "edit", "delete", "unhighlight", "delete_thread", "undo":
 					if s.Properties["revision"] == nil || !slices.Contains(s.Required, "guard") || !slices.Contains(s.Required, "id") ||
 						slices.Contains(s.Required, "undo") != (tool.Name == "undo") || slices.Contains(s.Required, "body") != (tool.Name == "edit") {
@@ -187,10 +195,64 @@ func TestRoleCatalogAndDirectCalls(t *testing.T) {
 	}
 }
 
+func TestPinAuthenticatedAgent(t *testing.T) {
+	s := server{access: review.Access{Name: "bot", Role: "proposer", Agent: true}}
+	agent := &session.Actor{Name: "bot", Role: "commenter", Agent: true}
+	current := session.View{Actor: agent, Instance: "first", DocumentID: "review"}
+	if err := s.bindAgent(&current); err != nil {
+		t.Fatal(err)
+	}
+	for _, replacement := range []session.View{
+		{Actor: agent, Instance: "second", DocumentID: "review"},
+		{Actor: agent, Instance: "first", DocumentID: "replacement"},
+		{Actor: &session.Actor{Name: "bot", Role: "commenter"}, Instance: "first", DocumentID: "review"},
+		{Actor: &session.Actor{Name: "Bot", Role: "proposer", Agent: true}, Instance: "first", DocumentID: "review"},
+	} {
+		if err := s.bindAgent(&replacement); err == nil {
+			t.Fatalf("accepted a different principal or target: %+v", replacement)
+		}
+	}
+}
+
+func TestAgentToolsIntersectLaunchAndCurrentRole(t *testing.T) {
+	const reads = "read search outline section threads thread inbox changes link summary notifications"
+	const comments = reads + " comment reply complete approve"
+	const proposals = comments + " suggest"
+	for launch, expected := range map[string]map[string]string{
+		"reader":    {"reader": reads, "commenter": reads, "proposer": reads},
+		"commenter": {"reader": reads, "commenter": comments, "proposer": comments},
+		"proposer":  {"reader": reads, "commenter": comments, "proposer": proposals},
+	} {
+		s := server{access: review.Access{Name: "bot", Role: launch, Agent: true}}
+		for _, grant := range []string{"proposer", "commenter", "reader"} {
+			v := session.View{
+				Actor:    &session.Actor{Name: "bot", Role: grant, Agent: true},
+				Instance: "instance", DocumentID: "review",
+			}
+			if err := s.bindAgent(&v); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, tool := range s.tools {
+				got = append(got, tool.Name)
+			}
+			want := strings.Fields(expected[grant])
+			slices.Sort(want)
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Fatalf("launch %s with current %s grant: got %v, want %v", launch, grant, got, want)
+			}
+		}
+	}
+}
+
 func TestLauncherRestrictions(t *testing.T) {
+	t.Setenv("DOCT_TOKEN", "")
+	t.Setenv("DOCT_ORIGIN", "")
 	path := document(t)
 	for _, tc := range []struct{ path, as, role string }{
 		{path, "", "reader"}, {path, "bad label", "reader"}, {path, "bot", "admin"},
+		{path, "bot", "proposer"}, {"http://", "bot", "commenter"}, {"https://example.invalid", "bot", "editor"},
 		{"https://example.invalid", "bot", "reader"}, {"file://" + path, "bot", "reader"}, {filepath.Dir(path), "bot", "editor"},
 	} {
 		if err := Run(t.Context(), tc.path, tc.as, tc.role, strings.NewReader(""), io.Discard); err == nil {

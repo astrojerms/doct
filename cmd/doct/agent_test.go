@@ -40,6 +40,11 @@ func TestAgentCommandArguments(t *testing.T) {
 		{"suggest", path, id, "--with=", "--with=text"}, {"suggest", path, id, "--with=", "--author", " "},
 		{"suggest", path, id, "--with=", "--quote", "x"}, {"assign", path, id}, {"assign", path, id, "--to", ""},
 		{"unassign", path, id, "--to", "Lee"}, {"inbox", path}, {"inbox", path, "--as=@Lee"},
+		{"request", path, id, "--body=How?"}, {"request", path, id, "--to=Lee"},
+		{"request", path, id, "--body=How?", "--to=@Lee"}, {"request", path, id, "--body= ", "--to=Lee"},
+		{"request", path, id, "--body=How?", "--to=Lee", "--to=Sam"}, {"request", path, id, "--body=How?", "--to=Lee", "--guard= "},
+		{"notifications", path}, {"notifications", path, "--as=@Lee"}, {"notifications", path, "--as=Lee", "--author=Jo"},
+		{"summary", path, "--as=Lee"}, {"summary", path, "--revision=rev"},
 		{"accept", path}, {"reject", path, "--json"}, {"section", path}, {"outline", path, "--revision", "old"},
 		{"changes", path, "--since="}, {"changes", path, "--since", "bad"}, {"watch", path},
 		{"mcp", path}, {"mcp", path, "--as", "sam", "--role", "admin"}, {"mcp", path, "--as", "sam", "--json"},
@@ -136,6 +141,60 @@ func TestAgentTerminalEscapesSessionSuggestionRevision(t *testing.T) {
 	}
 }
 
+func TestReviewEvidenceTerminalOutput(t *testing.T) {
+	t.Chdir(t.TempDir())
+	isolatePreferences(t)
+	const path = "draft.md"
+	const quote, question, evidence = "café\x1b[2J", "Ready?\r\n", "--yes\a"
+	if err := os.WriteFile(path, []byte(quote), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, "author", "--set=Jo")
+	first := discussionResult(t, "highlight", path, "--quote", quote)
+	id := first.Thread.ID
+	request := discussionResult(t, "request", path, id, "--to=sam", "--body", question).Thread.Messages[0]
+	if request.Author != "Jo" || request.Body != question || request.Request == nil || request.Request.Quote != quote {
+		t.Fatalf("missing reviewed bytes or saved author: %+v", request)
+	}
+	t.Setenv("DOCT_AUTHOR", "sam")
+	answer := discussionResult(t, "approve", path, request.ID, "--revision", first.Revision, "--body="+evidence).Thread.Messages[1]
+	if answer.Author != "sam" || answer.Body != evidence || answer.Response == nil || answer.Response.RequestID != request.ID {
+		t.Fatalf("missing response reference or evidence: %+v", answer)
+	}
+	for _, args := range [][]string{{"thread", path, id}, {"changes", path}, {"summary", path}, {"notifications", path, "--as=Jo"}} {
+		out := invoke(t, args...)
+		for _, part := range []string{id, request.ID, answer.ID, "approve", "sam"} {
+			if !strings.Contains(out, part) {
+				t.Errorf("missing %q from %s output: %q", part, args[0], out)
+			}
+		}
+		if strings.ContainsAny(out, "\x1b\r\a") {
+			t.Errorf("raw terminal control in %s: %q", args[0], out)
+		}
+	}
+}
+
+func TestSessionAgentAttribution(t *testing.T) {
+	t.Setenv("DOCT_TOKEN", "")
+	t.Setenv("DOCT_ORIGIN", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"revision":"now","threads":[{"id":"th","location":{"state":"detached"},"messages":[
+			{"id":"q","author":"Jo","body":"Why?","request":{"quote":"a","start":0,"to":"sam","revision":"old\u001b[2J"}},
+			{"id":"m","agent":true,"author":"sam","body":"Proof","response":{"request_id":"q","outcome":"complete"}}],
+			"suggestions":[{"id":"s","agent":true,"author":"sam","status":"pending","anchor":{"revision":"old","quote":"a"},"replacement":"b"}]}]}`)
+	}))
+	defer server.Close()
+	for _, args := range [][]string{{"thread", server.URL, "th"}, {"summary", server.URL}, {"notifications", server.URL, "--as=Jo"}, {"search", server.URL, "--query=Proof"}} {
+		out := invoke(t, args...)
+		if !strings.Contains(out, `by agent "sam"`) || strings.ContainsAny(out, "\x1b\r\a") {
+			t.Errorf("%s: missing agent label or unsafe output: %q", args[0], out)
+		}
+		if args[0] == "summary" && (!strings.Contains(out, "Stale") || !strings.Contains(out, "Pending suggestion") || strings.Count(out, `by agent "sam"`) != 2) {
+			t.Errorf("stale completion or pending proposal missing attribution: %q", out)
+		}
+	}
+}
+
 func TestSectionReadsExactBytesDespiteCorruptReview(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const path = "./notes.md"
@@ -166,7 +225,7 @@ func TestSectionReadsExactBytesDespiteCorruptReview(t *testing.T) {
 	}
 }
 
-func TestLocalCommandsNeverContactSession(t *testing.T) {
+func TestUnsafeCommandsNeverContactSession(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected network request %s %s", r.Method, r.URL)
 		w.WriteHeader(http.StatusBadRequest)
@@ -174,14 +233,14 @@ func TestLocalCommandsNeverContactSession(t *testing.T) {
 	defer server.Close()
 	u := server.URL
 	for _, args := range [][]string{
-		{"outline", u}, {"section", u, "section"}, {"changes", u}, {"watch", u, "--json"},
-		{"purge", u, "id", "--json"}, {"purge", u, "id", "--confirm=guard"},
-		{"assign", u, "id", "--to=Lee"}, {"unassign", u, "id"}, {"inbox", u, "--as=Lee"},
-		{"suggest", u, "id", "--with="}, {"accept", u, "id"}, {"reject", u, "id"}, {"mcp", u, "--as=Lee"},
+		{"purge", u, "id", "--json"}, {"purge", u, "id", "--confirm=guard"}, {"mcp", u, "--as=Lee"},
+		{"accept", u, "id"}, {"accept", u, "id", "--guard=g"}, {"accept", u, "id", "--revision=rev"},
+		{"complete", u, "id", "--body=proof"}, {"approve", u, "id", "--body=proof", "--revision= "},
+		{"suggest", u, "id"}, {"request", u, "id", "--to=Lee", "--body= "},
 	} {
 		var out bytes.Buffer
-		if err := run(args, &out); err == nil || !strings.Contains(err.Error(), "local") || out.Len() != 0 {
-			t.Errorf("%q: expected local-only diagnostic, got %v and %q", args, err, out.String())
+		if err := run(args, &out); err == nil || out.Len() != 0 {
+			t.Errorf("%q: expected failure without output, got %v and %q", args, err, out.String())
 		}
 	}
 }

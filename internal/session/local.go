@@ -26,20 +26,23 @@ type Thread struct {
 	Controls []review.Control `json:"controls"`
 }
 
-// ThreadFilter matches all threads when both fields are empty.
+// ThreadFilter matches all threads when all fields are empty.
 type ThreadFilter struct {
-	ID, Status string
+	ID, Status, Inbox string
 }
 
 func (f ThreadFilter) matches(t *review.Thread) bool {
-	return (f.ID == "" || f.ID == t.ID) && (f.Status == "" || f.Status == t.Status)
+	return (f.ID == "" || f.ID == t.ID) && (f.Status == "" || f.Status == t.Status) &&
+		(f.Inbox == "" || t.InInbox(f.Inbox))
 }
 
 // Actor is the identity authenticated by a shared session, never a local
 // display author or a credential.
 type Actor struct {
-	Name string `json:"name"`
-	Role string `json:"role"`
+	Name        string `json:"name"`
+	Role        string `json:"role"`
+	Agent       bool   `json:"agent,omitempty"`
+	SourceWrite bool   `json:"source_write,omitempty"`
 }
 
 type View struct {
@@ -55,16 +58,18 @@ type View struct {
 }
 
 type Action struct {
-	Op       string `json:"op"`
-	ID       string `json:"id,omitempty"`
-	Instance string `json:"instance,omitempty"`
-	Revision string `json:"revision,omitempty"`
-	Quote    string `json:"quote,omitempty"`
-	Body     string `json:"body,omitempty"`
-	Author   string `json:"author,omitempty"`
-	Start    *int   `json:"start,omitempty"`
-	Guard    string `json:"guard,omitempty"`
-	Undo     string `json:"undo,omitempty"`
+	Op          string  `json:"op"`
+	ID          string  `json:"id,omitempty"`
+	Instance    string  `json:"instance,omitempty"`
+	Revision    string  `json:"revision,omitempty"`
+	Quote       string  `json:"quote,omitempty"`
+	Body        string  `json:"body,omitempty"`
+	Author      string  `json:"author,omitempty"`
+	Start       *int    `json:"start,omitempty"`
+	Guard       string  `json:"guard,omitempty"`
+	Undo        string  `json:"undo,omitempty"`
+	Assignee    string  `json:"assignee,omitempty"`
+	Replacement *string `json:"replacement,omitempty"`
 
 	// A non-nil empty ID requires the review to be uninitialized.
 	ExpectedDocumentID *string `json:"expected_document_id,omitempty"`
@@ -101,6 +106,9 @@ func LocalViewAs(path string, access review.Access) (View, error) {
 func LocalThreadsAs(path string, filter ThreadFilter, access review.Access) (View, error) {
 	s, err := readLocalSnapshot(path)
 	if err != nil {
+		return View{}, err
+	}
+	if err := checkAccess(access, s.file.DocumentID); err != nil {
 		return View{}, err
 	}
 	return s.view(filter, access), nil
@@ -157,76 +165,89 @@ func LocalApply(path string, a Action) (Result, error) {
 // LocalApplyAs takes authority separately from the untrusted action. A
 // protected contribution is attributed to the account, not a display name.
 func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
-	switch access.Role {
-	case "", "open":
-	case "commenter", "editor":
-		switch a.Op {
-		case "highlight", "comment", "reply":
-			a.Author = access.Name
-		case "init", "resolve", "reopen", "reattach":
-			if access.Role != "editor" {
-				return Result{}, ErrDenied
-			}
+	if !Allowed(access, a.Op) {
+		if !access.Agent && access.Role == "" {
+			return Result{}, fmt.Errorf("%w: unknown operation %q", ErrInvalid, a.Op)
 		}
-	default:
 		return Result{}, ErrDenied
 	}
-	if a.Op == "purge" && access.Role != "" {
-		return Result{}, ErrDenied
+	if access.Role != "" && access.Role != "open" && a.authored() {
+		a.Author = access.Name
 	}
-	doc, err := document.Read(path)
-	if err != nil {
-		return Result{}, err
-	}
-	r := Result{Revision: doc.Revision()}
-	if a.Revision != "" && a.Revision != r.Revision {
-		return Result{}, fmt.Errorf("%w: current Markdown revision is %s", ErrStale, r.Revision)
-	}
-	selection, err := a.prepare(doc.Markdown, r.Revision)
-	if err != nil {
+	if err := a.checkGuards(); err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	var updated *review.File
-	var changed *review.Thread
 	check := func(documentID string) error {
-		// A browser login can be revoked while waiting for the review lock.
-		if access.Active != nil && !access.Active() {
-			return ErrAccess
+		if err := checkAccess(access, documentID); err != nil {
+			return err
 		}
 		if a.ExpectedDocumentID != nil && *a.ExpectedDocumentID != documentID {
 			return fmt.Errorf("%w: review changed; reload the document", ErrStale)
 		}
 		return nil
 	}
-	err = review.UpdateChecked(doc, check, func(file *review.File) error {
-		t, err := a.change(file, selection, access)
-		switch {
-		case errors.Is(err, review.ErrStale):
-			return fmt.Errorf("%w: %w", ErrStale, err)
-		case errors.Is(err, review.ErrDenied):
-			return ErrDenied
-		case err != nil:
-			return fmt.Errorf("%w: %v", ErrInvalid, err)
+
+	if a.Op == "accept" {
+		edit, err := review.AcceptChecked(path, a.ID, a.Revision, a.Guard, check)
+		if err != nil {
+			return Result{}, updateError(err)
 		}
-		if len(access.Key) != 0 && a.PostsMessage() {
-			file.Stamp(t, access)
-		}
-		updated, changed = file, t
-		return nil
-	})
-	if errors.Is(err, review.ErrRevisionChanged) {
-		// The store wraps this with the local path; expose only the cause.
-		return Result{}, fmt.Errorf("%w: %w", ErrStale, review.ErrRevisionChanged)
+		return result(edit.File, edit.Thread, access, edit.Markdown, edit.Revision), nil
 	}
+	doc, err := document.Read(path)
 	if err != nil {
 		return Result{}, err
 	}
-	r.DocumentID = updated.DocumentID
+	revision := doc.Revision()
+	var updated *review.File
+	var changed *review.Thread
+	err = review.UpdateChecked(doc, check, func(file *review.File) (bool, error) {
+		// Do not disclose even revision or selection errors before checking
+		// the actual locked review against a remote agent's document grant.
+		if a.Revision != "" && a.Revision != revision {
+			return false, fmt.Errorf("%w: current Markdown revision is %s", ErrStale, revision)
+		}
+		t, write, err := a.change(file, doc.Markdown, revision, access)
+		if err != nil {
+			if errors.Is(err, review.ErrStale) || errors.Is(err, review.ErrDenied) {
+				return false, err
+			}
+			return false, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		if a.PostsMessage() && (access.Agent || len(access.Key) != 0) {
+			file.Stamp(t, access)
+		}
+		updated, changed = file, t
+		return write, nil
+	})
+	if err != nil {
+		return Result{}, updateError(err)
+	}
+	return result(updated, changed, access, doc.Markdown, revision), nil
+}
+
+func updateError(err error) error {
+	switch {
+	case errors.Is(err, ErrAccess):
+		return ErrAccess
+	case errors.Is(err, review.ErrRevisionChanged):
+		// The store wraps this with the local path; expose only the cause.
+		return fmt.Errorf("%w: %w", ErrStale, review.ErrRevisionChanged)
+	case errors.Is(err, review.ErrStale):
+		return fmt.Errorf("%w: %w", ErrStale, err)
+	case errors.Is(err, review.ErrDenied):
+		return ErrDenied
+	}
+	return err
+}
+
+func result(file *review.File, changed *review.Thread, access review.Access, source []byte, revision string) Result {
+	r := Result{DocumentID: file.DocumentID, Revision: revision}
 	if changed != nil {
-		t := ProjectThread(updated.Project(access), changed, doc.Markdown, r.Revision)
+		t := ProjectThread(file.Project(access), changed, source, revision)
 		r.Thread = &t
 	}
-	return r, nil
+	return r
 }
 
 // PostsMessage reports whether this action creates a comment or reply.
@@ -244,6 +265,12 @@ func (a Action) Managed() bool {
 }
 
 func (a Action) checkGuards() error {
+	if a.Collaboration() {
+		return a.checkCollaboration()
+	}
+	if a.Assignee != "" || a.Replacement != nil {
+		return fmt.Errorf("%s does not take an assignee or replacement", a.Op)
+	}
 	if a.ExpectedDocumentID != nil && !a.PostsMessage() {
 		return fmt.Errorf("%s does not take expected_document_id", a.Op)
 	}
@@ -270,12 +297,8 @@ func (a Action) checkGuards() error {
 	return nil
 }
 
-// Check operation-specific fields before taking the review lock. The model
-// validates the actual ID, author and message text when applying the change.
+// The model validates the actual ID, author and message text.
 func (a Action) prepare(source []byte, revision string) (anchor.Anchor, error) {
-	if err := a.checkGuards(); err != nil || a.Managed() {
-		return anchor.Anchor{}, err
-	}
 	switch a.Op {
 	case "init", "highlight", "comment":
 		if a.ID != "" {
@@ -304,19 +327,28 @@ func (a Action) prepare(source []byte, revision string) (anchor.Anchor, error) {
 	return anchor.Anchor{}, nil
 }
 
-func (a Action) change(file *review.File, selection anchor.Anchor, access review.Access) (*review.Thread, error) {
+func (a Action) change(file *review.File, source []byte, revision string, access review.Access) (*review.Thread, bool, error) {
+	if a.Collaboration() {
+		return a.collaborate(file, source, revision, access)
+	}
 	if a.Managed() {
-		return file.Manage(a.Op, a.ID, a.Guard, a.Undo, a.Body, access)
+		t, err := file.Manage(a.Op, a.ID, a.Guard, a.Undo, a.Body, access)
+		return t, true, err
+	}
+	selection, err := a.prepare(source, revision)
+	if err != nil {
+		return nil, false, err
 	}
 	switch a.Op {
 	case "init":
-		return nil, nil
+		return nil, true, nil
 	case "highlight", "comment":
-		return file.Add(selection, a.Author, a.Body)
+		t, err := file.Add(selection, a.Author, a.Body)
+		return t, true, err
 	}
 	t, err := file.Find(a.ID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	switch a.Op {
 	case "reply":
@@ -326,5 +358,5 @@ func (a Action) change(file *review.File, selection anchor.Anchor, access review
 	case "reattach":
 		err = file.Reattach(t, selection)
 	}
-	return t, err
+	return t, true, err
 }

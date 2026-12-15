@@ -18,11 +18,18 @@ type findState struct {
 	indices               []int
 	source                []finder.Span
 	atSource              int // one-based, or zero when not on a source result
-	message               string
+	message               messageFocus
 	messageTop            int
 	location              string
 	lost, showMatch       bool
 	dialog                *findDialog
+}
+
+// Only search hits depend on the matcher. Activity and answer actions
+// select a particular message in the current thread, even without a query.
+type messageFocus struct {
+	id     string
+	search bool
 }
 
 func (m *model) findStatus() string {
@@ -86,16 +93,21 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 	f := &m.find
 	if switched {
 		open := f.dialog != nil
-		*f = findState{}
-		if id != "" {
-			// Even the same thread ID belongs to a different review.
-			f.lost, id = true, ""
+		// Unlike first load, a switch must resolve the exact retained ID
+		// below or wait for a fresh choice.
+		*f = findState{lost: id == ""}
+		if f.lost {
 			m.notice = "Review replaced · [ ] choose again"
 		}
 		if open {
 			// Swallow continued typing until Esc; it is not a command stream.
 			f.dialog = &findDialog{stale: true}
 		}
+	} else if m.savedID != "" && m.savedID != id {
+		// Creating or restoring another thread changes focus. A write to
+		// this thread is just a refresh of the selected message by ID.
+		id = m.savedID
+		f.message, f.showMatch = messageFocus{}, false
 	}
 	if changed {
 		if f.atSource > 0 {
@@ -126,24 +138,29 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 			if m.draft == nil && m.panel == nil {
 				m.active = -1
 			}
-		case f.message != "":
+		case f.message.search:
 			// A different message may now match earlier in the thread.
 			found := false
 			for i := range f.matcher.Messages(t) {
-				if t.Messages[i].ID == f.message {
+				if t.Messages[i].ID == f.message.id {
 					found = true
 					break
 				}
 			}
 			if !found {
-				f.message, m.threadTop = "", 0
-				f.showMatch = false
+				// Losing a search match doesn't select a different message.
+				f.message.search, f.showMatch = false, false
 				m.notice = "Message no longer matches · n to continue"
 			}
 		}
+		if t != nil && !f.message.search && f.message.id != "" && messageIndex(t, f.message.id) < 0 {
+			// Keep the ID so m cannot fall back to the first message.
+			f.messageTop, m.threadTop = 0, 0
+			m.notice = "Message disappeared · [ ] choose again"
+		}
 		f.lost = m.active < 0
-		if f.lost || m.savedID != "" {
-			f.message, f.showMatch = "", false
+		if f.lost {
+			f.message, f.showMatch = messageFocus{}, false
 		}
 	}
 	t := m.current()
@@ -173,13 +190,26 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 			d.stale = d.stale || changed
 		case ":":
 			// A command such as Resolve must not become Reopen on Enter.
-			d.stale = d.stale || changed || f.lost || t != nil && t.Status != d.status
+			d.stale = d.stale || changed || f.lost || t != nil && (t.Status != d.status || threadGuard(t) != d.guard)
 		}
 	}
 }
 
+// Clearing search and display constraints isn't a choice of message. Keep
+// the selection (or the need to choose again) independent of the result set.
+func (f *findState) clearFilters() {
+	f.filter = finder.Filter{}
+	f.anyStatus, f.unreadOnly = false, false
+	f.source, f.atSource = nil, 0
+	f.message.search, f.showMatch = false, false
+}
+
 func (m *model) showDraftThread(index int) {
-	m.find = findState{}
+	if index == m.active {
+		m.find.clearFilters()
+	} else {
+		m.find = findState{}
+	}
 	m.findThreads()
 	m.active, m.threads = index, true
 	m.find.location = m.current().Location.State
@@ -203,17 +233,11 @@ func (m *model) visitCurrent() {
 	}
 }
 
-func (m *model) selectThread(index int, match bool) {
+func (m *model) selectThread(index int, message messageFocus) {
 	f := &m.find
-	f.lost, f.atSource, f.message = false, 0, ""
+	f.lost, f.atSource, f.message = false, 0, message
 	m.active = index
 	f.location = m.current().Location.State
-	if match {
-		t := m.current()
-		if i := f.matcher.FirstMessage(t); i >= 0 {
-			f.message = t.Messages[i].ID
-		}
-	}
 	m.visitCurrent()
 	if f.unreadOnly {
 		m.project() // Drop the previous pinned discussion's highlight.
@@ -266,14 +290,14 @@ func (m *model) findCommand(key string) {
 		}
 		m.applyFilters("Unread: " + state)
 	case "C":
-		*f = findState{}
+		f.clearFilters()
 		m.applyFilters("Filters cleared")
 	case "z":
 		start, _ := slices.BinarySearch(f.indices, m.active)
 		for step := range f.indices {
 			i := f.indices[(start+step)%len(f.indices)]
 			if m.unread(&m.view.Threads[i]) {
-				m.selectThread(i, false)
+				m.selectThread(i, messageFocus{})
 				m.threads = true
 				m.cycle(0)
 				m.threadTop = m.lastThreadPage()
@@ -300,12 +324,17 @@ func orAny(value string) string {
 
 func (m *model) applyFilters(label string) {
 	f := &m.find
-	f.lost, f.message = false, ""
+	f.message.search = false
 	m.findThreads()
 	m.findSource()
 	if _, found := slices.BinarySearch(f.indices, m.active); !found {
 		m.active, m.threadTop = -1, 0
-		if len(f.indices) > 0 {
+		if f.message.id != "" {
+			// Hiding a selected message must not arm the first message of
+			// a neighbor, or of this thread if the filter is cleared later.
+			f.lost, f.message = true, messageFocus{}
+		}
+		if !f.lost && len(f.indices) > 0 {
 			m.active = f.indices[0]
 		}
 	}
@@ -334,13 +363,23 @@ func (m *model) stepMatch(delta int) {
 	}
 	if i < len(f.source) {
 		hit := f.source[i]
-		f.atSource, f.message = i+1, ""
+		f.atSource, f.message.search = i+1, false
 		m.seekSource(hit.Start, hit.End, false)
 	} else {
-		m.selectThread(f.indices[i-len(f.source)], true)
+		index := f.indices[i-len(f.source)]
+		t := &m.view.Threads[index]
+		var message messageFocus
+		if j := f.matcher.FirstMessage(t); j >= 0 {
+			message = messageFocus{id: t.Messages[j].ID, search: true}
+		} else if delta == 0 && index == m.active {
+			// An automatic jump to a matching quote, unlike explicit
+			// thread navigation, didn't select a different message.
+			message = f.message
+		}
+		m.selectThread(index, message)
 		m.threads = true
 		m.cycle(0)
-		if f.message != "" {
+		if f.message.search {
 			m.threadTop = min(f.messageTop, m.lastThreadPage())
 		}
 	}
@@ -362,8 +401,8 @@ func (m *model) describeMatch(i, n int) {
 	if t.Unhighlighted {
 		m.notice += " · highlight removed"
 	}
-	if f.message != "" {
-		m.notice += " · message " + f.message
+	if f.message.search {
+		m.notice += " · message " + f.message.id
 	}
 	m.notice += " · #" + t.ID
 }

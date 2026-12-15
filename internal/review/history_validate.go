@@ -64,6 +64,9 @@ func (h history) validateMessage(m *Message, current string) error {
 	if h.Saved != nil || h.Retired != nil || h.Origin != "" || m == nil && h.Owner != "" {
 		return errors.New("unexpected message history data")
 	}
+	if m != nil && (m.typed() && h.Target != "" || m.Agent && h.Owner != "") {
+		return errors.New("unexpected management history for review contribution")
+	}
 	if len(h.Steps) == 0 {
 		if m != nil && !m.validState(false, false) {
 			return errors.New("invalid original message")
@@ -94,7 +97,8 @@ func (h history) validateMessage(m *Message, current string) error {
 			return errors.New("invalid message recovery data")
 		}
 		if p := s.Prior; p != nil {
-			if p.ID != m.ID || p.Author != m.Author || !p.CreatedAt.Equal(m.CreatedAt) || !p.validState(false, edited) || msgDigest(*p) != s.Before {
+			if p.typed() || p.Agent != m.Agent || p.ID != m.ID || p.Author != m.Author ||
+				!p.CreatedAt.Equal(m.CreatedAt) || !p.validState(false, edited) || msgDigest(*p) != s.Before {
 				return errors.New("message recovery does not match its action")
 			}
 		}
@@ -106,7 +110,7 @@ func (h history) validateMessage(m *Message, current string) error {
 			priorEdited, edited, deleted, retained = edited, s.Op == "edit", s.Op == "delete", true
 			if deleted && m != nil {
 				if withdrawal == "" {
-					withdrawal = msgDigest(Message{ID: m.ID, Author: m.Author, CreatedAt: m.CreatedAt, Deleted: true})
+					withdrawal = msgDigest(Message{ID: m.ID, Author: m.Author, CreatedAt: m.CreatedAt, Deleted: true, Agent: m.Agent})
 				}
 				if s.After != withdrawal {
 					return errors.New("invalid withdrawal state")

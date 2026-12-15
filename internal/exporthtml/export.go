@@ -32,16 +32,14 @@ var script string
 // project the exact source bytes used to locate each thread for a reader.
 func Export(path, output string, discussions bool) error {
 	var fragment string
-	var threads []session.Thread
-	var split map[int]bool
+	var discussion *readingReview
 	if discussions {
 		view, err := session.LocalViewAs(path, review.Access{Role: "reader"})
 		if err != nil {
 			return err
 		}
-		threads = view.Threads
-		var cuts []boundary
-		cuts, split = boundaries(view.Markdown, threads)
+		cuts, split := boundaries(view.Markdown, view.Threads)
+		discussion = &readingReview{Threads: view.Threads, Split: split, Requests: requestLabels(view)}
 		fragment = project(markup.Render(path, []byte(view.Markdown)), view.Markdown, cuts)
 	} else {
 		doc, err := document.Read(path)
@@ -63,7 +61,7 @@ func Export(path, output string, discussions bool) error {
 	}
 	defer os.Remove(f.Name())
 	w := bufio.NewWriter(f)
-	if err = render(w, filepath.Base(path), template.HTML(fragment), threads, split, discussions); err == nil {
+	if err = render(w, filepath.Base(path), template.HTML(fragment), discussion); err == nil {
 		err = w.Flush()
 	}
 	closeErr := f.Close()
@@ -82,9 +80,42 @@ func hash(asset string) string {
 	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
 }
 
+type readingReview struct {
+	Threads  []session.Thread
+	Split    map[int]bool
+	Requests map[string]requestLabel
+}
+
+type requestLabel struct {
+	Number int
+	Stale  bool
+}
+
+// Link answers to questions by ID, but only print copy-local numbers. Neither
+// a moved discussion nor an older revision can inherit a current approval.
+func requestLabels(view session.View) map[string]requestLabel {
+	var labels map[string]requestLabel
+	for i := range view.Threads {
+		t := &view.Threads[i]
+		for j := range t.Messages {
+			m := &t.Messages[j]
+			if r := m.Request; r != nil {
+				if labels == nil {
+					labels = make(map[string]requestLabel)
+				}
+				labels[m.ID] = requestLabel{
+					Number: len(labels) + 1,
+					Stale:  !review.MatchesTarget(view.Revision, t.Location, t.Anchor.Quote, r.Revision, r.Start, r.Quote),
+				}
+			}
+		}
+	}
+	return labels
+}
+
 // Trust only projected document HTML and locally rendered discussion Markdown.
 // All other user content remains escaped template data.
-func render(w io.Writer, name string, article template.HTML, threads []session.Thread, split map[int]bool, discussions bool) error {
+func render(w io.Writer, name string, article template.HTML, discussion *readingReview) error {
 	t, err := template.New("export").Funcs(template.FuncMap{
 		"number":  func(i int) int { return i + 1 },
 		"comment": func(body string) template.HTML { return template.HTML(markdown.Comment([]byte(body))) },
@@ -95,12 +126,10 @@ func render(w io.Writer, name string, article template.HTML, threads []session.T
 	return t.Execute(w, struct {
 		Name        string
 		Article     template.HTML
-		Threads     []session.Thread
-		Split       map[int]bool
-		Discussions bool
+		Discussions *readingReview
 		Style       template.CSS
 		StyleHash   string
 		Script      template.JS
 		ScriptHash  string
-	}{name, article, threads, split, discussions, template.CSS(style), hash(style), template.JS(script), hash(script)})
+	}{name, article, discussion, template.CSS(style), hash(style), template.JS(script), hash(script)})
 }

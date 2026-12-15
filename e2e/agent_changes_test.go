@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -17,10 +18,19 @@ import (
 // Both watch and MCP must flush complete JSON lines while stdin is still open.
 func (d draft) stream(t *testing.T, args ...string) (*json.Encoder, func() string) {
 	t.Helper()
+	return d.streamChecked(t, nil, args...)
+}
+
+func (d draft) streamChecked(t *testing.T, check func(string), args ...string) (*json.Encoder, func() string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir, cmd.Stderr = d.dir, os.Stderr
+	var stderr bytes.Buffer
+	if check != nil {
+		cmd.Stderr = &stderr
+	}
 	cmd.Env = append(cmd.Environ(), "DOCT_AUTHOR=Alex")
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -34,11 +44,19 @@ func (d draft) stream(t *testing.T, args ...string) (*json.Encoder, func() strin
 		t.Fatal(err)
 	}
 	// t.Context is canceled before cleanup, including when an assertion fails.
-	t.Cleanup(func() { cmd.Wait() })
+	t.Cleanup(func() {
+		cmd.Wait()
+		if check != nil {
+			check(stderr.String())
+		}
+	})
 	r := bufio.NewReader(out)
 	return json.NewEncoder(in), func() string {
 		t.Helper()
 		line, err := r.ReadString('\n')
+		if check != nil {
+			check(line)
+		}
 		if err != nil {
 			t.Fatalf("doct %q: expected a JSON line, got %q (%v, context: %v)", args, line, err, ctx.Err())
 		}

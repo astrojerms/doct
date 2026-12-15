@@ -62,12 +62,15 @@ func endpoint(addr string, shared bool) (string, *net.TCPAddr, error) {
 	return host, bind, nil
 }
 
-func (c Config) certificate(host, path string) (*tls.Config, error) {
-	doc, err := os.Stat(path)
-	if err != nil {
-		return nil, err
+func (c Config) certificate(host, path string, auth *access) (*tls.Config, error) {
+	doc, err := os.Lstat(path)
+	if err != nil || !doc.Mode().IsRegular() {
+		return nil, errors.New("shared document must be a regular file, not a link or special file")
 	}
-	for _, file := range []string{c.Access, c.Cert, c.Key} {
+	if os.SameFile(doc, auth.policy.info) {
+		return nil, errors.New("cannot serve a sharing credential as the document")
+	}
+	for _, file := range []string{c.Cert, c.Key} {
 		info, err := os.Stat(file)
 		if err != nil || !info.Mode().IsRegular() {
 			return nil, errors.New("expected regular access, certificate and key files")
@@ -75,6 +78,7 @@ func (c Config) certificate(host, path string) (*tls.Config, error) {
 		if os.SameFile(doc, info) {
 			return nil, errors.New("cannot serve a sharing credential as the document")
 		}
+		auth.document.credentials = append(auth.document.credentials, info)
 	}
 	pair, err := tls.LoadX509KeyPair(c.Cert, c.Key)
 	if err != nil {

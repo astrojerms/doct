@@ -36,6 +36,10 @@ def cli(*args):
     return json.loads(subprocess.check_output([DOCT, *args, "--json"], timeout=LIMIT))
 
 
+def read_source(target):
+    return subprocess.check_output([DOCT, "read", target], timeout=LIMIT)
+
+
 def receive(fd, *markers):
     # Match new output only, including redraws split across multiple reads.
     deadline = time.monotonic() + LIMIT
@@ -66,10 +70,10 @@ def launch(*args, **kwargs):
 
 
 @contextmanager
-def terminal(*args, columns=140, quit_keys=b"q", expected_status=0, home=None):
+def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, home=None):
     master, slave = pty.openpty()
     try:
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         cooked = termios.tcgetattr(slave)
 
         def take_tty():
@@ -387,6 +391,26 @@ def connected():
             see("", "Replacement paragraph.", "detached")
     assert all(t["location"]["state"] == "detached" for t in cli("threads", DOC)["threads"])
 
+    # A restart must not turn a thread-only inbox selection into the first row.
+    first, second = original["id"], resumed["id"]
+    for tid in (first, second):
+        cli("assign", DOC, tid, "--to", "Jo")
+    with ExitStack() as sessions:
+        server, url = serve(sessions)
+        with terminal(url) as (see, _):
+            see("", "connected", "Replacement paragraph.")
+            see("in", "Inbox 2/2", second)
+            see("\r", "Threads focus 2/2", second)
+            server.terminate()
+            assert server.wait(timeout=LIMIT) == 0
+            see("", "reconnecting")
+            _, restarted = serve(sessions, url.removeprefix("http://"))
+            assert restarted == url
+            see("", "connected")
+            see("-", "Saved unassign")
+            assert cli("thread", DOC, first)["thread"].get("assignee") == "Jo"
+            assert not cli("thread", DOC, second)["thread"].get("assignee")
+
 
 def author():
     del os.environ["DOCT_AUTHOR"]
@@ -536,6 +560,271 @@ def discussion():
         marked = cli("thread", DOC, tid)["thread"]
         assert not marked.get("unhighlighted") and marked["suggestions"] == [proposal]
     assert DOC.read_bytes() == source
+
+
+def proposals():
+    settings = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps(dict(confirm=False)))
+    prefix = "# Notes\r\n\r\nKeep **café**. Remove "
+    quote, suffix = "**café**", " here.  \r\nEnd"
+    source = (prefix + quote + suffix).encode()
+    DOC.write_bytes(source)
+    start = len(prefix.encode())
+    initial = cli("comment", DOC, "--quote", quote, "--start", str(start), "--body", "Second copy?")
+    thread = initial["thread"]
+    tid = thread["id"]
+    # The other proposal is longer than the viewport and contains terminal controls.
+    other = cli("suggest", DOC, tid, "--author", "Sam", "--with",
+                "<b>first</b>\n" + UNSAFE + "123456789 " * 140 + "Middle-" * 12
+                + "abcde" * 300 + "Last-" * 5)["suggestion"]
+    with terminal(DOC, columns=48) as (see, _):
+        see("", "Notes")
+        before = REVIEW.read_bytes()
+        see("+", "Replacement:")
+        see("\r", "y propose deletion")
+        assert REVIEW.read_bytes() == before, "empty input published a deletion"
+        see("y", "Saved suggest")
+        first, deletion = cli("thread", DOC, tid)["thread"]["suggestions"]
+        assert first == other and deletion["replacement"] == "" and deletion["status"] == "pending"
+        assert deletion["anchor"]["start"] == start and deletion["anchor"]["quote"] == quote
+        assert deletion["anchor"]["revision"] == initial["revision"]
+        before = REVIEW.read_bytes()
+        see("p", "Proposal 1/2", other["id"], "Sam", "Space next page", '<b>first</b>\\n')
+        see("G", "Last-")
+        # Jumping over unseen pages is not inspecting the full change.
+        see("a", "Read the entire diff first")
+        see(" ", "Middle-")
+        see(" ", "Last-", "a Accept")
+        see("\x1b", "Cancelled")
+        assert REVIEW.read_bytes() == before and DOC.read_bytes() == source
+
+        see("pn", "Proposal 2/2", tid, deletion["id"], f"bytes [{start},{start+len(quote.encode())})",
+            r'- "**caf\u00e9**"', '+ "" (deletion)', "a Accept")
+        see("a", "Accept proposal?", "y confirm")
+        see("\x1b[200~y\x1b[201~\x1b", "Cancelled")
+        assert REVIEW.read_bytes() == before and DOC.read_bytes() == source
+        see("pn", deletion["id"], "a Accept")
+        see("a", "Accept proposal?", "y confirm")
+        see("y", "Saved accept")
+
+    expected = (prefix + suffix).encode()
+    assert read_source(DOC) == DOC.read_bytes() == expected
+    saved = cli("thread", DOC, tid)["thread"]
+    assert saved["suggestions"] == [other, dict(deletion, status="accepted")]
+    assert saved["messages"] == thread["messages"] and saved["status"] == "open"
+
+
+def proposal_frames():
+    source = b"Review this."
+    DOC.write_bytes(source)
+    tid = cli("highlight", DOC, "--quote", "this")["thread"]["id"]
+    proposal = cli("suggest", DOC, tid, "--with", "hidden replacement")["suggestion"]
+    before = REVIEW.read_bytes()
+    with terminal(DOC, columns=100, rows=11) as (see, _):
+        see("", "Review this.", "p Proposals: 1")
+        # Seven rows fit; only the added text is below the fold.
+        first = see("p", proposal["id"], '- "this"', "Space next page")
+        assert b"hidden replacement" not in first
+
+        # Down and a arrive together. Wait for either the action hint or a
+        # premature Accept prompt, then send y in its own read. Esc returns
+        # to the document, giving us an output boundary even when y is inert.
+        attempt = see("\x1b[Ba", "Accept")
+        back = see("y\x1b", "q quit", split_at=1)
+        assert DOC.read_bytes() == source and REVIEW.read_bytes() == before
+        assert cli("thread", DOC, tid)["thread"]["suggestions"] == [proposal]
+        assert b"Accept proposal?" not in attempt + back
+
+        see("p", proposal["id"], '- "this"', "Space next page")
+        see("\x1b[B", '+ "hidden replacement"', "a Accept")
+        see("a", "Accept proposal?", "y confirm")
+        assert DOC.read_bytes() == source and REVIEW.read_bytes() == before
+        see("y", "Saved accept")
+    assert DOC.read_bytes() == b"Review hidden replacement."
+    assert cli("thread", DOC, tid)["thread"]["suggestions"] == [dict(proposal, status="accepted")]
+
+
+def decision_races():
+    source = b"Same and Same.\r\nEnd"
+    DOC.write_bytes(source)
+    tid = cli("comment", DOC, "--quote", "Same", "--start", "9", "--body", "Repeated")["thread"]["id"]
+    old = cli("suggest", DOC, tid, "--with", "Different")["suggestion"]
+
+    def stale(see):
+        before = REVIEW.read_bytes(), DOC.read_bytes()
+        see("", "Action stale")
+        see("y\x1b", "Cancelled")
+        assert (REVIEW.read_bytes(), DOC.read_bytes()) == before, "stale confirmation wrote files"
+
+    with terminal(DOC) as (see, _):
+        see("", "Repeated")
+        see("p", old["id"], "bytes [9,13)", "a Accept")
+        see("a", "Accept proposal?")
+        cli("reattach", DOC, tid, "--quote", "Same", "--start", "0")
+        stale(see)
+        see("p", old["id"], "stale: moved", "bytes [9,13)", "r Reject")
+        see("a", "Cannot accept stale")
+        see("r", "Reject proposal?")
+        cli("reject", DOC, old["id"])
+        stale(see)
+
+    fresh = cli("suggest", DOC, tid, "--with", "First")["suggestion"]
+    edited = source + b"\r\nHuman edit"
+    with terminal(DOC) as (see, _):
+        see("", "Repeated")
+        see("pn", fresh["id"], "bytes [0,4)", "a Accept")
+        see("a", "Accept proposal?")
+        DOC.write_bytes(edited)
+        stale(see)
+        see("pn", fresh["id"], "stale: unplaced", "r Reject")
+        see("r", "Reject proposal?", "y confirm")
+        see("y", "Saved reject")
+    saved = cli("thread", DOC, tid)["thread"]
+    assert saved["suggestions"] == [dict(old, status="rejected"), dict(fresh, status="rejected")]
+    assert DOC.read_bytes() == edited
+
+
+def collaboration():
+    source = "First topic. Other topic."
+    DOC.write_text(source)
+    cli("comment", DOC, "--quote", "First", "--body", "Unrelated")
+    tid = cli("comment", DOC, "--quote", "Other", "--author", "Sam",
+              "--body", "Check @Jo, please")["thread"]["id"]
+    with ExitStack() as sessions:
+        _, url = serve(sessions)
+        with terminal(url, columns=54) as (see, _):
+            see("", "connected", "Unrelated")
+            see("i", "Inbox 1/1", "mention", tid)
+            see("\r", "Threads focus 2/2", "Check @Jo")
+            see("=Jo\r", "Saved assign", "Assigned to Jo")
+            see("I", "Notifications", "assignment", tid)
+            see("n", "mention")
+            see("\x1b", "Cancelled")
+            see("", "Check @Jo", resize=(32, 140))
+            see("-", "Saved unassign")
+            assert not cli("thread", DOC, tid)["thread"].get("assignee")
+            see("QJo\r", "Question:")
+            see("Which tests?\r", "Saved request")
+            thread = cli("reply", DOC, tid, "--body", "Approved")["thread"]
+            _, request, reply = thread["messages"]
+            assert request["request"]["to"] == "Jo" and "response" not in reply
+            see("", "Approved")
+            see("QJo\r", "Question:")
+            see("Which checks?\r", "Saved request")
+            second = cli("thread", DOC, tid)["thread"]["messages"][-1]
+            see("Inn", "Notifications 3/3", second["id"], "Which checks?")
+            see("\r", "Threads focus 2/2")
+            cli("comment", DOC, "--quote", "First topic.", "--body", "Another discussion")
+            see("", "Threads focus 2/3")
+            see("m", "Messages 4/4", second["id"], "a Approve")
+            see("aChecks passed\r", "Saved approve")
+            approval = cli("thread", DOC, tid)["thread"]["messages"][-1]
+            assert approval["response"] == {"request_id": second["id"], "outcome": "approve"}
+            see("S", "Summary 1/2", "outstanding", request["id"])
+            see("\r", "Threads focus 2/3")
+            see("m", "Request to Jo", "c Complete", request["id"])
+            see("c", "Complete:")
+            see("Unit tests passed\r", "Saved complete")
+            see("+Better\r", "Saved suggest")
+            saved = cli("thread", DOC, tid)["thread"]
+            evidence = saved["messages"][-1]
+            assert evidence["response"] == {"request_id": request["id"], "outcome": "complete"}
+            assert evidence["body"] == "Unit tests passed" and saved["status"] == "open"
+            proposal, = saved["suggestions"]
+            see("S", "complete", request["id"], evidence["id"])
+            see("n", "approve", second["id"], approval["id"])
+            see("n", "pending", proposal["id"])
+            see("\r", "Proposal 1/1", "local editor", '- "Other"', '+ "Better"', "r Reject")
+            before = REVIEW.read_bytes()
+            see("a", "Not permitted")
+            see("y\x1b", "Cancelled")
+            assert REVIEW.read_bytes() == before and DOC.read_text() == source
+
+            see("p", proposal["id"], "r Reject")
+            see("r", "Reject proposal?", "y confirm")
+            cli("reply", DOC, tid, "--author", "Sam", "--body", "Wait")
+            before = REVIEW.read_bytes()
+            see("", "Action stale")
+            see("y\x1b", "Cancelled")
+            assert REVIEW.read_bytes() == before, "rejected on a changed discussion"
+            see("p", proposal["id"], "r Reject")
+            see("r", "Reject proposal?")
+            see("y", "Saved reject")
+        assert read_source(url) == DOC.read_bytes() == source.encode()
+        final = cli("thread", DOC, tid)["thread"]
+        assert final["suggestions"] == [dict(proposal, status="rejected")]
+        assert final["messages"][:-1] == saved["messages"] and final["messages"][-1]["body"] == "Wait"
+
+
+def approval_target():
+    # On a highlight both messages can be answered, including the first.
+    DOC.write_text("Review this.")
+    tid = cli("highlight", DOC, "--quote", "this")["thread"]["id"]
+    for question in ("Who tested?", "Which checks?"):
+        cli("request", DOC, tid, "--author", "Sam", "--to", "Jo", "--body", question)
+    first, second = cli("thread", DOC, tid)["thread"]["messages"]
+    reopen = SCENARIO == "reopen_approval"
+    with ExitStack() as sessions:
+        if reopen:
+            cli("resolve", DOC, tid)
+            target = DOC
+        else:
+            _, target = serve(sessions)
+        with terminal(target) as (see, _):
+            see("", "resolved" if reopen else "connected", "Which checks?")
+            see("Sn", "Summary 2/2", "resolved" if reopen else "outstanding", second["id"])
+            see("\r", "Threads focus 1/1")
+            if reopen:
+                see("x", "Saved reopen")
+            else:
+                see("s", "Status: open", "1 matches")
+            see("maChecks passed\r", "Saved approve")
+    saved = cli("thread", DOC, tid)["thread"]
+    assert saved["status"] == "open" and saved["messages"][:-1] == [first, second]
+    approval = saved["messages"][-1]
+    assert approval["author"] == "Jo" and approval["body"] == "Checks passed", approval
+    assert approval["response"] == {"request_id": second["id"], "outcome": "approve"}, saved
+
+
+def denied_suggestion():
+    DOC.write_text("Review this.")
+    tid = cli("highlight", DOC, "--quote", "this")["thread"]["id"]
+    cli("assign", DOC, tid, "--to", "Jo")
+    with ExitStack() as sessions:
+        _, url = serve(sessions)
+        with terminal(url) as (see, _):
+            see("", "connected", "Assigned to Jo", tid)
+            cli("resolve", url, tid)
+            see("", "resolved · attached")
+            before = REVIEW.read_bytes()
+            # One write: the bullet is replacement text, not the unassign key.
+            see("+- item", "Requires an open, attached thread")
+            saved = cli("thread", url, tid)["thread"]
+            assert saved["id"] == tid and saved["status"] == "resolved" and saved.get("assignee") == "Jo", saved
+            assert REVIEW.read_bytes() == before and DOC.read_text() == "Review this."
+            see("-", "Saved unassign")
+        saved = cli("thread", DOC, tid)["thread"]
+        assert saved["status"] == "resolved" and not saved.get("assignee"), saved
+
+
+def denied_request():
+    source = b"Review this."
+    DOC.write_bytes(source)
+    tid = cli("highlight", DOC, "--quote", "this")["thread"]["id"]
+    cli("assign", DOC, tid, "--to", "Jo")
+    cli("resolve", DOC, tid)
+    before = REVIEW.read_bytes()
+    with terminal(DOC) as (see, _):
+        see("", "resolved · attached", "Assigned to Jo", tid)
+        # The recipient, Enter and entire question are in the refused Q read.
+        see("QJo\r- item\r", "Requires an open, attached thread")
+        saved = cli("thread", DOC, tid)["thread"]
+        assert saved["status"] == "resolved" and saved.get("assignee") == "Jo", saved
+        assert REVIEW.read_bytes() == before and DOC.read_bytes() == source
+        see("-", "Saved unassign")
+    saved = cli("thread", DOC, tid)["thread"]
+    assert saved["status"] == "resolved" and not saved.get("assignee"), saved
 
 
 def peer(op, tid, mid, *args):
@@ -971,6 +1260,18 @@ def unavailable():
 
 def interrupted_post():
     target = os.environ["TEST_ORIGIN"]
+    if SCENARIO in ("replace_reject", "lost_reject"):
+        thread, = cli("threads", DOC)["threads"]
+        proposal, = thread["suggestions"]
+        with terminal(target) as (see, _):
+            see("", "Original")
+            see("p", proposal["id"], "r Reject")
+            see("r", "Reject proposal?", "y confirm")
+            see("y", "Action stale")
+            see("y\x1b", "Cancelled")
+        status = "rejected" if SCENARIO == "lost_reject" else "pending"
+        assert cli("thread", DOC, thread["id"])["thread"]["suggestions"] == [dict(proposal, status=status)]
+        return
     if SCENARIO == "restored_reply":
         with terminal(target, quit_keys=b"\x03") as (see, _):
             see("", "Original")
@@ -1011,4 +1312,8 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
  "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
  "initialized": initialized,
  "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
- "restored_reply": interrupted_post, "lost_response": interrupted_post}[SCENARIO]()
+ "restored_reply": interrupted_post, "lost_response": interrupted_post,
+ "replace_reject": interrupted_post, "lost_reject": interrupted_post,
+ "proposals": proposals, "proposal_frames": proposal_frames, "decision_races": decision_races,
+ "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
+ "denied_suggestion": denied_suggestion, "denied_request": denied_request}[SCENARIO]()

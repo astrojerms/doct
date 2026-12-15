@@ -33,11 +33,43 @@ func (d *draft) detach() {
 	*d = draft{Action: session.Action{Body: typedText(d.Body, d.prefix)}, stale: true, unconfirmed: d.unconfirmed}
 }
 
+// Each terminal read owns one snapshot. Only the update loop touches stopped;
+// the reader may already have queued more events from this or later reads.
+type inputRead struct {
+	frame   *proposalFrame
+	stopped bool
+}
+
+type inputKey struct {
+	tea.KeyMsg
+	read, last *inputRead // Reads containing the first and last byte of the key.
+}
+
 func (m *model) keys(k tea.KeyMsg) tea.Cmd {
+	read := m.console
+	if read == nil {
+		read = &inputRead{}
+	} else if read.stopped && k.Type == tea.KeyEsc && !k.Alt && !k.Paste {
+		read.stopped = false
+		return nil // Resume without also cancelling a selection or closing a panel.
+	}
+	return m.inputKey(inputKey{k, read, read})
+}
+
+func (m *model) inputKey(event inputKey) tea.Cmd {
+	k := event.KeyMsg
 	if k.Type == tea.KeyCtrlC {
 		return m.quit()
 	}
-	if k.Alt || m.task != "" {
+	if event.read.stopped || k.Alt {
+		return nil
+	}
+	if m.task != "" {
+		// The draft or confirmation being saved can't take new input.
+		// A successful save can dismiss it before the next key arrives.
+		if k.Type == tea.KeyRunes && !k.Paste && slices.ContainsFunc(k.Runes, textShortcut) {
+			event.last.stopped = true
+		}
 		return nil
 	}
 	if m.picker != nil {
@@ -49,7 +81,7 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 			d.confirming = false
 		case !k.Paste && k.String() == "y" && !d.stale && !m.syncing:
 			d.confirming = false
-			return m.submit(d.Action)
+			return m.submitDraft(d)
 		}
 		return nil
 	}
@@ -70,10 +102,22 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 				return nil
 			}
 			if cmd := m.command(string(r)); cmd != nil {
+				// The same event can start a save and contain the blocked
+				// shortcut, with its text in later events from this read.
+				if m.task != "" && slices.ContainsFunc(k.Runes[i+1:], textShortcut) {
+					event.last.stopped = true
+				}
 				return cmd
 			}
-			// Never confirm in the same input burst that opened a warning.
+			// A warning or recovery picker requires a separate keypress,
+			// not a separate read. Esc may follow an ignored answer.
 			if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" {
+				return nil
+			}
+			if m.refusedInput(r) {
+				// A split shortcut also claims any text delivered alongside
+				// its final byte. A subsequent independent read starts fresh.
+				event.last.stopped = true
 				return nil
 			}
 		}
@@ -83,6 +127,32 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 		return m.compose(k)
 	}
 	return m.command(k.String())
+}
+
+// After a text-entry shortcut the rest of this read is input, never commands.
+// The next iteration delivers it to the editor; if entry failed, discard it.
+func (m *model) refusedInput(key rune) bool {
+	if m.draft != nil || m.find.dialog != nil || m.help {
+		return false
+	}
+	if p := m.panel; p != nil {
+		// Only the message picker takes edit or evidence input. In particular
+		// a read-only draft viewer must still process scrolling keys.
+		if p.stale || p.activity != "" || p.link != "" || p.detached != nil || p.recovery || p.trash {
+			return false
+		}
+		return key == 'c' || key == 'a' || key == 'E'
+	}
+	return textShortcut(key)
+}
+
+// Include the message picker: edit and evidence entry start with m.
+func textShortcut(key rune) bool {
+	switch key {
+	case 'm', ':', 'c', 'r', 'A', '=', 'Q', '+', '/', 'f', 'a':
+		return true
+	}
+	return false
 }
 
 func (m *model) scrollDraft(key string) {
@@ -115,6 +185,15 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		if d.Op == "edit" {
 			if d.stale || d.unconfirmed {
 				m.keepEdit(d)
+			}
+			m.draft = nil
+			return nil
+		}
+		if d.Collaboration() {
+			// Never restore evidence or replacement text as an ordinary reply.
+			if (d.stale || d.unconfirmed) && d.Body != "" {
+				m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
+				m.notice = "Draft kept · R read-only"
 			}
 			m.draft = nil
 			return nil
@@ -158,6 +237,12 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		if d.Op == "author" {
 			m.saveAuthor(d.Body)
 			return nil
+		}
+		if d.Collaboration() {
+			if m.syncing {
+				return nil
+			}
+			return m.enterCollaboration(d)
 		}
 		if strings.TrimSpace(d.Body) == "" {
 			m.notice = "Message cannot be blank"
@@ -204,11 +289,11 @@ func (m *model) checkpointInput(d *draft) {
 }
 
 func (m *model) readOnly() bool {
-	return m.view.Actor != nil && m.view.Actor.Role == "reader"
+	return !m.allowed("comment")
 }
 
 func (m *model) canResolve() bool {
-	return m.view.Actor == nil || m.view.Actor.Role == "editor"
+	return m.allowed("resolve")
 }
 
 func (m *model) command(key string) tea.Cmd {
@@ -254,6 +339,10 @@ func (m *model) command(key string) tea.Cmd {
 			m.notice = "Read-only · reader access"
 			return nil
 		}
+		if key == "H" && !m.allowed("highlight") {
+			m.notice = "Not permitted to highlight"
+			return nil
+		}
 		if key == "x" && !m.canResolve() {
 			m.notice = "Only editors can resolve or reopen threads"
 			return nil
@@ -275,23 +364,35 @@ func (m *model) command(key string) tea.Cmd {
 			return m.recoverDraft()
 		}
 		m.findCommand(key)
+	case "i", "I", "S", "p", "=", "-", "Q", "+":
+		if m.mark != nil {
+			m.notice = "Esc to cancel selection first"
+			break
+		}
+		switch key {
+		case "i":
+			m.openActivity("Inbox")
+		case "I":
+			m.openActivity("Notifications")
+		case "S":
+			m.openActivity("Summary")
+		case "p":
+			m.openProposal(0)
+		case "=":
+			return m.collaborate("assign")
+		case "-":
+			return m.collaborate("unassign")
+		case "Q":
+			return m.collaborate("request")
+		case "+":
+			return m.collaborate("suggest")
+		}
 	case "m", "T", "U", "D", "u", "A":
 		if m.mark != nil {
 			m.notice = "Esc to cancel selection first"
 			break
 		}
 		m.manage(key)
-		if key == "m" && m.panel != nil {
-			m.visitCurrent()
-			if m.find.message != "" {
-				for i := range m.current().Messages {
-					if m.current().Messages[i].ID == m.find.message {
-						m.pick(i)
-						break
-					}
-				}
-			}
-		}
 	case "esc":
 		m.mark, m.threads = nil, false
 	case "tab":

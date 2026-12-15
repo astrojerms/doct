@@ -26,9 +26,11 @@ func newCommand(op string) command {
 func (c *command) parse(args []string) error {
 	var idKind string
 	switch c.Op {
-	case "init", "highlight", "comment", "threads", "search", "tui", "outline", "changes", "watch", "inbox", "mcp", "trash", "author":
-	case "thread", "reply", "resolve", "reopen", "reattach", "suggest", "assign", "unassign", "unhighlight", "delete-thread":
+	case "init", "highlight", "comment", "threads", "search", "tui", "outline", "changes", "watch", "inbox", "summary", "notifications", "mcp", "trash", "author":
+	case "thread", "reply", "resolve", "reopen", "reattach", "suggest", "assign", "unassign", "request", "unhighlight", "delete-thread":
 		idKind = "thread"
+	case "complete", "approve":
+		idKind = "request"
 	case "edit", "delete", "link":
 		idKind = "message"
 	case "undo", "purge":
@@ -59,22 +61,28 @@ func (c *command) parse(args []string) error {
 	}
 
 	selection := c.Op == "highlight" || c.Op == "comment" || c.Op == "reattach"
-	message := c.Op == "comment" || c.Op == "reply" || c.Op == "edit"
-	authored := c.Op == "comment" || c.Op == "reply" || c.Op == "highlight" || c.Op == "tui" || c.Op == "suggest"
+	answer := c.Op == "complete" || c.Op == "approve"
+	message := c.Op == "comment" || c.Op == "reply" || c.Op == "request" || answer || c.Op == "edit"
+	authored := message && c.Op != "edit" || c.Op == "highlight" || c.Op == "tui" || c.Op == "suggest"
+	remoteAccept := c.Op == "accept" && session.Remote(c.path)
+	requireGuard := remoteAccept
 	values := make(map[string]*string)
 	var start string
 	switch c.Op {
 	case "edit", "delete", "unhighlight", "delete-thread", "undo":
+		requireGuard = true
+		fallthrough
+	case "suggest", "accept", "reject", "assign", "unassign", "request", "complete", "approve":
 		values["--guard"] = &c.Guard
 		fallthrough
-	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach", "suggest", "accept", "reject", "assign", "unassign", "purge":
+	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach", "purge":
 		values["--revision"] = &c.Revision
 	case "changes", "watch":
 		values["--since"] = &c.Since
 	case "search":
 		values["--query"], values["--author"] = &c.Query, &c.Author
 		values["--assignee"], values["--status"] = &c.Assignee, &c.Status
-	case "inbox", "mcp":
+	case "inbox", "notifications", "mcp":
 		values["--as"] = &c.Author
 	}
 	switch c.Op {
@@ -82,7 +90,7 @@ func (c *command) parse(args []string) error {
 		values["--role"] = &c.role
 	case "suggest":
 		values["--with"] = &c.Replacement
-	case "assign":
+	case "assign", "request":
 		values["--to"] = &c.Assignee
 	case "undo":
 		values["--undo"] = &c.Undo
@@ -125,7 +133,7 @@ func (c *command) parse(args []string) error {
 				return fmt.Errorf("%s cannot be empty", name)
 			}
 			switch name {
-			case "--guard", "--confirm", "--undo", "--set":
+			case "--guard", "--confirm", "--undo", "--set", "--revision":
 				if strings.TrimSpace(value) == "" {
 					return fmt.Errorf("%s requires a nonblank value", name)
 				}
@@ -133,13 +141,19 @@ func (c *command) parse(args []string) error {
 			*values[name] = value
 			delete(values, name) // Do not silently override an earlier option.
 		default:
-			return fmt.Errorf("unexpected argument %q for doct %s; see doct --help", name, c.Op)
+			return fmt.Errorf("unexpected argument for doct %s; see doct --help", c.Op)
 		}
 	}
-	for _, required := range []string{"--quote", "--with", "--to", "--as", "--guard", "--undo"} {
+	for _, required := range []string{"--quote", "--with", "--to", "--as", "--undo"} {
 		if values[required] != nil {
 			return fmt.Errorf("%s is required", required)
 		}
+	}
+	if requireGuard && c.Guard == "" {
+		return errors.New("--guard is required")
+	}
+	if (answer || remoteAccept) && c.Revision == "" {
+		return errors.New("--revision is required")
 	}
 	if c.clearAuthor && c.Author != "" {
 		return errors.New("choose only one of --set and --clear")

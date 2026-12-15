@@ -43,68 +43,107 @@ func digest(data []byte) string {
 	return (document.Snapshot{Markdown: data}).Revision()
 }
 
-// Accept publishes exactly the pending suggestion's selection, never a
-// relocated quote or the current thread anchor. A retry after an interrupted
-// rename pair can finish the review without writing the Markdown again.
+// Accept applies an exact proposal to a local file, or finishes a verified
+// interrupted publication without writing the Markdown again.
 func Accept(path, id, revision string) (Suggestion, error) {
-	lock, err := lockReview(path)
+	edit, err := AcceptChecked(path, id, revision, "", nil)
 	if err != nil {
 		return Suggestion{}, err
+	}
+	return *edit.Suggestion, nil
+}
+
+// AcceptedEdit holds the published snapshot, without a second racy read.
+type AcceptedEdit struct {
+	File       *File
+	Thread     *Thread
+	Suggestion *Suggestion
+	Markdown   []byte
+	Revision   string
+}
+
+// AcceptChecked checks authority and the inspected whole-thread guard under
+// the same lock that protects both replacements. As in UpdateChecked, check
+// sees the actual review ID, never a caller-supplied identity.
+func AcceptChecked(path, id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
+	lock, err := lockReview(path)
+	if err != nil {
+		return AcceptedEdit{}, err
 	}
 	defer lock.Close()
 
 	source, err := readRegular(path)
 	if err != nil {
-		return Suggestion{}, err
+		return AcceptedEdit{}, err
 	}
 	if !utf8.Valid(source.data) {
-		return Suggestion{}, fmt.Errorf("%q is not valid UTF-8", path)
+		return AcceptedEdit{}, fmt.Errorf("%q is not valid UTF-8", path)
 	}
 	current := digest(source.data)
 	if revision != "" && revision != current {
-		return Suggestion{}, fmt.Errorf("stale revision: %w", ErrRevisionChanged)
+		return AcceptedEdit{}, fmt.Errorf("stale revision: %w", ErrRevisionChanged)
 	}
 	file, review, err := load(path + sidecarSuffix)
 	if err != nil {
-		return Suggestion{}, err
+		return AcceptedEdit{}, err
 	}
-	_, s, err := file.Suggestion(id)
+	if check != nil {
+		if err := check(file.DocumentID); err != nil {
+			return AcceptedEdit{}, err
+		}
+	}
+	t, s, err := file.Suggestion(id)
 	if err != nil {
-		return Suggestion{}, err
+		return AcceptedEdit{}, fmt.Errorf("%w: %v", ErrStale, err)
+	}
+	if guard != "" && guard != file.Project(Access{}).ThreadGuard(t) {
+		return AcceptedEdit{}, ErrStale
 	}
 	if os.SameFile(source.info, review.info) {
-		return Suggestion{}, errors.New("review and document refer to the same file")
+		return AcceptedEdit{}, errors.New("review and document refer to the same file")
 	}
 	marker, err := readRegular(path + intentSuffix)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return Suggestion{}, err
+		return AcceptedEdit{}, err
 	}
-	tx := acceptance{source, review, marker}
-	if err := tx.apply(lock.Name(), current, &file, s); err != nil {
-		return Suggestion{}, err
+	tx := acceptance{source: source, review: review, marker: marker}
+	if check != nil {
+		tx.authorize = func() error { return check(file.DocumentID) }
 	}
-	return *s, nil
+	if err := tx.apply(lock.Name(), current, &file, t, s); err != nil {
+		return AcceptedEdit{}, err
+	}
+	return AcceptedEdit{&file, t, s, tx.source.data, tx.after}, nil
 }
 
 type acceptance struct {
 	source, review, marker diskFile
+	after                  string
+	authorize              func() error
 }
 
-func (tx *acceptance) apply(dir, current string, file *File, s *Suggestion) error {
+func (tx *acceptance) apply(dir, current string, file *File, t *Thread, s *Suggestion) error {
 	a := s.Anchor
 	pending := s.Status == "pending"
 	if !pending && !(s.Status == "accepted" && tx.marker.info != nil) {
-		return fmt.Errorf("suggestion %q is not pending", s.ID)
+		return fmt.Errorf("%w: suggestion %q is not pending", ErrStale, s.ID)
 	}
 	original := current == a.Revision
-	edited, after := tx.source.data, current
+	edited := tx.source.data
+	tx.after = current
 	if original {
+		// A move between identical quotes changes neither the source digest
+		// nor the saved bytes. Never infer permission from those alone.
+		loc := t.Anchor.Locate(edited, current)
+		if !MatchesTarget(current, loc, t.Anchor.Quote, a.Revision, a.Start, a.Quote) {
+			return fmt.Errorf("%w: suggestion no longer matches the thread placement", ErrStale)
+		}
 		var err error
 		edited, err = splice(edited, a.Start, a.Quote, s.Replacement)
 		if err != nil {
 			return err
 		}
-		after = digest(edited)
+		tx.after = digest(edited)
 	} else if tx.marker.info == nil {
 		return fmt.Errorf("stale revision for suggestion %q: %w", s.ID, ErrRevisionChanged)
 	}
@@ -115,7 +154,7 @@ func (tx *acceptance) apply(dir, current string, file *File, s *Suggestion) erro
 		return err
 	}
 	intent := acceptIntent{
-		ID: s.ID, Before: a.Revision, After: after,
+		ID: s.ID, Before: a.Revision, After: tx.after,
 		Pending: digest(tx.review.data), Accepted: digest(accepted),
 	}
 	if tx.marker.info != nil {
@@ -124,6 +163,11 @@ func (tx *acceptance) apply(dir, current string, file *File, s *Suggestion) erro
 		}
 		if !pending {
 			// Both renames completed; only journal cleanup was interrupted.
+			if tx.authorize != nil {
+				if err := tx.authorize(); err != nil {
+					return err
+				}
+			}
 			return tx.clear()
 		}
 		if original {
@@ -244,6 +288,15 @@ func (tx *acceptance) publish(tmp *stagedFile, dest *diskFile) error {
 		if err := tx.review.check(); err != nil {
 			return err
 		}
+	}
+	// Authorize after staging and verifying both files, including when
+	// recovering just the sidecar. Once the first rename succeeds the
+	// decision must be recorded even if the login then expires.
+	if tx.authorize != nil {
+		if err := tx.authorize(); err != nil {
+			return err
+		}
+		tx.authorize = nil
 	}
 	if err := tmp.publish(dest.name); err != nil {
 		return err

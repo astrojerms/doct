@@ -43,68 +43,129 @@ func TestAccessCredentialScope(t *testing.T) {
 	defer redirect.Close()
 	t.Setenv("DOCT_ORIGIN", "https://"+plain.Listener.Addr().String())
 	s.cli(t, s.reader, false, "read", plain.URL)
+	s.cli(t, s.reader, false, "mcp", plain.URL, "--as", "Lee")
 	s.cli(t, s.reader, false, "read", redirect.URL) // correct host, wrong port
+	s.cli(t, s.reader, false, "mcp", redirect.URL, "--as", "Lee")
 	t.Setenv("DOCT_ORIGIN", "")
 	s.cli(t, s.reader, false, "read", redirect.URL)
 	t.Setenv("DOCT_ORIGIN", redirect.URL)
 	s.cli(t, s.reader, false, "read", redirect.URL)
-	if authenticated.Load() != 1 {
-		t.Fatal("expected exactly one authorized request to the configured origin")
+	s.cli(t, s.reader, false, "mcp", redirect.URL, "--as", "Lee")
+	if authenticated.Load() != 2 {
+		t.Fatal("expected one authorized request per client to the configured origin only")
+	}
+}
+
+type accessAPI struct {
+	discussionAPI
+	t *testing.T
+}
+
+func (s *accessSession) api(t *testing.T) accessAPI {
+	t.Helper()
+	client := &http.Client{
+		Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: s.roots}},
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	t.Cleanup(client.CloseIdleConnections)
+	return accessAPI{discussionAPI{base: s.base, client: client, protected: s}, t}
+}
+
+func (a accessAPI) newRequest(endpoint, body string) *http.Request {
+	a.t.Helper()
+	method := http.MethodGet
+	if body != "" {
+		method = http.MethodPost
+	}
+	req, err := http.NewRequestWithContext(a.t.Context(), method, a.base+endpoint, strings.NewReader(body))
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	req.Header.Set("Origin", a.base)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req
+}
+
+func (a accessAPI) send(req *http.Request, status int) *http.Response {
+	a.t.Helper()
+	res, err := a.client.Do(req)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	if res.StatusCode != status {
+		res.Body.Close()
+		a.t.Fatalf("%s %s: got %s, want %d", req.Method, req.URL.Path, res.Status, status)
+	}
+	a.protected.noSecrets(a.t, fmt.Sprint(res.Header))
+	return res
+}
+
+func (a accessAPI) read(res *http.Response) string {
+	a.t.Helper()
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	text := string(data)
+	a.protected.noSecrets(a.t, text)
+	if strings.Contains(text, a.protected.dir) || res.StatusCode >= 400 && strings.Contains(text, "Ship") {
+		a.t.Fatal("response disclosed server path or protected source")
+	}
+	return text
+}
+
+type accessEvents struct {
+	accessAPI
+	*bufio.Scanner
+}
+
+func (a accessAPI) subscribe(req *http.Request) accessEvents {
+	a.t.Helper()
+	stream := a.send(req, 200)
+	a.t.Cleanup(func() { stream.Body.Close() })
+	contains(a.t, stream.Header.Get("Content-Type"), "text/event-stream")
+	events := accessEvents{a, bufio.NewScanner(stream.Body)}
+	events.next()
+	return events
+}
+
+func (e accessEvents) next() {
+	e.t.Helper()
+	data := false
+	for e.Scan() {
+		line := e.Text()
+		e.protected.noSecrets(e.t, line)
+		if line == "" && data {
+			return
+		}
+		data = data || strings.HasPrefix(line, "data:")
+	}
+	e.t.Fatalf("missing session event: %v", e.Err())
+}
+
+// Wait for a clean EOF from the server, not a client-side timeout.
+func (e accessEvents) closed() {
+	e.t.Helper()
+	for e.Scan() {
+		e.protected.noSecrets(e.t, e.Text())
+		if strings.HasPrefix(e.Text(), "data:") {
+			e.t.Fatal("received another event after revocation")
+		}
+	}
+	if err := e.Err(); err != nil {
+		e.t.Fatalf("revocation did not close the stream cleanly: %v", err)
 	}
 }
 
 func TestAccessHTTPAndLogout(t *testing.T) {
 	s := newAccess(t)
 	s.start(t, "127.0.0.1")
-	client := &http.Client{
-		Transport:     &http.Transport{TLSClientConfig: &tls.Config{RootCAs: s.roots}},
-		Timeout:       10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	defer client.CloseIdleConnections()
-	request := func(endpoint, body string) *http.Request {
-		t.Helper()
-		method := http.MethodGet
-		if body != "" {
-			method = http.MethodPost
-		}
-		req, err := http.NewRequestWithContext(t.Context(), method, s.base+endpoint, strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Origin", s.base)
-		if body != "" {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		return req
-	}
-	send := func(req *http.Request, status int) *http.Response {
-		t.Helper()
-		res, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if res.StatusCode != status {
-			res.Body.Close()
-			t.Fatalf("%s %s: got %s, want %d", req.Method, req.URL.Path, res.Status, status)
-		}
-		s.noSecrets(t, fmt.Sprint(res.Header))
-		return res
-	}
-	read := func(res *http.Response) string {
-		t.Helper()
-		defer res.Body.Close()
-		data, err := io.ReadAll(res.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(data)
-		s.noSecrets(t, text)
-		if strings.Contains(text, s.dir) || res.StatusCode >= 400 && strings.Contains(text, "Ship") {
-			t.Fatal("response disclosed server path or protected source")
-		}
-		return text
-	}
+	api := s.api(t)
+	request, send, read := api.newRequest, api.send, api.read
 	for _, endpoint := range []string{"/api/document", "/api/events"} {
 		read(send(request(endpoint, ""), 401))
 	}
@@ -153,26 +214,9 @@ func TestAccessHTTPAndLogout(t *testing.T) {
 	read(send(req, 409))
 	s.check(t, false)
 
-	stream := send(browser("/api/events", ""), 200)
-	defer stream.Body.Close()
-	contains(t, stream.Header.Get("Content-Type"), "text/event-stream")
-	scanner := bufio.NewScanner(stream.Body)
-	next := func() {
-		t.Helper()
-		data := false
-		for scanner.Scan() {
-			line := scanner.Text()
-			s.noSecrets(t, line)
-			if line == "" && data {
-				return
-			}
-			data = data || strings.HasPrefix(line, "data:")
-		}
-		t.Fatalf("missing session event: %v", scanner.Err())
-	}
-	next()
+	events := api.subscribe(browser("/api/events", ""))
 	created := decode[response](t, read(send(browser("/api/threads", post), 200))).Thread
-	next()
+	events.next()
 	if created.Author != who.Name || len(created.Messages) != 1 || created.Messages[0].Author != who.Name {
 		t.Fatal("server trusted forged author")
 	}
@@ -185,14 +229,7 @@ func TestAccessHTTPAndLogout(t *testing.T) {
 	read(send(browser("/api/logout", "{}"), 200))
 	// Do not close the client or drop the cookie: revocation must end the
 	// active stream and make replay of the original cookie ineffective.
-	for scanner.Scan() {
-		if strings.HasPrefix(scanner.Text(), "data:") {
-			t.Fatal("received another event after logout")
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("logout did not close the stream cleanly: %v", err)
-	}
+	events.closed()
 	read(send(browser("/api/events", ""), 401))
 	read(send(browser("/api/document", ""), 401))
 	read(send(browser("/api/threads", post), 401))
@@ -203,13 +240,8 @@ func TestAccessHTTPAndLogout(t *testing.T) {
 	// Editor access is to the discussion, not to local source edits.
 	p := decode[proposal](t, s.ok(t, "suggest", path, created.ID, "--with", "Hold", "--json"))
 	before = s.contents(t, path+".doct.json")
-	req = request("/api/document", "")
-	req.Header.Set("Authorization", "Bearer "+s.editor)
-	editor := decode[struct{ Revision, Instance string }](t, read(send(req, 200)))
-	accept := fmt.Sprintf(`{"op":"accept","id":%q,"revision":%q,"instance":%q}`, p.Suggestion.ID, editor.Revision, editor.Instance)
-	req = request("/api/threads", accept)
-	req.Header.Set("Authorization", "Bearer "+s.editor)
-	read(send(req, 400))
+	editor := api.snapshot(t, s.editor)
+	api.request(t, s.editor, collaborationAction(t, editor, "accept", p.Suggestion.ID), 403)
 	if s.contents(t, path+".doct.json") != before {
 		t.Fatal("editor changed a suggestion remotely")
 	}

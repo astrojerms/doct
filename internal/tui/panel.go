@@ -56,6 +56,10 @@ func (m *model) drawPanel() {
 			add(text.body)
 		}
 		p.hint = "Select text to copy · g/G top/end"
+	case p.activity == "Proposal":
+		m.drawProposal(add)
+	case p.activity != "":
+		m.drawActivity(add)
 	case p.pending.Op != "":
 		for _, s := range p.warning {
 			add(s)
@@ -76,10 +80,14 @@ func (m *model) drawPanel() {
 			p.title = fmt.Sprintf("Messages %d/%d", p.index+1, len(t.Messages))
 			add(fmt.Sprintf("%s %q", m.messageKind(), msg.ID))
 			add(fmt.Sprintf("Thread %q", t.ID))
-			add("by " + Safe(msg.Author) + " · " + msg.CreatedAt.Format(time.RFC3339Nano))
+			add("by " + contributor(msg.Author, msg.Agent) + " · " + msg.CreatedAt.Format(time.RFC3339Nano))
+			m.messageDetails(t, msg, add)
+			if m.canAnswer(t, msg) {
+				actions = append(actions, "c Complete", "a Approve")
+			}
 			if !msg.Deleted {
 				actions = append(actions, "L Copy link")
-				if !m.readOnly() && c.Manage {
+				if m.allowed("edit") && c.Manage {
 					actions = append(actions, "E Edit", "d Delete")
 				}
 			}
@@ -87,7 +95,7 @@ func (m *model) drawPanel() {
 				add(editMarker(msg))
 			}
 		}
-		if !m.readOnly() && c.Undo != "" {
+		if m.allowed("undo") && c.Undo != "" {
 			actions = append(actions, "u Undo")
 		}
 		if !m.remote && c.Purge {
@@ -111,8 +119,14 @@ func editMarker(msg *review.Message) string {
 
 func (m *model) messageKind() string {
 	t, i := m.current(), m.panel.index
+	if t.Messages[i].Request != nil {
+		return "request"
+	}
+	if t.Messages[i].Response != nil {
+		return "response"
+	}
 	// A highlight has no opener. Its first message is a later reply.
-	if i == 0 && t.Messages[0].CreatedAt.Equal(t.CreatedAt) {
+	if i == 0 && t.HasOpener() {
 		return "comment"
 	}
 	return "reply"
@@ -175,6 +189,8 @@ func (m *model) panelFooter() (string, string) {
 	switch {
 	case p.stale:
 		status, hint = "Action stale · Esc cancel and choose again", "Review the latest state before trying again"
+	case p.activity != "":
+		status, hint = m.activityFooter()
 	case p.pending.Op != "":
 		status = "Esc cancel · j/k scroll · G bottom"
 		hint = "Scroll to the end to confirm"

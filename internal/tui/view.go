@@ -14,16 +14,20 @@ import (
 
 const (
 	reset          = "\x1b[0m"
-	title          = "\x1b[1;36m"
-	dim            = "\x1b[2m"
+	title          = "\x1b[1m"
+	dim            = "\x1b[3m"
 	cursorStyle    = "\x1b[7;1m"
-	selectionStyle = "\x1b[30;46m"
-	activeStyle    = "\x1b[30;43m"
-	highlightStyle = "\x1b[4;33m"
+	selectionStyle = "\x1b[7m"
+	activeStyle    = "\x1b[1;4m"
+	highlightStyle = "\x1b[4m"
+	inlineCode     = "\x1b[1;3m"
+	blockCode      = "\x1b[1;23m"
 )
 
 var textStyle = map[string]string{
-	"heading": title, "strong": "\x1b[1m", "em": "\x1b[3m", "link": "\x1b[4;36m", "code": "\x1b[35m", "marker": dim,
+	"h1": "\x1b[4;1m", "h2": title, "h3": title, "h4": title, "h5": title, "h6": title,
+	"th": title, "strong": title, "em": dim, "link": "\x1b[3;4m",
+	"code": inlineCode, "pre": blockCode, "marker": dim,
 }
 
 // Fit plain text before adding trusted styles. Clipping at a byte or rune
@@ -93,15 +97,41 @@ func formatMessage(dst []string, prefix string, msg *review.Message, width int) 
 	return dst
 }
 
+func (m *model) discussionWidth() int {
+	return min(m.threadWidth, 76)
+}
+
 func (m *model) wrapDiscussion() {
 	t := m.current()
 	m.discussion = nil
-	add := func(s string) { m.discussion = wrap(m.discussion, s, m.threadWidth) }
+	m.messageRows = m.messageRows[:0]
+	width := m.discussionWidth()
+	messageTime := "02 Jan 15:04:05 UTC"
+	if width < 26 {
+		messageTime = "02 Jan 15:04 UTC"
+	}
+	add := func(s string) { m.discussion = wrap(m.discussion, s, width) }
+	styled := func(style, text string) {
+		first := len(m.discussion)
+		add(text)
+		for i := first; i < len(m.discussion); i++ {
+			m.discussion[i] = style + m.discussion[i] + reset
+		}
+	}
+	byline := func(style, name, stamp string) {
+		// Keep the time together when a long display name needs its own row.
+		if uniseg.StringWidth(name)+3+len(stamp) <= width {
+			styled(style, name+" · "+stamp)
+		} else {
+			styled(style, name)
+			styled(style, stamp)
+		}
+	}
 	focusMatch := m.draft == nil && m.find.message.id != "" && m.threadTop == m.find.messageTop
 	if t == nil && len(m.view.Threads) > 0 {
 		add("No matches · [ ] choose · C clear")
 	} else if t == nil {
-		add("No threads yet")
+		styled(title, "No threads yet")
 		if !m.readOnly() {
 			if m.allowed("highlight") {
 				add("Select with v, then c or H.")
@@ -110,40 +140,46 @@ func (m *model) wrapDiscussion() {
 			}
 		}
 	} else {
-		add(t.Status + " · " + t.Location.State)
+		styled(title, t.Status+" · "+t.Location.State)
 		if t.Unhighlighted {
 			add("Thread highlight removed")
 		} else if t.Location.State == "attached" && m.highlights.targets[m.active].row < 0 {
 			add("No exact highlight in this view")
 		}
-		add("#" + t.ID)
-		add("by " + Safe(t.Author))
+		if !t.HasOpener() {
+			add("Highlight by " + Safe(t.Author))
+		}
 		if t.Assignee != "" {
 			add("Assigned to " + Safe(t.Assignee))
 		}
 		if len(t.Suggestions) != 0 {
 			add(fmt.Sprintf("p Proposals: %d", len(t.Suggestions)))
 		}
-		add("“" + t.Anchor.Quote + "”")
+		styled(dim, "“"+t.Anchor.Quote+"”")
 		if t.OriginalQuote != t.Anchor.Quote {
-			add("Original: “" + t.OriginalQuote + "”")
+			styled(dim, "Original: “"+t.OriginalQuote+"”")
 		}
 		for i := range t.Messages {
 			msg := &t.Messages[i]
+			if !m.compact() {
+				m.discussion = append(m.discussion, "")
+			}
+			m.messageRows = append(m.messageRows, len(m.discussion))
 			if d := m.draft; d != nil && d.Op == "edit" && msg.ID == d.ID {
 				m.threadTop = len(m.discussion)
 			}
 			if msg.ID == m.find.message.id {
 				m.find.messageTop = len(m.discussion)
 			}
+			byline(title, contributor(msg.Author, msg.Agent), msg.CreatedAt.UTC().Format(messageTime))
 			if r := msg.Request; r != nil {
 				add(fmt.Sprintf("Request to %s · %s", r.To, m.targetState(t, r.Revision, r.Start, r.Quote)))
 			} else if r := msg.Response; r != nil {
-				add(r.Outcome + " · request " + r.RequestID)
+				add("Review outcome · " + r.Outcome)
 			}
-			m.discussion = formatMessage(m.discussion, contributor(msg.Author, msg.Agent)+": ", msg, m.threadWidth)
+			m.discussion = formatMessage(m.discussion, "", msg, width)
 			if msg.EditedAt != nil {
-				add(editMarker(msg))
+				byline(dim, "edited by "+Safe(msg.EditedBy), msg.EditedAt.UTC().Format(messageTime))
 			}
 		}
 	}
@@ -173,7 +209,7 @@ func (m *model) banner() string {
 	if m.batch != nil {
 		label = m.reviewLabel(state, mode)
 	} else if m.work != nil && m.view.DocumentID != "" {
-		label = Safe(m.view.Path) + " · #" + Safe(m.view.DocumentID) + " · " + state + " · " + mode
+		label = Safe(m.view.Path) + " · " + state + " · " + mode
 		if actor := m.view.Actor; actor != nil {
 			label += " · as " + contributor(actor.Name, actor.Agent) + " (" + Safe(actor.Role) + ")"
 		} else {
@@ -191,6 +227,19 @@ func (m *model) banner() string {
 		label = "Memory only · " + label
 	}
 	return title + line(label, m.width) + reset
+}
+
+// Drop optional shortcuts as a unit rather than advertising half a command.
+// Warnings, input and confirmation text are not shortcut lists.
+func shortcuts(text string, width int) string {
+	visible := line(text, width)
+	if len(visible) < len(text) {
+		const sep = " · "
+		if i := strings.LastIndex(text[:min(len(text), len(visible)+len(sep))], sep); i >= 0 {
+			return visible[:i]
+		}
+	}
+	return visible
 }
 
 func (m *model) footer() (string, string) {
@@ -213,19 +262,19 @@ func (m *model) footer() (string, string) {
 		return "j/k scroll · Esc close help", "? help · q quit"
 	}
 	status := m.notice
-	hint := "? help · q quit · v select · [ ] threads · m messages · r reply · x status"
+	hint := "? help · q quit · : commands"
 	if m.readOnly() {
-		hint = "Read-only · ? help · q quit · [ ] threads · m messages · Tab focus"
-	} else if !m.canResolve() {
-		hint = "? help · q quit · v select · [ ] threads · m messages · r reply · Tab focus"
+		hint += " · Read-only"
+	} else if !m.threads {
+		hint += " · v select"
 	}
-	if m.threads {
-		hint = "? help · Tab document · j/k scroll · [ ] switch · m messages"
+	if m.current() != nil {
+		hint += " · [ ] threads · m details"
 		if !m.readOnly() {
 			hint += " · r reply"
 		}
 		if m.canResolve() {
-			hint += " · x resolve/reopen"
+			hint += " · x status"
 		}
 	}
 	if m.mark != nil {
@@ -235,7 +284,7 @@ func (m *model) footer() (string, string) {
 		}
 	}
 	if m.mark == nil && m.draft == nil {
-		hint = ": commands · / search · " + hint
+		hint += " · / search"
 		if status == "" {
 			status = m.findSummary()
 		}
@@ -271,50 +320,42 @@ func (m *model) footer() (string, string) {
 		}
 	}
 	if status == "" {
-		status = "h/j/k/l or arrows · g/G top/end · 0/$ row · t raw/rendered"
-		if !m.remote && m.work == nil {
-			status += " · e editor"
+		status = "Tab panes · Ctrl+L view · arrows move · g/G top/end · t raw/rendered"
+		if m.threads {
+			status = "Tab document · Ctrl+L view · j/k scroll · g/G top/end"
+		}
+		if m.draft == nil {
+			status = shortcuts(status, m.width)
 		}
 	}
+	if m.draft == nil && m.noticeHint == "" {
+		hint = shortcuts(hint, m.width)
+	}
 	if d := m.draft; d != nil {
+		hint = m.composerLabel()
 		if m.notice == "" {
-			status = "Enter send · Esc cancel · ↑↓ scroll · Tab panes · Home/End first/last"
-		}
-		label, body := "Comment: ", d.Body
-		switch d.Op {
-		case "reply":
-			label = "Reply: "
-		case "assign":
-			label = "Assign: "
-		case "request":
-			label = "Request to: "
-			if d.Assignee != "" {
-				label = "Question: "
-				if m.notice == "" {
-					status = "Enter send · Esc cancel · to " + d.Assignee
+			status = "Enter send · Ctrl+J newline · Esc cancel · ↑↓ scroll · Tab panes · Ctrl+L view"
+			if m.width < 40 {
+				status = "Enter send · Esc cancel · Ctrl+J ↵"
+			}
+			switch d.Op {
+			case "assign":
+				status = "Enter assign · Esc cancel"
+			case "request":
+				status = "Enter continue · Esc cancel"
+				if d.Assignee != "" {
+					status = "Enter send · Ctrl+J newline · Esc cancel · to " + d.Assignee
 				}
-			}
-		case "complete":
-			label = "Complete: "
-		case "approve":
-			label = "Approve: "
-		case "suggest":
-			label = "Replacement: "
-			if m.notice == "" {
-				status = "Enter suggest · empty for deletion · Esc cancel"
-			}
-		case "author":
-			label = "Author: "
-			if m.notice == "" {
+			case "suggest":
+				status = "Enter suggest · Ctrl+J newline · empty for deletion · Esc cancel"
+			case "author":
 				status = "Enter save default · empty Enter clears · Esc cancel"
-			}
-		case "edit":
-			label = "Edit: "
-			if m.notice == "" {
-				status = "Enter save · Esc cancel · Ctrl+U clear · old body retained · " + d.ID
-			}
-			if d.stale {
-				body = body[d.prefix:] // Do not display a superseded or withdrawn prefill.
+			case "edit":
+				status = "Enter save · Ctrl+J newline · Esc cancel · old body retained · " + d.ID
+			case "comment", "reply":
+				if m.reader.Confirm {
+					status = "Enter send (asks first) · Ctrl+J newline · Esc cancel"
+				}
 			}
 		}
 		if (d.stale || d.unconfirmed) && d.Body == "" {
@@ -327,7 +368,6 @@ func (m *model) footer() (string, string) {
 			if d.unconfirmed {
 				status = "Esc read-only · Unconfirmed · review changed"
 			}
-			label = "Text: "
 		} else if d.confirming {
 			status = "y send · Esc back"
 			if d.Op == "suggest" {
@@ -335,22 +375,15 @@ func (m *model) footer() (string, string) {
 			}
 		} else if d.unconfirmed {
 			status = "Unconfirmed · Esc keep · " + m.notice
-			if d.stale {
-				label = "Draft stale: "
-			}
 		} else if d.stale {
 			status = "Draft stale · Esc keep · R read-only"
 			if d.Op == "edit" {
 				status = "Draft stale · Esc to keep changes · R to read"
 			}
 		}
-		if d.Collaboration() && m.width < len(label)+5 {
-			label = label[:1] + ": "
-		}
 		if m.batch != nil && !d.stale && !d.unconfirmed {
 			status = "Immediate · " + status
 		}
-		hint = label + suffix(Safe(body), m.width-len(label)-1) + "▏"
 	}
 	switch {
 	case m.task == "editor":
@@ -365,6 +398,43 @@ func (m *model) footer() (string, string) {
 		status = "Refreshing…"
 	}
 	return Safe(status), hint
+}
+
+func (m *model) composerLabel() string {
+	d := m.draft
+	if m.privateEditor() || d.Op == "reviewer" {
+		_, label := m.privateFooter()
+		return label
+	}
+	if d.Op == "" {
+		return "Text: "
+	}
+	if d.stale && d.unconfirmed {
+		return "Draft stale: "
+	}
+	label := "Comment: "
+	switch d.Op {
+	case "reply":
+		label = "Reply: "
+	case "assign":
+		label = "Assign: "
+	case "request":
+		label = "Request to: "
+		if d.Assignee != "" {
+			label = "Question: "
+		}
+	case "complete":
+		label = "Complete: "
+	case "approve":
+		label = "Approve: "
+	case "suggest":
+		label = "Replacement: "
+	case "author":
+		label = "Author: "
+	case "edit":
+		label = "Edit: "
+	}
+	return label
 }
 
 func suffix(s string, width int) string {
@@ -396,6 +466,10 @@ func (m *model) helpLines() []string {
 	if m.batch != nil {
 		m.reviewHelp(add)
 	}
+	add("Ctrl+L              Review → Focus (threads) → Reader (document) → Review")
+	add("Tab                 switch panes, even when collapsed or drafting")
+	add(":                   command palette · type to narrow · ↑/↓ then Enter")
+	add("In the palette      choose view, density or theme for this session")
 	add("h j k l / arrows    move left, down, up, right")
 	add("g G / 0 $           top, bottom / start, end of row")
 	add("t                   toggle raw and rendered Markdown")
@@ -407,9 +481,9 @@ func (m *model) helpLines() []string {
 			add("c                   comment on selection")
 		}
 	}
-	add("[ ]                 previous / next thread and passage")
-	add("Tab                 switch panes; j/k or g/G scroll the discussion")
-	add("m                   messages: n/p next/previous · L copy link")
+	add("[ ]                 previous / next thread and passage · › active · │ marked")
+	add("j/k or g/G          scroll discussion when focused")
+	add("m                   details and IDs · n/p messages · L copy link")
 	m.findHelp(add)
 	m.collaborationHelp(add)
 	if m.view.Actor == nil && m.work == nil && m.batch == nil {
@@ -433,7 +507,8 @@ func (m *model) helpLines() []string {
 		}
 		add("Ctrl+U              clear draft · Esc keeps stale edits in memory")
 		add("R                   read kept drafts · j/k scroll · n/p switch drafts")
-		add("Enter / Backspace   send / delete last character")
+		add("Enter / Ctrl+J      indicated action / insert newline in a message")
+		add("←/→ · Ctrl+P/N      move caret by character / line · Backspace deletes")
 		add("While composing     ↑/↓ or Home/End scroll discussion; Tab switches panes")
 		add("Esc                 cancel; keep stale or unconfirmed text in this review")
 		add("If review replaced  Esc reads typed text; copy before Esc dismisses it")
@@ -460,22 +535,60 @@ func (m *model) View() string {
 	view := m.screen()
 	switch m.reader.Theme {
 	case "light":
-		return lightBase + lightTheme.Replace(view) + reset
+		return paint(view, m.width, lightBase, lightTheme)
 	case "dark":
-		return darkBase + darkTheme.Replace(view) + reset
+		return paint(view, m.width, darkBase, darkTheme)
 	}
 	return view
 }
 
-// System uses the terminal's own palette. Explicit themes restore their
-// background after every styled span, including on modal screens.
-func theme(base string) *strings.Replacer {
-	return strings.NewReplacer(reset, reset+base, "\n", reset+"\n"+base)
+// System uses attributes on the terminal's own colors. Explicit themes
+// use the fixed xterm cube and grayscale, not configurable ANSI 0–15.
+const (
+	lightBase = "\x1b[38;5;234;48;5;255m"
+	darkBase  = "\x1b[38;5;255;48;5;234m"
+)
+
+var (
+	lightTheme = theme(lightBase, "\x1b[38;5;24m", "\x1b[38;5;54m", "\x1b[38;5;94m")
+	darkTheme  = theme(darkBase, "\x1b[38;5;117m", "\x1b[38;5;183m", "\x1b[38;5;222m")
+)
+
+func theme(base, accent, code, mark string) *strings.Replacer {
+	return strings.NewReplacer(
+		reset, reset+base, title, title+accent, textStyle["h1"], textStyle["h1"]+accent,
+		inlineCode, inlineCode+code, blockCode, blockCode+code,
+		activeStyle, activeStyle+mark, highlightStyle, highlightStyle+mark,
+	)
 }
 
-const lightBase, darkBase = "\x1b[30;107m", "\x1b[97;40m"
-
-var lightTheme, darkTheme = theme(lightBase), theme(darkBase)
+// Paint through the last column, including empty rows. The only non-text
+// runs are our SGR attributes and zero-width display receipts (CSI … z).
+func paint(view string, width int, base string, palette *strings.Replacer) string {
+	var b strings.Builder
+	spaces := strings.Repeat(" ", width)
+	for row := range strings.SplitSeq(view, "\n") {
+		if b.Len() != 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(base)
+		palette.WriteString(&b, row)
+		remaining := width
+		for {
+			text, control, ok := strings.Cut(row, "\x1b[")
+			remaining -= uniseg.StringWidth(text)
+			if !ok {
+				break
+			}
+			row = control[strings.IndexAny(control, "mz")+1:]
+		}
+		if remaining > 0 {
+			b.WriteString(spaces[:remaining])
+		}
+		b.WriteString(reset)
+	}
+	return b.String()
+}
 
 func (m *model) screen() string {
 	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.preview && !m.help) {
@@ -505,29 +618,35 @@ func (m *model) screen() string {
 		help := m.helpLines()
 		lines = append(lines, help[m.helpTop:min(len(help), m.helpTop+max(0, m.height-4))]...)
 	} else if len(m.rows) > 0 {
-		if m.split {
+		switch {
+		case m.split:
 			for i := -1; i < m.docHeight; i++ {
-				lines = append(lines, m.documentLine(i)+dim+" │ "+reset+m.threadLine(i))
+				lines = append(lines, m.documentLine(i)+" │ "+m.threadLine(i))
 			}
-		} else {
-			if !m.single || !m.threads {
-				for i := -1; i < m.docHeight; i++ {
-					lines = append(lines, m.documentLine(i))
-				}
+		case m.threads:
+			for i := -1; i < m.threadHeight; i++ {
+				lines = append(lines, m.threadLine(i))
 			}
-			if !m.single || m.threads {
-				for i := -1; i < m.threadHeight; i++ {
-					lines = append(lines, m.threadLine(i))
-				}
+		default:
+			for i := -1; i < m.docHeight; i++ {
+				lines = append(lines, m.documentLine(i))
 			}
 		}
 	}
-	for len(lines) < m.height-2 {
+	status, hint := m.footer()
+	var input []string
+	if m.draft != nil && m.picker == nil && m.panel == nil && !m.help && (m.console == nil || !m.console.stopped) {
+		input = m.composerLines(hint)
+	} else {
+		input = []string{line(hint, m.width)}
+	}
+	available := max(0, m.height-1-len(input))
+	for len(lines) < available {
 		lines = append(lines, "")
 	}
-	status, hint := m.footer()
-	lines = append(lines, line(status, m.width), line(hint, m.width))
-	return strings.Join(lines[:m.height], "\n")
+	lines = append(lines[:available], line(status, m.width))
+	lines = append(lines, input...)
+	return strings.Join(lines[len(lines)-m.height:], "\n")
 }
 
 func heading(text string, width int, focus, pad bool) string {
@@ -543,13 +662,19 @@ func heading(text string, width int, focus, pad bool) string {
 }
 
 func (m *model) threadLine(i int) string {
+	pad := strings.Repeat(" ", (m.threadWidth-m.discussionWidth())/2)
 	if i < 0 {
+		width := m.threadWidth - len(pad)
 		if d := m.draft; d != nil && d.Op == "edit" && !d.stale {
-			return heading("Edit #"+Safe(d.ID), m.threadWidth, m.threads, false)
+			label := "Edit #" + Safe(d.ID)
+			if m.threads {
+				label = m.modeName() + " · " + label
+			}
+			return pad + heading(label, width, m.threads, false)
 		}
 		label := "Threads"
 		if m.threads {
-			label += " focus"
+			label = m.modeName() + " · Threads focus"
 		}
 		if t := m.current(); t != nil {
 			label += fmt.Sprintf(" %d/%d", m.active+1, len(m.view.Threads))
@@ -560,10 +685,10 @@ func (m *model) threadLine(i int) string {
 		if m.lastThreadPage() > 0 {
 			label += fmt.Sprintf(" · %d/%d", m.threadTop+1, m.lastThreadPage()+1)
 		}
-		return heading(label, m.threadWidth, m.threads, false)
+		return pad + heading(label, width, m.threads, false)
 	}
 	if row := i + m.threadTop; row < len(m.discussion) {
-		return m.discussion[row]
+		return pad + m.discussion[row]
 	}
 	return ""
 }
@@ -571,17 +696,22 @@ func (m *model) threadLine(i int) string {
 func (m *model) documentLine(i int) string {
 	if i < 0 {
 		label := "Document"
+		pad := m.gutter(-1)
 		if !m.threads {
-			label += " focus"
+			label = m.modeName() + " · Document focus"
+			if m.docWidth-m.leftPad() < 23 {
+				label, pad = m.modeName()+" Document focus", ""
+			}
 		}
 		label += fmt.Sprintf(" %d/%d", m.cursor.row+1, len(m.rows))
-		return heading(label, m.docWidth, !m.threads, m.split)
+		return pad + heading(label, m.docWidth-len(pad), !m.threads, m.split)
 	}
 	row := m.top + i
 	var b strings.Builder
-	used := 0
+	used := m.leftPad()
 	style := ""
 	if row < len(m.rows) {
+		b.WriteString(m.gutter(row))
 		for c, ch := range m.rows[row].Cells {
 			next := m.style(point{row, c}, ch)
 			if next != style {
@@ -594,11 +724,13 @@ func (m *model) documentLine(i int) string {
 			b.WriteString(ch.Text)
 			used += ch.Width
 		}
+	} else if m.split {
+		return strings.Repeat(" ", m.docWidth)
 	}
 	if style != "" {
 		b.WriteString(reset)
 	}
-	if used == 0 && row == m.cursor.row && !m.threads {
+	if used == m.leftPad() && row == m.cursor.row && !m.threads {
 		b.WriteString(cursorStyle + " " + reset)
 		used++
 	}
@@ -611,7 +743,7 @@ func (m *model) documentLine(i int) string {
 func (m *model) style(p point, ch Cell) string {
 	if !m.threads && p == m.cursor {
 		if m.mark != nil {
-			return "\x1b[1;4;7;36m"
+			return "\x1b[7;1;4m"
 		}
 		return cursorStyle
 	}
@@ -626,8 +758,7 @@ func (m *model) style(p point, ch Cell) string {
 	}
 	spans := m.highlights.merged
 	if ch.Start >= 0 && len(spans) > 0 {
-		t := m.current()
-		if t != nil && !t.Unhighlighted && m.highlights.targets[m.active].row >= 0 && ch.Start >= *t.Location.Start && ch.End <= *t.Location.End {
+		if m.activeMark(ch.Start) {
 			return activeStyle
 		}
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > ch.Start })

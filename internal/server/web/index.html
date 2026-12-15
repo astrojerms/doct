@@ -60,7 +60,21 @@
         </button>
       </nav>
     </div>
+    <section id="presentation" aria-label="Presented review" hidden>
+      <div class="review-heading">
+        <bdi id="review-title"></bdi>
+        <span>Presented by <bdi id="presenter"></bdi></span>
+      </div>
+      <div class="review-progress" role="status">
+        <strong id="review-state"></strong>
+        <span id="review-status"></span>
+      </div>
+      <span id="unsent-count" role="status"></span>
+      <button id="preview-review" class="primary" aria-haspopup="dialog">Preview review</button>
+      <button id="finish-review" aria-haspopup="dialog" aria-describedby="review-status">Finish review</button>
+    </section>
   </header>
+  <p id="review-help" hidden></p>
 
   <form id="login" aria-labelledby="login-title" autocomplete="off" method="post" hidden>
     <svg viewBox="0 0 52 48" width="52" height="48" aria-hidden="true">
@@ -161,6 +175,7 @@
         <label for="message"></label>
         <blockquote></blockquote>
         <p id="edit-note" hidden>Earlier text is retained in the review. Only the latest change can be undone.</p>
+        <p id="post-mode" hidden></p>
         <textarea id="message" rows="4" required autocomplete="off" aria-describedby="warning" placeholder="Mention a reviewer with @name"></textarea>
         <div id="warning" role="status"></div>
         <button type="button" id="confirm" hidden>Use latest revision</button>
@@ -314,6 +329,57 @@
     </form>
   </dialog>
 
+  <dialog id="review-preview" aria-labelledby="preview-title">
+    <header>
+      <h2 id="preview-title"></h2>
+      <button id="close-review" autofocus>Close</button>
+    </header>
+    <p>Reviewer: <strong><bdi id="review-author"></bdi></strong></p>
+    <details id="review-details">
+      <summary>Review details</summary>
+      <p><bdi id="preview-document-title"></bdi> · Presented by <bdi id="preview-presenter"></bdi></p>
+      <p>Display names are not authenticated. Anyone with access to this local port can participate.</p>
+      <p>Review <code id="review-id"></code></p>
+      <p>Document <code id="review-document"></code></p>
+      <p>Instance <code id="review-instance"></code></p>
+      <p>Revision <code id="review-revision"></code></p>
+      <p id="submission-id"></p>
+    </details>
+    <div id="review-batch">
+      <p id="queue-help">Select a passage or choose a source result in Search to add a comment. You can also send a note on its own.</p>
+      <ol id="review-items"></ol>
+      <label for="cover-note">Cover note (optional)</label>
+      <textarea id="cover-note" rows="3" autocomplete="off" aria-describedby="note-disclosure"></textarea>
+      <button id="review-latest" hidden>Use latest revision for note</button>
+      <p id="note-disclosure">A sent note becomes permanent shared review history. Unlike a thread message, it cannot be withdrawn.</p>
+    </div>
+    <p id="finish-explanation" hidden>End submissions for everyone? This does not approve changes, resolve threads or delete history. The discussion can continue.</p>
+    <p id="review-error" role="alert"></p>
+    <footer>
+      <button class="primary" id="send-review">Send review</button>
+      <button class="primary" id="confirm-finish" hidden>Confirm finish</button>
+      <button class="primary" id="retry-review" hidden>Retry submission</button>
+    </footer>
+  </dialog>
+
+  <template id="review-item">
+    <li>
+      <div class="review-target"></div>
+      <blockquote class="review-quote"></blockquote>
+      <p class="review-body"></p>
+      <div class="item-actions">
+        <button class="edit-item">Edit</button>
+        <button class="reselect-item">Reselect</button>
+        <button class="remove-item danger">Remove</button>
+      </div>
+      <div class="item-editor" hidden>
+        <textarea rows="3" aria-label="Edit comment" autocomplete="off"></textarea>
+        <button class="save-item primary">Save comment</button>
+        <button class="cancel-item">Cancel edit</button>
+      </div>
+    </li>
+  </template>
+
   <dialog id="action" aria-labelledby="action-title" aria-describedby="action-note action-target">
     <h2 id="action-title"></h2>
     <code id="action-target"></code>
@@ -328,6 +394,7 @@
   <div id="tools" role="group" aria-label="Selection actions" hidden>
     <span id="guidance" role="status"></span>
     <button id="comment">Comment</button>
+    <button id="comment-match" hidden>Comment on match</button>
     <button id="highlight">Highlight</button>
     <button id="use" hidden>Use selection</button>
     <button id="attach" hidden>Attach here</button>

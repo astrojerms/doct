@@ -104,7 +104,7 @@ function visits(shared, notify, changed) {
   };
 }
 
-export function createReader({shared, room, navigate, active, cardFor, project, mark, passage, notify, onFilter}) {
+export function createReader({shared, room, navigate, active, cardFor, project, mark, passage, notify, onFilter, onMatch}) {
   const read = visits(shared, notify, filter);
   const threads = new Set();
   let view, text, pattern, revealed, reading, headings;
@@ -113,6 +113,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
   const count = () => headings ? headings.length : sources.length + discussions.length;
 
   function clearMatch() {
+    if (current >= 0) onMatch();
     current = -1;
     CSS.highlights?.delete('match');
     context.replaceChildren();
@@ -233,6 +234,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
         context.focus();
         context.scrollIntoView({block: 'center'});
       }
+      if (view.presentation) onMatch({start: span.start, quote: text.slice(span.from, span.to), revision: view.revision}, range);
     } else {
       const {thread, message, original} = discussions[index - sources.length];
       if (original) cardFor(thread.id).querySelector('details').open = true;

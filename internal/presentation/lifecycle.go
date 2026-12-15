@@ -1,14 +1,18 @@
 package presentation
 
 import (
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/strictjson"
 )
 
 // Take the nonblocking session lease first, then serialize with ordinary
@@ -178,28 +182,220 @@ func (pair scratchPair) rebind(next Record, stage *boundfs.DirStage) (Record, er
 	return next, nil
 }
 
+// The intent lives beside the session, not inside it: it remains available
+// even after the registration, lifetime lock or directory itself is gone.
+// No pathname from the intent is used for I/O.
+type cleanupIntent struct {
+	ReviewID string   `json:"review_id"`
+	Home     string   `json:"home"`
+	Files    []string `json:"files"`
+}
+
+// Unlink in this order. Only an exact suffix can survive an interruption.
+func cleanupNames() []string {
+	return []string{sourceName, review.ReviewPath(sourceName, "", false), metaName, lockName}
+}
+
+func (r *registry) cleanupPath(id string) string {
+	return filepath.Join(r.path[1:], cleanupName(id))
+}
+
+func (l *Lease) beginCleanup() (boundfs.File, []boundfs.File, error) {
+	if !l.Archived {
+		return boundfs.File{}, nil, errors.New("archive the temporary presentation before cleanup")
+	}
+	pair, err := l.scratch()
+	if err != nil {
+		return boundfs.File{}, nil, err
+	}
+	if err := l.dir.CheckEntries(".", cleanupNames()...); err != nil {
+		return boundfs.File{}, nil, fmt.Errorf("unexpected entries in temporary storage; keeping the session: %w", err)
+	}
+	files := []boundfs.File{pair.source, pair.sidecar, l.meta, l.lock}
+	intent := cleanupIntent{ReviewID: l.ReviewID, Home: l.homeID, Files: make([]string, len(files))}
+	for i, file := range files {
+		intent.Files[i] = file.Fingerprint()
+	}
+	data, err := json.Marshal(intent)
+	if err != nil {
+		return boundfs.File{}, nil, err
+	}
+	stage, err := l.registry.Stage(l.registry.cleanupPath(l.ReviewID), data, 0600)
+	if err != nil {
+		return boundfs.File{}, nil, err
+	}
+	defer stage.Discard()
+	marker, err := stage.PublishChecked(nil, pair.check)
+	return marker, files, err
+}
+
 // Cleanup is explicit, never recursive and never accepts a filesystem path.
 func Cleanup(id string) error {
+	if !validID(id) {
+		return errors.New("expected an exact presentation review ID")
+	}
+	r, err := openRegistry(false)
+	if err != nil {
+		return err
+	}
+	marker, err := r.Read(r.cleanupPath(id), maxRecord)
+	if err == nil {
+		defer r.Close()
+		return r.retryCleanup(id, marker)
+	}
+	r.Close()
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
 	l, release, err := lockInactive(id)
 	if err != nil {
 		return err
 	}
 	defer release()
-	if !l.Archived {
-		return errors.New("archive the temporary presentation before cleanup")
-	}
-	pair, err := l.scratch()
+	marker, files, err := l.beginCleanup()
 	if err != nil {
 		return err
 	}
-	if err := l.root.CheckEntries(".", sourceName, review.ReviewPath(sourceName, l.DocumentID, false), metaName, lockName); err != nil {
-		return fmt.Errorf("unexpected entries in temporary storage; keeping the session: %w", err)
-	}
-	if err := pair.remove(); err != nil {
+	held, err := marker.TryLock()
+	if err != nil {
 		return err
 	}
-	if err := l.meta.Remove(); err != nil {
+	defer held.Close()
+	return l.registry.finishCleanup(id, marker, l.dir, files)
+}
+
+func (r *registry) retryCleanup(id string, marker boundfs.File) error {
+	var intent cleanupIntent
+	names := cleanupNames()
+	if !private(marker) || strictjson.Decode(marker.Data, &intent, nil) != nil ||
+		intent.ReviewID != id || intent.Home == "" || len(intent.Files) != len(names) {
+		return errors.New("invalid cleanup record")
+	}
+	for _, token := range intent.Files {
+		if _, err := hex.DecodeString(token); len(token) != 64 || err != nil {
+			return errors.New("invalid cleanup fingerprint")
+		}
+	}
+	// Serialize retries even when the lifetime lock has already been removed.
+	held, err := marker.TryLock()
+	if err != nil {
 		return err
 	}
-	return l.discard()
+	defer held.Close()
+	// A failed publication sync may still have left a visible intent.
+	if err := marker.Sync(); err != nil {
+		return err
+	}
+	dir, home, err := r.directory(id, false)
+	if errors.Is(err, os.ErrNotExist) {
+		// Directory removal committed; only the registry marker remains.
+		if err := r.validate(false); err != nil {
+			return err
+		}
+		return marker.Remove()
+	}
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if home != intent.Home {
+		return errors.New("temporary presentation directory replaced")
+	}
+	lock, err := dir.Read(lockName, 32)
+	if err == nil {
+		if !private(lock) || string(lock.Data) != scratch {
+			return errors.New("temporary presentation lock changed")
+		}
+		active, err := lock.TryLock()
+		if err != nil {
+			return fmt.Errorf("presentation active or lock unavailable: %w", err)
+		}
+		defer active.Close()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	unlock, err := dir.Lock(".")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	first := 0
+	for first < len(names) && dir.Absent(names[first]) == nil {
+		first++
+	}
+	if lock.Info == nil && first != len(names) {
+		return errors.New("temporary presentation lock missing")
+	}
+	if err := dir.CheckEntries(".", names[first:]...); err != nil {
+		return fmt.Errorf("unexpected entries during interrupted cleanup: %w", err)
+	}
+	files := make([]boundfs.File, len(names))
+	for i := first; i < len(names); i++ {
+		var file boundfs.File
+		switch names[i] {
+		case lockName:
+			file = lock
+		case metaName:
+			reg, meta, err := readRegistration(dir, home, id)
+			if err != nil || !reg.Archived || !reg.Temporary || reg.Parent != home ||
+				reg.Lock != lockIdentity(lock) || reg.Path != filepath.Join(r.path, id, sourceName) {
+				return errors.New("temporary presentation registration changed")
+			}
+			file = meta
+		default:
+			file, err = dir.Read(names[i], review.MaxSharedBytes)
+			if err != nil {
+				return err
+			}
+		}
+		if !owned(file.Info) || file.Fingerprint() != intent.Files[i] {
+			return errors.New("temporary presentation file changed during cleanup")
+		}
+		files[i] = file
+	}
+	return r.finishCleanup(id, marker, dir, files[first:])
+}
+
+func (r *registry) finishCleanup(id string, marker boundfs.File, dir *boundfs.Root, files []boundfs.File) error {
+	names := cleanupNames()
+	for {
+		if err := r.validate(false); err != nil {
+			return err
+		}
+		if _, err := directoryID(dir, ".", 0077); err != nil {
+			return err
+		}
+		if err := marker.Check(); err != nil {
+			return err
+		}
+		if err := dir.CheckEntries(".", names[len(names)-len(files):]...); err != nil {
+			return err
+		}
+		if len(files) == 0 {
+			break
+		}
+		for _, file := range files[1:] {
+			if err := file.CheckIdentity(); err != nil {
+				return err
+			}
+		}
+		if err := files[0].Remove(); err != nil {
+			return err
+		}
+		files = files[1:]
+	}
+	parent, _, err := r.OpenDir(r.path[1:])
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	if err := dir.Dir(".", false); err != nil {
+		return err
+	}
+	if err := removeSession(parent, id); err != nil {
+		return err
+	}
+	return marker.Remove()
 }

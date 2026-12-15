@@ -172,6 +172,119 @@ func TestPresentationMoveActive(t *testing.T) {
 	lifecycleOK(t, l.Store.Check(nil))
 }
 
+// Stop after a durable cleanup boundary and release all descriptors as a
+// process exit would. The restart must work without either lease or pair.
+func interruptCleanup(t *testing.T, removed int) (Record, string) {
+	t.Helper()
+	r := lifecycleReview(t, true)
+	r, err := Archive(r.ReviewID)
+	lifecycleOK(t, err)
+	l, release, err := lockInactive(r.ReviewID)
+	lifecycleOK(t, err)
+	defer release()
+	_, files, err := l.beginCleanup()
+	lifecycleOK(t, err)
+	for _, file := range files[:min(removed, len(files))] {
+		lifecycleOK(t, file.Remove())
+	}
+	if removed > len(files) {
+		lifecycleOK(t, os.Remove(l.home))
+	}
+	return r, filepath.Join(l.registry.path, cleanupName(r.ReviewID))
+}
+
+func TestPresentationInterruptedCleanup(t *testing.T) {
+	lifecycleHome(t)
+	other := lifecycleReview(t, true)
+	for removed, phase := range []string{"intent", "source", "sidecar", "registration", "lock", "directory"} {
+		t.Run(phase, func(t *testing.T) {
+			r, marker := interruptCleanup(t, removed)
+			if active, err := Resume(r.ReviewID); err == nil {
+				active.Close()
+				t.Fatal("resumed a session pending cleanup")
+			}
+			lifecycleOK(t, Cleanup(r.ReviewID))
+			for _, path := range []string{filepath.Dir(r.Path), marker} {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("temporary state survived cleanup at %q: %v", path, err)
+				}
+			}
+			list, err := List()
+			lifecycleOK(t, err)
+			if len(list) != 1 || list[0] != other {
+				t.Fatalf("wrong remaining sessions: %v", list)
+			}
+		})
+	}
+	checkLifecycleRecord(t, other)
+}
+
+func TestPresentationCleanupRequiresVerifiedIntent(t *testing.T) {
+	lifecycleHome(t)
+	r := lifecycleReview(t, true)
+	_, err := Archive(r.ReviewID)
+	lifecycleOK(t, err)
+	sidecar := r.Path + ".doct.json"
+	want := lifecycleBytes(t, sidecar)
+	lifecycleOK(t, os.Remove(r.Path))
+	if err := Cleanup(r.ReviewID); err == nil || !bytes.Equal(lifecycleBytes(t, sidecar), want) {
+		t.Fatal("interpreted a missing source as cleanup authorization")
+	}
+}
+
+func TestPresentationCleanupRetryRefusesSubstitution(t *testing.T) {
+	for _, change := range []string{"sidecar", "source", "registration", "lock", "directory", "foreign", "link", "changed bytes", "wrong intent"} {
+		t.Run(change, func(t *testing.T) {
+			home := lifecycleHome(t)
+			r, marker := interruptCleanup(t, 1)
+			dir := filepath.Dir(r.Path)
+			sidecar := r.Path + ".doct.json"
+			target := sidecar
+			switch change {
+			case "sidecar", "registration", "lock":
+				if change == "registration" {
+					target = filepath.Join(dir, metaName)
+				} else if change == "lock" {
+					target = filepath.Join(dir, lockName)
+				}
+				// Byte-identical replacements are not the verified files.
+				lifecycleOK(t, os.WriteFile(target+".new", lifecycleBytes(t, target), 0600))
+				lifecycleOK(t, os.Rename(target+".new", target))
+			case "source":
+				target = r.Path
+				lifecycleOK(t, os.WriteFile(target, []byte("replacement"), 0600))
+			case "directory":
+				lifecycleOK(t, os.Rename(dir, dir+".old"))
+				lifecycleOK(t, os.Mkdir(dir, 0700))
+				sidecar = filepath.Join(dir+".old", filepath.Base(sidecar))
+				target = sidecar
+			case "foreign":
+				target = filepath.Join(dir, "notes")
+				lifecycleOK(t, os.WriteFile(target, []byte("foreign"), 0600))
+			case "link":
+				target = filepath.Join(home, "other")
+				lifecycleOK(t, os.Rename(sidecar, target))
+				lifecycleOK(t, os.Symlink(target, sidecar))
+			case "changed bytes":
+				lifecycleOK(t, os.WriteFile(sidecar, append(lifecycleBytes(t, sidecar), '\n'), 0600))
+			case "wrong intent":
+				_, unrelated := interruptCleanup(t, 1)
+				lifecycleOK(t, os.WriteFile(marker, lifecycleBytes(t, unrelated), 0600))
+			}
+			want, discussion := lifecycleBytes(t, target), lifecycleBytes(t, sidecar)
+			if err := Cleanup(r.ReviewID); err == nil {
+				t.Fatal("accepted unverified cleanup")
+			}
+			if !bytes.Equal(lifecycleBytes(t, target), want) || !bytes.Equal(lifecycleBytes(t, sidecar), discussion) {
+				t.Fatal("cleanup changed unexpected data")
+			}
+			if _, err := os.Lstat(dir); err != nil {
+				t.Fatal("cleanup removed a substituted directory")
+			}
+		})
+	}
+}
+
 func TestPresentationScratchBoundaries(t *testing.T) {
 	home := lifecycleHome(t)
 	scratch := lifecycleReview(t, true)

@@ -4,7 +4,10 @@ package boundfs
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -13,6 +16,16 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+// Fingerprint binds the checked path, identity, change stamp and bytes across
+// invocations. Identical bytes alone must not authorize deleting a new file.
+func (f File) Fingerprint() string {
+	h := sha256.New()
+	s := f.stat
+	fmt.Fprintf(h, "%s:%d:%d:%d:%d:%d:%d:", f.name, s.dev, s.ino, s.mode, s.size, s.mtime.Nano(), s.ctime.Nano())
+	h.Write(f.Data)
+	return hex.EncodeToString(h.Sum(nil))
+}
 
 // CheckEntries requires the exact inventory of a managed directory. It does
 // not authorize opening or deleting those names; use checked files for that.

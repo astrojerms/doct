@@ -287,6 +287,12 @@ function currentEdit(snapshot) {
   if (control.manage && control.guard === draft.guard && !thread.messages[index].deleted) return thread.messages[index];
 }
 
+// An untouched editor contains a copy of the review, not unsent work.
+function untouchedEdit() {
+  const original = currentEdit(view);
+  return original && message.value === original.body.replace(/\r\n?/g, '\n');
+}
+
 function updateComposer() {
   composer.hidden = !draft;
   $('#empty').hidden = !!draft || view.threads.length > 0;
@@ -814,10 +820,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     document.title = shared && workspace ? 'Workspace · doct' : `${snapshot.path} · doct`;
   }
   if (draft?.op === 'edit' && (switched || !currentEdit(snapshot))) {
-    // An untouched textarea is a copy of the old message, not unsent work.
-    // Compare before replacing the view (textarea values normalize CRLF).
-    const original = currentEdit(view);
-    if (draft.instance !== snapshot.instance || (original && message.value === original.body.replace(/\r\n?/g, '\n'))) {
+    if (draft.instance !== snapshot.instance || untouchedEdit()) {
       closeComposer();
       if (!saving) notify('The message changed or is unavailable. The editor has been closed.');
     }
@@ -922,8 +925,9 @@ async function request(path, signal, data, reviewer) {
   }
   const response = await fetch(path, options);
   if (response.ok) return response;
-  // A rejected credential invalidates the view even if the body is lost.
-  const error = new Error(response.status === 401 ? 'Sign in required.' : (await response.json()).error);
+  // Credential and binding loss invalidate the view even if the body is lost.
+  const error = new Error(response.status === 401 ? 'Sign in required.' :
+    response.status === 404 && workspace ? 'Document unavailable.' : (await response.json()).error);
   error.status = response.status;
   throw error;
 }
@@ -934,6 +938,10 @@ function setConnection(status, detail = '') {
   connection.textContent = status;
   connection.title = detail;
   connection.classList.toggle('live', synced);
+  if (workspace) {
+    $('#proceed').disabled = !synced;
+    collaboration.connected(synced);
+  }
   if (draft) updateComposer();
   if (view) drafts.update();
 }
@@ -952,11 +960,18 @@ const workspace = document.documentElement.hasAttribute('data-workspace') ? crea
     workspace.stop();
     notify('Workspace changed. Reload to open a new session.');
   },
-  leave() {
+  leave(unavailable) {
+    // Keep only user input, never a quote, original body, target or action.
+    let unsent;
+    if (unavailable && view) {
+      unsent = collaboration.unsent();
+      if (draft && message.value && (draft.op !== 'edit' || !untouchedEdit())) unsent.push(message.value);
+    }
     disconnect();
     clearReview();
     $('#account').hidden = !shared;
     setConnection('Connecting');
+    return unsent;
   },
   open(target) {
     controller = new AbortController();
@@ -1014,13 +1029,18 @@ async function readUpdates(current) {
         if (view || current.authenticated || workspace?.instance) return signInRequired('Your session ended. Sign in again to continue.');
         return signInRequired(current.actor ? 'Sign-in failed. Allow cookies for this site and try again.' : '');
       }
-      if (workspace && !signal.aborted) return workspace.fail();
+      if (workspace && !signal.aborted && error.status === 404) return workspace.fail();
       // Retry missed reads even without another edit. A disconnected
       // stream will send a new initial event on reconnect.
       if (connected()) {
         // A server-side read error comes after authentication.
         if (shared && error.status === 500) current.authenticated = true;
         setConnection('Retrying', error.message);
+        // A closed stream and a failing document endpoint must not leave
+        // a revoked login on screen when the workspace is still reachable.
+        if (shared && workspace?.instance && current.events?.readyState !== EventSource.OPEN) {
+          await workspace.checkLogin(AbortSignal.any([signal, read.signal]));
+        }
         await new Promise(resolve => setTimeout(resolve, delay));
         delay = Math.min(delay * 2, 10000);
         current.pending = true;
@@ -1110,7 +1130,9 @@ async function save(action) {
     const result = await response.json();
     if (signal?.aborted) return;
     if (workspace && (result.document_id !== documentID || result.instance !== action.instance)) {
+      if (result.instance && result.instance !== action.instance) return workspace.changed();
       if (recoverable) drafts.uncertain();
+      setConnection('Reconnecting');
       notify('Could not verify the save. Check this review before trying again.');
       return;
     }
@@ -1143,7 +1165,7 @@ async function save(action) {
       if (error.status >= 400 && error.status < 500) drafts.rejected();
       else drafts.uncertain();
     }
-    if (shared && (error.status === 409 || error.status === 403)) setConnection('Reconnecting');
+    if (workspace || (shared && (error.status === 409 || error.status === 403))) setConnection('Reconnecting');
     if (error.status === 403 &&
         (error.message === 'untrusted host or origin' || error.message === 'expected same-origin request')) {
       notify('Change not saved. The server could not verify the request origin. Copy any draft before leaving this page. ' +
@@ -1178,7 +1200,7 @@ function disconnect() {
 
 function clearReview(endSession = false) {
   collaboration.clear();
-  reader.clear();
+  reader.clear(endSession);
   drafts.reset(endSession);
   room.clear();
   closeDialog();
@@ -1324,10 +1346,8 @@ async function subscribe(current) {
           if (signal.aborted) return;
           if (workspace) {
             const binding = JSON.parse(event.data);
-            if (binding.document_id !== current.documentID || binding.instance !== workspace.instance) {
-              events.close();
-              return workspace.fail();
-            }
+            if (binding.instance !== workspace.instance) return workspace.changed();
+            if (binding.document_id !== current.documentID) return workspace.fail();
           }
           refresh();
         };

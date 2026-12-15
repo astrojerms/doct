@@ -86,11 +86,12 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
   const author = $('#author');
   const link = $('#workspace-link');
   const note = $('#workspace-note');
+  const recovery = $('#workspace-drafts');
   const results = $('#workspace-results');
   const previous = $('#workspace-prev');
   const next = $('#workspace-next');
   const tabs = $('#workspace-panels');
-  let running = false, actor, instance, current, controller, poll, last, personal;
+  let running = false, actor, instance, current, controller, poll, last, personal, unsent;
   let mode = 'list', offset = 0, search = {}, warning = '';
   history.scrollRestoration = 'manual';
 
@@ -108,6 +109,45 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     actor = user;
     if (shared) account(user);
     return true;
+  }
+
+  async function checkLogin(signal) {
+    let data;
+    try {
+      const response = await request('/api/workspace', AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+        {op: 'list', allow: [current.document]});
+      data = await response.json();
+    } catch (error) {
+      // Network loss is inconclusive; the document retry stays suspended.
+      if (!signal.aborted && error.status === 401) expired();
+      return;
+    }
+    if (!signal.aborted) accept(data);
+  }
+
+  function discard() {
+    unsent = null;
+    recovery.hidden = true;
+    recovery.replaceChildren();
+  }
+
+  // Do not put detached work in the DOM until the navigator has confirmed
+  // the same login. No control here can restore a target or submit a write.
+  function showUnsent() {
+    if (unsent?.length) {
+      recovery.append(label('p', 'Copy your unsent text before leaving the workspace list. Check for saved changes before posting again.'));
+      for (const text of unsent) {
+        const field = document.createElement('textarea');
+        field.readOnly = true;
+        field.autocomplete = 'off';
+        field.setAttribute('aria-label', 'Draft text');
+        field.value = text;
+        recovery.append(field);
+      }
+      button(recovery, 'Discard unsent text', discard);
+      unsent = null;
+    }
+    recovery.hidden = !recovery.childElementCount;
   }
 
   // Only references survive closing a navigator. Never persist an account,
@@ -350,10 +390,12 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
         else draw(data, focus);
         last = text;
       }
+      showUnsent();
       connection('Live');
     } catch (error) {
       if (signal.aborted) return;
       if (shared && error.status === 401) return expired();
+      recovery.hidden = true;
       clearRows();
       note.textContent = 'Workspace unavailable. Retrying…';
       connection('Retrying');
@@ -376,7 +418,8 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
   function route(message = '') {
     if (!running) return;
     cancel();
-    leave();
+    discard();
+    unsent = leave(!!message);
     clearRows();
     heading.hidden = true;
     heading.replaceChildren();
@@ -386,7 +429,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     panel.hidden = !!current;
     home.hidden = !current;
     window.scrollTo(0, 0);
-    if (shared && actor) account(actor);
+    if (shared && actor && !message) account(actor);
     if (current) {
       home.focus();
       open(current);
@@ -458,7 +501,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
   });
 
   return {
-    accept, fail, actions, references, share, bookmark, fragment,
+    accept, checkLogin, changed, fail, actions, references, share, bookmark, fragment,
     get instance() { return instance; },
     get target() { return current; },
     start(user) {
@@ -470,6 +513,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     stop() {
       running = false;
       cancel();
+      discard();
       clearRows();
       panel.hidden = home.hidden = heading.hidden = filters.hidden = true;
       heading.replaceChildren();
@@ -483,6 +527,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
       personal = current = actor = instance = null;
     },
     authorChanged() {
+      discard();
       personal = null;
       if (running && !current && ['bookmarks', 'recent', 'inbox'].includes(mode)) select(mode);
     },

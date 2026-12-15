@@ -39,7 +39,10 @@ function snippet(text, index) {
 // A thread guard covers all its message identities and current state. A new
 // reply cannot be masked by a simultaneous withdrawal, even on equal clocks.
 function visits(shared, notify, changed) {
-  let key, volatile, seen = new Map();
+  // Protected navigation can revisit a document in this login. Thread IDs
+  // and guards alone need not distinguish two reviews in the workspace.
+  const reviews = shared && new Map();
+  let key, volatile, seen = shared ? null : new Map();
   const unread = thread => seen.get(thread.id) !== thread.controls[0].guard;
   function load() {
     if (volatile) return;
@@ -62,7 +65,13 @@ function visits(shared, notify, changed) {
   return {
     unread,
     update(view) {
-      if (shared) return;
+      if (shared) {
+        if (key !== view.document_id) {
+          key = view.document_id;
+          seen = reviews.get(key) ?? new Map();
+        }
+        return;
+      }
       const scope = 'doct.read:' + JSON.stringify([location.pathname, view.path, view.instance, view.document_id, $('#author').value]);
       if (key === scope) return;
       key = scope;
@@ -74,7 +83,8 @@ function visits(shared, notify, changed) {
       if (!unread(thread)) return;
       if (!shared) load();
       seen.set(thread.id, thread.controls[0].guard);
-      if (!shared && !volatile) {
+      if (shared) reviews.set(key, seen);
+      else if (!volatile) {
         try {
           localStorage.setItem(key, JSON.stringify(Object.fromEntries(seen)));
         } catch (error) {
@@ -84,9 +94,12 @@ function visits(shared, notify, changed) {
         }
       }
     },
-    clear() {
+    clear(endSession) {
       key = null;
-      seen.clear();
+      if (shared) {
+        if (endSession) reviews.clear();
+        seen = null;
+      } else seen.clear();
     }
   };
 }
@@ -403,12 +416,12 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       view = snapshot;
       filter();
     },
-    clear() {
+    clear(endSession = true) {
       finder.close();
       results.replaceChildren();
       resetInputs();
       clearMatch();
-      read.clear();
+      read.clear(endSession);
       $('#find-count').textContent = $('#filter-note').textContent = '';
       $('#filter-note').hidden = true;
       view = text = pattern = revealed = reading = headings = null;

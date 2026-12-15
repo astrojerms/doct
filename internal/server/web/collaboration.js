@@ -287,6 +287,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
   }
 
   function invalidate(reason) {
+    if (intent) intent.invalid = true;
     context.replaceChildren();
     error.textContent = reason;
     if (document.activeElement === submit) cancel.focus();
@@ -414,6 +415,15 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
 
   return {
     discussion, requestedHandle: lists.requestedHandle,
+    unsent() {
+      return dialog.open ? [contribution.value, reviewer.value].filter(Boolean) : [];
+    },
+    connected(live) {
+      // Reconnecting cannot revive a stale intent or a submitted decision.
+      if (!intent || intent.invalid || cancel.disabled) return;
+      submit.disabled = !live;
+      error.textContent = live ? '' : 'Wait for the review to reconnect before saving.';
+    },
     authorChanged() {
       for (const choices of document.querySelectorAll('.response-actions')) choices.hidden = identity() !== choices.dataset.recipient;
     },

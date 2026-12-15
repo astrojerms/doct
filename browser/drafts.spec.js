@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { test } = require('./open');
-const { button, card, change } = require('./discussion');
+const { button, card, change, copyLink, message: entry } = require('./discussion');
 
 const source = 'é queue or **shared queue today**?';
 const list = page => page.getByRole('region', { name: 'Saved drafts' });
@@ -88,6 +88,50 @@ for (const quote of ['**oné', 'oné**']) {
     }]);
   });
 }
+
+test('keep a linked reply in view as saved drafts arrive and on a fresh visit', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Review queue');
+  const details = 'A worker can hold one job at a time. '.repeat(40);
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', details);
+  const { messages } = cli('reply', file, thread.id, '--body', 'Who coordinates retries?').thread;
+  cli('reply', file, thread.id, '--body', details);
+  await page.goto(await start());
+  const target = tab => entry(card(tab, thread.id), messages[1].id);
+  const link = await copyLink(page, target(page));
+  const reader = await page.context().newPage();
+  const linked = target(reader);
+  const saved = button(list(reader), 'Restore draft');
+  await reader.goto(link);
+  await expect(reader.locator('#connection')).toHaveText('Live');
+  await expect(linked).toBeFocused();
+  await expect(linked).toBeInViewport({ ratio: 1 });
+
+  // Leave independent replies unfinished in the original tab.
+  const count = 6;
+  for (let i = 1; i <= count; i++) {
+    await reply(page, thread.id, `Proposal number ${i}`);
+    await expect(saved).toHaveCount(i);
+    await reload(page);
+  }
+  await expect(linked).toBeFocused();
+  await expect(linked).toBeInViewport({ ratio: 1 });
+
+  await reader.goto('about:blank');
+  await reader.goto(link);
+  await expect(saved).toHaveCount(count);
+  await expect(linked).toBeFocused();
+  await expect(linked).toBeInViewport({ ratio: 1 });
+
+  // Focus can stay on the reply while the reader scrolls back to earlier messages.
+  await linked.hover();
+  await reader.mouse.wheel(0, -900);
+  await expect(linked).not.toBeInViewport();
+  await reply(page, thread.id, 'Another idea');
+  await expect(saved).toHaveCount(count + 1);
+  await expect(linked).toBeFocused();
+  await expect(linked).not.toBeInViewport();
+});
 
 test('keep the restored reply visible when a tall saved draft list closes', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;

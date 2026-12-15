@@ -56,11 +56,12 @@ func run(m *model, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	in := &terminalInput{File: os.Stdin, model: m}
 	for {
 		m.reader, m.persist = reader, true
 		m.display.File = file
 		m.display.size = func() (int, int, error) { return term.GetSize(file.Fd()) }
-		opts := []tea.ProgramOption{tea.WithOutput(&m.display), tea.WithAltScreen(), withTerminalInput(os.Stdin, m)}
+		opts := []tea.ProgramOption{tea.WithOutput(&m.display), tea.WithAltScreen(), in.option()}
 		if m.work != nil {
 			opts = append(opts, tea.WithReportFocus())
 		}
@@ -81,6 +82,7 @@ func run(m *model, out io.Writer) error {
 		}
 		if m.next != nil {
 			m = m.next
+			in = in.handoff(m)
 			continue
 		}
 		if m.fatal != nil || m.editor == nil {
@@ -90,6 +92,8 @@ func run(m *model, out io.Writer) error {
 			m.cancel()
 			return err
 		}
+		// An external editor owned stdin and may have consumed any continuation.
+		in = &terminalInput{File: os.Stdin, model: m}
 	}
 }
 

@@ -67,10 +67,9 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	if m.work != nil && k.Type == tea.KeyCtrlW && !k.Paste {
 		return m.handoff("", "")
 	}
-	if m.task != "" || m.share != nil {
-		// The draft or confirmation being saved can't take new input.
-		// A successful save can dismiss it before the next key arrives.
-		if k.Type == tea.KeyRunes && !k.Paste && slices.ContainsFunc(k.Runes, textShortcut) {
+	if m.inputBusy() {
+		// A save or share check can finish before the next key arrives.
+		if k.Type == tea.KeyRunes && !k.Paste && slices.ContainsFunc(k.Runes, m.textShortcut) {
 			event.last.stopped = true
 		}
 		return nil
@@ -104,12 +103,16 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 			if k.Paste {
 				return nil
 			}
-			if cmd := m.command(string(r)); cmd != nil {
-				// The same event can start a save and contain the blocked
-				// shortcut, with its text in later events from this read.
-				if m.task != "" && slices.ContainsFunc(k.Runes[i+1:], textShortcut) {
+			cmd := m.command(string(r))
+			if m.inputBusy() {
+				// A grouped shortcut can be blocked even when the check
+				// coalesced with an existing refresh and returned no command.
+				if slices.ContainsFunc(k.Runes[i+1:], m.textShortcut) {
 					event.last.stopped = true
 				}
+				return cmd
+			}
+			if cmd != nil {
 				return cmd
 			}
 			// A warning or recovery picker requires a separate keypress,
@@ -132,6 +135,10 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	return m.command(k.String())
 }
 
+func (m *model) inputBusy() bool {
+	return m.task != "" || m.share != nil
+}
+
 // After a text-entry shortcut the rest of this read is input, never commands.
 // The next iteration delivers it to the editor; if entry failed, discard it.
 func (m *model) refusedInput(key rune) bool {
@@ -146,12 +153,16 @@ func (m *model) refusedInput(key rune) bool {
 		}
 		return key == 'c' || key == 'a' || key == 'E'
 	}
-	return textShortcut(key)
+	return m.textShortcut(key)
 }
 
 // Include the message picker: edit and evidence entry start with m.
-func textShortcut(key rune) bool {
+func (m *model) textShortcut(key rune) bool {
 	switch key {
+	case 'F':
+		return m.work != nil
+	case 'E':
+		return m.panel != nil && m.panel.id != ""
 	case 'm', ':', 'c', 'r', 'A', '=', 'Q', '+', '/', 'f', 'a':
 		return true
 	}

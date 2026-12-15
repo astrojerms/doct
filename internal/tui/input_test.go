@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/astrojerms/doct/internal/project"
+	"github.com/astrojerms/doct/internal/workspace"
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/sys/unix"
 )
@@ -273,6 +277,173 @@ func TestTerminalInputDuringSave(t *testing.T) {
 			sendTerminalReads(t, m, "-")
 			if m.current().Assignee != "" {
 				t.Fatal("independent unassignment ignored")
+			}
+		})
+	}
+}
+
+func inputWorkspace(t *testing.T) *model {
+	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires a supported workspace filesystem")
+	}
+	privateHome(t)
+	peer := discussion(t, "Question")
+	enterField(t, peer, "=Jo")
+	root, err := filepath.EvalSymlinks(filepath.Dir(peer.target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := project.Init(root, []string{filepath.Base(peer.target)}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := workspace.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &workspaceState{client: client, target: root, author: "Ada"}
+	t.Cleanup(w.close)
+	m := w.open("", "")
+	t.Cleanup(m.cancel)
+	m.navigate(m.query()())
+	if m.nav.selected() == nil {
+		t.Fatal("missing document")
+	}
+	return m
+}
+
+func openInputDocument(t *testing.T, nav *model, enter tea.Msg) *model {
+	t.Helper()
+	_, quit := nav.Update(enter)
+	requireQuit(t, quit)
+	m := nav.next
+	t.Cleanup(m.cancel)
+	v, err := m.bound.Read(m.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, watchedView{view: v})
+	return m
+}
+
+func TestTerminalInputDuringBookmark(t *testing.T) {
+	for _, tc := range []struct {
+		name, keys       string
+		beforeCompletion int
+		coalesced        bool
+	}{
+		{"request", "bQJo\r- item\r", 1, false},
+		{"follow", "bF\x1b[45u", 1, false},
+		{"reported follow", "b\x1b[70u\x1b[45u", 2, false},
+		{"message edit", "mbE\x1b[27u-", 1, false},
+		{"pending refresh", "bF\x1b[45u", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := openInputDocument(t, inputWorkspace(t), tea.KeyMsg{Type: tea.KeyEnter})
+			var check tea.Cmd
+			if tc.coalesced {
+				check = m.refresh()
+			}
+			var in terminalInput
+			in.frame([]byte(tc.keys), true, &inputRead{})
+			_, cmd := m.Update(in.events[0])
+			if !tc.coalesced {
+				check = cmd
+			}
+			if check == nil || m.share == nil {
+				t.Fatal("missing bookmark check")
+			}
+			for _, event := range in.events[1:tc.beforeCompletion] {
+				deliver(t, m, event)
+			}
+			deliver(t, m, check())
+			for _, event := range in.events[tc.beforeCompletion:] {
+				deliver(t, m, event)
+			}
+			if len(m.work.personal.Bookmarks) != 1 || m.current().Assignee != "Jo" || m.draft != nil || m.find.dialog != nil {
+				t.Fatalf("blocked text acted: %s", m.View())
+			}
+			if m.panel != nil {
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+			}
+			sendTerminalReads(t, m, "-")
+			if m.current().Assignee != "" {
+				t.Fatal("independent unassignment ignored")
+			}
+		})
+	}
+}
+
+func TestTerminalInputHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		draft               bool
+	}{
+		{"paste", pasteStart, "x" + pasteEnd, false},
+		{"split opener", "\x1b[20", "0~x" + pasteEnd, false},
+		{"delayed opener", "\x1b", "[200~x" + pasteEnd, false},
+		{"standalone escape", "\x1b", "", false},
+		{"split closer", pasteStart + "private\x1b[20", "1~", true},
+		{"queued keys", "x" + pasteStart + "private", "tail" + pasteEnd, true},
+		{"split reported command", "\x1b[12", "0u", false},
+		{"split mouse report", "\x1b[M", "xxx", false},
+		{"split rune", "\xc3", "\xa9", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nav := inputWorkspace(t)
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			defer w.Close()
+			in := &terminalInput{File: r, model: nav}
+			read := func(chunk string) int {
+				t.Helper()
+				if _, err := io.WriteString(w, chunk); err != nil {
+					t.Fatal(err)
+				}
+				var buf [256]byte
+				n, err := in.Read(buf[:])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			dispatch := func(chunk string) {
+				t.Helper()
+				for range read(chunk) {
+					deliver(t, in.model, in.decode(in.model, tea.KeyMsg{Type: tea.KeyNull}))
+				}
+			}
+			if read("\r"+tc.before) == 0 {
+				t.Fatal("missing Enter")
+			}
+			m := openInputDocument(t, nav, in.decode(nav, tea.KeyMsg{Type: tea.KeyNull}))
+			in = in.handoff(m)
+			if tc.draft {
+				deliver(t, m, runes("r"))
+				dispatch(tc.after + "new")
+			} else {
+				dispatch(tc.after + "rnew")
+			}
+			if m.current().Status != "open" || m.draft == nil || m.draft.Body != "new" {
+				t.Fatalf("old input acted in document: %s", m.View())
+			}
+
+			// Return directly from a draft or cancel it and press W.
+			// The rest of a paste must not quit the tree.
+			if tc.draft {
+				dispatch("\x17" + pasteStart + "private")
+			} else {
+				dispatch("\x1b[27uW" + pasteStart + "private")
+			}
+			tree := m.next
+			t.Cleanup(tree.cancel)
+			in = in.handoff(tree)
+			dispatch("q\x03" + pasteEnd + "?")
+			if tree.ctx.Err() != nil || !tree.help {
+				t.Fatal("pasted controls acted in navigator or ate independent help command")
 			}
 		})
 	}

@@ -16,8 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func withTerminalInput(file *os.File, m *model) tea.ProgramOption {
-	in := &terminalInput{File: file, model: m}
+func (in *terminalInput) option() tea.ProgramOption {
 	return func(p *tea.Program) {
 		tea.WithInput(in)(p)
 		tea.WithFilter(in.decode)(p)
@@ -38,16 +37,38 @@ type terminalInput struct {
 	*os.File
 	model     *model
 	pending   []byte
-	origins   []*inputRead // one per pending byte, including split escape prefixes
+	origins   []*inputRead // nil entry for a prefix from a previous program
 	paste     []rune       // non-nil between the markers
-	pasteRead *inputRead
-	skipCSI   bool // ignoring a long, unrecognized control sequence
+	pasteRead *inputRead   // nil during a paste being drained
+	skipCSI   bool         // ignoring a long, unrecognized control sequence
+	loneEsc   bool         // timed out just before a possible handoff
 
 	// The input goroutine can start its next read before the update loop has
 	// filtered the last event from the previous one.
 	mu     sync.Mutex
 	events []inputKey
 	next   int
+}
+
+// After the old program stops, keep only the framing needed to consume an
+// interrupted control or paste. Never forward queued keys, display snapshots
+// or pasted text. An opener can straddle the handoff, even at the Esc timeout.
+func (in *terminalInput) handoff(m *model) *terminalInput {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	next := &terminalInput{File: in.File, model: m, skipCSI: in.skipCSI}
+	if in.paste != nil {
+		next.paste = []rune{}
+		if bytes.HasPrefix([]byte(pasteEnd), in.pending) {
+			next.pending = bytes.Clone(in.pending)
+		}
+	} else if in.loneEsc {
+		next.pending, next.loneEsc = []byte{'\x1b'}, true
+	} else if len(in.pending) > 0 && in.pending[0] == '\x1b' {
+		next.pending = bytes.Clone(in.pending)
+	}
+	next.origins = make([]*inputRead, len(next.pending))
+	return next
 }
 
 func (in *terminalInput) Read(dst []byte) (int, error) {
@@ -92,6 +113,7 @@ func (in *terminalInput) Read(dst []byte) (int, error) {
 	}
 	before := len(in.events)
 	tail := in.frame(src[:end], standalone, read)
+	in.loneEsc = standalone && in.paste == nil
 	from := end - len(tail)
 	in.pending = append(in.pending[:0], src[from:]...)
 	// Retain origins only for undecoded bytes. A long paste needs just its
@@ -155,12 +177,16 @@ func (in *terminalInput) frame(src []byte, standalone bool, read *inputRead) []b
 			}
 		}
 		if in.paste != nil {
-			in.paste = appendText(in.paste, part)
+			if in.pasteRead != nil {
+				in.paste = appendText(in.paste, part)
+				if complete {
+					k := tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: in.paste}
+					in.events = append(in.events, inputKey{k, in.pasteRead, read})
+				}
+			}
 			if !complete {
 				return src[len(part):]
 			}
-			k := tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: in.paste}
-			in.events = append(in.events, inputKey{k, in.pasteRead, read})
 			in.paste, in.pasteRead = nil, nil
 		} else {
 			tail := in.keys(part, complete || standalone, offset, read)
@@ -204,6 +230,12 @@ func (in *terminalInput) keys(b []byte, final bool, offset int, read *inputRead)
 		var k tea.KeyMsg
 		switch {
 		case b[0] == '\x1b':
+			// A timed-out Esc only carried over in case it began a paste.
+			// If frame didn't match one, don't steal the next key as Alt.
+			if first == nil && in.loneEsc {
+				b = b[1:]
+				continue
+			}
 			key, size := escapeKey(b, final)
 			if size == 3 && string(b[:size]) == "\x1b[I" && in.model != nil && in.model.work != nil {
 				key.Type = focusKey
@@ -239,7 +271,7 @@ func (in *terminalInput) keys(b []byte, final bool, offset int, read *inputRead)
 			}
 			k.Type = tea.KeyRunes
 		}
-		if k.Type != tea.KeyNull {
+		if first != nil && k.Type != tea.KeyNull {
 			last := in.origin(end-len(b)-1, read)
 			in.events = append(in.events, inputKey{k, first, last})
 		}

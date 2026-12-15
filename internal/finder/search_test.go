@@ -112,6 +112,29 @@ func TestIntersectFiltersAndKeepMatchingReplies(t *testing.T) {
 	}
 }
 
+func TestSearchLimitCountsRowsNotMatchingReplies(t *testing.T) {
+	v := session.View{
+		Markdown: "hit hit",
+		Threads: []session.Thread{
+			{Thread: review.Thread{ID: "thread", Messages: []review.Message{
+				{ID: "first", Body: "hit"}, {ID: "second", Body: "another HIT"},
+			}}},
+			{Thread: review.Thread{ID: "hidden", Deleted: true, OriginalQuote: "hit"}},
+		},
+	}
+	f := finder.Filter{Query: "hit"}
+	r, overflow := finder.SearchLimit(v, f, 3)
+	if overflow || len(r.Source) != 2 || len(r.Threads) != 1 || len(r.Threads[0].Messages) != 2 || r.Threads[0].Messages[1].ID != "second" {
+		t.Fatalf("partial discussion at exact bound: %+v, overflow=%v", r, overflow)
+	}
+	for _, limit := range []int{1, 2} {
+		r, overflow := finder.SearchLimit(v, f, limit)
+		if !overflow || len(r.Source) != 0 || len(r.Threads) != 0 {
+			t.Fatalf("limit %d returned a silently truncated result: %+v, overflow=%v", limit, r, overflow)
+		}
+	}
+}
+
 func TestMessageRangesKeepOriginalSlots(t *testing.T) {
 	thread := session.Thread{Thread: review.Thread{Messages: []review.Message{
 		{ID: "withdrawn", Deleted: true, Body: "key"},

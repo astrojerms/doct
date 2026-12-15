@@ -88,12 +88,86 @@ func TestRasterSnapshot(t *testing.T) {
 
 // Insert a checksummed chunk after IHDR, before the pixel data.
 func pngChunk(data []byte, kind, text string) []byte {
+	return bytes.Join([][]byte{data[:33], pngChunkBytes(kind, text), data[33:]}, nil)
+}
+
+func pngChunkBytes(kind, text string) []byte {
 	chunk := make([]byte, 12+len(text))
 	binary.BigEndian.PutUint32(chunk, uint32(len(text)))
 	copy(chunk[4:], kind)
 	copy(chunk[8:], text)
 	binary.BigEndian.PutUint32(chunk[8+len(text):], crc32.ChecksumIEEE(chunk[4:8+len(text)]))
-	return bytes.Join([][]byte{data[:33], chunk, data[33:]}, nil)
+	return chunk
+}
+
+func TestPNGFraming(t *testing.T) {
+	data := raster(t, "png", 10)
+	gamma := pngChunkBytes("gAMA", "\x00\x00\xb1\x8f")
+	text := pngChunkBytes("tEXt", "Comment\x00private")
+	end := len(data) - 12 // IEND
+	withGamma := bytes.Join([][]byte{data[:33], gamma, data[33:]}, nil)
+	if got := snapshot(t, bytes.Clone(withGamma), "image/png", 20); !bytes.Equal(got, withGamma) {
+		t.Fatal("lost valid color metadata")
+	}
+	for name, malformed := range map[string][]byte{
+		"before header":       bytes.Join([][]byte{data[:8], gamma, data[8:]}, nil),
+		"after pixels":        bytes.Join([][]byte{data[:end], gamma, data[end:]}, nil),
+		"duplicate gamma":     bytes.Join([][]byte{withGamma[:33], gamma, withGamma[33:]}, nil),
+		"nonconsecutive IDAT": bytes.Join([][]byte{data[:end], text, pngChunkBytes("IDAT", ""), data[end:]}, nil),
+		"invalid chunk name":  pngChunk(data, "a1Cd", ""),
+	} {
+		t.Run(name, func(t *testing.T) { reject(t, malformed) })
+	}
+	text[len(text)-1] ^= 1
+	reject(t, bytes.Join([][]byte{data[:33], text, data[33:]}, nil)) // even stripped chunks need a valid CRC
+}
+
+func TestPNGChunkBudget(t *testing.T) {
+	data := raster(t, "png", 1) // IHDR, IDAT, IEND
+	chunk := pngChunkBytes("tEXt", "K\x00a")
+	metadata := bytes.Repeat(chunk, 8192-3)
+	atLimit := bytes.Join([][]byte{data[:33], metadata, data[33:]}, nil)
+	reject(t, pngChunk(atLimit, "tEXt", "K\x00b"))
+	if got := snapshot(t, atLimit, "image/png", 2); !bytes.Equal(got, data) {
+		t.Fatal("did not strip metadata at chunk limit")
+	}
+}
+
+func TestJPEGQuantizationTables(t *testing.T) {
+	photo := raster(t, "jpeg", 10)
+	dqt := bytes.Index(photo, []byte{0xff, 0xdb})
+	end := dqt + 2 + int(binary.BigEndian.Uint16(photo[dqt+2:]))
+	sof := bytes.Index(photo, []byte{0xff, 0xc0})
+	missing := bytes.Clone(photo)
+	missing[dqt+1] = 0xfe // the tables are now just a comment
+	wrong := bytes.Clone(photo)
+	wrong[sof+12] = 3 // component references an undeclared table
+	zero := bytes.Clone(photo)
+	zero[dqt+5] = 0 // invalid quantization step
+	for name, malformed := range map[string][]byte{
+		"missing":        missing,
+		"wrong selector": wrong,
+		"zero step":      zero,
+		"after scan":     bytes.Join([][]byte{photo[:dqt], photo[end : len(photo)-2], photo[dqt:end], photo[len(photo)-2:]}, nil),
+	} {
+		t.Run(name, func(t *testing.T) { reject(t, malformed) })
+	}
+
+	// Color JPEGs use both tables in a single DQT, which can follow SOF.
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 3)), nil); err != nil {
+		t.Fatal(err)
+	}
+	color := buf.Bytes()
+	dqt = bytes.Index(color, []byte{0xff, 0xdb})
+	end = dqt + 2 + int(binary.BigEndian.Uint16(color[dqt+2:]))
+	sos := bytes.Index(color, []byte{0xff, 0xda})
+	late := bytes.Join([][]byte{color[:dqt], color[end:sos], color[dqt:end], color[sos:]}, nil)
+	if got := snapshot(t, bytes.Clone(late), "image/jpeg", 12); !bytes.Equal(got, late) {
+		t.Fatal("lost valid color JPEG")
+	}
+	color[dqt+4+65] = 2 // replace table 1, still needed by the chroma components
+	reject(t, color)
 }
 
 func TestRasterContent(t *testing.T) {

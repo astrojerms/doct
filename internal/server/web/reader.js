@@ -181,7 +181,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     filter();
   }
 
-  function select({thread}, acknowledge, viaLink = false) {
+  function select({thread}, {acknowledge, viaLink} = {}) {
     clearMatch();
     // History can move between a message and its already revealed card.
     // Check membership before acknowledging the visit, not DOM visibility.

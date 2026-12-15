@@ -89,6 +89,32 @@ for (const quote of ['**oné', 'oné**']) {
   });
 }
 
+test('keep the restored reply visible when a tall saved draft list closes', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const quotes = ['one', 'two', 'three', 'four', 'five', 'six'];
+  writeFileSync(file, quotes.join(' '));
+  const threads = quotes.map(quote =>
+    cli('comment', file, '--quote', quote, '--body', 'Some long discussion. '.repeat(70)).thread);
+  await page.goto(await start());
+  for (const [i, thread] of threads.entries()) {
+    await button(card(page, thread.id), 'Reply').press('Enter');
+    await expect(message(page)).toBeFocused();
+    await page.keyboard.type(`Draft for ${quotes[i]}`);
+    await reload(page);
+  }
+  const restore = button(list(page), 'Restore draft');
+  await expect(restore).toHaveCount(threads.length);
+  await restore.first().press('Enter');
+  await expect(list(page)).toBeHidden();
+  const field = message(page);
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue(/^Draft for /);
+  // Typing can scroll a clipped editor back into view, masking the lost position.
+  await expect(field).toBeInViewport({ ratio: 1 });
+  expect(await field.evaluate(el => el.matches(':focus-visible') &&
+    el.getBoundingClientRect().top >= document.querySelector('.rail-heading').getBoundingClientRect().bottom)).toBe(true);
+});
+
 test('separate authors, editors and replies to the same thread; clear only the chosen draft', async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, source);

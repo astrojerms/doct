@@ -335,6 +335,42 @@ test('return keyboard focus after filtering out the search opener without steali
   await expect(result).toBeFocused();
 });
 
+test('return to Search after editing away the only match by keyboard', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Shared queue.');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'A typpoo');
+  await page.goto(await start());
+  const note = card(page, thread.id);
+  const entry = message(note, thread.messages[0].id);
+  const keys = page.keyboard;
+  await expect(entry).toBeVisible();
+  await keys.press('/');
+  await expect(page.locator('#query')).toBeFocused();
+  await keys.type('typpoo');
+  await keys.press('Enter');
+  await expect(entry).toBeFocused();
+  await keys.press('Tab');
+  await keys.press('Tab');
+  await expect(button(entry, 'Edit')).toBeFocused();
+  await keys.press('Enter');
+  await expect(page.locator('#message')).toBeFocused();
+  await keys.press('Control+a');
+  await keys.type('Corrected');
+  await keys.press('Tab');
+  await keys.press('Tab');
+  await expect(button(page, 'Save changes')).toBeFocused();
+  await keys.press('Enter');
+  await expect(entry).toContainText('Corrected');
+  await expect(note).toBeHidden();
+  const search = button(page, 'Search');
+  await expect(search).toBeFocused();
+  await expect(search).toBeInViewport({ ratio: 1 });
+  expect(await search.evaluate(el => el.matches(':focus-visible'))).toBe(true);
+  await keys.press('Enter');
+  await expect(page.locator('#query')).toBeFocused();
+  await expect(page.locator('#query')).toHaveValue('typpoo');
+});
+
 test('intersect filters and resurface an active discussion only for the right reader', { tag: '@journey' }, async ({ page, browser, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, 'Sizing: first, second, third or fourth?');

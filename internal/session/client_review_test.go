@@ -75,6 +75,35 @@ func TestPresentationReadAndOrdinaryReply(t *testing.T) {
 	}
 }
 
+func TestPresentationExplicitRevisionConflict(t *testing.T) {
+	req := reviewRequest()
+	v := View{Instance: req.Instance, DocumentID: req.DocumentID, Path: "notes.md", Markdown: "é\r\né",
+		Revision: req.Revision, Threads: []Thread{}, Presentation: &Presentation{ReviewID: req.ReviewID, Title: "Plan", Author: "Ada"}}
+	var reads, writes atomic.Int32
+	url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/document":
+			reads.Add(1)
+			json.NewEncoder(w).Encode(v)
+		case "/api/threads":
+			writes.Add(1)
+			var a Action
+			if err := json.NewDecoder(r.Body).Decode(&a); err != nil || a.Instance != v.Instance ||
+				a.ExpectedDocumentID == nil || *a.ExpectedDocumentID != v.DocumentID || a.Revision != "inspected" {
+				t.Errorf("wrong preconditions: %+v, %v", a, err)
+			}
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"error":"stale revision"}`)
+		default:
+			t.Error("unexpected request")
+		}
+	})
+	_, err := Apply(t.Context(), url, Action{Op: "reply", ID: "existing", Revision: "inspected", Author: "Jo", Body: "reply"})
+	if !errors.Is(err, ErrStale) || reads.Load() != 1 || writes.Load() != 1 {
+		t.Fatalf("expected one guarded conflict, got %v (%d reads, %d writes)", err, reads.Load(), writes.Load())
+	}
+}
+
 func TestPresentationReadRejectsAmbiguousBinding(t *testing.T) {
 	req := reviewRequest()
 	view := fmt.Sprintf(`{"path":"x.md","revision":%q,"markdown":"é\r\né","threads":[],"document_id":%q,"instance":%q,"presentation":{"review_id":%q,"title":"Title","author":"Author","cursor":0,"finished":false}}`, req.Revision, req.DocumentID, req.Instance, req.ReviewID)

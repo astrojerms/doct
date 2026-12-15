@@ -187,6 +187,9 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 		return Result{}, ErrDenied
 	}
 	needInstance := a.Instance == "" && (s.token != "" || a.Managed() || a.Collaboration())
+	// Numeric loopback URLs can serve presentations, which require a
+	// live instance even with an explicit revision. They never allow init.
+	checkPresentation := a.Instance == "" && a.Op != "init" && s.presentationTarget()
 	if a.Collaboration() && a.Guard == "" {
 		view, err := s.readView(ctx)
 		if err != nil {
@@ -195,7 +198,7 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 		if err := a.Bind(view); err != nil {
 			return Result{}, err
 		}
-	} else if a.Revision == "" || needInstance || a.Collaboration() && a.ExpectedDocumentID == nil {
+	} else if a.Revision == "" || needInstance || checkPresentation || a.Collaboration() && a.ExpectedDocumentID == nil {
 		// Skip decoding rendered HTML and discussions just to obtain guards.
 		var guard documentGuard
 		if err := s.requestJSON(ctx, "/api/document", nil, &guard); err != nil {

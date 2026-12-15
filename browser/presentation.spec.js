@@ -12,7 +12,9 @@ const storage = page => page.evaluate(() => JSON.stringify([localStorage, sessio
 const example = 'Use a **shared queue today**.';
 
 async function join(page, ready, reviewer = 'Jo') {
-  await page.goto(ready.url);
+  // doct connects on pageshow. Live requires a rendered snapshot, so each
+  // tab can prove readiness without Playwright's separate load notification.
+  await page.goto(ready.url, { waitUntil: 'commit' });
   await expect(page.locator('#connection')).toHaveText('Live');
   await expect(page.locator('#review-title')).toContainText(ready.title);
   await expect(page.locator('#presenter')).toContainText(ready.author);

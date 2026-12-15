@@ -58,16 +58,21 @@ function target(container, {start, quote, revision}, stale) {
   if (stale) container.append(element('p', stale, 'stale'));
 }
 
-// Keep the actual text selectable. Spell out controls and Unicode separators
-// other than ordinary spaces, even inside a line where they can look identical.
-const invisible = /(?! )[\p{Cc}\p{Cf}\p{Z}]/gu;
+// Keep the original selectable. Use printable ASCII for the exact reading
+// instead of guessing which Unicode characters a font will make visible.
+const needsLiteral = /[^\x20-\x7e]|\\|^ | $| {2}/;
 function diffText(container, label, text, style) {
   container.append(element('p', label, 'diff-label'), element('pre', text, style));
-  if (text.search(invisible) >= 0 || /^\s|\s$/u.test(text)) {
-    const literal = JSON.stringify(text).replace(invisible,
-      ch => `\\u{${ch.codePointAt(0).toString(16)}}`);
-    container.append(element('code', `Escaped: ${literal}`, 'escaped'));
-  }
+  if (!needsLiteral.test(text)) return;
+
+  // Quote backslashes and controls before introducing our own escapes.
+  const literal = JSON.stringify(text).replace(/[^\x20-\x7e]| +/gu, (part, index, quoted) => {
+    if (part[0] !== ' ') return `\\u{${part.codePointAt(0).toString(16)}}`;
+    // Leave a single space readable unless it touches a delimiting quote.
+    if (part === ' ' && index > 1 && index < quoted.length - 2) return part;
+    return '\\u{20}'.repeat(part.length);
+  });
+  container.append(element('code', `Escaped: ${literal}`, 'escaped'));
 }
 
 function proposal(container, suggestion, stale) {

@@ -303,6 +303,27 @@ func TestPresentationConfigParentPermissions(t *testing.T) {
 	}
 }
 
+func TestPresentationActiveParentPermissions(t *testing.T) {
+	indexEnv(t)
+	l, err := Create("", strings.NewReader("private"), "", "", true)
+	indexMust(t, err)
+	defer l.Close()
+	reader, err := Open(l.ReviewID)
+	indexMust(t, err)
+	defer reader.Close()
+	doct := filepath.Dir(l.registry.path)
+	for _, parent := range []string{filepath.Dir(doct), doct} {
+		indexMust(t, os.Chmod(parent, 0775))
+		for _, lease := range []*Lease{l, reader} {
+			if _, _, err := lease.Store.Read(nil); err == nil {
+				t.Errorf("read through group-writable parent %q", parent)
+			}
+		}
+		indexMust(t, os.Chmod(parent, 0755))
+		indexMust(t, l.Store.Check(nil))
+	}
+}
+
 func TestPresentationPrivateRegistry(t *testing.T) {
 	indexEnv(t)
 	path, err := registryPath()

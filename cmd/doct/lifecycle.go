@@ -10,7 +10,7 @@ import (
 	"github.com/astrojerms/doct/internal/presentation"
 )
 
-func lifecycle(args []string, out io.Writer) error {
+func lifecycle(args []string, out, stderr io.Writer) error {
 	cmd := newCommand(args[0])
 	args = args[1:]
 	if err := validArgs(args); err != nil {
@@ -37,7 +37,9 @@ func lifecycle(args []string, out io.Writer) error {
 	switch cmd.Op {
 	case "sessions":
 		records, err := presentation.List()
-		if err != nil {
+		if errors.Is(err, presentation.ErrSkippedSessions) {
+			fmt.Fprintln(stderr, "doct: warning:", err)
+		} else if err != nil {
 			return err
 		}
 		if cmd.asJSON {

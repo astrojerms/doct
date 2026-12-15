@@ -4,7 +4,6 @@ package presentation
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,22 +93,31 @@ func openRegistry(create bool) (*registry, error) {
 		return nil, err
 	}
 	r := &registry{root, name}
-	doct := filepath.Dir(name)
-	for _, dir := range []string{filepath.Dir(doct), doct, name} {
-		if err := root.Dir(dir[1:], create); err != nil {
-			root.Close()
-			return nil, err
-		}
-		mask := os.FileMode(0022)
-		if dir == name {
-			mask = 0077
-		}
-		if _, err := directoryID(root, dir[1:], mask); err != nil {
-			root.Close()
-			return nil, err
-		}
+	if err := r.validate(create); err != nil {
+		root.Close()
+		return nil, err
 	}
 	return r, nil
+}
+
+// Directory pins catch replacements but not changes of owner or permissions.
+func (r *registry) validate(create bool) error {
+	doct := filepath.Dir(r.path)
+	for _, dir := range []string{filepath.Dir(doct), doct, r.path} {
+		if create {
+			if err := r.Dir(dir[1:], true); err != nil {
+				return err
+			}
+		}
+		mask := os.FileMode(0022)
+		if dir == r.path {
+			mask = 0077
+		}
+		if _, err := directoryID(r.Root, dir[1:], mask); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func directoryID(root *boundfs.Root, name string, mask os.FileMode) (string, error) {
@@ -186,6 +194,10 @@ func private(file boundfs.File) bool {
 	return owned(file.Info) && file.Info.Mode().Perm()&0477 == 0400
 }
 
+// ErrSkippedSessions accompanies a usable partial listing. Do not expose
+// names, contents or underlying errors from untrusted entries.
+var ErrSkippedSessions = errors.New("skipped one or more unreadable or invalid session records")
+
 // List only reads the registry. Loss of a source or its sidecar must not hide
 // its record or prevent the owner from locating unrelated presentations.
 func List() ([]Record, error) {
@@ -208,28 +220,31 @@ func List() ([]Record, error) {
 	}
 	slices.Sort(names)
 	records := []Record{}
+	var warning error
 	for _, id := range names {
 		if !validID(id) {
 			continue
 		}
 		d, home, err := r.directory(id, false)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+		if err == nil {
+			var reg registration
+			reg, _, err = readRegistration(d, home, id)
+			d.Close()
+			if err == nil {
+				records = append(records, reg.Record)
+				continue
+			}
 		}
-		if err != nil {
-			return nil, err
+		// A session being prepared or cleaned up may have no record.
+		if !errors.Is(err, os.ErrNotExist) {
+			warning = ErrSkippedSessions
 		}
-		reg, _, err := readRegistration(d, home, id)
-		d.Close()
-		if errors.Is(err, os.ErrNotExist) {
-			continue // Preparing a new session or cleaning up an old one.
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read session %s: %w", id, err)
-		}
-		records = append(records, reg.Record)
 	}
-	return records, nil
+	// A failure of the shared trust boundary invalidates every record.
+	if err := r.validate(false); err != nil {
+		return nil, err
+	}
+	return records, warning
 }
 
 // save is called only by the holder of the lifetime lock. Promotion pins the

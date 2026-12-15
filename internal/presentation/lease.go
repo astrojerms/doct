@@ -72,7 +72,7 @@ func lease(id, kind string, exclusive bool) (*Lease, error) {
 }
 
 func (l *Lease) validate() error {
-	if _, err := directoryID(l.registry.Root, l.registry.path[1:], 0077); err != nil {
+	if err := l.registry.validate(false); err != nil {
 		return err
 	}
 	if _, err := directoryID(l.dir, ".", 0077); err != nil {
@@ -99,7 +99,12 @@ func (l *Lease) bind() error {
 	return nil
 }
 
+func cleanupName(id string) string { return ".cleanup-" + id }
+
 func (l *Lease) load() error {
+	if err := l.registry.Absent(filepath.Join(l.registry.path[1:], cleanupName(l.ReviewID))); err != nil {
+		return errors.New("cannot rule out interrupted cleanup; retry doct cleanup before reopening")
+	}
 	reg, meta, err := readRegistration(l.dir, l.homeID, l.ReviewID)
 	if err != nil {
 		return err

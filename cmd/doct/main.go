@@ -236,7 +236,7 @@ func run(args []string, stdout io.Writer) error {
 	case "feedback":
 		return feedback(args, stdout)
 	case "sessions", "archive", "promote", "cleanup":
-		return lifecycle(args, stdout)
+		return lifecycle(args, stdout, os.Stderr)
 	case "serve":
 		if len(args) < 2 {
 			return errServeUsage

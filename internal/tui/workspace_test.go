@@ -432,29 +432,139 @@ func TestWorkspaceKeptReplyCheckpoint(t *testing.T) {
 				t.Fatal(m.View())
 			}
 			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-			m.Update(runes("B"))
+			retireWorkspaceReply(t, m, action)
+		})
+	}
+}
+
+func retireWorkspaceReply(t *testing.T, m *model, action string) {
+	t.Helper()
+	w, v := m.work, m.view
+	m.Update(runes("B"))
+	deliver(t, m, snapshotMsg{view: v})
+	if !strings.Contains(m.View(), "Saved draft 1/1") || !strings.Contains(m.View(), "Unsent") {
+		t.Fatal(m.View())
+	}
+	if action == "discard" {
+		deliver(t, m, runes("d"))
+	} else {
+		m.Update(runes("r"))
+		deliver(t, m, snapshotMsg{view: v})
+		if m.draft == nil || m.draft.Body != "Unsent" {
+			t.Fatal(m.View())
+		}
+		if action == "cancel" {
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+		} else {
+			if _, send := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); send == nil {
+				t.Fatal("expected submission")
+			}
+			m.Update(appliedMsg{})
 			deliver(t, m, snapshotMsg{view: v})
-			if action == "discard" {
-				deliver(t, m, runes("d"))
-			} else {
-				m.Update(runes("r"))
-				deliver(t, m, snapshotMsg{view: v})
-				if m.draft == nil || m.draft.Body != "Unsent" {
+		}
+	}
+	deliver(t, m, runes("R"))
+	if !strings.Contains(m.View(), "No kept drafts") {
+		t.Errorf("retired copy still readable:\n%s", m.View())
+	}
+	leaveWorkspaceView(t, m, runes("W"))
+	m = openWorkspaceView(t, w, v)
+	deliver(t, m, runes("R"))
+	if !strings.Contains(m.View(), "No kept drafts") || len(m.saved) != 0 {
+		t.Fatalf("retired reply returned:\n%s", m.View())
+	}
+}
+
+func interruptedWorkspaceReply(t *testing.T) (*model, session.View) {
+	t.Helper()
+	m := workspaceReply(t, "http://localhost", nil)
+	w, v := m.work, m.view
+	leaveWorkspaceView(t, m, watchedView{err: catalog.ErrUnavailable})
+	resolved := v
+	resolved.Threads = []session.Thread{v.Threads[0]}
+	resolved.Threads[0].Status = "resolved"
+	m = openWorkspaceView(t, w, resolved)
+	deliver(t, m, runes("R"))
+	if screen := m.View(); !strings.Contains(screen, "read-only") || !strings.Contains(screen, "Unsent") {
+		t.Fatalf("interrupted reply not available to copy:\n%s", screen)
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	return m, v
+}
+
+func TestWorkspaceInterruptedReplyCheckpoint(t *testing.T) {
+	for _, action := range []string{"discard", "cancel", "post"} {
+		t.Run(action, func(t *testing.T) {
+			m, reopened := interruptedWorkspaceReply(t)
+			if action != "discard" {
+				leaveWorkspaceView(t, m, runes("W"))
+				m = openWorkspaceView(t, m.work, m.view)
+			}
+			deliver(t, m, snapshotMsg{view: reopened})
+			retireWorkspaceReply(t, m, action)
+		})
+	}
+}
+
+func TestWorkspaceInterruptedReplyIdentity(t *testing.T) {
+	for _, change := range []string{"other key", "newer text", "same text again", "failed send", "revoked"} {
+		t.Run(change, func(t *testing.T) {
+			m, reopened := interruptedWorkspaceReply(t)
+			if change == "revoked" {
+				leaveWorkspaceView(t, m, runes("W"))
+				_, quit := m.next.Update(queryResult{err: session.ErrAccess})
+				requireQuit(t, quit)
+				m = openWorkspaceView(t, m.work, m.view)
+				deliver(t, m, runes("R"))
+				if !strings.Contains(m.View(), "No kept drafts") {
+					t.Fatalf("revocation retained interrupted text:\n%s", m.View())
+				}
+				return
+			}
+			deliver(t, m, snapshotMsg{view: reopened})
+			switch change {
+			case "other key":
+				// Same reviewer, target, generation and text, but independent work.
+				deliver(t, m, runes("rUnsent"))
+				if !strings.Contains(m.View(), "Reply: Unsent") {
 					t.Fatal(m.View())
 				}
-				if action == "cancel" {
-					deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-				} else {
-					m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-					m.Update(appliedMsg{})
-					deliver(t, m, snapshotMsg{view: v})
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+			case "newer text", "same text again":
+				// Another terminal edited this checkpoint during the interruption.
+				peer := m.saved[0]
+				peer.Body += " elsewhere"
+				if err := m.store.SaveDraft(&peer); err != nil {
+					t.Fatal(err)
 				}
+				if change == "same text again" {
+					peer.Body = "Unsent"
+					if err := m.store.SaveDraft(&peer); err != nil {
+						t.Fatal(err)
+					}
+				}
+				m.Update(runes("B"))
+				deliver(t, m, snapshotMsg{view: reopened})
+				deliver(t, m, runes("d"))
+				if !strings.Contains(m.View(), "Draft discarded") {
+					t.Fatal(m.View())
+				}
+			case "failed send":
+				m.Update(runes("B"))
+				deliver(t, m, snapshotMsg{view: reopened})
+				m.Update(runes("r"))
+				deliver(t, m, snapshotMsg{view: reopened})
+				m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				m.Update(appliedMsg{err: session.ErrSnapshotInterrupted})
+				deliver(t, m, snapshotMsg{view: reopened})
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
 			}
 			leaveWorkspaceView(t, m, runes("W"))
-			m = openWorkspaceView(t, w, v)
+			m = openWorkspaceView(t, m.work, reopened)
 			deliver(t, m, runes("R"))
-			if !strings.Contains(m.View(), "No kept drafts") || len(m.saved) != 0 {
-				t.Fatalf("retired reply returned:\n%s", m.View())
+			if screen := m.View(); !strings.Contains(screen, "Kept draft 1/1") || !strings.Contains(screen, "Unsent") ||
+				strings.Contains(screen, "elsewhere") || change == "failed send" && !strings.Contains(screen, "Unconfirmed") {
+				t.Fatalf("wanted exactly the interrupted work:\n%s", screen)
 			}
 		})
 	}

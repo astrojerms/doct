@@ -30,7 +30,7 @@ type continuity struct {
 // No live editor, action, guard or selection belongs to this collection.
 type keptDrafts struct {
 	edits []savedEdit
-	prior []keptText
+	prior []keptDraft          // Read-only; never use these for reselection.
 	kept  map[string]keptDraft // Thread ID, or empty for a new passage.
 }
 
@@ -38,6 +38,16 @@ type keptDraft struct {
 	text   keptText
 	start  int // Label only; a new comment needs a fresh selection.
 	record preferences.Draft
+}
+
+// Hand off only what the reviewer typed. A failed checkpoint can still
+// have an older record's key and digest, even for a different selection.
+func (m *model) keepDraft(d *draft) keptDraft {
+	k := keptDraft{text: keptText{typedText(d.Body, d.prefix), d.unconfirmed || m.task != ""}}
+	if d.store != nil && d.store == m.store && !d.checkpointFailed {
+		k.record = keptRecord(d.record)
+	}
+	return k
 }
 
 // The checkpoint's digest still binds the entire saved record, including
@@ -91,10 +101,10 @@ func (m *model) switchProfile(sameSession bool) {
 			ids = m.keptIDs()
 		}
 		if len(m.edits) > 0 {
-			text := make([]keptText, 0, m.keptCount())
+			text := make([]keptDraft, 0, m.keptCount())
 			for i, edit := range m.edits {
 				if body := edit.typed(); body != "" {
-					text = append(text, keptText{body, edit.unconfirmed})
+					text = append(text, keptDraft{text: keptText{body, edit.unconfirmed}})
 				} else if i == selected {
 					m.panel, reading = nil, false
 				} else if i < selected {
@@ -104,7 +114,7 @@ func (m *model) switchProfile(sameSession bool) {
 			m.prior = append(text, m.prior...)
 		}
 		for _, id := range ids {
-			m.prior = append(m.prior, m.kept[id].text)
+			m.prior = append(m.prior, keptDraft{text: m.kept[id].text})
 		}
 	}
 	m.noticeHint = ""
@@ -215,7 +225,8 @@ func (m *model) checkpoint(d *draft, sending bool) bool {
 	d.record.Revision, d.record.Thread = d.Revision, d.ID
 	d.record.Start, d.record.Quote, d.record.Body = d.Start, d.Quote, d.Body
 	d.record.Unconfirmed = sending || d.unconfirmed
-	if d.store.SaveDraft(&d.record) != nil {
+	d.checkpointFailed = d.store.SaveDraft(&d.record) != nil
+	if d.checkpointFailed {
 		m.memoryOnly = true
 		return false
 	}
@@ -239,10 +250,14 @@ func (m *model) discard(store *preferences.Terminal, record preferences.Draft) {
 	m.retireKept(record)
 }
 
+// Discard removes the checkpoint; restore transfers it to the live editor.
+// Remove only that exact version from either recovery path.
 func (m *model) retireKept(record preferences.Draft) {
-	if d, ok := m.kept[record.Thread]; ok && d.record == keptRecord(record) {
+	record = keptRecord(record)
+	if d, ok := m.kept[record.Thread]; ok && d.record == record {
 		delete(m.kept, record.Thread)
 	}
+	m.prior = slices.DeleteFunc(m.prior, func(d keptDraft) bool { return d.record == record })
 }
 
 // Data on disk is evidence, never an action. Reconstruct only a comment or

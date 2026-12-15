@@ -20,6 +20,7 @@ type draft struct {
 	session.Action       // Empty Op means only the editor text remains.
 	stale, unconfirmed   bool
 	restored, confirming bool
+	checkpointFailed     bool
 	store                *preferences.Terminal
 	record               preferences.Draft
 	editTarget
@@ -206,7 +207,7 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		if d.Collaboration() {
 			// Never restore evidence or replacement text as an ordinary reply.
 			if (d.stale || d.unconfirmed) && d.Body != "" {
-				m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
+				m.prior = append(m.prior, m.keepDraft(d))
 				m.notice = "Draft kept · R read-only"
 			}
 			m.draft = nil
@@ -224,10 +225,7 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 				if m.kept == nil {
 					m.kept = make(map[string]keptDraft)
 				}
-				saved := keptDraft{text: keptText{d.Body, d.unconfirmed}}
-				if d.store == m.store {
-					saved.record = keptRecord(d.record)
-				}
+				saved := m.keepDraft(d)
 				if d.Op == "comment" {
 					saved.start = *d.Start
 					kept = "Draft kept · v then c to select again · R read-only"
@@ -237,7 +235,7 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 				m.kept[d.ID] = saved
 			} else {
 				// The first ID arrived before Escape rather than after it.
-				m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
+				m.prior = append(m.prior, m.keepDraft(d))
 			}
 			if d.unconfirmed {
 				m.noticeHint = kept

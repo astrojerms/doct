@@ -85,7 +85,7 @@ func TestWorkspaceTUI(t *testing.T) {
 }
 
 func TestWorkspaceTUIRecovery(t *testing.T) {
-	for _, scenario := range []string{"workspace_split_paste", "workspace_memory", "workspace_interrupted_edit"} {
+	for _, scenario := range []string{"workspace_split_paste", "workspace_memory", "workspace_interrupted_edit", "workspace_interrupted_reply"} {
 		t.Run(scenario, func(t *testing.T) {
 			w := newRemoteProject(t)
 			before := w.contents(t, remoteReview("alpha"))

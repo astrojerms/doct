@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/workspace"
 	tea "github.com/charmbracelet/bubbletea"
@@ -196,11 +197,8 @@ func TestWorkspaceInterruptedRefresh(t *testing.T) {
 	}
 }
 
-func TestWorkspaceDraftStorageWarning(t *testing.T) {
-	m := workspaceReply(t, "http://localhost", nil)
-	if strings.Contains(m.View(), "Memory only") {
-		t.Fatal("unexpected warning with writable profile")
-	}
+func blockWorkspaceStorage(t *testing.T) func() {
+	t.Helper()
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		t.Fatal(err)
@@ -212,6 +210,58 @@ func TestWorkspaceDraftStorageWarning(t *testing.T) {
 	if err := os.WriteFile(root, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(root); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(root+".old", root); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestWorkspaceInterruptedCheckpointWriteFailure(t *testing.T) {
+	w := testWorkspace(t, "http://localhost")
+	v := session.View{DocumentID: "A", Instance: "live", Revision: "r", Markdown: "one or two"}
+	m := openWorkspaceView(t, w, v)
+	deliver(t, m, runes("vcQuestion"))
+	changed := v
+	changed.Revision, changed.Markdown = "new", "edited"
+	deliver(t, m, snapshotMsg{view: changed})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, snapshotMsg{view: v})
+
+	// Reuse the text at a different selection. The old checkpoint cannot
+	// represent this comment even though its key, revision and body match.
+	restore := blockWorkspaceStorage(t)
+	deliver(t, m, runes("$vc"))
+	if screen := m.View(); !strings.Contains(screen, "Memory only") || !strings.Contains(screen, "Question") ||
+		m.draft.Start == nil || *m.draft.Start != len(v.Markdown)-1 {
+		t.Fatal(screen)
+	}
+	leaveWorkspaceView(t, m, watchedView{err: catalog.ErrUnavailable})
+	restore()
+
+	m = openWorkspaceView(t, w, v)
+	m.Update(runes("B"))
+	deliver(t, m, snapshotMsg{view: v})
+	if !strings.Contains(m.View(), "Comment at byte 0") {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, runes("d"))
+	deliver(t, m, runes("R"))
+	if screen := m.View(); !strings.Contains(screen, "read-only") || !strings.Contains(screen, "Question") {
+		t.Fatalf("discarding the old selection lost the unsaved comment:\n%s", screen)
+	}
+}
+
+func TestWorkspaceDraftStorageWarning(t *testing.T) {
+	m := workspaceReply(t, "http://localhost", nil)
+	if strings.Contains(m.View(), "Memory only") {
+		t.Fatal("unexpected warning with writable profile")
+	}
+	blockWorkspaceStorage(t)
 	m.resize(26, 8)
 	deliver(t, m, runes(" text"))
 	if v := m.View(); !strings.Contains(v, "Memory only") || !strings.Contains(v, "Unsent text") {

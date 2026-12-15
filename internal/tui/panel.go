@@ -46,7 +46,7 @@ func (m *model) drawPanel() {
 				} else {
 					add("Text from a previous review")
 				}
-				text = m.prior[i]
+				text = m.prior[i].text
 			} else {
 				id := p.keptIDs[i-len(m.prior)]
 				d := m.kept[id]

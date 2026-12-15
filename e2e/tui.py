@@ -1359,6 +1359,25 @@ def workspace_interrupted_edit():
         see("\x1b", "Cancelled")
 
 
+def workspace_interrupted_reply():
+    source = Path("a/notes.md")
+    with terminal(workspace=".") as (see, _):
+        see("", *ALPHA_SELECTED)
+        see("\r", "#alpha", "Ask @bot")
+        see("rPrivate reply", "Reply: Private reply")
+        moved = source.rename("away.md")
+        see("", "Workspace · Tree", "Unavailable")
+        source.write_text("Changed while away.\n")
+        see("F", "Follow link:")
+        see("#document?document=alpha\r", "#alpha", "Changed while away.")
+        see("R", "Kept draft 1/1", "read-only", "Private reply")
+        see("\x1b", "Cancelled")
+        moved.replace(source)
+        see("B", "Saved draft 1/1", "Private reply")
+        see("d", "Draft discarded")
+        see("R", "No kept drafts")
+
+
 def workspace_reconnect():
     origin = os.environ.pop("DOCT_ORIGIN")
     credentials = dict(DOCT_ORIGIN=origin, DOCT_TOKEN=os.environ.pop("DOCT_TOKEN"))
@@ -1598,4 +1617,5 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
  "denied_suggestion": denied_suggestion, "denied_request": denied_request,
  "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,
  "workspace_reconnect": workspace_reconnect, "workspace_interrupted_edit": workspace_interrupted_edit,
+ "workspace_interrupted_reply": workspace_interrupted_reply,
  "workspace_local": workspace, "workspace_open": workspace, "workspace_protected": workspace}[SCENARIO]()

@@ -198,11 +198,8 @@ func (m *model) unavailable(err error) tea.Cmd {
 	// Don't extend the lifetime of a protected editor on document loss.
 	var interrupted *keptDraft
 	if d := m.draft; d != nil && m.view.Actor == nil {
-		if body := typedText(d.Body, d.prefix); body != "" {
-			interrupted = &keptDraft{
-				text:   keptText{body, d.unconfirmed || m.task != ""},
-				record: keptRecord(d.record),
-			}
+		if kept := m.keepDraft(d); kept.text.body != "" {
+			interrupted = &kept
 		}
 	}
 	return m.leaveDocument("", "Unavailable", interrupted)
@@ -270,14 +267,14 @@ func (m *model) arrive(v session.View) tea.Cmd {
 	delete(m.work.drafts, scope)
 	m.keptDrafts = drafts.keptDrafts
 	if d := drafts.interrupted; d != nil {
-		// Leave eligible comments and replies to B. If the checkpoint is
-		// missing, changed or stale, only the interrupted text survives.
+		// Leave eligible comments and replies to B. Otherwise R can show
+		// the text, but B may later restore or discard that same checkpoint.
 		for _, saved := range m.saved {
 			if keptRecord(saved) == d.record && m.eligible(saved) {
 				return nil
 			}
 		}
-		m.prior = append(m.prior, d.text)
+		m.prior = append(m.prior, *d)
 		m.noticeHint = "Draft kept · R read-only"
 	}
 	return nil

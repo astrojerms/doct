@@ -136,6 +136,9 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
       note.textContent = shared ? 'Your account name is not a routing handle.' : 'Set Author to a reviewer handle without @ or spaces.';
     } else if (requestedHandle() && name !== loadedFor) {
       note.textContent = `Loading for ${name}…`;
+      // A snapshot requested between dialogs can arrive after we reopened
+      // with cached activity. Fetch for the handle the dialog now needs.
+      refresh();
     } else {
       const positions = new Map(view.threads.map((t, i) => [t.id, i]));
       if (mode === 'summary') {
@@ -200,7 +203,6 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
       $('#activity-title').textContent = button.textContent;
       list();
       modal.show();
-      if (requestedHandle() && identity() !== loadedFor) refresh();
     };
   }
   activity.onkeydown = event => {

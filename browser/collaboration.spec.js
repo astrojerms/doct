@@ -148,6 +148,30 @@ test.describe('narrow open review', () => {
     expect(cli('read', file).markdown).toBe(source);
     expect(external).toEqual([]);
   });
+
+  test('refresh Notifications when a snapshot from between dialogs arrives late', { tag: '@journey' }, async ({ page, session }) => {
+    const { file, cli, start } = session;
+    writeFileSync(file, 'Use a queue.');
+    const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Check with @sam, please.');
+    await page.goto(await start());
+    await page.getByLabel('Author', { exact: true }).fill('sam');
+    await expect(page.locator('#connection')).toHaveText('Live');
+    const list = await activity(page, 'Inbox');
+    await list.getByRole('button', { name: /mentioned/i }).press('Enter');
+    await expect(card(page, thread.id)).toBeFocused();
+
+    // Hold the live update issued with no personal list open. Notifications
+    // can reuse the Inbox snapshot, but only a fresh query has the assignment.
+    const pending = Promise.withResolvers();
+    await page.route('**/api/document', route => pending.resolve(route), { times: 1 });
+    cli('assign', file, thread.id, '--to', 'sam');
+    const update = await pending.promise;
+    expect(update.request().headers()['doct-reviewer']).toBeUndefined();
+    await activity(page, 'Notifications');
+    await update.continue();
+    await expect(list.getByRole('button', { name: /assignment/i })).toHaveCount(1);
+    await expect(list.getByRole('button', { name: /mention/i })).toHaveCount(1);
+  });
 });
 
 test('recover a lost approval once and follow a separate local handoff', async ({ page, session }) => {

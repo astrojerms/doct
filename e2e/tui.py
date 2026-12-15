@@ -1314,6 +1314,58 @@ def interrupted_post():
         assert [m["body"] for m in thread["messages"]] == ["Original", "Only once"]
 
 
+# The tree heading appears before its query has populated selectable rows.
+ALPHA_SELECTED = ("Workspace · Tree", "> a/notes.md", "#alpha · 1 open / 1 total")
+
+
+def workspace_split_paste():
+    with terminal(workspace=".") as (see, _):
+        see("", *ALPHA_SELECTED)
+        # Send nothing beyond the opener until a new program owns the PTY.
+        see("\r\x1b[200~", "#alpha", "Ask @bot", " · rendered · ")
+        see("x\x1b[201~t", " · raw · ")
+        see("t", " · rendered · ")
+
+
+def workspace_memory():
+    # A file in place of the state directory also fails under root.
+    blocker = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/workspaces"
+    blocker.parent.mkdir(parents=True)
+    blocker.touch()
+    with terminal(workspace=".") as (see, _):
+        see("", *ALPHA_SELECTED)
+        see("\r", "#alpha", "Ask @bot")
+        see("rLocal draft", "Reply: Local draft")
+        # Force a full redraw while composing, not just the initial banner.
+        see("", "Memory only", "Reply: Local draft", resize=(30, 120))
+        see("\x17", "Workspace · Tree")
+
+
+def workspace_reconnect():
+    origin = os.environ.pop("DOCT_ORIGIN")
+    credentials = dict(DOCT_ORIGIN=origin, DOCT_TOKEN=os.environ.pop("DOCT_TOKEN"))
+    local = ("workspace", ".", "doc", "alpha")
+    thread, = cli(*local, "threads")["threads"]
+    with terminal(workspace=origin, credentials=credentials,
+                  forbidden=(credentials["DOCT_TOKEN"],)) as (see, _):
+        see("", *ALPHA_SELECTED)
+        see("\r", "#alpha", " · connected · ", "Ask @bot")
+        see("rPrivate draft", "Reply: Private draft")
+        print("drop", flush=True)
+        see("", "reconnecting")
+        see("\r!", "Reply: Private draft!")
+        cli(*local, "reply", thread["id"], "--body", "During outage")
+        print("resume", flush=True)
+        see("", " · connected · ", "During outage")
+        see("?", "Reply: Private draft!?")
+        assert not any(p.is_file() for p in Path.home().rglob("*")), "protected draft persisted"
+        see("\r", "Saved reply")
+    saved = cli(*local, "thread", thread["id"])["thread"]
+    assert [(m["author"], m["body"]) for m in saved["messages"][1:]] == [
+        ("Jo", "During outage"), ("Sam", "Private draft!?")
+    ]
+
+
 def workspace():
     protected = SCENARIO == "workspace_protected"
     delayed = SCENARIO == "workspace_open"
@@ -1505,4 +1557,6 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
  "proposals": proposals, "proposal_frames": proposal_frames, "decision_races": decision_races,
  "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
  "denied_suggestion": denied_suggestion, "denied_request": denied_request,
+ "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,
+ "workspace_reconnect": workspace_reconnect,
  "workspace_local": workspace, "workspace_open": workspace, "workspace_protected": workspace}[SCENARIO]()

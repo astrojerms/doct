@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -80,6 +82,85 @@ func TestWorkspaceTUI(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkspaceTUIRecovery(t *testing.T) {
+	for _, scenario := range []string{"workspace_split_paste", "workspace_memory"} {
+		t.Run(scenario, func(t *testing.T) {
+			w := newRemoteProject(t)
+			before := w.contents(t, remoteReview("alpha"))
+			runTUI(t, w.dir, scenario)
+			if w.contents(t, remoteReview("alpha")) != before {
+				t.Fatal("terminal changed the discussion without a command")
+			}
+		})
+	}
+	t.Run("workspace_reconnect", func(t *testing.T) {
+		w := newRemoteProject(t)
+		w.startWorkspace(t, w.dir)
+		upstream, err := url.Parse(w.base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, err := tls.LoadX509KeyPair(w.cert, w.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy := &httputil.ReverseProxy{
+			Rewrite:   func(r *httputil.ProxyRequest) { r.SetURL(upstream) },
+			Transport: w.api(t).client.Transport,
+		}
+		// Drop the established stream after the draft appears. Hold only
+		// replacement streams: an accidental write can still reach the server.
+		resume := make(chan struct{})
+		var streaming atomic.Bool
+		var posts atomic.Int32
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/d/alpha/api/events":
+				if streaming.Swap(true) {
+					select {
+					case <-resume:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			case "/d/alpha/api/threads":
+				posts.Add(1)
+			}
+			proxy.ServeHTTP(rw, r)
+		}))
+		server.TLS = &tls.Config{Certificates: []tls.Certificate{pair}}
+		server.StartTLS()
+		defer server.Close()
+		t.Setenv("DOCT_ORIGIN", server.URL)
+		t.Setenv("DOCT_TOKEN", w.editor)
+		cmd := exec.CommandContext(t.Context(), "python3", "-I", "tui.py", binary, w.dir, "workspace_reconnect")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		signals, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		scanner := bufio.NewScanner(signals)
+		drop := scanner.Scan() && scanner.Text() == "drop"
+		if drop {
+			server.CloseClientConnections()
+		}
+		restore := scanner.Scan() && scanner.Text() == "resume"
+		close(resume)
+		err = cmd.Wait()
+		w.noSecrets(t, stderr.String())
+		if err != nil || !drop || !restore || scanner.Err() != nil {
+			t.Fatalf("workspace reconnect: %v, %v\n%s", err, scanner.Err(), stderr.String())
+		}
+		if posts.Load() != 1 {
+			t.Fatalf("expected one deliberate reply, got %d write attempts", posts.Load())
+		}
+	})
 }
 
 // Hold back just the first design write receipt. The PTY can switch after

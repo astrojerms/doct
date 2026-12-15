@@ -861,10 +861,13 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   const replaced = !initial && (renamed || (view.document_id && snapshot.document_id !== view.document_id));
   // A reused address can serve identical Markdown with the same basename
   // and no sidecar. Even a matching review needs confirmation after restart.
-  const switched = replaced || (!initial && snapshot.instance !== view.instance);
+  const restarted = !initial && snapshot.instance !== view.instance;
+  const switched = replaced || restarted;
   const changed = snapshot.revision !== view?.revision;
+  // Image grants belong to the listener, not the Markdown revision.
+  const redraw = changed || renamed || restarted;
   const focused = document.activeElement;
-  const articleFocus = (changed || renamed) && article.contains(focused);
+  const articleFocus = redraw && article.contains(focused);
   if (initial) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
   if (renamed) {
     $('#filename').textContent = snapshot.path;
@@ -906,7 +909,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   }
   const replacement = !switched && room.marginFocus(focused);
   const focusTop = replacement && visibleMarginTop(focused);
-  if (changed || renamed) renderDocument(markdown, html, bytes);
+  if (redraw) renderDocument(markdown, html, changed ? bytes : source);
   if (moving && !snapshot.threads.some(t => t.id === moving)) clearSelection();
   view = snapshot;
   if (initial && view.presentation) {

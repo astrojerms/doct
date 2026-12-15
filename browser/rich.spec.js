@@ -3,6 +3,7 @@ const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { test, user, tokenField, signIn, expectSignedOut } = require('./sharing');
+const { test: openTest } = require('./open');
 const { test: presentTest } = require('./present');
 const { button, card } = require('./discussion');
 
@@ -145,6 +146,55 @@ async function projected(code, quote, key = 'active') {
     prefix.setEnd(range.startContainer, range.startOffset);
     return [prefix.toString().length, range.toString(), range.getBoundingClientRect().width > 0];
   }), key)).toEqual([[offset, text, true]]);
+}
+
+for (const { change, granted, width, edited } of [
+  { change: 'replace an image on unchanged source', granted: true, width: 120 },
+  { change: 'remove an image on unchanged source', granted: true, width: 0 },
+  { change: 'grant an image on unchanged source', granted: false, width: 240 },
+  { change: 'grant an image on edited source', granted: false, width: 240, edited: true },
+]) {
+  openTest(`renew image grants after restart: ${change}`, async ({ page, session }, info) => {
+    const { file, start, stop } = session;
+    const image = info.outputPath('wire.svg');
+    const assets = ['wire.svg'];
+    const text = `Check **workers**. ![Remote](${remote})`;
+    const illustrated = `${text}\n\n![Panel](wire.svg)`;
+    writeFileSync(file, edited ? text : illustrated);
+    writeFileSync(image, wire);
+    const url = await start(undefined, file, granted ? assets : []);
+    const checkRequests = await open(page, url);
+    const connection = page.locator('#connection');
+    const panel = page.locator('#document img[alt="Panel"]');
+    await expect(connection).toHaveText('Live');
+    if (granted) await expect(panel).toHaveJSProperty('naturalWidth', 240);
+    else {
+      await expect(page.locator('#document img')).toHaveCount(0);
+      if (!edited) await expect(page.locator('#document')).toContainText('Panel');
+    }
+    await page.locator('#document strong').dblclick();
+    await button(page, 'Comment').click();
+    const draft = page.getByRole('textbox', { name: 'Comment' });
+    await draft.fill('Which worker?');
+
+    await stop();
+    await expect(connection).not.toHaveText('Live');
+    if (edited) writeFileSync(file, illustrated);
+    if (granted && width) writeFileSync(image, wire.replace('width="240"', `width="${width}"`));
+    expect(await start(new URL(url).host, file, width ? assets : [])).toBe(url);
+    await expect(connection).toHaveText('Live', { timeout: 15000 });
+    await expect(draft).toHaveValue('Which worker?');
+    await expect(button(page, 'Post comment')).toBeDisabled();
+    if (width) await expect(panel).toHaveJSProperty('naturalWidth', width);
+    else {
+      await expect(page.locator('#document img')).toHaveCount(0);
+      await expect(page.locator('#document')).toContainText('Panel');
+    }
+    await page.locator('#document strong').dblclick();
+    await button(page, 'Use selection').click();
+    await expect(button(page, 'Post comment')).toBeEnabled();
+    checkRequests();
+  });
 }
 
 test.describe('illustrated Markdown', () => {

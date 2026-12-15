@@ -201,8 +201,14 @@ func TestOnlyEmbeddedFiles(t *testing.T) {
 	protected, _ := sharedSite(t)
 	for _, path := range []string{"/", "/index.html", "/app.js", "/reader.js", "/drafts.js", "/room.js", "/collaboration.js", "/presentation.js", "/style.css", "/rich.js", "/rich.css"} {
 		w := request(t, s, httptest.NewRequest("GET", s.origin+path, nil), 200)
-		if !strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'none'") || w.Body.Len() == 0 {
+		policy := w.Header().Get("Content-Security-Policy")
+		if !strings.Contains(policy, "default-src 'none'") || w.Body.Len() == 0 {
 			t.Fatalf("missing content or CSP for %s", path)
+		}
+		if path == "/" || path == "/index.html" {
+			if !strings.Contains(policy+";", "; img-src data:;") || strings.Count(policy, "data:") != 1 {
+				t.Fatalf("expected data-only image policy for reconnectable %s: %s", path, policy)
+			}
 		}
 		if strings.HasSuffix(path, ".js") {
 			if w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" ||

@@ -25,8 +25,10 @@ const test = base.extend({
       DOCT_TOKEN: undefined, DOCT_ORIGIN: undefined };
     const cli = (...args) => JSON.parse(execFileSync(binary, [...args, '--json'], { env, timeout: 10000 }));
     let server;
-    async function start(addr = '127.0.0.1:0', path = file) {
-      server = spawn(binary, ['serve', path, '--addr', addr], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+    async function start(addr = '127.0.0.1:0', path = file, assets = []) {
+      const args = ['serve', path, '--addr', addr];
+      for (const asset of assets) args.push('--asset', asset);
+      server = spawn(binary, args, { env, stdio: ['ignore', 'pipe', 'inherit'] });
       const timer = setTimeout(() => server.kill('SIGKILL'), 10000);
       try {
         for await (const url of createInterface({ input: server.stdout })) return url;

@@ -180,8 +180,9 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		shell := index
 		if s.project != nil {
 			shell = workspaceIndex
-		} else if s.access != nil || len(s.images) != 0 {
-			// The public login shell must not disclose whether grants exist.
+		} else {
+			// A tab can reconnect to a listener with different image grants.
+			// Keep the policy independent of grants, including before login.
 			h.Set("Content-Security-Policy", policy+"; img-src data:")
 		}
 		h.Set("Content-Type", "text/html; charset=utf-8")

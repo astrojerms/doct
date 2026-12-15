@@ -47,6 +47,14 @@ doct threads copy/plan.md
 
 ## Export a reading copy
 
+With this checkout, [try an illustrated handoff](rich-documents.md) to
+include Mermaid diagrams, highlighted examples and selected local images.
+`pack --asset` transfers original files, not display permission. For
+Markdown, repeat `--asset RELATIVE` on `export --html` or `serve` for each
+approved PNG, JPEG or passive SVG. Strip sensitive metadata before granting
+files. Only referenced, granted images can appear. A bad grant stops the
+command; leaving it out lets readers see the description instead.
+
 Using the example above:
 
 ```sh

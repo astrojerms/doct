@@ -96,6 +96,10 @@ Events tell clients to fetch a fresh snapshot. They are neither durable nor a lo
 
 `internal/markup` routes Markdown to the Goldmark-based `internal/markdown` renderer. For existing HTML it emits passive structure without trusting source attributes or active content. Visible runs that match the source carry their starting byte offsets. The browser converts [selection endpoints](decisions/0003-rendered-coordinates.md) within those runs from DOM offsets to UTF-8 bytes, then slices the original source, not the visible string. This distinguishes repeated passages and preserves intervening syntax. Uncertain endpoints such as decoded entities are not rounded. Attached ranges can be projected back onto mapped text; unplaced threads remain in the margin.
 
+[Illustrated Markdown](rich-documents.md) adds local drawings and syntax colors to browser snapshots and standalone HTML, not source-only responses or discussion bodies. Generated labels aren't selection endpoints. A discussion on a statement points to its original source even when collapsed. The terminal uses text and descriptions, not graphics.
+
+Only the host of a single Markdown file can grant named images. Validate and snapshot them before publication. A Markdown image can select an exact name from that snapshot, never trigger a file read or network request. All document readers can see matching images under the existing access checks. There is no file route. Replacing an image doesn't change the snapshot or Markdown revision. Neither a presentation registration nor an archive inventory grants access on the next launch.
+
 ### Presentation API
 
 Only `present` and `resume` add `presentation: {review_id, title, author, finished, cursor}` to `GET /api/document`. Here `author` is the presenter and `cursor` is zero before the first delivery. Keep the absolute path in local readiness output, never the HTTP snapshot. The existing `/api/threads` operations remain immediate and independent.

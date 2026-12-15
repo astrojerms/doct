@@ -44,17 +44,19 @@ doct present design.md --title "Worker storage" --author Ada --wait --json
 
 Follow margin marks to quotes, read replies by author and time and inspect IDs with `m`. Switch between Review, Focus and Reader with Ctrl-L. Even when only one pane fits, Tab brings back the other without losing your draft. Ctrl-J starts another line without sending.
 
+## Available in this checkout: [v0.12.0 — Rich documents and diagrams](https://github.com/astrojerms/doct/milestone/12)
+
+[Follow a stalled job](rich-documents.md) through a flowchart, a sequence, a state diagram and an entity-relationship diagram. Read tables and highlighted code in the browser and offline HTML. Review the original statements or image descriptions in a terminal.
+
+Pack selected PNG, JPEG and passive SVG files with the Markdown. After unpacking, choose which images to show for each file review or export. Discuss the source text, not image regions or generated labels.
+
 ## Upcoming milestones
 
 Work is authorized from v0.11.0 through v0.16.0. The milestones below are planned, not released. Agree on [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementing each change.
 
 Across milestones, give people and agents equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document security or permission exceptions. Test real clients against the same review, including denied operations and stale writes. Keep the optional skill current so agents can author readable documents and artifacts, interpret feedback and respond in place.
 
-### [v0.12.0 — Rich documents and diagrams](https://github.com/astrojerms/doct/milestone/12)
-
-Keep the source plain Markdown. Read highlighted code, tables and diagrams, starting with Mermaid flowcharts, sequence, state and entity-relationship diagrams. Include explicitly selected local PNG, JPEG and passive SVG assets, such as wireframes.
-
-See visuals in the browser and use text, source or Unicode alternatives in the terminal, with graphics optional. Carry selected assets in portable archives and read offline without fetching external resources or executing document content. D2, charts from CSV or JSON, OpenAPI previews and math are ideas to explore, not planned formats.
+D2, charts from CSV or JSON, OpenAPI previews and math are ideas to explore, not planned formats.
 
 ### [v0.13.0 — Artifact discussions](https://github.com/astrojerms/doct/milestone/13)
 

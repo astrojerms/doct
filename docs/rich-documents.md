@@ -1,0 +1,185 @@
+# Review an illustrated design offline
+
+Follow [a job that times out](examples/queue.md) through four diagrams, a
+Go example and a [status panel](examples/img/queue.svg). The document is
+ordinary Markdown. You can change it in an editor; the browser needs no
+Mermaid installation, network connection or access to your directory.
+
+## Try the handoff
+
+On Linux or macOS, use `doct` built from this checkout. From the repository
+root, send just the Markdown and one wireframe to a fresh directory:
+
+```sh
+work=$(mktemp -d)
+doct pack docs/examples/queue.md -o "$work/queue.doct" --asset img/queue.svg
+cd "$work"
+doct unpack queue.doct -o copy
+doct serve copy/queue.md --asset img/queue.svg --addr 127.0.0.1:0
+```
+
+On another machine, transfer only `queue.doct` and start at `unpack` in
+an empty directory. Inspect unfamiliar files as data before sharing them.
+The default listener is **open loopback**. Anyone with port access can read
+and change the discussion. Use a trusted machine and don't forward the port.
+
+1. Open the printed URL. Check that job 42 has **18 seconds** left. Follow
+   both branches from **Current claim?**, the queue's reply, the timeout
+   back to **Queued** and the one-to-many relationship from queue to job.
+   Narrow the window; scroll wide blocks to see the last column or label.
+2. Enter an author. Select the **second** `return false` in the Go sample
+   and comment “Can the current token be empty?” Use Tab to reach the state
+   diagram's source control and open it. Comment on `Busy --> Queued` in
+   the source. Select text, not a drawn arrow or image pixels.
+3. In a second terminal, run `doct tui URL` with the actual printed URL.
+   Compare the two discussions with the source. The terminal shows diagram
+   kinds, statements and the image description, not graphics. Press `t` for
+   the original fences and image reference. Quit with `q`.
+4. Stop the server with Ctrl-C. In the same directory, make a reading copy:
+
+   ```sh
+   doct export copy/queue.md --html --with-discussions --asset img/queue.svg -o review.html
+   ```
+
+   Open `review.html` offline. Follow each thread back to its marked passage.
+   Then run `doct serve copy/queue.md --addr 127.0.0.1:0` **without** the
+   grant. The four diagrams still draw; the status panel is now text only.
+
+For [queued feedback](conversational-reviews.md) instead of immediate posts,
+use `doct present copy/queue.md --asset img/queue.svg` in place of `serve`.
+After stopping, use `doct sessions` to find the ID and
+`doct resume REVIEW_ID --asset img/queue.svg` to show the panel again.
+
+## Write a diagram
+
+Give each drawing a question to answer. Put one statement per line in a
+`mermaid` fence. Use short, distinct identifiers within a diagram, even
+when two steps have the same visible label. Put `%%` comments on their own
+lines. For instance:
+
+````markdown
+```mermaid
+flowchart LR
+    Start[Claim job] --> Check{Expired?}
+    Check -->|yes| Retry[Requeue]
+    Check -->|no| Save[Save result]
+```
+````
+
+See the [complete examples](examples/queue.md) for the supported subset:
+
+- **Flow:** `flowchart` or `graph` with `LR`, `RL`, `TD`, `TB` or `BT`.
+  Try `A`, `A[Box]`, `A(Rounded)`, `A([Stadium])`, `A((Circle))` or
+  `A{Question}`. Quote labels as `A["Save result"]`. Chain steps with
+  `-->`, branch by reusing an ID, or point back to an earlier step. Other
+  connectors include `---`, `-.->`, `==>` and `-- text -->`.
+- **Sequence:** `sequenceDiagram` with `participant W as Worker`, `actor`
+  or participants introduced by a message. Use `W->>Q: Claim` and
+  `Q-->>W: Saved`. Other arrows include `->`, `-->`, `-x`, `--x`, `-)`
+  and `--)`. Pair `->>+` and `-->>-` or `activate Q` and `deactivate Q`.
+  Add `Note right of Q: Timer`, `Note left of W: Wait` or `Note over W,Q: Retry`.
+- **State:** `stateDiagram-v2` or `stateDiagram`. Name a state with
+  `state "In progress" as Busy`. Enter with `[*] --> Busy`, transition
+  with `Busy --> Queued: timeout` and exit with `Busy --> [*]`.
+- **Data:** `erDiagram`. In `QUEUE ||--o{ JOB : contains`, the left end
+  means exactly one, the right zero or more. Other right ends are `o|`
+  (zero or one) and `|{` (one or more); mirror them on the left. Use `--`
+  or `..`. Between entity braces, give one type and field per line, then
+  optional `PK`, `FK` or `UK` keys and a quoted comment.
+
+Keep each diagram within 32 KiB, 128 statements, 48 nodes, 80 edges,
+16 participants, 80 sequence events and 96 fields. Use simple ASCII IDs
+(up to 64 bytes) and plain labels (up to 128 characters). Complex layouts
+can reach drawing limits sooner. Unsupported syntax, directives, actions,
+markup or an unfinished statement can leave the **whole block** as source.
+Split large diagrams rather than relying on a partial picture.
+
+## Compare code and tables
+
+Use a pipe table with a header and separator row. Keep units in the header
+and give long examples their own fenced block. For local syntax coloring,
+label the fence `go`, `python`, `javascript`, `typescript`, `json`, `bash`,
+`sql` or `yaml`. Short names include `py`, `js`, `ts`, `sh` and `yml`.
+Unknown languages and fences over 64 KiB or 2,048 colored tokens stay
+plain. A page considers up to 64 Mermaid blocks,
+4 MiB of drawings and 32,768 colored tokens. Beyond the preview limits,
+read and discuss the original text instead.
+
+## Choose the images readers can see
+
+Write descriptions that explain what matters without the picture. For a
+`notes/plan.md` beside an `img` directory, for example:
+
+```markdown
+![The claim timer sits above the retry button.](img/panel.png)
+![The wall display is visible from the loading bay.](img/site.jpg)
+![Job 42 is running on its second attempt.](img/queue.svg)
+```
+
+With those three files in `notes/img/`, select them for transport, then
+choose the files to display independently at the destination:
+
+```sh
+doct pack notes/plan.md -o plan.doct --asset img/panel.png --asset img/site.jpg --asset img/queue.svg
+doct unpack plan.doct -o received
+doct serve received/plan.md --asset img/panel.png --asset img/site.jpg --asset img/queue.svg
+```
+
+- **Packing sends original files**, even unused ones. Check for secrets,
+  including photo metadata. [Archive limits](sharing.md#pack-an-editable-copy)
+  differ from viewing limits. Unpacking neither sanitizes nor grants files.
+- **Viewing takes a snapshot** at launch. Repeat `--asset` for each approved
+  file on single-file `serve`, in-place `present` or `resume`, or
+  `export --html`. Remove sensitive metadata (including EXIF in JPEG and
+  PNG) before granting images. Share only what's safe for every reader. Only
+  matching Markdown images appear, but a later source edit can reference
+  any grant. Restart to change the images. No grants for workspaces, stdin,
+  temporary or managed presentations. HTML input, links and discussions
+  can't load them.
+- Match the exact relative name, including case, starting at the Markdown
+  directory. Use [portable paths](sharing.md#pack-an-editable-copy) with `/`;
+  avoid hidden names, `./`, `..`, `%`, queries and fragments. Don't grant
+  symlinks, hard links, workspace configuration, private storage, source,
+  review, recovery or credential files.
+- Grant at most 32 images, 8 MiB each and 16 MiB combined. Use valid PNG,
+  JPEG or passive SVG, at most 8,192 pixels per side and 16,777,216 pixels
+  per image (67,108,864 pixels combined). See the [SVG subset](#draw-a-passive-svg-wireframe)
+  before granting a drawing.
+- **A bad grant stops the command**, even if unused. If any selected file
+  is missing, linked, malformed, unsupported or over the limits, correct
+  the selection or omit it. Nothing is served or exported. A **reference
+  alone** never opens a file or fetches a URL. Unavailable or ungranted
+  images, remote references and repetitions beyond the page budget leave
+  descriptions or an unavailable cue. Only the first 4,096 image references
+  are considered, including ungranted ones. A page can display up to 128
+  placements, 67,108,864 pixels or 24 MiB encoded, whichever comes first.
+  The original Markdown can still disclose the destination to readers.
+
+## Draw a passive SVG wireframe
+
+Start with the [queue panel](examples/img/queue.svg). Use an `svg` root
+with `width`, `height`, `viewBox` and optional standard SVG `xmlns`.
+Group shapes with `g`. Use `title` and `desc` for plain descriptions.
+
+| Element | Geometry or content |
+| --- | --- |
+| `rect` | `x`, `y`, `width`, `height`; `rx`, `ry` for rounded corners |
+| `circle`, `ellipse` | `cx`, `cy`; `r` for circles or `rx`, `ry` for ellipses |
+| `line` | `x1`, `y1`, `x2`, `y2` |
+| `polygon`, `polyline` | `points` with up to 1,024 coordinate pairs each |
+| `path` | `d`, for example `M 8 12 L 16 20 L 32 4` |
+| `text`, `tspan` | Plain text; position with `x`, `y`, `dx`, `dy` |
+
+Use decimal coordinates from −32,768 to 32,768 without exponents. Paths
+support `M L H V C S Q T A Z`, lowercase relative forms and implicit
+repeats. Write arc flags as `0` or `1`. Keep to 1,024 segments per path
+and 8,192 across the file.
+
+- Set `fill` and `stroke` to hex colors, basic names such as `black` or
+  `white`, or `none`. Use `opacity`, `fill-opacity`, `stroke-opacity`,
+  `stroke-width`, `stroke-linecap` and `stroke-linejoin` for detail.
+- Use `font-size`, `font-weight`, `text-anchor` and `font-family` (`serif`,
+  `sans-serif` or `monospace`). Keep all text together within 64 KiB.
+- Omit transforms, markers, CSS, `style`, URLs, external resources, foreign
+  content, events, animation and scripts. Keep the file within 512 KiB,
+  2,048 elements and 16 nesting levels (1 MiB after re-encoding).

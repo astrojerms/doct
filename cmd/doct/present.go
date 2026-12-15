@@ -189,21 +189,9 @@ func (p presentationOutput) serve(ctx context.Context, lease *presentation.Lease
 }
 
 func (p presentationOutput) stream(ctx context.Context, lease *presentation.Lease) error {
-	for after := 0; ; {
-		page, err := lease.Feedback(ctx, after, true)
-		if err != nil {
-			return fmt.Errorf("waiting for review feedback: %w", err)
-		}
-		for _, event := range page.Events {
-			if err := p.emit(ctx, event, func() error { return writeFeedbackEvent(p.out, event) }); err != nil {
-				return err
-			}
-		}
-		if page.Finished {
-			return nil
-		}
-		after = page.Cursor
-	}
+	return lease.StreamFeedback(ctx, func(event presentation.Event) error {
+		return p.emit(ctx, event, func() error { return writeFeedbackEvent(p.out, event) })
+	})
 }
 
 // Serialize and flush every record before requesting more. A stalled stdout

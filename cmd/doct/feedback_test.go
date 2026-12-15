@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -14,6 +16,80 @@ import (
 	"github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
 )
+
+func TestPresentationStreamRechecksBlockedReplay(t *testing.T) {
+	for _, change := range []string{"withdraw", "lose source"} {
+		t.Run(change, func(t *testing.T) {
+			presentationHome(t)
+			l, err := presentation.Create("", strings.NewReader("worker"), "Title", "Presenter", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			for _, req := range []review.Submission{
+				{SubmissionID: "first-submission", Note: "first"},
+				{SubmissionID: "second-submission", Note: "second", Comments: []review.DraftComment{{Quote: "worker", Body: "private"}}},
+				{SubmissionID: "finish-submission", Finish: true},
+			} {
+				err := l.Store.UpdateChecked(nil, func(doc document.Snapshot, f *review.File) (bool, error) {
+					req.ReviewID, req.DocumentID, req.Revision = l.ReviewID, l.DocumentID, doc.Revision()
+					req.Instance, req.Author = "live", "Jo"
+					_, write, err := f.Submit(doc, req, func(int) (string, int) { return "preamble", 0 })
+					return write, err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Hold the first record mid-write, after projection but before
+			// the stream can start disclosing the next record.
+			r, w := io.Pipe()
+			defer r.Close()
+			go func() {
+				out := presentationOutput{out: w, asJSON: true, wait: true}
+				w.CloseWithError(out.stream(t.Context(), l))
+			}()
+			var first [1]byte
+			if _, err := io.ReadFull(r, first[:]); err != nil {
+				t.Fatal(err)
+			}
+			if change == "withdraw" {
+				err = l.Store.UpdateChecked(nil, func(_ document.Snapshot, f *review.File) (bool, error) {
+					c := f.Controls(&f.Threads[0], review.Access{})[1]
+					_, err := f.Manage("delete", c.ID, c.Guard, "", "", review.Access{})
+					return true, err
+				})
+			} else {
+				err = os.Remove(l.Path)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec := json.NewDecoder(io.MultiReader(bytes.NewReader(first[:]), r))
+			var event presentation.Event
+			if err := dec.Decode(&event); err != nil || event.Cursor != 1 {
+				t.Fatalf("first event: %+v, %v", event, err)
+			}
+			err = dec.Decode(&event)
+			if change == "lose source" {
+				if err == nil || errors.Is(err, io.EOF) {
+					t.Fatalf("lost binding: %+v, %v", event, err)
+				}
+				return
+			}
+			if err != nil || event.Cursor != 2 || event.Note != "second" || len(event.Comments) != 0 {
+				t.Fatalf("withdrawn opener: %+v, %v", event, err)
+			}
+			if err := dec.Decode(&event); err != nil || event.Cursor != 3 || event.Event != "review.finished" {
+				t.Fatalf("finish: %+v, %v", event, err)
+			}
+			if err := dec.Decode(&event); err != io.EOF {
+				t.Fatalf("after finish: %+v, %v", event, err)
+			}
+		})
+	}
+}
 
 func TestFeedbackCommand(t *testing.T) {
 	presentationHome(t)

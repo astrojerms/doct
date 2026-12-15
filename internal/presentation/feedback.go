@@ -3,6 +3,7 @@ package presentation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 	"unicode/utf8"
@@ -53,15 +54,45 @@ var ErrCursor = errors.New("feedback cursor outside this review's history")
 // Feedback returns all deliveries after the given cursor. A waiter wakes on
 // submission or finish, not on ordinary discussion activity or a source edit.
 func (l *Lease) Feedback(ctx context.Context, after int, wait bool) (Page, error) {
+	page, _, err := l.feedback(ctx, after, wait)
+	return page, err
+}
+
+// StreamFeedback replays from the beginning, then waits through finish.
+// Never hold a store lock across emit or advance past an unflushed event.
+func (l *Lease) StreamFeedback(ctx context.Context, emit func(Event) error) error {
+	for after := 0; ; {
+		page, snapshot, err := l.feedback(ctx, after, true)
+		if err != nil {
+			return fmt.Errorf("waiting for review feedback: %w", err)
+		}
+		for i, event := range page.Events {
+			// The first record was just checked by ObserveFeedback. After
+			// each write, discard stale projections, including cached finish.
+			if i > 0 && !snapshot.Current() {
+				break
+			}
+			if err := emit(event); err != nil {
+				return err
+			}
+			after = event.Cursor
+		}
+		if page.Finished && after == page.Cursor {
+			return nil
+		}
+	}
+}
+
+func (l *Lease) feedback(ctx context.Context, after int, wait bool) (Page, *review.FeedbackSnapshot, error) {
 	if after < 0 {
-		return Page{}, ErrCursor
+		return Page{}, nil, ErrCursor
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return Page{}, err
+			return Page{}, nil, err
 		}
 		var page Page
-		unchanged, err := l.Store.ObserveFeedback(func(doc document.Snapshot, file *review.File) error {
+		snapshot, err := l.Store.ObserveFeedback(func(doc document.Snapshot, file *review.File) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -79,24 +110,24 @@ func (l *Lease) Feedback(ctx context.Context, after int, wait bool) (Page, error
 			return nil
 		})
 		if ctx.Err() != nil {
-			return Page{}, ctx.Err()
+			return Page{}, nil, ctx.Err()
 		}
 		if err != nil {
 			if !wait || !errors.Is(err, review.ErrBusy) {
-				return Page{}, err
+				return Page{}, nil, err
 			}
 		} else if !wait || page.Finished || len(page.Events) != 0 {
-			return page, nil
+			return page, snapshot, nil
 		}
-		if err := awaitChange(ctx, unchanged); err != nil {
-			return Page{}, err
+		if err := awaitChange(ctx, snapshot); err != nil {
+			return Page{}, nil, err
 		}
 	}
 }
 
 const feedbackInterval = 250 * time.Millisecond
 
-func awaitChange(ctx context.Context, unchanged func() (bool, error)) error {
+func awaitChange(ctx context.Context, snapshot *review.FeedbackSnapshot) error {
 	timer := time.NewTimer(feedbackInterval)
 	defer timer.Stop()
 	for {
@@ -105,10 +136,10 @@ func awaitChange(ctx context.Context, unchanged func() (bool, error)) error {
 			return ctx.Err()
 		case <-timer.C:
 		}
-		if unchanged == nil { // Both optimistic reads raced a save; no verified snapshot.
+		if snapshot == nil { // Both optimistic reads raced a save; no verified snapshot.
 			return nil
 		}
-		same, err := unchanged()
+		same, err := snapshot.Unchanged()
 		if err != nil || !same {
 			return err
 		}

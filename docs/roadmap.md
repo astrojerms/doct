@@ -38,17 +38,17 @@ doct present design.md --title "Worker storage" --author Ada --wait --json
 4. **[Keep the design](conversational-reviews.md#retention-and-compatibility).** List, resume or archive local presentations. Promote a temporary answer with its discussion to a new directory, or deliberately clean up archived temporary work.
 5. **[Enable the optional skill](conversational-reviews.md#install-the-skill)** for long designs, research and plans. Keep short answers in chat. [Resume manually](conversational-reviews.md#continue-the-task) if the host can't wait or schedule another turn. No need to transcribe comments.
 
-## Later candidates, not commitments
+## Available in this checkout: [v0.11.0 — Terminal reading and review](https://github.com/astrojerms/doct/milestone/11)
 
-Development is stopped. These milestones require an explicit start and agreed [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementation.
+[Open a long design in the terminal](../README.md#terminal-review). Read at a comfortable width, scan heading levels, compare table values and follow indented code. Choose automatic, comfortable or compact spacing and system, light or dark appearance. A selected passage still points to the same Markdown bytes after wrapping or resizing.
+
+Follow margin marks to quotes, read replies by author and time and inspect IDs with `m`. Switch between Review, Focus and Reader with Ctrl-L. Even when only one pane fits, Tab brings back the other without losing your draft. Ctrl-J starts another line without sending.
+
+## Upcoming milestones
+
+Work is authorized from v0.11.0 through v0.16.0. The milestones below are planned, not released. Agree on [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementing each change.
 
 Across milestones, give people and agents equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document security or permission exceptions. Test real clients against the same review, including denied operations and stale writes. Keep the optional skill current so agents can author readable documents and artifacts, interpret feedback and respond in place.
-
-### [v0.11.0 — Terminal reading and review](https://github.com/astrojerms/doct/milestone/11)
-
-Read a long answer at a comfortable width with word wrapping, generous whitespace and padding, distinct heading levels and legible tables and code. Choose automatic, comfortable or compact density and light, dark or system appearance with accessible contrast. Reflow must preserve exact source selections and anchors.
-
-Follow gutter indicators to quoted passages. See who wrote each message and when, with technical IDs available on demand. Compose multiline replies and switch among reader, review and focus views from the keyboard. In narrow terminals, collapse the sidebar without losing your place or draft.
 
 ### [v0.12.0 — Rich documents and diagrams](https://github.com/astrojerms/doct/milestone/12)
 
@@ -74,7 +74,7 @@ Review offline, synchronize on reconnect and resolve conflicts explicitly. See w
 
 Bring reviews into editors and GitHub and make doct easier to install. Prebuilt macOS binaries and Homebrew support could come earlier.
 
-### v1.0.0 — Compatibility
+## Later candidate: v1.0.0 — Compatibility
 
 Compatibility guarantees and migrations for stored reviews, stable CLI, JSON, HTTP and MCP contracts, and security and platform testing.
 

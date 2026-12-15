@@ -421,11 +421,14 @@ button and Ctrl-K (Command-K on Mac) still work.
 
 **Terminal and server:** optionally create `doct/settings.json` under
 your user configuration directory (`$XDG_CONFIG_HOME` or `~/.config` on
-Linux; `~/Library/Application Support` on macOS). Example:
+Linux; `~/Library/Application Support` on macOS). This example uses
+`density` from the v0.11.0 checkout. **Omit that line if you also run
+v0.10.0**: older versions reject unknown keys.
 
 ```json
 {
   "theme": "dark",
+  "density": "comfortable",
   "width": 60,
   "hide_resolved": true,
   "confirm": true,
@@ -433,10 +436,16 @@ Linux; `~/Library/Application Support` on macOS). Example:
 }
 ```
 
-- `theme` is `system` (default), `light` or `dark`. `width` is the
-  reading width in columns, `20`–`240` or `0` for automatic (default).
-  System keeps the terminal's palette and background; light and dark
-  set ANSI text and background colors. Change font size in your terminal.
+- `theme` is `system` (default), `light` or `dark`. System keeps the
+  terminal's foreground and background; light and dark set both. Change
+  font size in your terminal.
+- `density` is `automatic` (default), `comfortable` or `compact`.
+  Automatic gives paragraphs and sections more space in a roomy window
+  and switches to compact spacing in a small one. Pick either spacing
+  explicitly to keep it as you resize.
+- `width` limits the reading column to `20`–`240` columns or `0` for
+  automatic (default). Automatic keeps prose from stretching across a
+  wide terminal. Narrower panes wrap to fit.
 - `hide_resolved` and `confirm` default to `false`. With `hide_resolved`,
   start with open discussions; `s` changes status, `C` resets to your
   default. With `confirm`, Enter on an ordinary comment or reply prompts for `y`
@@ -501,7 +510,8 @@ archive or HTML export.
 
 ## Terminal review
 
-From the repository root with Go 1.25 or later, try a review without a server:
+Try the v0.11.0 reading views and multiline editor from this checkout
+with Go 1.25 or later. No server is needed:
 
 ```sh
 work=$(mktemp -d)
@@ -511,8 +521,11 @@ go run ./cmd/doct tui "$work/plan.md" --author Sam
 
 Move to the `o` in **one**. Press `v`, then `l` twice to select **one**,
 including the character under the cursor. Press `c`, type a question and
-press Enter. Press `r` to reply or `x` to resolve the thread. Quit with
-`q` and inspect the result with `go run ./cmd/doct threads "$work/plan.md"`.
+press Enter. If you've enabled confirmations, press `y` after Enter for
+each message. Press `r`, type a reply, press **Ctrl-J** for a new line
+and continue typing. Press Tab to check the passage or discussion, then
+Enter to send the reply. Quit with `q` and
+inspect the result with `go run ./cmd/doct threads "$work/plan.md" --json`.
 
 To join a [live review](#live-browser-review) instead, use its printed base
 URL, for example `go run ./cmd/doct tui http://127.0.0.1:7331 --author Jo`.
@@ -525,9 +538,40 @@ If the URL came from `present` or `resume`, use the [Send review keys](#send-a-r
 for new passage comments. The posting and draft recovery instructions below
 describe ordinary messages.
 
-`tui` needs a terminal for both input and output. In narrow windows the
-panes stack; if only one fits, press Tab to switch between them. For scripts
-or pipes, use [`read`](#read-a-document) and the [review commands](#review-commands).
+`tui` needs a terminal for both input and output. For scripts or pipes,
+use [`read`](#read-a-document) and the [review commands](#review-commands).
+
+### Choose a reading view
+
+**Ctrl-L** cycles through these views, even while selecting or drafting:
+
+- **Review** starts with the document and discussion side by side. Press
+  Tab to switch panes. When space is tight, only the active pane appears;
+  Tab brings the other one back. Widen the window to see both again.
+- **Focus** gives the whole reading area to the discussion.
+- **Reader** shows only the document. Tab switches between Reader and
+  Focus, regardless of window size.
+
+Press `:` and type `View` to jump directly to **View: Reader**, for
+example. Try **Density: comfortable** or **Theme: dark** the same way.
+`*` marks the current choice. These choices last for this session only;
+set [reading preferences](#reading-preferences) to save a density or theme.
+
+Rendered Markdown wraps prose between words where possible, distinguishes
+heading levels and keeps indentation and blank lines in code. Tables line
+up in columns when they fit; in a narrow pane, look for the row and column
+of each value. Press `t` for the original Markdown in the same view.
+
+Use `[` and `]` to follow discussions, even when two marks overlap. In
+the document margin, `│` marks a highlighted passage and `›` the active
+one. If someone removes the mark or doct can't place it reliably, the
+discussion still shows the quote and placement status. Each message shows
+who wrote it and when (UTC), separately from later edits. Press `m` for
+**Thread details and messages** to check full IDs and timestamps. Even
+a highlight with no messages has a thread ID.
+Use `n` and `p` to compare replies, then Esc to return.
+
+### Terminal keys
 
 On Windows, if a shortcut can't open a text field, commands pause so the
 text you type won't trigger another action. Press Esc to resume or Ctrl-C to quit.
@@ -549,7 +593,7 @@ text you type won't trigger another action. Press Esc to resume or Ctrl-C to qui
 | `v`, then movement | Select a passage in either direction |
 | `c` / `H` | Comment on the selection / highlight it without a message |
 | `[` / `]` | Visit the previous / next thread and follow its passage when attached |
-| Tab | Switch focus between document and discussion; scroll with `j` / `k` |
+| Ctrl-L / Tab | Cycle Review → Focus → Reader → Review / switch panes, including during selection or composition |
 | `r` / `x` | Reply to an open thread / resolve or reopen the current thread |
 | `i` / `I` / `S` | Inbox / notifications / review summary |
 | `=` / `-` | Assign a handle / clear the assignment |
@@ -557,21 +601,26 @@ text you type won't trigger another action. Press Esc to resume or Ctrl-C to qui
 | `c` / `a` on a request in messages | Complete / approve with evidence |
 | `+` | Suggest replacement text; for deletion leave empty, press Enter, then `y` |
 | `p` in normal mode | Review proposals on the current thread |
-| `m` / `T` | Open messages in the current thread / open trash. Use `n` and `p` to choose next and previous, `j` and `k` to scroll. |
+| `m` / `T` | Open thread details and messages / open trash. Use `n` and `p` to choose next and previous, `j` and `k` to scroll. |
 | In messages: `E` / `d` / `L` | Edit the selected message (Ctrl-U clears the text) / withdraw it / show a copyable link |
 | `U` / `D` in normal mode | Remove the current highlight / delete the entire thread |
 | `u` | Undo on the current thread, selected message or trash entry, depending on the view |
 | `P` in messages or trash | Preview [purge](#purge-retained-content) on a local path only |
 | `A` | Save a display name with Enter; submit empty to clear it. Presentation: change reviewer for this run only. Not in protected sessions. |
-| Up / Down, Home / End while typing | Scroll the discussion by line or jump to its start / end without leaving the draft |
-| Backspace / Enter / Esc | Edit / send / cancel a message; Esc also cancels a selection |
+| Ctrl-J in a message | Insert a newline **without sending** |
+| Left / Right, Ctrl-P / Ctrl-N in a message | Move by character, or to the previous / next line |
+| Backspace / Ctrl-U | Delete the previous character (join lines at the start of a line) / clear the draft |
+| Up / Down, Home / End while typing | Scroll the discussion by line or jump to its start / end without moving the insertion point |
+| Enter / Esc | Take the indicated step (send, queue, save or prompt for confirmation) / cancel or go back. Esc also cancels a selection. |
 | `e` | Open the local file in `$EDITOR` at the passage |
 
 For example, press `a`, type `sam`, press Enter, cycle `s` to open
-threads and press `z` for next unread. Filtering alone doesn't mark a thread
-read. Visiting it with `[` or `]`, entering its discussion with Tab,
-opening messages or navigating to it from search does. Search visits
-each matching discussion once, not each occurrence in its messages.
+threads and press `z` for next unread. To mark a thread read, visit it
+with `[` or `]`, enter the discussion with Tab in normal mode, open its
+messages or navigate to it from search. Filtering, resizing, changing
+density or theme, cycling views with Ctrl-L and using Tab while selecting
+or typing a draft don't count as visits. Search visits each matching
+discussion once, not each occurrence in its messages.
 Press `m` for controls on the first matching message. A source hit in
 hidden syntax switches to raw mode. If the outline becomes stale,
 press Esc and reopen it with `o`.
@@ -595,23 +644,36 @@ and check what changed before deciding.
 Read the target and scroll to the end of the warning (`G` on a small
 screen). Press `y` for deletion, mark removal or undo; only uppercase `Y`
 confirms irreversible purge. Esc cancels or goes back. If a message changes
-while you're editing, press Esc to keep your changes in memory. Press `R`
-to read or copy the full modified draft, even after withdrawal or purge.
-Use `j`/`k` to scroll and `n`/`p` to switch drafts. This view can't send
-changes. To retry if the message is still available and editable, use
-`m`, select that same message and press `E` to recover them. If the original
-prefix changed, only your typed text returns. Compare with the current
-message before saving. **Edits to existing messages** are memory-only.
+while you're editing, press Esc to keep your work in memory. Press `R`
+to read or copy it in this session. Use `j`/`k` to scroll and `n`/`p` to
+switch drafts. This view can't send changes. After withdrawal or purge,
+you can recover your own input, not the withdrawn text that filled the
+editor. If the message is still available and editable, use `m`, select
+that same message and press `E` to retry. If the original text changed,
+only your input returns. Compare with the current message before saving.
+**Edits to existing messages** are memory-only.
 
 Selections include the exact Markdown **between** the first and last
 selected characters, including intervening markup and original line endings.
-Screen wraps add no bytes. A tab or a wide character takes one cursor step.
+A tab, wide character or letter with a combining accent takes one cursor
+step. Wraps, gutter marks and table padding add no bytes. Try selecting
+the second `one database per worker` in
+`Café one database per worker; one database per worker.` Resize, change
+density with `:` and return to the document. On unchanged Markdown the
+selection still starts at UTF-8 byte 31 (counting from zero), even if
+it now spans two rows.
 If a rendered boundary can't be mapped to source, cancel the selection
 with Esc, press `t` and select in raw mode. Use the browser or
 `doct reattach` to move a thread.
 
+### Keep writing while you read
+
 When someone replies to the thread you're answering, the discussion
-scrolls to the latest message. Tab switches panes without leaving the draft.
+scrolls to the latest message. Tab and Ctrl-L keep your draft, insertion
+point and original target. Typing still goes into the draft, not to the
+pane you're looking at. In terminals with bracketed paste, pasting multiple
+lines inserts text without running shortcuts or submitting. Only actual
+line breaks, not screen wraps, become part of the message.
 
 The terminal follows saved edits and discussion changes and reconnects
 after a live session is interrupted. If the Markdown changes or an open

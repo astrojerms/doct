@@ -1,6 +1,7 @@
 package presentation
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -216,40 +217,50 @@ func activate(l *Lease, err error) (*Lease, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := l.Activate(); err != nil {
+	if _, err := l.Activate(context.Background()); err != nil {
 		l.Close()
 		return nil, err
 	}
 	return l, nil
 }
 
-// Activate publishes readiness state after listen and before serving or
-// announcing the URL. It must precede concurrent use of the Store.
-func (l *Lease) Activate() error {
+// Activate registers or unarchives a serving lease and returns the revision
+// to announce. Call after listen and before concurrent use of the Store.
+func (l *Lease) Activate(ctx context.Context) (string, error) {
 	if l.held == nil {
-		return errors.New("not a serving lease")
+		return "", errors.New("not a serving lease")
 	}
 	// A local acceptance may have started since preparation. Serialize the
 	// final admission check and registration with both of its replacements.
-	unlock, err := l.root.Lock(".")
+	unlock, err := l.root.LockContext(ctx, ".")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer unlock()
+	var revision string
 	check := func() error {
-		if err := l.Store.Check(nil); err != nil {
+		// An editor may have replaced the source while we waited. Check
+		// the actual bytes, not just the binding, before publishing.
+		doc, _, err := l.Store.Read(nil)
+		if err != nil {
 			return err
 		}
-		return l.checkJournal()
+		if err := l.checkJournal(); err != nil {
+			return err
+		}
+		revision = doc.Revision()
+		return ctx.Err()
 	}
 	if l.meta.Info != nil && !l.unarchive {
-		return check()
+		err = check()
+	} else {
+		err = l.save(l.Record, check)
 	}
-	if err := l.save(l.Record, check); err != nil {
-		return err
+	if err != nil {
+		return "", err
 	}
 	l.unarchive = false
-	return nil
+	return revision, nil
 }
 
 // MatchPath checks a host's launch target without following aliases or

@@ -154,14 +154,8 @@ type presentationReady struct {
 func (p presentationOutput) serve(ctx context.Context, lease *presentation.Lease, addr string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	meta := session.Presentation{ReviewID: lease.ReviewID, Title: lease.Title, Author: lease.Author}
 	var stream chan error
-	err := server.ServePresentation(ctx, lease.Store, meta, addr, func(url, revision string) error {
-		// The listener is bound but has not admitted requests yet. In
-		// particular, a bind failure must not unarchive an old session.
-		if err := lease.Activate(); err != nil {
-			return err
-		}
+	err := server.ServePresentation(ctx, lease, addr, func(url, revision string) error {
 		command := "doct tui " + url
 		if strings.Contains(url, "[") { // IPv6 brackets are shell glob syntax.
 			command = "doct tui '" + url + "'"

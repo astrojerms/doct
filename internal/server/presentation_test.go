@@ -19,6 +19,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/dirlock"
+	registry "github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -317,10 +318,53 @@ func TestPresentationHTTPConcurrentReplayAndFinish(t *testing.T) {
 	}
 }
 
+func presentationLease(t *testing.T, s *site) *registry.Lease {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	meta := s.presentation.meta
+	lease, err := registry.Prepare(s.path, nil, meta.Title, meta.Author, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lease.Close() })
+	// Keep the site's validation hook on the same source and review.
+	lease.Store = s.presentation.store
+	return lease
+}
+
+func TestPresentationCancelDuringActivation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var activating bool
+	s := presentationSite(t, func() error {
+		if activating {
+			// Cancellation after lock acquisition, during the final read.
+			cancel()
+		}
+		return nil
+	})
+	lease := presentationLease(t, s)
+	activating = true
+	err := ServePresentation(ctx, lease, "", func(string, string) error {
+		return errors.New("advertised a canceled presentation")
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled startup, got %v", err)
+	}
+	if records, err := registry.List(); err != nil || len(records) != 0 {
+		t.Fatalf("registered a canceled presentation: %+v, %v", records, err)
+	}
+}
+
 func TestPresentationBlockedPorts(t *testing.T) {
-	p := presentationSite(t, nil).presentation
+	lease := presentationLease(t, presentationSite(t, nil))
 	for _, addr := range []string{"127.0.0.1:6000", "localhost:10080", "[::1]:6668", "127.0.0.1:22"} {
-		err := ServePresentation(t.Context(), p.store, p.meta, addr, func(string, string) error {
+		err := ServePresentation(t.Context(), lease, addr, func(string, string) error {
 			t.Errorf("advertised blocked destination %s", addr)
 			return errors.New("unexpected readiness")
 		})
@@ -603,9 +647,9 @@ func TestPresentationServeDrainsFinish(t *testing.T) {
 	})
 	initial := getView(t, s)
 	marker = s.path + ".doct.json"
-	p := s.presentation
+	lease := presentationLease(t, s)
 	for _, addr := range []string{"0.0.0.0:0", "example.org:80", "[::]:0"} {
-		if err := ServePresentation(ctx, p.store, p.meta, addr, func(string, string) error {
+		if err := ServePresentation(ctx, lease, addr, func(string, string) error {
 			t.Error("advertised a non-loopback presentation")
 			return nil
 		}); err == nil {
@@ -613,12 +657,12 @@ func TestPresentationServeDrainsFinish(t *testing.T) {
 		}
 	}
 	rejected := errors.New("activation failed")
-	if err := ServePresentation(ctx, p.store, p.meta, "", func(string, string) error { return rejected }); !errors.Is(err, rejected) {
+	if err := ServePresentation(ctx, lease, "", func(string, string) error { return rejected }); !errors.Is(err, rejected) {
 		t.Fatalf("startup failure: %v", err)
 	}
 	ready, done := make(chan string, 1), make(chan error, 1)
 	go func() {
-		done <- ServePresentation(ctx, p.store, p.meta, "", func(url, revision string) error {
+		done <- ServePresentation(ctx, lease, "", func(url, revision string) error {
 			if revision != initial.Revision || !strings.HasPrefix(url, "http://127.0.0.1:") {
 				return errors.New("incorrect launch snapshot")
 			}
@@ -638,12 +682,12 @@ func TestPresentationServeDrainsFinish(t *testing.T) {
 	client, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
 	v, err := session.Read(client, url)
-	if err != nil || v.Presentation == nil || v.Presentation.ReviewID != p.meta.ReviewID {
+	if err != nil || v.Presentation == nil || v.Presentation.ReviewID != lease.ReviewID {
 		t.Fatalf("cannot read ready presentation: %v", err)
 	}
 	finish := batchFor(v)
 	finish.Finish, finish.Note, finish.Comments = true, "", nil
-	got, err := session.SubmitReview(client, url, finish)
+	got, err := session.SubmitReview(client, url, finish, false)
 	if err != nil || !got.Finish || got.Cursor != 1 {
 		t.Fatalf("lost receipt on shutdown: %+v, %v", got, err)
 	}
@@ -655,7 +699,7 @@ func TestPresentationServeDrainsFinish(t *testing.T) {
 	case <-client.Done():
 		t.Fatal("shutdown blocked")
 	}
-	if _, _, err := p.store.Read(nil); err != nil {
+	if _, _, err := lease.Store.Read(nil); err != nil {
 		t.Fatalf("server closed borrowed descriptors: %v", err)
 	}
 }

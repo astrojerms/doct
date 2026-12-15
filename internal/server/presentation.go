@@ -13,6 +13,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/insight"
+	registry "github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -37,10 +38,10 @@ func checkBrowserPort(port int) error {
 	return nil
 }
 
-// ServePresentation borrows one leased store for the lifetime of a foreground
-// loopback server. Activate it after binding but before admitting any requests.
-func ServePresentation(ctx context.Context, store *review.Store, meta session.Presentation, addr string, ready func(url, revision string) error) error {
-	if !review.ValidReviewID(meta.ReviewID) {
+// ServePresentation borrows a foreground lease. Activate it only after binding
+// succeeds, and announce that exact snapshot before admitting any requests.
+func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, ready func(url, revision string) error) error {
+	if !review.ValidReviewID(lease.ReviewID) {
 		return errors.New("invalid presentation ID")
 	}
 	if addr == "" {
@@ -64,7 +65,7 @@ func ServePresentation(ctx context.Context, store *review.Store, meta session.Pr
 	if err := checkBrowserPort(port); err != nil {
 		return err
 	}
-	doc, _, err := store.Read(nil)
+	revision, err := lease.Activate(ctx)
 	if err != nil {
 		return err
 	}
@@ -72,10 +73,11 @@ func ServePresentation(ctx context.Context, store *review.Store, meta session.Pr
 		return err
 	}
 	s := newHandler("", net.JoinHostPort(host, strconv.Itoa(port)))
-	s.presentation = &presentation{store, meta}
+	meta := session.Presentation{ReviewID: lease.ReviewID, Title: lease.Title, Author: lease.Author}
+	s.presentation = &presentation{lease.Store, meta}
 	// Advertise the explicit port even for :80. Browsers still use the
 	// canonical origin without the default port for same-origin requests.
-	if err := ready("http://"+s.host, doc.Revision()); err != nil {
+	if err := ready("http://"+s.host, revision); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {

@@ -146,7 +146,7 @@ func TestPresentationInterruptedAcceptanceAdmission(t *testing.T) {
 			if pending == nil {
 				pending, err = Resume(archived.ReviewID)
 			} else {
-				err = pending.Activate()
+				_, err = pending.Activate(t.Context())
 			}
 			if pending != nil {
 				indexMust(t, pending.Close())

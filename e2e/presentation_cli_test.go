@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Keep the catalog private to one journey, including all of its CLI and MCP children.
@@ -425,6 +427,102 @@ func TestPresentationStartupFailures(t *testing.T) {
 	d.writeFixture(t, path+".doct.json", before)
 	d.writeFixture(t, path, oversize)
 	rejectPresentation(t, d, "", "present", path, "--json")
+}
+
+func TestPresentationResumeActivation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		signal os.Signal
+		save   string
+		exit   int
+	}{
+		{name: "interrupt", signal: os.Interrupt, exit: 130},
+		{name: "terminate", signal: unix.SIGTERM, exit: 130},
+		{name: "invalid replacement", save: "invalid\xff", exit: 1},
+		{name: "editor save", save: "New revision: Café."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := sessionProject(t)
+			d.edit(t, "Original revision.")
+			first := startPresentation(t, d, "", "present", path)
+			first.stop(t)
+			archived := saved(first).archive(t, d)
+			addr := strings.TrimPrefix(first.URL, "http://")
+
+			// Resume has acquired the session lease and installed its signal
+			// handler by the time it binds, but cannot yet activate.
+			lock, err := os.Open(d.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+			p := launchPresentation(t, d, "", "resume", first.ReviewID, "--addr", addr, "--wait", "--json")
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				conn, err := net.DialTimeout("tcp", addr, time.Second)
+				if err == nil {
+					conn.Close()
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("resume did not bind: %v", err)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if tc.signal != nil {
+				if err := p.cmd.Process.Signal(tc.signal); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				d.writeFixture(t, "replacement.md", tc.save)
+				if err := os.Rename(filepath.Join(d.dir, "replacement.md"), first.Path); err != nil {
+					t.Fatal(err)
+				}
+				if err := unix.Flock(int(lock.Fd()), unix.LOCK_UN); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.exit == 0 {
+				p.next(t, p)
+				v := p.snapshot(t)
+				if p.Event != "review.ready" || p.Revision != v.Revision || v.Markdown != tc.save || p.Archived {
+					t.Fatalf("ready %q at %s, snapshot %q at %s", p.Event, p.Revision, v.Markdown, v.Revision)
+				}
+				p.Instance = v.Instance
+				finish := p.submit(t, "finished-after-save", "Jo", "", true)
+				var event params
+				p.next(t, &event)
+				if event["event"] != "review.finished" || event["submission_id"] != finish.SubmissionID ||
+					event["cursor"] != float64(finish.Cursor) || event["revision"] != p.Revision ||
+					event["review_id"] != first.ReviewID || event["document_id"] != first.DocumentID {
+					t.Fatalf("finish after save disagrees with receipt %+v: %v", finish, event)
+				}
+				p.wait(t)
+				return
+			}
+			// A canceled host must exit even while the lock remains held.
+			timer := time.AfterFunc(2*time.Second, func() { p.cmd.Process.Kill() })
+			defer timer.Stop()
+			out, err := io.ReadAll(p.out)
+			exit := p.cmd.Wait()
+			if err != nil || len(out) != 0 || p.cmd.ProcessState.ExitCode() != tc.exit || p.stderr.Len() == 0 {
+				t.Fatalf("want exit %d without readiness, got %v, stdout %q (%v), stderr %q", tc.exit, exit, out, err, p.stderr.String())
+			}
+			checkSessions(t, d, archived)
+			if tc.signal != nil {
+				if err := unix.Flock(int(lock.Fd()), unix.LOCK_UN); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				d.edit(t, "Original revision.")
+			}
+			// Both the listener and the exclusive session lease are reusable.
+			startPresentation(t, d, "", "resume", first.ReviewID, "--addr", addr).stop(t)
+		})
+	}
 }
 
 func TestPresentationHTTPBoundary(t *testing.T) {

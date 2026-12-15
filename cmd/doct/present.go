@@ -1,0 +1,249 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/astrojerms/doct/internal/presentation"
+	"github.com/astrojerms/doct/internal/server"
+	"github.com/astrojerms/doct/internal/session"
+)
+
+const presentationHelp = `Present Markdown for local review (Linux and macOS):
+  doct present [FILE] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]
+  doct resume REVIEW_ID [--addr HOST:PORT] [--wait] [--json]
+  doct feedback REVIEW_ID [--after N] [--wait [--timeout D]] [--json]
+  doct sessions [--json]
+  doct archive REVIEW_ID [--json]
+  doct promote REVIEW_ID NEW_DIR [--json]
+  doct cleanup REVIEW_ID [--json]
+
+Present a .md or .markdown file in place, or use --temporary to copy only
+its source. Omit FILE or use - to read stdin to EOF into private temporary
+storage; --persistent keeps that copy. Source and review: 16 MiB each.
+Title and presenter are display labels, not the reviewer's identity.
+
+Keep present or resume running in the foreground. Open the printed URL or
+run the terminal command. Loopback only (default 127.0.0.1:0); anyone with
+port access can participate but cannot write source through the session.
+Use Send review to submit queued comments or a permanent shared note.
+Finish review closes submissions, not discussions. Stop serving with Ctrl-C.
+
+With --json, read the review.ready line before waiting for process exit.
+By default serving continues after finish. Add --wait to stream submissions
+from the beginning and exit after finish, one JSON object per line with
+--json. Separately, feedback polls once, or waits once with --wait (e.g.
+--timeout 30s). Pass the last processed cursor to --after, starting at 0.
+A timed-out wait exits 124; canceling a wait exits 130. Neither is finish.
+
+Exit and finish keep the files. List review IDs with sessions. Stop serving
+before archive, promote or cleanup. Resume reopens an archived review.
+Promote saves a temporary review and discussion in a new directory. Cleanup
+deletes only an archived temporary review; temporary reviews never expire.
+`
+
+// Presentation commands take at most one positional argument. Keep the
+// distinction between an omitted file (stdin) and an explicitly empty value.
+func presentationOptions(args []string, values map[string]*string, flags map[string]*bool) (string, error) {
+	if err := validArgs(args); err != nil {
+		return "", err
+	}
+	op := args[0]
+	var target string
+	for args = args[1:]; len(args) > 0; {
+		arg := args[0]
+		args = args[1:]
+		if flag := flags[arg]; flag != nil && !*flag {
+			*flag = true
+			continue
+		}
+		if target == "" && arg != "" && (!strings.HasPrefix(arg, "-") || arg == "-" && op == "present") {
+			target = arg
+			continue
+		}
+		name, value, inline := strings.Cut(arg, "=")
+		dst := values[name]
+		if dst == nil || *dst != "" {
+			return "", fmt.Errorf("unexpected argument for doct %s; see doct --help", op)
+		}
+		if !inline {
+			if len(args) == 0 || strings.HasPrefix(args[0], "--") {
+				return "", fmt.Errorf("%s requires a value", name)
+			}
+			value, args = args[0], args[1:]
+		}
+		if strings.TrimSpace(value) == "" {
+			return "", fmt.Errorf("%s requires a nonblank value", name)
+		}
+		*dst = value
+	}
+	return target, nil
+}
+
+func present(args []string, input io.Reader, out io.Writer) (err error) {
+	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
+		_, err := io.WriteString(out, presentationHelp)
+		return err
+	}
+	output := presentationOutput{out: out}
+	var title, author, addr string
+	var temporary, persistent bool
+	values := map[string]*string{"--addr": &addr}
+	flags := map[string]*bool{"--json": &output.asJSON, "--wait": &output.wait}
+	if args[0] == "present" {
+		values["--title"], values["--author"] = &title, &author
+		flags["--temporary"], flags["--persistent"] = &temporary, &persistent
+	}
+	target, err := presentationOptions(args, values, flags)
+	if err != nil {
+		return err
+	}
+	var lease *presentation.Lease
+	if args[0] == "resume" {
+		if target == "" {
+			return errors.New("doct resume requires a review ID")
+		}
+		lease, err = presentation.PrepareResume(target)
+	} else {
+		if temporary && persistent {
+			return errors.New("choose only one of --temporary and --persistent")
+		}
+		if session.Remote(target) {
+			return errors.New("doct present requires local Markdown or stdin")
+		}
+		if target == "" || target == "-" {
+			target, temporary = "", !persistent
+		}
+		lease, err = presentation.Prepare(target, input, title, author, temporary)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closeErr := lease.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+
+	// Don't trap interrupts while the caller is still piping input to EOF.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return output.serve(ctx, lease, addr)
+}
+
+type presentationOutput struct {
+	out          io.Writer
+	asJSON, wait bool
+}
+
+type presentationReady struct {
+	Event string `json:"event"`
+	presentation.Record
+	Revision string `json:"revision"`
+	URL      string `json:"url"`
+	TUI      string `json:"tui"`
+}
+
+func (p presentationOutput) serve(ctx context.Context, lease *presentation.Lease, addr string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	meta := session.Presentation{ReviewID: lease.ReviewID, Title: lease.Title, Author: lease.Author}
+	var stream chan error
+	err := server.ServePresentation(ctx, lease.Store, meta, addr, func(url, revision string) error {
+		// The listener is bound but has not admitted requests yet. In
+		// particular, a bind failure must not unarchive an old session.
+		if err := lease.Activate(); err != nil {
+			return err
+		}
+		command := "doct tui " + url
+		if strings.Contains(url, "[") { // IPv6 brackets are shell glob syntax.
+			command = "doct tui '" + url + "'"
+		}
+		ready := presentationReady{Event: "review.ready", Record: lease.Record, Revision: revision, URL: url, TUI: command}
+		if err := p.emit(ctx, ready, func() error { return ready.print(p.out, p.wait) }); err != nil {
+			return err
+		}
+		if p.wait {
+			stream = make(chan error, 1)
+			go func() {
+				stream <- p.stream(ctx, lease)
+				cancel() // Drain in-flight HTTP acknowledgements before returning.
+			}()
+		}
+		return nil
+	})
+	if stream != nil {
+		cancel() // A listener error must also interrupt an idle feedback read.
+		if streamErr := <-stream; err == nil {
+			err = streamErr
+		}
+	}
+	return err
+}
+
+func (p presentationOutput) stream(ctx context.Context, lease *presentation.Lease) error {
+	for after := 0; ; {
+		page, err := lease.Feedback(ctx, after, true)
+		if err != nil {
+			return fmt.Errorf("waiting for review feedback: %w", err)
+		}
+		for _, event := range page.Events {
+			if err := p.emit(ctx, event, func() error { return writeFeedbackEvent(p.out, event) }); err != nil {
+				return err
+			}
+		}
+		if page.Finished {
+			return nil
+		}
+		after = page.Cursor
+	}
+}
+
+// Serialize and flush every record before requesting more. A stalled stdout
+// reader must not prevent Ctrl-C from closing the listener and releasing the
+// lease. Only the output goroutine may outlive cancellation, never a store read.
+func (p presentationOutput) emit(ctx context.Context, record any, human func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		if p.asJSON {
+			err = json.NewEncoder(p.out).Encode(record)
+		} else {
+			err = human()
+		}
+		if f, ok := p.out.(interface{ Flush() error }); ok && err == nil {
+			err = f.Flush()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (r presentationReady) print(out io.Writer, wait bool) error {
+	storage := "persistent"
+	if r.Temporary {
+		storage = "temporary"
+	}
+	lifetime := "Serving even after finish. Press Ctrl-C to stop."
+	if wait {
+		lifetime = "Streaming feedback until finish. Press Ctrl-C to cancel."
+	}
+	_, err := fmt.Fprintf(out, "Review: %s\nTitle: %q\nPresenter: %q\nSource (%s): %q\nBrowser: %s\nTerminal: %s\n%s Files are kept.\n",
+		r.ReviewID, r.Title, r.Author, storage, r.Path, r.URL, r.TUI, lifetime)
+	return err
+}

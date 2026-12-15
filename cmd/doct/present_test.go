@@ -1,0 +1,170 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/presentation"
+)
+
+func TestPresentationRejectsArgumentsBeforeInput(t *testing.T) {
+	isolatePreferences(t)
+	for _, args := range [][]string{
+		{"present", ""}, {"present", "-", "a.md"}, {"present", "a.md", "b.md"},
+		{"present", "--temporary", "--persistent"}, {"present", "--persistent", "--persistent"},
+		{"present", "--title"}, {"present", "--title", "--wait"}, {"present", "--title=A", "--title=B"},
+		{"present", "--author= "}, {"present", "--author", "\xff"}, {"present", "--addr="},
+		{"present", "--wait=false"}, {"present", "--json", "--json"}, {"present", "--wait", "--wait"},
+		{"present", "--access", "secret"}, {"present", "https://example.org/a.md"},
+		{"resume"}, {"resume", "-"}, {"resume", "id", "--title", "other"},
+		{"resume", "id", "--author=other"}, {"resume", "id", "--temporary"},
+	} {
+		in := strings.NewReader("# Private")
+		var out bytes.Buffer
+		if err := present(args, in, &out); err == nil || out.Len() != 0 || in.Len() != int(in.Size()) {
+			t.Errorf("%q: want rejection before reading or announcing, got %v, %q, %d unread bytes", args, err, out.String(), in.Len())
+		}
+	}
+}
+
+func isolatePresentation(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("presentations require Linux or macOS")
+	}
+}
+
+func TestPresentationFailedPipeDoesNotPresentPrefix(t *testing.T) {
+	isolatePresentation(t)
+	input := io.MultiReader(strings.NewReader("# Valid prefix\r\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	var out bytes.Buffer
+	if err := present([]string{"present", "--json"}, input, &out); err == nil || out.Len() != 0 {
+		t.Fatalf("read failure announced a review: %v, %q", err, out.String())
+	}
+	if sessions, err := presentation.List(); err != nil || len(sessions) != 0 {
+		t.Fatalf("sessions after read failure: %v, %v", sessions, err)
+	}
+}
+
+func TestPresentationInputsAndFailedHandoff(t *testing.T) {
+	const source = "# A\r\n\r\nCafé: worker and worker."
+	const file = "design notes.md"
+	for _, tc := range []struct {
+		name             string
+		args             []string
+		stdin, temporary bool
+	}{
+		{"stdin", nil, true, true},
+		{"explicit-stdin", []string{"-", "--persistent"}, true, false},
+		{"file", []string{file}, false, false},
+		{"copy", []string{file, "--temporary"}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatePresentation(t)
+			input := iotest.ErrReader(io.ErrUnexpectedEOF)
+			if tc.stdin {
+				input = strings.NewReader(source)
+			} else if err := os.WriteFile(file, []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// Capture the handoff, but fail the write so --wait must stop
+			// without asking for feedback or printing another destination.
+			reader, writer := io.Pipe()
+			reader.Close()
+			defer writer.Close()
+			var out bytes.Buffer
+			args := append([]string{"present", "--json", "--wait", "--title=--Study", "--author", "Ada"}, tc.args...)
+			err := present(args, input, io.MultiWriter(&out, writer))
+			if !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("want handoff failure, got %v", err)
+			}
+			var ready presentationReady
+			if err := json.Unmarshal(out.Bytes(), &ready); err != nil {
+				t.Fatal(err)
+			}
+			if ready.Event != "review.ready" || ready.Title != "--Study" || ready.Author != "Ada" || ready.Temporary != tc.temporary || !filepath.IsAbs(ready.Path) {
+				t.Fatalf("wrong handoff: %+v", ready)
+			}
+			doc, err := document.Read(ready.Path)
+			if err != nil || string(doc.Markdown) != source || ready.Revision != doc.Revision() {
+				t.Fatalf("handoff changed the input: %v, %q, %s", err, doc.Markdown, ready.Revision)
+			}
+			if !tc.stdin {
+				original, err := filepath.Abs(file)
+				if err != nil || (ready.Path == original) == tc.temporary {
+					t.Fatalf("wrong binding: %s, original %s (%v)", ready.Path, original, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPresentationFlushAndCancelStalledOutput(t *testing.T) {
+	isolatePresentation(t)
+	lease, err := presentation.Prepare("", strings.NewReader("Text"), "Title", "Ada", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	output := presentationOutput{out: bufio.NewWriterSize(writer, 64<<10), wait: true, asJSON: true}
+	done := make(chan error, 1)
+	go func() {
+		err := output.serve(ctx, lease, "")
+		writer.CloseWithError(err)
+		done <- err
+	}()
+	// A single byte proves readiness was flushed. Don't drain the rest:
+	// the blocked writer cannot make progress until the reader closes.
+	var first [1]byte
+	_, readErr := io.ReadFull(reader, first[:])
+	cancel()
+	select {
+	case err := <-done:
+		if readErr != nil || first[0] != '{' || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected flushed JSON and cancellation; got %q, %v, %v", first, readErr, err)
+		}
+	case <-time.After(3 * time.Second):
+		reader.Close()
+		<-done
+		t.Fatal("a stalled pipe prevented shutdown")
+	}
+}
+
+func TestPresentationHumanLabelsCannotForgeDestinations(t *testing.T) {
+	ready := presentationReady{
+		Record: presentation.Record{
+			Title: "Study\nTerminal: doct tui bad", Author: "Ada\x1b[2J", Path: "/tmp/\rBrowser: bad.md",
+		},
+		URL: "http://127.0.0.1:7331", TUI: "doct tui http://127.0.0.1:7331",
+	}
+	var out bytes.Buffer
+	if err := ready.print(&out, false); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if strings.Count(text, "\nTerminal: ") != 1 || strings.Count(text, "\nBrowser: ") != 1 || !strings.Contains(text, "\nTerminal: "+ready.TUI+"\n") {
+		t.Fatalf("unsafe or missing destination: %q", text)
+	}
+	for _, label := range []string{ready.Title, ready.Author, ready.Path} {
+		if !strings.Contains(text, strconv.Quote(label)) || strings.Contains(text, label) {
+			t.Fatalf("unescaped or missing label %q in %q", label, text)
+		}
+	}
+}

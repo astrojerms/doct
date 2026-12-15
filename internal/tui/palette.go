@@ -11,7 +11,7 @@ import (
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
-type choice struct{ key, label string }
+type choice struct{ key, label, shortcut string }
 
 type findDialog struct {
 	mode, label, text, status, guard string
@@ -22,7 +22,6 @@ type findDialog struct {
 }
 
 func (m *model) findHelp(add func(string)) {
-	add(":                   command palette · type to narrow · ↑/↓ then Enter")
 	add("/                   search source and discussion · n/N next/previous match")
 	add("f / a               filter by author / assignee · Ctrl+U clear field")
 	add("s / w / C           cycle status / toggle unread / clear filters")
@@ -48,7 +47,7 @@ func (m *model) openOutline() {
 func (m *model) openCommands() {
 	d := &findDialog{mode: ":", label: "Commands"}
 	m.find.dialog = d
-	add := func(key, label string) { d.commands = append(d.commands, choice{key, label}) }
+	add := func(key, label string) { d.commands = append(d.commands, choice{key, label, key}) }
 	if m.work != nil {
 		add("W", "Workspace tree")
 		add("L", "Copy workspace link")
@@ -89,7 +88,6 @@ func (m *model) openCommands() {
 		add("C", "Clear search and filters")
 		add("]", "Next thread")
 		add("[", "Previous thread")
-		add("tab", "Switch panes")
 		if t := m.current(); t != nil {
 			d.status, d.guard = t.Status, threadGuard(t)
 			if len(t.Suggestions) != 0 {
@@ -109,9 +107,7 @@ func (m *model) openCommands() {
 					add("+", "Suggest replacement or deletion")
 				}
 			}
-			if len(t.Messages) != 0 {
-				add("m", "Messages")
-			}
+			add("m", "Thread details and messages")
 			if !m.readOnly() && t.Status == "open" {
 				if m.batch != nil {
 					add("r", "Reply immediately")
@@ -154,6 +150,23 @@ func (m *model) openCommands() {
 			add("A", "Save display author")
 		}
 	}
+	add("tab", "Switch panes")
+	add("ctrl+l", "Cycle views")
+	options := func(name, current string, values ...string) {
+		if current == "" {
+			current = values[0]
+		}
+		for _, value := range values {
+			marker := " "
+			if value == current {
+				marker = "*"
+			}
+			d.commands = append(d.commands, choice{strings.ToLower(name + ":" + value), name + ": " + value, marker})
+		}
+	}
+	options("View", m.modeName(), "Review", "Focus", "Reader")
+	options("Density", m.reader.Density, "automatic", "comfortable", "compact")
+	options("Theme", m.reader.Theme, "system", "light", "dark")
 	add("t", "Toggle raw source")
 	if !m.remote && m.work == nil {
 		add("e", "Open editor")
@@ -319,7 +332,7 @@ func (m *model) findView() string {
 				s := d.outline[i]
 				set(i-top+1, fmt.Sprintf("%s%d %s %s", prefix, i+1, strings.Repeat("#", s.Level), s.Heading))
 			} else {
-				set(i-top+1, prefix+items[i].key+"  "+items[i].label)
+				set(i-top+1, prefix+items[i].shortcut+" "+items[i].label)
 			}
 		}
 	} else {

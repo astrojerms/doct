@@ -62,6 +62,18 @@ func (m *model) drawPanel() {
 		for _, s := range p.warning {
 			add(s)
 		}
+	case p.threadOnly != "":
+		t := m.current()
+		p.title = "Thread details"
+		p.hint = "Read-only"
+		add(fmt.Sprintf("Thread %q", t.ID))
+		add(fmt.Sprintf("Document %q", m.view.DocumentID))
+		add("by " + Safe(t.Author) + " · " + t.CreatedAt.Format(time.RFC3339Nano))
+		if len(t.Messages) == 0 {
+			add("No messages")
+		} else {
+			add("New replies · Esc then m to inspect")
+		}
 	case p.link != "":
 		p.title = "Copy link"
 		add(p.link)
@@ -78,6 +90,7 @@ func (m *model) drawPanel() {
 			p.title = fmt.Sprintf("Messages %d/%d", p.index+1, len(t.Messages))
 			add(fmt.Sprintf("%s %q", m.messageKind(), msg.ID))
 			add(fmt.Sprintf("Thread %q", t.ID))
+			add(fmt.Sprintf("Document %q", m.view.DocumentID))
 			add("by " + contributor(msg.Author, msg.Agent) + " · " + msg.CreatedAt.Format(time.RFC3339Nano))
 			m.messageDetails(t, msg, add)
 			if m.canAnswer(t, msg) {
@@ -88,7 +101,7 @@ func (m *model) drawPanel() {
 				if m.work != nil {
 					actions = append(actions, "b Bookmark", "F Follow link")
 				}
-				if m.allowed("edit") && c.Manage {
+				if m.allowed("edit") && c.Manage && c.Guard != "" {
 					actions = append(actions, "E Edit", "d Delete")
 				}
 			}
@@ -200,8 +213,8 @@ func (m *model) panelFooter() (string, string) {
 		} else if p.top == m.lastPanelPage() {
 			hint = p.confirmKey() + " confirm · " + p.title
 		}
-	case p.link != "":
-		status = "j/k scroll · Esc back"
+	case p.link != "" || p.threadOnly != "":
+		status = "Esc back · j/k scroll"
 	}
 	switch {
 	case m.task != "":

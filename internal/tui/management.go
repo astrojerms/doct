@@ -15,20 +15,21 @@ import (
 // A picker follows a stable ID through refreshes. A confirmation, in contrast,
 // freezes the entire intent, including the target guard and undo action ID.
 type discussionPanel struct {
-	trash    bool
-	recovery bool
-	detached *keptText // Last look at the previous editor, only until this panel closes.
-	id       string
-	index    int
-	link     string
-	pending  session.Action
-	warning  []string
-	stale    bool
-	activity string
-	items    []activityItem
-	guard    string // Frozen whole-thread guard for the inspected proposal.
-	code     string // One console attempt per inspection; empty once consumed.
-	typed    int
+	trash      bool
+	threadOnly string // Inspect a bare highlight without selecting a message.
+	recovery   bool
+	detached   *keptText // Last look at the previous editor, only until this panel closes.
+	id         string
+	index      int
+	link       string
+	pending    session.Action
+	warning    []string
+	stale      bool
+	activity   string
+	items      []activityItem
+	guard      string // Frozen whole-thread guard for the inspected proposal.
+	code       string // One console attempt per inspection; empty once consumed.
+	typed      int
 
 	title, hint string
 	lines       []string
@@ -79,13 +80,15 @@ func (m *model) manage(key string) {
 				m.notice = "Message disappeared · [ ] choose again"
 				return
 			}
-		} else if len(t.Messages) == 0 {
-			m.notice = "No messages in this thread"
-			return
 		}
 		m.visitCurrent()
-		m.panel = &discussionPanel{}
-		m.pick(index)
+		if len(t.Messages) == 0 {
+			m.panel = &discussionPanel{threadOnly: t.ID}
+			m.drawPanel()
+		} else {
+			m.panel = &discussionPanel{}
+			m.pick(index)
+		}
 		return
 	}
 	c, _ := m.view.Control(t.ID)
@@ -157,7 +160,7 @@ func (m *model) panelKey(key string) tea.Cmd {
 		}
 		return nil
 	}
-	if p.link != "" || p.detached != nil {
+	if p.link != "" || p.detached != nil || p.threadOnly != "" {
 		return nil
 	}
 	if m.work != nil && !p.trash && !p.recovery {
@@ -320,6 +323,11 @@ func (m *model) refreshManagement(switched bool) {
 				}
 			}
 		} else if t := m.current(); t != nil {
+			if p.threadOnly == t.ID {
+				// An incoming reply is not a message the reader selected.
+				m.drawPanel()
+				return
+			}
 			if i := messageIndex(t, p.id); i >= 0 {
 				p.index = i
 				if t.Messages[i].Deleted {

@@ -12,9 +12,10 @@ import (
 )
 
 // Reader holds the optional settings from the user's doct/settings.json.
-// Zero width uses the available space. A nil address keeps the server default.
+// Zero width adapts to the display. A nil address keeps the server default.
 type Reader struct {
 	Theme        string  `json:"theme"`
+	Density      string  `json:"density"`
 	Width        int     `json:"width"`
 	HideResolved bool    `json:"hide_resolved"`
 	Confirm      bool    `json:"confirm"`
@@ -24,7 +25,7 @@ type Reader struct {
 // Load reads only the user's settings, never a file relative to the document.
 // Missing settings are normal; invalid settings must not apply in part.
 func Load() (Reader, error) {
-	settings := Reader{Theme: "system"}
+	settings := Reader{Theme: "system", Density: "automatic"}
 	path, err := preferencePath("settings.json")
 	if err != nil {
 		return settings, nil // No absolute configuration directory.
@@ -49,11 +50,13 @@ func Load() (Reader, error) {
 	}
 	if strictjson.Decode(data, &settings, nil) != nil {
 		// Do not echo untrusted keys or values from the profile.
-		return Reader{}, fmt.Errorf("invalid settings %q: expected a JSON object with optional theme, width, hide_resolved, confirm and addr", path)
+		return Reader{}, fmt.Errorf("invalid settings %q: expected a JSON object with optional theme, density, width, hide_resolved, confirm and addr", path)
 	}
 	switch {
 	case settings.Theme != "system" && settings.Theme != "light" && settings.Theme != "dark":
 		return Reader{}, fmt.Errorf("invalid settings %q: theme must be system, light or dark", path)
+	case settings.Density != "automatic" && settings.Density != "comfortable" && settings.Density != "compact":
+		return Reader{}, fmt.Errorf("invalid settings %q: density must be automatic, comfortable or compact", path)
 	case settings.Width != 0 && (settings.Width < 20 || settings.Width > 240):
 		return Reader{}, fmt.Errorf("invalid settings %q: width must be 0 or 20–240 columns", path)
 	case settings.Addr != nil && !loopback(*settings.Addr):

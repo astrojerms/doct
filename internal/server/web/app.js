@@ -953,7 +953,7 @@ let controller, updates, displayed, displayedReviewer, follow;
 const workspace = document.documentElement.hasAttribute('data-workspace') ? createWorkspace({
   shared, request, button, copy: copyLink, notify, connection: setConnection, refresh: recheck,
   account: showAccount,
-  discardDrafts: drafts.discardDetached,
+  drafts,
   expired: () => signInRequired(workspace.instance ? 'Your session ended. Sign in again to continue.' : ''),
   changed() {
     if (shared) return sessionChanged();
@@ -966,9 +966,10 @@ const workspace = document.documentElement.hasAttribute('data-workspace') ? crea
     // Comments and replies already have scoped recovery unless the review
     // is unavailable. Edits and collaboration inputs have no such checkpoint.
     const unsent = collaboration.unsent();
-    if (draft && message.value && (draft.op === 'edit' ? !untouchedEdit() : unavailable)) {
-      unsent.push(message.value);
-      if (draft.op !== 'edit') drafts.detach();
+    if (draft && message.value) {
+      if (draft.op !== 'edit') {
+        if (unavailable) drafts.detach();
+      } else if (!untouchedEdit()) unsent.push(message.value);
     }
     disconnect();
     clearReview();

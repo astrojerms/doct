@@ -11,9 +11,9 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   // A tab-only edit and a newer durable edit may have the same starting
   // checkpoint. Keep the former by object identity, never over the latter.
   const memory = new Set();
-  // Workspace can show unsent text after its document disappears. Only
-  // explicit discard there should also retire the corresponding drafts.
-  const detached = new Set();
+  // Workspace projects the body of each detached checkpoint. Neither a
+  // matching target nor identical text identifies the same piece of work.
+  const detached = new Map();
   // A protected workspace can revisit a review in this login, but must
   // never read or write durable drafts, including drafts from open mode.
   const volatile = shared && document.documentElement.hasAttribute('data-workspace');
@@ -50,7 +50,11 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   }
 
   function checkpoint(key, raw) {
-    return typeof key === 'string' ? {key, saved: raw, raw} : key;
+    if (typeof key !== 'string') return key;
+    for (const copy of detached.keys()) {
+      if (!memory.has(copy) && copy.key === key && copy.saved === raw) return copy;
+    }
+    return {key, saved: raw, raw};
   }
 
   function retire({key, saved}) {
@@ -79,11 +83,10 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     return key;
   }
 
-  function change(copy, raw) {
-    // A restored in-memory copy keeps its identity across edits. Even if
-    // the text later matches again, it is no longer the detached version.
-    // Durable versions have unique keys and are checked by retire().
-    detached.delete(copy);
+  function change(copy, raw, receiptOnly = false) {
+    // Receipt bookkeeping rewrites storage but isn't a new edit. Keep the
+    // projection until a confirmed finish, deliberate discard or user edit.
+    if (!receiptOnly) detached.delete(copy);
     copy.raw = raw;
     if (volatile) {
       if (raw === null) memory.delete(copy);
@@ -103,7 +106,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     }
   }
 
-  function save() {
+  function save(receiptOnly = false) {
     if (!active) return;
     const {record, copy} = active;
     if (!message.value) {
@@ -112,7 +115,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
       return;
     }
     record.body = message.value;
-    change(active.copy ??= {}, JSON.stringify(record));
+    change(active.copy ??= {}, JSON.stringify(record), receiptOnly);
   }
 
   function begin({op, revision, id, start, quote}, restored) {
@@ -299,6 +302,10 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   if (!shared) {
     window.addEventListener('storage', event => {
       if (event.key && !event.key.startsWith(prefix)) return;
+      for (const checkpoint of detached.keys()) {
+        if (memory.has(checkpoint)) continue;
+        if (!event.key || (event.key === checkpoint.key && event.oldValue === checkpoint.saved)) detached.delete(checkpoint);
+      }
       const copy = active?.copy;
       if (copy?.key && read(copy.key) !== copy.saved) active.changed = true;
       update();
@@ -315,11 +322,13 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
       reconcile();
     },
     detach() {
-      if (active?.copy) detached.add(active.copy);
+      if (active?.copy) detached.set(active.copy, active.record.body);
     },
+    get detachedCount() { return detached.size; },
+    detachedText: () => detached.values(),
     discardDetached() {
       let removed = true;
-      for (const copy of detached) {
+      for (const copy of detached.keys()) {
         change(copy, null);
         if (memory.has(copy)) removed = false;
       }
@@ -342,13 +351,13 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
       active.sending = true;
       active.previous = active.record.uncertain;
       active.record.uncertain = true;
-      save();
+      save(true);
     },
     rejected() {
       if (!active) return;
       active.sending = false;
       active.record.uncertain = active.previous;
-      save();
+      save(true);
       status();
     },
     uncertain() {

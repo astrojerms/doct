@@ -184,7 +184,7 @@ test('recover a lost approval once and follow a separate local handoff', async (
   expect(cli('read', file).markdown).toBe(repeated);
 
   cli('accept', file, suggestion.id, '--revision', revision);
-  await expect(row).toContainText(/accepted/i);
+  await expect(row.locator('.suggestion-heading')).toContainText('Proposal · accepted ·');
   await expect(entry).toContainText(/stale/i);
   await expect(page.locator('#document p').last()).toHaveText('Second: station!');
   expect(cli('read', file).markdown).toBe(prefix + 'station!');
@@ -302,8 +302,12 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   expect(cli('thread', file, thread.id).thread).toEqual(pending);
   expect(cli('read', file).markdown).toBe(repeated);
   await openForm(page, selected, 'Accept');
+  const decision = page.waitForResponse(res => res.url() === `${url}/api/threads` && res.request().method() === 'POST');
   await button(form, 'Confirm accept').press('Enter');
-  await expect(selected).toContainText(/accepted/i);
+  const receipt = await decision;
+  expect(receipt.request().postDataJSON()).toMatchObject({ op: 'accept', id: deletion.id });
+  expect(receipt.ok()).toBe(true);
+  await expect(selected.locator('.suggestion-heading')).toContainText('Proposal · accepted ·');
   await expect(row).toContainText(/stale/i);
   await expect(button(row, 'Accept')).toHaveCount(0);
   const accepted = { ...deletion, status: 'accepted' };

@@ -526,8 +526,17 @@ test('scope protected catalogs and links, decide an agent proposal and forget pr
   await row(page, design).click();
   await active(page, design);
   await button(suggestion, 'Accept').click();
+  const decision = page.waitForResponse(res => res.url() === `${url}/d/${design.id}/api/threads` && res.request().method() === 'POST');
   await button(form, 'Confirm accept').click();
-  await expect(suggestion).toContainText(/accepted/i);
+  const receipt = await decision;
+  expect(receipt.request().postDataJSON()).toMatchObject({ op: 'accept', document_id: design.id, id: proposal.id });
+  expect(receipt.ok()).toBe(true);
+  expect(await receipt.json()).toMatchObject({
+    document_id: design.id, thread: { id: thread.id, suggestions: [{ id: proposal.id, status: 'accepted' }] },
+  });
+  // Between source and review publication a pending proposal can say
+  // “cannot be accepted”. Only the heading reports the actual decision.
+  await expect(suggestion.locator('.suggestion-heading')).toContainText('Proposal · accepted ·');
   expect(readFileSync(plan.file, 'utf8')).toBe(source);
   expect(readFileSync(design.file, 'utf8')).toBe(source.replace('Capacity', replacement));
   expect(read(design).suggestions[0]).toMatchObject({ agent: true, author: agent.name, status: 'accepted' });
@@ -759,34 +768,42 @@ test('keep unsent approval evidence for copying after browser Back', async ({ pa
 });
 
 for (const mode of ['open', 'protected', 'full storage']) {
-  test(`discard only the detached reply after temporary document loss (${mode})`, async ({ page, workspace }) => {
-    const { plan, thread, start, read } = workspace;
-    const reviewer = { ...user('Sam', 'commenter'), documents: [plan.id] };
-    await page.goto(await start(mode === 'protected' ? [reviewer] : undefined));
-    if (mode === 'protected') await signIn(page, reviewer);
-    else await page.locator('#author').fill(reviewer.name);
+  const recovery = test.extend({
+    replies: async ({ page, workspace }, use) => {
+      const { plan, thread, start } = workspace;
+      const reviewer = { ...user('Sam', 'commenter'), documents: [plan.id] };
+      await page.goto(await start(mode === 'protected' ? [reviewer] : undefined));
+      if (mode === 'protected') await signIn(page, reviewer);
+      else await page.locator('#author').fill(reviewer.name);
 
-    const field = page.locator('#message');
-    const drafts = page.locator('#drafts');
-    const copy = page.getByRole('textbox', { name: 'Draft text', exact: true });
-    async function openPlan() {
-      await row(page, plan).click(live);
-      await active(page, plan);
-    }
-    async function detach(body, count) {
-      await button(card(page, thread.id), 'Reply').click();
-      await field.fill(body);
-      if (mode === 'full storage') await expect(page.locator('#draft-note')).toContainText('Browser storage unavailable');
-      renameSync(plan.file, `${plan.file}.away`);
-      await expect(copy).toHaveCount(count, live);
-      await expect(copy.last()).toHaveValue(body);
-    }
+      const field = page.locator('#message');
+      const drafts = page.locator('#drafts');
+      const copy = page.getByRole('textbox', { name: 'Draft text', exact: true });
+      async function openPlan() {
+        await row(page, plan).click(live);
+        await active(page, plan);
+      }
+      async function detach(body, count) {
+        await button(card(page, thread.id), 'Reply').click();
+        await field.fill(body);
+        if (mode === 'full storage') await expect(page.locator('#draft-note')).toContainText('Browser storage unavailable');
+        renameSync(plan.file, `${plan.file}.away`);
+        await expect(copy).toHaveCount(count, live);
+        await expect(copy.last()).toHaveValue(body);
+        renameSync(`${plan.file}.away`, plan.file);
+      }
 
-    await openPlan();
-    if (mode === 'full storage') await fillStorage(page);
+      await openPlan();
+      if (mode === 'full storage') await fillStorage(page);
+      await use({ reviewer, field, drafts, copy, openPlan, detach });
+    },
+  });
+
+  recovery(`discard only the detached reply after temporary document loss (${mode})`, async ({ page, workspace, replies }) => {
+    const { plan, thread, read } = workspace;
+    const { reviewer, field, drafts, copy, openPlan, detach } = replies;
     const keep = 'First idea. '.repeat(100);
     await detach(keep, 1);
-    renameSync(`${plan.file}.away`, plan.file);
     await openPlan();
     await button(drafts, 'Restore draft').click();
     await expect(field).toHaveValue(keep);
@@ -795,10 +812,9 @@ for (const mode of ['open', 'protected', 'full storage']) {
     await field.fill(keep);
     await page.locator('#workspace-open').click();
     await openPlan();
-    await detach('Withdraw this idea. '.repeat(100), 2);
+    await detach('Withdraw this idea. '.repeat(100), 1);
     await button(page, 'Discard unsent text').click();
     await expect(copy).toHaveCount(0);
-    renameSync(`${plan.file}.away`, plan.file);
     if (mode === 'open') {
       await page.reload();
       await page.locator('#author').fill(reviewer.name);
@@ -811,6 +827,75 @@ for (const mode of ['open', 'protected', 'full storage']) {
     expect(read(plan).messages).toEqual(thread.messages);
     if (mode === 'protected') expect(await stored(page)).not.toMatch(/First idea|Withdraw this idea/);
   });
+
+  if (mode === 'open') {
+    recovery('another tab retiring one detached copy leaves identical independent work', async ({ page, context, workspace, replies }) => {
+      const { plan } = workspace;
+      const { reviewer, copy, openPlan, detach } = replies;
+      const body = 'Same wording, independent drafts';
+      await detach(body, 1);
+      await openPlan();
+      await detach(body, 2);
+      const other = await context.newPage();
+      await other.goto(page.url());
+      await other.locator('#author').fill(reviewer.name);
+      await row(other, plan).click();
+      await active(other, plan);
+      const discard = button(other.locator('#drafts'), 'Discard draft');
+      await expect(discard).toHaveCount(2);
+      await discard.first().click();
+      await expect(discard).toHaveCount(1);
+      await other.close();
+      await page.bringToFront();
+      await expect(copy).toHaveCount(1, live);
+      await expect(copy).toHaveValue(body);
+      await button(page, 'Discard unsent text').click();
+      await openPlan();
+      await expect(page.locator('#drafts')).toBeHidden();
+    });
+  }
+
+  for (const action of ['Discard draft', 'Cancel', 'Post reply']) {
+    recovery(`${action} retires only its detached copy (${mode})`, async ({ page, workspace, replies }) => {
+      const { plan, thread, read } = workspace;
+      const { field, drafts, copy, openPlan, detach } = replies;
+      const keep = 'Separate concern. '.repeat(60);
+      const body = 'Affected reply. '.repeat(60);
+      await detach(keep, 1);
+      await openPlan();
+      await detach(body, 2);
+      await openPlan();
+      const item = drafts.locator('div').filter({ hasText: 'Affected reply' });
+      if (action === 'Discard draft') {
+        await button(item, action).click();
+      } else {
+        await button(item, 'Restore draft').click();
+        await expect(field).toHaveValue(body);
+        if (action === 'Post reply') {
+          // A lost receipt must keep both recovery surfaces until a verified save.
+          await page.route('**/api/threads', route => route.abort(), { times: 1 });
+          await button(page, action).click();
+          await expect(page.locator('#draft-note')).toContainText('may have succeeded');
+          await page.locator('#workspace-open').click();
+          await expect(copy).toHaveCount(2);
+          await expect(copy.last()).toHaveValue(body);
+          await openPlan();
+          await button(item, 'Restore draft').click();
+        }
+        await button(page, action).click();
+        await expect(field).toBeHidden();
+      }
+      await expect(drafts).toContainText('Separate concern');
+      await expect(item).toHaveCount(0);
+      await page.locator('#workspace-open').click();
+      await expect(copy).toHaveCount(1);
+      await expect(copy).toHaveValue(keep);
+      const expected = thread.messages.map(m => m.body);
+      if (action === 'Post reply') expected.push(body);
+      expect(read(plan).messages.map(m => m.body)).toEqual(expected);
+      if (mode === 'protected') expect(await stored(page)).not.toMatch(/Separate concern|Affected reply/);
+    });
+  }
 }
 
 test('detach a protected edit for copying only until access is revoked', async ({ page, session, workspace }) => {
@@ -910,7 +995,14 @@ test('a fresh login for the same reviewer cannot inherit a protected draft or pr
   await row(page, plan).click();
   await active(page, plan);
   await expect(page.locator('#drafts')).toBeHidden();
-  await panel(page, 'bookmarks');
+  const detached = 'Private detached reply';
+  await button(card(page, thread.id), 'Reply').click();
+  await page.locator('#message').fill(detached);
+  renameSync(plan.file, `${plan.file}.away`);
+  const copy = page.getByRole('textbox', { name: 'Draft text', exact: true });
+  await expect(copy).toHaveValue(detached, live);
+  renameSync(`${plan.file}.away`, plan.file);
+  await page.locator('#workspace-bookmarks').click();
   await row(page, design).click();
   await active(page, design);
   await expect(page.locator('#drafts')).toContainText(body);
@@ -919,8 +1011,12 @@ test('a fresh login for the same reviewer cannot inherit a protected draft or pr
   await signIn(other, reviewer);
   await expectReviewCleared(page);
   await expect(page.locator('#drafts')).toBeEmpty();
+  await expect(page.locator('#workspace-drafts')).toBeEmpty();
+  expect(await stored(page)).not.toContain(detached);
   await page.reload();
   await expect(page.locator('#account')).toContainText(reviewer.name);
+  await expect(row(page, plan)).toBeVisible();
+  await expect(copy).toHaveCount(0);
   for (const tab of ['bookmarks', 'recent']) {
     await page.locator(`#workspace-${tab}`).click();
     await expect(page.locator('#workspace-note')).toHaveText('No results');

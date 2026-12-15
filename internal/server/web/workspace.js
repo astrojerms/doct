@@ -77,7 +77,7 @@ function describe(target) {
   return `Thread ${display(target.thread)}` + (target.id ? ` · Message ${display(target.id)}` : '');
 }
 
-export function createWorkspace({shared, request, button, copy, notify, connection, account, expired, changed, leave, open, refresh, discardDrafts}) {
+export function createWorkspace({shared, request, button, copy, notify, connection, account, expired, changed, leave, open, refresh, drafts}) {
   const panel = $('#workspace');
   const title = $('#workspace-title');
   const home = $('#workspace-open');
@@ -91,8 +91,9 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
   const previous = $('#workspace-prev');
   const next = $('#workspace-next');
   const tabs = $('#workspace-panels');
-  // Keep only detached user input, never a target, guard or action.
+  // Only edits and collaboration inputs have no checkpoint of their own.
   const unsent = new Set();
+  let shownDrafts = 0;
   let running = false, actor, instance, current, controller, poll, last, personal;
   let mode = 'list', offset = 0, search = {}, warning = '';
   history.scrollRestoration = 'manual';
@@ -140,9 +141,12 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
   // Do not put detached work in the DOM until the navigator has confirmed
   // the same login. No control here can restore a target or submit a write.
   function showUnsent() {
-    if (unsent.size && !recovery.childElementCount) {
+    // A different tab can retire a durable checkpoint between polls.
+    if (shownDrafts !== drafts.detachedCount) hideUnsent();
+    shownDrafts = drafts.detachedCount;
+    if ((unsent.size || shownDrafts) && !recovery.childElementCount) {
       recovery.append(label('p', 'Copy your unsent text before leaving this session. Check for saved changes before posting again.'));
-      for (const text of unsent) {
+      function addText(text) {
         const field = document.createElement('textarea');
         field.readOnly = true;
         field.autocomplete = 'off';
@@ -150,8 +154,10 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
         field.value = text;
         recovery.append(field);
       }
+      for (const text of unsent) addText(text);
+      for (const text of drafts.detachedText()) addText(text);
       button(recovery, 'Discard unsent text', () => {
-        if (!discardDrafts()) notify('Browser storage unavailable. A saved draft may reappear after reloading.');
+        if (!drafts.discardDetached()) notify('Browser storage unavailable. A saved draft may reappear after reloading.');
         discard();
       });
     }
@@ -544,7 +550,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
       heading.hidden = false;
       heading.replaceChildren(label('bdi', display(view.path)), label('code', view.document_id));
       actions(heading, target);
-      if (unsent.size) notify('Return to Workspace to copy your unsent text.');
+      if (unsent.size || drafts.detachedCount) notify('Return to Workspace to copy your unsent text.');
       remember('recent', fragment(target));
     },
     select(target) {

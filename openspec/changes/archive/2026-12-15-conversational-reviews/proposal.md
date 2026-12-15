@@ -24,4 +24,6 @@ When an agent writes a design, the reviewer needs the document, not a terminal t
 
 Target Linux and macOS. Add private local session records and opt-in CLI, browser, terminal and stdio MCP behavior. **Compatibility:** the first send or finish requires a version 4 sidecar, including for an existing file. Upgrade writers before using it. Presentation alone does not require a format upgrade. Preserve review history through ordinary writes, sharing, Git and storage moves.
 
+Presentation requires a document ID of at most 256 bytes and nonblank UTF-8 title and presenter labels of at most 4096 bytes each. Only the optional heading preview may be shortened: at a UTF-8 character boundary, to at most 512 bytes including the appended ellipsis. The reviewed quote, section ID and byte positions stay exact.
+
 No new dependency, hosted service, background agent, model integration or source-write permission. Ordinary serving, local file review, workspaces and protected sharing retain their existing behavior. The host decides when to resume a task; doct reports feedback, not executable instructions.

@@ -179,7 +179,14 @@ Each delivery event SHALL identify `event` (`review.submitted` or `review.finish
 #### Scenario: Inspect a submitted comment
 
 - **WHEN** a host receives a submission with visible opening messages
-- **THEN** each entry in `comments` gives `thread_id`, `message_id`, current Markdown `body`, original zero-based UTF-8 byte `start`, exclusive `end`, exact `quote`, `section_id`, `section_start`, `heading` when known and a `stale` indication
+- **THEN** each entry in `comments` gives `thread_id`, `message_id`, current Markdown `body`, original zero-based UTF-8 byte `start`, exclusive `end`, exact `quote`, `section_id`, `section_start`, an optional `heading` preview when known and a `stale` indication
+
+#### Scenario: Bound only the heading preview
+
+- **GIVEN** a reviewed heading longer than 512 UTF-8 bytes with a multibyte character at the truncation boundary
+- **WHEN** a host reads a comment with that heading preview
+- **THEN** `heading` ends with an appended `…` after a prefix of complete Unicode code points and occupies at most 512 UTF-8 bytes including the ellipsis
+- **AND** a heading of exactly 512 bytes fits without shortening; the original quote, section ID, section offset and reviewed byte range remain exact regardless of heading length
 
 #### Scenario: Distinguish repeated passages and headings
 
@@ -245,6 +252,13 @@ Each delivery event SHALL identify `event` (`review.submitted` or `review.finish
 - **WHEN** launch specifies a different file even with identical bytes, a URL, an unsafe path or a mismatched document, or a tool call supplies a path, review, document, author, role, wait option, invalid cursor or unknown field
 - **THEN** the attempted launch or call fails without disclosing feedback, switching targets or mutating anything
 - **AND** replacing the review after discovery cannot redirect reads or writes to a new document with reused revision or thread IDs
+
+#### Scenario: Guard an inspected reply against reattachment
+
+- **GIVEN** a local MCP commenter launched with `--review` inspects a submitted thread and another reviewer reattaches it to the same words elsewhere on the unchanged revision
+- **WHEN** the commenter calls `reply` with the inspected `revision` and optional whole-thread `guard`
+- **THEN** the stale guard fails under the write lock without posting or automatically refreshing it; a deliberate reply with the newly inspected revision and guard can succeed
+- **AND** only explicit `--review` mode offers and accepts `guard` on `reply`; supplying a guard without `revision` fails without posting, while omitting the guard preserves the ordinary reply preconditions
 
 #### Scenario: Preserve legacy discovery
 

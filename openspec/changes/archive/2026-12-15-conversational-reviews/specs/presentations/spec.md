@@ -4,6 +4,12 @@
 
 `doct present [FILE] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]` SHALL take one local Markdown file or read Markdown to EOF from stdin when `FILE` is absent or `-`. Preserve the exact UTF-8 bytes and derive the revision as for `doct read --json`. Limit the source and its review to 16 MiB each, including after writes.
 
+#### Scenario: Reject oversized identities and invalid labels without truncation
+
+- **WHEN** at admission the selected review's `document_id` exceeds 256 bytes or either title or presenter label is blank, invalid UTF-8 or longer than 4096 bytes
+- **THEN** presentation fails without advertising a destination, shortening a label or rewriting an existing review
+- **AND** values exactly at the byte limits are accepted when otherwise valid, including labels containing multibyte characters
+
 #### Scenario: Present a file in place
 
 - **GIVEN** `design notes.md` has no sidecar

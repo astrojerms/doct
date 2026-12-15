@@ -52,8 +52,10 @@ func Run(target, author string, out io.Writer) error {
 		return err
 	}
 	m.persist = true
+	m.display.File = file
+	m.display.size = func() (int, int, error) { return term.GetSize(file.Fd()) }
 	for {
-		p := tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen(), withTerminalInput(os.Stdin))
+		p := tea.NewProgram(m, tea.WithOutput(&m.display), tea.WithAltScreen(), withTerminalInput(os.Stdin, m))
 		m.send = p.Send
 		_, err := p.Run()
 		m.cancel() // Also stop the watcher if Bubble Tea exited on its own.
@@ -127,6 +129,9 @@ func newProgramState(parent context.Context) programState {
 
 type model struct {
 	programState
+	display             terminalDisplay
+	keyFrame            *proposalFrame
+	inspection          uint64
 	target, author      string
 	remote, fixedAuthor bool
 	view                session.View
@@ -217,7 +222,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
+	case inputKey:
+		m.keyFrame = msg.read.frame
+		return m, m.inputKey(msg)
 	case tea.KeyMsg:
+		m.keyFrame = m.display.Load()
 		return m, m.keys(msg)
 	case connectionMsg:
 		m.streaming = msg.online

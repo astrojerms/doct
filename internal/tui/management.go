@@ -27,7 +27,6 @@ type discussionPanel struct {
 	activity string
 	items    []activityItem
 	guard    string // Frozen whole-thread guard for the inspected proposal.
-	shown    int    // Contiguous prefix of proposal rows shown at this size.
 
 	title, hint string
 	lines       []string

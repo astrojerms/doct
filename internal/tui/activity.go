@@ -132,6 +132,9 @@ func (m *model) openProposal(index int) {
 }
 
 func (m *model) drawProposal(add func(string)) {
+	// Opening, switching and reflowing all start a new inspection, even
+	// when the same proposal ID or terminal dimensions return.
+	m.inspection++
 	p, t := m.panel, m.current()
 	s := &t.Suggestions[p.index]
 	a := s.Anchor
@@ -161,7 +164,8 @@ func (m *model) drawProposal(add func(string)) {
 func (m *model) activityKey(key string) tea.Cmd {
 	p := m.panel
 	if p.pending.Op != "" {
-		if key == "y" && m.height > 4 {
+		if key == "y" && m.keyFrame != nil && m.keyFrame.inspection == m.inspection &&
+			m.keyFrame.confirm && m.display.fits(m.width, m.height) && !m.display.failed.Load() {
 			return m.submit(p.pending)
 		}
 		p.top = scroll(key, p.top, m.lastPanelPage())
@@ -181,7 +185,7 @@ func (m *model) activityKey(key string) tea.Cmd {
 		if key == "p" || key == "left" {
 			delta = -1
 		}
-		p.index, p.top, p.shown = (p.index+n+delta)%n, 0, 0
+		p.index, p.top = (p.index+n+delta)%n, 0
 		m.drawPanel()
 	case "enter", "ctrl+j":
 		m.panel = nil
@@ -210,8 +214,8 @@ func (m *model) activityKey(key string) tea.Cmd {
 			m.decideProposal(key)
 		}
 	case " ", "space", "pgdown":
-		if proposal && p.top > p.shown {
-			p.top = p.shown // Resume at the first unread line after G.
+		if shown := m.keyFrame.prefix(m.inspection); proposal && p.top > shown {
+			p.top = shown // Resume at the first unread line after G.
 		} else {
 			p.top = min(m.lastPanelPage(), p.top+max(0, m.height-4))
 		}
@@ -239,7 +243,7 @@ func (m *model) decideProposal(key string) {
 		m.notice = "Proposal already decided"
 	case op == "accept" && !review.MatchesTarget(m.view.Revision, t.Location, t.Anchor.Quote, s.Anchor.Revision, s.Anchor.Start, s.Anchor.Quote):
 		m.notice = "Cannot accept stale proposal"
-	case p.shown < len(p.lines):
+	case m.keyFrame.prefix(m.inspection) < len(p.lines) || !m.display.fits(m.width, m.height) || m.display.failed.Load():
 		m.notice = "Read the entire diff first"
 	default:
 		a.ID = s.ID
@@ -279,6 +283,10 @@ func (m *model) refreshActivity(switched bool) {
 	m.drawPanel()
 }
 
+func (m *model) confirmationFits() bool {
+	return m.height > 4 && m.width >= 25 // Title, source warning and y/Esc hint.
+}
+
 func (m *model) activityFooter() (string, string) {
 	p := m.panel
 	status := "Esc close · n/p switch · j/k scroll"
@@ -291,8 +299,11 @@ func (m *model) activityFooter() (string, string) {
 		}
 		return status, hint
 	}
+	if m.display.failed.Load() {
+		return "Display failed · reopen review", "Esc cancel"
+	}
 	if p.pending.Op != "" {
-		if m.height <= 4 {
+		if !m.confirmationFits() {
 			return "Enlarge terminal", "Esc cancel"
 		}
 		warning := "Reject · source unchanged"
@@ -301,7 +312,10 @@ func (m *model) activityFooter() (string, string) {
 		}
 		return warning, "y confirm · Esc cancel"
 	}
-	if p.shown < len(p.lines) {
+	// Advertise actions on the frame completing the diff. They only become
+	// available once that frame actually reaches the terminal.
+	shown := m.display.Load().prefix(m.inspection)
+	if shown < len(p.lines) && (p.top > shown || p.top+max(0, m.height-4) < len(p.lines)) {
 		return status, "Space next page · Enter thread"
 	}
 	s := &m.current().Suggestions[p.index]

@@ -433,10 +433,8 @@ func (m *model) screen() string {
 		lines = append(lines, title+line(p.title, m.width)+reset)
 		end := min(len(p.lines), p.top+max(0, m.height-4))
 		lines = append(lines, p.lines[p.top:end]...)
-		// Commands may be batched in one read. Only credit rows actually
-		// rendered, and never fill a gap skipped with G or End.
-		if p.activity == "Proposal" && p.top <= p.shown {
-			p.shown = max(p.shown, end)
+		if p.activity == "Proposal" {
+			lines[0] = m.markProposal(lines[0], end)
 		}
 	} else if m.savedOp != "" {
 		lines = append(lines, line("Refreshing…", m.width))

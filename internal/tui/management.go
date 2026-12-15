@@ -18,7 +18,6 @@ type discussionPanel struct {
 	trash    bool
 	recovery bool
 	detached *keptText // Last look at the previous editor, only until this panel closes.
-	keptIDs  []string  // Stable order for live drafts after edits and read-only comments.
 	id       string
 	index    int
 	link     string

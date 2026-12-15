@@ -38,30 +38,20 @@ func (m *model) drawPanel() {
 			add("")
 			add(m.editPreview(edit))
 		} else {
-			i := p.index - len(m.edits)
-			var text keptText
-			if i < len(m.prior) {
-				if m.work != nil {
-					add("Text only · no target")
-				} else {
-					add("Text from a previous review")
-				}
-				text = m.prior[i].text
-			} else {
-				id := p.keptIDs[i-len(m.prior)]
-				d := m.kept[id]
-				if id != "" {
-					add(fmt.Sprintf("Reply to thread %q", id))
-				} else {
-					add(fmt.Sprintf("Comment at byte %d", d.start))
-				}
-				text = d.text
+			d := m.kept[p.index-len(m.edits)]
+			switch {
+			case !d.reselect:
+				add("Text only · no target")
+			case d.thread != "":
+				add(fmt.Sprintf("Reply to thread %q", d.thread))
+			default:
+				add(fmt.Sprintf("Comment at byte %d", d.start))
 			}
-			if text.unconfirmed {
+			if d.text.unconfirmed {
 				add("Unconfirmed · check review before retry")
 			}
 			add("")
-			add(text.body)
+			add(d.text.body)
 		}
 		p.hint = "Select text to copy · g/G top/end"
 	case p.activity == "Proposal":

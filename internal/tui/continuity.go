@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -29,15 +28,19 @@ type continuity struct {
 // Work kept with Esc or rescued from an interrupted workspace editor.
 // No live editor, action, guard or selection belongs to this collection.
 type keptDrafts struct {
-	edits []savedEdit
-	prior []keptDraft          // Read-only; never use these for reselection.
-	kept  map[string]keptDraft // Thread ID, or empty for a new passage.
+	edits  []savedEdit
+	kept   []keptDraft // R: read-only text, then reselection candidates by thread.
+	parked []keptDraft // Workspace handoffs still available through B alone.
 }
 
 type keptDraft struct {
 	text   keptText
-	start  int // Label only; a new comment needs a fresh selection.
 	record preferences.Draft
+
+	// Only the last draft kept with Esc for a target can supply a prefill.
+	reselect bool
+	thread   string // Empty for a new passage.
+	start    int    // Label only; a new comment needs a fresh selection.
 }
 
 // Hand off only what the reviewer typed. A failed checkpoint can still
@@ -70,12 +73,34 @@ func typedText(body string, prefix int) string {
 	return strings.Clone(body[prefix:])
 }
 
-func (m *model) keptIDs() []string {
-	return slices.Sorted(maps.Keys(m.kept))
+// Only a deliberate reselection or a newer prefill takes this slot. Never
+// promote older text just because the newest version was retired.
+func (m *model) takePrefill(thread string) (keptDraft, bool) {
+	for i := len(m.kept) - 1; i >= 0 && m.kept[i].reselect; i-- {
+		if m.kept[i].thread == thread {
+			d := m.kept[i]
+			m.kept = slices.Delete(m.kept, i, i+1)
+			return d, true
+		}
+	}
+	return keptDraft{}, false
+}
+
+func (m *model) addKept(d keptDraft) {
+	// Preserve the recovery panel's order and current selection even
+	// when a parked checkpoint becomes ineligible during a refresh.
+	i := len(m.kept)
+	for i > 0 && m.kept[i-1].reselect && (!d.reselect || m.kept[i-1].thread > d.thread) {
+		i--
+	}
+	m.kept = slices.Insert(m.kept, i, d)
+	if p := m.panel; p != nil && p.recovery && p.index >= len(m.edits)+i {
+		p.index++
+	}
 }
 
 func (m *model) keptCount() int {
-	return len(m.edits) + len(m.prior) + len(m.kept)
+	return len(m.edits) + len(m.kept)
 }
 
 type draftPicker struct {
@@ -89,16 +114,16 @@ func (m *model) switchProfile(sameSession bool) {
 	p := m.panel
 	reading := p != nil && p.recovery
 	if !sameSession {
-		m.prior = nil
-	} else if len(m.edits)+len(m.kept) > 0 {
+		m.kept = nil
+	} else {
+		for i := range m.kept {
+			m.kept[i] = keptDraft{text: m.kept[i].text}
+		}
 		// Preserve an open R panel's order and selected text. If a
 		// deletion-only edit has no typed text left, don't show a neighbor.
-		var ids []string
 		selected := -1
 		if reading {
-			ids, selected = p.keptIDs, p.index
-		} else {
-			ids = m.keptIDs()
+			selected = p.index
 		}
 		if len(m.edits) > 0 {
 			text := make([]keptDraft, 0, m.keptCount())
@@ -111,26 +136,22 @@ func (m *model) switchProfile(sameSession bool) {
 					p.index--
 				}
 			}
-			m.prior = append(text, m.prior...)
-		}
-		for _, id := range ids {
-			m.prior = append(m.prior, keptDraft{text: m.kept[id].text})
+			m.kept = append(text, m.kept...)
 		}
 	}
 	m.noticeHint = ""
 	if m.picker != nil {
 		m.notice = "Review changed · B drafts"
-	} else if len(m.prior) > 0 && !reading {
+	} else if len(m.kept) > 0 && !reading {
 		m.notice, m.noticeHint = "Review changed", "Draft kept · R read-only"
 	}
-	prior := m.prior
+	kept := m.kept
 	m.bindProfile()
-	m.prior = prior
+	m.kept = kept
 	if reading {
-		if len(m.prior) == 0 {
+		if len(m.kept) == 0 {
 			m.panel = nil
 		} else {
-			p.keptIDs = nil
 			m.drawPanel()
 		}
 	}
@@ -254,10 +275,30 @@ func (m *model) discard(store *preferences.Terminal, record preferences.Draft) {
 // Remove only that exact version from either recovery path.
 func (m *model) retireKept(record preferences.Draft) {
 	record = keptRecord(record)
-	if d, ok := m.kept[record.Thread]; ok && d.record == record {
-		delete(m.kept, record.Thread)
+	matches := func(d keptDraft) bool { return d.record == record }
+	m.kept = slices.DeleteFunc(m.kept, matches)
+	m.parked = slices.DeleteFunc(m.parked, matches)
+}
+
+// Defer to B only while it can restore this exact checkpoint. Eligibility
+// can change after arrival, including when a different draft is active.
+func (m *model) recoverParked() {
+	n := len(m.parked)
+	m.parked = slices.DeleteFunc(m.parked, func(d keptDraft) bool {
+		for _, saved := range m.saved {
+			if keptRecord(saved) == d.record && m.eligible(saved) {
+				return false
+			}
+		}
+		m.addKept(d)
+		return true
+	})
+	if len(m.parked) != n {
+		m.noticeHint = "Draft kept · R read-only"
+		if m.panel != nil && m.panel.recovery {
+			m.drawPanel()
+		}
 	}
-	m.prior = slices.DeleteFunc(m.prior, func(d keptDraft) bool { return d.record == record })
 }
 
 // Data on disk is evidence, never an action. Reconstruct only a comment or
@@ -305,6 +346,7 @@ func (m *model) finishRecovery() {
 	}
 	m.loadDrafts(nil)
 	m.saved = slices.DeleteFunc(m.saved, func(d preferences.Draft) bool { return !m.eligible(d) })
+	m.recoverParked()
 	if len(m.saved) == 0 {
 		m.picker, m.notice = nil, "No saved drafts"
 		return

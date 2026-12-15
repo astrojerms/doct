@@ -41,12 +41,7 @@ type workspaceState struct {
 	store          *preferences.Terminal
 	personal       preferences.Navigation
 	visits         map[string]threadVisits // Protected only, keyed by authorized review ID.
-	drafts         map[draftScope]workspaceDrafts
-}
-
-type workspaceDrafts struct {
-	keptDrafts
-	interrupted *keptDraft
+	drafts         map[draftScope]keptDrafts
 }
 
 // The client pins the login and the workspace fixes the display author.
@@ -167,18 +162,25 @@ func (w *workspaceState) open(fragment, notice string) *model {
 }
 
 func (m *model) handoff(fragment, notice string) tea.Cmd {
-	return m.leaveDocument(fragment, notice, nil)
+	return m.leaveDocument(fragment, notice, false)
 }
 
-func (m *model) leaveDocument(fragment, notice string, interrupted *keptDraft) tea.Cmd {
-	if m.keptCount() != 0 || interrupted != nil {
+func (m *model) leaveDocument(fragment, notice string, interrupted bool) tea.Cmd {
+	// Ctrl-W parks local/open comments and replies only. On document
+	// loss also rescue typed text from editors without checkpoints.
+	if d := m.draft; d != nil && m.view.Actor == nil && (interrupted || d.Op == "comment" || d.Op == "reply") {
+		if kept := m.keepDraft(d); kept.text.body != "" {
+			m.parked = append(m.parked, kept)
+		}
+	}
+	if m.keptCount() != 0 || len(m.parked) != 0 {
 		if m.work.drafts == nil {
-			m.work.drafts = make(map[draftScope]workspaceDrafts)
+			m.work.drafts = make(map[draftScope]keptDrafts)
 		}
 		for i := range m.edits {
 			m.edits[i].omitPrefill()
 		}
-		m.work.drafts[m.draftScope()] = workspaceDrafts{m.keptDrafts, interrupted}
+		m.work.drafts[m.draftScope()] = m.keptDrafts
 		m.keptDrafts = keptDrafts{}
 	}
 	m.next = m.work.open(fragment, notice)
@@ -194,15 +196,7 @@ func (m *model) unavailable(err error) tea.Cmd {
 		clear(m.work.visits[id])
 		delete(m.work.visits, id)
 	}
-	// Unlike Ctrl-W, losing a document gives no chance to keep the text.
-	// Don't extend the lifetime of a protected editor on document loss.
-	var interrupted *keptDraft
-	if d := m.draft; d != nil && m.view.Actor == nil {
-		if kept := m.keepDraft(d); kept.text.body != "" {
-			interrupted = &kept
-		}
-	}
-	return m.leaveDocument("", "Unavailable", interrupted)
+	return m.leaveDocument("", "Unavailable", true)
 }
 
 type watchedView struct {
@@ -263,20 +257,9 @@ func (m *model) arrive(v session.View) tea.Cmd {
 	// Move, don't copy: consuming or discarding a draft must retire it
 	// even if another switch immediately follows.
 	scope := m.draftScope()
-	drafts := m.work.drafts[scope]
+	m.keptDrafts = m.work.drafts[scope]
 	delete(m.work.drafts, scope)
-	m.keptDrafts = drafts.keptDrafts
-	if d := drafts.interrupted; d != nil {
-		// Leave eligible comments and replies to B. Otherwise R can show
-		// the text, but B may later restore or discard that same checkpoint.
-		for _, saved := range m.saved {
-			if keptRecord(saved) == d.record && m.eligible(saved) {
-				return nil
-			}
-		}
-		m.prior = append(m.prior, *d)
-		m.noticeHint = "Draft kept · R read-only"
-	}
+	m.recoverParked()
 	return nil
 }
 

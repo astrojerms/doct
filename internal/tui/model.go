@@ -554,6 +554,7 @@ func (m *model) install(v session.View) {
 	}
 	m.wrapDiscussion()
 	m.refreshManagement(switched)
+	m.recoverParked()
 	if d := m.draft; d != nil && d.Op == "reply" {
 		if t == nil || t.ID != d.ID || t.Status != "open" {
 			d.markStale()

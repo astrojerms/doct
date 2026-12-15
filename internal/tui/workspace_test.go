@@ -416,6 +416,202 @@ func TestWorkspaceKeptEdit(t *testing.T) {
 	}
 }
 
+// Checkpoint keys are random; choose by identity even when the texts match.
+func chooseWorkspaceDraft(t *testing.T, m *model, key, action string) {
+	t.Helper()
+	m.Update(runes("B"))
+	deliver(t, m, snapshotMsg{view: m.view})
+	for range m.saved {
+		if m.saved[m.picker.index].Key == key {
+			if action == "d" {
+				deliver(t, m, runes("d"))
+			} else {
+				m.Update(runes("r"))
+				deliver(t, m, snapshotMsg{view: m.view})
+				if m.draft == nil || m.draft.record.Key != key {
+					t.Fatal(m.View())
+				}
+			}
+			return
+		}
+		deliver(t, m, runes("n"))
+	}
+	t.Fatalf("checkpoint unavailable:\n%s", m.View())
+}
+
+func TestWorkspaceKeptDraftCollision(t *testing.T) {
+	for _, mode := range []string{"replies", "identical replies", "memory only", "comments"} {
+		t.Run(mode, func(t *testing.T) {
+			w := testWorkspace(t, "http://localhost")
+			v := discussion(t, "Opening").view
+			v.Instance = "live"
+			compose := "r"
+			first, second := "First idea", "Second thought"
+			changed := v
+			changed.Revision, changed.Markdown = "changed", "Changed passage"
+			resolved := v
+			resolved.Threads = []session.Thread{v.Threads[0]}
+			resolved.Threads[0].Status = "resolved"
+			if mode == "comments" {
+				compose, resolved = "vc", changed
+			}
+			if mode == "identical replies" {
+				second = first
+			}
+			esc := tea.KeyMsg{Type: tea.KeyEsc}
+			m := openWorkspaceView(t, w, v)
+			deliver(t, m, runes(compose+first))
+			a := m.draft.record.Key
+			leaveWorkspaceView(t, m, tea.KeyMsg{Type: tea.KeyCtrlW})
+
+			m = openWorkspaceView(t, w, v)
+			if mode == "memory only" {
+				restore := blockWorkspaceStorage(t)
+				deliver(t, m, runes(compose+second))
+				restore()
+			} else {
+				deliver(t, m, runes(compose+second))
+			}
+			b := m.draft.record.Key
+			deliver(t, m, snapshotMsg{view: resolved})
+			deliver(t, m, esc)
+			leaveWorkspaceView(t, m, runes("W"))
+
+			// Alternate which checkpoint owns reselection. Neither is
+			// restorable on the changed source; R must expose both once.
+			keys := []string{a}
+			if b != "" {
+				keys = append(keys, b, a)
+			}
+			for i, key := range keys {
+				m = openWorkspaceView(t, w, v)
+				chooseWorkspaceDraft(t, m, key, "r")
+				deliver(t, m, snapshotMsg{view: changed})
+				deliver(t, m, esc)
+				m.Update(runes("B"))
+				deliver(t, m, snapshotMsg{view: changed})
+				if !strings.Contains(m.View(), "No saved drafts") {
+					t.Fatal(m.View())
+				}
+				current, displaced := first, second
+				if i == 1 {
+					current, displaced = second, first
+				}
+				deliver(t, m, runes("R"))
+				if screen := m.View(); !strings.Contains(screen, "Kept draft 2/2") || !strings.Contains(screen, current) {
+					t.Fatalf("lost or duplicated work after restore %d:\n%s", i+1, screen)
+				}
+				deliver(t, m, runes("p"))
+				if screen := m.View(); !strings.Contains(screen, "Kept draft 1/2") || !strings.Contains(screen, displaced) {
+					t.Fatalf("missing displaced draft:\n%s", screen)
+				}
+				leaveWorkspaceView(t, m, runes("W"))
+			}
+
+			m = openWorkspaceView(t, w, v)
+			chooseWorkspaceDraft(t, m, a, "d")
+			leaveWorkspaceView(t, m, runes("W"))
+			m = openWorkspaceView(t, w, v)
+			deliver(t, m, runes(compose))
+			if m.draft == nil || m.draft.Body != "" {
+				t.Fatalf("discard exposed a hidden prefill:\n%s", m.View())
+			}
+			deliver(t, m, esc)
+			deliver(t, m, runes("R"))
+			if screen := m.View(); !strings.Contains(screen, "Kept draft 1/1") || !strings.Contains(screen, second) {
+				t.Fatalf("discard retired the wrong work:\n%s", screen)
+			}
+			if b != "" {
+				deliver(t, m, esc)
+				chooseWorkspaceDraft(t, m, b, "r")
+				deliver(t, m, esc)
+				deliver(t, m, runes("R"))
+				if !strings.Contains(m.View(), "No kept drafts") {
+					t.Fatalf("cancelled checkpoint remained readable:\n%s", m.View())
+				}
+			}
+		})
+	}
+}
+
+func TestWorkspaceKeptReplyVersions(t *testing.T) {
+	m := workspaceReply(t, "http://localhost", nil)
+	w, v, peer := m.work, m.view, m.draft.record
+	changed := v
+	changed.Revision, changed.Markdown = "new", "Changed passage"
+	esc := tea.KeyMsg{Type: tea.KeyEsc}
+	deliver(t, m, snapshotMsg{view: changed})
+	deliver(t, m, esc)
+
+	// Another terminal resaves identical text under the same key.
+	if err := m.store.SaveDraft(&peer); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, snapshotMsg{view: v})
+	chooseWorkspaceDraft(t, m, peer.Key, "r")
+	deliver(t, m, snapshotMsg{view: changed})
+	deliver(t, m, esc)
+	leaveWorkspaceView(t, m, runes("W"))
+	m = openWorkspaceView(t, w, v)
+	chooseWorkspaceDraft(t, m, peer.Key, "d")
+	deliver(t, m, runes("R"))
+	if screen := m.View(); !strings.Contains(screen, "Kept draft 1/1") || !strings.Contains(screen, "Unsent") {
+		t.Fatalf("discard lost the earlier version:\n%s", screen)
+	}
+	deliver(t, m, esc)
+	deliver(t, m, runes("r"))
+	if m.draft == nil || m.draft.Body != "" {
+		t.Fatalf("earlier version became a prefill:\n%s", m.View())
+	}
+}
+
+func TestWorkspaceParkedReplyBecomesIneligible(t *testing.T) {
+	for _, mode := range []string{"switch", "interrupted", "memory only", "discard"} {
+		t.Run(mode, func(t *testing.T) {
+			m := workspaceReply(t, "http://localhost", nil)
+			w, v, key := m.work, m.view, m.draft.record.Key
+			var leave tea.Msg = tea.KeyMsg{Type: tea.KeyCtrlW}
+			if mode == "interrupted" {
+				leave = watchedView{err: catalog.ErrUnavailable}
+			}
+			if mode == "memory only" {
+				restore := blockWorkspaceStorage(t)
+				deliver(t, m, runes(" changed"))
+				restore()
+			}
+			leaveWorkspaceView(t, m, leave)
+			m = openWorkspaceView(t, w, v)
+			if mode != "memory only" {
+				deliver(t, m, runes("R"))
+				if !strings.Contains(m.View(), "No kept drafts") {
+					t.Fatalf("eligible checkpoint duplicated in R:\n%s", m.View())
+				}
+				if mode == "discard" {
+					chooseWorkspaceDraft(t, m, key, "d")
+				}
+			}
+			leaveWorkspaceView(t, m, runes("W"))
+			m = openWorkspaceView(t, w, v)
+			v.Threads = nil
+			deliver(t, m, snapshotMsg{view: v})
+			deliver(t, m, runes("R"))
+			if mode == "discard" {
+				if !strings.Contains(m.View(), "No kept drafts") {
+					t.Fatalf("discarded reply returned:\n%s", m.View())
+				}
+				return
+			}
+			want := "Unsent"
+			if mode == "memory only" {
+				want += " changed"
+			}
+			if screen := m.View(); !strings.Contains(screen, "Kept draft 1/1") || !strings.Contains(screen, want) {
+				t.Fatalf("lost parked reply:\n%s", screen)
+			}
+		})
+	}
+}
+
 func TestWorkspaceKeptReplyCheckpoint(t *testing.T) {
 	for _, action := range []string{"discard", "cancel", "post"} {
 		t.Run(action, func(t *testing.T) {

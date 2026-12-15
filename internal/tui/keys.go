@@ -207,7 +207,7 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		if d.Collaboration() {
 			// Never restore evidence or replacement text as an ordinary reply.
 			if (d.stale || d.unconfirmed) && d.Body != "" {
-				m.prior = append(m.prior, m.keepDraft(d))
+				m.addKept(m.keepDraft(d))
 				m.notice = "Draft kept · R read-only"
 			}
 			m.draft = nil
@@ -221,22 +221,22 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 			// Only an explicit reselection within the same review can reuse
 			// the live editor text. Never put it on an adjacent reply.
 			kept := "Draft kept · R read-only"
+			saved := m.keepDraft(d)
 			if *d.ExpectedDocumentID == m.view.DocumentID {
-				if m.kept == nil {
-					m.kept = make(map[string]keptDraft)
+				// Displace only the prefill. The previous version remains
+				// readable, even if it never made it to disk.
+				if old, ok := m.takePrefill(d.ID); ok {
+					m.addKept(keptDraft{text: old.text, record: old.record})
 				}
-				saved := m.keepDraft(d)
+				saved.reselect, saved.thread = true, d.ID
 				if d.Op == "comment" {
 					saved.start = *d.Start
 					kept = "Draft kept · v then c to select again · R read-only"
 				} else if replyIndex(m.view, d.ID) >= 0 {
 					kept = "Draft kept · r on same thread · R read-only"
 				}
-				m.kept[d.ID] = saved
-			} else {
-				// The first ID arrived before Escape rather than after it.
-				m.prior = append(m.prior, m.keepDraft(d))
 			}
+			m.addKept(saved)
 			if d.unconfirmed {
 				m.noticeHint = kept
 			} else {
@@ -346,7 +346,7 @@ func (m *model) command(key string) tea.Cmd {
 		if n := m.keptCount(); n == 0 {
 			m.notice = "No kept drafts"
 		} else {
-			m.panel = &discussionPanel{recovery: true, keptIDs: m.keptIDs(), index: n - 1}
+			m.panel = &discussionPanel{recovery: true, index: n - 1}
 			m.pick(0)
 		}
 		return nil
@@ -520,8 +520,7 @@ func (m *model) beginDraft(a session.Action) {
 	document := m.view.DocumentID
 	a.ExpectedDocumentID = &document
 	m.draft = &draft{Action: a, store: m.store}
-	if old, ok := m.kept[a.ID]; ok {
-		delete(m.kept, a.ID)
+	if old, ok := m.takePrefill(a.ID); ok {
 		m.draft.Body, m.draft.record = old.text.body, old.record
 		m.checkpoint(m.draft, false)
 	}

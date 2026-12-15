@@ -85,7 +85,11 @@ func (m *model) atByte(offset int) (point, bool) {
 func (m *model) reflow() {
 	old := m.rows
 	cursor := cell(old, m.cursor)
-	m.rows = Layout(m.view.Markdown, m.docWidth, m.raw)
+	width := m.docWidth
+	if m.reader.Width > 0 {
+		width = min(width, m.reader.Width)
+	}
+	m.rows = Layout(m.view.Markdown, width, m.raw)
 	m.project()
 	p, ok := m.atByte(max(0, cursor.Start))
 	if !ok || len(old) > 0 && cursor.Start < 0 {
@@ -179,19 +183,27 @@ func (m *model) move(key string) {
 }
 
 func (m *model) current() *session.Thread {
-	if len(m.view.Threads) == 0 {
+	if m.active < 0 || m.active >= len(m.view.Threads) {
 		return nil
 	}
 	return &m.view.Threads[m.active]
 }
 
 func (m *model) cycle(delta int) {
-	n := len(m.view.Threads)
-	if n == 0 {
-		m.notice = "No threads"
-		return
+	if delta != 0 {
+		idx := m.find.indices
+		if len(idx) == 0 {
+			m.notice = "No matches"
+			if len(m.view.Threads) == 0 {
+				m.notice = "No threads"
+			}
+			return
+		}
+		m.selectThread(idx[m.nextIndex(delta, 0)], false)
+		if m.single {
+			m.threads = true
+		}
 	}
-	m.active = (m.active + delta + n) % n
 	m.threadTop = 0
 	m.wrapDiscussion()
 	if m.current().Unhighlighted {
@@ -250,8 +262,14 @@ func (m *model) project() {
 	h := &m.highlights
 	h.targets = slices.Grow(h.targets[:0], len(m.view.Threads))
 	spans := h.merged[:0]
+	visible := m.find.indices
 	for i := range m.view.Threads {
 		h.targets = append(h.targets, point{row: -1})
+		if len(visible) != 0 && visible[0] == i {
+			visible = visible[1:]
+		} else if i != m.active {
+			continue
+		}
 		l := m.view.Threads[i].Location
 		if l.State != "attached" {
 			continue

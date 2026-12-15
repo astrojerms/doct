@@ -16,6 +16,8 @@ import (
 type discussionPanel struct {
 	trash    bool
 	recovery bool
+	detached *keptText // Last look at the previous editor, only until this panel closes.
+	keptIDs  []string  // Stable order for live drafts after edits and read-only comments.
 	id       string
 	index    int
 	link     string
@@ -92,7 +94,7 @@ func (m *model) manage(key string) {
 func (m *model) pick(delta int) {
 	p := m.panel
 	if p.recovery {
-		n := len(m.edits)
+		n := m.keptCount()
 		p.index = (p.index + n + delta) % n
 	} else if p.trash {
 		n := len(m.view.Trash)
@@ -110,7 +112,9 @@ func (m *model) pick(delta int) {
 func (m *model) panelKey(key string) tea.Cmd {
 	p := m.panel
 	if key == "esc" {
-		if p.link != "" {
+		if p.detached != nil {
+			m.panel, m.notice = nil, "Dismissed previous draft"
+		} else if p.link != "" {
 			p.link, p.top = "", 0
 			m.drawPanel()
 		} else {
@@ -128,7 +132,7 @@ func (m *model) panelKey(key string) tea.Cmd {
 		}
 		return nil
 	}
-	if p.link != "" {
+	if p.link != "" || p.detached != nil {
 		return nil
 	}
 	switch key {
@@ -221,7 +225,7 @@ func (m *model) refreshManagement(switched bool) {
 		}
 	}
 	p := m.panel
-	if p == nil || p.recovery {
+	if p == nil || p.recovery || p.detached != nil {
 		return
 	}
 	if a := p.pending; a.Op != "" {
@@ -277,7 +281,7 @@ func (d *draft) markStale() {
 		// Subsequent typing must not turn a withdrawn prefill into a draft.
 		d.Body, d.prefix = "", 0
 	}
-	d.stale = true
+	d.stale, d.confirming = true, false
 }
 
 func (m *model) keepEdit(d *draft) {
@@ -329,6 +333,18 @@ func (m *model) saveAuthor(name string) {
 	if m.fixedAuthor {
 		m.notice += " · --author or DOCT_AUTHOR still overrides the default"
 	} else {
+		old := m.author
 		m.useDefault(name)
+		if old != m.author {
+			id := ""
+			if t := m.current(); t != nil {
+				id = t.ID
+			}
+			m.bindProfile()
+			m.find, m.edits, m.prior = findState{}, nil, nil
+			m.refreshFind(id, false, false)
+			m.project()
+			m.wrapDiscussion()
+		}
 	}
 }

@@ -1,0 +1,419 @@
+const $ = selector => document.querySelector(selector);
+const article = $('#document');
+const finder = $('#finder');
+const query = $('#query');
+const author = $('#filter-author');
+const assignee = $('#filter-assignee');
+const status = $('#filter-status');
+const unread = $('#filter-unread');
+const results = $('#results');
+const more = $('#more-results');
+const context = $('#source-match');
+const pageSize = 50;
+
+// Count bytes once, in source order, even for many matches in a long run.
+// Unicode simple folding can match a different number of bytes than the query.
+function sourceMatches(text, pattern) {
+  const spans = [];
+  let units = 0, bytes = 0;
+  function advance(to) {
+    while (units < to) {
+      const point = text.codePointAt(units++);
+      if (point > 0xffff) units++;
+      bytes += point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4;
+    }
+    return bytes;
+  }
+  for (const match of text.matchAll(new RegExp(pattern, 'giu'))) {
+    const from = match.index, to = from + match[0].length;
+    spans.push({from, to, start: advance(from), end: advance(to)});
+  }
+  return spans;
+}
+
+function snippet(text, index) {
+  const start = Math.max(0, index - 36), end = start + 112;
+  return (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
+}
+
+// A thread guard covers all its message identities and current state. A new
+// reply cannot be masked by a simultaneous withdrawal, even on equal clocks.
+function visits(shared, notify, changed) {
+  let key, volatile, seen = new Map();
+  const unread = thread => seen.get(thread.id) !== thread.controls[0].guard;
+  function load() {
+    if (volatile) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key));
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) seen = new Map(Object.entries(saved));
+      else seen.clear();
+    } catch (error) {
+      if (!(error instanceof DOMException || error instanceof SyntaxError)) throw error;
+      volatile = true;
+      notify('Read markers are unavailable in browser storage. Visits will only be remembered here.');
+    }
+  }
+  if (!shared) window.addEventListener('storage', event => {
+    if (key && (!event.key || event.key === key)) {
+      load();
+      changed();
+    }
+  });
+  return {
+    unread,
+    update(view) {
+      if (shared) return;
+      const scope = 'doct.read:' + JSON.stringify([location.pathname, view.path, view.instance, view.document_id, $('#author').value]);
+      if (key === scope) return;
+      key = scope;
+      volatile = false;
+      seen.clear();
+      load();
+    },
+    visit(thread) {
+      if (!unread(thread)) return;
+      if (!shared) load();
+      seen.set(thread.id, thread.controls[0].guard);
+      if (!shared && !volatile) {
+        try {
+          localStorage.setItem(key, JSON.stringify(Object.fromEntries(seen)));
+        } catch (error) {
+          if (!(error instanceof DOMException)) throw error;
+          volatile = true;
+          notify('Could not save this visit. Read markers may be lost when leaving the page.');
+        }
+      }
+    },
+    clear() {
+      key = null;
+      seen.clear();
+    }
+  };
+}
+
+export function createReader({shared, room, navigate, active, cardFor, project, mark, passage, notify, onFilter}) {
+  const read = visits(shared, notify, filter);
+  const threads = new Set();
+  let view, text, pattern, revealed, reading, headings;
+  let sources = [], discussions = [];
+  let current = -1, limit = pageSize;
+  const count = () => headings ? headings.length : sources.length + discussions.length;
+
+  function clearMatch() {
+    current = -1;
+    CSS.highlights?.delete('match');
+    context.replaceChildren();
+    context.hidden = true;
+  }
+
+  function resetInputs() {
+    query.value = author.value = assignee.value = status.value = '';
+    unread.checked = false;
+  }
+
+  // Search only the current projection. Author and text can match different
+  // messages. A text result can address each matching message independently.
+  function filter() {
+    if (!view) return;
+    read.update(view);
+    const restricted = author.value || assignee.value || status.value || unread.checked;
+    const expression = query.value && query.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const next = restricted ? '' : expression;
+    if (next !== pattern) {
+      clearMatch();
+      sources = next ? sourceMatches(text, next) : [];
+      pattern = next;
+    }
+    const re = expression && new RegExp(expression, 'iu');
+    threads.clear();
+    discussions = [];
+    for (const [i, thread] of view.threads.entries()) {
+      const {id, messages, anchor, original_quote} = thread;
+      const card = cardFor(id);
+      const fresh = read.unread(thread);
+      card.querySelector('.unread').hidden = !fresh;
+      const eligible = (status.value ? status.value === thread.status : room.showResolved || thread.status === 'open') &&
+        (!assignee.value || thread.assignee === assignee.value) && (!author.value || thread.author === author.value ||
+          messages.some(m => !m.deleted && m.author === author.value));
+      let matched = false;
+      if (eligible && (!unread.checked || fresh || reading === id)) {
+        if (re) {
+          for (const [position, m] of messages.entries()) {
+            if (m.deleted) continue;
+            const index = m.body.search(re);
+            if (index < 0) continue;
+            matched = true;
+            if (!unread.checked || fresh) discussions.push({thread, i, message: m, position, index});
+          }
+        }
+        if (!matched) {
+          let index = re ? anchor.quote.search(re) : 0;
+          const original = index < 0 && original_quote !== anchor.quote;
+          if (original) index = original_quote.search(re);
+          matched = index >= 0;
+          if (matched && (!unread.checked || fresh)) discussions.push({thread, i, original, index});
+        }
+      }
+      const included = matched && (!unread.checked || fresh);
+      if (included) threads.add(thread);
+      // Neither a direct link nor a just-read result adds a filter match.
+      // Only the direct link can override filters other than unread.
+      card.hidden = !included && revealed !== id && !(reading === id && matched);
+    }
+    const {thread, id} = active();
+    const note = $('#filter-note');
+    const excluded = thread && cardFor(thread.id).hidden;
+    const lostMessage = id && re && threads.has(thread) && !discussions.some(hit => hit.message?.id === id);
+    note.hidden = !excluded && !restricted && !re && threads.size === view.threads.length;
+    note.textContent = excluded ? 'Selected thread is outside the current filters.' :
+      lostMessage ? 'Selected message is outside the current results.' :
+      thread && !threads.has(thread) ? 'Showing the selected thread outside the current results.' :
+      `${threads.size} of ${view.threads.length} threads · ${!room.showResolved && !status.value ? 'Resolved hidden' : 'Filtered'}`;
+    $('#total').textContent = $('#count').textContent = threads.size;
+    $('#prev').disabled = $('#next').disabled = !threads.size;
+    if (finder.open && !headings) list();
+    onFilter();
+  }
+
+  function filtersChanged() {
+    revealed = reading = null;
+    limit = pageSize;
+    filter();
+  }
+
+  function select({thread}, {acknowledge, viaLink} = {}) {
+    clearMatch();
+    // History can move between a message and its already revealed card.
+    // Check membership before acknowledging the visit, not DOM visibility.
+    if (viaLink) revealed = thread && !threads.has(thread) ? thread.id : null;
+    else if (revealed !== thread?.id) revealed = null;
+    reading = unread.checked ? thread?.id : null;
+    if (thread && acknowledge) read.visit(thread);
+    filter();
+  }
+
+  function jump(index) {
+    const heading = finder.open && headings?.[index];
+    finder.close();
+    clearMatch();
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus({preventScroll: true});
+      heading.scrollIntoView({block: 'center'});
+    } else if (index < sources.length) {
+      current = index;
+      const span = sources[index];
+      const range = project(span);
+      if (range) {
+        mark('match', [range]);
+        article.focus({preventScroll: true});
+        passage(range);
+      }
+      // Syntax and partially mapped hits need the real source, not a nearby
+      // occurrence of the rendered text. Keep this outside selection runs.
+      if (!range || !CSS.highlights || range.toString() !== text.slice(span.from, span.to)) {
+        const matched = document.createElement('mark');
+        matched.textContent = text.slice(span.from, span.to);
+        context.append(`Source bytes ${span.start}–${span.end}: `, text.slice(Math.max(0, span.from - 52), span.from),
+          matched, text.slice(span.to, span.to + 52));
+        context.hidden = false;
+        context.focus();
+        context.scrollIntoView({block: 'center'});
+      }
+    } else {
+      const {thread, message, original} = discussions[index - sources.length];
+      if (original) cardFor(thread.id).querySelector('details').open = true;
+      navigate(thread.id, 'card', message?.id);
+    }
+  }
+
+  function result(index) {
+    const item = document.createElement('button');
+    const title = document.createElement('strong');
+    const detail = document.createElement('span');
+    if (headings) {
+      const heading = headings[index];
+      item.dataset.heading = index + 1;
+      title.textContent = `${index + 1} · ${heading.tagName}`;
+      detail.textContent = heading.textContent || 'Untitled';
+    } else if (index < sources.length) {
+      const {start, end, from} = sources[index];
+      item.dataset.start = start;
+      item.dataset.end = end;
+      title.textContent = `Source · bytes ${start}–${end}`;
+      detail.textContent = snippet(text, from);
+    } else {
+      const {thread, i, message, position, original, index: at} = discussions[index - sources.length];
+      item.dataset.threadId = thread.id;
+      if (message) item.dataset.messageId = message.id;
+      const place = thread.unhighlighted ? `${thread.location.state} · highlight removed` : thread.location.state;
+      const label = message ? `Message ${position + 1} · ${message.author}` : thread.author;
+      title.textContent = `#${i + 1} · ${label} · ${thread.status} · ${place}` +
+        (read.unread(thread) ? ' · unread' : '');
+      detail.textContent = snippet(message?.body ?? (original ? thread.original_quote : thread.anchor.quote), at);
+    }
+    item.append(title, detail);
+    item.onclick = () => jump(index);
+    return item;
+  }
+
+  function appendPage() {
+    const end = Math.min(count(), limit);
+    for (let i = results.childElementCount; i < end; i++) results.append(result(i));
+    more.hidden = end === count();
+  }
+
+  function list() {
+    const focused = document.activeElement;
+    const old = results.contains(focused) && focused.dataset;
+    results.replaceChildren();
+    appendPage();
+    const summary = $('#find-count');
+    summary.textContent = headings ? (headings.length ? `${headings.length} headings` : 'No Markdown headings') :
+      count() ? `${sources.length} source matches · ${threads.size} threads` : 'No matches';
+    if (!old) return;
+    const same = [...results.children].find(({dataset: d}) => old.threadId ? d.threadId === old.threadId &&
+      d.messageId === old.messageId : old.start ? d.start === old.start && d.end === old.end : d.heading === old.heading);
+    if (!same) summary.textContent += ' · The selected result is no longer available.';
+    (same || (headings ? $('#close-finder') : query)).focus();
+  }
+
+  function open(outline) {
+    if (!view) return;
+    headings = outline ? (/\.html?$/i.test(view.path) ? [] : article.querySelectorAll('h1,h2,h3,h4,h5,h6')) : null;
+    $('#finder-title').textContent = outline ? 'Outline' : 'Search';
+    $('#filters').hidden = outline;
+    limit = pageSize;
+    list();
+    finder.showModal();
+    if (outline) (results.firstElementChild || $('#close-finder')).focus();
+    else {
+      query.focus();
+      query.select();
+    }
+  }
+
+  function nextMatch(delta) {
+    if (!view) return;
+    const total = sources.length + discussions.length;
+    if (!total) return notify('No matches. Try changing the search filters.');
+    const {thread, id} = active();
+    let i = current;
+    if (i < 0 && thread) {
+      const at = discussions.findIndex(item => item.thread === thread && item.message?.id === id);
+      if (at >= 0) i = sources.length + at;
+    }
+    jump(i < 0 ? (delta > 0 ? 0 : total - 1) : (i + delta + total) % total);
+  }
+
+  function step(delta, onlyUnread = false) {
+    if (!view) return;
+    const length = view.threads.length;
+    let index = view.threads.indexOf(active().thread);
+    if (index < 0 && delta < 0) index = 0;
+    for (let i = 0; i < length; i++) {
+      index = (index + delta + length) % length;
+      const thread = view.threads[index];
+      if (!threads.has(thread) || (onlyUnread && !read.unread(thread))) continue;
+      const latest = onlyUnread ? thread.messages.findLast(message => !message.deleted) : null;
+      return navigate(thread.id, 'card', latest?.id);
+    }
+    notify(onlyUnread ? 'No unread threads match the current filters.' : 'No threads match the current filters.');
+  }
+
+  const search = () => open(false);
+  const outline = () => open(true);
+  const nextUnread = () => step(1, true);
+  $('#search').onclick = event => {
+    event.currentTarget.focus();
+    search();
+  };
+  $('#outline').onclick = event => {
+    event.currentTarget.focus();
+    outline();
+  };
+  $('#next-unread').onclick = nextUnread;
+  $('#filters').oninput = filtersChanged;
+  $('#clear-filters').onclick = () => {
+    resetInputs();
+    filtersChanged();
+    query.focus();
+  };
+  // Let the dialog restore its opener first. Filtering can hide or disable
+  // that control. Handle dismissal here, not in the asynchronous close event,
+  // which can run after a deliberate jump to a result.
+  function dismiss() {
+    finder.close();
+    const opener = document.activeElement;
+    if (opener === document.body || opener.disabled || !opener.getClientRects().length) {
+      (headings ? $('#outline') : $('#search')).focus();
+    } else if (opener.closest('.card')) opener.scrollIntoView({block: 'nearest'});
+  }
+  $('#close-finder').onclick = dismiss;
+  finder.oncancel = event => {
+    event.preventDefault();
+    dismiss();
+  };
+  more.onclick = () => {
+    const next = results.childElementCount;
+    limit += pageSize;
+    appendPage();
+    results.children[next].focus();
+  };
+  finder.onclose = () => {
+    if (finder.open) return;
+    headings = null;
+    results.replaceChildren();
+  };
+  finder.onkeydown = event => {
+    if (event.isComposing) return;
+    const {target, key} = event;
+    if (key === 'Escape') {
+      event.preventDefault();
+      dismiss();
+    } else if (key === 'Enter' && target.tagName === 'INPUT' && target.type !== 'checkbox') {
+      event.preventDefault();
+      if (count()) jump(0);
+    } else if ((key === 'ArrowDown' || key === 'ArrowUp') && target.tagName !== 'SELECT') {
+      event.preventDefault();
+      const down = key === 'ArrowDown';
+      if (down && target === results.lastElementChild && !more.hidden) return more.click();
+      const next = results.contains(target) && (down ? target.nextElementSibling : target.previousElementSibling);
+      (next || (down ? results.firstElementChild : results.lastElementChild))?.focus();
+    }
+  };
+
+  return {
+    search, outline, nextUnread, nextMatch, step, filtersChanged, select,
+    update(snapshot, markdown) {
+      if (view?.revision !== snapshot.revision) {
+        // Preserve the query and discussion identity. A source position or
+        // heading number alone cannot identify a result on another revision.
+        if (finder.open && headings) {
+          dismiss();
+          notify('Document changed. Choose a heading again.');
+        } else if (current >= 0 || (finder.open && document.activeElement.dataset.start !== undefined)) {
+          if (finder.open) query.focus();
+          notify('Document changed. Choose a result again.');
+        }
+        clearMatch();
+        pattern = null;
+        text = markdown;
+      }
+      view = snapshot;
+      filter();
+    },
+    clear() {
+      finder.close();
+      results.replaceChildren();
+      resetInputs();
+      clearMatch();
+      read.clear();
+      $('#find-count').textContent = $('#filter-note').textContent = '';
+      $('#filter-note').hidden = true;
+      view = text = pattern = revealed = reading = headings = null;
+      threads.clear();
+      sources = discussions = [];
+    }
+  };
+}

@@ -1,0 +1,257 @@
+package tui
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/astrojerms/doct/internal/insight"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/clipperhouse/uax29/v2/graphemes"
+)
+
+type choice struct{ key, label string }
+
+type findDialog struct {
+	mode, label, text, status string
+	index                     int
+	stale                     bool
+	commands                  []choice
+	outline                   []insight.Section
+}
+
+func (m *model) findHelp(add func(string)) {
+	add(":                   command palette · type to narrow · ↑/↓ then Enter")
+	add("/                   search source and discussion · n/N next/previous match")
+	add("f / a               filter by author / assignee · Ctrl+U clear field")
+	add("s / w / C           cycle status / toggle unread / clear filters")
+	add("o / z               Markdown outline / next unread discussion")
+}
+
+func (m *model) openOutline() {
+	switch strings.ToLower(filepath.Ext(m.view.Path)) {
+	case ".htm", ".html":
+		m.notice = "Outline is for Markdown only"
+		return
+	}
+	sections := insight.Outline(m.view.Markdown)
+	if len(sections) == 0 {
+		m.notice = "No Markdown headings"
+		return
+	}
+	m.find.dialog = &findDialog{mode: "o", label: "Outline", outline: sections}
+}
+
+// Menu items carry only a key. Selecting one goes through the same permission,
+// selection, confirmation and task checks as typing it in the review.
+func (m *model) openCommands() {
+	d := &findDialog{mode: ":", label: "Commands"}
+	m.find.dialog = d
+	add := func(key, label string) { d.commands = append(d.commands, choice{key, label}) }
+	if m.mark != nil {
+		if !m.readOnly() {
+			add("c", "Comment on selection")
+			add("H", "Highlight selection")
+		}
+		add("esc", "Cancel selection")
+	} else {
+		add("/", "Search")
+		add("n", "Next match")
+		add("N", "Previous match")
+		add("o", "Heading outline")
+		add("z", "Next unread")
+		add("f", "Filter by author")
+		add("a", "Filter by assignee")
+		add("s", "Cycle status: "+orAny(m.findStatus()))
+		add("w", "Toggle unread filter")
+		add("C", "Clear search and filters")
+		add("]", "Next thread")
+		add("[", "Previous thread")
+		add("tab", "Switch panes")
+		if t := m.current(); t != nil {
+			d.status = t.Status
+			if len(t.Messages) != 0 {
+				add("m", "Messages")
+			}
+			if !m.readOnly() && t.Status == "open" {
+				add("r", "Reply")
+			}
+			if m.canResolve() {
+				if t.Status == "open" {
+					add("x", "Resolve thread")
+				} else {
+					add("x", "Reopen thread")
+				}
+				c, _ := m.view.Control(t.ID)
+				if c.Manage && c.Guard != "" {
+					if !t.Unhighlighted {
+						add("U", "Remove highlight")
+					}
+					add("D", "Delete thread")
+				}
+				if c.Undo != "" {
+					add("u", "Undo thread action")
+				}
+			}
+		}
+		if !m.readOnly() {
+			add("v", "Select passage")
+			add("B", "Recover draft")
+			add("R", "Read kept drafts and edits")
+		}
+		if m.canResolve() {
+			add("T", "Trash")
+		}
+		if m.view.Actor == nil {
+			add("A", "Save display author")
+		}
+	}
+	add("t", "Toggle raw source")
+	if !m.remote {
+		add("e", "Open editor")
+	}
+	add("?", "Keyboard help")
+}
+
+func (m *model) findTyping() bool {
+	d := m.find.dialog
+	return d != nil && d.mode != "o" && !d.stale
+}
+
+func (m *model) findText(text string) {
+	d := m.find.dialog
+	d.text += text
+	d.index = 0
+}
+
+func (d *findDialog) choices() []choice {
+	query := strings.ToLower(d.text)
+	if query == "" {
+		return d.commands
+	}
+	var matches []choice
+	for _, item := range d.commands {
+		if strings.Contains(strings.ToLower(item.label), query) {
+			matches = append(matches, item)
+		}
+	}
+	return matches
+}
+
+func (m *model) findKey(key string) tea.Cmd {
+	f := &m.find
+	d := f.dialog
+	if key == "esc" {
+		f.dialog = nil
+		return nil
+	}
+	if d.stale {
+		return nil
+	}
+	if m.findTyping() {
+		switch key {
+		case "ctrl+u":
+			d.text, d.index = "", 0
+			return nil
+		case "backspace", "ctrl+h":
+			last := 0
+			for g := graphemes.FromString(d.text); g.Next(); {
+				last = g.Start()
+			}
+			d.text, d.index = d.text[:last], 0
+			return nil
+		case " ":
+			m.findText(" ")
+			return nil
+		}
+	}
+	n := len(d.outline)
+	var choices []choice
+	if d.mode == ":" {
+		choices = d.choices()
+		n = len(choices)
+		if n == 0 {
+			return nil
+		}
+	}
+	if key != "enter" && key != "ctrl+j" {
+		d.index = scroll(key, d.index, max(0, n-1))
+		return nil
+	}
+	f.dialog = nil
+	switch d.mode {
+	case ":":
+		return m.command(choices[d.index].key)
+	case "o":
+		s := d.outline[d.index]
+		line, _, _ := strings.Cut(m.view.Markdown[s.Start:s.End], "\n")
+		m.seekSource(s.Start, s.Start+len(line), true)
+		m.notice = fmt.Sprintf("Heading %d/%d · %s", d.index+1, n, s.Heading)
+	case "/":
+		f.filter.Query = d.text
+		m.applyFilters("Search cleared")
+		if d.text != "" {
+			m.stepMatch(0)
+		}
+	case "f":
+		f.filter.Author = d.text
+		m.applyFilters("Author: " + orAny(d.text))
+	case "a":
+		f.filter.Assignee = d.text
+		m.applyFilters("Assignee: " + orAny(d.text))
+	}
+	return nil
+}
+
+func (m *model) findView() string {
+	d := m.find.dialog
+	rows := make([]string, m.height)
+	set := func(i int, text string) {
+		if i < len(rows) {
+			rows[i] = line(Safe(text), m.width)
+		}
+	}
+	if d.stale {
+		set(0, "Review changed · Esc to close")
+		return strings.Join(rows, "\n")
+	}
+	if d.mode == "o" {
+		set(0, fmt.Sprintf("Outline %d/%d", d.index+1, len(d.outline)))
+	} else {
+		set(0, d.label+": "+suffix(Safe(d.text), m.width-len(d.label)-3)+"▏")
+	}
+	hint := "Enter apply · Esc cancel · Ctrl+U clear"
+	if d.mode == ":" || d.mode == "o" {
+		hint = "↑↓ Enter · Esc cancel"
+		n := len(d.outline)
+		var items []choice
+		if d.mode == ":" {
+			items = d.choices()
+			n = len(items)
+		}
+		if n == 0 {
+			set(1, "No commands")
+		}
+		height := max(0, m.height-2)
+		top := max(0, d.index-height+1)
+		for i := top; i < min(n, top+height); i++ {
+			prefix := "  "
+			if i == d.index {
+				prefix = "> "
+			}
+			if d.mode == "o" {
+				s := d.outline[i]
+				set(i-top+1, fmt.Sprintf("%s%d %s %s", prefix, i+1, strings.Repeat("#", s.Level), s.Heading))
+			} else {
+				set(i-top+1, prefix+items[i].key+"  "+items[i].label)
+			}
+		}
+	} else {
+		set(1, "Ctrl+U clear · Backspace erase")
+		set(2, m.findSummary())
+	}
+	if m.height > 1 {
+		set(m.height-1, hint)
+	}
+	return strings.Join(rows, "\n")
+}

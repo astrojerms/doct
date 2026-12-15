@@ -43,6 +43,10 @@ func TestAgentCommandArguments(t *testing.T) {
 		{"accept", path}, {"reject", path, "--json"}, {"section", path}, {"outline", path, "--revision", "old"},
 		{"changes", path, "--since="}, {"changes", path, "--since", "bad"}, {"watch", path},
 		{"mcp", path}, {"mcp", path, "--as", "sam", "--role", "admin"}, {"mcp", path, "--as", "sam", "--json"},
+		{"search"}, {"search", path, "--query"}, {"search", path, "--query=", "--query=other"},
+		{"search", path, "--author", " "}, {"search", path, "--assignee=@sam"}, {"search", path, "--assignee="},
+		{"search", path, "--status="}, {"search", path, "--status", "all"}, {"search", path, "--unread"},
+		{"search", path, "--open"}, {"search", path, "--revision", "old"}, {"threads", path, "--status", "open"},
 	} {
 		var out bytes.Buffer
 		if err := run(args, &out); err == nil || out.Len() != 0 {
@@ -102,6 +106,21 @@ func TestAgentTerminalAndJSONDetails(t *testing.T) {
 		if strings.ContainsAny(out, "\x1b\r\a") {
 			t.Errorf("raw controls in %q", out)
 		}
+	}
+}
+
+func TestSearchKeepsFiltersLocalAndEscapesRemoteDisplay(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.RequestURI != "/api/document" || r.ContentLength != 0 {
+			t.Errorf("unexpected search request: %s %s", r.Method, r.RequestURI)
+		}
+		io.WriteString(w, `{"revision":"rev\u001b[2J","threads":[{"id":"th\r","author":"Jo","status":"open",
+			"location":{"state":"detached"},"messages":[{"id":"msg","author":"Lee\u0007","body":"what\u001b[2J"}]}]}`)
+	}))
+	defer server.Close()
+	out := invoke(t, "search", server.URL, "--author", "Jo", "--query", "what")
+	if !strings.Contains(out, "msg") || !strings.Contains(out, `what\x1b[2J`) || strings.ContainsAny(out, "\x1b\r\a") {
+		t.Fatalf("expected escaped search result, got %q", out)
 	}
 }
 

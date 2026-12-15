@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/astrojerms/doct/internal/agentops"
+	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/finder"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/review"
@@ -32,12 +34,9 @@ func (c command) run(out io.Writer) error {
 	ctx := context.Background()
 	var result any
 	var err error
-	switch {
-	case c.Op == "author":
+	if c.Op == "author" {
 		result, err = c.author()
-	case c.status != "":
-		result, err = agentops.ListThreads(ctx, c.path, c.status)
-	default:
+	} else {
 		result, err = agentops.Execute(ctx, c.path, c.Request)
 	}
 	if err != nil {
@@ -53,6 +52,8 @@ func (c command) run(out io.Writer) error {
 	}
 	w := bufio.NewWriter(out)
 	switch r := result.(type) {
+	case finder.Result:
+		printSearch(w, r)
 	case agentops.Outline:
 		for _, s := range r.Sections {
 			fmt.Fprintf(w, "%s H%d %q bytes [%d, %d)\n", printable(s.ID), s.Level, s.Heading, s.Start, s.End)
@@ -122,11 +123,41 @@ func printReview(w io.Writer, r *agentops.ReviewResult) {
 	}
 }
 
-func printThread(w io.Writer, t *session.Thread) {
-	fmt.Fprintf(w, "Thread %q: %s, %s", t.ID, printable(t.Status), printable(t.Location.State))
-	if t.Location.State == "attached" {
-		fmt.Fprintf(w, " bytes [%d, %d)", *t.Location.Start, *t.Location.End)
+func printSearch(w io.Writer, r finder.Result) {
+	if len(r.Source) == 0 && len(r.Threads) == 0 {
+		fmt.Fprintln(w, "No matches.")
+		return
 	}
+	fmt.Fprintf(w, "Matches for %q at %s\n", r.Path, printable(r.Revision))
+	for _, hit := range r.Source {
+		fmt.Fprintf(w, "Source bytes [%d, %d): %q\n", hit.Start, hit.End, hit.Snippet)
+	}
+	for i := range r.Threads {
+		hit := &r.Threads[i]
+		printPlacement(w, hit.ID, hit.Status, hit.Location)
+		fmt.Fprintf(w, " by %q", hit.Author)
+		if hit.Assignee != "" {
+			fmt.Fprintf(w, ", assigned to %q", hit.Assignee)
+		}
+		if hit.Unhighlighted {
+			fmt.Fprint(w, ", highlight removed")
+		}
+		fmt.Fprintf(w, ": %q\n", hit.Snippet)
+		for _, m := range hit.Messages {
+			fmt.Fprintf(w, "  Message %q by %q\n", m.ID, m.Author)
+		}
+	}
+}
+
+func printPlacement(w io.Writer, id, status string, location anchor.Location) {
+	fmt.Fprintf(w, "Thread %q: %s, %s", id, printable(status), printable(location.State))
+	if location.State == "attached" {
+		fmt.Fprintf(w, " bytes [%d, %d)", *location.Start, *location.End)
+	}
+}
+
+func printThread(w io.Writer, t *session.Thread) {
+	printPlacement(w, t.ID, t.Status, t.Location)
 	fmt.Fprintf(w, " by %q at %s: %q\n", t.Author, t.CreatedAt.Format(time.RFC3339Nano), t.Anchor.Quote)
 	if t.Unhighlighted {
 		fmt.Fprintln(w, "  Highlight removed (unhighlighted).")

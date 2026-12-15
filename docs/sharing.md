@@ -54,6 +54,11 @@ Open the new `.html` or `.htm` file in a browser. No server or companion files a
 
 Use **Contents** to jump to a heading. Click a highlight or focus it and press Enter to read its thread. Use **Show passage** to return to a mapped passage. Step through threads or filter by status or placement. On a narrow screen use the **Document** and **Threads** links. Detached and ambiguous threads remain readable but don't point to a guessed location. This is a reading copy, not a way to post replies or import changes. The page doesn't run source scripts or fetch external resources.
 
+In a reading copy with discussions, current comments and replies display
+passive Markdown formatting. Supplied HTML remains literal text. Links,
+images and task boxes in messages aren't interactive. Personal settings,
+unread state and unfinished drafts don't travel with either kind of copy.
+
 ## Discuss existing HTML
 
 ```sh
@@ -61,7 +66,7 @@ printf '<p>Use <strong>one database</strong> per worker.</p>\n' > plan.htm
 doct serve plan.htm
 ```
 
-Open the printed URL and select the bold words to comment. The review is in `plan.htm.doct.json`, not the page. Select the whole sentence instead to include the intervening `<strong>` and `</strong>` tags in the quote. From another terminal, `doct threads plan.htm --json` shows the exact selection. `doct read --json` still calls the original text `markdown` even for HTML.
+Open the printed URL, enter an **Author** and select the bold words to comment. The review is in `plan.htm.doct.json`, not the page. Select the whole sentence instead to include the intervening `<strong>` and `</strong>` tags in the quote. From another terminal, `doct threads plan.htm --json` shows the exact selection. `doct read --json` still calls the original text `markdown` even for HTML.
 
 The browser preview and export recognize `.htm` and `.html` regardless of case. They show a passive subset such as headings, paragraphs, emphasis, lists, code and tables, not a working copy of a website. Source attributes, active content, link destinations and resources aren't trusted. The **entire original source** is available to live readers, including hidden content. Don't serve HTML containing secrets.
 
@@ -160,7 +165,7 @@ Open the trusted URL, enter the **Access token** and choose **Sign in**. Check t
 
 Sessions last at most 12 hours. Signing in again in the same browser replaces its session. Each user can have up to 32 active browser sessions. If a new login hits this limit (HTTP 429), sign out from another browser or wait for a session to expire.
 
-A temporary disconnect keeps the draft but posting requires a fresh snapshot. Signing out, changing login in another tab or losing the session can clear the review **and unsent drafts**. Reload or sign in again and check the identity before continuing. Don't put credentials in a link, browser storage or a message.
+Protected drafts live **only in memory** in the browser and terminal. A temporary disconnect keeps the draft but posting requires a fresh snapshot. Reloading, signing out, changing login in another tab or losing the session can clear the review **and unsent drafts**. Check the identity before continuing. A new login can't restore a previous login's unfinished work. Don't put credentials in a link, browser storage or a message.
 
 ### Join from the CLI or terminal
 
@@ -179,5 +184,5 @@ Use Bash on a trusted machine. Replace the example URL with the exact printed or
 The subshell limits the lifetime of these settings. Environment variables can be visible to local processes and are inherited by child programs. Don't enable shell tracing or print the environment. Use a trusted certificate store; install your private CA where needed rather than disabling verification.
 
 - If either variable is set, both are required for URL commands. `DOCT_ORIGIN` is `https://HOST[:PORT]` with no credentials, query, fragment or path beyond an optional `/`. Host case doesn't matter; the port must match explicitly, even `:443`. No redirects are followed. Use a clean environment to reconnect to open HTTP. Neither variable changes local file review.
-- `--author`, `DOCT_AUTHOR` and saved display names cannot override the authenticated name. The terminal shows the account and role and ends the session if authorization is lost or the identity or role changes. Ordinary network interruptions can reconnect.
+- `--author`, `DOCT_AUTHOR` and saved display names cannot override the authenticated name. The terminal shows the account and role and ends the protected session if authorization is lost, the server instance changes or the identity or role changes. Ordinary network interruptions can reconnect.
 - For scripted writes, pass the `--revision` you inspected. That checks the source, not the discussion. [Discussion changes](../README.md#manage-a-discussion) also require a target guard; undo requires the matching action ID. If a write loses its response, inspect the thread or trash before retrying. See the [live API](architecture.md#live-review) for request and stream details.

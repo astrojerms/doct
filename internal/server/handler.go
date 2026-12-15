@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/markup"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
@@ -23,6 +24,22 @@ var style string
 
 //go:embed web/app.js
 var script string
+
+//go:embed web/reader.js
+var readerScript string
+
+//go:embed web/drafts.js
+var draftsScript string
+
+//go:embed web/room.js
+var roomScript string
+
+var scripts = map[string]string{
+	"/app.js":    script,
+	"/reader.js": readerScript,
+	"/drafts.js": draftsScript,
+	"/room.js":   roomScript,
+}
 
 type site struct {
 	path     string
@@ -109,9 +126,6 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/", "/index.html":
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, index)
-	case "/app.js":
-		h.Set("Content-Type", "text/javascript; charset=utf-8")
-		io.WriteString(w, script)
 	case "/style.css":
 		h.Set("Content-Type", "text/css; charset=utf-8")
 		io.WriteString(w, style)
@@ -124,6 +138,11 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/document", "/api/events", "/api/threads", "/api/logout":
 		s.api(w, r)
 	default:
+		if js, ok := scripts[r.URL.Path]; ok {
+			h.Set("Content-Type", "text/javascript; charset=utf-8")
+			io.WriteString(w, js)
+			return
+		}
 		fail(w, http.StatusNotFound, "not found")
 	}
 }
@@ -155,11 +174,22 @@ func (s *site) api(w http.ResponseWriter, r *http.Request) {
 		}
 		v.Instance, v.Actor = p.instance, p.actor
 		v.HTML = markup.Render(v.Path, []byte(v.Markdown))
+		comments := make(map[string]string)
+		for i := range v.Threads {
+			for _, m := range v.Threads[i].Messages {
+				if !m.Deleted {
+					comments[m.ID] = markdown.Comment([]byte(m.Body))
+				}
+			}
+		}
 		if !p.active() {
 			unauthorized(w)
 			return
 		}
-		writeJSON(w, http.StatusOK, v)
+		writeJSON(w, http.StatusOK, struct {
+			session.View
+			CommentHTML map[string]string `json:"comment_html"`
+		}{v, comments})
 	case "/api/threads":
 		s.apply(w, r, p)
 	case "/api/events":
@@ -199,6 +229,10 @@ func (s *site) apply(w http.ResponseWriter, r *http.Request, p *principal) {
 	// Decode populates the action before checking fields, in any key order.
 	check := func(field string, _ any) error {
 		switch field {
+		case "expected_document_id":
+			if !a.PostsMessage() {
+				return session.ErrInvalid
+			}
 		case "guard":
 			if !a.Managed() {
 				return session.ErrInvalid

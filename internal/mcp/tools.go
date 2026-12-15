@@ -43,6 +43,9 @@ var properties = map[string]object{
 	"body":        {"type": "string", "minLength": 1, "description": "Nonblank message text."},
 	"replacement": {"type": "string", "description": "Literal Markdown replacement. An empty string proposes deletion."},
 	"assignee":    {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*$", "description": "Reviewer handle without @."},
+	"query":       {"type": "string", "description": "Case-insensitive literal source, quote or current message text. Empty or omitted lists matching threads only."},
+	"author":      {"type": "string", "minLength": 1, "description": "Exact thread creator or current message author to find. Does not change your identity."},
+	"status":      {"type": "string", "enum": []string{"open", "resolved"}, "description": "Current discussion status."},
 	"revision":    {"type": "string", "minLength": 1, "description": "Require the current Markdown revision to match this value from read."},
 	"since":       {"type": "string", "minLength": 1, "description": "Opaque cursor returned by a previous changes call."},
 }
@@ -63,6 +66,7 @@ func define(level permission, name, description string, required []string, optio
 
 var catalog = []tool{
 	define(reader, "read", "Read the exact Markdown and its revision.", nil),
+	define(reader, "search", "Find source byte ranges and current discussions. Author, assignee and status filters intersect and exclude source hits.", nil, "query", "author", "assignee", "status"),
 	define(reader, "outline", "List Markdown headings, section IDs and source byte ranges.", nil),
 	define(reader, "section", "Read one section by outline ID, including subsections.", []string{"id"}),
 	define(reader, "threads", "List all discussions and their current locations.", nil),
@@ -128,7 +132,7 @@ func (t tool) request(args json.RawMessage, access review.Access) (agentops.Requ
 					return fmt.Errorf("%s requires %q", t.Name, name)
 				}
 			}
-		} else if value == "" && key != "replacement" {
+		} else if value == "" && key != "replacement" && key != "query" {
 			return fmt.Errorf("%s must not be empty", key)
 		}
 		return nil

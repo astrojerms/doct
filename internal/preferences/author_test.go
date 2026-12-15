@@ -14,7 +14,7 @@ func configPath(t *testing.T) string {
 	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "AppData"} {
 		t.Setenv(key, home)
 	}
-	path, err := authorPath()
+	path, err := preferencePath("author")
 	if err != nil {
 		t.Fatal(err)
 	}

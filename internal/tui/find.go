@@ -1,0 +1,407 @@
+package tui
+
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/astrojerms/doct/internal/finder"
+)
+
+// Keep the session view intact: controls, drafts and placements use indices
+// into that snapshot. Only indices and byte ranges are specific to a search.
+type findState struct {
+	filter                finder.Filter
+	matcher               finder.Matcher
+	anyStatus, unreadOnly bool
+	indices               []int
+	source                []finder.Span
+	atSource              int // one-based, or zero when not on a source result
+	message               string
+	messageTop            int
+	location              string
+	lost, showMatch       bool
+	dialog                *findDialog
+}
+
+func (m *model) findStatus() string {
+	if m.reader.HideResolved && !m.find.anyStatus && m.find.filter.Status == "" {
+		return "open"
+	}
+	return m.find.filter.Status
+}
+
+func (m *model) findSummary() string {
+	f := &m.find
+	var parts []string
+	if f.filter.Query != "" {
+		parts = append(parts, "/"+f.filter.Query)
+	}
+	if f.filter.Author != "" {
+		parts = append(parts, "by "+f.filter.Author)
+	}
+	if f.filter.Assignee != "" {
+		parts = append(parts, "for "+f.filter.Assignee)
+	}
+	if status := m.findStatus(); status != "" {
+		parts = append(parts, status)
+	}
+	if f.unreadOnly {
+		parts = append(parts, "unread")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d matches · C clear · %s", len(f.source)+len(f.indices), strings.Join(parts, " · "))
+}
+
+func (m *model) findThreads() {
+	f := &m.find
+	filter := f.filter
+	filter.Status = m.findStatus()
+	f.matcher = finder.New(filter)
+	f.indices = f.indices[:0]
+	for i := range m.view.Threads {
+		t := &m.view.Threads[i]
+		if f.matcher.Matches(t) && (!f.unreadOnly || m.unread(t)) {
+			f.indices = append(f.indices, i)
+		}
+	}
+}
+
+func (m *model) findSource() {
+	f := &m.find
+	f.atSource, f.source = 0, nil
+	// A display preference hides resolved threads, not document text. An
+	// explicit status constraint, like an author, requests threads only.
+	if f.filter.Query != "" && !f.unreadOnly && f.filter.Author == "" && f.filter.Assignee == "" && f.filter.Status == "" {
+		f.source = finder.Source(m.view.Markdown, f.filter.Query)
+	}
+}
+
+// Reconcile before reflow. Never use the previous row number as a fallback
+// when the selected target disappears, including on later refreshes.
+func (m *model) refreshFind(id string, switched, changed bool) {
+	f := &m.find
+	if switched {
+		open := f.dialog != nil
+		*f = findState{}
+		if id != "" {
+			// Even the same thread ID belongs to a different review.
+			f.lost, id = true, ""
+			m.notice = "Review replaced · [ ] choose again"
+		}
+		if open {
+			// Swallow continued typing until Esc; it is not a command stream.
+			f.dialog = &findDialog{stale: true}
+		}
+	}
+	if changed {
+		if f.atSource > 0 {
+			m.notice = "Source changed · n to search again"
+			f.showMatch = false
+		}
+		m.findSource()
+	}
+	m.findThreads()
+	m.active = -1
+	if id == "" {
+		if !f.lost && len(f.indices) > 0 {
+			m.active = f.indices[0]
+		}
+	} else {
+		for i := range m.view.Threads {
+			if m.view.Threads[i].ID == id {
+				m.active = i
+				break
+			}
+		}
+		t := m.current()
+		switch {
+		case t == nil:
+			m.notice = "Thread disappeared · [ ] choose again"
+		case !f.matcher.Matches(t):
+			m.notice = "Thread no longer matches · [ ] choose again"
+			if m.draft == nil && m.panel == nil {
+				m.active = -1
+			}
+		case f.message != "":
+			// A different message may now match earlier in the thread.
+			found := false
+			for i := range f.matcher.Messages(t) {
+				if t.Messages[i].ID == f.message {
+					found = true
+					break
+				}
+			}
+			if !found {
+				f.message, m.threadTop = "", 0
+				f.showMatch = false
+				m.notice = "Message no longer matches · n to continue"
+			}
+		}
+		f.lost = m.active < 0
+		if f.lost || m.savedID != "" {
+			f.message, f.showMatch = "", false
+		}
+	}
+	t := m.current()
+	if t != nil {
+		if id != "" && f.location != "" && f.location != t.Location.State && m.draft == nil && m.panel == nil && m.savedOp == "" {
+			m.notice = "Thread is " + t.Location.State
+			m.threadTop = 0
+		}
+		f.location = t.Location.State
+	}
+	if f.showMatch {
+		// The result count or position can change without any change to
+		// the selected identity. A pinned, read discussion has no ordinal.
+		total := len(f.source) + len(f.indices)
+		if f.atSource != 0 {
+			m.describeMatch(f.atSource-1, total)
+		} else if i, found := slices.BinarySearch(f.indices, m.active); found {
+			m.describeMatch(len(f.source)+i, total)
+		} else {
+			f.showMatch = false
+			m.notice = "Read · " + f.location + " · " + m.findSummary()
+		}
+	}
+	if d := f.dialog; d != nil {
+		switch d.mode {
+		case "o":
+			d.stale = d.stale || changed
+		case ":":
+			// A command such as Resolve must not become Reopen on Enter.
+			d.stale = d.stale || changed || f.lost || t != nil && t.Status != d.status
+		}
+	}
+}
+
+func (m *model) showDraftThread(index int) {
+	m.find = findState{}
+	m.findThreads()
+	m.active, m.threads = index, true
+	m.find.location = m.current().Location.State
+	m.project()
+	m.cycle(0)
+}
+
+func (m *model) visitCurrent() {
+	t := m.current()
+	if t == nil {
+		return
+	}
+	m.visit(t)
+	if m.find.unreadOnly {
+		// The visited discussion stays open. It is no longer a candidate
+		// for next/previous until a new message arrives.
+		idx := m.find.indices
+		if i, ok := slices.BinarySearch(idx, m.active); ok {
+			m.find.indices = slices.Delete(idx, i, i+1)
+		}
+	}
+}
+
+func (m *model) selectThread(index int, match bool) {
+	f := &m.find
+	f.lost, f.atSource, f.message = false, 0, ""
+	m.active = index
+	f.location = m.current().Location.State
+	if match {
+		t := m.current()
+		if i := f.matcher.FirstMessage(t); i >= 0 {
+			f.message = t.Messages[i].ID
+		}
+	}
+	m.visitCurrent()
+	if f.unreadOnly {
+		m.project() // Drop the previous pinned discussion's highlight.
+	}
+}
+
+// Source results precede discussion results. After acknowledging an unread
+// hit, the insertion point is already the next discussion, not the old row.
+func (m *model) nextIndex(delta, sources int) int {
+	f := &m.find
+	i := f.atSource - 1
+	if sources == 0 || i < 0 {
+		at, found := slices.BinarySearch(f.indices, m.active)
+		i = sources + at
+		if !found && delta > 0 {
+			i--
+		}
+	}
+	n := sources + len(f.indices)
+	return (i + delta + n) % n
+}
+
+func (m *model) findCommand(key string) {
+	f := &m.find
+	switch key {
+	case "o":
+		m.openOutline()
+	case "/":
+		f.dialog = &findDialog{mode: key, label: "Search", text: f.filter.Query}
+	case "f":
+		f.dialog = &findDialog{mode: key, label: "Author", text: f.filter.Author}
+	case "a":
+		f.dialog = &findDialog{mode: key, label: "Assignee", text: f.filter.Assignee}
+	case "s":
+		switch m.findStatus() {
+		case "":
+			f.filter.Status = "open"
+		case "open":
+			f.filter.Status = "resolved"
+		case "resolved":
+			f.filter.Status = ""
+		}
+		f.anyStatus = f.filter.Status == ""
+		m.applyFilters("Status: " + orAny(f.filter.Status))
+	case "w":
+		f.unreadOnly = !f.unreadOnly
+		state := "off"
+		if f.unreadOnly {
+			state = "on"
+		}
+		m.applyFilters("Unread: " + state)
+	case "C":
+		*f = findState{}
+		m.applyFilters("Filters cleared")
+	case "z":
+		start, _ := slices.BinarySearch(f.indices, m.active)
+		for step := range f.indices {
+			i := f.indices[(start+step)%len(f.indices)]
+			if m.unread(&m.view.Threads[i]) {
+				m.selectThread(i, false)
+				m.threads = true
+				m.cycle(0)
+				m.threadTop = m.lastThreadPage()
+				m.notice = "Unread · " + m.current().ID + " · " + m.current().Location.State
+				return
+			}
+		}
+		m.notice = "No unread discussions"
+	case "n", "N":
+		delta := 1
+		if key == "N" {
+			delta = -1
+		}
+		m.stepMatch(delta)
+	}
+}
+
+func orAny(value string) string {
+	if value == "" {
+		return "any"
+	}
+	return value
+}
+
+func (m *model) applyFilters(label string) {
+	f := &m.find
+	f.lost, f.message = false, ""
+	m.findThreads()
+	m.findSource()
+	if _, found := slices.BinarySearch(f.indices, m.active); !found {
+		m.active, m.threadTop = -1, 0
+		if len(f.indices) > 0 {
+			m.active = f.indices[0]
+		}
+	}
+	if t := m.current(); t != nil {
+		f.location = t.Location.State
+	}
+	m.project()
+	m.wrapDiscussion()
+	n := len(f.source) + len(f.indices)
+	m.notice = fmt.Sprintf("%s · %d matches", label, n)
+	if n == 0 {
+		m.notice = label + " · No matches"
+	}
+}
+
+func (m *model) stepMatch(delta int) {
+	f := &m.find
+	n := len(f.source) + len(f.indices)
+	if n == 0 {
+		m.notice = "No matches"
+		return
+	}
+	i := 0
+	if delta != 0 {
+		i = m.nextIndex(delta, len(f.source))
+	}
+	if i < len(f.source) {
+		hit := f.source[i]
+		f.atSource, f.message = i+1, ""
+		m.seekSource(hit.Start, hit.End, false)
+	} else {
+		m.selectThread(f.indices[i-len(f.source)], true)
+		m.threads = true
+		m.cycle(0)
+		if f.message != "" {
+			m.threadTop = min(f.messageTop, m.lastThreadPage())
+		}
+	}
+	f.showMatch = true
+	m.describeMatch(i, n)
+	m.noticeHint = "n/N next/prev · C clear · : commands"
+}
+
+func (m *model) describeMatch(i, n int) {
+	f := &m.find
+	prefix := fmt.Sprintf("Match %d/%d · ", i+1, n)
+	if i < len(f.source) {
+		hit := f.source[i]
+		m.notice = prefix + fmt.Sprintf("bytes [%d,%d)", hit.Start, hit.End)
+		return
+	}
+	t := m.current()
+	m.notice = prefix + t.Location.State
+	if t.Unhighlighted {
+		m.notice += " · highlight removed"
+	}
+	if f.message != "" {
+		m.notice += " · message " + f.message
+	}
+	m.notice += " · #" + t.ID
+}
+
+// A rendered heading may begin after its ATX marker. A literal search,
+// however, must never skip hidden source syntax to the next visible word.
+func (m *model) seekSource(start, end int, heading bool) {
+	p, ok := m.atByte(start)
+	if !m.raw && (!ok || cell(m.rows, p).Start >= end || !heading && !m.visibleSource(p, start, end)) {
+		m.raw = true
+		m.reflow()
+		m.wrapDiscussion()
+		p, ok = m.atByte(start)
+	}
+	if !ok || m.raw && cell(m.rows, p).Start > start {
+		// A newline or a control may have no cursor stop. Show its raw
+		// source row without manufacturing a mapped selection endpoint.
+		p = point{row: sort.Search(len(m.rows), func(i int) bool { return m.rows[i].origin > start }) - 1}
+	}
+	m.threads, m.cursor = false, p
+	m.trackColumn()
+	m.follow()
+}
+
+// A visible start alone does not guarantee that the rest of a literal hit
+// (for example, a link destination) survived Markdown rendering.
+func (m *model) visibleSource(p point, start, end int) bool {
+	for ; p.row < len(m.rows); p.row++ {
+		for _, ch := range m.rows[p.row].Cells[p.col:] {
+			if ch.Start < 0 || ch.Start > start {
+				return false
+			}
+			if ch.End >= end {
+				return true
+			}
+			start = ch.End
+		}
+		p.col = 0
+	}
+	return false
+}

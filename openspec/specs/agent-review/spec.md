@@ -181,14 +181,20 @@ Acceptance SHALL load the latest review under the cooperating directory lock, ve
 
 ### Requirement: Enforce capabilities on every tool call
 
-Default readers SHALL have `read`, `outline`, `section`, `threads`, `thread`, `inbox`, `changes` and `link`. Commenters add `comment`, `reply` and `suggest`. Editors add `assign`, `unassign`, `resolve`, `reopen`, `accept`, `reject`, `edit`, `delete`, `unhighlight`, `delete_thread`, `trash` and `undo`. Enforce launch path, identity, role, revision and target checks on every call. Reject unexpected arguments. No tool SHALL manage preferences or purge.
+Default readers SHALL have `read`, `outline`, `section`, `threads`, `thread`, `search`, `inbox`, `changes` and `link`. Commenters add `comment`, `reply` and `suggest`. Editors add `assign`, `unassign`, `resolve`, `reopen`, `accept`, `reject`, `edit`, `delete`, `unhighlight`, `delete_thread`, `trash` and `undo`. Enforce launch path, identity, role, revision and target checks on every call. Reject unexpected arguments. No tool SHALL manage preferences or purge.
 
 #### Scenario: Bind the commenter's identity and target
 
 - **GIVEN** a commenter launched as `sam` on one document
 - **WHEN** it calls `comment` with a matching quote and body
 - **THEN** the message is attributed to `sam` and the `inbox` tool uses the same handle
-- **AND** a call supplying `author`, `path` or a different inbox identity, or attempting `accept`, fails without mutation
+- **AND** overriding authorship on a write, supplying `path` or a different inbox identity, or attempting `accept` fails without mutation
+
+#### Scenario: Filter by author without impersonating anyone
+
+- **WHEN** a reader lists tools and calls `search` with another reviewer's `author` name
+- **THEN** the tool is listed and returns matching visible discussions for its launch file without changing the launch identity
+- **AND** only `search` accepts `author` as a filter, and attempts to supply a different path, a session URL or personal unread state fail
 
 #### Scenario: Require explicit edit authority and inspect conflicts
 

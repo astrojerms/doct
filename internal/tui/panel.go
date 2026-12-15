@@ -20,13 +20,41 @@ func (m *model) drawPanel() {
 	p.lines = nil
 	add := func(s string) { p.lines = wrap(p.lines, s, m.width) }
 	switch {
+	case p.detached != nil:
+		p.title = "Draft · read-only · previous review"
+		if p.detached.unconfirmed {
+			add("Unconfirmed · check review before retry")
+		}
+		add(p.detached.body)
 	case p.recovery:
-		edit := m.edits[p.index]
-		p.title = fmt.Sprintf("Saved edit %d/%d · read-only", p.index+1, len(m.edits))
-		add(fmt.Sprintf("Message %q in thread %q", edit.message, edit.thread))
-		add(fmt.Sprintf("Document %q", edit.document))
-		add("")
-		add(edit.body)
+		p.title = fmt.Sprintf("Kept draft %d/%d · read-only", p.index+1, m.keptCount())
+		if p.index < len(m.edits) {
+			edit := m.edits[p.index]
+			add(fmt.Sprintf("Message %q in thread %q", edit.message, edit.thread))
+			add(fmt.Sprintf("Document %q", edit.document))
+			add("")
+			add(edit.body)
+		} else {
+			i := p.index - len(m.edits)
+			var text keptText
+			if i < len(m.prior) {
+				add("Text from a previous review")
+				text = m.prior[i]
+			} else {
+				d := m.kept[p.keptIDs[i-len(m.prior)]]
+				if d.Op == "reply" {
+					add(fmt.Sprintf("Reply to thread %q", d.ID))
+				} else {
+					add(fmt.Sprintf("Comment at byte %d", *d.Start))
+				}
+				text = keptText{d.Body, d.unconfirmed}
+			}
+			if text.unconfirmed {
+				add("Unconfirmed · check review before retry")
+			}
+			add("")
+			add(text.body)
+		}
 		p.hint = "Select text to copy · g/G top/end"
 	case p.pending.Op != "":
 		for _, s := range p.warning {
@@ -71,17 +99,10 @@ func (m *model) drawPanel() {
 		}
 		if !p.trash {
 			add("")
-			add(messageText(&m.current().Messages[p.index]))
+			p.lines = formatMessage(p.lines, "", &m.current().Messages[p.index], m.width)
 		}
 	}
 	p.top = min(p.top, m.lastPanelPage())
-}
-
-func messageText(msg *review.Message) string {
-	if msg.Deleted {
-		return "[deleted]"
-	}
-	return msg.Body
 }
 
 func editMarker(msg *review.Message) string {
@@ -147,6 +168,9 @@ func (m *model) warning(add func(string)) {
 
 func (m *model) panelFooter() (string, string) {
 	p := m.panel
+	if p.detached != nil {
+		return "Esc dismiss text · j/k scroll · g/G top/end", "Copy before closing · cannot send or restore here"
+	}
 	status, hint := "n/p next/previous · j/k scroll · Esc cancel", p.hint
 	switch {
 	case p.stale:

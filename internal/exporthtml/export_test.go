@@ -105,7 +105,7 @@ func TestExportCurrentDiscussionOnly(t *testing.T) {
 	}
 	thread := add("one two", "Original author", "private-previous")
 	file.Stamp(thread, review.Access{Role: "commenter", Name: thread.Author, Key: []byte("private-key")})
-	for _, reply := range []string{"private-withdrawn", "private-purged", "still visible"} {
+	for _, reply := range []string{"private-withdrawn", "private-purged", "**still visible** with `code` and ![alt](https://invalid.test/image)"} {
 		if err := thread.Reply("Sam", reply); err != nil {
 			t.Fatal(err)
 		}
@@ -175,6 +175,9 @@ func TestExportCurrentDiscussionOnly(t *testing.T) {
 	}
 	if len(cards) != 2 || !slices.Equal(marks, []string{"two three"}) {
 		t.Fatalf("exported %d discussions with highlights %q", len(cards), marks)
+	}
+	if !bytes.Contains(page, []byte("<strong>still visible</strong> with <code>code</code> and alt")) || bytes.Contains(page, []byte("invalid.test/image")) {
+		t.Error("missing discussion formatting or exposed image destination")
 	}
 	visible := text(cards[0])
 	for _, want := range []string{"one two", "attached", "Highlight removed", "Original author", "Edited by Moderator", body, "still visible"} {

@@ -1,34 +1,26 @@
 # Roadmap
 
-## Available in [v0.5.1](https://github.com/astrojerms/doct/releases/tag/v0.5.1)
+## Available in [v0.6.0](https://github.com/astrojerms/doct/releases/tag/v0.6.0)
 
-Review one document at a time. Use the [terminal](../README.md#terminal-review) or CLI offline, or join a [live browser review](../README.md#live-browser-review). Resolving a thread keeps its messages. Version 0.5.1 can't [edit or delete a comment](../README.md#manage-a-discussion) or open a version 2 review.
+Review one document at a time. Use the [terminal](../README.md#terminal-review) or CLI offline, or join a [live browser review](../README.md#live-browser-review). [Correct or withdraw a message](../README.md#manage-a-discussion) without losing replies. Remove a mark, resolve a thread or delete the discussion separately. Upgrade clients before writing [version 2 reviews](../README.md#storage-and-safety).
 
 [Agent review](agent-review.md) keeps assignments, inbox queries, suggestions, decisions, section reads, change streams and role-limited MCP tools local. Only explicit acceptance of an exact suggestion changes the source. Remote editor permission covers the discussion, not the source.
 
 [Share](sharing.md) a document with selected assets or export a standalone HTML reading copy. Include discussions explicitly. Review existing HTML in a passive browser preview, merge sidecars with Git or invite reviewers over protected HTTPS.
 
+Follow a link to a comment, delete it and still see the replies. Undo while the text is retained. A separate [local purge](../README.md#purge-retained-content) removes retained text from the current sidecar, not Git history, exports or other copies.
+
+## Release candidate: [v0.7.0 — Review experience](https://github.com/astrojerms/doct/milestone/7)
+
+In this checkout, [search one review](../README.md#find-a-discussion) by text, author, assignment and status. Use the browser or terminal to jump to the next unread discussion, navigate headings, adjust reading preferences and resume an unfinished local or open-session reply. Protected drafts stay in memory. Agents can search and read the outline without accessing personal state.
+
+Exercise the keyboard and compact-screen journey in Chromium, Firefox and WebKit. [Safari on macOS](../CONTRIBUTING.md#check-safari-on-macos) needs a separate check. See [Development Status #9](https://github.com/astrojerms/doct/issues/9) for release progress.
+
 ## Planned milestones
 
-These are plans, not shipped features. Development requires an explicit start. See the pinned [Development Status #9](https://github.com/astrojerms/doct/issues/9) for current activity.
+These are plans, not shipped features. Development requires an explicit start.
 
 **What counts as complete:** Agree on [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementing new behavior. Provide equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document any security or permission exceptions. Test real clients against the same review, including denied operations and stale writes.
-
-### [v0.6.0 — Discussion management](https://github.com/astrojerms/doct/milestone/6)
-
-Correct or withdraw a comment or reply without losing the conversation. Mark edited messages, hide deleted text behind a deletion marker and preserve replies. Make deleting a whole thread a separate choice. Allow removing a highlight without deleting the discussion.
-
-Remember author identity across sessions. In protected reviews, let authors manage their own messages and editors moderate others. Local display names aren't proof of ownership. Detect conflicting edits and prevent Git merges from silently restoring deleted text.
-
-**Example:** Follow a link to a specific comment, delete it and still see the replies. Undo while the text is retained. A separate, explicit purge removes retained text from the current sidecar, not Git history, exports or other copies. Purged text can't be restored with undo.
-
-### [v0.7.0 — Review experience](https://github.com/astrojerms/doct/milestone/7)
-
-Find your place in a long review. Search text and discussions, filter by author, assignment or status, and navigate by outline or next unread message. Align margin threads with passages and let readers collapse individual threads or the whole margin.
-
-Support persistent drafts, safely formatted Markdown comments, keyboard shortcuts, a command palette and personal configuration including dark and system themes. Make mobile layouts accessible and test in Chromium, Firefox and Safari.
-
-**Example:** Filter to open threads assigned to you, jump to the next unread reply and resume a draft after reopening the review.
 
 ### [v0.8.0 — Agent collaboration](https://github.com/astrojerms/doct/milestone/8)
 

@@ -77,7 +77,7 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 	if a.Op == "purge" {
 		return Result{}, ErrDenied
 	}
-	if err := a.checkManagement(); err != nil {
+	if err := a.checkGuards(); err != nil {
 		return Result{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	s, err := remoteFor(target)

@@ -6,16 +6,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/finder"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
 // Request deliberately has no path. The caller chooses the document and
-// supplies the author; for suggest it must require an explicit replacement
-// (the empty string is a deletion).
+// supplies the author for contributions. On search, author is a filter only.
+// For suggest the caller must require an explicit replacement (the empty
+// string is a deletion).
 type Request struct {
 	Op          string `json:"op"`
 	ID          string `json:"id"`
@@ -25,6 +28,8 @@ type Request struct {
 	Revision    string `json:"revision"`
 	Replacement string `json:"replacement"`
 	Assignee    string `json:"assignee"`
+	Query       string `json:"query"`
+	Status      string `json:"status"`
 	Since       string `json:"since"`
 	Start       *int   `json:"start"`
 	Guard       string `json:"guard"`
@@ -68,19 +73,17 @@ func detail(path string, result session.Result) ReviewResult {
 	return r
 }
 
-// ListThreads applies a status filter before locating local discussions.
-func ListThreads(ctx context.Context, path, status string) (ReviewResult, error) {
-	return threads(ctx, path, session.ThreadFilter{Status: status}, review.Access{})
+// Apply cheap filters before locating discussions on disk. MCP always
+// projects the local file with its launch role, never direct file authority.
+func view(ctx context.Context, path string, filter session.ThreadFilter, access review.Access) (session.View, error) {
+	if access.Role != "" {
+		return session.LocalThreadsAs(path, filter, access)
+	}
+	return session.ReadThreads(ctx, path, filter)
 }
 
 func threads(ctx context.Context, path string, filter session.ThreadFilter, access review.Access) (ReviewResult, error) {
-	var v session.View
-	var err error
-	if access.Role != "" {
-		v, err = session.LocalThreadsAs(path, filter, access)
-	} else {
-		v, err = session.ReadThreads(ctx, path, filter)
-	}
+	v, err := view(ctx, path, filter, access)
 	if err != nil {
 		return ReviewResult{}, err
 	}
@@ -111,8 +114,24 @@ func Execute(ctx context.Context, path string, q Request) (any, error) {
 			}
 			return Source{Path: path, Revision: v.Revision, Markdown: v.Markdown}, nil
 		}
+	case "search":
+		if q.Author != "" && strings.TrimSpace(q.Author) == "" {
+			return nil, errors.New("author must not be blank")
+		}
+		if q.Assignee != "" && !review.ValidHandle(q.Assignee) {
+			return nil, errors.New("invalid assignee handle")
+		}
+		if q.Status != "" && q.Status != "open" && q.Status != "resolved" {
+			return nil, errors.New("status must be open or resolved")
+		}
+		v, err := view(ctx, path, session.ThreadFilter{Status: q.Status}, q.Access)
+		if err != nil {
+			return nil, err
+		}
+		v.Path = path
+		return finder.Search(v, finder.Filter{Query: q.Query, Author: q.Author, Assignee: q.Assignee, Status: q.Status}), nil
 	case "threads":
-		return threads(ctx, path, session.ThreadFilter{}, q.Access)
+		return threads(ctx, path, session.ThreadFilter{Status: q.Status}, q.Access)
 	case "thread":
 		if q.ID == "" {
 			return nil, errors.New("thread ID required")

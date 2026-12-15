@@ -1,0 +1,372 @@
+package tui
+
+import (
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/astrojerms/doct/internal/preferences"
+	"github.com/astrojerms/doct/internal/session"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// Profile state is separate from the live selection and from the lifetime of
+// a Bubble Tea program (which ends during local editor handoff).
+type continuity struct {
+	store      *preferences.Terminal
+	memoryOnly bool
+	visits     map[string]map[string]bool
+	saved      []preferences.Draft
+	picker     *draftPicker
+	kept       map[string]*draft // explicit stale reselection, keyed by thread (empty for a new passage)
+}
+
+// No target, checkpoint, published message or permission to send.
+type keptText struct {
+	body        string
+	unconfirmed bool
+}
+
+func typedText(body string, prefix int) string {
+	if prefix == 0 {
+		return body
+	}
+	return strings.Clone(body[prefix:])
+}
+
+func (m *model) keptIDs() []string {
+	return slices.Sorted(maps.Keys(m.kept))
+}
+
+func (m *model) keptCount() int {
+	return len(m.edits) + len(m.prior) + len(m.kept)
+}
+
+type draftPicker struct {
+	checking, restoring bool
+	index, top          int
+}
+
+// Text explicitly kept with Esc belongs to this reviewer, while the
+// ability to reselect a target belongs only to the original review.
+func (m *model) switchProfile(sameSession bool) {
+	p := m.panel
+	reading := p != nil && p.recovery
+	if !sameSession {
+		m.prior = nil
+	} else if len(m.edits)+len(m.kept) > 0 {
+		// Preserve an open R panel's order and selected text. If a
+		// deletion-only edit has no typed text left, don't show a neighbor.
+		var ids []string
+		selected := -1
+		if reading {
+			ids, selected = p.keptIDs, p.index
+		} else {
+			ids = m.keptIDs()
+		}
+		if len(m.edits) > 0 {
+			text := make([]keptText, 0, m.keptCount())
+			for i, edit := range m.edits {
+				if body := typedText(edit.body, edit.prefix); body != "" {
+					text = append(text, keptText{body: body})
+				} else if i == selected {
+					m.panel, reading = nil, false
+				} else if i < selected {
+					p.index--
+				}
+			}
+			m.prior = append(text, m.prior...)
+		}
+		for _, id := range ids {
+			d := m.kept[id]
+			m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
+		}
+	}
+	m.noticeHint = ""
+	if m.picker != nil {
+		m.notice = "Review changed · B drafts"
+	} else if len(m.prior) > 0 && !reading {
+		m.notice, m.noticeHint = "Review changed", "Draft kept · R read-only"
+	}
+	m.edits = nil
+	m.bindProfile()
+	if reading {
+		if len(m.prior) == 0 {
+			m.panel = nil
+		} else {
+			p.keptIDs = nil
+			m.drawPanel()
+		}
+	}
+}
+
+func (m *model) bindProfile() {
+	m.continuity = continuity{visits: make(map[string]map[string]bool)}
+	if !m.persist || m.view.Actor != nil {
+		return
+	}
+	var err error
+	m.store, err = preferences.OpenTerminal(m.target, m.view.Instance, m.view.DocumentID, m.author)
+	if err != nil {
+		m.memoryOnly = true
+		return
+	}
+	m.loadDrafts(m.visits)
+}
+
+// A path with a symlink component can start naming another file, including
+// while an external editor owns the terminal. Equal bytes and IDs are not
+// permission to keep using the old file's private work.
+func (m *model) fileChanged() bool {
+	if m.remote || m.store == nil {
+		return false
+	}
+	current, err := preferences.OpenTerminal(m.target, "", m.view.DocumentID, m.author)
+	return err != nil || *current != *m.store
+}
+
+func (m *model) loadDrafts(visits map[string]map[string]bool) {
+	if m.store == nil {
+		return
+	}
+	drafts, err := m.store.Load(visits)
+	if err != nil {
+		m.memoryOnly = true
+	}
+	m.saved = drafts
+}
+
+func (m *model) unread(t *session.Thread) bool {
+	seen := m.visits[t.ID]
+	if seen == nil {
+		return true // Even a highlight with no messages can be visited.
+	}
+	for i := range t.Messages {
+		msg := &t.Messages[i]
+		if !msg.Deleted && !seen[msg.ID] {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *model) visit(t *session.Thread) {
+	if t == nil || !m.unread(t) {
+		return
+	}
+	seen := make(map[string]bool, len(t.Messages))
+	for i := range t.Messages {
+		msg := &t.Messages[i]
+		if !msg.Deleted {
+			seen[msg.ID] = true
+		}
+	}
+	m.visits[t.ID] = seen
+	if m.store != nil && m.store.Visit(t.ID, seen) != nil {
+		m.memoryOnly = true
+	}
+}
+
+// Checkpoint each input event, before a signal, handoff or lost response
+// can end the program. Never serialize an edit prefill or authenticated data.
+func (m *model) checkpoint(d *draft, sending bool) bool {
+	if d.store == nil {
+		return false
+	}
+	if d.Body == "" {
+		m.discard(d.store, d.record)
+		d.record = preferences.Draft{}
+		return true
+	}
+	d.record.Revision, d.record.Thread = d.Revision, d.ID
+	d.record.Start, d.record.Quote, d.record.Body = d.Start, d.Quote, d.Body
+	d.record.Unconfirmed = sending || d.unconfirmed
+	if d.store.SaveDraft(&d.record) != nil {
+		m.memoryOnly = true
+		return false
+	}
+	return true
+}
+
+func (m *model) discard(store *preferences.Terminal, record preferences.Draft) {
+	if store == nil || record.Key == "" {
+		return
+	}
+	if err := store.Discard(record); err != nil {
+		if err == preferences.ErrDraftChanged {
+			m.notice = "Draft changed · B drafts"
+			return
+		}
+		m.memoryOnly = true
+		m.notice = "Could not clear saved draft"
+		return
+	}
+	m.saved = slices.DeleteFunc(m.saved, func(d preferences.Draft) bool { return d.Key == record.Key })
+	for id, d := range m.kept {
+		if reflect.DeepEqual(d.record, record) {
+			delete(m.kept, id)
+		}
+	}
+}
+
+// Data on disk is evidence, never an action. Reconstruct only a comment or
+// reply from an exact range or eligible visible thread in this fresh view.
+func (m *model) eligible(d preferences.Draft) bool {
+	if m.readOnly() || d.Revision != m.view.Revision {
+		return false
+	}
+	if d.Thread != "" {
+		return d.Start == nil && d.Quote == "" && replyIndex(m.view, d.Thread) >= 0
+	}
+	return d.Start != nil && *d.Start >= 0 && *d.Start < len(m.view.Markdown) && d.Quote != "" &&
+		strings.HasPrefix(m.view.Markdown[*d.Start:], d.Quote)
+}
+
+func replyIndex(v session.View, id string) int {
+	for i := range v.Threads {
+		t := &v.Threads[i]
+		if t.ID == id && t.Status == "open" {
+			return i
+		}
+	}
+	return -1
+}
+
+// B and restore both take a new snapshot, even if the stream hasn't yet
+// delivered an invalidation. An already in-flight read cannot satisfy it.
+func (m *model) recoverDraft() tea.Cmd {
+	if m.syncing || m.readOnly() || m.mark != nil {
+		return nil
+	}
+	m.notice, m.noticeHint = "", ""
+	m.picker = &draftPicker{checking: true}
+	return m.refresh()
+}
+
+func (m *model) finishRecovery() {
+	p := m.picker
+	if p == nil || !p.checking {
+		return
+	}
+	var selected preferences.Draft
+	if p.restoring {
+		selected = m.saved[p.index]
+	}
+	m.loadDrafts(nil)
+	m.saved = slices.DeleteFunc(m.saved, func(d preferences.Draft) bool { return !m.eligible(d) })
+	if len(m.saved) == 0 {
+		m.picker, m.notice = nil, "No saved drafts"
+		return
+	}
+	if !p.restoring {
+		p.checking = false
+		return
+	}
+	m.picker = nil
+	if !slices.ContainsFunc(m.saved, func(d preferences.Draft) bool { return reflect.DeepEqual(d, selected) }) {
+		m.notice = "Draft changed · B drafts"
+		return
+	}
+	m.restoreDraft(selected)
+}
+
+func (m *model) restoreDraft(d preferences.Draft) {
+	var a session.Action
+	if d.Thread != "" {
+		m.showDraftThread(replyIndex(m.view, d.Thread))
+		a = m.action("reply")
+		a.ID = d.Thread
+	} else {
+		// The saved endpoints may have been selected in raw mode. Never
+		// round a boundary onto a nearby visible glyph.
+		start, end := *d.Start, *d.Start+len(d.Quote)
+		for {
+			first, ok := m.atByte(start)
+			last, found := m.atByte(end - 1)
+			if ok && found && cell(m.rows, first).Start == start && cell(m.rows, last).End == end {
+				m.mark, m.cursor, m.threads = &first, last, false
+				m.trackColumn()
+				m.follow()
+				break
+			}
+			if m.raw {
+				m.notice = "Cannot display exact selection · B drafts"
+				return
+			}
+			m.raw = true
+			m.reflow()
+			m.wrapDiscussion()
+		}
+		a = m.action("comment")
+		a.Start, a.Quote = d.Start, d.Quote
+	}
+	document := m.view.DocumentID
+	a.Body, a.ExpectedDocumentID = d.Body, &document
+	// A different checkpoint can have the same thread (or no thread).
+	if old := m.kept[a.ID]; old != nil && reflect.DeepEqual(old.record, d) {
+		delete(m.kept, a.ID)
+	}
+	m.draft = &draft{Action: a, store: m.store, record: d, restored: true, unconfirmed: d.Unconfirmed}
+	if d.Unconfirmed {
+		m.notice = "Check review before retry"
+	}
+}
+
+func (m *model) pickerKey(k tea.KeyMsg) tea.Cmd {
+	p := m.picker
+	if k.Paste {
+		return nil
+	}
+	if k.Type == tea.KeyEsc {
+		m.picker = nil
+		return nil
+	}
+	if p.checking || m.syncing {
+		return nil
+	}
+	switch key := k.String(); key {
+	case "n", "p":
+		delta := 1
+		if key == "p" {
+			delta = -1
+		}
+		p.index, p.top = (p.index+delta+len(m.saved))%len(m.saved), 0
+	case "d":
+		m.picker, m.notice = nil, "Draft discarded"
+		m.discard(m.store, m.saved[p.index])
+	case "r":
+		p.checking, p.restoring = true, true
+		return m.refresh()
+	default:
+		p.top = scroll(key, p.top, max(0, len(m.pickerLines())-max(0, m.height-4)))
+	}
+	return nil
+}
+
+func (m *model) pickerLines() []string {
+	d := m.saved[m.picker.index]
+	var lines []string
+	if d.Unconfirmed {
+		lines = wrap(lines, "Unconfirmed · check review before retry", m.width)
+	}
+	if d.Thread != "" {
+		lines = wrap(lines, "Reply to #"+d.Thread, m.width)
+	} else {
+		lines = wrap(lines, fmt.Sprintf("Comment at byte %d: “%s”", *d.Start, d.Quote), m.width)
+	}
+	return wrap(lines, d.Body, m.width)
+}
+
+func (m *model) pickerView() []string {
+	p := m.picker
+	if p.checking {
+		return []string{"Checking drafts…"}
+	}
+	lines := m.pickerLines()
+	limit := max(0, m.height-4)
+	top := min(p.top, max(0, len(lines)-limit))
+	header := fmt.Sprintf("Saved draft %d/%d", p.index+1, len(m.saved))
+	return append([]string{line(header, m.width)}, lines[top:min(len(lines), top+limit)]...)
+}

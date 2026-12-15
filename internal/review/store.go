@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/astrojerms/doct/internal/dirlock"
 	"github.com/astrojerms/doct/internal/document"
 )
 
@@ -123,7 +124,7 @@ func lockReview(name string) (*os.File, error) {
 	if dir == "" {
 		dir = "."
 	}
-	lock, err := lockDirectory(dir)
+	lock, err := dirlock.Lock(dir)
 	if err != nil {
 		return nil, fmt.Errorf("lock review directory %q: %w", dir, err)
 	}
@@ -133,6 +134,12 @@ func lockReview(name string) (*os.File, error) {
 // Update applies fn to the latest review under a directory lock. A failed
 // update never publishes the candidate, including on first initialization.
 func Update(doc document.Snapshot, fn func(*File) error) error {
+	return UpdateChecked(doc, nil, fn)
+}
+
+// UpdateChecked runs check under the same lock as fn. It sees the latest
+// document ID, or "" before a missing review is assigned its first ID.
+func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*File) error) error {
 	name := doc.Path + sidecarSuffix
 	lock, err := lockReview(name)
 	if err != nil {
@@ -148,6 +155,11 @@ func Update(doc document.Snapshot, fn func(*File) error) error {
 	file, original, err := load(name)
 	if err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(file.DocumentID); err != nil {
+			return err
+		}
 	}
 	if original.info == nil {
 		file = NewFile()

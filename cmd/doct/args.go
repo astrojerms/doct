@@ -15,7 +15,7 @@ import (
 
 type command struct {
 	agentops.Request
-	path, status, role  string
+	path, role          string
 	asJSON, clearAuthor bool
 }
 
@@ -26,7 +26,7 @@ func newCommand(op string) command {
 func (c *command) parse(args []string) error {
 	var idKind string
 	switch c.Op {
-	case "init", "highlight", "comment", "threads", "tui", "outline", "changes", "watch", "inbox", "mcp", "trash", "author":
+	case "init", "highlight", "comment", "threads", "search", "tui", "outline", "changes", "watch", "inbox", "mcp", "trash", "author":
 	case "thread", "reply", "resolve", "reopen", "reattach", "suggest", "assign", "unassign", "unhighlight", "delete-thread":
 		idKind = "thread"
 	case "edit", "delete", "link":
@@ -71,6 +71,9 @@ func (c *command) parse(args []string) error {
 		values["--revision"] = &c.Revision
 	case "changes", "watch":
 		values["--since"] = &c.Since
+	case "search":
+		values["--query"], values["--author"] = &c.Query, &c.Author
+		values["--assignee"], values["--status"] = &c.Assignee, &c.Status
 	case "inbox", "mcp":
 		values["--as"] = &c.Author
 	}
@@ -107,10 +110,10 @@ func (c *command) parse(args []string) error {
 		case name == "--clear" && !inline && !c.clearAuthor && c.Op == "author":
 			c.clearAuthor = true
 		case (name == "--open" || name == "--resolved") && !inline && c.Op == "threads":
-			if c.status != "" {
+			if c.Status != "" {
 				return errors.New("choose only one of --open and --resolved")
 			}
-			c.status = name[2:]
+			c.Status = name[2:]
 		case values[name] != nil:
 			if !inline {
 				if len(args) == 0 || strings.HasPrefix(args[0], "--") {
@@ -118,7 +121,7 @@ func (c *command) parse(args []string) error {
 				}
 				value, args = args[0], args[1:]
 			}
-			if value == "" && name != "--with" {
+			if value == "" && name != "--with" && name != "--query" {
 				return fmt.Errorf("%s cannot be empty", name)
 			}
 			switch name {

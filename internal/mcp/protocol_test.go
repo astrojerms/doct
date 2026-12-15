@@ -131,7 +131,7 @@ func invoke(id int, name, arguments string) string {
 }
 
 func TestRoleCatalogAndDirectCalls(t *testing.T) {
-	const reads = "read outline section threads thread inbox changes link"
+	const reads = "read search outline section threads thread inbox changes link"
 	const comments = reads + " comment reply suggest"
 	const edits = comments + " assign unassign resolve reopen accept reject edit delete unhighlight delete_thread trash undo"
 	for role, allowed := range map[string]string{"": reads, "reader": reads, "commenter": comments, "editor": edits} {
@@ -161,13 +161,17 @@ func TestRoleCatalogAndDirectCalls(t *testing.T) {
 			for _, tool := range result.Tools {
 				i := slices.Index(want, tool.Name)
 				s := tool.InputSchema
-				if i < 0 || s.Type != "object" || s.AdditionalProperties == nil || *s.AdditionalProperties || s.Properties["author"] != nil || s.Properties["path"] != nil {
+				if i < 0 || s.Type != "object" || s.AdditionalProperties == nil || *s.AdditionalProperties || (s.Properties["author"] != nil) != (tool.Name == "search") || s.Properties["path"] != nil {
 					t.Fatalf("unexpected tool: %+v", tool)
 				}
 				if tool.Name == "suggest" && (!slices.Contains(s.Required, "replacement") || s.Properties["revision"] == nil) {
 					t.Fatalf("incomplete suggestion schema: %+v", s)
 				}
 				switch tool.Name {
+				case "search":
+					if len(s.Required) != 0 || len(s.Properties) != 4 || s.Properties["query"] == nil || s.Properties["status"] == nil || s.Properties["assignee"] == nil {
+						t.Fatalf("unexpected search filters: %+v", s)
+					}
 				case "edit", "delete", "unhighlight", "delete_thread", "undo":
 					if s.Properties["revision"] == nil || !slices.Contains(s.Required, "guard") || !slices.Contains(s.Required, "id") ||
 						slices.Contains(s.Required, "undo") != (tool.Name == "undo") || slices.Contains(s.Required, "body") != (tool.Name == "edit") {

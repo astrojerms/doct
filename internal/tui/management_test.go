@@ -345,7 +345,12 @@ func TestProtectedControlsAndIdentityChange(t *testing.T) {
 	if d := m.draft; d == nil || d.Author != "" || d.Body != "verified!" || d.Instance != "live" || d.Guard == "" {
 		t.Fatalf("authenticated edit: %+v", d)
 	}
-	v.Instance = "reconnected"
+	peerChange(t, local, "edit", v.Threads[0].Messages[1].ID, "new body")
+	v, err = session.LocalViewAs(local.target, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Actor, v.Instance = &session.Actor{Name: a.Name, Role: a.Role}, "live"
 	deliver(t, m, snapshotMsg{view: v})
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
 	deliver(t, m, runes("R"))

@@ -10,17 +10,27 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 type draft struct {
-	session.Action
-	stale, unconfirmed bool
+	session.Action       // Empty Op means only the editor text remains.
+	stale, unconfirmed   bool
+	restored, confirming bool
+	store                *preferences.Terminal
+	record               preferences.Draft
 	editTarget
 	prefix   int // Bytes inherited from the current message, not typed text.
 	original [sha256.Size]byte
+}
+
+// Forget all targeting and checkpoint state once this review is gone.
+// Preserve typing, not the original message supplied by a previous review.
+func (d *draft) detach() {
+	*d = draft{Action: session.Action{Body: typedText(d.Body, d.prefix)}, stale: true, unconfirmed: d.unconfirmed}
 }
 
 func (m *model) keys(k tea.KeyMsg) tea.Cmd {
@@ -30,12 +40,30 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 	if k.Alt || m.task != "" {
 		return nil
 	}
+	if m.picker != nil {
+		return m.pickerKey(k)
+	}
+	if d := m.draft; d != nil && d.confirming {
+		switch {
+		case k.Type == tea.KeyEsc:
+			d.confirming = false
+		case !k.Paste && k.String() == "y" && !d.stale && !m.syncing:
+			d.confirming = false
+			return m.submit(d.Action)
+		}
+		return nil
+	}
 	if k.Type == tea.KeyRunes {
 		// One terminal read can contain a whole sequence of commands followed
 		// by the start of a message. Pasted text is never a command sequence.
 		for i, r := range k.Runes {
 			if m.draft != nil {
 				m.draft.Body += string(k.Runes[i:])
+				m.checkpointInput(m.draft)
+				return nil
+			}
+			if m.findTyping() {
+				m.findText(string(k.Runes[i:]))
 				return nil
 			}
 			if k.Paste {
@@ -45,7 +73,7 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 				return cmd
 			}
 			// Never confirm in the same input burst that opened a warning.
-			if m.panel != nil && m.panel.pending.Op != "" {
+			if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" {
 				return nil
 			}
 		}
@@ -69,10 +97,21 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 	switch k.Type {
 	case tea.KeyTab:
 		m.threads = !m.threads // Keep the selection and draft target intact.
+		return nil
 	case tea.KeyUp, tea.KeyDown, tea.KeyHome, tea.KeyEnd:
 		m.scrollDraft(k.String())
+		return nil
 	case tea.KeyEsc:
 		m.notice = "Cancelled"
+		if d.Op == "" {
+			m.draft = nil
+			if d.Body != "" {
+				m.notice = ""
+				m.panel = &discussionPanel{detached: &keptText{d.Body, d.unconfirmed}}
+				m.drawPanel()
+			}
+			return nil
+		}
 		if d.Op == "edit" {
 			if d.stale || d.unconfirmed {
 				m.keepEdit(d)
@@ -85,18 +124,33 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 			m.notice = "[ ] check · G latest · Check review before retry"
 		}
 		if (d.stale || d.unconfirmed) && d.Body != "" {
-			m.kept[d.Op] = d.Body
-			kept := "Draft kept · v then c to select again"
-			if d.Op == "reply" {
-				kept = "Draft kept · r on chosen thread"
+			// Only an explicit reselection within the same review can reuse
+			// the live editor text. Never put it on an adjacent reply.
+			kept := "Draft kept · R read-only"
+			if *d.ExpectedDocumentID == m.view.DocumentID {
+				if m.kept == nil {
+					m.kept = make(map[string]*draft)
+				}
+				m.kept[d.ID] = d
+				if d.Op == "comment" {
+					kept = "Draft kept · v then c to select again · R read-only"
+				} else if replyIndex(m.view, d.ID) >= 0 {
+					kept = "Draft kept · r on same thread · R read-only"
+				}
+			} else {
+				// The first ID arrived before Escape rather than after it.
+				m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
 			}
 			if d.unconfirmed {
 				m.noticeHint = kept
 			} else {
 				m.notice = kept
 			}
+		} else {
+			m.discard(d.store, d.record)
 		}
 		m.mark, m.draft = nil, nil
+		return nil
 	case tea.KeyEnter, tea.KeyCtrlJ:
 		if d.stale || d.unconfirmed {
 			return nil
@@ -107,6 +161,10 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		}
 		if strings.TrimSpace(d.Body) == "" {
 			m.notice = "Message cannot be blank"
+			return nil
+		}
+		if m.reader.Confirm && (d.Op == "comment" || d.Op == "reply") {
+			d.confirming = true
 			return nil
 		}
 		return m.submit(d.Action)
@@ -121,8 +179,28 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		}
 		d.Body = d.Body[:last]
 		d.prefix = min(d.prefix, last)
+	default:
+		return nil
 	}
+	m.checkpointInput(d)
 	return nil
+}
+
+func (m *model) checkpointInput(d *draft) {
+	if d.Op != "comment" || d.store == m.store {
+		m.checkpoint(d, false)
+		return
+	}
+	// A different profile can only receive subsequent input from an
+	// ordinary live comment that adopted the first review ID in install.
+	if d.stale || d.restored || d.unconfirmed {
+		return
+	}
+	store, record := d.store, d.record
+	d.store, d.record = m.store, preferences.Draft{}
+	if m.checkpoint(d, false) || d.Body == "" {
+		m.discard(store, record)
+	}
 }
 
 func (m *model) readOnly() bool {
@@ -134,6 +212,9 @@ func (m *model) canResolve() bool {
 }
 
 func (m *model) command(key string) tea.Cmd {
+	if m.find.dialog != nil {
+		return m.findKey(key)
+	}
 	if key == "q" {
 		return m.quit()
 	}
@@ -154,10 +235,10 @@ func (m *model) command(key string) tea.Cmd {
 	}
 	if key == "R" && m.mark == nil {
 		m.notice, m.noticeHint = "", ""
-		if len(m.edits) == 0 {
-			m.notice = "No saved edits"
+		if n := m.keptCount(); n == 0 {
+			m.notice = "No kept drafts"
 		} else {
-			m.panel = &discussionPanel{recovery: true, index: len(m.edits) - 1}
+			m.panel = &discussionPanel{recovery: true, keptIDs: m.keptIDs(), index: n - 1}
 			m.pick(0)
 		}
 		return nil
@@ -166,6 +247,7 @@ func (m *model) command(key string) tea.Cmd {
 		return nil
 	}
 	m.notice, m.noticeHint = "", ""
+	m.find.showMatch = false
 	switch key {
 	case "v", "c", "H", "r", "x":
 		if m.readOnly() {
@@ -178,16 +260,45 @@ func (m *model) command(key string) tea.Cmd {
 		}
 	}
 	switch key {
+	case ":":
+		m.openCommands()
+	case "/", "o", "f", "a", "s", "w", "C", "z", "n", "N", "B":
+		if m.mark != nil {
+			m.notice = "Esc to cancel selection first"
+			break
+		}
+		if key == "B" {
+			if m.readOnly() {
+				m.notice = "Read-only · reader access"
+				break
+			}
+			return m.recoverDraft()
+		}
+		m.findCommand(key)
 	case "m", "T", "U", "D", "u", "A":
 		if m.mark != nil {
 			m.notice = "Esc to cancel selection first"
 			break
 		}
 		m.manage(key)
+		if key == "m" && m.panel != nil {
+			m.visitCurrent()
+			if m.find.message != "" {
+				for i := range m.current().Messages {
+					if m.current().Messages[i].ID == m.find.message {
+						m.pick(i)
+						break
+					}
+				}
+			}
+		}
 	case "esc":
 		m.mark, m.threads = nil, false
 	case "tab":
 		m.mark, m.threads = nil, !m.threads
+		if m.threads {
+			m.visitCurrent()
+		}
 	case "t":
 		m.raw = !m.raw
 		m.reflow()
@@ -227,16 +338,14 @@ func (m *model) command(key string) tea.Cmd {
 			break
 		}
 		t := m.current()
-		if t == nil {
-			m.notice = "No threads"
-			break
-		}
-		switch key {
-		case "[":
+		switch {
+		case key == "[":
 			m.cycle(-1)
-		case "]":
+		case key == "]":
 			m.cycle(1)
-		case "r":
+		case t == nil:
+			m.notice = "No thread selected · [ ] choose"
+		case key == "r":
 			if t.Status != "open" {
 				m.notice = "Thread resolved"
 				if m.canResolve() {
@@ -247,7 +356,7 @@ func (m *model) command(key string) tea.Cmd {
 			a := m.action("reply")
 			a.ID = t.ID
 			m.beginDraft(a)
-		case "x":
+		case key == "x":
 			a := m.action("resolve")
 			if t.Status == "resolved" {
 				a.Op = "reopen"
@@ -272,9 +381,17 @@ func (m *model) action(op string) session.Action {
 }
 
 func (m *model) beginDraft(a session.Action) {
-	a.Body = m.kept[a.Op]
-	delete(m.kept, a.Op)
-	m.draft = &draft{Action: a}
+	document := m.view.DocumentID
+	a.ExpectedDocumentID = &document
+	m.draft = &draft{Action: a, store: m.store}
+	if old := m.kept[a.ID]; old != nil {
+		delete(m.kept, a.ID)
+		m.draft.Body = old.Body
+		if old.store == m.store {
+			m.draft.record = old.record
+		}
+		m.checkpoint(m.draft, false)
+	}
 	if m.single && a.Op == "reply" {
 		m.threads = true
 	}

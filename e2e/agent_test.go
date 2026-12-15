@@ -23,6 +23,7 @@ func decode[T any](t *testing.T, text string) T {
 
 type suggestion struct {
 	ID, Author, Replacement, Status string
+	Agent                           bool
 	CreatedAt                       time.Time `json:"created_at"`
 	Anchor                          struct {
 		Quote, Revision string
@@ -89,8 +90,10 @@ func TestAgentSuggestions(t *testing.T) {
 		t.Fatal("assignment, suggestions and reply upgraded a legacy review")
 	}
 	d.ok(t, "reattach", path, id, "--quote", "Keep")
-	d.check(t, true)
-	accepted := decode[proposal](t, d.ok(t, "accept", path, s.ID, "--revision", initial.Revision, "--json"))
+	d.rejectUpdate(t, "accept", path, s.ID, "--revision", initial.Revision, "--json")
+	back := d.json(t, "reattach", path, id, "--quote", quote, "--start", strconv.Itoa(len(prefix)), "--json").Thread
+	d.rejectUpdate(t, "accept", path, s.ID, "--guard", replied.control(t, id).Guard)
+	accepted := decode[proposal](t, d.ok(t, "accept", path, s.ID, "--revision", initial.Revision, "--guard", back.control(t, id).Guard, "--json"))
 	s.Status = "accepted"
 	if accepted.Suggestion != s || accepted.Diff != p.Diff {
 		t.Fatalf("unexpected acceptance: %+v", accepted)
@@ -114,7 +117,7 @@ func TestAgentSuggestions(t *testing.T) {
 		t.Fatalf("missing proposal diffs in thread JSON: %+v", detail.Diffs)
 	}
 	for _, got := range []agentThread{stored.Threads[0], detail.Thread} {
-		if got.ID != id || got.Assignee != "Jo" || got.OriginalQuote != quote || got.Anchor.Quote != "Keep" ||
+		if got.ID != id || got.Assignee != "Jo" || got.OriginalQuote != quote || got.Anchor.Quote != quote ||
 			!slices.Equal(got.Messages, replied.Messages) || !slices.Equal(got.Suggestions, []suggestion{bad, s}) {
 			t.Fatalf("lost discussion or proposal history: %+v", got)
 		}
@@ -130,12 +133,20 @@ func TestAgentSavedSuggestionTarget(t *testing.T) {
 	for _, out := range []string{d.ok(t, "thread", path, id), d.ok(t, "changes", path)} {
 		contains(t, out, "attached bytes [0, 5)", s.ID, "Saved target: bytes [6, 11) at revision "+initial.Revision, "- café", "+ tea")
 	}
-	d.ok(t, "accept", path, s.ID, "--revision", initial.Revision)
-	if got := d.contents(t, path); got != "café tea" {
-		t.Fatalf("accepted outside the displayed range: %q", got)
+	d.rejectUpdate(t, "accept", path, s.ID)
+	d.rejectUpdate(t, "accept", path, s.ID, "--revision", initial.Revision)
+	if got := d.detail(t, path, id).Suggestions; !slices.Equal(got, []suggestion{s}) {
+		t.Fatalf("a move changed the pending proposal: %+v", got)
 	}
-	// The review now has a new revision; the historical target must not follow it.
-	contains(t, d.ok(t, "thread", path, id), "accepted", "Saved target: bytes [6, 11) at revision "+initial.Revision)
+	d.ok(t, "reject", path, s.ID)
+	fresh := decode[proposal](t, d.ok(t, "suggest", path, id, "--with", "tea", "--json")).Suggestion
+	d.ok(t, "accept", path, fresh.ID)
+	if got := d.contents(t, path); got != "tea café" {
+		t.Fatalf("accepted outside the new range: %q", got)
+	}
+	// The review now has a new revision; neither historical target may follow it.
+	contains(t, d.ok(t, "thread", path, id), "rejected", "Saved target: bytes [6, 11) at revision "+initial.Revision,
+		"accepted", "Saved target: bytes [0, 5) at revision "+initial.Revision)
 }
 
 func TestAgentStaleEditAndDeletion(t *testing.T) {
@@ -155,6 +166,14 @@ func TestAgentStaleEditAndDeletion(t *testing.T) {
 		t.Fatalf("deletion not bound to current text: %+v", deletion)
 	}
 	contains(t, deletion.Diff, "- temporary ")
+	url := d.serve(t)
+	d.rejectUpdate(t, "reject", url, old.ID, "--guard", current.Thread.control(t, id).Guard)
+	rejected := decode[proposal](t, d.ok(t, "reject", url, old.ID, "--json"))
+	old.Status = "rejected"
+	if rejected.Suggestion != old {
+		t.Fatalf("rejecting a stale proposal changed its target: %+v", rejected)
+	}
+	d.rejectUpdate(t, "accept", path, old.ID)
 	d.rejectUpdate(t, "accept", path, deletion.Suggestion.ID, "--revision", first.Revision)
 	d.ok(t, "accept", path, deletion.Suggestion.ID)
 	if got := d.contents(t, path); got != "Use a queue.\nUnrelated edit.\n" {

@@ -47,7 +47,15 @@ type message struct {
 	CreatedAt        time.Time `json:"created_at"`
 	EditedAt         time.Time `json:"edited_at"`
 	EditedBy         string    `json:"edited_by"`
-	Deleted          bool
+	Deleted, Agent   bool
+	Request          *struct {
+		To, Quote, Revision string
+		Start               int
+	}
+	Response *struct {
+		RequestID string `json:"request_id"`
+		Outcome   string
+	}
 }
 
 func (d draft) json(t *testing.T, args ...string) response {

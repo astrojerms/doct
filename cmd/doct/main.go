@@ -87,12 +87,14 @@ chosen comment or reply. Unhighlight removes just the mark. Delete-thread
 hides the whole discussion, including all messages; decide pending proposals
 first. Inspect trash for deleted thread IDs and recovery controls. Edit and
 deletion retain earlier text in the sidecar. Undo reverses the latest
-reversible action on one target. If a guard is stale, inspect again.
+reversible action on one target. Questions and evidence in review requests
+are immutable; post a new request instead. If a guard is stale, inspect again.
 
 The first highlight or comment creates PATH.doct.json; init is optional.
 The sidecar can retain quotes after the source text is deleted. Recording
 discussion history or verified message ownership upgrades the sidecar to
-version 2, which older clients cannot read.
+version 2. Review requests, responses and agent contributions require version
+3. Upgrade clients before writing these formats.
 
 Serve one local document:
   doct serve PATH [--addr 127.0.0.1:7331]
@@ -104,25 +106,27 @@ To review existing HTML on a free local port:
   doct serve notes.html --addr 127.0.0.1:0
 
 Sharing beyond loopback requires a dedicated HTTPS host, a matching TLS
-certificate and key, and a private JSON access file. Its users array lists
-each name, role (reader, commenter or editor) and secret token. For example:
+certificate and key, and a private JSON access file. List human accounts in
+users (name, role and token) and agents in agents (name, token and grants for
+specific document IDs). For example:
   doct serve plan.md --addr review.example.org:8443 \
     --access users.json --cert fullchain.pem --key privkey.pem
 
-Sign in with your token in the browser. For CLI or tui, supply DOCT_TOKEN
+Sign in with a human token in the browser. For CLI, tui or MCP, set DOCT_TOKEN
 securely in the environment, never in a URL or command argument. Set
 DOCT_ORIGIN to the exact trusted HTTPS origin of the session:
   export DOCT_ORIGIN=https://review.example.org:8443
   doct threads "$DOCT_ORIGIN" --open
   doct tui "$DOCT_ORIGIN"
 
-Credentials determine your name and role, not --author. Readers can inspect;
-commenters can also highlight, comment, reply and manage their own verified
-messages. Editors can moderate the discussion, not edit the source.
+Credentials determine your name and role, not --author. Human readers can
+inspect; commenters can also highlight, comment, reply, answer requests,
+suggest and manage their own verified messages. Editors can also assign,
+request, reject and moderate. Remote acceptance requires a named HTTPS human
+editor with source_write: true. Changing the access file revokes access until
+restart. Agents use separate HTTPS bearer grants, never browser login.
 
-Local files only:
-  doct purge PATH ID
-  doct purge PATH ID --confirm GUARD
+Review work (local file or session URL):
   doct outline PATH
   doct section PATH ID
   doct changes PATH [--since CURSOR]
@@ -133,22 +137,46 @@ Local files only:
   doct assign PATH THREAD_ID --to NAME
   doct unassign PATH THREAD_ID
   doct inbox PATH --as NAME
+  doct request PATH THREAD_ID --to NAME --body QUESTION [--author NAME]
+  doct complete PATH REQUEST_ID --body EVIDENCE --revision REV [--author NAME]
+  doct approve PATH REQUEST_ID --body EVIDENCE --revision REV [--author NAME]
+  doct summary PATH
+  doct notifications PATH --as NAME
+
+Use a section ID from outline to read the section including subheadings.
+Changes returns a cursor for --since. Watch streams one JSON object per change.
+Inbox lists open assignments and @mentions. Notifications also show requests,
+answers and replies. Supply handles without @. Only the named reviewer can
+answer a request, using its message ID and reviewed revision. Neither outcome
+resolves a thread or applies an edit. Summary separates current and stale work.
+
+Suggest proposes a replacement (--with '' for deletion); only accept edits
+Markdown. Inspect the exact proposal with thread. A changed source revision
+or moved target prevents acceptance. Reject stale proposals and suggest again.
+One-shot review commands accept --json. Add --revision REV to a write to
+require the source revision from doct read --json PATH. For the review work
+above, add --guard TOKEN from the thread target in doct thread to require
+that entire discussion unchanged. URL accept requires both --guard and
+--revision.
+
+MCP over stdio (reader by default):
   doct mcp PATH --as NAME [--role reader|commenter|editor]
+  doct mcp HTTPS_URL --as NAME [--role reader|commenter|proposer]
+
+Use one local file or a protected session with matching agent credentials.
+The launch role cannot expand an agent's grant. Remote agents may read;
+commenters may also comment, reply and answer addressed requests; proposers
+may also suggest. No remote agent can accept.
+
+Local files only:
+  doct purge PATH ID
+  doct purge PATH ID --confirm GUARD
 
 Purge first previews one message's retained history or a deleted thread
 and all descendants. Only repeat with --confirm and the preview guard to
 permanently remove that recovery data. Undo will stop working. This is not
 secure disk erasure: Git history, other branches, backups, archives, old
 exports and recipients' copies remain. No URL or MCP session can purge.
-
-Use a section ID from outline to read the section including subheadings.
-Changes returns a cursor for --since. Watch streams one JSON object per change.
-Suggest proposes a replacement (--with '' for deletion); only accept edits
-Markdown. Inspect proposals with thread. Inbox lists open assignments and
-@mentions. MCP serves one file over stdio, with the reader role by default.
-
-One-shot review commands above accept --json. Add --revision REV to a review
-write to require the source revision from doct read --json PATH.
 
 Share local files offline:
   doct pack PATH -o FILE.doct [--asset RELATIVE ...] [--with-discussions]
@@ -206,9 +234,6 @@ func run(args []string, stdout io.Writer) error {
 	case "mcp":
 		return mcp.Run(context.Background(), cmd.path, cmd.Author, cmd.role, os.Stdin, stdout)
 	case "watch":
-		if session.Remote(cmd.path) {
-			return errors.New("watch requires a local file, not a session URL")
-		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		// Keep delivery serial, but let main exit on a signal even if a
@@ -244,7 +269,7 @@ func read(args []string, stdout io.Writer) error {
 		return errUsage
 	}
 	if asJSON && !utf8.ValidString(args[0]) {
-		return fmt.Errorf("cannot represent path %q in JSON: not valid UTF-8", args[0])
+		return errors.New("cannot represent path in JSON: not valid UTF-8")
 	}
 
 	path := args[0]

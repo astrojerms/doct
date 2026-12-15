@@ -28,12 +28,13 @@ const test = base.extend({
         clearTimeout(timer);
       }
     }
-    function present(source, { file, title = 'Design', author = 'Host' } = {}) {
+    function present(source, { file, title = 'Design', author = 'Host', assets = [] } = {}) {
       const args = ['present'];
       if (file) {
         writeFileSync(file, source);
         args.push(file);
       }
+      for (const asset of assets) args.push('--asset', asset);
       return start([...args, '--title', title, '--author', author], file ? undefined : source);
     }
     const resume = (id, addr = '127.0.0.1:0') => start(['resume', id, '--addr', addr]);

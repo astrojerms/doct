@@ -36,7 +36,8 @@ const test = base.extend({
   }, { scope: 'worker' }],
 
   fileName: ['plan.html', { option: true }],
-  session: async ({ tools, fileName }, use, info) => {
+  assets: [[], { option: true }],
+  session: async ({ tools, fileName, assets }, use, info) => {
     const file = info.outputPath(fileName);
     const access = join(tools.dir, 'access.json');
     const home = info.outputPath('profile');
@@ -51,6 +52,7 @@ const test = base.extend({
     let server;
     async function start(users, agents, root) {
       const args = root ? ['workspace', root, 'serve'] : ['serve', file];
+      for (const asset of assets) args.push('--asset', asset);
       args.push('--addr', '127.0.0.1:0');
       if (users) {
         writeFileSync(access, JSON.stringify({ users, agents }), { mode: 0o600 });

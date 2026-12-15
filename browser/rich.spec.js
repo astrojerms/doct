@@ -1,0 +1,275 @@
+const { expect } = require('@playwright/test');
+const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { test, user, tokenField, signIn, expectSignedOut } = require('./sharing');
+const { test: presentTest } = require('./present');
+const { button, card } = require('./discussion');
+
+const assets = ['img/plan.png', 'img/photo.jpg', 'img/wire.svg'];
+const remote = 'https://outside.invalid/probe';
+const active = `<svg xmlns="http://www.w3.org/2000/svg" onload="window.didRun=true"><image href="${remote}"/></svg>`;
+const fragment = 'return worker +\r\n\t\t"Cafe\u0301"';
+const source = [
+  '# Café workers', '',
+  '~~~mermaid', 'flowchart LR', '%% Two paths', 'A[Start] --> B{Ready?}',
+  'B -->|yes| C[Run] --> D[Done]', 'B -->|no| E[Run]', 'E --> B', '~~~', '',
+  '```mermaid', 'sequenceDiagram', 'participant A as App', 'A->>+B: Read',
+  'Note right of B: Cached', 'B-->>-A: Result', '```', '',
+  '```mermaid', 'stateDiagram-v2', 'state "In progress" as Busy', '[*] --> Busy',
+  'Busy --> Failed: timeout', 'Failed --> Busy: retry', 'Busy --> [*]: done', '```', '',
+  '```mermaid', 'erDiagram', 'CUSTOMER ||--o{ ORDER : places', 'CUSTOMER {',
+  '  int id PK', '}', 'ORDER {', '  int customer_id FK', '}', '```', '',
+  '| Worker | Cache | Action |', '| --- | --- | --- |', '| Paris | | Retry |', '',
+  '```go', 'func label(worker string) string {', '\tif worker == "" {',
+  `\t\t${fragment}`, '\t}', `\t${fragment}`, '}', '```', '',
+  '![Plan](img/plan.png) ![Photo](img/photo.jpg) ![Panel](img/wire.svg)', '',
+  '![Neighbor](wire.svg) ![Missing](missing.png) ![Active](active.svg)', '',
+  `![Remote](${remote}) ![Relative](//outside.invalid/probe) ![Traversal](../img/plan.png)`, '',
+  `![Inline](data:image/svg+xml;base64,${Buffer.from(active).toString('base64')})`, '',
+  '```mermaid', 'graph LR', 'A --> B', 'B -->', '```', '',
+  '```mermaid', 'graph LR', 'A --> B', `click A "${remote}"`, '```', '',
+  '```mermaid', '%%{init: {"securityLevel":"loose"}}%%', 'graph LR', 'A --> B', '```', '',
+  '```go" onmouseover="window.didRun=true', active, '```', '', active, '', 'End of design.',
+].join('\r\n');
+const feedback = 'Can we reuse this?\n\n```mermaid\ngraph LR\nClient --> Server\n```\n\n![Panel](img/wire.svg)\n\n' + active;
+const wire = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80" viewBox="0 0 240 80">' +
+  '<rect width="240" height="80" fill="#cdeaff"/><text x="20" y="45">Worker panel</text></svg>';
+
+async function illustrations(page, info) {
+  mkdirSync(info.outputPath('img'));
+  // Generate actual raster files without checking in binary fixtures or adding an encoder.
+  const rasters = await page.evaluate(() => ['png', 'jpeg'].map((type, i) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 60 + 20 * i;
+    canvas.height = 40;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = i ? '#426bd3' : '#268658';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL(`image/${type}`).split(',')[1];
+  }));
+  rasters.forEach((data, i) => writeFileSync(info.outputPath(assets[i]), Buffer.from(data, 'base64')));
+  writeFileSync(info.outputPath('img/wire.svg'), wire);
+  writeFileSync(info.outputPath('wire.svg'), wire.replace('Worker panel', 'Private neighbor'));
+  writeFileSync(info.outputPath('active.svg'), active);
+}
+
+// Count requests, not successful responses. A denied probe is still a failure.
+async function open(page, url) {
+  const context = page.context();
+  const unexpected = [];
+  const { origin, protocol } = new URL(url);
+  function record(request) {
+    const target = new URL(request.url());
+    if (target.protocol === 'data:') return;
+    if (protocol === 'file:') {
+      if (target.href !== url) unexpected.push(request.url());
+      return;
+    }
+    const readerPath = /^\/(?:[\w-]+\.(?:css|js)|favicon\.ico|api\/(?:document|events|login|logout|threads))?$/;
+    if (target.origin !== origin || target.search || !readerPath.test(target.pathname)) unexpected.push(request.url());
+  }
+  context.on('request', record);
+  await page.goto(url);
+  return () => {
+    context.off('request', record);
+    expect(unexpected).toEqual([]);
+  };
+}
+
+async function design(page) {
+  const doc = page.locator('#document');
+  await expect(doc).toContainText('End of design.');
+  const drawings = doc.locator('svg.diagram');
+  await expect(drawings).toHaveCount(4);
+  for (const [i, [kind, label]] of [
+    [/flowchart/i, 'Done'], [/sequence/i, 'Cached'], [/state/i, 'retry'], [/entity.relationship/i, 'places'],
+  ].entries()) {
+    const drawing = drawings.nth(i);
+    await expect(drawing).toHaveAccessibleName(kind);
+    await expect(drawing.locator('text').filter({ hasText: label }).first()).toBeVisible();
+  }
+  await expect(drawings.first().locator('text').filter({ hasText: /^Run$/ })).toHaveCount(2);
+  await expect(doc.getByRole('columnheader')).toHaveText(['Worker', 'Cache', 'Action']);
+  await expect(doc.getByRole('cell')).toHaveText(['Paris', '', 'Retry']);
+  await expect(doc.locator('.tok-keyword').filter({ hasText: /^return$/ })).toHaveCount(2);
+  await expect(doc.locator('.document-diagram.unavailable pre:visible')).toHaveText([
+    /A --> B\s+B -->/, /click A/, /securityLevel/,
+  ]);
+  await expect(doc.locator('.document-image.unavailable:visible')).toContainText([
+    'Neighbor', 'Missing', 'Active', 'Remote', 'Relative', 'Traversal', 'Inline',
+  ]);
+  await expect(doc.locator('script, style, iframe, image, foreignObject, [onload], [onmouseover], svg [href], svg [data-start]')).toHaveCount(0);
+  await expect(doc).not.toContainText('Worker panel');
+  expect(await page.evaluate(() => window.didRun)).toBeUndefined();
+}
+
+async function images(page) {
+  const pictures = page.locator('#document img:visible');
+  await expect.poll(() => pictures.evaluateAll(list => list.map(img =>
+    [img.alt, img.src.split(';')[0], img.naturalWidth, img.naturalHeight]))).toEqual([
+    ['Plan', 'data:image/png', 60, 40], ['Photo', 'data:image/jpeg', 80, 40], ['Panel', 'data:image/svg+xml', 240, 80],
+  ]);
+  await expect(page.locator('#document img')).toHaveCount(3);
+}
+
+function locationOf(quote) {
+  const second = source.indexOf(quote, source.indexOf(quote) + 1);
+  const start = Buffer.byteLength(source.slice(0, second));
+  return { state: 'attached', start, end: start + Buffer.byteLength(quote) };
+}
+
+// Use real DOM endpoints, not source offsets. The two ends can be in different colors and lines.
+async function selectLast(code, from, through = from) {
+  await code.scrollIntoViewIfNeeded();
+  await code.evaluate((el, [from, through]) => {
+    const runs = [...el.querySelectorAll('span[data-start]')].map(span => span.firstChild);
+    const first = runs.findLast(node => node.data.includes(from));
+    const last = runs.findLast(node => node.data.includes(through));
+    const range = new Range();
+    range.setStart(first, first.data.lastIndexOf(from));
+    range.setEnd(last, last.data.lastIndexOf(through) + through.length);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, [from, through]);
+}
+
+async function projected(code, quote, key = 'active') {
+  const text = quote.replaceAll('\r\n', '\n');
+  const offset = (await code.textContent()).lastIndexOf(text);
+  await expect.poll(() => code.evaluate((el, name) => [...(CSS.highlights.get(name) || [])].map(range => {
+    if (!el.contains(range.startContainer)) return null;
+    const prefix = new Range();
+    prefix.selectNodeContents(el);
+    prefix.setEnd(range.startContainer, range.startOffset);
+    return [prefix.toString().length, range.toString(), range.getBoundingClientRect().width > 0];
+  }), key)).toEqual([[offset, text, true]]);
+}
+
+test.describe('illustrated Markdown', () => {
+  test.use({ fileName: 'plan.md', assets: [assets, { scope: 'test' }] });
+
+  test('restore a colored token, reattach across lines and follow diagram source offline', { tag: '@journey' }, async ({ page, context, session }, info) => {
+    const { file, start, run, cli } = session;
+    await illustrations(page, info);
+    writeFileSync(file, source);
+    const url = await start();
+    const checkLive = await open(page, url);
+    await design(page);
+    await images(page);
+    await page.getByLabel('Author', { exact: true }).fill('Sam');
+    await button(page, 'Save name').click();
+    const code = page.locator('#document pre code').filter({ hasText: 'return worker' });
+    const keywords = code.locator('.tok-keyword').filter({ hasText: /^return$/ });
+    await keywords.nth(1).dblclick();
+    await button(page, 'Comment').click();
+    await page.locator('#message').fill(feedback);
+    await page.reload();
+    await button(page, 'Restore draft').click();
+    await projected(code, 'return', 'draft');
+    await button(page, 'Post comment').click();
+    await expect(page.locator('#threads .message-body')).toContainText('Client --> Server');
+    await expect(page.locator('#threads .message-body :is(img, svg, script)')).toHaveCount(0);
+    const [thread] = cli('threads', file).threads;
+    expect(thread).toMatchObject({ original_quote: 'return', location: locationOf('return') });
+    await selectLast(code, 'return', '"Cafe\u0301"');
+    await expect(button(page, 'Comment')).toBeVisible();
+    const note = card(page, thread.id);
+    await button(note, 'Reattach').click();
+    await expect(note.locator('blockquote').first()).toHaveText(fragment);
+    expect(cli('thread', file, thread.id).thread).toMatchObject({
+      original_quote: 'return', anchor: { quote: fragment }, location: locationOf(fragment),
+    });
+
+    const flow = page.locator('#document .document-diagram').first();
+    const toggle = flow.locator('summary');
+    const statements = flow.locator('details code');
+    await toggle.press('Enter');
+    await expect(statements).toContainText('%% Two paths');
+    await selectLast(statements, 'Run');
+    await button(page, 'Comment').click();
+    await page.locator('#message').fill('What stops this loop?');
+    await button(page, 'Post comment').click();
+    await expect(page.locator('#threads')).toContainText('What stops this loop?');
+    const loop = cli('threads', file).threads.find(t => t.id !== thread.id);
+    expect(loop).toMatchObject({ original_quote: 'Run', location: locationOf('Run') });
+    await note.locator(`a[href="#thread-${thread.id}"]`).click();
+    await page.reload();
+    await expect(note).toHaveAttribute('aria-current', 'true');
+    await projected(code, fragment);
+    if (await statements.isVisible()) await toggle.press('Enter');
+    await expect(statements).toBeHidden();
+    await card(page, loop.id).locator(`a[href="#thread-${loop.id}"]`).click();
+    await expect(statements).toBeInViewport();
+    await projected(statements, 'Run');
+    expect(await page.evaluate(() => window.didRun)).toBeUndefined();
+    checkLive();
+    await page.goto('about:blank');
+
+    const copy = info.outputPath('recipient');
+    mkdirSync(copy);
+    const html = join(copy, 'design.html');
+    run('export', file, '--html', '--with-discussions', '-o', html, ...assets.flatMap(path => ['--asset', path]));
+    await context.setOffline(true);
+    const checkFile = await open(page, pathToFileURL(html).href);
+    await design(page);
+    await images(page);
+    const notes = page.locator('#threads .card');
+    await expect(notes.locator('.comment :is(svg, img, script)')).toHaveCount(0);
+    await button(notes.filter({ hasText: 'Client --> Server' }), 'Show passage').press('Enter');
+    await expect(keywords.first().locator('mark')).toHaveCount(0);
+    await expect(keywords.last().locator('mark')).toBeFocused();
+    await expect(code.locator('mark').first()).toHaveAttribute('data-offset', String(locationOf(fragment).start));
+    expect((await code.locator('mark.active').allTextContents()).join('')).toBe(fragment.replace('\r\n', ''));
+    if (await statements.isVisible()) await toggle.press('Enter');
+    await button(notes.filter({ hasText: 'What stops this loop?' }), 'Show passage').click();
+    const mark = statements.locator('mark');
+    await expect(mark).toBeFocused();
+    await expect(mark).toBeInViewport();
+    await expect(mark).toHaveText('Run');
+    await expect(mark).toHaveAttribute('data-offset', String(locationOf('Run').start));
+    await expect(flow.locator('svg mark')).toHaveCount(0);
+    expect(readFileSync(file, 'utf8')).toBe(source);
+    checkFile();
+  });
+
+  test('show only the admitted snapshot to a signed-in reader', { tag: '@journey' }, async ({ page, session }, info) => {
+    await illustrations(page, info);
+    writeFileSync(session.file, source);
+    const reader = user('Jo', 'reader');
+    const check = await open(page, await session.start([reader]));
+    await expect(tokenField(page)).toBeVisible();
+    await expect(page.locator('#document')).toBeEmpty();
+    await signIn(page, reader);
+    await design(page);
+    await images(page);
+    writeFileSync(info.outputPath('img/wire.svg'), active);
+    await page.reload();
+    await images(page);
+    await button(page, 'Sign out').click();
+    await expectSignedOut(page);
+    await expect(page.locator('#document img, #document svg')).toHaveCount(0);
+    check();
+  });
+});
+
+presentTest('present a design and resume without inheriting its illustrations', { tag: '@journey' }, async ({ page, presentation }, info) => {
+  await illustrations(page, info);
+  const file = info.outputPath('design.md');
+  const ready = await presentation.present(source, { file, assets });
+  const check = await open(page, ready.url);
+  await expect(page.locator('#review-title')).toHaveText(ready.title);
+  await design(page);
+  await images(page);
+  check();
+  await page.goto('about:blank');
+  await presentation.stop();
+  const resumed = await presentation.resume(ready.review_id);
+  expect(resumed).toMatchObject({ document_id: ready.document_id, revision: ready.revision });
+  const checkResume = await open(page, resumed.url);
+  await design(page);
+  await expect(page.locator('#document img')).toHaveCount(0);
+  await expect(page.locator('#document .document-image.unavailable:visible')).toContainText(['Plan', 'Photo', 'Panel']);
+  checkResume();
+});

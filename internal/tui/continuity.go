@@ -12,12 +12,15 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+// Each marker contains only the visible message IDs at the last visit.
+type threadVisits map[string]map[string]bool
+
 // Profile state is separate from the live selection and from the lifetime of
 // a Bubble Tea program (which ends during local editor handoff).
 type continuity struct {
 	store      *preferences.Terminal
 	memoryOnly bool
-	visits     map[string]map[string]bool
+	visits     threadVisits
 	saved      []preferences.Draft
 	picker     *draftPicker
 	kept       map[string]*draft // explicit stale reselection, keyed by thread (empty for a new passage)
@@ -103,7 +106,11 @@ func (m *model) switchProfile(sameSession bool) {
 }
 
 func (m *model) bindProfile() {
-	m.continuity = continuity{visits: make(map[string]map[string]bool)}
+	if m.work != nil && m.view.Actor != nil {
+		m.continuity = continuity{visits: m.work.visitsFor(m.view.DocumentID)}
+		return
+	}
+	m.continuity = continuity{visits: make(threadVisits)}
 	if !m.persist || m.view.Actor != nil {
 		return
 	}
@@ -131,7 +138,7 @@ func (m *model) fileChanged() bool {
 	return err != nil || *current != *m.store
 }
 
-func (m *model) loadDrafts(visits map[string]map[string]bool) {
+func (m *model) loadDrafts(visits threadVisits) {
 	if m.store == nil {
 		return
 	}

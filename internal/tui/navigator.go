@@ -27,6 +27,7 @@ type navigator struct {
 	filter        catalog.Query
 	offset        int
 	rows          []navRow
+	reselect      string // Only the reference survives an interrupted query.
 	index, top    int
 	details       bool
 	more, partial bool
@@ -93,15 +94,15 @@ func (m *model) navigate(msg tea.Msg) tea.Cmd {
 		if msg.generation != n.generation {
 			return nil
 		}
-		n.loading = false
+		n.loading = msg.err != nil
 		if msg.err != nil {
-			if len(n.rows) != 0 {
-				n.index = -1 // No neighbor is selected on recovery.
-			}
-			n.rows, n.details, n.more, n.partial = nil, false, false, false
-			if !m.remote {
+			if !errors.Is(msg.err, session.ErrSnapshotInterrupted) && !errors.Is(msg.err, context.DeadlineExceeded) {
 				return m.fail(errors.New("workspace unavailable; review settings and reopen"))
 			}
+			if row := n.selected(); row != nil {
+				n.reselect = row.fragment
+			}
+			n.rows, n.details, n.more, n.partial = nil, false, false, false
 			m.notice = "Workspace unavailable · retrying"
 		} else {
 			if err := m.work.profile(msg.result.Instance, msg.result.Actor); err != nil {
@@ -124,7 +125,7 @@ func (m *model) navigate(msg tea.Msg) tea.Cmd {
 
 func (m *model) showPage(mode string, offset int) tea.Cmd {
 	n := m.nav
-	n.mode, n.offset, n.index, n.top = mode, offset, 0, 0
+	n.mode, n.offset, n.index, n.top, n.reselect = mode, offset, 0, 0, ""
 	n.rows, n.more, n.partial, n.details = nil, false, false, false
 	m.notice = ""
 	return m.query()
@@ -229,7 +230,8 @@ func (m *model) navCommand(key string) tea.Cmd {
 
 func (m *model) populate(result catalog.Result) {
 	n := m.nav
-	prev := ""
+	prev := n.reselect
+	n.reselect = ""
 	if selected := n.selected(); selected != nil {
 		prev = selected.fragment
 	}

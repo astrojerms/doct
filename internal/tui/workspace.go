@@ -10,6 +10,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/preferences"
+	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/workspace"
 	tea "github.com/charmbracelet/bubbletea"
@@ -39,12 +40,37 @@ type workspaceState struct {
 	initialized    bool
 	store          *preferences.Terminal
 	personal       preferences.Navigation
+	visits         map[string]threadVisits // Protected only, keyed by authorized review ID.
 }
 
 func (w *workspaceState) close() {
 	w.inflight.Lock()
 	defer w.inflight.Unlock()
+	w.clearPersonal()
 	w.client.Close()
+}
+
+func (w *workspaceState) clearPersonal() {
+	for _, visits := range w.visits {
+		clear(visits)
+	}
+	w.visits, w.personal, w.actor = nil, preferences.Navigation{}, ""
+}
+
+// The client pins the login across programs. Only attach markers after
+// authorizing this document, and retain at most one workspace's reviews.
+func (w *workspaceState) visitsFor(id string) threadVisits {
+	if visits := w.visits[id]; visits != nil {
+		return visits
+	}
+	visits := make(threadVisits)
+	if w.visits == nil {
+		w.visits = make(map[string]threadVisits)
+	}
+	if len(w.visits) < project.MaxDocuments {
+		w.visits[id] = visits
+	}
+	return visits
 }
 
 func (w *workspaceState) request(ctx context.Context, cmd tea.Cmd) tea.Cmd {
@@ -125,15 +151,12 @@ func (m *model) handoff(fragment, notice string) tea.Cmd {
 
 func (m *model) unavailable(err error) tea.Cmd {
 	if errors.Is(err, session.ErrAccess) {
-		m.work.personal, m.work.actor = preferences.Navigation{}, ""
-		m.nav, m.share, m.launch = nil, nil, catalog.Target{}
 		return m.fail(errors.New("Workspace access lost"))
 	}
-	if errors.Is(err, catalog.ErrInvalidLink) {
-		return m.handoff("", "Invalid link")
-	}
-	if errors.Is(err, session.ErrStale) {
-		return m.handoff("", "Stale passage")
+	if m.bound != nil {
+		id := m.bound.DocumentID()
+		clear(m.work.visits[id])
+		delete(m.work.visits, id)
 	}
 	return m.handoff("", "Unavailable")
 }
@@ -158,7 +181,14 @@ func (m *model) watchDocument() tea.Cmd {
 func (m *model) arrive(v session.View) tea.Cmd {
 	t, err := catalog.Resolve(v, m.launch)
 	if err != nil {
-		return m.unavailable(err)
+		// A missing target in an authorized view isn't loss of the review.
+		if errors.Is(err, catalog.ErrInvalidLink) {
+			return m.handoff("", "Invalid link")
+		}
+		if errors.Is(err, session.ErrStale) {
+			return m.handoff("", "Stale passage")
+		}
+		return m.handoff("", "Unavailable")
 	}
 	if err := m.work.profile(v.Instance, v.Actor); err != nil {
 		return m.fail(err)

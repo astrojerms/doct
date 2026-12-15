@@ -9,6 +9,7 @@ import (
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/project"
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/workspace"
 	tea "github.com/charmbracelet/bubbletea"
@@ -121,21 +122,130 @@ func TestWorkspaceSharingRechecksVisibility(t *testing.T) {
 	}
 }
 
+func TestWorkspaceNavigatorBusy(t *testing.T) {
+	for _, origin := range []string{"local", "https://localhost"} {
+		t.Run(origin, func(t *testing.T) {
+			w := &workspaceState{initialized: true, target: origin, author: "sam"}
+			m := w.open("", "")
+			defer m.cancel()
+			a := catalog.Entry{DocumentID: "A", Path: "plan.md"}
+			b := catalog.Entry{DocumentID: "B", Path: "report.md"}
+			m.populate(catalog.Result{Documents: []catalog.Entry{a, b}})
+			deliver(t, m, runes("jl"))
+			for range 2 {
+				_, tick := m.Update(queryResult{generation: m.nav.generation, err: session.ErrSnapshotInterrupted})
+				if screen := m.View(); tick == nil || m.fatal != nil || strings.Contains(screen, b.Path) ||
+					strings.Contains(screen, "No readable") || !strings.Contains(screen, "retrying") {
+					t.Fatalf("treated contention as a missing review or retained stale details:\n%s", screen)
+				}
+				if _, open := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); open != nil {
+					t.Fatal("could open an unvalidated row")
+				}
+				if _, query := m.Update(queryTick(m.nav.generation)); query == nil {
+					t.Fatal("no retry after contention")
+				}
+			}
+			b.Path = "current.md"
+			m.Update(queryResult{generation: m.nav.generation, result: catalog.Result{Documents: []catalog.Entry{b, a}}})
+			if selected := m.nav.selected(); selected == nil || selected.label != b.Path {
+				t.Fatalf("lost selection or selected a neighbor after recovery:\n%s", m.View())
+			}
+			_, quit := m.Update(queryResult{generation: m.nav.generation, err: session.ErrDenied})
+			requireQuit(t, quit)
+			if m.View() != "" {
+				t.Fatal("still displaying results after losing access")
+			}
+		})
+	}
+}
+
+func TestWorkspaceProtectedVisits(t *testing.T) {
+	w := testWorkspace(t, "https://localhost")
+	var thread session.Thread
+	thread.ID, thread.Status, thread.Location.State = "t", "open", "detached"
+	thread.Messages = []review.Message{{ID: "first", Body: "Question"}}
+	open := func(m *model) *model {
+		t.Helper()
+		t.Cleanup(m.cancel)
+		m.persist = true
+		deliver(t, m, watchedView{view: session.View{DocumentID: m.bound.DocumentID(), Instance: "live", Revision: "r",
+			Path: "plan.md", Markdown: "Passage", Actor: &session.Actor{Name: "sam", Role: "commenter"}, Threads: []session.Thread{thread}}})
+		if m.store != nil || w.store != nil {
+			t.Fatal("protected review opened a persistent profile")
+		}
+		return m
+	}
+	reopen := func(m *model, doc string) *model {
+		t.Helper()
+		_, quit := m.Update(runes("W"))
+		requireQuit(t, quit)
+		tree := m.next
+		tree.populate(catalog.Result{Documents: []catalog.Entry{{DocumentID: doc, Path: "plan.md"}}})
+		_, quit = tree.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		requireQuit(t, quit)
+		return open(tree.next)
+	}
+	m := open(w.open("#document?document=A", ""))
+	if !m.unread(m.current()) {
+		t.Fatal("initial rendering acknowledged a discussion")
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	m = reopen(m, "B")
+	if !m.unread(m.current()) {
+		t.Fatal("shared a visit across reviews with identical thread and message IDs")
+	}
+	m = reopen(m, "A")
+	deliver(t, m, runes("z"))
+	if !strings.Contains(m.View(), "No unread discussions") {
+		t.Fatalf("reopening lost an explicit Tab visit:\n%s", m.View())
+	}
+	m = reopen(m, "B")
+	if !m.unread(m.current()) {
+		t.Fatal("leaving the document acknowledged a passive rendering")
+	}
+	_, quit := m.Update(runes("W"))
+	requireQuit(t, quit)
+	tree := m.next
+	tree.nav.mode = searchMode
+	tree.populate(catalog.Result{Matches: []catalog.Match{{DocumentID: "B", Path: "plan.md", Kind: "message",
+		ThreadID: "t", MessageID: "first", Fragment: "#message?document=B&thread=t&id=first"}}})
+	_, quit = tree.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	requireQuit(t, quit)
+	m = reopen(open(tree.next), "B")
+	if m.unread(m.current()) {
+		t.Fatal("opening a matching message did not acknowledge the discussion")
+	}
+	thread.Messages = append(thread.Messages, review.Message{ID: "new", Body: "More"})
+	m = reopen(m, "B")
+	if !m.unread(m.current()) {
+		t.Fatal("old visit acknowledged a new reply")
+	}
+	_, quit = m.Update(stoppedMsg{err: catalog.ErrUnavailable})
+	requireQuit(t, quit)
+	m.next.cancel()
+	if len(w.visits["B"]) != 0 || len(w.visits["A"]) == 0 {
+		t.Fatal("loss of one binding must clear only that review's markers")
+	}
+}
+
 func TestWorkspaceProtectedRevocationClearsNavigationAndDraft(t *testing.T) {
 	w := &workspaceState{target: "https://localhost"}
 	m := newModel(t.Context(), w.target, "local")
 	m.work, m.persist = w, true
 	m.launch = catalog.Target{Kind: "document", DocumentID: "private"}
+	var thread session.Thread
+	thread.ID, thread.Status, thread.Location.State = "t", "open", "detached"
 	m.arrive(session.View{Instance: "login", DocumentID: "private", Path: "secret.md", Revision: "rev", Markdown: "text",
-		Actor: &session.Actor{Name: "sam", Role: "commenter"}})
+		Actor: &session.Actor{Name: "sam", Role: "commenter"}, Threads: []session.Thread{thread}})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
 	deliver(t, m, runes("vcprivate draft"))
-	if w.store != nil || m.store != nil || len(w.personal.Recent) != 1 || m.draft == nil {
+	if w.store != nil || m.store != nil || len(w.personal.Recent) != 1 || m.draft == nil || m.unread(m.current()) {
 		t.Fatal("protected session did not keep a volatile, scoped profile")
 	}
 	w.remember("#document?document=private", true, false)
 	_, quit := m.Update(watchedView{err: session.ErrAccess})
 	requireQuit(t, quit)
-	if m.View() != "" || m.draft != nil || len(w.personal.Recent)+len(w.personal.Bookmarks) != 0 {
+	if m.View() != "" || m.draft != nil || len(w.personal.Recent)+len(w.personal.Bookmarks)+len(w.visits) != 0 {
 		t.Fatal("revoked session retained private state")
 	}
 }

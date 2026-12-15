@@ -1413,6 +1413,11 @@ def workspace():
         # The footer always advertises "t raw/rendered". Wait for both
         # the banner and the changed source row before toggling again.
         see("\r", design["path"], "#" + a, "Design check", " · rendered · ", "Café worker or worker.")
+        if protected:
+            see("\t", "Threads focus")
+            see("W", tree + " 1/2", design["path"])
+            see("\r", design["path"], "Design check")
+            see("z", "No unread discussions")
         see("t", " · raw · ", "Café *worker* or worker.")
         see("t", " · rendered · ", "Café worker or worker.")
         see("L", "Copy link", "#document?document=" + a)

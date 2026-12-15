@@ -14,7 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-func workspaceReply(t *testing.T, origin string, actor *session.Actor) *model {
+func testWorkspace(t *testing.T, origin string) *workspaceState {
 	t.Helper()
 	privateHome(t)
 	t.Setenv("DOCT_ORIGIN", "")
@@ -25,6 +25,12 @@ func workspaceReply(t *testing.T, origin string, actor *session.Actor) *model {
 	}
 	w := &workspaceState{client: client, target: origin, author: "sam"}
 	t.Cleanup(w.close)
+	return w
+}
+
+func workspaceReply(t *testing.T, origin string, actor *session.Actor) *model {
+	t.Helper()
+	w := testWorkspace(t, origin)
 	m := w.open("#document?document=A", "")
 	t.Cleanup(m.cancel)
 	m.persist = true
@@ -93,6 +99,50 @@ func TestWorkspaceReconnectProtectsReply(t *testing.T) {
 				t.Fatalf("incorrect submit eligibility after reconnect:\n%s", m.View())
 			}
 		})
+	}
+}
+
+func TestWorkspaceRepeatedInterruption(t *testing.T) {
+	m := workspaceReply(t, "https://localhost", &session.Actor{Name: "jo", Role: "commenter"})
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	blocked := func() {
+		t.Helper()
+		if _, send := m.Update(enter); send != nil || !strings.Contains(m.View(), "Unsent") {
+			t.Fatalf("submitted or lost unvalidated reply:\n%s", m.View())
+		}
+	}
+	m.Update(tea.FocusMsg{})
+	for range 2 {
+		deliver(t, m, watchedView{err: workspace.ErrDisconnected})
+		blocked()
+		m.Update(watchedView{view: m.view})
+		// Discard the read started before this gap, even if it succeeded.
+		if _, read := m.Update(snapshotMsg{view: m.view}); read == nil {
+			t.Fatal("did not request a fresh snapshot")
+		}
+		blocked()
+		if _, retry := m.Update(snapshotMsg{err: session.ErrSnapshotInterrupted}); retry == nil {
+			t.Fatal("interrupted read was not retried")
+		}
+		blocked()
+		if _, read := m.Update(retryMsg{}); read == nil {
+			t.Fatal("no read after interruption")
+		}
+	}
+	// A newer invalidation during the final read keeps submission disabled.
+	changed := m.view
+	changed.Markdown, changed.Revision = "Edited", "r2"
+	m.Update(watchedView{view: changed})
+	if _, read := m.Update(snapshotMsg{view: m.view}); read == nil {
+		t.Fatal("dropped the pending invalidation")
+	}
+	blocked()
+	if _, cmd := m.Update(snapshotMsg{view: changed}); cmd != nil {
+		t.Fatal("recovery replayed a command")
+	}
+	blocked()
+	if m.view.Revision != "r2" || m.draft == nil || !m.draft.stale {
+		t.Fatalf("stale target became eligible:\n%s", m.View())
 	}
 }
 

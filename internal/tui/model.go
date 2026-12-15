@@ -239,6 +239,10 @@ func (m *model) quit() tea.Cmd {
 
 func (m *model) fail(err error) tea.Cmd {
 	m.fatal = err
+	if m.work != nil {
+		m.work.clearPersonal()
+		m.nav, m.share, m.launch = nil, nil, catalog.Target{}
+	}
 	m.draft, m.panel, m.edits, m.prior = nil, nil, nil, nil
 	m.continuity, m.find = continuity{}, findState{}
 	m.view, m.rows, m.discussion, m.mark = session.View{}, nil, nil, nil

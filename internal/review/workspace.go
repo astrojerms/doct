@@ -1,6 +1,7 @@
 package review
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -48,6 +49,7 @@ type Store struct {
 	source, id      string
 	stem, alternate string
 	validate        func() error
+	lockContext     context.Context
 }
 
 func NewStore(root *boundfs.Root, source, id string, project bool, validate func() error) (*Store, error) {
@@ -71,13 +73,20 @@ func NewStore(root *boundfs.Root, source, id string, project bool, validate func
 		}
 	}
 	return &Store{
-		root: root, source: source, id: id, validate: validate,
+		root: root, source: source, id: id, validate: validate, lockContext: context.Background(),
 		stem: reviewStem(source, id, project), alternate: reviewStem(source, id, !project),
 	}, nil
 }
 
 func (s *Store) Path() string       { return s.source }
 func (s *Store) DocumentID() string { return s.id }
+
+// WithLockContext scopes lock acquisition to a single request. Neither the
+// shared binding nor an already locked publication is canceled by a timeout.
+func (s Store) WithLockContext(ctx context.Context) *Store {
+	s.lockContext = ctx
+	return &s
+}
 
 // Even identical copies require an explicit move to finish publication.
 // Never consult the alternate's contents or attempt recovery there.
@@ -291,7 +300,7 @@ func (s *Store) read(check func(string) error) (document.Snapshot, File, error) 
 // UpdateChecked serializes with moves, acceptances and adjacent writers. fn
 // receives the current exact source, not a path to reopen outside the root.
 func (s *Store) UpdateChecked(check func(string) error, fn func(document.Snapshot, *File) (bool, error)) error {
-	unlock, err := s.root.Lock(path.Dir(s.source), path.Dir(s.stem))
+	unlock, err := s.root.LockContext(s.lockContext, path.Dir(s.source), path.Dir(s.stem))
 	if err != nil {
 		return err
 	}
@@ -311,7 +320,7 @@ func (s *Store) UpdateChecked(check func(string) error, fn func(document.Snapsho
 // AcceptChecked holds the same lock set across both replacements, including
 // when the review and its journal live outside the Markdown directory.
 func (s *Store) AcceptChecked(id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
-	unlock, err := s.root.Lock(path.Dir(s.source), path.Dir(s.stem))
+	unlock, err := s.root.LockContext(s.lockContext, path.Dir(s.source), path.Dir(s.stem))
 	if err != nil {
 		return AcceptedEdit{}, err
 	}

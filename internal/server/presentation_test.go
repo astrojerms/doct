@@ -1,0 +1,535 @@
+//go:build darwin || linux
+
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/dirlock"
+	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
+)
+
+const presentedSource = "Intro\r\n# Plan\r\nCafé: worker\r\n# Plan\r\nCafé: worker"
+
+func presentationSite(t *testing.T, validate func() error) *site {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newHandler(filepath.Join(dir, "two plans.md"), "127.0.0.1:7331")
+	if err := os.WriteFile(s.path, []byte(presentedSource), 0600); err != nil {
+		t.Fatal(err)
+	}
+	init, err := session.LocalApply(s.path, session.Action{Op: "init"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := boundfs.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	store, err := review.NewStore(root, filepath.Base(s.path), init.DocumentID, false, validate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.presentation = &presentation{store, session.Presentation{ReviewID: rand.Text(), Title: "<Design>", Author: "Ada"}}
+	return s
+}
+
+func batchFor(v session.View) review.Submission {
+	return review.Submission{
+		ReviewID: v.Presentation.ReviewID, DocumentID: v.DocumentID, Instance: v.Instance, Revision: v.Revision,
+		SubmissionID: rand.Text(), Author: "Jo", Note: "Review both",
+		Comments: []review.DraftComment{
+			{Start: strings.LastIndex(v.Markdown, "worker"), Quote: "worker", Body: "Second?"},
+			{Start: 0, Quote: "Intro", Body: "First?"},
+		},
+	}
+}
+
+func batchBody(t *testing.T, req review.Submission) string {
+	t.Helper()
+	data, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func submitBatch(t *testing.T, s *site, req review.Submission, status int) review.Receipt {
+	t.Helper()
+	w := request(t, s, browserPost(s, "/api/review", batchBody(t, req), nil), status)
+	var receipt review.Receipt
+	if status == 200 {
+		if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil {
+			t.Fatal(err)
+		}
+		if receipt.ReviewID != req.ReviewID || receipt.DocumentID != req.DocumentID || receipt.Instance != req.Instance ||
+			receipt.Revision != req.Revision || receipt.SubmissionID != req.SubmissionID || receipt.Finish != req.Finish ||
+			receipt.ThreadIDs == nil || len(receipt.ThreadIDs) != len(req.Comments) || !strings.Contains(w.Body.String(), `"finish":`) {
+			t.Fatalf("misbound receipt: %s", w.Body)
+		}
+	}
+	return receipt
+}
+
+// Keep all recorder access in the handler goroutine. A flushed frame is the
+// barrier for making the next change, not a sampled length of the live body.
+type presentationEvents struct {
+	*httptest.ResponseRecorder
+	frames chan string
+	ctx    context.Context
+}
+
+func (e *presentationEvents) Flush() {
+	e.ResponseRecorder.Flush()
+	select {
+	case e.frames <- e.Body.String():
+	case <-e.ctx.Done():
+	}
+	e.Body.Reset()
+}
+
+func observePresentation(t *testing.T, s *site) <-chan string {
+	t.Helper()
+	events := &presentationEvents{httptest.NewRecorder(), make(chan string), t.Context()}
+	r := httptest.NewRequestWithContext(events.ctx, "GET", s.origin+"/api/events", nil)
+	go func() {
+		defer close(events.frames)
+		s.ServeHTTP(events, r)
+	}()
+	t.Cleanup(func() {
+		// t.Context is canceled before cleanup. Join the subscriber and its
+		// watcher before the fixture releases the bound directory.
+		for range events.frames {
+		}
+	})
+	expectPresentationChange(t, events.frames)
+	return events.frames
+}
+
+func expectPresentationChange(t *testing.T, frames <-chan string) {
+	t.Helper()
+	select {
+	case frame := <-frames:
+		if frame != "data: changed\n\n" {
+			t.Fatalf("expected single-file invalidation only: %q", frame)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing change notification")
+	}
+}
+
+func TestPresentationHTTPDiscussionAndEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := presentationSite(t, nil)
+		before := sidecar(t, s)
+		v := getView(t, s)
+		if v.Presentation == nil || *v.Presentation != s.presentation.meta || v.Instance != s.instance || v.Actor != nil ||
+			v.DocumentID != s.presentation.store.DocumentID() || v.Markdown != presentedSource || v.Path != filepath.Base(s.path) || v.HTML == "" {
+			t.Fatalf("wrong initial presentation: %+v", v)
+		}
+		r := httptest.NewRequest("GET", s.origin+"/api/document", nil)
+		r.Header.Set("Doct-View", "source")
+		var raw session.View
+		w := request(t, s, r, 200)
+		v.HTML = ""
+		if json.Unmarshal(w.Body.Bytes(), &raw) != nil || !reflect.DeepEqual(v, raw) || sidecar(t, s) != before {
+			t.Fatal("source-only read changed the snapshot or sidecar")
+		}
+		events := observePresentation(t, s)
+		req := batchFor(v)
+		receipt := submitBatch(t, s, req, 200)
+		expectPresentationChange(t, events)
+		v = getView(t, s)
+		if receipt.Cursor != 1 || v.Presentation.Cursor != 1 || v.Presentation.Finished || len(v.Threads) != 2 ||
+			v.Threads[0].ID != receipt.ThreadIDs[0] || v.Threads[1].ID != receipt.ThreadIDs[1] ||
+			v.Threads[0].Messages[0].Author != req.Author || v.Threads[0].Anchor.Start != req.Comments[0].Start {
+			t.Fatalf("wrong published review: %+v", v)
+		}
+		file, err := review.Load(s.path)
+		if err != nil || len(file.Deliveries) != 1 || len(file.Deliveries[0].Items) != 2 {
+			t.Fatalf("missing delivery: %v", err)
+		}
+		items := file.Deliveries[0].Items
+		if !strings.HasSuffix(items[0].SectionID, "-2") || items[0].SectionStart != strings.LastIndex(presentedSource, "# Plan") ||
+			items[1].SectionID != "preamble" || items[1].SectionStart != 0 {
+			t.Fatalf("wrong reviewed sections: %+v", items)
+		}
+		finish := req
+		finish.SubmissionID, finish.Finish, finish.Comments, finish.Note = rand.Text(), true, nil, ""
+		if got := submitBatch(t, s, finish, 200); got.Cursor != 2 {
+			t.Fatalf("wrong finish: %+v", got)
+		}
+		expectPresentationChange(t, events)
+		reply := session.Action{Op: "reply", ID: receipt.ThreadIDs[0], Author: "Ada", Body: "Answer", ExpectedDocumentID: &v.DocumentID}
+		applyAs(t, s, "", session.View{Revision: v.Revision}, reply, 400)
+		applyAs(t, s, "", session.View{Revision: v.Revision, Instance: rand.Text()}, reply, 409)
+		other := "replacement"
+		reply.ExpectedDocumentID = &other
+		applyAs(t, s, "", v, reply, 409)
+		reply.ExpectedDocumentID = &v.DocumentID
+		posted := applyAs(t, s, "", v, reply, 200)
+		expectPresentationChange(t, events)
+		applyAs(t, s, "", v, session.Action{Op: "accept"}, 403)
+		applyAs(t, s, "", v, session.Action{Op: "purge"}, 403)
+		applyAs(t, s, "", v, session.Action{Op: "init"}, 403)
+		after := getView(t, s)
+		if len(posted.Messages) != 2 || posted.Messages[1].Body != reply.Body || after.Presentation.Cursor != 2 ||
+			!after.Presentation.Finished || after.Markdown != presentedSource || after.Threads[0].Status != "open" {
+			t.Fatal("finish or immediate reply changed review semantics")
+		}
+		ordinary := newHandler(s.path, s.host)
+		if got := getView(t, ordinary); got.Presentation != nil || len(got.Threads[0].Messages) != 2 {
+			t.Fatal("historical deliveries changed ordinary serving")
+		}
+		submitBatch(t, ordinary, req, 404)
+	})
+}
+
+func TestPresentationHTTPRejectsMalformedAndUnscopedRequests(t *testing.T) {
+	s := presentationSite(t, nil)
+	v := getView(t, s)
+	req := batchFor(v)
+	valid := batchBody(t, req)
+	before := sidecar(t, s)
+	protected, _ := sharedSite(t)
+	workspace := serveReviews(t, false)
+	for _, other := range []*site{newSite(t), protected, workspace.site} {
+		submitBatch(t, other, req, 404)
+	}
+	workspace.call(t, "/d/A/api/review", "", valid, 404, nil)
+	for _, route := range []string{"/api/login", "/api/workspace", "/api/logout"} {
+		request(t, s, browserPost(s, route, valid, nil), 404)
+	}
+	request(t, s, httptest.NewRequest("GET", s.origin+"/api/review", nil), 405)
+	request(t, s, browserPost(s, "/api/review?path=other.md", valid, nil), 400)
+	for _, tc := range []struct {
+		header, value string
+		status        int
+	}{{"Origin", "https://other.test", 403}, {"Sec-Fetch-Site", "cross-site", 403}, {"Content-Type", "text/plain", 415}} {
+		r := browserPost(s, "/api/review", valid, nil)
+		r.Header.Set(tc.header, tc.value)
+		request(t, s, r, tc.status)
+	}
+	for _, bad := range []string{
+		valid + "{}", `{"path":"other.md",` + valid[1:], `{"review_id":"duplicate",` + valid[1:],
+		strings.Replace(valid, `"start":0,`, "", 1), strings.Replace(valid, `"start":0`, `"start":null`, 1),
+		strings.Replace(valid, `"start":0`, `"start":0,"START":0`, 1), strings.Replace(valid, `"start":0`, `"start":1`, 1),
+		strings.Replace(valid, `"Intro"`, `"\ud800"`, 1), strings.Replace(valid, `"Intro"`, `"Intro","id":"forged"`, 1),
+		strings.Replace(valid, `"Intro"`, `"worker"`, 1), strings.Replace(valid, `"First?"`, `" "`, 1),
+		strings.Replace(valid, req.SubmissionID, "short", 1), `{"finish":true,` + valid[1:],
+	} {
+		request(t, s, browserPost(s, "/api/review", bad, nil), 400)
+	}
+	for _, key := range []string{req.ReviewID, req.DocumentID, req.Instance, req.Revision} {
+		request(t, s, browserPost(s, "/api/review", strings.Replace(valid, key, "", 1), nil), 400)
+		request(t, s, browserPost(s, "/api/review", strings.Replace(valid, key, rand.Text(), 1), nil), 409)
+	}
+	atLimit := valid + strings.Repeat(" ", maxRequest-len(valid))
+	request(t, s, browserPost(s, "/api/review", atLimit+" ", nil), 413)
+	if sidecar(t, s) != before {
+		t.Fatal("invalid request published part of a batch")
+	}
+	request(t, s, browserPost(s, "/api/review", atLimit, nil), 200)
+}
+
+func TestPresentationHTTPConcurrentReplayAndFinish(t *testing.T) {
+	s := presentationSite(t, nil)
+	v := getView(t, s)
+	req := batchFor(v)
+	race := func(a, b review.Submission) [2]*httptest.ResponseRecorder {
+		t.Helper()
+		start, done := make(chan struct{}), make(chan struct{})
+		var results [2]*httptest.ResponseRecorder
+		for i, q := range []review.Submission{a, b} {
+			r := browserPost(s, "/api/review", batchBody(t, q), nil)
+			results[i] = httptest.NewRecorder()
+			go func() {
+				<-start
+				s.ServeHTTP(results[i], r)
+				done <- struct{}{}
+			}()
+		}
+		close(start)
+		<-done
+		<-done
+		return results
+	}
+	both := race(req, req)
+	if both[0].Code != 200 || both[1].Code != 200 || both[0].Body.String() != both[1].Body.String() {
+		t.Fatalf("retries returned different outcomes: %s and %s", both[0].Body, both[1].Body)
+	}
+	first := submitBatch(t, s, req, 200)
+	if first.Cursor != 1 || len(getView(t, s).Threads) != 2 {
+		t.Fatal("duplicate publication")
+	}
+	collision := req
+	collision.Note = "Changed intent"
+	submitBatch(t, s, collision, 409)
+	next, finish := req, req
+	next.SubmissionID = rand.Text()
+	finish.SubmissionID, finish.Finish, finish.Note, finish.Comments = rand.Text(), true, "", nil
+	competing := race(next, finish)
+	cursor, threads := 2, 2
+	if competing[0].Code == 200 {
+		cursor, threads = 3, 4
+	} else if competing[0].Code != 409 {
+		t.Fatalf("unexpected send outcome %d: %s", competing[0].Code, competing[0].Body)
+	}
+	after := getView(t, s)
+	if competing[1].Code != 200 || !after.Presentation.Finished || after.Presentation.Cursor != cursor || len(after.Threads) != threads {
+		t.Fatalf("non-atomic send/finish: %s, %s, %+v", competing[0].Body, competing[1].Body, after.Presentation)
+	}
+	if err := os.WriteFile(s.path, []byte(presentedSource+"!"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := sidecar(t, s)
+	if got := submitBatch(t, s, req, 200); !reflect.DeepEqual(got, first) {
+		t.Fatalf("wrong replay after finish and source edit: %+v", got)
+	}
+	if got := submitBatch(t, s, finish, 200); got.Cursor != cursor {
+		t.Fatalf("finish replayed at %d", got.Cursor)
+	}
+	submitBatch(t, s, batchFor(getView(t, s)), 409)
+	resumed := newHandler(s.path, s.host)
+	resumed.presentation = s.presentation
+	submitBatch(t, resumed, req, 409)
+	req.Instance, first.Instance = resumed.instance, resumed.instance
+	if got := submitBatch(t, resumed, req, 200); !reflect.DeepEqual(got, first) || sidecar(t, s) != before {
+		t.Fatal("resume replay changed a committed operation")
+	}
+}
+
+func TestPresentationHTTPInterruptedPublication(t *testing.T) {
+	var access error
+	var published string
+	s := presentationSite(t, func() error {
+		if published != "" {
+			// Revoke after atomic replacement, before confirmation. Externally
+			// visible publication, not a count of internal checks, is the barrier.
+			data, err := os.ReadFile(published)
+			if err != nil {
+				return err
+			}
+			if strings.Contains(string(data), `"deliveries"`) {
+				return review.ErrDenied
+			}
+		}
+		return access
+	})
+	req := batchFor(getView(t, s))
+	before := sidecar(t, s)
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{{review.ErrBusy, 503}, {review.ErrDenied, 403}, {os.ErrPermission, 403}, {errors.New("private path"), 404}} {
+		access = tc.err
+		request(t, s, httptest.NewRequest("GET", s.origin+"/api/document", nil), tc.status)
+		submitBatch(t, s, req, tc.status)
+	}
+	access = nil
+	if err := os.WriteFile(s.path+".doct.txn", []byte("pending acceptance"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	submitBatch(t, s, req, 500)
+	if marker, err := os.ReadFile(s.path + ".doct.txn"); err != nil || string(marker) != "pending acceptance" || sidecar(t, s) != before {
+		t.Fatal("interrupted acceptance or other failure wrote review data")
+	}
+	if err := os.Remove(s.path + ".doct.txn"); err != nil {
+		t.Fatal(err)
+	}
+	published = s.path + ".doct.json"
+	submitBatch(t, s, req, 500)
+	published = ""
+	committed := sidecar(t, s)
+	if got := submitBatch(t, s, req, 200); got.Cursor != 1 || sidecar(t, s) != committed {
+		t.Fatal("lost confirmation caused a second publication")
+	}
+
+	// The same operation ID cannot retrieve a receipt from a replaced pair.
+	replacement := sidecar(t, presentationSite(t, nil))
+	if err := os.WriteFile(s.path+".doct.json", []byte(replacement), 0600); err != nil {
+		t.Fatal(err)
+	}
+	submitBatch(t, s, req, 404)
+	if sidecar(t, s) != replacement {
+		t.Fatal("replayed against replacement")
+	}
+}
+
+func TestPresentationHTTPReplacementEndsStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := presentationSite(t, nil)
+		events := observePresentation(t, s)
+		replacement := sidecar(t, presentationSite(t, nil))
+		if err := os.WriteFile(s.path+".doct.json", []byte(replacement), 0600); err != nil {
+			t.Fatal(err)
+		}
+		request(t, s, httptest.NewRequest("GET", s.origin+"/api/events", nil), 404)
+		request(t, s, httptest.NewRequest("GET", s.origin+"/api/document", nil), 404)
+		select {
+		case frame, open := <-events:
+			if open {
+				t.Fatalf("disclosed an event for the replacement: %q", frame)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("stream stayed open after replacement")
+		}
+	})
+}
+
+func TestPresentationHTTPHeldLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := presentationSite(t, nil)
+		v := getView(t, s)
+		before := sidecar(t, s)
+		lock, err := dirlock.Lock(filepath.Dir(s.path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		postWhileLocked := func(r *http.Request) <-chan int {
+			t.Helper()
+			status := make(chan int, 1)
+			go func() {
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, r)
+				status <- w.Code
+			}()
+			synctest.Wait()
+			select {
+			case got := <-status:
+				t.Fatalf("write bypassed the directory lock: %d", got)
+			default:
+			}
+			return status
+		}
+		expectStatus := func(status <-chan int, want int, within time.Duration) {
+			t.Helper()
+			select {
+			case got := <-status:
+				if got != want {
+					t.Fatalf("got HTTP %d, want %d", got, want)
+				}
+			case <-time.After(within):
+				t.Fatalf("still waiting for HTTP %d", want)
+			}
+		}
+		body := batchBody(t, batchFor(v))
+		ctx, cancel := context.WithCancel(t.Context())
+		batch := postWhileLocked(browserPost(s, "/api/review", body, nil).WithContext(ctx))
+		ordinary := postWhileLocked(post(s, `{"op":"highlight","author":"Jo","quote":"Intro","revision":"`+v.Revision+`","instance":"`+v.Instance+`"}`).WithContext(ctx))
+		cancel()
+		expectStatus(batch, 503, time.Second)
+		expectStatus(ordinary, 503, time.Second)
+		timed := postWhileLocked(browserPost(s, "/api/review", body, nil))
+		expectStatus(timed, 503, 6*time.Second)
+		stale := postWhileLocked(browserPost(s, "/api/review", body, nil))
+		if err := os.WriteFile(s.path, []byte(presentedSource+"!"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := lock.Close(); err != nil {
+			t.Fatal(err)
+		}
+		expectStatus(stale, 409, time.Second)
+		if sidecar(t, s) != before {
+			t.Fatal("delayed or canceled request published after an editor save")
+		}
+	})
+}
+
+func TestPresentationServeDrainsFinish(t *testing.T) {
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var marker string
+	s := presentationSite(t, func() error {
+		if marker != "" {
+			data, err := os.ReadFile(marker)
+			if err != nil {
+				return err
+			}
+			if strings.Contains(string(data), `"finish": true`) {
+				// Trigger the host's stop exactly after commit, while the
+				// receipt is still being authorized by the handler.
+				cancel()
+			}
+		}
+		return nil
+	})
+	initial := getView(t, s)
+	marker = s.path + ".doct.json"
+	p := s.presentation
+	for _, addr := range []string{"0.0.0.0:0", "example.org:80", "[::]:0"} {
+		if err := ServePresentation(ctx, p.store, p.meta, addr, func(string, string) error {
+			t.Error("advertised a non-loopback presentation")
+			return nil
+		}); err == nil {
+			t.Fatal("accepted non-loopback address")
+		}
+	}
+	rejected := errors.New("activation failed")
+	if err := ServePresentation(ctx, p.store, p.meta, "", func(string, string) error { return rejected }); !errors.Is(err, rejected) {
+		t.Fatalf("startup failure: %v", err)
+	}
+	ready, done := make(chan string, 1), make(chan error, 1)
+	go func() {
+		done <- ServePresentation(ctx, p.store, p.meta, "", func(url, revision string) error {
+			if revision != initial.Revision || !strings.HasPrefix(url, "http://127.0.0.1:") {
+				return errors.New("incorrect launch snapshot")
+			}
+			ready <- url
+			return nil
+		})
+	}()
+	var url string
+	select {
+	case url = <-ready:
+	case err := <-done:
+		t.Fatalf("startup: %v", err)
+	case <-ctx.Done():
+		t.Fatal("missing readiness")
+	}
+	// The client remains connected independently of the server's stop signal.
+	client, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	v, err := session.Read(client, url)
+	if err != nil || v.Presentation == nil || v.Presentation.ReviewID != p.meta.ReviewID {
+		t.Fatalf("cannot read ready presentation: %v", err)
+	}
+	finish := batchFor(v)
+	finish.Finish, finish.Note, finish.Comments = true, "", nil
+	got, err := session.SubmitReview(client, url, finish)
+	if err != nil || !got.Finish || got.Cursor != 1 {
+		t.Fatalf("lost receipt on shutdown: %+v, %v", got, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil || !errors.Is(ctx.Err(), context.Canceled) {
+			t.Fatalf("server did not exit on finish: %v, %v", err, ctx.Err())
+		}
+	case <-client.Done():
+		t.Fatal("shutdown blocked")
+	}
+	if _, _, err := p.store.Read(nil); err != nil {
+		t.Fatalf("server closed borrowed descriptors: %v", err)
+	}
+}

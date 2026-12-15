@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	_ "embed"
 	"encoding/json"
@@ -8,8 +9,10 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/markup"
@@ -43,6 +46,9 @@ var collaborationScript string
 //go:embed web/workspace.js
 var workspaceScript string
 
+//go:embed web/presentation.js
+var presentationScript string
+
 var workspaceIndex = strings.Replace(index, "<html ", "<html data-workspace ", 1)
 
 var scripts = map[string]string{
@@ -52,17 +58,19 @@ var scripts = map[string]string{
 	"/room.js":          roomScript,
 	"/collaboration.js": collaborationScript,
 	"/workspace.js":     workspaceScript,
+	"/presentation.js":  presentationScript,
 }
 
 type site struct {
-	path     string
-	host     string
-	origin   string
-	instance string
-	access   *access
-	project  *project.Project
-	feed     feed
-	feeds    sync.Map // configured workspace document ID -> *feed
+	path         string
+	host         string
+	origin       string
+	instance     string
+	access       *access
+	project      *project.Project
+	presentation *presentation
+	feed         feed
+	feeds        sync.Map // configured workspace document ID -> *feed
 }
 
 func newHandler(path, host string) *site {
@@ -117,7 +125,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "untrusted host or origin")
 		return
 	}
-	if (s.access != nil || s.project != nil) && (r.URL.User != nil || r.URL.ForceQuery || r.URL.RawQuery != "") {
+	if (s.access != nil || s.project != nil || s.presentation != nil) && (r.URL.User != nil || r.URL.ForceQuery || r.URL.RawQuery != "") {
 		fail(w, http.StatusBadRequest, "unexpected URL parameters")
 		return
 	}
@@ -142,6 +150,12 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		method = r.Method
+	case "/api/review":
+		if s.presentation == nil {
+			fail(w, http.StatusNotFound, "not found")
+			return
+		}
+		method = http.MethodPost
 	case "/api/login", "/api/logout":
 		if s.access == nil {
 			fail(w, http.StatusNotFound, "not found")
@@ -173,7 +187,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.login(w, r)
-	case "/api/workspace", "/api/document", "/api/events", "/api/threads", "/api/logout":
+	case "/api/workspace", "/api/document", "/api/events", "/api/threads", "/api/review", "/api/logout":
 		s.api(w, r, route, id)
 	default:
 		if js, ok := scripts[route]; ok {
@@ -190,7 +204,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type binding struct {
 	site  *site
 	user  *principal
-	store *review.Store // nil only in single-document mode
+	store *review.Store // workspace or presentation
 }
 
 func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
@@ -226,6 +240,14 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 			s.unavailable(w, p, err)
 			return
 		}
+	} else if s.presentation != nil {
+		b.store = s.presentation.store
+		p.documentID = b.store.DocumentID()
+		if r.Method == http.MethodPost {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			b.store = b.store.WithLockContext(ctx)
+		}
 	} else if s.access != nil && !s.access.document.available() {
 		b.denyDocument(w, session.ErrAccess)
 		return
@@ -238,7 +260,9 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	case "/api/document":
 		var v session.View
 		var err error
-		if b.store != nil {
+		if b.site.presentation != nil {
+			v, err = session.PresentedView(b.store, b.user.reviewAccess(), b.site.presentation.meta)
+		} else if b.store != nil {
 			v, err = session.BoundViewAs(b.store, b.user.reviewAccess())
 		} else {
 			v, err = session.LocalViewAs(b.site.path, b.user.reviewAccess())
@@ -288,6 +312,8 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			Inbox         []string                      `json:"inbox"`
 		}{v, comments, session.Summary(v), session.Notifications(v, name), ids}
 		b.respond(w, doc)
+	case "/api/review":
+		b.submit(w, r)
 	case "/api/threads":
 		b.apply(w, r)
 	case "/api/events":
@@ -321,6 +347,10 @@ func (b binding) respond(w http.ResponseWriter, value any) {
 // For an agent the bound document is part of the grant itself.
 func (b binding) denyDocument(w http.ResponseWriter, err error) {
 	p := b.user
+	if b.site.presentation != nil && (errors.Is(err, review.ErrDenied) || errors.Is(err, os.ErrPermission)) {
+		fail(w, http.StatusForbidden, "not permitted to access this review")
+		return
+	}
 	if b.store != nil {
 		b.site.unavailable(w, p, err)
 		return
@@ -370,7 +400,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		var valid bool
 		switch field {
 		case "document_id":
-			valid = b.store != nil
+			valid = b.site.project != nil
 		case "expected_document_id":
 			valid = a.PostsMessage() || a.Collaboration()
 		case "guard":
@@ -413,7 +443,11 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "not permitted to change this discussion")
 		return
 	}
-	if b.store != nil {
+	if b.site.presentation != nil && a.Instance == "" {
+		fail(w, http.StatusBadRequest, "instance is required")
+		return
+	}
+	if b.site.project != nil {
 		if a.DocumentID == "" || a.Instance == "" {
 			fail(w, http.StatusBadRequest, "document_id and instance are required")
 			return
@@ -461,23 +495,31 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, err.Error())
 		}
 	default:
-		if b.store != nil {
-			// A write can fail even when the review is still readable.
-			// Recheck both files (including source validity) without retrying the write.
-			check := func(id string) error {
-				if id != p.documentID || !p.authorized() {
-					return session.ErrAccess
-				}
-				return nil
-			}
-			if _, _, err := b.store.Read(check); err != nil || !p.active() {
-				b.denyDocument(w, err)
-				return
-			}
-		}
-		// Filesystem and sidecar errors may contain local paths.
-		fail(w, http.StatusInternalServerError, "cannot update review")
+		b.writeFailed(w, err)
 	}
+}
+
+func (b binding) writeFailed(w http.ResponseWriter, err error) {
+	if b.store != nil {
+		if b.site.presentation != nil && (errors.Is(err, review.ErrBusy) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			fail(w, http.StatusServiceUnavailable, "document busy")
+			return
+		}
+		// A write can fail even when the review is still readable.
+		// Recheck both files (including source validity) without retrying the write.
+		check := func(id string) error {
+			if id != b.user.documentID || !b.user.authorized() {
+				return session.ErrAccess
+			}
+			return nil
+		}
+		if _, _, err := b.store.Read(check); err != nil || !b.user.active() {
+			b.denyDocument(w, err)
+			return
+		}
+	}
+	// Filesystem and sidecar errors may contain local paths.
+	fail(w, http.StatusInternalServerError, "cannot update review")
 }
 
 func fail(w http.ResponseWriter, status int, message string) {

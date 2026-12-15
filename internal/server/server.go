@@ -104,17 +104,7 @@ func serve(ctx context.Context, path string, workspace *project.Project, config 
 			return err
 		}
 	}
-	srv := &http.Server{
-		Handler:   handler,
-		TLSConfig: secure,
-		// Protocol diagnostics can contain arbitrary client-supplied bytes.
-		ErrorLog:          log.New(io.Discard, "", 0),
-		BaseContext:       func(net.Listener) context.Context { return ctx },
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       time.Minute,
-	}
+	srv := httpServer(ctx, handler, secure)
 	if workspace != nil {
 		srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
@@ -128,6 +118,28 @@ func serve(ctx context.Context, path string, workspace *project.Project, config 
 			handler.ServeHTTP(w, r)
 		})
 	}
+	return run(ctx, srv, ln, func() {
+		if ready != nil {
+			ready(handler.origin)
+		}
+	})
+}
+
+func httpServer(ctx context.Context, handler http.Handler, secure *tls.Config) *http.Server {
+	return &http.Server{
+		Handler:   handler,
+		TLSConfig: secure,
+		// Protocol diagnostics can contain arbitrary client-supplied bytes.
+		ErrorLog:          log.New(io.Discard, "", 0),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       time.Minute,
+	}
+}
+
+func run(ctx context.Context, srv *http.Server, ln net.Listener, started func()) error {
 	drainOnShutdown(ctx, srv)
 	defer srv.Close()
 	done := make(chan error, 1)
@@ -138,8 +150,8 @@ func serve(ctx context.Context, path string, workspace *project.Project, config 
 			done <- srv.Serve(ln)
 		}
 	}()
-	if ready != nil {
-		ready(handler.origin)
+	if started != nil {
+		started()
 	}
 	select {
 	case err := <-done:

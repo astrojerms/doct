@@ -133,6 +133,8 @@ func (b binding) events(w http.ResponseWriter, r *http.Request) {
 			b.denyDocument(w, err)
 			return
 		}
+	}
+	if s.project != nil {
 		// Only configured stores reach this point, bounding the feed map by
 		// the number of included documents, not requests or credentials.
 		id := b.store.DocumentID()

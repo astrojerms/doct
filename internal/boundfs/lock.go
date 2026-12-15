@@ -4,7 +4,9 @@ package boundfs
 
 import (
 	"cmp"
+	"context"
 	"slices"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -14,6 +16,12 @@ import (
 // acquire each directory once in device/inode order, then recheck all names
 // in case a binding changed while blocked. Close releases the locks.
 func (r *Root) Lock(dirs ...string) (func(), error) {
+	return r.LockContext(context.Background(), dirs...)
+}
+
+// LockContext allows a server to stop waiting for another process's lock
+// before returning the borrowed root. Once acquired, only unlock releases it.
+func (r *Root) LockContext(ctx context.Context, dirs ...string) (func(), error) {
 	type lock struct {
 		identity
 		fd int
@@ -46,16 +54,9 @@ func (r *Root) Lock(dirs ...string) (func(), error) {
 		if i > 0 && locks[i-1].identity == l.identity {
 			continue
 		}
-		for {
-			err := unix.Flock(l.fd, unix.LOCK_EX)
-			if err == unix.EINTR {
-				continue
-			}
-			if err != nil {
-				unlock()
-				return nil, err
-			}
-			break
+		if err := lockDirectory(ctx, l.fd); err != nil {
+			unlock()
+			return nil, err
 		}
 	}
 	for _, name := range dirs {
@@ -65,4 +66,33 @@ func (r *Root) Lock(dirs ...string) (func(), error) {
 		}
 	}
 	return unlock, nil
+}
+
+func lockDirectory(ctx context.Context, fd int) error {
+	flags := unix.LOCK_EX
+	if ctx.Done() != nil {
+		flags |= unix.LOCK_NB
+	}
+	var retry *time.Ticker
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := unix.Flock(fd, flags)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != unix.EWOULDBLOCK || flags == unix.LOCK_EX {
+			return err
+		}
+		if retry == nil {
+			retry = time.NewTicker(10 * time.Millisecond)
+			defer retry.Stop()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-retry.C:
+		}
+	}
 }

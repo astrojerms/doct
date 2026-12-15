@@ -24,23 +24,45 @@ async function inspect(page) {
   await expect(preview(page)).toBeVisible();
 }
 
+function sealedBytes(request, ...privateText) {
+  expect(request.method()).toBe('POST');
+  const bytes = request.postDataBuffer();
+  const metadata = request.url() + JSON.stringify(request.headers());
+  for (const value of privateText) {
+    expect(bytes.includes(value)).toBe(false);
+    expect(metadata).not.toContain(value);
+  }
+  expect(request.headers()['content-type']).toBe('application/octet-stream');
+  expect(bytes[0]).toBe(4); // Uncompressed P-256 point.
+  expect(bytes.length).toBeGreaterThan(65 + 12 + 16); // Public key, nonce and GCM tag.
+  return bytes;
+}
+
+async function submissionID(page) {
+  const label = await page.locator('#submission-id').textContent();
+  expect(label).toMatch(/^Submission [a-zA-Z0-9_-]{16,64}$/);
+  return label.slice('Submission '.length);
+}
+
 async function submit(page, finish = false) {
   const action = button(preview(page), finish ? 'Confirm finish' : 'Send review');
   await expect(action).toBeEnabled();
+  const displayed = await page.evaluate(() => ({
+    review_id: document.querySelector('#review-id').textContent,
+    document_id: document.querySelector('#review-document').textContent,
+    revision: document.querySelector('#review-revision').textContent,
+    instance: document.querySelector('#review-instance').textContent,
+  }));
   const response = page.waitForResponse('**/api/review');
   await action.press('Enter');
   const result = await response;
   expect(result.ok()).toBe(true);
   await expect(preview(page)).toBeHidden();
-  const request = result.request();
-  expect(request.method()).toBe('POST');
-  expect(await request.headerValue('content-type')).toMatch(/^application\/json\b/);
-  const body = request.postDataJSON();
   const receipt = await result.json();
-  const { review_id, document_id, revision, instance, submission_id } = body;
-  expect(submission_id).toMatch(/^[a-zA-Z0-9_-]{16,64}$/);
-  expect(receipt).toMatchObject({ review_id, document_id, revision, instance, submission_id, finish });
-  return { body, receipt };
+  expect(receipt.submission_id).toMatch(/^[a-zA-Z0-9_-]{16,64}$/);
+  expect(receipt).toMatchObject({ ...displayed, finish });
+  sealedBytes(result.request(), receipt.submission_id, displayed.review_id, displayed.instance);
+  return receipt;
 }
 
 async function queueByKeyboard(page, query, occurrence, body) {
@@ -130,15 +152,15 @@ test('privately reconsider three passages by keyboard, then send two in preview 
   expect(cli('feedback', review_id)).toMatchObject({ cursor: 0, events: [], finished: false });
   expect(cli('threads', ready.url).threads).toEqual([]);
 
-  const { body, receipt } = await submit(page);
+  const receipt = await submit(page);
   const comments = [{ start: 25, quote: 'worker', body: second }, { start: 14, quote: 'worker', body: first }];
   expect(writes).toEqual([`${ready.url}/api/review`]);
-  expect(body).toMatchObject({ review_id, document_id, revision, instance: view.instance, author: 'Jo', note: cover, comments });
-  expect(body.finish).toBeFalsy();
-  expect(receipt.cursor).toBe(1);
+  expect(leaks).toEqual([]);
+  expect(receipt).toMatchObject({ review_id, document_id, revision, instance: view.instance, cursor: 1 });
   expect(new Set(receipt.thread_ids).size).toBe(2);
   const feedback = cli('feedback', review_id);
-  expect(feedback).toMatchObject({ cursor: 1, finished: false, events: [{ event: 'review.submitted', author: 'Jo',
+  expect(feedback).toMatchObject({ review_id, document_id, cursor: 1, finished: false, events: [{
+    event: 'review.submitted', review_id, document_id, revision, author: 'Jo',
     submission_id: receipt.submission_id, note: cover, comments: comments.map((item, i) => ({ ...item,
       thread_id: receipt.thread_ids[i], end: item.start + 6, stale: false })) }] });
   await expect(card(peer, receipt.thread_ids[0]).locator('.message-body strong')).toHaveText('second');
@@ -180,11 +202,15 @@ test('send rendered UTF-8 and CRLF evidence, see a proposal, reply now and revie
   await inspect(page);
   await note(page).fill(hostile);
   await expect(preview(page).locator('img')).toHaveCount(0);
-  const { receipt } = await submit(page);
+  const receipt = await submit(page);
   const [batch] = cli('feedback', review_id).events;
+  expect(batch).toMatchObject({ review_id, document_id: ready.document_id, revision, author: 'Jo',
+    submission_id: receipt.submission_id, note: hostile });
   const start = Buffer.byteLength(source.slice(0, source.lastIndexOf(quote)));
+  const queueStart = Buffer.byteLength(source.slice(0, source.indexOf('queue')));
   expect(batch.comments).toMatchObject([
-    { quote: 'queue', section_start: 0, thread_id: receipt.thread_ids[0] },
+    { quote: 'queue', start: queueStart, end: queueStart + 5, body: 'Who owns it?',
+      section_start: 0, thread_id: receipt.thread_ids[0] },
     { quote, start, end: start + Buffer.byteLength(quote), section_start: Buffer.byteLength(section),
       body: `Which replica? ${hostile}`, thread_id: receipt.thread_ids[1] },
   ]);
@@ -212,15 +238,16 @@ test('send rendered UTF-8 and CRLF evidence, see a proposal, reply now and revie
   await inspect(page);
   await expect(items(page).locator('.review-body')).toHaveText('How large?');
   const second = await submit(page);
-  expect(second.receipt.submission_id).not.toBe(receipt.submission_id);
-  expect(second.receipt.revision).not.toBe(revision);
+  expect(second.submission_id).not.toBe(receipt.submission_id);
+  expect(second.revision).not.toBe(revision);
   await button(page, 'Finish review').click();
   const finish = await submit(page, true);
   await expect(page.locator('#review-state')).toContainText('Review finished');
   expect(cli('feedback', review_id)).toMatchObject({ cursor: 3, finished: true, events: [
     { cursor: 1, revision, comments: [{ stale: true }, { stale: true }] },
-    { cursor: 2, revision: second.receipt.revision, comments: [{ body: 'How large?', quote: 'cache', stale: false }] },
-    { cursor: 3, event: 'review.finished', submission_id: finish.receipt.submission_id, comments: [] },
+    { cursor: 2, revision: second.revision, submission_id: second.submission_id,
+      comments: [{ body: 'How large?', quote: 'cache', stale: false }] },
+    { cursor: 3, event: 'review.finished', submission_id: finish.submission_id, comments: [] },
   ] });
   expect(cli('thread', path, id).thread.status).toBe('open');
   expect(readFileSync(path, 'utf8')).toBe(updated);
@@ -261,11 +288,11 @@ test('a save in flight invalidates every selection until explicitly reviewed aga
   await expect(preview(page)).toBeVisible();
   await expect(send).toBeDisabled();
   await button(items(page).last(), 'Remove').click();
-  const { body } = await submit(page);
+  const receipt = await submit(page);
   const start = Buffer.byteLength(changed.slice(0, changed.lastIndexOf('queue')));
-  expect(body.revision).not.toBe(ready.revision);
-  expect(cli('feedback', ready.review_id).events).toMatchObject([{ revision: body.revision, note: 'Two choices',
-    comments: [{ start, quote: 'queue', body: 'Keep it?', stale: false }] }]);
+  expect(receipt.revision).not.toBe(ready.revision);
+  expect(cli('feedback', ready.review_id).events).toMatchObject([{ revision: receipt.revision, note: 'Two choices',
+    submission_id: receipt.submission_id, comments: [{ start, end: start + 5, quote: 'queue', body: 'Keep it?', stale: false }] }]);
 });
 
 test.describe('phone-sized presentation', () => {
@@ -383,22 +410,21 @@ for (const finish of [false, true]) {
     }
     const requests = [];
     page.on('request', req => {
-      if (req.url().endsWith('/api/review')) requests.push(req.postDataJSON());
+      if (req.url().endsWith('/api/review')) requests.push(req);
     });
     // Hold the actual POST through the double click, then lose only its acknowledgement.
     const held = Promise.withResolvers();
     await page.route('**/api/review', route => held.resolve(route), { times: 1 });
     await button(preview(page), finish ? 'Confirm finish' : 'Send review').dblclick();
     const route = await held.promise;
+    const submission_id = await submissionID(page);
     const response = await route.fetch();
     expect(response.ok()).toBe(true);
     const receipt = await response.json();
     await route.abort();
     await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
+    expect(await submissionID(page)).toBe(submission_id);
     if (finish) {
-      expect(requests[0].finish).toBe(true);
-      expect(requests[0].note).toBeFalsy();
-      expect(requests[0].comments ?? []).toEqual([]);
       await expect(page.locator('#review-state')).toContainText('Review finished');
     } else {
       await expect(items(page).locator('.review-body')).toHaveText('Only once');
@@ -406,19 +432,25 @@ for (const finish of [false, true]) {
       await expect(card(page, receipt.thread_ids[0])).toContainText('Only once');
     }
     expect(requests).toHaveLength(1);
-    expect(receipt).toMatchObject({ cursor: 1, finish, submission_id: requests[0].submission_id });
+    expect(receipt).toMatchObject({ cursor: 1, finish, submission_id, review_id: ready.review_id,
+      document_id: ready.document_id, revision: ready.revision });
     expect(receipt.thread_ids).toHaveLength(finish ? 0 : 1);
     const original = readFileSync(`${ready.path}.doct.json`, 'utf8');
     const retry = page.waitForResponse('**/api/review');
     await button(preview(page), 'Retry submission').click();
     expect(await (await retry).json()).toEqual(receipt);
     await expect(preview(page)).toBeHidden();
-    expect(requests).toEqual([requests[0], requests[0]]);
+    expect(requests).toHaveLength(2);
+    const bytes = requests.map(req => sealedBytes(req, submission_id, 'Only once', 'One batch'));
+    expect(bytes[1]).toEqual(bytes[0]);
     expect(readFileSync(`${ready.path}.doct.json`, 'utf8')).toBe(original);
-    expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 1, finished: finish, events: [{
-      event: finish ? 'review.finished' : 'review.submitted', submission_id: receipt.submission_id,
-      comments: finish ? [] : [{ body: 'Only once', thread_id: receipt.thread_ids[0] }],
+    const feedback = cli('feedback', ready.review_id);
+    expect(feedback).toMatchObject({ cursor: 1, finished: finish, events: [{
+      event: finish ? 'review.finished' : 'review.submitted', submission_id, author: 'Jo', revision: ready.revision,
+      comments: finish ? [] : [{ body: 'Only once', quote: 'queue', start: 15, end: 20, thread_id: receipt.thread_ids[0] }],
     }] });
+    if (finish) expect(feedback.events[0].note).toBeFalsy();
+    else expect(feedback.events[0].note).toBe('One batch');
     expect(cli('threads', ready.path).threads).toHaveLength(finish ? 0 : 1);
     if (!finish) await expect(button(page, 'Finish review')).toBeEnabled();
   });
@@ -463,6 +495,28 @@ test('protect the current form and reviewer through live updates and a peer fini
   expect(readFileSync(`${ready.path}.doct.json`, 'utf8')).not.toContain('PRIVATE');
 });
 
+test('without Web Crypto the review stays editable and never falls back to plaintext', async ({ page, presentation }) => {
+  const ready = await presentation.present(example);
+  await page.addInitScript(() => Object.defineProperty(crypto, 'subtle', { value: undefined }));
+  const writes = [];
+  page.on('request', request => {
+    if (request.method() === 'POST') writes.push(request.url());
+  });
+  await join(page, ready);
+  await queue(page, page.locator('#document strong'), 'Keep this private');
+  await inspect(page);
+  await note(page).fill('Not in plaintext');
+  const send = button(preview(page), 'Send review');
+  await send.click();
+  await expect(page.locator('#review-error')).toContainText(/encrypt/i);
+  await expect(items(page).locator('.review-body')).toHaveText('Keep this private');
+  await expect(note(page)).toHaveValue('Not in plaintext');
+  await expect(note(page)).toBeEditable();
+  await expect(send).toBeEnabled();
+  expect(writes).toEqual([]);
+  expect(presentation.cli('feedback', ready.review_id)).toMatchObject({ cursor: 0, events: [] });
+});
+
 test('only a checked rejection unlocks an uncertain review for editing', async ({ page, presentation }) => {
   const ready = await presentation.present(example);
   await join(page, ready);
@@ -470,7 +524,7 @@ test('only a checked rejection unlocks an uncertain review for editing', async (
   await note(page).fill('Private note');
   const requests = [];
   await page.route('**/api/review', route => {
-    requests.push(route.request().postDataJSON());
+    requests.push(route.request());
     if (requests.length === 1) return route.abort();
     if (requests.length === 2) return route.fulfill({ status: 400, json: { error: 'too large' } });
     if (requests.length === 3) return route.fulfill({
@@ -483,6 +537,8 @@ test('only a checked rejection unlocks an uncertain review for editing', async (
   }, { times: 5 });
   await button(preview(page), 'Send review').click();
   const retry = button(preview(page), 'Retry submission');
+  await expect(retry).toBeEnabled();
+  const originalID = await submissionID(page);
   await retry.click();
   await expect(page.locator('#review-error')).toContainText(/invalid review.*not confirmed/i);
   await expect(note(page)).not.toBeEditable();
@@ -495,11 +551,14 @@ test('only a checked rejection unlocks an uncertain review for editing', async (
   await retry.click();
   await expect(note(page)).toBeEditable();
   await expect(note(page)).toHaveValue('Private note');
-  expect(requests).toEqual(Array(5).fill(requests[0]));
+  const bytes = requests.map(req => sealedBytes(req, originalID, 'Private note'));
+  expect(bytes).toEqual(Array(5).fill(bytes[0]));
   await note(page).fill('Shorter');
-  const { body } = await submit(page);
-  expect(body.submission_id).not.toBe(requests[0].submission_id);
-  expect(body.note).toBe('Shorter');
+  const receipt = await submit(page);
+  expect(receipt.submission_id).not.toBe(originalID);
+  expect(presentation.cli('feedback', ready.review_id).events).toMatchObject([
+    { submission_id: receipt.submission_id, note: 'Shorter', comments: [] },
+  ]);
 });
 
 for (const retry of [false, true]) {
@@ -510,7 +569,7 @@ for (const retry of [false, true]) {
     await note(page).fill('Keep this');
     const requests = [];
     await page.route('**/api/review', route => {
-      requests.push(route.request().postDataJSON());
+      requests.push(route.request());
       if (retry && requests.length === 1) return route.abort();
       if (requests.length === (retry ? 2 : 1)) renameSync(ready.path, `${ready.path}.saved`);
       return route.continue();
@@ -528,8 +587,15 @@ for (const retry of [false, true]) {
     if (!retry) await note(page).fill('Edited');
     await action.click();
     await expect(preview(page)).toBeHidden();
-    if (retry) expect(requests).toEqual([requests[0], requests[0], requests[0]]);
-    else expect(requests[1].note).toBe('Edited');
+    const bytes = requests.map(req => sealedBytes(req, 'Keep this', 'Edited'));
+    if (retry) expect(bytes).toEqual([bytes[0], bytes[0], bytes[0]]);
+    else {
+      expect(bytes).toHaveLength(2);
+      expect(bytes[1]).not.toEqual(bytes[0]);
+    }
+    expect(presentation.cli('feedback', ready.review_id).events).toMatchObject([
+      { note: retry ? 'Keep this' : 'Edited', comments: [] },
+    ]);
   });
 }
 
@@ -562,32 +628,75 @@ test('a substituted sidecar cannot receive the batch or erase the private previe
   expect(readFileSync(`${sidecar}.saved`, 'utf8')).toBe(original);
 });
 
+async function pendingInPollingGap(page, ready, retry) {
+  // No Web Locks means polling instead of SSE. Hold the next scheduled poll
+  // so only an explicit action can discover the replacement listener.
+  await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 10000);
+  await join(page, ready, 'Private reviewer');
+  await queue(page, page.locator('#document strong'), 'Original listener only');
+  await inspect(page);
+  await note(page).fill('Private note');
+  if (!retry) return;
+  const refreshed = Promise.withResolvers();
+  await page.route('**/api/review', route => {
+    refreshed.resolve(page.waitForResponse('**/api/document'));
+    return route.abort();
+  }, { times: 1 });
+  await button(preview(page), 'Send review').press('Enter');
+  await (await refreshed.promise).finished();
+  await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
+  return submissionID(page);
+}
+
 for (const retry of [false, true]) {
+  test(`protect a ${retry ? 'retry' : 'send'} when the listener changes after preflight`, { tag: '@journey' }, async ({ page, presentation }) => {
+    const { present, stop, resume, cli } = presentation;
+    const ready = await present(example);
+    const writes = [];
+    page.on('request', req => {
+      if (req.method() === 'POST') writes.push(req);
+    });
+    const submission = await pendingInPollingGap(page, ready, retry);
+    const held = Promise.withResolvers();
+    await page.route('**/api/document', route => held.resolve(route), { times: 1 });
+    await button(preview(page), retry ? 'Retry submission' : 'Send review').press('Enter');
+    const route = await held.promise;
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    const id = await submissionID(page);
+    if (retry) expect(id).toBe(submission);
+
+    // Only release the original listener's valid response once the port is reused.
+    await stop();
+    const reopened = await resume(ready.review_id, new URL(ready.url).host);
+    expect(reopened.url).toBe(ready.url);
+    // Read the replacement's real rejection before the client disconnects and
+    // Chromium drops the response body from its network inspector.
+    const post = Promise.withResolvers();
+    await page.route('**/api/review', route => post.resolve(route), { times: 1 });
+    await route.fulfill({ response });
+    const review = await post.promise;
+    const rejected = await review.fetch({ maxRedirects: 0 });
+    expect(rejected.status()).toBe(409);
+    const bytes = sealedBytes(review.request(), id, 'Original listener only', 'Private note', 'Private reviewer', 'queue');
+    expect(await rejected.json()).not.toHaveProperty('code');
+    await review.fulfill({ response: rejected });
+    await expect(page.locator('#connection')).toHaveText('Session changed');
+    expect(writes).toHaveLength(retry ? 2 : 1);
+    if (retry) expect(writes[0].postDataBuffer()).toEqual(bytes);
+    await expect(items(page).locator('.review-body')).toHaveText('Original listener only');
+    await expect(note(page)).toHaveValue('Private note');
+    if (retry) expect(await submissionID(page)).toBe(submission);
+    expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 0, finished: false, events: [] });
+  });
+
   test(`verify the binding before ${retry ? 'retry' : 'send'} in a polling gap`, async ({ page, presentation }) => {
     const { present, stop, resume } = presentation;
     const ready = await present(example);
-    // No Web Locks means polling instead of SSE. Hold the next scheduled poll
-    // so only an explicit action can discover the replacement listener.
-    await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
-    const now = Date.now();
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 10000);
-    await join(page, ready);
-    await queue(page, page.locator('#document strong'), 'Original listener only');
-    await inspect(page);
-    await note(page).fill('Private note');
-    let submission;
-    if (retry) {
-      const refreshed = Promise.withResolvers();
-      await page.route('**/api/review', route => {
-        refreshed.resolve(page.waitForResponse('**/api/document'));
-        return route.abort();
-      }, { times: 1 });
-      await button(preview(page), 'Send review').press('Enter');
-      await (await refreshed.promise).finished();
-      await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
-      submission = await page.locator('#submission-id').textContent();
-    }
+    const submission = await pendingInPollingGap(page, ready, retry);
     await stop();
     await resume(ready.review_id, new URL(ready.url).host);
     const writes = [];
@@ -601,7 +710,7 @@ for (const retry of [false, true]) {
     expect(writes).toEqual([]);
     await expect(items(page).locator('.review-body')).toHaveText('Original listener only');
     await expect(note(page)).toHaveValue('Private note');
-    if (retry) await expect(page.locator('#submission-id')).toHaveText(submission);
+    if (retry) expect(await submissionID(page)).toBe(submission);
     await expect(action).toBeDisabled();
   });
 }

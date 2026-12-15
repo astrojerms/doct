@@ -1,11 +1,10 @@
 package agentops
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
-	"github.com/astrojerms/doct/internal/anchor"
-	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -15,90 +14,101 @@ type SuggestionResult struct {
 	Diff       string            `json:"diff"`
 }
 
-func inbox(path, name string, access review.Access) (ReviewResult, error) {
-	if !review.ValidHandle(name) {
-		return ReviewResult{}, errors.New("inbox requires a valid handle")
-	}
-	doc, err := document.Read(path)
-	if err != nil {
-		return ReviewResult{}, err
-	}
-	file, err := review.Load(path)
-	if err != nil {
-		return ReviewResult{}, err
-	}
-	matches := review.Inbox(file.Threads, name)
-	revision := doc.Revision()
-	threads := make([]session.Thread, len(matches))
-	p := file.Project(access)
-	for i := range matches {
-		threads[i] = session.ProjectThread(p, &matches[i], doc.Markdown, revision)
-	}
-	return ReviewResult{Path: path, Revision: revision, DocumentID: file.DocumentID, Threads: threads}, nil
+type SummaryResult struct {
+	Path       string                  `json:"path"`
+	Revision   string                  `json:"revision"`
+	DocumentID string                  `json:"document_id"`
+	Summary    []session.ReviewSummary `json:"summary"`
 }
 
-func update(path string, q Request) (any, error) {
-	if q.Op == "accept" {
-		// Accept owns source validation and both publications under one lock.
-		s, err := review.Accept(path, q.ID, q.Revision)
-		if err != nil {
+type NotificationsResult struct {
+	Path          string                        `json:"path"`
+	Revision      string                        `json:"revision"`
+	DocumentID    string                        `json:"document_id"`
+	Notifications []session.ThreadNotifications `json:"notifications"`
+}
+
+func (q *Request) activity(ctx context.Context, path string) (any, error) {
+	var filter session.ThreadFilter
+	if q.Op != "summary" {
+		if !review.ValidHandle(q.Author) {
+			return nil, fmt.Errorf("%s requires a valid handle", q.Op)
+		}
+		if q.Access.Role != "" && q.Author != q.Access.Name {
+			return nil, session.ErrDenied
+		}
+		if q.Op == "inbox" {
+			filter.Inbox = q.Author
+		}
+	}
+	v, err := q.view(ctx, path, filter)
+	if err != nil {
+		return nil, err
+	}
+	if q.Op == "summary" {
+		return SummaryResult{Path: path, Revision: v.Revision, DocumentID: v.DocumentID, Summary: session.Summary(v)}, nil
+	}
+	// People may filter the visible review by handle. An agent's feed is
+	// always scoped to its authenticated identity, not a caller's label.
+	if v.Actor != nil && v.Actor.Agent && q.Author != v.Actor.Name {
+		return nil, session.ErrDenied
+	}
+	if q.Op == "inbox" {
+		return list(v), nil
+	}
+	return NotificationsResult{
+		Path: path, Revision: v.Revision, DocumentID: v.DocumentID,
+		Notifications: session.Notifications(v, q.Author),
+	}, nil
+}
+
+func (q *Request) apply(ctx context.Context, path string) (any, error) {
+	a := session.Action{
+		Op: q.Op, ID: q.ID, Revision: q.Revision, Quote: q.Quote, Body: q.Body,
+		Author: q.Author, Start: q.Start, Guard: q.Guard, Undo: q.Undo, Assignee: q.Assignee,
+	}
+	if q.Op == "suggest" {
+		a.Replacement = &q.Replacement
+	}
+	if q.Session != nil {
+		if err := a.Bind(*q.Session); err != nil {
 			return nil, err
 		}
-		return SuggestionResult{Suggestion: s, Diff: s.Diff()}, nil
 	}
-	if q.Op == "assign" && !review.ValidHandle(q.Assignee) {
-		return nil, errors.New("assign requires a valid handle")
+	var r session.Result
+	var err error
+	if q.Access.Role != "" {
+		r, err = session.LocalApplyAs(path, a, q.Access)
+	} else {
+		r, err = session.Apply(ctx, path, a)
 	}
-	doc, err := document.Read(path)
 	if err != nil {
 		return nil, err
 	}
-	revision := doc.Revision()
-	if q.Revision != "" && q.Revision != revision {
-		return nil, fmt.Errorf("%w: current Markdown revision is %s", session.ErrStale, revision)
+	switch q.Op {
+	case "suggest", "accept", "reject":
+		return q.proposal(r.Thread)
+	default:
+		return detail(path, r), nil
 	}
-	var suggestion *review.Suggestion
-	var assigned *review.Thread
-	var updated *review.File
-	err = review.Update(doc, func(file *review.File) error {
-		if q.Op == "reject" {
-			_, s, err := file.Suggestion(q.ID)
-			if err != nil {
-				return err
+}
+
+// Preserve the proposal-only CLI/MCP receipt. The returned thread is from
+// the same mutation: a subsequent read could already include another edit.
+func (q *Request) proposal(t *session.Thread) (SuggestionResult, error) {
+	if q.Op == "suggest" {
+		if t.ID == q.ID && len(t.Suggestions) != 0 {
+			s := t.Suggestions[len(t.Suggestions)-1]
+			if s.Status == "pending" && s.Replacement == q.Replacement {
+				return SuggestionResult{Suggestion: s, Diff: s.Diff()}, nil
 			}
-			suggestion = s
-			return s.Reject()
 		}
-		t, err := file.Find(q.ID)
-		if err != nil {
-			return err
-		}
-		if q.Op == "suggest" {
-			// A relocated thread retains its original anchor. The proposal must
-			// instead pin the exact bytes and revision being reviewed now.
-			loc := t.Anchor.Locate(doc.Markdown, revision)
-			if loc.State != "attached" {
-				return fmt.Errorf("thread is %s; reattach before suggesting an edit", loc.State)
+	} else {
+		for _, s := range t.Suggestions {
+			if s.ID == q.ID && s.Status == q.Op+"ed" {
+				return SuggestionResult{Suggestion: s, Diff: s.Diff()}, nil
 			}
-			a, err := anchor.Select(doc.Markdown, revision, t.Anchor.Quote, loc.Start)
-			if err != nil {
-				return err
-			}
-			suggestion, err = t.Suggest(a, q.Author, q.Replacement)
-			return err
 		}
-		updated, assigned = file, t
-		if q.Op == "unassign" {
-			return t.Assign("")
-		}
-		return t.Assign(q.Assignee)
-	})
-	if err != nil {
-		return nil, err
 	}
-	if suggestion != nil {
-		return SuggestionResult{Suggestion: *suggestion, Diff: suggestion.Diff()}, nil
-	}
-	thread := session.ProjectThread(updated.Project(q.Access), assigned, doc.Markdown, revision)
-	return detail(path, session.Result{Revision: revision, DocumentID: updated.DocumentID, Thread: &thread}), nil
+	return SuggestionResult{}, errors.New("session result is missing the updated suggestion")
 }

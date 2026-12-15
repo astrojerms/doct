@@ -48,11 +48,27 @@ func TestSuggestUsesCurrentPlacementNotStoredStart(t *testing.T) {
 	if detail.Thread.Anchor != initial.Thread.Anchor || detail.Diffs[s.ID] != proposal.Diff || !strings.Contains(proposal.Diff, "+ journal") {
 		t.Fatalf("wrong thread evidence or diff: %+v", detail)
 	}
-	// Moving the discussion must not redirect a pending replacement.
+	// Relocation before a proposal is valid, but a subsequent reattachment
+	// invalidates acceptance even if the old bytes still match.
+	fresh := execute(t, path, Request{Op: "suggest", ID: id, Author: "Lee", Replacement: "channel"}).(SuggestionResult)
 	execute(t, path, Request{Op: "reattach", ID: id, Quote: "writes"})
-	execute(t, path, Request{Op: "accept", ID: s.ID, Revision: current.Revision})
+	if _, err := Execute(t.Context(), path, Request{Op: "accept", ID: s.ID, Revision: current.Revision}); !errors.Is(err, session.ErrStale) {
+		t.Fatalf("expected stale proposal after reattachment, got %v", err)
+	}
 	got, err := os.ReadFile(path)
-	if err != nil || string(got) != strings.Replace(moved, "queue", "journal", 1) {
+	if err != nil || string(got) != moved {
+		t.Fatalf("changed source after reattachment: %q, %v", got, err)
+	}
+	rejected := execute(t, path, Request{Op: "reject", ID: s.ID}).(SuggestionResult)
+	if rejected.Suggestion.Status != "rejected" || rejected.Diff != proposal.Diff {
+		t.Fatalf("decision lost the original proposal: %+v", rejected)
+	}
+	// Deliberately returning to the exact range restores placement, not
+	// the old thread guard. A local decision without that guard is allowed.
+	execute(t, path, Request{Op: "reattach", ID: id, Quote: "queue"})
+	execute(t, path, Request{Op: "accept", ID: fresh.Suggestion.ID})
+	got, err = os.ReadFile(path)
+	if err != nil || string(got) != strings.Replace(moved, "queue", "channel", 1) {
 		t.Fatalf("applied proposal to wrong target: %q, %v", got, err)
 	}
 }

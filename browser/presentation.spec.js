@@ -290,6 +290,45 @@ test.describe('phone-sized presentation', () => {
     expect(bottom).toBeLessThanOrEqual(568);
   });
 
+  for (const reselect of [false, true]) {
+    const action = reselect ? 'Use match' : 'Comment on match';
+    test(`keyboard search keeps the result between the banner and ${action}`, async ({ page, presentation }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      const space = 'Another paragraph.\n\n'.repeat(30);
+      await join(page, await presentation.present(`${space}Use a shared **queue** today.\n\n${space}`));
+      await page.locator('#author').press('Tab');
+      if (reselect) {
+        await queueByKeyboard(page, 'shared', 1, 'How many?');
+        await inspect(page);
+        await button(items(page), 'Reselect').press('Enter');
+      }
+
+      for (const edge of ['top', 'bottom']) {
+        // Put the word across the banner edge or where the fixed actions will appear.
+        await page.locator('#document strong').evaluate((word, edge) => {
+          const { top, height } = word.getBoundingClientRect();
+          const y = edge === 'top' ? document.querySelector('.bar').getBoundingClientRect().bottom : 520;
+          window.scrollBy(0, top + height / 2 - y);
+        }, edge);
+        await page.keyboard.press('/');
+        await expect(page.locator('#query')).toBeFocused();
+        await page.keyboard.insertText('queue');
+        await page.keyboard.press('Enter');
+        await expect(button(page, action)).toBeFocused();
+        const { top, bottom, banner, tools } = await page.evaluate(() => {
+          const [match] = CSS.highlights.get('match');
+          const { top, bottom } = match.getBoundingClientRect();
+          const banner = document.querySelector('.bar').getBoundingClientRect().bottom;
+          const tools = document.querySelector('#tools').getBoundingClientRect().top;
+          return { top, bottom, banner, tools };
+        });
+        expect(top, edge).toBeGreaterThanOrEqual(banner);
+        expect(bottom, edge).toBeLessThanOrEqual(tools);
+        await page.keyboard.press('Escape');
+      }
+    });
+  }
+
   test('reach preview and send controls by touch, including a note without comments', { tag: '@journey' }, async ({ page, presentation }) => {
     const { present, cli } = presentation;
     const ready = await present(example, { title: `Design ${'x'.repeat(90)}` });

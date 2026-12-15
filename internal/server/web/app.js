@@ -749,7 +749,7 @@ function focusThread(destination, suggestion) {
 
 function passage(range) {
   const rect = range.getBoundingClientRect();
-  const table = range.startContainer.parentElement.closest('table');
+  const table = range.startContainer?.parentElement.closest('table');
   if (table) {
     const bounds = table.getBoundingClientRect();
     if (rect.left < bounds.left || rect.right > bounds.right) {
@@ -757,8 +757,9 @@ function passage(range) {
     }
   }
   const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
-  if (rect.top < top || rect.bottom > innerHeight) {
-    const space = Math.max(0, innerHeight - top - rect.height);
+  const bottom = searchHit && !tools.hidden ? tools.getBoundingClientRect().top : innerHeight;
+  if (rect.top < top || rect.bottom > bottom) {
+    const space = Math.max(0, bottom - top - rect.height);
     window.scrollBy(0, rect.top - top - space / 3);
   }
 }

@@ -221,12 +221,12 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       if (range) {
         mark('match', [range]);
         article.focus({preventScroll: true});
-        passage(range);
       }
       // Syntax and partially mapped hits need the real source, not a nearby
       // occurrence of the rendered text. Keep this outside selection runs.
+      let matched = range;
       if (!range || !CSS.highlights || range.toString() !== text.slice(span.from, span.to)) {
-        const matched = document.createElement('mark');
+        matched = document.createElement('mark');
         matched.textContent = text.slice(span.from, span.to);
         context.append(`Source bytes ${span.start}–${span.end}: `, text.slice(Math.max(0, span.from - 52), span.from),
           matched, text.slice(span.to, span.to + 52));
@@ -235,6 +235,8 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
         context.scrollIntoView({block: 'center'});
       }
       if (view.presentation) onMatch({start: span.start, quote: text.slice(span.from, span.to), revision: view.revision}, range);
+      // Measure the visible passage only after the match actions have opened.
+      passage(matched);
     } else {
       const {thread, message, original} = discussions[index - sources.length];
       if (original) cardFor(thread.id).querySelector('details').open = true;

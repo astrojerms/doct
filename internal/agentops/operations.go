@@ -1,5 +1,5 @@
 // Package agentops shares typed document and discussion operations between
-// the command line and the single-document MCP server.
+// the command line and the MCP server.
 package agentops
 
 import (
@@ -8,12 +8,17 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/finder"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
+	"github.com/astrojerms/doct/internal/workspace"
 )
+
+// ErrSearchLimit directs callers to the paged query, never a partial result.
+var ErrSearchLimit = fmt.Errorf("more than %d matches; use paginated workspace search", catalog.PageSize)
 
 // Request deliberately has no path. The caller chooses the document and
 // supplies the author for contributions. On search, author is a filter only.
@@ -35,6 +40,13 @@ type Request struct {
 	Guard       string `json:"guard"`
 	Undo        string `json:"undo"`
 
+	// Only in a workspace. DocumentID checks a trusted binding; it is
+	// never interpreted as a path or used here to select another review.
+	DocumentID string `json:"document_id"`
+	ThreadID   string `json:"thread_id"`
+	Fragment   string `json:"fragment"`
+	End        *int   `json:"end"`
+
 	// Only a trusted launcher can constrain local access. The zero role
 	// means a direct file operation, never the MCP default reader.
 	Access review.Access `json:"-"`
@@ -45,29 +57,35 @@ type Request struct {
 }
 
 type Source struct {
-	Path     string `json:"path"`
-	Revision string `json:"revision"`
-	ID       string `json:"id,omitempty"` // set only for section reads
-	Markdown string `json:"markdown"`
+	Path       string `json:"path"`
+	Revision   string `json:"revision"`
+	DocumentID string `json:"document_id,omitempty"`
+	ID         string `json:"id,omitempty"` // set only for section reads
+	Markdown   string `json:"markdown"`
 }
 
 type Outline struct {
-	Path     string            `json:"path"`
-	Revision string            `json:"revision"`
-	Sections []insight.Section `json:"sections"`
+	Path       string            `json:"path"`
+	Revision   string            `json:"revision"`
+	DocumentID string            `json:"document_id,omitempty"`
+	Sections   []insight.Section `json:"sections"`
 }
 
 type ReviewResult struct {
 	Path       string            `json:"path"`
 	Revision   string            `json:"revision"`
 	DocumentID string            `json:"document_id"`
+	Instance   string            `json:"instance,omitempty"`
 	Thread     *session.Thread   `json:"thread,omitempty"`
 	Threads    []session.Thread  `json:"threads,omitzero"` // [] for an empty list
 	Diffs      map[string]string `json:"diffs,omitempty"`
 }
 
-func detail(path string, result session.Result) ReviewResult {
-	r := ReviewResult{Path: path, Revision: result.Revision, DocumentID: result.DocumentID, Thread: result.Thread}
+func detail(result session.Result) ReviewResult {
+	r := ReviewResult{
+		Path: result.Path, Revision: result.Revision, DocumentID: result.DocumentID,
+		Instance: result.Instance, Thread: result.Thread,
+	}
 	if r.Thread != nil && len(r.Thread.Suggestions) > 0 {
 		r.Diffs = make(map[string]string, len(r.Thread.Suggestions))
 		for _, s := range r.Thread.Suggestions {
@@ -77,32 +95,43 @@ func detail(path string, result session.Result) ReviewResult {
 	return r
 }
 
+// A workspace document has no path target. Its relative label is only
+// available in the authorized view or receipt, never as an input to I/O.
+type operation struct {
+	*Request
+	path string
+	doc  *workspace.Document
+}
+
 // Apply cheap filters before locating discussions on disk. For a session the
 // filter runs on the authorized snapshot, never on a caller-specified file.
-func (q *Request) view(ctx context.Context, path string, filter session.ThreadFilter) (session.View, error) {
+func (q *operation) view(ctx context.Context, filter session.ThreadFilter) (session.View, error) {
 	var v session.View
 	var err error
 	switch {
+	case q.doc != nil:
+		return q.doc.ReadThreads(ctx, filter)
 	case q.Session != nil:
 		q.Session.FilterThreads(filter)
 		v = *q.Session
 	case q.Access.Role != "":
-		v, err = session.LocalThreadsAs(path, filter, q.Access)
+		v, err = session.LocalThreadsAs(q.path, filter, q.Access)
 	default:
-		v, err = session.ReadThreads(ctx, path, filter)
+		v, err = session.ReadThreads(ctx, q.path, filter)
 	}
-	v.Path = path
+	v.Path = q.path
 	return v, err
 }
 
-func (q *Request) source(ctx context.Context, path string) (any, error) {
+func (q *operation) source(ctx context.Context) (any, error) {
+	path := q.path
 	var source, revision string
-	if session.Remote(path) {
-		v, err := q.view(ctx, path, session.ThreadFilter{})
+	if q.doc != nil || session.Remote(path) {
+		v, err := q.view(ctx, session.ThreadFilter{SourceOnly: q.doc != nil})
 		if err != nil {
 			return nil, err
 		}
-		source, revision = v.Markdown, v.Revision
+		path, source, revision = v.Path, v.Markdown, v.Revision
 	} else {
 		// Source-only queries work independently of the discussion sidecar.
 		doc, err := document.Read(path)
@@ -113,31 +142,104 @@ func (q *Request) source(ctx context.Context, path string) (any, error) {
 	}
 	switch q.Op {
 	case "outline":
-		return Outline{Path: path, Revision: revision, Sections: insight.Outline(source)}, nil
+		return Outline{Path: path, Revision: revision, DocumentID: q.DocumentID, Sections: insight.Outline(source)}, nil
 	case "section":
 		section, err := insight.ReadSection(source, q.ID)
 		if err != nil {
 			return nil, err
 		}
-		return Source{Path: path, Revision: revision, ID: q.ID, Markdown: section}, nil
+		return Source{Path: path, Revision: revision, DocumentID: q.DocumentID, ID: q.ID, Markdown: section}, nil
 	default:
-		return Source{Path: path, Revision: revision, Markdown: source}, nil
+		return Source{Path: path, Revision: revision, DocumentID: q.DocumentID, Markdown: source}, nil
 	}
 }
 
 // Execute returns a single JSON result for a file or a session root.
 func Execute(ctx context.Context, path string, q Request) (any, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	remote := session.Remote(path)
-	if q.Access.Role != "" && remote || q.Session != nil && !remote {
+	if q.Access.Role != "" && remote || q.Session != nil && !remote || q.DocumentID != "" {
+		return nil, session.ErrDenied
+	}
+	op := operation{Request: &q, path: path}
+	return op.run(ctx)
+}
+
+// ExecuteBound uses only the document and authority selected by the trusted
+// launcher. A request cannot substitute a file, principal or cached view.
+func ExecuteBound(ctx context.Context, doc *workspace.Document, q Request) (any, error) {
+	if q.DocumentID == "" || q.DocumentID != doc.DocumentID() || q.Access.Role != "" || q.Session != nil {
 		return nil, session.ErrDenied
 	}
 	switch q.Op {
+	case "init", "purge":
+		return nil, session.ErrDenied
+	case "inbox", "notifications":
+		if len(q.Author) > catalog.MaxFieldBytes {
+			return nil, catalog.ErrInvalidQuery
+		}
+	}
+	op := operation{Request: &q, doc: doc}
+	return op.run(ctx)
+}
+
+func (q *operation) run(ctx context.Context) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	switch q.Op {
 	case "read", "outline", "section":
-		return q.source(ctx, path)
+		return q.source(ctx)
 	case "search":
+		return q.search(ctx)
+	case "threads", "thread":
+		if q.Op == "thread" && q.ID == "" {
+			return nil, errors.New("thread ID required")
+		}
+		v, err := q.view(ctx, session.ThreadFilter{ID: q.ID, Status: q.Status})
+		if err != nil {
+			return nil, err
+		}
+		if q.Op == "thread" {
+			if len(v.Threads) == 0 {
+				return nil, fmt.Errorf("thread %q not found", q.ID)
+			}
+			return detail(session.Result{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]}), nil
+		}
+		return list(v), nil
+	case "link", "follow", "trash":
+		return q.inspect(ctx)
+	case "changes":
+		if q.doc != nil {
+			return insight.ChangesBound(ctx, q.doc, q.Since)
+		}
+		v, err := q.view(ctx, session.ThreadFilter{})
+		if err != nil {
+			return nil, err
+		}
+		return insight.Changes(v, q.Since)
+	case "inbox", "notifications", "summary":
+		return q.activity(ctx)
+	case "purge":
+		if session.Remote(q.path) {
+			return nil, errors.New("purge requires a local file, not a session URL")
+		}
+		return purge(ctx, q.path, *q.Request)
+	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach",
+		"edit", "delete", "unhighlight", "delete-thread", "undo",
+		"assign", "unassign", "suggest", "accept", "reject", "request", "complete", "approve":
+		return q.apply(ctx)
+	default:
+		return nil, fmt.Errorf("unknown operation %q", q.Op)
+	}
+}
+
+func (q *operation) search(ctx context.Context) (any, error) {
+	if q.doc != nil {
+		query := catalog.Query{Op: "search", Query: q.Query, Author: q.Author, Assignee: q.Assignee, Status: q.Status}
+		if err := query.Validate(); err != nil {
+			return nil, err
+		}
+	} else {
 		if q.Author != "" && strings.TrimSpace(q.Author) == "" {
 			return nil, errors.New("author must not be blank")
 		}
@@ -147,48 +249,20 @@ func Execute(ctx context.Context, path string, q Request) (any, error) {
 		if q.Status != "" && q.Status != "open" && q.Status != "resolved" {
 			return nil, errors.New("status must be open or resolved")
 		}
-		v, err := q.view(ctx, path, session.ThreadFilter{Status: q.Status})
-		if err != nil {
-			return nil, err
-		}
-		return finder.Search(v, finder.Filter{Query: q.Query, Author: q.Author, Assignee: q.Assignee, Status: q.Status}), nil
-	case "threads", "thread":
-		if q.Op == "thread" && q.ID == "" {
-			return nil, errors.New("thread ID required")
-		}
-		v, err := q.view(ctx, path, session.ThreadFilter{ID: q.ID, Status: q.Status})
-		if err != nil {
-			return nil, err
-		}
-		if q.Op == "thread" {
-			if len(v.Threads) == 0 {
-				return nil, fmt.Errorf("thread %q not found", q.ID)
-			}
-			return detail(path, session.Result{Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]}), nil
-		}
-		return list(v), nil
-	case "link", "trash":
-		return inspect(ctx, path, q)
-	case "changes":
-		v, err := q.view(ctx, path, session.ThreadFilter{})
-		if err != nil {
-			return nil, err
-		}
-		return insight.Changes(v, q.Since)
-	case "inbox", "notifications", "summary":
-		return q.activity(ctx, path)
-	case "purge":
-		if remote {
-			return nil, errors.New("purge requires a local file, not a session URL")
-		}
-		return purge(ctx, path, q)
-	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach",
-		"edit", "delete", "unhighlight", "delete-thread", "undo",
-		"assign", "unassign", "suggest", "accept", "reject", "request", "complete", "approve":
-		return q.apply(ctx, path)
-	default:
-		return nil, fmt.Errorf("unknown operation %q", q.Op)
 	}
+	v, err := q.view(ctx, session.ThreadFilter{Status: q.Status})
+	if err != nil {
+		return nil, err
+	}
+	f := finder.Filter{Query: q.Query, Author: q.Author, Assignee: q.Assignee, Status: q.Status}
+	if q.doc == nil {
+		return finder.Search(v, f), nil
+	}
+	result, overflow := finder.SearchLimit(v, f, catalog.PageSize)
+	if overflow {
+		return nil, ErrSearchLimit
+	}
+	return result, nil
 }
 
 func list(v session.View) ReviewResult {

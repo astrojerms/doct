@@ -37,7 +37,7 @@ function warnBeforeLeaving(event) {
 
 // One queue for one live binding. No storage, history state, URL or draft
 // checkpoint contains this work; even a second tab starts with an empty list.
-export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, hasDraft, synced}) {
+export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, hasDraft, synced, presentationChanged}) {
   const {document_id, instance, path, presentation} = getView();
   const {review_id, title, author: presenter} = presentation;
   const modal = room.modal(dialog);
@@ -255,6 +255,11 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     note.focus();
   };
 
+  function matches(snapshot) {
+    return !snapshot?.actor && !!snapshot?.revision && snapshot.presentation?.review_id === review_id &&
+      snapshot.document_id === document_id && snapshot.instance === instance && snapshot.path === path;
+  }
+
   // Keep the exact operation (including the old revision) until a matching
   // receipt or definite rejection. SSE is not an acknowledgement. An exact
   // replay can still succeed after other submissions, source edits or finish.
@@ -282,8 +287,20 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     sending = true;
     failure = '';
     update();
+    let attempted = false;
     try {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+      // The port can be reused between polls. Probe without the private
+      // payload even on replay; a POST guard alone only prevents publication.
+      const probe = await request('/api/document', deadline);
+      const snapshot = await probe.json();
+      if (signal.aborted) return;
+      if (!matches(snapshot)) {
+        if (!replay) intent = payload = null;
+        return presentationChanged();
+      }
+      if (!synced() || (!replay && (snapshot.revision !== intent.revision || snapshot.presentation.finished))) return;
+      attempted = true;
       const response = await request('/api/review', deadline, payload);
       const media = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
       if (response.status !== 200 || media !== 'application/json') return;
@@ -304,6 +321,10 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       modal.close();
     } catch (err) {
       if (signal.aborted) return;
+      if (!attempted) {
+        failure = 'Could not verify the review session. Check the connection before trying again.';
+        return;
+      }
       failure = failures[err.status] || '';
       // A denial or different server on replay says nothing about the
       // original write. Only the checked conflict rules that intent out.
@@ -311,6 +332,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       if (conflict || (!replay && [400, 403, 404, 409].includes(err.status))) intent = payload = null;
     } finally {
       if (!signal.aborted) {
+        if (!attempted && !replay) intent = payload = null;
         sending = false;
         update();
         if (dialog.open) {
@@ -330,10 +352,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     },
     get accepting() { return accepting(); },
     get reselecting() { return !!selecting; },
-    matches(snapshot) {
-      return snapshot.presentation?.review_id === review_id && snapshot.document_id === document_id &&
-        snapshot.instance === instance && snapshot.path === path;
-    },
+    matches,
     allowRename() {
       if (dirty() || signal.aborted) {
         author.value = reviewer;

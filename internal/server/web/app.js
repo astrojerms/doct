@@ -756,8 +756,10 @@ function passage(range) {
       table.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
     }
   }
-  if (rect.top < $('.bar').offsetHeight || rect.bottom > innerHeight) {
-    window.scrollBy(0, rect.top - innerHeight / 3);
+  const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
+  if (rect.top < top || rect.bottom > innerHeight) {
+    const space = Math.max(0, innerHeight - top - rect.height);
+    window.scrollBy(0, rect.top - top - space / 3);
   }
 }
 
@@ -901,7 +903,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   view = snapshot;
   if (initial && view.presentation) {
     presentation = createPresentation({
-      signal: updates.signal, request, room, notify, refresh, clearSelection, encoder,
+      signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, presentationChanged,
       getView: () => view, hasDraft: () => !!draft, synced: () => synced
     });
   }
@@ -1053,6 +1055,12 @@ async function refresh() {
   return current.refreshing;
 }
 
+function presentationChanged() {
+  disconnect();
+  setConnection('Session changed');
+  notify('Review session changed. Copy any private work before reloading to open the new session.');
+}
+
 async function readUpdates(current) {
   const {signal} = current;
   const streaming = () => !current.events || current.events.readyState === EventSource.OPEN;
@@ -1131,10 +1139,7 @@ async function readUpdates(current) {
           (shared || workspace || snapshot.actor || !snapshot.presentation?.review_id ||
            !snapshot.instance || !snapshot.document_id || !snapshot.revision ||
            (view && !presentation?.matches(snapshot)))) {
-        disconnect();
-        setConnection('Session changed');
-        notify('Review session changed. Copy any private work before reloading to open the new session.');
-        return;
+        return presentationChanged();
       }
       render(snapshot, reviewer, bytes);
     }

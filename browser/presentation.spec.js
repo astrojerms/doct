@@ -271,6 +271,25 @@ test('a save in flight invalidates every selection until explicitly reviewed aga
 test.describe('phone-sized presentation', () => {
   test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
 
+  test('keyboard search reveals a distant match below the presentation banner', async ({ page, presentation }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    const space = 'Another paragraph.\n\n'.repeat(30);
+    await join(page, await presentation.present(`${space}${example}\n\n${space}`));
+    await page.locator('#author').press('Tab');
+    await page.keyboard.press('/');
+    await page.keyboard.insertText('queue');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(button(page, 'Comment on match')).toBeFocused();
+    const { top, bottom, banner } = await page.evaluate(() => {
+      const [match] = CSS.highlights.get('match');
+      const { top, bottom } = match.getBoundingClientRect();
+      return { top, bottom, banner: document.querySelector('.bar').getBoundingClientRect().bottom };
+    });
+    expect(top).toBeGreaterThanOrEqual(Math.max(0, banner));
+    expect(bottom).toBeLessThanOrEqual(568);
+  });
+
   test('reach preview and send controls by touch, including a note without comments', { tag: '@journey' }, async ({ page, presentation }) => {
     const { present, cli } = presentation;
     const ready = await present(example, { title: `Design ${'x'.repeat(90)}` });
@@ -433,6 +452,50 @@ test('a substituted sidecar cannot receive the batch or erase the private previe
   expect(readFileSync(sidecar, 'utf8')).toBe(replacement);
   expect(readFileSync(`${sidecar}.saved`, 'utf8')).toBe(original);
 });
+
+for (const retry of [false, true]) {
+  test(`verify the binding before ${retry ? 'retry' : 'send'} in a polling gap`, async ({ page, presentation }) => {
+    const { present, stop, resume } = presentation;
+    const ready = await present(example);
+    // No Web Locks means polling instead of SSE. Hold the next scheduled poll
+    // so only an explicit action can discover the replacement listener.
+    await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+    const now = Date.now();
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(now + 10000);
+    await join(page, ready);
+    await queue(page, page.locator('#document strong'), 'Original listener only');
+    await inspect(page);
+    await note(page).fill('Private note');
+    let submission;
+    if (retry) {
+      const refreshed = Promise.withResolvers();
+      await page.route('**/api/review', route => {
+        refreshed.resolve(page.waitForResponse('**/api/document'));
+        return route.abort();
+      }, { times: 1 });
+      await button(preview(page), 'Send review').press('Enter');
+      await (await refreshed.promise).finished();
+      await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
+      submission = await page.locator('#submission-id').textContent();
+    }
+    await stop();
+    await resume(ready.review_id, new URL(ready.url).host);
+    const writes = [];
+    page.on('request', request => {
+      if (request.method() === 'POST') writes.push(request.url());
+    });
+    const action = button(preview(page), retry ? 'Retry submission' : 'Send review');
+    await expect(action).toBeEnabled();
+    await action.press('Enter');
+    await expect(page.locator('#connection')).toHaveText('Session changed');
+    expect(writes).toEqual([]);
+    await expect(items(page).locator('.review-body')).toHaveText('Original listener only');
+    await expect(note(page)).toHaveValue('Private note');
+    if (retry) await expect(page.locator('#submission-id')).toHaveText(submission);
+    await expect(action).toBeDisabled();
+  });
+}
 
 test('warn before leaving and never move private work to a restarted instance on the same port', async ({ page, context, presentation }) => {
   const { present, cli, stop, resume } = presentation;

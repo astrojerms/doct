@@ -27,7 +27,7 @@ func TestPrivateGrantValidation(t *testing.T) {
 		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
-		_, err := readAccess(path)
+		_, err := readAccessFor(path, nil)
 		if (err == nil) != valid || err != nil && (strings.Contains(err.Error(), human) || strings.Contains(err.Error(), bot)) {
 			t.Fatal("incorrect access validation or unsafe diagnostic")
 		}
@@ -61,7 +61,7 @@ func startProtected(t *testing.T, s *site, config string) {
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a, err := readAccess(path)
+	a, err := readAccessFor(path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

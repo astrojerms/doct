@@ -98,7 +98,7 @@ func TestOwnershipRequiresCredentialAccountAndAuthority(t *testing.T) {
 		if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 			t.Fatal(err)
 		}
-		a, err := readAccess(path)
+		a, err := readAccessFor(path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

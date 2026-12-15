@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -62,25 +64,70 @@ func endpoint(addr string, shared bool) (string, *net.TCPAddr, error) {
 	return host, bind, nil
 }
 
-func (c Config) certificate(host, path string, auth *access) (*tls.Config, error) {
+// A single-file server checks the source up front. Workspace servers instead
+// register the credential paths and identities with the project before use.
+func (c Config) checkDocument(path string, auth *access) error {
 	doc, err := os.Lstat(path)
 	if err != nil || !doc.Mode().IsRegular() {
-		return nil, errors.New("shared document must be a regular file, not a link or special file")
+		return errors.New("shared document must be a regular file, not a link or special file")
 	}
 	if os.SameFile(doc, auth.policy.info) {
-		return nil, errors.New("cannot serve a sharing credential as the document")
+		return errors.New("cannot serve a sharing credential as the document")
 	}
 	for _, file := range []string{c.Cert, c.Key} {
 		info, err := os.Stat(file)
 		if err != nil || !info.Mode().IsRegular() {
-			return nil, errors.New("expected regular access, certificate and key files")
+			return errors.New("expected regular access, certificate and key files")
 		}
 		if os.SameFile(doc, info) {
-			return nil, errors.New("cannot serve a sharing credential as the document")
+			return errors.New("cannot serve a sharing credential as the document")
 		}
 		auth.document.credentials = append(auth.document.credentials, info)
 	}
-	pair, err := tls.LoadX509KeyPair(c.Cert, c.Key)
+	return nil
+}
+
+func (c Config) keyPair(workspace *project.Project) (tls.Certificate, error) {
+	if workspace == nil {
+		return tls.LoadX509KeyPair(c.Cert, c.Key)
+	}
+	// Don't reopen a registered credential by an unchecked filesystem path.
+	read := func(path string) ([]byte, error) {
+		f, err := workspace.OpenPrivate(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || info.Size() <= 0 || info.Size() > 16<<20 {
+			return nil, errors.New("invalid TLS file size")
+		}
+		data := make([]byte, info.Size())
+		if _, err := io.ReadFull(f, data); err != nil {
+			clear(data)
+			return nil, err
+		}
+		return data, nil
+	}
+	cert, err := read(c.Cert)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	key, err := read(c.Key)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	defer clear(key)
+	return tls.X509KeyPair(cert, key)
+}
+
+func (c Config) certificate(host, path string, auth *access) (*tls.Config, error) {
+	if auth.project == nil {
+		if err := c.checkDocument(path, auth); err != nil {
+			return nil, err
+		}
+	}
+	pair, err := c.keyPair(auth.project)
 	if err != nil {
 		return nil, errors.New("cannot load matching TLS certificate and private key")
 	}

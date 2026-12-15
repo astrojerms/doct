@@ -1,4 +1,4 @@
-// Package server serves one local review over loopback HTTP or authenticated HTTPS.
+// Package server serves a local review or workspace over loopback HTTP or authenticated HTTPS.
 package server
 
 import (
@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -28,15 +29,67 @@ func Serve(ctx context.Context, path string, config Config, ready func(string)) 
 	if session.Remote(path) {
 		return errors.New("serve requires a local document")
 	}
-	host, addr, auth, secure, err := config.prepare(ctx, path)
+	return serve(ctx, path, nil, config, ready)
+}
+
+// ServeWorkspace opens only the explicitly selected project. Register all
+// private files before loading even the manifest. No document is selected
+// until an authorized request arrives.
+func ServeWorkspace(ctx context.Context, root string, config Config, ready func(string)) error {
+	if session.Remote(root) {
+		return errors.New("serve requires a local workspace")
+	}
+	var private []string
+	if config.shared() {
+		if err := config.checkSharing(); err != nil {
+			return err
+		}
+		private = []string{config.Access, config.Cert, config.Key}
+	}
+	workspace, err := project.Open(root, private...)
+	if err != nil {
+		if config.shared() {
+			// A path or an invalid manifest field might contain a secret.
+			return errors.New("cannot open workspace: check the project configuration and private files")
+		}
+		return err
+	}
+	return serve(ctx, "", workspace, config, ready)
+}
+
+func serve(ctx context.Context, path string, workspace *project.Project, config Config, ready func(string)) error {
+	// Shutdown can time out while a handler holds a store (for example,
+	// waiting for a directory lock). Never close or reuse the project's
+	// descriptors until the server and every admitted handler have left.
+	var mu sync.Mutex
+	users := 1
+	release := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		users--
+		if users == 0 {
+			workspace.Close()
+		}
+	}
+	if workspace != nil {
+		defer release()
+	}
+
+	host, addr, auth, secure, err := config.prepare(ctx, path, workspace)
 	if err != nil {
 		return err
 	}
-	view, err := session.LocalView(path)
-	if err != nil {
-		return err
+	var documentID string
+	if workspace == nil {
+		view, err := session.LocalView(path)
+		if err != nil {
+			return err
+		}
+		documentID = view.DocumentID
+	} else if workspace.Check() != nil {
+		return errors.New("workspace changed during startup")
 	}
-	if auth != nil && !auth.policy.unchanged() {
+	if auth != nil && !auth.policy.unchanged(workspace) {
 		return errors.New("access file changed during startup")
 	}
 	ln, err := net.ListenTCP("tcp", addr)
@@ -44,8 +97,9 @@ func Serve(ctx context.Context, path string, config Config, ready func(string)) 
 		return err
 	}
 	handler := newHandler(path, net.JoinHostPort(host, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)))
+	handler.project = workspace
 	if auth != nil {
-		if err := handler.protect(auth, view.DocumentID); err != nil {
+		if err := handler.protect(auth, documentID); err != nil {
 			ln.Close()
 			return err
 		}
@@ -60,6 +114,19 @@ func Serve(ctx context.Context, path string, config Config, ready func(string)) 
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       time.Minute,
+	}
+	if workspace != nil {
+		srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			if users == 0 {
+				mu.Unlock()
+				panic(http.ErrAbortHandler)
+			}
+			users++
+			mu.Unlock()
+			defer release()
+			handler.ServeHTTP(w, r)
+		})
 	}
 	drainOnShutdown(ctx, srv)
 	defer srv.Close()
@@ -121,19 +188,29 @@ func drainOnShutdown(ctx context.Context, srv *http.Server) {
 	})
 }
 
-func (c Config) prepare(ctx context.Context, path string) (string, *net.TCPAddr, *access, *tls.Config, error) {
-	shared := c.Access != "" || c.Cert != "" || c.Key != ""
-	if shared && (c.Access == "" || c.Cert == "" || c.Key == "") {
-		return "", nil, nil, nil, errors.New("sharing requires --access, --cert and --key together")
+func (c Config) shared() bool {
+	return c.Access != "" || c.Cert != "" || c.Key != ""
+}
+
+func (c Config) checkSharing() error {
+	if c.shared() && (c.Access == "" || c.Cert == "" || c.Key == "") {
+		return errors.New("sharing requires --access, --cert and --key together")
 	}
-	host, addr, err := endpoint(c.Addr, shared)
+	return nil
+}
+
+func (c Config) prepare(ctx context.Context, path string, workspace *project.Project) (string, *net.TCPAddr, *access, *tls.Config, error) {
+	if err := c.checkSharing(); err != nil {
+		return "", nil, nil, nil, err
+	}
+	host, addr, err := endpoint(c.Addr, c.shared())
 	if err != nil {
 		return "", nil, nil, nil, err
 	}
-	if !shared {
+	if !c.shared() {
 		return host, addr, nil, nil, nil
 	}
-	auth, err := readAccess(c.Access)
+	auth, err := readAccessFor(c.Access, workspace, host, c.Addr)
 	if err != nil {
 		return "", nil, nil, nil, err
 	}

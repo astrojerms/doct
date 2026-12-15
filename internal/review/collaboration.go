@@ -137,20 +137,33 @@ func Inbox(threads []Thread, name string) []Thread {
 	}
 	for i := range threads {
 		t := &threads[i]
-		if t.Status == "open" && (t.Assignee == name || t.mentions(name)) {
+		if t.InInbox(name) {
 			matches = append(matches, *t)
 		}
 	}
 	return matches
 }
 
-func (t *Thread) mentions(name string) bool {
+// InInbox matches a handle in the current open discussion. Callers can
+// check ValidHandle once before filtering or locating a review's threads.
+func (t *Thread) InInbox(name string) bool {
+	if t.Hidden() || t.Status != "open" || name == "" {
+		return false
+	}
+	if t.Assignee == name {
+		return true
+	}
 	for i := range t.Messages {
-		if mentionsHandle(t.Messages[i].Body, name) {
+		if t.Messages[i].Mentions(name) {
 			return true
 		}
 	}
 	return false
+}
+
+// Mentions applies the same handle boundaries to the inbox and notifications.
+func (m *Message) Mentions(name string) bool {
+	return !m.Deleted && mentionsHandle(m.Body, name)
 }
 
 func mentionsHandle(body, name string) bool {

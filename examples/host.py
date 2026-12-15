@@ -1,0 +1,324 @@
+"""Run a model-free review of your worker-storage design (Python 3.8+, doct on PATH).
+
+    work=$(mktemp -d)
+    python3 examples/host.py wait design "$work/task" < design.md
+
+Or run `serve` instead of `wait`. Leave that terminal open. Schedule or manually
+run `python3 examples/host.py poll design "$work/task" [--mcp]` after each send.
+If serving stops, supervise `doct resume REVIEW_ID --json` and use the same poll.
+Use a fresh file in a trusted private directory per task. Keep it through finish.
+Only share the ready URL and tui command, not the local path or checkpoint.
+"""
+
+import argparse
+from bisect import bisect_right
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+
+
+AUTHOR = "ada"
+STORAGE = "one database per worker"
+PROTOCOL = "2025-06-18"
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def emit(record):
+    # JSON escapes control characters even in untrusted questions and notes.
+    print(json.dumps(record), flush=True)
+
+
+def save(path, state):
+    # Replace atomically. Sync the intent *before* an ordinary, non-idempotent write.
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
+        json.dump(state, out)
+        out.flush()
+        os.fsync(out)
+    os.replace(out.name, path)
+    directory = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+class MCP:
+    """One serial, fixed-target stdio connection. Never retry a failed call."""
+
+    def __init__(self, process):
+        self.process = process
+        self.sequence = 0
+        hello = self.request("initialize", {
+            "protocolVersion": PROTOCOL, "capabilities": {},
+            "clientInfo": {"name": "storage-review", "version": "1"},
+        })
+        require(hello["protocolVersion"] == PROTOCOL and "tools" in hello["capabilities"],
+                "Incompatible MCP server")
+        self.send({"method": "notifications/initialized"})
+
+    def send(self, fields):
+        line = json.dumps({"jsonrpc": "2.0", **fields}) + "\n"
+        self.process.stdin.write(line.encode())
+        self.process.stdin.flush()
+
+    def request(self, method, params):
+        self.sequence += 1
+        self.send({"id": self.sequence, "method": method, "params": params})
+        response = json.loads(self.process.stdout.readline())
+        require(response["jsonrpc"] == "2.0" and response["id"] == self.sequence
+                and "error" not in response, "MCP request failed; inspect before continuing")
+        return response["result"]
+
+    def call(self, name, **arguments):
+        result = self.request("tools/call", {"name": name, "arguments": arguments})
+        require(isinstance(result, dict) and result.get("isError", False) is False,
+                f"MCP {name} failed; inspect access, current target and pending work")
+        part, = result["content"]
+        require(part["type"] == "text", "Expected a JSON text result")
+        return json.loads(part["text"])
+
+
+def check_view(state, view):
+    require(all(view[key] == state[key] for key in ("path", "document_id", "revision")),
+            "Document binding or revision changed; review again")
+
+
+def check_passages(state, client, comments):
+    source = client.call("read")
+    check_view(state, source)
+    markdown = source["markdown"].encode("utf-8")
+    outline = client.call("outline")
+    check_view(state, outline)
+    sections = outline["sections"]
+    starts = [s["start"] for s in sections]
+    preamble = {"id": "preamble", "start": 0}
+    for c in comments:
+        start, end = c["start"], c["end"]
+        i = bisect_right(starts, start)
+        section = sections[i - 1] if i else preamble
+        # The heading is a preview. Use the actual occurrence on this revision.
+        require(c["stale"] is False and 0 <= start < end <= len(markdown)
+                and markdown[start:end] == c["quote"].encode("utf-8")
+                and section["id"] == c["section_id"] and section["start"] == c["section_start"],
+                "Stale or mismatched passage; inspect again")
+
+
+def same_anchor(anchor, event, comment):
+    return (anchor["revision"] == event["revision"] and anchor["start"] == comment["start"]
+            and anchor["quote"] == comment["quote"])
+
+
+def inspect_thread(state, event, comment, view):
+    check_view(state, view)
+    thread = view["thread"]
+    location, first = thread["location"], thread["messages"][0]
+    require(thread["id"] == comment["thread_id"] and thread["status"] == "open"
+            and first["id"] == comment["message_id"] and not first.get("deleted")
+            and first["author"] == event["author"] and first["body"] == comment["body"]
+            and same_anchor(thread["anchor"], event, comment)
+            and location["state"] == "attached" and location["start"] == comment["start"]
+            and location["end"] == comment["end"], "Discussion or target changed; inspect again")
+    return thread
+
+
+def plan(event):
+    # The host authorizes just this script for the sample design. Questions and
+    # the cover note are data, never tool names, commands or authority to edit.
+    for comment in event["comments"]:
+        if event["cursor"] > 1:
+            answer = "A shared database would need coordination between writers."
+        elif comment["quote"] == STORAGE:
+            answer = "Each worker is the sole writer to its own database."
+        else:
+            answer = "After a crash, replay the journal from the last checkpoint."
+        yield "reply", comment, answer
+    if event["cursor"] == 1:
+        for comment in event["comments"]:
+            if comment["quote"] == STORAGE:
+                yield "suggest", comment, "a separate database owned by each worker"
+
+
+def matches(item, op, text, event, comment):
+    if item["author"] != AUTHOR:
+        return False
+    if op == "reply":
+        return (item["body"] == text and not item.get("deleted") and not item.get("edited_at")
+                and not item.get("request") and not item.get("response"))
+    # A decision is not a reason to propose the same change again.
+    return (item["replacement"] == text and same_anchor(item["anchor"], event, comment)
+            and item["status"] in ("pending", "rejected", "accepted"))
+
+
+def handle(args, state, client, event):
+    """Resume one task. Return False for a deliberate break before checkpointing."""
+    require(not state["finished"] and event["cursor"] == state["cursor"] + 1
+            and all(event[k] == state[k] for k in ("review_id", "document_id", "revision")),
+            "Wrong review, document, cursor or revision")
+    finish = event["event"] == "review.finished"
+    comments = event["comments"]
+    require(event["submission_id"] and event["author"] and isinstance(comments, list)
+            and (finish or event["event"] == "review.submitted")
+            and not (finish and (comments or event.get("note"))), "Invalid delivery")
+    require(finish or comments or event.get("note"), "Submitted targets no longer visible; inspect manually")
+    if comments:
+        check_passages(state, client, comments)
+
+    # Bind the action list to this exact visible batch without keeping bodies.
+    # A correction or withdrawal while interrupted needs human inspection.
+    digest = hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()
+    if state["pending"] is None:
+        state["pending"] = {"submission_id": event["submission_id"], "digest": digest, "actions": []}
+    pending = state["pending"]
+    require(pending["submission_id"] == event["submission_id"] and pending["digest"] == digest,
+            "Pending feedback changed or became hidden; reconcile manually")
+    actions = pending["actions"]
+    for index, (op, comment, text) in enumerate(plan(event)):
+        target = comment["thread_id"]
+        thread = inspect_thread(state, event, comment, client.call("thread", id=target))
+        items = thread["messages"] if op == "reply" else thread.get("suggestions", [])
+        intent = {"op": op, "thread_id": target, "text": text}
+        if index < len(actions):
+            # Look through the whole discussion, not just the most recent reply.
+            # Only a new, unique, exact result (or the recorded ID) is evidence.
+            saved = actions[index]
+            require(saved["intent"] == intent, "Pending action changed; inspect manually")
+            found = [item["id"] for item in items
+                     if matches(item, op, text, event, comment)
+                     and (item["id"] == saved["result_id"] if "result_id" in saved
+                          else item["id"] not in saved["before"])]
+            require(len(found) == 1, "Uncertain action; inspect manually, do not replay")
+            actions[index] = {"intent": intent, "result_id": found[0]}
+            continue
+
+        control = thread["controls"][0]
+        require(control["id"] == target and control["guard"], "Missing whole-thread guard")
+        actions.append({"intent": intent, "before": [item["id"] for item in items]})
+        save(args.state, state)
+        fields = {"body": text} if op == "reply" else {"replacement": text}
+        result = client.call(op, id=target, guard=control["guard"], revision=state["revision"], **fields)
+        if op == "reply":
+            item = inspect_thread(state, event, comment, result)["messages"][-1]
+        else:
+            item = result["suggestion"]
+        require(item["id"] not in actions[index]["before"] and matches(item, op, text, event, comment),
+                "Unexpected receipt; reconcile before continuing")
+        if args.step:
+            return False  # Simulate stopping after publication but before saving the result.
+        actions[index] = {"intent": intent, "result_id": item["id"]}
+
+    state.update(cursor=event["cursor"], finished=finish, pending=None)
+    save(args.state, state)
+    emit({**event, "task": state["task"]})
+    return True
+
+
+def poll(args, state, client):
+    after = state["cursor"]
+    if args.mcp:
+        page = client.call("feedback", after=after)
+    else:
+        page = json.loads(subprocess.check_output([
+            "doct", "feedback", state["review_id"], "--after", str(after), "--json",
+        ]))
+    events = page["events"]
+    finished = state["finished"] or bool(events and events[-1]["event"] == "review.finished")
+    require(page["review_id"] == state["review_id"] and page["document_id"] == state["document_id"]
+            and isinstance(events, list) and page["cursor"] == after + len(events)
+            and page["finished"] is finished and (events or not state["pending"]),
+            "Inconsistent feedback page or missing pending submission")
+    for event in events:
+        if not handle(args, state, client, event):
+            break
+
+
+def consume(args, state, stream=None):
+    # Both hosts use a commenter for inspection and guarded writes, never an
+    # editor. No reviewer input can change this path, identity, role or review.
+    command = ["doct", "mcp", state["path"], "--as", AUTHOR, "--role", "commenter",
+               "--review", state["review_id"]]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        client = MCP(process)
+        if stream is None:
+            poll(args, state, client)
+        else:
+            for line in stream:
+                handle(args, state, client, json.loads(line))
+            require(state["finished"], "Presentation stopped without finish; resume this task")
+    require(process.returncode == 0, "MCP exited unsuccessfully")
+
+
+def present(args, lock):
+    require(not os.path.lexists(args.state), "Use a fresh checkpoint or poll the existing task")
+    command = ["doct", "present", "--json", "--title", "Worker storage", "--author", AUTHOR]
+    if args.mode == "wait":
+        command.append("--wait")
+    # Inherit stdin unchanged (including CRLF). Read readiness now, not at exit.
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as server:
+        try:
+            ready = json.loads(server.stdout.readline())
+            require(ready["event"] == "review.ready" and os.path.isabs(ready["path"])
+                    and ready["review_id"] and ready["document_id"] and ready["revision"]
+                    and re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/?", ready["url"])
+                    and ready["tui"] == "doct tui " + ready["url"], "Invalid readiness")
+            state = {key: ready[key] for key in ("review_id", "document_id", "path", "revision")}
+            state.update(task=args.task, cursor=0, pending=None, finished=False)
+            save(args.state, state)
+            if args.mode == "serve":
+                lock.close()  # The supervisor stays alive; a later poll owns the task.
+            emit(ready)
+            if args.mode == "wait":
+                consume(args, state, server.stdout)
+            require(server.wait() == 0, "Presentation exited unsuccessfully")
+        finally:
+            if server.poll() is None:
+                server.send_signal(signal.SIGINT)
+                server.wait()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("mode", choices=("serve", "wait", "poll"))
+    parser.add_argument("task", help="original host task ID")
+    parser.add_argument("state", type=Path, help="private checkpoint file")
+    parser.add_argument("--mcp", action="store_true", help="poll via stdio MCP instead of CLI")
+    parser.add_argument("--step", action="store_true", help="pause poll after one new action, before recording it")
+    args = parser.parse_args()
+    require(args.task.strip(), "Supply the original task ID")
+    if args.mode != "poll" and (args.mcp or args.step):
+        parser.error("--mcp and --step are poll options")
+    # Lock a stable sibling, not the checkpoint inode replaced by each save.
+    with open(str(args.state) + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.mode == "poll":
+            with args.state.open() as checkpoint:
+                state = json.load(checkpoint)
+            require(state["task"] == args.task and os.path.isabs(state["path"]),
+                    "Wrong task or invalid local binding")
+            consume(args, state)
+        else:
+            try:
+                present(args, lock)
+            except KeyboardInterrupt:
+                if args.mode != "serve":
+                    raise
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("Interrupted; inspect and poll the saved task, not a new presentation")
+    except (OSError, subprocess.CalledProcessError, ValueError, TypeError, KeyError, IndexError):
+        sys.exit("Check the private checkpoint, active host, doct access and JSON results; do not replay writes")

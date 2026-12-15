@@ -169,23 +169,24 @@ func (m *model) banner() string {
 	case m.syncing && m.task == "":
 		state = "refreshing"
 	}
+	var label string
 	if m.work != nil && m.view.DocumentID != "" {
-		label := Safe(m.view.Path) + " · #" + Safe(m.view.DocumentID) + " · " + state + " · " + mode
+		label = Safe(m.view.Path) + " · #" + Safe(m.view.DocumentID) + " · " + state + " · " + mode
 		if actor := m.view.Actor; actor != nil {
 			label += " · as " + contributor(actor.Name, actor.Agent) + " (" + Safe(actor.Role) + ")"
 		} else {
 			label += " · as " + Safe(m.author)
 		}
-		return title + line(label, m.width) + reset
+	} else {
+		label = "doct · " + state + " · " + mode
+		if actor := m.view.Actor; actor != nil {
+			label += " · as " + contributor(actor.Name, actor.Agent) + " (" + Safe(actor.Role) + ") · " + Safe(m.view.Path)
+		} else if !m.remote || m.view.Revision != "" {
+			label += " · " + Safe(m.view.Path) + " · as " + Safe(m.author)
+		}
 	}
-	label := "doct · " + state + " · " + mode
 	if m.memoryOnly {
 		label = "Memory only · " + label
-	}
-	if actor := m.view.Actor; actor != nil {
-		label += " · as " + contributor(actor.Name, actor.Agent) + " (" + Safe(actor.Role) + ") · " + Safe(m.view.Path)
-	} else if !m.remote || m.view.Revision != "" {
-		label += " · " + Safe(m.view.Path) + " · as " + Safe(m.author)
 	}
 	return title + line(label, m.width) + reset
 }

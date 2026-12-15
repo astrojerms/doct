@@ -258,15 +258,25 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.refresh()
 		}
 	case watchedView:
+		if errors.Is(msg.err, workspace.ErrDisconnected) {
+			// The same watcher reconnects. A read started on the previous
+			// connection cannot re-enable writes, even if it arrives later.
+			m.streaming, m.syncing, m.obsolete = false, true, m.loading
+			return m, nil
+		}
 		if msg.err != nil {
 			return m, m.unavailable(msg.err)
 		}
-		if m.streaming {
-			// A notification can predate an in-flight write. Coalesce it
-			// with any pending refresh, never install it over a receipt.
-			return m, m.refresh()
+		if m.view.Revision == "" {
+			return m, m.arrive(msg.view)
 		}
-		return m, m.arrive(msg.view)
+		if m.changedAuthority(msg.view) {
+			return m, m.unavailable(session.ErrAccess)
+		}
+		// A notification can predate an in-flight write. Coalesce it
+		// with any pending refresh, never install it over a receipt.
+		m.streaming = true
+		return m, m.refresh()
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
 	case inputKey:
@@ -300,14 +310,16 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case snapshotMsg:
 		// Even an otherwise obsolete read can report a revoked credential.
-		if msg.err != nil && m.bound != nil {
+		if msg.err != nil && m.bound != nil && !errors.Is(msg.err, session.ErrSnapshotInterrupted) {
 			return m, m.unavailable(msg.err)
 		}
 		if errors.Is(msg.err, session.ErrAccess) {
 			return m, m.fail(msg.err)
 		}
-		if msg.err == nil && m.view.Revision != "" && (!reflect.DeepEqual(m.view.Actor, msg.view.Actor) ||
-			m.view.Actor != nil && m.view.Instance != msg.view.Instance) {
+		if msg.err == nil && m.changedAuthority(msg.view) {
+			if m.bound != nil {
+				return m, m.unavailable(session.ErrAccess)
+			}
 			return m, m.fail(errors.New("session identity or role changed; reconnect to continue"))
 		}
 		obsolete := m.obsolete
@@ -328,7 +340,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.useDefault(author)
 		}
-		m.refreshErr, m.syncing = nil, false
+		// A newer invalidation during reconnect still needs a fresh read.
+		m.refreshErr = nil
+		m.syncing = m.bound != nil && m.syncing && m.dirty
 		m.install(msg.view)
 		if m.dirty {
 			return m, m.refresh()
@@ -375,8 +389,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *model) changedAuthority(v session.View) bool {
+	return m.view.Revision != "" && (!reflect.DeepEqual(m.view.Actor, v.Actor) ||
+		(m.bound != nil || m.view.Actor != nil) && m.view.Instance != v.Instance ||
+		m.bound != nil && m.view.DocumentID != v.DocumentID)
+}
+
 func (m *model) retry(err error) tea.Cmd {
-	if m.bound != nil {
+	if m.bound != nil && (m.view.Revision == "" || !errors.Is(err, session.ErrSnapshotInterrupted)) {
 		return m.unavailable(err)
 	}
 	if m.view.Revision == "" || errors.Is(err, session.ErrAccess) {

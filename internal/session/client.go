@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -266,6 +267,27 @@ func (s remoteSession) checkLocation(t *Thread) error {
 	return nil
 }
 
+// ErrSnapshotInterrupted marks a temporary failure reading a bound document,
+// not a lost binding, invalid response or uncertain mutation.
+var ErrSnapshotInterrupted = errors.New("workspace refresh interrupted")
+
+func interrupted(err error) bool {
+	var op *net.OpError
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &op)
+}
+
+// Distinguish an interrupted HTTP body from an incomplete JSON value in
+// a successfully delivered response. Both can give Decode unexpected EOF.
+type snapshotBody struct{ io.Reader }
+
+func (b snapshotBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err != nil && interrupted(err) {
+		return n, ErrSnapshotInterrupted
+	}
+	return n, err
+}
+
 func (s remoteSession) requestJSON(ctx context.Context, path string, input, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
@@ -284,11 +306,22 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 		}
 		method, body = http.MethodPost, bytes.NewReader(data)
 	}
+	snapshot := s.workspace && method == http.MethodGet && path == "/api/document"
 	resp, err := s.send(ctx, method, path, "application/json", body)
 	if err != nil {
+		if snapshot && (errors.Is(err, io.EOF) || interrupted(err)) {
+			return ErrSnapshotInterrupted
+		}
 		return err
 	}
 	defer resp.Body.Close()
+	if snapshot {
+		switch resp.StatusCode {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusInternalServerError,
+			http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return ErrSnapshotInterrupted
+		}
+	}
 	action, _ := input.(*Action)
 	if resp.StatusCode == http.StatusForbidden && action != nil && (action.Managed() || action.Collaboration()) {
 		// A discussion denial does not revoke access to the document.
@@ -298,6 +331,9 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 		return s.responseError(resp)
 	}
 	var reader io.Reader = resp.Body
+	if snapshot {
+		reader = snapshotBody{reader}
+	}
 	dst := out
 	var limited io.LimitedReader
 	if s.workspace {
@@ -318,13 +354,22 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 	}
 	dec := json.NewDecoder(reader)
 	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, ErrSnapshotInterrupted) {
+			return ErrSnapshotInterrupted
+		}
 		// Decoding errors (notably timestamps) can include response data.
 		return errors.New("invalid session response")
 	}
 	if _, err := dec.Token(); err != io.EOF || s.workspace && limited.N == 0 {
+		if errors.Is(err, ErrSnapshotInterrupted) {
+			return ErrSnapshotInterrupted
+		}
 		return errors.New("unexpected data after session response")
 	}
 	if err := ctx.Err(); err != nil {
+		if snapshot && errors.Is(err, context.DeadlineExceeded) {
+			return ErrSnapshotInterrupted
+		}
 		return err
 	}
 	if !s.currentCredentials() {

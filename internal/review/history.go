@@ -57,8 +57,15 @@ func threadOrigin(t Thread) string {
 }
 
 func retiredMessage(m Message) retired {
-	return retired{ID: m.ID, CreatedAt: m.CreatedAt, Current: msgDigest(m),
-		Origin: msgDigest(Message{ID: m.ID, Author: m.Author, CreatedAt: m.CreatedAt})}
+	r := retired{ID: m.ID, CreatedAt: m.CreatedAt, Current: msgDigest(m)}
+	if m.typed() {
+		// The entire question or answer is immutable. Commit to it without
+		// retaining the recipient, selection, outcome or message body.
+		r.Origin = r.Current
+	} else {
+		r.Origin = msgDigest(Message{ID: m.ID, Author: m.Author, CreatedAt: m.CreatedAt, Agent: m.Agent})
+	}
+	return r
 }
 
 func retiredSuggestion(s Suggestion) retired {
@@ -95,7 +102,7 @@ func (f *File) history(id string) history {
 func (f *File) ensureHistory(id string) *history {
 	i, ok := f.historyIndex(id)
 	if !ok {
-		f.Version = 2
+		f.Version = max(f.Version, 2)
 		f.History = slices.Insert(f.History, i, history{Target: id})
 	}
 	return &f.History[i]

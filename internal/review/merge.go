@@ -12,6 +12,9 @@ func mergeReviews(base, ours, theirs File) ([]byte, error) {
 	if base.DocumentID != ours.DocumentID || base.DocumentID != theirs.DocumentID {
 		return nil, errors.New("different document IDs")
 	}
+	if ours.Version < base.Version || theirs.Version < base.Version {
+		return nil, errors.New("review version downgraded")
+	}
 	m := mergeInputs{&base, &ours, &theirs}
 	threads, err := mergeHistory("thread", base.Threads, ours.Threads, theirs.Threads, threadKey, m.mergeThread)
 	if err != nil {
@@ -19,9 +22,7 @@ func mergeReviews(base, ours, theirs File) ([]byte, error) {
 	}
 	ours.Threads = threads
 	ours.History = m.histories(threads)
-	if len(ours.History) != 0 {
-		ours.Version = 2
-	}
+	ours.Version = max(ours.Version, theirs.Version)
 	return encodeReview(&ours)
 }
 
@@ -84,8 +85,13 @@ func (m mergeInputs) mergeThread(base, ours, theirs *Thread) error {
 	return err
 }
 
+func sameAnnotation[T comparable](a, b *T) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
 func sameMessage(a, b Message) bool {
 	return a.ID == b.ID && a.Author == b.Author && a.CreatedAt.Equal(b.CreatedAt) && a.Body == b.Body &&
+		a.Agent == b.Agent && sameAnnotation(a.Request, b.Request) && sameAnnotation(a.Response, b.Response) &&
 		a.Deleted == b.Deleted && a.EditedBy == b.EditedBy &&
 		(a.EditedAt == b.EditedAt || a.EditedAt != nil && b.EditedAt != nil && a.EditedAt.Equal(*b.EditedAt))
 }
@@ -103,15 +109,15 @@ func (m mergeInputs) mergeMessage(base, ours, theirs *Message) error {
 		msg *Message
 		h   history
 	}{{ours, a}, {theirs, b}} {
-		if tip.msg.Author != base.Author || !tip.msg.CreatedAt.Equal(base.CreatedAt) || tip.h.Owner != root.Owner ||
-			!extends(root, tip.h) {
+		if tip.msg.Author != base.Author || !tip.msg.CreatedAt.Equal(base.CreatedAt) || tip.msg.Agent != base.Agent ||
+			tip.h.Owner != root.Owner || !extends(root, tip.h) {
 			return errors.New("rewritten message origin or history")
 		}
 		if len(tip.h.Steps) == len(root.Steps) {
 			if !sameMessage(*base, *tip.msg) {
 				return errors.New("message rewritten without an action")
 			}
-		} else if tip.h.Steps[len(root.Steps)].Before != msgDigest(*base) {
+		} else if base.typed() || tip.h.Steps[len(root.Steps)].Before != msgDigest(*base) {
 			return errors.New("message action does not start at the base")
 		}
 	}
@@ -126,7 +132,7 @@ func (m mergeInputs) mergeMessage(base, ours, theirs *Message) error {
 
 func sameProposal(a, b Suggestion) bool {
 	return a.ID == b.ID && a.Author == b.Author && a.CreatedAt.Equal(b.CreatedAt) &&
-		a.Anchor == b.Anchor && a.Replacement == b.Replacement
+		a.Agent == b.Agent && a.Anchor == b.Anchor && a.Replacement == b.Replacement
 }
 
 func mergeSuggestion(base, ours, theirs *Suggestion) error {

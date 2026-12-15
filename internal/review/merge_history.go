@@ -192,7 +192,7 @@ func (d discussion) checkFrom(base discussion) error {
 			if prev.Current != next.Current {
 				return errors.New("rewritten child message")
 			}
-		} else if frozen || b.Steps[len(a.Steps)].Before != prev.Current {
+		} else if frozen || prev.Origin == prev.Current || b.Steps[len(a.Steps)].Before != prev.Current {
 			return errors.New("invalid child message transition")
 		}
 	}

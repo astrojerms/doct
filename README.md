@@ -38,11 +38,10 @@ To keep the change, put that directory first on `PATH` in your shell's
 startup file. Restart any running doct servers and MCP sessions to use
 the new binary.
 
-**Before reattaching a thread or managing a discussion:** upgrade everyone
-sharing the review, including servers and Git merge drivers. The first
-history change (including reattachment) or verified protected message
-upgrades the [sidecar to version 2](#storage-and-safety).
-doct v0.5.1 can't open that review.
+**Upgrade everyone sharing a review**, including servers, MCP clients and
+Git merge drivers. History changes and verified human messages need at least
+[version 2](#storage-and-safety). Explicit review requests, responses and
+remote agent contributions need version 3; doct v0.7.0 can't open them.
 
 `doct version` and `doct --version` work offline. Both print `doct` followed
 by the version Go embedded in the binary, including the leading `v` on a
@@ -108,7 +107,7 @@ without source hits. `doct search plan.md` lists all visible discussions.
 Read a result with `doct thread PATH ID` or `doct thread URL ID`. A quote
 can match even when the thread is [detached](#selecting-and-finding-a-passage).
 It isn't evidence that the same words elsewhere are the intended target.
-For a local Markdown file, `doct outline PATH` lists sections in order.
+For Markdown, `doct outline PATH` or `doct outline URL` lists sections in order.
 See [search results and MCP tools](docs/agent-review.md#read-less-and-follow-changes).
 
 Only interactive clients track unread discussions and offer a command
@@ -135,6 +134,11 @@ MCP results keep the Markdown body, not rendered HTML.
 | Clear one mark | **Remove highlight** | The discussion, quote, assignment, links and placement. An open thread still accepts replies. |
 | Close a discussion | **Resolve** | A readable thread that can be reopened. |
 | Hide the entire conversation | **Delete thread** | A recoverable entry in **Trash**. The thread disappears from lists, inbox, highlights and links and can't receive replies. |
+
+[Review requests and responses](docs/agent-review.md#requests-and-responses)
+are permanent parts of their discussion. Unlike ordinary messages, they
+can't be individually edited or withdrawn. Post a new request to change
+the question. You can still hide, restore or purge the entire thread.
 
 A pending [suggestion](docs/agent-review.md#proposals-and-decisions) blocks
 thread deletion. Review it separately. Removing a highlight doesn't retarget
@@ -213,7 +217,8 @@ is private to the client; the name you post under is shared.
 | --- | --- | --- | --- |
 | CLI or TUI on a local file | Anyone with write access | Yes | Yes |
 | Open loopback session, including browser and URL clients | Anyone who can reach the port | Yes | No |
-| Protected HTTPS | Commenters for verified own messages and actions; editors for any | Editors only | No |
+| Protected HTTPS humans | Commenters for verified own ordinary messages and actions; editors for any ordinary message | Editors only | No |
+| Remote agents, including remote MCP | No one | No | No |
 | Local MCP | Editors only | Editors only | No |
 
 Readers can inspect and link, not change discussion. A matching label isn't
@@ -247,26 +252,34 @@ evidence can remain to guard against [resurrection on merge](docs/sharing.md#mer
 
 ## Agent review
 
-Use a **local file** to assign work, propose an exact Markdown replacement
-and inspect it before accepting or rejecting it. In a directory with a
-`plan.md` containing `one database per worker`, try this with `doct` on your
-`PATH` and `jq` installed:
+**Ask for evidence before changing the text.** Assignment routes work;
+`@sam` gets attention. A request records the exact passage and revision.
+A reply is conversation, `complete` records work done and `approve` endorses
+that revision. None accepts a proposal or resolves the thread.
+
+Try both sides locally with `doct` on `PATH`, `jq` and a `plan.md`
+containing `one database per worker` once. No agent is launched:
 
 ```bash
 rev=$(doct read --json plan.md | jq -er .revision)
 id=$(doct comment plan.md --quote 'one database per worker' \
   --body '@sam, please clarify ownership.' --revision "$rev" --json | jq -er .thread.id)
 doct assign plan.md "$id" --to sam
-doct inbox plan.md --as sam
+request=$(doct request plan.md "$id" --author Jo --to sam --revision "$rev" \
+  --body 'Who owns the writes?' --json | jq -er '.thread.messages[-1].id')
+doct notifications plan.md --as sam
+doct complete plan.md "$request" --author sam --revision "$rev" \
+  --body 'Each worker writes only to its own database.'
 doct suggest plan.md "$id" --author sam --revision "$rev" \
   --with 'a separate database owned by each worker'
+doct summary plan.md
 doct thread plan.md "$id"
 ```
 
 Use the **suggestion ID**, not the thread ID, with `doct accept plan.md ID`
-or `doct reject plan.md ID`. Only acceptance writes Markdown. Even an edit
-elsewhere in the file makes the proposal stale. To propose a deletion, pass
-`--with ''` explicitly.
+or `doct reject plan.md ID`. Only acceptance writes Markdown. An edit
+elsewhere in the file or moving the discussion to an identical passage
+makes the proposal stale. To propose a deletion, pass `--with ''` explicitly.
 
 `doct outline plan.md` lists section IDs for `doct section plan.md ID`.
 Use `doct changes plan.md --json` to get a snapshot and cursor, or
@@ -274,9 +287,11 @@ Use `doct changes plan.md --json` to get a snapshot and cursor, or
 can launch `doct mcp plan.md --as sam` for read-only access over stdio.
 Add `--role commenter` to allow proposals without allowing acceptance.
 
-See the [agent review guide](docs/agent-review.md) for a complete handoff,
-JSON fields, cursor examples, MCP roles and a runnable protocol exchange.
-These commands do not accept session URLs.
+Use a session URL instead of the path for live review. To invite an agent
+without sharing your account, give it a [document-scoped HTTPS grant](docs/sharing.md#give-an-agent-access).
+Remote MCP accepts agent credentials only. A remote **proposer** can suggest,
+never decide. See the [agent review guide](docs/agent-review.md) for a complete
+handoff, JSON fields, cursor examples, MCP roles and a runnable protocol exchange.
 
 ## Reading preferences
 
@@ -415,6 +430,12 @@ or pipes, use [`read`](#read-a-document) and the [review commands](#review-comma
 | `[` / `]` | Visit the previous / next thread and follow its passage when attached |
 | Tab | Switch focus between document and discussion; scroll with `j` / `k` |
 | `r` / `x` | Reply to an open thread / resolve or reopen the current thread |
+| `i` / `I` / `S` | Inbox / notifications / review summary |
+| `=` / `-` | Assign a handle / clear the assignment |
+| `Q` | Request review: enter the handle, then the question, pressing Enter after each |
+| `c` / `a` on a request in messages | Complete / approve with evidence |
+| `+` | Suggest replacement text; for deletion leave empty, press Enter, then `y` |
+| `p` in normal mode | Review proposals on the current thread |
 | `m` / `T` | Open messages in the current thread / open trash. Use `n` and `p` to choose next and previous, `j` and `k` to scroll. |
 | In messages: `E` / `d` / `L` | Edit the selected message (Ctrl-U clears the text) / withdraw it / show a copyable link |
 | `U` / `D` in normal mode | Remove the current highlight / delete the entire thread |
@@ -433,6 +454,19 @@ each matching discussion once, not each occurrence in its messages.
 Press `m` for controls on the first matching message. A source hit in
 hidden syntax switches to raw mode. If the outline becomes stale,
 press Esc and reopen it with `o`.
+
+Use `@handle` in a message to mention someone. In inbox, notifications,
+summary and proposals, use `n`/`p` for next/previous, `j`/`k` to scroll
+and Space to page through. Enter visits the discussion or, on a pending
+proposal in the summary, opens its diff. To answer a request, open `m`,
+select it with `n`/`p`, then use `c` or `a` and enter evidence.
+
+Check the proposal ID, target and **entire** `-`/`+` diff. Quoted text
+shows escapes such as `\n`, `\r` and Unicode escapes. Page through with
+Space. When permitted, press `a` to accept or `r` to reject, then `y`
+to confirm, or Esc to cancel. If you need a local editor, open the actual
+file with `doct tui PATH` and inspect the proposal there. If the action
+is stale, reopen the discussion and check what changed before deciding.
 
 Read the target and scroll to the end of the warning (`G` on a small
 screen). Press `y` for deletion, mark removal or undo; only uppercase `Y`
@@ -517,6 +551,19 @@ with Down; stepping through matches reaches every result. **Next unread**
 focuses the latest visible message when available. An edit or other change
 to the thread can also bring it back to the unread list.
 
+From **Threads** or **Commands**, open **Inbox**, **Notifications** or
+**Summary**. Use your handle as **Author** in an open review. On a thread
+choose **Assign**, **Unassign** or **Request review**. Mention someone
+with `@handle` in the message. On a request addressed to you, choose
+**Complete** or **Approve** and enter evidence. These actions don't
+apply edits.
+
+To propose a change, choose **Suggest edit** and enter the replacement
+or choose **Delete passage**. Inspect the inline diff before deciding.
+Confirm **Reject** or, with source-write permission, **Accept**. Cancel
+to leave the proposal pending. If acceptance isn't available, ask a local
+editor to inspect the same suggestion ID on the original file.
+
 Choose between discussions where highlights overlap. **Collapse thread**
 folds one card; **Hide threads** hides the margin. Expand it or choose
 **Show threads** to resume. Opening or refreshing the page alone doesn't
@@ -565,25 +612,30 @@ Live readers can see the entire file, even content hidden in the preview.
 
 `doct serve PATH [--addr ADDRESS]` defaults to **unauthenticated loopback
 HTTP**. Use `--addr 127.0.0.1:0` for a free port. Anyone who can reach the
-port can read, post under any name and moderate anyone's messages and
-threads. Use a trusted machine and don't expose or forward the port.
+port can read, post under any name, manage ordinary messages and threads
+and reject proposals, but not accept them. Use a trusted machine and don't
+expose or forward the port.
 Press Ctrl-C to stop; the discussion remains beside the document.
 
 To [invite reviewers over HTTPS](docs/sharing.md#invite-reviewers-over-https),
 use `doct serve PATH --addr HOST:PORT --access FILE --cert CERT --key KEY`.
 A non-loopback listener requires all three security options. Use a dedicated
-trusted host. Even a reader sees all current discussion; an editor can manage
-the discussion but cannot edit the source. Sign in through the browser or
+trusted host. Even a reader sees all current discussion. An editor can
+manage the discussion; accepting proposals also requires explicit
+[`source_write: true` for that human editor](docs/sharing.md#set-up-access).
+Sign in through the browser or
 set [both `DOCT_ORIGIN` and `DOCT_TOKEN`](docs/sharing.md#join-from-the-cli-or-terminal)
 for CLI and terminal access. Never put a token in a URL or command argument.
 
 Use a trusted HTTP or HTTPS session base URL instead of `PATH` in `tui`,
 `read` or any [review command](#review-commands) your role permits except
 local-only `purge`. CLI JSON keeps the supplied URL as `path`.
-For scripted URL writes without `--revision`,
-the CLI fetches a revision just before writing. Pass the revision you inspected
-to guard against earlier edits. If the connection fails during a write, inspect
-the thread before trying again: the change may already be saved.
+For URL writes that allow omitting `--revision`, the CLI fetches a revision
+just before writing. Pass the revision you inspected to guard against earlier
+edits. `complete` and `approve` require that revision; remote `accept`
+requires it **and** the [thread guard](docs/agent-review.md#proposals-and-decisions).
+If the connection fails during a write, inspect the thread before trying
+again: the change may already be saved.
 
 ## Share a review
 
@@ -640,6 +692,8 @@ Run `doct --help` for usage. Every command below accepts `--json`. Writes
 accept `--revision REV` to require the source revision from `doct read --json PATH`.
 This checks the source, not whether someone else has replied. Use the
 [target guard](#correct-a-reply-and-undo-a-withdrawal) where shown.
+See [agent review commands](docs/agent-review.md#commands-and-json) for
+assignment, review requests, responses, notifications and proposal decisions.
 
 ```text
 doct init PATH
@@ -732,6 +786,9 @@ for direct file edits, `open` on open loopback, the account name on HTTPS
 or the launch handle for MCP. It doesn't replace the original author.
 A withdrawn message has `deleted: true` and an empty `body`. Don't treat
 it as a missing thread.
+[Review messages](docs/agent-review.md#requests-and-responses) can include
+`request` or `response`. `agent: true` marks a remote agent's contribution
+on a message or suggestion, not the whole thread.
 
 When a single-thread result includes suggestions, it also has a top-level
 `diffs` object keyed by suggestion ID.
@@ -754,12 +811,13 @@ inspect the review before retrying: the change may already be saved.
   must be readable, writable and searchable. Reads do not need locking.
   Use a regular sidecar file, not a symlink. doct refuses to overwrite
   corrupt or unsupported reviews.
-- Reading a version 1 review doesn't rewrite it. The first edit, withdrawal,
-  reattachment, mark removal, thread deletion or verified protected message
-  saves version 2.
-  Undo and purge don't downgrade it. Upgrade before writing: v0.5.1
-  rejects v2 instead of discarding history. Don't change the version by hand.
-  Both versions use exact, case-sensitive field names and reject unknown or
+- Reading doesn't upgrade a review. The first edit, withdrawal, reattachment,
+  mark removal, thread deletion or verified protected human message needs
+  at least version 2. The first explicit review request, response or remote
+  agent message or suggestion saves version 3. Ordinary local assignments
+  and proposals don't require an upgrade. Undo and purge never downgrade.
+  v0.5.1 rejects v2; v0.7.0 rejects v3. Don't change the version by hand.
+  All versions use exact, case-sensitive field names and reject unknown or
   duplicate keys, `null` and malformed Unicode. Times use RFC 3339 UTC
   with at most nine fractional digits. Older strict readers can also reject
   `assignee` and `suggestions` in v1.

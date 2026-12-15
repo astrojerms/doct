@@ -1,6 +1,6 @@
 # Roadmap
 
-## Available in [v0.6.0](https://github.com/astrojerms/doct/releases/tag/v0.6.0)
+## Available in [v0.7.0](https://github.com/astrojerms/doct/releases/tag/v0.7.0)
 
 Review one document at a time. Use the [terminal](../README.md#terminal-review) or CLI offline, or join a [live browser review](../README.md#live-browser-review). [Correct or withdraw a message](../README.md#manage-a-discussion) without losing replies. Remove a mark, resolve a thread or delete the discussion separately. Upgrade clients before writing [version 2 reviews](../README.md#storage-and-safety).
 
@@ -10,23 +10,19 @@ Review one document at a time. Use the [terminal](../README.md#terminal-review) 
 
 Follow a link to a comment, delete it and still see the replies. Undo while the text is retained. A separate [local purge](../README.md#purge-retained-content) removes retained text from the current sidecar, not Git history, exports or other copies.
 
-## Release candidate: [v0.7.0 — Review experience](https://github.com/astrojerms/doct/milestone/7)
+[Search one review](../README.md#find-a-discussion) by text, author, assignment and status. Use the browser or terminal to jump to the next unread discussion, navigate headings, adjust reading preferences and resume an unfinished local or open-session reply. Protected drafts stay in memory. Agents can search and read the outline without accessing personal state.
 
-In this checkout, [search one review](../README.md#find-a-discussion) by text, author, assignment and status. Use the browser or terminal to jump to the next unread discussion, navigate headings, adjust reading preferences and resume an unfinished local or open-session reply. Protected drafts stay in memory. Agents can search and read the outline without accessing personal state.
+## Release candidate: [v0.8.0 — Agent collaboration](https://github.com/astrojerms/doct/milestone/8)
 
-Exercise the keyboard and compact-screen journey in Chromium, Firefox and WebKit. [Safari on macOS](../CONTRIBUTING.md#check-safari-on-macos) needs a separate check. See [Development Status #9](https://github.com/astrojerms/doct/issues/9) for release progress.
+In this checkout, [ask for evidence](agent-review.md#try-a-handoff) on a particular passage and revision. See requests, responses, mentions, assignments and pending proposals in the browser and terminal. Inspect the diff and decide whether to apply it. Approval alone never changes the source. Acceptance requires separate write permission and an exact match to the reviewed revision and current passage.
+
+[Give a remote agent access](sharing.md#give-an-agent-access) to one initialized review over HTTPS, without sharing a person's account or giving it source-write permission. Use the CLI or MCP without a particular model provider. Upgrade review clients before writing [version 3 reviews](../README.md#storage-and-safety). See [Development Status #9](https://github.com/astrojerms/doct/issues/9) for release progress.
 
 ## Planned milestones
 
 These are plans, not shipped features. Development requires an explicit start.
 
 **What counts as complete:** Agree on [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementing new behavior. Provide equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document any security or permission exceptions. Test real clients against the same review, including denied operations and stale writes.
-
-### [v0.8.0 — Agent collaboration](https://github.com/astrojerms/doct/milestone/8)
-
-Request a review from any agent without requiring a particular provider. Bring assignments, mentions, suggestions and inline diffs into the browser and TUI. Identify agents, notify reviewers of responses and track structured summaries, completion and approvals. Limit remote agents to explicitly granted documents and actions.
-
-**Example:** Assign a thread to an agent, read its proposal and accept or reject the diff. Approval alone never applies an edit. Acceptance requires separate source-write permission and an exact match to the reviewed revision and passage.
 
 ### [v0.9.0 — Workspaces](https://github.com/astrojerms/doct/milestone/9)
 

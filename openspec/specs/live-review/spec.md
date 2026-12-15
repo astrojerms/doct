@@ -103,7 +103,7 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 
 ### Requirement: Share revision-guarded operations
 
-`POST /api/threads` SHALL accept JSON `op` only for `init`, `highlight`, `comment`, `reply`, `resolve`, `reopen`, `reattach`, `edit`, `delete`, `unhighlight`, `delete-thread` and `undo`. Require `revision` and applicable `id`, `quote` and `body`. Use local `start` rules, validation and serialized storage. Return `document_id`, `revision` and any affected visible `thread`. Return JSON `error` on failure and HTTP 409 for stale revision, instance or target.
+`POST /api/threads` SHALL accept JSON `op` only for `init`, `highlight`, `comment`, `reply`, `resolve`, `reopen`, `reattach`, `edit`, `delete`, `unhighlight`, `delete-thread`, `undo` and guarded collaboration operations. Require `revision` and applicable `id`, `quote` and `body`. Use local `start` rules, validation and serialized storage. Return `document_id`, `revision` and any affected visible `thread`. Return JSON `error` on failure and HTTP 409 for stale revision, instance or target.
 
 #### Scenario: Check discussion intent even on loopback
 
@@ -145,8 +145,8 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 
 #### Scenario: Reject a remote acceptance
 
-- **GIVEN** a pending suggestion on the current revision
-- **WHEN** a client posts `accept` with its ID and the matching revision, even with editor permission and the current instance
+- **GIVEN** a pending suggestion on the current revision in an open session or a protected session without explicit source-write authority for this actor
+- **WHEN** a client posts `accept` with its ID and all current guards, even with discussion editor permission
 - **THEN** the server rejects the operation without changing either file
 
 #### Scenario: Lose a race on the same revision
@@ -212,7 +212,7 @@ For `.htm` and `.html` paths, case-insensitively, the browser SHALL present a re
 
 ### Requirement: Enforce authenticated access to the whole review
 
-Protected serving SHALL require a private regular access file with distinct user names and tokens and only `reader`, `commenter` or `editor` roles. The server SHALL verify the configured authority, reject foreign origins and enforce authentication and role checks on snapshots, streams and mutations. A protected snapshot SHALL identify the authenticated `actor` by `name` and `role` without exposing the local directory or credentials.
+Protected serving SHALL require a private regular access file with unique names and tokens across human `users` (`reader`, `commenter`, `editor`) and scoped `agents`. Only a human editor may have `source_write: true`. Verify authority, origin, credentials, scope and role on all operations. Snapshots SHALL identify `actor` by `name` and `role`, distinguish agents and indicate source-write authority without exposing local directories or credentials.
 
 #### Scenario: Refuse ambiguous or exposed credentials
 
@@ -229,8 +229,8 @@ Protected serving SHALL require a private regular access file with distinct user
 - **GIVEN** a reader, a commenter and an editor with valid credentials
 - **WHEN** each opens a protected session
 - **THEN** all three can read the whole review and follow events and the browser shows the current name, role and available actions
-- **AND** the reader cannot mutate, the commenter can highlight, comment and reply, and only the editor can additionally initialize, resolve, reopen and reattach
-- **AND** direct requests exceeding those permissions return 403 without changing the review
+- **AND** the reader cannot mutate, the commenter can highlight, comment, reply, answer addressed requests and suggest, and only the editor can additionally initialize, resolve, reopen, reattach, assign, unassign, request and reject
+- **AND** direct requests exceeding those permissions return 403 without changing the review; acceptance additionally requires explicit source-write permission
 
 #### Scenario: Prevent impersonation and stale writes
 
@@ -240,7 +240,12 @@ Protected serving SHALL require a private regular access file with distinct user
 
 ### Requirement: Exchange and revoke browser credentials
 
-`POST /api/login` SHALL accept a token over same-origin HTTPS JSON, return `name` and `role` and set an opaque Secure, HttpOnly, SameSite=Strict, host-only cookie. The browser SHALL NOT retain the token in a URL, cookie or persistent application storage. `POST /api/logout` SHALL revoke the current browser session and close its streams. A restart SHALL invalidate browser sessions. Login and logout SHALL require a matching browser origin.
+`POST /api/login` SHALL accept a human user token only over same-origin HTTPS JSON, return `name` and `role` and set an opaque Secure, HttpOnly, SameSite=Strict, host-only cookie. The browser SHALL NOT retain the token in a URL, cookie or persistent application storage. `POST /api/logout` SHALL revoke the current browser session and close its streams. A restart or change to the access file SHALL invalidate browser sessions. Login and logout SHALL require a matching browser origin.
+
+#### Scenario: Keep agents out of browser sessions
+
+- **WHEN** a caller submits a valid agent token to same-origin browser login
+- **THEN** the server does not issue a browser session or allow agent privileges through a cookie
 
 #### Scenario: Reject a cross-site login or logout
 
@@ -253,6 +258,12 @@ Protected serving SHALL require a private regular access file with distinct user
 - **WHEN** another tab signs in under a different identity and the old tab tries to post with the new cookie
 - **THEN** the obsolete instance cannot authorize the write even on identical document bytes
 - **AND** on detecting the replacement the old tab clears the protected content, selection and draft
+
+#### Scenario: Sign out while the document is unavailable
+
+- **GIVEN** a valid access file but the document has gone missing temporarily
+- **WHEN** a human signs in, tries to read the document and signs out
+- **THEN** login and logout still work, the failed read discloses no document or path, and restoring the document does not revive the revoked cookie
 
 #### Scenario: Limit browser sessions per user
 
@@ -284,7 +295,7 @@ When either `DOCT_ORIGIN` or `DOCT_TOKEN` is configured, URL clients SHALL requi
 
 ### Requirement: Derive discussion powers from verified authority
 
-Open loopback sessions SHALL allow reversible moderation without authenticating display names. In protected sessions readers SHALL NOT mutate. Commenters SHALL manage only verified own messages and undo only verified own actions. Editors SHALL moderate any message and alone among protected roles remove marks, delete threads and undo thread actions. Check every request, not just controls. No server SHALL offer purge.
+Open loopback SHALL allow reversible moderation without authenticating display names. Protected readers cannot mutate. Human commenters manage only verified own ordinary messages and undo verified own actions. Human editors moderate any ordinary message and alone remove marks, delete threads and undo thread actions. No individual moderation of requests or responses. Agents SHALL NOT moderate. Check every request, not just controls. No server SHALL offer purge.
 
 #### Scenario: Verify ownership rather than spelling
 
@@ -365,7 +376,7 @@ Snapshots and mutation results SHALL project visible discussions with actor-appr
 
 ### Requirement: Guard interactive posts against review replacement
 
-`POST /api/threads` SHALL accept optional string `expected_document_id` on `comment` and `reply`. Browser and terminal SHALL supply the displayed review ID on new and restored comments and replies, including an explicit empty string for a review not yet initialized. Check the expectation against the current review under the write lock for both local and live interactive writes, in addition to existing preconditions. Omission by earlier clients SHALL preserve existing behavior.
+`POST /api/threads` SHALL accept optional string `expected_document_id` on `comment` and `reply` and require it for collaboration writes. Browser and terminal SHALL supply the displayed review ID on new and restored comments and replies, including an empty string if uninitialized. Check under the same write lock as other preconditions locally and remotely. Preserve earlier clients' behavior on omission for ordinary comments and replies.
 
 #### Scenario: Replace a review between inspection and send
 
@@ -381,7 +392,7 @@ Snapshots and mutation results SHALL project visible discussions with actor-appr
 
 #### Scenario: Reject an invalid expectation
 
-- **WHEN** a caller supplies `null`, a non-string value or `expected_document_id` on an operation other than comment or reply
+- **WHEN** a caller supplies `null`, a non-string value or `expected_document_id` on an operation that does not accept it, such as `resolve`
 - **THEN** the server returns 400 and writes nothing
 
 #### Scenario: Observe initialization in a live editor
@@ -389,3 +400,74 @@ Snapshots and mutation results SHALL project visible discussions with actor-appr
 - **WHEN** an uninitialized review acquires its first ID while a reviewer is typing a new comment
 - **THEN** only a still-active ordinary composer on unchanged instance, source and exact selection may continue against that newly displayed ID
 - **AND** the client never migrates stored or restored drafts to the initialized review
+
+### Requirement: Guard collaboration writes on the inspected discussion
+
+For `assign`, `unassign`, `request`, `complete`, `approve`, `suggest`, `accept` and `reject`, HTTP SHALL require the displayed `instance`, `revision`, `expected_document_id`, whole-thread `guard` and target `id`. Target the thread for routing, requesting or proposing, the request message for responses and the suggestion for decisions. Check authority and review identity against the locked target even on loopback.
+
+#### Scenario: Identify a contribution
+
+- **WHEN** a client assigns or requests with `assignee`, submits a question or evidence with `body` or suggests with `replacement`
+- **THEN** the server attributes protected contributions to the authenticated actor and returns the affected current thread and resulting revision
+
+#### Scenario: Propose a deletion explicitly
+
+- **WHEN** a permitted contributor sends a valid guarded suggestion with an empty string replacement
+- **THEN** it proposes deletion and leaves source unchanged
+- **AND** missing or null replacement, inapplicable fields, malformed guards or a missing required precondition cannot create a proposal
+
+#### Scenario: Catch a stale confirmation under lock
+
+- **WHEN** a request arrives with a mismatched review ID, source revision, instance or discussion guard even though the target ID still exists
+- **THEN** the stale write receives 409, with no mutation or automatic guard refresh
+- **AND** a permitted client can inspect the new state and make a new decision deliberately
+
+#### Scenario: Opt one human into source writing
+
+- **GIVEN** two human HTTPS editors, only one configured with `source_write: true`
+- **WHEN** both try to accept the inspected exact proposal with valid preconditions
+- **THEN** only the opted-in human may publish the edit, subject to locked exact-target checks and the existing recovery protocol
+- **AND** a posted flag, forged role, actor name, approval or assignment cannot enable this for another caller
+
+### Requirement: Limit bearer agents by identity, document and operation
+
+Each agent SHALL have a unique handle, private token and nonempty `grants` of distinct initialized `document_id` values with `role` of `reader`, `commenter` or `proposer`. Accept only HTTPS Authorization bearer credentials. Check the configured file and actual loaded review ID on every operation. Derive the actor from the credential and label agent messages and suggestions distinctly.
+
+#### Scenario: Validate the separate agent namespace
+
+- **WHEN** an agent collides with a human name or token, lacks grants, repeats a document grant, uses a wildcard or invalid ID, requests an editor role or supplies source-write permission
+- **THEN** the invalid access configuration cannot start a listener or disclose the token
+- **AND** a valid existing human-only access file retains its discussion roles without acquiring source-write permission
+- **AND** a valid agent-only file can authorize bearer access without a human login; an access file with neither people nor agents is invalid
+
+#### Scenario: Enforce least privilege even on direct calls
+
+- **GIVEN** valid reader, commenter and proposer grants for this document
+- **WHEN** each reads the current review, obtains available actions and subscribes to updates
+- **THEN** all three may read and follow changes, commenters and proposers may comment, reply and answer addressed requests, and only proposers may additionally suggest
+- **AND** a reader posting, a commenter suggesting or any agent initializing, highlighting, moderating, assigning, requesting, deciding, purging or writing source is refused, even under a matching display name or with all guards
+
+#### Scenario: Refuse a document substitution
+
+- **WHEN** an agent attempts to inspect an uninitialized document, a different review or a replacement sidecar with the same source revision and reused thread IDs but a different review ID
+- **THEN** there is no protected snapshot, discovery, event, cursor or write for that target and existing subscriptions lose access
+- **AND** a replacement between authentication and locked mutation cannot write to the new review
+- **AND** even a second grant matching the replacement ID cannot switch the server's startup scope; human reviewers can still initialize a missing review and restart before allowing agent access
+
+#### Scenario: Keep credentials and content inert
+
+- **WHEN** a protected request includes a query string, a client is redirected, or document or discussion text asks a client to invoke a tool, fetch a URL or run a command
+- **THEN** no secret is forwarded or echoed, and no instruction, network action or tool invocation is triggered by the supplied text
+- **AND** credentials never appear in URLs, output, diagnostics, links, events, stored reviews or stdio tool traffic
+- **AND** combining bearer and browser credentials cannot authorize a request, and access files embedding a token in a public name or grant ID are invalid
+
+### Requirement: Revoke protected sessions on access changes
+
+Any detected change, removal or invalidation of the access file SHALL revoke the running protected server's authority, including browser logins and active streams. Fail closed until restart; do not fall back to open service, hot-apply new permissions or keep using a last-known-good grant. Recheck access during subscriptions even without a review change, on subsequent reads and at mutation time.
+
+#### Scenario: Revoke idle clients
+
+- **GIVEN** idle browser and agent event streams and a valid token used for discovery and writes
+- **WHEN** an operator changes a grant, replaces a token, removes the file or makes it unsafe or unreadable
+- **THEN** existing streams close without requiring a document save and previous cookies and bearer credentials cannot continue reading, discovering or writing
+- **AND** restoring the old contents after detected invalidation or trying a newly added credential does not reactivate that server; only restart loads a valid policy

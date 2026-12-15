@@ -10,7 +10,7 @@
 
 ### Current discussion and retained history
 
-Reads preserve version 1. The first managed change (including explicit reattachment) or protected message ownership record upgrades the review to version 2 in the same write. Old clients must reject the new version: ignoring an unknown history field could otherwise drop the only evidence of a deletion or purge.
+Reads never migrate a review. The first managed change (including explicit reattachment) or protected message ownership record needs at least version 2. A review request, response or remote agent attribution needs version 3. Upgrade in the same write and never downgrade. Old clients must reject unsupported versions: dropping an unknown field could lose history, attribution or an outcome.
 
 Inspection starts from the current discussion, not a copy of the entire sidecar. A withdrawn message keeps its position and identity with `deleted: true` and an empty body. An edited message retains its original author and creation time alongside `edited_by` and `edited_at`. A thread with `unhighlighted: true` can still be attached. A deleted thread leaves an ID and time in order; the discussion itself moves to private recovery. Hidden threads cannot have pending proposals. Visible threads expose per-target `controls`; authorized `trash` entries identify deleted threads without their contents.
 
@@ -26,13 +26,19 @@ This serializes even unrelated reviews in that directory. It requires a [support
 
 ## Agent review
 
-Optional assignments and suggestions live on threads in both versions. An inbox is a query over visible open threads and current message bodies, not a notification log. A suggestion snapshots the currently located passage with a new anchor. Reattaching, relocating or unmarking the thread never changes the suggestion. Only explicit acceptance can write Markdown; acceptance requires the exact revision and matching bytes, not relocation evidence.
+Assignments and suggestions live on threads in all three versions. The [inbox](agent-review.md#assignment-and-mentions) matches visible open discussions by current assignment or mention. Notifications also identify addressed requests, answers to the reviewer's own questions and replies in discussions they participated in. Derive both from current data, not a delivery history. Neither grants authority.
+
+An explicit request is a message with `request: {to, revision, start, quote}`. Its ID identifies the request. One later message in the same thread can carry `response: {request_id, outcome}` with `complete` or `approve`. Their bodies hold the question and evidence. Both messages are immutable; hiding, restoring or purging their entire thread remains possible. Remote agent contributions carry `agent: true` on the message or suggestion. This label in a shared file isn't a credential or signature.
+
+Check the addressed handle, source revision, current placement and uniqueness of the answer under the write lock. With current guards an identical retry by the same responder and actor kind returns the prior answer; different evidence or outcome conflicts. Neither answering nor resolving changes a proposal. Summaries derive current, outstanding and stale reviews and pending proposals from the visible snapshot. A mismatched revision or a discussion no longer at the reviewed start and quote makes the review stale.
+
+A suggestion snapshots the currently located passage with a new anchor. Reattaching, relocating or unmarking the thread never changes the suggestion. Only explicit acceptance can write source. Require the exact revision and bytes **and** the thread currently attached to that same range. Reattaching to another copy on unchanged source doesn't authorize either copy.
 
 Acceptance holds the same directory lock across two atomic replacements, Markdown first and then review. A temporary recovery record at `PATH.doct.txn` guards against confusing an interrupted operation with an unrelated edit. Readers can observe the intermediate state. See [interrupted acceptance](agent-review.md#interrupted-acceptance) for recovery and filesystem limits.
 
 `internal/insight` uses Goldmark heading boundaries to read a section with its descendants, but splits change records at **every** heading to avoid resending nested content. A portable cursor lets another process compare source and discussion snapshots, including placement, without a database. A watch emits differences, not every intervening edit.
 
-`internal/agentops` shares operations between the CLI and `internal/mcp`. The [stdio server](agent-review.md#connect-an-mcp-client) binds a local path, display handle and role at startup. Tool discovery and individual calls both enforce the role. This is not a sandbox or authentication layer. An MCP handle cannot prove protected ownership, so only MCP editors can moderate. Neither HTTP nor MCP authorizes purge. Assignment and proposal commands remain local.
+`internal/agentops` shares operations between the CLI and `internal/mcp`. The [stdio server](agent-review.md#connect-an-mcp-client) binds one local file and display handle or a protected HTTPS review and verified agent identity. Tool discovery and calls enforce the launch role and, remotely, the current grant. This isn't a sandbox. Only local MCP editors can moderate or decide proposals. Neither HTTP nor MCP authorizes purge.
 
 ## Sharing copies and merging reviews
 
@@ -48,15 +54,27 @@ For managed changes each side must extend the common base with coherent per-targ
 
 | Endpoint | Contract |
 | --- | --- |
-| `GET /api/document` | Snapshot with basename `path`, `instance`, `revision`, `document_id`, exact source in `markdown`, rendered `html` when present and visible `threads` with locations and `controls`. May include content-free `trash` controls. Authenticated snapshots add `actor` with `name` and `role`. |
-| `POST /api/threads` | JSON `op` (`init`, `highlight`, `comment`, `reply`, `resolve`, `reopen`, `reattach` or a guarded action below), required `revision`, `instance` and applicable `id`, `quote`, `start`, `body`, `author`, `guard`, `undo`. Returns `document_id`, `revision` and any affected visible `thread`. Request errors include `error`; stale writes return 409. |
+| `GET /api/document` | Snapshot with basename `path`, `instance`, `revision`, `document_id`, exact source in `markdown`, rendered `html` when present and visible `threads` with locations and `controls`. May include content-free `trash` controls. Authenticated snapshots add `actor` with `name`, `role` and, where applicable, `agent` or `source_write`. |
+| `POST /api/threads` | JSON `op` (`init`, `highlight`, `comment`, `reply`, `resolve`, `reopen`, `reattach` or a guarded action below), required `revision`, `instance` and operation-specific fields. Returns `document_id`, `revision` and any affected visible `thread`. Request errors include `error`; stale writes return 409. |
 | `GET /api/events` | Server-sent events on connection and when source or review content changes, including external saves. |
 | `POST /api/login` | Protected browser: same-origin JSON with `token`. Returns `name` and `role` and sets an opaque session cookie. |
 | `POST /api/logout` | Protected browser: same-origin JSON with the current `instance` to guard against a changed login (optional). Revokes the cookie's session and closes its streams. |
 
-Each server start gets a fresh opaque `instance` identifier. Browser logins have distinct instances too. The browser and interactive terminal send the displayed instance with writes so that a replacement session rejects them with 409 even if the document is identical. This guard is not authentication.
+Each server start gets fresh opaque `instance` identifiers. Each protected credential and each browser login has its own instance. The browser and interactive terminal send the displayed instance with writes so that a replacement session rejects them with 409 even if the document is identical. This guard is not authentication.
 
-For `comment` and `reply` only, the browser and terminal also send `expected_document_id` from the snapshot, including `""` if uninitialized. The writer compares it under lock before initializing or modifying the review. A replacement sidecar can reuse a thread ID and source revision; a mismatched review ID still returns 409. Omitting this field preserves the previous behavior. A non-string, `null` or use on another operation returns 400. The local terminal uses the same locked check.
+For `comment` and `reply`, the browser and terminal send `expected_document_id` from the snapshot, including `""` if uninitialized. The writer compares it under lock before initializing or modifying the review. A replacement sidecar can reuse a thread ID and source revision; a mismatched review ID still returns 409. Omitting this field preserves previous behavior on ordinary comments and replies. Collaboration operations below require it. A non-string, `null` or use on an unrelated operation returns 400. The local terminal uses the same locked check.
+
+`GET /api/document` includes [summary and notification groups](agent-review.md#summary-and-notifications). For `inbox` (thread IDs) and `notifications`, protected snapshots use the authenticated name; open sessions can supply a `Doct-Reviewer` request header with the desired handle. An unusable handle yields empty personal lists. Don't put credentials or personal filters in the URL.
+
+For each collaboration write, supply the displayed `revision`, `instance`, `expected_document_id`, target `id` and the **whole thread** `guard` (`thread.controls[0].guard`), even for a request or suggestion ID. Inspect the latest view before choosing an action. The authenticated actor supplies protected authorship. On open HTTP, include `author` for `request`, `complete`, `approve` and `suggest`.
+
+| `op` | `id` | Other fields |
+| --- | --- | --- |
+| `assign`, `unassign` | Thread | `assignee` for `assign` only |
+| `request` | Thread | `assignee` (recipient), `body` (question) |
+| `complete`, `approve` | Request message | `body` (evidence); `revision` must be the requested revision |
+| `suggest` | Thread | `replacement` (empty string proposes deletion) |
+| `accept`, `reject` | Suggestion | None; never submit replacement text or a patch to apply |
 
 `GET /api/document` can include `comment_html` keyed by visible, non-withdrawn message ID. The server renders the current Markdown body, not HTML fields from review data. This passive formatting is for display only; edit the original `body`. Discussion markup is not a source selection surface.
 
@@ -70,11 +88,13 @@ Events tell clients to fetch a fresh snapshot. They are neither durable nor a lo
 
 Open HTTP is loopback-only and unauthenticated. Host and browser-origin checks, bounded JSON requests and a restrictive content security policy limit exposure to other websites. Neither source nor discussion can supply executable HTML or load remote resources. Raw HTML in comments is literal text. These controls do not protect against other users or programs with access to the open port.
 
-In a protected review the server records a private message ownership tag keyed to the credential, account and HTTPS authority and bound to the document and message. No credential or proof is returned in a snapshot. A commenter needs matching proof to change a message, and cannot undo someone else's moderation. An editor can moderate without that proof. These checks do not constrain writers with filesystem access or authenticate a historical display name.
+For ordinary protected human messages the server records a private ownership tag keyed to the credential, account and HTTPS authority and bound to the document and message. No credential or proof is returned in a snapshot. A human commenter needs matching proof to change an ordinary message and cannot undo someone else's moderation. An editor can moderate ordinary messages, including agent contributions, without that proof. These checks do not constrain writers with filesystem access or authenticate a historical display name.
 
 [Protected sessions](sharing.md#invite-reviewers-over-https) require direct HTTPS and a private access file, even on loopback. The advertised host must match the certificate, and the server checks the request authority and browser origin without relying on forwarded headers. Protected requests do not accept query strings. Browser login and cookie-based writes require same-origin JSON. A Secure, HttpOnly, SameSite=Strict host-only cookie identifies an in-memory session, not a token. An expired, replaced or revoked browser session cannot retain an event stream. A restart invalidates browser sessions.
 
-CLI and terminal clients use `Authorization: Bearer` only for the configured HTTPS origin, including on event streams. The server checks access on every protected operation: missing or invalid credentials return 401, disallowed operations 403. For highlights, comments and replies, the authenticated account supplies the author; an open session requires an explicit display author instead. The same local storage and revision checks apply to both modes. Neither mode enables remote source edits.
+CLI, terminal and remote MCP clients use `Authorization: Bearer` only for the configured HTTPS origin, including on event streams. Don't combine the bearer header and session cookie. The server checks access on every protected operation: missing, conflicting or invalid credentials return 401, disallowed operations 403. A temporarily unavailable source blocks access to data but doesn't prevent a human signing in or out. Protected contributions use the authenticated name; an open session requires an explicit display author instead. Open HTTP has no source writes. Only a named HTTPS human editor with explicit `source_write: true` may accept a guarded proposal remotely. That does not add a general source-edit API.
+
+[Agent grants](sharing.md#give-an-agent-access) are separate from human accounts. They require bearer authentication and match the initialized review ID on the served file **at startup and at use**. Check the loaded review before disclosure and again for locked writes. No agent browser login, moderation or source-write permission. Subscriptions also recheck access while idle. A detected change to the private access file invalidates protected access, sessions and streams until restart; new credentials don't take effect in the running server.
 
 ## Personal review state
 

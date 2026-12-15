@@ -1,6 +1,6 @@
 const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
-const { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
+const { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
 const { dirname, join } = require('node:path');
 const { test: base, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, message, copyLink, change } = require('./discussion');
@@ -49,7 +49,7 @@ const test = base.extend({
       return session.start(users, agents, root);
     }
     const read = doc => doc.doc('thread', thread.id).thread;
-    await use({ plan, design, restricted, excluded, thread, revision, start, read });
+    await use({ plan, design, restricted, excluded, thread, revision, start, read, reviews: join(root, '.doct', 'reviews') });
   },
 });
 
@@ -564,6 +564,158 @@ test('scope protected catalogs and links, decide an agent proposal and forget pr
   await active(page, plan);
   await expect(button(note, 'Reply')).toHaveCount(0);
   await expect(page.locator('#message')).toHaveValue('');
+});
+
+test('keep protected visits per review until the login ends', async ({ page, workspace }) => {
+  const { plan, design, thread, start } = workspace;
+  const reviewer = { ...user('Sam', 'commenter'), documents: [plan.id, design.id] };
+  await page.goto(await start([reviewer]));
+  await signIn(page, reviewer);
+  await row(page, plan).click();
+  await active(page, plan);
+  const note = card(page, thread.id);
+  const unread = note.locator('.unread');
+  await expect(unread).toBeVisible();
+  await button(page, 'Next unread').click();
+  await expect(unread).toBeHidden();
+  await panel(page, 'list');
+  await row(page, design).click();
+  await active(page, design);
+  await expect(unread).toBeVisible();
+  await panel(page, 'list');
+  await row(page, plan).click();
+  await active(page, plan);
+  await expect(note).toBeVisible();
+  await expect(unread).toBeHidden();
+  plan.doc('reply', thread.id, '--body', 'Fresh evidence');
+  await expect(note).toContainText('Fresh evidence');
+  await expect(unread).toBeVisible();
+  await button(page, 'Next unread').click();
+  await expect(unread).toBeHidden();
+  expect(await stored(page)).not.toContain(thread.id);
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  await signIn(page, reviewer);
+  await row(page, plan).click();
+  await active(page, plan);
+  await expect(unread).toBeVisible();
+});
+
+for (const [action, kind] of [['Edit', 'edit'], ['Approve', 'approval evidence']]) {
+  test(`keep protected ${kind} through a failed refresh without replay`, async ({ page, session, workspace }) => {
+    const { plan, thread, start } = workspace;
+    const editor = { ...user('Sam', 'editor'), documents: [plan.id] };
+    if (action === 'Approve') session.cli('request', plan.file, thread.id, '--to', editor.name, '--body', 'Enough space?');
+    const url = await start([editor]);
+    await page.goto(url);
+    await signIn(page, editor);
+    await row(page, plan).click();
+    await active(page, plan);
+    const note = card(page, thread.id);
+    await button(note, action).click();
+    const field = page.locator(action === 'Edit' ? '#message' : '#contribution');
+    const submit = action === 'Edit' ? button(page, 'Save changes') : button(page.locator('#collaborate'), 'Approve');
+    const body = `Private ${kind} draft`;
+    await field.fill(body);
+    await expect(submit).toBeEnabled();
+    const writes = [];
+    page.on('request', req => {
+      if (req.url().endsWith('/api/threads')) writes.push(req.postDataJSON().op);
+    });
+    const endpoint = `${url}/d/${plan.id}/api/document`;
+    // Change another discussion so a valid refresh should leave this guard current.
+    await page.route(endpoint, route => route.abort());
+    plan.doc('comment', '--quote', 'cost', '--body', 'Separate question');
+    await expect(page.locator('#connection')).toHaveText('Retrying', live);
+    await expect(field).toHaveValue(body);
+    await expect(submit).toBeDisabled();
+    await page.unroute(endpoint);
+    await expect(page.locator('#cards')).toContainText('Separate question', live);
+    await active(page, plan);
+    await expect(field).toHaveValue(body);
+    await expect(submit).toBeEnabled();
+    expect(writes).toEqual([]);
+    rmSync(session.access);
+    await expectSignedOut(page);
+    await expect(field).toHaveValue('');
+    expect(await stored(page)).not.toContain(body);
+  });
+}
+
+test('detach a protected edit for copying only until access is revoked', async ({ page, session, workspace }) => {
+  const { plan, design, thread, start } = workspace;
+  const editor = { ...user('Sam', 'editor'), documents: [plan.id, design.id] };
+  const url = await start([editor]);
+  await page.goto(url);
+  await signIn(page, editor);
+  await row(page, plan).click();
+  await active(page, plan);
+  await button(card(page, thread.id), 'Edit').click();
+  const body = 'Unsent private correction';
+  await page.locator('#message').fill(body);
+  // The missing document cannot confirm who is signed in. Withhold that
+  // confirmation until the navigator is ready to revalidate the login.
+  const pending = Promise.withResolvers();
+  await page.route(`${url}/api/workspace`, route => pending.resolve(route), { times: 1 });
+  renameSync(plan.file, `${plan.file}.away`);
+  const catalog = await pending.promise;
+  const copy = page.getByRole('textbox', { name: 'Draft text', exact: true });
+  await expect(copy).toBeHidden();
+  await expect(page.locator('#message')).toHaveValue('');
+  await catalog.continue();
+  await expect(row(page, design)).toBeVisible(live);
+  await expect(row(page, plan)).toHaveCount(0);
+  await expect(copy).toBeVisible();
+  await expect(copy).toHaveValue(body);
+  await expect(copy).toBeEnabled();
+  await expect(copy).not.toBeEditable();
+  await expect(button(page, 'Save changes')).toBeHidden();
+  await expect(page.locator('body')).not.toContainText(/Please double-check|plan\/notes|Capacity/);
+  expect(await stored(page)).not.toContain(body);
+  rmSync(session.access);
+  await expectSignedOut(page);
+  await expect(copy).toBeHidden();
+  expect(await page.locator('textarea').evaluateAll(fields => fields.map(field => field.value))).not.toContain(body);
+});
+
+test('keep a protected edit after a failed save to a readable review', async ({ page, workspace }) => {
+  const { plan, thread, start, read, reviews } = workspace;
+  const editor = { ...user('Sam', 'editor'), documents: [plan.id] };
+  const url = await start([editor]);
+  await page.goto(url);
+  await signIn(page, editor);
+  await row(page, plan).click();
+  await active(page, plan);
+  await button(card(page, thread.id), 'Edit').click();
+  const body = 'Keep this unsaved correction';
+  const field = page.locator('#message');
+  await field.fill(body);
+  const submit = button(page, 'Save changes');
+  const writes = [];
+  page.on('request', req => {
+    if (req.url().endsWith('/api/threads')) writes.push(req.postDataJSON().op);
+  });
+  // Keep the review readable, but prevent staging its replacement.
+  chmodSync(reviews, 0o500);
+  try {
+    const failed = page.waitForResponse(`${url}/d/${plan.id}/api/threads`);
+    await submit.click();
+    const response = await failed;
+    expect(response.status()).toBe(500);
+    expect(await response.json()).toEqual({ error: 'cannot update review' });
+    await expect(page.locator('#notice')).toContainText(/check the review/i);
+    await active(page, plan);
+    await expect(field).toHaveValue(body);
+    await expect(field).toBeEditable();
+    expect(read(plan).messages).toEqual(thread.messages);
+    expect(await stored(page)).not.toContain(body);
+    expect(writes).toEqual(['edit']);
+  } finally {
+    chmodSync(reviews, 0o700);
+  }
+  await submit.click();
+  await expect(card(page, thread.id)).toContainText(body);
+  expect(writes).toEqual(['edit', 'edit']);
 });
 
 test('a fresh login for the same reviewer cannot inherit a protected draft or previous destinations', async ({ page, context, workspace }) => {

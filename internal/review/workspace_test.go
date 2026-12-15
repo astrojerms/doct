@@ -200,6 +200,80 @@ func TestWorkspaceInPlaceSaveRevalidatesBinding(t *testing.T) {
 	}
 }
 
+func TestWorkspaceJournalInitialization(t *testing.T) {
+	for _, change := range []string{"written", "permissions", "project", "link", "oversized"} {
+		t.Run(change, func(t *testing.T) {
+			b := newBoundCase(t, change == "project")
+			// Pause a single-file acceptance between O_EXCL and writeNew.
+			// Project storage never uses this in-place sequence.
+			f, err := os.OpenFile(b.journal, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			empty, err := b.marker()
+			if err != nil {
+				f.Close()
+				t.Fatal(err)
+			}
+			if _, err := writeNew(f, []byte("pending"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if change == "permissions" {
+				if err := os.Chmod(b.journal, 0400); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changed := empty.bound.CheckIdentity()
+			switch change {
+			case "permissions", "project":
+				if changed == nil || b.snapshotChanged(changed) {
+					t.Fatalf("treated %s change as journal initialization", change)
+				}
+				return
+			case "link":
+				if err := os.Remove(b.journal); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(b.doc.Path, b.journal); err != nil {
+					t.Fatal(err)
+				}
+			case "oversized":
+				if err := os.Truncate(b.journal, MaxSharedBytes+1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if change == "written" {
+				if !b.snapshotChanged(changed) {
+					t.Fatalf("journal initialization terminated the subscription: %v", changed)
+				}
+				if err := b.Check(nil); err != nil {
+					t.Fatal(err)
+				}
+				doc, file, err := b.Read(nil)
+				if err != nil || file.DocumentID != b.DocumentID() || doc.Revision() != b.doc.Revision() {
+					t.Fatalf("lost the review during journal initialization: %v", err)
+				}
+				if err := b.UpdateChecked(nil, func(document.Snapshot, *File) (bool, error) {
+					t.Fatal("passed a pending acceptance to a writer")
+					return false, nil
+				}); err == nil || string(storeBytes(t, b.journal)) != "pending" {
+					t.Fatal("ignored or disturbed the pending acceptance")
+				}
+				return
+			}
+			if b.snapshotChanged(changed) {
+				t.Fatal("treated an unsafe journal as initialization")
+			}
+			if err := b.Check(nil); err == nil || errors.Is(err, ErrBusy) {
+				t.Fatalf("unsafe journal remained eligible for events: %v", err)
+			}
+			if doc, file, err := b.Read(nil); err == nil || errors.Is(err, ErrBusy) || doc.Markdown != nil || file.DocumentID != "" {
+				t.Fatalf("unsafe journal did not block disclosure: %v", err)
+			}
+		})
+	}
+}
+
 func TestWorkspaceJournalCleanup(t *testing.T) {
 	for _, project := range []bool{false, true} {
 		b := newBoundCase(t, project)
@@ -213,14 +287,40 @@ func TestWorkspaceJournalCleanup(t *testing.T) {
 		if err := journal.bound.Remove(); err != nil {
 			t.Fatal(err)
 		}
-		// A reader saw the marker before cleanup. Only a verified absence
-		// permits reacquiring; a stale disappearance cannot mask a new link.
+		// An interrupted acceptance can clear and restage the marker
+		// before the reader rechecks the name.
 		gone := journal.bound.CheckIdentity()
 		if !b.snapshotChanged(gone) {
 			t.Fatalf("cleanup terminated the subscription: %v", gone)
 		}
 		if err := b.Check(nil); err != nil {
 			t.Fatal(err)
+		}
+		if err := os.WriteFile(b.journal, []byte("restaged"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if !b.snapshotChanged(gone) {
+			t.Fatal("a new journal after cleanup terminated the subscription")
+		}
+		restaged, err := b.marker()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(b.journal+".new", []byte("next"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(b.journal+".new", b.journal); err != nil {
+			t.Fatal(err)
+		}
+		replaced := restaged.bound.CheckIdentity()
+		if !b.snapshotChanged(replaced) {
+			t.Fatalf("journal replacement terminated the subscription: %v", replaced)
+		}
+		if err := os.Remove(b.journal); err != nil {
+			t.Fatal(err)
+		}
+		if !b.snapshotChanged(replaced) {
+			t.Fatal("lost journal cleanup after replacement")
 		}
 		if err := os.Symlink("missing", b.journal); err != nil {
 			t.Fatal(err)

@@ -23,6 +23,7 @@ func (*Root) Dir(string, bool) error               { return errors.ErrUnsupporte
 func (*Root) Lock(...string) (func(), error)       { return nil, errors.ErrUnsupported }
 func (*Root) Read(string, int64) (File, error)     { return File{}, errors.ErrUnsupported }
 func (*Root) CheckFile(string, int64) error        { return errors.ErrUnsupported }
+func (*Root) RegularOrAbsent(string, int64) bool   { return false }
 func (*Root) Absent(string) error                  { return errors.ErrUnsupported }
 func (File) CheckIdentity() error                  { return errors.ErrUnsupported }
 func (File) Check() error                          { return errors.ErrUnsupported }

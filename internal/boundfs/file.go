@@ -44,10 +44,14 @@ func (want stamp) match(name string, got stamp) error {
 	if got.identity != want.identity {
 		return replacement(name)
 	}
-	if got.mode == want.mode && (got.size != want.size || got.mtime != want.mtime) {
-		return modification(name)
+	if got.mode != want.mode {
+		return errChanged
 	}
-	return errChanged
+	return modification{
+		name:           name,
+		contentChanged: got.size != want.size || got.mtime != want.mtime,
+		grew:           got.size > want.size,
+	}
 }
 
 func regular(fd int, base string) (stamp, error) {
@@ -105,13 +109,19 @@ func checkOpened(parent, fd int, name, base string, want stamp) error {
 	st, err := metadata(&raw)
 	// Publication or cleanup can unlink the original descriptor before
 	// fstat. Never read it, but distinguish that from an unsafe substitute.
-	same := id(&raw) == want.identity && uint32(raw.Mode) == want.mode
-	if err != nil && (raw.Nlink != 0 || !same) {
+	same := id(&raw) == want.identity
+	sameMode := uint32(raw.Mode) == want.mode
+	if err != nil && (raw.Nlink != 0 || !sameMode) {
 		return err
+	}
+	if same && !sameMode {
+		return errChanged
 	}
 	named := err == nil && exactName(fd, base)
 	entry, err := regular(parent, base)
-	if err == unix.ENOENT && same && raw.Size == want.size && raw.Mtim == want.mtime {
+	// A regular file may have been populated or replaced and then
+	// unlinked between the initial stat and this check.
+	if err == unix.ENOENT && sameMode {
 		return disappearance(name)
 	}
 	if err != nil {
@@ -156,14 +166,26 @@ func (r *Root) OpenPrivate(name string) (*os.File, error) {
 	return nil, errUnsafe
 }
 
+func (r *Root) stat(name string) (stamp, error) {
+	fd, err := r.parent(name)
+	if err != nil {
+		return stamp{}, err
+	}
+	defer unix.Close(fd)
+	return r.entry(fd, path.Base(name))
+}
+
+// RegularOrAbsent probes only metadata before a possible retry. A present
+// file still needs a fresh authorized open to check spelling and readability.
+func (r *Root) RegularOrAbsent(name string, limit int64) bool {
+	st, err := r.stat(name)
+	return errors.Is(err, fs.ErrNotExist) || err == nil && st.size <= limit
+}
+
 // Absent succeeds only for a genuinely missing entry or an as-yet unbound
 // missing parent, never a dangling link, lost binding or unreadable file.
 func (r *Root) Absent(name string) error {
-	fd, err := r.parent(name)
-	if err == nil {
-		defer unix.Close(fd)
-		_, err = r.entry(fd, path.Base(name))
-	}
+	_, err := r.stat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

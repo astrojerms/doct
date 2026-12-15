@@ -103,6 +103,52 @@ func TestChangesBetweenStatAndOpen(t *testing.T) {
 	}
 }
 
+func TestJournalLifecycleBetweenStatAndOpen(t *testing.T) {
+	dir := temp(t)
+	r := bind(t, dir)
+	const name = "doc.md.doct.txn"
+	file := dir + "/" + name
+	write(t, file, "")
+	empty, err := r.entry(r.fd, name)
+	must(t, err)
+	write(t, file, "pending")
+	if f, err := openRegular(r.fd, name, empty); f != nil || !Modified(err, name) || !Initializing(err, name) {
+		t.Fatalf("opened a journal written after stat: %v", err)
+	}
+	// The writer sets the final mode after writing. An unchanged mode
+	// may advance only ctime. Model the earlier stamp even on coarse clocks.
+	written, err := r.entry(r.fd, name)
+	must(t, err)
+	written.ctime.Sec--
+	if f, err := openRegular(r.fd, name, written); f != nil || !Initializing(err, name) || Modified(err, name) {
+		t.Fatalf("lost the final same-mode chmod: %v", err)
+	}
+	opened, err := os.Open(file)
+	must(t, err)
+	defer opened.Close()
+	check := func(f *os.File) error {
+		return checkOpened(r.fd, int(f.Fd()), name, name, empty)
+	}
+	write(t, file+".new", "restaged")
+	must(t, os.Rename(file+".new", file))
+	if err := check(opened); !Replaced(err, name) {
+		t.Fatalf("lost replacement after journal initialization: %v", err)
+	}
+	replacement, err := os.Open(file)
+	must(t, err)
+	defer replacement.Close()
+	must(t, os.Remove(file))
+	for _, f := range []*os.File{opened, replacement} {
+		if err := check(f); !Disappeared(err, name) {
+			t.Errorf("lost cleanup after journal initialization or replacement: %v", err)
+		}
+	}
+	must(t, opened.Chmod(0400))
+	if err := check(opened); err == nil || Disappeared(err, name) || Modified(err, name) || Initializing(err, name) {
+		t.Fatalf("ignored permissions on the unlinked descriptor: %v", err)
+	}
+}
+
 func TestReadInterruptedByInPlaceSave(t *testing.T) {
 	dir := temp(t)
 	r := bind(t, dir)

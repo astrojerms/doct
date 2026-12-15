@@ -209,10 +209,8 @@ func (s *Store) Check(authorized func() bool) error {
 	return ErrBusy
 }
 
-// Reacquire once after a source save or atomic review publication. Only
-// the selected journal can legitimately disappear during acceptance cleanup.
-// Verify its absence under the pinned parent before reauthorizing a fresh
-// read. Never wait for a writer, retry a write or adopt a changed policy.
+// Reacquire once after a save or publication. Never wait for a writer,
+// retry a write or adopt a changed policy.
 func (s *Store) snapshotChanged(err error) bool {
 	if err == nil {
 		return false
@@ -220,8 +218,14 @@ func (s *Store) snapshotChanged(err error) bool {
 	if boundfs.Modified(err, s.source) || boundfs.Replaced(err, s.source) || boundfs.Replaced(err, s.stem+sidecarSuffix) {
 		return true
 	}
+	// Either store can clear and restage a journal. Only the single-file
+	// writer creates it empty, writes it and sets its mode in place. Probe
+	// the selected name without opening it; both read paths reauthorize
+	// before reopening and validating the whole binding from scratch.
 	journal := s.stem + intentSuffix
-	return boundfs.Disappeared(err, journal) && s.root.Absent(journal) == nil
+	changed := boundfs.Disappeared(err, journal) || boundfs.Replaced(err, journal) ||
+		s.stem == s.source && boundfs.Initializing(err, journal)
+	return changed && s.root.RegularOrAbsent(journal, MaxSharedBytes)
 }
 
 func (s *Store) check() error {

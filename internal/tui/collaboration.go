@@ -129,7 +129,7 @@ func (m *model) enterCollaboration(d *draft) tea.Cmd {
 		}
 		m.notice = ""
 		if d.Op == "request" {
-			d.Assignee, d.Body = d.Body, ""
+			d.Assignee, d.Body, d.tail = d.Body, "", 0
 			return nil
 		}
 	} else if d.Op == "suggest" {

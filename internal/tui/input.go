@@ -439,6 +439,12 @@ func reportedKey(r rune, flags uint64, text []byte) tea.KeyMsg {
 				return tea.KeyMsg{Type: tea.KeyCtrlH}
 			case 'j':
 				return tea.KeyMsg{Type: tea.KeyCtrlJ}
+			case 'l':
+				return tea.KeyMsg{Type: tea.KeyCtrlL}
+			case 'n':
+				return tea.KeyMsg{Type: tea.KeyCtrlN}
+			case 'p':
+				return tea.KeyMsg{Type: tea.KeyCtrlP}
 			case 'u':
 				return tea.KeyMsg{Type: tea.KeyCtrlU}
 			case 'w':

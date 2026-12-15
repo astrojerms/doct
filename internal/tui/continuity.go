@@ -46,7 +46,7 @@ type keptDraft struct {
 // Hand off only what the reviewer typed. A failed checkpoint can still
 // have an older record's key and digest, even for a different selection.
 func (m *model) keepDraft(d *draft) keptDraft {
-	k := keptDraft{text: keptText{typedText(d.Body, d.prefix), d.unconfirmed || m.task != ""}}
+	k := keptDraft{text: keptText{d.typedText(), d.unconfirmed || m.task != ""}}
 	if d.store != nil && d.store == m.store && !d.checkpointFailed {
 		k.record = keptRecord(d.record)
 	}
@@ -64,13 +64,6 @@ func keptRecord(d preferences.Draft) preferences.Draft {
 type keptText struct {
 	body        string
 	unconfirmed bool
-}
-
-func typedText(body string, prefix int) string {
-	if prefix == 0 {
-		return body
-	}
-	return strings.Clone(body[prefix:])
 }
 
 // Only a deliberate reselection or a newer prefill takes this slot. Never
@@ -128,7 +121,7 @@ func (m *model) switchProfile(sameSession bool) {
 		if len(m.edits) > 0 {
 			text := make([]keptDraft, 0, m.keptCount())
 			for i, edit := range m.edits {
-				if body := edit.typed(); body != "" {
+				if body := edit.body; body != "" {
 					text = append(text, keptDraft{text: keptText{body, edit.unconfirmed}})
 				} else if i == selected {
 					m.panel, reading = nil, false

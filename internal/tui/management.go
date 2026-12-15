@@ -281,7 +281,7 @@ func (m *model) refreshManagement(switched bool) {
 		return
 	}
 	if p.recovery {
-		if p.index < len(m.edits) && m.edits[p.index].omitted != nil {
+		if p.index < len(m.edits) {
 			m.drawPanel()
 		}
 		return
@@ -338,42 +338,34 @@ func (m *model) refreshManagement(switched bool) {
 type editTarget struct{ document, thread, message string }
 type savedEdit struct {
 	editTarget
-	body        string
-	prefix      int
+	body        string // Only the reviewer's typing, even before a workspace handoff.
+	prefill     []sourceSpan
+	original    [sha256.Size]byte
 	unconfirmed bool
-	omitted     *[sha256.Size]byte // After handoff, body contains only the typed suffix.
 }
 
-func (e savedEdit) typed() string {
-	if e.omitted != nil {
-		return e.body
-	}
-	return typedText(e.body, e.prefix)
-}
-
-func (e *savedEdit) omitPrefill() {
-	if e.prefix != 0 && e.omitted == nil {
-		digest := sha256.Sum256([]byte(e.body[:e.prefix]))
-		e.body, e.omitted = e.typed(), &digest
-	}
-}
-
-// Reconstruct an omitted prefix only from the freshly visible message.
+// The current snapshot, never private history, supplies inherited text.
+// A fresh guard is still required before opening an editor on this message.
 func (e savedEdit) recover(current string) (string, bool) {
-	if e.omitted == nil {
-		if strings.HasPrefix(current, e.body[:e.prefix]) {
-			return e.body, true
-		}
-	} else if len(current) >= e.prefix && sha256.Sum256([]byte(current[:e.prefix])) == *e.omitted {
-		return current[:e.prefix] + e.body, true
+	if len(e.prefill) == 0 {
+		return e.body, true
 	}
-	return e.typed(), false
+	if sha256.Sum256([]byte(current)) != e.original {
+		return e.body, false
+	}
+	var b strings.Builder
+	tail := e.body
+	for _, s := range e.prefill {
+		n := s.at - b.Len()
+		b.WriteString(tail[:n])
+		tail = tail[n:]
+		b.WriteString(current[s.from : s.from+s.size])
+	}
+	b.WriteString(tail)
+	return b.String(), true
 }
 
 func (m *model) editPreview(e savedEdit) string {
-	if e.omitted == nil {
-		return e.body
-	}
 	if i := m.threadIndex(e.thread); i >= 0 {
 		t := &m.view.Threads[i]
 		if j := messageIndex(t, e.message); j >= 0 && !t.Messages[j].Deleted {
@@ -389,35 +381,44 @@ func (m *model) editPreview(e savedEdit) string {
 }
 
 func (d *draft) markStale() {
-	if !d.stale && d.Op == "edit" && sha256.Sum256([]byte(d.Body)) == d.original {
-		// Subsequent typing must not turn a withdrawn prefill into a draft.
-		d.Body, d.prefix = "", 0
+	if !d.stale && d.Op == "edit" {
+		if sha256.Sum256([]byte(d.Body)) == d.original {
+			d.Body, d.prefill = "", nil
+		} else {
+			// Discard the prefill now, including any fragments on the far
+			// side of the caret. Keep offsets for explicit same-body recovery.
+			d.Body = d.typedText()
+		}
+		d.tail = 0
 	}
 	d.stale, d.confirming = true, false
 }
 
 func (m *model) keepEdit(d *draft) {
-	if d.Body == "" || sha256.Sum256([]byte(d.Body)) == d.original {
+	if d.Body == "" && len(d.prefill) == 0 || !d.stale && sha256.Sum256([]byte(d.Body)) == d.original {
 		return
 	}
-	m.edits = append(m.edits, savedEdit{editTarget: d.editTarget, body: strings.Clone(d.Body), prefix: d.prefix, unconfirmed: d.unconfirmed})
+	m.edits = append(m.edits, savedEdit{editTarget: d.editTarget, body: d.typedText(), prefill: d.prefill, original: d.original, unconfirmed: d.unconfirmed})
 	m.notice = "Draft kept · R read-only · m then E on same message to retry"
 }
 
 func (m *model) beginEdit(c review.Control, body string) {
 	key := editTarget{m.view.DocumentID, m.current().ID, c.ID}
-	d := &draft{Action: m.guarded("edit", c), editTarget: key, original: sha256.Sum256([]byte(body)), prefix: len(body)}
+	d := &draft{Action: m.guarded("edit", c), editTarget: key, original: sha256.Sum256([]byte(body))}
 	d.Body = body
+	if body != "" {
+		d.prefill = []sourceSpan{{size: len(body)}}
+	}
 	for i, saved := range m.edits {
 		if saved.editTarget != key {
 			continue
 		}
 		m.edits = slices.Delete(m.edits, i, i+1)
 		if recovered, ok := saved.recover(body); ok {
-			d.prefix, d.Body = saved.prefix, recovered
+			d.prefill, d.Body = saved.prefill, recovered
 			m.notice = "Recovered draft · check against current message before saving"
 		} else {
-			d.prefix, d.Body = 0, recovered
+			d.prefill, d.Body = nil, recovered
 			m.notice = "Original changed · recovered typed text only · check before saving"
 		}
 		break

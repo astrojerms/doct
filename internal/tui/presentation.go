@@ -172,8 +172,9 @@ func (m *model) cancelPrivate() {
 }
 
 func (m *model) closePrivate() {
+	returnToPreview := m.draft.Op == "note" || m.draft.Op == "revise"
 	m.mark, m.draft, m.notice = nil, nil, ""
-	if m.batch.preview {
+	if returnToPreview {
 		m.drawReview(true)
 	}
 }

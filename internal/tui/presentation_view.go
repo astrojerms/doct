@@ -41,7 +41,7 @@ func (m *model) reviewHelp(add func(string)) {
 	add("?   Return from help · q quits; confirm losing private work with y")
 }
 
-func (m *model) reviewHeight() int { return max(0, m.height-5) }
+func (m *model) reviewHeight() int { return max(0, m.height-5-m.composerExtra()) }
 
 // Build the complete ordered preview on changes, not on each cursor step or
 // keystroke. Quoting before wrapping keeps CRLF, whitespace and controls visible.
@@ -137,12 +137,12 @@ func (m *model) reviewFooter() (string, string) {
 
 func (m *model) privateFooter() (string, string) {
 	d := m.draft
-	status, label := "Enter queue · Esc cancel · memory only", "Private: "
+	status, label := "Enter queue · Ctrl+J newline · Esc cancel · memory only", "Private: "
 	switch d.Op {
 	case "note":
-		status, label = "Enter save · empty removes · Esc cancel", "Cover note: "
+		status, label = "Enter save · empty removes · Ctrl+J newline · Esc cancel", "Cover note: "
 	case "revise":
-		status = "Enter save · Esc cancel · Ctrl+U clear"
+		status = "Enter save · Ctrl+J newline · Esc cancel · Ctrl+U clear"
 	case "reviewer":
 		status, label = "Enter set for this run · Esc cancel", "Reviewer: "
 	}
@@ -152,10 +152,7 @@ func (m *model) privateFooter() (string, string) {
 	if m.notice != "" {
 		status = Safe(m.notice)
 	}
-	if m.width < len(label)+4 {
-		label = label[:1] + ": "
-	}
-	return status, label + suffix(Safe(d.Body), m.width-len(label)-1) + "▏"
+	return status, label
 }
 
 func (m *model) reviewScreen() string {
@@ -219,13 +216,20 @@ func (m *model) reviewScreen() string {
 		status, hint := m.reviewFooter()
 		if m.privateEditor() {
 			status, hint = m.privateFooter()
+			input := m.composerLines(hint)
+			set(m.height-len(input)-1, status)
+			for i, text := range input {
+				set(m.height-len(input)+i, text)
+			}
 		} else if m.console != nil && m.console.stopped {
 			status, hint = "Esc to resume", "Text entry blocked · Ctrl+C quit"
 		} else {
 			confirm = m.task == ""
 		}
-		set(m.height-2, status)
-		set(m.height-1, hint)
+		if !m.privateEditor() {
+			set(m.height-2, status)
+			set(m.height-1, hint)
+		}
 	}
 	if b.prompt != "" {
 		set(m.height-1, "y confirm · Esc cancel")

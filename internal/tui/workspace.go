@@ -177,9 +177,6 @@ func (m *model) leaveDocument(fragment, notice string, interrupted bool) tea.Cmd
 		if m.work.drafts == nil {
 			m.work.drafts = make(map[draftScope]keptDrafts)
 		}
-		for i := range m.edits {
-			m.edits[i].omitPrefill()
-		}
 		m.work.drafts[m.draftScope()] = m.keptDrafts
 		m.keptDrafts = keptDrafts{}
 	}

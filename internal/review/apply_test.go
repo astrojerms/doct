@@ -276,11 +276,11 @@ func TestAcceptConcurrentEdits(t *testing.T) {
 // I/O timing assumptions, process-wide hooks or file permission tricks.
 func stagedAcceptance(t *testing.T, doc document.Snapshot, s Suggestion, edited string) (*acceptance, *stagedFile, *stagedFile) {
 	t.Helper()
-	source, err := readRegular(doc.Path)
+	source, err := readRegular(doc.Path, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, review, err := load(doc.Path + sidecarSuffix)
+	file, review, err := load(doc.Path+sidecarSuffix, false)
 	if err != nil {
 		t.Fatal(err)
 	}

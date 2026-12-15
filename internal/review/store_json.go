@@ -10,8 +10,8 @@ import (
 	"github.com/astrojerms/doct/internal/strictjson"
 )
 
-// Bound incoming shared reviews and both sides of a workspace edit. Legacy
-// single-file edits and the combined history of a Git merge remain unbounded.
+// Bound incoming shared reviews and writes in workspaces and managed
+// presentations. Other single-file edits and merge outputs remain unbounded.
 const (
 	MaxSharedBytes   = 16 << 20
 	MaxSharedRecords = 32_768

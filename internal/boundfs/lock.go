@@ -69,7 +69,7 @@ func (r *Root) lock(ctx context.Context, cleanup bool, dirs ...string) (func(), 
 			return nil, err
 		}
 		if !cleanup {
-			if err := CheckReviewLock(l.fd); err != nil {
+			if _, err := CheckReviewLock(l.fd); err != nil {
 				unlock()
 				return nil, err
 			}

@@ -13,7 +13,7 @@ import (
 // are sidecars themselves, often temporary files with no document alongside.
 // Only a clean merge can replace OURS. No source edits are applied here.
 func Merge(base, ours, theirs string) error {
-	lock, err := lockReview(ours)
+	lock, managed, err := lockReview(ours)
 	if err != nil {
 		return err
 	}
@@ -57,6 +57,9 @@ func Merge(base, ours, theirs string) error {
 	}
 	if bytes.Equal(inputs[1].data, data) {
 		return nil
+	}
+	if err := checkReviewOutput(data, managed); err != nil {
+		return err
 	}
 	tmp, err := stage(lock.Name(), data, 0600)
 	if err != nil {

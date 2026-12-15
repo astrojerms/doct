@@ -29,19 +29,23 @@ var ErrPublicationUncertain = errors.New("cannot confirm review publication")
 
 // Load reads the review beside a Markdown path. A missing review has no ID.
 func Load(path string) (File, error) {
-	file, _, err := load(path + sidecarSuffix)
+	file, _, err := load(path+sidecarSuffix, false)
 	return file, err
 }
 
-func load(name string) (File, diskFile, error) {
-	original, err := readRegular(name)
+func load(name string, managed bool) (File, diskFile, error) {
+	original, err := readRegular(name, managed)
 	if errors.Is(err, os.ErrNotExist) {
 		return File{Version: 1, Threads: []Thread{}}, diskFile{name: name}, nil
 	}
 	if err != nil {
 		return File{}, diskFile{}, err
 	}
-	file, err := Decode(original.data)
+	decode := Decode
+	if managed {
+		decode = DecodeShared
+	}
+	file, err := decode(original.data)
 	if err != nil {
 		return File{}, diskFile{}, fmt.Errorf("invalid review %q: %w", name, err)
 	}
@@ -59,8 +63,15 @@ func boundFile(name string, f boundfs.File) diskFile {
 	return diskFile{name: name, info: f.Info, data: f.Data, bound: &f}
 }
 
-func readRegular(name string) (diskFile, error) {
-	return readRegularLimit(name, -1)
+func readRegular(name string, managed bool) (diskFile, error) {
+	if !managed {
+		return readRegularLimit(name, -1)
+	}
+	file, err := readRegularLimit(name, MaxSharedBytes)
+	if errors.Is(err, errFileTooLarge) {
+		return diskFile{}, fmt.Errorf("presentation file exceeds %d byte limit", MaxSharedBytes)
+	}
+	return file, err
 }
 
 var errFileTooLarge = errors.New("file too large")
@@ -135,7 +146,7 @@ func (original diskFile) checkIdentity() error {
 	return nil
 }
 
-func lockReview(name string) (*os.File, error) {
+func lockReview(name string) (*os.File, bool, error) {
 	// Unlike filepath.Dir, Split preserves symlink/.. path components.
 	dir, _ := filepath.Split(name)
 	if dir == "" {
@@ -143,13 +154,14 @@ func lockReview(name string) (*os.File, error) {
 	}
 	lock, err := dirlock.Lock(dir)
 	if err != nil {
-		return nil, fmt.Errorf("lock review directory %q: %w", dir, err)
+		return nil, false, fmt.Errorf("lock review directory %q: %w", dir, err)
 	}
-	if err := boundfs.CheckReviewLock(int(lock.Fd())); err != nil {
+	managed, err := boundfs.CheckReviewLock(int(lock.Fd()))
+	if err != nil {
 		lock.Close()
-		return nil, err
+		return nil, false, err
 	}
-	return lock, nil
+	return lock, managed, nil
 }
 
 // Update applies fn to the latest review under a directory lock. A failed
@@ -163,7 +175,7 @@ func Update(doc document.Snapshot, fn func(*File) error) error {
 // fn verifies the same preconditions but skips a redundant publication.
 func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*File) (bool, error)) error {
 	name := doc.Path + sidecarSuffix
-	lock, err := lockReview(name)
+	lock, managed, err := lockReview(name)
 	if err != nil {
 		return err
 	}
@@ -174,14 +186,18 @@ func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*Fil
 		return err
 	}
 
-	file, original, err := load(name)
+	if managed && len(doc.Markdown) > MaxSharedBytes {
+		return fmt.Errorf("presentation source exceeds %d byte limit", MaxSharedBytes)
+	}
+	file, original, err := load(name, managed)
 	if err != nil {
 		return err
 	}
 	w := writeSet{
-		dir:    lock.Name(),
-		source: diskFile{name: doc.Path, data: doc.Markdown},
-		review: original,
+		dir:     lock.Name(),
+		managed: managed,
+		source:  diskFile{name: doc.Path, data: doc.Markdown},
+		review:  original,
 	}
 	return w.update(file, check, fn)
 }
@@ -191,7 +207,12 @@ func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*Fil
 type writeSet struct {
 	store          *Store
 	dir            string // single-file staging directory, preserving symlink/..
+	managed        bool   // ordinary path writer in a locked presentation directory
 	source, review diskFile
+}
+
+func (w *writeSet) bounded() bool {
+	return w.store != nil || w.managed
 }
 
 func (w *writeSet) snapshot() document.Snapshot {
@@ -203,12 +224,19 @@ func (w *writeSet) encode(file *File) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if w.store != nil {
-		if err := checkSharedLimits(data); err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrReviewCapacity, err)
-		}
+	if err := checkReviewOutput(data, w.bounded()); err != nil {
+		return nil, err
 	}
 	return data, nil
+}
+
+func checkReviewOutput(data []byte, bounded bool) error {
+	if bounded {
+		if err := checkSharedLimits(data); err != nil {
+			return fmt.Errorf("%w: %w", ErrReviewCapacity, err)
+		}
+	}
+	return nil
 }
 
 func (w *writeSet) update(file File, check func(string) error, fn func(*File) (bool, error)) error {

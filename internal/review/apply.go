@@ -66,24 +66,26 @@ type AcceptedEdit struct {
 // the same lock that protects both replacements. As in UpdateChecked, check
 // sees the actual review ID, never a caller-supplied identity.
 func AcceptChecked(path, id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
-	lock, err := lockReview(path)
+	lock, managed, err := lockReview(path)
 	if err != nil {
 		return AcceptedEdit{}, err
 	}
 	defer lock.Close()
 
-	source, err := readRegular(path)
+	// During recovery the source may already be the edited version. Check
+	// it before completing the decision or clearing any journal.
+	source, err := readRegular(path, managed)
 	if err != nil {
 		return AcceptedEdit{}, err
 	}
 	if !utf8.Valid(source.data) {
 		return AcceptedEdit{}, fmt.Errorf("%q is not valid UTF-8", path)
 	}
-	file, review, err := load(path + sidecarSuffix)
+	file, review, err := load(path+sidecarSuffix, managed)
 	if err != nil {
 		return AcceptedEdit{}, err
 	}
-	tx := acceptance{writeSet: writeSet{dir: lock.Name(), source: source, review: review}}
+	tx := acceptance{writeSet: writeSet{dir: lock.Name(), managed: managed, source: source, review: review}}
 	return tx.accept(file, id, revision, guard, check)
 }
 
@@ -118,7 +120,7 @@ func (tx *acceptance) accept(file File, id, revision, guard string, check func(s
 	if tx.store != nil {
 		tx.marker, err = tx.store.marker()
 	} else {
-		tx.marker, err = readRegular(tx.source.name + intentSuffix)
+		tx.marker, err = readRegular(tx.source.name+intentSuffix, tx.managed)
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return AcceptedEdit{}, err
@@ -227,10 +229,11 @@ func (tx *acceptance) splice(start int, from, to string) ([]byte, error) {
 	if start < 0 || start > len(data)-len(from) || string(data[start:start+len(from)]) != from {
 		return nil, errors.New("suggestion quote does not match its byte range")
 	}
-	if tx.store != nil && len(data)-len(from)+len(to) > MaxSharedBytes {
-		return nil, fmt.Errorf("workspace source would exceed %d byte limit", MaxSharedBytes)
+	size := len(data) - len(from) + len(to)
+	if tx.bounded() && size > MaxSharedBytes {
+		return nil, fmt.Errorf("source would exceed %d byte limit", MaxSharedBytes)
 	}
-	result := make([]byte, 0, len(data)-len(from)+len(to))
+	result := make([]byte, 0, size)
 	result = append(result, data[:start]...)
 	result = append(result, to...)
 	return append(result, data[start+len(from):]...), nil

@@ -251,6 +251,111 @@ func leaveWorkspaceView(t *testing.T, m *model, msg tea.Msg) {
 	}
 }
 
+func TestWorkspaceInterruptedEditor(t *testing.T) {
+	for _, tc := range []struct {
+		name, keys string
+	}{
+		{"edit", "mE Typed"},
+		{"suggestion", "+Typed"},
+		{"memory reply", "rTyped"},
+		{"memory comment", "vcTyped"},
+		{"stale checkpoint", "rTyped"},
+		{"pending edit", "mE Typed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := testWorkspace(t, "http://localhost")
+			v := discussion(t, "Prefill").view
+			v.Instance = "live"
+			m := openWorkspaceView(t, w, v)
+			if strings.HasPrefix(tc.name, "memory") {
+				m.store = nil
+			}
+			deliver(t, m, runes(tc.keys))
+			if tc.name == "pending edit" {
+				if _, send := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); send == nil {
+					t.Fatal("expected pending write")
+				}
+			}
+			leaveWorkspaceView(t, m, watchedView{err: catalog.ErrUnavailable})
+			other := v
+			other.DocumentID = "neighbor"
+			m = openWorkspaceView(t, w, other)
+			deliver(t, m, runes("R"))
+			if !strings.Contains(m.View(), "No kept drafts") {
+				t.Fatal(m.View())
+			}
+			leaveWorkspaceView(t, m, runes("W"))
+			if tc.name == "stale checkpoint" {
+				v.Revision += "x"
+			}
+			m = openWorkspaceView(t, w, v)
+			deliver(t, m, runes("R"))
+			if screen := m.View(); !strings.Contains(screen, "read-only") || !strings.Contains(screen, "Typed") || strings.Contains(screen, "Prefill Typed") {
+				t.Fatalf("missing typed-only recovery:\n%s", screen)
+			}
+			if tc.name == "pending edit" && !strings.Contains(m.View(), "Unconfirmed") {
+				t.Fatal(m.View())
+			}
+			if _, send := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); send != nil || m.draft != nil {
+				t.Fatal("recovery restored or submitted a draft")
+			}
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+			deliver(t, m, runes("mE"))
+			if m.draft == nil || m.draft.Body != "Prefill" {
+				t.Fatalf("interruption armed a later edit:\n%s", m.View())
+			}
+		})
+	}
+}
+
+func TestWorkspaceNoInterruptedRecovery(t *testing.T) {
+	for _, action := range []string{"abandon", "cancel", "prefill", "checkpoint", "protected", "revoke", "change author", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			w := testWorkspace(t, "http://localhost")
+			v := discussion(t, "Prefill").view
+			v.Instance = "live"
+			if action == "protected" {
+				v.Actor = &session.Actor{Name: "sam", Role: "editor"}
+			}
+			m := openWorkspaceView(t, w, v)
+			switch action {
+			case "prefill":
+				deliver(t, m, runes("mE"))
+			case "checkpoint":
+				deliver(t, m, runes("rSaved"))
+			default:
+				deliver(t, m, runes("mE Typed"))
+			}
+			switch action {
+			case "abandon":
+				leaveWorkspaceView(t, m, tea.KeyMsg{Type: tea.KeyCtrlW})
+			case "revoke":
+				_, quit := m.Update(watchedView{err: session.ErrAccess})
+				requireQuit(t, quit)
+			default:
+				if action == "cancel" {
+					deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				}
+				leaveWorkspaceView(t, m, watchedView{err: catalog.ErrUnavailable})
+				if action == "change author" {
+					w.author = "jo"
+				}
+				if action == "restart" {
+					v.Instance = "replacement"
+				}
+			}
+			m = openWorkspaceView(t, w, v)
+			deliver(t, m, runes("R"))
+			if !strings.Contains(m.View(), "No kept drafts") {
+				t.Fatal(m.View())
+			}
+			if action == "checkpoint" && (len(m.saved) != 1 || m.saved[0].Body != "Saved") {
+				t.Fatal("lost ordinary checkpoint")
+			}
+		})
+	}
+}
+
 func TestWorkspaceKeptEdit(t *testing.T) {
 	for _, mode := range []string{"open", "protected"} {
 		t.Run(mode, func(t *testing.T) {

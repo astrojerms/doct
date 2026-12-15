@@ -41,7 +41,12 @@ type workspaceState struct {
 	store          *preferences.Terminal
 	personal       preferences.Navigation
 	visits         map[string]threadVisits // Protected only, keyed by authorized review ID.
-	drafts         map[draftScope]keptDrafts
+	drafts         map[draftScope]workspaceDrafts
+}
+
+type workspaceDrafts struct {
+	keptDrafts
+	interrupted *keptDraft
 }
 
 // The client pins the login and the workspace fixes the display author.
@@ -162,14 +167,18 @@ func (w *workspaceState) open(fragment, notice string) *model {
 }
 
 func (m *model) handoff(fragment, notice string) tea.Cmd {
-	if m.keptCount() != 0 {
+	return m.leaveDocument(fragment, notice, nil)
+}
+
+func (m *model) leaveDocument(fragment, notice string, interrupted *keptDraft) tea.Cmd {
+	if m.keptCount() != 0 || interrupted != nil {
 		if m.work.drafts == nil {
-			m.work.drafts = make(map[draftScope]keptDrafts)
+			m.work.drafts = make(map[draftScope]workspaceDrafts)
 		}
 		for i := range m.edits {
 			m.edits[i].omitPrefill()
 		}
-		m.work.drafts[m.draftScope()] = m.keptDrafts
+		m.work.drafts[m.draftScope()] = workspaceDrafts{m.keptDrafts, interrupted}
 		m.keptDrafts = keptDrafts{}
 	}
 	m.next = m.work.open(fragment, notice)
@@ -185,7 +194,18 @@ func (m *model) unavailable(err error) tea.Cmd {
 		clear(m.work.visits[id])
 		delete(m.work.visits, id)
 	}
-	return m.handoff("", "Unavailable")
+	// Unlike Ctrl-W, losing a document gives no chance to keep the text.
+	// Don't extend the lifetime of a protected editor on document loss.
+	var interrupted *keptDraft
+	if d := m.draft; d != nil && m.view.Actor == nil {
+		if body := typedText(d.Body, d.prefix); body != "" {
+			interrupted = &keptDraft{
+				text:   keptText{body, d.unconfirmed || m.task != ""},
+				record: keptRecord(d.record),
+			}
+		}
+	}
+	return m.leaveDocument("", "Unavailable", interrupted)
 }
 
 type watchedView struct {
@@ -246,8 +266,20 @@ func (m *model) arrive(v session.View) tea.Cmd {
 	// Move, don't copy: consuming or discarding a draft must retire it
 	// even if another switch immediately follows.
 	scope := m.draftScope()
-	m.keptDrafts = m.work.drafts[scope]
+	drafts := m.work.drafts[scope]
 	delete(m.work.drafts, scope)
+	m.keptDrafts = drafts.keptDrafts
+	if d := drafts.interrupted; d != nil {
+		// Leave eligible comments and replies to B. If the checkpoint is
+		// missing, changed or stale, only the interrupted text survives.
+		for _, saved := range m.saved {
+			if keptRecord(saved) == d.record && m.eligible(saved) {
+				return nil
+			}
+		}
+		m.prior = append(m.prior, d.text)
+		m.noticeHint = "Draft kept · R read-only"
+	}
 	return nil
 }
 

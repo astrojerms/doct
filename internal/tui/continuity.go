@@ -26,8 +26,8 @@ type continuity struct {
 	keptDrafts
 }
 
-// Only work explicitly kept with Esc. No live editor, action, guard or
-// selection belongs to this collection.
+// Work kept with Esc or rescued from an interrupted workspace editor.
+// No live editor, action, guard or selection belongs to this collection.
 type keptDrafts struct {
 	edits []savedEdit
 	prior []keptText

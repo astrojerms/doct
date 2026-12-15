@@ -41,7 +41,11 @@ func (m *model) drawPanel() {
 			i := p.index - len(m.edits)
 			var text keptText
 			if i < len(m.prior) {
-				add("Text from a previous review")
+				if m.work != nil {
+					add("Text only · no target")
+				} else {
+					add("Text from a previous review")
+				}
 				text = m.prior[i]
 			} else {
 				id := p.keptIDs[i-len(m.prior)]

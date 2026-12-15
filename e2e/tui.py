@@ -70,10 +70,10 @@ def launch(*args, **kwargs):
 
 
 @contextmanager
-def terminal(*args, columns=140, quit_keys=b"q", expected_status=0, home=None):
+def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, home=None):
     master, slave = pty.openpty()
     try:
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         cooked = termios.tcgetattr(slave)
 
         def take_tty():
@@ -595,6 +595,36 @@ def proposals():
     assert saved["messages"] == thread["messages"] and saved["status"] == "open"
 
 
+def proposal_frames():
+    source = b"Review this."
+    DOC.write_bytes(source)
+    tid = cli("highlight", DOC, "--quote", "this")["thread"]["id"]
+    proposal = cli("suggest", DOC, tid, "--with", "hidden replacement")["suggestion"]
+    before = REVIEW.read_bytes()
+    with terminal(DOC, columns=100, rows=11) as (see, _):
+        see("", "Review this.", "p Proposals: 1")
+        # Seven rows fit; only the added text is below the fold.
+        first = see("p", proposal["id"], '- "this"', "Space next page")
+        assert b"hidden replacement" not in first
+
+        # Down and a arrive together. Wait for either the action hint or a
+        # premature Accept prompt, then send y in its own read. Esc returns
+        # to the document, giving us an output boundary even when y is inert.
+        attempt = see("\x1b[Ba", "Accept")
+        back = see("y\x1b", "q quit", split_at=1)
+        assert DOC.read_bytes() == source and REVIEW.read_bytes() == before
+        assert cli("thread", DOC, tid)["thread"]["suggestions"] == [proposal]
+        assert b"Accept proposal?" not in attempt + back
+
+        see("p", proposal["id"], '- "this"', "Space next page")
+        see("\x1b[B", '+ "hidden replacement"', "a Accept")
+        see("a", "Accept proposal?", "y confirm")
+        assert DOC.read_bytes() == source and REVIEW.read_bytes() == before
+        see("y", "Saved accept")
+    assert DOC.read_bytes() == b"Review hidden replacement."
+    assert cli("thread", DOC, tid)["thread"]["suggestions"] == [dict(proposal, status="accepted")]
+
+
 def decision_races():
     source = b"Same and Same.\r\nEnd"
     DOC.write_bytes(source)
@@ -756,6 +786,25 @@ def denied_suggestion():
             see("-", "Saved unassign")
         saved = cli("thread", DOC, tid)["thread"]
         assert saved["status"] == "resolved" and not saved.get("assignee"), saved
+
+
+def denied_request():
+    source = b"Review this."
+    DOC.write_bytes(source)
+    tid = cli("highlight", DOC, "--quote", "this")["thread"]["id"]
+    cli("assign", DOC, tid, "--to", "Jo")
+    cli("resolve", DOC, tid)
+    before = REVIEW.read_bytes()
+    with terminal(DOC) as (see, _):
+        see("", "resolved · attached", "Assigned to Jo", tid)
+        # The recipient, Enter and entire question are in the refused Q read.
+        see("QJo\r- item\r", "Requires an open, attached thread")
+        saved = cli("thread", DOC, tid)["thread"]
+        assert saved["status"] == "resolved" and saved.get("assignee") == "Jo", saved
+        assert REVIEW.read_bytes() == before and DOC.read_bytes() == source
+        see("-", "Saved unassign")
+    saved = cli("thread", DOC, tid)["thread"]
+    assert saved["status"] == "resolved" and not saved.get("assignee"), saved
 
 
 def peer(op, tid, mid, *args):
@@ -1245,6 +1294,6 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
  "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
  "restored_reply": interrupted_post, "lost_response": interrupted_post,
  "replace_reject": interrupted_post, "lost_reject": interrupted_post,
- "proposals": proposals, "decision_races": decision_races, "collaboration": collaboration,
- "reopen_approval": approval_target, "filter_approval": approval_target,
- "denied_suggestion": denied_suggestion}[SCENARIO]()
+ "proposals": proposals, "proposal_frames": proposal_frames, "decision_races": decision_races,
+ "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
+ "denied_suggestion": denied_suggestion, "denied_request": denied_request}[SCENARIO]()

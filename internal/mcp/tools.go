@@ -49,6 +49,7 @@ var properties = map[string]object{
 	"status":      {"type": "string", "enum": []string{"open", "resolved"}, "description": "Current discussion status."},
 	"revision":    {"type": "string", "minLength": 1, "description": "Require the current Markdown revision to match this value from read."},
 	"since":       {"type": "string", "minLength": 1, "description": "Opaque cursor returned by a previous changes call."},
+	"after":       {"type": "integer", "minimum": 0, "description": "Last processed cursor for this presentation; omit or use zero to replay from the beginning."},
 	"thread_id":   {"type": "string", "minLength": 1, "description": "Exact visible discussion ID."},
 	"end":         {"type": "integer", "minimum": 1, "description": "Exclusive UTF-8 byte end of the passage."},
 	"fragment":    {"type": "string", "minLength": 1, "description": "Portable doct fragment in the selected document."},
@@ -204,6 +205,9 @@ func (s *server) call(ctx context.Context, params fields) (object, *rpcError) {
 	for _, t := range s.tools {
 		if name != t.Name {
 			continue
+		}
+		if s.lease != nil {
+			return s.callPresentation(ctx, t, args)
 		}
 		q, err := t.request(args, s.access.Name)
 		q.Session = view

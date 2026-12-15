@@ -1,0 +1,468 @@
+package tui
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func presentationModel(t *testing.T) *model {
+	t.Helper()
+	return presentView(t, session.View{DocumentID: "doc", Revision: "first", Markdown: "é go *go*"})
+}
+
+func presentView(t *testing.T, v session.View) *model {
+	t.Helper()
+	m := newModel(t.Context(), "http://127.0.0.1:7331", "Jo")
+	m.streaming = true
+	v.Instance = "instance"
+	v.Presentation = &session.Presentation{ReviewID: "review", Title: "A plan", Author: "Ada"}
+	deliver(t, m, snapshotMsg{view: v})
+	return m
+}
+
+func TestPresentationReviewerKeepsApprovalTarget(t *testing.T) {
+	for _, selection := range []string{"Sn", "/Which"} {
+		t.Run(selection, func(t *testing.T) {
+			host := twoRequests(t)
+			thread, second := host.current().ID, host.current().Messages[1].ID
+			if selection == "/Which" {
+				// Clearing the search also reveals an earlier discussion.
+				enterField(t, host, "gv$cNeighbor")
+				threads := host.view.Threads
+				threads[0], threads[1] = threads[1], threads[0]
+			}
+			m := presentView(t, host.view)
+			enterField(t, m, selection)
+			enterField(t, m, "AAda")
+			if m.findSummary() != "" {
+				t.Fatalf("reviewer inherited filters: %s", m.findSummary())
+			}
+			deliver(t, m, runes("maChecks passed"))
+			if d := m.draft; d == nil || d.Op != "approve" || d.Author != "Ada" || d.thread != thread || d.ID != second {
+				t.Fatalf("expected Ada to approve %s in thread %s:\n%s", second, thread, m.View())
+			}
+		})
+	}
+}
+
+func TestPresentationReplyCheckpointWarning(t *testing.T) {
+	privateHome(t)
+	m := presentView(t, discussion(t, "Question").view)
+	m.persist = true
+	m.bindProfile()
+	deliver(t, m, runes("rUnsent"))
+	if strings.Contains(m.View(), "Memory only") {
+		t.Fatal("unexpected warning with writable profile")
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "doct", "terminal")
+	if err := os.Rename(root, root+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.resize(26, 8)
+	deliver(t, m, runes(" text"))
+	if v := m.View(); !strings.Contains(v, "Memory only") || !strings.Contains(v, "Reply: Unsent text") || !strings.Contains(v, "0 unsent") {
+		t.Fatalf("missing storage warning or reply after checkpoint failure:\n%s", v)
+	}
+}
+
+func TestPresentationPrivateComposition(t *testing.T) {
+	privateHome(t)
+	m := presentationModel(t)
+	m.persist = true
+	m.bindProfile()
+	enter, esc := tea.KeyMsg{Type: tea.KeyEnter}, tea.KeyMsg{Type: tea.KeyEsc}
+	deliver(t, m, runes("$vhcsecret"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("\nVs fyq\x1b[2J"), Paste: true})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	deliver(t, m, esc)
+	if screen := flushProposal(t, m); !strings.Contains(screen, "Discard unsent") {
+		t.Fatal(screen)
+	}
+	deliver(t, m, esc)
+	deliver(t, m, enter)
+	deliver(t, m, runes("AMira"))
+	if m.author != "Jo" || !strings.Contains(m.View(), "Unsent work") {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, runes("VNprivate note"))
+	deliver(t, m, enter)
+	if screen := flushProposal(t, m); !strings.Contains(screen, `bytes [7,9) · "go"`) || !strings.Contains(screen, `secret\nVs fyq\x1b[2J`) || !strings.Contains(screen, "private note") || !strings.Contains(screen, "permanent shared history") {
+		t.Fatal(screen)
+	}
+	m.loadDrafts(nil)
+	if len(m.saved) != 0 || m.keptCount() != 0 {
+		t.Fatal("private composition reached ordinary recovery")
+	}
+	deliver(t, m, runes("e"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlU})
+	deliver(t, m, runes("changed"))
+	deliver(t, m, esc)
+	flushProposal(t, m)
+	deliver(t, m, runes("y"))
+	if screen := m.View(); !strings.Contains(screen, "secret") || strings.Contains(screen, "changed") {
+		t.Fatalf("discarded the original rather than the edit:\n%s", screen)
+	}
+	deliver(t, m, runes("d"))
+	flushProposal(t, m)
+	deliver(t, m, runes("y"))
+	deliver(t, m, esc)
+	deliver(t, m, runes("A"))
+	if !strings.Contains(m.View(), "Unsent work") {
+		t.Fatal("cover note alone did not block changing reviewer")
+	}
+	deliver(t, m, runes("VN"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlU})
+	deliver(t, m, enter)
+	deliver(t, m, esc)
+	deliver(t, m, runes("AMira"))
+	deliver(t, m, enter)
+	if m.author != "Mira" || m.unsent() {
+		t.Fatal(m.View())
+	}
+}
+
+func TestPresentationStaleEditorAndNote(t *testing.T) {
+	m := presentationModel(t)
+	enter, esc := tea.KeyMsg{Type: tea.KeyEnter}, tea.KeyMsg{Type: tea.KeyEsc}
+	deliver(t, m, runes("VNcheck both"))
+	deliver(t, m, enter)
+	deliver(t, m, esc)
+	deliver(t, m, runes("$vhcquestion"))
+	original := m.view
+	v := original
+	v.Revision, v.Markdown = "second", v.Markdown+"!"
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, snapshotMsg{view: original})
+	deliver(t, m, enter)
+	deliver(t, m, runes("V"))
+	flushProposal(t, m)
+	deliver(t, m, runes("s"))
+	if !strings.Contains(m.View(), "STALE note") {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, runes("N"))
+	deliver(t, m, enter)
+	flushProposal(t, m)
+	deliver(t, m, runes("s"))
+	if !strings.Contains(m.View(), "STALE #1") {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, runes("r"))
+	deliver(t, m, runes("gllvlc"))
+	flushProposal(t, m)
+	_, cmd := m.Update(runes("s"))
+	if cmd == nil {
+		t.Fatal(m.View())
+	}
+	r := m.batch.pending.request
+	if r.Note != "check both" || r.Author != "Jo" || r.Revision != "first" || !reflect.DeepEqual(r.Comments, []review.DraftComment{{Start: 3, Quote: "go", Body: "question"}}) {
+		t.Fatalf("wrong reselection: %+v", r)
+	}
+}
+
+func TestPresentationCompactPreview(t *testing.T) {
+	m := presentationModel(t)
+	deliver(t, m, runes("$vhcfirst"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	deliver(t, m, runes("V"))
+	deliver(t, m, tea.WindowSizeMsg{Width: 22, Height: 8})
+	if screen := flushProposal(t, m); !strings.Contains(screen, "Note shared forever") || !strings.Contains(screen, "bytes [7,9)") {
+		t.Fatal(screen)
+	}
+	deliver(t, m, runes("j"))
+	if !strings.Contains(m.View(), "first") {
+		t.Fatal("cannot scroll to comment body")
+	}
+	deliver(t, m, runes("d"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, runes("e"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlU})
+	deliver(t, m, runes("another"))
+	deliver(t, m, tea.WindowSizeMsg{Width: 35, Height: 13})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if screen := flushProposal(t, m); !strings.Contains(screen, "another") || strings.Contains(screen, "first\"") {
+		t.Fatal(screen)
+	}
+}
+
+func TestPresentationRequiresVisibleIntent(t *testing.T) {
+	m := presentationModel(t)
+	deliver(t, m, runes("VNprivate"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	beforePaint := &inputRead{frame: m.display.Load()}
+	flushProposal(t, m)
+	deliver(t, m, inputKey{runes("s"), beforePaint, beforePaint})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("sfyq")})
+	deliver(t, m, runes("f"))
+	if !strings.Contains(m.View(), "Unsent work") || m.batch.pending != nil {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	deliver(t, m, runes("y"))
+	if m.ctx.Err() != nil || !strings.Contains(flushProposal(t, m), "Discard unsent") {
+		t.Fatal("quit accepted before warning was displayed")
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if !strings.Contains(m.View(), "private") {
+		t.Fatal("quit cancellation lost note")
+	}
+	m = presentationModel(t)
+	deliver(t, m, runes("V"))
+	flushProposal(t, m)
+	deliver(t, m, runes("fy"))
+	deliver(t, m, runes("y"))
+	if !strings.Contains(flushProposal(t, m), "Finish review?") || m.batch.pending != nil {
+		t.Fatal("finished before confirmation was displayed")
+	}
+	_, cmd := m.Update(runes("yy"))
+	if cmd == nil || !m.batch.pending.request.Finish || m.batch.pending.request.Note != "" || len(m.batch.pending.request.Comments) != 0 {
+		t.Fatal("expected an independent finish operation")
+	}
+}
+
+func TestPresentationIdentityLossQuarantinesWork(t *testing.T) {
+	for _, change := range []string{"instance", "document", "presentation", "ordinary", "login", "denial"} {
+		t.Run(change, func(t *testing.T) {
+			m := presentationModel(t)
+			deliver(t, m, runes("VNprivate"))
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+			flushProposal(t, m)
+			_, send := m.Update(runes("s"))
+			if send == nil {
+				t.Fatal(m.View())
+			}
+			attempt := m.batch.pending
+			msg := snapshotMsg{view: m.view}
+			switch change {
+			case "instance":
+				msg.view.Instance = "replacement"
+			case "document":
+				msg.view.DocumentID = "replacement"
+			case "presentation":
+				msg.view.Presentation = &session.Presentation{ReviewID: "other"}
+			case "ordinary":
+				msg.view.Presentation = nil
+			case "login":
+				msg.view.Actor = &session.Actor{Name: "Jo", Role: "editor"}
+			case "denial":
+				msg.err = session.ErrAccess
+			}
+			deliver(t, m, msg)
+			deliver(t, m, deliveryMsg{attempt: attempt, receipt: review.Receipt{Cursor: 1}})
+			deliver(t, m, runes("Vs"))
+			if screen := m.View(); strings.Contains(screen, "private") || !strings.Contains(screen, "Review changed") || m.batch.note != "private" {
+				t.Fatal(screen)
+			}
+			deliver(t, m, runes("q"))
+			if !strings.Contains(flushProposal(t, m), "Discard unsent") {
+				t.Fatal(m.View())
+			}
+			_, quit := m.Update(runes("y"))
+			requireQuit(t, quit)
+		})
+	}
+}
+
+func TestPresentationSubmissionListenerReplacement(t *testing.T) {
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	for _, mode := range []string{"first", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			m := presentationModel(t)
+			m.view.Path, m.view.Threads = "plan.md", []session.Thread{}
+			m.view.Presentation.ReviewID = rand.Text()
+			m.view.Revision = (document.Snapshot{Markdown: []byte(m.view.Markdown)}).Revision()
+			snapshot, err := json.Marshal(m.view)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reads, writes, leaked atomic.Int32
+			replacement := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					leaked.Add(1)
+				}
+				w.WriteHeader(http.StatusForbidden)
+			})}
+			defer replacement.Close()
+			var original *httptest.Server
+			original = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					writes.Add(1)
+					panic(http.ErrAbortHandler) // Lose the first receipt to enable a real retry.
+				}
+				if reads.Add(1) == 2 || mode == "first" {
+					addr := original.Listener.Addr().String()
+					if err := original.Listener.Close(); err != nil {
+						t.Error(err)
+						return
+					}
+					listener, err := net.Listen("tcp", addr)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					go replacement.Serve(listener)
+					w.Header().Set("Connection", "close")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Write(snapshot)
+			}))
+			original.Start()
+			defer original.Close()
+			m.target = original.URL
+			enterField(t, m, "VNprivate")
+			send := func() {
+				flushProposal(t, m)
+				_, cmd := m.Update(runes("s"))
+				if cmd == nil {
+					t.Fatal(m.View())
+				}
+				m.Update(cmd()) // Do not run the subsequent background refresh.
+			}
+			send()
+			if mode == "retry" {
+				if m.batch.pending == nil || writes.Load() != 1 {
+					t.Fatal("lost receipt did not leave one uncertain send")
+				}
+				id := m.batch.pending.request.SubmissionID
+				send()
+				if m.batch.pending == nil || m.batch.pending.request.SubmissionID != id {
+					t.Error("failed retry lost the original submission")
+				}
+			} else if m.batch.pending != nil {
+				t.Error("failed preflight made unsent work uneditable")
+			}
+			if reads.Load() != writes.Load()+1 || leaked.Load() != 0 || m.batch.note != "private" {
+				t.Fatalf("preflights=%d original POSTs=%d replacement POSTs=%d note retained=%v",
+					reads.Load(), writes.Load(), leaked.Load(), m.batch.note == "private")
+			}
+		})
+	}
+}
+
+func TestPresentationRecoverRejectedSend(t *testing.T) {
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	for _, tc := range []struct {
+		name            string
+		status          int
+		body            string
+		retry, editable bool
+	}{
+		{"capacity", 400, `{"error":"too large","code":"submission_rejected"}`, true, true},
+		{"permission", 403, `{"error":"read only","code":"submission_rejected"}`, true, true},
+		{"write", 500, `{"error":"not staged","code":"submission_rejected"}`, true, true},
+		{"busy after check", 503, `{"error":"busy","code":"submission_rejected"}`, true, true},
+		{"lock busy", 503, `{"error":"busy"}`, true, false},
+		{"ambiguous write", 500, `{"error":"not staged","code":"unknown","code":"submission_rejected"}`, true, false},
+		{"unchecked", 400, `{"error":"too large"}`, true, false},
+		{"denied before replay", 403, `{"error":"read only"}`, true, false},
+		{"unavailable", 404, `{"error":"unavailable"}`, false, true},
+		{"unavailable retry", 404, `{"error":"unavailable"}`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := presentationModel(t)
+			m.view.Path, m.view.Threads = "plan.md", []session.Thread{}
+			m.view.Presentation.ReviewID = rand.Text()
+			m.view.Revision = (document.Snapshot{Markdown: []byte(m.view.Markdown)}).Revision()
+			snapshot, err := json.Marshal(m.view)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/document" {
+					w.Write(snapshot)
+					return
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer s.Close()
+			m.target = s.URL
+			enterField(t, m, "VNprivate")
+			flushProposal(t, m)
+			if tc.retry {
+				m.Update(runes("s"))
+				deliver(t, m, deliveryMsg{attempt: m.batch.pending, err: session.ErrSubmissionUncertain})
+				flushProposal(t, m)
+			}
+			_, cmd := m.Update(runes("s"))
+			original := m.batch.pending.request
+			deliver(t, m, cmd())
+			if m.batch.locked != "" || m.batch.note != "private" || (m.batch.pending == nil) != tc.editable {
+				t.Fatalf("unexpected state after restored snapshot:\n%s", m.View())
+			}
+			if tc.editable {
+				enterField(t, m, "N!")
+				if m.batch.note != "private!" {
+					t.Fatal(m.View())
+				}
+			}
+			flushProposal(t, m)
+			_, cmd = m.Update(runes("s"))
+			if cmd == nil || (original.SubmissionID != m.batch.pending.request.SubmissionID) != tc.editable {
+				t.Fatalf("wrong submission identity on next send:\n%s", m.View())
+			}
+		})
+	}
+}
+
+func TestPresentationUncertainKeepsExactRequest(t *testing.T) {
+	m := presentationModel(t)
+	deliver(t, m, runes("$vhcfirst"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	deliver(t, m, runes("V"))
+	flushProposal(t, m)
+	_, cmd := m.Update(runes("ss"))
+	if cmd == nil {
+		t.Fatal(m.View())
+	}
+	first := m.batch.pending
+	m.Update(deliveryMsg{attempt: first, err: session.ErrSubmissionUncertain})
+	v := m.view
+	p := *v.Presentation
+	p.Cursor, p.Finished = 3, true
+	v.Presentation, v.Revision, v.Markdown = &p, "later", "later"
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, runes("e"))
+	if screen := flushProposal(t, m); !strings.Contains(screen, "Unconfirmed") || !strings.Contains(screen, "first") || !strings.Contains(screen, first.request.SubmissionID) {
+		t.Fatal(screen)
+	}
+	_, cmd = m.Update(runes("s"))
+	retry := m.batch.pending
+	if cmd == nil || !reflect.DeepEqual(first.request, retry.request) || retry.cursor != 0 {
+		t.Fatal("retry changed the original request or receipt floor")
+	}
+	r := review.Receipt{ReviewID: "review", DocumentID: "doc", Instance: "instance", Revision: "first", Cursor: 1, SubmissionID: first.request.SubmissionID, ThreadIDs: []string{"t"}}
+	deliver(t, m, deliveryMsg{attempt: first, receipt: r})
+	if !m.unsent() {
+		t.Fatal("late result cleared a pending retry")
+	}
+	m.Update(deliveryMsg{attempt: retry, receipt: r})
+	if m.unsent() || !m.view.Presentation.Finished || m.view.Presentation.Cursor != 3 || !strings.Contains(m.View(), "Review sent · cursor 1") {
+		t.Fatal(m.View())
+	}
+}

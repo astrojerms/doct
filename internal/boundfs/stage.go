@@ -171,6 +171,10 @@ func (s *Stage) PublishChecked(old *File, check func() error) (File, error) {
 		}
 		err = unix.Renameat(s.fd, stagedName, parent, base)
 	}
+	// POSIX excludes EIO from rename's unchanged-destination guarantee.
+	if err == unix.EIO {
+		return File{}, errors.Join(ErrRenameUncertain, err)
+	}
 	if err != nil {
 		return File{}, err
 	}

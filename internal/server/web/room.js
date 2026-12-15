@@ -383,6 +383,9 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     if (!ready) return;
     for (const [key, [label, run]] of Object.entries(shortcuts)) command(label, run, key);
     for (const item of $('#activity-nav').children) command(item.textContent, () => item.click());
+    for (const item of document.querySelectorAll('#presentation:not([hidden]) button:enabled')) {
+      command(item.textContent, () => item.click());
+    }
     const card = currentCard();
     if (card) {
       const reply = card.querySelector('.reply');

@@ -665,7 +665,7 @@ func TestWorkspaceOutputBounds(t *testing.T) {
 		thread.Messages = messages
 		return true, nil
 	})
-	if err == nil || !strings.Contains(err.Error(), "record limit") || !bytes.Equal(storeBytes(t, b.reviewPath), before) {
+	if !errors.Is(err, ErrReviewCapacity) || !strings.Contains(err.Error(), "record limit") || !bytes.Equal(storeBytes(t, b.reviewPath), before) {
 		t.Fatalf("allowed an unreadable discussion: %v", err)
 	}
 	if err := os.Truncate(b.doc.Path, MaxSharedBytes); err != nil {

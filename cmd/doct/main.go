@@ -15,14 +15,25 @@ import (
 
 	"github.com/astrojerms/doct/internal/buildinfo"
 	"github.com/astrojerms/doct/internal/document"
-	"github.com/astrojerms/doct/internal/mcp"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/tui"
 )
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	args := os.Args[1:]
+	if err := run(args, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "doct:", diagnostic(err))
+		if len(args) > 0 {
+			switch args[0] {
+			case "feedback", "present", "resume":
+				if errors.Is(err, context.Canceled) {
+					os.Exit(130)
+				}
+				if args[0] == "feedback" && errors.Is(err, context.DeadlineExceeded) {
+					os.Exit(124)
+				}
+			}
+		}
 		os.Exit(1)
 	}
 }
@@ -92,8 +103,10 @@ The first highlight or comment creates PATH.doct.json; init is optional.
 The sidecar can retain quotes after the source text is deleted. Recording
 discussion history or verified message ownership upgrades the sidecar to
 version 2. Review requests, responses and agent contributions require version
-3. Upgrade clients before writing these formats.
+3. Sending or finishing a presented review requires version 4. Upgrade
+clients before writing these formats.
 
+` + presentationHelp + `
 Serve one local document:
   doct serve PATH [--addr 127.0.0.1:7331]
   doct serve PATH --addr HOST:PORT --access FILE --cert CERT --key KEY
@@ -159,10 +172,12 @@ that entire discussion unchanged. URL accept requires both --guard and
 
 ` + workspaceHelp + `
 MCP over stdio (reader by default):
-  doct mcp PATH --as NAME [--role reader|commenter|editor]
+  doct mcp PATH --as NAME [--role reader|commenter|editor] [--review REVIEW_ID]
   doct mcp HTTPS_URL --as NAME [--role reader|commenter|proposer]
 
 Use one local file or a protected session with matching agent credentials.
+For a local presentation, --review adds read-only feedback polling for the
+matching file and review ID. It grants no additional write permission.
 The launch role cannot expand an agent's grant. Remote agents may read;
 commenters may also comment, reply and answer addressed requests; proposers
 may also suggest. No remote agent can accept.
@@ -216,6 +231,12 @@ func run(args []string, stdout io.Writer) error {
 		return read(args[1:], stdout)
 	case "workspace":
 		return workspaceCommand(args[1:], stdout)
+	case "present", "resume":
+		return present(args, os.Stdin, stdout)
+	case "feedback":
+		return feedback(args, stdout)
+	case "sessions", "archive", "promote", "cleanup":
+		return lifecycle(args, stdout, os.Stderr)
 	case "serve":
 		if len(args) < 2 {
 			return errServeUsage
@@ -236,7 +257,7 @@ func run(args []string, stdout io.Writer) error {
 	case "tui":
 		return tui.Run(cmd.path, cmd.Author, stdout)
 	case "mcp":
-		return mcp.Run(context.Background(), cmd.path, cmd.Author, cmd.role, os.Stdin, stdout)
+		return cmd.runMCP(context.Background(), os.Stdin, stdout)
 	}
 	return cmd.run(stdout)
 }

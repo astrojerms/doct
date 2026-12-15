@@ -10,12 +10,23 @@ or [manage a discussion](#manage-a-discussion),
 [review proposed edits with an agent](#agent-review) or [share a copy](#share-a-review).
 To compare several documents, [open a workspace](#review-several-documents).
 
+[Review an agent's answer in place](#present-a-markdown-answer). Read a design,
+send several questions together and get replies on the same passages.
+Requires v0.10.0 or a checkout with `doct present`.
+
 ## Install or upgrade
 
-With Go 1.25 or later, install the latest release and check which copy runs:
+With Go 1.25 or later, install from the v0.10.0 tag:
 
 ```sh
-go install github.com/astrojerms/doct/cmd/doct@latest
+go install github.com/astrojerms/doct/cmd/doct@v0.10.0
+```
+
+For the latest release use `@latest` instead. To build and install from
+a checkout, run `go install ./cmd/doct` at the repository root. Check
+which copy runs:
+
+```sh
 command -v doct
 doct version
 ```
@@ -43,12 +54,84 @@ the new binary.
 Git merge drivers. History changes and verified human messages need at least
 [version 2](#storage-and-safety). Explicit review requests, responses and
 remote agent contributions need version 3; doct v0.7.0 can't open them.
+The first **Send review** or **Finish review** requires version 4, which
+**v0.9.0 can't open**. Upgrade all clients of that sidecar before trying
+either action, or start with a temporary copy.
 
 `doct version` and `doct --version` work offline. Both print `doct` followed
 by the version Go embedded in the binary, including the leading `v` on a
 release tag. A checkout build may show a pseudo-version or a `+dirty` suffix.
 Without version information, as when building from a source ZIP, you'll see
 `doct devel`.
+
+## Present a Markdown answer
+
+On a trusted Linux or macOS machine, use [the installed binary](#install-or-upgrade)
+or replace `doct` with `go run ./cmd/doct` from the repository root in each
+terminal. No agent or account is required.
+
+```sh
+printf '# Storage\n\nUse one database per worker.\n\nReplay the journal after a crash.\n' |
+  doct present --title 'Worker storage' --author Ada
+```
+
+Keep this process running. Open the printed URL or run the printed terminal
+command on the same machine.
+This is **unauthenticated loopback**. Anyone who can reach the port can
+read the whole document, change the discussion, send or finish under any
+name, but not edit the source. Don't forward the port.
+
+Piped Markdown gets a temporary copy outside your project. To work on an
+existing `.md` or `.markdown` file and its adjacent discussion instead,
+use `doct present plan.md`. It initializes a missing review. Add
+`--temporary` for an independent copy of just the Markdown. Neither option
+rewrites your original text. The default title is the filename or
+`Markdown review` for stdin. The default presenting author is `Presenter`.
+
+### Send a review
+
+Choose your own reviewer name, not necessarily the presenter Ada. Ask
+“Who coordinates writes?” on **one database per worker** and “What if
+replay fails?” on **Replay the journal**. Use either client:
+
+| Step | Browser | Terminal |
+| --- | --- | --- |
+| Start | Enter `Jo` in **Reviewer**. | Add `--author Jo` to the printed command, or press `A` before drafting to change your name for this run only. |
+| Queue each question | Select text → **Comment**, or `/` to search → source result → **Comment on match**. Type and choose **Queue comment**. | Move to the first character, press `v`, move to the last, press `c`, type and press Enter. |
+| Inspect the unsent review | **Preview review** → **Edit** or **Remove**. Optionally add a **Cover note**. | `V` opens the preview. `n`/`p` choose an item, `j`/`k` scroll, `e` edits, `d` then `y` removes. `N` edits the note; Enter saves it. |
+| Send review | Check the quotes and note, then **Send review**. | Check the preview and press `s`. |
+| Finish review | **Finish review** → **Confirm finish**. | `V` then `f`, then `y` to confirm or Esc to cancel. |
+
+**Before sending:** a cover note becomes permanent shared history, not a
+message you can withdraw. A note alone is enough. Esc leaves the preview
+without sending. Your unsent review stays only in this tab or terminal's
+memory, not [saved drafts](#resume-a-draft). Reloading or quitting can lose it.
+Replies, highlights and other actions outside the queue take effect immediately.
+Only new passage comments in a live `present` or `resume` review use this queue.
+
+A send publishes all questions together, one thread each.
+
+- **Text changed?** Reselect each stale passage (**Reselect** then **Use
+  selection** or **Use match**; in the terminal preview, `r` then select
+  again with `v`, movement and `c`). Check the note against the new text
+  too: choose **Use latest revision for note** or press `N` then Enter.
+- **Send or finish not confirmed?** Inspect the result first. Use **Retry
+  submission** or `s` in the preview to retry that *same* operation.
+  Don't recreate the batch. Unsent work can't transfer to another reviewer
+  or a restarted server.
+
+Read replies here and send another round. Send or remove any unsent work
+before choosing **Finish review** separately. You can finish without any
+feedback. It ends new batches for everyone in this presentation, not
+discussion. It doesn't approve edits or delete anything. In this example
+the server stays up after finish. Ctrl-C in the serving terminal stops it
+without recording a finish.
+
+Use `doct sessions` to find the review ID and `doct resume REVIEW_ID` to
+reopen it. Temporary doesn't mean auto-deleted. [Keep or remove a review](docs/conversational-reviews.md#retention-and-compatibility)
+explicitly. To try the other side, [wait or poll for feedback](docs/agent-review.md#receive-a-review).
+The host, not doct, resumes the task. See the [optional skill](skills/doct/SKILL.md)
+and [two-round example](docs/conversational-reviews.md#try-two-rounds).
 
 ## Try a review
 
@@ -85,7 +168,7 @@ new passage while keeping the first quote and both messages in `plan.md.doct.jso
 
 ## Review several documents
 
-In this checkout, choose which Markdown or HTML files to review together.
+Choose which Markdown or HTML files to review together.
 For example, with two initialized reviews in a trusted directory:
 
 ```sh
@@ -275,6 +358,8 @@ can't be undone can remain there. To remove retained copies, use a trusted
 
 Unrelated actions remain recoverable. IDs, timestamps, digests and decision
 evidence can remain to guard against [resurrection on merge](docs/sharing.md#merge-sidecars-with-git).
+Purging a discussion doesn't remove a [submitted cover note](#send-a-review)
+or the record that feedback was sent.
 
 ## Agent review
 
@@ -354,7 +439,7 @@ Linux; `~/Library/Application Support` on macOS). Example:
   set ANSI text and background colors. Change font size in your terminal.
 - `hide_resolved` and `confirm` default to `false`. With `hide_resolved`,
   start with open discussions; `s` changes status, `C` resets to your
-  default. With `confirm`, Enter on a comment or reply prompts for `y`
+  default. With `confirm`, Enter on an ordinary comment or reply prompts for `y`
   to send or Esc to go back. Neither client lets you disable required
   destructive confirmations. CLI writes still don't prompt.
 - `doct serve` uses explicit `--addr`, then saved `addr`, then
@@ -369,8 +454,9 @@ Linux; `~/Library/Application Support` on macOS). Example:
 
 ## Resume a draft
 
-A new comment or reply can survive reopening a local file or open HTTP
-review. **Drafts are plaintext on your device.** Use a trusted profile.
+An ordinary comment or reply can survive reopening a local file or open
+HTTP review. **Saved drafts are plaintext on your device.** Use a trusted
+profile. [Queued presentation feedback](#send-a-review) is memory-only.
 An open review must still be running at the same address in the same
 server instance. Restarting a server, even on the same file and port,
 doesn't restore drafts. Use the same file, review and display name.
@@ -435,6 +521,10 @@ uses `DOCT_AUTHOR`, the [saved default](#remember-a-display-name), then
 `local` if you omit `--author`. A [protected session](docs/sharing.md#join-from-the-cli-or-terminal)
 uses your authenticated name and role instead.
 
+If the URL came from `present` or `resume`, use the [Send review keys](#send-a-review)
+for new passage comments. The posting and draft recovery instructions below
+describe ordinary messages.
+
 `tui` needs a terminal for both input and output. In narrow windows the
 panes stack; if only one fits, press Tab to switch between them. For scripts
 or pipes, use [`read`](#read-a-document) and the [review commands](#review-commands).
@@ -444,7 +534,7 @@ text you type won't trigger another action. Press Esc to resume or Ctrl-C to qui
 
 | Keys | Action |
 | --- | --- |
-| `?` / `q` | Show help / quit in normal mode; Ctrl-C quits from any mode |
+| `?` / `q` | Show help / quit in normal mode; Ctrl-C requests exit from any mode |
 | `:` | Commands: type to narrow the list, use arrows and Enter, Esc to dismiss |
 | `/`, then Enter | Search source and discussion; `n` / `N` for next / previous result |
 | `f` / `a` | Filter by author / assignee. Use Ctrl-U to clear a field, Enter to apply. |
@@ -472,7 +562,7 @@ text you type won't trigger another action. Press Esc to resume or Ctrl-C to qui
 | `U` / `D` in normal mode | Remove the current highlight / delete the entire thread |
 | `u` | Undo on the current thread, selected message or trash entry, depending on the view |
 | `P` in messages or trash | Preview [purge](#purge-retained-content) on a local path only |
-| `A` | Save a display name with Enter; submit empty to clear it (not in protected sessions) |
+| `A` | Save a display name with Enter; submit empty to clear it. Presentation: change reviewer for this run only. Not in protected sessions. |
 | Up / Down, Home / End while typing | Scroll the discussion by line or jump to its start / end without leaving the draft |
 | Backspace / Enter / Esc | Edit / send / cancel a message; Esc also cancels a selection |
 | `e` | Open the local file in `$EDITOR` at the passage |
@@ -570,7 +660,8 @@ Open the printed URL (default `http://127.0.0.1:7331`) in a browser. Enter
 a nonblank **Author** before starting a comment or reply in an open review.
 Select **one database** and choose **Comment** from the selection controls or the
 right-click menu. Enter a question and choose **Post comment**. **Highlight**
-starts a thread without a message.
+starts a thread without a message. On a `present` or `resume` URL instead,
+[queue and send passage comments together](#send-a-review).
 
 Open **Commands** with `?` or Ctrl-K (Command-K on Mac) outside inputs
 and dialogs. Press `/` to search, `O` for the Markdown outline or `U`
@@ -686,6 +777,8 @@ doct export plan.md --html -o plan.html
 to include them, even resolved threads and quotes from deleted passages.
 Both omit recovery payloads. An archive is editable but doesn't preserve
 previous undo actions; a reading copy is read-only.
+Packing a version 4 review **with discussions** includes submitted cover
+notes and delivery history, even for threads no longer visible.
 Repeat `--asset` for each file to pack, relative to the document directory.
 Unpacking requires Linux or macOS. Export a standalone HTML page with
 discussions to browse threads and highlighted passages without a server.
@@ -728,6 +821,8 @@ This checks the source, not whether someone else has replied. Use the
 [target guard](#correct-a-reply-and-undo-a-withdrawal) where shown.
 See [agent review commands](docs/agent-review.md#commands-and-json) for
 assignment, review requests, responses, notifications and proposal decisions.
+[Presentation and feedback commands](docs/conversational-reviews.md#command-guide)
+are separate; `doct comment` always posts immediately.
 
 ```text
 doct init PATH
@@ -841,7 +936,7 @@ a separate review directory. Move the review back before using those commands
 or you could start a second discussion history.
 
 - For a local file, doct appends `.doct.json` to name the sidecar.
-  Move both files to carry a private review. Share just the source to omit
+  Move both files to carry a private discussion. Share just the source to omit
   discussions. The raw sidecar can reveal **deleted passages, withdrawn
   messages and earlier edits**, names, assignments, proposals and hashes. Treat both
   files as untrusted; plain `read` and `section` output raw bytes, including
@@ -851,12 +946,27 @@ or you could start a second discussion history.
   must be readable, writable and searchable. Reads do not need locking.
   Use a regular sidecar file, not a symlink. doct refuses to overwrite
   corrupt or unsupported reviews.
-- Reading doesn't upgrade a review. The first edit, withdrawal, reattachment,
-  mark removal, thread deletion or verified protected human message needs
-  at least version 2. The first explicit review request, response or remote
-  agent message or suggestion saves version 3. Ordinary local assignments
-  and proposals don't require an upgrade. Undo and purge never downgrade.
-  v0.5.1 rejects v2; v0.7.0 rejects v3. Don't change the version by hand.
+- [Presentations](docs/conversational-reviews.md#permissions-and-limits)
+  require Linux or macOS. Use regular files without hard links or symlinks
+  in the path. Extensions `.md` and `.markdown` are case-insensitive.
+  Allow up to 16 MiB each for UTF-8 Markdown and the review, 256 bytes for
+  `document_id` and 4,096 UTF-8 bytes each for nonblank title and presenter.
+- For presentations, you must own your [configuration directory](#reading-preferences)
+  and its `doct` directory. Neither may be group- or world-writable (`0775` fails,
+  for example). Keep `doct/sessions` private (`0700`). On Linux, choose a
+  private `XDG_CONFIG_HOME` you own rather than using `sudo` or changing
+  permissions recursively. Use the same directory for later session commands.
+- Keep in-place files and promotion destinations **outside** `doct/sessions`.
+  To save a temporary pair, stop serving and use `doct promote REVIEW_ID NEW_DIR`
+  rather than moving the files yourself.
+- Reading, presenting and drafting don't upgrade a review. The first edit,
+  withdrawal, reattachment, mark removal, thread deletion or verified protected
+  human message needs at least version 2. An explicit review request,
+  response or remote agent message or suggestion needs at least version 3.
+  The first submitted batch or explicit finish (even without comments)
+  requires version 4. Ordinary local assignments and proposals don't require
+  an upgrade. Undo and purge never downgrade. v0.5.1 rejects v2; v0.7.0
+  rejects v3; v0.9.0 rejects v4. Don't change the version by hand.
   All versions use exact, case-sensitive field names and reject unknown or
   duplicate keys, `null` and malformed Unicode. Times use RFC 3339 UTC
   with at most nine fractional digits. Older strict readers can also reject

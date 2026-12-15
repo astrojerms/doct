@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/workspace"
@@ -23,6 +24,7 @@ const maxLine = 8 << 20
 
 type server struct {
 	workspace *workspace.Client
+	lease     *presentation.Lease
 	path      string
 	access    review.Access
 	directory os.FileInfo
@@ -37,6 +39,10 @@ type server struct {
 // Run serves newline-delimited JSON-RPC until EOF. Calls run serially. Neither
 // client metadata nor tool arguments select the file, identity or permissions.
 func Run(ctx context.Context, path, identity, role string, in io.Reader, out io.Writer) error {
+	return new(server).run(ctx, path, identity, role, in, out)
+}
+
+func (s *server) run(ctx context.Context, path, identity, role string, in io.Reader, out io.Writer) error {
 	if !review.ValidHandle(identity) {
 		return errors.New("mcp requires a valid --as handle")
 	}
@@ -44,7 +50,7 @@ func Run(ctx context.Context, path, identity, role string, in io.Reader, out io.
 		// An empty review.Access role would grant trusted path controls.
 		role = "reader"
 	}
-	s := server{access: review.Access{Name: identity, Role: role}}
+	s.access = review.Access{Name: identity, Role: role}
 	if session.Remote(path) {
 		scheme, _, _ := strings.Cut(path, "://")
 		if !strings.EqualFold(scheme, "https") {
@@ -67,7 +73,11 @@ func Run(ctx context.Context, path, identity, role string, in io.Reader, out io.
 			return err
 		}
 		s.tools, s.access.SourceWrite = tools, role == "editor"
-		if err := s.bind(path); err != nil {
+		if s.lease != nil {
+			s.path, s.access.DocumentID = s.lease.Path, s.lease.DocumentID
+			s.access.Active = func() bool { return ctx.Err() == nil }
+			s.addPresentationTools()
+		} else if err := s.bind(path); err != nil {
 			return err
 		}
 	}
@@ -131,10 +141,14 @@ func (s *server) bindAgent(v *session.View) error {
 	return nil
 }
 
-func (s *server) bind(path string) error {
+func localPath(path string) bool {
 	u, err := url.Parse(path)
-	if path == "" || strings.Contains(path, "://") || strings.HasPrefix(filepath.ToSlash(path), "//") ||
-		(err == nil && u.Scheme != "" && filepath.VolumeName(path) == "") {
+	return path != "" && !strings.Contains(path, "://") && !strings.HasPrefix(filepath.ToSlash(path), "//") &&
+		(err != nil || u.Scheme == "" || filepath.VolumeName(path) != "")
+}
+
+func (s *server) bind(path string) error {
+	if !localPath(path) {
 		return errors.New("mcp requires one local file path, not a URL")
 	}
 	// Pin the directory as opened by the OS, not the leaf: editors and
@@ -146,6 +160,7 @@ func (s *server) bind(path string) error {
 	if dir == "" {
 		dir = "."
 	}
+	var err error
 	s.directory, err = os.Stat(dir)
 	if err != nil {
 		return err

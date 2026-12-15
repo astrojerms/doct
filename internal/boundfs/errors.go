@@ -3,6 +3,10 @@ package boundfs
 import "errors"
 
 var (
+	// ErrRenameUncertain means rename failed without guaranteeing that the
+	// destination is unchanged.
+	ErrRenameUncertain = errors.New("cannot determine rename outcome")
+
 	errChanged = errors.New("workspace file or directory changed")
 	errUnsafe  = errors.New("unsafe workspace file or directory")
 )

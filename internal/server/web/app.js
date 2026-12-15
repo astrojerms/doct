@@ -1,5 +1,6 @@
 import {createCollaboration} from './collaboration.js';
 import {createDrafts} from './drafts.js';
+import {createPresentation} from './presentation.js';
 import {createReader} from './reader.js';
 import {createRoom} from './room.js';
 import {createWorkspace} from './workspace.js';
@@ -25,7 +26,7 @@ const permissions = {
 const canEdit = () => !shared || view?.actor.role === 'editor';
 const canComment = () => canEdit() || view?.actor.role === 'commenter';
 
-let view, selected, moving, draft;
+let view, selected, moving, draft, presentation, searchHit;
 let saving = false, synced = false, submitted = false;
 
 function notify(text) {
@@ -63,6 +64,7 @@ if (!shared) {
     }
   };
   clear.onclick = () => {
+    if (presentation && !presentation.allowRename()) return;
     try {
       localStorage.removeItem(key);
       author.value = 'local';
@@ -193,14 +195,20 @@ function showTools(event) {
   const range = native.rangeCount && native.getRangeAt(0);
   const inDocument = range && !native.isCollapsed && range.intersectsNode(article);
   selected = inDocument && native.rangeCount === 1 && selection(range);
-  tools.hidden = !inDocument && !moving;
+  if (inDocument || moving) searchHit = null;
+  const replacing = draft?.op === 'comment' || presentation?.reselecting;
+  const comment = canComment() && !moving && (!draft || replacing) && (!presentation || presentation.accepting);
+  const match = searchHit && comment;
+  tools.hidden = !inDocument && !moving && !match;
   if (tools.hidden) return;
-  $('#guidance').textContent = selected ? '' : inDocument ?
+  $('#guidance').textContent = selected || match ? '' : inDocument ?
     'Cannot use this selection. Start and end in mapped text.' : 'Select a new passage, then choose Attach here.';
-  $('#comment').hidden = !selected || moving || draft || !canComment();
+  $('#comment').hidden = !selected || !comment || replacing;
+  $('#comment-match').hidden = !match;
+  if (match) $('#comment-match').textContent = replacing ? 'Use match' : 'Comment on match';
   $('#highlight').hidden = !selected || moving || !canComment();
   $('#copy-passage').hidden = $('#bookmark-passage').hidden = !workspace || !selected || moving;
-  $('#use').hidden = !selected || moving || draft?.op !== 'comment';
+  $('#use').hidden = !selected || !comment || !replacing;
   $('#attach').hidden = !selected || !moving;
   tools.classList.toggle('context', !!event);
   if (event) {
@@ -213,7 +221,7 @@ function showTools(event) {
 }
 
 function clearSelection() {
-  moving = selected = null;
+  moving = selected = searchHit = null;
   tools.hidden = true;
   getSelection().removeAllRanges();
 }
@@ -227,8 +235,14 @@ document.onkeydown = event => {
   if (event.key === 'Escape' && !event.defaultPrevented && !tools.hidden && !$('dialog[open]')) clearSelection();
 };
 $('#highlight').onclick = () => save({op: 'highlight', ...selected});
-$('#comment').onclick = () => compose({op: 'comment', ...selected});
-$('#use').onclick = () => compose({op: 'comment', ...selected}, true);
+function usePassage(target, replace) {
+  if (!target || (presentation && !presentation.accepting)) return;
+  if (presentation?.reselecting) return presentation.retarget(target);
+  compose({op: 'comment', ...target}, replace);
+}
+$('#comment').onclick = () => usePassage(selected, false);
+$('#use').onclick = () => usePassage(selected, true);
+$('#comment-match').onclick = () => usePassage(searchHit?.target, draft?.op === 'comment');
 $('#attach').onclick = () => save({op: 'reattach', id: moving, ...selected});
 
 function selectedPassage() {
@@ -263,15 +277,18 @@ function compose(action, replace = false, restored) {
       draft.instance = view.instance;
       draft.expected_document_id = view.document_id;
     }
-    if (draft.op === 'comment') mark('draft', [restored?.range ?? getSelection().getRangeAt(0).cloneRange()]);
-    else if (draft.op === 'edit') {
+    if (draft.op === 'comment') {
+      const range = searchHit ? searchHit.range : restored?.range ?? getSelection().getRangeAt(0).cloneRange();
+      mark('draft', range ? [range] : []);
+    } else if (draft.op === 'edit') {
       message.value = currentEdit(view).body;
       selectTarget(draft.parent, draft.id);
     } else selectTarget(draft.id);
     clearSelection();
     updateComposer();
     // Remove saved rows and settle recovery warnings before scrolling.
-    drafts.begin(draft, restored);
+    // A presented passage never enters ordinary cross-tab draft recovery.
+    if (!presentation || draft.op !== 'comment') drafts.begin(draft, restored);
   }
   room.discuss();
 }
@@ -294,6 +311,7 @@ function untouchedEdit() {
 }
 
 function updateComposer() {
+  presentation?.update();
   composer.hidden = !draft;
   $('#empty').hidden = !!draft || view.threads.length > 0;
   const quote = composer.querySelector('blockquote');
@@ -308,6 +326,9 @@ function updateComposer() {
     (!edit && draft.expected_document_id !== view.document_id);
   composer.querySelector('label').textContent = edit ? `Edit ${draft.kind}` : reply ? 'Reply' : 'Comment';
   $('#edit-note').hidden = !edit;
+  $('#post-mode').hidden = !presentation;
+  if (presentation) $('#post-mode').textContent = reply || edit ? 'Shared immediately, outside your review.' :
+    `Private in this tab · UTF-8 byte ${draft.start}. Cancel discards this draft.`;
   quote.textContent = draft.quote ?? thread?.anchor.quote ?? '';
   quote.hidden = !quote.textContent;
   let warning = '';
@@ -318,9 +339,12 @@ function updateComposer() {
     'Reopen this thread to reply.' : 'An editor must reopen this thread before you can reply.';
   else if (stale) warning = reply ? 'Document changed. Review the new text before replying.' :
     'Document changed. Select the passage again and choose Use selection.';
+  if (presentation && !reply && !edit && !presentation.accepting) {
+    warning = 'This review is closed to new comments. Copy your draft before leaving.';
+  }
   $('#warning').textContent = warning;
   $('#confirm').hidden = !reply || !stale || thread?.status !== 'open';
-  $('#post').textContent = edit ? 'Save changes' : reply ? 'Post reply' : 'Post comment';
+  $('#post').textContent = edit ? 'Save changes' : reply ? 'Post reply' : presentation ? 'Queue comment' : 'Post comment';
   $('#post').disabled = !synced || saving || !!warning;
 }
 
@@ -347,7 +371,14 @@ $('#cancel').onclick = () => {
 composer.onsubmit = event => {
   event.preventDefault();
   if ($('#post').disabled) return;
-  if (!message.value.trim()) return notify('Enter a message before posting.');
+  if (!message.value.trim()) return notify(presentation ? 'Enter a nonblank message.' : 'Enter a message before posting.');
+  if (presentation && draft.op === 'comment') {
+    if (presentation.queue(draft, message.value)) {
+      closeComposer();
+      $('#preview-review').focus();
+    }
+    return;
+  }
   const {parent, kind, ...action} = draft;
   action.body = message.value;
   save(action);
@@ -369,6 +400,14 @@ const room = createRoom({
 });
 const reader = createReader({
   shared, room, navigate: visit, active, cardFor, project, mark, passage, notify,
+  onMatch(target, range) {
+    if (searchHit) clearSelection();
+    if (!target || !presentation?.accepting || (draft && draft.op !== 'comment')) return;
+    clearSelection();
+    searchHit = {target, range};
+    showTools();
+    $('#comment-match').focus({preventScroll: true});
+  },
   onFilter() {
     ranges.clear();
     for (const [id, range] of allRanges) {
@@ -396,6 +435,7 @@ const collaboration = createCollaboration({
   showPassage: id => visit(id, 'passage')
 });
 author.oninput = () => {
+  if (presentation && !presentation.allowRename()) return;
   workspace?.authorChanged();
   collaboration.authorChanged();
   drafts.update();
@@ -709,15 +749,18 @@ function focusThread(destination, suggestion) {
 
 function passage(range) {
   const rect = range.getBoundingClientRect();
-  const table = range.startContainer.parentElement.closest('table');
+  const table = range.startContainer?.parentElement.closest('table');
   if (table) {
     const bounds = table.getBoundingClientRect();
     if (rect.left < bounds.left || rect.right > bounds.right) {
       table.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
     }
   }
-  if (rect.top < $('.bar').offsetHeight || rect.bottom > innerHeight) {
-    window.scrollBy(0, rect.top - innerHeight / 3);
+  const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
+  const bottom = searchHit && !tools.hidden ? tools.getBoundingClientRect().top : innerHeight;
+  if (rect.top < top || rect.bottom > bottom) {
+    const space = Math.max(0, bottom - top - rect.height);
+    window.scrollBy(0, rect.top - top - space / 3);
   }
 }
 
@@ -859,8 +902,15 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   if (changed || renamed) renderDocument(markdown, html, bytes);
   if (moving && !snapshot.threads.some(t => t.id === moving)) clearSelection();
   view = snapshot;
+  if (initial && view.presentation) {
+    presentation = createPresentation({
+      signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, presentationChanged,
+      getView: () => view, hasDraft: () => !!draft, synced: () => synced
+    });
+  }
   linkedReview ||= view.document_id;
   updateComposer();
+  if (presentation && !presentation.accepting && (searchHit || selected)) clearSelection();
   renderTrash();
   allRanges.clear();
   const ordered = view.threads.map((thread, index) => {
@@ -922,11 +972,13 @@ async function request(path, signal, data, reviewer) {
     options.method = 'POST';
     // Firefox can send Origin: null on POST under the page's no-referrer policy.
     options.referrerPolicy = 'same-origin';
-    options.headers = {'Content-Type': 'application/json'};
-    options.body = JSON.stringify(data);
+    const sealed = path === '/api/review';
+    options.headers = {'Content-Type': sealed ? 'application/octet-stream' : 'application/json'};
+    options.body = sealed ? data : JSON.stringify(data);
   }
   const response = await fetch(path, options);
-  if (response.ok) return response;
+  // Review retries need the response itself to distinguish checked rejections.
+  if (response.ok || path === '/api/review') return response;
   // Credential and binding loss invalidate the view even if the body is lost.
   const error = new Error(response.status === 401 ? 'Sign in required.' :
     response.status === 404 && workspace ? 'Document unavailable.' : (await response.json()).error);
@@ -934,8 +986,9 @@ async function request(path, signal, data, reviewer) {
   throw error;
 }
 
-function setConnection(status, detail = '') {
+function setConnection(status, detail = '', readStatus) {
   synced = status === 'Live';
+  if (presentation) presentation.readStatus = readStatus;
   const connection = $('#connection');
   connection.textContent = status;
   connection.title = detail;
@@ -945,6 +998,7 @@ function setConnection(status, detail = '') {
     collaboration.connected(synced);
   }
   if (draft) updateComposer();
+  else presentation?.update();
   if (view) drafts.update();
 }
 
@@ -1004,6 +1058,12 @@ async function refresh() {
   return current.refreshing;
 }
 
+function presentationChanged() {
+  disconnect();
+  setConnection('Session changed');
+  notify('Review session changed. Copy any private work before reloading to open the new session.');
+}
+
 async function readUpdates(current) {
   const {signal} = current;
   const streaming = () => !current.events || current.events.readyState === EventSource.OPEN;
@@ -1042,7 +1102,7 @@ async function readUpdates(current) {
       if (connected()) {
         // A server-side read error comes after authentication.
         if (shared && error.status === 500) current.authenticated = true;
-        setConnection('Retrying', error.message);
+        setConnection('Retrying', error.message, error.status);
         // A closed stream and a failing document endpoint must not leave
         // a revoked login on screen when the workspace is still reachable.
         if (shared && workspace?.instance && current.events?.readyState !== EventSource.OPEN) {
@@ -1076,6 +1136,14 @@ async function readUpdates(current) {
         }
         if (!view) showAccount(snapshot.actor);
       }
+      // A presentation queue belongs to this tab's original binding. Stop
+      // here rather than displaying its private work alongside a new review.
+      if ((presentation || Object.hasOwn(snapshot, 'presentation')) &&
+          (shared || workspace || snapshot.actor || !snapshot.presentation?.review_id ||
+           !snapshot.instance || !snapshot.document_id || !snapshot.revision ||
+           (view && !presentation?.matches(snapshot)))) {
+        return presentationChanged();
+      }
       render(snapshot, reviewer, bytes);
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
@@ -1097,8 +1165,8 @@ async function readUpdates(current) {
 }
 
 function oversizedAuthor(name) {
-  if (!workspace || (name.length <= 4096 && encoder.encode(name).length <= 4096)) return false;
-  notify('Use at most 4,096 bytes for the workspace author.');
+  if ((!workspace && !presentation) || (name.length <= 4096 && encoder.encode(name).length <= 4096)) return false;
+  notify(presentation ? 'Use at most 4,096 bytes for the reviewer.' : 'Use at most 4,096 bytes for the workspace author.');
   author.focus();
   return true;
 }
@@ -1121,7 +1189,7 @@ async function save(action) {
   action.instance ??= view.instance;
   const documentID = view.document_id;
   const hash = location.hash;
-  const signal = shared || workspace ? updates.signal : undefined;
+  const signal = shared || workspace || presentation ? updates.signal : undefined;
   if (workspace) action.document_id = documentID;
   const recoverable = posting && action.op !== 'edit';
   const clearDisabled = $('#clear-name').disabled;
@@ -1129,7 +1197,7 @@ async function save(action) {
     submitted = true;
     message.readOnly = $('#post').disabled = $('#cancel').disabled = true;
     author.disabled = $('#clear-name').disabled = true;
-    if (workspace) updates.clearDisabled = clearDisabled;
+    if (workspace || presentation) updates.clearDisabled = clearDisabled;
     if (recoverable) drafts.sending();
   }
   try {
@@ -1196,7 +1264,7 @@ async function save(action) {
 
 function disconnect() {
   controller?.abort();
-  if (workspace && updates?.clearDisabled !== undefined && author.disabled) {
+  if (updates?.clearDisabled !== undefined && author.disabled) {
     author.disabled = false;
     $('#clear-name').disabled = updates.clearDisabled;
   }
@@ -1206,6 +1274,8 @@ function disconnect() {
 }
 
 function clearReview(endSession = false) {
+  presentation?.clear();
+  presentation = null;
   collaboration.clear();
   reader.clear(endSession);
   drafts.reset(endSession);
@@ -1332,7 +1402,7 @@ window.onpagehide = () => {
   disconnect();
   // The back/forward cache must not restore another user's document.
   workspace?.stop();
-  if (shared || workspace) clearReview(true);
+  if (shared || workspace || presentation) clearReview(true);
 };
 document.onvisibilitychange = () => {
   if (!workspace && shared && !document.hidden) refresh();

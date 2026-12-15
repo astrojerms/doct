@@ -59,8 +59,19 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 
 func (m *model) inputKey(event inputKey) tea.Cmd {
 	k := event.KeyMsg
-	if k.Type == tea.KeyCtrlC {
-		return m.quit()
+	if k.Type == tea.KeyCtrlC && !k.Paste {
+		return m.leaveReview()
+	}
+	if b := m.batch; b != nil {
+		if b.prompt != "" {
+			return m.confirmReview(k)
+		}
+		if b.locked != "" {
+			if !k.Alt && !k.Paste && k.String() == "q" {
+				return m.leaveReview()
+			}
+			return nil
+		}
 	}
 	if event.read.stopped || k.Alt {
 		return nil
@@ -104,6 +115,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 			if k.Paste {
 				return nil
 			}
+			fromPreview := m.batch != nil && m.batch.preview && !m.help
 			cmd := m.command(string(r))
 			if m.inputBusy() {
 				// A grouped shortcut can be blocked even when the check
@@ -118,8 +130,12 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 			}
 			// A warning or recovery picker requires a separate keypress,
 			// not a separate read. Esc may follow an ignored answer.
-			if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" {
+			if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" || m.batch != nil && m.batch.prompt != "" {
 				return nil
+			}
+			if fromPreview && r == 'r' {
+				// Reselect is not the document's reply editor shortcut.
+				continue
 			}
 			if m.refusedInput(r) {
 				// A split shortcut also claims any text delivered alongside
@@ -146,6 +162,9 @@ func (m *model) refusedInput(key rune) bool {
 	if m.nav != nil || m.draft != nil || m.find.dialog != nil || m.help {
 		return false
 	}
+	if m.batch != nil && m.batch.preview {
+		return key == 'N' || key == 'e'
+	}
 	if p := m.panel; p != nil {
 		// Only the message picker takes edit or evidence input. In particular
 		// a read-only draft viewer must still process scrolling keys.
@@ -160,6 +179,8 @@ func (m *model) refusedInput(key rune) bool {
 // Include the message picker: edit and evidence entry start with m.
 func (m *model) textShortcut(key rune) bool {
 	switch key {
+	case 'N', 'e':
+		return m.batch != nil && m.batch.preview
 	case 'F':
 		return m.work != nil
 	case 'E':
@@ -187,6 +208,10 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		m.scrollDraft(k.String())
 		return nil
 	case tea.KeyEsc:
+		if m.privateEditor() {
+			m.cancelPrivate()
+			return nil
+		}
 		m.notice = "Cancelled"
 		if d.Op == "" {
 			m.draft = nil
@@ -248,6 +273,14 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		m.mark, m.draft = nil, nil
 		return nil
 	case tea.KeyEnter, tea.KeyCtrlJ:
+		if m.privateEditor() {
+			m.queuePrivate()
+			return nil
+		}
+		if d.Op == "reviewer" {
+			m.changeReviewer(d.Body)
+			return nil
+		}
 		if d.stale || d.unconfirmed {
 			return nil
 		}
@@ -324,7 +357,7 @@ func (m *model) command(key string) tea.Cmd {
 		return m.handoff("", "")
 	}
 	if key == "q" {
-		return m.quit()
+		return m.leaveReview()
 	}
 	if m.savedOp != "" {
 		return nil // A successful write is awaiting its first fresh snapshot.
@@ -340,6 +373,38 @@ func (m *model) command(key string) tea.Cmd {
 	if m.help {
 		m.helpTop = scroll(key, m.helpTop, max(0, len(m.helpLines())-max(0, m.height-4)))
 		return nil
+	}
+	if b := m.batch; b != nil {
+		if b.preview {
+			return m.reviewKey(key)
+		}
+		if key == "V" || key == "esc" && b.reselect {
+			if m.mark != nil && key == "V" {
+				m.notice = "Esc to cancel selection first"
+				return nil
+			}
+			if !b.reselect {
+				b.index = 0
+			}
+			if b.pending == nil {
+				b.problem = ""
+			}
+			m.mark, m.notice, m.noticeHint = nil, "", ""
+			m.drawReview(true)
+			return nil
+		}
+		if b.reselect && key == "H" {
+			m.notice = "Reselect with c · Esc cancel"
+			return nil
+		}
+		if key == "A" && m.mark == nil {
+			if m.unsent() {
+				m.notice = "Unsent work · V to review before changing reviewer"
+				return nil
+			}
+			m.draft, m.notice = &draft{Action: session.Action{Op: "reviewer"}}, ""
+			return nil
+		}
 	}
 	if key == "R" && m.mark == nil {
 		m.notice, m.noticeHint = "", ""
@@ -460,6 +525,10 @@ func (m *model) command(key string) tea.Cmd {
 		if err != nil {
 			m.notice = err.Error()
 			break
+		}
+		if key == "c" && m.batch != nil {
+			m.privateSelection(start, m.view.Markdown[start:end])
+			return nil
 		}
 		a := m.action("comment")
 		a.Start, a.Quote = &start, m.view.Markdown[start:end]

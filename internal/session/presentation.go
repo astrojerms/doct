@@ -1,0 +1,124 @@
+package session
+
+import (
+	"encoding/json"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/strictjson"
+)
+
+// Presentation identifies the live conversation. Author is the presenter,
+// not an authenticated identity or the reviewer composing a submission.
+type Presentation struct {
+	ReviewID      string `json:"review_id"`
+	Title         string `json:"title"`
+	Author        string `json:"author"`
+	Finished      bool   `json:"finished"`
+	Cursor        int    `json:"cursor"`
+	SubmissionKey string `json:"submission_key,omitempty"` // Rendered browser snapshots only.
+}
+
+func validDisplay(s string, limit int) bool {
+	return len(s) <= limit && utf8.ValidString(s) && strings.TrimSpace(s) != ""
+}
+
+func (p Presentation) valid() bool {
+	return review.ValidReviewID(p.ReviewID) && validDisplay(p.Author, MaxActorBytes) && validDisplay(p.Title, MaxActorBytes) &&
+		p.Cursor >= 0 && p.Cursor <= review.MaxSharedRecords && (!p.Finished || p.Cursor > 0)
+}
+
+// PresentedView projects the discussion and submission state from one checked
+// snapshot. Never trust a cached cursor or disclose the store's directory.
+func PresentedView(store *review.Store, access review.Access, meta Presentation) (View, error) {
+	if access.Agent || access.Role != "" && access.Role != "open" {
+		return View{}, ErrAccess
+	}
+	s, err := readBoundSnapshot(store, access)
+	if err != nil {
+		return View{}, err
+	}
+	meta.Cursor, meta.Finished = s.file.DeliveryState(meta.ReviewID)
+	if !meta.valid() || !validDisplay(s.file.DocumentID, 256) {
+		return View{}, ErrInvalid
+	}
+	v, err := s.boundView(ThreadFilter{}, access)
+	if err != nil {
+		return View{}, err
+	}
+	v.Path = filepath.Base(v.Path)
+	v.Presentation = &meta
+	return v, nil
+}
+
+// Presentations are announced as numeric loopback HTTP origins. Never send a
+// draft to a DNS name, a workspace route or a credentialed server.
+func (s remoteSession) presentationTarget() bool {
+	host, ok := strings.CutPrefix(s.base, "http://")
+	if !ok || s.workspace || s.token != "" {
+		return false
+	}
+	addr, err := netip.ParseAddrPort(host)
+	return err == nil && addr.Port() != 0 && addr.Addr().Zone() == "" && addr.Addr().IsLoopback()
+}
+
+type documentGuard struct {
+	Revision     string        `json:"revision"`
+	Instance     string        `json:"instance"`
+	Actor        *Actor        `json:"actor"`
+	DocumentID   string        `json:"document_id"`
+	Presentation *Presentation `json:"presentation"`
+}
+
+// Ordinary servers also send browser-only fields, and their single-file
+// reviews do not have workspace size limits. Only presented source views use
+// the bounded, strict schema. Detect even an explicit null before decoding.
+type openDocument struct{ out any }
+
+func (r openDocument) UnmarshalJSON(data []byte) error {
+	var mode struct {
+		Presentation json.RawMessage `json:"presentation"`
+	}
+	if err := json.Unmarshal(data, &mode); err != nil {
+		return err
+	}
+	if mode.Presentation == nil {
+		return json.Unmarshal(data, r.out)
+	}
+	// As in workspace views, every thread and message may add a control.
+	if err := review.CheckRecordLimit(data, 2*review.MaxSharedRecords); err != nil {
+		return err
+	}
+	var v View
+	if err := strictjson.Decode(data, &v, func(field string, value any) error {
+		switch field {
+		case "":
+			if !value.(map[string]bool)["markdown"] {
+				return ErrAccess
+			}
+		case "presentation":
+			keys := value.(map[string]bool)
+			if !keys["finished"] || !keys["cursor"] {
+				return ErrAccess
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if v.Presentation == nil || !v.Presentation.valid() || !validDisplay(v.DocumentID, 256) || !validDisplay(v.Instance, 256) ||
+		v.Actor != nil || v.Threads == nil || v.Path == "" || filepath.Base(v.Path) != v.Path || len(v.Markdown) > review.MaxSharedBytes ||
+		v.Revision != (document.Snapshot{Markdown: []byte(v.Markdown)}).Revision() {
+		return ErrAccess
+	}
+	if g, ok := r.out.(*documentGuard); ok {
+		*g = documentGuard{Revision: v.Revision, Instance: v.Instance, DocumentID: v.DocumentID, Presentation: v.Presentation}
+	} else {
+		*r.out.(*View) = v
+	}
+	return nil
+}

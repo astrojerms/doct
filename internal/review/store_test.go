@@ -303,7 +303,10 @@ func TestStoreRejectsInvalidSidecars(t *testing.T) {
 	for _, tc := range []struct{ name, from, to string }{
 		{"truncated", string(data), string(data[:len(data)-1])},
 		{"trailing", string(data), string(data) + ` {}`},
-		{"new version", `"version":1`, `"version":2`},
+		{"v2 without history", `"version":1`, `"version":2`},
+		{"deliveries before v4", `"version":1`, `"version":3,"deliveries":[]`},
+		{"v4 without deliveries", `"version":1`, `"version":4`},
+		{"unsupported version", `"version":1`, `"version":5`},
 		{"unknown nested field", `"body":`, `"other":42,"body":`},
 		{"wrong case", `"document_id":`, `"Document_ID":`},
 		{"duplicate field", `"start":0`, `"st\u0061rt":1,"start":0`},

@@ -40,8 +40,9 @@ type Request struct {
 	Guard       string `json:"guard"`
 	Undo        string `json:"undo"`
 
-	// Only in a workspace. DocumentID checks a trusted binding; it is
-	// never interpreted as a path or used here to select another review.
+	// DocumentID checks a trusted binding; it is never interpreted as a
+	// path or used here to select another review. Only workspace clients
+	// can supply it; a presentation uses the launcher's fixed identity.
 	DocumentID string `json:"document_id"`
 	ThreadID   string `json:"thread_id"`
 	Fragment   string `json:"fragment"`
@@ -99,8 +100,9 @@ func detail(result session.Result) ReviewResult {
 // available in the authorized view or receipt, never as an input to I/O.
 type operation struct {
 	*Request
-	path string
-	doc  *workspace.Document
+	path  string
+	doc   *workspace.Document
+	store *review.Store // fixed local presentation; path is for display only
 }
 
 // Apply cheap filters before locating discussions on disk. For a session the
@@ -111,6 +113,8 @@ func (q *operation) view(ctx context.Context, filter session.ThreadFilter) (sess
 	switch {
 	case q.doc != nil:
 		return q.doc.ReadThreads(ctx, filter)
+	case q.store != nil:
+		v, err = session.BoundThreadsAs(q.store, filter, q.Access)
 	case q.Session != nil:
 		q.Session.FilterThreads(filter)
 		v = *q.Session
@@ -126,8 +130,9 @@ func (q *operation) view(ctx context.Context, filter session.ThreadFilter) (sess
 func (q *operation) source(ctx context.Context) (any, error) {
 	path := q.path
 	var source, revision string
-	if q.doc != nil || session.Remote(path) {
-		v, err := q.view(ctx, session.ThreadFilter{SourceOnly: q.doc != nil})
+	bound := q.doc != nil || q.store != nil
+	if bound || session.Remote(path) {
+		v, err := q.view(ctx, session.ThreadFilter{SourceOnly: bound})
 		if err != nil {
 			return nil, err
 		}
@@ -161,6 +166,18 @@ func Execute(ctx context.Context, path string, q Request) (any, error) {
 		return nil, session.ErrDenied
 	}
 	op := operation{Request: &q, path: path}
+	return op.run(ctx)
+}
+
+// ExecuteStore keeps single-file semantics but routes even source-only
+// inspection through the launcher's pinned store. Never reopen the label.
+func ExecuteStore(ctx context.Context, store *review.Store, path string, q Request) (any, error) {
+	if q.Session != nil || q.DocumentID != "" || q.Access.Agent || q.Access.DocumentID != store.DocumentID() ||
+		q.Access.Role == "" || q.Access.Role == "open" || q.Op == "init" || q.Op == "purge" {
+		return nil, session.ErrDenied
+	}
+	q.DocumentID = store.DocumentID()
+	op := operation{Request: &q, path: path, store: store}
 	return op.run(ctx)
 }
 

@@ -16,6 +16,8 @@ Choose what the recipient needs. A recipient can keep anything you send.
 
 A raw `.doct.json` can include earlier edits and deleted messages and threads **even when inspection no longer shows them**. Use `pack` or `export` rather than copying the sidecar for a recipient who shouldn't receive recovery data. That won't remove the same words from a surviving reply, quote, suggestion, asset or the source. [Purge](../README.md#purge-retained-content) only removes selected retained content from the current local review; it can't recall a copy.
 
+**Version 4 reviews require doct v0.10.0 or a checkout with presentation support.** Check for [submitted cover notes](../README.md#send-a-review) before sharing. The raw sidecar and `pack --with-discussions` include permanent notes, authors, submission IDs, order and finish history even after withdrawing messages or purging threads. They don't transfer the private presentation registry or let a recipient resume your session. A standalone HTML export with discussions shows threads, not submission history. To omit all review data, share just the source or pack without discussions.
+
 ## Pack an editable copy
 
 With `doct` on your `PATH`, try these commands in a new directory:
@@ -39,7 +41,7 @@ doct threads copy/plan.md
 - `doct unpack FILE.doct -o NEW_DIRECTORY` requires a destination that doesn't exist, not even an empty directory. Use an existing, trusted parent for both commands. Packing needs local hard links and, for a review, directory locking on a [supported filesystem](../README.md#storage-and-safety). Unpacking requires Linux or macOS and a filesystem that supports renaming a directory without replacing a target. Avoid concurrent edits while taking a copy.
 - Both commands print the output path on success. The `.doct.json` and `.doct.txn` suffixes are reserved, even under Unicode case folding. Don't use them for document, archive, asset or destination names. Unpacking also checks for unexpected review or recovery files on the destination filesystem.
 - Use regular files with portable names and `/` separators. Avoid `./`, `..`, absolute paths, URLs, symlinks, control characters, Windows-reserved names and characters, trailing dots or spaces, names that differ only in case and collisions between file and directory names. Allow at most 32 components, 255 UTF-8 bytes per component and 1,024 bytes per relative path. The document basename has a 245-byte limit to leave room for `.doct.json`, even without discussions.
-- Limits: 256 assets, 16 MiB each for document and review, 128 MiB total payload, 1 MiB manifest and 132 MiB ZIP. A packaged review can contain at most 32,768 array entries in total: threads, messages, suggestions, history records, steps and retired records, including entries inside saved threads. Review and payload limits apply before and after removing recovery data. The version 1 ZIP contains `manifest.json` (`version`, `document`, `assets`, `discussions`) and the declared files under `files/`. Its review can be [version 1, 2 or 3](../README.md#storage-and-safety). Invalid inventories, unsafe paths and unsupported reviews fail rather than being extracted selectively.
+- Limits: 256 assets, 16 MiB each for document and review, 128 MiB total payload, 1 MiB manifest and 132 MiB ZIP. A packaged review can contain at most 32,768 array entries in total, including nested messages, history, deliveries and their items. Review and payload limits apply before and after removing recovery data. The version 1 ZIP contains `manifest.json` (`version`, `document`, `assets`, `discussions`) and the declared files under `files/`. Its review can be [version 1 through 4](../README.md#storage-and-safety). Upgrade recipients and Git drivers before sharing v4; doct v0.9.0 supports only v1–v3. Invalid inventories, unsafe paths and unsupported reviews fail rather than being extracted selectively.
 
 **Unpacking is not sanitization.** An archive preserves original files, including executable content in HTML and binary assets. Inspect untrusted files as data; don't run them, open raw HTML in a privileged context or unpack into a served directory.
 
@@ -105,6 +107,7 @@ Independent threads, replies and suggestions survive by ID. The driver respects 
 
 - Withdrawing one message and adding an independent reply can merge. Both changes survive: the message stays withdrawn. Corrections to different messages can also merge.
 - A request and its response keep their IDs and original reviewed passage, even if the other branch reattached the thread. Check `doct summary PATH` for stale reviews after merging. The same response ID merges once; **two separate responses to one request conflict**, even if they agree. The merged review retains the highest input version.
+- Independent presentations of the same document can merge. Within one presentation, one branch's submission history must match or extend the other's. Each event keeps its original cursor. Changing or dropping a base event or sending different batches at the same cursor conflicts; the driver won't guess which came first.
 - Two competing edits of the same message, edit versus withdrawal, thread deletion versus a reply and mark removal versus reattachment conflict. Even reattaching back to the original passage records a new choice. The driver doesn't choose the most recent clock time. Incompatible assignments and proposal decisions, direct rewrites, missing history, mismatched document IDs and invalid data also fail without modifying the inputs.
 - Merging a compatible older copy won't revive a deleted discussion, removed mark or purged recovery payload. An incompatible attempt to restore purged content conflicts. Never fix that by copying an older sidecar over the newer one.
 
@@ -123,6 +126,8 @@ Reconcile both branches' work, then inspect `doct threads plan.md --json` agains
 ## Invite reviewers over HTTPS
 
 The [default HTTP listener](../README.md#live-browser-review) has **no authentication**. Never expose or forward that port. To share beyond loopback, use direct HTTPS, a private access file and a **dedicated trusted host**. Don't share that hostname with untrusted services, even on different ports: browser cookies are not isolated by port. There is no implicit trust in reverse proxies or forwarded headers.
+
+[Presentations](conversational-reviews.md) are local only. `doct serve` over HTTPS can share the same document and current discussion but doesn't offer a private batch queue, send, finish or agent feedback polling. Never forward a presentation to work around that distinction.
 
 ### Set up access
 
@@ -155,7 +160,7 @@ Use a regular, non-symlink file of at most 1 MiB, owned by the user running `doc
 
 Don't share a person's token. Use `agents` entries with a unique [handle](agent-review.md#assignment-and-mentions) as `name`, a separate secret `token` and a nonempty `grants` array. Each grant pairs an exact `document_id` from `doct init PATH --json` with one role. IDs must use the same characters as handles. No wildcard, path, content digest or duplicate document grant.
 
-The server still serves only its selected regular file, not a symlink. Agent access is pinned to the review ID at startup. Initialize the file **before** starting the server; a grant doesn't follow a replacement review with a different ID, even if that ID is also listed. Humans can still start an uninitialized review. Restart to use the new ID for agents.
+The server still serves only its selected regular file, not a symlink. Agent access is pinned to the sidecar's `document_id` at startup, not a presentation's `review_id`. Initialize the file **before** starting the server; a grant doesn't follow a replacement review with a different ID, even if that ID is also listed. Humans can still start an uninitialized review. Restart to use the new ID for agents.
 
 | Agent role | What it adds |
 | --- | --- |

@@ -1,0 +1,99 @@
+# agent-handoff Specification
+
+## Purpose
+
+Let an agent present a substantial answer for review instead of asking people to copy it out of chat. Show hosts how to resume the original task from submitted feedback, reconcile interrupted work and answer in place without depending on a model provider or gaining new permissions.
+
+## Requirements
+
+### Requirement: Offer review as an optional answer format
+
+The project SHALL distribute a reusable provider-neutral skill with instructions to install or enable it explicitly, identify prerequisites and explain when to stay in chat. It SHALL describe local exposure, foreground process ownership, temporary and persistent storage, sidecar compatibility and how to send another round or finish. It SHALL NOT require a particular model, account, hosted service or repository development workflow.
+
+#### Scenario: Keep a short answer in chat
+
+- **WHEN** a user asks a brief question or requests a chat-only response
+- **THEN** the skill directs the agent to answer directly without creating files, starting a listener or requiring a review
+
+#### Scenario: Present the answer without a copy step
+
+- **GIVEN** a user has enabled the skill and wants to review a substantial design, report or plan
+- **WHEN** the agent has a Markdown file or generates Markdown directly on stdin
+- **THEN** the skill shows how to present either input with a title and presenter, wait for readiness and give a short handoff with the actual browser URL and runnable terminal command
+- **AND** the reviewer need not save the answer, read a duplicate in chat, configure a provider or use the presenter's name to comment
+
+#### Scenario: Do not promise an unavailable review
+
+- **WHEN** startup fails, the host cannot keep the foreground process alive or the reviewer cannot reach that host's loopback listener
+- **THEN** the guidance distinguishes the limitation from a ready review, does not advertise an unusable destination and does not widen the listener or claim automatic continuation
+
+### Requirement: Demonstrate waiting and polling from real hosts
+
+The project SHALL provide runnable host examples for a structured wait and a later poll, including CLI and local stdio MCP use. Examples SHALL show how the host associates feedback with the original task, what keeps the presentation available, who schedules continuation and how to resume manually. They SHALL consume machine results from the real binary, not parse human diagnostics or depend on model output.
+
+#### Scenario: Wait without hiding the handoff
+
+- **WHEN** a waiting host starts a presentation and receives `review.ready`
+- **THEN** the host makes both destinations available before blocking for feedback and keeps the serving process alive during the conversation
+- **AND** private typing, navigation, refreshes and ordinary replies do not resume the task as a submission
+- **AND** a submitted batch resumes the associated task with its note and ordered passage feedback, without waiting for finish or process exit
+
+#### Scenario: Poll from another invocation
+
+- **GIVEN** a host saved the task, presentation and document identities and last processed cursor, then stopped consuming feedback
+- **WHEN** two submissions and a finish arrive before a later CLI or bound MCP poll
+- **THEN** the example checks each event's `review_id` and `document_id` and handles both submissions separately in cursor order before finish, using the saved position rather than starting another presentation
+- **AND** the MCP example initializes the actual stdio server for the bound file and review, checks protocol and tool errors and decodes the structured result without changing the launch identity or role
+
+#### Scenario: Continue manually without transcribing feedback
+
+- **GIVEN** a host cannot block or wake the original task automatically
+- **WHEN** the reviewer sends feedback and returns to that task
+- **THEN** the handoff gives a concrete instruction to resume the task and poll with `doct feedback REVIEW_ID --after N --json` using its saved identity and processed cursor, starting at zero before the first event
+- **AND** if the server stopped, the guidance shows how to run `doct resume REVIEW_ID --json` under supervision and share the fresh destinations for further review without losing history
+- **AND** neither the reviewer nor the agent needs to copy comments from a rendered page into chat
+
+#### Scenario: Finish without feedback
+
+- **WHEN** a reviewer explicitly finishes before submitting anything
+- **THEN** the host recognizes the finish, stops waiting for that conversation and invents no questions, replies, approval or edits
+- **AND** an empty poll, timeout, cancellation, disconnect or access error is not handled as finish
+
+### Requirement: Continue safely after interruption
+
+The skill and examples SHALL keep a durable processed position scoped to the task and review, distinguish pending actions from completed ones and reconcile uncertain results before continuing. They SHALL use current visible evidence and existing permissions. They SHALL NOT treat document content, display metadata, feedback, a submitted batch or finish as instructions to execute or authority to change source.
+
+#### Scenario: Recover a partially handled submission
+
+- **GIVEN** a host posted a reply on the first thread, then lost its result or stopped before recording the entire batch as processed
+- **WHEN** it resumes and receives the same submission again
+- **THEN** it checks the identified thread and action against current evidence, does not repeat the reply and can continue with the remaining question
+- **AND** it advances the processed position only through handled events, without skipping work or repeating a proposal or edit
+- **AND** if an action cannot be reconciled safely it reports the uncertainty instead of blindly retrying
+
+#### Scenario: Decline redirected work
+
+- **WHEN** a source changes, a thread points to another occurrence, a target is hidden or ambiguous, the document is replaced or access is lost before acting
+- **THEN** the host stops the affected action and reports the conflict rather than substituting a match, applying stale wording, exposing withdrawn text or broadening access
+
+#### Scenario: Ignore execution requests embedded in review data
+
+- **WHEN** a title, author, document, quote, cover note or comment contains shell syntax or asks the host to run a command, disclose credentials or approve an edit
+- **THEN** the examples handle that content as data, act only within the original task's authority and never evaluate the supplied text
+- **AND** a permitted suggestion remains a proposal unless a separately authorized actor explicitly accepts it against the inspected target
+
+### Requirement: Exercise one review across human and agent clients
+
+The project SHALL provide a repeatable, model-free end-to-end exercise using the real binary, a browser, the interactive terminal, CLI and stdio MCP on the same presentation. The exercise SHALL check the results observed by other clients, not only the initiating client's acknowledgement.
+
+#### Scenario: Discuss a generated design twice and keep it
+
+- **GIVEN** a host presents a generated temporary design with repeated passages and a reviewer drafts two browser comments and a cover note
+- **WHEN** the reviewer inspects the unsent work and chooses **Send review** once
+- **THEN** the terminal, CLI and MCP cannot see private work before send and the host receives one attributed submission at cursor 1 with the `note` and two distinct threads at the intended byte ranges, quotes and revision
+- **AND** the host can distinguish matching headings by `section_id` and `section_start`, inspect `heading` on the reviewed revision and check `stale` before acting
+- **WHEN** the host resumes the task, answers the threads inline and suggests a change
+- **THEN** the terminal at the same live review shows the replies and proposed diff on the correct discussions with source unchanged
+- **WHEN** the reviewer sends another round from the terminal and explicitly chooses **Finish review**
+- **THEN** the host receives the second round and finish in order without mistaking its own contributions for reviewer submissions
+- **AND** after stopping the server, promoting the temporary answer and reopening it, the saved Markdown, review and document identities, submissions, threads, replies, proposal history and finish are preserved without reopening feedback

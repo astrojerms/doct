@@ -85,6 +85,10 @@ func (q *operation) apply(ctx context.Context) (any, error) {
 		// A one-shot command has no cached view. The bound client fills
 		// missing live preconditions without refreshing supplied ones.
 		r, err = q.doc.Apply(ctx, session.View{}, a)
+	case q.store != nil && q.Op == "reply" && q.Guard != "":
+		r, err = session.BoundReplyAs(q.store, a, q.Access)
+	case q.store != nil:
+		r, err = session.BoundApplyAs(q.store, a, q.Access)
 	case q.Access.Role != "":
 		r, err = session.LocalApplyAs(q.path, a, q.Access)
 	default:

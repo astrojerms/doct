@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"reflect"
 	"strings"
@@ -204,6 +205,77 @@ func TestEditableCopyLeavesRecoveryWithSender(t *testing.T) {
 	if err != nil || bytes.Contains(data, []byte("private-")) {
 		t.Fatalf("unpacking exposed recovery data: %v", err)
 	}
+}
+
+func TestPresentationPortableDelivery(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const source = "one worker"
+	doc := document.Snapshot{Markdown: []byte(source)}
+	f := review.NewFile()
+	req := review.Submission{
+		ReviewID: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", DocumentID: f.DocumentID, Instance: "live",
+		Revision: doc.Revision(), SubmissionID: "operation-number-1", Author: "Sam", Note: "shared note",
+		Comments: []review.DraftComment{{Quote: "one", Body: "private original"}},
+	}
+	if _, _, err := f.Submit(doc, req, func(int) (string, int) { return "preamble", 0 }); err != nil {
+		t.Fatal(err)
+	}
+	c := f.Controls(&f.Threads[0], review.Access{})[1]
+	if _, err := f.Manage("edit", c.ID, c.Guard, "", "current", review.Access{}); err != nil {
+		t.Fatal(err)
+	}
+	put(t, "p.md", source)
+	// An incoming ZIP may bypass Pack. Both directions must enforce the
+	// same redaction and validate the reference to the opening message.
+	writeInputs := func() {
+		t.Helper()
+		raw, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, "p.md.doct.json", string(raw))
+		put(t, "raw.doct", string(archive(t,
+			member{manifestName, `{"version":1,"document":"p.md","assets":[],"discussions":true}`, 0600},
+			member{"files/p.md", source, 0600},
+			member{"files/p.md.doct.json", string(raw), 0600},
+		)))
+	}
+	writeInputs()
+	if err := Pack("p.md", "share.doct", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.OpenReader("share.doct")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	data, err := fs.ReadFile(z, "files/p.md.doct.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := review.DecodeShared(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(shared.Deliveries, f.Deliveries) || shared.Threads[0].Messages[0].Body != "current" ||
+		bytes.Contains(data, []byte("private original")) {
+		t.Fatal("archive changed delivery evidence or leaked a superseded opener")
+	}
+	if err := Unpack("raw.doct", "incoming"); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, "incoming/p.md.doct.json", string(data))
+
+	f.Deliveries[0].Items[0].MessageID = "unrelated"
+	writeInputs()
+	if err := Pack("p.md", "broken.doct", nil, true); err == nil {
+		t.Fatal("packed a dangling delivery")
+	}
+	if err := Unpack("raw.doct", "broken"); err == nil {
+		t.Fatal("imported a dangling delivery")
+	}
+	wantAbsent(t, "broken.doct")
+	wantAbsent(t, "broken")
 }
 
 func TestSharingEvidenceCountsTowardPayloadLimit(t *testing.T) {

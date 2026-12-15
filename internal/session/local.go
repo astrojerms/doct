@@ -48,15 +48,16 @@ type Actor struct {
 }
 
 type View struct {
-	Path       string           `json:"path"`
-	Instance   string           `json:"instance,omitempty"`
-	Actor      *Actor           `json:"actor,omitempty"`
-	Revision   string           `json:"revision"`
-	DocumentID string           `json:"document_id"`
-	Markdown   string           `json:"markdown"`
-	HTML       string           `json:"html,omitempty"`
-	Threads    []Thread         `json:"threads"`
-	Trash      []review.Control `json:"trash,omitempty"`
+	Path         string           `json:"path"`
+	Instance     string           `json:"instance,omitempty"`
+	Actor        *Actor           `json:"actor,omitempty"`
+	Presentation *Presentation    `json:"presentation,omitempty"`
+	Revision     string           `json:"revision"`
+	DocumentID   string           `json:"document_id"`
+	Markdown     string           `json:"markdown"`
+	HTML         string           `json:"html,omitempty"`
+	Threads      []Thread         `json:"threads"`
+	Trash        []review.Control `json:"trash,omitempty"`
 }
 
 type Action struct {
@@ -75,6 +76,9 @@ type Action struct {
 
 	// A non-nil empty ID requires the review to be uninitialized.
 	ExpectedDocumentID *string `json:"expected_document_id,omitempty"`
+
+	// Only BoundReplyAs accepts a discussion guard on a reply.
+	replyGuard string
 }
 
 type Result struct {
@@ -391,6 +395,9 @@ func (a Action) change(file *review.File, source []byte, revision string, access
 		return t, true, err
 	}
 	t, err := file.Find(a.ID)
+	if a.replyGuard != "" && (err != nil || file.Project(access).ThreadGuard(t) != a.replyGuard) {
+		return nil, false, review.ErrStale
+	}
 	if err != nil {
 		return nil, false, err
 	}

@@ -151,20 +151,42 @@ func TestMessageLinkUsesExactVisibleIdentity(t *testing.T) {
 }
 
 func TestClientDoesNotForwardDiscussion(t *testing.T) {
+	var reads, writes atomic.Int32
 	var forwarded atomic.Bool
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/document" {
+			reads.Add(1)
+			fmt.Fprint(w, `{"revision":"current","threads":[]}`)
+			return
+		}
 		if r.URL.Path == "/api/threads" {
+			writes.Add(1)
 			http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
 			return
 		}
 		forwarded.Store(true)
 	}))
 	defer s.Close()
-	_, err := session.Apply(t.Context(), s.URL, session.Action{
-		Op: "reply", ID: "x", Body: "private", Author: "Ada", Revision: "current",
-	})
-	if err == nil || forwarded.Load() {
-		t.Fatalf("unexpected redirect: forwarded=%v, error=%v", forwarded.Load(), err)
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A named origin cannot be a presentation. A numeric loopback target
+	// with an explicit instance already has all its preconditions too.
+	for i, tc := range []struct {
+		target, instance string
+		reads            int32
+	}{
+		{"http://localhost:" + u.Port(), "", 0},
+		{s.URL, "displayed", 0},
+		{s.URL, "", 1},
+	} {
+		_, err := session.Apply(t.Context(), tc.target, session.Action{
+			Op: "reply", ID: "x", Body: "private", Author: "Ada", Revision: "current", Instance: tc.instance,
+		})
+		if err == nil || forwarded.Load() || reads.Load() != tc.reads || writes.Load() != int32(i+1) {
+			t.Fatalf("unexpected redirect or discovery for %+v: forwarded=%v, reads=%d, writes=%d, error=%v", tc, forwarded.Load(), reads.Load(), writes.Load(), err)
+		}
 	}
 }
 

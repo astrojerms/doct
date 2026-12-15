@@ -173,6 +173,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     let range, label;
     const action = {op, revision, instance: view.instance, expected_document_id: view.document_id};
     if (op === 'comment') {
+      if (view.presentation) return;
       if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || typeof quote !== 'string' ||
           !quote || end - start !== encoder.encode(quote).length) return;
       if (!stale) {

@@ -8,6 +8,8 @@ A workspace lets you follow a question from a proposal to its design notes witho
 
 For just one file, keep using the [ordinary commands](../README.md#try-a-review). They **never** read project settings, even when run inside the project.
 
+[Conversational reviews](conversational-reviews.md) require v0.10.0 or a checkout with `doct present`. They cover one local Markdown file, not a workspace. `doct present FILE` uses adjacent storage and can initialize a competing review if the real one is in project storage. [Move it back first](#move-review-storage), or use `--temporary` to review an independent copy of the source without its discussion. Workspace comments still post immediately. Workspace MCP doesn't offer `feedback`, and the presentation's `review_id` isn't a workspace `document_id`.
+
 ## Try two reviews
 
 Use Bash, Go 1.25 or later and `jq` on Linux or macOS. Start at the root of this checkout. These examples build a temporary binary and create a new sample project. Keep the shell open for the later commands.
@@ -216,7 +218,9 @@ Keep `adjacent` for compatibility unless you want reviews together under `.doct/
    doct workspace . list
    ```
 
-3. Check each expected ID and discussion before resuming. To reverse, change `storage` to `adjacent` first and run both commands with `--to adjacent`. Move back before using single-file tools such as `pack`, `export`, `purge` or a single-file server. Don't serve a partly moved project.
+3. Check each expected ID and discussion before resuming. To reverse, change `storage` to `adjacent` first and run both commands with `--to adjacent`. Move back before using single-file tools such as `pack`, `export`, `purge`, `present` or a single-file server. Don't serve a partly moved project.
+
+Migration preserves [version 4](../README.md#storage-and-safety) submissions, cover notes and finish records. It doesn't redirect a presentation's local registration. Resume and feedback require the original binding, including the adjacent sidecar. Upgrade every workspace client and merge driver before anyone sends or finishes a presentation on a shared review; v0.9.0 can't open v4.
 
 Each move preserves the review bytes, IDs and history. The project name is `.doct/reviews/KEY.doct.json`, where `KEY` is lowercase hexadecimal SHA-256 of the exact document ID bytes, without an added newline. It's not a hash of the source or path. For example, inspect the design's file name with:
 

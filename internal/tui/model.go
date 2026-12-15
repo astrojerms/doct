@@ -178,6 +178,7 @@ type model struct {
 	discussion         []string
 	draft              *draft
 	panel              *discussionPanel
+	batch              *privateReview
 }
 
 func newModel(ctx context.Context, target, author string) *model {
@@ -236,7 +237,7 @@ func (m *model) quit() tea.Cmd {
 }
 
 func (m *model) fail(err error) tea.Cmd {
-	m.fatal = err
+	m.fatal, m.batch = err, nil
 	if m.work != nil {
 		m.work.clearPersonal()
 		m.nav, m.share, m.launch = nil, nil, catalog.Target{}
@@ -249,7 +250,14 @@ func (m *model) fail(err error) tea.Cmd {
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.ctx.Err() != nil {
-		return m, nil
+		if m.batch == nil || m.batch.locked == "" {
+			return m, nil
+		}
+		switch msg.(type) {
+		case inputKey, tea.KeyMsg, tea.WindowSizeMsg:
+		default:
+			return m, nil
+		}
 	}
 	if m.nav != nil {
 		return m, m.navigate(msg)
@@ -316,13 +324,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.unavailable(msg.err)
 		}
 		if errors.Is(msg.err, session.ErrAccess) {
-			return m, m.fail(msg.err)
+			return m, m.lockReview(msg.err)
 		}
 		if msg.err == nil && m.changedAuthority(msg.view) {
 			if m.bound != nil {
 				return m, m.unavailable(session.ErrAccess)
 			}
-			return m, m.fail(errors.New("session identity or role changed; reconnect to continue"))
+			return m, m.lockReview(errors.New("session identity or role changed; reconnect to continue"))
 		}
 		obsolete := m.obsolete
 		m.loading, m.obsolete = false, false
@@ -353,12 +361,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.share != nil {
 			m.finishShare()
 		}
+	case deliveryMsg:
+		return m, m.delivered(msg)
 	case appliedMsg:
 		if m.bound != nil && (errors.Is(msg.err, session.ErrAccess) || errors.Is(msg.err, catalog.ErrUnavailable)) {
 			return m, m.unavailable(msg.err)
 		}
 		if errors.Is(msg.err, session.ErrAccess) {
-			return m, m.fail(msg.err)
+			return m, m.lockReview(msg.err)
 		}
 		if msg.err != nil {
 			if errors.Is(msg.err, session.ErrStale) || errors.Is(msg.err, session.ErrDenied) || m.panel != nil {
@@ -392,7 +402,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) changedAuthority(v session.View) bool {
-	return m.view.Revision != "" && (!reflect.DeepEqual(m.view.Actor, v.Actor) ||
+	return m.view.Revision != "" && (differentPresentation(m.view, v) || !reflect.DeepEqual(m.view.Actor, v.Actor) ||
 		(m.bound != nil || m.view.Actor != nil) && m.view.Instance != v.Instance ||
 		m.bound != nil && m.view.DocumentID != v.DocumentID)
 }
@@ -402,7 +412,7 @@ func (m *model) retry(err error) tea.Cmd {
 		return m.unavailable(err)
 	}
 	if m.view.Revision == "" || errors.Is(err, session.ErrAccess) {
-		return m.fail(err)
+		return m.lockReview(err)
 	}
 	m.refreshErr, m.syncing = err, true
 	retry := retryMsg{watch: !m.streaming}
@@ -484,7 +494,7 @@ func (m *model) invalidate() {
 	if m.panel != nil && (m.panel.pending.Op != "" || m.panel.activity == "Proposal") {
 		m.panel.stale = true
 	}
-	if m.draft != nil && m.draft.Op != "author" {
+	if m.draft != nil && m.draft.Op != "author" && m.draft.Op != "reviewer" {
 		// Losing the target doesn't resolve an earlier write failure.
 		m.draft.markStale()
 	} else if m.mark != nil {
@@ -528,6 +538,19 @@ func (m *model) install(v session.View) {
 		id, messages = t.ID, len(t.Messages)
 	}
 	m.view = v
+	if v.Presentation != nil {
+		switch {
+		case m.batch == nil:
+			m.batch = &privateReview{}
+		case changed:
+			m.refreshReview()
+		case m.batch.preview && *old.Presentation != *v.Presentation:
+			if v.Presentation.Finished && m.batch.prompt == "finish" {
+				m.batch.prompt = ""
+			}
+			m.drawReview(false)
+		}
+	}
 	if switched || initialized || old.Revision == "" {
 		if d := m.draft; switched && d != nil && d.Op != "author" {
 			// An open server restart on the same review still permits

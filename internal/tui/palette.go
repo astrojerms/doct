@@ -57,13 +57,24 @@ func (m *model) openCommands() {
 	}
 	if m.mark != nil {
 		if !m.readOnly() {
-			add("c", "Comment on selection")
-			if m.allowed("highlight") {
-				add("H", "Highlight selection")
+			if m.batch != nil {
+				add("c", "Queue private comment or reselect")
+				if !m.batch.reselect && m.allowed("highlight") {
+					add("H", "Highlight selection immediately")
+				}
+			} else {
+				add("c", "Comment on selection")
+				if m.allowed("highlight") {
+					add("H", "Highlight selection")
+				}
 			}
 		}
 		add("esc", "Cancel selection")
 	} else {
+		if m.batch != nil {
+			add("V", "Review preview · cover note, Send review or Finish review")
+			add("A", "Change reviewer for this session")
+		}
 		add("/", "Search")
 		add("n", "Next match")
 		add("N", "Previous match")
@@ -102,7 +113,11 @@ func (m *model) openCommands() {
 				add("m", "Messages")
 			}
 			if !m.readOnly() && t.Status == "open" {
-				add("r", "Reply")
+				if m.batch != nil {
+					add("r", "Reply immediately")
+				} else {
+					add("r", "Reply")
+				}
 			}
 			if m.canResolve() {
 				if t.Status == "open" {
@@ -135,7 +150,7 @@ func (m *model) openCommands() {
 		if m.canResolve() {
 			add("T", "Trash")
 		}
-		if m.view.Actor == nil && m.work == nil {
+		if m.view.Actor == nil && m.work == nil && m.batch == nil {
 			add("A", "Save display author")
 		}
 	}

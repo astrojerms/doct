@@ -170,7 +170,9 @@ func (m *model) banner() string {
 		state = "refreshing"
 	}
 	var label string
-	if m.work != nil && m.view.DocumentID != "" {
+	if m.batch != nil {
+		label = m.reviewLabel(state, mode)
+	} else if m.work != nil && m.view.DocumentID != "" {
 		label = Safe(m.view.Path) + " · #" + Safe(m.view.DocumentID) + " · " + state + " · " + mode
 		if actor := m.view.Actor; actor != nil {
 			label += " · as " + contributor(actor.Name, actor.Agent) + " (" + Safe(actor.Role) + ")"
@@ -250,6 +252,24 @@ func (m *model) footer() (string, string) {
 			hint = "L link · b bookmark · Esc cancel · W tree"
 		}
 	}
+	if b := m.batch; b != nil {
+		if m.privateEditor() || m.draft != nil && m.draft.Op == "reviewer" {
+			return m.privateFooter()
+		}
+		if m.draft == nil {
+			switch {
+			case b.reselect:
+				hint = fmt.Sprintf("Reselect #%d · v move c · Esc back", b.index+1)
+			case m.mark != nil:
+				hint = "Selection · c private · H immediate highlight · Esc cancel"
+			default:
+				hint = "V review · ? help · q quit · v select · A reviewer · : commands · r reply now"
+			}
+			if status == "" {
+				status = "Private · memory only · Replies and other thread actions are immediate"
+			}
+		}
+	}
 	if status == "" {
 		status = "h/j/k/l or arrows · g/G top/end · 0/$ row · t raw/rendered"
 		if !m.remote && m.work == nil {
@@ -327,6 +347,9 @@ func (m *model) footer() (string, string) {
 		if d.Collaboration() && m.width < len(label)+5 {
 			label = label[:1] + ": "
 		}
+		if m.batch != nil && !d.stale && !d.unconfirmed {
+			status = "Immediate · " + status
+		}
 		hint = label + suffix(Safe(body), m.width-len(label)-1) + "▏"
 	}
 	switch {
@@ -370,6 +393,9 @@ func (m *model) helpLines() []string {
 		add("In messages         F offers first standalone fragment · Enter follows")
 		add("Current document    " + Safe(m.view.Path) + " · #" + Safe(m.view.DocumentID))
 	}
+	if m.batch != nil {
+		m.reviewHelp(add)
+	}
 	add("h j k l / arrows    move left, down, up, right")
 	add("g G / 0 $           top, bottom / start, end of row")
 	add("t                   toggle raw and rendered Markdown")
@@ -386,7 +412,7 @@ func (m *model) helpLines() []string {
 	add("m                   messages: n/p next/previous · L copy link")
 	m.findHelp(add)
 	m.collaborationHelp(add)
-	if m.view.Actor == nil && m.work == nil {
+	if m.view.Actor == nil && m.work == nil && m.batch == nil {
 		add("A                   save display author · empty Enter clears")
 	}
 	if m.canResolve() {
@@ -413,7 +439,11 @@ func (m *model) helpLines() []string {
 		add("If review replaced  Esc reads typed text; copy before Esc dismisses it")
 		if m.view.Actor == nil {
 			add("B                   saved drafts: r restore · d discard · Esc back")
-			add("Ctrl+C              quit and keep unfinished comments and replies")
+			if m.batch == nil {
+				add("Ctrl+C              quit and keep unfinished comments and replies")
+			} else {
+				add("Only ordinary replies can be recovered from saved drafts.")
+			}
 		}
 	}
 	if !m.remote && m.work == nil {
@@ -448,6 +478,9 @@ const lightBase, darkBase = "\x1b[30;107m", "\x1b[97;40m"
 var lightTheme, darkTheme = theme(lightBase), theme(darkBase)
 
 func (m *model) screen() string {
+	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.preview && !m.help) {
+		return m.reviewScreen()
+	}
 	if m.find.dialog != nil {
 		return m.findView()
 	}

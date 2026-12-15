@@ -49,6 +49,9 @@ func (m *model) resize(w, h int) {
 	}
 	m.threadTop = min(m.threadTop, m.lastThreadPage())
 	m.helpTop = 0
+	if m.batch != nil && m.batch.preview {
+		m.drawReview(false)
+	}
 	if m.panel != nil {
 		m.panel.top = 0
 		m.drawPanel()

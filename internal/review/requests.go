@@ -96,7 +96,7 @@ func (f *File) Request(t *Thread, selection anchor.Anchor, author, to, body stri
 	}
 	m := &t.Messages[len(t.Messages)-1]
 	m.Request = &ReviewRequest{To: to, Revision: selection.Revision, Start: selection.Start, Quote: selection.Quote}
-	f.Version = 3
+	f.Version = max(f.Version, 3)
 	return m, nil
 }
 
@@ -158,6 +158,6 @@ func (f *File) Respond(t *Thread, requestID, author, outcome, body string, agent
 func (f *File) StampSuggestion(s *Suggestion, a Access) {
 	if a.Agent {
 		s.Agent = true
-		f.Version = 3
+		f.Version = max(f.Version, 3)
 	}
 }

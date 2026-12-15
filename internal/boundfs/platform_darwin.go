@@ -1,7 +1,6 @@
 package boundfs
 
 import (
-	"path"
 	"syscall"
 	"unsafe"
 
@@ -14,10 +13,11 @@ func publishExclusive(from int, old string, to int, name string) error {
 
 func birthTime(_ int, st *unix.Stat_t) int64 { return st.Btim.Nano() }
 
-// F_GETPATH returns the actual pathname of this descriptor. Check just the
-// component opened, without scanning siblings or resolving any returned path.
-func exactName(fd int, base string) bool {
+func descriptorPath(fd int) (string, error) {
 	var buf [1024]byte // MAXPATHLEN
 	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_GETPATH, uintptr(unsafe.Pointer(&buf[0])))
-	return errno == 0 && path.Base(unix.ByteSliceToString(buf[:])) == base
+	if errno != 0 {
+		return "", errno
+	}
+	return unix.ByteSliceToString(buf[:]), nil
 }

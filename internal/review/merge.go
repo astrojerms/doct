@@ -1,8 +1,10 @@
 package review
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -16,18 +18,117 @@ func mergeReviews(base, ours, theirs File) ([]byte, error) {
 		return nil, errors.New("review version downgraded")
 	}
 	m := mergeInputs{&base, &ours, &theirs}
+	deliveries, err := mergeDeliveries(base.Deliveries, ours.Deliveries, theirs.Deliveries)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkNewOpeners(base.Threads, deliveries[len(base.Deliveries):]); err != nil {
+		return nil, err
+	}
 	threads, err := mergeHistory("thread", base.Threads, ours.Threads, theirs.Threads, threadKey, m.mergeThread)
 	if err != nil {
 		return nil, err
 	}
 	ours.Threads = threads
 	ours.History = m.histories(threads)
+	ours.Deliveries = deliveries
 	ours.Version = max(ours.Version, theirs.Version)
 	return encodeReview(&ours)
 }
 
 type mergeInputs struct {
 	base, ours, theirs *File
+}
+
+func sameDelivery(a, b *Delivery) bool {
+	return a.ReviewID == b.ReviewID && a.Cursor == b.Cursor && a.SubmissionID == b.SubmissionID &&
+		a.Author == b.Author && a.Revision == b.Revision && a.Digest == b.Digest &&
+		a.Note == b.Note && a.Finish == b.Finish && slices.Equal(a.Items, b.Items)
+}
+
+func deliveryPrefix(prefix, tip []Delivery) bool {
+	if len(prefix) > len(tip) {
+		return false
+	}
+	for i := range prefix {
+		if !sameDelivery(&prefix[i], &tip[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// Decode has proved consecutive cursors within each presentation. Independent
+// streams can interleave differently after earlier merges; only (review, cursor)
+// identifies a slot, and its entire record is immutable, even on both branches.
+func mergeDeliveries(base, ours, theirs []Delivery) ([]Delivery, error) {
+	if len(ours) > len(theirs) {
+		ours, theirs = theirs, ours
+	}
+	if deliveryPrefix(base, ours) && deliveryPrefix(ours, theirs) {
+		return theirs, nil
+	}
+
+	type slot struct {
+		review string
+		cursor int
+	}
+	index := make(map[slot]int, len(theirs))
+	for i := range base {
+		index[slot{base[i].ReviewID, base[i].Cursor}] = i
+	}
+	merged := base
+	for _, tip := range [][]Delivery{ours, theirs} {
+		common := 0
+		for i := range tip {
+			d := &tip[i]
+			key := slot{d.ReviewID, d.Cursor}
+			if at, ok := index[key]; ok {
+				if !sameDelivery(d, &merged[at]) {
+					return nil, fmt.Errorf("different deliveries for review %q at cursor %d", d.ReviewID, d.Cursor)
+				}
+				if at < len(base) {
+					common++
+				}
+			} else {
+				index[key] = len(merged)
+				merged = append(merged, *d)
+			}
+		}
+		if common != len(base) {
+			return nil, errors.New("delivery removed from history")
+		}
+	}
+	// Retain BASE verbatim and give independent additions a stable order.
+	slices.SortFunc(merged[len(base):], func(a, b Delivery) int {
+		if a.ReviewID != b.ReviewID {
+			return cmp.Compare(a.ReviewID, b.ReviewID)
+		}
+		return cmp.Compare(a.Cursor, b.Cursor)
+	})
+	return merged, nil
+}
+
+// A send opens fresh discussions. A branch cannot turn an ordinary comment
+// already present in BASE into a new submission, even if it fits the anchor.
+func checkNewOpeners(base []Thread, additions []Delivery) error {
+	if len(base) == 0 || len(additions) == 0 {
+		return nil
+	}
+	openers := make(map[string]bool)
+	for i := range additions {
+		for _, item := range additions[i].Items {
+			openers[item.ThreadID] = true
+		}
+	}
+	if len(openers) != 0 {
+		for i := range base {
+			if openers[base[i].ID] {
+				return errors.New("new delivery references a preexisting thread")
+			}
+		}
+	}
+	return nil
 }
 
 // Only independent, mutable fields get a three-way choice. In particular an

@@ -82,7 +82,7 @@ func (f *File) Stamp(t *Thread, a Access) {
 	}
 	if a.Agent {
 		m.Agent = true
-		f.Version = 3
+		f.Version = max(f.Version, 3)
 		return
 	}
 	if len(a.Key) == 0 {

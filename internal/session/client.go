@@ -70,6 +70,9 @@ func (s remoteSession) readView(ctx context.Context) (View, error) {
 	if err := s.requestJSON(ctx, "/api/document", nil, &view); err != nil {
 		return View{}, err
 	}
+	if view.Presentation != nil && !s.presentationTarget() {
+		return View{}, ErrAccess
+	}
 	if s.workspace && (view.DocumentID != s.documentID || view.Instance == "" || len(view.Markdown) > review.MaxSharedBytes) {
 		return View{}, ErrAccess
 	}
@@ -184,6 +187,9 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 		return Result{}, ErrDenied
 	}
 	needInstance := a.Instance == "" && (s.token != "" || a.Managed() || a.Collaboration())
+	// Numeric loopback URLs can serve presentations, which require a
+	// live instance even with an explicit revision. They never allow init.
+	checkPresentation := a.Instance == "" && a.Op != "init" && s.presentationTarget()
 	if a.Collaboration() && a.Guard == "" {
 		view, err := s.readView(ctx)
 		if err != nil {
@@ -192,19 +198,23 @@ func Apply(ctx context.Context, target string, a Action) (Result, error) {
 		if err := a.Bind(view); err != nil {
 			return Result{}, err
 		}
-	} else if a.Revision == "" || needInstance || a.Collaboration() && a.ExpectedDocumentID == nil {
+	} else if a.Revision == "" || needInstance || checkPresentation || a.Collaboration() && a.ExpectedDocumentID == nil {
 		// Skip decoding rendered HTML and discussions just to obtain guards.
-		var guard struct {
-			Revision   string `json:"revision"`
-			Instance   string `json:"instance"`
-			Actor      *Actor `json:"actor"`
-			DocumentID string `json:"document_id"`
-		}
+		var guard documentGuard
 		if err := s.requestJSON(ctx, "/api/document", nil, &guard); err != nil {
 			return Result{}, err
 		}
 		if err := s.checkActor(guard.Actor); err != nil {
 			return Result{}, err
+		}
+		if guard.Presentation != nil {
+			if !s.presentationTarget() {
+				return Result{}, ErrAccess
+			}
+			needInstance = a.Instance == ""
+			if a.PostsMessage() && a.ExpectedDocumentID == nil {
+				a.ExpectedDocumentID = &guard.DocumentID
+			}
 		}
 		if guard.Revision == "" || needInstance && guard.Instance == "" {
 			return Result{}, errors.New("missing session preconditions")
@@ -350,6 +360,9 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 	}
 	dst := out
 	var limited io.LimitedReader
+	if path == "/api/document" && s.presentationTarget() {
+		dst = &openDocument{out}
+	}
 	if s.workspace {
 		// Leave room for worst-case JSON escaping of both 16 MiB inputs
 		// and IDs repeated in controls, plus guards and locations.

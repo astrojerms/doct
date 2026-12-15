@@ -10,8 +10,8 @@ import (
 	"github.com/astrojerms/doct/internal/strictjson"
 )
 
-// Bound incoming shared reviews and both sides of a workspace edit. Legacy
-// single-file edits and the combined history of a Git merge remain unbounded.
+// Bound incoming shared reviews and writes in workspaces and managed
+// presentations. Other single-file edits and merge outputs remain unbounded.
 const (
 	MaxSharedBytes   = 16 << 20
 	MaxSharedRecords = 32_768
@@ -94,7 +94,7 @@ func checkStoredField(field string, value any) error {
 		if !value.(map[string]bool)["body"] {
 			return errors.New("missing message body")
 		}
-	case "deleted", "unhighlighted", "own", "agent":
+	case "deleted", "unhighlighted", "own", "agent", "finish":
 		if value != true {
 			return errors.New("expected a true marker")
 		}
@@ -102,9 +102,14 @@ func checkStoredField(field string, value any) error {
 		if value == "" {
 			return errors.New("empty history field")
 		}
-	case "assignee":
+	case "assignee", "note":
 		if value.(string) == "" {
-			return errors.New("expected a nonempty assignee")
+			return errors.New("expected nonempty text")
+		}
+	case "items":
+		keys := value.(map[string]bool)
+		if !keys["start"] || !keys["section_start"] {
+			return errors.New("missing delivery offset")
 		}
 	case "suggestions":
 		// Only an explicit empty replacement may request a deletion.

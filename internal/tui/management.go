@@ -27,6 +27,8 @@ type discussionPanel struct {
 	activity string
 	items    []activityItem
 	guard    string // Frozen whole-thread guard for the inspected proposal.
+	code     string // One console attempt per inspection; empty once consumed.
+	typed    int
 
 	title, hint string
 	lines       []string

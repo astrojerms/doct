@@ -168,7 +168,11 @@ func (m *model) collaborationHelp(add func(string)) {
 		if m.allowed("accept") {
 			actions = "a Accept / " + actions
 		}
-		add("After full diff     " + actions + " · y confirm · Esc cancel")
+		confirm := "y confirm"
+		if m.console != nil {
+			confirm = "type shown code to confirm"
+		}
+		add("After full diff     " + actions + " · " + confirm + " · Esc cancel")
 	}
 	if m.allowed("assign") {
 		add("= / -               assign a handle / unassign")

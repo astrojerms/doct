@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -79,6 +80,124 @@ func TestDecisionUsesOutputBeforeInputRead(t *testing.T) {
 			deliver(t, m, runes("y"))
 			if m.current().Suggestions[0].Status == "pending" {
 				t.Fatal("deliberate decision did not submit")
+			}
+		})
+	}
+}
+
+func consoleProposal(t *testing.T) *model {
+	t.Helper()
+	m := discussion(t, "question")
+	enterField(t, m, "+replacement")
+	m.console = &inputRead{}
+	deliver(t, m, runes("p"))
+	return m
+}
+
+func TestConsoleQueuedDecision(t *testing.T) {
+	for _, decision := range []string{"a", "r"} {
+		t.Run(decision, func(t *testing.T) {
+			m := consoleProposal(t)
+			// Native events from the same read are dispatched individually.
+			// deliver flushes the confirmation between the two queued keys.
+			deliver(t, m, runes(decision))
+			deliver(t, m, runes("y"))
+			if m.current().Suggestions[0].Status != "pending" || m.view.Markdown != "Passage" {
+				t.Fatalf("queued %sy decided proposal: %q", decision, m.view.Markdown)
+			}
+		})
+	}
+}
+
+func consoleCode(t *testing.T, screen string) string {
+	t.Helper()
+	match := regexp.MustCompile(`Type ([0-9]{6}) · Esc cancel`).FindStringSubmatch(screen)
+	if match == nil || strings.Contains(screen, "y confirm") {
+		t.Fatalf("missing console prompt:\n%s", screen)
+	}
+	return match[1]
+}
+
+func typeConsole(t *testing.T, m *model, text string) {
+	t.Helper()
+	for _, r := range text {
+		deliver(t, m, runes(string(r)))
+	}
+}
+
+func TestConsoleDecisionNeedsFullDiffAndRoom(t *testing.T) {
+	m := consoleProposal(t)
+	deliver(t, m, tea.WindowSizeMsg{Width: 25, Height: 8})
+	deliver(t, m, runes("a"))
+	if screen := flushProposal(t, m); strings.Contains(screen, "Type ") || !strings.Contains(screen, "Space next page") {
+		t.Fatal(screen)
+	}
+	deliver(t, m, tea.WindowSizeMsg{Width: 20, Height: 50})
+	deliver(t, m, runes("a"))
+	if screen := flushProposal(t, m); strings.Contains(screen, "Type ") || !strings.Contains(screen, "Enlarge terminal") {
+		t.Fatal(screen)
+	}
+}
+
+func TestConsoleDisplayedDecision(t *testing.T) {
+	for _, decision := range []string{"a", "r"} {
+		t.Run(decision, func(t *testing.T) {
+			m := consoleProposal(t)
+			deliver(t, m, tea.WindowSizeMsg{Width: 25, Height: 40})
+			deliver(t, m, runes(decision))
+			screen := flushProposal(t, m)
+			code := consoleCode(t, screen)
+			status, source, warning := "accepted", "replacement", "Accept · write source"
+			if decision == "r" {
+				status, source, warning = "rejected", "Passage", "Reject · source unchanged"
+			}
+			if !strings.Contains(screen, warning) {
+				t.Fatal(screen)
+			}
+			typeConsole(t, m, code[:5])
+			if m.current().Suggestions[0].Status != "pending" {
+				t.Fatal("partial code decided proposal")
+			}
+			typeConsole(t, m, code[5:])
+			if m.current().Suggestions[0].Status != status || m.view.Markdown != source {
+				t.Fatalf("decision failed:\n%s", m.View())
+			}
+		})
+	}
+}
+
+func TestConsoleInvalidDecision(t *testing.T) {
+	for _, cause := range []string{"unflushed", "wrong", "resize", "cancel", "failed", "stale"} {
+		t.Run(cause, func(t *testing.T) {
+			m := consoleProposal(t)
+			m.Update(runes("a"))
+			code := consoleCode(t, m.View())
+			if cause != "unflushed" {
+				flushProposal(t, m)
+			}
+			switch cause {
+			case "wrong":
+				typeConsole(t, m, "yq-")
+				if m.ctx.Err() != nil {
+					t.Fatal("invalid code interpreted as commands")
+				}
+			case "resize":
+				deliver(t, m, tea.WindowSizeMsg{Width: 20, Height: 40})
+				deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			case "cancel":
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+			case "failed":
+				m.display.File = testTerminal{output: shortScreen{}}
+				if _, err := m.display.Write([]byte(m.View())); err != io.ErrShortWrite {
+					t.Fatal(err)
+				}
+			case "stale":
+				peerChange(t, m, "edit", m.current().Messages[0].ID, "changed")
+				deliver(t, m, connectionMsg{true})
+			}
+			typeConsole(t, m, code)
+			if m.current().Suggestions[0].Status != "pending" || strings.Contains(m.View(), "Type "+code) {
+				t.Fatalf("invalid confirmation remained usable:\n%s", m.View())
 			}
 		})
 	}

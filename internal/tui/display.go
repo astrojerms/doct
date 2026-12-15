@@ -31,7 +31,8 @@ func (f *proposalFrame) prefix(inspection uint64) int {
 
 func (m *model) markProposal(banner string, end int) string {
 	confirm := 0
-	if m.panel.pending.Op != "" && m.confirmationFits() {
+	if m.panel.pending.Op != "" && m.confirmationFits() &&
+		(m.console == nil || m.consolePrompt()) {
 		confirm = 1
 	}
 	return fmt.Sprintf(frameFormat, m.inspection, m.width, m.height, m.panel.top, end, confirm) + banner

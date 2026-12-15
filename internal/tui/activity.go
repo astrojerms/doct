@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"crypto/rand"
 	"fmt"
+	"math/big"
 	"slices"
 	"strconv"
 
@@ -138,6 +140,7 @@ func (m *model) drawProposal(add func(string)) {
 	p, t := m.panel, m.current()
 	s := &t.Suggestions[p.index]
 	a := s.Anchor
+	p.code, p.typed = "", 0
 	p.id = s.ID
 	if p.pending.Op == "" {
 		p.title = fmt.Sprintf("Proposal %d/%d", p.index+1, len(t.Suggestions))
@@ -161,11 +164,33 @@ func (m *model) drawProposal(add func(string)) {
 	}
 }
 
+func (m *model) decisionDisplayed() bool {
+	return m.keyFrame != nil && m.keyFrame.inspection == m.inspection &&
+		m.keyFrame.confirm && m.display.fits(m.width, m.height) && !m.display.failed.Load()
+}
+
+// Bubble Tea dispatches native keys individually even for one console read.
+// Require the unpredictable answer printed for this decision. A wrong or
+// premature key consumes the attempt; only Esc can leave the expired prompt.
+func (m *model) consoleDecision(k tea.KeyMsg) tea.Cmd {
+	p := m.panel
+	if !m.consolePrompt() || !m.decisionDisplayed() ||
+		k.Alt || k.Paste || k.Type != tea.KeyRunes || len(k.Runes) != 1 || k.Runes[0] != rune(p.code[p.typed]) {
+		p.code = ""
+		return nil
+	}
+	p.typed++
+	if p.typed < len(p.code) {
+		return nil
+	}
+	p.code = ""
+	return m.submit(p.pending)
+}
+
 func (m *model) activityKey(key string) tea.Cmd {
 	p := m.panel
 	if p.pending.Op != "" {
-		if key == "y" && m.keyFrame != nil && m.keyFrame.inspection == m.inspection &&
-			m.keyFrame.confirm && m.display.fits(m.width, m.height) && !m.display.failed.Load() {
+		if m.console == nil && key == "y" && m.decisionDisplayed() {
 			return m.submit(p.pending)
 		}
 		p.top = scroll(key, p.top, m.lastPanelPage())
@@ -245,7 +270,17 @@ func (m *model) decideProposal(key string) {
 		m.notice = "Cannot accept stale proposal"
 	case m.keyFrame.prefix(m.inspection) < len(p.lines) || !m.display.fits(m.width, m.height) || m.display.failed.Load():
 		m.notice = "Read the entire diff first"
+	case m.console != nil && !m.confirmationFits():
+		m.notice = "Enlarge terminal"
 	default:
+		if m.console != nil {
+			n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+			if err != nil {
+				m.notice = "Cannot generate confirmation code"
+				return
+			}
+			p.code = fmt.Sprintf("%06d", n)
+		}
 		a.ID = s.ID
 		p.pending, p.title, p.top = a, title, 0
 	}
@@ -283,6 +318,12 @@ func (m *model) refreshActivity(switched bool) {
 	m.drawPanel()
 }
 
+// The footer can temporarily replace the decision warning with other status.
+func (m *model) consolePrompt() bool {
+	return m.panel.code != "" && !m.panel.stale && !m.console.stopped &&
+		!m.syncing && m.notice == "" && m.task == ""
+}
+
 func (m *model) confirmationFits() bool {
 	return m.height > 4 && m.width >= 25 // Title, source warning and y/Esc hint.
 }
@@ -310,6 +351,15 @@ func (m *model) activityFooter() (string, string) {
 		if p.pending.Op == "accept" {
 			warning = "Accept · write source"
 		}
+		if m.console != nil {
+			if p.code == "" {
+				return "Confirmation expired", "Esc cancel · reopen"
+			}
+			if !m.consolePrompt() {
+				return warning, "Esc cancel"
+			}
+			return warning, "Type " + p.code + " · Esc cancel"
+		}
 		return warning, "y confirm · Esc cancel"
 	}
 	// Advertise actions on the frame completing the diff. They only become
@@ -321,6 +371,9 @@ func (m *model) activityFooter() (string, string) {
 	s := &m.current().Suggestions[p.index]
 	if s.Status != "pending" || !m.allowed("reject") || p.guard == "" {
 		return status, "Enter thread"
+	}
+	if m.console != nil && !m.confirmationFits() {
+		return "Enlarge terminal", "Esc cancel"
 	}
 	if m.allowed("accept") && review.MatchesTarget(m.view.Revision, m.current().Location, m.current().Anchor.Quote, s.Anchor.Revision, s.Anchor.Start, s.Anchor.Quote) {
 		return status, "a Accept · r Reject · Enter thread"

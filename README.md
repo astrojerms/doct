@@ -466,10 +466,13 @@ select it with `n`/`p`, then use `c` or `a` and enter evidence.
 
 Check the proposal ID, target and **entire** `-`/`+` diff. Quoted text
 shows escapes such as `\n`, `\r` and Unicode escapes. Page through with
-Space. When permitted, press `a` to accept or `r` to reject, then `y`
-to confirm, or Esc to cancel. If you need a local editor, open the actual
-file with `doct tui PATH` and inspect the proposal there. If the action
-is stale, reopen the discussion and check what changed before deciding.
+Space. When permitted, press `a` to accept or `r` to reject. Check the
+action, then press `y` to confirm or Esc to cancel. **On Windows**, type
+the six digits shown instead of `y` (no Enter). If you mistype the code
+or resize the terminal, press Esc and reopen the proposal to try again.
+If you need a local editor, open the actual file with `doct tui PATH` and
+inspect the proposal there. If the action is stale, reopen the discussion
+and check what changed before deciding.
 
 Read the target and scroll to the end of the warning (`G` on a small
 screen). Press `y` for deletion, mark removal or undo; only uppercase `Y`

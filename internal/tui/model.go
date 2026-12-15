@@ -228,6 +228,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.inputKey(msg)
 	case tea.KeyMsg:
 		m.keyFrame = m.display.Load()
+		// Native console events can predate the frame loaded at dispatch.
+		// Treat the entire answer as input, never as a series of commands.
+		if p := m.panel; m.console != nil && p != nil && p.activity == "Proposal" && p.pending.Op != "" &&
+			m.task == "" && !m.console.stopped && msg.Type != tea.KeyCtrlC && msg.Type != tea.KeyEsc {
+			return m, m.consoleDecision(msg)
+		}
 		return m, m.keys(msg)
 	case connectionMsg:
 		m.streaming = msg.online

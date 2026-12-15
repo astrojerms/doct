@@ -897,7 +897,8 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   }
   if (initial && workspace) workspace.opened(view);
   if (initial && location.hash) {
-    reader.select(active(), {viaLink: true});
+    // Only an explicit workspace choice carries a visit through resolution.
+    reader.select(active(), {viaLink: true, acknowledge: updates.acknowledge});
     if (workspace?.target.kind === 'passage') showPassage(workspace.target);
     else if (workspace?.target.kind === 'document') article.focus({preventScroll: true});
     else focusThread('card');
@@ -961,21 +962,19 @@ const workspace = document.documentElement.hasAttribute('data-workspace') ? crea
     notify('Workspace changed. Reload to open a new session.');
   },
   leave(unavailable) {
-    // Keep only user input, never a quote, original body, target or action.
-    let unsent;
-    if (unavailable && view) {
-      unsent = collaboration.unsent();
-      if (draft && message.value && (draft.op !== 'edit' || !untouchedEdit())) unsent.push(message.value);
-    }
+    // Comments and replies already have scoped recovery unless the review
+    // is unavailable. Edits and collaboration inputs have no such checkpoint.
+    const unsent = collaboration.unsent();
+    if (draft && message.value && (draft.op === 'edit' ? !untouchedEdit() : unavailable)) unsent.push(message.value);
     disconnect();
     clearReview();
     $('#account').hidden = !shared;
     setConnection('Connecting');
     return unsent;
   },
-  open(target) {
+  open(target, acknowledge) {
     controller = new AbortController();
-    updates = {signal: controller.signal, documentID: target.document, prefix: `/d/${target.document}`};
+    updates = {signal: controller.signal, documentID: target.document, prefix: `/d/${target.document}`, acknowledge};
     refresh();
   }
 }) : null;

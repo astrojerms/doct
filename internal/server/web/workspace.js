@@ -91,7 +91,9 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
   const previous = $('#workspace-prev');
   const next = $('#workspace-next');
   const tabs = $('#workspace-panels');
-  let running = false, actor, instance, current, controller, poll, last, personal, unsent;
+  // Keep only detached user input, never a target, guard or action.
+  const unsent = new Set();
+  let running = false, actor, instance, current, controller, poll, last, personal;
   let mode = 'list', offset = 0, search = {}, warning = '';
   history.scrollRestoration = 'manual';
 
@@ -125,17 +127,21 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     if (!signal.aborted) accept(data);
   }
 
-  function discard() {
-    unsent = null;
+  function hideUnsent() {
     recovery.hidden = true;
     recovery.replaceChildren();
+  }
+
+  function discard() {
+    unsent.clear();
+    hideUnsent();
   }
 
   // Do not put detached work in the DOM until the navigator has confirmed
   // the same login. No control here can restore a target or submit a write.
   function showUnsent() {
-    if (unsent?.length) {
-      recovery.append(label('p', 'Copy your unsent text before leaving the workspace list. Check for saved changes before posting again.'));
+    if (unsent.size && !recovery.childElementCount) {
+      recovery.append(label('p', 'Copy your unsent text before leaving this session. Check for saved changes before posting again.'));
       for (const text of unsent) {
         const field = document.createElement('textarea');
         field.readOnly = true;
@@ -145,7 +151,6 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
         recovery.append(field);
       }
       button(recovery, 'Discard unsent text', discard);
-      unsent = null;
     }
     recovery.hidden = !recovery.childElementCount;
   }
@@ -397,7 +402,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
       if (shared && error.status === 401) return expired();
       recovery.hidden = true;
       clearRows();
-      note.textContent = 'Workspace unavailable. Retrying…';
+      note.textContent = error.status === 503 ? 'Workspace busy. Retrying…' : 'Workspace unavailable. Retrying…';
       connection('Retrying');
     }
     if (!signal.aborted) poll = setTimeout(() => load(false, true), 2000);
@@ -415,11 +420,11 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
 
   // A route owns one set of requests, drafts, dialogs and stream subscriptions.
   // Tear it down synchronously before requesting the next authorized view.
-  function route(message = '') {
+  function route({message = '', acknowledge = false} = {}) {
     if (!running) return;
     cancel();
-    discard();
-    unsent = leave(!!message);
+    hideUnsent();
+    for (const text of leave(!!message)) unsent.add(text);
     clearRows();
     heading.hidden = true;
     heading.replaceChildren();
@@ -432,7 +437,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     if (shared && actor && !message) account(actor);
     if (current) {
       home.focus();
-      open(current);
+      open(current, acknowledge);
     } else {
       if (location.hash) {
         warning = invalid;
@@ -449,12 +454,12 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
       return;
     }
     if (location.hash !== hash) history.pushState(null, '', hash || location.pathname);
-    route();
+    route({acknowledge: true});
   }
 
   function fail(message = unavailable) {
     history.replaceState(null, '', location.pathname);
-    route(message);
+    route({message});
   }
 
   home.onclick = () => go('');
@@ -536,6 +541,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
       heading.hidden = false;
       heading.replaceChildren(label('bdi', display(view.path)), label('code', view.document_id));
       actions(heading, target);
+      if (unsent.size) notify('Return to Workspace to copy your unsent text.');
       remember('recent', fragment(target));
     },
     select(target) {

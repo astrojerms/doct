@@ -288,13 +288,17 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
   function discuss(restore = false) {
     reveal();
     let target;
-    if (!$('#composer').hidden) target = $('#message');
+    const composer = $('#composer');
+    if (!composer.hidden) target = $('#message');
     else if (restore && lastFocus) {
       const previous = document.getElementById(lastFocus);
       if (previous?.matches('[tabindex], button:enabled') && previous.getClientRects().length) target = previous;
     }
     target ||= cards.querySelector('.card[aria-current]:not([hidden])') || rail;
     target.focus({preventScroll: true});
+    // Show the whole form when it fits, but prioritize the typing surface
+    // over a long quote or warning on a short screen.
+    if (!composer.hidden) composer.scrollIntoView({block: 'nearest'});
     target.scrollIntoView({block: target === rail ? 'start' : 'nearest'});
   }
   $('#read').onclick = read;
@@ -437,7 +441,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     rail.style.removeProperty('--tail');
     disclosure(toggle, true, 'Hide threads');
   }
-  return {prepare, layout, reveal, align: id => align(ranges, id), clear, marginFocus, modal,
+  return {prepare, layout, reveal, discuss, align: id => align(ranges, id), clear, marginFocus, modal,
     get showResolved() { return $('#show-resolved').checked; },
     get confirmChanges() { return $('#confirm-changes').checked; }
   };

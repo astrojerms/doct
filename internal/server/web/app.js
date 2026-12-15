@@ -246,7 +246,7 @@ function compose(action, replace = false, restored) {
   } else {
     draft = action;
     submitted = false;
-    if (restored) message.value = restored.body;
+    if (restored) message.value = restored.record.body;
     else if (draft.op !== 'edit') {
       draft.instance = view.instance;
       draft.expected_document_id = view.document_id;
@@ -258,11 +258,10 @@ function compose(action, replace = false, restored) {
     } else selectTarget(draft.id);
     clearSelection();
     updateComposer();
-    if (!restored) drafts.begin(draft);
+    // Remove saved rows and settle recovery warnings before scrolling.
+    drafts.begin(draft, restored);
   }
-  room.reveal();
-  composer.scrollIntoView({block: 'nearest'});
-  message.focus({preventScroll: true});
+  room.discuss();
 }
 
 // Never rebase an edit onto an intervening edit, undo or withdrawal.
@@ -319,6 +318,7 @@ $('#confirm').onclick = () => {
   draft.expected_document_id = view.document_id;
   drafts.begin(draft);
   updateComposer();
+  room.discuss();
 };
 $('#cancel').onclick = () => {
   const target = draft.id && (draft.op === 'edit' ? messageFor(draft.id) : cardFor(draft.id));
@@ -363,7 +363,7 @@ const reader = createReader({
 const drafts = createDrafts({
   shared, restoreSelection, refresh, canComment,
   getView: () => view, getDraft: () => draft, synced: () => synced,
-  restore: (action, body, range) => compose(action, false, {body, range}),
+  restore: (action, restored) => compose(action, false, restored),
   authorChanged() { if (draft) closeComposer(); }
 });
 author.oninput = () => {
@@ -705,6 +705,17 @@ function visibleMarginTop(target) {
       top < Math.min(innerHeight, $('#threads').getBoundingClientRect().bottom)) return top;
 }
 
+function keepMarginTop(target, top) {
+  if (top === undefined) return;
+  const shift = target.getBoundingClientRect().top - top;
+  if (shift) (compact.matches ? window : $('#threads')).scrollBy(0, shift);
+}
+
+function focusLost() {
+  const current = document.activeElement;
+  return current === document.body || current.disabled || current.closest('[hidden]');
+}
+
 function render({markdown, html, ...snapshot}) {
   const initial = !view;
   const renamed = snapshot.path !== view?.path;
@@ -792,10 +803,7 @@ function render({markdown, html, ...snapshot}) {
     const target = replacement();
     if (target?.getClientRects().length) {
       target.focus({preventScroll: true});
-      if (focusTop !== undefined) {
-        const shift = target.getBoundingClientRect().top - focusTop;
-        if (shift) (compact.matches ? window : $('#threads')).scrollBy(0, shift);
-      }
+      keepMarginTop(target, focusTop);
     }
   }
   if (initial && location.hash) {
@@ -804,9 +812,7 @@ function render({markdown, html, ...snapshot}) {
   }
   // Restore only lost focus. A heading or source match cannot be identified
   // on a new revision, and a different review may even reuse the card IDs.
-  const current = document.activeElement;
-  if ((dismissed || (!initial && focused !== document.body)) &&
-      (current === document.body || current.disabled || current.closest('[hidden]'))) {
+  if ((dismissed || (!initial && focused !== document.body)) && focusLost()) {
     $(dismissed ? '#commands' : articleFocus ? '#outline' : '#search').focus();
   }
 }
@@ -902,7 +908,10 @@ async function readUpdates(current) {
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && !current.pending) {
-      if (follow.review === view.document_id && cardFor(follow.thread)) {
+      // Both the write and this refresh can finish after a new navigation.
+      // A closed editor relinquishes focus to Search until its card is ready.
+      if (follow.review === view.document_id && follow.hash === location.hash &&
+          (!follow.posting || document.activeElement === $('#search')) && cardFor(follow.thread)) {
         selectTarget(follow.thread, follow.message);
         focusThread('card');
       }
@@ -946,17 +955,24 @@ async function save(action) {
     const result = await response.json();
     if (signal?.aborted) return;
     if (posting) {
+      // A reader may already be working farther down the margin. Restoring
+      // the other drafts above the cards must not bury that control.
+      const focused = document.activeElement;
+      const top = focused.closest('#cards') ? visibleMarginTop(focused) : undefined;
       closeComposer();
       drafts.finish();
+      keepMarginTop(focused, top);
     }
     if (originalSelection && originalSelection === selected) clearSelection();
-    if (action.instance === view.instance && (!documentID || documentID === view.document_id) && hash === location.hash) {
+    if (action.instance === view.instance && (!documentID || documentID === view.document_id) &&
+        hash === location.hash && (!posting || focusLost())) {
       if (action.op === 'delete-thread') {
         showTrash(true);
       } else if (action.op !== 'delete') {
         const target = active();
         const preserve = target.thread?.id === result.thread.id && target.id;
-        follow = {review: result.document_id, thread: result.thread.id, message: action.op === 'edit' ? action.id : preserve};
+        follow = {review: result.document_id, thread: result.thread.id, hash, posting,
+          message: action.op === 'edit' ? action.id : preserve};
       }
     }
   } catch (error) {
@@ -981,6 +997,7 @@ async function save(action) {
         message.readOnly = $('#cancel').disabled = author.disabled = false;
         $('#clear-name').disabled = clearDisabled;
         updateComposer();
+        if (focusLost()) (draft ? message : $('#search')).focus();
       }
       refresh();
     }

@@ -100,9 +100,11 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     change(active.copy ??= {}, JSON.stringify(record));
   }
 
-  function begin({op, revision, id, start, quote}) {
+  function begin({op, revision, id, start, quote}, restored) {
     if (shared) return;
-    if (op === 'comment' || op === 'reply') {
+    if (restored) {
+      active = {copy: restored.copy, record: restored.record, restored: true};
+    } else if (op === 'comment' || op === 'reply') {
       active ??= {};
       active.restored = false;
       active.record = {scope: scope(getView()), op, revision, uncertain: active.record?.uncertain || false};
@@ -169,9 +171,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     if (!getDraft() && synced() && canComment() && name === author.value && read(key) === raw) {
       const item = inspect(raw);
       if (item && !item.stale) {
-        active = {copy: checkpoint(key, raw), record: item.record, restored: true};
-        restore(item.action, item.record.body, item.range);
-        if (!getDraft()) active = null;
+        return restore(item.action, {copy: checkpoint(key, raw), record: item.record, range: item.range});
       }
     }
     update();

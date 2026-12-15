@@ -368,7 +368,8 @@ const drafts = createDrafts({
   authorChanged() { if (draft) closeComposer(); }
 });
 const collaboration = createCollaboration({
-  shared, room, button, getView: () => view, canEdit, canComment, ready: () => synced && !saving, save, refresh, notify,
+  shared, room, button, getView: () => view, canEdit, canComment, save, refresh, notify,
+  ready: instance => synced && !saving && !!instance && instance === view.instance,
   navigate(id, message, suggestion) {
     selectTarget(id, message, {viaLink: true, acknowledge: true});
     focusThread('card', suggestion);
@@ -779,7 +780,7 @@ function render({markdown, html, ...snapshot}, reviewer) {
   }
   const dismissed = switched && $('dialog[open]');
   if (switched) {
-    collaboration.clear();
+    collaboration.clear({keepDraft: !shared});
     reader.clear();
     room.clear();
     follow = null;

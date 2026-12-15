@@ -58,13 +58,13 @@ function target(container, {start, quote, revision}, stale) {
   if (stale) container.append(element('p', stale, 'stale'));
 }
 
-// Keep the actual text selectable. Also spell out invisible controls, trailing
-// spaces and line endings so a deletion or newline change cannot masquerade as
-// a visually identical replacement. Never parse proposals as document markup.
+// Keep the actual text selectable. Spell out controls and Unicode separators
+// other than ordinary spaces, even inside a line where they can look identical.
+const invisible = /(?! )[\p{Cc}\p{Cf}\p{Z}]/gu;
 function diffText(container, label, text, style) {
   container.append(element('p', label, 'diff-label'), element('pre', text, style));
-  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|^\s|\s$/u.test(text)) {
-    const literal = JSON.stringify(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+  if (text.search(invisible) >= 0 || /^\s|\s$/u.test(text)) {
+    const literal = JSON.stringify(text).replace(invisible,
       ch => `\\u{${ch.codePointAt(0).toString(16)}}`);
     container.append(element('code', `Escaped: ${literal}`, 'escaped'));
   }
@@ -227,6 +227,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     modal.close();
     intent = null;
     form.reset();
+    reviewer.readOnly = contribution.readOnly = deletion.disabled = false;
     context.replaceChildren();
     error.textContent = '';
   }
@@ -238,8 +239,8 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
   deletion.onchange = () => { contribution.disabled = deletion.checked; };
 
   function open(thread, op, record) {
-    if (!ready()) return notify('Wait for the review to be live and finish saving first.');
     const {instance, revision, document_id} = getView();
+    if (!ready(instance)) return notify('Wait for the review to be live and finish saving first.');
     const decision = op === 'accept' || op === 'reject';
     const fields = {suggest: 'Replacement', request: 'Question', complete: 'Evidence', approve: 'Evidence'};
     if (fields[op] && !identity().trim()) {
@@ -289,7 +290,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
   form.onsubmit = async event => {
     event.preventDefault();
     if (!intent || submit.disabled) return;
-    if (!ready()) {
+    if (!ready(intent.action.instance)) {
       error.textContent = 'Wait for the review to reconnect before saving.';
       return;
     }
@@ -417,10 +418,16 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
         invalidate('The source or discussion changed. Copy any draft, cancel and review the latest version before trying again.');
       }
     },
-    clear() {
+    clear({keepDraft = false} = {}) {
       lists.clear();
-      close();
-      reviewer.readOnly = contribution.readOnly = deletion.disabled = false;
+      if (!keepDraft || !dialog.open || (!reviewer.value && !contribution.value)) return close();
+      // Detach even an in-flight action. A late response must not close this
+      // draft or revive it if the same review and thread IDs reappear.
+      intent = null;
+      cancel.disabled = contribution.disabled = false;
+      if (document.activeElement === deletion) contribution.focus();
+      reviewer.readOnly = contribution.readOnly = deletion.disabled = true;
+      invalidate('The review session changed. Copy your draft before cancelling and reviewing the new session.');
     }
   };
 }

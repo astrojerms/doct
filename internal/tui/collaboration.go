@@ -109,7 +109,7 @@ func (m *model) collaborate(op string) tea.Cmd {
 			return nil
 		}
 		a.ID = msg.ID
-		m.find.message = msg.ID
+		m.find.message = messageFocus{id: msg.ID}
 		m.panel = nil
 	}
 	m.draft = &draft{Action: a, editTarget: editTarget{thread: t.ID}}

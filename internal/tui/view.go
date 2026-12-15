@@ -97,7 +97,7 @@ func (m *model) wrapDiscussion() {
 	t := m.current()
 	m.discussion = nil
 	add := func(s string) { m.discussion = wrap(m.discussion, s, m.threadWidth) }
-	focusMatch := m.draft == nil && m.find.message != "" && m.threadTop == m.find.messageTop
+	focusMatch := m.draft == nil && m.find.message.id != "" && m.threadTop == m.find.messageTop
 	if t == nil && len(m.view.Threads) > 0 {
 		add("No matches · [ ] choose · C clear")
 	} else if t == nil {
@@ -133,7 +133,7 @@ func (m *model) wrapDiscussion() {
 			if d := m.draft; d != nil && d.Op == "edit" && msg.ID == d.ID {
 				m.threadTop = len(m.discussion)
 			}
-			if msg.ID == m.find.message {
+			if msg.ID == m.find.message.id {
 				m.find.messageTop = len(m.discussion)
 			}
 			if r := msg.Request; r != nil {

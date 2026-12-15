@@ -68,6 +68,91 @@ func TestReviewRequestIsNotAReplyOrDecision(t *testing.T) {
 	}
 }
 
+func twoRequests(t *testing.T) *model {
+	t.Helper()
+	m := localModel(t, "Passage")
+	deliver(t, m, runes("v$H"))
+	for _, question := range []string{"Who tested?", "Which checks?"} {
+		enterField(t, m, "QAda")
+		enterField(t, m, question)
+	}
+	return m
+}
+
+func TestActivityRequestSurvivesUnrelatedRefresh(t *testing.T) {
+	for _, keys := range []string{"In", "Sn"} {
+		t.Run(keys, func(t *testing.T) {
+			m := twoRequests(t)
+			first, second := m.current().Messages[0].ID, m.current().Messages[1].ID
+			enterField(t, m, "rNot an approval")
+			enterField(t, m, keys)
+			if _, err := session.LocalApply(m.target, session.Action{Op: "comment", Quote: "Passage", Author: "Jo", Body: "Unrelated"}); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, m, connectionMsg{true})
+			enterField(t, m, "maChecks passed")
+			messages := m.current().Messages
+			answer := messages[len(messages)-1]
+			if answer.Response == nil || answer.Response.RequestID != second || answer.Response.Outcome != "approve" {
+				t.Fatalf("selected second request %s, first %s, recorded %+v", second, first, answer.Response)
+			}
+		})
+	}
+}
+
+func TestActivityReplyCannotBecomeARequest(t *testing.T) {
+	m := twoRequests(t)
+	before, err := os.ReadFile(m.target + ".doct.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.LocalApply(m.target, session.Action{Op: "reply", ID: m.current().ID, Author: "Jo", Body: "Not evidence"}); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, connectionMsg{true})
+	reply := m.current().Messages[2].ID
+	enterField(t, m, "Inn")
+	// The same reply moves up a slot in a new snapshot.
+	v := m.view
+	v.Threads = []session.Thread{*m.current()}
+	v.Threads[0].Messages = v.Threads[0].Messages[1:]
+	m.install(v)
+	deliver(t, m, runes("m"))
+	if screen := m.View(); !strings.Contains(screen, reply) || !strings.Contains(screen, "Not evidence") {
+		t.Fatalf("lost the reply when its position changed: %s", screen)
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	peerChange(t, m, "delete", reply, "")
+	deliver(t, m, connectionMsg{true})
+	deliver(t, m, runes("ma"))
+	if v := m.View(); m.draft != nil || !strings.Contains(v, reply) || !strings.Contains(v, "[deleted]") {
+		t.Fatalf("withdrawn reply no longer selected: %s", v)
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	// Checking out an earlier sidecar can remove even the withdrawal marker.
+	if err := os.WriteFile(m.target+".doct.json", before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, connectionMsg{true})
+	deliver(t, m, runes("m"))
+	if m.panel != nil || !strings.Contains(m.View(), "choose again") {
+		t.Fatalf("missing reply retargeted: %s", m.View())
+	}
+}
+
+func TestSummaryCannotSubstituteResponseForSelectedQuestion(t *testing.T) {
+	m := twoRequests(t)
+	deliver(t, m, runes("Sn"))
+	peer := newModel(t.Context(), m.target, "Ada")
+	deliver(t, peer, connectionMsg{true})
+	enterField(t, peer, "mncAll passed")
+	deliver(t, m, connectionMsg{true})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if !strings.Contains(m.View(), "Action stale") {
+		t.Fatalf("selected question changed underneath Enter: %s", m.View())
+	}
+}
+
 func TestProposalRequiresContiguousDiffAndDistinctConfirmation(t *testing.T) {
 	m := discussion(t, "question")
 	const hostile = "<script>\r\n\x1b]52;c;bad\a\u202e"

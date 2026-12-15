@@ -323,17 +323,6 @@ func (m *model) command(key string) tea.Cmd {
 			break
 		}
 		m.manage(key)
-		if key == "m" && m.panel != nil {
-			m.visitCurrent()
-			if m.find.message != "" {
-				for i := range m.current().Messages {
-					if m.current().Messages[i].ID == m.find.message {
-						m.pick(i)
-						break
-					}
-				}
-			}
-		}
 	case "esc":
 		m.mark, m.threads = nil, false
 	case "tab":

@@ -34,6 +34,15 @@ type discussionPanel struct {
 	top         int
 }
 
+func messageIndex(t *session.Thread, id string) int {
+	for i := range t.Messages {
+		if t.Messages[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
 func (m *model) manage(key string) {
 	if key == "A" {
 		if m.view.Actor != nil {
@@ -62,12 +71,20 @@ func (m *model) manage(key string) {
 		return
 	}
 	if key == "m" {
-		if len(t.Messages) == 0 {
+		index := 0
+		if id := m.find.message.id; id != "" {
+			index = messageIndex(t, id)
+			if index < 0 {
+				m.notice = "Message disappeared · [ ] choose again"
+				return
+			}
+		} else if len(t.Messages) == 0 {
 			m.notice = "No messages in this thread"
 			return
 		}
+		m.visitCurrent()
 		m.panel = &discussionPanel{}
-		m.pick(0)
+		m.pick(index)
 		return
 	}
 	c, _ := m.view.Control(t.ID)
@@ -276,15 +293,13 @@ func (m *model) refreshManagement(switched bool) {
 				}
 			}
 		} else if t := m.current(); t != nil {
-			for i := range t.Messages {
-				if t.Messages[i].ID == p.id {
-					p.index = i
-					if t.Messages[i].Deleted {
-						p.link = ""
-					}
-					m.drawPanel()
-					return
+			if i := messageIndex(t, p.id); i >= 0 {
+				p.index = i
+				if t.Messages[i].Deleted {
+					p.link = ""
 				}
+				m.drawPanel()
+				return
 			}
 		}
 	}

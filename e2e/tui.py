@@ -660,7 +660,18 @@ def collaboration():
             _, request, reply = thread["messages"]
             assert request["request"]["to"] == "Jo" and "response" not in reply
             see("", "Approved")
-            see("S", "Summary 1/1", "outstanding", request["id"])
+            see("QJo\r", "Question:")
+            see("Which checks?\r", "Saved request")
+            second = cli("thread", DOC, tid)["thread"]["messages"][-1]
+            see("Inn", "Notifications 3/3", second["id"], "Which checks?")
+            see("\r", "Threads focus 2/2")
+            cli("comment", DOC, "--quote", "First topic.", "--body", "Another discussion")
+            see("", "Threads focus 2/3")
+            see("m", "Messages 4/4", second["id"], "a Approve")
+            see("aChecks passed\r", "Saved approve")
+            approval = cli("thread", DOC, tid)["thread"]["messages"][-1]
+            assert approval["response"] == {"request_id": second["id"], "outcome": "approve"}
+            see("S", "Summary 1/2", "outstanding", request["id"])
             see("\x1b", "Cancelled")
             see("mn", "Request to Jo", "c Complete", request["id"])
             see("c", "Complete:")
@@ -672,6 +683,7 @@ def collaboration():
             assert evidence["body"] == "Unit tests passed" and saved["status"] == "open"
             proposal, = saved["suggestions"]
             see("S", "complete", request["id"], evidence["id"])
+            see("n", "approve", second["id"], approval["id"])
             see("n", "pending", proposal["id"])
             see("\r", "Proposal 1/1", "local editor", '- "Other"', '+ "Better"', "r Reject")
             before = REVIEW.read_bytes()

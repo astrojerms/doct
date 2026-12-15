@@ -192,7 +192,7 @@ func (m *model) activityKey(key string) tea.Cmd {
 			return nil
 		}
 		item := p.items[p.index]
-		m.find = findState{message: item.message, anyStatus: true}
+		m.find = findState{message: messageFocus{id: item.message}, anyStatus: true}
 		m.findThreads()
 		m.active, m.threads = m.threadIndex(item.thread), true
 		m.find.location = m.current().Location.State
@@ -266,7 +266,7 @@ func (m *model) refreshActivity(switched bool) {
 		item := p.items[p.index]
 		p.index = slices.IndexFunc(items, func(other activityItem) bool {
 			if p.activity == "Summary" {
-				return other.thread == item.thread && other.request == item.request && other.proposal == item.proposal
+				return other.thread == item.thread && other.message == item.message && other.proposal == item.proposal
 			}
 			return other.thread == item.thread && other.message == item.message && other.reason == item.reason
 		})

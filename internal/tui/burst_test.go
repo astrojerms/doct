@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/astrojerms/doct/internal/session"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestDeniedCompositionStopsBurst(t *testing.T) {
@@ -35,9 +36,10 @@ func TestMissingComposerTargetStopsBurst(t *testing.T) {
 	enterField(t, m, "=Jo")
 	// No message to edit: neither E nor the edit text is a review command.
 	deliver(t, m, runes("mE- item"))
-	if m.current().Assignee != "Jo" {
-		t.Fatal("missing message let edit text unassign the thread")
+	if m.draft != nil || m.current().Assignee != "Jo" {
+		t.Fatal("missing message allowed editing or unassignment")
 	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc}) // Close the highlight's details.
 	// A selection blocks a request. Its recipient must not create a highlight.
 	deliver(t, m, runes("v$QHenry"))
 	if len(m.view.Threads) != 1 || m.mark == nil {

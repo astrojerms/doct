@@ -228,6 +228,13 @@ func TestDraftRequiresFreshSelectionAfterEdit(t *testing.T) {
 	}
 }
 
+func showsPostedMessage(view, author, body string) bool {
+	// Ignore the banner, which can name the same reviewer as the message.
+	_, pane, _ := strings.Cut(view, "\n")
+	_, after, found := strings.Cut(pane, author)
+	return found && strings.Contains(after, body)
+}
+
 func TestInspectUnconfirmedComment(t *testing.T) {
 	for _, tc := range []struct{ saved, edited bool }{
 		{false, false}, {true, false}, {false, true}, {true, true},
@@ -272,7 +279,7 @@ func TestInspectUnconfirmedComment(t *testing.T) {
 				t.Fatal(v)
 			}
 			deliver(t, m, runes("]G"))
-			if v := m.View(); strings.Contains(v, "Ada: Question") != tc.saved || (m.current().ID != first) != tc.saved {
+			if v := m.View(); showsPostedMessage(v, "Ada", "Question") != tc.saved || (m.current().ID != first) != tc.saved {
 				t.Fatalf("cannot inspect the result:\n%s", v)
 			}
 			deliver(t, m, esc) // Return to the document and choose a target.
@@ -390,7 +397,7 @@ func TestLostPostAndReplacementServer(t *testing.T) {
 		t.Fatal(v)
 	}
 	deliver(t, m, runes("G"))
-	if v := m.View(); !strings.Contains(v, "Ada: Hold on") || posts.Load() != 1 {
+	if v := m.View(); !showsPostedMessage(v, "Ada", "Hold on") || posts.Load() != 1 {
 		t.Fatalf("could not inspect the saved reply:\n%s", v)
 	}
 	deliver(t, m, runes("r!"))

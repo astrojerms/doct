@@ -16,20 +16,19 @@ func TestDraftDiscussionScrolling(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		width, height int
-	}{{"stacked", 40, 10}, {"single", 22, 7}, {"split", 80, 7}} {
+	}{{"collapsed", 40, 10}, {"tiny", 22, 7}, {"split", 80, 7}} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := localModel(t, "First and last")
 			deliver(t, m, tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
 			deliver(t, m, runes("vH"))
 			other := m.current().ID
-			deliver(t, m, runes("$vH"))
+			// Leave enough earlier content to scroll even in full-height Review.
+			enterField(t, m, "$vcEarlier\n\nContext")
 			target := m.current().ID
 			deliver(t, m, runes("rKeep"))
-			if tc.name == "single" {
-				deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
-				if !strings.Contains(m.View(), "Document focus") {
-					t.Fatal(m.View())
-				}
+			tab := tea.KeyMsg{Type: tea.KeyTab}
+			if tc.name == "tiny" {
+				deliver(t, m, tab)
 			}
 			reply := func(id, body string) {
 				t.Helper()
@@ -39,7 +38,13 @@ func TestDraftDiscussionScrolling(t *testing.T) {
 				deliver(t, m, connectionMsg{true})
 			}
 			reply(target, "arrived")
-			if v := m.View(); strings.Count(v, "Kai: arrived") != 1 || !strings.Contains(v, "Reply: Keep") {
+			if tc.name == "tiny" {
+				if v := m.View(); !strings.Contains(v, "Document focus") || strings.Contains(v, "arrived") {
+					t.Fatalf("incoming reply took over the document:\n%s", v)
+				}
+				deliver(t, m, tab)
+			}
+			if v := m.View(); strings.Count(v, "arrived") != 1 || !strings.Contains(v, "Reply: Keep") {
 				t.Fatal(v)
 			}
 			deliver(t, m, tea.KeyMsg{Type: tea.KeyHome})
@@ -57,13 +62,13 @@ func TestDraftDiscussionScrolling(t *testing.T) {
 				t.Fatal(m.View())
 			}
 			deliver(t, m, tea.KeyMsg{Type: tea.KeyEnd})
-			if !strings.Contains(m.View(), "Kai: arrived") {
+			if !showsPostedMessage(m.View(), "Kai", "arrived") {
 				t.Fatal(m.View())
 			}
 			deliver(t, m, runes("G")) // Printable navigation keys remain draft text.
 			deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 			th := m.current()
-			if th.ID != target || len(th.Messages) != 2 || th.Messages[0].Body != "arrived" || th.Messages[1].Body != "KeepG" {
+			if th.ID != target || len(th.Messages) != 3 || th.Messages[1].Body != "arrived" || th.Messages[2].Body != "KeepG" {
 				t.Fatalf("draft lost or retargeted: %+v", th)
 			}
 		})
@@ -146,8 +151,8 @@ func TestLocalSnapshotReconcilesTransientRead(t *testing.T) {
 
 func TestEditorLineOnBlankOrUnmappedRow(t *testing.T) {
 	t.Setenv("EDITOR", "vi")
-	m := localModel(t, "Intro\r\n\r\n&copy;\r\n\r\nEnd")
-	deliver(t, m, runes("j"))
+	m := localModel(t, "Intro\r\n\r\n&copy;")
+	deliver(t, m, runes("G")) // The entity, not the gap between paragraphs.
 	if cmd := m.keys(runes("e")); cmd != nil || !strings.Contains(m.View(), "raw Markdown") {
 		t.Fatalf("unmapped row should suggest raw mode, not open line one:\n%s", m.View())
 	}

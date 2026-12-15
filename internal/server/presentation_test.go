@@ -49,7 +49,10 @@ func presentationSite(t *testing.T, validate func() error) *site {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.presentation = &presentation{store, session.Presentation{ReviewID: rand.Text(), Title: "<Design>", Author: "Ada"}}
+	s.presentation, err = newPresentation(store, session.Presentation{ReviewID: rand.Text(), Title: "<Design>", Author: "Ada"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return s
 }
 
@@ -150,7 +153,11 @@ func TestPresentationHTTPDiscussionAndEvents(t *testing.T) {
 		r.Header.Set("Doct-View", "source")
 		var raw session.View
 		w := request(t, s, r, 200)
+		if strings.Contains(w.Body.String(), `"submission_key"`) {
+			t.Fatal("source snapshot added a browser field to the strict client schema")
+		}
 		v.HTML = ""
+		v.Presentation.SubmissionKey = ""
 		if json.Unmarshal(w.Body.Bytes(), &raw) != nil || !reflect.DeepEqual(v, raw) || sidecar(t, s) != before {
 			t.Fatal("source-only read changed the snapshot or sidecar")
 		}

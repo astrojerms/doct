@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/ecdh"
 	"errors"
 	"fmt"
 	"net"
@@ -19,8 +20,9 @@ import (
 )
 
 type presentation struct {
-	store *review.Store
-	meta  session.Presentation
+	store      *review.Store
+	meta       session.Presentation
+	privateKey *ecdh.PrivateKey
 }
 
 // https://fetch.spec.whatwg.org/#port-blocking lists the HTTP ports that
@@ -65,6 +67,12 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 	if err := checkBrowserPort(port); err != nil {
 		return err
 	}
+	s := newHandler("", net.JoinHostPort(host, strconv.Itoa(port)))
+	meta := session.Presentation{ReviewID: lease.ReviewID, Title: lease.Title, Author: lease.Author}
+	s.presentation, err = newPresentation(lease.Store, meta)
+	if err != nil {
+		return err
+	}
 	revision, err := lease.Activate(ctx)
 	if err != nil {
 		return err
@@ -72,9 +80,6 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s := newHandler("", net.JoinHostPort(host, strconv.Itoa(port)))
-	meta := session.Presentation{ReviewID: lease.ReviewID, Title: lease.Title, Author: lease.Author}
-	s.presentation = &presentation{lease.Store, meta}
 	// Advertise the explicit port even for :80. Browsers still use the
 	// canonical origin without the default port for same-origin requests.
 	if err := ready("http://"+s.host, revision); err != nil {
@@ -104,8 +109,7 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 	return err
 }
 
-func (b binding) submit(w http.ResponseWriter, r *http.Request) {
-	var req review.Submission
+func (p *presentation) readSubmission(w http.ResponseWriter, r *http.Request, req *review.Submission) bool {
 	checkFields := func(field string, value any) error {
 		// Start zero is a valid selection, but must be explicitly supplied.
 		if field == "comments" && !value.(map[string]bool)["start"] {
@@ -113,7 +117,25 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
-	if !readJSON(w, r, &req, checkFields) {
+	if types := r.Header.Values("Content-Type"); len(types) != 1 || types[0] != "application/octet-stream" {
+		return readJSON(w, r, req, checkFields)
+	}
+	wire, ok := readBody(w, r, maxRequest+envelopeOverhead)
+	if !ok {
+		return false
+	}
+	data, err := p.openSubmission(wire)
+	if err != nil {
+		// We cannot check an earlier delivery without the exact operation.
+		fail(w, http.StatusConflict, "cannot open submission for this session")
+		return false
+	}
+	return decodeJSON(w, data, req, checkFields)
+}
+
+func (b binding) submit(w http.ResponseWriter, r *http.Request) {
+	var req review.Submission
+	if !b.site.presentation.readSubmission(w, r, &req) {
 		return
 	}
 	if req.Instance == "" || req.ReviewID == "" || req.DocumentID == "" || req.Revision == "" {

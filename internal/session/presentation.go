@@ -15,11 +15,12 @@ import (
 // Presentation identifies the live conversation. Author is the presenter,
 // not an authenticated identity or the reviewer composing a submission.
 type Presentation struct {
-	ReviewID string `json:"review_id"`
-	Title    string `json:"title"`
-	Author   string `json:"author"`
-	Finished bool   `json:"finished"`
-	Cursor   int    `json:"cursor"`
+	ReviewID      string `json:"review_id"`
+	Title         string `json:"title"`
+	Author        string `json:"author"`
+	Finished      bool   `json:"finished"`
+	Cursor        int    `json:"cursor"`
+	SubmissionKey string `json:"submission_key,omitempty"` // Rendered browser snapshots only.
 }
 
 func validDisplay(s string, limit int) bool {

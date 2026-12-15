@@ -277,6 +277,10 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 		}
 		v.Instance, v.Actor = b.user.instance, b.user.actor
 		if b.store != nil && r.Header.Get("Doct-View") == "source" {
+			// Preserve the strict source schema used by CLI and terminal clients.
+			if v.Presentation != nil {
+				v.Presentation.SubmissionKey = ""
+			}
 			b.respond(w, v)
 			return
 		}
@@ -371,13 +375,26 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any, check func(string
 		fail(w, http.StatusUnsupportedMediaType, "expected application/json")
 		return false
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
+	data, ok := readBody(w, r, maxRequest)
+	return ok && decodeJSON(w, data, dst, check)
+}
+
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		fail(w, http.StatusRequestEntityTooLarge, "request exceeds 1 MiB")
-		return false
+		return nil, false
 	}
-	if err != nil || strictjson.Decode(data, dst, check) != nil {
+	if err != nil {
+		fail(w, http.StatusBadRequest, "invalid JSON request")
+		return nil, false
+	}
+	return data, true
+}
+
+func decodeJSON(w http.ResponseWriter, data []byte, dst any, check func(string, any) error) bool {
+	if strictjson.Decode(data, dst, check) != nil {
 		fail(w, http.StatusBadRequest, "invalid JSON request")
 		return false
 	}

@@ -267,13 +267,25 @@ func (s remoteSession) checkLocation(t *Thread) error {
 	return nil
 }
 
-// ErrSnapshotInterrupted marks a temporary failure reading a bound document,
+// ErrSnapshotInterrupted marks a temporary failure reading a workspace view,
 // not a lost binding, invalid response or uncertain mutation.
 var ErrSnapshotInterrupted = errors.New("workspace refresh interrupted")
 
 func interrupted(err error) bool {
+	// HTTP handshake and header timeouts implement net.Error without
+	// necessarily wrapping a socket operation or a context deadline.
+	var network net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &network) && network.Timeout() {
+		return true
+	}
+	var dns *net.DNSError
+	var addr *net.AddrError
+	if errors.As(err, &dns) && dns.IsNotFound || errors.As(err, &addr) {
+		return false
+	}
+	// TLS alerts can also be OpErrors, but don't identify a socket network.
 	var op *net.OpError
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &op)
+	return errors.As(err, &op) && op.Net != ""
 }
 
 // Distinguish an interrupted HTTP body from an incomplete JSON value in
@@ -306,7 +318,9 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 		}
 		method, body = http.MethodPost, bytes.NewReader(data)
 	}
-	snapshot := s.workspace && method == http.MethodGet && path == "/api/document"
+	// Catalog queries are read-only even when posted with a filter. A
+	// threads response, including a timeout after commit, is never a read.
+	snapshot := s.workspace && (path == "/api/workspace" || method == http.MethodGet && path == "/api/document")
 	resp, err := s.send(ctx, method, path, "application/json", body)
 	if err != nil {
 		if snapshot && (errors.Is(err, io.EOF) || interrupted(err)) {

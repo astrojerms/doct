@@ -1,14 +1,53 @@
 package session
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+func TestWorkspaceTLSHandshakeTimeout(t *testing.T) {
+	// The loopback TCP handshake completes, but no peer answers ClientHello.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	previous := sharedTransport
+	sharedTransport = &http.Transport{TLSHandshakeTimeout: 25 * time.Millisecond}
+	defer func() { sharedTransport = previous }()
+
+	origin := "https://" + listener.Addr().String()
+	t.Setenv("DOCT_ORIGIN", origin)
+	t.Setenv("DOCT_TOKEN", rand.Text()+rand.Text())
+	client, err := ConnectWorkspace(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := client.Bind("A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if v, err := doc.Read(ctx); !errors.Is(err, ErrSnapshotInterrupted) || ctx.Err() != nil || v.DocumentID != "" {
+		t.Errorf("handshake timeout ended a snapshot binding: %+v, %v", v, err)
+	}
+	err = doc.Watch(ctx, func(string) error {
+		t.Fatal("event without a completed handshake")
+		return nil
+	}, cancel)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("watch failed instead of reporting an interruption: %v", err)
+	}
+}
 
 func TestWorkspaceCredentialsNeverBecomeRoutingOrDiscussionData(t *testing.T) {
 	token := rand.Text() + rand.Text()

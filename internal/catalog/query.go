@@ -153,6 +153,11 @@ func Run(ctx context.Context, q Query, docs []project.Document, actor string, re
 			return Result{}, err
 		}
 		v, err := read(ctx, doc.DocumentID)
+		// A racing publication isn't evidence of lost access. Do not
+		// advertise a reduced tree, tool scope or page of matches.
+		if errors.Is(err, review.ErrBusy) {
+			return Result{}, review.ErrBusy
+		}
 		if err != nil || v.DocumentID != doc.DocumentID || !validRevision(v.Revision) {
 			continue
 		}

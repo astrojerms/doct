@@ -7,15 +7,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/session"
+	"github.com/astrojerms/doct/internal/workspace"
 )
 
 func twoReviews(t *testing.T) (string, session.Result, session.Result) {
@@ -137,6 +141,42 @@ type betweenCalls func()
 func (change betweenCalls) Read([]byte) (int, error) {
 	change()
 	return 0, io.EOF
+}
+
+func TestWorkspaceDiscoveryRecoversAfterBusyRead(t *testing.T) {
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	var reads atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch reads.Add(1) {
+		case 2, 3:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"error":"private diagnostic"}`)
+		default:
+			fmt.Fprint(w, `{"instance":"live","documents":[{"path":"a.md","document_id":"A","revision":"r"}],"matches":[]}`)
+		}
+	}))
+	defer origin.Close()
+	client, err := workspace.Open(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	s := server{workspace: client}
+	var out bytes.Buffer
+	if err := s.serve(t.Context(), workspaceInput(initialize, ready, list, invoke(3, "tree", `{}`), invoke(4, "tree", `{}`)), &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "private diagnostic") {
+		t.Fatal("untrusted busy diagnostic disclosed")
+	}
+	r := decodeReplies(t, &out)
+	if r[1].Error == nil || !strings.Contains(r[1].Error.Message, "interrupted") || !bytes.Contains(r[2].content(t, true), []byte("interrupted")) {
+		t.Fatalf("temporary contention mistaken for lost access: %+v, %s", r[1].Error, r[2].Result)
+	}
+	if !bytes.Contains(r[3].content(t, false), []byte(`"document_id":"A"`)) {
+		t.Fatal("authorized review missing after contention ended")
+	}
 }
 
 func TestWorkspaceDiscoveryLosesReplacedBinding(t *testing.T) {

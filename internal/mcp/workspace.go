@@ -16,6 +16,8 @@ import (
 	"github.com/astrojerms/doct/internal/workspace"
 )
 
+const workspaceReadInterrupted = "workspace read interrupted; inspect the review again"
+
 // RunWorkspace fixes the maximum scope before the first query. The client
 // applies the launch restriction at the source, including for remote queries.
 func RunWorkspace(ctx context.Context, target, identity, role, allow string, in io.Reader, out io.Writer) error {
@@ -40,6 +42,9 @@ func RunWorkspace(ctx context.Context, target, identity, role, allow string, in 
 	// Establish a verified identity and pin the live instance before serving
 	// even a direct, modern tools/call. Do not cache this first catalog.
 	tree, err := s.tree(ctx)
+	if errors.Is(err, session.ErrSnapshotInterrupted) {
+		return errors.New(workspaceReadInterrupted)
+	}
 	if err != nil || len(tree.Documents) == 0 {
 		return errors.New("workspace mcp requires a readable allowed review and a matching agent for HTTPS")
 	}
@@ -158,6 +163,8 @@ func workspaceResult(result any, err error) (object, *rpcError) {
 	}
 	message := "workspace operation unavailable; check access and inspect the current review"
 	switch {
+	case errors.Is(err, session.ErrSnapshotInterrupted):
+		message = workspaceReadInterrupted
 	case errors.Is(err, session.ErrStale):
 		message = "stale revision, target or guard; inspect the document again"
 	case errors.Is(err, agentops.ErrSearchLimit):

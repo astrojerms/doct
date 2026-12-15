@@ -59,7 +59,11 @@ func (d *Document) ReadThreads(ctx context.Context, filter session.ThreadFilter)
 		return session.View{}, err
 	}
 	if !d.Remote() {
-		return session.BoundThreadsAs(d.store, filter, d.access(ctx))
+		v, err := session.BoundThreadsAs(d.store, filter, d.access(ctx))
+		if errors.Is(err, review.ErrBusy) {
+			return session.View{}, session.ErrSnapshotInterrupted
+		}
+		return v, err
 	}
 	v, err := d.remote.Read(ctx)
 	var actor session.Actor
@@ -147,7 +151,12 @@ func (d *Document) Watch(ctx context.Context, changed func(session.View, error))
 		return err
 	}
 	if !d.Remote() {
-		return session.WatchBoundViews(ctx, d.store, d.access(ctx), changed)
+		return session.WatchBoundViews(ctx, d.store, d.access(ctx), func(v session.View, err error) {
+			if errors.Is(err, session.ErrSnapshotInterrupted) {
+				err = ErrDisconnected
+			}
+			changed(v, err)
+		})
 	}
 	err := d.remote.Watch(ctx, func(instance string) error {
 		c.mu.Lock()

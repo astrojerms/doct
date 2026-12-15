@@ -217,6 +217,21 @@ func TestInboxCombinesOnlyCurrentOpenWork(t *testing.T) {
 	}
 }
 
+func TestBusyReviewDoesNotShrinkQueryScope(t *testing.T) {
+	docs := []project.Document{{DocumentID: "A", Path: "a.md"}, {DocumentID: "B", Path: "b.md"}}
+	for _, q := range []catalog.Query{{Op: "list"}, {Op: "search", Query: "same"}, {Op: "inbox", As: "jo"}} {
+		r, err := catalog.Run(t.Context(), q, docs, "", func(_ context.Context, id string) (session.View, error) {
+			if id == "B" {
+				return session.View{}, review.ErrBusy
+			}
+			return snapshot(id, "same"), nil
+		})
+		if !errors.Is(err, review.ErrBusy) || len(r.Documents) != 0 || len(r.Matches) != 0 {
+			t.Fatalf("%s returned a partial scope: %+v, %v", q.Op, r, err)
+		}
+	}
+}
+
 func TestInvalidQueriesNeverReadAndCancellationDiscardsResults(t *testing.T) {
 	docs := []project.Document{{DocumentID: "A", Path: "a.md"}}
 	for _, q := range []catalog.Query{

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/astrojerms/doct/internal/catalog"
@@ -34,11 +35,14 @@ func (c *Client) Query(ctx context.Context, q catalog.Query) (catalog.Result, er
 		return session.BoundCatalogViewAs(doc.store, q.Op, doc.access(ctx))
 	}
 	result, err := catalog.Run(ctx, q, docs, c.launch.Name, read)
-	if err != nil {
+	if err != nil && !errors.Is(err, review.ErrBusy) {
 		return catalog.Result{}, err
 	}
 	if err := c.project.Check(); err != nil {
 		return catalog.Result{}, err
+	}
+	if err != nil {
+		return catalog.Result{}, session.ErrSnapshotInterrupted
 	}
 	if c.launch.Role != "" {
 		result.Actor = &session.Actor{Name: c.launch.Name, Role: c.launch.Role, SourceWrite: c.launch.SourceWrite}

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/buildinfo"
+	"github.com/astrojerms/doct/internal/session"
 )
 
 type object map[string]any
@@ -162,6 +164,9 @@ func (s *server) dispatch(ctx context.Context, method string, params fields, mod
 	if method == "initialize" || method == "server/discover" || method == "tools/list" {
 		if s.workspace != nil {
 			tree, err := s.tree(ctx)
+			if errors.Is(err, session.ErrSnapshotInterrupted) {
+				return nil, &rpcError{Code: -32603, Message: workspaceReadInterrupted}
+			}
 			if err != nil {
 				return nil, invalidParams("workspace unavailable; cannot discover tools")
 			}

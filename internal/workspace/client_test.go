@@ -204,6 +204,102 @@ func TestUnavailableReviewDoesNotRetargetOtherBindings(t *testing.T) {
 	}
 }
 
+func TestWorkspaceBusyReadsDoNotReplayWrites(t *testing.T) {
+	var writes atomic.Int32
+	c := live(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/d/A/api/document":
+			fmt.Fprint(w, snapshot)
+			return
+		case "/d/A/api/threads":
+			writes.Add(1)
+		case "/api/workspace":
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, `{"error":"private diagnostic"}`)
+	})
+	ctx := t.Context()
+	for _, q := range []catalog.Query{{Op: "list"}, {Op: "search", Query: "same"}} {
+		if _, err := c.Query(ctx, q); !errors.Is(err, session.ErrSnapshotInterrupted) {
+			t.Errorf("%s busy query misreported: %v", q.Op, err)
+		}
+	}
+	doc := bind(t, c, "A")
+	v, err := doc.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = doc.Apply(ctx, v, session.Action{Op: "reply", ID: "t", Body: "answer", Author: "jo"})
+	if err == nil || errors.Is(err, session.ErrSnapshotInterrupted) || writes.Load() != 1 {
+		t.Fatalf("busy write treated as a retryable read: %v, attempts %d", err, writes.Load())
+	}
+}
+
+func TestWorkspaceWatchRevalidatesAfterBusySnapshot(t *testing.T) {
+	var reads atomic.Int32
+	c := live(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/d/A/api/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"document_id\":\"A\",\"instance\":\"live\"}\n\n")
+		case "/d/A/api/document":
+			if reads.Add(1) == 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			fmt.Fprint(w, snapshot)
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	doc := bind(t, c, "A")
+	if _, err := doc.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var observed []string
+	err := doc.Watch(ctx, func(v session.View, err error) {
+		if errors.Is(err, workspace.ErrDisconnected) && v.DocumentID == "" {
+			observed = append(observed, "gap")
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		observed = append(observed, v.DocumentID)
+		cancel()
+	})
+	if !errors.Is(err, context.Canceled) || !slices.Equal(observed, []string{"gap", "A"}) || reads.Load() != 3 {
+		t.Fatalf("watch failed to recover its binding: %v, %v, reads %d", err, observed, reads.Load())
+	}
+}
+
+func TestWorkspaceWatchDistinguishesInterruptedAndInvalidEvents(t *testing.T) {
+	for _, complete := range []bool{false, true} {
+		c := live(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, `data: {"document_id":`)
+			if complete {
+				fmt.Fprint(w, "\n\n")
+			}
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		err := bind(t, c, "A").Watch(ctx, func(v session.View, err error) {
+			if complete || !errors.Is(err, workspace.ErrDisconnected) || v.DocumentID != "" {
+				t.Errorf("unexpected event (complete=%t): %+v, %v", complete, v, err)
+			}
+			cancel()
+		})
+		cancel()
+		if complete && !errors.Is(err, session.ErrAccess) || !complete && !errors.Is(err, context.Canceled) {
+			t.Errorf("wrong watch termination (complete=%t): %v", complete, err)
+		}
+	}
+}
+
 func TestWorkspaceInvalidationChecksBothIdentities(t *testing.T) {
 	for _, stale := range []string{`{"document_id":"B","instance":"live"}`, `{"document_id":"A","instance":"other"}`} {
 		var reads atomic.Int32

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -82,11 +81,16 @@ func watch(ctx context.Context, target string, changed, disconnected func(), loc
 func (s remoteSession) watch(ctx context.Context, changed func(string) error, disconnected func()) error {
 	var retrying bool
 	notify := func(instance string) error {
+		if err := changed(instance); err != nil {
+			return err
+		}
 		retrying = false
-		return changed(instance)
+		return nil
 	}
 	for {
-		if err := s.watchStream(ctx, notify); err != nil {
+		// A failed event-triggered read also opens a gap. Reconnect for
+		// another initial invalidation, not just the next change.
+		if err := s.watchStream(ctx, notify); err != nil && !errors.Is(err, ErrSnapshotInterrupted) {
 			return err
 		}
 		if !retrying && disconnected != nil && ctx.Err() == nil {
@@ -110,17 +114,10 @@ func (s remoteSession) watchStream(ctx context.Context, changed func(string) err
 	defer timer.Stop()
 	resp, err := s.send(stream, http.MethodGet, "/api/events", "text/event-stream", nil)
 	if err != nil {
-		var dns *net.DNSError
-		var addr *net.AddrError
-		var op *net.OpError
-		switch {
-		case errors.As(err, &dns) && dns.IsNotFound, errors.As(err, &addr):
-			return err
-		case stream.Err() != nil, errors.As(err, &op), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		if interrupted(err) || errors.Is(err, io.EOF) || stream.Err() != nil && errors.Is(err, context.Canceled) {
 			return nil
-		default:
-			return err
 		}
+		return err
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
@@ -136,7 +133,7 @@ func (s remoteSession) watchStream(ctx context.Context, changed func(string) err
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	var data, custom bool
-	var instance string
+	var payload string
 	for scanner.Scan() {
 		if stream.Err() != nil {
 			return nil
@@ -147,6 +144,15 @@ func (s remoteSession) watchStream(ctx context.Context, changed func(string) err
 		}
 		line := scanner.Text()
 		if line == "" {
+			// Scan can return a partial final line on a dropped connection.
+			// Validate only complete events, before triggering any read.
+			var instance string
+			if data && s.workspace {
+				instance, err = s.eventInstance(payload)
+				if err != nil {
+					return err
+				}
+			}
 			if data && !custom {
 				if s.workspace {
 					timer.Reset(45 * time.Second)
@@ -155,7 +161,7 @@ func (s remoteSession) watchStream(ctx context.Context, changed func(string) err
 					return err
 				}
 			}
-			data, custom, instance = false, false, ""
+			data, custom, payload = false, false, ""
 			continue
 		}
 		field, value, _ := strings.Cut(line, ":")
@@ -167,10 +173,7 @@ func (s remoteSession) watchStream(ctx context.Context, changed func(string) err
 				if data {
 					return ErrAccess
 				}
-				instance, err = s.eventInstance(value)
-				if err != nil {
-					return err
-				}
+				payload = value
 			}
 			data = true
 		case "event":
@@ -178,8 +181,8 @@ func (s remoteSession) watchStream(ctx context.Context, changed func(string) err
 			custom = value != "" && value != "message"
 		}
 	}
-	if errors.Is(scanner.Err(), bufio.ErrTooLong) {
-		return scanner.Err()
+	if err := scanner.Err(); err != nil && stream.Err() == nil && !interrupted(err) {
+		return errors.New("invalid session event stream")
 	}
 	return nil
 }

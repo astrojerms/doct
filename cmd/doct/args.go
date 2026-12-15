@@ -23,7 +23,25 @@ func newCommand(op string) command {
 	return command{Request: agentops.Request{Op: op}}
 }
 
+func validArgs(args []string) error {
+	for _, arg := range args {
+		if !utf8.ValidString(arg) {
+			return errors.New("arguments must be valid UTF-8")
+		}
+	}
+	return nil
+}
+
 func (c *command) parse(args []string) error {
+	if c.DocumentID != "" {
+		// Workspace dispatch already consumed the root or origin and ID.
+		switch c.Op {
+		case "init", "purge", "author", "mcp", "tui":
+			return errWorkspaceUsage
+		case "read", "link", "follow":
+			return c.parseDestination(args)
+		}
+	}
 	var idKind string
 	switch c.Op {
 	case "init", "highlight", "comment", "threads", "search", "tui", "outline", "changes", "watch", "inbox", "summary", "notifications", "mcp", "trash", "author":
@@ -40,14 +58,17 @@ func (c *command) parse(args []string) error {
 	case "section":
 		idKind = "section"
 	default:
+		if c.DocumentID != "" {
+			return errWorkspaceUsage
+		}
 		return errUsage
 	}
-	for _, arg := range args {
-		if !utf8.ValidString(arg) {
-			return errors.New("arguments must be valid UTF-8")
+	if c.DocumentID == "" {
+		if err := validArgs(args); err != nil {
+			return err
 		}
 	}
-	if c.Op != "author" {
+	if c.DocumentID == "" && c.Op != "author" {
 		if len(args) == 0 || args[0] == "" || strings.HasPrefix(args[0], "-") {
 			return fmt.Errorf("doct %s requires a path", c.Op)
 		}
@@ -55,6 +76,9 @@ func (c *command) parse(args []string) error {
 	}
 	if idKind != "" {
 		if len(args) == 0 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") {
+			if c.DocumentID != "" {
+				return fmt.Errorf("workspace %s requires a %s ID", c.Op, idKind)
+			}
 			return fmt.Errorf("doct %s requires a %s ID after the path", c.Op, idKind)
 		}
 		c.ID, args = args[0], args[1:]
@@ -109,11 +133,62 @@ func (c *command) parse(args []string) error {
 		values["--author"] = &c.Author
 	}
 
+	if err := c.options(args, values); err != nil {
+		return err
+	}
+	for _, required := range []string{"--quote", "--with", "--to", "--as", "--undo"} {
+		if values[required] != nil {
+			return fmt.Errorf("%s is required", required)
+		}
+	}
+	if requireGuard && c.Guard == "" {
+		return errors.New("--guard is required")
+	}
+	if (answer || remoteAccept) && c.Revision == "" {
+		return errors.New("--revision is required")
+	}
+	if c.clearAuthor && c.Author != "" {
+		return errors.New("choose only one of --set and --clear")
+	}
+	if c.Op == "watch" && !c.asJSON {
+		return errors.New("doct watch requires --json")
+	}
+	if start != "" {
+		offset, err := decimal("--start", start)
+		if err != nil {
+			return err
+		}
+		c.Start = &offset
+	}
+	if message && strings.TrimSpace(c.Body) == "" {
+		return errors.New("--body requires nonblank text")
+	}
+	if authored {
+		if c.DocumentID != "" {
+			return c.resolveWorkspaceAuthor()
+		}
+		return c.resolveAuthor()
+	}
+	return nil
+}
+
+func decimal(flag, value string) (int, error) {
+	n, err := strconv.ParseUint(value, 10, strconv.IntSize-1)
+	if err != nil {
+		if flag == "--offset" {
+			return 0, errors.New("--offset must be a nonnegative decimal row offset")
+		}
+		return 0, fmt.Errorf("%s must be a nonnegative decimal byte offset", flag)
+	}
+	return int(n), nil
+}
+
+func (c *command) options(args []string, values map[string]*string) error {
 	for len(args) != 0 {
 		name, value, inline := strings.Cut(args[0], "=")
 		args = args[1:]
 		switch {
-		case name == "--json" && !inline && !c.asJSON && c.Op != "tui" && c.Op != "mcp":
+		case name == "--json" && !inline && !c.asJSON && c.Op != "tui" && c.Op != "mcp" && c.Op != "migrate":
 			c.asJSON = true
 		case name == "--clear" && !inline && !c.clearAuthor && c.Op == "author":
 			c.clearAuthor = true
@@ -143,37 +218,6 @@ func (c *command) parse(args []string) error {
 		default:
 			return fmt.Errorf("unexpected argument for doct %s; see doct --help", c.Op)
 		}
-	}
-	for _, required := range []string{"--quote", "--with", "--to", "--as", "--undo"} {
-		if values[required] != nil {
-			return fmt.Errorf("%s is required", required)
-		}
-	}
-	if requireGuard && c.Guard == "" {
-		return errors.New("--guard is required")
-	}
-	if (answer || remoteAccept) && c.Revision == "" {
-		return errors.New("--revision is required")
-	}
-	if c.clearAuthor && c.Author != "" {
-		return errors.New("choose only one of --set and --clear")
-	}
-	if c.Op == "watch" && !c.asJSON {
-		return errors.New("doct watch requires --json")
-	}
-	if start != "" {
-		n, err := strconv.ParseUint(start, 10, strconv.IntSize-1)
-		if err != nil {
-			return errors.New("--start must be a nonnegative decimal byte offset")
-		}
-		offset := int(n)
-		c.Start = &offset
-	}
-	if message && strings.TrimSpace(c.Body) == "" {
-		return errors.New("--body requires nonblank text")
-	}
-	if authored {
-		return c.resolveAuthor()
 	}
 	return nil
 }

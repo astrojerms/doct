@@ -16,6 +16,7 @@ import (
 	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
+	"github.com/astrojerms/doct/internal/workspace"
 )
 
 type authorResult struct {
@@ -30,13 +31,35 @@ func (c command) author() (authorResult, error) {
 	return authorResult{name}, err
 }
 
-func (c command) run(out io.Writer) error {
-	ctx := context.Background()
+func (c command) execute(ctx context.Context, out io.Writer) error {
+	var doc *workspace.Document
+	if c.DocumentID != "" {
+		client, err := workspace.Open(c.path)
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		doc, err = client.Bind(c.DocumentID)
+		if err != nil {
+			return err
+		}
+	}
+	if c.Op == "watch" {
+		enc := json.NewEncoder(out)
+		send := func(d insight.Delta) error { return enc.Encode(d) }
+		if doc != nil {
+			return insight.WatchBound(ctx, doc, c.Since, send)
+		}
+		return insight.Watch(ctx, c.path, c.Since, send)
+	}
 	var result any
 	var err error
-	if c.Op == "author" {
+	switch {
+	case doc != nil:
+		result, err = agentops.ExecuteBound(ctx, doc, c.Request)
+	case c.Op == "author":
 		result, err = c.author()
-	} else {
+	default:
 		result, err = agentops.Execute(ctx, c.path, c.Request)
 	}
 	if err != nil {
@@ -51,6 +74,9 @@ func (c command) run(out io.Writer) error {
 		return err
 	}
 	w := bufio.NewWriter(out)
+	if doc != nil && c.Op != "link" && c.Op != "follow" && c.Op != "summary" && c.Op != "changes" {
+		fmt.Fprintf(w, "Document %q\n", c.DocumentID)
+	}
 	switch r := result.(type) {
 	case finder.Result:
 		printSearch(w, r)
@@ -65,6 +91,19 @@ func (c command) run(out io.Writer) error {
 			fmt.Fprintf(w, "Saved display author: %q\n", r.Author)
 		}
 	case agentops.LinkResult:
+		if c.Op == "follow" {
+			fmt.Fprintf(w, "Document %q for %q at %s", r.DocumentID, r.Path, printable(r.Revision))
+			switch r.Kind {
+			case "passage":
+				fmt.Fprintf(w, ", bytes [%d, %d)", *r.Start, *r.End)
+			case "thread", "message":
+				fmt.Fprintf(w, ", thread %q", r.ThreadID)
+				if r.MessageID != "" {
+					fmt.Fprintf(w, ", message %q", r.MessageID)
+				}
+			}
+			fmt.Fprintln(w)
+		}
 		fmt.Fprintln(w, printable(r.Link))
 	case agentops.TrashResult:
 		if len(r.Trash) == 0 {
@@ -78,7 +117,11 @@ func (c command) run(out io.Writer) error {
 		printPurge(w, r)
 	case agentops.ReviewResult:
 		if c.Op == "delete-thread" {
-			fmt.Fprintf(w, "Deleted thread %q and hid all its messages. See doct trash for recovery.\n", c.ID)
+			trash := "doct trash"
+			if doc != nil {
+				trash = "doc " + c.DocumentID + " trash"
+			}
+			fmt.Fprintf(w, "Deleted thread %q and hid all its messages. See %s for recovery.\n", c.ID, trash)
 		} else {
 			printReview(w, &r)
 		}

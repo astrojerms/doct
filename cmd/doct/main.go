@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/astrojerms/doct/internal/buildinfo"
 	"github.com/astrojerms/doct/internal/document"
-	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/mcp"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/tui"
@@ -159,6 +157,7 @@ above, add --guard TOKEN from the thread target in doct thread to require
 that entire discussion unchanged. URL accept requires both --guard and
 --revision.
 
+` + workspaceHelp + `
 MCP over stdio (reader by default):
   doct mcp PATH --as NAME [--role reader|commenter|editor]
   doct mcp HTTPS_URL --as NAME [--role reader|commenter|proposer]
@@ -215,8 +214,13 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	case "read":
 		return read(args[1:], stdout)
+	case "workspace":
+		return workspaceCommand(args[1:], stdout)
 	case "serve":
-		return serve(args[1:], stdout)
+		if len(args) < 2 {
+			return errServeUsage
+		}
+		return serve(args[1], args[2:], false, stdout)
 	case "pack", "unpack":
 		return portableCommand(args, stdout)
 	case "export":
@@ -233,28 +237,28 @@ func run(args []string, stdout io.Writer) error {
 		return tui.Run(cmd.path, cmd.Author, stdout)
 	case "mcp":
 		return mcp.Run(context.Background(), cmd.path, cmd.Author, cmd.role, os.Stdin, stdout)
-	case "watch":
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		// Keep delivery serial, but let main exit on a signal even if a
-		// stalled reader leaves the watch blocked in a stdout write.
-		done := make(chan error, 1)
-		go func() {
-			enc := json.NewEncoder(stdout)
-			done <- insight.Watch(ctx, cmd.path, cmd.Since, func(d insight.Delta) error {
-				return enc.Encode(d)
-			})
-		}()
-		select {
-		case <-ctx.Done():
-		case err := <-done:
-			if ctx.Err() == nil {
-				return err
-			}
-		}
-		return nil
 	}
 	return cmd.run(stdout)
+}
+
+func (c command) run(out io.Writer) error {
+	if c.Op != "watch" {
+		return c.execute(context.Background(), out)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// Keep delivery serial, but let main exit on a signal even if a
+	// stalled reader leaves the watch blocked in a stdout write.
+	done := make(chan error, 1)
+	go func() { done <- c.execute(ctx, out) }()
+	select {
+	case <-ctx.Done():
+	case err := <-done:
+		if ctx.Err() == nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func read(args []string, stdout io.Writer) error {

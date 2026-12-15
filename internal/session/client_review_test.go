@@ -188,7 +188,7 @@ func TestPresentationStatusAndNoRedirect(t *testing.T) {
 		status int
 		want   error
 	}{
-		{400, ErrInvalid}, {401, ErrAccess}, {403, ErrDenied}, {404, ErrAccess}, {409, ErrStale},
+		{400, ErrInvalid}, {401, ErrAccess}, {403, ErrDenied}, {404, ErrPresentationUnavailable}, {409, ErrStale},
 		{500, ErrSubmissionUncertain}, {503, ErrSubmissionUncertain}, {307, ErrSubmissionUncertain},
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
@@ -198,14 +198,17 @@ func TestPresentationStatusAndNoRedirect(t *testing.T) {
 				w.Header().Set("Location", "/different-review")
 				w.WriteHeader(tc.status)
 				if calls.Add(1) == 1 && tc.status == 409 {
-					fmt.Fprintf(w, `{"error":%q}`, SubmissionConflictMessage)
+					io.WriteString(w, `{"error":"conflict","code":"submission_rejected"}`)
+				} else if tc.status == 409 {
+					io.WriteString(w, `{"error":"stale revision, submission conflict or finished review"}`)
 				} else {
 					io.WriteString(w, `{"error":"/private/details"}`)
 				}
 			})
 			_, err := SubmitReview(t.Context(), url, reviewRequest())
 			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), fmt.Sprint(tc.status)) || strings.Contains(err.Error(), "private") ||
-				calls.Load() != 1 || tc.status == 409 && errors.Is(err, ErrAccess) {
+				calls.Load() != 1 || (tc.status == 409 || tc.status == 404) && errors.Is(err, ErrAccess) ||
+				errors.Is(err, ErrSubmissionRejected) != (tc.status == 409) {
 				t.Fatalf("unexpected or unsafe failure: %v (%d attempts)", err, calls.Load())
 			}
 			if tc.status == 409 {

@@ -18,13 +18,18 @@ import (
 // original request intact; only an explicit, identical retry can reconcile it.
 var ErrSubmissionUncertain = errors.New("review submission unconfirmed")
 
-// SubmissionConflictMessage distinguishes a checked conflict from a different
-// server or presentation answering a retry at the same address.
-const SubmissionConflictMessage = "stale revision, submission conflict or finished review"
+// SubmissionRejectedCode is sent only after checking for an earlier delivery
+// under lock and ruling out publication by the current attempt.
+const SubmissionRejectedCode = "submission_rejected"
+
+var (
+	ErrSubmissionRejected      = errors.New("review submission rejected")
+	ErrPresentationUnavailable = errors.New("presentation unavailable")
+)
 
 // SubmitReview makes one exchange, never fetching or replacing a precondition.
 // A failure without ErrSubmissionUncertain rules out publication by this
-// attempt only; it is not an acknowledgement of any earlier attempt.
+// attempt. Only ErrSubmissionRejected also rules out an earlier identical send.
 func SubmitReview(ctx context.Context, target string, req review.Submission) (review.Receipt, error) {
 	if err := ctx.Err(); err != nil {
 		return review.Receipt{}, err
@@ -98,28 +103,38 @@ func readSubmissionResponse(resp *http.Response, dst any, check func(string, any
 func submissionError(resp *http.Response) error {
 	// Do not forward arbitrary response text, even on loopback. A server
 	// failure can follow publication (for example a lost authorization).
+	var err error
 	switch resp.StatusCode {
 	case http.StatusBadRequest:
-		return fmt.Errorf("HTTP 400: %w: check the selection, review text and size", ErrInvalid)
+		err = fmt.Errorf("%w: check the selection, review text and size", ErrInvalid)
 	case http.StatusUnauthorized:
 		return fmt.Errorf("HTTP 401: %w", ErrAccess)
 	case http.StatusForbidden:
-		return fmt.Errorf("HTTP 403: %w", ErrDenied)
+		err = ErrDenied
 	case http.StatusNotFound:
-		return fmt.Errorf("HTTP 404: %w: presentation unavailable", ErrAccess)
+		// A missing source can reappear under the original binding.
+		return fmt.Errorf("HTTP 404: %w", ErrPresentationUnavailable)
 	case http.StatusConflict:
-		var problem struct {
-			Error string `json:"error"`
-		}
-		if readSubmissionResponse(resp, &problem, nil) && problem.Error == SubmissionConflictMessage {
-			return fmt.Errorf("HTTP 409: %w, submission conflict or finished review", ErrStale)
-		}
-		return fmt.Errorf("HTTP 409: %w: %w or session changed", ErrAccess, ErrStale)
+		err = fmt.Errorf("%w, submission conflict or finished review", ErrStale)
 	case http.StatusServiceUnavailable:
-		return fmt.Errorf("HTTP 503: server busy: %w", ErrSubmissionUncertain)
+		err = errors.New("server busy")
 	case http.StatusInternalServerError:
-		return fmt.Errorf("HTTP 500: write failed: %w", ErrSubmissionUncertain)
+		err = errors.New("write failed")
 	default:
 		return fmt.Errorf("HTTP %d: %w", resp.StatusCode, ErrSubmissionUncertain)
 	}
+	var problem struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if readSubmissionResponse(resp, &problem, nil) && problem.Code == SubmissionRejectedCode && problem.Error != "" {
+		return fmt.Errorf("HTTP %d: %w: %w", resp.StatusCode, ErrSubmissionRejected, err)
+	}
+	if resp.StatusCode == http.StatusConflict {
+		return fmt.Errorf("HTTP 409: %w: %w or session changed", ErrAccess, ErrStale)
+	}
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("HTTP %d: %w: %w", resp.StatusCode, err, ErrSubmissionUncertain)
+	}
+	return fmt.Errorf("HTTP %d: %w", resp.StatusCode, err)
 }

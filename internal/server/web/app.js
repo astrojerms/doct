@@ -975,7 +975,8 @@ async function request(path, signal, data, reviewer) {
     options.body = typeof data === 'string' ? data : JSON.stringify(data);
   }
   const response = await fetch(path, options);
-  if (response.ok) return response;
+  // Review retries need the response itself to distinguish checked rejections.
+  if (response.ok || path === '/api/review') return response;
   // Credential and binding loss invalidate the view even if the body is lost.
   const error = new Error(response.status === 401 ? 'Sign in required.' :
     response.status === 404 && workspace ? 'Document unavailable.' : (await response.json()).error);

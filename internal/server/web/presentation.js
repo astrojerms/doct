@@ -30,6 +30,14 @@ function confirmed(receipt, intent, after) {
     ids.every(id => typeof id === 'string' && id.trim() && id !== intent.document_id) && new Set(ids).size === ids.length;
 }
 
+function checkedRejection(text) {
+  const problem = JSON.parse(text);
+  // Exactly two string keys and two string values. JSON.parse alone silently
+  // accepts duplicate codes, keeping only the last one.
+  return problem?.code === 'submission_rejected' && typeof problem.error === 'string' && problem.error &&
+    text.match(/"(?:[^"\\]|\\.)*"/g)?.length === 4;
+}
+
 function warnBeforeLeaving(event) {
   event.preventDefault();
   event.returnValue = true;
@@ -303,6 +311,19 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       attempted = true;
       const response = await request('/api/review', deadline, payload);
       const media = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+      if (!response.ok) {
+        const status = response.status;
+        failure = failures[status] || '';
+        // A response before replay reconciliation says nothing about an
+        // earlier write. Only a checked rejection rules out both attempts.
+        if ((!replay && [400, 403, 404, 409].includes(status)) ||
+            (media === 'application/json' && [400, 403, 409, 500, 503].includes(status) && checkedRejection(await response.text()))) {
+          if (signal.aborted) return;
+          intent = payload = null;
+          if (status === 500) failure = 'The server could not write the review.';
+        }
+        return;
+      }
       if (response.status !== 200 || media !== 'application/json') return;
       const receipt = await response.json();
       if (signal.aborted) return;
@@ -319,17 +340,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       noteStale = finishing = false;
       intent = payload = null;
       modal.close();
-    } catch (err) {
-      if (signal.aborted) return;
-      if (!attempted) {
-        failure = 'Could not verify the review session. Check the connection before trying again.';
-        return;
-      }
-      failure = failures[err.status] || '';
-      // A denial or different server on replay says nothing about the
-      // original write. Only the checked conflict rules that intent out.
-      const conflict = err.status === 409 && err.message === 'stale revision, submission conflict or finished review';
-      if (conflict || (!replay && [400, 403, 404, 409].includes(err.status))) intent = payload = null;
+    } catch {
+      if (!attempted) failure = 'Could not verify the review session. Check the connection before trying again.';
     } finally {
       if (!signal.aborted) {
         if (!attempted && !replay) intent = payload = null;

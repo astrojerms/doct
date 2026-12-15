@@ -424,6 +424,76 @@ test('protect the current form and reviewer through live updates and a peer fini
   expect(readFileSync(`${ready.path}.doct.json`, 'utf8')).not.toContain('PRIVATE');
 });
 
+test('only a checked rejection unlocks an uncertain review for editing', async ({ page, presentation }) => {
+  const ready = await presentation.present(example);
+  await join(page, ready);
+  await inspect(page);
+  await note(page).fill('Private note');
+  const requests = [];
+  await page.route('**/api/review', route => {
+    requests.push(route.request().postDataJSON());
+    if (requests.length === 1) return route.abort();
+    if (requests.length === 2) return route.fulfill({ status: 400, json: { error: 'too large' } });
+    if (requests.length === 3) return route.fulfill({
+      status: 409, json: { error: 'stale revision, submission conflict or finished review' }
+    });
+    if (requests.length === 4) return route.fulfill({
+      status: 500, contentType: 'application/json', body: '{"error":"write failed","code":"unknown","code":"submission_rejected"}'
+    });
+    return route.fulfill({ status: 400, json: { error: 'too large', code: 'submission_rejected' } });
+  }, { times: 5 });
+  await button(preview(page), 'Send review').click();
+  const retry = button(preview(page), 'Retry submission');
+  await retry.click();
+  await expect(page.locator('#review-error')).toContainText(/invalid review.*not confirmed/i);
+  await expect(note(page)).not.toBeEditable();
+  await retry.click();
+  await expect(page.locator('#review-error')).toContainText(/conflict.*not confirmed/i);
+  await expect(note(page)).not.toBeEditable();
+  await retry.click();
+  await expect(page.locator('#review-error')).toContainText(/write.*not confirmed/i);
+  await expect(note(page)).not.toBeEditable();
+  await retry.click();
+  await expect(note(page)).toBeEditable();
+  await expect(note(page)).toHaveValue('Private note');
+  expect(requests).toEqual(Array(5).fill(requests[0]));
+  await note(page).fill('Shorter');
+  const { body } = await submit(page);
+  expect(body.submission_id).not.toBe(requests[0].submission_id);
+  expect(body.note).toBe('Shorter');
+});
+
+for (const retry of [false, true]) {
+  test(`recover a ${retry ? 'retry' : 'send'} after temporary source loss`, async ({ page, presentation }) => {
+    const ready = await presentation.present(example);
+    await join(page, ready);
+    await inspect(page);
+    await note(page).fill('Keep this');
+    const requests = [];
+    await page.route('**/api/review', route => {
+      requests.push(route.request().postDataJSON());
+      if (retry && requests.length === 1) return route.abort();
+      if (requests.length === (retry ? 2 : 1)) renameSync(ready.path, `${ready.path}.saved`);
+      return route.continue();
+    });
+    const response = page.waitForResponse('**/api/review');
+    await button(preview(page), 'Send review').click();
+    const action = button(preview(page), retry ? 'Retry submission' : 'Send review');
+    if (retry) await action.click();
+    expect((await response).status()).toBe(404);
+    await expect(page.locator('#connection')).not.toHaveText('Live');
+    await expect(action).toBeDisabled();
+    await expect(note(page)).toHaveValue('Keep this');
+    renameSync(`${ready.path}.saved`, ready.path);
+    await expect(action).toBeEnabled({ timeout: 15000 });
+    if (!retry) await note(page).fill('Edited');
+    await action.click();
+    await expect(preview(page)).toBeHidden();
+    if (retry) expect(requests).toEqual([requests[0], requests[0], requests[0]]);
+    else expect(requests[1].note).toBe('Edited');
+  });
+}
+
 test('a substituted sidecar cannot receive the batch or erase the private preview', async ({ page, presentation }, info) => {
   const { present, cli } = presentation;
   const ready = await present(example);

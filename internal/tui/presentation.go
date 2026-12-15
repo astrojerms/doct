@@ -377,7 +377,7 @@ func (m *model) sendReview(finish bool) tea.Cmd {
 		if msg.err == nil && msg.receipt.Cursor <= op.cursor {
 			msg.err = session.ErrSubmissionUncertain
 		}
-		if retry && msg.err != nil && !errors.Is(msg.err, session.ErrStale) {
+		if retry && msg.err != nil && !errors.Is(msg.err, session.ErrSubmissionRejected) && !errors.Is(msg.err, session.ErrSubmissionUncertain) {
 			msg.err = errors.Join(msg.err, session.ErrSubmissionUncertain)
 		}
 		return msg

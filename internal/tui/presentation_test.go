@@ -1,12 +1,18 @@
 package tui
 
 import (
+	"crypto/rand"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
@@ -273,6 +279,74 @@ func TestPresentationIdentityLossQuarantinesWork(t *testing.T) {
 			}
 			_, quit := m.Update(runes("y"))
 			requireQuit(t, quit)
+		})
+	}
+}
+
+func TestPresentationRecoverRejectedSend(t *testing.T) {
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	for _, tc := range []struct {
+		name            string
+		status          int
+		body            string
+		retry, editable bool
+	}{
+		{"capacity", 400, `{"error":"too large","code":"submission_rejected"}`, true, true},
+		{"permission", 403, `{"error":"read only","code":"submission_rejected"}`, true, true},
+		{"write", 500, `{"error":"not staged","code":"submission_rejected"}`, true, true},
+		{"busy after check", 503, `{"error":"busy","code":"submission_rejected"}`, true, true},
+		{"lock busy", 503, `{"error":"busy"}`, true, false},
+		{"ambiguous write", 500, `{"error":"not staged","code":"unknown","code":"submission_rejected"}`, true, false},
+		{"unchecked", 400, `{"error":"too large"}`, true, false},
+		{"denied before replay", 403, `{"error":"read only"}`, true, false},
+		{"unavailable", 404, `{"error":"unavailable"}`, false, true},
+		{"unavailable retry", 404, `{"error":"unavailable"}`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := presentationModel(t)
+			m.view.Path, m.view.Threads = "plan.md", []session.Thread{}
+			m.view.Presentation.ReviewID = rand.Text()
+			m.view.Revision = (document.Snapshot{Markdown: []byte(m.view.Markdown)}).Revision()
+			snapshot, err := json.Marshal(m.view)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/document" {
+					w.Write(snapshot)
+					return
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer s.Close()
+			m.target = s.URL
+			enterField(t, m, "VNprivate")
+			flushProposal(t, m)
+			if tc.retry {
+				m.Update(runes("s"))
+				deliver(t, m, deliveryMsg{attempt: m.batch.pending, err: session.ErrSubmissionUncertain})
+				flushProposal(t, m)
+			}
+			_, cmd := m.Update(runes("s"))
+			original := m.batch.pending.request
+			deliver(t, m, cmd())
+			if m.batch.locked != "" || m.batch.note != "private" || (m.batch.pending == nil) != tc.editable {
+				t.Fatalf("unexpected state after restored snapshot:\n%s", m.View())
+			}
+			if tc.editable {
+				enterField(t, m, "N!")
+				if m.batch.note != "private!" {
+					t.Fatal(m.View())
+				}
+			}
+			flushProposal(t, m)
+			_, cmd = m.Update(runes("s"))
+			if cmd == nil || (original.SubmissionID != m.batch.pending.request.SubmissionID) != tc.editable {
+				t.Fatalf("wrong submission identity on next send:\n%s", m.View())
+			}
 		})
 	}
 }

@@ -95,6 +95,10 @@ func TestWorkspaceTUIRecovery(t *testing.T) {
 			}
 		})
 	}
+	t.Run("workspace_kept_replies", func(t *testing.T) {
+		w := newRemoteProject(t)
+		runTUI(t, w.dir, "workspace_kept_replies")
+	})
 	t.Run("workspace_reconnect", func(t *testing.T) {
 		w := newRemoteProject(t)
 		w.startWorkspace(t, w.dir)

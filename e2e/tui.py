@@ -1378,6 +1378,63 @@ def workspace_interrupted_reply():
         see("R", "No kept drafts")
 
 
+def workspace_kept_replies():
+    source = Path("a/notes.md")
+    original = source.read_bytes()
+    local = ("workspace", ".", "doc", "alpha")
+    thread, = cli(*local, "threads")["threads"]
+    tid = thread["id"]
+
+    def restore_first(see):
+        # Pick by text, not the order of the two same-thread checkpoints.
+        raw = see("B", "Saved draft 1/2", "r restore")
+        if b"Second thought" in raw:
+            see("n", "Saved draft 2/2", "First idea")
+        see("r", "Reply: First idea")
+
+    with terminal("--author", "Sam", workspace=".") as (see, _):
+        see("", *ALPHA_SELECTED)
+        see("\r", "#alpha", "Ask @bot")
+        see("rFirst idea", "Reply: First idea")
+        see("\x17", *ALPHA_SELECTED)
+        see("\r", "#alpha", "Ask @bot", "B drafts")
+        see("rSecond thought", "Reply: Second thought")
+        cli(*local, "resolve", tid)
+        see("", "Draft stale", "resolved")
+        see("\x1b", "Draft kept")
+        see("W", "Workspace · Tree", "> a/notes.md", "#alpha · 0 open / 1 total")
+        cli(*local, "reopen", tid)
+        see("", "#alpha · 1 open / 1 total")
+        see("\r", "#alpha", "Ask @bot", "B drafts")
+        restore_first(see)
+
+        # Neither checkpoint is eligible on the changed revision. Both
+        # replies must still be readable, including the one kept earlier.
+        source.write_bytes(original + b"Later edit.\n")
+        see("", "Later edit.", "Draft stale")
+        see("\r\x1b", "Draft kept")
+        see("B", "No saved drafts")
+        # R opens on the last entry. Enter cannot post from this viewer.
+        see("R", "Kept draft 2/2", "read-only", "First idea")
+        see("\rp", "Kept draft 1/2", "Second thought")
+        see("n", "Kept draft 2/2", "First idea")
+        see("\x1b", "Cancelled")
+
+        source.write_bytes(original)
+        restore_first(see)
+        assert cli(*local, "thread", tid)["thread"]["messages"] == thread["messages"]
+        see("\r", "Saved reply")
+        see("R", "Kept draft 1/1", "Second thought")
+        see("\x1b", "Cancelled")
+        see("B", "Saved draft 1/1", "Second thought")
+        see("d", "Draft discarded")
+        see("R", "No kept drafts")
+        see("B", "No saved drafts")
+    saved, = cli(*local, "threads")["threads"]
+    assert saved["id"] == tid and saved["messages"][:-1] == thread["messages"]
+    assert (saved["messages"][-1]["author"], saved["messages"][-1]["body"]) == ("Sam", "First idea")
+
+
 def workspace_reconnect():
     origin = os.environ.pop("DOCT_ORIGIN")
     credentials = dict(DOCT_ORIGIN=origin, DOCT_TOKEN=os.environ.pop("DOCT_TOKEN"))
@@ -1573,8 +1630,17 @@ def workspace():
         see("R", "No kept drafts")
         see("W", tree, design["path"])
         see("\r", design["path"], "#" + a, "[deleted]")
-        raw = see("R", "Kept draft 1/1", "read-only", "Private correction")
-        assert b"Design check" not in raw, "recovered withdrawn prefill"
+        # The source edit also made the parked replies ineligible for B.
+        # Protected switches abandon them; only the open save lost its receipt.
+        kept = [("Private correction",)]
+        if not protected:
+            kept.append(("Design draft",))
+        if delayed:
+            kept.append(("Design answer", "Unconfirmed · check review before retry"))
+        for index in range(len(kept), 0, -1):
+            raw = see("R" if index == len(kept) else "p", f"Kept draft {index}/{len(kept)}",
+                      "read-only", *kept[index - 1])
+            assert b"Design check" not in raw, "recovered withdrawn prefill"
         see("W", tree)
         assert not any(b"Private correction" in p.read_bytes()
                        for p in Path.home().rglob("*") if p.is_file()), "edit persisted"
@@ -1617,5 +1683,5 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
  "denied_suggestion": denied_suggestion, "denied_request": denied_request,
  "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,
  "workspace_reconnect": workspace_reconnect, "workspace_interrupted_edit": workspace_interrupted_edit,
- "workspace_interrupted_reply": workspace_interrupted_reply,
+ "workspace_interrupted_reply": workspace_interrupted_reply, "workspace_kept_replies": workspace_kept_replies,
  "workspace_local": workspace, "workspace_open": workspace, "workspace_protected": workspace}[SCENARIO]()

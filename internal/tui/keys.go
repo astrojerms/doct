@@ -46,7 +46,13 @@ type inputKey struct {
 }
 
 func (m *model) keys(k tea.KeyMsg) tea.Cmd {
-	read := &inputRead{}
+	read := m.console
+	if read == nil {
+		read = &inputRead{}
+	} else if read.stopped && k.Type == tea.KeyEsc && !k.Alt && !k.Paste {
+		read.stopped = false
+		return nil // Resume without also cancelling a selection or closing a panel.
+	}
 	return m.inputKey(inputKey{k, read, read})
 }
 
@@ -55,7 +61,19 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	if k.Type == tea.KeyCtrlC {
 		return m.quit()
 	}
-	if event.read.stopped || k.Alt || m.task != "" {
+	if event.read.stopped || k.Alt {
+		return nil
+	}
+	if m.task != "" {
+		// A save can finish between a blocked shortcut and its text.
+		if m.console != nil && k.Type == tea.KeyRunes && !k.Paste {
+			for _, r := range k.Runes {
+				if m.refusedInput(r) {
+					m.console.stopped = true
+					break
+				}
+			}
+		}
 		return nil
 	}
 	if m.picker != nil {
@@ -127,6 +145,8 @@ func (m *model) refusedInput(key rune) bool {
 	switch key {
 	case 'm': // The message panel failed to open.
 		return true
+	case ':': // The console may still deliver a palette query after a blocked open.
+		return m.console != nil
 	case 'c', 'r', 'A', '=', 'Q', '+', '/', 'f', 'a':
 		return true
 	}

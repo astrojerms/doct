@@ -411,6 +411,9 @@ uses your authenticated name and role instead.
 panes stack; if only one fits, press Tab to switch between them. For scripts
 or pipes, use [`read`](#read-a-document) and the [review commands](#review-commands).
 
+On Windows, if a shortcut can't open a text field, commands pause so the
+text you type won't trigger another action. Press Esc to resume or Ctrl-C to quit.
+
 | Keys | Action |
 | --- | --- |
 | `?` / `q` | Show help / quit in normal mode; Ctrl-C quits from any mode |

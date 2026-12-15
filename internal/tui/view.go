@@ -182,6 +182,9 @@ func (m *model) banner() string {
 }
 
 func (m *model) footer() (string, string) {
+	if m.console != nil && m.console.stopped {
+		return "Esc to resume · Text entry blocked · Ctrl+C quit", Safe(m.notice)
+	}
 	if m.picker != nil {
 		if m.picker.checking {
 			if m.refreshErr != nil {

@@ -6,7 +6,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// The Windows console supplies native key events, not ANSI input.
-func withTerminalInput(file *os.File, _ *model) tea.ProgramOption {
+// Bubble Tea splits native console reads into key events without exposing
+// their boundaries. Only an explicit Esc can end a refused text entry.
+func withTerminalInput(file *os.File, m *model) tea.ProgramOption {
+	m.console = &inputRead{}
 	return tea.WithInput(file)
 }

@@ -78,7 +78,7 @@ func (c *Client) remoteQuery(ctx context.Context, q catalog.Query) (catalog.Resu
 	if err == nil {
 		err = c.validateRows(q, &result, actor)
 	}
-	if err := c.checkLive(ctx, err, result.Instance, actor); err != nil {
+	if err := c.checkLive(ctx, err, result.Instance, &actor); err != nil {
 		return catalog.Result{}, err
 	}
 	return result, nil

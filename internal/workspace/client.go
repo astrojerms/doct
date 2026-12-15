@@ -23,12 +23,13 @@ type Client struct {
 	allow   []string
 	launch  review.Access
 
-	// The first live response pins the login, not a particular document or
-	// grant. Reads, mutations, queries and event streams can run concurrently.
-	mu       sync.Mutex
-	instance string
-	actor    session.Actor
-	revoked  bool
+	// An event can pin the instance before any response establishes the
+	// login. Even an open session needs a complete response before writes.
+	mu          sync.Mutex
+	instance    string
+	actor       session.Actor
+	actorPinned bool
+	revoked     bool
 }
 
 // ValidRoot distinguishes local root arguments from session URLs and URL-like
@@ -123,7 +124,8 @@ func (c *Client) active(ctx context.Context) error {
 // checkLive serializes the pin and revocation, not the requests. Check again
 // on return so that a late success cannot undo another call's authorization
 // failure. An unavailable document does not revoke the entire workspace.
-func (c *Client) checkLive(ctx context.Context, err error, instance string, actor session.Actor) error {
+// Events carry no actor (nil); an open login has a verified zero Actor.
+func (c *Client) checkLive(ctx context.Context, err error, instance string, actor *session.Actor) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -141,15 +143,16 @@ func (c *Client) checkLive(ctx context.Context, err error, instance string, acto
 		}
 		return err
 	}
-	if instance == "" {
+	if instance == "" || c.instance != "" && c.instance != instance ||
+		actor != nil && c.actorPinned && c.actor != *actor {
 		c.revoked = true
 		return session.ErrAccess
 	}
 	if c.instance == "" {
-		c.instance, c.actor = instance, actor
-	} else if c.instance != instance || c.actor != actor {
-		c.revoked = true
-		return session.ErrAccess
+		c.instance = instance
+	}
+	if actor != nil && !c.actorPinned {
+		c.actor, c.actorPinned = *actor, true
 	}
 	return nil
 }

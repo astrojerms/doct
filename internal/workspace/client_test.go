@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/astrojerms/doct/internal/catalog"
+	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/workspace"
@@ -274,6 +275,114 @@ func TestWorkspaceWatchRevalidatesAfterBusySnapshot(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) || !slices.Equal(observed, []string{"gap", "A"}) || reads.Load() != 3 {
 		t.Fatalf("watch failed to recover its binding: %v, %v, reads %d", err, observed, reads.Load())
+	}
+}
+
+func TestWorkspaceWatchPinsFirstEventBeforeBusyRead(t *testing.T) {
+	before, err := insight.Changes(session.View{DocumentID: "A", Markdown: "before"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, since, nextEvent, nextView string
+		wantReads                        int32
+	}{
+		{"fresh replacement", "", "other", "other", 1},
+		{"resume replacement", before.Cursor, "other", "other", 1},
+		{"resume substituted snapshot", before.Cursor, "live", "other", 2},
+		{"resume same instance", before.Cursor, "live", "live", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events, reads atomic.Int32
+			c := live(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/d/A/api/events":
+					instance := "live"
+					if events.Add(1) > 1 {
+						instance = tc.nextEvent
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, "data: {\"document_id\":\"A\",\"instance\":%q}\n\n", instance)
+				case "/d/A/api/document":
+					if reads.Add(1) == 1 {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					fmt.Fprint(w, strings.Replace(snapshot, "live", tc.nextView, 1))
+				default:
+					t.Errorf("unexpected endpoint %s", r.URL)
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			stop := errors.New("received delta")
+			var got insight.Delta
+			err := insight.WatchBound(ctx, bind(t, c, "A"), tc.since, func(d insight.Delta) error {
+				got = d
+				return stop
+			})
+			if tc.nextView == "live" {
+				if !errors.Is(err, stop) || got.DocumentID != "A" || len(got.Sections) != 1 || got.Sections[0].Markdown != "same" {
+					t.Fatalf("did not catch up: %+v, %v", got, err)
+				}
+			} else if !errors.Is(err, session.ErrAccess) || got.Cursor != "" {
+				t.Fatalf("watch crossed instances: %+v, %v", got, err)
+			}
+			if reads.Load() != tc.wantReads {
+				t.Fatalf("got %d reads, want %d", reads.Load(), tc.wantReads)
+			}
+		})
+	}
+}
+
+func TestWorkspaceFirstEventGuardsConcurrentQuery(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	c := live(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/d/A/api/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"document_id\":\"A\",\"instance\":\"live\"}\n\n")
+		case "/d/A/api/document":
+			close(started)
+			select {
+			case <-release:
+				fmt.Fprint(w, snapshot)
+			case <-r.Context().Done():
+			}
+		case "/api/workspace":
+			fmt.Fprint(w, `{"instance":"other","documents":[],"matches":[]}`)
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	doc := bind(t, c, "A")
+	done := make(chan error, 1)
+	go func() {
+		done <- doc.Watch(ctx, func(v session.View, err error) {
+			t.Errorf("unexpected delivery: %+v, %v", v, err)
+			cancel()
+		})
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// An event authenticates no actor, even for an anonymous open session.
+	v := session.View{Path: "dir/notes.md", DocumentID: "A", Instance: "live", Revision: "r", Markdown: "same"}
+	post := session.Action{Op: "comment", Quote: "same", Body: "question", Author: "jo"}
+	if _, err := doc.Apply(ctx, v, post); !errors.Is(err, session.ErrStale) {
+		t.Errorf("event alone authorized a supplied view: %v", err)
+	}
+	result, err := c.Query(ctx, catalog.Query{Op: "list"})
+	close(release)
+	if !errors.Is(err, session.ErrAccess) || result.Instance != "" {
+		t.Errorf("concurrent query switched instances: %+v, %v", result, err)
+	}
+	if err := <-done; !errors.Is(err, session.ErrAccess) {
+		t.Fatalf("watch survived revocation: %v", err)
 	}
 }
 

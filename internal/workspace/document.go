@@ -70,7 +70,7 @@ func (d *Document) ReadThreads(ctx context.Context, filter session.ThreadFilter)
 	if err == nil {
 		actor, err = c.identity(v.Actor, false)
 	}
-	if err := c.checkLive(ctx, err, v.Instance, actor); err != nil {
+	if err := c.checkLive(ctx, err, v.Instance, &actor); err != nil {
 		return session.View{}, err
 	}
 	if filter.Inbox != "" && v.Actor != nil && filter.Inbox != v.Actor.Name {
@@ -128,13 +128,13 @@ func (d *Document) Apply(ctx context.Context, v session.View, a session.Action) 
 		return session.Result{}, err
 	}
 	c.mu.Lock()
-	inspected := !c.revoked && c.instance != "" && c.instance == v.Instance && c.actor == identity
+	inspected := !c.revoked && c.actorPinned && c.instance == v.Instance && c.actor == identity
 	c.mu.Unlock()
 	if !inspected {
 		return session.Result{}, session.ErrStale
 	}
 	r, err := d.remote.Apply(ctx, v, a)
-	if err := c.checkLive(ctx, err, r.Instance, identity); err != nil {
+	if err := c.checkLive(ctx, err, r.Instance, &identity); err != nil {
 		return session.Result{}, err
 	}
 	return r, nil
@@ -159,21 +159,15 @@ func (d *Document) Watch(ctx context.Context, changed func(session.View, error))
 		})
 	}
 	err := d.remote.Watch(ctx, func(instance string) error {
-		c.mu.Lock()
-		stale := c.instance != "" && c.instance != instance
-		c.mu.Unlock()
-		if stale {
-			return session.ErrAccess
+		if err := c.checkLive(ctx, nil, instance, nil); err != nil {
+			return err
 		}
 		v, err := d.Read(ctx)
 		if err != nil {
 			return err
 		}
-		if v.Instance != instance {
-			return session.ErrAccess
-		}
 		changed(v, nil)
 		return nil
 	}, func() { changed(session.View{}, ErrDisconnected) })
-	return c.checkLive(ctx, err, "", session.Actor{})
+	return c.checkLive(ctx, err, "", nil)
 }

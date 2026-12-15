@@ -2,6 +2,7 @@ import {createCollaboration} from './collaboration.js';
 import {createDrafts} from './drafts.js';
 import {createReader} from './reader.js';
 import {createRoom} from './room.js';
+import {createWorkspace} from './workspace.js';
 
 const $ = selector => document.querySelector(selector);
 const article = $('#document');
@@ -48,6 +49,7 @@ if (!shared) {
     $('#save-name').title = 'Browser storage is unavailable.';
   }
   $('#save-name').onclick = () => {
+    if (oversizedAuthor(author.value)) return;
     if (!author.value.trim()) {
       notify('Enter a display name before saving.');
       return author.focus();
@@ -81,8 +83,8 @@ const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 let source, runs;
 
-function renderDocument(markdown, html) {
-  source = encoder.encode(markdown);
+function renderDocument(markdown, html, bytes) {
+  source = bytes ?? encoder.encode(markdown);
   // Only the server's passive document renderer supplies coordinate runs.
   article.innerHTML = html || '';
   runs = [];
@@ -186,7 +188,7 @@ function mark(name, ranges) {
 }
 
 function showTools(event) {
-  if (!view || !canComment()) return;
+  if (!view || (!workspace && !canComment())) return;
   const native = getSelection();
   const range = native.rangeCount && native.getRangeAt(0);
   const inDocument = range && !native.isCollapsed && range.intersectsNode(article);
@@ -195,8 +197,9 @@ function showTools(event) {
   if (tools.hidden) return;
   $('#guidance').textContent = selected ? '' : inDocument ?
     'Cannot use this selection. Start and end in mapped text.' : 'Select a new passage, then choose Attach here.';
-  $('#comment').hidden = !selected || moving || draft;
-  $('#highlight').hidden = !selected || moving;
+  $('#comment').hidden = !selected || moving || draft || !canComment();
+  $('#highlight').hidden = !selected || moving || !canComment();
+  $('#copy-passage').hidden = $('#bookmark-passage').hidden = !workspace || !selected || moving;
   $('#use').hidden = !selected || moving || draft?.op !== 'comment';
   $('#attach').hidden = !selected || !moving;
   tools.classList.toggle('context', !!event);
@@ -228,6 +231,13 @@ $('#comment').onclick = () => compose({op: 'comment', ...selected});
 $('#use').onclick = () => compose({op: 'comment', ...selected}, true);
 $('#attach').onclick = () => save({op: 'reattach', id: moving, ...selected});
 
+function selectedPassage() {
+  const {revision, start, quote} = selected;
+  return {kind: 'passage', document: view.document_id, revision, start, end: start + encoder.encode(quote).length};
+}
+$('#copy-passage').onclick = () => workspace.share(selectedPassage());
+$('#bookmark-passage').onclick = () => workspace.bookmark(selectedPassage());
+
 function reattach(id) {
   if (selected) return save({op: 'reattach', id, ...selected});
   moving = id;
@@ -238,6 +248,7 @@ function reattach(id) {
 // A draft owns its revision and quote independently of incoming snapshots.
 function compose(action, replace = false, restored) {
   if (saving || !canComment()) return;
+  if (!shared && oversizedAuthor(author.value)) return;
   if (!shared && action.op !== 'edit' && !author.value.trim()) {
     notify('Enter an author name.');
     return author.focus();
@@ -338,7 +349,8 @@ composer.onsubmit = event => {
 
 const allRanges = new Map(), ranges = new Map();
 const timestamp = new Intl.DateTimeFormat(undefined, {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
-const fragment = id => `#thread-${encodeURIComponent(id)}`;
+const threadTarget = thread => ({kind: 'thread', document: view.document_id, thread});
+const fragment = id => workspace ? workspace.fragment(threadTarget(id)) : `#thread-${encodeURIComponent(id)}`;
 const cardFor = id => document.getElementById(`thread-${id}`);
 const messageFor = id => document.getElementById(`message-${id}`);
 const messageFragment = (thread, id) => `#message?${new URLSearchParams({document: view.document_id, id, thread})}`;
@@ -377,6 +389,7 @@ const collaboration = createCollaboration({
   showPassage: id => visit(id, 'passage')
 });
 author.oninput = () => {
+  workspace?.authorChanged();
   collaboration.authorChanged();
   drafts.update();
   reader.filtersChanged();
@@ -431,14 +444,15 @@ function confirmAction(action, label, note, guard) {
   actionDialog.show();
 }
 
-async function copyLink(thread, id) {
-  const target = {thread, id};
+async function copyLink(target, link) {
   pending = target;
-  $('#action-title').textContent = 'Message link';
+  const label = target.kind[0].toUpperCase() + target.kind.slice(1) + ' link';
+  $('#action-title').textContent = label;
+  linkField.setAttribute('aria-label', label);
   $('#action-note').textContent = 'Select and copy this link to share it.';
   $('#back').textContent = 'Close';
   $('#proceed').hidden = true;
-  linkField.value = `${location.origin}/${messageFragment(thread, id)}`;
+  linkField.value = link;
   linkField.hidden = false;
   actionDialog.show();
   linkField.focus();
@@ -505,7 +519,12 @@ function appendMessage(container, record, parent, control, kind) {
   const actions = document.createElement('div');
   actions.className = 'message-actions';
   if (!deleted) {
-    button(actions, 'Copy link', () => copyLink(parent, id));
+    button(actions, 'Copy link', () => {
+      const target = {kind: 'message', document: view.document_id, thread: parent, id};
+      if (workspace) workspace.share(target);
+      else copyLink(target, `${location.origin}/${messageFragment(parent, id)}`);
+    });
+    workspace?.references(actions, record.body);
     if (control.manage && !record.request && !record.response) {
       button(actions, 'Edit', () => compose({...guarded('edit', control), parent, kind}));
       const label = `Delete ${kind}`;
@@ -556,7 +575,8 @@ function threadCard(thread, i) {
   card.id = `thread-${id}`;
   card.dataset.threadId = id;
   const link = find('a');
-  link.href = fragment(id);
+  const hash = fragment(id);
+  if (hash) link.href = hash;
   link.textContent = `#${i + 1}`;
   link.title = 'Link to thread and passage';
   link.onclick = event => {
@@ -604,6 +624,7 @@ function threadCard(thread, i) {
   find('.reattach').onclick = () => reattach(id);
   const control = thread.controls[0];
   const actions = find('.thread-actions');
+  workspace?.actions(actions, threadTarget(id));
   if (control.undo) button(actions, 'Undo removal', () => save(guarded('undo', control)));
   if (control.manage) {
     if (!thread.unhighlighted) {
@@ -631,6 +652,13 @@ function threadCard(thread, i) {
 let linkedReview;
 function active() {
   if (!view || (linkedReview && linkedReview !== view.document_id)) return {};
+  if (workspace) {
+    const target = workspace.target;
+    if (!target?.thread || target.document !== view.document_id) return {};
+    const thread = view.threads.find(t => t.id === target.thread);
+    if (target.id && !thread?.messages.some(m => m.id === target.id && !m.deleted)) return {};
+    return {thread, id: target.id};
+  }
   const hash = location.hash;
   if (hash.startsWith('#thread-')) return {thread: view.threads.find(t => fragment(t.id) === hash)};
   if (!hash.startsWith('#message?')) return {};
@@ -649,7 +677,7 @@ function focusThread(destination, suggestion) {
   mark('active', range ? [range] : []);
   const warning = $('#link-warning');
   const linked = location.hash.startsWith('#message?');
-  warning.hidden = !!thread || !(linked || location.hash.startsWith('#thread-'));
+  warning.hidden = !!thread || !(linked || location.hash.startsWith('#thread-') || workspace?.target?.thread);
   if (!warning.hidden) {
     warning.textContent = `This ${linked ? 'message' : 'thread'} is not available in this review.`;
     if (destination) warning.scrollIntoView({block: 'nearest'});
@@ -686,10 +714,32 @@ function passage(range) {
   }
 }
 
+// A workspace passage is a reference to exact source bytes, not a relocated
+// discussion. Always present the source, even for invisible Markdown syntax.
+function showPassage(target) {
+  const {start, end} = target;
+  const context = $('#source-match');
+  const quote = decoder.decode(source.subarray(start, end));
+  const matched = document.createElement('mark');
+  matched.textContent = quote;
+  const controls = document.createElement('div');
+  workspace.actions(controls, target);
+  context.replaceChildren(`Source bytes ${start}–${end}: `, matched, controls);
+  context.hidden = false;
+  const range = restoreSelection(start, end, quote);
+  if (range) mark('match', [range]);
+  context.focus();
+  context.scrollIntoView({block: 'start'});
+}
+
 // Composing and following a write select a target without visiting it.
 function selectTarget(id, messageID, options) {
-  const hash = messageID ? messageFragment(id, messageID) : fragment(id);
-  if (location.hash !== hash) history.pushState(null, '', hash);
+  if (workspace) {
+    workspace.select(messageID ? {kind: 'message', document: view.document_id, thread: id, id: messageID} : threadTarget(id));
+  } else {
+    const hash = messageID ? messageFragment(id, messageID) : fragment(id);
+    if (location.hash !== hash) history.pushState(null, '', hash);
+  }
   linkedReview = view.document_id;
   reader.select(active(), options);
 }
@@ -702,7 +752,7 @@ function visit(id, destination, messageID) {
 $('#prev').onclick = () => reader.step(-1);
 $('#next').onclick = () => reader.step(1);
 window.onhashchange = () => {
-  if (!view) return;
+  if (workspace || !view) return;
   linkedReview = view.document_id;
   reader.select(active(), {viaLink: true, acknowledge: true});
   focusThread('card');
@@ -746,7 +796,7 @@ function focusLost() {
   return current === document.body || current.disabled || current.closest('[hidden]');
 }
 
-function render({markdown, html, ...snapshot}, reviewer) {
+function render({markdown, html, ...snapshot}, reviewer, bytes) {
   const initial = !view;
   const renamed = snapshot.path !== view?.path;
   // A first write assigns the review its ID. Replacing an existing ID,
@@ -761,7 +811,7 @@ function render({markdown, html, ...snapshot}, reviewer) {
   if (initial) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
   if (renamed) {
     $('#filename').textContent = snapshot.path;
-    document.title = `${snapshot.path} · doct`;
+    document.title = shared && workspace ? 'Workspace · doct' : `${snapshot.path} · doct`;
   }
   if (draft?.op === 'edit' && (switched || !currentEdit(snapshot))) {
     // An untouched textarea is a copy of the old message, not unsent work.
@@ -802,7 +852,7 @@ function render({markdown, html, ...snapshot}, reviewer) {
   }
   const replacement = !switched && room.marginFocus(focused);
   const focusTop = replacement && visibleMarginTop(focused);
-  if (changed || renamed) renderDocument(markdown, html);
+  if (changed || renamed) renderDocument(markdown, html, bytes);
   if (moving && !snapshot.threads.some(t => t.id === moving)) clearSelection();
   view = snapshot;
   linkedReview ||= view.document_id;
@@ -825,9 +875,11 @@ function render({markdown, html, ...snapshot}, reviewer) {
   // Invalidate a copied link or prompt if its target disappears. A concurrent
   // change to a still-visible target will be rejected by its original guard.
   if (pending) {
-    const isMessage = pending.op === 'delete' || pending.thread;
-    const target = isMessage ? messageFor(pending.id) : cardFor(pending.id);
-    if (!target || target.classList.contains('deleted')) closeDialog();
+    const isMessage = pending.op === 'delete' || pending.kind === 'message';
+    const target = isMessage ? messageFor(pending.id) : cardFor(pending.thread || pending.id);
+    const available = pending.kind === 'document' || (pending.kind === 'passage' ?
+      pending.revision === view.revision : target && !target.classList.contains('deleted'));
+    if (!available) closeDialog();
     else if (statusGuard && view.threads.find(t => t.id === pending.id)?.controls[0].guard !== statusGuard) {
       closeDialog();
       notify('The discussion changed. Review it before trying again.');
@@ -840,9 +892,15 @@ function render({markdown, html, ...snapshot}, reviewer) {
       keepMarginTop(target, focusTop);
     }
   }
+  if (initial && workspace) workspace.opened(view);
   if (initial && location.hash) {
     reader.select(active(), {viaLink: true});
-    focusThread('card');
+    if (workspace?.target.kind === 'passage') showPassage(workspace.target);
+    else if (workspace?.target.kind === 'document') article.focus({preventScroll: true});
+    else focusThread('card');
+  }
+  if (!initial && changed && workspace?.target.kind === 'passage' && workspace.target.revision !== view.revision) {
+    notify('This passage link is stale. The source revision changed.');
   }
   // Restore only lost focus. A heading or source match cannot be identified
   // on a new revision, and a different review may even reuse the card IDs.
@@ -883,6 +941,38 @@ function setConnection(status, detail = '') {
 // Serialize snapshots and coalesce invalidations during a fetch. Never
 // replay a POST: a lost response does not imply a failed write.
 let controller, updates, displayed, displayedReviewer, follow;
+const workspace = document.documentElement.hasAttribute('data-workspace') ? createWorkspace({
+  shared, request, button, copy: copyLink, notify, connection: setConnection, refresh: recheck,
+  account: showAccount,
+  expired: () => signInRequired(workspace.instance ? 'Your session ended. Sign in again to continue.' : ''),
+  changed() {
+    if (shared) return sessionChanged();
+    disconnect();
+    clearReview(true);
+    workspace.stop();
+    notify('Workspace changed. Reload to open a new session.');
+  },
+  leave() {
+    disconnect();
+    clearReview();
+    $('#account').hidden = !shared;
+    setConnection('Connecting');
+  },
+  open(target) {
+    controller = new AbortController();
+    updates = {signal: controller.signal, documentID: target.document, prefix: `/d/${target.document}`};
+    refresh();
+  }
+}) : null;
+if (!workspace) $('#workspace').remove();
+
+// Focus restoration and a lost subscription supersede any outstanding GET.
+// This must not abort a POST or transfer its result to the next review.
+function recheck() {
+  updates?.read?.abort();
+  refresh();
+}
+
 async function refresh() {
   const current = updates;
   if (!current) return;
@@ -897,16 +987,20 @@ async function readUpdates(current) {
   const streaming = () => !current.events || current.events.readyState === EventSource.OPEN;
   // A revoked stream looks like a network failure to EventSource. Probe the
   // authenticated endpoint even while waiting for the stream to reconnect.
-  const connected = () => !signal.aborted && (shared || streaming());
+  const connected = () => !signal.aborted && (workspace || shared || streaming());
   let delay = 500;
   while (current.pending && connected()) {
     current.pending = false;
     let snapshot;
     const reviewer = collaboration.requestedHandle();
+    const read = workspace ? new AbortController() : null;
+    if (read) current.read = read;
     try {
-      const response = await request('/api/document', signal, undefined, reviewer);
+      const deadline = read ? AbortSignal.any([signal, read.signal, AbortSignal.timeout(15000)]) : signal;
+      const response = await request(`${current.prefix || ''}/api/document`, deadline, undefined, reviewer);
       const text = await response.text();
       if (!connected()) break;
+      if (read?.signal.aborted) continue;
       // Both polling and stream resyncs can return the same snapshot.
       // Leave the margin, scroll positions and draft controls untouched.
       if (text !== displayed || reviewer !== displayedReviewer) {
@@ -915,10 +1009,12 @@ async function readUpdates(current) {
         displayedReviewer = reviewer;
       }
     } catch (error) {
+      if (read?.signal.aborted) continue;
       if (shared && !signal.aborted && error.status === 401) {
-        if (view || current.authenticated) return signInRequired('Your session ended. Sign in again to continue.');
+        if (view || current.authenticated || workspace?.instance) return signInRequired('Your session ended. Sign in again to continue.');
         return signInRequired(current.actor ? 'Sign-in failed. Allow cookies for this site and try again.' : '');
       }
+      if (workspace && !signal.aborted) return workspace.fail();
       // Retry missed reads even without another edit. A disconnected
       // stream will send a new initial event on reconnect.
       if (connected()) {
@@ -933,16 +1029,27 @@ async function readUpdates(current) {
     }
     delay = 500;
     if (snapshot) {
-      // A cookie belongs to the browser, not the tab. Never transfer a
-      // selection or draft to a replacement login, even for the same name.
-      const actor = view?.actor || current.actor;
-      if (shared && (snapshot.actor.agent || (view && (view.instance !== snapshot.instance ||
-          view.actor.source_write !== snapshot.actor.source_write)) ||
-          (actor && (actor.name !== snapshot.actor.name || actor.role !== snapshot.actor.role)))) {
-        return sessionChanged();
+      let bytes;
+      if (workspace) {
+        if (!workspace.accept(snapshot)) return;
+        if (snapshot.document_id !== current.documentID) return workspace.fail();
+        if (!view) {
+          bytes = encoder.encode(snapshot.markdown);
+          const problem = workspace.check(snapshot, bytes);
+          if (problem) return workspace.fail(problem);
+        }
+      } else if (shared) {
+        // A cookie belongs to the browser, not the tab. Never transfer a
+        // selection or draft to a replacement login, even for the same name.
+        const actor = view?.actor || current.actor;
+        if (snapshot.actor.agent || (view && (view.instance !== snapshot.instance ||
+            view.actor.source_write !== snapshot.actor.source_write)) ||
+            (actor && (actor.name !== snapshot.actor.name || actor.role !== snapshot.actor.role))) {
+          return sessionChanged();
+        }
+        if (!view) showAccount(snapshot.actor);
       }
-      if (shared && !view) showAccount(snapshot.actor);
-      render(snapshot, reviewer);
+      render(snapshot, reviewer, bytes);
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && !current.pending) {
@@ -962,8 +1069,15 @@ async function readUpdates(current) {
   else if (!current.events) current.poll = setTimeout(refresh, 1500);
 }
 
+function oversizedAuthor(name) {
+  if (!workspace || (name.length <= 4096 && encoder.encode(name).length <= 4096)) return false;
+  notify('Use at most 4,096 bytes for the workspace author.');
+  author.focus();
+  return true;
+}
+
 async function save(action) {
-  if (saving) return;
+  if (saving || !view) return;
   if (!synced) return notify('Wait for the review to reconnect before saving.');
   const posting = action.op === 'comment' || action.op === 'reply' || action.op === 'edit';
   if (!shared && (action.op === 'comment' || action.op === 'reply' || action.op === 'highlight')) {
@@ -973,25 +1087,33 @@ async function save(action) {
     }
     action.author = author.value;
   }
+  if (action.author && oversizedAuthor(action.author)) return;
   saving = true;
   notify('');
   const originalSelection = selected;
   action.instance ??= view.instance;
   const documentID = view.document_id;
   const hash = location.hash;
-  const signal = shared ? updates.signal : undefined;
+  const signal = shared || workspace ? updates.signal : undefined;
+  if (workspace) action.document_id = documentID;
   const recoverable = posting && action.op !== 'edit';
   const clearDisabled = $('#clear-name').disabled;
   if (posting) {
     submitted = true;
     message.readOnly = $('#post').disabled = $('#cancel').disabled = true;
     author.disabled = $('#clear-name').disabled = true;
+    if (workspace) updates.clearDisabled = clearDisabled;
     if (recoverable) drafts.sending();
   }
   try {
-    const response = await request('/api/threads', signal, action);
+    const response = await request(`${updates.prefix || ''}/api/threads`, signal, action);
     const result = await response.json();
     if (signal?.aborted) return;
+    if (workspace && (result.document_id !== documentID || result.instance !== action.instance)) {
+      if (recoverable) drafts.uncertain();
+      notify('Could not verify the save. Check this review before trying again.');
+      return;
+    }
     if (posting) {
       preserveMargin(() => {
         closeComposer();
@@ -1016,6 +1138,7 @@ async function save(action) {
   } catch (error) {
     if (signal?.aborted) return;
     if (shared && error.status === 401) return signInRequired('Your session ended. Sign in again to continue.');
+    if (workspace && error.status === 404) return workspace.fail();
     if (recoverable) {
       if (error.status >= 400 && error.status < 500) drafts.rejected();
       else drafts.uncertain();
@@ -1044,19 +1167,24 @@ async function save(action) {
 
 function disconnect() {
   controller?.abort();
+  if (workspace && updates?.clearDisabled !== undefined && author.disabled) {
+    author.disabled = false;
+    $('#clear-name').disabled = updates.clearDisabled;
+  }
   clearTimeout(updates?.poll);
   updates = null;
   setConnection('Reconnecting');
 }
 
-function clearReview() {
+function clearReview(endSession = false) {
   collaboration.clear();
   reader.clear();
-  drafts.reset();
+  drafts.reset(endSession);
   room.clear();
   closeDialog();
   showTrash(false);
   $('#recoveries').replaceChildren();
+  $('#trash-note').textContent = $('#link-warning').textContent = '';
   $('#link-warning').hidden = $('#show-trash').hidden = true;
   clearSelection();
   ranges.clear();
@@ -1078,10 +1206,11 @@ function clearReview() {
 
 function signInRequired(note, signingOut = false) {
   disconnect();
-  if (view && (location.hash.startsWith('#thread-') || location.hash.startsWith('#message?'))) {
+  if (workspace ? workspace.instance : view && (location.hash.startsWith('#thread-') || location.hash.startsWith('#message?'))) {
     history.replaceState(null, '', location.pathname + location.search);
   }
-  clearReview();
+  workspace?.stop();
+  clearReview(true);
   $('#connection').hidden = true;
   $('#session-note').textContent = note;
   $('#login-error').textContent = '';
@@ -1148,7 +1277,7 @@ async function signOut(instance) {
 }
 // Guard against a changed login whenever a snapshot supplied an instance.
 // Before that, logout revokes the browser's current cookie.
-$('#logout').onclick = () => signOut(view?.instance);
+$('#logout').onclick = () => signOut(view?.instance ?? workspace?.instance);
 
 function start(actor) {
   login.hidden = true;
@@ -1158,6 +1287,7 @@ function start(actor) {
   // available even if the first snapshot stalls or never arrives.
   $('#account').hidden = !shared;
   if (actor) showAccount(actor);
+  if (workspace) return workspace.start(actor);
   if (!shared) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
   if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');
   setConnection('Connecting');
@@ -1172,10 +1302,11 @@ window.onpageshow = () => start();
 window.onpagehide = () => {
   disconnect();
   // The back/forward cache must not restore another user's document.
-  if (shared) clearReview();
+  workspace?.stop();
+  if (shared || workspace) clearReview(true);
 };
 document.onvisibilitychange = () => {
-  if (shared && !document.hidden) refresh();
+  if (!workspace && shared && !document.hidden) refresh();
 };
 
 // HTTP/1.1 browsers commonly share six connections across tabs. Reserve
@@ -1187,9 +1318,19 @@ async function subscribe(current) {
     for (let slot = 0; navigator.locks && slot < 4; slot++) {
       const held = await navigator.locks.request(`doct:events:${slot}`, {ifAvailable: true}, lock => {
         if (!lock || signal.aborted) return;
-        const events = new EventSource('/api/events');
+        const events = new EventSource(`${current.prefix || ''}/api/events`);
         current.events = events;
-        events.onmessage = refresh;
+        events.onmessage = event => {
+          if (signal.aborted) return;
+          if (workspace) {
+            const binding = JSON.parse(event.data);
+            if (binding.document_id !== current.documentID || binding.instance !== workspace.instance) {
+              events.close();
+              return workspace.fail();
+            }
+          }
+          refresh();
+        };
         // Keep the lock through native reconnects. Release it when leaving
         // (including back/forward caching) or if the stream fails permanently.
         return new Promise(release => {
@@ -1201,7 +1342,8 @@ async function subscribe(current) {
             if (signal.aborted) return;
             setConnection('Reconnecting');
             if (events.readyState === EventSource.CLOSED) release(true);
-            else if (shared) refresh();
+            if (workspace) recheck();
+            else if (shared && events.readyState !== EventSource.CLOSED) refresh();
           };
         });
       });

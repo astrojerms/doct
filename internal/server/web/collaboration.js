@@ -349,7 +349,11 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
       const sourceWrite = shared && canEdit() && view.actor.source_write === true;
       if (sourceWrite && !stale) control(actions, thread, 'accept', suggestion);
       if (canEdit()) control(actions, thread, 'reject', suggestion);
-      if (!sourceWrite) row.append(element('p', 'Ask a local editor to open the original file with doct tui PATH, find this suggestion ID in Summary and check the revision and diff before deciding.', 'handoff'));
+      if (!sourceWrite) {
+        const target = document.documentElement.hasAttribute('data-workspace') ?
+          'the matching review with doct workspace ROOT tui' : 'the original file with doct tui PATH';
+        row.append(element('p', `Ask a local editor to open ${target}, find this suggestion ID in Summary and check the revision and diff before deciding.`, 'handoff'));
+      }
       if (stale) row.append(element('p', 'This proposal cannot be accepted. An editor can reject it so a reviewer can propose again on the current passage.', 'handoff'));
     }
     row.append(actions);

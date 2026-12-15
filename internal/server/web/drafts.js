@@ -11,6 +11,9 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   // A tab-only edit and a newer durable edit may have the same starting
   // checkpoint. Keep the former by object identity, never over the latter.
   const memory = new Set();
+  // A protected workspace can revisit a review in this login, but must
+  // never read or write durable drafts, including drafts from open mode.
+  const volatile = shared && document.documentElement.hasAttribute('data-workspace');
   const rows = new Map();
   let active, unavailable = false, name = author.value;
 
@@ -75,6 +78,11 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
 
   function change(copy, raw) {
     copy.raw = raw;
+    if (volatile) {
+      if (raw === null) memory.delete(copy);
+      else memory.add(copy);
+      return;
+    }
     try {
       if (raw === null) retire(copy);
       else {
@@ -101,7 +109,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   }
 
   function begin({op, revision, id, start, quote}, restored) {
-    if (shared) return;
+    if (shared && !volatile) return;
     if (restored) {
       active = {copy: restored.copy, record: restored.record, restored: true};
     } else if (op === 'comment' || op === 'reply') {
@@ -167,6 +175,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   async function resume(key, raw, button) {
     button.disabled = true;
     await refresh();
+    if (!button.isConnected) return;
     button.disabled = false;
     if (!getDraft() && synced() && canComment() && name === author.value && read(key) === raw) {
       const item = inspect(raw);
@@ -224,7 +233,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   // Background changes keep the reader in place. Starting, finishing and
   // discarding work position their own destination after the list settles.
   function update() {
-    if (!shared) preserveMargin(reconcile);
+    if (!shared || volatile) preserveMargin(reconcile);
   }
 
   function reconcile() {
@@ -239,7 +248,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     if (!getView() || getDraft() || !synced() || !canComment() || !name.trim()) return hideList();
     const keys = new Set();
     try {
-      for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) keys.add(key);
+      if (!shared) for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) keys.add(key);
     } catch (error) {
       storageError(error);
     }
@@ -278,8 +287,8 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     if (!rows.size) hideList();
   }
 
+  if (!shared || volatile) message.addEventListener('input', input);
   if (!shared) {
-    message.addEventListener('input', input);
     window.addEventListener('storage', event => {
       if (event.key && !event.key.startsWith(prefix)) return;
       const copy = active?.copy;
@@ -292,12 +301,13 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     begin, update,
     restored: () => !!active?.restored,
     finish() {
-      if (shared) return;
+      if (shared && !volatile) return;
       if (active?.copy) change(active.copy, null);
       active = null;
       reconcile();
     },
-    reset() {
+    reset(endSession = false) {
+      if (volatile && endSession) memory.clear();
       active = null;
       hideList();
       status();

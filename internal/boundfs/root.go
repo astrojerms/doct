@@ -254,6 +254,13 @@ func (r *Root) bind(key string, fd int, st *unix.Stat_t) error {
 	return nil
 }
 
+// Ask the kernel for the opened object's spelling, including on case-folding
+// volumes. Never open a path returned here or enumerate a directory.
+func exactName(fd int, base string) bool {
+	name, err := descriptorPath(fd)
+	return err == nil && path.Base(name) == base
+}
+
 func openDir(parent int, base string) (int, unix.Stat_t, error) {
 	var st, entry unix.Stat_t
 	fd, err := unix.Openat(parent, base, dirFlags, 0)

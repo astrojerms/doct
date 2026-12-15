@@ -40,10 +40,6 @@ type registration struct {
 	Lock   string `json:"lock"`
 }
 
-func validID(id string) bool {
-	return len(id) == 26 && strings.Trim(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == ""
-}
-
 func label(s string) bool {
 	return len(s) <= 4096 && utf8.ValidString(s) && strings.TrimSpace(s) != ""
 }
@@ -68,8 +64,7 @@ func outsideRegistry(path string) error {
 	// Changing XDG_CONFIG_HOME must not let a second catalog claim the
 	// first one's managed review as an independent persistent document.
 	parent := filepath.Dir(path)
-	managed := filepath.Base(path) == sourceName && validID(filepath.Base(parent)) &&
-		strings.HasSuffix(filepath.Dir(parent), "/doct/sessions")
+	managed := filepath.Base(path) == sourceName && boundfs.ManagedSessionDir(parent)
 	if managed || path == base || strings.HasPrefix(path, base+"/") {
 		return errors.New("cannot save a persistent presentation inside the session registry")
 	}
@@ -227,7 +222,7 @@ func List() ([]Record, error) {
 	records := []Record{}
 	var warning error
 	for _, id := range names {
-		if !validID(id) {
+		if !boundfs.ValidSessionID(id) {
 			continue
 		}
 		d, home, err := r.directory(id, false)

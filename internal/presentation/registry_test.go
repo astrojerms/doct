@@ -12,6 +12,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -48,7 +49,7 @@ func TestPresentationRegistrationAndStorage(t *testing.T) {
 	l, err := Create(path, nil, title, "Ada", false)
 	indexMust(t, err)
 	defer l.Close()
-	if l.Temporary || l.Path != path || l.Title != title || l.Author != "Ada" || l.ReviewID == l.DocumentID || !validID(l.ReviewID) {
+	if l.Temporary || l.Path != path || l.Title != title || l.Author != "Ada" || l.ReviewID == l.DocumentID || !boundfs.ValidSessionID(l.ReviewID) {
 		t.Fatalf("in-place registration: %+v", l.Record)
 	}
 	sidecar := path + ".doct.json"

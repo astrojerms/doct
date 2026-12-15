@@ -197,7 +197,7 @@ func cleanupNames() []string {
 }
 
 func (r *registry) cleanupPath(id string) string {
-	return filepath.Join(r.path[1:], cleanupName(id))
+	return filepath.Join(r.path[1:], boundfs.CleanupName(id))
 }
 
 func (l *Lease) beginCleanup() (boundfs.File, []boundfs.File, error) {
@@ -231,7 +231,7 @@ func (l *Lease) beginCleanup() (boundfs.File, []boundfs.File, error) {
 
 // Cleanup is explicit, never recursive and never accepts a filesystem path.
 func Cleanup(id string) error {
-	if !validID(id) {
+	if !boundfs.ValidSessionID(id) {
 		return errors.New("expected an exact presentation review ID")
 	}
 	r, err := openRegistry(false)
@@ -315,7 +315,7 @@ func (r *registry) retryCleanup(id string, marker boundfs.File) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	unlock, err := dir.Lock(".")
+	unlock, err := dir.LockForCleanup()
 	if err != nil {
 		return err
 	}

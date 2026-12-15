@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
 )
 
 func lifecycleOK(t *testing.T, err error) {
@@ -190,7 +192,7 @@ func interruptCleanup(t *testing.T, removed int) (Record, string) {
 	if removed > len(files) {
 		lifecycleOK(t, os.Remove(l.home))
 	}
-	return r, filepath.Join(l.registry.path, cleanupName(r.ReviewID))
+	return r, filepath.Join(l.registry.path, boundfs.CleanupName(r.ReviewID))
 }
 
 func TestPresentationInterruptedCleanup(t *testing.T) {
@@ -217,6 +219,73 @@ func TestPresentationInterruptedCleanup(t *testing.T) {
 		})
 	}
 	checkLifecycleRecord(t, other)
+}
+
+func TestPresentationCleanupExcludesOrdinaryWriters(t *testing.T) {
+	home := lifecycleHome(t)
+	r := lifecycleReview(t, true)
+	_, err := Archive(r.ReviewID)
+	lifecycleOK(t, err)
+	dir := filepath.Dir(r.Path)
+	root, err := boundfs.Open(dir)
+	lifecycleOK(t, err)
+	defer root.Close()
+	// This store has no presentation lease or binding validation callback.
+	store, err := review.NewStore(root, sourceName, r.DocumentID, false, nil)
+	lifecycleOK(t, err)
+	sidecar := r.Path + ".doct.json"
+	before := lifecycleBytes(t, sidecar)
+	action := session.Action{Op: "comment", Quote: "Café", Body: "too late", Author: "Sam"}
+
+	l, release, err := lockInactive(r.ReviewID)
+	lifecycleOK(t, err)
+	// Start both kinds of writer against the original pair. Neither can
+	// acquire the directory lock until after publication of the intent.
+	writers := make(chan error, 2)
+	go func() {
+		_, err := session.Apply(t.Context(), r.Path, action)
+		writers <- err
+	}()
+	go func() {
+		_, err := session.BoundApplyAs(store, action, review.Access{})
+		writers <- err
+	}()
+	_, _, err = l.beginCleanup()
+	release()
+	for range 2 {
+		if <-writers == nil {
+			t.Error("ordinary writer committed during cleanup")
+		}
+	}
+	lifecycleOK(t, err)
+	if !bytes.Equal(before, lifecycleBytes(t, sidecar)) {
+		t.Error("ordinary writer changed the pending discussion")
+	}
+	lifecycleOK(t, Cleanup(r.ReviewID))
+
+	// An unrelated path with the same names and a sibling marker is not
+	// part of the managed registry.
+	ordinary := filepath.Join(home, r.ReviewID)
+	lifecycleOK(t, os.Mkdir(ordinary, 0700))
+	lifecycleOK(t, os.WriteFile(filepath.Join(home, boundfs.CleanupName(r.ReviewID)), nil, 0600))
+	name := filepath.Join(ordinary, sourceName)
+	lifecycleOK(t, os.WriteFile(name, []byte("Café"), 0600))
+	_, err = session.Apply(t.Context(), name, action)
+	lifecycleOK(t, err)
+}
+
+func TestPresentationCleanupBlocksInitializationThroughAlias(t *testing.T) {
+	home := lifecycleHome(t)
+	r, _ := interruptCleanup(t, 1)
+	alias := filepath.Join(home, "redirect")
+	lifecycleOK(t, os.Symlink(filepath.Dir(r.Path), alias))
+	// The source is gone, but the discussion still exists. Treating it as
+	// a new document must not add another sidecar to the verified inventory.
+	name := filepath.Join(alias, sourceName+".doct.json")
+	if _, err := session.Apply(t.Context(), name, session.Action{Op: "init"}); err == nil {
+		t.Fatal("initialized a new review during interrupted cleanup")
+	}
+	lifecycleOK(t, Cleanup(r.ReviewID))
 }
 
 func TestPresentationCleanupRequiresVerifiedIntent(t *testing.T) {

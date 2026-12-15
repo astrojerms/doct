@@ -37,7 +37,7 @@ const (
 )
 
 func lease(id, kind string, exclusive bool) (*Lease, error) {
-	if !validID(id) {
+	if !boundfs.ValidSessionID(id) {
 		return nil, errors.New("expected an exact presentation review ID")
 	}
 	create := kind != ""
@@ -125,8 +125,6 @@ func (l *Lease) bind() error {
 	l.Store = store
 	return nil
 }
-
-func cleanupName(id string) string { return ".cleanup-" + id }
 
 func (l *Lease) load() error {
 	if err := l.checkCleanup(); err != nil {

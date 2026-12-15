@@ -145,6 +145,10 @@ func lockReview(name string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lock review directory %q: %w", dir, err)
 	}
+	if err := boundfs.CheckReviewLock(int(lock.Fd())); err != nil {
+		lock.Close()
+		return nil, err
+	}
 	return lock, nil
 }
 

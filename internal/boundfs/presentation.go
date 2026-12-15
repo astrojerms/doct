@@ -3,11 +3,40 @@
 package boundfs
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path"
 
 	"golang.org/x/sys/unix"
 )
+
+// CheckReviewLock runs after flock, before staging anything. Cleanup commits
+// under that same directory lock but its intent survives a process exit.
+// Use the locked directory's actual spelling, not the supplied path (which
+// may be relative or aliased). Probe only metadata relative to the descriptor;
+// never open the reported path or follow a substituted marker.
+func CheckReviewLock(fd int) error {
+	name, err := descriptorPath(fd)
+	var st unix.Stat_t
+	if err != nil {
+		// Ordinary single-file writes don't otherwise require /proc. A
+		// managed pair always retains its lifetime lock until both files
+		// and the registration have been removed.
+		if unix.Fstatat(fd, "active.lock", &st, unix.AT_SYMLINK_NOFOLLOW) == unix.ENOENT {
+			return nil
+		}
+		return err
+	}
+	if !ManagedSessionDir(name) {
+		return nil
+	}
+	marker := "../" + CleanupName(path.Base(name))
+	if unix.Fstatat(fd, marker, &st, unix.AT_SYMLINK_NOFOLLOW) != unix.ENOENT {
+		return errors.New("cannot rule out interrupted cleanup; retry doct cleanup before writing")
+	}
+	return nil
+}
 
 // OpenDir returns an independent descriptor for the checked directory and an
 // identity for comparing it across invocations. Close the descriptor after use.

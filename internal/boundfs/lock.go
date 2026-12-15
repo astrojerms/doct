@@ -22,6 +22,16 @@ func (r *Root) Lock(dirs ...string) (func(), error) {
 // LockContext allows a server to stop waiting for another process's lock
 // before returning the borrowed root. Once acquired, only unlock releases it.
 func (r *Root) LockContext(ctx context.Context, dirs ...string) (func(), error) {
+	return r.lock(ctx, false, dirs...)
+}
+
+// LockForCleanup is only for resuming deletion under a locked cleanup
+// record. No other writer can change the files bound by that record.
+func (r *Root) LockForCleanup() (func(), error) {
+	return r.lock(context.Background(), true, ".")
+}
+
+func (r *Root) lock(ctx context.Context, cleanup bool, dirs ...string) (func(), error) {
 	type lock struct {
 		identity
 		fd int
@@ -57,6 +67,12 @@ func (r *Root) LockContext(ctx context.Context, dirs ...string) (func(), error) 
 		if err := lockDirectory(ctx, l.fd); err != nil {
 			unlock()
 			return nil, err
+		}
+		if !cleanup {
+			if err := CheckReviewLock(l.fd); err != nil {
+				unlock()
+				return nil, err
+			}
 		}
 	}
 	for _, name := range dirs {

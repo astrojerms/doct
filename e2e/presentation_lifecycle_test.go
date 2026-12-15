@@ -366,6 +366,53 @@ func TestPresentationCleanup(t *testing.T) {
 	}
 }
 
+func TestPresentationCleanupRejectsPathWrites(t *testing.T) {
+	d := sessionProject(t)
+	const source = "Café"
+	p := startPresentation(t, d, source, "present")
+	p.stop(t)
+	s := saved(p).archive(t, d)
+	initial := decode[response](t, d.ok(t, "comment", s.Path, "--quote", source, "--body", "Before cleanup", "--json"))
+	id := initial.Thread.ID
+	edit := decode[proposal](t, d.ok(t, "suggest", s.Path, id, "--with", "Tea", "--json")).Suggestion
+	guard := d.detail(t, s.Path, id).control(t, id).Guard
+	store := draft{dir: filepath.Dir(s.Path)}
+	review := store.contents(t, filepath.Base(s.Path)+".doct.json")
+
+	// The private registry parent remains writable for the intent, but
+	// unlinking the first file inside the session must fail.
+	if err := os.Chmod(store.dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(store.dir, 0700)
+	if unix.Access(store.dir, unix.W_OK) == nil {
+		t.Skip("process can bypass directory write permissions")
+	}
+	d.reject(t, "cleanup", s.ReviewID, "--json")
+	if err := os.Chmod(store.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s.checkPair(t, source, review)
+	rejectPresentation(t, d, "", "resume", s.ReviewID, "--json")
+
+	// A path writer need not use the registry, the original environment,
+	// or even an absolute path. Neither discussion nor source can change.
+	t.Run("different config", func(t *testing.T) {
+		isolatePresentation(t)
+		t.Run("comment", func(t *testing.T) {
+			store.reject(t, "comment", filepath.Base(s.Path), "--quote", source, "--body", "Late")
+		})
+		t.Run("accept", func(t *testing.T) {
+			d.reject(t, "accept", s.Path, edit.ID, "--revision", initial.Revision, "--guard", guard)
+		})
+		d.edit(t, source)
+		d.ok(t, "comment", path, "--quote", source, "--body", "Unrelated")
+	})
+	s.checkPair(t, source, review)
+	d.ok(t, "cleanup", s.ReviewID)
+	checkSessions(t, d)
+}
+
 func TestPresentationBindingAtUse(t *testing.T) {
 	d := sessionProject(t)
 	const name = "docs/plan.md"

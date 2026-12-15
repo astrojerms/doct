@@ -412,25 +412,111 @@ test('routing does not grant controls; a commenter approves only their question,
   expect(cli('thread', file, thread.id).thread).toEqual(reviewed);
 });
 
-test('expose a nonbreaking space in the proposal and acceptance confirmation', async ({ page, session }) => {
-  const { file, cli, start } = session;
-  writeFileSync(file, '# Heading\n');
-  const { thread } = cli('comment', file, '--quote', '# Heading', '--body', 'Keep this heading?');
-  const { suggestion } = cli('suggest', file, thread.id, '--with', '#\u00a0Heading');
-  const editor = writer();
-  await page.goto(await start([editor]));
-  await signIn(page, editor);
-  const row = proposal(card(page, thread.id), suggestion.id);
-  const inspect = async root => {
-    await expectDiff(root, suggestion);
-    await expect.soft(root.getByText('Escaped: "#\\u{a0}Heading"', { exact: true })).toBeVisible();
-  };
-  await inspect(row);
-  const form = await openForm(page, row, 'Accept');
-  await inspect(form);
-  await button(form, 'Cancel').click();
-  expect(cli('read', file).markdown).toBe('# Heading\n');
-});
+// Preserve the source and all target IDs while replacing the review atomically.
+function replaceReview({ cli, file }, info, source) {
+  const review = `${file}.doct.json`;
+  const next = info.outputPath('next.md');
+  writeFileSync(next, source);
+  const replacement = JSON.parse(readFileSync(review, 'utf8'));
+  replacement.document_id = cli('init', next).document_id;
+  writeFileSync(`${next}.doct.json`, JSON.stringify(replacement));
+  renameSync(`${next}.doct.json`, review);
+}
+
+for (const event of ['loss', 'replacement']) {
+  test(`keep evidence copy-only after protected sidecar ${event} but erase it on login change`, async ({ page, context, session }, info) => {
+    const { file, cli, start, access } = session;
+    const { thread } = discussSecond(session);
+    const editor = writer();
+    cli('request', file, thread.id, '--to', editor.name, '--body', 'Correct destination?');
+    const question = cli('thread', file, thread.id).thread.messages[1];
+    const review = `${file}.doct.json`;
+    const original = readFileSync(review, 'utf8');
+    const backup = info.outputPath('original.json');
+    const url = await start([editor]);
+    const other = event === 'replacement' ? await context.newPage() : null;
+    if (other) {
+      await other.goto(url);
+      await expect(tokenField(other)).toBeVisible();
+    }
+    await page.goto(url);
+    await signIn(page, editor);
+    const note = card(page, thread.id);
+    const form = await openForm(page, message(note, question.id), 'Approve');
+    const evidence = form.getByLabel('Evidence');
+    const body = 'Private evidence\nChecked grid B4.';
+    await evidence.fill(body);
+    const expectDetached = async () => {
+      await expect(page.locator('#account')).toContainText(editor.name);
+      await expect(evidence).toHaveValue(body);
+      await expect(evidence).toBeVisible();
+      await expect(evidence).not.toBeEditable();
+      await evidence.press('Control+a');
+      expect(await evidence.evaluate(el => [el.selectionStart, el.selectionEnd])).toEqual([0, body.length]);
+      await expect(form.locator('#collaboration-context')).toBeEmpty();
+      await expect(form).toContainText(/copy your draft/i);
+      await expect(button(form, 'Approve')).toBeDisabled();
+      await expect(button(form, 'Cancel')).toBeEnabled();
+    };
+
+    if (event === 'loss') {
+      renameSync(review, backup);
+      await expect(note).toHaveCount(0);
+      await expectDetached();
+      renameSync(backup, review);
+      await expect(note).toContainText(question.body);
+    } else {
+      writeFileSync(backup, original);
+      replaceReview(session, info, repeated);
+      const marker = cli('comment', file, '--quote', 'Second', '--body', 'New review').thread;
+      await expect(card(page, marker.id)).toContainText('New review');
+      await expectDetached();
+      renameSync(backup, review);
+      await expect(card(page, marker.id)).toHaveCount(0);
+    }
+    // Even the exact original review must not revive the old approval.
+    await expectDetached();
+    if (event === 'loss') {
+      writeFileSync(access, '{');
+      await expectSignedOut(page);
+    } else {
+      await page.route('**/api/document', route => route.abort());
+      await signIn(other, editor);
+      await page.unroute('**/api/document');
+      await expectReviewCleared(page);
+      await expect(page.locator('#session-note')).toContainText(/session changed/i);
+    }
+    await expect(form).toBeHidden();
+    await expect(evidence).toHaveValue('');
+    expect(readFileSync(review, 'utf8')).toBe(original);
+  });
+}
+
+for (const [description, replacement, escaped] of [
+  ['a nonbreaking space', '#\u00a0Heading', '#\\u{a0}Heading'],
+  ['a combining grapheme joiner', '#\u034f Heading', '#\\u{34f} Heading'],
+  ['a literal backslash', '#\\u{34f} Heading', '#\\\\u{34f} Heading'],
+]) {
+  test(`expose ${description} in the proposal and acceptance confirmation`, async ({ page, session }) => {
+    const { file, cli, start } = session;
+    writeFileSync(file, '# Heading\n');
+    const { thread } = cli('comment', file, '--quote', '# Heading', '--body', 'Keep this heading?');
+    const { suggestion } = cli('suggest', file, thread.id, '--with', replacement);
+    const editor = writer();
+    await page.goto(await start([editor]));
+    await signIn(page, editor);
+    const row = proposal(card(page, thread.id), suggestion.id);
+    const inspect = async root => {
+      await expectDiff(root, suggestion);
+      await expect.soft(root.getByText(`Escaped: "${escaped}"`, { exact: true })).toBeVisible();
+    };
+    await inspect(row);
+    const form = await openForm(page, row, 'Accept');
+    await inspect(form);
+    await button(form, 'Cancel').click();
+    expect(cli('read', file).markdown).toBe('# Heading\n');
+  });
+}
 
 test('invalidate a confirmation when the same quote moves on unchanged source', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
@@ -487,15 +573,9 @@ for (const race of ['reply', 'source save', 'replacement review', 'competing rej
           case 'source save':
             writeFileSync(file, source + ' More notes.');
             break;
-          case 'replacement review': {
-            const other = info.outputPath('other.md');
-            writeFileSync(other, source);
-            const replacement = JSON.parse(readFileSync(review, 'utf8'));
-            replacement.document_id = cli('init', other).document_id;
-            writeFileSync(`${other}.doct.json`, JSON.stringify(replacement));
-            renameSync(`${other}.doct.json`, review);
+          case 'replacement review':
+            replaceReview(session, info, source);
             break;
-          }
           case 'competing rejection':
             cli('reject', file, suggestion.id);
             break;

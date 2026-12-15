@@ -140,6 +140,8 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, receipt)
 	case errors.Is(err, review.ErrInvalidSubmission):
 		fail(w, http.StatusBadRequest, "invalid review or selection")
+	case errors.Is(err, review.ErrReviewCapacity):
+		fail(w, http.StatusBadRequest, review.ErrReviewCapacity.Error())
 	case errors.Is(err, review.ErrSubmissionConflict), publish && errors.Is(err, review.ErrRevisionChanged):
 		fail(w, http.StatusConflict, session.SubmissionConflictMessage)
 	case errors.Is(err, review.ErrDenied), receipt.SubmissionID == "" && errors.Is(err, os.ErrPermission):

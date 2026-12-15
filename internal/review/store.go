@@ -19,6 +19,10 @@ const sidecarSuffix = ".doct.json"
 // ErrRevisionChanged means the Markdown no longer matches the expected bytes.
 var ErrRevisionChanged = errors.New("revision changed during update")
 
+// ErrReviewCapacity means the candidate exceeded a shared review limit
+// before staging. It does not describe failures reading an existing review.
+var ErrReviewCapacity = errors.New("review storage limit exceeded")
+
 // Load reads the review beside a Markdown path. A missing review has no ID.
 func Load(path string) (File, error) {
 	file, _, err := load(path + sidecarSuffix)
@@ -193,7 +197,7 @@ func (w *writeSet) encode(file *File) ([]byte, error) {
 	}
 	if w.store != nil {
 		if err := checkSharedLimits(data); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", ErrReviewCapacity, err)
 		}
 	}
 	return data, nil

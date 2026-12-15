@@ -317,6 +317,30 @@ func TestPresentationHTTPConcurrentReplayAndFinish(t *testing.T) {
 	}
 }
 
+func TestPresentationHTTPReviewCapacity(t *testing.T) {
+	s := presentationSite(t, nil)
+	req := batchFor(getView(t, s))
+	// Leave room for a small batch, but not a larger, otherwise valid note.
+	_, err := session.LocalApply(s.path, session.Action{
+		Op: "comment", Author: "Ada", Quote: "Intro",
+		Body: strings.Repeat("x", review.MaxSharedBytes-(16<<10)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sidecar(t, s)
+	req.Note = strings.Repeat("n", 32<<10)
+	submitBatch(t, s, req, http.StatusBadRequest)
+	if sidecar(t, s) != before {
+		t.Fatal("oversized candidate changed the review")
+	}
+	req.Note = "Shorter note"
+	req.SubmissionID = rand.Text()
+	if got := submitBatch(t, s, req, http.StatusOK); got.Cursor != 1 {
+		t.Fatal("rejected batch advanced the cursor")
+	}
+}
+
 func TestPresentationHTTPInterruptedPublication(t *testing.T) {
 	var access error
 	var published string

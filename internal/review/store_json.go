@@ -33,7 +33,7 @@ func DecodeShared(data []byte) (File, error) {
 // nulls, malformed records and duplicate or case-folded field names.
 func checkSharedRecords(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
-	// Deepest v2 container: review.history[].saved.suggestions[].anchor.
+	// Saved message requests and suggestion anchors both reach depth seven.
 	var array [7]bool
 	var depth, records int
 	for {
@@ -89,7 +89,7 @@ func checkStoredField(field string, value any) error {
 		if !value.(map[string]bool)["body"] {
 			return errors.New("missing message body")
 		}
-	case "deleted", "unhighlighted", "own":
+	case "deleted", "unhighlighted", "own", "agent":
 		if value != true {
 			return errors.New("expected a true marker")
 		}
@@ -106,7 +106,7 @@ func checkStoredField(field string, value any) error {
 		if !value.(map[string]bool)["replacement"] {
 			return errors.New("missing suggestion replacement")
 		}
-	case "anchor":
+	case "anchor", "request":
 		// Zero is a valid offset; a missing one must not select byte zero.
 		if !value.(map[string]bool)["start"] {
 			return errors.New("missing anchor start")

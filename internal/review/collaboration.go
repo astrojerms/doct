@@ -21,6 +21,7 @@ type Suggestion struct {
 	Anchor      anchor.Anchor `json:"anchor"`
 	Replacement string        `json:"replacement"`
 	Status      string        `json:"status"`
+	Agent       bool          `json:"agent,omitempty"`
 }
 
 func validateEdit(a anchor.Anchor, replacement string) error {
@@ -48,7 +49,7 @@ func (t *Thread) Suggest(a anchor.Anchor, author, replacement string) (*Suggesti
 	if err := validateEdit(a, replacement); err != nil {
 		return nil, err
 	}
-	if a.Quote != t.Anchor.Quote || (a.Revision == t.Anchor.Revision && a.Start != t.Anchor.Start) {
+	if !t.matchesSelection(a) {
 		return nil, errors.New("suggestion does not match the thread selection")
 	}
 	t.Suggestions = append(t.Suggestions, Suggestion{

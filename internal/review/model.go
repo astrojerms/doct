@@ -37,13 +37,16 @@ type Thread struct {
 }
 
 type Message struct {
-	ID        string     `json:"id"`
-	Author    string     `json:"author"`
-	CreatedAt time.Time  `json:"created_at"`
-	Body      string     `json:"body"`
-	Deleted   bool       `json:"deleted,omitempty"`
-	EditedAt  *time.Time `json:"edited_at,omitempty"`
-	EditedBy  string     `json:"edited_by,omitempty"`
+	ID        string          `json:"id"`
+	Author    string          `json:"author"`
+	CreatedAt time.Time       `json:"created_at"`
+	Body      string          `json:"body"`
+	Deleted   bool            `json:"deleted,omitempty"`
+	EditedAt  *time.Time      `json:"edited_at,omitempty"`
+	EditedBy  string          `json:"edited_by,omitempty"`
+	Request   *ReviewRequest  `json:"request,omitempty"`
+	Response  *ReviewResponse `json:"response,omitempty"`
+	Agent     bool            `json:"agent,omitempty"`
 }
 
 func NewFile() File {
@@ -80,7 +83,7 @@ func (t *Thread) Hidden() bool { return t.Deleted }
 
 // Validate checks stored data without requiring the original Markdown.
 func (f *File) Validate() error {
-	if f.Version != 1 && f.Version != 2 || f.Version == 2 && len(f.History) == 0 {
+	if f.Version < 1 || f.Version > 3 || f.Version == 2 && len(f.History) == 0 {
 		return fmt.Errorf("unsupported review version %d or missing history", f.Version)
 	}
 	if f.Version == 1 && f.History != nil {
@@ -133,7 +136,13 @@ func (f *File) Validate() error {
 						return fmt.Errorf("thread %d retired record: %w", i, err)
 					}
 					if r.Decision == "" {
-						if err := lookup(r.ID).validateMessage(nil, r.Current); err != nil {
+						child := lookup(r.ID)
+						// An immutable message's origin commits to its entire
+						// contents. It can never have a management action.
+						if r.Origin == r.Current && (f.Version < 3 || child.Target != "") {
+							return fmt.Errorf("thread %d: invalid retired review message", i)
+						}
+						if err := child.validateMessage(nil, r.Current); err != nil {
 							return fmt.Errorf("thread %d retired message: %w", i, err)
 						}
 					}
@@ -160,9 +169,13 @@ func (f *File) Validate() error {
 		if t.Messages == nil {
 			return fmt.Errorf("thread %d: expected a messages array", i)
 		}
+		var pending pendingRequests
 		for j := range t.Messages {
 			m := &t.Messages[j]
 			if err := checkID(m.ID, m.CreatedAt); err != nil {
+				return fmt.Errorf("thread %d message %d: %w", i, j, err)
+			}
+			if err := pending.observe(f.Version, m); err != nil {
 				return fmt.Errorf("thread %d message %d: %w", i, j, err)
 			}
 			if err := lookup(m.ID).validateMessage(m, ""); err != nil {
@@ -171,6 +184,9 @@ func (f *File) Validate() error {
 		}
 		for j := range t.Suggestions {
 			s := &t.Suggestions[j]
+			if s.Agent && (f.Version < 3 || !ValidHandle(s.Author)) {
+				return fmt.Errorf("thread %d suggestion %d: invalid agent attribution", i, j)
+			}
 			if !validText(s.Author) || h.Saved != nil && s.Status == "pending" {
 				return fmt.Errorf("thread %d suggestion %d: invalid author or pending in deleted thread", i, j)
 			}

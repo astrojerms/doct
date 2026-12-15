@@ -156,7 +156,7 @@ func TestTerminalReportedHighlight(t *testing.T) {
 	for _, keys := range []string{"v\x1b[27;2;72~", "\x1b[118u\x1b[104:72;2;72u"} {
 		m := localModel(t, "passage")
 		var input terminalInput
-		input.frame([]byte(keys), true)
+		input.frame([]byte(keys), true, &inputRead{})
 		for _, key := range input.events {
 			deliver(t, m, key)
 		}
@@ -196,7 +196,7 @@ func TestTerminalExtendedSubmit(t *testing.T) {
 	for _, enter := range []string{"\x1b[13u", "\x1b[57414;193:1u", "\x1b[106;5u", "\x1b[27;1;13~", "\x1b[27;5;106~"} {
 		m := localModel(t, "passage")
 		var input terminalInput
-		input.frame([]byte("vcDraft\x1b[13;1:3u text"+enter), true)
+		input.frame([]byte("vcDraft\x1b[13;1:3u text"+enter), true, &inputRead{})
 		for _, key := range input.events {
 			deliver(t, m, key)
 		}
@@ -204,6 +204,76 @@ func TestTerminalExtendedSubmit(t *testing.T) {
 		if thread == nil || len(thread.Messages) != 1 || thread.Messages[0].Body != "Draft text" {
 			t.Fatalf("submit with %q: %+v", enter, thread)
 		}
+	}
+}
+
+func TestTerminalRefusedInput(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+	}{
+		{"request", []string{"QJo\r- item\r"}},
+		{"control after shortcut", []string{"r\t-"}},
+		{"reported shortcut", []string{"\x1b[81u\x1b[45u"}},
+		{"split shortcut", []string{"\x1b[8", "1u\r-"}},
+		{"split trailing command", []string{"QJo\r\x1b[4", "5u"}},
+		{"paste and arrows", []string{"+" + pasteStart + "-\r\x03" + pasteEnd + "\x1b[A-"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := discussion(t, "Question")
+			enterField(t, m, "=Jo")
+			deliver(t, m, runes("x"))
+			sendTerminalReads(t, m, append(tc.chunks, "?")...)
+			if th := m.current(); th.Assignee != "Jo" || th.Status != "resolved" || m.draft != nil || m.ctx.Err() != nil {
+				t.Fatalf("refused input acted: assignee=%q status=%q draft=%+v quit=%v", th.Assignee, th.Status, m.draft, m.ctx.Err())
+			}
+			if !m.help {
+				t.Fatal("next read was consumed by refused input")
+			}
+			sendTerminalReads(t, m, "?-")
+			if m.current().Assignee != "" {
+				t.Fatal("independent unassignment ignored")
+			}
+		})
+	}
+}
+
+func TestTerminalRefusalBoundaries(t *testing.T) {
+	checkReadyDraft(t, "new", "QJo\r\x1b[4", "5uvcnew")
+	checkReadyDraft(t, "new", "QJo\r\xc3", "\xa9vcnew")
+	checkReadyDraft(t, "new", "QJo\r\x1b[20", "0~", strings.Repeat("vH\r\x03", 60),
+		strings.Repeat("vH\r\x03", 60), "\x1b[20", "1~vcnew")
+	m := localModel(t, "passage")
+	sendTerminalReads(t, m, "QJo\r\x1b[99;5u")
+	if m.ctx.Err() == nil {
+		t.Fatal("refused input swallowed Ctrl+C")
+	}
+}
+
+// Queue multiple reads before dispatch to exercise decoder read-ahead too.
+func sendTerminalReads(t *testing.T, m *model, chunks ...string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	in := &terminalInput{File: r, model: m}
+	var buf [256]byte
+	count := 0
+	for _, chunk := range chunks {
+		if _, err := io.WriteString(w, chunk); err != nil {
+			t.Fatal(err)
+		}
+		n, err := in.Read(buf[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		count += n
+	}
+	for range count {
+		deliver(t, m, in.decode(m, tea.KeyMsg{Type: tea.KeyNull}))
 	}
 }
 
@@ -241,6 +311,7 @@ func checkReadyDraft(t *testing.T, body string, chunks ...string) *model {
 func checkTerminalDraft(t *testing.T, stream io.Reader, input *terminalInput, body string) *model {
 	t.Helper()
 	m := localModel(t, "passage")
+	input.model = m
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	p := tea.NewProgram(inputModel{m}, tea.WithContext(ctx), tea.WithoutRenderer(), tea.WithoutSignalHandler(),

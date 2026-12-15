@@ -33,11 +33,29 @@ func (d *draft) detach() {
 	*d = draft{Action: session.Action{Body: typedText(d.Body, d.prefix)}, stale: true, unconfirmed: d.unconfirmed}
 }
 
+// Each terminal read owns one snapshot. Only the update loop touches stopped;
+// the reader may already have queued more events from this or later reads.
+type inputRead struct {
+	frame   *proposalFrame
+	stopped bool
+}
+
+type inputKey struct {
+	tea.KeyMsg
+	read, last *inputRead // Reads containing the first and last byte of the key.
+}
+
 func (m *model) keys(k tea.KeyMsg) tea.Cmd {
+	read := &inputRead{}
+	return m.inputKey(inputKey{k, read, read})
+}
+
+func (m *model) inputKey(event inputKey) tea.Cmd {
+	k := event.KeyMsg
 	if k.Type == tea.KeyCtrlC {
 		return m.quit()
 	}
-	if k.Alt || m.task != "" {
+	if event.read.stopped || k.Alt || m.task != "" {
 		return nil
 	}
 	if m.picker != nil {
@@ -72,7 +90,15 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 			if cmd := m.command(string(r)); cmd != nil {
 				return cmd
 			}
-			if i+1 < len(k.Runes) && m.endBurst(r) {
+			// A warning or recovery picker requires a separate keypress,
+			// not a separate read. Esc may follow an ignored answer.
+			if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" {
+				return nil
+			}
+			if m.refusedInput(r) {
+				// A split shortcut also claims any text delivered alongside
+				// its final byte. A subsequent independent read starts fresh.
+				event.last.stopped = true
 				return nil
 			}
 		}
@@ -86,11 +112,7 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 
 // After a text-entry shortcut the rest of this read is input, never commands.
 // The next iteration delivers it to the editor; if entry failed, discard it.
-func (m *model) endBurst(key rune) bool {
-	// A warning or recovery picker always needs a separate keypress.
-	if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" {
-		return true
-	}
+func (m *model) refusedInput(key rune) bool {
 	if m.draft != nil || m.find.dialog != nil || m.help {
 		return false
 	}

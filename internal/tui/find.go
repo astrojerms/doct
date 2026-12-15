@@ -173,7 +173,7 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 			d.stale = d.stale || changed
 		case ":":
 			// A command such as Resolve must not become Reopen on Enter.
-			d.stale = d.stale || changed || f.lost || t != nil && t.Status != d.status
+			d.stale = d.stale || changed || f.lost || t != nil && (t.Status != d.status || threadGuard(t) != d.guard)
 		}
 	}
 }

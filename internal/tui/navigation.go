@@ -50,7 +50,7 @@ func (m *model) resize(w, h int) {
 	m.threadTop = min(m.threadTop, m.lastThreadPage())
 	m.helpTop = 0
 	if m.panel != nil {
-		m.panel.top = 0
+		m.panel.top, m.panel.shown = 0, 0
 		m.drawPanel()
 	}
 }

@@ -332,11 +332,11 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		// The footer already reflects the live connection and refresh state.
 		return nil
 	}
+	if a.ExpectedDocumentID != nil && m.fileChanged() {
+		m.invalidate()
+		return m.refresh()
+	}
 	if d := m.draft; d != nil && (a.Op == "comment" || a.Op == "reply") {
-		if m.fileChanged() {
-			m.invalidate()
-			return m.refresh()
-		}
 		// An interrupted submit is uncertain even if we never get an
 		// appliedMsg. Do not make the copy on disk immediately resendable.
 		m.checkpoint(d, true)
@@ -365,7 +365,7 @@ func (m *model) submit(a session.Action) tea.Cmd {
 }
 
 func (m *model) invalidate() {
-	if m.panel != nil && m.panel.pending.Op != "" {
+	if m.panel != nil && (m.panel.pending.Op != "" || m.panel.activity == "Proposal") {
 		m.panel.stale = true
 	}
 	if m.draft != nil && m.draft.Op != "author" {

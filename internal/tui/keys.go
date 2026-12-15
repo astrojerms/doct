@@ -49,7 +49,7 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 			d.confirming = false
 		case !k.Paste && k.String() == "y" && !d.stale && !m.syncing:
 			d.confirming = false
-			return m.submit(d.Action)
+			return m.submitDraft(d)
 		}
 		return nil
 	}
@@ -119,6 +119,15 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 			m.draft = nil
 			return nil
 		}
+		if d.Collaboration() {
+			// Never restore evidence or replacement text as an ordinary reply.
+			if (d.stale || d.unconfirmed) && d.Body != "" {
+				m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
+				m.notice = "Draft kept · R read-only"
+			}
+			m.draft = nil
+			return nil
+		}
 		if d.unconfirmed {
 			m.threads = true
 			m.notice = "[ ] check · G latest · Check review before retry"
@@ -158,6 +167,12 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		if d.Op == "author" {
 			m.saveAuthor(d.Body)
 			return nil
+		}
+		if d.Collaboration() {
+			if m.syncing {
+				return nil
+			}
+			return m.enterCollaboration(d)
 		}
 		if strings.TrimSpace(d.Body) == "" {
 			m.notice = "Message cannot be blank"
@@ -204,11 +219,11 @@ func (m *model) checkpointInput(d *draft) {
 }
 
 func (m *model) readOnly() bool {
-	return m.view.Actor != nil && m.view.Actor.Role == "reader"
+	return !m.allowed("comment")
 }
 
 func (m *model) canResolve() bool {
-	return m.view.Actor == nil || m.view.Actor.Role == "editor"
+	return m.allowed("resolve")
 }
 
 func (m *model) command(key string) tea.Cmd {
@@ -254,6 +269,10 @@ func (m *model) command(key string) tea.Cmd {
 			m.notice = "Read-only · reader access"
 			return nil
 		}
+		if key == "H" && !m.allowed("highlight") {
+			m.notice = "Not permitted to highlight"
+			return nil
+		}
 		if key == "x" && !m.canResolve() {
 			m.notice = "Only editors can resolve or reopen threads"
 			return nil
@@ -275,6 +294,29 @@ func (m *model) command(key string) tea.Cmd {
 			return m.recoverDraft()
 		}
 		m.findCommand(key)
+	case "i", "I", "S", "p", "=", "-", "Q", "+":
+		if m.mark != nil {
+			m.notice = "Esc to cancel selection first"
+			break
+		}
+		switch key {
+		case "i":
+			m.openActivity("Inbox")
+		case "I":
+			m.openActivity("Notifications")
+		case "S":
+			m.openActivity("Summary")
+		case "p":
+			m.openProposal(0)
+		case "=":
+			return m.collaborate("assign")
+		case "-":
+			return m.collaborate("unassign")
+		case "Q":
+			return m.collaborate("request")
+		case "+":
+			return m.collaborate("suggest")
+		}
 	case "m", "T", "U", "D", "u", "A":
 		if m.mark != nil {
 			m.notice = "Esc to cancel selection first"

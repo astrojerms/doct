@@ -24,6 +24,10 @@ type discussionPanel struct {
 	pending  session.Action
 	warning  []string
 	stale    bool
+	activity string
+	items    []activityItem
+	guard    string // Frozen whole-thread guard for the inspected proposal.
+	shown    int    // Contiguous prefix of proposal rows shown at this size.
 
 	title, hint string
 	lines       []string
@@ -125,6 +129,9 @@ func (m *model) panelKey(key string) tea.Cmd {
 	if p.stale {
 		return nil
 	}
+	if p.activity != "" {
+		return m.activityKey(key)
+	}
 	p.top = scroll(key, p.top, m.lastPanelPage())
 	if p.pending.Op != "" {
 		if key == p.confirmKey() && p.top == m.lastPanelPage() && m.height > 4 {
@@ -140,6 +147,13 @@ func (m *model) panelKey(key string) tea.Cmd {
 		m.pick(1)
 	case "p", "left":
 		m.pick(-1)
+	case "c", "a":
+		if !p.trash && !p.recovery && m.current().Messages[p.index].Request != nil {
+			if key == "c" {
+				return m.collaborate("complete")
+			}
+			return m.collaborate("approve")
+		}
 	case "P", "u", "L", "E", "d":
 		if p.recovery {
 			return nil
@@ -162,7 +176,7 @@ func (m *model) panelKey(key string) tea.Cmd {
 			}
 			p.link, p.top = link, 0
 			m.drawPanel()
-		case m.readOnly() || !c.Manage || c.Guard == "":
+		case !m.allowed("edit") || !c.Manage || c.Guard == "":
 			m.notice = "Not permitted to change this message"
 		case key == "E":
 			m.beginEdit(c, m.current().Messages[p.index].Body)
@@ -183,7 +197,7 @@ func (m *model) confirm(op string, c review.Control, trash bool) {
 	case op == "purge" && m.remote:
 		m.notice = "Local path only"
 		return
-	case m.readOnly() || c.Guard == "":
+	case !m.allowed(op) || c.Guard == "":
 		m.notice = "Not permitted · no available action"
 		return
 	case op == "undo":
@@ -218,6 +232,12 @@ func (p *discussionPanel) confirmKey() string {
 }
 
 func (m *model) refreshManagement(switched bool) {
+	if d := m.draft; d != nil && d.Collaboration() {
+		t := m.current()
+		if t == nil || t.ID != d.thread || threadGuard(t) != d.Guard || !m.allowed(d.Op) {
+			d.markStale()
+		}
+	}
 	if d := m.draft; d != nil && d.Op == "edit" {
 		c, ok := m.view.Control(d.ID)
 		if !ok || !c.Manage || c.Guard != d.Guard {
@@ -226,6 +246,10 @@ func (m *model) refreshManagement(switched bool) {
 	}
 	p := m.panel
 	if p == nil || p.recovery || p.detached != nil {
+		return
+	}
+	if p.activity != "" {
+		m.refreshActivity(switched)
 		return
 	}
 	if a := p.pending; a.Op != "" {

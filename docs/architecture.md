@@ -96,6 +96,28 @@ CLI, terminal and remote MCP clients use `Authorization: Bearer` only for the co
 
 [Agent grants](sharing.md#give-an-agent-access) are separate from human accounts. They require bearer authentication and match the initialized review ID on the served file **at startup and at use**. Check the loaded review before disclosure and again for locked writes. No agent browser login, moderation or source-write permission. Subscriptions also recheck access while idle. A detected change to the private access file invalidates protected access, sessions and streams until restart; new credentials don't take effect in the running server.
 
+## Workspace boundary
+
+[Workspace mode](workspaces.md) is explicit. The single-file interfaces above don't look for configuration or redirect sidecar access. `internal/project` reads an owner-approved list of document IDs and root-relative names, with exclusions taking priority. `internal/workspace` gives clients one way to query the local project or the authorized session and bind operations to a specific ID. There is no shared current document.
+
+Filter the configured IDs before opening individual documents. `internal/catalog` derives counts, search results and combined open work from current visible reviews, one at a time. It doesn't store an index or promise a simultaneous snapshot across files. A match has an ID-based destination; the client resolves it again against a fresh authorized view before navigation. Changing the workspace file requires reopening. A broken document affects that binding, not the login or the rest of the tree.
+
+File access goes through checked directories under the selected root. `internal/boundfs` checks components without following links and revalidates identities during reads, locking and publication. The review store checks both possible locations and the configured document ID even for human reads and locked writes. Source and review can live in different directories: take distinct cooperating directory locks in stable order, stage each file beside its destination and keep the acceptance journal beside the review. An explicit [storage move](workspaces.md#move-review-storage) copies exact verified bytes durably before removing the original. No extra source copy, new review schema or automatic reconciliation.
+
+### Workspace HTTP API
+
+Use the origin root for the browser, login and logout as above. Human `documents` and agent `grants` in the private access file restrict the project independently of any client selection. Scope the actor and role to each document. A request can narrow this set but never widen it.
+
+| Endpoint | Contract |
+| --- | --- |
+| `GET /api/workspace` | Current tree, equivalent to the `list` query. |
+| `POST /api/workspace` | JSON `op` of `list`, `search` or `inbox`. Optional nonempty `allow` array of document IDs, applied before reading. Search accepts `query`, `author`, `assignee`, `status`; inbox uses `as` on open HTTP and the authenticated handle on HTTPS. Both support `offset`. Returns the [workspace result](workspaces.md#find-open-work) and live `instance`. |
+| `GET /d/ID/api/document` | Existing snapshot with the exact `document_id`, relative `path`, `instance` and, for a protected review, its `actor`. `Doct-View: source` omits browser-specific rendering. |
+| `POST /d/ID/api/threads` | Existing JSON operation with **additional** `document_id` matching the route. Require `revision` and `instance` even on open HTTP. Keep `expected_document_id` and the other per-operation preconditions above; no `init` or `purge`. Success identifies `document_id`, `path`, `revision` and `instance`. |
+| `GET /d/ID/api/events` | Server-sent data events containing JSON `document_id` and `instance`. Check both before refreshing the snapshot. Reauthorize even idle streams. |
+
+Use canonical literal IDs in routes, not paths or escaped alternatives. No URL query strings. An invalid request returns 400, invalid credentials 401, a forbidden action 403, an unavailable or unauthorized document 404 and a stale write 409. Recheck the live instance, actor, scope and actual document before disclosure and before committing a mutation. Never apply a delayed result from another binding to the current view. Finishing a committed decision after the source rename is separate from authorizing the response.
+
 ## Personal review state
 
 Search reads one current projection. Source hits are revision-relative UTF-8 ranges; thread hits refer to stable IDs and current placement, not a second attempt at quote relocation. Browser and terminal navigation operate on their own snapshots. The CLI and MCP don't read interactive search history, visits or drafts.

@@ -2,6 +2,8 @@
 
 Work on **one document**, offline or over a live session. Ask for evidence on a passage, see who answered and inspect the exact change before deciding. A reply, a completed review, an approval and an accepted suggestion mean different things. **Only accepting a suggestion edits the source.**
 
+This guide uses single-document commands. To search several reviews or give an agent a fixed list of documents, use [workspace CLI and MCP](workspaces.md#connect-an-agent). A workspace inbox also includes current unanswered requests on open discussions.
+
 - [Try both sides locally](#try-a-handoff) without a server or a model provider. Upgrade clients before writing [version 3 reviews](../README.md#storage-and-safety).
 - [Invite a remote agent](sharing.md#give-an-agent-access) with a separate credential for an initialized review. It can [connect via CLI or MCP](#connect-a-remote-agent) without receiving an editor token or a repository copy.
 - [Review the proposal in the browser](../README.md#live-browser-review) or [terminal](../README.md#terminal-review). Open HTTP can't accept edits. A human HTTPS editor needs separate, explicit [source-write permission](sharing.md#set-up-access).
@@ -133,6 +135,8 @@ Both JSON results include `path`, `revision` and `document_id`. The remaining ar
 - A pending proposal blocks **Delete thread**. Review and decide it separately; don't accept it just to clear the block. Editing or withdrawing messages, removing the highlight and undoing those actions leave the proposal untouched. Restoring a deleted thread cannot reopen a final decision.
 
 ### Interrupted acceptance
+
+For project storage use the [workspace recovery procedure](workspaces.md#recover-a-review) instead of these single-file commands.
 
 Use a trusted local directory on a [supported filesystem](../README.md#storage-and-safety). The Markdown must be a regular file, not a symlink. Acceptance replaces the file by rename, preserving ordinary read/write/execute permissions, not necessarily ownership, ACLs or hard links. Avoid simultaneous saves by editors: the final check cannot stop a write after it.
 

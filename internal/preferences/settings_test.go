@@ -17,7 +17,7 @@ func TestReaderProfile(t *testing.T) {
 			t.Fatalf("settings: got %+v, %v; want %+v", got, err, want)
 		}
 	}
-	defaults := Reader{Theme: "system"}
+	defaults := Reader{Theme: "system", Density: "automatic"}
 	check(t, defaults)
 	if _, err := os.Stat(filepath.Dir(file)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("reading absent preferences created a directory: %v", err)
@@ -30,7 +30,7 @@ func TestReaderProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := "localhost:0"
-	want := Reader{Theme: "dark", Width: 72, Confirm: true, HideResolved: true, Addr: &addr}
+	want := Reader{Theme: "dark", Density: "automatic", Width: 72, Confirm: true, HideResolved: true, Addr: &addr}
 	check(t, want)
 	t.Run("independent profile", func(t *testing.T) {
 		configPath(t)
@@ -47,11 +47,14 @@ func TestReaderProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr = "[::1]:65535"
-	check(t, Reader{Theme: "system", Width: 20, Addr: &addr})
-	if err := os.WriteFile(file, []byte(`{"theme":"light","width":240}`), 0600); err != nil {
-		t.Fatal(err)
+	check(t, Reader{Theme: "system", Density: "automatic", Width: 20, Addr: &addr})
+	for _, density := range []string{"automatic", "comfortable", "compact"} {
+		body := `{"theme":"light","width":240,"density":"` + density + `"}`
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		check(t, Reader{Theme: "light", Density: density, Width: 240})
 	}
-	check(t, Reader{Theme: "light", Width: 240})
 }
 
 func TestInvalidReaderSettings(t *testing.T) {
@@ -62,6 +65,8 @@ func TestInvalidReaderSettings(t *testing.T) {
 	invalid := []string{
 		``, `null`, `{} {}`, `{"width":null}`, `{"Width":60}`, `{"confirm":true,"confirm":false}`,
 		`{"theme":"PRIVATE"}`, `{"theme":""}`, `{"width":-1}`, `{"width":19}`, `{"width":241}`,
+		`{"density":null}`, `{"density":false}`, `{"density":""}`, `{"density":"Compact"}`,
+		`{"theme":"light","width":72,"density":"PRIVATE"}`, `{"density":"auto"}`,
 		`{"width":20.5}`, `{"hide_resolved":1}`, `{"confirm":"false"}`, `{"theme":"dark","author":"PRIVATE"}`,
 		`{"access":"PRIVATE"}`, `{"token":"PRIVATE"}`, `{"key":"PRIVATE"}`, `{"cert":"PRIVATE"}`,
 		`{"PRIVATE":true}`, `{}` + strings.Repeat(" ", 16<<10),

@@ -41,7 +41,7 @@ func (m *model) reviewHelp(add func(string)) {
 	add("?   Return from help · q quits; confirm losing private work with y")
 }
 
-func (m *model) reviewHeight() int { return max(0, m.height-5) }
+func (m *model) reviewHeight() int { return max(0, m.height-5-m.composerExtra()) }
 
 // Build the complete ordered preview on changes, not on each cursor step or
 // keystroke. Quoting before wrapping keeps CRLF, whitespace and controls visible.
@@ -135,29 +135,6 @@ func (m *model) reviewFooter() (string, string) {
 	return status, hint
 }
 
-func (m *model) privateFooter() (string, string) {
-	d := m.draft
-	status, label := "Enter queue · Esc cancel · memory only", "Private: "
-	switch d.Op {
-	case "note":
-		status, label = "Enter save · empty removes · Esc cancel", "Cover note: "
-	case "revise":
-		status = "Enter save · Esc cancel · Ctrl+U clear"
-	case "reviewer":
-		status, label = "Enter set for this run · Esc cancel", "Reviewer: "
-	}
-	if d.stale {
-		status = "STALE · Enter keep · Esc cancel"
-	}
-	if m.notice != "" {
-		status = Safe(m.notice)
-	}
-	if m.width < len(label)+4 {
-		label = label[:1] + ": "
-	}
-	return status, label + suffix(Safe(d.Body), m.width-len(label)-1) + "▏"
-}
-
 func (m *model) reviewScreen() string {
 	b := m.batch
 	rows := make([]string, m.height)
@@ -216,16 +193,19 @@ func (m *model) reviewScreen() string {
 		if n := m.reviewHeight(); n > 0 {
 			copy(rows[3:3+n], b.lines[b.top:])
 		}
-		status, hint := m.reviewFooter()
-		if m.privateEditor() {
-			status, hint = m.privateFooter()
-		} else if m.console != nil && m.console.stopped {
-			status, hint = "Esc to resume", "Text entry blocked · Ctrl+C quit"
+		if m.console != nil && m.console.stopped {
+			set(m.height-2, "Esc to resume")
+			set(m.height-1, "Text entry blocked · Ctrl+C quit")
+		} else if m.privateEditor() {
+			footer := m.composerLines()
+			n := min(len(rows), len(footer))
+			copy(rows[len(rows)-n:], footer[len(footer)-n:])
 		} else {
 			confirm = m.task == ""
+			status, hint := m.reviewFooter()
+			set(m.height-2, status)
+			set(m.height-1, hint)
 		}
-		set(m.height-2, status)
-		set(m.height-1, hint)
 	}
 	if b.prompt != "" {
 		set(m.height-1, "y confirm · Esc cancel")

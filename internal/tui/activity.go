@@ -109,10 +109,10 @@ func (m *model) drawActivity(add func(string)) {
 			}
 			add(fmt.Sprintf("Message %q by %s", msg.ID, contributor(msg.Author, msg.Agent)))
 			m.messageDetails(t, msg, add)
-			p.lines = formatMessage(p.lines, "", msg, m.width)
+			p.lines = formatMessage(p.lines, msg, m.width, nil)
 		}
 	}
-	add("Passage: " + t.Anchor.Quote)
+	p.lines = formatQuote(p.lines, "Passage: "+t.Anchor.Quote, m.width, nil)
 }
 
 func (m *model) threadIndex(id string) int {
@@ -232,9 +232,6 @@ func (m *model) activityKey(key string) tea.Cmd {
 		m.project()
 		m.cycle(0)
 		m.visitCurrent()
-		if item.message != "" {
-			m.threadTop = min(m.find.messageTop, m.lastThreadPage())
-		}
 		if item.proposal != "" {
 			m.openProposal(proposalIndex(m.current(), item.proposal))
 		}

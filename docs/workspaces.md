@@ -61,7 +61,7 @@ Sam's inbox points to **plan/notes.md**. Following the fragment goes to the ques
 | --- | --- |
 | Navigator | Up/Down or `j`/`k` to move, `g`/`G` for first/last, Enter to open. `l` or Right shows details including revision and snippet; `j`/`k` scroll, Esc returns. `i` inbox, `b` bookmarks (`d` removes), `R` recent, Esc or `W` tree. |
 | Workspace search | `/` then text and Enter. `f` author, `a` assignee, `s` status, Ctrl-U clears the field. `C` clears filters to list all discussions. `[` and `]` change pages. |
-| Reading a document | `W` returns to the tree. Ctrl-W also works during a draft or save. `Tab` focuses the discussion, `r` replies, `t` switches raw/rendered views. `?` help, `q` quit. |
+| Reading a document | `W` returns to the tree. Ctrl-W also works during a draft or save. Ctrl-L cycles [reading views](../README.md#choose-a-reading-view), Tab switches panes, `r` replies, Ctrl-J inserts a newline, `t` switches raw/rendered views. `?` help, `q` quit. |
 | Sharing | `L` shows the link; Esc closes it. `b` bookmarks the target. Use `v` to select a passage, focus the discussion for a thread or use `m` to pick a message. `F` opens **Follow link**; paste a fragment and press Enter. From a message it can pick up a fragment on its own line. |
 
 Check the path and ID before posting. A switch doesn't cancel a change already sent or move a draft to the next document. In a local or open terminal review, return to the original document and use `B` to find [saved drafts](../README.md#resume-a-draft). **Ctrl-W abandons an unfinished protected terminal draft.** If a save lost its response, inspect the original review before trying again. No external editor, terminal author switch or irreversible purge from a workspace.

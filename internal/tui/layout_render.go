@@ -11,19 +11,21 @@ import (
 
 // Consume only the local renderer's inert HTML, never markup supplied by a
 // session. Its data-start spans are the sole authority for source positions.
-func renderedRows(source string, width int) Rows {
-	return layoutHTML(markdown.Render([]byte(source)), width, "")
+func renderedRows(source string, width int, compact bool) Rows {
+	return renderFragment(markdown.Render([]byte(source)), width, "", compact)
 }
 
 func layoutHTML(fragment string, width int, prefix string) Rows {
+	return renderFragment(fragment, max(1, width), prefix, true)
+}
+
+func renderFragment(fragment string, width int, prefix string, compact bool) Rows {
 	z := html.NewTokenizer(strings.NewReader(fragment))
-	p := pageLayout{width: width, styles: []string{"plain"}, start: -1, author: prefix}
+	p := pageLayout{width: width, styles: []string{"plain"}, start: -1, author: prefix, compact: compact}
 	for {
 		switch z.Next() {
 		case html.ErrorToken: // end of the in-memory fragment
-			if p.author != "" {
-				p.prefix() // Keep attribution even if the body rendered empty.
-			}
+			p.attribution() // Keep attribution even if the body rendered empty.
 			p.flush()
 			return p.rows
 		case html.StartTagToken, html.SelfClosingTagToken:
@@ -36,25 +38,30 @@ func layoutHTML(fragment string, width int, prefix string) Rows {
 	}
 }
 
+type listLevel struct {
+	next   int // next ordinal, -1 for an unordered list
+	indent int
+}
+
 type pageLayout struct {
-	rows   Rows
-	width  int
-	line   strings.Builder
-	runs   []layoutRun
-	start  int
-	styles []string
-	quotes int
-	lists  []int // next ordinal, -1 for an unordered list
-	bullet string
-	author string
-	pre    bool
-	inRow  bool
-	gaps   int // separators waiting for another nonempty table cell
+	rows              Rows
+	width             int
+	line              strings.Builder
+	runs              []layoutRun
+	start             int
+	styles            []string
+	quotes            int
+	lists             []listLevel
+	bullet            string
+	heading           string
+	author            string
+	pre, compact, gap bool
+	table             *pageTable
 }
 
 var tagStyle = map[string]string{
-	"h1": "heading", "h2": "heading", "h3": "heading", "h4": "heading", "h5": "heading", "h6": "heading",
-	"th": "heading", "strong": "strong", "em": "em", "code": "code", "a": "link",
+	"h1": "h1", "h2": "h2", "h3": "h3", "h4": "h4", "h5": "h5", "h6": "h6",
+	"th": "th", "strong": "strong", "em": "em", "code": "code", "a": "link",
 }
 
 func numericAttr(tag html.Token, key string, fallback int) int {
@@ -75,26 +82,42 @@ func (p *pageLayout) open(tag html.Token) {
 	switch tag.Data {
 	case "span":
 		p.start = numericAttr(tag, "data-start", -1)
+	case "p":
+		p.gap = true
+	case "h1", "h2", "h3", "h4", "h5", "h6":
+		p.gap = true
+		p.heading = strings.Repeat("#", int(tag.Data[1]-'0')) + " "
 	case "pre":
-		p.pre = true
+		p.gap, p.pre = true, true
 	case "blockquote":
+		p.gap = true
 		p.quotes++
 	case "ul", "ol":
+		if len(p.lists) == 0 {
+			p.gap = true
+		}
 		n := -1
 		if tag.Data == "ol" {
 			n = numericAttr(tag, "start", 1)
 		}
-		p.lists = append(p.lists, n)
+		p.lists = append(p.lists, listLevel{next: n})
 	case "li":
-		i := len(p.lists) - 1
+		item := &p.lists[len(p.lists)-1]
 		p.bullet = "• "
-		if p.lists[i] >= 0 {
-			p.bullet = strconv.Itoa(p.lists[i]) + ". "
-			p.lists[i]++
+		if item.next >= 0 {
+			p.bullet = strconv.Itoa(item.next) + ". "
+			item.next++
 		}
+		item.indent = utf8.RuneCountInString(p.bullet)
+	case "table":
+		p.attribution()
+		p.flush()
+		p.gap = true
+		p.table = &pageTable{}
 	case "tr":
-		p.inRow = true
+		p.table.newRow()
 	case "hr":
+		p.gap = true
 		p.write("───", -1, "marker")
 	}
 }
@@ -106,92 +129,115 @@ func (p *pageLayout) close(tag string) {
 	switch tag {
 	case "span":
 		p.start = -1
+	case "h1", "h2", "h3", "h4", "h5", "h6":
+		p.flush()
+		p.heading = ""
 	case "pre":
+		if p.line.Len() != 0 {
+			p.emitLine()
+		}
 		p.pre = false
 	case "blockquote":
 		p.quotes--
 	case "ol", "ul":
 		p.lists = p.lists[:len(p.lists)-1]
 	case "li":
-		if p.bullet != "" {
-			p.prefix()
+		if p.bullet != "" || p.line.Len() > 0 {
+			p.emitLine()
 		}
 	case "th", "td":
-		p.gaps++
-	case "tr":
-		p.inRow, p.gaps = false, 0
-		p.flush()
+		p.table.value(p.line.String(), p.runs)
+		p.resetLine()
+	case "table":
+		p.separate()
+		p.rows = p.table.layout(p.rows, p.width, p.format())
+		p.table = nil
 	}
 }
 
 func (p *pageLayout) text(text string) {
+	style := p.styles[len(p.styles)-1]
+	if p.pre {
+		style = "pre"
+	}
+	start := p.start
 	for text != "" {
 		line, rest, newline := strings.Cut(text, "\n")
 		if line != "" {
-			// Keep interior empty columns, not trailing padding synthesized
-			// by the table parser for short rows.
-			if p.gaps != 0 {
-				p.write(strings.Repeat(" │ ", p.gaps), -1, "marker")
-				p.gaps = 0
-			}
-			p.write(line, p.start, p.styles[len(p.styles)-1])
+			p.attribution()
+			p.write(line, start, style)
 		}
 		// Goldmark emits newlines for hard and soft breaks and around
 		// blocks. Keep empty lines in code, not between table cells.
-		if newline && !p.inRow {
+		if newline && p.table == nil {
 			p.flush()
+		}
+		if start >= 0 {
+			start += len(line) + 1
 		}
 		text = rest
 	}
 }
 
-func (p *pageLayout) prefix() {
-	if p.author != "" {
-		p.line.WriteString(p.author)
-		p.author = ""
-		p.runs = append(p.runs, layoutRun{source: -1, style: "plain"})
-	}
-	if p.quotes == 0 && len(p.lists) == 0 {
-		return
-	}
-	// Lazy continuations can inherit arbitrarily deep nesting without any
-	// source markers. Bound all generated indentation together, reserving
-	// room for a wide first character. Keep the current item label first.
+// Lazy continuations can inherit arbitrarily deep nesting without any
+// source markers. Bound the entire prefix and reserve space for wide text.
+func (p *pageLayout) format() lineFormat {
 	budget := min(12, max(0, p.width-2))
-	depth := len(p.lists)
-	if p.bullet != "" {
-		depth--
-		if n := utf8.RuneCountInString(p.bullet); n <= budget {
-			budget -= n
+	label := p.heading
+	if len(label) > budget {
+		label = ""
+	}
+	budget -= len(label)
+	indent := 0
+	for i := len(p.lists) - 1; i >= 0 && budget > 0; i-- {
+		n := p.lists[i].indent
+		if n > budget {
+			break
+		}
+		budget -= n
+		if i == len(p.lists)-1 && p.bullet != "" {
+			label = p.bullet + label
 		} else {
-			p.bullet = ""
+			indent += n
 		}
 	}
-	quotes := min(p.quotes, budget/2)
-	indent := min(depth, budget/2-quotes)
-	start := p.line.Len()
-	p.line.WriteString(strings.Repeat("│ ", quotes))
-	p.line.WriteString(strings.Repeat("  ", indent))
-	p.line.WriteString(p.bullet)
-	p.bullet = ""
-	if p.line.Len() != start {
-		p.runs = append(p.runs, layoutRun{at: start, source: -1, style: "marker"})
+	p.bullet, p.heading = "", ""
+	prefix := strings.Repeat("│ ", min(p.quotes, budget/2)) + strings.Repeat(" ", indent)
+	return lineFormat{first: prefix + label, next: prefix + strings.Repeat(" ", utf8.RuneCountInString(label)), literal: p.pre}
+}
+
+func (p *pageLayout) attribution() {
+	if p.author != "" {
+		p.write(p.author, -1, "plain")
+		p.author = ""
 	}
 }
 
 func (p *pageLayout) write(text string, start int, style string) {
-	if p.line.Len() == 0 {
-		p.prefix()
-	}
 	p.runs = append(p.runs, layoutRun{at: p.line.Len(), source: start, style: style})
 	p.line.WriteString(text)
 }
 
-func (p *pageLayout) flush() {
-	if p.line.Len() == 0 && !p.pre {
-		return
-	}
-	p.rows = p.rows.addLine(p.width, p.line.String(), p.runs, -1)
+func (p *pageLayout) resetLine() {
 	p.runs = p.runs[:0]
 	p.line.Reset()
+}
+
+func (p *pageLayout) separate() {
+	if p.gap && !p.compact && len(p.rows) > 0 && len(p.rows[len(p.rows)-1].Cells) > 0 {
+		p.rows = p.rows.add(nil, -1)
+	}
+	p.gap = false
+}
+
+func (p *pageLayout) flush() {
+	if p.line.Len() > 0 || p.pre {
+		p.emitLine()
+	}
+}
+
+func (p *pageLayout) emitLine() {
+	p.separate()
+	p.rows = p.rows.wrap(p.width, -1, p.line.Len(), p.format(), lineCells(p.line.String(), p.runs))
+	p.resetLine()
 }

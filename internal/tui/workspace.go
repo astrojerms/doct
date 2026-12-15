@@ -177,9 +177,6 @@ func (m *model) leaveDocument(fragment, notice string, interrupted bool) tea.Cmd
 		if m.work.drafts == nil {
 			m.work.drafts = make(map[draftScope]keptDrafts)
 		}
-		for i := range m.edits {
-			m.edits[i].omitPrefill()
-		}
 		m.work.drafts[m.draftScope()] = m.keptDrafts
 		m.keptDrafts = keptDrafts{}
 	}
@@ -243,7 +240,6 @@ func (m *model) arrive(v session.View) tea.Cmd {
 		m.cycle(0)
 		m.notice = "Thread #" + t.ThreadID
 		if t.Kind == "message" {
-			m.threadTop = min(m.find.messageTop, m.lastThreadPage())
 			m.notice = "Message #" + t.MessageID
 		}
 	case "passage":

@@ -74,10 +74,14 @@ func TestSelectIdenticalReplyEditAndUndo(t *testing.T) {
 	if got[2].Body != correction || got[2].ID != id || got[2].EditedAt == nil || got[2].Author != th.Messages[2].Author || !got[2].CreatedAt.Equal(th.Messages[2].CreatedAt) || got[1].Body != "same" || got[1].EditedAt != nil {
 		t.Fatalf("wrong correction: %+v", got)
 	}
+	if v := m.View(); strings.Contains(v, "\x1b]") || !strings.Contains(v, "edited by local") {
+		t.Fatal(v)
+	}
+	deliver(t, m, runes("mnn"))
 	if v := m.View(); strings.Contains(v, "\x1b]") || !strings.Contains(v, "edited "+got[2].EditedAt.Format(time.RFC3339Nano)+" by local") {
 		t.Fatal(v)
 	}
-	deliver(t, m, runes("mnnd"))
+	deliver(t, m, runes("d"))
 	if !strings.Contains(m.View(), "Delete reply") || !strings.Contains(m.View(), id) {
 		t.Fatal(m.View())
 	}
@@ -142,8 +146,8 @@ func TestReadWithdrawnEditAfterPurge(t *testing.T) {
 	esc := tea.KeyMsg{Type: tea.KeyEsc}
 	deliver(t, m, esc)
 	deliver(t, m, runes("R"))
-	if v := m.View(); !strings.Contains(v, "original reply plus my change") || !strings.Contains(v, id) {
-		t.Fatalf("lost the beginning of the withdrawn edit:\n%s", v)
+	if v := m.View(); strings.Contains(v, "original reply") || !strings.Contains(v, "plus my change") || !strings.Contains(v, id) {
+		t.Fatalf("expected only the reviewer's changes to the withdrawn reply:\n%s", v)
 	}
 	peerChange(t, m, "delete-thread", th.ID, "")
 	deliver(t, m, connectionMsg{true})
@@ -156,7 +160,7 @@ func TestReadWithdrawnEditAfterPurge(t *testing.T) {
 	deliver(t, m, connectionMsg{true})
 	deliver(t, m, runes("REduPyY"))
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	if v := m.View(); !strings.Contains(v, "original reply plus my change") || m.draft != nil || m.current() != nil {
+	if v := m.View(); strings.Contains(v, "original reply") || !strings.Contains(v, "plus my change") || m.draft != nil || m.current() != nil {
 		t.Fatalf("expected read-only recovery without a thread:\n%s", v)
 	}
 }
@@ -341,8 +345,8 @@ func TestProtectedControlsAndIdentityChange(t *testing.T) {
 	if v := m.View(); !strings.Contains(v, "Local path only") || strings.Contains(v, "Purge history") {
 		t.Fatal(v)
 	}
-	deliver(t, m, runes("E!"))
-	if d := m.draft; d == nil || d.Author != "" || d.Body != "verified!" || d.Instance != "live" || d.Guard == "" {
+	deliver(t, m, runes("E my correction"))
+	if d := m.draft; d == nil || d.Author != "" || d.Body != "verified my correction" || d.Instance != "live" || d.Guard == "" {
 		t.Fatalf("authenticated edit: %+v", d)
 	}
 	peerChange(t, local, "edit", v.Threads[0].Messages[1].ID, "new body")
@@ -354,8 +358,8 @@ func TestProtectedControlsAndIdentityChange(t *testing.T) {
 	deliver(t, m, snapshotMsg{view: v})
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
 	deliver(t, m, runes("R"))
-	if !strings.Contains(m.View(), "verified!") {
-		t.Fatal(m.View())
+	if screen := m.View(); strings.Contains(screen, "verified") || !strings.Contains(screen, "my correction") {
+		t.Fatalf("expected typed text without the superseded message:\n%s", screen)
 	}
 	v.Actor = &session.Actor{Name: "different", Role: "commenter"}
 	_, quit := m.Update(snapshotMsg{view: v})

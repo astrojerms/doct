@@ -20,11 +20,17 @@ with terminal(binary, url, author, columns=230, rows=40) as see:
     else:
         first, second = request['threads']
 
-        def discussion(thread):
+        def discussion(keys, thread, *markers):
             question, reply = thread['messages']
-            return '#' + thread['id'], question['body'], reply['author'] + ': ' + reply['body']
+            see(keys, *markers, question['body'], reply['body'])
+            see('m', 'Messages 1/2', thread['id'], question['id'],
+                'by ' + question['author'] + ' · ', question['body'])
+            see('n', 'Messages 2/2', reply['id'], 'by ' + reply['author'] + ' · ', reply['body'])
+            # Returning from details repaints both bylines even when the authors
+            # and timestamps are identical across the two discussions.
+            see('\x1b', 'Cancelled', question['author'] + ' · ', reply['author'] + ' · ', 'UTC')
 
-        see('', 'connected', *discussion(first), 'p Proposals: 1')
+        discussion('', first, 'connected', 'p Proposals: 1')
         proposal, = first['suggestions']
         anchor = proposal['anchor']
         start = anchor['start']
@@ -33,7 +39,7 @@ with terminal(binary, url, author, columns=230, rows=40) as see:
             f'bytes [{start},{end})', '- ' + json.dumps(anchor['quote']),
             '+ ' + json.dumps(proposal['replacement']), 'local editor')
         see('\x1b', 'Cancelled')
-        see(']', *discussion(second))
+        discussion(']', second)
         see('G0v$', 'Selection')
         queue(see, request['followup'])
         send(see)

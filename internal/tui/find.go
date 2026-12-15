@@ -19,7 +19,6 @@ type findState struct {
 	source                []finder.Span
 	atSource              int // one-based, or zero when not on a source result
 	message               messageFocus
-	messageTop            int
 	location              string
 	lost, showMatch       bool
 	dialog                *findDialog
@@ -155,7 +154,7 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 		}
 		if t != nil && !f.message.search && f.message.id != "" && messageIndex(t, f.message.id) < 0 {
 			// Keep the ID so m cannot fall back to the first message.
-			f.messageTop, m.threadTop = 0, 0
+			m.threadPlace = discussionPlace{}
 			m.notice = "Message disappeared · [ ] choose again"
 		}
 		f.lost = m.active < 0
@@ -167,7 +166,7 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 	if t != nil {
 		if id != "" && f.location != "" && f.location != t.Location.State && m.draft == nil && m.panel == nil && m.savedOp == "" {
 			m.notice = "Thread is " + t.Location.State
-			m.threadTop = 0
+			m.threadPlace = discussionPlace{}
 		}
 		f.location = t.Location.State
 	}
@@ -300,8 +299,8 @@ func (m *model) findCommand(key string) {
 				m.selectThread(i, messageFocus{})
 				m.threads = true
 				m.cycle(0)
-				m.threadTop = m.lastThreadPage()
-				m.notice = "Unread · " + m.current().ID + " · " + m.current().Location.State
+				m.latestDiscussion()
+				m.notice = "Unread · " + m.current().Location.State
 				return
 			}
 		}
@@ -328,7 +327,7 @@ func (m *model) applyFilters(label string) {
 	m.findThreads()
 	m.findSource()
 	if _, found := slices.BinarySearch(f.indices, m.active); !found {
-		m.active, m.threadTop = -1, 0
+		m.active, m.threadPlace = -1, discussionPlace{}
 		if f.message.id != "" {
 			// Hiding a selected message must not arm the first message of
 			// a neighbor, or of this thread if the filter is cleared later.
@@ -379,9 +378,6 @@ func (m *model) stepMatch(delta int) {
 		m.selectThread(index, message)
 		m.threads = true
 		m.cycle(0)
-		if f.message.search {
-			m.threadTop = min(f.messageTop, m.lastThreadPage())
-		}
 	}
 	f.showMatch = true
 	m.describeMatch(i, n)
@@ -402,9 +398,8 @@ func (m *model) describeMatch(i, n int) {
 		m.notice += " · highlight removed"
 	}
 	if f.message.search {
-		m.notice += " · message " + f.message.id
+		m.notice += fmt.Sprintf(" · message %d", messageIndex(t, f.message.id)+1)
 	}
-	m.notice += " · #" + t.ID
 }
 
 // A rendered heading may begin after its ATX marker. A literal search,
@@ -432,6 +427,9 @@ func (m *model) seekSource(start, end int, heading bool) {
 func (m *model) visibleSource(p point, start, end int) bool {
 	for ; p.row < len(m.rows); p.row++ {
 		for _, ch := range m.rows[p.row].Cells[p.col:] {
+			if ch.Start < 0 && ch.Style == "marker" {
+				continue
+			}
 			if ch.Start < 0 || ch.Start > start {
 				return false
 			}

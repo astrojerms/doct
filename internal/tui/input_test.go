@@ -137,6 +137,17 @@ func TestTerminalExtendedControls(t *testing.T) {
 		t.Fatalf("Tab focus %v, selected %q; want discussion and second letter", m.threads, m.draft.Quote)
 	}
 
+	// Ctrl+J, Ctrl+P, Ctrl+N and Ctrl+L from kitty and xterm modifyOtherKeys.
+	for _, keys := range []struct{ newline, up, down, view string }{
+		{"\x1b[106;5u", "\x1b[112;5u", "\x1b[110;5u", "\x1b[108;5u"},
+		{"\x1b[27;5;106~", "\x1b[27;5;112~", "\x1b[27;5;110~", "\x1b[27;5;108~"},
+	} {
+		m := checkReadyDraft(t, "A1\nB2", "vcA"+keys.newline+"B"+keys.up+"1"+keys.down+"2"+keys.view)
+		if m.modeName() != "Focus" {
+			t.Fatalf("view key %q left the draft in %s", keys.view, m.modeName())
+		}
+	}
+
 	// Releases, repeats, other shortcuts and protocol replies must not
 	// discard, send or edit the draft. Inside a paste even presses are text.
 	const controls = "\x1b[27u\x1b[99;5u\x1b[13u"
@@ -197,7 +208,7 @@ func TestTerminalExtendedQuit(t *testing.T) {
 }
 
 func TestTerminalExtendedSubmit(t *testing.T) {
-	for _, enter := range []string{"\x1b[13u", "\x1b[57414;193:1u", "\x1b[106;5u", "\x1b[27;1;13~", "\x1b[27;5;106~"} {
+	for _, enter := range []string{"\x1b[13u", "\x1b[57414;193:1u", "\x1b[27;1;13~"} {
 		m := localModel(t, "passage")
 		var input terminalInput
 		input.frame([]byte("vcDraft\x1b[13;1:3u text"+enter), true, &inputRead{})

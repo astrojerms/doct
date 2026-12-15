@@ -13,7 +13,6 @@ import (
 	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 type draft struct {
@@ -24,14 +23,15 @@ type draft struct {
 	store                *preferences.Terminal
 	record               preferences.Draft
 	editTarget
-	prefix   int // Bytes inherited from the current message, not typed text.
+	tail     int // Bytes after the caret. Prefills start at the end.
+	prefill  []sourceSpan
 	original [sha256.Size]byte
 }
 
 // Forget all targeting and checkpoint state once this review is gone.
 // Preserve typing, not the original message supplied by a previous review.
 func (d *draft) detach() {
-	*d = draft{Action: session.Action{Body: typedText(d.Body, d.prefix)}, stale: true, unconfirmed: d.unconfirmed}
+	*d = draft{Action: session.Action{Body: d.typedText()}, stale: true, unconfirmed: d.unconfirmed}
 }
 
 // Each terminal read owns one snapshot. Only the update loop touches stopped;
@@ -73,7 +73,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 			return nil
 		}
 	}
-	if event.read.stopped || k.Alt {
+	if event.read.stopped || k.Alt || k.Paste && k.Type != tea.KeyRunes {
 		return nil
 	}
 	if m.work != nil && k.Type == tea.KeyCtrlW && !k.Paste {
@@ -104,8 +104,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 		// by the start of a message. Pasted text is never a command sequence.
 		for i, r := range k.Runes {
 			if m.draft != nil {
-				m.draft.Body += string(k.Runes[i:])
-				m.checkpointInput(m.draft)
+				m.insertText(string(k.Runes[i:]))
 				return nil
 			}
 			if m.findTyping() {
@@ -192,20 +191,25 @@ func (m *model) textShortcut(key rune) bool {
 }
 
 func (m *model) scrollDraft(key string) {
-	if m.single {
-		m.threads = true
-	}
-	m.threadTop = scroll(key, m.threadTop, m.lastThreadPage())
+	m.focusDiscussion()
+	m.scrollDiscussion(key)
 }
 
 func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 	d := m.draft
 	switch k.Type {
-	case tea.KeyTab:
-		m.threads = !m.threads // Keep the selection and draft target intact.
+	case tea.KeyTab, tea.KeyCtrlL:
+		if m.privateEditor() {
+			m.batch.preview = false
+		}
+		m.readingCommand(k.String())
 		return nil
 	case tea.KeyUp, tea.KeyDown, tea.KeyHome, tea.KeyEnd:
-		m.scrollDraft(k.String())
+		if b := m.batch; b != nil && b.preview {
+			b.top = scroll(k.String(), b.top, max(0, len(b.lines)-m.reviewHeight()))
+		} else {
+			m.scrollDraft(k.String())
+		}
 		return nil
 	case tea.KeyEsc:
 		if m.privateEditor() {
@@ -272,7 +276,11 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		}
 		m.mark, m.draft = nil, nil
 		return nil
-	case tea.KeyEnter, tea.KeyCtrlJ:
+	case tea.KeyCtrlJ:
+		if m.multiline() {
+			m.insertText("\n")
+		}
+	case tea.KeyEnter:
 		if m.privateEditor() {
 			m.queuePrivate()
 			return nil
@@ -304,20 +312,22 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		}
 		return m.submit(d.Action)
 	case tea.KeySpace:
-		d.Body += " "
+		m.insertText(" ")
 	case tea.KeyCtrlU:
-		d.Body, d.prefix = "", 0
+		d.Body, d.tail, d.prefill = "", 0, nil
+		m.checkpointInput(d)
 	case tea.KeyBackspace, tea.KeyCtrlH:
-		last := 0
-		for g := graphemes.FromString(d.Body); g.Next(); {
-			last = g.Start()
+		if at := d.caret(); at > 0 {
+			d.replace(d.previous(), at, "")
+			m.checkpointInput(d)
 		}
-		d.Body = d.Body[:last]
-		d.prefix = min(d.prefix, last)
-	default:
-		return nil
+	case tea.KeyLeft:
+		d.tail = len(d.Body) - d.previous()
+	case tea.KeyRight:
+		d.right()
+	case tea.KeyCtrlP, tea.KeyCtrlN:
+		d.changeLine(k.Type == tea.KeyCtrlN)
 	}
-	m.checkpointInput(d)
 	return nil
 }
 
@@ -405,6 +415,9 @@ func (m *model) command(key string) tea.Cmd {
 			m.draft, m.notice = &draft{Action: session.Action{Op: "reviewer"}}, ""
 			return nil
 		}
+	}
+	if m.readingCommand(key) {
+		return nil
 	}
 	if key == "R" && m.mark == nil {
 		m.notice, m.noticeHint = "", ""
@@ -495,18 +508,12 @@ func (m *model) command(key string) tea.Cmd {
 		m.manage(key)
 	case "esc":
 		m.mark, m.threads = nil, false
-	case "tab":
-		m.mark, m.threads = nil, !m.threads
-		if m.threads {
-			m.visitCurrent()
-		}
 	case "t":
 		m.raw = !m.raw
 		m.reflow()
-		if m.threads && m.current() != nil {
-			m.cycle(0)
-		} else {
-			m.wrapDiscussion()
+		m.wrapDiscussion()
+		if m.threads && m.current() != nil && m.mark == nil {
+			m.followThread()
 		}
 	case "v":
 		m.threads = false
@@ -573,7 +580,7 @@ func (m *model) command(key string) tea.Cmd {
 		return m.edit()
 	default:
 		if m.threads {
-			m.threadTop = scroll(key, m.threadTop, m.lastThreadPage())
+			m.scrollDiscussion(key)
 		} else {
 			m.move(key)
 		}

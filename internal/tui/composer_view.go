@@ -1,0 +1,281 @@
+package tui
+
+import (
+	"strings"
+
+	"github.com/clipperhouse/uax29/v2/graphemes"
+	"github.com/rivo/uniseg"
+)
+
+const composerRows = 5
+
+// Measure and draw the same prompt in both the reading panes and the review
+// preview. Keep each key with its effect, wrapping controls before giving
+// spare space to optional shortcuts. A nil destination only counts rows.
+func (m *model) composerPrompt(dst []string) int {
+	n, used := 0, 0
+	key := func(text string) {
+		// Control labels are ASCII. Give up the divider before taking
+		// another row away from the conversation.
+		if used == 0 || used+1+len(text) > m.width {
+			if dst != nil {
+				dst[n] = line(text, m.width)
+			}
+			n++
+			used = len(text)
+			return
+		}
+		sep, cells := " · ", 3
+		if used+cells+len(text) > m.width {
+			sep, cells = " ", 1
+		}
+		if dst != nil {
+			dst[n-1] += sep + text
+		}
+		used += cells + len(text)
+	}
+	notice := func(text string) {
+		if dst != nil {
+			dst[n] = line(Safe(text), m.width)
+		}
+		n++
+	}
+	d := m.draft
+	private := m.privateEditor()
+	immediate := m.batch != nil && !private && d.Op != "reviewer"
+	if !private && (d.stale || d.unconfirmed) {
+		state := "Draft stale"
+		if d.unconfirmed {
+			state = "Unconfirmed"
+		}
+		if d.Op == "" && d.Body != "" {
+			key("Esc read-only")
+			key(state)
+			key("review changed")
+			return n
+		}
+		key(state)
+		if d.Body == "" {
+			key("Esc close")
+		} else {
+			key("Esc keep")
+		}
+		if d.unconfirmed && m.notice != "" {
+			notice(m.notice)
+		} else if d.Body != "" {
+			key("R read-only")
+		}
+		return n
+	}
+	if !private && d.Op != "reviewer" {
+		if busy := m.busyStatus(); busy != "" {
+			notice(busy)
+			if d.confirming {
+				key("Esc back")
+			}
+			return n
+		}
+	}
+	if immediate {
+		key("Immediate")
+	}
+	if d.confirming {
+		switch {
+		case d.Op != "suggest":
+			key("y send")
+		case m.width >= len("y propose deletion"):
+			key("y propose deletion")
+		default:
+			key("y propose del.")
+		}
+		key("Esc back")
+		return n
+	}
+
+	if d.stale {
+		key("STALE")
+	}
+	action, detail := m.composerAction()
+	key(action)
+	key("Esc cancel")
+	if m.multiline() {
+		if m.width < len("Ctrl+J newline") {
+			key("Ctrl+J NL")
+		} else {
+			key("Ctrl+J newline")
+		}
+	}
+	if dst != nil && detail != "" && used+3 < m.width {
+		if d.Op == "edit" {
+			detail += " · " + Safe(d.ID)
+		} else if d.Op == "request" {
+			detail += Safe(d.Assignee)
+		}
+		dst[n-1] = shortcuts(dst[n-1]+" · "+detail, m.width)
+	}
+	if m.notice != "" {
+		notice(m.notice)
+	}
+	return n
+}
+
+// Keep the effect of Enter separate from optional context for wider screens.
+func (m *model) composerAction() (string, string) {
+	d := m.draft
+	if d.stale {
+		return "Enter keep", "" // Only private editors can keep a stale target.
+	}
+	switch d.Op {
+	case "assign":
+		return "Enter assign", ""
+	case "request":
+		if d.Assignee == "" {
+			return "Enter continue", ""
+		}
+		return "Enter send", "to "
+	case "suggest":
+		if d.Body != "" {
+			return "Enter suggest", "empty for deletion"
+		}
+		if m.width < len("Enter propose deletion?") {
+			return "Enter propose?", ""
+		}
+		return "Enter propose deletion?", ""
+	case "author":
+		return "Enter save", "empty Enter clears"
+	case "edit":
+		return "Enter save", "old body retained"
+	case "comment", "reply":
+		if m.reader.Confirm {
+			if m.width < len("Enter send (asks first)") {
+				return "Enter send?", ""
+			}
+			return "Enter send (asks first)", ""
+		}
+	case "private":
+		return "Enter queue", "memory only"
+	case "note":
+		if d.Body == "" && m.batch.note != "" {
+			return "Enter remove", ""
+		}
+		return "Enter save", "empty removes"
+	case "revise":
+		return "Enter save", "Ctrl+U clear"
+	case "reviewer":
+		return "Enter set", "for this run"
+	}
+	return "Enter send", "↑↓ scroll · Tab panes · Ctrl+L view"
+}
+
+func (m *model) composerSize(prompt int) (string, int, int) {
+	label := m.composerLabel()
+	if m.width < uniseg.StringWidth(label)+4 {
+		label = line(label, 1) + ": "
+		if m.width < 6 {
+			label = ""
+		}
+	}
+	// Leave a cell for the caret and at least one row for reading.
+	return label, max(0, m.width-uniseg.StringWidth(label)-1), min(composerRows, max(1, m.height-3-prompt))
+}
+
+// Walk display rows as byte ranges in the draft. Soft breaks belong to the
+// following row for caret placement, real line endings to the previous one.
+func (d *draft) walkRows(offset, width int, visit func(start, end int, caret bool) bool) {
+	start, used := offset, 0
+	at := d.caret()
+	for g := graphemes.FromString(d.Body[offset:]); g.Next(); {
+		s := g.Value()
+		pos := offset + g.Start()
+		if s[0] == '\r' || s[0] == '\n' {
+			if !visit(start, pos, start <= at && at <= pos) {
+				return
+			}
+			start, used = pos+len(s), 0
+			continue
+		}
+		cells := uniseg.StringWidth(Safe(s))
+		if used+cells > width && pos > start {
+			if !visit(start, pos, start <= at && at < pos) {
+				return
+			}
+			start, used = pos, 0
+		}
+		used += cells
+	}
+	visit(start, len(d.Body), start <= at)
+}
+
+func (m *model) composerExtra() int {
+	if m.draft == nil {
+		return 0
+	}
+	prompt := m.composerPrompt(nil)
+	_, width, limit := m.composerSize(prompt)
+	if limit == 1 {
+		return prompt - 1
+	}
+	n := 0
+	m.draft.walkRows(0, width, func(_, _ int, _ bool) bool {
+		n++
+		return n < limit
+	})
+	return prompt + n - 2 // geometry already reserves one prompt and one input row
+}
+
+func (m *model) composerLines() []string {
+	var controls [5]string // context, action, cancellation, newline and notice
+	prompt := m.composerPrompt(controls[:])
+	label, width, limit := m.composerSize(prompt)
+	d := m.draft
+	// A long paste need not allocate a screenful of strings per page.
+	type row struct {
+		start, end int
+		caret      bool
+	}
+	var window [composerRows]row
+	n, focus := 0, -1
+	offset := d.caret()
+	for range limit {
+		offset = strings.LastIndexByte(d.Body[:offset], '\n')
+		if offset < 0 {
+			break
+		}
+	}
+	d.walkRows(offset+1, width, func(start, end int, caret bool) bool {
+		window[n%limit] = row{start, end, caret}
+		if caret {
+			focus = n
+		}
+		n++
+		return focus < 0 || n < limit || n <= focus+limit/2
+	})
+	count := min(n, limit)
+	lines := make([]string, prompt+count)
+	copy(lines, controls[:prompt])
+	indent := strings.Repeat(" ", uniseg.StringWidth(label))
+	for i := range count {
+		r := window[(n-count+i)%limit]
+		prefix := indent
+		if i == 0 {
+			prefix = label
+		}
+		text := Safe(d.Body[r.start:r.end])
+		if uniseg.StringWidth(text) > width {
+			// A single cluster may exceed a very narrow input area.
+			text = line("…", width)
+		}
+		if r.caret {
+			switch d.caret() {
+			case r.start:
+				text = "▏" + text
+			case r.end:
+				text += "▏"
+			default:
+				text = Safe(d.Body[r.start:d.caret()]) + "▏" + Safe(d.Body[d.caret():r.end])
+			}
+		}
+		lines[prompt+i] = prefix + text
+	}
+	return lines
+}

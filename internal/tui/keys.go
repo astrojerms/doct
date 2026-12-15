@@ -72,8 +72,7 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 			if cmd := m.command(string(r)); cmd != nil {
 				return cmd
 			}
-			// Never confirm in the same input burst that opened a warning.
-			if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" {
+			if i+1 < len(k.Runes) && m.endBurst(r) {
 				return nil
 			}
 		}
@@ -83,6 +82,33 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 		return m.compose(k)
 	}
 	return m.command(k.String())
+}
+
+// After a text-entry shortcut the rest of this read is input, never commands.
+// The next iteration delivers it to the editor; if entry failed, discard it.
+func (m *model) endBurst(key rune) bool {
+	// A warning or recovery picker always needs a separate keypress.
+	if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" {
+		return true
+	}
+	if m.draft != nil || m.find.dialog != nil || m.help {
+		return false
+	}
+	if p := m.panel; p != nil {
+		// Only the message picker takes edit or evidence input. In particular
+		// a read-only draft viewer must still process scrolling keys.
+		if p.stale || p.activity != "" || p.link != "" || p.detached != nil || p.recovery || p.trash {
+			return false
+		}
+		return key == 'c' || key == 'a' || key == 'E'
+	}
+	switch key {
+	case 'm': // The message panel failed to open.
+		return true
+	case 'c', 'r', 'A', '=', 'Q', '+', '/', 'f', 'a':
+		return true
+	}
+	return false
 }
 
 func (m *model) scrollDraft(key string) {

@@ -17,12 +17,16 @@ var (
 )
 
 // Access comes from the trusted caller, never from an action or sidecar.
-// The zero value denotes direct file access. Open loopback cannot purge.
+// The zero value denotes direct file access. Open loopback cannot purge
+// or write source. An agent's grant is bound to an initialized review.
 type Access struct {
-	Role   string      `json:"-"`
-	Name   string      `json:"-"`
-	Key    []byte      `json:"-"`
-	Active func() bool `json:"-"`
+	Role        string      `json:"-"`
+	Name        string      `json:"-"`
+	Agent       bool        `json:"-"`
+	DocumentID  string      `json:"-"`
+	SourceWrite bool        `json:"-"`
+	Key         []byte      `json:"-"`
+	Active      func() bool `json:"-"`
 }
 
 func (a Access) moderates() bool {

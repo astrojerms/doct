@@ -65,8 +65,18 @@ Each presentation client SHALL keep its unsent selections, bodies and optional c
 
 - **WHEN** a reviewer previews a batch with or without a cover note
 - **THEN** before sending, the client explains that any included note becomes permanent shared submission history, not a withdrawable thread message
-- **AND** choosing Send review issues one `POST /api/review` with an `application/json` object containing the displayed `review_id`, `document_id`, `instance` and `revision`, a stable client-generated `submission_id`, reviewer `author`, optional cover `note` and ordered `comments` each specifying an exact byte `start`, `quote` and `body`
+- **AND** choosing Send review submits one JSON object to `POST /api/review` containing the displayed `review_id`, `document_id`, `instance` and `revision`, a stable client-generated `submission_id`, reviewer `author`, optional cover `note` and ordered `comments` each specifying an exact byte `start`, `quote` and `body`
 - **AND** `finish` is absent or false
+- **AND** the public API and terminal use `application/json`; the browser sends the same object sealed for the original listener in an `application/octet-stream` envelope, with no plaintext fallback
+- **AND** both forms require the same host, origin, JSON validation, publication checks and receipt semantics
+
+#### Scenario: Replace the listener after browser preflight
+
+- **GIVEN** the browser pinned the presentation's `submission_key` and identity from its first trusted snapshot and the original listener's successful preflight response is held
+- **WHEN** another listener takes the same address before the response is released and the browser attempts the first send or a deliberate retry
+- **THEN** even if the replacement receives the POST, its body reveals no readable submission ID, reviewer, note, quotes or comment bodies
+- **AND** the browser does not follow redirects, switch keys, send plaintext or automatically retry; a deliberate retry of the same intent reuses the exact sealed bytes held in memory
+- **AND** a listener unable to open the envelope returns 409 without publication, plaintext, a receipt or proof that a previous attempt failed; the browser preserves the uncertain batch for inspection
 
 #### Scenario: Send two comments together
 
@@ -90,7 +100,7 @@ Each presentation client SHALL keep its unsent selections, bodies and optional c
 
 #### Scenario: Bound the submitted input
 
-- **WHEN** a caller sends more than 100 comments, more than 1 MiB of request data, a blank author or one over 4,096 UTF-8 bytes, or a `submission_id` outside 16–64 ASCII letters, digits, `-` or `_`
+- **WHEN** a caller sends more than 100 comments, more than 1 MiB of JSON before sealing, a browser envelope larger than 1 MiB plus 93 bytes, a blank author or one over 4,096 UTF-8 bytes, or a `submission_id` outside 16–64 ASCII letters, digits, `-` or `_`
 - **THEN** the server rejects the entire request without truncating text, identifiers or the batch
 - **AND** valid boundary values including a `start` of zero are accepted when the other checks and overall storage limits pass
 

@@ -135,26 +135,6 @@ func (m *model) reviewFooter() (string, string) {
 	return status, hint
 }
 
-func (m *model) privateFooter() (string, string) {
-	d := m.draft
-	status, label := "Enter queue · Ctrl+J newline · Esc cancel · memory only", "Private: "
-	switch d.Op {
-	case "note":
-		status, label = "Enter save · empty removes · Ctrl+J newline · Esc cancel", "Cover note: "
-	case "revise":
-		status = "Enter save · Ctrl+J newline · Esc cancel · Ctrl+U clear"
-	case "reviewer":
-		status, label = "Enter set for this run · Esc cancel", "Reviewer: "
-	}
-	if d.stale {
-		status = "STALE · Enter keep · Esc cancel"
-	}
-	if m.notice != "" {
-		status = Safe(m.notice)
-	}
-	return status, label
-}
-
 func (m *model) reviewScreen() string {
 	b := m.batch
 	rows := make([]string, m.height)
@@ -213,20 +193,16 @@ func (m *model) reviewScreen() string {
 		if n := m.reviewHeight(); n > 0 {
 			copy(rows[3:3+n], b.lines[b.top:])
 		}
-		status, hint := m.reviewFooter()
-		if m.privateEditor() {
-			status, hint = m.privateFooter()
-			input := m.composerLines(hint)
-			set(m.height-len(input)-1, status)
-			for i, text := range input {
-				set(m.height-len(input)+i, text)
-			}
-		} else if m.console != nil && m.console.stopped {
-			status, hint = "Esc to resume", "Text entry blocked · Ctrl+C quit"
+		if m.console != nil && m.console.stopped {
+			set(m.height-2, "Esc to resume")
+			set(m.height-1, "Text entry blocked · Ctrl+C quit")
+		} else if m.privateEditor() {
+			footer := m.composerLines()
+			n := min(len(rows), len(footer))
+			copy(rows[len(rows)-n:], footer[len(footer)-n:])
 		} else {
 			confirm = m.task == ""
-		}
-		if !m.privateEditor() {
+			status, hint := m.reviewFooter()
 			set(m.height-2, status)
 			set(m.height-1, hint)
 		}

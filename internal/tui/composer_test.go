@@ -57,8 +57,8 @@ func TestComposerWrapKeepsCaret(t *testing.T) {
 	composeKeys(t, m, tea.KeyCtrlP)
 	for _, width := range []int{1, 3, 8, 12, 25, 72} {
 		deliver(t, m, tea.WindowSizeMsg{Width: width, Height: 8})
-		lines := m.composerLines(m.composerLabel())
-		if len(lines) != m.composerExtra()+1 || len(lines) > 4 || strings.Count(strings.Join(lines, ""), "▏") != 1 {
+		lines := m.composerLines()
+		if len(lines) != m.composerExtra()+2 || len(lines) > 5 || strings.Count(strings.Join(lines, ""), "▏") != 1 {
 			t.Fatalf("width %d: %q", width, lines)
 		}
 		for _, s := range lines {
@@ -86,7 +86,11 @@ func TestComposerIdentityAndQuestion(t *testing.T) {
 				m = presentationModel(t)
 				start = "A"
 			}
+			deliver(t, m, tea.WindowSizeMsg{Width: 24, Height: 8})
 			deliver(t, m, runes(start+"Sam"))
+			if view := m.View(); !strings.Contains(view, "Enter") || !strings.Contains(view, "Esc cancel") || strings.Contains(view, "Ctrl+J") {
+				t.Fatal(view)
+			}
 			composeKeys(t, m, tea.KeyLeft, tea.KeyCtrlJ)
 			if m.draft == nil || m.draft.Body != "Sam" {
 				t.Fatal(m.View())

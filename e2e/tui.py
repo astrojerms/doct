@@ -1074,6 +1074,7 @@ def narrow():
         inspect_thread(see, tid)
         see("G", "Last answer")
         see("rCancel", "Reply: Cancel", "Esc cancel")
+        see("", "Reply: Cancel", "Enter send", "Ctrl+J newline", "Esc cancel", resize=(8, 24))
         see("\t", "Document focus", "Exact passage.")
         see("\t", "Last answer")
         see("\x1b", "Cancelled")

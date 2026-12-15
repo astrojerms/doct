@@ -80,11 +80,11 @@ func TestConjunctAtPaneEdges(t *testing.T) {
 
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
 	deliver(t, m, tea.WindowSizeMsg{Width: 30, Height: 30})
-	body := strings.Repeat("b", 29)
+	body := strings.Repeat("b", 27) // Leave room for the two-cell body marker.
 	deliver(t, m, runes("r"+body+conjunct+"!"))
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	deliver(t, m, runes("]"))
-	if view := m.View(); !strings.Contains(view, body+"\n"+conjunct+"!") {
+	if view := m.View(); !strings.Contains(view, "│ "+body+"\n│ "+conjunct+"!") {
 		t.Fatalf("discussion split a grapheme across rows:\n%s", view)
 	}
 	if rows := wrap(nil, conjunct+"!", 1); !slices.Equal(rows, []string{"…", "!"}) {

@@ -9,7 +9,166 @@ import (
 
 const composerRows = 5
 
-func (m *model) composerSize(label string) (string, int, int) {
+// Measure and draw the same prompt in both the reading panes and the review
+// preview. Keep each key with its effect, wrapping controls before giving
+// spare space to optional shortcuts. A nil destination only counts rows.
+func (m *model) composerPrompt(dst []string) int {
+	n, used := 0, 0
+	key := func(text string) {
+		// Control labels are ASCII. Give up the divider before taking
+		// another row away from the conversation.
+		if used == 0 || used+1+len(text) > m.width {
+			if dst != nil {
+				dst[n] = line(text, m.width)
+			}
+			n++
+			used = len(text)
+			return
+		}
+		sep, cells := " · ", 3
+		if used+cells+len(text) > m.width {
+			sep, cells = " ", 1
+		}
+		if dst != nil {
+			dst[n-1] += sep + text
+		}
+		used += cells + len(text)
+	}
+	notice := func(text string) {
+		if dst != nil {
+			dst[n] = line(Safe(text), m.width)
+		}
+		n++
+	}
+	d := m.draft
+	private := m.privateEditor()
+	immediate := m.batch != nil && !private && d.Op != "reviewer"
+	if !private && (d.stale || d.unconfirmed) {
+		state := "Draft stale"
+		if d.unconfirmed {
+			state = "Unconfirmed"
+		}
+		if d.Op == "" && d.Body != "" {
+			key("Esc read-only")
+			key(state)
+			key("review changed")
+			return n
+		}
+		key(state)
+		if d.Body == "" {
+			key("Esc close")
+		} else {
+			key("Esc keep")
+		}
+		if d.unconfirmed && m.notice != "" {
+			notice(m.notice)
+		} else if d.Body != "" {
+			key("R read-only")
+		}
+		return n
+	}
+	if !private && d.Op != "reviewer" {
+		if busy := m.busyStatus(); busy != "" {
+			notice(busy)
+			if d.confirming {
+				key("Esc back")
+			}
+			return n
+		}
+	}
+	if immediate {
+		key("Immediate")
+	}
+	if d.confirming {
+		switch {
+		case d.Op != "suggest":
+			key("y send")
+		case m.width >= len("y propose deletion"):
+			key("y propose deletion")
+		default:
+			key("y propose del.")
+		}
+		key("Esc back")
+		return n
+	}
+
+	if d.stale {
+		key("STALE")
+	}
+	action, detail := m.composerAction()
+	key(action)
+	key("Esc cancel")
+	if m.multiline() {
+		if m.width < len("Ctrl+J newline") {
+			key("Ctrl+J NL")
+		} else {
+			key("Ctrl+J newline")
+		}
+	}
+	if dst != nil && detail != "" && used+3 < m.width {
+		if d.Op == "edit" {
+			detail += " · " + Safe(d.ID)
+		} else if d.Op == "request" {
+			detail += Safe(d.Assignee)
+		}
+		dst[n-1] = shortcuts(dst[n-1]+" · "+detail, m.width)
+	}
+	if m.notice != "" {
+		notice(m.notice)
+	}
+	return n
+}
+
+// Keep the effect of Enter separate from optional context for wider screens.
+func (m *model) composerAction() (string, string) {
+	d := m.draft
+	if d.stale {
+		return "Enter keep", "" // Only private editors can keep a stale target.
+	}
+	switch d.Op {
+	case "assign":
+		return "Enter assign", ""
+	case "request":
+		if d.Assignee == "" {
+			return "Enter continue", ""
+		}
+		return "Enter send", "to "
+	case "suggest":
+		if d.Body != "" {
+			return "Enter suggest", "empty for deletion"
+		}
+		if m.width < len("Enter propose deletion?") {
+			return "Enter propose?", ""
+		}
+		return "Enter propose deletion?", ""
+	case "author":
+		return "Enter save", "empty Enter clears"
+	case "edit":
+		return "Enter save", "old body retained"
+	case "comment", "reply":
+		if m.reader.Confirm {
+			if m.width < len("Enter send (asks first)") {
+				return "Enter send?", ""
+			}
+			return "Enter send (asks first)", ""
+		}
+	case "private":
+		return "Enter queue", "memory only"
+	case "note":
+		if d.Body == "" && m.batch.note != "" {
+			return "Enter remove", ""
+		}
+		return "Enter save", "empty removes"
+	case "revise":
+		return "Enter save", "Ctrl+U clear"
+	case "reviewer":
+		return "Enter set", "for this run"
+	}
+	return "Enter send", "↑↓ scroll · Tab panes · Ctrl+L view"
+}
+
+func (m *model) composerSize(prompt int) (string, int, int) {
+	label := m.composerLabel()
 	if m.width < uniseg.StringWidth(label)+4 {
 		label = line(label, 1) + ": "
 		if m.width < 6 {
@@ -17,7 +176,7 @@ func (m *model) composerSize(label string) (string, int, int) {
 		}
 	}
 	// Leave a cell for the caret and at least one row for reading.
-	return label, max(0, m.width-uniseg.StringWidth(label)-1), min(composerRows, max(1, m.height-4))
+	return label, max(0, m.width-uniseg.StringWidth(label)-1), min(composerRows, max(1, m.height-3-prompt))
 }
 
 // Walk display rows as byte ranges in the draft. Soft breaks belong to the
@@ -51,20 +210,23 @@ func (m *model) composerExtra() int {
 	if m.draft == nil {
 		return 0
 	}
-	_, width, limit := m.composerSize(m.composerLabel())
+	prompt := m.composerPrompt(nil)
+	_, width, limit := m.composerSize(prompt)
 	if limit == 1 {
-		return 0
+		return prompt - 1
 	}
 	n := 0
 	m.draft.walkRows(0, width, func(_, _ int, _ bool) bool {
 		n++
 		return n < limit
 	})
-	return n - 1
+	return prompt + n - 2 // geometry already reserves one prompt and one input row
 }
 
-func (m *model) composerLines(label string) []string {
-	label, width, limit := m.composerSize(label)
+func (m *model) composerLines() []string {
+	var controls [5]string // context, action, cancellation, newline and notice
+	prompt := m.composerPrompt(controls[:])
+	label, width, limit := m.composerSize(prompt)
 	d := m.draft
 	// A long paste need not allocate a screenful of strings per page.
 	type row struct {
@@ -88,10 +250,12 @@ func (m *model) composerLines(label string) []string {
 		n++
 		return focus < 0 || n < limit || n <= focus+limit/2
 	})
-	lines := make([]string, min(n, limit))
+	count := min(n, limit)
+	lines := make([]string, prompt+count)
+	copy(lines, controls[:prompt])
 	indent := strings.Repeat(" ", uniseg.StringWidth(label))
-	for i := range lines {
-		r := window[(n-len(lines)+i)%limit]
+	for i := range count {
+		r := window[(n-count+i)%limit]
 		prefix := indent
 		if i == 0 {
 			prefix = label
@@ -111,7 +275,7 @@ func (m *model) composerLines(label string) []string {
 				text = Safe(d.Body[r.start:d.caret()]) + "▏" + Safe(d.Body[d.caret():r.end])
 			}
 		}
-		lines[i] = prefix + text
+		lines[prompt+i] = prefix + text
 	}
 	return lines
 }

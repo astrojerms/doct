@@ -283,7 +283,7 @@ func (m *model) footer() (string, string) {
 			hint = "Selection · c comment · H highlight · Esc cancel"
 		}
 	}
-	if m.mark == nil && m.draft == nil {
+	if m.mark == nil {
 		hint += " · / search"
 		if status == "" {
 			status = m.findSummary()
@@ -295,28 +295,23 @@ func (m *model) footer() (string, string) {
 	if m.noticeHint != "" {
 		hint = m.noticeHint
 	}
-	if m.work != nil && m.draft == nil {
+	if m.work != nil {
 		hint = "W tree · L link · b bookmark · F follow · " + hint
 		if m.mark != nil && m.readOnly() {
 			hint = "L link · b bookmark · Esc cancel · W tree"
 		}
 	}
 	if b := m.batch; b != nil {
-		if m.privateEditor() || m.draft != nil && m.draft.Op == "reviewer" {
-			return m.privateFooter()
+		switch {
+		case b.reselect:
+			hint = fmt.Sprintf("Reselect #%d · v move c · Esc back", b.index+1)
+		case m.mark != nil:
+			hint = "Selection · c private · H immediate highlight · Esc cancel"
+		default:
+			hint = "V review · ? help · q quit · v select · A reviewer · : commands · r reply now"
 		}
-		if m.draft == nil {
-			switch {
-			case b.reselect:
-				hint = fmt.Sprintf("Reselect #%d · v move c · Esc back", b.index+1)
-			case m.mark != nil:
-				hint = "Selection · c private · H immediate highlight · Esc cancel"
-			default:
-				hint = "V review · ? help · q quit · v select · A reviewer · : commands · r reply now"
-			}
-			if status == "" {
-				status = "Private · memory only · Replies and other thread actions are immediate"
-			}
+		if status == "" {
+			status = "Private · memory only · Replies and other thread actions are immediate"
 		}
 	}
 	if status == "" {
@@ -324,88 +319,35 @@ func (m *model) footer() (string, string) {
 		if m.threads {
 			status = "Tab document · Ctrl+L view · j/k scroll · g/G top/end"
 		}
-		if m.draft == nil {
-			status = shortcuts(status, m.width)
-		}
+		status = shortcuts(status, m.width)
 	}
-	if m.draft == nil && m.noticeHint == "" {
+	if m.noticeHint == "" {
 		hint = shortcuts(hint, m.width)
 	}
-	if d := m.draft; d != nil {
-		hint = m.composerLabel()
-		if m.notice == "" {
-			status = "Enter send · Ctrl+J newline · Esc cancel · ↑↓ scroll · Tab panes · Ctrl+L view"
-			if m.width < 40 {
-				status = "Enter send · Esc cancel · Ctrl+J ↵"
-			}
-			switch d.Op {
-			case "assign":
-				status = "Enter assign · Esc cancel"
-			case "request":
-				status = "Enter continue · Esc cancel"
-				if d.Assignee != "" {
-					status = "Enter send · Ctrl+J newline · Esc cancel · to " + d.Assignee
-				}
-			case "suggest":
-				status = "Enter suggest · Ctrl+J newline · empty for deletion · Esc cancel"
-			case "author":
-				status = "Enter save default · empty Enter clears · Esc cancel"
-			case "edit":
-				status = "Enter save · Ctrl+J newline · Esc cancel · old body retained · " + d.ID
-			case "comment", "reply":
-				if m.reader.Confirm {
-					status = "Enter send (asks first) · Ctrl+J newline · Esc cancel"
-				}
-			}
-		}
-		if (d.stale || d.unconfirmed) && d.Body == "" {
-			status = "Draft stale · Esc close"
-			if d.unconfirmed {
-				status = "Unconfirmed · Esc close · " + m.notice
-			}
-		} else if d.Op == "" {
-			status = "Esc read-only · Draft stale · review changed"
-			if d.unconfirmed {
-				status = "Esc read-only · Unconfirmed · review changed"
-			}
-		} else if d.confirming {
-			status = "y send · Esc back"
-			if d.Op == "suggest" {
-				status = "y propose deletion · Esc back"
-			}
-		} else if d.unconfirmed {
-			status = "Unconfirmed · Esc keep · " + m.notice
-		} else if d.stale {
-			status = "Draft stale · Esc keep · R read-only"
-			if d.Op == "edit" {
-				status = "Draft stale · Esc to keep changes · R to read"
-			}
-		}
-		if m.batch != nil && !d.stale && !d.unconfirmed {
-			status = "Immediate · " + status
-		}
-	}
-	switch {
-	case m.task == "editor":
-		status = "Opening editor…"
-	case m.task != "":
-		status = "Saving " + m.task + "…"
-	case m.refreshErr != nil && m.notice == "":
-		status = "Refresh failed: " + m.refreshErr.Error()
-	case !m.streaming && m.notice == "":
-		status = "Waiting for connection · Ctrl+C quit"
-	case m.syncing && m.notice == "":
-		status = "Refreshing…"
+	if busy := m.busyStatus(); busy != "" {
+		status = busy
 	}
 	return Safe(status), hint
 }
 
+func (m *model) busyStatus() string {
+	switch {
+	case m.task == "editor":
+		return "Opening editor…"
+	case m.task != "":
+		return "Saving " + m.task + "…"
+	case m.refreshErr != nil && m.notice == "":
+		return "Refresh failed: " + m.refreshErr.Error()
+	case !m.streaming && m.notice == "":
+		return "Waiting for connection · Ctrl+C quit"
+	case m.syncing && m.notice == "":
+		return "Refreshing…"
+	}
+	return ""
+}
+
 func (m *model) composerLabel() string {
 	d := m.draft
-	if m.privateEditor() || d.Op == "reviewer" {
-		_, label := m.privateFooter()
-		return label
-	}
 	if d.Op == "" {
 		return "Text: "
 	}
@@ -414,6 +356,12 @@ func (m *model) composerLabel() string {
 	}
 	label := "Comment: "
 	switch d.Op {
+	case "private", "revise":
+		label = "Private: "
+	case "note":
+		label = "Cover note: "
+	case "reviewer":
+		label = "Reviewer: "
 	case "reply":
 		label = "Reply: "
 	case "assign":
@@ -633,19 +581,18 @@ func (m *model) screen() string {
 			}
 		}
 	}
-	status, hint := m.footer()
-	var input []string
+	var footer []string
 	if m.draft != nil && m.picker == nil && m.panel == nil && !m.help && (m.console == nil || !m.console.stopped) {
-		input = m.composerLines(hint)
+		footer = m.composerLines()
 	} else {
-		input = []string{line(hint, m.width)}
+		status, hint := m.footer()
+		footer = []string{line(status, m.width), line(hint, m.width)}
 	}
-	available := max(0, m.height-1-len(input))
+	available := max(0, m.height-len(footer))
 	for len(lines) < available {
 		lines = append(lines, "")
 	}
-	lines = append(lines[:available], line(status, m.width))
-	lines = append(lines, input...)
+	lines = append(lines[:available], footer...)
 	return strings.Join(lines[len(lines)-m.height:], "\n")
 }
 

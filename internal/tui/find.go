@@ -93,11 +93,10 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 	f := &m.find
 	if switched {
 		open := f.dialog != nil
-		selected := f.lost || id != "" || f.message.id != ""
-		*f = findState{}
-		if selected {
-			// Even the same thread ID belongs to a different review.
-			f.lost, id = true, ""
+		// Unlike first load, a switch must resolve the exact retained ID
+		// below or wait for a fresh choice.
+		*f = findState{lost: id == ""}
+		if f.lost {
 			m.notice = "Review replaced · [ ] choose again"
 		}
 		if open {

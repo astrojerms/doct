@@ -131,6 +131,7 @@ type model struct {
 	programState
 	display             terminalDisplay
 	keyFrame            *proposalFrame
+	console             *inputRead
 	inspection          uint64
 	target, author      string
 	remote, fixedAuthor bool
@@ -398,7 +399,8 @@ func (m *model) install(v session.View) {
 		return // An idle heartbeat need not rebuild projections or discussion rows.
 	}
 	changed := old.Revision != v.Revision || old.Markdown != v.Markdown
-	switched := replaced || old.Instance != v.Instance || old.DocumentID != "" && old.DocumentID != v.DocumentID
+	restarted := old.Revision != "" && old.Instance != v.Instance
+	switched := replaced || restarted || old.DocumentID != "" && old.DocumentID != v.DocumentID
 	initialized := old.DocumentID == "" && v.DocumentID != "" && old.Revision != ""
 	if changed || switched {
 		m.invalidate()
@@ -412,8 +414,11 @@ func (m *model) install(v session.View) {
 			d.ExpectedDocumentID = &id
 		}
 	}
+	// An open server restart can keep the same discussion by ID, but not
+	// a message selection or a target from a different local profile.
+	sameReview := !replaced && old.DocumentID == v.DocumentID
 	id, messages := "", 0
-	if t := m.current(); t != nil && (!switched || old.DocumentID != v.DocumentID) {
+	if t := m.current(); t != nil && (!switched || sameReview && m.find.message.id == "") {
 		id, messages = t.ID, len(t.Messages)
 	}
 	m.view = v
@@ -423,7 +428,7 @@ func (m *model) install(v session.View) {
 			// explicit reselection. A different review never does, even
 			// if its thread and message IDs match or the old ID returns.
 			d.store = nil
-			if replaced || old.DocumentID != v.DocumentID {
+			if !sameReview {
 				d.detach()
 			}
 		}

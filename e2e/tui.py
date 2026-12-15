@@ -391,6 +391,26 @@ def connected():
             see("", "Replacement paragraph.", "detached")
     assert all(t["location"]["state"] == "detached" for t in cli("threads", DOC)["threads"])
 
+    # A restart must not turn a thread-only inbox selection into the first row.
+    first, second = original["id"], resumed["id"]
+    for tid in (first, second):
+        cli("assign", DOC, tid, "--to", "Jo")
+    with ExitStack() as sessions:
+        server, url = serve(sessions)
+        with terminal(url) as (see, _):
+            see("", "connected", "Replacement paragraph.")
+            see("in", "Inbox 2/2", second)
+            see("\r", "Threads focus 2/2", second)
+            server.terminate()
+            assert server.wait(timeout=LIMIT) == 0
+            see("", "reconnecting")
+            _, restarted = serve(sessions, url.removeprefix("http://"))
+            assert restarted == url
+            see("", "connected")
+            see("-", "Saved unassign")
+            assert cli("thread", DOC, first)["thread"].get("assignee") == "Jo"
+            assert not cli("thread", DOC, second)["thread"].get("assignee")
+
 
 def author():
     del os.environ["DOCT_AUTHOR"]

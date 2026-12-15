@@ -254,8 +254,8 @@ function compose(action, replace = false, restored) {
     if (draft.op === 'comment') mark('draft', [restored?.range ?? getSelection().getRangeAt(0).cloneRange()]);
     else if (draft.op === 'edit') {
       message.value = currentEdit(view).body;
-      navigate(draft.parent, null, draft.id);
-    } else navigate(draft.id);
+      selectTarget(draft.parent, draft.id);
+    } else selectTarget(draft.id);
     clearSelection();
     updateComposer();
     if (!restored) drafts.begin(draft);
@@ -343,13 +343,13 @@ const messageFor = id => document.getElementById(`message-${id}`);
 const messageFragment = (thread, id) => `#message?${new URLSearchParams({document: view.document_id, id, thread})}`;
 
 const room = createRoom({
-  ranges, navigate, active, notify, canEdit, canComment,
+  ranges, navigate: visit, active, notify, canEdit, canComment,
   onResolved: () => reader.filtersChanged(),
   search: () => reader.search(), outline: () => reader.outline(),
   nextUnread: () => reader.nextUnread(), nextMatch: delta => reader.nextMatch(delta)
 });
 const reader = createReader({
-  shared, room, navigate, active, cardFor, project, mark, passage, notify,
+  shared, room, navigate: visit, active, cardFor, project, mark, passage, notify,
   onFilter() {
     ranges.clear();
     for (const [id, range] of allRanges) {
@@ -545,7 +545,7 @@ function threadCard(thread, i) {
   link.onclick = event => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    navigate(id, 'passage');
+    visit(id, 'passage');
   };
   const range = location.state === 'attached' && project(location);
   if (range && !thread.unhighlighted) allRanges.set(id, range);
@@ -667,11 +667,16 @@ function passage(range) {
   }
 }
 
-function navigate(id, destination, messageID, acknowledge = true) {
+// Composing and following a write select a target without visiting it.
+function selectTarget(id, messageID, options) {
   const hash = messageID ? messageFragment(id, messageID) : fragment(id);
   if (location.hash !== hash) history.pushState(null, '', hash);
   linkedReview = view.document_id;
-  reader.select(active(), acknowledge);
+  reader.select(active(), options);
+}
+
+function visit(id, destination, messageID) {
+  selectTarget(id, messageID, {acknowledge: true});
   focusThread(destination);
 }
 
@@ -680,7 +685,7 @@ $('#next').onclick = () => reader.step(1);
 window.onhashchange = () => {
   if (!view) return;
   linkedReview = view.document_id;
-  reader.select(active(), true, true);
+  reader.select(active(), {viaLink: true, acknowledge: true});
   focusThread('card');
 };
 
@@ -794,7 +799,7 @@ function render({markdown, html, ...snapshot}) {
     }
   }
   if (initial && location.hash) {
-    reader.select(active(), false, true);
+    reader.select(active(), {viaLink: true});
     focusThread('card');
   }
   // Restore only lost focus. A heading or source match cannot be identified
@@ -897,7 +902,10 @@ async function readUpdates(current) {
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && !current.pending) {
-      if (follow.review === view.document_id && cardFor(follow.thread)) navigate(follow.thread, 'card', follow.message, false);
+      if (follow.review === view.document_id && cardFor(follow.thread)) {
+        selectTarget(follow.thread, follow.message);
+        focusThread('card');
+      }
       follow = null;
     }
   }

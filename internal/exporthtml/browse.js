@@ -1,8 +1,10 @@
 const $ = selector => document.querySelector(selector);
+prepareDiagrams($('#document'));
 
 function jump(target, block = 'start') {
+  revealSource(target);
   target.focus({preventScroll: true});
-  target.scrollIntoView({block});
+  target.scrollIntoView({block, inline: 'nearest'});
 }
 
 const outline = $('#outline');

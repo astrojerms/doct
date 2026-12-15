@@ -219,8 +219,9 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       const span = sources[index];
       const range = project(span);
       if (range) {
+        const sourceBlock = revealSource(range);
         mark('match', [range]);
-        article.focus({preventScroll: true});
+        (sourceBlock || article).focus({preventScroll: true});
       }
       // Syntax and partially mapped hits need the real source, not a nearby
       // occurrence of the rendered text. Keep this outside selection runs.

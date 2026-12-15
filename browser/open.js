@@ -65,4 +65,29 @@ const test = base.extend({
 const painted = (page, name = 'threads') => page.evaluate(key =>
   [...(CSS.highlights.get(key) || [])].map(range => range.toString()), name);
 
-module.exports = { test, painted };
+// Compute WCAG text contrast from the actual foreground and painted surface,
+// rather than testing color tokens independently of the elements using them.
+async function checkContrast(page, selectors = [
+  '#document p', '#connection', '#commands', '.card .status', '.card time', '.message-body p', '.card .reply'
+]) {
+  for (const selector of selectors) {
+    const sample = page.locator(selector).first();
+    await expect(sample).toBeVisible();
+    const ratio = await sample.evaluate(el => {
+      const luminance = color => {
+        const [r, g, b] = color.match(/[\d.]+/g).map(c => {
+          const s = Number(c) / 255;
+          return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const text = luminance(getComputedStyle(el).color);
+      while (getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)') el = el.parentElement;
+      const surface = luminance(getComputedStyle(el).backgroundColor);
+      return (Math.max(text, surface) + 0.05) / (Math.min(text, surface) + 0.05);
+    });
+    expect(ratio, selector).toBeGreaterThanOrEqual(4.5);
+  }
+}
+
+module.exports = { test, painted, checkContrast };

@@ -178,10 +178,10 @@ main:has(#threads[hidden]) { display: block; max-width: calc(var(--measure) + 2 
   box-shadow: 0 2px 5px #27362d06;
 }
 #document:empty::before { content: 'This document is empty.'; color: var(--muted); font-style: italic; }
-#document ::highlight(threads) { background: #fbe6a5; color: #302814; }
-#document ::highlight(active) { background: #fac449; color: #291e0a; text-decoration: underline #9a6006; }
-#document ::highlight(draft) { background: #b8e6d8; color: #112b24; }
-#document ::highlight(match) { background: #cbdafe; color: #0e2044; text-decoration: underline double; }
+#document [data-start]::highlight(threads) { background: #fbe6a5; color: #302814; }
+#document [data-start]::highlight(active) { background: #fac449; color: #291e0a; text-decoration: underline #9a6006; }
+#document [data-start]::highlight(draft) { background: #b8e6d8; color: #112b24; }
+#document [data-start]::highlight(match) { background: #cbdafe; color: #0e2044; text-decoration: underline double; }
 #source-match mark { background: #cbdafe; color: #0e2044; text-decoration: underline; }
 #source-match { background: var(--surface); padding: 16px; margin-bottom: 14px; border: 1px solid var(--control); border-radius: 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
 #document :is(h1,h2,h3,h4,h5,h6) { line-height: 1.18; text-wrap: balance; letter-spacing: -.024em; margin: 1.45em 0 .6em; }

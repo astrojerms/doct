@@ -1,6 +1,6 @@
 const { expect } = require('@playwright/test');
 const { readFileSync, writeFileSync } = require('node:fs');
-const { test, painted } = require('./open');
+const { test, painted, checkContrast } = require('./open');
 const { button, card, message, confirm } = require('./discussion');
 
 test('choose overlapping marks and collapse the margin while a peer replies', { tag: '@journey' }, async ({ page, session }) => {
@@ -161,29 +161,6 @@ test.describe('phone-sized touch review', () => {
     await expect(page.locator('.rail-heading')).toBeInViewport();
   });
 });
-
-// Compute WCAG text contrast from the actual foreground and painted surface,
-// rather than testing color tokens independently of the elements using them.
-async function checkContrast(page) {
-  for (const selector of ['#document p', '#connection', '#commands', '.card .status', '.card time', '.message-body p', '.card .reply']) {
-    const sample = page.locator(selector).first();
-    await expect(sample).toBeVisible();
-    const ratio = await sample.evaluate(el => {
-      const luminance = color => {
-        const [r, g, b] = color.match(/[\d.]+/g).map(c => {
-          const s = Number(c) / 255;
-          return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-        });
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      };
-      const text = luminance(getComputedStyle(el).color);
-      while (getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)') el = el.parentElement;
-      const surface = luminance(getComputedStyle(el).backgroundColor);
-      return (Math.max(text, surface) + 0.05) / (Math.min(text, surface) + 0.05);
-    });
-    expect(ratio, selector).toBeGreaterThanOrEqual(4.5);
-  }
-}
 
 test('apply readable profile settings across reviews without relaxing confirmations', { tag: '@journey' }, async ({ page, browser, session }) => {
   const { file, cli, start, stop } = session;

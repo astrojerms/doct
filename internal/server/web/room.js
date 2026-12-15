@@ -311,7 +311,9 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
   };
 
   article.onclick = event => {
-    if (!getSelection().isCollapsed) return;
+    // A range spanning multiple blocks can also enclose generated controls
+    // and graphics. Only mapped text is a passage hit.
+    if (!getSelection().isCollapsed || !event.target.closest('span[data-start]')) return;
     const ids = [];
     for (const [id, range] of ranges) {
       for (const rect of range.getClientRects()) {

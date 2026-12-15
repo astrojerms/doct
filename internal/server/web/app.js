@@ -89,6 +89,7 @@ function renderDocument(markdown, html, bytes) {
   source = bytes ?? encoder.encode(markdown);
   // Only the server's passive document renderer supplies coordinate runs.
   article.innerHTML = html || '';
+  prepareDiagrams(article);
   runs = [];
   for (const span of article.querySelectorAll('span[data-start]')) {
     // HTML parsers can split a long run into adjacent text nodes. Join them
@@ -279,6 +280,7 @@ function compose(action, replace = false, restored) {
     }
     if (draft.op === 'comment') {
       const range = searchHit ? searchHit.range : restored?.range ?? getSelection().getRangeAt(0).cloneRange();
+      if (restored && range) revealSource(range);
       mark('draft', range ? [range] : []);
     } else if (draft.op === 'edit') {
       message.value = currentEdit(view).body;
@@ -736,11 +738,12 @@ function focusThread(destination, suggestion) {
   const target = proposal && card.contains(proposal) ? proposal : id ? messageFor(id) : card;
   if (target !== card) target.setAttribute('aria-current', 'true');
   if (!destination || card.hidden) return;
+  const sourceBlock = range && revealSource(range);
   room.reveal(thread.id);
   if (!compact.matches || destination !== 'passage' || !range) {
     target.focus({preventScroll: true});
     target.scrollIntoView({block: target === card ? 'nearest' : 'center'});
-  } else article.focus({preventScroll: true});
+  } else (sourceBlock || article).focus({preventScroll: true});
   if (range && (!compact.matches || destination === 'passage')) {
     passage(range);
     if (target === card && !compact.matches) room.align(thread.id);
@@ -749,11 +752,12 @@ function focusThread(destination, suggestion) {
 
 function passage(range) {
   const rect = range.getBoundingClientRect();
-  const table = range.startContainer?.parentElement.closest('table');
-  if (table) {
-    const bounds = table.getBoundingClientRect();
+  const start = range.startContainer?.parentElement;
+  const scroller = start?.closest('.table-view, pre[tabindex]') || start?.closest('table');
+  if (scroller) {
+    const bounds = scroller.getBoundingClientRect();
     if (rect.left < bounds.left || rect.right > bounds.right) {
-      table.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
+      scroller.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
     }
   }
   const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
@@ -777,7 +781,10 @@ function showPassage(target) {
   context.replaceChildren(`Source bytes ${start}–${end}: `, matched, controls);
   context.hidden = false;
   const range = restoreSelection(start, end, quote);
-  if (range) mark('match', [range]);
+  if (range) {
+    revealSource(range);
+    mark('match', [range]);
+  }
   context.focus();
   context.scrollIntoView({block: 'start'});
 }

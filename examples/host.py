@@ -221,15 +221,21 @@ def handle(args, state, client, event):
     # event from the old cursor without repeating any of its writes.
     if actions:
         save(args.state, state)
-    emit({**event, "task": state["task"]})
+
+    # The stream or poll may be older than the last reply. Ask the same
+    # bound commenter for current visibility, even when resuming after a
+    # lost receipt. Later submissions need not have been in the first page.
+    current = feedback(state, client)[0]
+    require(current == event, "Feedback changed before delivery; reconcile manually")
+    emit({**current, "task": state["task"]})
     state.update(cursor=event["cursor"], finished=finish, pending=None)
     save(args.state, state)
     return True
 
 
-def poll(args, state, client):
+def feedback(state, client):
     after = state["cursor"]
-    if args.mcp:
+    if client is not None:
         page = client.call("feedback", after=after)
     else:
         page = json.loads(subprocess.check_output([
@@ -241,7 +247,11 @@ def poll(args, state, client):
             and isinstance(events, list) and page["cursor"] == after + len(events)
             and page["finished"] is finished and (events or not state["pending"]),
             "Inconsistent feedback page or missing pending submission")
-    for event in events:
+    return events
+
+
+def poll(args, state, client):
+    for event in feedback(state, client if args.mcp else None):
         if not handle(args, state, client, event):
             break
 

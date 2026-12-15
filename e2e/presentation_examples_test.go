@@ -46,12 +46,22 @@ func (h *exampleHost) command(t *testing.T, mode, task string, flags ...string) 
 
 func startExampleHost(t *testing.T, mode, source string) *exampleHost {
 	t.Helper()
+	return startExampleHostWithDoct(t, mode, source, "")
+}
+
+func startExampleHostWithDoct(t *testing.T, mode, source, interpose string) *exampleHost {
+	t.Helper()
 	isolatePresentation(t)
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(binary, filepath.Join(dir, "doct")); err != nil {
+	doct := filepath.Join(dir, "doct")
+	if interpose != "" {
+		if err := os.WriteFile(doct, []byte(interpose), 0700); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.Symlink(binary, doct); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -322,6 +332,120 @@ func TestPresentationExampleFailedOutput(t *testing.T) {
 			h.saved(t, 1, kind == "finish", false)
 			if after := h.ok(t, "threads", h.Path, "--json"); after != before {
 				t.Fatalf("replay changed the discussion: %s", after)
+			}
+		})
+	}
+}
+
+func TestPresentationExampleDeliveryRace(t *testing.T) {
+	// Keep the real second receipt in flight while another writer changes the
+	// first opener, or makes the bound source unsafe to read.
+	const interpose = `#!/usr/bin/env python3
+import json, os, subprocess, sys
+doct = os.environ["TEST_DOCT"]
+if sys.argv[1] != "mcp":
+    os.execv(doct, [doct, *sys.argv[1:]])
+change = "CHANGE"
+first = None
+with subprocess.Popen([doct, *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as mcp:
+    for line in sys.stdin.buffer:
+        request = json.loads(line)
+        mcp.stdin.write(line)
+        mcp.stdin.flush()
+        if "id" not in request:
+            continue
+        result = mcp.stdout.readline()
+        if not result:
+            break
+        if request.get("params", {}).get("name") == "reply":
+            if first is None:
+                first = json.loads(json.loads(result)["result"]["content"][0]["text"])["thread"]
+            elif change == "denied":
+                os.link(sys.argv[2], "extra-link")
+            else:
+                target = first["id"] if change == "delete-thread" else first["messages"][0]["id"]
+                guard = next(c["guard"] for c in first["controls"] if c["id"] == target)
+                extra = ["--body", "Corrected"] if change == "edit" else []
+                subprocess.run([doct, change, sys.argv[2], target, "--guard", guard, *extra],
+                               check=True, stdout=subprocess.DEVNULL)
+        sys.stdout.buffer.write(result)
+        sys.stdout.buffer.flush()
+sys.exit(mcp.returncode)
+`
+	for _, tc := range []struct {
+		mode, change string
+		flags        []string
+	}{
+		{"wait", "delete", nil},
+		{"serve", "delete-thread", nil},
+		{"serve", "edit", []string{"--mcp"}},
+		{"serve", "denied", []string{"--mcp"}},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			h := startExampleHostWithDoct(t, tc.mode, exampleSource, strings.Replace(interpose, "CHANGE", tc.change, 1))
+			r := h.submit(t, "storage-race-round", "Jo", "", false,
+				presentationComment{Start: 0, Quote: "one", Body: "Original opener"},
+				presentationComment{Start: strings.Index(h.source, "journal"), Quote: "journal", Body: "What survives?"})
+			if tc.mode == "wait" {
+				if line, err := h.out.ReadString('\n'); err != io.EOF || line != "" {
+					t.Fatalf("delivered stale feedback: %q (%v)", line, err)
+				}
+				if err := h.server.Wait(); err == nil || h.server.ProcessState.ExitCode() <= 0 {
+					t.Fatalf("expected host to report a conflict: %v", err)
+				}
+			} else {
+				h.stopServing(t)
+				h.poll(t, exampleTask, false, tc.flags...)
+			}
+
+			h.saved(t, 0, false, true)
+			saved := h.contents(t, filepath.Base(h.state))
+			exclude(t, saved, "Original opener", "What survives?")
+			h.poll(t, exampleTask, false)
+			h.saved(t, 0, false, true)
+
+			// Remove the race injector before restoring access. Even an
+			// erroneous duplicate write must not trigger another moderation.
+			doct := filepath.Join(h.dir, "doct")
+			if err := os.Remove(doct); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(binary, doct); err != nil {
+				t.Fatal(err)
+			}
+			id := r.ThreadIDs[0]
+			switch tc.change {
+			case "denied":
+				if err := os.Remove(filepath.Join(h.dir, "extra-link")); err != nil {
+					t.Fatal(err)
+				}
+			case "delete-thread":
+				h.undo(t, h.Path, decode[response](t, h.ok(t, "trash", h.Path, "--json")).recovery(t, id))
+			default:
+				th := h.detail(t, h.Path, id)
+				h.undo(t, h.Path, th.control(t, th.Messages[0].ID))
+			}
+			actions := decode[struct {
+				Pending struct {
+					Actions []struct {
+						ResultID string `json:"result_id"`
+					}
+				}
+			}](t, saved).Pending.Actions
+			if len(actions) != len(r.ThreadIDs) {
+				t.Fatalf("missing confirmed actions: %+v", actions)
+			}
+			for i, id := range r.ThreadIDs {
+				th := h.detail(t, h.Path, id)
+				if len(th.Messages) != 2 || th.Messages[1].Author != "ada" || actions[i].ResultID != th.Messages[1].ID {
+					t.Fatalf("expected one confirmed reply: %+v, action %+v", th, actions[i])
+				}
+			}
+			before := h.ok(t, "threads", h.Path, "--json")
+			h.handled(t, h.poll(t, exampleTask, true, "--mcp"), "0")
+			h.saved(t, 1, false, false)
+			if after := h.ok(t, "threads", h.Path, "--json"); after != before {
+				t.Fatalf("reconciliation changed the discussion: %s", after)
 			}
 		})
 	}

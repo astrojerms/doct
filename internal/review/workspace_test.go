@@ -69,7 +69,7 @@ func newBoundCase(t *testing.T, project bool) boundCase {
 }
 
 func TestWorkspaceReadAcrossPublication(t *testing.T) {
-	for _, change := range []string{"adjacent reply", "project reply", "source save", "revoked", "wrong ID", "in place"} {
+	for _, change := range []string{"adjacent reply", "project reply", "source save", "in-place source save", "revoked", "wrong ID", "in place"} {
 		t.Run(change, func(t *testing.T) {
 			b := newBoundCase(t, change != "adjacent reply")
 			published := false
@@ -93,6 +93,8 @@ func TestWorkspaceReadAcrossPublication(t *testing.T) {
 						return err
 					}
 					return os.Rename(b.doc.Path+".new", b.doc.Path)
+				case "in-place source save":
+					return os.WriteFile(b.doc.Path, []byte("saved"), 0600)
 				case "wrong ID":
 					writeMergeInput(t, b.reviewPath+".new", NewFile())
 					return os.Rename(b.reviewPath+".new", b.reviewPath)
@@ -112,7 +114,7 @@ func TestWorkspaceReadAcrossPublication(t *testing.T) {
 				if change == "revoked" && !errors.Is(err, ErrDenied) || change == "wrong ID" && !errors.Is(err, errWrongReview) {
 					t.Fatalf("did not revalidate the new binding: %v", err)
 				}
-			case "source save":
+			case "source save", "in-place source save":
 				if err != nil || file.DocumentID != b.DocumentID() || string(doc.Markdown) != "saved" {
 					t.Fatalf("lost editor save: %q, %v", doc.Markdown, err)
 				}
@@ -123,6 +125,115 @@ func TestWorkspaceReadAcrossPublication(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWorkspaceInPlaceSaveRevalidatesBinding(t *testing.T) {
+	for _, change := range []string{"busy", "revoked", "wrong ID", "removed", "linked", "permissions"} {
+		t.Run(change, func(t *testing.T) {
+			b := newBoundCase(t, true)
+			checks := 0
+			doc, file, err := b.Read(func(id string) error {
+				if id != b.DocumentID() {
+					return ErrDenied
+				}
+				checks++
+				if checks == 2 {
+					// Must reauthorize before reopening after a save.
+					if change == "revoked" {
+						return ErrDenied
+					}
+					return nil
+				}
+				saved := "first"
+				if checks > 1 {
+					saved = "second"
+				}
+				if err := os.WriteFile(b.doc.Path, []byte(saved), 0600); err != nil {
+					t.Fatal(err)
+				}
+				switch change {
+				case "wrong ID", "revoked":
+					writeMergeInput(t, b.reviewPath, NewFile())
+				case "removed", "linked":
+					if err := os.Remove(b.doc.Path); err != nil {
+						t.Fatal(err)
+					}
+					if change == "linked" {
+						if err := os.Symlink(b.reviewPath, b.doc.Path); err != nil {
+							t.Fatal(err)
+						}
+					}
+				case "permissions":
+					if err := os.Chmod(b.doc.Path, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil
+			})
+			if err == nil || doc.Markdown != nil || file.DocumentID != "" {
+				t.Fatalf("disclosed an unverified snapshot: %v", err)
+			}
+			switch change {
+			case "busy":
+				if !errors.Is(err, ErrBusy) {
+					t.Fatalf("consecutive saves terminated the read: %v", err)
+				}
+				doc, _, err := b.Read(nil)
+				if err != nil || string(doc.Markdown) != "second" {
+					t.Fatalf("could not resume after saves: %q, %v", doc.Markdown, err)
+				}
+			case "revoked":
+				if !errors.Is(err, ErrDenied) {
+					t.Fatalf("reopened before checking authority: %v", err)
+				}
+			case "wrong ID":
+				if !errors.Is(err, errWrongReview) {
+					t.Fatalf("did not check current review ID: %v", err)
+				}
+			default:
+				if checks != 1 || errors.Is(err, ErrBusy) {
+					t.Fatalf("retried a lost binding: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkspaceJournalCleanup(t *testing.T) {
+	for _, project := range []bool{false, true} {
+		b := newBoundCase(t, project)
+		if err := os.WriteFile(b.journal, []byte("pending"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		journal, err := b.marker()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := journal.bound.Remove(); err != nil {
+			t.Fatal(err)
+		}
+		// A reader saw the marker before cleanup. Only a verified absence
+		// permits reacquiring; a stale disappearance cannot mask a new link.
+		gone := journal.bound.CheckIdentity()
+		if !b.snapshotChanged(gone) {
+			t.Fatalf("cleanup terminated the subscription: %v", gone)
+		}
+		if err := b.Check(nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("missing", b.journal); err != nil {
+			t.Fatal(err)
+		}
+		if b.snapshotChanged(gone) {
+			t.Fatal("ignored a journal substitution after cleanup")
+		}
+		if err := b.Check(nil); err == nil || errors.Is(err, ErrBusy) {
+			t.Fatalf("unsafe journal remained eligible for events: %v", err)
+		}
+		if doc, file, err := b.Read(nil); err == nil || errors.Is(err, ErrBusy) || doc.Markdown != nil || file.DocumentID != "" {
+			t.Fatalf("unsafe journal did not block disclosure: %v", err)
+		}
 	}
 }
 

@@ -32,7 +32,7 @@ func JournalPath(source, id string, project bool) string {
 }
 
 var (
-	// ErrBusy means both optimistic reads raced a replacement. No snapshot
+	// ErrBusy means both optimistic reads raced a change. No snapshot
 	// was verified. Only a fresh authorized read can resolve the binding.
 	ErrBusy = errors.New("workspace review is changing; retry the read")
 
@@ -202,18 +202,26 @@ func (s *Store) Check(authorized func() bool) error {
 		if authorized != nil && !authorized() {
 			return ErrDenied
 		}
-		if err := s.check(); !s.snapshotReplaced(err) {
+		if err := s.check(); !s.snapshotChanged(err) {
 			return err
 		}
 	}
 	return ErrBusy
 }
 
-// Reacquire once only when publication raced an optimistic read. Never
-// wait for a writer (idle watches must recheck authority), retry a write,
-// or treat policy, directory or journal changes as ordinary saves.
-func (s *Store) snapshotReplaced(err error) bool {
-	return err != nil && (boundfs.Replaced(err, s.source) || boundfs.Replaced(err, s.stem+sidecarSuffix))
+// Reacquire once after a source save or atomic review publication. Only
+// the selected journal can legitimately disappear during acceptance cleanup.
+// Verify its absence under the pinned parent before reauthorizing a fresh
+// read. Never wait for a writer, retry a write or adopt a changed policy.
+func (s *Store) snapshotChanged(err error) bool {
+	if err == nil {
+		return false
+	}
+	if boundfs.Modified(err, s.source) || boundfs.Replaced(err, s.source) || boundfs.Replaced(err, s.stem+sidecarSuffix) {
+		return true
+	}
+	journal := s.stem + intentSuffix
+	return boundfs.Disappeared(err, journal) && s.root.Absent(journal) == nil
 }
 
 func (s *Store) check() error {
@@ -250,7 +258,7 @@ func (s *Store) Read(check func(string) error) (document.Snapshot, File, error) 
 			}
 		}
 		doc, file, err := s.read(check)
-		if !s.snapshotReplaced(err) {
+		if !s.snapshotChanged(err) {
 			return doc, file, err
 		}
 	}

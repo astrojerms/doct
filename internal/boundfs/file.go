@@ -37,6 +37,19 @@ func metadata(st *unix.Stat_t) (stamp, error) {
 	return stamp{id(st), uint32(st.Mode), st.Size, st.Mtim, st.Ctim}, nil
 }
 
+func (want stamp) match(name string, got stamp) error {
+	if got == want {
+		return nil
+	}
+	if got.identity != want.identity {
+		return replacement(name)
+	}
+	if got.mode == want.mode && (got.size != want.size || got.mtime != want.mtime) {
+		return modification(name)
+	}
+	return errChanged
+}
+
 func regular(fd int, base string) (stamp, error) {
 	var st unix.Stat_t
 	if err := unix.Fstatat(fd, base, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
@@ -73,23 +86,47 @@ func openRegular(parent int, name string, want stamp) (*os.File, error) {
 	fd, err := unix.Openat(parent, base, openFlags|unix.O_RDONLY, 0)
 	if err != nil {
 		if err == unix.ENOENT {
-			return nil, errChanged
+			return nil, disappearance(name)
 		}
 		return nil, err
 	}
-	st, err := descriptor(fd)
-	opened := err == nil && st == want && exactName(fd, base)
-	// A rename may already have unlinked the opened descriptor. Check
-	// the directory entry even then, without reading either file.
+	if err := checkOpened(parent, fd, name, base, want); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), base), nil
+}
+
+func checkOpened(parent, fd int, name, base string, want stamp) error {
+	var raw unix.Stat_t
+	if err := unix.Fstat(fd, &raw); err != nil {
+		return err
+	}
+	st, err := metadata(&raw)
+	// Publication or cleanup can unlink the original descriptor before
+	// fstat. Never read it, but distinguish that from an unsafe substitute.
+	same := id(&raw) == want.identity && uint32(raw.Mode) == want.mode
+	if err != nil && (raw.Nlink != 0 || !same) {
+		return err
+	}
+	named := err == nil && exactName(fd, base)
 	entry, err := regular(parent, base)
-	if opened && err == nil && entry == want {
-		return os.NewFile(uintptr(fd), base), nil
+	if err == unix.ENOENT && same && raw.Size == want.size && raw.Mtim == want.mtime {
+		return disappearance(name)
 	}
-	unix.Close(fd)
-	if err == nil && entry.identity != want.identity {
-		return nil, replacement(name)
+	if err != nil {
+		return errChanged
 	}
-	return nil, errChanged
+	if entry.identity != want.identity {
+		return replacement(name)
+	}
+	if !named || !same {
+		return errChanged
+	}
+	if err := want.match(name, entry); err != nil {
+		return err
+	}
+	return want.match(name, st)
 }
 
 // OpenPrivate is solely for the server's own credential loaders. Only a
@@ -169,6 +206,10 @@ func (r *Root) Read(name string, limit int64) (File, error) {
 		return File{}, err
 	}
 	defer f.Close()
+	return r.readOpened(name, f, st)
+}
+
+func (r *Root) readOpened(name string, f *os.File, st stamp) (File, error) {
 	info, err := f.Stat()
 	if err != nil {
 		return File{}, err
@@ -176,10 +217,16 @@ func (r *Root) Read(name string, limit int64) (File, error) {
 	// Don't stream until EOF: even a concurrently growing file must not
 	// cause an allocation or read beyond the checked length.
 	file := File{make([]byte, st.size), info, r, name, st}
-	if _, err := io.ReadFull(f, file.Data); err != nil {
+	// Truncation can interrupt the read before the normal identity check.
+	// Only the checked path can distinguish a save from a lost binding.
+	_, err = io.ReadFull(f, file.Data)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return File{}, err
 	}
-	if err := file.CheckIdentity(); err != nil {
+	if changed := file.CheckIdentity(); changed != nil {
+		return File{}, changed
+	}
+	if err != nil {
 		return File{}, err
 	}
 	return file, nil
@@ -199,13 +246,13 @@ func (f File) CheckIdentity() error {
 
 func (f File) matches(fd int) error {
 	st, err := f.root.entry(fd, path.Base(f.name))
-	if err == nil && st.identity != f.stat.identity {
-		return replacement(f.name)
+	if err == unix.ENOENT {
+		return disappearance(f.name)
 	}
-	if err != nil || st != f.stat {
+	if err != nil {
 		return errChanged
 	}
-	return nil
+	return f.stat.match(f.name, st)
 }
 
 func compare(file *os.File, want []byte) error {

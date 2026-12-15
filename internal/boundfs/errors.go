@@ -17,3 +17,23 @@ func (replacement) Error() string { return "workspace file replaced" }
 func Replaced(err error, name string) bool {
 	return err == replacement(name)
 }
+
+type modification string
+
+func (modification) Error() string { return "workspace file modified" }
+
+// Modified reports a size or modification-time change on the same regular
+// file with unchanged permissions. No bytes from that attempt are usable.
+func Modified(err error, name string) bool {
+	return err == modification(name)
+}
+
+type disappearance string
+
+func (disappearance) Error() string { return "workspace file disappeared" }
+
+// Disappeared distinguishes a vanished regular entry from initial absence.
+// It does not prove that the name is still absent or its parent still bound.
+func Disappeared(err error, name string) bool {
+	return err == disappearance(name)
+}

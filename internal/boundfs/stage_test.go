@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 )
 
 func TestFreshReadsButNoStaleWrites(t *testing.T) {
@@ -62,6 +63,66 @@ func TestFreshReadsButNoStaleWrites(t *testing.T) {
 	must(t, file.Sync())
 	must(t, file.Remove())
 	must(t, r.Absent("doc.md"))
+}
+
+func TestChangesBetweenStatAndOpen(t *testing.T) {
+	dir := temp(t)
+	r := bind(t, dir)
+	for _, name := range []string{"doc.md", "doc.md.doct.txn"} {
+		t.Run(name, func(t *testing.T) {
+			write(t, dir+"/"+name, "before")
+			want, err := r.entry(r.fd, name)
+			must(t, err)
+			// Also hold an open descriptor to exercise a change just after
+			// openat, before the descriptor and entry are compared.
+			opened, err := os.Open(dir + "/" + name)
+			must(t, err)
+			defer opened.Close()
+			changed := Modified
+			if name == "doc.md" {
+				write(t, dir+"/"+name, "new")
+			} else {
+				must(t, os.Remove(dir+"/"+name))
+				changed = Disappeared
+			}
+			f, err := openRegular(r.fd, name, want)
+			if f != nil || !changed(err, name) || changed(err, "other") || errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("lost concurrent change between stat and open: %v", err)
+			}
+			if err := checkOpened(r.fd, int(opened.Fd()), name, name, want); !changed(err, name) {
+				t.Fatalf("lost concurrent change after open: %v", err)
+			}
+			if name == "doc.md" {
+				must(t, os.Remove(dir+"/"+name))
+			}
+			must(t, os.Symlink("missing", dir+"/"+name))
+			if err := checkOpened(r.fd, int(opened.Fd()), name, name, want); err == nil || changed(err, name) {
+				t.Fatalf("treated unsafe substitution as a concurrent save: %v", err)
+			}
+		})
+	}
+}
+
+func TestReadInterruptedByInPlaceSave(t *testing.T) {
+	dir := temp(t)
+	r := bind(t, dir)
+	const name = "doc.md"
+	for _, saved := range []string{"", "short", "same len", "a longer version"} {
+		write(t, dir+"/"+name, "original")
+		f, st, err := r.open(name, 100)
+		must(t, err)
+		write(t, dir+"/"+name, saved)
+		if len(saved) == len("original") {
+			// Ensure a distinct timestamp even with coarse file clocks.
+			earlier := time.Now().Add(-time.Hour)
+			must(t, os.Chtimes(dir+"/"+name, earlier, earlier))
+		}
+		file, err := r.readOpened(name, f, st)
+		must(t, f.Close())
+		if file.Data != nil || !Modified(err, name) {
+			t.Fatalf("read raced a save to %q: got %q, %v", saved, file.Data, err)
+		}
+	}
 }
 
 func TestGuardedPublicationDoesNotOverwriteLateArrivals(t *testing.T) {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -126,6 +127,12 @@ func (b binding) events(w http.ResponseWriter, r *http.Request) {
 	f := &s.feed
 	event := "data: changed\n\n"
 	if b.store != nil {
+		// A busy watch waits for a validated baseline. Report contention
+		// at connection time rather than making the first client wait for it.
+		if err := b.check(); err != nil {
+			b.denyDocument(w, err)
+			return
+		}
 		// Only configured stores reach this point, bounding the feed map by
 		// the number of included documents, not requests or credentials.
 		id := b.store.DocumentID()
@@ -140,16 +147,18 @@ func (b binding) events(w http.ResponseWriter, r *http.Request) {
 	defer f.unsubscribe(ch)
 	scope := p.reviewAccess().DocumentID
 	started := false
+	var deliveryErr error
 	defer func() {
 		// Before the first flush, a revoked subscription is still an
 		// ordinary denied HTTP request, not a successful empty stream.
 		if !started && r.Context().Err() == nil {
-			b.denyDocument(w)
+			b.denyDocument(w, deliveryErr)
 		}
 	}()
 	ctrl := http.NewResponseController(w)
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
+	var retry <-chan time.Time
 	for {
 		select {
 		case <-r.Context().Done():
@@ -167,6 +176,8 @@ func (b binding) events(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
+		case <-retry:
+			retry = nil
 		case <-heartbeat.C:
 			// A snapshot can see an edit that is reverted between polls.
 			// Invalidate on heartbeats too so clients reconcile without another edit.
@@ -179,9 +190,22 @@ func (b binding) events(w http.ResponseWriter, r *http.Request) {
 			file, err := review.Load(s.path)
 			permitted = err == nil && file.DocumentID == scope
 		}
-		if !permitted || !b.active() {
+		if !permitted {
 			return
 		}
+		deliveryErr = b.check()
+		if deliveryErr != nil {
+			if started && errors.Is(deliveryErr, review.ErrBusy) {
+				// Retain the pending invalidation even if the shared watch
+				// sees no further edits. Revocation still interrupts the wait.
+				if retry == nil {
+					retry = time.After(250 * time.Millisecond)
+				}
+				continue
+			}
+			return
+		}
+		retry = nil
 		if !started {
 			w.Header().Set("Content-Type", "text/event-stream")
 			started = true

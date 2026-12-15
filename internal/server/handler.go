@@ -223,14 +223,17 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 		var err error
 		b, err = s.bindWorkspace(p, id)
 		if err != nil {
-			s.unavailable(w, p)
+			s.unavailable(w, p, err)
 			return
 		}
 	} else if s.access != nil && !s.access.document.available() {
-		b.denyDocument(w)
+		b.denyDocument(w, session.ErrAccess)
 		return
 	}
+	b.serve(w, r, route)
+}
 
+func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	switch route {
 	case "/api/document":
 		var v session.View
@@ -238,11 +241,11 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 		if b.store != nil {
 			v, err = session.BoundViewAs(b.store, b.user.reviewAccess())
 		} else {
-			v, err = session.LocalViewAs(s.path, b.user.reviewAccess())
+			v, err = session.LocalViewAs(b.site.path, b.user.reviewAccess())
 		}
 		if err != nil {
 			if b.store != nil || errors.Is(err, session.ErrAccess) {
-				b.denyDocument(w)
+				b.denyDocument(w, err)
 			} else {
 				fail(w, http.StatusInternalServerError, "cannot read document or review")
 			}
@@ -294,16 +297,20 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 
 // Rendering, publishing an edit, or waiting on a slow subscriber may have
 // outlived the checked read. Verify the actual review and the session again.
-func (b binding) active() bool {
-	if b.store == nil {
-		return b.user.active()
+func (b binding) check() error {
+	var err error
+	if b.store != nil {
+		err = b.store.Check(b.user.authorized)
 	}
-	return b.user.authorized() && b.store.Check() == nil && b.user.active()
+	if !b.user.active() {
+		return session.ErrAccess
+	}
+	return err
 }
 
 func (b binding) respond(w http.ResponseWriter, value any) {
-	if !b.active() {
-		b.denyDocument(w)
+	if err := b.check(); err != nil {
+		b.denyDocument(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, value)
@@ -312,10 +319,10 @@ func (b binding) respond(w http.ResponseWriter, value any) {
 // A missing or unsafe source is not evidence that the browser's login
 // expired. Let people retry or sign out, without disclosing the path.
 // For an agent the bound document is part of the grant itself.
-func (b binding) denyDocument(w http.ResponseWriter) {
+func (b binding) denyDocument(w http.ResponseWriter, err error) {
 	p := b.user
 	if b.store != nil {
-		b.site.unavailable(w, p)
+		b.site.unavailable(w, p, err)
 		return
 	}
 	if p.actor != nil && !p.actor.Agent && p.authorized() {
@@ -393,7 +400,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 	// A login can change while reading the request. The bound store checks
 	// the project and actual review, including under the write lock.
 	if !p.active() {
-		b.denyDocument(w)
+		b.denyDocument(w, session.ErrAccess)
 		return
 	}
 	access := p.reviewAccess()
@@ -442,7 +449,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		b.respond(w, result)
 	case errors.Is(err, session.ErrAccess) || !p.active():
-		b.denyDocument(w)
+		b.denyDocument(w, err)
 	case errors.Is(err, session.ErrDenied):
 		fail(w, http.StatusForbidden, "not permitted to change this discussion")
 	case errors.Is(err, session.ErrStale):
@@ -457,8 +464,14 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		if b.store != nil {
 			// A write can fail even when the review is still readable.
 			// Recheck both files (including source validity) without retrying the write.
-			if _, _, err := b.store.Read(nil); err != nil || !p.active() {
-				b.denyDocument(w)
+			check := func(id string) error {
+				if id != p.documentID || !p.authorized() {
+					return session.ErrAccess
+				}
+				return nil
+			}
+			if _, _, err := b.store.Read(check); err != nil || !p.active() {
+				b.denyDocument(w, err)
 				return
 			}
 		}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/project"
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -52,12 +54,15 @@ func (s *site) bindWorkspace(p *principal, id string) (binding, error) {
 
 // Neither missing nor ungranted IDs reveal existence. A live login can
 // still read other documents, or sign out, even if this review is lost.
-func (s *site) unavailable(w http.ResponseWriter, p *principal) {
-	if !p.authorized() {
+func (s *site) unavailable(w http.ResponseWriter, p *principal, err error) {
+	switch {
+	case !p.authorized():
 		unauthorized(w)
-		return
+	case errors.Is(err, review.ErrBusy):
+		fail(w, http.StatusServiceUnavailable, "document busy")
+	default:
+		fail(w, http.StatusNotFound, "document unavailable")
 	}
-	fail(w, http.StatusNotFound, "document unavailable")
 }
 
 // Protected credentials include a check of the project and private files.
@@ -123,6 +128,10 @@ func (s *site) catalog(w http.ResponseWriter, r *http.Request, p *principal) {
 	}
 	result, err := catalog.Run(r.Context(), q, docs, actor, read)
 	if r.Context().Err() != nil || !s.workspaceActive(w, p) {
+		return
+	}
+	if errors.Is(err, review.ErrBusy) {
+		fail(w, http.StatusServiceUnavailable, "workspace busy")
 		return
 	}
 	if err != nil {

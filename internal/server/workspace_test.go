@@ -12,12 +12,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/project"
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -206,6 +210,204 @@ func TestWorkspaceHTTPInspectedTarget(t *testing.T) {
 	if len(a.Threads) != 1 || len(b.Threads) != 1 || len(a.Threads[0].Messages) != 1 || b.Threads[0].Messages[1].Body != "Received" || b.Threads[0].Status != "open" {
 		t.Fatal("write crossed workspace targets")
 	}
+}
+
+// Generate an actual exhausted snapshot race, then use the store validator to
+// put that exact failure at a chosen delivery boundary without timing sleeps.
+func contendedBinding(t *testing.T, s serverWorkspace, v session.View, busy func() bool) binding {
+	t.Helper()
+	request := bearer(httptest.NewRequest("GET", s.origin+"/d/A/api/document", nil), s.human)
+	b, err := s.bindWorkspace(s.access.authenticate(request), v.DocumentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checks int
+	_, _, conflict := b.store.Read(func(id string) error {
+		checks++
+		if checks == 1 || checks == 3 {
+			_, err := session.LocalApply(filepath.Join(s.root, v.Path), session.Action{
+				Op: "reply", ID: v.Threads[0].ID, Author: "Lee", Body: "concurrent reply",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	})
+	if conflict == nil {
+		t.Fatal("published an unchecked snapshot")
+	}
+	root, err := boundfs.Open(s.root, s.access.policy.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	b.store, err = review.NewStore(root, v.Path, v.DocumentID, false, func() error {
+		if busy() {
+			return conflict
+		}
+		return s.project.Check()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestWorkspaceHTTPPublicationContention(t *testing.T) {
+	s := serveReviews(t, true)
+	var v session.View
+	s.call(t, "/d/A/api/document", s.human, "", 200, &v)
+	file := filepath.Join(s.root, v.Path+".doct.json")
+	busy := false
+	b := contendedBinding(t, s, v, func() bool {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return busy || strings.Contains(string(data), "my pending reply")
+	})
+	requireBusy := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		var problem struct{ Error string }
+		if w.Code != 503 || json.Unmarshal(w.Body.Bytes(), &problem) != nil || problem.Error != "document busy" {
+			t.Errorf("contention returned %d: %s", w.Code, w.Body)
+		}
+	}
+	busy = true
+	w := httptest.NewRecorder()
+	b.serve(w, httptest.NewRequest("GET", s.origin+"/d/A/api/document", nil), "/api/document")
+	requireBusy(w)
+	w = httptest.NewRecorder()
+	b.respond(w, v)
+	requireBusy(w)
+
+	reply := fmt.Sprintf(`{"op":"reply","id":%q,"body":"my pending reply","document_id":"A","revision":%q,"instance":%q}`, v.Threads[0].ID, v.Revision, v.Instance)
+	post := func() {
+		t.Helper()
+		w := httptest.NewRecorder()
+		b.apply(w, browserPost(s.site, "/d/A/api/threads", reply, nil))
+		requireBusy(w)
+	}
+	post()
+	s.call(t, "/d/A/api/document", s.human, "", 200, &v)
+	if len(v.Threads[0].Messages) != 3 {
+		t.Fatal("write proceeded on an unvalidated binding")
+	}
+	busy = false
+	post() // Only the response check races after this commit.
+	s.call(t, "/d/A/api/document", s.human, "", 200, &v)
+	if m := v.Threads[0].Messages; len(m) != 4 || m[3].Body != "my pending reply" {
+		t.Fatal("lost or replayed a committed reply")
+	}
+}
+
+// Allow inspection between events without racing the live handler. Count
+// even unflushed bytes when checking that a busy delivery disclosed nothing.
+type workspaceStreamRecorder struct {
+	*httptest.ResponseRecorder
+	mu sync.Mutex
+}
+
+func (w *workspaceStreamRecorder) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ResponseRecorder.Write(p)
+}
+
+func (w *workspaceStreamRecorder) WriteString(s string) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ResponseRecorder.WriteString(s)
+}
+
+func (w *workspaceStreamRecorder) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.ResponseRecorder.Flush()
+}
+
+func (w *workspaceStreamRecorder) takeEvents() (string, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	events, flushed := w.Body.String(), w.Flushed
+	w.Body.Reset()
+	w.Flushed = false
+	return events, flushed
+}
+
+func TestWorkspaceHTTPStreamPublicationContention(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := serveReviews(t, true)
+		var v session.View
+		s.call(t, "/d/A/api/document", s.human, "", 200, &v)
+		var busy atomic.Bool
+		b := contendedBinding(t, s, v, busy.Load)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		r := bearer(httptest.NewRequestWithContext(ctx, "GET", s.origin+"/d/A/api/events", nil), s.human)
+		// Use an established watch. A second listener must validate delivery
+		// independently of the feed's own successful reads.
+		go s.ServeHTTP(httptest.NewRecorder(), r)
+		synctest.Wait()
+		busy.Store(true)
+		initial := httptest.NewRecorder()
+		initialDone := make(chan struct{})
+		go func() {
+			defer close(initialDone)
+			b.events(initial, r)
+		}()
+		synctest.Wait()
+		select {
+		case <-initialDone:
+		default:
+			t.Fatal("busy subscription failed to return a status")
+		}
+		if initial.Code != 503 || initial.Flushed || strings.Contains(initial.Body.String(), v.Instance) {
+			t.Errorf("busy subscription returned %d: %s", initial.Code, initial.Body)
+		}
+		busy.Store(false)
+		w := &workspaceStreamRecorder{ResponseRecorder: httptest.NewRecorder()}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			b.events(w, r)
+		}()
+		synctest.Wait()
+		if event, flushed := w.takeEvents(); !flushed || !strings.Contains(event, v.Instance) || !strings.Contains(event, `"document_id":"A"`) {
+			t.Fatal("expected a validated initial event")
+		}
+		busy.Store(true)
+		workspacePrivateFile(t, filepath.Join(s.root, v.Path), "replacement text")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if event, _ := w.takeEvents(); event != "" {
+			t.Fatal("published event without validating binding")
+		}
+		busy.Store(false)
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if event, flushed := w.takeEvents(); !flushed || !strings.Contains(event, v.Instance) || !strings.Contains(event, `"document_id":"A"`) {
+			t.Fatal("lost pending invalidation after publication contention")
+		}
+		busy.Store(true)
+		workspacePrivateFile(t, filepath.Join(s.root, v.Path), "another change")
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if err := os.Remove(s.access.policy.path); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		select {
+		case <-done:
+			if event, _ := w.takeEvents(); event != "" {
+				t.Fatal("disclosed pending event after revocation")
+			}
+		default:
+			t.Fatal("publication contention masked revocation")
+		}
+	})
 }
 
 func TestWorkspaceHTTPWriteFailureKeepsReadableBinding(t *testing.T) {

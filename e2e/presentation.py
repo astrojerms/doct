@@ -18,6 +18,8 @@ from pathlib import Path
 LIMIT = 10
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 ESC = "\x1b"
+SEND = "s Send review · f Finish review · N cover note · ? help · Esc back"
+CONFIRM = "y confirm · Esc cancel"
 SECOND = "Ghvhhhhh"  # From the final period, select the preceding six cells backwards.
 FIRST = "G0llllllvlllll"  # Six cells (seven bytes) after the start of Café.
 
@@ -30,23 +32,44 @@ def terminal(binary, url, author, columns=180, rows=36, quit_keys=b"q"):
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
     def resize(height, width):
+        nonlocal rows
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+        rows = height
 
-    def see(keys, *markers, size=None):
+    def press(keys, deadline):
+        if keys in (b"s", b"ss", b"y", b"yy"):
+            # Even the last output byte can arrive before doct records its display
+            # receipt. Ctrl+G is inert in previews and confirmations. Bubble Tea's
+            # unbuffered dispatch must finish the first update (taking the renderer
+            # lock after the flush) before accepting the second and reading our key.
+            for _ in range(2):
+                os.write(master, b"\x07")
+                while select.select([slave], [], [], 0)[0]:
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("terminal did not read display barrier")
+                    os.sched_yield()
+        os.write(master, keys)
+
+    def see(keys, *markers, size=None, read_size=32768):
         # Observe only new output: a previous preview cannot satisfy a later barrier.
         if size:
             resize(*size)
-        if keys:
-            os.write(master, keys.encode())
         deadline = time.monotonic() + LIMIT
+        if keys:
+            press(keys.encode(), deadline)
+        # Bubble Tea ends each alternate-screen flush at the start of its last row.
+        # A title, or even a footer without this cursor move, is a partial frame.
+        end = f"\x1b[{rows};H".encode()
         output = bytearray()
-        text = ""
         while (left := deadline - time.monotonic()) > 0 and select.select([master], [], [], left)[0]:
-            output.extend(os.read(master, 32768))
+            output.extend(os.read(master, read_size))
             assert b"\x1b]0;sneaky\x07" not in output, "presentation title emitted a terminal command"
+            if not output.endswith(end):
+                continue
             text = CSI.sub(b"", output).decode(errors="replace")
             if all(marker in text for marker in markers):
                 return text
+        text = CSI.sub(b"", output).decode(errors="replace")
         raise AssertionError(f"waiting for {markers!r}, received {text!r}")
 
     try:
@@ -57,7 +80,7 @@ def terminal(binary, url, author, columns=180, rows=36, quit_keys=b"q"):
                               start_new_session=True, preexec_fn=take_tty) as child:
             try:
                 yield see
-                os.write(master, quit_keys)
+                press(quit_keys, time.monotonic() + LIMIT)
                 assert child.wait(timeout=LIMIT) == 0
                 assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
             finally:
@@ -74,13 +97,13 @@ def queue(see, body, count=1):
 
 
 def send(see):
-    see("V", "Review preview", "Send review")
+    see("V", "Review preview", SEND)
     see("s", "Review sent", "0 unsent")
 
 
 def finish(see):
-    see("V", "Review preview")
-    see("f", "Finish review?")
+    see("V", "Review preview", SEND)
+    see("f", "Finish review?", CONFIRM)
     see("y", "Review finished · cursor")
 
 
@@ -143,7 +166,7 @@ def reconsider(see, before):
     see("\x15sf\x1b[200~yq\x1b[201~", "sfyq")
     see("\x15" + edited + "\r", edited)
     see("p", "Review preview · 1/3")
-    see("d", "Remove comment?")
+    see("d", "Remove comment?", CONFIRM)
     see("y", "Review preview · 1/2", "2 unsent")
     see("N", "Cover note:")
     see(note + "\r", "2 unsent + note", note)
@@ -158,7 +181,7 @@ def reconsider(see, before):
     with terminal(DOCT, URL, "Jo") as peer:
         initial = peer("", "connected", "0 unsent", "No threads yet")
         assert not any(s in initial for s in (removed, original, edited, other, note))
-        preview = see("V", "Review preview", "permanent shared history", edited, other, note, "worker")
+        preview = see("V", "Review preview", "permanent shared history", edited, other, note, "worker", SEND)
         assert removed not in preview and original not in preview
         see("s", "Review sent", "0 unsent")
         peer("", "Threads 1/2", edited)
@@ -203,10 +226,10 @@ def from_pipe(see, before):
     send(see)
     first, = events("submitted")
     check_worker(first, "Mira", (25, "Which worker?"))
-    see("V", "Review preview")
+    see("V", "Review preview", SEND)
     see("s", "Queue a comment or add a cover note")
     see("N", "Cover note:")
-    see("Nothing else\r", "Nothing else")
+    see("Nothing else\r", "Nothing else", SEND)
     see("s", "Review sent · cursor 2")
     _, note = events("submitted", "submitted")
     assert note["note"] == "Nothing else" and note["comments"] == [] and note["author"] == "Mira"
@@ -222,7 +245,7 @@ def stale(see, before):
     saved.write_bytes(changed)
     saved.replace(DOC)
     see("", "Changed Paris and worker.")
-    see("V", "Review preview", "STALE")
+    see("V", "Review preview", "STALE", SEND)
     see("s", "STALE #1")
     see("r", "Reselect")
     see(SECOND + "c", "Review preview", "Move this one")
@@ -230,7 +253,7 @@ def stale(see, before):
     see("s", "STALE #2")
     private(before, "Move this one", "Include the context")
     see("r", "Reselect")
-    see("gvGc", "Review preview", "Include the context")
+    see("gvGc", "Review preview", "Include the context", SEND)
     see("s", "Review sent")
     event, = events("submitted")
     assert event["revision"] != REVISION and DOC.read_bytes() == changed
@@ -248,17 +271,20 @@ def finish_elsewhere(see, before):
     see("Do not send", "Do not send")
     with terminal(DOCT, URL, "Sam") as peer:
         peer("", "connected", "Reviewer Sam", "0 unsent")
-        peer("V", "Review preview")
-        peer("f", "Finish review?")
-        peer(ESC, "Review preview")
+        peer("V", "Review preview", SEND)
+        # Split the real prompt at every byte. The title alone must not release
+        # the next keystroke, even when it arrived in a separate PTY read.
+        prompt = peer("f", "Finish review?", read_size=1)
+        assert prompt.endswith(CONFIRM), prompt
+        peer(ESC, "Review preview", SEND)
         private(before, "Do not send")
-        peer("f", "Finish review?")
+        peer("f", "Finish review?", CONFIRM)
         peer("y", "Review finished · cursor 1")
     see("", "Review finished")
     see("\r", "1 unsent")
     see("V", "Review preview", "Do not send")
     see(ESC, "Document focus")
-    see("q", "Discard unsent")
+    see("q", "Discard unsent", CONFIRM)
     done, = events("finished")
     assert done["author"] == "Sam" and cli("threads", DOC)["threads"] == []
 
@@ -269,7 +295,7 @@ def restart(see, before):
     see("V", "Review preview", "Never transfer")
     print("queued", flush=True)  # Go restarts the host only after observing this checkpoint.
     assert "Never transfer" not in see("", "Review changed")
-    assert "Never transfer" not in see("q", "Discard unsent")
+    assert "Never transfer" not in see("q", "Discard unsent", CONFIRM)
     private(before, "Never transfer")
 
 
@@ -278,20 +304,20 @@ def interrupted(see, before):
     if not finishing:
         see(SECOND, "Selection")
         queue(see, "Original question")
-    see("V", "Review preview")
+    see("V", "Review preview", SEND)
     if SCENARIO == "denied":
         see("s", "403")
         private(before, "Original question")
         see("e", "Private:", "Original question")
-        see("\x15Updated question\r", "Updated question")
+        see("\x15Updated question\r", "Updated question", SEND)
         see("s", "Review sent")
         event, = events("submitted")
         check_worker(event, "Jo", (25, "Updated question"))
         return
 
     if finishing:
-        see("f", "Finish review?")
-    see("yy" if finishing else "ss", "Unconfirmed")
+        see("f", "Finish review?", CONFIRM)
+    see("yy" if finishing else "ss", "Unconfirmed · s retry exactly · Esc inspect document")
     committed = REVIEW.read_bytes()
     kind = "finished" if finishing else "submitted"
     event, = events(kind)

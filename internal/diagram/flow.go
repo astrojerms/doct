@@ -1,0 +1,168 @@
+package diagram
+
+import "strings"
+
+// A reference can precede a declaration. Until the last statement is read,
+// an empty shape means there hasn't yet been an explicit declaration.
+type graph struct {
+	*Diagram
+	index map[string]int
+}
+
+func parseGraph(d *Diagram, lines []statement) bool {
+	g := graph{d, make(map[string]int)}
+	for _, line := range lines {
+		if d.Kind == State {
+			if !g.stateLine(line) {
+				return false
+			}
+		} else if !g.flowLine(line) {
+			return false
+		}
+	}
+	for i := range d.Nodes {
+		n := &d.Nodes[i]
+		if n.Shape == "" {
+			n.Label, n.Shape = n.ID, Rectangle
+			if d.Kind == State {
+				n.Shape = Rounded
+			}
+		}
+	}
+	return len(d.Nodes) != 0
+}
+
+func (g *graph) add(n Node, ref Span) bool {
+	i, exists := g.index[n.ID]
+	if !exists {
+		if len(g.Nodes) == maxNodes {
+			return false
+		}
+		i = len(g.Nodes)
+		g.index[n.ID] = i
+		g.Nodes = append(g.Nodes, n)
+	} else if n.Shape != "" {
+		prev := &g.Nodes[i]
+		if prev.Shape != "" && (prev.Shape != n.Shape || prev.Label != n.Label) {
+			return false
+		}
+		prev.Shape, prev.Label = n.Shape, n.Label
+	}
+	g.Nodes[i].Refs = append(g.Nodes[i].Refs, ref)
+	return true
+}
+
+func graphID(id string) bool {
+	// Don't turn incomplete commands or a second header into a bare node.
+	switch id {
+	case "subgraph", "end", "direction", "classDef", "class", "style", "linkStyle", "click", "accTitle", "accDescr", "state", "note":
+		return false
+	}
+	kind, _ := header(id)
+	return kind == "" && validID(id) && !strings.Contains(id, "--") && !strings.HasSuffix(id, "-")
+}
+
+// In A --> B --> C the two edge spans overlap at B. Record that reference
+// once, and keep both complete edges, even if they repeat an earlier pair.
+func (g *graph) flowLine(line statement) bool {
+	text := line.Text
+	var link Edge
+	for {
+		start := line.Span.End - len(text)
+		n, rest := flowNode(text)
+		end := line.Span.End - len(rest)
+		if n.ID == "" || !g.add(n, Span{start, end}) {
+			return false
+		}
+		if link.From != "" {
+			link.To, link.Span.End = n.ID, end
+			g.Edges = append(g.Edges, link)
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		if rest == "" {
+			return true
+		}
+		if len(g.Edges) == maxEdges {
+			return false
+		}
+		link = Edge{From: n.ID, Span: Span{Start: start}}
+		link.Arrow, link.Label, text = flowLink(rest)
+		if link.Arrow == "" {
+			return false
+		}
+	}
+}
+
+func flowNode(text string) (Node, string) {
+	i := 0
+	for i < len(text) && (idChar(text[i]) || text[i] == '-' && i+1 < len(text) && idChar(text[i+1])) {
+		i++
+	}
+	if !graphID(text[:i]) {
+		return Node{}, ""
+	}
+	n := Node{ID: text[:i]}
+	rest := strings.TrimLeft(text[i:], " \t")
+	for _, form := range [...]struct {
+		open, close string
+		shape       Shape
+	}{
+		{"([", "])", Stadium}, {"((", "))", Circle}, {"(", ")", Rounded},
+		{"[", "]", Rectangle}, {"{", "}", Diamond},
+	} {
+		if body, ok := strings.CutPrefix(rest, form.open); ok {
+			if form.shape == Rectangle && (strings.HasPrefix(body, "/") || strings.HasPrefix(body, `\`)) {
+				return Node{}, "" // unsupported sloping shapes
+			}
+			label, tail := flowLabel(body, form.close)
+			if label == "" {
+				return Node{}, ""
+			}
+			n.Label, n.Shape = label, form.shape
+			return n, tail
+		}
+	}
+	return n, text[i:]
+}
+
+func flowLink(text string) (Arrow, string, string) {
+	// Without whitespace these are circle and cross heads, not open links
+	// to an ID beginning in o or x.
+	if strings.HasPrefix(text, "---o") || strings.HasPrefix(text, "---x") {
+		return "", "", ""
+	}
+	for _, arrow := range [...]Arrow{Directed, Open, Dotted, Thick} {
+		if tail, ok := strings.CutPrefix(text, string(arrow)); ok {
+			tail = strings.TrimLeft(tail, " \t")
+			if body, ok := strings.CutPrefix(tail, "|"); ok {
+				label, rest := flowLabel(body, "|")
+				if label == "" {
+					return "", "", ""
+				}
+				return arrow, label, strings.TrimLeft(rest, " \t")
+			}
+			return arrow, "", tail
+		}
+	}
+	if body, ok := strings.CutPrefix(text, "--"); ok && len(body) > 0 && (body[0] == ' ' || body[0] == '\t') {
+		label, rest := flowLabel(body, "-->")
+		if label != "" && !strings.Contains(label, "--") {
+			return Directed, label, strings.TrimLeft(rest, " \t")
+		}
+	}
+	return "", "", ""
+}
+
+func flowLabel(body, close string) (string, string) {
+	body = strings.TrimLeft(body, " \t")
+	if quoted, ok := strings.CutPrefix(body, `"`); ok {
+		label, tail, found := strings.Cut(quoted, `"`)
+		rest, closed := strings.CutPrefix(strings.TrimLeft(tail, " \t"), close)
+		if found && closed {
+			return label, rest
+		}
+	} else if label, rest, ok := strings.Cut(body, close); ok && !strings.ContainsAny(label, `"[]{}()|`) {
+		return strings.TrimRight(label, " \t"), rest
+	}
+	return "", ""
+}

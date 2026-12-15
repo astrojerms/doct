@@ -1,0 +1,185 @@
+package diagram
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+func readGraph(t *testing.T, source string) *Diagram {
+	t.Helper()
+	d, err := Parse(source)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	return d
+}
+
+func TestFlowBranchIdentityAndEvidence(t *testing.T) {
+	const source = "  %% id: 稼働\r\nflowchart LR\r\n\r\n" +
+		"  A[Start] --> B{Ready?}\r\n" +
+		"  B -->|yes| C[Run] --> D[Done]\r\n" +
+		"  B -->|no| E[Run]\r\n  E --> B\r\n  E --> B\r\n"
+	d := readGraph(t, source)
+	if d.Kind != Flowchart || d.Direction != LR || len(d.Nodes) != 5 || len(d.Edges) != 6 {
+		t.Fatalf("incomplete graph: %+v", d)
+	}
+	for i, label := range []string{"Start", "Ready?", "Run", "Done", "Run"} {
+		n := d.Nodes[i]
+		if n.ID != string("ABCDE"[i]) || n.Label != label {
+			t.Errorf("node %d: %+v", i, n)
+		}
+	}
+	if d.Nodes[1].Shape != Diamond || d.Nodes[2].Shape != Rectangle {
+		t.Errorf("wrong branch shapes: %+v", d.Nodes)
+	}
+	for i, want := range []struct{ from, to, label, statement string }{
+		{"A", "B", "", "A[Start] --> B{Ready?}"},
+		{"B", "C", "yes", "B -->|yes| C[Run]"},
+		{"C", "D", "", "C[Run] --> D[Done]"},
+		{"B", "E", "no", "B -->|no| E[Run]"},
+		{"E", "B", "", "E --> B"},
+		{"E", "B", "", "E --> B"},
+	} {
+		e := d.Edges[i]
+		if e.Arrow != Directed || e.From != want.from || e.To != want.to || e.Label != want.label || source[e.Span.Start:e.Span.End] != want.statement {
+			t.Errorf("edge %d: %+v, want %+v", i, e, want)
+		}
+	}
+	if d.Edges[5].Span.Start != strings.LastIndex(source, "E --> B") || d.Edges[4].Span.Start != strings.Index(source, "E --> B") {
+		t.Errorf("repeated edges lost their positions: %+v", d.Edges)
+	}
+	refs := d.Nodes[4].Refs
+	if len(refs) != 3 || source[refs[0].Start:refs[0].End] != "E[Run]" || refs[1].Start != d.Edges[4].Span.Start || refs[2].Start != d.Edges[5].Span.Start {
+		t.Errorf("wrong evidence for second Run: %+v", refs)
+	}
+}
+
+func TestGraphShapesAndDirections(t *testing.T) {
+	for _, dir := range []Direction{LR, RL, TB, TD, BT} {
+		source := fmt.Sprintf(`graph   %s; a-1-->b; a-1(["Café; [ready] %s"]); b(Check) -- "it's ok" --> c((Finish)) -.->|retry| b; b ==> d --- e`, dir, dir)
+		d := readGraph(t, source)
+		if d.Direction != dir || len(d.Nodes) != 5 || len(d.Edges) != 5 {
+			t.Fatalf("%s: %+v", dir, d)
+		}
+		for i, want := range []Shape{Stadium, Rounded, Circle, Rectangle, Rectangle} {
+			if d.Nodes[i].Shape != want {
+				t.Errorf("%s node %d: %+v", dir, i, d.Nodes[i])
+			}
+		}
+		if n := d.Nodes[0]; n.ID != "a-1" || n.Label != "Café; [ready] "+string(dir) || len(n.Refs) != 2 || source[n.Refs[0].Start:n.Refs[0].End] != "a-1" {
+			t.Errorf("late declaration replaced identity: %+v", n)
+		}
+		for i, want := range []Arrow{Directed, Directed, Dotted, Thick, Open} {
+			if d.Edges[i].Arrow != want {
+				t.Errorf("%s edge %d: %+v", dir, i, d.Edges[i])
+			}
+		}
+		if d.Edges[1].Label != "it's ok" || d.Edges[2].Label != "retry" {
+			t.Errorf("wrong edge labels: %+v", d.Edges)
+		}
+	}
+}
+
+func TestStateRetryPath(t *testing.T) {
+	for _, name := range []string{"stateDiagram", "stateDiagram-v2"} {
+		source := name + `
+	state "In progress" as Busy
+	[*] --> Busy
+	Busy --> Failed: timeout
+	Failed --> Busy: retry
+	Busy --> [*]: done`
+		d := readGraph(t, source)
+		if d.Kind != State || d.Direction != TB || len(d.Nodes) != 4 || len(d.Edges) != 4 {
+			t.Fatalf("%s: %+v", name, d)
+		}
+		busy, entry, failed, exit := d.Nodes[0], d.Nodes[1], d.Nodes[2], d.Nodes[3]
+		if busy.ID != "Busy" || busy.Label != "In progress" || len(busy.Refs) != 5 || failed.Label != "Failed" || failed.Shape != Rounded {
+			t.Errorf("%s: wrong states: %+v", name, d.Nodes)
+		}
+		if entry.Shape != Start || exit.Shape != End || entry.ID == exit.ID || entry.Refs[0].Start != strings.Index(source, "[*]") || exit.Refs[0].Start != strings.LastIndex(source, "[*]") {
+			t.Errorf("%s: entry/exit confused: %+v %+v", name, entry, exit)
+		}
+		for i, want := range []struct{ from, to, label string }{
+			{entry.ID, "Busy", ""}, {"Busy", "Failed", "timeout"}, {"Failed", "Busy", "retry"}, {"Busy", exit.ID, "done"},
+		} {
+			e := d.Edges[i]
+			if e.From != want.from || e.To != want.to || e.Label != want.label || e.Arrow != Directed {
+				t.Errorf("%s transition %d: %+v", name, i, e)
+			}
+		}
+	}
+	d := readGraph(t, "stateDiagram-v2\r\n direction\tRL\r\nBusy-->Busy: retry: 1\r\nBusy: In progress")
+	if d.Direction != RL || len(d.Nodes) != 1 || d.Nodes[0].Label != "In progress" || len(d.Edges) != 1 || d.Edges[0].Label != "retry: 1" {
+		t.Errorf("self-loop with late description: %+v", d)
+	}
+}
+
+func TestMermaidKindDoesNotRequireValidBody(t *testing.T) {
+	for source, want := range map[string]Kind{
+		" \r\n %% id: title\r\n graph LR; A -->":      Flowchart,
+		"flowchart XX":                                Flowchart,
+		"stateDiagram-v2\nstate {":                    State,
+		"sequenceDiagram\n???":                        Sequence,
+		"erDiagram\nBAD {":                            ER,
+		"graphical LR":                                "",
+		"%% stateDiagram\nclassDiagram\nflowchart TB": "",
+	} {
+		if got := KindOf(source); got != want {
+			t.Errorf("KindOf(%q) = %q, want %q", source, got, want)
+		}
+	}
+}
+
+func TestMalformedOrActiveGraphHasNoPartialModel(t *testing.T) {
+	for _, source := range []string{
+		"", "graph LR", "graph LR\n%% comments only", "graph LR unexpected\nA", "graph other\nA", "pie\nA",
+		"%%{init: {}}%%\ngraph LR\nA", "graph LR\nA\n  %% {config: {}}%%", "graph LR\nA\xff",
+		"stateDiagram-v2\ndirection RL", "stateDiagram\nA --> B\nB -->", "stateDiagram\nA --> B:",
+		"stateDiagram\nA --> B --> C", "stateDiagram\n[*]", "stateDiagram\nstate \"Busy\" as A B",
+		"stateDiagram\nstate \"first\" as S\nS: second", "stateDiagram\nA --> B: <script>",
+		"stateDiagram\nstate Parent {\n[*] --> A\n}", "stateDiagram\nA --> B\nnote right of A: details",
+	} {
+		if d, err := Parse(source); d != nil || err == nil {
+			t.Errorf("accepted %q: %+v", source, d)
+		}
+	}
+	for _, bad := range []string{
+		`A -->`, `A --> B -->`, `A --x B`, `A---oB`, `A ---xB`, `A -->|| B`, `A -->|yes B`, `A --> B trailing`,
+		`A{unfinished`, `B[label)`, `B["unterminated]`, `A["one" "two"]`, `A[]`, `A[" "]`, `A[[nested]]`, `A[/other/]`,
+		`A[one]; A[two]`, `A[one]; A(one)`, `A@{ shape: rect }`, `A & B --> C`, `A --> B:::red`, `A <--> B`,
+		`click B "https://example.invalid"`, `classDef red fill:red`, `style A stroke:red`, `subgraph`, `end`, `sequenceDiagram`,
+		`A["<img src='https://example.invalid'>"]`, `A["[link](https://example.invalid)"]`, "A[\"`markup`\"]", "A[\x1b]", "A[\u202eabc]",
+	} {
+		if d, err := Parse("flowchart TD\nA --> B\n" + bad); d != nil || err == nil {
+			t.Errorf("bad suffix %q gave a partial diagram: %+v", bad, d)
+		}
+	}
+}
+
+func TestGraphBudgetsRejectRatherThanTruncate(t *testing.T) {
+	const head = "graph LR\n"
+	var nodes strings.Builder
+	for i := range maxNodes {
+		fmt.Fprintf(&nodes, "N%d;", i)
+	}
+	for _, tc := range []struct{ what, atLimit, over string }{
+		{"source bytes", head + "A\n%%" + strings.Repeat(" ", MaxSource-len(head)-4), " "},
+		{"nodes", head + nodes.String(), "Extra"},
+		{"edges in one chain", head + "A" + strings.Repeat("-->A", maxEdges), "-->A"},
+		{"statements", head + strings.Repeat("A;", maxStatements), "A"},
+		{"ID bytes", head + strings.Repeat("a", 64), "b"},
+		{"label runes", head + "A[" + strings.Repeat("é", maxLabel) + "]", ""},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			readGraph(t, tc.atLimit)
+			over := tc.atLimit + tc.over
+			if tc.over == "" {
+				over = strings.Replace(tc.atLimit, "]", "é]", 1)
+			}
+			if d, err := Parse(over); d != nil || err == nil {
+				t.Fatalf("over-limit %s yielded a drawing", tc.what)
+			}
+		})
+	}
+}

@@ -4,12 +4,14 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/astrojerms/doct/internal/document"
@@ -279,6 +281,83 @@ func TestPresentationIdentityLossQuarantinesWork(t *testing.T) {
 			}
 			_, quit := m.Update(runes("y"))
 			requireQuit(t, quit)
+		})
+	}
+}
+
+func TestPresentationSubmissionListenerReplacement(t *testing.T) {
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	for _, mode := range []string{"first", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			m := presentationModel(t)
+			m.view.Path, m.view.Threads = "plan.md", []session.Thread{}
+			m.view.Presentation.ReviewID = rand.Text()
+			m.view.Revision = (document.Snapshot{Markdown: []byte(m.view.Markdown)}).Revision()
+			snapshot, err := json.Marshal(m.view)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reads, writes, leaked atomic.Int32
+			replacement := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					leaked.Add(1)
+				}
+				w.WriteHeader(http.StatusForbidden)
+			})}
+			defer replacement.Close()
+			var original *httptest.Server
+			original = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					writes.Add(1)
+					panic(http.ErrAbortHandler) // Lose the first receipt to enable a real retry.
+				}
+				if reads.Add(1) == 2 || mode == "first" {
+					addr := original.Listener.Addr().String()
+					if err := original.Listener.Close(); err != nil {
+						t.Error(err)
+						return
+					}
+					listener, err := net.Listen("tcp", addr)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					go replacement.Serve(listener)
+					w.Header().Set("Connection", "close")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Write(snapshot)
+			}))
+			original.Start()
+			defer original.Close()
+			m.target = original.URL
+			enterField(t, m, "VNprivate")
+			send := func() {
+				flushProposal(t, m)
+				_, cmd := m.Update(runes("s"))
+				if cmd == nil {
+					t.Fatal(m.View())
+				}
+				m.Update(cmd()) // Do not run the subsequent background refresh.
+			}
+			send()
+			if mode == "retry" {
+				if m.batch.pending == nil || writes.Load() != 1 {
+					t.Fatal("lost receipt did not leave one uncertain send")
+				}
+				id := m.batch.pending.request.SubmissionID
+				send()
+				if m.batch.pending == nil || m.batch.pending.request.SubmissionID != id {
+					t.Error("failed retry lost the original submission")
+				}
+			} else if m.batch.pending != nil {
+				t.Error("failed preflight made unsent work uneditable")
+			}
+			if reads.Load() != writes.Load()+1 || leaked.Load() != 0 || m.batch.note != "private" {
+				t.Fatalf("preflights=%d original POSTs=%d replacement POSTs=%d note retained=%v",
+					reads.Load(), writes.Load(), leaked.Load(), m.batch.note == "private")
+			}
 		})
 	}
 }

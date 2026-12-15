@@ -353,27 +353,7 @@ func (m *model) sendReview(finish bool) tea.Cmd {
 	ctx, target := m.ctx, m.target
 	return func() tea.Msg {
 		msg := deliveryMsg{attempt: &op}
-		// Check the recipient without sending the private payload. The
-		// server checks the same binding again under the publication lock.
-		v, err := session.Read(ctx, target)
-		if err != nil {
-			msg.err = err
-			if retry {
-				// A failed preflight says nothing about the first attempt.
-				msg.err = errors.Join(err, session.ErrSubmissionUncertain)
-			}
-			return msg
-		}
-		r := op.request
-		if v.Presentation == nil || v.Actor != nil || v.Presentation.ReviewID != r.ReviewID || v.DocumentID != r.DocumentID || v.Instance != r.Instance {
-			msg.err = session.ErrAccess
-			return msg
-		}
-		if !retry && (v.Revision != r.Revision || v.Presentation.Finished) {
-			msg.err = fmt.Errorf("Review changed: %w", session.ErrStale)
-			return msg
-		}
-		msg.receipt, msg.err = session.SubmitReview(ctx, target, r)
+		msg.receipt, msg.err = session.SubmitReview(ctx, target, op.request, retry)
 		if msg.err == nil && msg.receipt.Cursor <= op.cursor {
 			msg.err = session.ErrSubmissionUncertain
 		}

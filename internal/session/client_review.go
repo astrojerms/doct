@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/strictjson"
@@ -27,10 +29,12 @@ var (
 	ErrPresentationUnavailable = errors.New("presentation unavailable")
 )
 
-// SubmitReview makes one exchange, never fetching or replacing a precondition.
+// SubmitReview checks the live recipient and submits only on that connection.
+// An explicit retry can reconcile a lost receipt after a source change or
+// finish, but never after a binding change. Never replace a precondition.
 // A failure without ErrSubmissionUncertain rules out publication by this
 // attempt. Only ErrSubmissionRejected also rules out an earlier identical send.
-func SubmitReview(ctx context.Context, target string, req review.Submission) (review.Receipt, error) {
+func SubmitReview(ctx context.Context, target string, req review.Submission, retry bool) (review.Receipt, error) {
 	if err := ctx.Err(); err != nil {
 		return review.Receipt{}, err
 	}
@@ -48,12 +52,41 @@ func SubmitReview(ctx context.Context, target string, req review.Submission) (re
 	if len(data) > 1<<20 {
 		return review.Receipt{}, fmt.Errorf("%w: review exceeds 1 MiB", ErrInvalid)
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	resp, err := s.send(ctx, http.MethodPost, "/api/review", "application/json", bytes.NewReader(data))
+	// An isolated pool with exactly one dial permits HTTP/1 keep-alive but
+	// cannot reconnect to a replacement listener, even on a silent close.
+	closed := errors.New("presentation connection closed before submission")
+	var dialed atomic.Bool
+	s.reviewTransport = &http.Transport{DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+		if dialed.Swap(true) {
+			return nil, closed
+		}
+		d := net.Dialer{Timeout: requestTimeout}
+		return d.DialContext(ctx, network, addr)
+	}}
+	defer s.reviewTransport.CloseIdleConnections()
+	v, err := s.readView(ctx)
 	if err != nil {
-		if ctx.Err() != nil {
-			return review.Receipt{}, fmt.Errorf("%w: %w", ErrSubmissionUncertain, ctx.Err())
+		return review.Receipt{}, err
+	}
+	if v.Presentation == nil || v.Actor != nil || v.Presentation.ReviewID != req.ReviewID ||
+		v.DocumentID != req.DocumentID || v.Instance != req.Instance {
+		return review.Receipt{}, ErrAccess
+	}
+	if !retry && (v.Revision != req.Revision || v.Presentation.Finished) {
+		return review.Receipt{}, fmt.Errorf("Review changed: %w", ErrStale)
+	}
+	if err := ctx.Err(); err != nil {
+		return review.Receipt{}, err
+	}
+	postCtx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	resp, err := s.send(postCtx, http.MethodPost, "/api/review", "application/json", bytes.NewReader(data))
+	if err != nil {
+		if errors.Is(err, closed) || errors.Is(err, ErrAccess) {
+			return review.Receipt{}, err
+		}
+		if postCtx.Err() != nil {
+			return review.Receipt{}, fmt.Errorf("%w: %w", ErrSubmissionUncertain, postCtx.Err())
 		}
 		return review.Receipt{}, ErrSubmissionUncertain
 	}

@@ -90,6 +90,7 @@ type remoteSession struct {
 	base, token, origin string
 	workspace           bool
 	documentID          string
+	reviewTransport     *http.Transport
 }
 
 // Bind credentials once per operation, before opening a connection (including
@@ -155,10 +156,10 @@ var sharedTransport = &http.Transport{
 	IdleConnTimeout:     90 * time.Second,
 }
 
-// A workspace spans multiple operations and reconnects. Never silently
-// change credentials, nor keep using a credential removed after launch.
+// Workspaces and presentation submissions span multiple requests. Never
+// silently change credentials between them.
 func (s remoteSession) currentCredentials() bool {
-	return !s.workspace || s.token == os.Getenv("DOCT_TOKEN") && s.origin == os.Getenv("DOCT_ORIGIN")
+	return !s.workspace && s.reviewTransport == nil || s.token == os.Getenv("DOCT_TOKEN") && s.origin == os.Getenv("DOCT_ORIGIN")
 }
 
 func (s remoteSession) send(ctx context.Context, method, path, accept string, body io.Reader) (*http.Response, error) {
@@ -181,7 +182,10 @@ func (s remoteSession) send(ctx context.Context, method, path, accept string, bo
 		req.Header.Set("Content-Type", "application/json")
 	}
 	transport := http.DefaultTransport
-	if s.token != "" {
+	if s.reviewTransport != nil {
+		transport = s.reviewTransport
+		req.GetBody = nil // A private POST must never be replayed.
+	} else if s.token != "" {
 		transport = sharedTransport
 		req.Header.Set("Authorization", "Bearer "+s.token)
 	}

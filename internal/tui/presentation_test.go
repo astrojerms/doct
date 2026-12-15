@@ -1,0 +1,257 @@
+package tui
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func presentationModel(t *testing.T) *model {
+	t.Helper()
+	m := newModel(t.Context(), "http://127.0.0.1:7331", "Jo")
+	m.streaming = true
+	deliver(t, m, snapshotMsg{view: session.View{
+		DocumentID: "doc", Instance: "instance", Revision: "first", Markdown: "é go *go*",
+		Presentation: &session.Presentation{ReviewID: "review", Title: "A plan", Author: "Ada"},
+	}})
+	return m
+}
+
+func TestPresentationPrivateComposition(t *testing.T) {
+	privateHome(t)
+	m := presentationModel(t)
+	m.persist = true
+	m.bindProfile()
+	enter, esc := tea.KeyMsg{Type: tea.KeyEnter}, tea.KeyMsg{Type: tea.KeyEsc}
+	deliver(t, m, runes("$vhcsecret"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("\nVs fyq\x1b[2J"), Paste: true})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	deliver(t, m, esc)
+	if screen := flushProposal(t, m); !strings.Contains(screen, "Discard unsent") {
+		t.Fatal(screen)
+	}
+	deliver(t, m, esc)
+	deliver(t, m, enter)
+	deliver(t, m, runes("AMira"))
+	if m.author != "Jo" || !strings.Contains(m.View(), "Unsent work") {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, runes("VNprivate note"))
+	deliver(t, m, enter)
+	if screen := flushProposal(t, m); !strings.Contains(screen, `bytes [7,9) · "go"`) || !strings.Contains(screen, `secret\nVs fyq\x1b[2J`) || !strings.Contains(screen, "private note") || !strings.Contains(screen, "permanent shared history") {
+		t.Fatal(screen)
+	}
+	m.loadDrafts(nil)
+	if len(m.saved) != 0 || m.keptCount() != 0 {
+		t.Fatal("private composition reached ordinary recovery")
+	}
+	deliver(t, m, runes("e"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlU})
+	deliver(t, m, runes("changed"))
+	deliver(t, m, esc)
+	flushProposal(t, m)
+	deliver(t, m, runes("y"))
+	if screen := m.View(); !strings.Contains(screen, "secret") || strings.Contains(screen, "changed") {
+		t.Fatalf("discarded the original rather than the edit:\n%s", screen)
+	}
+	deliver(t, m, runes("d"))
+	flushProposal(t, m)
+	deliver(t, m, runes("y"))
+	deliver(t, m, esc)
+	deliver(t, m, runes("A"))
+	if !strings.Contains(m.View(), "Unsent work") {
+		t.Fatal("cover note alone did not block changing reviewer")
+	}
+	deliver(t, m, runes("VN"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlU})
+	deliver(t, m, enter)
+	deliver(t, m, esc)
+	deliver(t, m, runes("AMira"))
+	deliver(t, m, enter)
+	if m.author != "Mira" || m.unsent() {
+		t.Fatal(m.View())
+	}
+}
+
+func TestPresentationStaleEditorAndNote(t *testing.T) {
+	m := presentationModel(t)
+	enter, esc := tea.KeyMsg{Type: tea.KeyEnter}, tea.KeyMsg{Type: tea.KeyEsc}
+	deliver(t, m, runes("VNcheck both"))
+	deliver(t, m, enter)
+	deliver(t, m, esc)
+	deliver(t, m, runes("$vhcquestion"))
+	original := m.view
+	v := original
+	v.Revision, v.Markdown = "second", v.Markdown+"!"
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, snapshotMsg{view: original})
+	deliver(t, m, enter)
+	deliver(t, m, runes("V"))
+	flushProposal(t, m)
+	deliver(t, m, runes("s"))
+	if !strings.Contains(m.View(), "STALE note") {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, runes("N"))
+	deliver(t, m, enter)
+	flushProposal(t, m)
+	deliver(t, m, runes("s"))
+	if !strings.Contains(m.View(), "STALE #1") {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, runes("r"))
+	deliver(t, m, runes("gllvlc"))
+	flushProposal(t, m)
+	_, cmd := m.Update(runes("s"))
+	if cmd == nil {
+		t.Fatal(m.View())
+	}
+	r := m.batch.pending.request
+	if r.Note != "check both" || r.Author != "Jo" || r.Revision != "first" || !reflect.DeepEqual(r.Comments, []review.DraftComment{{Start: 3, Quote: "go", Body: "question"}}) {
+		t.Fatalf("wrong reselection: %+v", r)
+	}
+}
+
+func TestPresentationCompactPreview(t *testing.T) {
+	m := presentationModel(t)
+	deliver(t, m, runes("$vhcfirst"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	deliver(t, m, runes("V"))
+	deliver(t, m, tea.WindowSizeMsg{Width: 22, Height: 8})
+	if screen := flushProposal(t, m); !strings.Contains(screen, "Note shared forever") || !strings.Contains(screen, "bytes [7,9)") {
+		t.Fatal(screen)
+	}
+	deliver(t, m, runes("j"))
+	if !strings.Contains(m.View(), "first") {
+		t.Fatal("cannot scroll to comment body")
+	}
+	deliver(t, m, runes("d"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, runes("e"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlU})
+	deliver(t, m, runes("another"))
+	deliver(t, m, tea.WindowSizeMsg{Width: 35, Height: 13})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if screen := flushProposal(t, m); !strings.Contains(screen, "another") || strings.Contains(screen, "first\"") {
+		t.Fatal(screen)
+	}
+}
+
+func TestPresentationRequiresVisibleIntent(t *testing.T) {
+	m := presentationModel(t)
+	deliver(t, m, runes("VNprivate"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	beforePaint := &inputRead{frame: m.display.Load()}
+	flushProposal(t, m)
+	deliver(t, m, inputKey{runes("s"), beforePaint, beforePaint})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("sfyq")})
+	deliver(t, m, runes("f"))
+	if !strings.Contains(m.View(), "Unsent work") || m.batch.pending != nil {
+		t.Fatal(m.View())
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	deliver(t, m, runes("y"))
+	if m.ctx.Err() != nil || !strings.Contains(flushProposal(t, m), "Discard unsent") {
+		t.Fatal("quit accepted before warning was displayed")
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if !strings.Contains(m.View(), "private") {
+		t.Fatal("quit cancellation lost note")
+	}
+	m = presentationModel(t)
+	deliver(t, m, runes("V"))
+	flushProposal(t, m)
+	deliver(t, m, runes("fy"))
+	deliver(t, m, runes("y"))
+	if !strings.Contains(flushProposal(t, m), "Finish review?") || m.batch.pending != nil {
+		t.Fatal("finished before confirmation was displayed")
+	}
+	_, cmd := m.Update(runes("yy"))
+	if cmd == nil || !m.batch.pending.request.Finish || m.batch.pending.request.Note != "" || len(m.batch.pending.request.Comments) != 0 {
+		t.Fatal("expected an independent finish operation")
+	}
+}
+
+func TestPresentationIdentityLossQuarantinesWork(t *testing.T) {
+	for _, change := range []string{"instance", "document", "presentation", "ordinary", "login", "denial"} {
+		t.Run(change, func(t *testing.T) {
+			m := presentationModel(t)
+			deliver(t, m, runes("VNprivate"))
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+			flushProposal(t, m)
+			_, send := m.Update(runes("s"))
+			if send == nil {
+				t.Fatal(m.View())
+			}
+			attempt := m.batch.pending
+			msg := snapshotMsg{view: m.view}
+			switch change {
+			case "instance":
+				msg.view.Instance = "replacement"
+			case "document":
+				msg.view.DocumentID = "replacement"
+			case "presentation":
+				msg.view.Presentation = &session.Presentation{ReviewID: "other"}
+			case "ordinary":
+				msg.view.Presentation = nil
+			case "login":
+				msg.view.Actor = &session.Actor{Name: "Jo", Role: "editor"}
+			case "denial":
+				msg.err = session.ErrAccess
+			}
+			deliver(t, m, msg)
+			deliver(t, m, deliveryMsg{attempt: attempt, receipt: review.Receipt{Cursor: 1}})
+			deliver(t, m, runes("Vs"))
+			if screen := m.View(); strings.Contains(screen, "private") || !strings.Contains(screen, "Review changed") || m.batch.note != "private" {
+				t.Fatal(screen)
+			}
+			deliver(t, m, runes("q"))
+			if !strings.Contains(flushProposal(t, m), "Discard unsent") {
+				t.Fatal(m.View())
+			}
+			_, quit := m.Update(runes("y"))
+			requireQuit(t, quit)
+		})
+	}
+}
+
+func TestPresentationUncertainKeepsExactRequest(t *testing.T) {
+	m := presentationModel(t)
+	deliver(t, m, runes("$vhcfirst"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	deliver(t, m, runes("V"))
+	flushProposal(t, m)
+	_, cmd := m.Update(runes("ss"))
+	if cmd == nil {
+		t.Fatal(m.View())
+	}
+	first := m.batch.pending
+	m.Update(deliveryMsg{attempt: first, err: session.ErrSubmissionUncertain})
+	v := m.view
+	p := *v.Presentation
+	p.Cursor, p.Finished = 3, true
+	v.Presentation, v.Revision, v.Markdown = &p, "later", "later"
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, runes("e"))
+	if screen := flushProposal(t, m); !strings.Contains(screen, "Unconfirmed") || !strings.Contains(screen, "first") || !strings.Contains(screen, first.request.SubmissionID) {
+		t.Fatal(screen)
+	}
+	_, cmd = m.Update(runes("s"))
+	retry := m.batch.pending
+	if cmd == nil || !reflect.DeepEqual(first.request, retry.request) || retry.cursor != 0 {
+		t.Fatal("retry changed the original request or receipt floor")
+	}
+	r := review.Receipt{ReviewID: "review", DocumentID: "doc", Instance: "instance", Revision: "first", Cursor: 1, SubmissionID: first.request.SubmissionID, ThreadIDs: []string{"t"}}
+	deliver(t, m, deliveryMsg{attempt: first, receipt: r})
+	if !m.unsent() {
+		t.Fatal("late result cleared a pending retry")
+	}
+	m.Update(deliveryMsg{attempt: retry, receipt: r})
+	if m.unsent() || !m.view.Presentation.Finished || m.view.Presentation.Cursor != 3 || !strings.Contains(m.View(), "Review sent · cursor 1") {
+		t.Fatal(m.View())
+	}
+}

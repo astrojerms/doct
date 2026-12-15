@@ -23,6 +23,8 @@ REVIEW = Path(f"{DOC}.doct.json")
 LIMIT = 8
 UNSAFE = "\x1b]0;untrusted title\x07"
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+LIGHT = b"\x1b[38;5;234;48;5;255m"
+DARK = b"\x1b[38;5;255;48;5;234m"
 
 
 def profile(name):
@@ -124,6 +126,11 @@ def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, hom
     finally:
         os.close(slave)
         os.close(master)
+
+
+def inspect_thread(see, tid):
+    see("m", tid)
+    see("\x1b", "Cancelled")
 
 
 def offline():
@@ -363,7 +370,8 @@ def connected():
             see("", "connected", "rendered", DOC.name, "Ship it now.")
             see("e", "Editor is local only")
             see("v$c", "Comment:")
-            see("Ready to ship?\r", "Saved comment", "Jo", "Ready to ship?")
+            see("Ready to ship?\r", "Saved comment")
+            see("\t", "Threads focus", "Jo · ", "Ready to ship?")
             thread, = cli("threads", DOC)["threads"]
             assert thread["anchor"]["quote"] == "Ship **it** now.", thread
             see("rPending answerक्त", "Reply:", "Pending answerक्त")
@@ -379,7 +387,9 @@ def connected():
 
             # Same URL, same Markdown and same sidecar. Only the server instance
             # changes. A missed reply must arrive without another key or write.
+            see("\t", "Document focus", "Ship it now.")
             see("g0v$cKeep this draft", "Keep this draft")
+            see("\t", "Threads focus", "Pending answer")
             server.terminate()
             assert server.wait(timeout=LIMIT) == 0
             see("", "reconnecting")
@@ -391,6 +401,7 @@ def connected():
             see("\r!", "Keep this draft!")
             see("\x1b", "Draft kept")
             assert REVIEW.read_bytes() == before, "replayed a draft across sessions"
+            see("\t", "Document focus", "Ship it now.")
             see("g0v$c", "Comment:", "Keep this draft!")
             see("\r", "Saved comment")
             original, resumed = cli("threads", url)["threads"]
@@ -400,7 +411,8 @@ def connected():
             assert resumed["author"] == "Jo" and resumed["messages"][0]["body"] == "Keep this draft!", resumed
             assert DOC.read_text() == source
             DOC.write_text("Replacement paragraph.")
-            see("", "Replacement paragraph.", "detached")
+            see("", "Replacement paragraph.")
+            see("\t", "Threads focus", "detached")
     assert all(t["location"]["state"] == "detached" for t in cli("threads", DOC)["threads"])
 
     # A restart must not turn a thread-only inbox selection into the first row.
@@ -412,7 +424,8 @@ def connected():
         with terminal(url) as (see, _):
             see("", "connected", "Replacement paragraph.")
             see("in", "Inbox 2/2", second)
-            see("\r", "Threads focus 2/2", second)
+            see("\r", "Threads focus 2/2", "Keep this draft!")
+            inspect_thread(see, second)
             server.terminate()
             assert server.wait(timeout=LIMIT) == 0
             see("", "reconnecting")
@@ -542,7 +555,9 @@ def discussion():
             assert cli("threads", DOC)["threads"] == [other]
 
         with terminal(target) as (see, _):
-            assert b"Opening question" not in see("", other["id"])
+            assert b"Opening question" not in see("", "attached")
+            assert b"Opening question" not in see("m", "Thread details", other["id"])
+            see("\x1b", "Cancelled")
             assert b"Opening question" not in see("T", "Trash", tid)
             see("u", "Undo thread deletion", tid)
             see("y", "Saved undo", "Opening question", "highlight removed")
@@ -562,7 +577,7 @@ def discussion():
 
         cli("reattach", target, tid, "--quote", "this passage")
         with terminal(target) as (see, _):
-            see("", "Opening question", tid)
+            see("", "Opening question", "attached")
             see("U", "Remove highlight", tid)
             see("y", "Saved unhighlight", "highlight removed")
             unmarked = cli("thread", DOC, tid)["thread"]
@@ -706,7 +721,8 @@ def collaboration():
     with ExitStack() as sessions:
         _, url = serve(sessions)
         with terminal(url, columns=54) as (see, _):
-            see("", "connected", "Unrelated")
+            see("", "connected", source)
+            see("\t", "Threads focus", "Unrelated")
             see("i", "Inbox 1/1", "mention", tid)
             see("\r", "Threads focus 2/2", "Check @Jo")
             see("=Jo\r", "Saved assign", "Assigned to Jo")
@@ -806,7 +822,8 @@ def denied_suggestion():
     with ExitStack() as sessions:
         _, url = serve(sessions)
         with terminal(url) as (see, _):
-            see("", "connected", "Assigned to Jo", tid)
+            see("", "connected", "Assigned to Jo")
+            inspect_thread(see, tid)
             cli("resolve", url, tid)
             see("", "resolved · attached")
             before = REVIEW.read_bytes()
@@ -828,7 +845,8 @@ def denied_request():
     cli("resolve", DOC, tid)
     before = REVIEW.read_bytes()
     with terminal(DOC) as (see, _):
-        see("", "resolved · attached", "Assigned to Jo", tid)
+        see("", "resolved · attached", "Assigned to Jo")
+        inspect_thread(see, tid)
         # The recipient, Enter and entire question are in the refused Q read.
         see("QJo\r- item\r", "Requires an open, attached thread")
         saved = cli("thread", DOC, tid)["thread"]
@@ -987,19 +1005,25 @@ def filters():
     with ExitStack() as sessions:
         _, url = serve(sessions)
         with terminal(url) as (see, _):
-            find(see, "Match 1/1", tid, "Needs tests for intended")
+            find(see, "Match 1/1", "Needs tests for intended")
+            inspect_thread(see, tid)
             see("z", "No unread")
             assert REVIEW.read_bytes() == before
             cli("reply", url, tid, "--author", "Mira", "--body", "Fresh evidence")
             see("", "Fresh evidence")
-            # An event, including one on the selected thread, isn't a visit.
+            # Neither the event nor changing layout acknowledges the reply.
             before = REVIEW.read_bytes()
-            see("z", "Unread", tid)
+            see("\x0c", "Focus")
+            see("\x0c", "Reader")
+            see("\x0c", "Review", "Fresh evidence")
+            see("z", "Unread", "attached")
+            inspect_thread(see, tid)
             see("z", "No unread")
         with terminal(url) as (see, _):
             find(see, "No matches")
         with terminal(url, home="second-profile") as (see, _):
-            find(see, "Match 1/1", tid, "Fresh evidence")
+            find(see, "Match 1/1", "Fresh evidence")
+            inspect_thread(see, tid)
     assert REVIEW.read_bytes() == before, "personal read state changed the discussion"
 
 
@@ -1013,7 +1037,8 @@ def detached():
     with terminal(DOC) as (see, _):
         see("", "Follow first")
         see("/follow\r", "Match 1/2")
-        see("n", "Match 2/2", tid, "Follow selected")
+        see("n", "Match 2/2", "Follow selected")
+        inspect_thread(see, tid)
         peer("delete-thread", first, first)
         see("", "Threads focus 1/2")
         DOC.write_text(source.replace("Original anchor.", "Edited."))
@@ -1025,7 +1050,8 @@ def detached():
         see("n", "Match 1/1", "detached")
         see("?", "Keyboard help")
         # The remaining copy far below the cursor isn't relocation evidence.
-        see("\x1b", "Document 1/", tid, "Start here.")
+        see("\x1b", "Document 1/", "Follow selected", "Start here.")
+        inspect_thread(see, tid)
         see("rStay here", "Reply: Stay here")
         peer("delete-thread", tid, tid)
         see("", "Draft stale")
@@ -1044,14 +1070,16 @@ def narrow():
     with terminal(DOC) as (see, _):
         see("", "Exact passage.")
         see("\t", "Threads focus")
-        see("", "attached", tid, resize=(8, 34))
+        see("", "attached", "Threads focus", resize=(8, 34))
+        inspect_thread(see, tid)
         see("G", "Last answer")
         see("rCancel", "Reply: Cancel", "Esc cancel")
         see("\t", "Document focus", "Exact passage.")
         see("\t", "Last answer")
         see("\x1b", "Cancelled")
         see("rq:/nD", "Reply: q:/nD", "Enter send")
-        see("", "Document", "Threads focus", resize=(12, 42))
+        raw = see("", "Threads focus", "Reply: q:/nD", resize=(12, 42))
+        assert b"Exact passage." not in CSI.sub(b"", raw), "collapsed Review showed both panes"
         cli("reply", DOC, tid, "--author", "Peer", "--body", "Just arrived")
         see("", "Just arrived")
         see("\x1b[H", "attached")
@@ -1061,6 +1089,73 @@ def narrow():
         see("\t", "Document focus")
     messages = cli("thread", DOC, tid)["thread"]["messages"]
     assert [m["body"] for m in messages[1:]] == ["Last answer", "Just arrived", "q:/nD!"]
+
+
+def reading():
+    phrase = "one database per worker"
+    line = f"Café {phrase}; {phrase}."
+    source = (line + "\n\n# Storage\n\n## Costs\n\n| Unit | Count |\n| --- | --- |\n| DB | 2 |\n\n"
+              "```\n  connect()\n```\n\n" + "More detail.\n\n" * 40 + "Closing question.")
+    DOC.write_bytes(source.encode())
+    with terminal(DOC, columns=44, rows=18) as (see, _):
+        initial = see("", "Review", f"Café {phrase}; one", "worker.", "Storage")
+        # Only the second copy should cross a screen row. Navigate by visible
+        # graphemes, not bytes or rendered row coordinates, and select backwards.
+        assert line.encode() not in CSI.sub(b"", initial)
+        see("l" * (len(line) - 2) + "v" + "h" * (len(phrase) - 1), "Selection")
+        see("", line, "Threads", "Selection", resize=(32, 150))
+        see(":density", "* Density: automatic")
+        see(": comfortable\r", "Selection", "Density: comfortable")
+        see(":theme", "* Theme: system")
+        assert LIGHT in see(": light\r", "Selection", "Theme: light")
+        see(":theme", "* Theme: light")
+        assert DARK in see(": dark\r", "Selection", "Theme: dark")
+        see(":density", "* Density: comfortable")
+        see(": compact\r", "Selection", "Density: compact")
+        see(":theme", "* Theme: dark")
+        plain = see(": system\r", "Selection", "Theme: system")
+        assert b"\x1b[7m" in plain and b"\x1b[7;1;4m" in plain
+        see(":view: reader", "View: Reader")
+        see("\r", "Reader", "Selection")
+        see("\x0c", "Review", "Threads")
+        assert not REVIEW.exists(), "reading controls initialized a review"
+        see("cWho coordinates writes?\r", "Saved comment", "Who coordinates writes?")
+        thread, = cli("threads", DOC)["threads"]
+        assert thread["anchor"]["quote"] == phrase, thread
+        assert thread["location"] == {"state": "attached", "start": 31, "end": 54}, thread
+        opener, = thread["messages"]
+
+        # Follow the first mark from a different discussion at the other end.
+        see("G0v$H", "Saved highlight", "Closing question.")
+        followed = see("[", "›", line, "Who coordinates writes?", "Jo · ", "UTC")
+        assert all(value.encode() not in CSI.sub(b"", followed) for value in (thread["id"], opener["id"]))
+        see("m", "Messages 1/1", thread["id"], opener["id"])
+        see("\x1b", "Cancelled")
+        before = REVIEW.read_bytes()
+        see("rOK.\x0aGo.\x1b[D", "Reply: OK.", "Go▏.")
+        see("\x10", "OK▏.")
+        see("\x0e", "Go▏.")
+        see("\x0c", "Focus", "Threads focus")
+        see("\x0c", "Reader", line)
+        see("\x0c", "Review", "Who coordinates writes?")
+        collapsed = see("", "Document focus", "Go▏.", resize=(14, 48))
+        assert b"Who coordinates writes?" not in CSI.sub(b"", collapsed)
+        see("\t", "Threads focus", "Who coordinates writes?")
+        see("\t", "Document focus", "Café")
+        see("\t", "Threads focus", "Who coordinates writes?")
+        assert REVIEW.read_bytes() == before, "newline or pane change submitted a draft"
+        cli("reply", DOC, thread["id"], "--author", "Mira", "--body", "I can help")
+        see("", "I can help")
+        see("", line, "I can help", "OK.", "Go▏.", resize=(32, 150))
+        see(" now", "Go now▏.")
+        see("\r", "Saved reply", "Go now.")
+    saved, other = cli("threads", DOC)["threads"]
+    assert saved["id"] == thread["id"] and saved["anchor"] == thread["anchor"]
+    assert [(m["author"], m["body"]) for m in saved["messages"]] == [
+        ("Jo", "Who coordinates writes?"), ("Mira", "I can help"), ("Jo", "OK.\nGo now.")
+    ]
+    assert other["anchor"]["quote"] == "Closing question." and not other["messages"]
+    assert DOC.read_bytes() == source.encode()
 
 
 def settings():
@@ -1074,7 +1169,7 @@ def settings():
     before = REVIEW.read_bytes()
     with terminal(DOC) as (see, _):
         raw = see("", "Active question", "01234567890123456789")
-        assert b"\x1b[30;107m" in raw and b"01234567890123456789more" not in CSI.sub(b"", raw)
+        assert LIGHT in raw and b"01234567890123456789more" not in CSI.sub(b"", raw)
         assert b"Past question" not in raw
         see("s]", "Past question")
         see("s", "Status: any")
@@ -1085,10 +1180,20 @@ def settings():
         see("\r", "y send")
         see("y", "Saved reply", "Check me")
 
-    settings.write_text(json.dumps(dict(theme="dark", hide_resolved=True, confirm=False)))
+    settings.write_text(json.dumps(dict(theme="dark", density="compact", hide_resolved=True, confirm=False)))
+    profile_before = settings.read_bytes()
     before = REVIEW.read_bytes()
     with terminal(DOC) as (see, _):
-        assert b"\x1b[97;40m" in see("", "Active question", "Check me")
+        assert DARK in see("", "Active question", "Check me")
+        see(":density", "* Density: compact")
+        see(": comfortable\r", "Density: comfortable", "Active question")
+        see(":theme", "* Theme: dark")
+        assert LIGHT in see(": light\r", "Theme: light", "Active question")
+    assert settings.read_bytes() == profile_before
+    with terminal(DOC) as (see, _):
+        assert DARK in see("", "Active question", "Check me")
+        see(":density", "* Density: compact")
+        see("\x1b", "Active question")
         see(":delete thread\r", "Delete thread", current, "retained")
         see("\x1b[200~y\x1b[201~\x1b", "Cancelled")
     with terminal(DOC, home="defaults") as (see, _):
@@ -1102,7 +1207,7 @@ def formatting():
     tid = cli("comment", DOC, "--quote", "Discuss", "--body", body)["thread"]["id"]
     with terminal(DOC, columns=200) as (see, _):
         raw = see("", "ready build", "<script>literal</script>")
-        assert b"\x1b[1mready" in raw and b"\x1b[35mbuild" in raw
+        assert b"\x1b[1mready" in raw and b"\x1b[1;3mbuild" in raw
         assert cli("thread", DOC, tid)["thread"]["messages"][0]["body"] == body
         see("mE", "Edit: **ready** `build` <script>literal</script>")
         see("\x15**later** `ship`\r", "Saved edit", "edited", "later ship")
@@ -1146,7 +1251,7 @@ def recovery():
         before = REVIEW.read_bytes()
         with terminal(target, quit_keys=b"\x03") as (see, _):
             see("", "Second occurrence")
-            see("]rPrivate answer", "Reply: Private answer", second)
+            see("]rPrivate answer", "Reply: Private answer", "Question")
         assert REVIEW.read_bytes() == before
         cli("reply", DOC, second, "--author", "Peer", "--body", "Anything else?")
         before = REVIEW.read_bytes()
@@ -1160,7 +1265,7 @@ def recovery():
             raw = see("B", "Saved draft 1/2", "r restore")
             if b"Separate note" in raw:
                 see("n", "Private answer")
-            see("r", "Reply: Private answer", second, "Anything else?")
+            see("r", "Reply: Private answer", "Question", "Anything else?")
             assert REVIEW.read_bytes() == before
             see("!\r", "Saved reply")
         with terminal(target) as (see, _):
@@ -1194,11 +1299,11 @@ def initialized():
             see("", "é go go")
             see("$vhc", "Comment:")
             cli("comment", DOC, "--quote", "é", "--author", "Peer", "--body", "First comment")
-            see("", "Peer: First comment")
+            see("", "Peer · ", "First comment")
             see("Typed after initialization", "Comment: Typed after initialization")
         before = REVIEW.read_bytes()
         with terminal(target) as (see, _):
-            see("", "Peer: First comment")
+            see("", "Peer · ", "First comment")
             see("B", "Saved draft", "byte 7", "Typed after initialization")
             see("r", "Comment: Typed after initialization")
             assert REVIEW.read_bytes() == before, "restoring a draft changed the review"
@@ -1322,7 +1427,7 @@ def workspace_split_paste():
     with terminal(workspace=".") as (see, _):
         see("", *ALPHA_SELECTED)
         # Send nothing beyond the opener until a new program owns the PTY.
-        see("\r\x1b[200~", "#alpha", "Ask @bot", " · rendered · ")
+        see("\r\x1b[200~", "a/notes.md", "Ask @bot", " · rendered · ")
         see("x\x1b[201~t", " · raw · ")
         see("t", " · rendered · ")
 
@@ -1334,7 +1439,7 @@ def workspace_memory():
     blocker.touch()
     with terminal(workspace=".") as (see, _):
         see("", *ALPHA_SELECTED)
-        see("\r", "#alpha", "Ask @bot")
+        see("\r", "a/notes.md", "Ask @bot")
         see("rLocal draft", "Reply: Local draft")
         # Force a full redraw while composing, not just the initial banner.
         see("", "Memory only", "Reply: Local draft", resize=(30, 120))
@@ -1345,13 +1450,13 @@ def workspace_interrupted_edit():
     source = Path("a/notes.md")
     with terminal(workspace=".") as (see, _):
         see("", *ALPHA_SELECTED)
-        see("\r", "#alpha", "Ask @bot")
+        see("\r", "a/notes.md", "Ask @bot")
         see("mE Private change", "Edit: Ask @bot and @bot Private change")
         moved = source.rename("away.md")
         see("", "Workspace · Tree", "Unavailable")
         moved.rename(source)
         see("F", "Follow link:")
-        see("#document?document=alpha\r", "#alpha", "Ask @bot")
+        see("#document?document=alpha\r", "a/notes.md", "Ask @bot")
         raw = see("R", "Kept draft 1/1", "read-only", "Private change")
         assert b"Ask @bot and @bot Private change" not in raw, "included message prefill"
         see("\r\x1b", "Cancelled")
@@ -1363,13 +1468,13 @@ def workspace_interrupted_reply():
     source = Path("a/notes.md")
     with terminal(workspace=".") as (see, _):
         see("", *ALPHA_SELECTED)
-        see("\r", "#alpha", "Ask @bot")
+        see("\r", "a/notes.md", "Ask @bot")
         see("rPrivate reply", "Reply: Private reply")
         moved = source.rename("away.md")
         see("", "Workspace · Tree", "Unavailable")
         source.write_text("Changed while away.\n")
         see("F", "Follow link:")
-        see("#document?document=alpha\r", "#alpha", "Changed while away.")
+        see("#document?document=alpha\r", "a/notes.md", "Changed while away.")
         see("R", "Kept draft 1/1", "read-only", "Private reply")
         see("\x1b", "Cancelled")
         moved.replace(source)
@@ -1394,10 +1499,10 @@ def workspace_kept_replies():
 
     with terminal("--author", "Sam", workspace=".") as (see, _):
         see("", *ALPHA_SELECTED)
-        see("\r", "#alpha", "Ask @bot")
+        see("\r", "a/notes.md", "Ask @bot")
         see("rFirst idea", "Reply: First idea")
         see("\x17", *ALPHA_SELECTED)
-        see("\r", "#alpha", "Ask @bot", "B drafts")
+        see("\r", "a/notes.md", "Ask @bot", "B drafts")
         see("rSecond thought", "Reply: Second thought")
         cli(*local, "resolve", tid)
         see("", "Draft stale", "resolved")
@@ -1405,7 +1510,7 @@ def workspace_kept_replies():
         see("W", "Workspace · Tree", "> a/notes.md", "#alpha · 0 open / 1 total")
         cli(*local, "reopen", tid)
         see("", "#alpha · 1 open / 1 total")
-        see("\r", "#alpha", "Ask @bot", "B drafts")
+        see("\r", "a/notes.md", "Ask @bot", "B drafts")
         restore_first(see)
 
         # Neither checkpoint is eligible on the changed revision. Both
@@ -1443,7 +1548,7 @@ def workspace_reconnect():
     with terminal(workspace=origin, credentials=credentials,
                   forbidden=(credentials["DOCT_TOKEN"],)) as (see, _):
         see("", *ALPHA_SELECTED)
-        see("\r", "#alpha", " · connected · ", "Ask @bot")
+        see("\r", "a/notes.md", " · connected · ", "Ask @bot")
         see("rPrivate draft", "Reply: Private draft")
         print("drop", flush=True)
         see("", "reconnecting")
@@ -1506,7 +1611,7 @@ def workspace():
         see("", tree + " 1/2", design["path"], plan["path"], "#" + a, "#" + b, "1 open / 1 total")
         # The footer always advertises "t raw/rendered". Wait for both
         # the banner and the changed source row before toggling again.
-        see("\r", design["path"], "#" + a, "Design check", " · rendered · ", "Café worker or worker.")
+        see("\r", design["path"], "Design check", " · rendered · ", "Café worker or worker.")
         if protected:
             see("\t", "Threads focus")
             see("W", tree + " 1/2", design["path"])
@@ -1516,7 +1621,7 @@ def workspace():
         see("t", " · rendered · ", "Café worker or worker.")
         see("L", "Copy link", "#document?document=" + a)
         see("\x1b", "Threads")
-        see("m", "Messages 1/1", mid)
+        see("m", "Messages 1/1", mid, a)
         see("L", "Copy link", message)
         see("\x1b", "Messages 1/1")
         see("\x1b", "Threads")
@@ -1526,9 +1631,9 @@ def workspace():
         # the switch, and the plan message opens design only on request.
         see("rDesign draft", "Reply: Design draft")
         see("\x17", tree, plan["path"])
-        raw = see("G\r", plan["path"], "#" + b, "Plan check", "W tree · L link")
+        raw = see("G\r", plan["path"], "Plan check", "W tree · L link")
         assert b"Design draft" not in raw and b"Design check" not in raw
-        see("mn", "Messages 2/2", message)
+        see("mn", "Messages 2/2", message, b)
         see("F", "Follow link:", message)
         see("\r", "Message #" + mid, design["path"], "Design check")
         see("rDesign answer", "Reply: Design answer")
@@ -1629,7 +1734,7 @@ def workspace():
         see(thread + "\r", plan["path"], "Thread #" + tid)
         see("R", "No kept drafts")
         see("W", tree, design["path"])
-        see("\r", design["path"], "#" + a, "[deleted]")
+        see("\r", design["path"], "[deleted]")
         # The source edit also made the parked replies ineligible for B.
         # Protected switches abandon them; only the open save lost its receipt.
         kept = [("Private correction",)]
@@ -1672,7 +1777,7 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
 {"offline": offline, "utf8": utf8, "paste": paste, "editor": editor,
  "reader_failure": reader_failure, "connected": connected, "author": author,
  "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge,
- "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow,
+ "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow, "reading": reading,
  "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
  "initialized": initialized,
  "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,

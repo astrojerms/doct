@@ -171,8 +171,12 @@ def reconsider(see, before):
         tid = first["comments"][0]["thread_id"]
         peer(SECOND, "Selection")
         peer("c", "Private:")
-        peer("Next question", "Next question")
-        peer("", "Next question", size=(28, 130))
+        peer("Next question\x0aMore", "Next question", "More")
+        peer("\x0c", "Focus")
+        peer("\x0c", "Reader")
+        peer("\x0c", "Review", edited)
+        peer("", "Next question", "More", size=(28, 130))
+        assert events("submitted") == [first]
         cli("reply", DOC, tid, "--author", "Ada", "--body", "Both are safe")
         peer("", "Both are safe")
         peer("!\r", "1 unsent")
@@ -186,7 +190,7 @@ def reconsider(see, before):
         one, two, done = events("submitted", "submitted", "finished")
         assert one == first and two["author"] == done["author"] == "Jo"
         comment, = two["comments"]
-        assert (comment["body"], comment["start"], comment["end"]) == ("Next question!", 25, 31)
+        assert (comment["body"], comment["start"], comment["end"]) == ("Next question\nMore!", 25, 31)
         assert all(t["status"] == "open" for t in cli("threads", DOC)["threads"])
 
 
@@ -226,7 +230,7 @@ def stale(see, before):
     see("s", "STALE #2")
     private(before, "Move this one", "Include the context")
     see("r", "Reselect")
-    see("g0vGc", "Review preview", "Include the context")
+    see("gvGc", "Review preview", "Include the context")
     see("s", "Review sent")
     event, = events("submitted")
     assert event["revision"] != REVISION and DOC.read_bytes() == changed

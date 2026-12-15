@@ -227,13 +227,19 @@ def review(master, child):
     elif ROLE == "moderated":
         see(b"", b"connected", b"as Mina (commenter)", b"I will check")
         see(b"mnnE", b"Edit: I will check")
-        see(b"\x1b[200~ the release\n" + b"unsent notes\n" * 40 + b"final note\x1b[201~", b"final note")
+        # Insert between two parts of the prefill, then hide the discussion.
+        see(b"\x1b[D" * 5 + b"\x1b[200~the release\n" + b"unsent notes\n" * 40 +
+            b"final note\x1b[201~", "final note▏check".encode())
+        see(b"\x0c", b"Focus")
+        see(b"\x0c", b"Reader")
         mid = moderate("delete")
-        see(b"", b"Draft stale", b"[deleted]")
+        see(b"", b"Draft stale")
+        withdrawn = len(output)
+        see(b"\x0c", b"Review", b"[deleted]")
         with open("draft notes.md.doct.json", "rb") as review_file:
             before = review_file.read()
         see(b"\r\x1b", b"Draft kept", b"R read-only")
-        see(b"R", b"read-only", mid, b"I will check the release")
+        see(b"R", b"read-only", mid, b"the release")
         see(b"\rEduG", b"final note")
         see(b"\x1b", b"Cancelled")
         see(b"mnnu", b"No authorized undo")
@@ -248,8 +254,10 @@ def review(master, child):
         see(b"\r\x1b", b"Draft kept", b"R read-only")
         see(b"R", b"read-only", tid, b"Private beginning")
         see(b"\rrEduG", b"private end")
-        see(b"p", mid, b"I will check the release")
+        see(b"p", mid, b"the release")
         see(b"n", b"Private beginning")
+        recovered = CSI.sub(b"", output[withdrawn:]).replace("▏".encode(), b"")
+        assert b"I will" not in recovered and b"final notecheck" not in recovered, "withdrawn prefill recovered"
         see(b"\x1b", b"Cancelled")
         assert Path("draft notes.md.doct.json").read_bytes() == before, "stale reply changed the review"
     elif ROLE == "reconnected":
@@ -263,11 +271,11 @@ def review(master, child):
     else:
         see(b"", b"connected", b"as Mina (commenter)", b"Ship it now.")
         see(b"v$c", b"Comment:")
-        see(b"Ship today?\r", b"Saved comment", b"Mina: Ship today?")
+        see(b"Ship today?\r", b"Saved comment", "Mina · ".encode(), b"Ship today?")
         see(b"rI will check", b"Reply:", b"I will check")
         peer_reply()
-        see(b"", b"Peer: Waiting for tests")
-        see(b"\r", b"Saved reply", b"Mina: I will check")
+        see(b"", "Peer · ".encode(), b"Waiting for tests")
+        see(b"\r", b"Saved reply", "Mina · ".encode(), b"I will check")
         see(b"x", b"Only editors")
         see(b"A", b"Not permitted", b"authenticated")
         see(b"D", b"Not permitted", b"editors")

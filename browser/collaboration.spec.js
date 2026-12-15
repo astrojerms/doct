@@ -412,6 +412,26 @@ test('routing does not grant controls; a commenter approves only their question,
   expect(cli('thread', file, thread.id).thread).toEqual(reviewed);
 });
 
+test('expose a nonbreaking space in the proposal and acceptance confirmation', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, '# Heading\n');
+  const { thread } = cli('comment', file, '--quote', '# Heading', '--body', 'Keep this heading?');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', '#\u00a0Heading');
+  const editor = writer();
+  await page.goto(await start([editor]));
+  await signIn(page, editor);
+  const row = proposal(card(page, thread.id), suggestion.id);
+  const inspect = async root => {
+    await expectDiff(root, suggestion);
+    await expect.soft(root.getByText('Escaped: "#\\u{a0}Heading"', { exact: true })).toBeVisible();
+  };
+  await inspect(row);
+  const form = await openForm(page, row, 'Accept');
+  await inspect(form);
+  await button(form, 'Cancel').click();
+  expect(cli('read', file).markdown).toBe('# Heading\n');
+});
+
 test('invalidate a confirmation when the same quote moves on unchanged source', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
   const { thread, revision } = discussSecond(session);
@@ -512,11 +532,21 @@ test('a replacement login clears the inspected edit even for the same source edi
   await signIn(page, editor);
   const form = await openForm(page, proposal(card(page, thread.id), suggestion.id), 'Accept');
   await expectDiff(form, suggestion);
-  // Let the replacement cookie arrive before the old tab probes the closed
+  const drafting = await context.newPage();
+  await drafting.goto(url);
+  const draft = await openForm(drafting, card(drafting, thread.id), 'Request review');
+  await draft.getByLabel('Reviewer').fill('Sam');
+  await draft.getByLabel('Question').fill('Private question');
+  // Let the replacement cookie arrive before the old tabs probe the closed
   // stream. A transient 401 would exercise logout rather than login replacement.
-  await page.route('**/api/document', route => route.abort());
+  for (const tab of [page, drafting]) await tab.route('**/api/document', route => route.abort());
   await signIn(other, editor);
-  await page.unroute('**/api/document');
+  for (const tab of [page, drafting]) await tab.unroute('**/api/document');
+  await expectReviewCleared(drafting);
+  await expect(drafting.locator('#session-note')).toContainText(/session changed/i);
+  await expect(draft).toBeHidden();
+  await expect(draft.locator('#reviewer')).toHaveValue('');
+  await expect(draft.locator('#contribution')).toHaveValue('');
   await expectReviewCleared(page);
   await expect(page.locator('#session-note')).toContainText(/session changed/i);
   await expect(form).toBeHidden();

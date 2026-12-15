@@ -566,6 +566,38 @@ test('scope protected catalogs and links, decide an agent proposal and forget pr
   await expect(page.locator('#message')).toHaveValue('');
 });
 
+for (const tab of ['inbox', 'search']) {
+  test(`acknowledge an explicit ${tab} visit but not the initial discussion link`, async ({ page, session, workspace }) => {
+    const { plan, thread, start } = workspace;
+    const reviewer = { ...user('Sam', 'commenter'), documents: [plan.id] };
+    session.cli('assign', plan.file, thread.id, '--to', reviewer.name);
+    const url = await start([reviewer]);
+    await page.goto(url + plan.doc('link', '--thread', thread.id).link);
+    await signIn(page, reviewer);
+    await active(page, plan);
+    const note = card(page, thread.id);
+    await expect(note).toHaveAttribute('aria-current', 'true');
+    await expect(note.locator('.unread')).toBeVisible();
+
+    await panel(page, tab);
+    if (tab === 'search') {
+      const query = page.locator('#workspace-query');
+      await query.fill('double-check');
+      await query.press('Enter');
+      await expect(row(page, plan)).toHaveAttribute('data-message-id', thread.messages[0].id);
+    }
+    await expect(row(page, plan)).toHaveAttribute('data-thread-id', thread.id);
+    await row(page, plan).press('Enter');
+    await active(page, plan);
+    await expect(note).toHaveAttribute('aria-current', 'true');
+    await button(page, 'Next unread').click();
+    await expect(page.locator('#notice')).toContainText('No unread threads');
+    plan.doc('reply', thread.id, '--body', 'Revisit this change');
+    await expect(note).toContainText('Revisit this change', live);
+    await expect(note.locator('.unread')).toBeVisible();
+  });
+}
+
 test('keep protected visits per review until the login ends', async ({ page, workspace }) => {
   const { plan, design, thread, start } = workspace;
   const reviewer = { ...user('Sam', 'commenter'), documents: [plan.id, design.id] };
@@ -641,6 +673,90 @@ for (const [action, kind] of [['Edit', 'edit'], ['Approve', 'approval evidence']
     expect(await stored(page)).not.toContain(body);
   });
 }
+
+for (const destination of ['Workspace', 'an unavailable message']) {
+  test(`keep an unsaved edit for copying after navigating to ${destination} until login replacement`, async ({ page, context, session, workspace }) => {
+    const { plan, design, thread, start, read } = workspace;
+    const editor = { ...user('Sam', 'editor'), documents: [plan.id, design.id] };
+    const link = `#message?document=${design.id}&thread=${thread.id}&id=missing`;
+    const original = session.cli('reply', plan.file, thread.id, '--body', link).thread;
+    const url = await start([editor]);
+    const other = await context.newPage();
+    await other.goto(url);
+    await expect(tokenField(other)).toBeVisible();
+    await page.goto(url);
+    await signIn(page, editor);
+    await row(page, plan).click();
+    await active(page, plan);
+    const note = card(page, thread.id);
+    await button(message(note, thread.messages[0].id), 'Edit').click();
+    const body = 'Private correction before navigating';
+    await page.locator('#message').fill(body);
+    if (destination === 'Workspace') {
+      await page.locator('#workspace-open').click();
+    } else {
+      await button(note, 'Follow link').click();
+      await expect(page.locator('#workspace-note')).toContainText(/unavailable/i);
+    }
+    await expect(row(page, design)).toBeVisible();
+    const copy = page.getByRole('textbox', { name: 'Draft text', exact: true });
+    await expect(copy).toBeVisible();
+    await expect(copy).toHaveValue(body);
+    await expect(copy).toBeEnabled();
+    await expect(copy).not.toBeEditable();
+    await expect(button(page, 'Save changes')).toBeHidden();
+    expect(await stored(page)).not.toContain(body);
+    expect(read(plan).messages).toEqual(original.messages);
+    expect(read(design).messages).toEqual(thread.messages);
+
+    if (destination === 'an unavailable message') {
+      // The thread exists, but the missing message must not count as a visit.
+      await button(page, 'Discard unsent text').click();
+      await expect(copy).toBeHidden();
+      await row(page, design).click();
+      await active(page, design);
+      await expect(card(page, thread.id).locator('.unread')).toBeVisible();
+    }
+    await signIn(other, editor);
+    await expectReviewCleared(page);
+    await expect(copy).toBeHidden();
+    expect(await page.locator('textarea').evaluateAll(fields => fields.map(field => field.value))).not.toContain(body);
+    await page.reload();
+    await row(page, design).click();
+    await active(page, design);
+    await expect(card(page, thread.id).locator('.unread')).toBeVisible();
+    await expect(page.locator('#message')).toHaveValue('');
+    expect(await stored(page)).not.toContain(body);
+  });
+}
+
+test('keep unsent approval evidence for copying after browser Back', async ({ page, session, workspace }) => {
+  const { plan, thread, start, read } = workspace;
+  const editor = { ...user('Sam', 'editor'), documents: [plan.id] };
+  session.cli('request', plan.file, thread.id, '--to', editor.name, '--body', 'Enough space?');
+  await page.goto(await start([editor]));
+  await signIn(page, editor);
+  await row(page, plan).click();
+  await active(page, plan);
+  const before = read(plan).messages;
+  await button(card(page, thread.id), 'Approve').click();
+  const body = 'Private capacity estimate';
+  await page.locator('#contribution').fill(body);
+  await page.goBack();
+  await expect(row(page, plan)).toBeVisible();
+  await expect(page.locator('#collaborate')).toBeHidden();
+  const copy = page.getByRole('textbox', { name: 'Draft text', exact: true });
+  await expect(copy).toBeVisible();
+  await expect(copy).toHaveValue(body);
+  await expect(copy).not.toBeEditable();
+  await button(page, 'Discard unsent text').click();
+  await page.goForward();
+  await active(page, plan);
+  await expect(page.locator('#contribution')).toHaveValue('');
+  await expect(copy).toBeHidden();
+  expect(read(plan).messages).toEqual(before);
+  expect(await stored(page)).not.toContain(body);
+});
 
 test('detach a protected edit for copying only until access is revoked', async ({ page, session, workspace }) => {
   const { plan, design, thread, start } = workspace;

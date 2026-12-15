@@ -57,8 +57,8 @@ func run(m *model, out io.Writer) error {
 		return err
 	}
 	in := &terminalInput{File: os.Stdin, model: m}
+	m.reader, m.persist = reader, true
 	for {
-		m.reader, m.persist = reader, true
 		m.display.File = file
 		m.display.size = func() (int, int, error) { return term.GetSize(file.Fd()) }
 		opts := []tea.ProgramOption{tea.WithOutput(&m.display), tea.WithAltScreen(), in.option()}
@@ -81,6 +81,10 @@ func run(m *model, out io.Writer) error {
 			return errors.Join(err, restore())
 		}
 		if m.next != nil {
+			// The workspace binding is fresh; the reading session isn't.
+			m.next.reader, m.next.persist = m.reader, m.persist
+			m.next.geometry = panes(m.width, m.height, m.solo)
+			m.next.threads = m.solo && m.threads
 			m = m.next
 			in = in.handoff(m)
 			continue
@@ -168,6 +172,8 @@ type model struct {
 	find findState
 	geometry
 	rows               Rows
+	pageWidth          int
+	pageCompact        bool
 	cursor             point
 	mark               *point
 	top, column        int
@@ -176,6 +182,7 @@ type model struct {
 	highlights         projections
 	active, threadTop  int
 	discussion         []string
+	messageRows        []int // first discussion row of each current message
 	draft              *draft
 	panel              *discussionPanel
 	batch              *privateReview
@@ -184,7 +191,7 @@ type model struct {
 func newModel(ctx context.Context, target, author string) *model {
 	return &model{programState: newProgramState(ctx),
 		target: target, author: author, fixedAuthor: author != "", remote: session.Remote(target),
-		geometry: panes(80, 24)}
+		geometry: panes(80, 24, false)}
 }
 
 type connectionMsg struct{ online bool }
@@ -262,6 +269,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.nav != nil {
 		return m, m.navigate(msg)
 	}
+	// A key, a recovery or a live change can open, resize or close the editor.
+	defer m.fitComposer()
 	switch msg := msg.(type) {
 	case tea.FocusMsg:
 		if m.bound != nil && m.streaming {
@@ -582,9 +591,8 @@ func (m *model) install(v session.View) {
 		if t == nil || t.ID != d.ID || t.Status != "open" {
 			d.markStale()
 		} else if !d.stale && len(t.Messages) > messages {
-			// Reveal new replies even when the metadata alone filled the pane.
-			// Updates to other threads must not interrupt reading older messages.
-			m.scrollDraft("end")
+			// Reveal new replies without opening a pane the writer hid.
+			m.threadTop = m.lastThreadPage()
 		}
 	}
 	if m.savedOp == "reply" && !switched {

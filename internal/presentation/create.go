@@ -9,7 +9,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/portable"
 	"github.com/astrojerms/doct/internal/review"
 )
 
@@ -75,9 +77,15 @@ func Create(path string, input io.Reader, title, author string, temporary bool) 
 	return activate(Prepare(path, input, title, author, temporary))
 }
 
+var errManagedAssets = errors.New("--asset requires a Markdown file presented in place")
+
 // Prepare holds the serving lease but defers registration until Activate, so
 // a failed listen cannot expose an unfinished presentation in the catalog.
-func Prepare(path string, input io.Reader, title, author string, temporary bool) (*Lease, error) {
+// Admit all grants under the same pinned root before initializing a review.
+func Prepare(path string, input io.Reader, title, author string, temporary bool, assets ...string) (*Lease, error) {
+	if len(assets) != 0 && (path == "" || temporary) {
+		return nil, errManagedAssets
+	}
 	if strings.TrimSpace(title) == "" {
 		title = "Markdown review"
 		if path != "" {
@@ -91,6 +99,7 @@ func Prepare(path string, input io.Reader, title, author string, temporary bool)
 		return nil, errors.New("presentation title and author must be UTF-8 and at most 4096 bytes each")
 	}
 	var data []byte
+	var images asset.Set
 	var original *boundfs.Root
 	var err error
 	kind := scratch
@@ -119,7 +128,10 @@ func Prepare(path string, input io.Reader, title, author string, temporary bool)
 			data = source.Data
 		} else {
 			kind = inPlace
-			if err := outsideRegistry(path); err != nil {
+			if err = outsideRegistry(path); err == nil && len(assets) != 0 {
+				images, err = portable.BoundImages(original, path, assets)
+			}
+			if err != nil {
 				original.Close()
 				return nil, err
 			}
@@ -135,7 +147,7 @@ func Prepare(path string, input io.Reader, title, author string, temporary bool)
 	l.Title, l.Author, l.Temporary = title, author, temporary
 	l.unpublished = []boundfs.File{}
 	if kind == inPlace {
-		l.Path, l.root = path, original
+		l.Path, l.root, l.Images = path, original, images
 	} else {
 		l.Path, l.root = filepath.Join(l.home, sourceName), l.dir
 		source, err := publish(l.dir, sourceName, data)

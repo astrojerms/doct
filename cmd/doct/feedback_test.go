@@ -104,6 +104,7 @@ func TestFeedbackCommand(t *testing.T) {
 		{"--after", "0", "--after=0"}, {"--after=9999999999999999999999"}, {"--wait", "--wait"},
 		{"--timeout", "1s"}, {"--wait", "--timeout=0"}, {"--wait", "--timeout=-1s"},
 		{"--wait", "--timeout=1"}, {"--wait", "--timeout="}, {"--json"}, {"another"},
+		{"--asset", "private.svg"}, {"--asset=private.svg"},
 	} {
 		var out bytes.Buffer
 		err := run(append([]string{"feedback", l.ReviewID, "--json"}, flags...), &out)

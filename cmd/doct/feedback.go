@@ -21,7 +21,7 @@ func feedback(args []string, out io.Writer) error {
 	var wait, asJSON bool
 	id, err := presentationOptions(args,
 		map[string]*string{"--after": &after, "--timeout": &timeout},
-		map[string]*bool{"--wait": &wait, "--json": &asJSON})
+		map[string]*bool{"--wait": &wait, "--json": &asJSON}, nil)
 	if err != nil {
 		return err
 	}

@@ -108,11 +108,16 @@ clients before writing these formats.
 
 ` + presentationHelp + `
 Serve one local document:
-  doct serve PATH [--addr 127.0.0.1:7331]
-  doct serve PATH --addr HOST:PORT --access FILE --cert CERT --key KEY
+  doct serve PATH [--addr 127.0.0.1:7331] [--asset RELATIVE ...]
+  doct serve PATH --addr HOST:PORT --access FILE --cert CERT --key KEY [--asset RELATIVE ...]
 
 Open the printed URL in a browser. Stop with Ctrl-C. Default loopback HTTP has
 no authentication: use a trusted machine and don't forward the port.
+For Markdown, repeat --asset for each local PNG, JPEG or passive SVG to
+share with readers. Paths are relative to the document, not the working
+directory. Images are loaded at startup; workspace serving has no grants.
+To share one illustration:
+  doct serve notes/plan.md --asset img/wireframe.svg
 To review existing HTML on a free local port:
   doct serve notes.html --addr 127.0.0.1:0
 
@@ -195,12 +200,14 @@ exports and recipients' copies remain. No URL or MCP session can purge.
 Share local files offline:
   doct pack PATH -o FILE.doct [--asset RELATIVE ...] [--with-discussions]
   doct unpack FILE.doct -o NEW_DIRECTORY
-  doct export PATH --html -o NEW.html [--with-discussions]
+  doct export PATH --html -o NEW.html [--asset RELATIVE ...] [--with-discussions]
   doct merge BASE OURS THEIRS
 
 Pack the original source and any assets you name relative to its directory
 (repeat --asset for each file). Unpack into a new directory on Linux or macOS.
-Export creates a standalone HTML page for offline reading. Use new output paths.
+Unpacking does not grant access to images. Name them again with --asset
+when serving, presenting or exporting the Markdown. Export embeds only
+referenced, granted images in a standalone HTML page. Use new output paths.
 Pack and export omit discussions by default. Adding --with-discussions
 includes current discussion, not recovery data. Quotes and replies may
 still reveal text removed from the document.

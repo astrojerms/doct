@@ -16,7 +16,7 @@ import (
 	"github.com/astrojerms/doct/internal/session"
 )
 
-var errServeUsage = errors.New("usage: doct serve PATH [--addr HOST:PORT] [--access FILE --cert CERT --key KEY]")
+var errServeUsage = errors.New("usage: doct serve PATH [--asset RELATIVE ...] [--addr HOST:PORT] [--access FILE --cert CERT --key KEY]")
 
 func serve(target string, args []string, workspace bool, stdout io.Writer) error {
 	usage, start := errServeUsage, server.Serve
@@ -32,20 +32,18 @@ func serve(target string, args []string, workspace bool, stdout io.Writer) error
 		"--addr": &config.Addr, "--access": &config.Access,
 		"--cert": &config.Cert, "--key": &config.Key,
 	}
-	for i := 0; i < len(args); i++ {
-		flag, value, inline := strings.Cut(args[i], "=")
-		dst := flags[flag]
-		if dst == nil || *dst != "" {
+	for len(args) > 0 {
+		flag, value, inline := strings.Cut(args[0], "=")
+		value, args = pathValue(value, inline, args[1:])
+		if value == "" || !utf8.ValidString(value) {
 			return usage
 		}
-		if !inline {
-			i++
-			if i == len(args) || strings.HasPrefix(args[i], "-") {
-				return usage
-			}
-			value = args[i]
+		if flag == "--asset" && !workspace {
+			config.Assets = append(config.Assets, value)
+			continue
 		}
-		if value == "" || !utf8.ValidString(value) {
+		dst := flags[flag]
+		if dst == nil || *dst != "" {
 			return usage
 		}
 		*dst = value

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -48,6 +49,42 @@ func TestExportDefaults(t *testing.T) {
 	}
 }
 
+func TestExportImageSelection(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("checked image grants require Linux or macOS")
+	}
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("notes", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string]string{
+		"notes/p.md":           "![First](a.svg) ![Second](b.svg)",
+		"notes/p.md.doct.json": "{corrupt",
+		"notes/a.svg":          `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="10" height="10"/></svg>`,
+		"notes/b.svg":          `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="5"/></svg>`,
+	} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"export", "notes/p.md", "--asset", "a.svg", "--html", "-o", "out.html", "--asset=b.svg"}
+	var out bytes.Buffer
+	err := run(append(args, "--asset", "private.svg"), &out)
+	if err == nil || !strings.Contains(err.Error(), "asset") || strings.Contains(err.Error(), "private.svg") || out.Len() != 0 {
+		t.Fatalf("invalid grant: %v, %q", err, out.String())
+	}
+	if _, err := os.Stat("out.html"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid grant published output: %v", err)
+	}
+	if err := run(args, &out); err != nil {
+		t.Fatal(err)
+	}
+	page, err := os.ReadFile("out.html")
+	if err != nil || bytes.Count(page, []byte("data:image/svg")) != 2 {
+		t.Fatalf("expected both document-relative images without loading the review: %v", err)
+	}
+}
+
 func TestExportRejectsUnsafeTargetsAndArguments(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.WriteFile("source.html", []byte("<h1>Original</h1>"), 0600); err != nil {
@@ -74,6 +111,10 @@ func TestExportRejectsUnsafeTargetsAndArguments(t *testing.T) {
 		{"export", "source.html", "--html", "-o", "new.html", "-o", "other.html"},
 		{"export", "source.html", "--html", "-o", "new.html", "--html"},
 		{"export", "source.html", "--html", "-o", "new.html", "--json"},
+		{"export", "source.html", "--html", "-o", "new.html", "--asset"},
+		{"export", "source.html", "--asset", "--html", "-o", "new.html"},
+		{"export", "source.html", "--asset=", "--html", "-o", "new.html"},
+		{"export", "-", "--asset", "private.png", "--html", "-o", "new.html"},
 		{"export", "http://127.0.0.1:1", "--html", "-o", "new.html"},
 	} {
 		var out bytes.Buffer

@@ -29,6 +29,9 @@ func TestPresentationRejectsArgumentsBeforeInput(t *testing.T) {
 		{"present", "--author= "}, {"present", "--author", "\xff"}, {"present", "--addr="},
 		{"present", "--wait=false"}, {"present", "--json", "--json"}, {"present", "--wait", "--wait"},
 		{"present", "--access", "secret"}, {"present", "https://example.org/a.md"},
+		{"present", "--asset"}, {"present", "--asset="}, {"present", "--asset", "--json"},
+		{"present", "--asset", "-"}, {"present", "--asset=\xff"},
+		{"present", "file.md", "--asset", "a.png", "-"}, {"present", "--asset=a.png", "one.md", "two.md"},
 		{"resume"}, {"resume", "-"}, {"resume", "id", "--title", "other"},
 		{"resume", "id", "--author=other"}, {"resume", "id", "--temporary"},
 	} {
@@ -64,6 +67,93 @@ func isolatePresentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(dir)
+}
+
+func rejectPresentationGrant(t *testing.T, args ...string) {
+	t.Helper()
+	in := strings.NewReader("Private stdin")
+	var out bytes.Buffer
+	// Abort an unexpected ready event rather than leave a server running.
+	r, w := io.Pipe()
+	r.Close()
+	defer w.Close()
+	err := present(args, in, io.MultiWriter(&out, w))
+	if err == nil || !strings.Contains(err.Error(), "asset") || strings.Contains(err.Error(), "private.svg") ||
+		out.Len() != 0 || in.Len() != int(in.Size()) {
+		t.Fatalf("expected private rejection before reading or announcing: %v, %q, %d unread bytes", err, out.String(), in.Len())
+	}
+}
+
+func TestPresentationGrantsFailBeforeInitialization(t *testing.T) {
+	isolatePresentation(t)
+	if err := os.WriteFile("notes.md", []byte("# Notes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"present", "--asset", "private.svg"},
+		{"present", "--persistent", "--asset=private.svg", "-"},
+		{"present", "-", "--asset", "private.svg", "--temporary"},
+		{"present", "notes.md", "--temporary", "--asset=private.svg"},
+		{"present", "--asset", "private.svg", "notes.md", "--persistent", "--json"},
+	} {
+		rejectPresentationGrant(t, args...)
+	}
+	if records, err := presentation.List(); err != nil || len(records) != 0 {
+		t.Fatalf("failed grants registered a presentation: %+v, %v", records, err)
+	}
+	if _, err := os.Stat("notes.md.doct.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed grant initialized review: %v", err)
+	}
+}
+
+func TestResumeGrantsLeaveArchivedPresentationInactive(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		temporary  bool
+	}{
+		{"temporary stdin", "", true},
+		{"persistent stdin", "", false},
+		{"in-place file with missing image", "notes.md", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatePresentation(t)
+			if tc.path != "" {
+				if err := os.WriteFile(tc.path, []byte("# Notes"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l, err := presentation.Create(tc.path, strings.NewReader("# Notes"), "", "", tc.temporary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Close(); err != nil {
+				t.Fatal(err)
+			}
+			before, err := presentation.Archive(l.ReviewID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.path == "" {
+				// A real, otherwise usable file beside a managed copy is
+				// not an invitation to share part of private storage.
+				svg := `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="10" height="10"/></svg>`
+				if err := os.WriteFile(filepath.Join(filepath.Dir(l.Path), "private.svg"), []byte(svg), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rejectPresentationGrant(t, "resume", "--asset=private.svg", before.ReviewID, "--json")
+			if records, err := presentation.List(); err != nil || len(records) != 1 || records[0] != before {
+				t.Fatalf("failed grant changed the registration: %+v, %v", records, err)
+			}
+			resumed, err := presentation.Resume(before.ReviewID)
+			if err != nil {
+				t.Fatalf("failed grant prevented ordinary resume: %v", err)
+			}
+			if err := resumed.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestPresentationFailedPipeDoesNotPresentPrefix(t *testing.T) {

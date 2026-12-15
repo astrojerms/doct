@@ -918,6 +918,67 @@ for (const mode of ['open', 'protected', 'full storage']) {
     if (mode === 'protected') expect(await stored(page)).not.toMatch(/First idea|Withdraw this idea/);
   });
 
+  if (mode !== 'protected') {
+    recovery(`keep detached replies and comments private across author changes (${mode})`, async ({ page, workspace, replies }) => {
+      const { plan, thread, read } = workspace;
+      const { reviewer, field, drafts, openPlan } = replies;
+      const author = page.locator('#author');
+      const copy = page.locator('#workspace-drafts textarea');
+      const notice = page.locator('#notice');
+      const reply = 'Sam’s reply. '.repeat(100);
+      const comment = mode === 'open' ? 'Jo’s separate comment.' : reply;
+
+      await button(card(page, thread.id), 'Reply').click();
+      await field.fill(reply);
+      if (mode === 'full storage') await expect(page.locator('#draft-note')).toContainText('Browser storage unavailable');
+      renameSync(plan.file, `${plan.file}.away`);
+      await expect(copy).toHaveValue(reply, live);
+      await author.fill('');
+      await expect(copy).toHaveCount(0);
+      await author.fill('Jo');
+      await expect(copy).toHaveCount(0);
+      await author.fill(reviewer.name);
+      await expect(copy).toHaveValue(reply);
+      await expect(copy).not.toBeEditable();
+
+      renameSync(`${plan.file}.away`, plan.file);
+      await openPlan();
+      await expect(notice).toContainText('unsent text');
+      await author.fill('Jo');
+      await expect(notice).not.toContainText('unsent text');
+      await expect(drafts).toBeHidden();
+      await page.locator('#document strong').dblclick();
+      await button(page, 'Comment').click();
+      await field.fill(comment);
+      renameSync(plan.file, `${plan.file}.away`);
+      await expect(copy).toHaveValue(comment, live);
+      await author.fill(reviewer.name);
+      await expect(copy).toHaveValue(reply);
+      await button(page, 'Discard unsent text').click();
+      await expect(copy).toHaveCount(0);
+      await author.fill('Jo');
+      await expect(copy).toHaveValue(comment);
+
+      renameSync(`${plan.file}.away`, plan.file);
+      await openPlan();
+      await button(drafts, 'Restore draft').click();
+      await expect(field).toHaveValue(comment);
+      await author.fill(reviewer.name);
+      await expect(field).toHaveValue('');
+      await expect(drafts).toBeHidden();
+      await expect(notice).not.toContainText('unsent text');
+      await author.fill('Jo');
+      await expect(notice).toContainText('unsent text');
+      await button(drafts, 'Restore draft').click();
+      await button(page, 'Cancel').click();
+      await expect(notice).not.toContainText('unsent text');
+      await page.locator('#workspace-open').click();
+      await expect(row(page, plan)).toBeVisible();
+      await expect(copy).toHaveCount(0);
+      expect(read(plan).messages).toEqual(thread.messages);
+    });
+  }
+
   if (mode === 'open') {
     recovery('another tab retiring one detached copy leaves identical independent work', async ({ page, context, workspace, replies }) => {
       const { plan } = workspace;
@@ -966,6 +1027,11 @@ for (const mode of ['open', 'protected', 'full storage']) {
           await page.route('**/api/threads', route => route.abort(), { times: 1 });
           await button(page, action).click();
           await expect(page.locator('#draft-note')).toContainText('may have succeeded');
+          if (mode !== 'protected') {
+            await page.locator('#author').fill('Jo');
+            await expect(drafts).toBeHidden();
+            await page.locator('#author').fill(replies.reviewer.name);
+          }
           await page.locator('#workspace-open').click();
           await expect(copy).toHaveCount(2);
           await expect(copy.last()).toHaveValue(body);

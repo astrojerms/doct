@@ -145,12 +145,21 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     unsent.get(reviewer).add(text);
   }
 
+  function hasUnsent() {
+    return unsent.has(reviewer) || drafts.detachedCount > 0;
+  }
+
+  function clearCopyNotice() {
+    if ($('#notice span').textContent === copyNotice && !hasUnsent()) notify('');
+  }
+
   // Do not put detached work in the DOM until the navigator has confirmed
   // the same login. No control here can restore a target or submit a write.
   function showUnsent() {
     // A different tab can retire a durable checkpoint between polls.
-    if (shownDrafts !== drafts.detachedCount) hideUnsent();
-    shownDrafts = drafts.detachedCount;
+    const count = drafts.detachedCount;
+    if (shownDrafts !== count) hideUnsent();
+    shownDrafts = count;
     const texts = unsent.get(reviewer);
     if ((texts || shownDrafts) && !recovery.childElementCount) {
       recovery.append(label('p', 'Copy your unsent text before leaving this session. Check for saved changes before posting again.'));
@@ -525,7 +534,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
   });
 
   return {
-    accept, checkLogin, changed, fail, actions, references, share, bookmark, fragment,
+    accept, checkLogin, changed, fail, actions, references, share, bookmark, fragment, clearCopyNotice,
     get instance() { return instance; },
     get target() { return current; },
     start(user) {
@@ -559,17 +568,17 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
       reviewer = author.value;
       personal = null;
       if (current) {
-        if (unsent.has(reviewer)) notify(copyNotice);
-        else if ($('#notice span').textContent === copyNotice) notify('');
+        if (hasUnsent()) notify(copyNotice);
+        else clearCopyNotice();
       } else if (['bookmarks', 'recent', 'inbox'].includes(mode)) select(mode);
-      else if (unsent.has(reviewer)) load(false, true);
+      else if (hasUnsent()) load(false, true);
     },
     opened(view) {
       const target = {kind: 'document', document: view.document_id};
       heading.hidden = false;
       heading.replaceChildren(label('bdi', display(view.path)), label('code', view.document_id));
       actions(heading, target);
-      if (unsent.has(reviewer) || drafts.detachedCount) notify(copyNotice);
+      if (hasUnsent()) notify(copyNotice);
       remember('recent', fragment(target));
     },
     select(target) {

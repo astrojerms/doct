@@ -383,7 +383,8 @@ const drafts = createDrafts({
   shared, restoreSelection, refresh, canComment, preserveMargin,
   getView: () => view, getDraft: () => draft, synced: () => synced,
   restore: (action, restored) => compose(action, false, restored),
-  authorChanged() { if (draft) closeComposer(); }
+  authorChanged() { if (draft) closeComposer(); },
+  detachedCleared() { workspace.clearCopyNotice(); }
 });
 const collaboration = createCollaboration({
   shared, room, button, getView: () => view, canEdit, canComment, save, refresh, notify,

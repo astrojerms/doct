@@ -3,7 +3,7 @@ const encoder = new TextEncoder();
 
 // Keep independent editors (even two replies to the same thread) independent
 // in storage too. The key names a piece of work, not a target or an account.
-export function createDrafts({shared, restoreSelection, restore, getView, getDraft, canComment, synced, authorChanged, refresh, preserveMargin}) {
+export function createDrafts({shared, restoreSelection, restore, getView, getDraft, canComment, synced, authorChanged, detachedCleared, refresh, preserveMargin}) {
   const list = document.querySelector('#drafts');
   const note = document.querySelector('#draft-note');
   const author = document.querySelector('#author');
@@ -11,9 +11,11 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   // A tab-only edit and a newer durable edit may have the same starting
   // checkpoint. Keep the former by object identity, never over the latter.
   const memory = new Set();
-  // Workspace projects the body of each detached checkpoint. Neither a
-  // matching target nor identical text identifies the same piece of work.
+  // Workspace projects each author's detached checkpoints by identity, not
+  // by target or text. A protected login has just one owner until reset.
   const detached = new Map();
+  const owner = () => shared ? null : author.value;
+  const copies = () => detached.get(owner());
   // A protected workspace can revisit a review in this login, but must
   // never read or write durable drafts, including drafts from open mode.
   const volatile = shared && document.documentElement.hasAttribute('data-workspace');
@@ -51,7 +53,8 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
 
   function checkpoint(key, raw) {
     if (typeof key !== 'string') return key;
-    for (const copy of detached.keys()) {
+    const work = copies();
+    if (work) for (const copy of work.keys()) {
       if (!memory.has(copy) && copy.key === key && copy.saved === raw) return copy;
     }
     return {key, saved: raw, raw};
@@ -83,10 +86,17 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     return key;
   }
 
+  function forget(reviewer, copy) {
+    const work = detached.get(reviewer);
+    if (!work?.delete(copy) || work.size) return;
+    detached.delete(reviewer);
+    if (reviewer === owner()) detachedCleared();
+  }
+
   function change(copy, raw, receiptOnly = false) {
     // Receipt bookkeeping rewrites storage but isn't a new edit. Keep the
     // projection until a confirmed finish, deliberate discard or user edit.
-    if (!receiptOnly) detached.delete(copy);
+    if (!receiptOnly && detached.size) forget(owner(), copy);
     copy.raw = raw;
     if (volatile) {
       if (raw === null) memory.delete(copy);
@@ -248,7 +258,6 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
 
   function reconcile() {
     if (name !== author.value) {
-      detached.clear();
       name = author.value;
       if (active) {
         active = null;
@@ -302,9 +311,12 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   if (!shared) {
     window.addEventListener('storage', event => {
       if (event.key && !event.key.startsWith(prefix)) return;
-      for (const checkpoint of detached.keys()) {
-        if (memory.has(checkpoint)) continue;
-        if (!event.key || (event.key === checkpoint.key && event.oldValue === checkpoint.saved)) detached.delete(checkpoint);
+      // A different tab can retire work while its author isn't selected.
+      for (const [reviewer, work] of detached) {
+        for (const copy of work.keys()) {
+          if (memory.has(copy)) continue;
+          if (!event.key || (event.key === copy.key && event.oldValue === copy.saved)) forget(reviewer, copy);
+        }
       }
       const copy = active?.copy;
       if (copy?.key && read(copy.key) !== copy.saved) active.changed = true;
@@ -322,13 +334,21 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
       reconcile();
     },
     detach() {
-      if (active?.copy) detached.set(active.copy, active.record.body);
+      if (!active?.copy) return;
+      const reviewer = owner();
+      if (!detached.has(reviewer)) detached.set(reviewer, new Map());
+      detached.get(reviewer).set(active.copy, active.record.body);
     },
-    get detachedCount() { return detached.size; },
-    detachedText: () => detached.values(),
+    get detachedCount() { return copies()?.size ?? 0; },
+    *detachedText() {
+      const work = copies();
+      if (work) yield* work.values();
+    },
     discardDetached() {
+      const work = copies();
+      if (!work) return true;
       let removed = true;
-      for (const copy of detached.keys()) {
+      for (const copy of work.keys()) {
         change(copy, null);
         if (memory.has(copy)) removed = false;
       }
@@ -337,7 +357,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     reset(endSession = false) {
       if (endSession) {
         detached.clear();
-        if (volatile) memory.clear();
+        memory.clear();
       }
       active = null;
       hideList();

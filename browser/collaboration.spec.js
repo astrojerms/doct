@@ -1,9 +1,7 @@
 const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
-const { once } = require('node:events');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
-const { request } = require('node:https');
-const { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut } = require('./sharing');
+const { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, message, change } = require('./discussion');
 
 test.use({ fileName: 'plan.md' });
@@ -195,32 +193,6 @@ test('recover a lost approval once and follow a separate local handoff', async (
   });
   expect(attempts).toEqual(['approve']);
 });
-
-// An independent bearer client, not a browser cookie or a hand-written review.
-// Trust just this test server; https.request does not follow redirects.
-function agentClient(url, cert, token) {
-  const ca = readFileSync(cert);
-  async function exchange(action) {
-    const req = request(url + (action ? '/api/threads' : '/api/document'), {
-      ca, method: action ? 'POST' : 'GET',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    });
-    const received = once(req, 'response');
-    req.end(JSON.stringify(action));
-    const [response] = await received;
-    let body = '';
-    for await (const chunk of response.setEncoding('utf8')) body += chunk;
-    expect(response.statusCode).toBe(200);
-    expect(body.includes(token)).toBe(false);
-    return JSON.parse(body);
-  }
-  return async action => {
-    const snapshot = await exchange();
-    const { instance, revision, document_id, threads: [thread] } = snapshot;
-    return exchange({ instance, revision, expected_document_id: document_id,
-      guard: action.op === 'reply' ? undefined : thread.controls[0].guard, ...action });
-  };
-}
 
 const quote = 'café';
 const prefix = 'First café.\r\n\r\nSecond: ';

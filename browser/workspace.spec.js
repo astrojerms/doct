@@ -1,0 +1,653 @@
+const { expect } = require('@playwright/test');
+const { randomBytes } = require('node:crypto');
+const { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
+const { dirname, join } = require('node:path');
+const { test: base, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
+const { button, card, message, copyLink, change } = require('./discussion');
+
+const source = 'é queue or **shared queue today**?\n\nCapacity and cost.\n';
+const second = Buffer.byteLength(source.slice(0, source.lastIndexOf('queue')));
+const privateText = 'Confidential routing details';
+const rows = page => page.locator('#workspace-results button[data-document-id]');
+const row = (page, doc) => page.locator(`#workspace-results button[data-document-id="${doc.id}"]`);
+const stored = page => page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+const live = { timeout: 10000 };
+
+const test = base.extend({
+  workspace: async ({ session }, use, info) => {
+    const root = info.outputPath('workspace');
+    function create(path, text) {
+      const file = join(root, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text);
+      const { document_id: id } = session.cli('init', file);
+      const doc = (...args) => session.cli('workspace', root, 'doc', id, ...args);
+      return { id, path, file, doc };
+    }
+    const plan = create('plan/notes.md', source);
+    const design = create('design/notes.md', source);
+    const { thread, revision } = session.cli('comment', plan.file, '--quote', 'Capacity',
+      '--author', 'Jo', '--body', 'Please double-check.');
+    // Deliberately collide *all* other identities, including initial message and
+    // thread IDs. Neither the source digest nor the selected card identifies a file.
+    const initial = JSON.parse(readFileSync(`${plan.file}.doct.json`));
+    writeFileSync(`${design.file}.doct.json`, JSON.stringify({ ...initial, document_id: design.id }));
+    const excluded = create('ignored/old.md', privateText);
+    const restricted = create('private/forecast.md', privateText);
+    session.cli('comment', restricted.file, '--quote', 'routing', '--body', `@Sam ${privateText}`);
+    writeFileSync(join(root, 'unrelated.md'), privateText);
+
+    async function start(users, agents) {
+      const docs = users ? [plan, design, restricted] : [plan, design];
+      writeFileSync(join(root, 'doct.workspace.json'), JSON.stringify({
+        version: 1, storage: users ? 'project' : 'adjacent', exclude: ['Ignored'],
+        documents: [...docs, excluded].map(({ id, path }) => ({ document_id: id, path })),
+      }));
+      if (users) {
+        for (const doc of docs) session.run('workspace', root, 'migrate', doc.id, '--to', 'project');
+      }
+      return session.start(users, agents, root);
+    }
+    const read = doc => doc.doc('thread', thread.id).thread;
+    await use({ plan, design, restricted, excluded, thread, revision, start, read });
+  },
+});
+
+async function active(page, doc) {
+  const identity = page.locator('#workspace-document');
+  await expect(identity).toBeVisible();
+  await expect(identity).toContainText(doc.path);
+  await expect(identity).toContainText(doc.id);
+  await expect(page.locator('#connection')).toHaveText('Live');
+}
+
+async function panel(page, tab) {
+  await page.locator('#workspace-open').click();
+  await page.locator(`#workspace-${tab}`).click();
+}
+
+async function follow(page, link) {
+  await page.locator('#workspace-link').fill(link);
+  await page.locator('#workspace-follow').click();
+}
+
+async function reply(page, thread, body) {
+  const note = card(page, thread.id);
+  await button(note, 'Reply').click();
+  await page.locator('#message').fill(body);
+  await button(page, 'Post reply').click();
+  await expect(note).toContainText(body);
+}
+
+test('count current discussions and answer one of two namesakes by keyboard', { tag: '@journey' }, async ({ page, session, workspace }) => {
+  const { plan, design, start, thread, read } = workspace;
+  const { cli } = session;
+  const ask = (quote, body) => cli('comment', plan.file, '--quote', quote, '--body', body, '--author', 'Jo').thread;
+  const unmarked = ask('today', 'Keep this note');
+  change({ cli, file: plan.file }, 'unhighlight', unmarked.id);
+  const resolved = ask('cost', 'Old decision');
+  cli('resolve', plan.file, resolved.id);
+  const hidden = ask('shared', 'Withdrawn evidence');
+  change({ cli, file: plan.file }, 'delete-thread', hidden.id);
+  cli('assign', plan.file, thread.id, '--to', 'Sam');
+  const mention = cli('reply', plan.file, thread.id, '--body', 'Check @Sam and @Sam', '--author', 'Jo').thread.messages.at(-1);
+  cli('request', design.file, thread.id, '--to', 'Sam', '--body', 'Is there enough room?', '--author', 'Jo');
+  writeFileSync(plan.file, source.replace('cost', 'price'));
+  const urls = [];
+  page.on('request', request => urls.push(request.url()));
+  const url = await start();
+  await page.goto(url);
+  await expect(rows(page)).toHaveCount(2);
+  await expect(row(page, plan)).toContainText(/3 threads\s*·\s*2 open/);
+  for (const doc of [design, plan]) {
+    await expect(row(page, doc)).toContainText(doc.path);
+    await expect(row(page, doc)).toContainText(doc.id);
+  }
+  await expect(page.locator('#workspace-results')).not.toContainText(/private|ignored|unrelated/);
+  // No document stream is open. New work must still reach the visible tree.
+  cli('comment', design.file, '--quote', 'cost', '--body', 'New work');
+  await expect(row(page, design)).toContainText(/2 threads\s*·\s*2 open/, live);
+  await page.locator('#author').fill('Sam');
+  await page.locator('#workspace-inbox').press('Enter');
+  await expect(row(page, design)).toContainText(/request/i);
+  await expect(row(page, plan)).toContainText(/assign/i);
+  await expect(row(page, plan)).toContainText(/mention/i);
+  await expect(rows(page)).toHaveCount(2);
+  for (const doc of [design, plan]) await expect(row(page, doc)).toHaveAttribute('data-thread-id', thread.id);
+
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.locator('#workspace-search')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#workspace-query')).toBeFocused();
+  await page.locator('#workspace-assignee').fill('Sam');
+  await page.locator('#workspace-author').fill('Jo');
+  await page.locator('#workspace-status').selectOption('open');
+  const query = page.locator('#workspace-query');
+  await query.fill('CHECK @sam');
+  await query.press('Enter');
+  const result = row(page, plan);
+  await expect(result).toHaveAttribute('data-message-id', mention.id);
+  await expect(rows(page)).toHaveCount(1);
+  await expect(result).toBeFocused();
+  await expect(result).toBeInViewport();
+  await expect(result).not.toHaveCSS('outline-style', 'none');
+  await page.keyboard.press('Enter');
+  await active(page, plan);
+  const note = card(page, thread.id);
+  await expect(message(note, mention.id)).toBeFocused();
+  await page.keyboard.press('r');
+  await expect(page.locator('#message')).toBeFocused();
+  await page.keyboard.type('Capacity confirmed');
+  await button(page, 'Post reply').press('Enter');
+  await expect(note).toContainText('Capacity confirmed');
+  await page.locator('#workspace-open').press('Enter');
+  await expect(page.locator('#workspace')).toBeVisible();
+  expect(read(plan).messages.at(-1)).toMatchObject({ author: 'Sam', body: 'Capacity confirmed' });
+  expect(read(design).messages.map(m => m.body)).toEqual(['Please double-check.', 'Is there enough room?']);
+  expect(urls.every(value => new URL(value).origin === url && !new URL(value).search)).toBe(true);
+});
+
+test('share a message from the second queue, follow from another discussion and return by history', { tag: '@journey' }, async ({ page, context, session, workspace }) => {
+  const { plan, design, thread, start, read } = workspace;
+  const url = await start();
+  await page.goto(url);
+  await row(page, design).click();
+  await active(page, design);
+  const documentLink = await copyLink(page, page, 'Copy document link');
+  expect(documentLink).toBe(`#document?document=${design.id}`);
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  await page.locator('#message').fill('Use this queue');
+  await button(page, 'Post comment').click();
+  await expect(page.locator('#cards')).toContainText('Use this queue');
+  const target = design.doc('threads').threads.find(item => item.id !== thread.id);
+  expect(target.location).toMatchObject({ state: 'attached', start: second, end: second + 5 });
+  const original = target.messages[0];
+  const entry = message(card(page, target.id), original.id);
+  const link = await copyLink(page, entry);
+  expect(link).toMatch(/^#message\?/);
+  expect(design.doc('follow', link)).toMatchObject({ document_id: design.id, thread_id: target.id, message_id: original.id });
+  const discussion = await copyLink(page, card(page, target.id), 'Copy thread link');
+  expect(design.doc('follow', discussion)).toMatchObject({ kind: 'thread', document_id: design.id, thread_id: target.id });
+  await button(card(page, target.id), 'Bookmark thread').click();
+  await panel(page, 'list');
+  await row(page, plan).click();
+  await active(page, plan);
+  await reply(page, thread, link);
+  const reference = read(plan).messages.at(-1);
+  expect(reference.body).toBe(link);
+  change({ cli: session.cli, file: design.file }, 'edit', target.id, original.id, 'Use the second queue');
+
+  const peer = await context.newPage();
+  await peer.goto(url);
+  await peer.locator('#author').fill('Riley');
+  await peer.locator('#workspace-bookmarks').click();
+  await expect(peer.locator('#workspace-note')).toHaveText('No results');
+  await expect(rows(peer)).toHaveCount(0);
+  await peer.locator('#workspace-list').click();
+  await row(peer, plan).click();
+  await active(peer, plan);
+  const posted = message(card(peer, thread.id), reference.id);
+  await button(posted, 'Follow link').click();
+  await active(peer, design);
+  const destination = message(card(peer, target.id), original.id);
+  await expect(destination).toBeFocused();
+  await expect(destination).toContainText('Use the second queue');
+  await peer.goBack();
+  await active(peer, plan);
+  await expect(posted).toContainText(link);
+  await peer.goForward();
+  await active(peer, design);
+  await expect(destination).toBeFocused();
+  await reply(peer, target, 'Second queue confirmed');
+  await panel(peer, 'recent');
+  await expect(rows(peer)).toHaveCount(2);
+  await expect(rows(peer).first()).toContainText(design.path);
+  await row(peer, plan).click();
+  await active(peer, plan);
+  await expect(card(peer, thread.id)).not.toContainText('Second queue confirmed');
+  expect(design.doc('thread', target.id).thread.messages.at(-1)).toMatchObject({ author: 'Riley', body: 'Second queue confirmed' });
+  expect(plan.doc('threads').threads).toMatchObject([{ id: thread.id, messages: [thread.messages[0], reference] }]);
+  await panel(page, 'bookmarks');
+  await expect(row(page, design)).toHaveAttribute('data-thread-id', target.id);
+  await row(page, design).click();
+  await active(page, design);
+  await expect(card(page, target.id)).toHaveAttribute('aria-current', 'true');
+  await expect(card(page, target.id)).toContainText('Second queue confirmed');
+  await panel(page, 'bookmarks');
+  await button(page, 'Remove bookmark').click();
+  await expect(page.locator('#workspace-note')).toHaveText('No results');
+  await expect(rows(page)).toHaveCount(0);
+  expect(readFileSync(design.file, 'utf8')).toBe(source);
+});
+
+test('preserve exact byte targets in search, bookmarks and pasted links; never relocate a stale passage', async ({ page, workspace }) => {
+  const { plan, design, start, revision, thread } = workspace;
+  const url = await start();
+  await page.goto(url);
+  await row(page, design).click();
+  await active(page, design);
+  await page.locator('#document strong').dblclick();
+  const passage = await copyLink(page, page.locator('#tools'), 'Copy passage link');
+  expect(passage).toMatch(/^#passage\?/);
+  expect(design.doc('follow', passage)).toMatchObject({ document_id: design.id, revision, start: second, end: second + 5 });
+  await button(card(page, thread.id), 'Bookmark thread').click();
+  await panel(page, 'search');
+  await page.locator('#workspace-query').fill('QueUe');
+  await page.locator('#workspace-submit').click();
+  await expect(rows(page)).toHaveCount(4);
+  for (const doc of [plan, design]) {
+    await expect(row(page, doc).first()).toHaveAttribute('data-start', String(Buffer.byteLength('é ')));
+    await expect(row(page, doc).last()).toHaveAttribute('data-start', String(second));
+    await expect(row(page, doc).last()).toHaveAttribute('data-end', String(second + 5));
+  }
+  await row(page, design).last().click();
+  await active(page, design);
+  const match = page.locator('#source-match');
+  await expect(match.locator('mark')).toHaveText('queue');
+  expect(design.doc('follow', await copyLink(page, match, 'Copy passage link'))).toMatchObject({ start: second, end: second + 5 });
+  await button(match, 'Bookmark passage').click();
+  await panel(page, 'bookmarks');
+  await expect(rows(page)).toHaveCount(2);
+  await expect(rows(page).first()).toHaveAttribute('data-start', String(second));
+  await expect(rows(page).last()).toHaveAttribute('data-thread-id', thread.id);
+  await rows(page).first().click();
+  await active(page, design);
+  await expect(match.locator('mark')).toHaveText('queue');
+  await panel(page, 'list');
+  const personal = await stored(page);
+  for (const text of [plan.path, design.path, 'queue', 'Please double-check.']) expect(personal).not.toContain(text);
+  await follow(page, passage);
+  await active(page, design);
+  await expect(match.locator('mark')).toHaveText('queue');
+  await panel(page, 'list');
+  // Same bytes at the exact same offsets in both documents; only design changed.
+  writeFileSync(design.file, source + '\nNew ending.\n');
+  await follow(page, passage);
+  await expect(page.locator('#workspace-note')).toContainText(/stale/i);
+  await expect(match).toBeHidden();
+  await expect(page.locator('#composer')).toBeHidden();
+  await page.locator('#workspace-bookmarks').click();
+  await rows(page).filter({ hasText: /stale passage/i }).click();
+  await expect(page.locator('#workspace-note')).toContainText(/stale/i);
+  await expect(match).toBeHidden();
+  await page.locator(`#workspace-results button[data-thread-id="${thread.id}"]`).click();
+  await active(page, design);
+  await expect(card(page, thread.id)).toHaveAttribute('aria-current', 'true');
+});
+
+test('restore a draft only on its original binding and isolate a delayed save from a live namesake', async ({ page, workspace }) => {
+  const { plan, design, thread, start, read, revision } = workspace;
+  const url = await start();
+  await page.goto(url);
+  await row(page, plan).click();
+  await active(page, plan);
+  const note = card(page, thread.id);
+  const draft = 'Only for plan';
+  const field = page.locator('#message');
+  const posts = [];
+  page.on('request', req => {
+    if (req.url().endsWith('/api/threads')) posts.push({ url: req.url(), data: req.postDataJSON() });
+  });
+  await button(note, 'Reply').click();
+  await field.fill(draft);
+  await panel(page, 'list');
+  await row(page, design).click();
+  await active(page, design);
+  await expect(field).toHaveValue('');
+  await expect(page.locator('#drafts')).toBeHidden();
+  await expect(page.locator('#composer')).toBeHidden();
+  await panel(page, 'recent');
+  await row(page, plan).click();
+  await active(page, plan);
+  await expect(page.locator('#drafts')).toContainText(draft);
+  await button(page, 'Restore draft').click();
+  await expect(field).toHaveValue(draft);
+  expect(posts).toEqual([]);
+
+  const pending = Promise.withResolvers();
+  await page.route(`${url}/d/${plan.id}/api/threads`, route => pending.resolve(route), { times: 1 });
+  await button(page, 'Post reply').click();
+  const post = await pending.promise;
+  // Commit to the actual server, withholding only the browser's response.
+  const receipt = await post.fetch();
+  expect(receipt.status()).toBe(200);
+  const { instance, document_id } = await receipt.json();
+  expect(document_id).toBe(plan.id);
+  expect(instance).toBeTruthy();
+  await panel(page, 'list');
+  await row(page, design).click();
+  await active(page, design);
+  await button(note, 'Reply').click();
+  await field.fill('Only for design');
+  await post.fulfill({ response: receipt });
+  plan.doc('reply', thread.id, '--body', 'Plan peer');
+  design.doc('reply', thread.id, '--body', 'Design peer');
+  await expect(note).toContainText('Design peer');
+  await expect(note).not.toContainText(/Plan peer|Only for plan/);
+  await expect(field).toHaveValue('Only for design');
+  await button(page, 'Post reply').click();
+  await expect(note).toContainText('Only for design');
+  await panel(page, 'list');
+  await row(page, plan).click();
+  await active(page, plan);
+  await expect(note).toContainText('Plan peer');
+  expect(posts).toMatchObject([plan, design].map(doc => ({ url: `${url}/d/${doc.id}/api/threads`,
+    data: { document_id: doc.id, instance, revision, op: 'reply', id: thread.id } })));
+  expect(read(plan).messages.map(m => m.body)).toEqual(['Please double-check.', draft, 'Plan peer']);
+  expect(read(design).messages.map(m => m.body)).toEqual(['Please double-check.', 'Design peer', 'Only for design']);
+});
+
+test('reject an already submitted comment after an editor save without retrying it on a matching copy', async ({ page, workspace }) => {
+  const { plan, design, thread, revision, start } = workspace;
+  const url = await start();
+  await page.goto(url);
+  await row(page, plan).click();
+  await active(page, plan);
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  const draft = 'Do not post against a later revision';
+  await page.locator('#message').fill(draft);
+  const writes = [];
+  const pending = Promise.withResolvers();
+  await page.route('**/api/threads', route => {
+    writes.push(route.request().url());
+    if (writes.length === 1) pending.resolve(route);
+    else return route.continue();
+  });
+  await button(page, 'Post comment').click();
+  const post = await pending.promise;
+  expect(post.request().postDataJSON()).toMatchObject({
+    op: 'comment', document_id: plan.id, revision, quote: 'queue', start: second, body: draft,
+  });
+  writeFileSync(plan.file, source + '\nEditorial update.\n');
+  const conflict = page.waitForResponse(`${url}/d/${plan.id}/api/threads`);
+  await post.continue();
+  expect((await conflict).status()).toBe(409);
+  await expect(page.locator('#document')).toContainText('Editorial update.');
+  await expect(page.locator('#message')).toHaveValue(draft);
+  await expect(button(page, 'Post comment')).toBeDisabled();
+  await panel(page, 'list');
+  await row(page, design).click();
+  await active(page, design);
+  await expect(page.locator('#message')).toHaveValue('');
+  await expect(page.locator('#drafts')).toBeHidden();
+  await expect(page.locator('#tools')).toBeHidden();
+  expect(writes).toEqual([`${url}/d/${plan.id}/api/threads`]);
+  for (const doc of [plan, design]) expect(doc.doc('threads').threads).toMatchObject([{ id: thread.id, messages: thread.messages }]);
+});
+
+test.describe('narrow workspace', () => {
+  test.use({ viewport: { width: 320, height: 568 }, hasTouch: true });
+
+  test('touch an inbox result, identify the review, reply and return safely', { tag: '@journey' }, async ({ page, session, workspace }) => {
+    const { plan, design, thread, read, start } = workspace;
+    const hostile = '@Sam <button>Fake review</button> <img src="https://example.invalid/remote"> ' + 'x'.repeat(180);
+    for (const doc of [plan, design]) session.cli('reply', doc.file, thread.id, '--body', hostile);
+    const url = await start();
+    const external = [];
+    page.on('request', req => {
+      if (new URL(req.url()).origin !== url) external.push(req.url());
+    });
+    await page.goto(url);
+    await page.locator('#author').fill('Sam');
+    await page.locator('#workspace-search').tap();
+    await page.locator('#workspace-query').fill('Fake review');
+    await page.locator('#workspace-submit').tap();
+    await expect(row(page, design)).toContainText('Fake review');
+    await expect(page.locator('#workspace-results img, #workspace-results script, #workspace-results button button')).toHaveCount(0);
+    await expect(button(page, 'Fake review')).toHaveCount(0);
+    await page.locator('#workspace-inbox').tap();
+    await expect(row(page, design)).toContainText(/mention/i);
+    await expect(rows(page)).toHaveCount(2);
+    for (const selector of ['html', '#workspace', '#workspace-results']) {
+      expect(await page.locator(selector).evaluate(el => el.scrollWidth - el.clientWidth), selector).toBeLessThanOrEqual(1);
+    }
+    await row(page, design).tap();
+    await active(page, design);
+    const note = card(page, thread.id);
+    await expect(note).toHaveAttribute('aria-current', 'true');
+    await expect(note).toBeInViewport();
+    await expect(note.locator('.message-body img, .message-body button')).toHaveCount(0);
+    await button(note, 'Reply').tap();
+    await expect(page.locator('#composer blockquote')).toHaveText('Capacity');
+    await page.locator('#message').fill('Touch response');
+    await button(page, 'Post reply').tap();
+    await expect(note).toContainText('Touch response');
+    await page.locator('#workspace-open').tap();
+    await page.locator('#workspace-list').tap();
+    await expect(row(page, plan)).toBeVisible();
+    expect(read(design).messages.at(-1)).toMatchObject({ body: 'Touch response', author: 'Sam' });
+    expect(read(plan).messages.map(m => m.body)).toEqual(['Please double-check.', hostile]);
+    expect(external).toEqual([]);
+  });
+});
+
+test('page literal results, omit hidden history, and refuse untrusted or ambiguous destinations', async ({ page, session, workspace }) => {
+  const { plan, design, thread, start } = workspace;
+  const { cli } = session;
+  const deleted = cli('comment', design.file, '--quote', 'cost', '--body', 'Confidential removed').thread;
+  change({ cli, file: design.file }, 'delete-thread', deleted.id);
+  writeFileSync(plan.file, source + 'q.* '.repeat(201));
+  const url = await start();
+  const requests = [];
+  page.on('request', req => requests.push(req.url()));
+  await page.goto(url);
+  await page.locator('#workspace-search').click();
+  const query = page.locator('#workspace-query');
+  await query.fill('q.*');
+  await page.locator('#workspace-submit').click();
+  await expect(rows(page)).toHaveCount(200);
+  const offset = Buffer.byteLength(source);
+  await expect(rows(page).last()).toHaveAttribute('data-start', String(offset + 199 * 4));
+  await page.locator('#workspace-next').click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(row(page, plan)).toHaveAttribute('data-start', String(offset + 200 * 4));
+  await page.locator('#workspace-prev').click();
+  await expect(rows(page).first()).toHaveAttribute('data-start', String(offset));
+  await query.fill('Confidential');
+  await page.locator('#workspace-submit').click();
+  await expect(page.locator('#workspace-note')).toHaveText('No results');
+  await expect(rows(page)).toHaveCount(0);
+  await expect(page.locator('#workspace-results')).not.toContainText(/removed|routing|private/);
+  const valid = design.doc('link', '--thread', thread.id).link;
+  for (const invalid of [`https://example.invalid/${valid}`, `${valid}&document=${plan.id}`, `#document?document=../${plan.id}`]) {
+    await follow(page, invalid);
+    await expect(page.locator('#workspace-note')).toContainText(/invalid|unavailable/i);
+    await expect(page.locator('#workspace-document')).toBeHidden();
+  }
+  await follow(page, `#thread?document=${design.id}&thread=${deleted.id}`);
+  await expect(page.locator('#workspace-note')).toContainText(/unavailable/i);
+  await expect(card(page, thread.id)).toBeHidden();
+  // Byte one splits the initial é. A current revision cannot make it selectable.
+  await follow(page, `#passage?document=${design.id}&revision=${encodeURIComponent(workspace.revision)}&start=1&end=2`);
+  await expect(page.locator('#workspace-note')).toContainText(/invalid/i);
+  await expect(page.locator('#source-match')).toBeHidden();
+  await follow(page, valid);
+  await active(page, design);
+  expect(requests.every(value => new URL(value).origin === url && !new URL(value).search)).toBe(true);
+});
+
+test('scope protected catalogs and links, decide an agent proposal and forget private work on a new login', { tag: '@journey' }, async ({ page, session, tools, workspace }) => {
+  const { plan, design, thread, start, read, restricted, excluded } = workspace;
+  const editor = { ...user('Sam', 'editor'), documents: [plan.id, design.id], source_write: true };
+  const reader = { ...user('Lee', 'reader'), documents: [plan.id] };
+  const agent = { name: 'Scout', token: randomBytes(32).toString('hex'), grants: [{ document_id: design.id, role: 'proposer' }] };
+  session.cli('assign', plan.file, thread.id, '--to', 'Sam');
+  session.cli('assign', design.file, thread.id, '--to', 'Lee');
+  const url = await start([editor, reader], [agent]);
+  await page.goto(url);
+  await tokenField(page).fill(agent.token);
+  await button(page, 'Sign in').click();
+  await expect(page.locator('#login-error')).toContainText(/token/i);
+  await expect(rows(page)).toHaveCount(0);
+  const tree = page.waitForResponse(res => res.url() === `${url}/api/workspace` && res.ok());
+  await signIn(page, editor);
+  await expect(rows(page)).toHaveCount(2);
+  const catalog = await (await tree).text();
+  for (const value of [privateText, restricted.path, restricted.id, excluded.path, excluded.id, editor.token, agent.token]) {
+    expect(catalog.includes(value)).toBe(false);
+  }
+  await page.locator('#workspace-inbox').click();
+  await expect(row(page, plan)).toContainText(/assign/i);
+  await expect(rows(page)).toHaveCount(1);
+  await expect(page.locator('#author')).toBeHidden();
+  await page.locator('#workspace-search').click();
+  await page.locator('#workspace-query').fill('Confidential');
+  const searched = page.waitForResponse(res => res.url() === `${url}/api/workspace` && res.request().method() === 'POST' &&
+    res.request().postDataJSON().query === 'Confidential');
+  await page.locator('#workspace-submit').click();
+  expect((await (await searched).json()).matches).toEqual([]);
+  await expect(rows(page)).toHaveCount(0);
+  await follow(page, `#document?document=${restricted.id}`);
+  await expect(page.locator('#workspace-note')).toContainText(/unavailable/i);
+  await expect(page.locator('body')).not.toContainText(/forecast|routing details/);
+  const act = agentClient(url, tools.cert, agent.token, design.id);
+  const replacement = 'Throughput';
+  await page.locator('#workspace-list').click();
+  await row(page, design).click();
+  await active(page, design);
+  const note = card(page, thread.id);
+  const suggested = await act({ op: 'suggest', id: thread.id, replacement });
+  const [proposal] = suggested.thread.suggestions;
+  const suggestion = note.locator(`[data-suggestion-id="${proposal.id}"]`);
+  await expect(suggestion).toContainText(/agent/i);
+  await button(suggestion, 'Accept').click();
+  const form = page.locator('#collaborate');
+  await expect(form.locator('.added-text')).toHaveText(replacement);
+  await page.goBack();
+  await expect(form).toBeHidden();
+  await page.locator('#workspace-list').click();
+  await row(page, plan).click();
+  await active(page, plan);
+  await expect(button(page, 'Confirm accept')).toBeHidden();
+  expect(read(design).suggestions[0].status).toBe('pending');
+  await panel(page, 'list');
+  await row(page, design).click();
+  await active(page, design);
+  await button(suggestion, 'Accept').click();
+  await button(form, 'Confirm accept').click();
+  await expect(suggestion).toContainText(/accepted/i);
+  expect(readFileSync(plan.file, 'utf8')).toBe(source);
+  expect(readFileSync(design.file, 'utf8')).toBe(source.replace('Capacity', replacement));
+  expect(read(design).suggestions[0]).toMatchObject({ agent: true, author: agent.name, status: 'accepted' });
+  await reply(page, thread, 'Approved in design');
+  expect(read(design).messages.at(-1)).toMatchObject({ author: editor.name, body: 'Approved in design' });
+  expect(read(plan).messages).toEqual(thread.messages);
+  expect(existsSync(`${design.file}.doct.json`)).toBe(false);
+  const link = await copyLink(page, note, 'Copy thread link');
+  await button(note, 'Bookmark thread').click();
+  await button(note, 'Reply').click();
+  await page.locator('#message').fill('Private unfinished work');
+  await panel(page, 'bookmarks');
+  await expect(row(page, design)).toHaveAttribute('data-thread-id', thread.id);
+  const memory = await stored(page);
+  for (const value of [editor.token, agent.token, 'Private unfinished work', design.id, design.path, thread.id, link]) {
+    expect(memory.includes(value)).toBe(false);
+  }
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  await signIn(page, reader);
+  await page.locator('#workspace-list').click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(row(page, plan)).toBeVisible();
+  for (const tab of ['bookmarks', 'recent']) {
+    await page.locator(`#workspace-${tab}`).click();
+    await expect(page.locator('#workspace-note')).toHaveText('No results');
+    await expect(rows(page)).toHaveCount(0);
+  }
+  await follow(page, link);
+  await expect(page.locator('#workspace-note')).toContainText(/unavailable/i);
+  await expect(page.locator('body')).not.toContainText(/design\/notes|Throughput|Private unfinished work/);
+  await page.locator('#workspace-list').click();
+  await row(page, plan).click();
+  await active(page, plan);
+  await expect(button(note, 'Reply')).toHaveCount(0);
+  await expect(page.locator('#message')).toHaveValue('');
+});
+
+test('a fresh login for the same reviewer cannot inherit a protected draft or previous destinations', async ({ page, context, workspace }) => {
+  const { plan, design, thread, start, read } = workspace;
+  const reviewer = { ...user('Sam', 'commenter'), documents: [plan.id, design.id] };
+  const url = await start([reviewer]);
+  // Keep a second login form open before the first cookie exists.
+  const other = await context.newPage();
+  await other.goto(url);
+  await expect(tokenField(other)).toBeVisible();
+  await page.goto(url);
+  await signIn(page, reviewer);
+  await row(page, design).click();
+  await active(page, design);
+  const note = card(page, thread.id);
+  await button(note, 'Bookmark thread').click();
+  await button(note, 'Reply').click();
+  const body = 'Private until reviewed';
+  await page.locator('#message').fill(body);
+  await panel(page, 'list');
+  await row(page, plan).click();
+  await active(page, plan);
+  await expect(page.locator('#drafts')).toBeHidden();
+  await panel(page, 'bookmarks');
+  await row(page, design).click();
+  await active(page, design);
+  await expect(page.locator('#drafts')).toContainText(body);
+  await button(page, 'Restore draft').click();
+  await expect(page.locator('#message')).toHaveValue(body);
+  await signIn(other, reviewer);
+  await expectReviewCleared(page);
+  await expect(page.locator('#drafts')).toBeEmpty();
+  await page.reload();
+  await expect(page.locator('#account')).toContainText(reviewer.name);
+  for (const tab of ['bookmarks', 'recent']) {
+    await page.locator(`#workspace-${tab}`).click();
+    await expect(page.locator('#workspace-note')).toHaveText('No results');
+  }
+  await page.locator('#workspace-list').click();
+  await row(page, design).click();
+  await active(page, design);
+  await expect(page.locator('#drafts')).toBeHidden();
+  await expect(page.locator('#message')).toHaveValue('');
+  expect(await stored(page)).not.toContain(body);
+  expect(read(design).messages).toEqual(thread.messages);
+});
+
+test('remove a missing review without logging out; revoke an idle search and a composing tab together', async ({ page, context, session, workspace }) => {
+  const { plan, design, thread, start, read } = workspace;
+  const reviewer = { ...user('Sam', 'commenter'), documents: [plan.id, design.id] };
+  const url = await start([reviewer]);
+  await page.goto(url);
+  await signIn(page, reviewer);
+  await row(page, plan).click();
+  await active(page, plan);
+  await panel(page, 'list');
+  await row(page, design).click();
+  await active(page, design);
+  await button(card(page, thread.id), 'Bookmark thread').click();
+  await panel(page, 'recent');
+  await expect(rows(page)).toHaveCount(2);
+  renameSync(design.file, `${design.file}.away`);
+  await expect(rows(page)).toHaveCount(1, live);
+  await expect(row(page, plan)).toBeVisible();
+  await expect(page.locator('#workspace-results')).not.toContainText(design.path);
+  await row(page, plan).click();
+  await active(page, plan);
+  await button(card(page, thread.id), 'Reply').click();
+  await page.locator('#message').fill('Not yet submitted');
+  const other = await context.newPage();
+  await other.goto(url);
+  await other.locator('#workspace-search').click();
+  await other.locator('#workspace-query').fill('double-check');
+  await other.locator('#workspace-submit').click();
+  await expect(row(other, plan)).toHaveAttribute('data-thread-id', thread.id);
+  await expect(rows(other)).toHaveCount(1);
+  rmSync(session.access);
+  for (const tab of [other, page]) {
+    await expectSignedOut(tab);
+    await expect(tab.locator('#workspace-results')).toBeEmpty();
+    await expect(tab.locator('#workspace-query')).toHaveValue('');
+    await expect(tab.locator('body')).not.toContainText(/double-check|Not yet submitted|notes\.md/);
+    const personal = await stored(tab);
+    for (const value of [reviewer.token, 'Not yet submitted', plan.id, design.id, thread.id]) expect(personal.includes(value)).toBe(false);
+  }
+  expect(read(plan).messages).toEqual(thread.messages);
+});

@@ -17,8 +17,8 @@ async function confirm(page, target, action) {
 }
 
 // Read the selectable fallback, without granting the page clipboard access.
-async function copyLink(page, entry) {
-  await button(entry, 'Copy link').click();
+async function copyLink(page, entry, action = 'Copy link') {
+  await button(entry, action).click();
   const field = page.locator('#message-link');
   await expect(field).toBeVisible();
   const value = await field.inputValue();

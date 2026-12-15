@@ -158,9 +158,23 @@ func checkVersion(meta fields) *rpcError {
 }
 
 func (s *server) dispatch(ctx context.Context, method string, params fields, modern bool) (object, *rpcError) {
-	if s.access.Agent && (method == "initialize" || method == "server/discover" || method == "tools/list") {
-		if _, err := s.refresh(ctx); err != nil {
-			return nil, invalidParams("agent session unavailable; cannot discover tools")
+	var tools []tool
+	if method == "initialize" || method == "server/discover" || method == "tools/list" {
+		if s.workspace != nil {
+			tree, err := s.tree(ctx)
+			if err != nil {
+				return nil, invalidParams("workspace unavailable; cannot discover tools")
+			}
+			if method == "tools/list" {
+				tools = s.workspaceCatalog(tree.Documents)
+			}
+		} else {
+			if s.access.Agent {
+				if _, err := s.refresh(ctx); err != nil {
+					return nil, invalidParams("agent session unavailable; cannot discover tools")
+				}
+			}
+			tools = s.tools
 		}
 	}
 	switch method {
@@ -200,7 +214,7 @@ func (s *server) dispatch(ctx context.Context, method string, params fields, mod
 		if len(params) != 0 {
 			return nil, invalidParams("tools/list takes no cursor; all tools fit on one page")
 		}
-		return object{"tools": s.tools}, nil
+		return object{"tools": tools}, nil
 	default:
 		return nil, &rpcError{Code: -32601, Message: "method not found"}
 	}

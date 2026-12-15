@@ -49,6 +49,10 @@ var properties = map[string]object{
 	"status":      {"type": "string", "enum": []string{"open", "resolved"}, "description": "Current discussion status."},
 	"revision":    {"type": "string", "minLength": 1, "description": "Require the current Markdown revision to match this value from read."},
 	"since":       {"type": "string", "minLength": 1, "description": "Opaque cursor returned by a previous changes call."},
+	"thread_id":   {"type": "string", "minLength": 1, "description": "Exact visible discussion ID."},
+	"end":         {"type": "integer", "minimum": 1, "description": "Exclusive UTF-8 byte end of the passage."},
+	"fragment":    {"type": "string", "minLength": 1, "description": "Portable doct fragment in the selected document."},
+	"offset":      {"type": "integer", "minimum": 0, "description": "Skip this many matching rows; advance by the page size returned."},
 }
 
 func define(level permission, name, description string, required []string, optional ...string) tool {
@@ -65,7 +69,7 @@ func define(level permission, name, description string, required []string, optio
 	return tool{Name: name, Description: description, Input: input, level: level}
 }
 
-var catalog = []tool{
+var documentTools = []tool{
 	define(reader, "read", "Read the exact Markdown and its revision.", nil),
 	define(reader, "search", "Find source byte ranges and current discussions. Author, assignee and status filters intersect and exclude source hits.", nil, "query", "author", "assignee", "status"),
 	define(reader, "outline", "List Markdown headings, section IDs and source byte ranges.", nil),
@@ -111,7 +115,7 @@ func toolsFor(role string) ([]tool, error) {
 		return nil, fmt.Errorf("unknown mcp role %q; expected reader, commenter or editor", role)
 	}
 	var tools []tool
-	for _, t := range catalog {
+	for _, t := range documentTools {
 		if t.level <= level {
 			tools = append(tools, t)
 		}
@@ -124,7 +128,7 @@ func agentTools(launch review.Access, role string) []tool {
 	grant := launch
 	grant.Role = role
 	var tools []tool
-	for _, t := range catalog {
+	for _, t := range documentTools {
 		if t.level == reader || session.Allowed(launch, t.Name) && session.Allowed(grant, t.Name) {
 			tools = append(tools, t)
 		}
@@ -132,14 +136,13 @@ func agentTools(launch review.Access, role string) []tool {
 	return tools
 }
 
-func (t tool) request(args json.RawMessage, access review.Access) (agentops.Request, error) {
-	var q agentops.Request
+func (t tool) decode(args json.RawMessage, dst any) error {
 	if args == nil {
 		args = json.RawMessage(`{}`)
 	}
 	// Decode values into their Go types, but check *presence* independently:
 	// a missing replacement must not become a request for deletion.
-	err := strictjson.Decode(args, &q, func(key string, value any) error {
+	return strictjson.Decode(args, dst, func(key string, value any) error {
 		if keys, ok := value.(map[string]bool); ok {
 			for name := range keys {
 				if _, allowed := t.Input.Properties[name]; !allowed {
@@ -156,7 +159,11 @@ func (t tool) request(args json.RawMessage, access review.Access) (agentops.Requ
 		}
 		return nil
 	})
-	if err != nil {
+}
+
+func (t tool) request(args json.RawMessage, identity string) (agentops.Request, error) {
+	var q agentops.Request
+	if err := t.decode(args, &q); err != nil {
 		return q, err
 	}
 	if q.Start != nil && *q.Start < 0 {
@@ -169,12 +176,9 @@ func (t tool) request(args json.RawMessage, access review.Access) (agentops.Requ
 		return q, errors.New("body must not be blank")
 	}
 	q.Op = t.Name
-	if !access.Agent {
-		q.Access = access
-	}
 	switch t.Name {
 	case "inbox", "notifications":
-		q.Author = access.Name
+		q.Author = identity
 	case "delete_thread":
 		q.Op = "delete-thread"
 	}
@@ -185,6 +189,9 @@ func (s *server) call(ctx context.Context, params fields) (object, *rpcError) {
 	name, args := text(params["name"]), params["arguments"]
 	if !params.only("name", "arguments") || name == "" || (args != nil && args[0] != '{') {
 		return nil, invalidParams("expected a tool name and optional arguments object")
+	}
+	if s.workspace != nil {
+		return s.callWorkspace(ctx, name, args)
 	}
 	var view *session.View
 	if s.access.Agent {
@@ -198,9 +205,10 @@ func (s *server) call(ctx context.Context, params fields) (object, *rpcError) {
 		if name != t.Name {
 			continue
 		}
-		q, err := t.request(args, s.access)
+		q, err := t.request(args, s.access.Name)
 		q.Session = view
 		if err == nil && !s.access.Agent {
+			q.Access = s.access
 			if err = s.throttle(ctx); err == nil {
 				err = s.checkFile()
 			}
@@ -216,11 +224,15 @@ func (s *server) call(ctx context.Context, params fields) (object, *rpcError) {
 			}
 			result = object{"error": message}
 		}
-		data, marshalErr := json.Marshal(result)
-		if marshalErr != nil {
-			return nil, &rpcError{Code: -32603, Message: "cannot encode tool result"}
-		}
-		return object{"content": []object{{"type": "text", "text": string(data)}}, "isError": err != nil}, nil
+		return toolResult(result, err != nil)
 	}
 	return nil, invalidParams("unknown or unauthorized tool")
+}
+
+func toolResult(result any, failed bool) (object, *rpcError) {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return nil, &rpcError{Code: -32603, Message: "cannot encode tool result"}
+	}
+	return object{"content": []object{{"type": "text", "text": string(data)}}, "isError": failed}, nil
 }

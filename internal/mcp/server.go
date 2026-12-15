@@ -1,4 +1,4 @@
-// Package mcp exposes one local file or protected HTTPS review over MCP stdio.
+// Package mcp exposes a fixed review or scoped workspace over MCP stdio.
 package mcp
 
 import (
@@ -16,11 +16,13 @@ import (
 
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
+	"github.com/astrojerms/doct/internal/workspace"
 )
 
 const maxLine = 8 << 20
 
 type server struct {
+	workspace *workspace.Client
 	path      string
 	access    review.Access
 	directory os.FileInfo
@@ -69,6 +71,10 @@ func Run(ctx context.Context, path, identity, role string, in io.Reader, out io.
 			return err
 		}
 	}
+	return s.serve(ctx, in, out)
+}
+
+func (s *server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(nil, maxLine+1)
 	enc := json.NewEncoder(out)

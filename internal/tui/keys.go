@@ -65,14 +65,10 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 		return nil
 	}
 	if m.task != "" {
-		// A save can finish between a blocked shortcut and its text.
-		if m.console != nil && k.Type == tea.KeyRunes && !k.Paste {
-			for _, r := range k.Runes {
-				if m.refusedInput(r) {
-					m.console.stopped = true
-					break
-				}
-			}
+		// The draft or confirmation being saved can't take new input.
+		// A successful save can dismiss it before the next key arrives.
+		if k.Type == tea.KeyRunes && !k.Paste && slices.ContainsFunc(k.Runes, textShortcut) {
+			event.last.stopped = true
 		}
 		return nil
 	}
@@ -106,6 +102,11 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 				return nil
 			}
 			if cmd := m.command(string(r)); cmd != nil {
+				// The same event can start a save and contain the blocked
+				// shortcut, with its text in later events from this read.
+				if m.task != "" && slices.ContainsFunc(k.Runes[i+1:], textShortcut) {
+					event.last.stopped = true
+				}
 				return cmd
 			}
 			// A warning or recovery picker requires a separate keypress,
@@ -142,12 +143,13 @@ func (m *model) refusedInput(key rune) bool {
 		}
 		return key == 'c' || key == 'a' || key == 'E'
 	}
+	return textShortcut(key)
+}
+
+// Include the message picker: edit and evidence entry start with m.
+func textShortcut(key rune) bool {
 	switch key {
-	case 'm': // The message panel failed to open.
-		return true
-	case ':': // The console may still deliver a palette query after a blocked open.
-		return m.console != nil
-	case 'c', 'r', 'A', '=', 'Q', '+', '/', 'f', 'a':
+	case 'm', ':', 'c', 'r', 'A', '=', 'Q', '+', '/', 'f', 'a':
 		return true
 	}
 	return false

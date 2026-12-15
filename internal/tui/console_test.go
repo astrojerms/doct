@@ -48,6 +48,66 @@ func TestConsoleInputDuringSave(t *testing.T) {
 	}
 }
 
+func TestConsoleInputDuringDraftSave(t *testing.T) {
+	for _, tc := range []struct {
+		name, draft, blocked string
+	}{
+		{"reply then replacement", "rAnswer", "+"},
+		{"completion then request", "mncChecked", "Q"},
+		{"approval then palette", "mnaChecked", ":"},
+		{"replacement then evidence", "+New passage", "mna"},
+		{"edit then reply", "mE!", "r"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := discussion(t, "Question")
+			enterField(t, m, "QAda")
+			enterField(t, m, "Checks?")
+			enterField(t, m, "=Jo")
+			m.console = &inputRead{}
+			deliver(t, m, runes(tc.draft))
+			_, save := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if save == nil {
+				t.Fatal("expected draft submission")
+			}
+			for _, key := range tc.blocked {
+				deliver(t, m, runes(string(key)))
+			}
+			deliver(t, m, save())
+			deliver(t, m, runes("-"))
+			deliver(t, m, runes(" item"))
+			if got := m.current().Assignee; got != "Jo" {
+				t.Fatalf("refused text changed assignee from Jo to %q", got)
+			}
+			if !strings.Contains(m.View(), "Esc to resume") {
+				t.Fatalf("missing resume instructions:\n%s", m.View())
+			}
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+			deliver(t, m, runes("-"))
+			if m.current().Assignee != "" {
+				t.Fatal("deliberate unassignment ignored after Esc")
+			}
+		})
+	}
+}
+
+func TestConsoleNonEntryDuringDraftSave(t *testing.T) {
+	m := discussion(t, "Question")
+	enterField(t, m, "=Jo")
+	m.console = &inputRead{}
+	deliver(t, m, runes("rAnswer"))
+	_, save := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if save == nil {
+		t.Fatal("expected reply submission")
+	}
+	deliver(t, m, runes("j"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("+")})
+	deliver(t, m, save())
+	deliver(t, m, runes("-"))
+	if m.current().Assignee != "" {
+		t.Fatal("navigation or pasted text paused independent commands")
+	}
+}
+
 func TestConsoleRefusedPanelInput(t *testing.T) {
 	m := discussion(t, "Question")
 	m.console = &inputRead{}

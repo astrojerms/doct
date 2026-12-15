@@ -238,6 +238,46 @@ func TestTerminalRefusedInput(t *testing.T) {
 	}
 }
 
+func TestTerminalInputDuringSave(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, keys string
+	}{
+		{"draft", "rAnswer", "\rQJo\r- item"},
+		{"decision", "p", "y\x1b[43u\x1b[45u"},
+		{"grouped shortcut", "", "x+\x1b[45u"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := discussion(t, "Question")
+			enterField(t, m, "=Jo")
+			if tc.before == "p" {
+				enterField(t, m, "+New passage")
+				deliver(t, m, runes("p"))
+				deliver(t, m, runes("r"))
+			} else if tc.before != "" {
+				deliver(t, m, runes(tc.before))
+			}
+			var in terminalInput
+			in.frame([]byte(tc.keys), true, &inputRead{frame: m.display.Load()})
+			_, save := m.Update(in.events[0])
+			if save == nil {
+				t.Fatal("expected submission")
+			}
+			for _, event := range in.events[1 : len(in.events)-1] {
+				deliver(t, m, event)
+			}
+			deliver(t, m, save())
+			deliver(t, m, in.events[len(in.events)-1])
+			if m.current().Assignee != "Jo" {
+				t.Fatal("refused text from the same read cleared the assignment")
+			}
+			sendTerminalReads(t, m, "-")
+			if m.current().Assignee != "" {
+				t.Fatal("independent unassignment ignored")
+			}
+		})
+	}
+}
+
 func TestTerminalRefusalBoundaries(t *testing.T) {
 	checkReadyDraft(t, "new", "QJo\r\x1b[4", "5uvcnew")
 	checkReadyDraft(t, "new", "QJo\r\xc3", "\xa9vcnew")

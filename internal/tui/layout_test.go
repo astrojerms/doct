@@ -4,6 +4,9 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/astrojerms/doct/internal/markdown"
+	"github.com/rivo/uniseg"
 )
 
 func layoutText(row Row) string {
@@ -75,7 +78,7 @@ func TestLayoutHiddenMarkup(t *testing.T) {
 func TestLayoutStylesAndDecorations(t *testing.T) {
 	const source = "# Read **this**\n\n> 3. `é`\n> 4. *two*\n\n| a | b |\n|---|---|\n| a | b |\n\n```\nx\n\ny\n```"
 	rows := Layout(source, 60, false)
-	want := []string{"Read this", "│ 3. é", "│ 4. two", "a │ b", "a │ b", "x", "", "y"}
+	want := []string{"# Read this", "│ 3. é", "│ 4. two", "a │ b", "a │ b", "x", "", "y"}
 	if len(rows) != len(want) {
 		t.Fatalf("unexpected rows: %v", rows)
 	}
@@ -84,11 +87,11 @@ func TestLayoutStylesAndDecorations(t *testing.T) {
 			t.Errorf("row %d: got %q, want %q", i, got, line)
 		}
 	}
-	if rows[0].Cells[0].Style != "heading" || rows[0].Cells[5].Style != "strong" || rows[1].Cells[5].Style != "code" || rows[7].Cells[0].Style != "code" {
+	if rows[0].Cells[2].Style != "h1" || rows[0].Cells[7].Style != "strong" || rows[1].Cells[5].Style != "code" || rows[3].Cells[0].Style != "th" || rows[7].Cells[0].Style != "pre" {
 		t.Errorf("missing styles: %v", rows)
 	}
-	for _, point := range [][2]int{{1, 0}, {1, 2}, {4, 2}, {6, 0}, {-1, 0}, {0, -1}, {8, 0}, {7, 1}} {
-		if _, _, err := rows.Range(0, 0, point[0], point[1]); err == nil {
+	for _, point := range [][2]int{{0, 0}, {1, 0}, {1, 2}, {4, 2}, {6, 0}, {-1, 0}, {0, -1}, {8, 0}, {7, 1}} {
+		if _, _, err := rows.Range(0, 2, point[0], point[1]); err == nil {
 			t.Errorf("accepted unsupported endpoint %v", point)
 		}
 	}
@@ -100,8 +103,8 @@ func TestLayoutStylesAndDecorations(t *testing.T) {
 
 func TestLayoutSparseTableSeparators(t *testing.T) {
 	const source = "a|b|c|d\n---|---|---|---\nx\ny |   | z\n| | q |\nend"
-	rows := Layout(source, 14, false)
-	want := []string{"a │ b │ c │ d", "x", "y │  │ z", " │ q", "end"}
+	rows := Layout(source, 15, false)
+	want := []string{"a   │ b │ c │ d", "x", "y   │   │ z", "    │ q", "end"}
 	if len(rows) != len(want) {
 		t.Fatalf("unexpected wrapped rows: %v", rows)
 	}
@@ -110,7 +113,7 @@ func TestLayoutSparseTableSeparators(t *testing.T) {
 			t.Errorf("row %d: got %q, want %q", i, got, line)
 		}
 	}
-	start, end, err := rows.Range(2, 0, 3, 3)
+	start, end, err := rows.Range(2, 0, 3, len(rows[3].Cells)-1)
 	if err != nil || source[start:end] != "y |   | z\n| | q" {
 		t.Errorf("selection across empty columns [%d,%d): %v", start, end, err)
 	}
@@ -166,5 +169,227 @@ func TestLayoutNarrowViewport(t *testing.T) {
 		if _, _, err := rows.Range(0, 0, 0, 0); err == nil {
 			t.Errorf("raw=%t: accepted clipped glyph as an endpoint", raw)
 		}
+	}
+}
+
+// Verify both the visual budget and the source-order invariant used to
+// binary-search for a cursor after reflow, including decoration-only rows.
+func checkLayout(t *testing.T, rows Rows, source string, width int) {
+	t.Helper()
+	through := 0
+	for r, row := range rows {
+		used := 0
+		for c, ch := range row.Cells {
+			if ch.Width <= 0 || ch.Width != uniseg.StringWidth(ch.Text) || ch.Text != Safe(ch.Text) {
+				t.Fatalf("row %d, cell %d: invalid terminal cell %+v", r, c, ch)
+			}
+			used += ch.Width
+			if ch.Start < 0 {
+				if ch.End != -1 {
+					t.Fatalf("partly mapped stop: %+v", ch)
+				}
+				continue
+			}
+			if ch.Start < through || ch.End <= ch.Start || ch.End > len(source) || ch.Style == "marker" {
+				t.Fatalf("row %d after byte %d: invalid interval %+v", r, through, ch)
+			}
+			s := source[ch.Start:ch.End]
+			if s != ch.Text && !(s == "\t" && ch.Text == strings.Repeat(" ", ch.Width)) {
+				t.Fatalf("cell %+v mapped to %q", ch, s)
+			}
+			through = ch.End
+		}
+		if used > width || through != row.through {
+			t.Fatalf("row %d: width %d (limit %d), through %d (want %d)", r, used, width, row.through, through)
+		}
+	}
+}
+
+func TestLayoutRepeatedWrappedSelection(t *testing.T) {
+	const source = "Café one database per worker; one database per worker."
+	for _, compact := range []bool{true, false} {
+		for _, width := range []int{9, 17, 38, 80} {
+			rows := layoutPage(source, width, false, compact)
+			checkLayout(t, rows, source, width)
+			var stops [][2]int
+			var joined strings.Builder
+			for r, row := range rows {
+				joined.WriteString(layoutText(row))
+				for c, ch := range row.Cells {
+					if ch.Start < 0 {
+						t.Fatalf("width %d: unmapped prose stop %+v", width, ch)
+					}
+					stops = append(stops, [2]int{r, c})
+				}
+			}
+			if joined.String() != source {
+				t.Fatalf("width %d lost prose: %q", width, joined.String())
+			}
+			first, last := stops[30], stops[52]
+			if width < 40 && first[0] == last[0] {
+				t.Fatalf("width %d: expected a wrap within the second phrase", width)
+			}
+			start, end, err := rows.Range(last[0], last[1], first[0], first[1])
+			if err != nil || start != 31 || source[start:end] != "one database per worker" {
+				t.Fatalf("width %d: reversed second phrase [%d,%d): %v", width, start, end, err)
+			}
+		}
+	}
+}
+
+func TestLayoutWordsAcrossStyles(t *testing.T) {
+	const source = "Look da**ta**base\r\n界e\u0301\t*go*"
+	rows := Layout(source, 9, false)
+	checkLayout(t, rows, source, 9)
+	if len(rows) != 3 || layoutText(rows[0]) != "Look " || layoutText(rows[1]) != "database" || rows[1].Cells[2].Style != "strong" {
+		t.Fatalf("split styled word: %v", rows)
+	}
+	start, end, err := rows.Range(2, 4, 0, 4)
+	if err != nil || source[start:end] != " da**ta**base\r\n界e\u0301\t*go" {
+		t.Fatalf("wrap, markup, tab and CRLF selection [%d,%d): %v", start, end, err)
+	}
+
+	// A long unbroken identifier must never split, duplicate or omit a stop.
+	long := "id " + strings.Repeat("界e\u0301👩‍💻", 2048)
+	rows = Layout(long, 11, false)
+	checkLayout(t, rows, long, 11)
+	var joined strings.Builder
+	for _, row := range rows {
+		for _, ch := range row.Cells {
+			switch ch.Text {
+			case "i", "d", " ", "界", "e\u0301", "👩‍💻":
+			default:
+				t.Fatalf("split grapheme %q", ch.Text)
+			}
+			joined.WriteString(ch.Text)
+		}
+	}
+	if joined.String() != long {
+		t.Error("identifier changed at a wrap")
+	}
+}
+
+func TestLayoutSectionSpacingAndNesting(t *testing.T) {
+	const source = "# A\n## B\n### C\n#### D\n##### E\n###### F\n\nFirst\nline\n\nSecond\n\n> - parent\n>   - nested words continue"
+	for _, compact := range []bool{true, false} {
+		rows := layoutPage(source, 17, false, compact)
+		checkLayout(t, rows, source, 17)
+		index := 0
+		for i, style := range []string{"h1", "h2", "h3", "h4", "h5", "h6"} {
+			label := strings.Repeat("#", i+1) + " "
+			if !strings.HasPrefix(layoutText(rows[index]), label) || rows[index].Cells[len(label)].Style != style {
+				t.Fatalf("missing %s level cue on row %d: %v", style, index, rows[index])
+			}
+			index++
+			if !compact {
+				if len(rows[index].Cells) != 0 || rows[index].origin != -1 {
+					t.Fatalf("missing unmapped gap after %s: %v", style, rows[index])
+				}
+				index++
+			}
+		}
+		want := "First\nline\nSecond\n│ • parent\n│   • nested \n│     words \n│     continue"
+		if !compact {
+			want = strings.ReplaceAll(want, "\nSecond\n", "\n\nSecond\n\n")
+		}
+		var lines []string
+		for _, row := range rows[index:] {
+			lines = append(lines, layoutText(row))
+		}
+		if got := strings.Join(lines, "\n"); got != want {
+			t.Fatalf("compact=%t: got %q, want %q", compact, got, want)
+		}
+	}
+}
+
+func TestLayoutLiteralCodeAndRaw(t *testing.T) {
+	const source = "```\r\n  a bcdefghij\r\n\r\n\tz\r\n```\r\n"
+	for _, raw := range []bool{true, false} {
+		for _, compact := range []bool{true, false} {
+			rows := layoutPage(source, 7, raw, compact)
+			checkLayout(t, rows, source, 7)
+			want := []string{"  a bcd", "efghij", "", "    z"}
+			style := "pre"
+			if raw {
+				want = append(append([]string{"```"}, want...), "```")
+				style = "plain"
+			}
+			if len(rows) != len(want) {
+				t.Fatalf("raw=%t: unexpected line count: %v", raw, rows)
+			}
+			for i, row := range rows {
+				if got := layoutText(row); got != want[i] {
+					t.Fatalf("raw=%t row %d: got %q, want %q", raw, i, got, want[i])
+				}
+				for _, ch := range row.Cells {
+					if ch.Style != style {
+						t.Fatalf("raw=%t: incorrect style %+v", raw, ch)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestLayoutAlignedAndStackedTable(t *testing.T) {
+	const source = "| Name | Quantity | Note |\r\n|---|---|---|\r\n| 界 |  | e\u0301 |\r\n| A | longer | X |\r\n| A | longer | X |"
+	for _, width := range []int{22, 18, 8, 2} {
+		rows := layoutPage(source, width, false, false)
+		checkLayout(t, rows, source, width)
+		var lines []string
+		var a, last [2]int
+		for r, row := range rows {
+			lines = append(lines, layoutText(row))
+			for c, ch := range row.Cells {
+				if ch.Style == "marker" {
+					if _, _, err := rows.Range(r, c, r, c); err == nil {
+						t.Fatalf("accepted table decoration %+v", ch)
+					}
+				} else if ch.Text == "A" {
+					a = [2]int{r, c}
+				} else if ch.Text == "r" {
+					last = [2]int{r, c}
+				}
+			}
+		}
+		if width == 22 && (lines[1] != "界   │          │ e\u0301" || lines[2] != "A    │ longer   │ X") {
+			t.Fatalf("misaligned table: %q", lines)
+		}
+		if width == 18 {
+			text := strings.Join(lines, "\n")
+			for _, part := range []string{"H C2  Quantity", "R1 C1  界\nR1 C3  e\u0301", "R3 C1  A\nR3 C2  longer"} {
+				if !strings.Contains(text, part) {
+					t.Fatalf("missing %q from %q", part, text)
+				}
+			}
+		}
+		start, end, err := rows.Range(a[0], a[1], last[0], last[1])
+		if err != nil || start != strings.LastIndex(source, "A | longer") || source[start:end] != "A | longer" {
+			t.Fatalf("width %d: second row [%d,%d): %v", width, start, end, err)
+		}
+	}
+}
+
+func TestLayoutLargeColumnAndHostileContent(t *testing.T) {
+	const width = 4096
+	header := strings.Repeat("a", width-4)
+	source := header + "|B\n---|---\n" + strings.Repeat("x|y\n", 512)
+	rows := Layout(source, width, false)
+	checkLayout(t, rows, source, width)
+	if len(rows) != 513 {
+		t.Fatalf("miswrapped sparse table: %d rows", len(rows))
+	}
+	for _, row := range rows[1:] {
+		if len(row.Cells) > 6 || row.Cells[0].Text != "x" || row.Cells[len(row.Cells)-1].Text != "y" {
+			t.Fatalf("alignment padding required extra cursor stops: %d", len(row.Cells))
+		}
+	}
+
+	const controls = "\x1b]52;c;abc\a\u009b2J\u202e"
+	body := "## " + controls + "title\n\n|A|B|\n|---|---|\n|" + controls + "|**ok**|\n\n<script>inert</script>"
+	for _, w := range []int{1, 8, 72} {
+		checkLayout(t, layoutPage(body, w, false, false), body, w)
+		reply := layoutHTML(markdown.Comment([]byte(body)), w, controls)
+		checkLayout(t, reply, "", w) // comment text and attribution must stay unmapped
 	}
 }

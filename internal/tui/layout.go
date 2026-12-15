@@ -2,8 +2,10 @@ package tui
 
 import (
 	"errors"
+	"iter"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
 	"github.com/rivo/uniseg"
@@ -83,22 +85,28 @@ func Safe(s string) string {
 	}, s)
 }
 
-// Layout returns at least one row, even for an empty or entirely hidden file.
+// Layout wraps the source without extra block spacing. Even an empty or
+// entirely hidden document has a row for the cursor.
 func Layout(source string, width int, raw bool) Rows {
+	return layoutPage(source, width, raw, true)
+}
+
+func layoutPage(source string, width int, raw, compact bool) Rows {
 	width = max(1, width)
 	var rows Rows
 	if raw {
 		start := 0
 		for line := range strings.Lines(source) {
 			text := strings.TrimSuffix(strings.TrimSuffix(line, "\r\n"), "\n")
-			rows = rows.addLine(width, text, []layoutRun{{source: start, style: "plain"}}, start)
+			runs := []layoutRun{{source: start, style: "plain"}}
+			rows = rows.wrap(width, start, len(text), lineFormat{literal: true}, lineCells(text, runs))
 			start += len(line)
 		}
 		if len(rows) == 0 {
 			return Rows{{origin: 0}}
 		}
 	} else {
-		rows = renderedRows(source, width)
+		rows = renderedRows(source, width, compact)
 	}
 	if len(rows) == 0 {
 		return Rows{{origin: -1}}
@@ -113,51 +121,132 @@ type layoutRun struct {
 	style      string
 }
 
-func (rows Rows) addLine(width int, text string, runs []layoutRun, origin int) Rows {
-	row := Row{Cells: make([]Cell, 0, min(width, len(text))), origin: origin}
+// Segment the whole visible line, not individual style spans. Hidden syntax
+// can land inside a grapheme; no part of that stop is then an exact endpoint.
+// Tabs are measured later, when their final screen column is known.
+func lineCells(text string, runs []layoutRun) iter.Seq2[int, Cell] {
+	return func(yield func(int, Cell) bool) {
+		for g := graphemes.FromString(text); g.Next(); {
+			at, end, cluster := g.Start(), g.End(), g.Value()
+			for len(runs) > 1 && runs[1].at <= at {
+				runs = runs[1:]
+			}
+			cell := Cell{Text: cluster, Style: runs[0].style, Start: -1, End: -1}
+			if runs[0].source >= 0 && (len(runs) == 1 || end <= runs[1].at) {
+				cell.Start = runs[0].source + at - runs[0].at
+				cell.End = cell.Start + len(cluster)
+			}
+			if cluster != "\t" {
+				// Width is independent of cursor boundaries: uniseg can
+				// count multiple glyphs for one Indic conjunct (GB9c).
+				if Safe(cluster) == cluster {
+					cell.Width = uniseg.StringWidth(cluster)
+				}
+				if cell.Width == 0 {
+					cell = replacement(cell.Style)
+				}
+			}
+			if !yield(at, cell) {
+				return
+			}
+		}
+	}
+}
+
+func replacement(style string) Cell {
+	return Cell{Text: "\ufffd", Width: 1, Style: style, Start: -1, End: -1}
+}
+
+func (rows Rows) add(cells []Cell, origin int) Rows {
+	row := Row{Cells: cells, origin: origin}
 	if len(rows) > 0 {
 		row.through = rows[len(rows)-1].through
 	}
-	column := 0
-	for g := graphemes.FromString(text); g.Next(); {
-		at, end, cluster := g.Start(), g.End(), g.Value()
-		for len(runs) > 1 && runs[1].at <= at {
-			runs = runs[1:]
+	for i := len(cells) - 1; i >= 0; i-- {
+		if cells[i].Start >= 0 {
+			row.through = cells[i].End
+			break
 		}
-		// Terminal width is independent of cursor boundaries: uniseg can
-		// count multiple glyphs for one Indic conjunct (UAX #29 GB9c).
-		size := 0
-		if cluster != "\t" && Safe(cluster) == cluster {
-			size = uniseg.StringWidth(cluster)
-		}
-		cell := Cell{Text: cluster, Width: size, Style: runs[0].style, Start: -1, End: -1}
-		// Segment after joining the runs: even hidden syntax can land inside
-		// a displayed grapheme. Never assign part of it to a cursor stop.
-		if runs[0].source >= 0 && (len(runs) == 1 || end <= runs[1].at) {
-			cell.Start = runs[0].source + at - runs[0].at
-			cell.End = cell.Start + len(cluster)
-		}
-		if cluster != "\t" && (size == 0 || size > width) {
-			cell.Text, cell.Width, cell.Start, cell.End = "\ufffd", 1, -1, -1
-		}
-		if column == width || column+cell.Width > width {
-			rows = append(rows, row)
-			row.Cells = make([]Cell, 0, min(width, len(text)-at))
-			if origin >= 0 {
-				row.origin = origin + at
-			}
-			column = 0
-		}
-		if cluster == "\t" {
-			// Expand as a single cursor stop, stopping at the right margin.
-			cell.Width = min(4-column%4, width-column)
-			cell.Text = "    "[:cell.Width]
-		}
-		row.Cells = append(row.Cells, cell)
-		if cell.Start >= 0 {
-			row.through = cell.End
-		}
-		column += cell.Width
 	}
 	return append(rows, row)
+}
+
+// Generated labels use only single-column characters.
+func marker(text string) Cell {
+	return Cell{Text: text, Width: utf8.RuneCountInString(text), Style: "marker", Start: -1, End: -1}
+}
+
+func appendMarkers(dst []Cell, text string) []Cell {
+	for text != "" {
+		_, n := utf8.DecodeRuneInString(text)
+		dst = append(dst, marker(text[:n]))
+		text = text[n:]
+	}
+	return dst
+}
+
+type lineFormat struct {
+	first, next string // equal-width label and hanging indent
+	literal     bool   // raw source and preformatted blocks
+}
+
+func (c *Cell) expandTab(column, room int) {
+	c.Width = min(4-column%4, room)
+	c.Text = "    "[:c.Width]
+}
+
+func wordSpace(cluster string) bool {
+	r, _ := utf8.DecodeRuneInString(cluster)
+	switch r {
+	case '\u00a0', '\u2007', '\u202f': // non-breaking spaces
+		return false
+	}
+	return unicode.IsSpace(r)
+}
+
+// Keep the most recent break in the row being filled. On overflow carry
+// only the unfinished word to the next row, never re-scanning a long token.
+// The separator itself stays a mapped cursor stop, including at a wrap.
+func (rows Rows) wrap(width, origin, size int, format lineFormat, cells iter.Seq2[int, Cell]) Rows {
+	inset := utf8.RuneCountInString(format.first)
+	line := appendMarkers(make([]Cell, 0, min(width, size+inset)), format.first)
+	start, column := origin, inset
+	cut, after := 0, 0
+	for at, ch := range cells {
+		if ch.Width > width {
+			ch = replacement(ch.Style)
+		}
+		if column == width || column+ch.Width > width {
+			if len(line) > inset {
+				n, carry := len(line), 0
+				if cut > 0 && inset+column-after+ch.Width <= width {
+					n, carry = cut, column-after
+				}
+				rows = rows.add(line[:n:n], start)
+				tail := line[n:]
+				line = appendMarkers(make([]Cell, 0, min(width, size-at+len(tail)+inset)), format.next)
+				line = append(line, tail...)
+				column, cut = inset+carry, 0
+				if origin >= 0 { // raw rows never carry a word
+					start = origin + at
+				}
+			}
+			// Sacrifice the indent, not an unusually wide grapheme.
+			if column+ch.Width > width {
+				line, column = line[:0], 0
+				inset = 0
+				format.next = ""
+			}
+		}
+		space := !format.literal && wordSpace(ch.Text)
+		if ch.Text == "\t" {
+			ch.expandTab(column-inset, width-column)
+		}
+		line = append(line, ch)
+		column += ch.Width
+		if space {
+			cut, after = len(line), column
+		}
+	}
+	return rows.add(line, start)
 }

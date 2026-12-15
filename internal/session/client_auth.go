@@ -87,7 +87,9 @@ func validHTTPSOrigin(u *url.URL) bool {
 }
 
 type remoteSession struct {
-	base, token string
+	base, token, origin string
+	workspace           bool
+	documentID          string
 }
 
 // Bind credentials once per operation, before opening a connection (including
@@ -99,6 +101,7 @@ func remoteFor(target string) (remoteSession, error) {
 	}
 	s := remoteSession{base: u.Scheme + "://" + u.Host, token: os.Getenv("DOCT_TOKEN")}
 	origin := os.Getenv("DOCT_ORIGIN")
+	s.origin = origin
 	if s.token == "" && origin == "" {
 		return s, nil
 	}
@@ -152,12 +155,28 @@ var sharedTransport = &http.Transport{
 	IdleConnTimeout:     90 * time.Second,
 }
 
+// A workspace spans multiple operations and reconnects. Never silently
+// change credentials, nor keep using a credential removed after launch.
+func (s remoteSession) currentCredentials() bool {
+	return !s.workspace || s.token == os.Getenv("DOCT_TOKEN") && s.origin == os.Getenv("DOCT_ORIGIN")
+}
+
 func (s remoteSession) send(ctx context.Context, method, path, accept string, body io.Reader) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, s.base+path, body)
+	if !s.currentCredentials() {
+		return nil, ErrAccess
+	}
+	endpoint := s.base + path
+	if s.workspace && s.token != "" && strings.Contains(endpoint, s.token) {
+		return nil, ErrAccess
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", accept)
+	if s.workspace && path == "/api/document" {
+		req.Header.Set("Doct-View", "source")
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

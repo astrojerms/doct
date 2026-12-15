@@ -30,15 +30,13 @@ func WatchViews(ctx context.Context, target string, changed func(View, error)) e
 		}
 		// Keep event and snapshot credentials together across reconnects.
 		// A denied refresh ends the watch even if the stream remains open.
-		ctx, cancel := context.WithCancelCause(ctx)
-		defer cancel(nil)
-		err = s.watch(ctx, func() {
+		err = s.watch(ctx, func(string) error {
 			v, err := s.readView(ctx)
 			if errors.Is(err, ErrAccess) {
-				cancel(err)
-				return
+				return err
 			}
 			changed(v, err)
+			return nil
 		}, nil)
 		if cause := context.Cause(ctx); cause != nil {
 			return cause
@@ -75,14 +73,17 @@ func watch(ctx context.Context, target string, changed, disconnected func(), loc
 	if err != nil {
 		return err
 	}
-	return s.watch(ctx, changed, disconnected)
+	return s.watch(ctx, func(string) error {
+		changed()
+		return nil
+	}, disconnected)
 }
 
-func (s remoteSession) watch(ctx context.Context, changed, disconnected func()) error {
+func (s remoteSession) watch(ctx context.Context, changed func(string) error, disconnected func()) error {
 	var retrying bool
-	notify := func() {
+	notify := func(instance string) error {
 		retrying = false
-		changed()
+		return changed(instance)
 	}
 	for {
 		if err := s.watchStream(ctx, notify); err != nil {
@@ -102,7 +103,7 @@ func (s remoteSession) watch(ctx context.Context, changed, disconnected func()) 
 
 // A nil return requests a reconnect. The server starts every stream with a
 // data message, closing the gap between the previous read and subscription.
-func (s remoteSession) watchStream(ctx context.Context, changed func()) error {
+func (s remoteSession) watchStream(ctx context.Context, changed func(string) error) error {
 	stream, cancel := context.WithCancel(ctx)
 	defer cancel()
 	timer := time.AfterFunc(requestTimeout, cancel)
@@ -135,23 +136,42 @@ func (s remoteSession) watchStream(ctx context.Context, changed func()) error {
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	var data, custom bool
+	var instance string
 	for scanner.Scan() {
 		if stream.Err() != nil {
 			return nil
 		}
 		// An idle server sends a refresh notification every 15 seconds.
-		timer.Reset(45 * time.Second)
+		if !s.workspace {
+			timer.Reset(45 * time.Second)
+		}
 		line := scanner.Text()
 		if line == "" {
 			if data && !custom {
-				changed()
+				if s.workspace {
+					timer.Reset(45 * time.Second)
+				}
+				if err := changed(instance); err != nil {
+					return err
+				}
 			}
-			data, custom = false, false
+			data, custom, instance = false, false, ""
 			continue
 		}
 		field, value, _ := strings.Cut(line, ":")
 		switch field {
 		case "data":
+			if s.workspace {
+				// Workspace events are a single JSON data line. Reject an
+				// ambiguous or substituted invalidation before any refresh.
+				if data {
+					return ErrAccess
+				}
+				instance, err = s.eventInstance(value)
+				if err != nil {
+					return err
+				}
+			}
 			data = true
 		case "event":
 			value = strings.TrimPrefix(value, " ")

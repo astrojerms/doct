@@ -962,15 +962,17 @@ const workspace = document.documentElement.hasAttribute('data-workspace') ? crea
     workspace.stop();
     notify('Workspace changed. Reload to open a new session.');
   },
+  detachEdit() {
+    if (draft?.op !== 'edit') return;
+    const text = message.value && !untouchedEdit() ? message.value : '';
+    closeComposer();
+    return text;
+  },
   leave(unavailable) {
     // Comments and replies already have scoped recovery unless the review
     // is unavailable. Edits and collaboration inputs have no such checkpoint.
     const unsent = collaboration.unsent();
-    if (draft && message.value) {
-      if (draft.op !== 'edit') {
-        if (unavailable) drafts.detach();
-      } else if (!untouchedEdit()) unsent.push(message.value);
-    }
+    if (unavailable) drafts.detach();
     disconnect();
     clearReview();
     $('#account').hidden = !shared;

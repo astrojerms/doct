@@ -77,7 +77,7 @@ function describe(target) {
   return `Thread ${display(target.thread)}` + (target.id ? ` · Message ${display(target.id)}` : '');
 }
 
-export function createWorkspace({shared, request, button, copy, notify, connection, account, expired, changed, leave, open, refresh, drafts}) {
+export function createWorkspace({shared, request, button, copy, notify, connection, account, expired, changed, detachEdit, leave, open, refresh, drafts}) {
   const panel = $('#workspace');
   const title = $('#workspace-title');
   const home = $('#workspace-open');
@@ -92,8 +92,11 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
   const next = $('#workspace-next');
   const tabs = $('#workspace-panels');
   // Only edits and collaboration inputs have no checkpoint of their own.
-  const unsent = new Set();
-  let shownDrafts = 0;
+  // Keep the previous reviewer until their editor has been detached: by
+  // the time input fires, Author already contains the next (partial) name.
+  const unsent = new Map();
+  const copyNotice = 'Return to Workspace to copy your unsent text.';
+  let reviewer, shownDrafts = 0;
   let running = false, actor, instance, current, controller, poll, last, personal;
   let mode = 'list', offset = 0, search = {}, warning = '';
   history.scrollRestoration = 'manual';
@@ -110,7 +113,10 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     }
     instance = data.instance;
     actor = user;
-    if (shared) account(user);
+    if (shared) {
+      reviewer = user.name;
+      account(user);
+    }
     return true;
   }
 
@@ -133,9 +139,10 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     recovery.replaceChildren();
   }
 
-  function discard() {
-    unsent.clear();
-    hideUnsent();
+  function keep(text) {
+    if (!text) return;
+    if (!unsent.has(reviewer)) unsent.set(reviewer, new Set());
+    unsent.get(reviewer).add(text);
   }
 
   // Do not put detached work in the DOM until the navigator has confirmed
@@ -144,7 +151,8 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     // A different tab can retire a durable checkpoint between polls.
     if (shownDrafts !== drafts.detachedCount) hideUnsent();
     shownDrafts = drafts.detachedCount;
-    if ((unsent.size || shownDrafts) && !recovery.childElementCount) {
+    const texts = unsent.get(reviewer);
+    if ((texts || shownDrafts) && !recovery.childElementCount) {
       recovery.append(label('p', 'Copy your unsent text before leaving this session. Check for saved changes before posting again.'));
       function addText(text) {
         const field = document.createElement('textarea');
@@ -154,11 +162,12 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
         field.value = text;
         recovery.append(field);
       }
-      for (const text of unsent) addText(text);
+      texts?.forEach(addText);
       for (const text of drafts.detachedText()) addText(text);
       button(recovery, 'Discard unsent text', () => {
         if (!drafts.discardDetached()) notify('Browser storage unavailable. A saved draft may reappear after reloading.');
-        discard();
+        unsent.delete(reviewer);
+        hideUnsent();
       });
     }
     recovery.hidden = !recovery.childElementCount;
@@ -433,7 +442,8 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     if (!running) return;
     cancel();
     hideUnsent();
-    for (const text of leave(!!message)) unsent.add(text);
+    keep(detachEdit());
+    for (const text of leave(!!message)) keep(text);
     clearRows();
     heading.hidden = true;
     heading.replaceChildren();
@@ -521,13 +531,15 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     start(user) {
       running = true;
       actor = user;
+      reviewer = shared ? user?.name : author.value;
       tabs.firstElementChild.setAttribute('aria-pressed', 'true');
       route();
     },
     stop() {
       running = false;
       cancel();
-      discard();
+      unsent.clear();
+      hideUnsent();
       clearRows();
       panel.hidden = home.hidden = heading.hidden = filters.hidden = true;
       heading.replaceChildren();
@@ -538,19 +550,26 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
       warning = '';
       mode = 'list';
       for (const tab of tabs.children) tab.removeAttribute('aria-pressed');
-      personal = current = actor = instance = null;
+      personal = current = actor = instance = reviewer = null;
     },
     authorChanged() {
-      discard();
+      if (!running || reviewer === author.value) return;
+      keep(detachEdit());
+      hideUnsent();
+      reviewer = author.value;
       personal = null;
-      if (running && !current && ['bookmarks', 'recent', 'inbox'].includes(mode)) select(mode);
+      if (current) {
+        if (unsent.has(reviewer)) notify(copyNotice);
+        else if ($('#notice span').textContent === copyNotice) notify('');
+      } else if (['bookmarks', 'recent', 'inbox'].includes(mode)) select(mode);
+      else if (unsent.has(reviewer)) load(false, true);
     },
     opened(view) {
       const target = {kind: 'document', document: view.document_id};
       heading.hidden = false;
       heading.replaceChildren(label('bdi', display(view.path)), label('code', view.document_id));
       actions(heading, target);
-      if (unsent.size || drafts.detachedCount) notify('Return to Workspace to copy your unsent text.');
+      if (unsent.has(reviewer) || drafts.detachedCount) notify(copyNotice);
       remember('recent', fragment(target));
     },
     select(target) {

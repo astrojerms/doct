@@ -739,6 +739,96 @@ for (const destination of ['Workspace', 'an unavailable message']) {
   });
 }
 
+test('keep open corrections and evidence only for the original author in this tab', async ({ page, session, workspace }) => {
+  const { plan, design, thread, start, read } = workspace;
+  session.cli('request', design.file, thread.id, '--to', 'Jo', '--body', 'Enough space?');
+  await page.goto(await start());
+  const before = read(design).messages;
+  const author = page.locator('#author');
+  const copy = page.locator('#workspace-drafts textarea');
+  const correction = 'Sam’s unfinished correction';
+  const evidence = 'Jo’s capacity estimate';
+  await author.fill('Sam');
+  await row(page, plan).click();
+  await active(page, plan);
+  await button(card(page, thread.id), 'Edit').click();
+  await page.locator('#message').fill(correction);
+  await page.locator('#workspace-open').click();
+  await expect(copy).toHaveValue(correction);
+
+  await author.fill('Sa');
+  await expect(copy).toHaveCount(0);
+  await author.fill('Jo');
+  await page.locator('#workspace-inbox').click();
+  await expect(row(page, design)).toBeVisible();
+  await expect(copy).toHaveCount(0);
+  await row(page, design).click();
+  await active(page, design);
+  await expect(page.locator('#message')).toHaveValue('');
+  await expect(page.locator('#notice')).not.toContainText('unsent text');
+  await button(card(page, thread.id), 'Approve').click();
+  await page.locator('#contribution').fill(evidence);
+  await page.goBack();
+  await expect(copy).toHaveValue(evidence);
+  await expect(page.locator('#contribution')).toHaveValue('');
+
+  await author.fill('Sa');
+  await expect(copy).toHaveCount(0);
+  await author.press('m');
+  await expect(copy).toHaveValue(correction);
+  await expect(copy).not.toBeEditable();
+  await button(page, 'Discard unsent text').click();
+  await expect(copy).toHaveCount(0);
+  await page.locator('#workspace-list').click();
+  await row(page, plan).click();
+  await active(page, plan);
+  await author.fill('Jo');
+  await expect(page.locator('#notice')).toContainText('unsent text');
+  await page.locator('#workspace-open').click();
+  await expect(copy).toHaveValue(evidence);
+  await expect(copy).not.toBeEditable();
+  const memory = await stored(page);
+  for (const text of [correction, evidence]) expect(memory).not.toContain(text);
+  expect(read(plan).messages).toEqual(thread.messages);
+  expect(read(design).messages).toEqual(before);
+
+  await page.reload();
+  await author.fill('Jo');
+  await expect(row(page, design)).toBeVisible();
+  await expect(copy).toHaveCount(0);
+});
+
+test('changing author during an open edit detaches only typed text for its author', async ({ page, workspace }) => {
+  const { plan, thread, start, read } = workspace;
+  await page.goto(await start());
+  const author = page.locator('#author');
+  const copy = page.locator('#workspace-drafts textarea');
+  const correction = 'Keep this change under Sam';
+  await author.fill('Sam');
+  await row(page, plan).click();
+  await active(page, plan);
+  const edit = button(card(page, thread.id), 'Edit');
+  await edit.click();
+  await page.locator('#message').fill(correction);
+  await author.fill('');
+  await expect(page.locator('#message')).toHaveValue('');
+  await expect(button(page, 'Save changes')).toBeHidden();
+  await author.pressSequentially('Jo');
+  await edit.click();
+  await expect(page.locator('#message')).toHaveValue(thread.messages[0].body);
+  await author.fill('Sa');
+  await page.locator('#workspace-open').click();
+  await expect(row(page, plan)).toBeVisible();
+  await expect(copy).toHaveCount(0);
+  await author.press('End');
+  await author.press('m');
+  await expect(copy).toHaveValue(correction);
+  await author.fill('Jo');
+  await expect(copy).toHaveCount(0);
+  expect(await stored(page)).not.toContain(correction);
+  expect(read(plan).messages).toEqual(thread.messages);
+});
+
 test('keep unsent approval evidence for copying after browser Back', async ({ page, session, workspace }) => {
   const { plan, thread, start, read } = workspace;
   const editor = { ...user('Sam', 'editor'), documents: [plan.id] };

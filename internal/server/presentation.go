@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -21,6 +22,21 @@ type presentation struct {
 	meta  session.Presentation
 }
 
+// https://fetch.spec.whatwg.org/#port-blocking lists the HTTP ports that
+// browsers must refuse, even when the TCP listener itself works.
+func checkBrowserPort(port int) error {
+	switch port {
+	case 0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53,
+		69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117,
+		119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514,
+		515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989,
+		990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061,
+		6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080:
+		return fmt.Errorf("unsupported presentation port %d: browsers block HTTP on this port", port)
+	}
+	return nil
+}
+
 // ServePresentation borrows one leased store for the lifetime of a foreground
 // loopback server. Activate it after binding but before admitting any requests.
 func ServePresentation(ctx context.Context, store *review.Store, meta session.Presentation, addr string, ready func(url, revision string) error) error {
@@ -34,11 +50,20 @@ func ServePresentation(ctx context.Context, store *review.Store, meta session.Pr
 	if err != nil {
 		return err
 	}
+	if bind.Port != 0 {
+		if err := checkBrowserPort(bind.Port); err != nil {
+			return err
+		}
+	}
 	ln, err := net.ListenTCP("tcp", bind)
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := checkBrowserPort(port); err != nil {
+		return err
+	}
 	doc, _, err := store.Read(nil)
 	if err != nil {
 		return err
@@ -46,7 +71,7 @@ func ServePresentation(ctx context.Context, store *review.Store, meta session.Pr
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	s := newHandler("", net.JoinHostPort(host, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)))
+	s := newHandler("", net.JoinHostPort(host, strconv.Itoa(port)))
 	s.presentation = &presentation{store, meta}
 	// Advertise the explicit port even for :80. Browsers still use the
 	// canonical origin without the default port for same-origin requests.
@@ -107,7 +132,7 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 		return r.Context().Err()
 	}
 	var receipt review.Receipt
-	var publish bool
+	var checked, replay bool
 	err := b.store.UpdateChecked(check, func(doc document.Snapshot, f *review.File) (bool, error) {
 		// No outline work for a replay, finish, note alone or rejected batch.
 		var sections []insight.Section
@@ -121,8 +146,13 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 			}
 			return sections[i-1].ID, sections[i-1].Start
 		}
+		var publish bool
 		var err error
 		receipt, publish, err = f.Submit(doc, req, section)
+		// Shape validation precedes reconciliation. Only a valid request
+		// under this binding can rule out an earlier identical operation.
+		checked = !errors.Is(err, review.ErrInvalidSubmission) || req.Validate() == nil
+		replay = err == nil && !publish
 		return publish, err
 	})
 	switch {
@@ -138,18 +168,38 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, receipt)
-	case errors.Is(err, review.ErrInvalidSubmission):
-		fail(w, http.StatusBadRequest, "invalid review or selection")
-	case errors.Is(err, review.ErrReviewCapacity):
-		fail(w, http.StatusBadRequest, review.ErrReviewCapacity.Error())
-	case errors.Is(err, review.ErrSubmissionConflict), publish && errors.Is(err, review.ErrRevisionChanged):
-		fail(w, http.StatusConflict, session.SubmissionConflictMessage)
-	case errors.Is(err, review.ErrDenied), receipt.SubmissionID == "" && errors.Is(err, os.ErrPermission):
-		fail(w, http.StatusForbidden, "not permitted to submit a review")
-	case receipt.SubmissionID != "":
-		// A directory sync or final identity check can fail after rename.
-		// A failed check on a replay must not repudiate the prior receipt.
+		return
+	case replay, errors.Is(err, review.ErrPublicationUncertain):
+		// A failed recheck cannot repudiate a prior or possible publication.
 		fail(w, http.StatusInternalServerError, "cannot confirm submission")
+		return
+	}
+
+	// A retry can unlock its draft only if we checked the exact operation
+	// under lock and neither the previous attempt nor this one committed.
+	reject := func(status int, message string) {
+		if !checked {
+			fail(w, status, message)
+			return
+		}
+		writeJSON(w, status, struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}{message, session.SubmissionRejectedCode})
+	}
+	switch {
+	case errors.Is(err, review.ErrDenied), errors.Is(err, os.ErrPermission):
+		reject(http.StatusForbidden, "not permitted to submit a review")
+	case errors.Is(err, review.ErrInvalidSubmission):
+		reject(http.StatusBadRequest, "invalid review or selection")
+	case errors.Is(err, review.ErrReviewCapacity):
+		reject(http.StatusBadRequest, review.ErrReviewCapacity.Error())
+	case errors.Is(err, review.ErrSubmissionConflict), errors.Is(err, review.ErrRevisionChanged):
+		reject(http.StatusConflict, "stale revision, submission conflict or finished review")
+	case errors.Is(err, review.ErrBusy), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		reject(http.StatusServiceUnavailable, "document busy")
+	case checked:
+		reject(http.StatusInternalServerError, "cannot update review")
 	default:
 		b.writeFailed(w, err)
 	}

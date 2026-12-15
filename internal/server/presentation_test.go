@@ -317,6 +317,99 @@ func TestPresentationHTTPConcurrentReplayAndFinish(t *testing.T) {
 	}
 }
 
+func TestPresentationBlockedPorts(t *testing.T) {
+	p := presentationSite(t, nil).presentation
+	for _, addr := range []string{"127.0.0.1:6000", "localhost:10080", "[::1]:6668", "127.0.0.1:22"} {
+		err := ServePresentation(t.Context(), p.store, p.meta, addr, func(string, string) error {
+			t.Errorf("advertised blocked destination %s", addr)
+			return errors.New("unexpected readiness")
+		})
+		if err == nil || !strings.Contains(err.Error(), "browser") {
+			t.Errorf("%s: expected browser port diagnostic, got %v", addr, err)
+		}
+	}
+}
+
+func TestPresentationAssignedPort(t *testing.T) {
+	for _, port := range []int{0, 77, 4190, 6000, 6566, 6665, 6669, 10080} {
+		if checkBrowserPort(port) == nil {
+			t.Errorf("allowed browser destination on port %d", port)
+		}
+	}
+	for _, port := range []int{80, 5999, 6001, 6664, 6670, 7331, 10081, 65535} {
+		if err := checkBrowserPort(port); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestPresentationHTTPCheckedRejection(t *testing.T) {
+	s := presentationSite(t, nil)
+	req := batchFor(getView(t, s))
+	submitBatch(t, s, req, 200)
+	before := sidecar(t, s)
+	check := func(q review.Submission, status int, rejected bool) {
+		t.Helper()
+		w := request(t, s, browserPost(s, "/api/review", batchBody(t, q), nil), status)
+		if strings.Contains(w.Body.String(), `"code":"submission_rejected"`) != rejected || sidecar(t, s) != before {
+			t.Fatalf("expected checked rejection=%v and unchanged review, got %s", rejected, w.Body)
+		}
+	}
+	other := req
+	other.Instance = rand.Text()
+	check(other, 409, false)
+	other = req
+	other.Author = ""
+	check(other, 400, false)
+	other = req
+	other.Note = "Different intent"
+	check(other, 409, true)
+	other.SubmissionID = rand.Text()
+	other.Comments = []review.DraftComment{{Start: 0, Quote: "worker", Body: "Wrong passage"}}
+	check(other, 400, true)
+}
+
+func TestPresentationHTTPStagingDenied(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+	s := presentationSite(t, nil)
+	req := batchFor(getView(t, s))
+	before := sidecar(t, s)
+	dir := filepath.Dir(s.path)
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0700)
+	w := request(t, s, browserPost(s, "/api/review", batchBody(t, req), nil), http.StatusForbidden)
+	if !strings.Contains(w.Body.String(), `"code":"submission_rejected"`) || sidecar(t, s) != before {
+		t.Fatalf("expected definite rejection without publication: %s", w.Body)
+	}
+}
+
+func TestPresentationHTTPStagedFailure(t *testing.T) {
+	var dir string
+	s := presentationSite(t, func() error {
+		if dir != "" {
+			stages, err := filepath.Glob(filepath.Join(dir, ".doct-*"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(stages) != 0 {
+				return errors.New("private path")
+			}
+		}
+		return nil
+	})
+	dir = filepath.Dir(s.path)
+	req := batchFor(getView(t, s))
+	before := sidecar(t, s)
+	w := request(t, s, browserPost(s, "/api/review", batchBody(t, req), nil), http.StatusInternalServerError)
+	if !strings.Contains(w.Body.String(), `"code":"submission_rejected"`) || strings.Contains(w.Body.String(), "private path") || sidecar(t, s) != before {
+		t.Fatalf("expected definite write failure before rename: %s", w.Body)
+	}
+}
+
 func TestPresentationHTTPReviewCapacity(t *testing.T) {
 	s := presentationSite(t, nil)
 	req := batchFor(getView(t, s))
@@ -330,7 +423,10 @@ func TestPresentationHTTPReviewCapacity(t *testing.T) {
 	}
 	before := sidecar(t, s)
 	req.Note = strings.Repeat("n", 32<<10)
-	submitBatch(t, s, req, http.StatusBadRequest)
+	w := request(t, s, browserPost(s, "/api/review", batchBody(t, req), nil), http.StatusBadRequest)
+	if !strings.Contains(w.Body.String(), `"code":"submission_rejected"`) || !strings.Contains(w.Body.String(), review.ErrReviewCapacity.Error()) {
+		t.Fatalf("missing checked capacity rejection: %s", w.Body)
+	}
 	if sidecar(t, s) != before {
 		t.Fatal("oversized candidate changed the review")
 	}
@@ -366,7 +462,10 @@ func TestPresentationHTTPInterruptedPublication(t *testing.T) {
 	}{{review.ErrBusy, 503}, {review.ErrDenied, 403}, {os.ErrPermission, 403}, {errors.New("private path"), 404}} {
 		access = tc.err
 		request(t, s, httptest.NewRequest("GET", s.origin+"/api/document", nil), tc.status)
-		submitBatch(t, s, req, tc.status)
+		w := request(t, s, browserPost(s, "/api/review", batchBody(t, req), nil), tc.status)
+		if strings.Contains(w.Body.String(), "submission_rejected") {
+			t.Fatal("failure before reconciliation ruled out an earlier publication")
+		}
 	}
 	access = nil
 	if err := os.WriteFile(s.path+".doct.txn", []byte("pending acceptance"), 0600); err != nil {
@@ -380,7 +479,10 @@ func TestPresentationHTTPInterruptedPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	published = s.path + ".doct.json"
-	submitBatch(t, s, req, 500)
+	w := request(t, s, browserPost(s, "/api/review", batchBody(t, req), nil), 500)
+	if strings.Contains(w.Body.String(), "submission_rejected") {
+		t.Fatal("post-publication error repudiated a committed submission")
+	}
 	published = ""
 	committed := sidecar(t, s)
 	if got := submitBatch(t, s, req, 200); got.Cursor != 1 || sidecar(t, s) != committed {

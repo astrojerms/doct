@@ -23,6 +23,10 @@ var ErrRevisionChanged = errors.New("revision changed during update")
 // before staging. It does not describe failures reading an existing review.
 var ErrReviewCapacity = errors.New("review storage limit exceeded")
 
+// ErrPublicationUncertain marks a failed bound write whose replacement may
+// already be visible, including failure to sync or verify a successful rename.
+var ErrPublicationUncertain = errors.New("cannot confirm review publication")
+
 // Load reads the review beside a Markdown path. A missing review has no ID.
 func Load(path string) (File, error) {
 	file, _, err := load(path + sidecarSuffix)
@@ -390,6 +394,9 @@ func (tmp *stagedFile) replace(dest *diskFile, check func() error) error {
 		published, err := tmp.prepared.PublishChecked(dest.bound, check)
 		if published.Info != nil {
 			*dest = boundFile(dest.name, published)
+		}
+		if err != nil && (published.Info != nil || errors.Is(err, boundfs.ErrRenameUncertain)) {
+			return fmt.Errorf("%w: %w", ErrPublicationUncertain, err)
 		}
 		return err
 	}

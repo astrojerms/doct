@@ -332,7 +332,11 @@ doct cleanup REVIEW_ID [--json]
 Doct preserves exact UTF-8 bytes, including CRLF. Title defaults to the
 basename or `Markdown review` for stdin, presenter to `Presenter`. Both are
 labels, not additions to Markdown. The listener defaults to `127.0.0.1:0`
-(an assigned port); only loopback addresses are allowed.
+(an assigned port); only loopback addresses are allowed. `present` and
+`resume` reject ports [blocked by the Fetch standard](https://fetch.spec.whatwg.org/#port-blocking),
+such as `6000` and `10080`, even if the operating system allows the bind.
+Omit `--addr` to request an assigned port. Local browser or network policies
+can impose additional restrictions.
 
 - `present` and `resume` normally serve until stopped, even after finish.
   With `--wait`, they stream all deliveries through finish, allow its
@@ -441,7 +445,11 @@ note-only or finish) before clearing confirmed work. Use a new ID for new
 intent. A changed request under a committed ID conflicts. HTTP errors:
 `400` invalid input, `403` denial, `404` unavailable target, `409` stale,
 conflicting or finished, `503` temporary contention, `500` write failure.
-Don't automatically replay an uncertain mutation.
+On a deliberate retry, an error with `"code":"submission_rejected"` means
+the server checked the same operation under lock and it did not commit.
+You can edit the draft again. Other errors, including permission denial
+before that check, cannot rule out an earlier commit. Keep the original
+request and ID if the outcome is uncertain. Don't automatically replay it.
 
 ## Permissions and limits
 

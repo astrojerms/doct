@@ -169,6 +169,15 @@ func (m *model) banner() string {
 	case m.syncing && m.task == "":
 		state = "refreshing"
 	}
+	if m.work != nil && m.view.DocumentID != "" {
+		label := Safe(m.view.Path) + " · #" + Safe(m.view.DocumentID) + " · " + state + " · " + mode
+		if actor := m.view.Actor; actor != nil {
+			label += " · as " + contributor(actor.Name, actor.Agent) + " (" + Safe(actor.Role) + ")"
+		} else {
+			label += " · as " + Safe(m.author)
+		}
+		return title + line(label, m.width) + reset
+	}
 	label := "doct · " + state + " · " + mode
 	if m.memoryOnly {
 		label = "Memory only · " + label
@@ -234,9 +243,15 @@ func (m *model) footer() (string, string) {
 	if m.noticeHint != "" {
 		hint = m.noticeHint
 	}
+	if m.work != nil && m.draft == nil {
+		hint = "W tree · L link · b bookmark · F follow · " + hint
+		if m.mark != nil && m.readOnly() {
+			hint = "L link · b bookmark · Esc cancel · W tree"
+		}
+	}
 	if status == "" {
 		status = "h/j/k/l or arrows · g/G top/end · 0/$ row · t raw/rendered"
-		if !m.remote {
+		if !m.remote && m.work == nil {
 			status += " · e editor"
 		}
 	}
@@ -347,6 +362,13 @@ func suffix(s string, width int) string {
 func (m *model) helpLines() []string {
 	var lines []string
 	add := func(text string) { lines = wrap(lines, text, m.width) }
+	if m.work != nil {
+		add("W / Ctrl+W          workspace tree / even during a draft or save")
+		add("L / b / F           copy link / bookmark / follow pasted link")
+		add("Choose target       document · Tab thread · v passage · m message")
+		add("In messages         F offers first standalone fragment · Enter follows")
+		add("Current document    " + Safe(m.view.Path) + " · #" + Safe(m.view.DocumentID))
+	}
 	add("h j k l / arrows    move left, down, up, right")
 	add("g G / 0 $           top, bottom / start, end of row")
 	add("t                   toggle raw and rendered Markdown")
@@ -363,14 +385,14 @@ func (m *model) helpLines() []string {
 	add("m                   messages: n/p next/previous · L copy link")
 	m.findHelp(add)
 	m.collaborationHelp(add)
-	if m.view.Actor == nil {
+	if m.view.Actor == nil && m.work == nil {
 		add("A                   save display author · empty Enter clears")
 	}
 	if m.canResolve() {
 		add("U / D               Remove highlight / Delete thread")
 		add("u / T               undo thread action / Trash for deleted threads")
 	}
-	if !m.remote {
+	if !m.remote && m.work == nil {
 		add("P in m or T         preview irreversible purge of retained history")
 	}
 	if !m.readOnly() {
@@ -393,7 +415,7 @@ func (m *model) helpLines() []string {
 			add("Ctrl+C              quit and keep unfinished comments and replies")
 		}
 	}
-	if !m.remote {
+	if !m.remote && m.work == nil {
 		add("e                   open local $EDITOR at passage")
 	}
 	add("? / q / Ctrl+C      help / quit / quit from any mode")
@@ -401,8 +423,8 @@ func (m *model) helpLines() []string {
 }
 
 func (m *model) View() string {
-	if m.fatal != nil {
-		return "" // Do not render cached session content after access loss.
+	if m.fatal != nil || m.next != nil {
+		return "" // Do not render cached content after access loss or handoff.
 	}
 	view := m.screen()
 	switch m.reader.Theme {
@@ -427,6 +449,9 @@ var lightTheme, darkTheme = theme(lightBase), theme(darkBase)
 func (m *model) screen() string {
 	if m.find.dialog != nil {
 		return m.findView()
+	}
+	if m.nav != nil {
+		return m.navView()
 	}
 	lines := make([]string, 0, m.height)
 	lines = append(lines, m.banner())

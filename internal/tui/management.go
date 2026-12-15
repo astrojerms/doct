@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -136,7 +137,7 @@ func (m *model) panelKey(key string) tea.Cmd {
 	if key == "esc" {
 		if p.detached != nil {
 			m.panel, m.notice = nil, "Dismissed previous draft"
-		} else if p.link != "" {
+		} else if p.link != "" && p.id != "" {
 			p.link, p.top = "", 0
 			m.drawPanel()
 		} else {
@@ -159,6 +160,20 @@ func (m *model) panelKey(key string) tea.Cmd {
 	}
 	if p.link != "" || p.detached != nil {
 		return nil
+	}
+	if m.work != nil && !p.trash && !p.recovery {
+		msg := &m.current().Messages[p.index]
+		switch key {
+		case "F":
+			m.promptLink(msg.Body)
+			return nil
+		case "L", "b":
+			if msg.Deleted {
+				m.notice = "Message deleted"
+				return nil
+			}
+			return m.shareTarget(key, msg.ID)
+		}
 	}
 	switch key {
 	case "n", "right":
@@ -212,7 +227,7 @@ func (m *model) guarded(op string, c review.Control) session.Action {
 func (m *model) confirm(op string, c review.Control, trash bool) {
 	a := m.guarded(op, c)
 	switch {
-	case op == "purge" && m.remote:
+	case op == "purge" && (m.remote || m.work != nil):
 		m.notice = "Local path only"
 		return
 	case !m.allowed(op) || c.Guard == "":
@@ -268,6 +283,12 @@ func (m *model) refreshManagement(switched bool) {
 	}
 	if p.activity != "" {
 		m.refreshActivity(switched)
+		return
+	}
+	if p.link != "" && p.id == "" {
+		if _, err := catalog.Follow(m.view, p.link); err != nil {
+			m.panel, m.notice = nil, "Link stale · choose again"
+		}
 		return
 	}
 	if a := p.pending; a.Op != "" {

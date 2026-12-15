@@ -1,4 +1,4 @@
-// Package tui provides a keyboard-driven review of one document.
+// Package tui provides keyboard-driven document and workspace review.
 package tui
 
 import (
@@ -14,8 +14,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/session"
+	"github.com/astrojerms/doct/internal/workspace"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/term"
 )
@@ -24,6 +26,11 @@ import (
 // only between programs. ExecProcess replaces the input reader without closing
 // it; a normal shutdown closes it and restores the terminal before the handoff.
 func Run(target, author string, out io.Writer) error {
+	return run(newModel(context.Background(), target, author), out)
+}
+
+func run(m *model, out io.Writer) error {
+	defer func() { m.cancel() }()
 	file, ok := out.(*os.File)
 	if !ok || !term.IsTerminal(file.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
 		return errors.New("tui requires a terminal for input and output")
@@ -45,17 +52,19 @@ func Run(target, author string, out io.Writer) error {
 		return nil
 	}
 
-	m := newModel(context.Background(), target, author)
-	m.reader, err = preferences.Load()
+	reader, err := preferences.Load()
 	if err != nil {
-		m.cancel()
 		return err
 	}
-	m.persist = true
-	m.display.File = file
-	m.display.size = func() (int, int, error) { return term.GetSize(file.Fd()) }
 	for {
-		p := tea.NewProgram(m, tea.WithOutput(&m.display), tea.WithAltScreen(), withTerminalInput(os.Stdin, m))
+		m.reader, m.persist = reader, true
+		m.display.File = file
+		m.display.size = func() (int, int, error) { return term.GetSize(file.Fd()) }
+		opts := []tea.ProgramOption{tea.WithOutput(&m.display), tea.WithAltScreen(), withTerminalInput(os.Stdin, m)}
+		if m.work != nil {
+			opts = append(opts, tea.WithReportFocus())
+		}
+		p := tea.NewProgram(m, opts...)
 		m.send = p.Send
 		_, err := p.Run()
 		m.cancel() // Also stop the watcher if Bubble Tea exited on its own.
@@ -69,6 +78,10 @@ func Run(target, author string, out io.Writer) error {
 				err = errors.Join(err, p.ReleaseTerminal())
 			}
 			return errors.Join(err, restore())
+		}
+		if m.next != nil {
+			m = m.next
+			continue
 		}
 		if m.fatal != nil || m.editor == nil {
 			return m.fatal
@@ -129,6 +142,12 @@ func newProgramState(parent context.Context) programState {
 
 type model struct {
 	programState
+	work                *workspaceState
+	nav                 *navigator
+	bound               *workspace.Document
+	launch              catalog.Target
+	share               *shareRequest
+	next                *model
 	display             terminalDisplay
 	keyFrame            *proposalFrame
 	console             *inputRead
@@ -193,6 +212,12 @@ func (m *model) Init() tea.Cmd {
 			return m.quit()
 		}
 	}
+	if m.nav != nil {
+		return m.query()
+	}
+	if m.bound != nil {
+		return m.watchDocument()
+	}
 	ctx, target, send := m.ctx, m.target, m.send
 	return func() tea.Msg {
 		return stoppedMsg{session.WatchConnection(ctx, target,
@@ -220,7 +245,24 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.ctx.Err() != nil {
 		return m, nil
 	}
+	if m.nav != nil {
+		return m, m.navigate(msg)
+	}
 	switch msg := msg.(type) {
+	case tea.FocusMsg:
+		if m.bound != nil && m.streaming {
+			return m, m.refresh()
+		}
+	case watchedView:
+		if msg.err != nil {
+			return m, m.unavailable(msg.err)
+		}
+		if m.streaming {
+			// A notification can predate an in-flight write. Coalesce it
+			// with any pending refresh, never install it over a receipt.
+			return m, m.refresh()
+		}
+		return m, m.arrive(msg.view)
 	case tea.WindowSizeMsg:
 		m.resize(msg.Width, msg.Height)
 	case inputKey:
@@ -254,6 +296,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case snapshotMsg:
 		// Even an otherwise obsolete read can report a revoked credential.
+		if msg.err != nil && m.bound != nil {
+			return m, m.unavailable(msg.err)
+		}
 		if errors.Is(msg.err, session.ErrAccess) {
 			return m, m.fail(msg.err)
 		}
@@ -285,7 +330,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.refresh()
 		}
 		m.finishRecovery()
+		if m.share != nil {
+			m.finishShare()
+		}
 	case appliedMsg:
+		if m.bound != nil && (errors.Is(msg.err, session.ErrAccess) || errors.Is(msg.err, catalog.ErrUnavailable)) {
+			return m, m.unavailable(msg.err)
+		}
 		if errors.Is(msg.err, session.ErrAccess) {
 			return m, m.fail(msg.err)
 		}
@@ -296,7 +347,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// A second Enter could duplicate a write that actually succeeded.
 				m.draft.unconfirmed = true
 			}
-			m.notice = "Check review before retry: " + msg.err.Error()
+			m.notice = "Check review before retry"
+			if m.bound == nil {
+				m.notice += ": " + msg.err.Error()
+			} else if errors.Is(msg.err, session.ErrStale) {
+				m.notice += ": stale action"
+			} else if errors.Is(msg.err, session.ErrDenied) {
+				m.notice += ": not permitted"
+			}
 		} else {
 			m.savedOp = m.task
 			if d := m.draft; d != nil {
@@ -314,6 +372,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) retry(err error) tea.Cmd {
+	if m.bound != nil {
+		return m.unavailable(err)
+	}
 	if m.view.Revision == "" || errors.Is(err, session.ErrAccess) {
 		return m.fail(err)
 	}
@@ -334,6 +395,12 @@ func (m *model) refresh() tea.Cmd {
 	}
 	m.loading, m.dirty = true, false
 	ctx, target, remote := m.ctx, m.target, m.remote
+	if doc := m.bound; doc != nil {
+		return m.work.request(ctx, func() tea.Msg {
+			v, err := doc.Read(ctx)
+			return snapshotMsg{v, err}
+		})
+	}
 	return func() tea.Msg {
 		v, err := session.Read(ctx, target)
 		if err == nil && remote && v.Instance == "" {
@@ -359,6 +426,13 @@ func (m *model) submit(a session.Action) tea.Cmd {
 	}
 	m.task, m.syncing, m.obsolete = a.Op, true, m.loading
 	ctx, target, actor := m.ctx, m.target, m.view.Actor
+	if doc := m.bound; doc != nil {
+		displayed := m.view
+		return m.work.request(ctx, func() tea.Msg {
+			result, err := doc.Apply(ctx, displayed, a)
+			return appliedMsg{result, err}
+		})
+	}
 	return func() tea.Msg {
 		if a.ExpectedDocumentID != nil {
 			// Recheck the current session before posting, without refreshing

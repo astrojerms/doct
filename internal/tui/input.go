@@ -119,8 +119,15 @@ func (in *terminalInput) decode(_ tea.Model, msg tea.Msg) tea.Msg {
 	if in.next == len(in.events) {
 		in.events, in.next = in.events[:0], 0
 	}
+	if k.Type == focusKey {
+		return tea.FocusMsg{}
+	}
 	return k
 }
+
+// Focus reports are control sequences, not user keys. Keep their position
+// relative to pending reads, including complete bracketed pastes.
+const focusKey tea.KeyType = -500
 
 func (in *terminalInput) origin(offset int, read *inputRead) *inputRead {
 	if offset < len(in.origins) {
@@ -198,6 +205,9 @@ func (in *terminalInput) keys(b []byte, final bool, offset int, read *inputRead)
 		switch {
 		case b[0] == '\x1b':
 			key, size := escapeKey(b, final)
+			if size == 3 && string(b[:size]) == "\x1b[I" && in.model != nil && in.model.work != nil {
+				key.Type = focusKey
+			}
 			if size == 0 {
 				if final {
 					return nil
@@ -399,6 +409,8 @@ func reportedKey(r rune, flags uint64, text []byte) tea.KeyMsg {
 				return tea.KeyMsg{Type: tea.KeyCtrlJ}
 			case 'u':
 				return tea.KeyMsg{Type: tea.KeyCtrlU}
+			case 'w':
+				return tea.KeyMsg{Type: tea.KeyCtrlW}
 			}
 		}
 		return tea.KeyMsg{}

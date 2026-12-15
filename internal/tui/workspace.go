@@ -1,0 +1,267 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+
+	"github.com/astrojerms/doct/internal/catalog"
+	"github.com/astrojerms/doct/internal/preferences"
+	"github.com/astrojerms/doct/internal/session"
+	"github.com/astrojerms/doct/internal/workspace"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// RunWorkspace gives each destination a new input reader, program, callback
+// queue and immutable binding. Only the scoped client and personal references
+// outlive a switch. An old save can finish, but cannot update the new program.
+func RunWorkspace(target, author, link string, out io.Writer) error {
+	client, err := workspace.Open(target)
+	if err != nil {
+		return err
+	}
+	w := &workspaceState{client: client, target: target, author: author}
+	defer w.close()
+	return run(w.open(link, ""), out)
+}
+
+type workspaceState struct {
+	client *workspace.Client
+	// Program shutdown cancels commands without joining them. Do not close
+	// descriptors still in use by a local writer or a watch callback.
+	inflight sync.RWMutex
+
+	target, author string
+	actor          string
+	initialized    bool
+	store          *preferences.Terminal
+	personal       preferences.Navigation
+}
+
+func (w *workspaceState) close() {
+	w.inflight.Lock()
+	defer w.inflight.Unlock()
+	w.client.Close()
+}
+
+func (w *workspaceState) request(ctx context.Context, cmd tea.Cmd) tea.Cmd {
+	return func() tea.Msg {
+		w.inflight.RLock()
+		defer w.inflight.RUnlock()
+		if ctx.Err() != nil {
+			return nil
+		}
+		return cmd()
+	}
+}
+
+func (w *workspaceState) profile(instance string, actor *session.Actor) error {
+	if w.initialized {
+		return nil // The client pins live instance and identity across bindings.
+	}
+	w.initialized = true
+	if actor != nil {
+		w.actor, w.author = actor.Name, ""
+		return nil // No protected profile ever touches disk.
+	}
+	if w.author == "" {
+		name, err := preferences.Author()
+		if err != nil {
+			return err
+		}
+		if name == "" {
+			name = "local"
+		}
+		w.author = name
+	}
+	if len(w.author) > catalog.MaxFieldBytes {
+		return errors.New("workspace author exceeds 4096 bytes")
+	}
+	store, err := preferences.OpenWorkspace(w.target, instance, "", w.author)
+	if err == nil {
+		if n, err := store.Navigation(); err == nil {
+			w.personal, w.store = n, store
+		}
+	}
+	return nil
+}
+
+func (w *workspaceState) remember(fragment string, bookmark, remove bool) {
+	if w.store != nil {
+		if n, err := w.store.ChangeNavigation(fragment, bookmark, remove); err == nil {
+			w.personal = n
+			return
+		}
+		w.store = nil
+	}
+	w.personal.Change(fragment, bookmark, remove)
+}
+
+func (w *workspaceState) open(fragment, notice string) *model {
+	m := newModel(context.Background(), w.target, w.author)
+	m.work = w
+	if fragment != "" {
+		t, err := catalog.Parse(fragment)
+		if err != nil {
+			notice = "Invalid link"
+		} else if doc, err := w.client.Bind(t.DocumentID); err == nil {
+			m.bound, m.launch = doc, t
+			return m
+		} else {
+			notice = "Unavailable"
+		}
+	}
+	m.nav, m.notice = &navigator{mode: treeMode}, notice
+	return m
+}
+
+func (m *model) handoff(fragment, notice string) tea.Cmd {
+	m.next = m.work.open(fragment, notice)
+	return m.quit()
+}
+
+func (m *model) unavailable(err error) tea.Cmd {
+	if errors.Is(err, session.ErrAccess) {
+		m.work.personal, m.work.actor = preferences.Navigation{}, ""
+		m.nav, m.share, m.launch = nil, nil, catalog.Target{}
+		return m.fail(errors.New("Workspace access lost"))
+	}
+	if errors.Is(err, catalog.ErrInvalidLink) {
+		return m.handoff("", "Invalid link")
+	}
+	if errors.Is(err, session.ErrStale) {
+		return m.handoff("", "Stale passage")
+	}
+	return m.handoff("", "Unavailable")
+}
+
+type watchedView struct {
+	view session.View
+	err  error
+}
+
+func (m *model) watchDocument() tea.Cmd {
+	ctx, doc, send := m.ctx, m.bound, m.send
+	return m.work.request(ctx, func() tea.Msg {
+		err := doc.Watch(ctx, func(v session.View, err error) {
+			send(watchedView{v, err})
+		})
+		return stoppedMsg{err}
+	})
+}
+
+// Resolve against the first authorized watch snapshot, not a query row or a
+// stored label. There is no default thread or approximate range on failure.
+func (m *model) arrive(v session.View) tea.Cmd {
+	t, err := catalog.Resolve(v, m.launch)
+	if err != nil {
+		return m.unavailable(err)
+	}
+	if err := m.work.profile(v.Instance, v.Actor); err != nil {
+		return m.fail(err)
+	}
+	m.launch = catalog.Target{}
+	m.author = m.work.author
+	m.streaming, m.syncing = true, false
+	m.find.anyStatus = t.ThreadID != ""
+	m.install(v)
+	switch t.Kind {
+	case "thread", "message":
+		m.selectThread(m.threadIndex(t.ThreadID), messageFocus{id: t.MessageID})
+		m.threads = true
+		m.cycle(0)
+		m.notice = "Thread #" + t.ThreadID
+		if t.Kind == "message" {
+			m.threadTop = min(m.find.messageTop, m.lastThreadPage())
+			m.notice = "Message #" + t.MessageID
+		}
+	case "passage":
+		if !m.selectBytes(t.Start, t.End) {
+			return m.handoff("", "Cannot display exact passage")
+		}
+		m.notice = fmt.Sprintf("Passage bytes [%d,%d)", t.Start, t.End)
+	}
+	ref, _ := (catalog.Target{Kind: "document", DocumentID: v.DocumentID}).Fragment()
+	m.work.remember(ref, false, false)
+	return nil
+}
+
+func (m *model) followLink(text string) tea.Cmd {
+	if text == "" {
+		m.notice = "Invalid link"
+		return nil
+	}
+	return m.handoff(text, "")
+}
+
+func (m *model) promptLink(body string) {
+	d := &findDialog{mode: "F", label: "Follow link"}
+	// Deliberately offer just standalone fragments, never URL suffixes or
+	// executable Markdown. The reviewer can edit or paste before Enter.
+	for word := range strings.FieldsSeq(body) {
+		if strings.HasPrefix(word, "#") {
+			if _, err := catalog.Parse(word); err == nil {
+				d.text = word
+				break
+			}
+		}
+	}
+	m.find.dialog = d
+}
+
+type shareRequest struct {
+	target   catalog.Target
+	bookmark bool
+}
+
+func (m *model) shareTarget(key, message string) tea.Cmd {
+	if m.syncing {
+		return nil
+	}
+	t := catalog.Target{Kind: "document", DocumentID: m.view.DocumentID}
+	switch {
+	case message != "":
+		t.Kind, t.ThreadID, t.MessageID = "message", m.current().ID, message
+	case m.mark != nil:
+		start, end, err := m.rows.Range(m.mark.row, m.mark.col, m.cursor.row, m.cursor.col)
+		if err != nil {
+			m.notice = err.Error()
+			return nil
+		}
+		t.Kind, t.Revision, t.Start, t.End = "passage", m.view.Revision, start, end
+	case m.threads:
+		if m.current() == nil {
+			m.notice = "No thread selected"
+			return nil
+		}
+		t.Kind, t.ThreadID = "thread", m.current().ID
+	}
+	m.share = &shareRequest{target: t, bookmark: key == "b"}
+	return m.refresh()
+}
+
+func (m *model) finishShare() {
+	s := m.share
+	m.share = nil
+	fragment, err := catalog.Link(m.view, s.target)
+	if err != nil {
+		m.notice = "Unavailable link"
+		if errors.Is(err, session.ErrStale) {
+			m.notice = "Stale passage"
+		}
+		return
+	}
+	if s.bookmark {
+		m.work.remember(fragment, true, false)
+		m.notice = "Bookmarked " + s.target.Kind
+		return
+	}
+	if m.panel == nil {
+		m.panel = &discussionPanel{}
+	}
+	m.panel.link, m.panel.top = fragment, 0
+	m.drawPanel()
+}

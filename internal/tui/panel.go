@@ -87,6 +87,9 @@ func (m *model) drawPanel() {
 			}
 			if !msg.Deleted {
 				actions = append(actions, "L Copy link")
+				if m.work != nil {
+					actions = append(actions, "b Bookmark", "F Follow link")
+				}
 				if m.allowed("edit") && c.Manage {
 					actions = append(actions, "E Edit", "d Delete")
 				}
@@ -98,7 +101,7 @@ func (m *model) drawPanel() {
 		if m.allowed("undo") && c.Undo != "" {
 			actions = append(actions, "u Undo")
 		}
-		if !m.remote && c.Purge {
+		if !m.remote && m.work == nil && c.Purge {
 			actions = append(actions, "P Purge history")
 		}
 		p.hint = strings.Join(actions, " · ")

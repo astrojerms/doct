@@ -108,7 +108,11 @@ func (m *model) bindProfile() {
 		return
 	}
 	var err error
-	m.store, err = preferences.OpenTerminal(m.target, m.view.Instance, m.view.DocumentID, m.author)
+	if m.work != nil {
+		m.store, err = preferences.OpenWorkspace(m.target, m.view.Instance, m.view.DocumentID, m.author)
+	} else {
+		m.store, err = preferences.OpenTerminal(m.target, m.view.Instance, m.view.DocumentID, m.author)
+	}
 	if err != nil {
 		m.memoryOnly = true
 		return
@@ -120,7 +124,7 @@ func (m *model) bindProfile() {
 // while an external editor owns the terminal. Equal bytes and IDs are not
 // permission to keep using the old file's private work.
 func (m *model) fileChanged() bool {
-	if m.remote || m.store == nil {
+	if m.work != nil || m.remote || m.store == nil {
 		return false
 	}
 	current, err := preferences.OpenTerminal(m.target, "", m.view.DocumentID, m.author)
@@ -281,23 +285,9 @@ func (m *model) restoreDraft(d preferences.Draft) {
 	} else {
 		// The saved endpoints may have been selected in raw mode. Never
 		// round a boundary onto a nearby visible glyph.
-		start, end := *d.Start, *d.Start+len(d.Quote)
-		for {
-			first, ok := m.atByte(start)
-			last, found := m.atByte(end - 1)
-			if ok && found && cell(m.rows, first).Start == start && cell(m.rows, last).End == end {
-				m.mark, m.cursor, m.threads = &first, last, false
-				m.trackColumn()
-				m.follow()
-				break
-			}
-			if m.raw {
-				m.notice = "Cannot display exact selection · B drafts"
-				return
-			}
-			m.raw = true
-			m.reflow()
-			m.wrapDiscussion()
+		if !m.selectBytes(*d.Start, *d.Start+len(d.Quote)) {
+			m.notice = "Cannot display exact selection · B drafts"
+			return
 		}
 		a = m.action("comment")
 		a.Start, a.Quote = d.Start, d.Quote
@@ -311,6 +301,25 @@ func (m *model) restoreDraft(d preferences.Draft) {
 	m.draft = &draft{Action: a, store: m.store, record: d, restored: true, unconfirmed: d.Unconfirmed}
 	if d.Unconfirmed {
 		m.notice = "Check review before retry"
+	}
+}
+
+func (m *model) selectBytes(start, end int) bool {
+	for {
+		first, ok := m.atByte(start)
+		last, found := m.atByte(end - 1)
+		if ok && found && cell(m.rows, first).Start == start && cell(m.rows, last).End == end {
+			m.mark, m.cursor, m.threads = &first, last, false
+			m.trackColumn()
+			m.follow()
+			return true
+		}
+		if m.raw {
+			return false
+		}
+		m.raw = true
+		m.reflow()
+		m.wrapDiscussion()
 	}
 }
 

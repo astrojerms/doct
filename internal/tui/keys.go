@@ -64,7 +64,10 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	if event.read.stopped || k.Alt {
 		return nil
 	}
-	if m.task != "" {
+	if m.work != nil && k.Type == tea.KeyCtrlW && !k.Paste {
+		return m.handoff("", "")
+	}
+	if m.task != "" || m.share != nil {
 		// The draft or confirmation being saved can't take new input.
 		// A successful save can dismiss it before the next key arrives.
 		if k.Type == tea.KeyRunes && !k.Paste && slices.ContainsFunc(k.Runes, textShortcut) {
@@ -132,7 +135,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 // After a text-entry shortcut the rest of this read is input, never commands.
 // The next iteration delivers it to the editor; if entry failed, discard it.
 func (m *model) refusedInput(key rune) bool {
-	if m.draft != nil || m.find.dialog != nil || m.help {
+	if m.nav != nil || m.draft != nil || m.find.dialog != nil || m.help {
 		return false
 	}
 	if p := m.panel; p != nil {
@@ -300,6 +303,12 @@ func (m *model) command(key string) tea.Cmd {
 	if m.find.dialog != nil {
 		return m.findKey(key)
 	}
+	if m.nav != nil {
+		return m.navCommand(key)
+	}
+	if key == "W" && m.work != nil {
+		return m.handoff("", "")
+	}
 	if key == "q" {
 		return m.quit()
 	}
@@ -333,9 +342,21 @@ func (m *model) command(key string) tea.Cmd {
 	}
 	m.notice, m.noticeHint = "", ""
 	m.find.showMatch = false
+	if m.work != nil {
+		switch key {
+		case "F":
+			m.promptLink("")
+			return nil
+		case "L", "b":
+			return m.shareTarget(key, "")
+		case "A":
+			m.notice = "Workspace reviewer is fixed at launch"
+			return nil
+		}
+	}
 	switch key {
 	case "v", "c", "H", "r", "x":
-		if m.readOnly() {
+		if m.readOnly() && !(m.work != nil && key == "v") {
 			m.notice = "Read-only · reader access"
 			return nil
 		}
@@ -521,6 +542,10 @@ func (m *model) editorLine() (int, bool) {
 }
 
 func (m *model) edit() tea.Cmd {
+	if m.work != nil {
+		m.notice = "Editor unavailable in workspace"
+		return nil
+	}
 	if m.remote {
 		m.notice = "Editor is local only"
 		return nil

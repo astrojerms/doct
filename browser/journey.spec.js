@@ -416,6 +416,59 @@ test('intersect filters and resurface an active discussion only for the right re
   expect(readFileSync(review, 'utf8')).toBe(after);
 });
 
+for (const state of ['collapsed', 'filtered']) {
+  test(`restore a draft without reading a new reply in a ${state} thread`, { tag: '@journey' }, async ({ page, session }) => {
+    const { file, cli, start } = session;
+    writeFileSync(file, 'Use a shared queue.');
+    const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which one?', '--author', 'Ada');
+    await page.goto(await start());
+    const note = card(page, thread.id);
+    const unread = note.locator('.unread');
+    const draft = page.getByRole('textbox', { name: 'Reply' });
+    const authorFilter = page.locator('#filter-author');
+    await note.getByRole('link').click();
+    await button(note, 'Reply').click();
+    await draft.fill('My suggestion');
+    await page.reload();
+    await expect(page.getByRole('region', { name: 'Saved drafts' })).toContainText('My suggestion');
+    await expect(unread).toBeHidden();
+
+    if (state === 'collapsed') {
+      await button(note, 'Collapse thread').click();
+    } else {
+      await button(page, 'Search').click();
+      await authorFilter.fill('Kim');
+      await page.keyboard.press('Escape');
+      await expect(note).toBeHidden();
+    }
+    const latest = cli('reply', file, thread.id, '--body', 'New evidence', '--author', 'Jo').thread.messages.at(-1);
+    const entry = message(note, latest.id);
+    await expect(entry).toContainText('New evidence');
+    await expect(entry).toBeHidden();
+    await button(page, 'Restore draft').click();
+    await expect(draft).toBeFocused();
+    await expect(draft).toHaveValue('My suggestion');
+    await expect(entry).toBeHidden();
+
+    if (state === 'filtered') {
+      await button(page, 'Search').click();
+      await authorFilter.fill('Jo');
+      await page.locator('#filter-unread').check();
+      await expect(page.locator('#results button')).toHaveAttribute('data-thread-id', thread.id);
+      await page.keyboard.press('Escape');
+    }
+    await expect(unread).toBeVisible();
+    await button(page, 'Next unread').click();
+    await expect(entry).toBeFocused();
+    await expect(entry).toBeInViewport();
+    await expect(unread).toBeHidden();
+    await expect(draft).toHaveValue('My suggestion');
+    await page.reload();
+    await expect(entry).toBeVisible();
+    await expect(unread).toBeHidden();
+  });
+}
+
 test('keep a detached result by identity and never redirect its pending reply', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, 'Use a pool, a queue or a worker.');

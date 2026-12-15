@@ -1,0 +1,125 @@
+//go:build darwin || linux
+
+package boundfs
+
+import (
+	"errors"
+	"os"
+	"testing"
+)
+
+func TestFreshReadsButNoStaleWrites(t *testing.T) {
+	dir := temp(t)
+	path := dir + "/doc.md"
+	write(t, path, "first")
+	r := bind(t, dir)
+	if file, err := r.Read("doc.md", 4); err == nil || len(file.Data) != 0 || r.CheckFile("doc.md", 4) == nil {
+		t.Fatal("oversized file admitted")
+	}
+	old, err := r.Read("doc.md", 5)
+	must(t, err)
+	write(t, path, "other")
+	must(t, os.Chtimes(path, old.Info.ModTime(), old.Info.ModTime()))
+	if old.Check() == nil || old.Remove() == nil {
+		t.Fatal("same-size edit with restored timestamp missed")
+	}
+	write(t, dir+"/save", "first")
+	must(t, os.Rename(dir+"/save", path))
+	if old.CheckIdentity() == nil {
+		t.Fatal("atomic replacement mistaken for original")
+	}
+	current, err := r.Read("doc.md", 5)
+	must(t, err)
+	if string(current.Data) != "first" || os.SameFile(old.Info, current.Info) {
+		t.Fatal("did not reopen the editor's replacement")
+	}
+	s, err := r.Stage("doc.md", []byte("third"), 0640)
+	must(t, err)
+	defer s.Discard()
+	info, err := os.Stat(dir + "/" + s.dir)
+	must(t, err)
+	if info.Mode().Perm()&0077 != 0 {
+		t.Fatal("stage directory is not private")
+	}
+	if file, err := s.Publish(&old); err == nil || file.Info != nil {
+		t.Fatal("stale update published over a save")
+	}
+	expect(t, path, "first")
+	file, err := s.Publish(&current)
+	must(t, err)
+	published, err := os.Stat(path)
+	must(t, err)
+	if !os.SameFile(published, s.Info) || published.Mode().Perm() != 0640 {
+		t.Fatal("staged inode or permissions not preserved")
+	}
+	expect(t, path, "third")
+	must(t, file.Check())
+	must(t, file.Sync())
+	must(t, file.Remove())
+	must(t, r.Absent("doc.md"))
+}
+
+func TestGuardedPublicationDoesNotOverwriteLateArrivals(t *testing.T) {
+	dir := temp(t)
+	r := bind(t, dir)
+	for _, name := range []string{"new", "existing"} {
+		t.Run(name, func(t *testing.T) {
+			var old *File
+			if name == "existing" {
+				write(t, dir+"/existing", "original")
+				file, err := r.Read(name, 100)
+				must(t, err)
+				old = &file
+			}
+			s, err := r.Stage(name, []byte("published"), 0600)
+			must(t, err)
+			defer s.Discard()
+			denied := errors.New("authorization revoked")
+			if result, err := s.PublishChecked(old, func() error { return denied }); err != denied || result.Info != nil {
+				t.Fatalf("revoked publication: %v", err)
+			}
+			result, err := s.PublishChecked(old, func() error {
+				write(t, dir+"/save", "concurrent")
+				return os.Rename(dir+"/save", dir+"/"+name)
+			})
+			if err == nil || result.Info != nil {
+				t.Fatal("overwrote a concurrent publication")
+			}
+			expect(t, dir+"/"+name, "concurrent")
+		})
+	}
+}
+
+func TestStagingPathSubstitutions(t *testing.T) {
+	for _, target := range []string{"directory", "file", "contents"} {
+		t.Run(target, func(t *testing.T) {
+			dir := temp(t)
+			r := bind(t, dir)
+			s, err := r.Stage("review", []byte("candidate"), 0600)
+			must(t, err)
+			defer s.Discard()
+			stage := dir + "/" + s.dir
+			file := stage + "/" + stagedName
+			switch target {
+			case "directory":
+				must(t, os.Rename(stage, stage+".old"))
+				must(t, os.Mkdir(stage, 0700))
+				write(t, file, "unrelated")
+			case "file":
+				write(t, dir+"/outside", "unrelated")
+				must(t, os.Remove(file))
+				must(t, os.Symlink(dir+"/outside", file))
+			case "contents":
+				write(t, file, "tampering")
+			}
+			if result, err := s.Publish(nil); err == nil || result.Info != nil {
+				t.Fatal("published substituted stage")
+			}
+			s.Discard()
+			must(t, r.Absent("review"))
+			if target != "contents" {
+				expect(t, file, "unrelated")
+			}
+		})
+	}
+}

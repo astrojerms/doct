@@ -20,9 +20,9 @@ Follow a link to a comment, delete it and still see the replies. Undo while the 
 
 [Give a remote agent access](sharing.md#give-an-agent-access) to selected reviews over HTTPS, without sharing a person's account or giving it source-write permission. Use the CLI or MCP without a particular model provider. Upgrade review clients before writing [version 3 reviews](../README.md#storage-and-safety).
 
-## [v0.10.0 — Conversational reviews](https://github.com/astrojerms/doct/milestone/10)
+## Released in [v0.10.0 — Conversational reviews](https://github.com/astrojerms/doct/releases/tag/v0.10.0)
 
-[Review an agent's answer in place](../README.md#present-a-markdown-answer) on Linux or macOS. Requires v0.10.0 or a checkout with `doct present`. The first send or finish writes a [version 4 review](../README.md#storage-and-safety); upgrade everyone sharing that sidecar first. See [Development Status #9](https://github.com/astrojerms/doct/issues/9) for progress.
+[Review an agent's answer in place](../README.md#present-a-markdown-answer) on Linux or macOS. The first send or finish writes a [version 4 review](../README.md#storage-and-safety); upgrade everyone sharing that sidecar first.
 
 ### Example: review a storage design
 
@@ -40,12 +40,43 @@ doct present design.md --title "Worker storage" --author Ada --wait --json
 
 ## Later candidates, not commitments
 
-Development requires an explicit start. Agree on [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementing new behavior. Provide equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document any security or permission exceptions. Test real clients against the same review, including denied operations and stale writes.
+Development is stopped. These milestones require an explicit start and agreed [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementation.
 
-- **v0.11.0:** Lightweight Markdown editing, revision history, comparisons and restoration alongside external editors.
-- **v0.12.0:** Offline synchronization, conflict resolution and reviewer presence.
-- **v0.13.0:** Editor and GitHub integrations and broader distribution. Prebuilt macOS binaries and Homebrew could come earlier.
-- **v1.0.0:** Compatibility guarantees and migrations for stored reviews, stable CLI, JSON, HTTP and MCP contracts, and security and platform testing.
+Across milestones, give people and agents equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document security or permission exceptions. Test real clients against the same review, including denied operations and stale writes. Keep the optional skill current so agents can author readable documents and artifacts, interpret feedback and respond in place.
+
+### [v0.11.0 — Terminal reading and review](https://github.com/astrojerms/doct/milestone/11)
+
+Read a long answer at a comfortable width with word wrapping, generous whitespace and padding, distinct heading levels and legible tables and code. Choose automatic, comfortable or compact density and light, dark or system appearance with accessible contrast. Reflow must preserve exact source selections and anchors.
+
+Follow gutter indicators to quoted passages. See who wrote each message and when, with technical IDs available on demand. Compose multiline replies and switch among reader, review and focus views from the keyboard. In narrow terminals, collapse the sidebar without losing your place or draft.
+
+### [v0.12.0 — Rich documents and diagrams](https://github.com/astrojerms/doct/milestone/12)
+
+Keep the source plain Markdown. Read highlighted code, tables and diagrams, starting with Mermaid flowcharts, sequence, state and entity-relationship diagrams. Include explicitly selected local PNG, JPEG and passive SVG assets, such as wireframes.
+
+See visuals in the browser and use text, source or Unicode alternatives in the terminal, with graphics optional. Carry selected assets in portable archives and read offline without fetching external resources or executing document content. D2, charts from CSV or JSON, OpenAPI previews and math are ideas to explore, not planned formats.
+
+### [v0.13.0 — Artifact discussions](https://github.com/astrojerms/doct/milestone/13)
+
+Discuss a whole artifact, a diagram node, edge or participant, or a region of an image. Ask “Who retries this write?” on an arrow and keep the thread on that connection when the diagram rearranges. Follow stable element identities, not screen positions. If a target disappears or becomes ambiguous, show the discussion as unplaced rather than guessing.
+
+Give browser, terminal, CLI and MCP reviewers equivalent target context so an agent can answer the same question without seeing the rendered diagram.
+
+### [v0.14.0 — Editing and revision history](https://github.com/astrojerms/doct/milestone/14)
+
+Make lightweight Markdown edits alongside external editors. Compare revisions, including visual changes to artifacts, and restore an earlier version without silently overwriting newer work.
+
+### [v0.15.0 — Offline synchronization and presence](https://github.com/astrojerms/doct/milestone/15)
+
+Review offline, synchronize on reconnect and resolve conflicts explicitly. See who else is reviewing without sharing every keystroke.
+
+### [v0.16.0 — Editor integrations and distribution](https://github.com/astrojerms/doct/milestone/16)
+
+Bring reviews into editors and GitHub and make doct easier to install. Prebuilt macOS binaries and Homebrew support could come earlier.
+
+### v1.0.0 — Compatibility
+
+Compatibility guarantees and migrations for stored reviews, stable CLI, JSON, HTTP and MCP contracts, and security and platform testing.
 
 ## Selections and relocation
 

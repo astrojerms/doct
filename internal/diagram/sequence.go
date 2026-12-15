@@ -22,6 +22,14 @@ var (
 	seqMessage     = regexp.MustCompile(`^(\w+)\s*(--?(?:>>?|x|\)))\s*([+-]?)\s*(\w+)\s*:\s*(.+)$`)
 )
 
+func validSequenceLabel(text string) bool {
+	// Quotes don't protect sequence text from a # comment or a semicolon.
+	// A wrap directive controls rendering and isn't part of the label.
+	prefix := strings.TrimPrefix(strings.TrimSpace(text), ":")
+	return !strings.ContainsAny(text, "#;") && !strings.HasPrefix(prefix, "wrap:") &&
+		!strings.HasPrefix(prefix, "nowrap:") && validLabel(text)
+}
+
 func parseSequence(d *Diagram, lines []statement) bool {
 	index := make(map[string]int)
 	declared := make(map[string]bool)
@@ -47,7 +55,7 @@ func parseSequence(d *Diagram, lines []statement) bool {
 			p := participant(id, line.Span)
 			p.Actor = decl[1] == "actor"
 			if alias != "" {
-				if !validLabel(alias) {
+				if !validSequenceLabel(alias) {
 					return false
 				}
 				p.Label = alias
@@ -82,7 +90,7 @@ func parseSequence(d *Diagram, lines []statement) bool {
 		} else {
 			return false
 		}
-		if !validID(m.From) || !validID(m.To) || (m.Note != "" || m.Arrow != "") && !validLabel(m.Label) {
+		if !validID(m.From) || !validID(m.To) || (m.Note != "" || m.Arrow != "") && !validSequenceLabel(m.Label) {
 			return false
 		}
 		participant(m.From, line.Span)

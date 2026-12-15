@@ -110,7 +110,7 @@ func Parse(source string) (*Diagram, error) {
 	return d, nil
 }
 
-var entityEscape = regexp.MustCompile(`#\w+;`)
+var entityEscape = regexp.MustCompile(`[#&]\w+;`)
 
 // Keep byte offsets in the original string, including CRLF and indentation.
 // An unquoted semicolon separates statements; comments occupy a whole line.
@@ -130,8 +130,8 @@ func statements(source string) []statement {
 			}
 			continue
 		}
-		// Mermaid processes #59; and #quot; even inside quotes. Without
-		// decoding them we can neither display the label nor split at the ';'.
+		// Entity syntax (#59;, #quot;, &amp;) is ambiguous even in quotes.
+		// Never turn a potential entity terminator into another statement.
 		if entityEscape.MatchString(line) {
 			return nil
 		}

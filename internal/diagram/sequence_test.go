@@ -120,6 +120,27 @@ func TestSequenceArrowVariants(t *testing.T) {
 	}
 }
 
+func TestSequenceTextBoundaries(t *testing.T) {
+	for _, source := range []string{
+		"sequenceDiagram\nA->>B: Read # optional response; B-->>A: Cached",
+		"sequenceDiagram; A->>B: Read#cached",
+		"sequenceDiagram\nA->>B: Read\nNote over B: Ready # now; B-->>A: Saved",
+		"sequenceDiagram\nparticipant A as App # optional; participant B as Worker\nA->>B: Read",
+		"sequenceDiagram\nA->>B: Read %% optional; B-->>A: Cached",
+		`sequenceDiagram; A->>B: "Read; Note over B: Cached"`,
+		"sequenceDiagram\nA->>B: wrap:Read",
+		"sequenceDiagram\nA->>B: Read\nNote over B: :nowrap:Cached",
+	} {
+		if d, err := Parse(source); d != nil || err == nil {
+			t.Errorf("drew unsupported sequence text in %q: %+v", source, d)
+		}
+	}
+	d := readGraph(t, "sequenceDiagram\r\n  %% # optional; B-->>A: Cached\r\nA->>B: Read; B-->>A: Saved")
+	if len(d.Messages) != 2 || d.Messages[0].Label != "Read" || d.Messages[1].Label != "Saved" {
+		t.Fatalf("wrong message boundaries: %+v", d.Messages)
+	}
+}
+
 func TestSequenceRefusesPartialTrace(t *testing.T) {
 	for _, bad := range []string{
 		"A->>B:", "A->>+B: missing return", "A-->>-B: not active", "activate A\ndeactivate B", "A-->+B: ask\nA-->>-B: answer",

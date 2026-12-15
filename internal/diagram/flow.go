@@ -145,8 +145,9 @@ func flowLink(text string) (Arrow, string, string) {
 		}
 	}
 	if body, ok := strings.CutPrefix(text, "--"); ok && len(body) > 0 && (body[0] == ' ' || body[0] == '\t') {
-		label, rest := flowLabel(body, "-->")
-		if label != "" && !strings.Contains(label, "--") {
+		// Stop at the first connector, not a --> suffix of a longer link.
+		label, tail := flowLabel(body, "--")
+		if rest, ok := strings.CutPrefix(tail, ">"); ok && label != "" && !strings.Contains(label, "--") {
 			return Directed, label, strings.TrimLeft(rest, " \t")
 		}
 	}
@@ -162,6 +163,10 @@ func flowLabel(body, close string) (string, string) {
 			return label, rest
 		}
 	} else if label, rest, ok := strings.Cut(body, close); ok && !strings.ContainsAny(label, `"[]{}()|`) {
+		// Require a boundary in -- text --> so x/o heads cannot become text.
+		if close == "--" && !strings.HasSuffix(label, " ") && !strings.HasSuffix(label, "\t") {
+			return "", ""
+		}
 		return strings.TrimRight(label, " \t"), rest
 	}
 	return "", ""

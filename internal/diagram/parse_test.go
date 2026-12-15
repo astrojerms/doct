@@ -137,6 +137,9 @@ func TestMermaidEntityEscapesFallBackToSource(t *testing.T) {
 		"sequenceDiagram\nA->>B: SELECT 1#59;",
 		"sequenceDiagram\nA->>B: Retry#59; Note over B: Cached",
 		`flowchart LR; A["Use #quot;quotes#quot;"] --> B`,
+		`flowchart LR; A["Read &amp; write"] --> B`,
+		`flowchart LR; A -->|retry #x3b;| B`,
+		`sequenceDiagram; A->>B: Read &copy; B-->>A: Cached`,
 		`erDiagram; CUSTOMER ||--o{ ORDER : "places #amp; tracks"`,
 	} {
 		if d, err := Parse(source); d != nil || err == nil {
@@ -153,6 +156,29 @@ func TestMermaidLiteralHashesAndComments(t *testing.T) {
 	}
 	if !strings.Contains(SVG(d), "C#; R&amp;D #42 open") {
 		t.Error("literal label was not escaped as text")
+	}
+}
+
+func TestFlowLinkBoundaries(t *testing.T) {
+	const start = "flowchart LR\nA -- allow --> B\n"
+	for _, branch := range []string{
+		"A -- deny ---> C",
+		"A -- deny ----> C",
+		`A -- "deny" ---> C`,
+		"A -- deny x--> C",
+		"A -- deny o--> C",
+		"A -- deny --- C --> D",
+		"A --->|deny| C",
+		"A -..-> C",
+		"A ===> C",
+	} {
+		if d, err := Parse(start + branch); d != nil || err == nil {
+			t.Errorf("drew unsupported branch %q: %+v", branch, d)
+		}
+	}
+	d := readGraph(t, start+"A -- read-only\t--> C -->|retry-| D")
+	if len(d.Edges) != 3 || d.Edges[0].Label != "allow" || d.Edges[1].Label != "read-only" || d.Edges[2].Label != "retry-" {
+		t.Fatalf("lost supported branch text: %+v", d.Edges)
 	}
 }
 

@@ -7,6 +7,6 @@ import (
 	"os"
 )
 
-func openPrivate(string) (*os.File, error) {
-	return nil, errors.New("cannot verify private access file permissions on this platform")
+func openPrivate(string) (*os.File, os.FileInfo, error) {
+	return nil, nil, errors.New("cannot verify private access file permissions on this platform")
 }

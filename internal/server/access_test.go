@@ -85,7 +85,9 @@ func sharedSite(t *testing.T) (*site, credentials) {
 		t.Fatal(err)
 	}
 	s := newSite(t)
-	s.protect(a)
+	if err := s.protect(a, ""); err != nil {
+		t.Fatal(err)
+	}
 	return s, users
 }
 
@@ -213,7 +215,7 @@ func TestRoleAndAuthorEnforcement(t *testing.T) {
 	for _, op := range []string{"init", "resolve", "reopen", "reattach"} {
 		apply(users.commenter, commenter, session.Action{Op: op}, 403)
 	}
-	apply(users.editor, editor, session.Action{Op: "accept"}, 400)
+	apply(users.editor, editor, session.Action{Op: "accept"}, 403)
 	if _, err := os.Stat(s.path + ".doct.json"); !os.IsNotExist(err) {
 		t.Fatal("rejected writes created a sidecar")
 	}

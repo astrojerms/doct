@@ -32,8 +32,12 @@ func Serve(ctx context.Context, path string, config Config, ready func(string)) 
 	if err != nil {
 		return err
 	}
-	if _, err := session.LocalView(path); err != nil {
+	view, err := session.LocalView(path)
+	if err != nil {
 		return err
+	}
+	if auth != nil && !auth.policy.unchanged() {
+		return errors.New("access file changed during startup")
 	}
 	ln, err := net.ListenTCP("tcp", addr)
 	if err != nil {
@@ -41,7 +45,10 @@ func Serve(ctx context.Context, path string, config Config, ready func(string)) 
 	}
 	handler := newHandler(path, net.JoinHostPort(host, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)))
 	if auth != nil {
-		handler.protect(auth)
+		if err := handler.protect(auth, view.DocumentID); err != nil {
+			ln.Close()
+			return err
+		}
 	}
 	srv := &http.Server{
 		Handler:   handler,
@@ -130,7 +137,7 @@ func (c Config) prepare(ctx context.Context, path string) (string, *net.TCPAddr,
 	if err != nil {
 		return "", nil, nil, nil, err
 	}
-	secure, err := c.certificate(host, path)
+	secure, err := c.certificate(host, path, auth)
 	if err != nil {
 		return "", nil, nil, nil, err
 	}

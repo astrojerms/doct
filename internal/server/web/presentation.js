@@ -43,11 +43,33 @@ function warnBeforeLeaving(event) {
   event.returnValue = true;
 }
 
+// A fetch can open a new connection even immediately after a successful
+// probe. Seal to the original listener, never to a key from a later GET.
+async function seal(submissionKey, bytes) {
+  const {subtle} = crypto;
+  const curve = {name: 'ECDH', namedCurve: 'P-256'};
+  const raw = atob(submissionKey);
+  if (raw.length !== 65 || raw.charCodeAt(0) !== 4 || btoa(raw) !== submissionKey) throw new Error('Invalid submission key');
+  const server = await subtle.importKey('raw', Uint8Array.from(raw, c => c.charCodeAt(0)), curve, false, []);
+  const client = await subtle.generateKey(curve, false, ['deriveBits']);
+  const secret = await subtle.deriveBits({name: 'ECDH', public: server}, client.privateKey, 256);
+  const digest = await subtle.digest('SHA-256', secret);
+  const key = await subtle.importKey('raw', digest, 'AES-GCM', false, ['encrypt']);
+
+  // Uncompressed client public key || nonce || ciphertext with 128-bit tag.
+  const envelope = new Uint8Array(65 + 12 + bytes.length + 16);
+  envelope.set(new Uint8Array(await subtle.exportKey('raw', client.publicKey)));
+  const iv = crypto.getRandomValues(envelope.subarray(65, 77));
+  const ciphertext = await subtle.encrypt({name: 'AES-GCM', iv}, key, bytes);
+  envelope.set(new Uint8Array(ciphertext), 77);
+  return envelope;
+}
+
 // One queue for one live binding. No storage, history state, URL or draft
 // checkpoint contains this work; even a second tab starts with an empty list.
 export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, hasDraft, synced, presentationChanged}) {
   const {document_id, instance, path, presentation} = getView();
-  const {review_id, title, author: presenter} = presentation;
+  const {review_id, title, author: presenter, submission_key} = presentation;
   const modal = room.modal(dialog);
   const items = [];
   let reviewer = author.value;
@@ -265,7 +287,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
 
   function matches(snapshot) {
     return !snapshot?.actor && !!snapshot?.revision && snapshot.presentation?.review_id === review_id &&
-      snapshot.document_id === document_id && snapshot.instance === instance && snapshot.path === path;
+      snapshot.presentation.submission_key === submission_key && snapshot.document_id === document_id &&
+      snapshot.instance === instance && snapshot.path === path;
   }
 
   // Keep the exact operation (including the old revision) until a matching
@@ -274,32 +297,35 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   async function submit() {
     if (!dialog.open || sending || signal.aborted || !synced() || author.value !== reviewer) return;
     const replay = !!intent;
-    if (!replay) {
-      if ((finishing ? confirm : send).disabled) return;
-      const submission_id = crypto.randomUUID();
-      intent = {review_id, document_id, instance, revision, submission_id, author: reviewer};
-      if (finishing) intent.finish = true;
-      else {
-        if (note.value) intent.note = note.value;
-        intent.comments = items.map(({start, quote, body}) => ({start, quote, body}));
-      }
-      payload = JSON.stringify(intent);
-      if (payload.length > 1048576 || encoder.encode(payload).length > 1048576) {
-        intent = payload = null;
-        failure = 'This review exceeds 1 MiB. Shorten the text or send fewer comments together.';
-        update();
-        return;
-      }
-      after = cursor;
-    }
+    if (!replay && (finishing ? confirm : send).disabled) return;
     sending = true;
     failure = '';
-    update();
     let attempted = false;
     try {
+      if (!replay) {
+        const submission_id = crypto.randomUUID();
+        intent = {review_id, document_id, instance, revision, submission_id, author: reviewer};
+        if (finishing) intent.finish = true;
+        else {
+          if (note.value) intent.note = note.value;
+          intent.comments = items.map(({start, quote, body}) => ({start, quote, body}));
+        }
+        after = cursor;
+      }
+      update(); // Lock the displayed intent before the first await.
+      if (!replay) {
+        const text = JSON.stringify(intent);
+        const bytes = text.length <= 1048576 && encoder.encode(text);
+        if (!bytes || bytes.length > 1048576) {
+          failure = 'This review exceeds 1 MiB. Shorten the text or send fewer comments together.';
+          return;
+        }
+        const sealed = await seal(submission_key, bytes);
+        if (signal.aborted) return;
+        payload = sealed;
+      }
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
-      // The port can be reused between polls. Probe without the private
-      // payload even on replay; a POST guard alone only prevents publication.
+      // Check for a known change before sending even the sealed bytes.
       const probe = await request('/api/document', deadline);
       const snapshot = await probe.json();
       if (signal.aborted) return;
@@ -307,7 +333,9 @@ export function createPresentation({signal, request, room, notify, refresh, clea
         if (!replay) intent = payload = null;
         return presentationChanged();
       }
-      if (!synced() || (!replay && (snapshot.revision !== intent.revision || snapshot.presentation.finished))) return;
+      if (!synced() || author.value !== reviewer) return;
+      if (!replay && (finished || snapshot.presentation.finished ||
+          revision !== intent.revision || snapshot.revision !== intent.revision)) return;
       attempted = true;
       const response = await request('/api/review', deadline, payload);
       const media = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
@@ -341,7 +369,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       intent = payload = null;
       modal.close();
     } catch {
-      if (!attempted) failure = 'Could not verify the review session. Check the connection before trying again.';
+      if (!attempted) failure = payload ? 'Could not verify the review session. Check the connection before trying again.' :
+        'Could not encrypt this review. Check Web Crypto support and the presentation key. Nothing sent.';
     } finally {
       if (!signal.aborted) {
         if (!attempted && !replay) intent = payload = null;
@@ -379,6 +408,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     clear() {
       window.removeEventListener('beforeunload', warnBeforeLeaving);
       modal.close();
+      items.length = 0;
+      editing = selecting = intent = payload = null;
       list.replaceChildren();
       note.value = '';
       $('#review-details').open = false;

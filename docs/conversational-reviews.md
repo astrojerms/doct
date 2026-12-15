@@ -428,6 +428,7 @@ On a presentation only, `GET /api/document` includes `presentation` with
 `review_id`, `title`, presenter `author`, `finished` and `cursor`. Use the
 top-level `document_id`, `revision` and live `instance`. The instance
 changes on restart, even at the same address. No absolute path is exposed.
+Browser snapshots also include the listener's public `submission_key`.
 
 `POST /api/review` takes an `application/json` object with `review_id`,
 `document_id`, `instance`, `revision`, `submission_id`, reviewer `author`
@@ -472,6 +473,13 @@ request and ID if the outcome is uncertain. Don't automatically replay it.
   client closes submissions without sending that work. Replies to existing
   threads and other independent actions take effect immediately. Ordinary
   `serve`, path-based `tui` and workspaces do not use presentation queues.
+- Browser **Send review**, **Finish review** and their retries use Web
+  Crypto to encrypt the request for the original listener. Another process
+  taking over the port between checking and sending can't read that request.
+  If encryption is unavailable, nothing is sent. Keep the tab open to copy
+  your work into a supported browser or the terminal. This doesn't authenticate
+  the page you opened or protect the rest of the HTTP session, including
+  shared feedback and ordinary replies.
 - Open HTTP grants no source writes, acceptance, purge or session
   administration. Display names are not credentials. Don't expose this
   listener to a network. [Protected HTTPS](sharing.md#invite-reviewers-over-https)

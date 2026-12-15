@@ -972,8 +972,9 @@ async function request(path, signal, data, reviewer) {
     options.method = 'POST';
     // Firefox can send Origin: null on POST under the page's no-referrer policy.
     options.referrerPolicy = 'same-origin';
-    options.headers = {'Content-Type': 'application/json'};
-    options.body = typeof data === 'string' ? data : JSON.stringify(data);
+    const sealed = path === '/api/review';
+    options.headers = {'Content-Type': sealed ? 'application/octet-stream' : 'application/json'};
+    options.body = sealed ? data : JSON.stringify(data);
   }
   const response = await fetch(path, options);
   // Review retries need the response itself to distinguish checked rejections.

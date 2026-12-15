@@ -102,6 +102,8 @@ Only `present` and `resume` add `presentation: {review_id, title, author, finish
 
 [`POST /api/review`](conversational-reviews.md#live-client-wire) takes one batch or one explicit finish. The client binds an immutable request to a `submission_id` before sending. Match the receipt to that request and live instance before clearing work. Under a valid binding a deliberate identical retry returns the committed receipt, even if the source subsequently changed. It doesn't publish again. Changed intent under that ID conflicts. This guarantee does **not** cover ordinary replies or suggestions.
 
+A browser fetch can reach a replacement listener even after a successful check at the same address. The browser pins `presentation.submission_key` from the first rendered snapshot and uses Web Crypto to encrypt the JSON submission for that listener. It posts the sealed bytes as `application/octet-stream`, retaining them only in memory for deliberate retries. No plaintext fallback. The terminal and public JSON API don't use this envelope. This protects against port reuse, not an untrusted initial page or local access to the open review.
+
 Open loopback only: no authenticated attribution, source writes, session administration or feedback polling through this API.
 
 ### Access boundary

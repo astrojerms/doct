@@ -21,6 +21,7 @@ type Lease struct {
 	home, homeID string
 	dir, root    *boundfs.Root
 	lock, meta   boundfs.File
+	binding      registration // original, verified registration of a reopened lease
 	held         *os.File
 	unarchive    bool
 	unpublished  []boundfs.File
@@ -82,7 +83,32 @@ func (l *Lease) validate() error {
 		return errors.New("presentation lock changed")
 	}
 	if l.meta.Info != nil && l.meta.CheckIdentity() != nil {
-		return errors.New("presentation binding changed; reopen the review")
+		// A lifetime lock excludes even an archive change. Only readers
+		// can span one, and must verify the replacement from scratch.
+		if l.held != nil || !l.sameBinding() {
+			return errors.New("presentation binding changed; reopen the review")
+		}
+	}
+	return l.checkCleanup()
+}
+
+// Archive and resume replace session.json, possibly more than once between
+// reads. Compare against the original evidence, never against the last file
+// seen by another caller sharing this store. Do not follow a new path.
+func (l *Lease) sameBinding() bool {
+	reg, meta, err := readRegistration(l.dir, l.homeID, l.binding.ReviewID)
+	if err != nil || meta.Info.Mode() != l.meta.Info.Mode() {
+		return false
+	}
+	reg.Archived = l.binding.Archived
+	return reg == l.binding
+}
+
+// Cleanup publishes its intent under the review directory lock. Recheck it
+// on every store validation, including a writer that waited for that lock.
+func (l *Lease) checkCleanup() error {
+	if err := l.registry.Absent(l.registry.cleanupPath(filepath.Base(l.home))); err != nil {
+		return errors.New("cannot rule out interrupted cleanup; retry doct cleanup before reopening")
 	}
 	return nil
 }
@@ -102,8 +128,8 @@ func (l *Lease) bind() error {
 func cleanupName(id string) string { return ".cleanup-" + id }
 
 func (l *Lease) load() error {
-	if err := l.registry.Absent(filepath.Join(l.registry.path[1:], cleanupName(l.ReviewID))); err != nil {
-		return errors.New("cannot rule out interrupted cleanup; retry doct cleanup before reopening")
+	if err := l.checkCleanup(); err != nil {
+		return err
 	}
 	reg, meta, err := readRegistration(l.dir, l.homeID, l.ReviewID)
 	if err != nil {
@@ -113,6 +139,7 @@ func (l *Lease) load() error {
 		return errors.New("presentation lock does not match registration")
 	}
 	l.meta = meta
+	l.binding = reg
 	l.Record = reg.Record
 	kind := string(l.lock.Data)
 	if l.Path == filepath.Join(l.home, sourceName) {
@@ -156,11 +183,25 @@ func Open(id string) (*Lease, error) { return reopen(id, false) }
 
 func acquire(id string) (*Lease, error) { return reopen(id, true) }
 
+// Ordinary reads permit inspecting an interrupted acceptance for recovery.
+// A serving lease must also be able to accept submissions and finish.
+func (l *Lease) checkJournal() error {
+	name := review.JournalPath(l.Store.Path(), l.Store.DocumentID(), false)
+	if err := l.root.Absent(name); err != nil {
+		return fmt.Errorf("check interrupted acceptance before starting the presentation: %w", err)
+	}
+	return nil
+}
+
 // PrepareResume excludes another host but leaves the archived state untouched
 // on disk until the listener succeeds and the caller invokes Activate.
 func PrepareResume(id string) (*Lease, error) {
 	l, err := acquire(id)
 	if err != nil {
+		return nil, err
+	}
+	if err := l.checkJournal(); err != nil {
+		l.Close()
 		return nil, err
 	}
 	l.unarchive = l.Archived
@@ -188,7 +229,19 @@ func (l *Lease) Activate() error {
 	if l.held == nil {
 		return errors.New("not a serving lease")
 	}
-	check := func() error { return l.Store.Check(nil) }
+	// A local acceptance may have started since preparation. Serialize the
+	// final admission check and registration with both of its replacements.
+	unlock, err := l.root.Lock(".")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	check := func() error {
+		if err := l.Store.Check(nil); err != nil {
+			return err
+		}
+		return l.checkJournal()
+	}
 	if l.meta.Info != nil && !l.unarchive {
 		return check()
 	}

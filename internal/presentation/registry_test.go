@@ -118,6 +118,104 @@ func TestPresentationPrepareDoesNotAdvertiseFailure(t *testing.T) {
 	}
 }
 
+func TestPresentationInterruptedAcceptanceAdmission(t *testing.T) {
+	for _, phase := range []string{"resume", "prepared resume", "prepared start"} {
+		t.Run(phase, func(t *testing.T) {
+			path := filepath.Join(indexEnv(t), "plan.md")
+			indexMust(t, os.WriteFile(path, []byte("plan"), 0600))
+			var archived Record
+			var pending *Lease
+			var err error
+			if phase == "prepared start" {
+				pending, err = Prepare(path, nil, "", "", false)
+				indexMust(t, err)
+			} else {
+				host, err := Create(path, nil, "", "", false)
+				indexMust(t, err)
+				indexMust(t, host.Close())
+				archived, err = Archive(host.ReviewID)
+				indexMust(t, err)
+				if phase == "prepared resume" {
+					pending, err = PrepareResume(archived.ReviewID)
+					indexMust(t, err)
+				}
+			}
+			before := indexRead(t, path+".doct.json")
+			journal := path + ".doct.txn"
+			indexMust(t, os.WriteFile(journal, []byte("pending acceptance"), 0600))
+			if pending == nil {
+				pending, err = Resume(archived.ReviewID)
+			} else {
+				err = pending.Activate()
+			}
+			if pending != nil {
+				indexMust(t, pending.Close())
+			}
+			if err == nil || !strings.Contains(err.Error(), "interrupted acceptance") {
+				t.Errorf("expected recovery diagnostic before activation: %v", err)
+			}
+			if string(indexRead(t, journal)) != "pending acceptance" || !bytes.Equal(indexRead(t, path+".doct.json"), before) || string(indexRead(t, path)) != "plan" {
+				t.Fatal("startup changed recovery evidence")
+			}
+			records, err := List()
+			indexMust(t, err)
+			if phase == "prepared start" {
+				if len(records) != 0 {
+					t.Fatalf("registered failed startup: %+v", records)
+				}
+			} else {
+				checkLifecycleRecord(t, archived) // Inspection remains available for recovery.
+			}
+		})
+	}
+}
+
+func TestPresentationReaderRegistrationReplacement(t *testing.T) {
+	indexEnv(t)
+	host, err := Create("", strings.NewReader("private"), "Plan", "Sam", true)
+	indexMust(t, err)
+	defer host.Close()
+	reader, err := Open(host.ReviewID)
+	indexMust(t, err)
+	defer reader.Close()
+	name := filepath.Join(host.home, metaName)
+	original := indexRead(t, name)
+	replace := func(data []byte, mode os.FileMode) {
+		t.Helper()
+		indexMust(t, os.WriteFile(name+".new", data, mode))
+		indexMust(t, os.Chmod(name+".new", mode))
+		indexMust(t, os.Rename(name+".new", name))
+	}
+	// A complete archive/resume cycle between checks can leave identical
+	// trusted metadata, but no such transition is legal under a serving lock.
+	replace(original, 0600)
+	indexMust(t, reader.Store.Check(nil))
+	if host.Store.Check(nil) == nil {
+		t.Error("serving lease adopted a replacement record")
+	}
+	for _, change := range []struct{ from, to string }{
+		{`"title":"Plan"`, `"title":"Other"`},
+		{`"author":"Sam"`, `"author":"Other"`},
+		{`"temporary":true`, `"temporary":false`},
+		{`"parent":"`, `"parent":"other`},
+		{`"lock":"`, `"lock":"other`},
+		{`"review_id":"`, `"review_id":"other`},
+		{`"home":"`, `"home":"other`},
+		{`"document_id":"`, `"document_id":"other`},
+		{`review.md"`, `wrong.md"`},
+		{`"archived":false`, `"archived":null`},
+	} {
+		replace(bytes.Replace(original, []byte(change.from), []byte(change.to), 1), 0600)
+		if reader.Store.Check(nil) == nil {
+			t.Errorf("followed replacement with %s", change.to)
+		}
+	}
+	replace(original, 0644)
+	if reader.Store.Check(nil) == nil {
+		t.Error("followed non-private replacement")
+	}
+}
+
 func TestPresentationReadersDoNotContendWithServingLease(t *testing.T) {
 	path := filepath.Join(indexEnv(t), "same.md")
 	indexMust(t, os.WriteFile(path, []byte("same"), 0600))

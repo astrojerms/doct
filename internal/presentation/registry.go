@@ -169,6 +169,11 @@ func (r *registry) directory(id string, create bool) (*boundfs.Root, string, err
 
 func readRegistration(dir *boundfs.Root, home, id string) (registration, boundfs.File, error) {
 	file, err := dir.Read(metaName, maxRecord)
+	if boundfs.Replaced(err, metaName) {
+		// An archive transition can race the read itself. Discard the
+		// interrupted snapshot; the new one still needs every check below.
+		file, err = dir.Read(metaName, maxRecord)
+	}
 	if err != nil {
 		return registration{}, boundfs.File{}, err
 	}

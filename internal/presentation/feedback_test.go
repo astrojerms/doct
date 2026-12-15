@@ -243,6 +243,76 @@ func TestFeedbackWaitAndCursorScope(t *testing.T) {
 	})
 }
 
+func TestPresentationWaitAcrossUnarchive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		indexEnv(t)
+		r := lifecycleReview(t, true)
+		_, err := Archive(r.ReviewID)
+		indexMust(t, err)
+		reader, err := Open(r.ReviewID)
+		indexMust(t, err)
+		defer reader.Close()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		var got Page
+		done := make(chan error, 1)
+		go func() {
+			var err error
+			got, err = reader.Feedback(ctx, 0, true)
+			done <- err
+		}()
+		synctest.Wait()
+		host, err := Resume(r.ReviewID)
+		indexMust(t, err)
+		defer host.Close()
+		time.Sleep(2 * feedbackInterval)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("unarchiving ended the wait: %+v, %v", got, err)
+		default:
+		}
+
+		// A bound commenter can still use the original store, concurrently
+		// with another reader checking the same lease.
+		checked := make(chan error, 1)
+		go func() { checked <- reader.Store.Check(nil) }()
+		_, err = session.BoundApplyAs(reader.Store, session.Action{
+			Op: "comment", Quote: "Café", Body: "still here", Author: "Sam",
+		}, review.Access{})
+		indexMust(t, <-checked)
+		indexMust(t, err)
+		receipt := sendFeedback(t, host, review.Submission{Note: "after resume"})
+		if err := <-done; err != nil || len(got.Events) != 1 || got.Events[0].SubmissionID != receipt.SubmissionID {
+			t.Fatalf("wait missed the resumed review's submission: %+v, %v", got, err)
+		}
+	})
+}
+
+func TestPresentationCleanupRevokesOpenLease(t *testing.T) {
+	indexEnv(t)
+	r := lifecycleReview(t, true)
+	_, err := Archive(r.ReviewID)
+	indexMust(t, err)
+	reader, err := Open(r.ReviewID)
+	indexMust(t, err)
+	defer reader.Close()
+	l, release, err := lockInactive(r.ReviewID)
+	indexMust(t, err)
+	_, _, err = l.beginCleanup()
+	release() // Interrupted before the first unlink.
+	indexMust(t, err)
+	if _, err := reader.Feedback(t.Context(), 0, false); err == nil || reader.MatchPath(r.Path) {
+		t.Error("existing reader retained access during cleanup")
+	}
+	if _, err := session.BoundApplyAs(reader.Store, session.Action{
+		Op: "comment", Quote: "Café", Body: "too late", Author: "Sam",
+	}, review.Access{}); err == nil {
+		t.Error("bound commenter published after cleanup intent")
+	}
+	indexMust(t, Cleanup(r.ReviewID))
+}
+
 func TestFeedbackRejectsLossOfPrivateBinding(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newFeedbackReview(t, "source")

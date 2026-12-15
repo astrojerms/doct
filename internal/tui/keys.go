@@ -222,14 +222,19 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 			kept := "Draft kept · R read-only"
 			if *d.ExpectedDocumentID == m.view.DocumentID {
 				if m.kept == nil {
-					m.kept = make(map[string]*draft)
+					m.kept = make(map[string]keptDraft)
 				}
-				m.kept[d.ID] = d
+				saved := keptDraft{text: keptText{d.Body, d.unconfirmed}}
+				if d.store == m.store {
+					saved.record = keptRecord(d.record)
+				}
 				if d.Op == "comment" {
+					saved.start = *d.Start
 					kept = "Draft kept · v then c to select again · R read-only"
 				} else if replyIndex(m.view, d.ID) >= 0 {
 					kept = "Draft kept · r on same thread · R read-only"
 				}
+				m.kept[d.ID] = saved
 			} else {
 				// The first ID arrived before Escape rather than after it.
 				m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
@@ -517,12 +522,9 @@ func (m *model) beginDraft(a session.Action) {
 	document := m.view.DocumentID
 	a.ExpectedDocumentID = &document
 	m.draft = &draft{Action: a, store: m.store}
-	if old := m.kept[a.ID]; old != nil {
+	if old, ok := m.kept[a.ID]; ok {
 		delete(m.kept, a.ID)
-		m.draft.Body = old.Body
-		if old.store == m.store {
-			m.draft.record = old.record
-		}
+		m.draft.Body, m.draft.record = old.text.body, old.record
 		m.checkpoint(m.draft, false)
 	}
 	if m.single && a.Op == "reply" {

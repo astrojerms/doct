@@ -32,8 +32,11 @@ func (m *model) drawPanel() {
 			edit := m.edits[p.index]
 			add(fmt.Sprintf("Message %q in thread %q", edit.message, edit.thread))
 			add(fmt.Sprintf("Document %q", edit.document))
+			if edit.unconfirmed {
+				add("Unconfirmed · check review before retry")
+			}
 			add("")
-			add(edit.body)
+			add(m.editPreview(edit))
 		} else {
 			i := p.index - len(m.edits)
 			var text keptText
@@ -41,13 +44,14 @@ func (m *model) drawPanel() {
 				add("Text from a previous review")
 				text = m.prior[i]
 			} else {
-				d := m.kept[p.keptIDs[i-len(m.prior)]]
-				if d.Op == "reply" {
-					add(fmt.Sprintf("Reply to thread %q", d.ID))
+				id := p.keptIDs[i-len(m.prior)]
+				d := m.kept[id]
+				if id != "" {
+					add(fmt.Sprintf("Reply to thread %q", id))
 				} else {
-					add(fmt.Sprintf("Comment at byte %d", *d.Start))
+					add(fmt.Sprintf("Comment at byte %d", d.start))
 				}
-				text = keptText{d.Body, d.unconfirmed}
+				text = d.text
 			}
 			if text.unconfirmed {
 				add("Unconfirmed · check review before retry")

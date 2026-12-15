@@ -178,8 +178,6 @@ type model struct {
 	discussion         []string
 	draft              *draft
 	panel              *discussionPanel
-	edits              []savedEdit
-	prior              []keptText // Text only, scoped to this reviewer and session, not the new review.
 }
 
 func newModel(ctx context.Context, target, author string) *model {
@@ -243,7 +241,7 @@ func (m *model) fail(err error) tea.Cmd {
 		m.work.clearPersonal()
 		m.nav, m.share, m.launch = nil, nil, catalog.Target{}
 	}
-	m.draft, m.panel, m.edits, m.prior = nil, nil, nil, nil
+	m.draft, m.panel = nil, nil
 	m.continuity, m.find = continuity{}, findState{}
 	m.view, m.rows, m.discussion, m.mark = session.View{}, nil, nil, nil
 	return m.quit()

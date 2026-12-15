@@ -278,7 +278,13 @@ func (m *model) refreshManagement(switched bool) {
 		}
 	}
 	p := m.panel
-	if p == nil || p.recovery || p.detached != nil {
+	if p == nil || p.detached != nil {
+		return
+	}
+	if p.recovery {
+		if p.index < len(m.edits) && m.edits[p.index].omitted != nil {
+			m.drawPanel()
+		}
 		return
 	}
 	if p.activity != "" {
@@ -333,8 +339,54 @@ func (m *model) refreshManagement(switched bool) {
 type editTarget struct{ document, thread, message string }
 type savedEdit struct {
 	editTarget
-	body   string
-	prefix int
+	body        string
+	prefix      int
+	unconfirmed bool
+	omitted     *[sha256.Size]byte // After handoff, body contains only the typed suffix.
+}
+
+func (e savedEdit) typed() string {
+	if e.omitted != nil {
+		return e.body
+	}
+	return typedText(e.body, e.prefix)
+}
+
+func (e *savedEdit) omitPrefill() {
+	if e.prefix != 0 && e.omitted == nil {
+		digest := sha256.Sum256([]byte(e.body[:e.prefix]))
+		e.body, e.omitted = e.typed(), &digest
+	}
+}
+
+// Reconstruct an omitted prefix only from the freshly visible message.
+func (e savedEdit) recover(current string) (string, bool) {
+	if e.omitted == nil {
+		if strings.HasPrefix(current, e.body[:e.prefix]) {
+			return e.body, true
+		}
+	} else if len(current) >= e.prefix && sha256.Sum256([]byte(current[:e.prefix])) == *e.omitted {
+		return current[:e.prefix] + e.body, true
+	}
+	return e.typed(), false
+}
+
+func (m *model) editPreview(e savedEdit) string {
+	if e.omitted == nil {
+		return e.body
+	}
+	if i := m.threadIndex(e.thread); i >= 0 {
+		t := &m.view.Threads[i]
+		if j := messageIndex(t, e.message); j >= 0 && !t.Messages[j].Deleted {
+			if body, ok := e.recover(t.Messages[j].Body); ok {
+				return body
+			}
+		}
+	}
+	if e.body == "" {
+		return "Original unavailable · deletion only, no typed text"
+	}
+	return e.body
 }
 
 func (d *draft) markStale() {
@@ -349,7 +401,7 @@ func (m *model) keepEdit(d *draft) {
 	if d.Body == "" || sha256.Sum256([]byte(d.Body)) == d.original {
 		return
 	}
-	m.edits = append(m.edits, savedEdit{d.editTarget, strings.Clone(d.Body), d.prefix})
+	m.edits = append(m.edits, savedEdit{editTarget: d.editTarget, body: strings.Clone(d.Body), prefix: d.prefix, unconfirmed: d.unconfirmed})
 	m.notice = "Draft kept · R read-only · m then E on same message to retry"
 }
 
@@ -362,11 +414,11 @@ func (m *model) beginEdit(c review.Control, body string) {
 			continue
 		}
 		m.edits = slices.Delete(m.edits, i, i+1)
-		if strings.HasPrefix(body, saved.body[:saved.prefix]) {
-			d.prefix, d.Body = saved.prefix, saved.body
+		if recovered, ok := saved.recover(body); ok {
+			d.prefix, d.Body = saved.prefix, recovered
 			m.notice = "Recovered draft · check against current message before saving"
 		} else {
-			d.prefix, d.Body = 0, saved.body[saved.prefix:]
+			d.prefix, d.Body = 0, recovered
 			m.notice = "Original changed · recovered typed text only · check before saving"
 		}
 		break
@@ -403,7 +455,6 @@ func (m *model) saveAuthor(name string) {
 			}
 			m.bindProfile()
 			m.find.clearFilters()
-			m.edits, m.prior = nil, nil
 			m.refreshFind(id, false, false)
 			m.project()
 			m.wrapDiscussion()

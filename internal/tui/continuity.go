@@ -23,7 +23,28 @@ type continuity struct {
 	visits     threadVisits
 	saved      []preferences.Draft
 	picker     *draftPicker
-	kept       map[string]*draft // explicit stale reselection, keyed by thread (empty for a new passage)
+	keptDrafts
+}
+
+// Only work explicitly kept with Esc. No live editor, action, guard or
+// selection belongs to this collection.
+type keptDrafts struct {
+	edits []savedEdit
+	prior []keptText
+	kept  map[string]keptDraft // Thread ID, or empty for a new passage.
+}
+
+type keptDraft struct {
+	text   keptText
+	start  int // Label only; a new comment needs a fresh selection.
+	record preferences.Draft
+}
+
+// The checkpoint's digest still binds the entire saved record, including
+// the selection. Do not hold its source text in memory across a handoff.
+func keptRecord(d preferences.Draft) preferences.Draft {
+	d.Start, d.Quote = nil, ""
+	return d
 }
 
 // No target, checkpoint, published message or permission to send.
@@ -72,8 +93,8 @@ func (m *model) switchProfile(sameSession bool) {
 		if len(m.edits) > 0 {
 			text := make([]keptText, 0, m.keptCount())
 			for i, edit := range m.edits {
-				if body := typedText(edit.body, edit.prefix); body != "" {
-					text = append(text, keptText{body: body})
+				if body := edit.typed(); body != "" {
+					text = append(text, keptText{body, edit.unconfirmed})
 				} else if i == selected {
 					m.panel, reading = nil, false
 				} else if i < selected {
@@ -83,8 +104,7 @@ func (m *model) switchProfile(sameSession bool) {
 			m.prior = append(text, m.prior...)
 		}
 		for _, id := range ids {
-			d := m.kept[id]
-			m.prior = append(m.prior, keptText{d.Body, d.unconfirmed})
+			m.prior = append(m.prior, m.kept[id].text)
 		}
 	}
 	m.noticeHint = ""
@@ -93,8 +113,9 @@ func (m *model) switchProfile(sameSession bool) {
 	} else if len(m.prior) > 0 && !reading {
 		m.notice, m.noticeHint = "Review changed", "Draft kept · R read-only"
 	}
-	m.edits = nil
+	prior := m.prior
 	m.bindProfile()
+	m.prior = prior
 	if reading {
 		if len(m.prior) == 0 {
 			m.panel = nil
@@ -215,10 +236,12 @@ func (m *model) discard(store *preferences.Terminal, record preferences.Draft) {
 		return
 	}
 	m.saved = slices.DeleteFunc(m.saved, func(d preferences.Draft) bool { return d.Key == record.Key })
-	for id, d := range m.kept {
-		if reflect.DeepEqual(d.record, record) {
-			delete(m.kept, id)
-		}
+	m.retireKept(record)
+}
+
+func (m *model) retireKept(record preferences.Draft) {
+	if d, ok := m.kept[record.Thread]; ok && d.record == keptRecord(record) {
+		delete(m.kept, record.Thread)
 	}
 }
 
@@ -302,9 +325,7 @@ func (m *model) restoreDraft(d preferences.Draft) {
 	document := m.view.DocumentID
 	a.Body, a.ExpectedDocumentID = d.Body, &document
 	// A different checkpoint can have the same thread (or no thread).
-	if old := m.kept[a.ID]; old != nil && reflect.DeepEqual(old.record, d) {
-		delete(m.kept, a.ID)
-	}
+	m.retireKept(d)
 	m.draft = &draft{Action: a, store: m.store, record: d, restored: true, unconfirmed: d.Unconfirmed}
 	if d.Unconfirmed {
 		m.notice = "Check review before retry"

@@ -1522,9 +1522,25 @@ def workspace():
         # Withdrawing the addressed message cannot make the link select
         # plan's still-visible message with exactly the same IDs instead.
         guard = next(c["guard"] for c in current["controls"] if c["id"] == mid)
+        see("F", "Follow link:")
+        see(message + "\r", "Message #" + mid, "Design check")
+        see("mE Private correction", "Edit: Design check @Sam Private correction")
         doc(design, "delete", mid, "--guard", guard)
+        see("", "Draft stale")
+        see("\x1b", "Draft kept", "R read-only")
+        see("W", tree)
         see("F", "Follow link:")
         see(message + "\r", "Unavailable", tree)
+        see("F", "Follow link:")
+        see(thread + "\r", plan["path"], "Thread #" + tid)
+        see("R", "No kept drafts")
+        see("W", tree, design["path"])
+        see("\r", design["path"], "#" + a, "[deleted]")
+        raw = see("R", "Kept draft 1/1", "read-only", "Private correction")
+        assert b"Design check" not in raw, "recovered withdrawn prefill"
+        see("W", tree)
+        assert not any(b"Private correction" in p.read_bytes()
+                       for p in Path.home().rglob("*") if p.is_file()), "edit persisted"
         after_delete = doc(design, "thread", tid)["thread"]["messages"]
         assert after_delete[0]["deleted"] and not after_delete[0]["body"]
         assert doc(plan, "threads")["threads"] == before

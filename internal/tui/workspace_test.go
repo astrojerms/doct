@@ -228,6 +228,187 @@ func TestWorkspaceProtectedVisits(t *testing.T) {
 	}
 }
 
+func openWorkspaceView(t *testing.T, w *workspaceState, v session.View) *model {
+	t.Helper()
+	m := w.open("#document?document="+v.DocumentID, "")
+	t.Cleanup(m.cancel)
+	m.persist = true
+	deliver(t, m, runes("R"))
+	if m.panel != nil {
+		t.Fatal("offered recovery before the first authorized snapshot")
+	}
+	deliver(t, m, watchedView{view: v})
+	return m
+}
+
+func leaveWorkspaceView(t *testing.T, m *model, msg tea.Msg) {
+	t.Helper()
+	_, quit := m.Update(msg)
+	requireQuit(t, quit)
+	t.Cleanup(m.next.cancel)
+	if m.next.nav == nil || m.next.keptCount() != 0 {
+		t.Fatal("carried private text into the tree")
+	}
+}
+
+func TestWorkspaceKeptEdit(t *testing.T) {
+	for _, mode := range []string{"open", "protected"} {
+		t.Run(mode, func(t *testing.T) {
+			origin := "http://localhost"
+			var actor *session.Actor
+			if mode == "protected" {
+				origin = "https://localhost"
+				actor = &session.Actor{Name: "sam", Role: "editor"}
+			}
+			w := testWorkspace(t, origin)
+			peer := discussion(t, "Superseded")
+			v := peer.view
+			v.Instance, v.Actor = "live", actor
+			m := openWorkspaceView(t, w, v)
+			deliver(t, m, runes("mE Private correction"))
+			id := m.current().Messages[0].ID
+			peerChange(t, peer, "edit", id, "Peer version")
+			deliver(t, peer, connectionMsg{true})
+			v.Threads = peer.view.Threads
+			deliver(t, m, snapshotMsg{view: v})
+			esc := tea.KeyMsg{Type: tea.KeyEsc}
+			deliver(t, m, esc)
+			if !strings.Contains(m.View(), "Draft kept") {
+				t.Fatal(m.View())
+			}
+			leaveWorkspaceView(t, m, runes("W"))
+			other := v
+			other.DocumentID = "neighbor"
+			m = openWorkspaceView(t, w, other)
+			deliver(t, m, runes("RmE"))
+			if m.draft == nil || m.draft.Body != "Peer version" {
+				t.Fatalf("correction followed reused message IDs:\n%s", m.View())
+			}
+			leaveWorkspaceView(t, m, tea.KeyMsg{Type: tea.KeyCtrlW})
+			m = openWorkspaceView(t, w, v)
+			deliver(t, m, runes("R"))
+			if screen := m.View(); !strings.Contains(screen, "read-only") || !strings.Contains(screen, "Private correction") || strings.Contains(screen, "Superseded") {
+				t.Fatalf("wanted only the reviewer's correction:\n%s", screen)
+			}
+			if _, send := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); send != nil || m.draft != nil {
+				t.Fatal("read-only recovery submitted or restored the edit")
+			}
+			leaveWorkspaceView(t, m, runes("W"))
+			m = openWorkspaceView(t, w, v)
+			deliver(t, m, runes("mE"))
+			c, _ := v.Control(id)
+			if m.draft == nil || m.draft.Body != " Private correction" || m.draft.Guard != c.Guard {
+				t.Fatalf("explicit retry did not use fresh controls and typed text:\n%s", m.View())
+			}
+			deliver(t, m, esc)
+			leaveWorkspaceView(t, m, runes("W"))
+			m = openWorkspaceView(t, w, v)
+			deliver(t, m, runes("R"))
+			if !strings.Contains(m.View(), "No kept drafts") {
+				t.Fatalf("cancelled edit returned:\n%s", m.View())
+			}
+		})
+	}
+}
+
+func TestWorkspaceKeptReplyCheckpoint(t *testing.T) {
+	for _, action := range []string{"discard", "cancel", "post"} {
+		t.Run(action, func(t *testing.T) {
+			m := workspaceReply(t, "http://localhost", nil)
+			w, v := m.work, m.view
+			resolved := v
+			resolved.Threads = nil
+			deliver(t, m, snapshotMsg{view: resolved})
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+			leaveWorkspaceView(t, m, runes("W"))
+			m = openWorkspaceView(t, w, v)
+			deliver(t, m, runes("R"))
+			if !strings.Contains(m.View(), "Unsent") {
+				t.Fatal(m.View())
+			}
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+			m.Update(runes("B"))
+			deliver(t, m, snapshotMsg{view: v})
+			if action == "discard" {
+				deliver(t, m, runes("d"))
+			} else {
+				m.Update(runes("r"))
+				deliver(t, m, snapshotMsg{view: v})
+				if m.draft == nil || m.draft.Body != "Unsent" {
+					t.Fatal(m.View())
+				}
+				if action == "cancel" {
+					deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				} else {
+					m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+					m.Update(appliedMsg{})
+					deliver(t, m, snapshotMsg{view: v})
+				}
+			}
+			leaveWorkspaceView(t, m, runes("W"))
+			m = openWorkspaceView(t, w, v)
+			deliver(t, m, runes("R"))
+			if !strings.Contains(m.View(), "No kept drafts") || len(m.saved) != 0 {
+				t.Fatalf("retired reply returned:\n%s", m.View())
+			}
+		})
+	}
+}
+
+func TestWorkspaceKeptWorkAfterDocumentLoss(t *testing.T) {
+	w := testWorkspace(t, "https://localhost")
+	v := discussion(t, "Visible").view
+	v.Actor, v.Instance = &session.Actor{Name: "sam", Role: "editor"}, "login"
+	m := openWorkspaceView(t, w, v)
+	esc := tea.KeyMsg{Type: tea.KeyEsc}
+	for _, keys := range []string{"mE correction", "+Proposal", "vcQuestion"} {
+		deliver(t, m, runes(keys))
+		v.Revision += "x"
+		deliver(t, m, snapshotMsg{view: v})
+		deliver(t, m, esc)
+	}
+	leaveWorkspaceView(t, m, watchedView{err: catalog.ErrUnavailable})
+	for _, change := range []string{"instance", "reviewer", "role"} {
+		other := v
+		actor := *v.Actor
+		other.Actor = &actor
+		switch change {
+		case "instance":
+			other.Instance = "replacement"
+		case "reviewer":
+			actor.Name = "jo"
+		case "role":
+			actor.Role = "reader"
+		}
+		m = openWorkspaceView(t, w, other)
+		deliver(t, m, runes("R"))
+		if !strings.Contains(m.View(), "No kept drafts") {
+			t.Fatalf("recovered private drafts under a different %s:\n%s", change, m.View())
+		}
+		leaveWorkspaceView(t, m, runes("W"))
+	}
+	m = openWorkspaceView(t, w, v)
+	for _, step := range []struct{ keys, text string }{{"R", "Question"}, {"p", "Proposal"}, {"p", "Visible correction"}} {
+		deliver(t, m, runes(step.keys))
+		if !strings.Contains(m.View(), step.text) {
+			t.Fatalf("missing %q after reauthorization:\n%s", step.text, m.View())
+		}
+	}
+	v.Threads = nil
+	deliver(t, m, snapshotMsg{view: v})
+	if screen := m.View(); strings.Contains(screen, "Visible") || !strings.Contains(screen, "correction") {
+		t.Fatalf("read-only viewer retained hidden prefill or lost typed text:\n%s", screen)
+	}
+	leaveWorkspaceView(t, m, runes("W"))
+	_, quit := m.next.Update(queryResult{err: session.ErrAccess})
+	requireQuit(t, quit)
+	m = openWorkspaceView(t, w, v)
+	deliver(t, m, runes("R"))
+	if !strings.Contains(m.View(), "No kept drafts") {
+		t.Fatalf("revocation retained protected drafts:\n%s", m.View())
+	}
+}
+
 func TestWorkspaceProtectedRevocationClearsNavigationAndDraft(t *testing.T) {
 	w := &workspaceState{target: "https://localhost"}
 	m := newModel(t.Context(), w.target, "local")

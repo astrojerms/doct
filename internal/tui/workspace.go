@@ -17,7 +17,7 @@ import (
 )
 
 // RunWorkspace gives each destination a new input reader, program, callback
-// queue and immutable binding. Only the scoped client and personal references
+// queue and immutable binding. Only the scoped client and personal state
 // outlive a switch. An old save can finish, but cannot update the new program.
 func RunWorkspace(target, author, link string, out io.Writer) error {
 	client, err := workspace.Open(target)
@@ -41,6 +41,22 @@ type workspaceState struct {
 	store          *preferences.Terminal
 	personal       preferences.Navigation
 	visits         map[string]threadVisits // Protected only, keyed by authorized review ID.
+	drafts         map[draftScope]keptDrafts
+}
+
+// The client pins the login and the workspace fixes the display author.
+// Also match the full document-specific actor, including any agent role.
+type draftScope struct {
+	document, instance, author string
+	actor                      session.Actor
+}
+
+func (m *model) draftScope() draftScope {
+	s := draftScope{document: m.view.DocumentID, instance: m.view.Instance, author: m.author}
+	if m.view.Actor != nil {
+		s.actor = *m.view.Actor
+	}
+	return s
 }
 
 func (w *workspaceState) close() {
@@ -55,6 +71,7 @@ func (w *workspaceState) clearPersonal() {
 		clear(visits)
 	}
 	w.visits, w.personal, w.actor = nil, preferences.Navigation{}, ""
+	w.drafts = nil
 }
 
 // The client pins the login across programs. Only attach markers after
@@ -145,6 +162,16 @@ func (w *workspaceState) open(fragment, notice string) *model {
 }
 
 func (m *model) handoff(fragment, notice string) tea.Cmd {
+	if m.keptCount() != 0 {
+		if m.work.drafts == nil {
+			m.work.drafts = make(map[draftScope]keptDrafts)
+		}
+		for i := range m.edits {
+			m.edits[i].omitPrefill()
+		}
+		m.work.drafts[m.draftScope()] = m.keptDrafts
+		m.keptDrafts = keptDrafts{}
+	}
 	m.next = m.work.open(fragment, notice)
 	return m.quit()
 }
@@ -216,6 +243,11 @@ func (m *model) arrive(v session.View) tea.Cmd {
 	}
 	ref, _ := (catalog.Target{Kind: "document", DocumentID: v.DocumentID}).Fragment()
 	m.work.remember(ref, false, false)
+	// Move, don't copy: consuming or discarding a draft must retire it
+	// even if another switch immediately follows.
+	scope := m.draftScope()
+	m.keptDrafts = m.work.drafts[scope]
+	delete(m.work.drafts, scope)
 	return nil
 }
 

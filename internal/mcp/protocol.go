@@ -158,6 +158,11 @@ func checkVersion(meta fields) *rpcError {
 }
 
 func (s *server) dispatch(ctx context.Context, method string, params fields, modern bool) (object, *rpcError) {
+	if s.access.Agent && (method == "initialize" || method == "server/discover" || method == "tools/list") {
+		if _, err := s.refresh(ctx); err != nil {
+			return nil, invalidParams("agent session unavailable; cannot discover tools")
+		}
+	}
 	switch method {
 	case "initialize":
 		if modern || s.legacy != fresh {

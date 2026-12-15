@@ -46,14 +46,8 @@ func (c *mcpClient) request(t *testing.T, method string, args params) rpcReply {
 	return r
 }
 
-func (d draft) mcp(t *testing.T, identity, role string) *mcpClient {
+func (c *mcpClient) initialize(t *testing.T) {
 	t.Helper()
-	args := []string{"mcp", path, "--as", identity}
-	if role != "" {
-		args = append(args, "--role", role)
-	}
-	in, next := d.stream(t, args...)
-	c := &mcpClient{in: in, next: next}
 	const version = "2025-06-18"
 	init := c.request(t, "initialize", params{
 		"protocolVersion": version, "capabilities": params{},
@@ -65,20 +59,31 @@ func (d draft) mcp(t *testing.T, identity, role string) *mcpClient {
 	if server := init.Result.ServerInfo; server.Name != "doct" || server.Version != binaryVersion {
 		t.Fatalf("MCP serverInfo: got %+v, want doct %q", server, binaryVersion)
 	}
-	if err := in.Encode(params{"jsonrpc": "2.0", "method": "notifications/initialized"}); err != nil {
+	if err := c.in.Encode(params{"jsonrpc": "2.0", "method": "notifications/initialized"}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (d draft) mcp(t *testing.T, identity, role string) *mcpClient {
+	t.Helper()
+	args := []string{"mcp", path, "--as", identity}
+	if role != "" {
+		args = append(args, "--role", role)
+	}
+	in, next := d.stream(t, args...)
+	c := &mcpClient{in: in, next: next}
+	c.initialize(t)
 	list := c.request(t, "tools/list", params{})
 	var names []string
 	for _, tool := range list.Result.Tools {
 		names = append(names, tool.Name)
 	}
-	want := "changes inbox link outline read search section thread threads"
+	want := "changes inbox link notifications outline read search section summary thread threads"
 	if role == "commenter" || role == "editor" {
-		want += " comment reply suggest"
+		want += " approve comment complete reply suggest"
 	}
 	if role == "editor" {
-		want += " accept assign delete delete_thread edit reject reopen resolve trash unassign undo unhighlight"
+		want += " accept assign delete delete_thread edit reject reopen request resolve trash unassign undo unhighlight"
 	}
 	slices.Sort(names)
 	expected := strings.Fields(want)
@@ -179,4 +184,131 @@ func TestAgentMCP(t *testing.T) {
 	}
 	contains(t, d.ok(t, "thread", path, id), "Check this, @lead?", "bot", p.Suggestion.ID, "accepted")
 	other.check(t, false)
+}
+
+func TestMCPReviewEvidence(t *testing.T) {
+	d := newDraft(t, "Use one queue.")
+	editor := d.mcp(t, "lead", "editor")
+	bot := d.mcp(t, "bot", "commenter")
+	initial := d.json(t, "comment", path, "--quote", "one", "--body", "Review this", "--json")
+	id, rev := initial.Thread.ID, initial.Revision
+	assigned := decode[response](t, editor.call(t, "assign", params{"id": id, "assignee": "bot"})).Thread
+	asked := decode[response](t, editor.call(t, "request", params{
+		"id": id, "assignee": "bot", "body": "Who owns it?", "guard": assigned.Controls[0].Guard, "revision": rev,
+	})).Thread
+	if len(asked.Messages) != 2 {
+		t.Fatalf("missing request: %+v", asked)
+	}
+	q := asked.Messages[1]
+	if q.ID == "" || q.Author != "lead" || q.Agent || q.Body != "Who owns it?" || q.Request == nil ||
+		q.Request.To != "bot" || q.Request.Quote != "one" || q.Request.Start != 4 || q.Request.Revision != rev {
+		t.Fatalf("wrong request: %+v", q)
+	}
+	notes := decode[activityResult](t, bot.call(t, "notifications", params{})).Notifications
+	if len(notes) != 1 || notes[0].ThreadID != id || !slices.ContainsFunc(notes[0].Items, func(n notification) bool {
+		return n.Reason == "request" && n.RequestID == q.ID && n.MessageID == q.ID
+	}) {
+		t.Fatalf("missing question in bot feed: %+v", notes)
+	}
+	bot.call(t, "reply", params{"id": id, "body": "approved"})
+	editor.call(t, "resolve", params{"id": id})
+	summary := decode[activityResult](t, bot.call(t, "summary", params{})).Summary
+	if len(summary) != 1 || summary[0].ThreadID != id || len(summary[0].Outstanding) != 1 ||
+		summary[0].Outstanding[0].RequestID != q.ID || len(summary[0].Approvals) != 0 {
+		t.Fatalf("prose or resolution changed request state: %+v", summary)
+	}
+	answer := params{"id": q.ID, "body": "The consumer owns the queue.", "revision": rev}
+	bot.denied(t, "approve", answer)
+	editor.call(t, "reopen", params{"id": id})
+	before := d.contents(t, path+".doct.json")
+	editor.denied(t, "approve", answer) // not the recipient
+	bot.denied(t, "approve", params{"id": q.ID, "body": "yes"})
+	bot.denied(t, "approve", params{"id": q.ID, "body": "yes", "revision": rev, "guard": asked.Controls[0].Guard})
+	bot.denied(t, "complete", params{"id": q.ID, "body": "yes", "revision": rev, "author": "lead"})
+	bot.denied(t, "notifications", params{"author": "lead"})
+	bot.denied(t, "summary", params{"path": path})
+	if d.contents(t, path+".doct.json") != before {
+		t.Fatal("invalid review calls changed the sidecar")
+	}
+	approved := decode[response](t, bot.call(t, "approve", answer)).Thread
+	if len(approved.Messages) != 4 || approved.Status != "open" {
+		t.Fatalf("unexpected approval: %+v", approved)
+	}
+	a := approved.Messages[3]
+	if a.ID == "" || a.Response == nil || a.Response.RequestID != q.ID || a.Response.Outcome != "approve" ||
+		a.Body != answer["body"] || a.Author != "bot" || a.Agent {
+		t.Fatalf("incorrect evidence: %+v", a)
+	}
+
+	// A new client with the same identity can inspect and deliberately repeat the answer.
+	before = d.contents(t, path+".doct.json")
+	bot = d.mcp(t, "bot", "commenter")
+	cursor := decode[delta](t, bot.call(t, "changes", params{})).Cursor
+	replayed := decode[response](t, bot.call(t, "approve", answer)).Thread
+	if len(replayed.Messages) != 4 || replayed.Messages[3].ID != a.ID {
+		t.Fatalf("different outcome after reconnect: %+v", replayed)
+	}
+	bot.denied(t, "complete", answer)
+	bot.denied(t, "approve", params{"id": q.ID, "body": "changed", "revision": rev})
+	update := decode[delta](t, bot.call(t, "changes", params{"since": cursor}))
+	if len(update.Threads) != 0 || d.contents(t, path+".doct.json") != before {
+		t.Fatal("retry or competing outcome changed the review")
+	}
+	notes = decode[activityResult](t, editor.call(t, "notifications", params{})).Notifications
+	if len(notes) != 1 || !slices.ContainsFunc(notes[0].Items, func(n notification) bool {
+		return n.Reason == "response" && n.RequestID == q.ID && n.MessageID == a.ID && n.Outcome == "approve"
+	}) {
+		t.Fatalf("missing evidence notification: %+v", notes)
+	}
+	current := d.summary(t, path, id)
+	if len(current.Approvals) != 1 || current.Approvals[0].ResponseID != a.ID ||
+		len(current.Outstanding) != 0 || len(current.Completions) != 0 {
+		t.Fatalf("CLI disagrees with MCP approval: %+v", current)
+	}
+	d.check(t, true)
+}
+
+func TestMCPExactProposalAfterMove(t *testing.T) {
+	d := newDraft(t, "café\r\ncafé")
+	initial := d.json(t, "highlight", path, "--quote", "café", "--start", "7", "--json")
+	id, rev := initial.Thread.ID, initial.Revision
+	editor := d.mcp(t, "lead", "editor")
+	bot := d.mcp(t, "bot", "commenter")
+	asked := decode[response](t, editor.call(t, "request", params{"id": id, "assignee": "bot", "body": "Duplicate?"})).Thread
+	requestID := asked.Messages[0].ID
+	old := decode[proposal](t, bot.call(t, "suggest", params{"id": id, "replacement": ""})).Suggestion
+	if old.Anchor.Start != 7 || old.Anchor.Quote != "café" || old.Anchor.Revision != rev {
+		t.Fatalf("wrong saved target: %+v", old)
+	}
+	d.ok(t, "reattach", path, id, "--quote", "café", "--start", "0")
+	before := d.contents(t, path+".doct.json")
+	bot.denied(t, "complete", params{"id": requestID, "body": "confirmed", "revision": rev})
+	editor.denied(t, "accept", params{"id": old.ID})
+	if d.contents(t, path+".doct.json") != before {
+		t.Fatal("moved proposal or request was changed")
+	}
+	d.check(t, true)
+	summary := decode[activityResult](t, bot.call(t, "summary", params{})).Summary
+	if len(summary) != 1 || len(summary[0].Stale) != 1 || summary[0].Stale[0].RequestID != requestID ||
+		len(summary[0].Pending) != 1 || summary[0].Pending[0].SuggestionID != old.ID || !summary[0].Pending[0].Stale {
+		t.Fatalf("moved review not stale: %+v", summary)
+	}
+	editor.call(t, "reject", params{"id": old.ID})
+	asked = decode[response](t, editor.call(t, "request", params{"id": id, "assignee": "bot", "body": "Check first copy"})).Thread
+	fresh := decode[proposal](t, bot.call(t, "suggest", params{"id": id, "replacement": ""})).Suggestion
+	inspected := decode[response](t, editor.call(t, "thread", params{"id": id})).Thread
+	answered := decode[response](t, bot.call(t, "complete", params{
+		"id": asked.Messages[1].ID, "revision": rev, "body": "The second copy remains.",
+	})).Thread
+	if len(answered.Messages) != 3 || answered.Messages[2].Response == nil || answered.Messages[2].Response.Outcome != "complete" {
+		t.Fatalf("completion not recorded: %+v", answered)
+	}
+	editor.denied(t, "accept", params{"id": fresh.ID, "revision": rev, "guard": inspected.Controls[0].Guard})
+	d.check(t, true)
+	accepted := decode[proposal](t, editor.call(t, "accept", params{
+		"id": fresh.ID, "revision": rev, "guard": answered.Controls[0].Guard,
+	})).Suggestion
+	if accepted.ID != fresh.ID || accepted.Status != "accepted" || accepted.Anchor.Start != 0 || d.contents(t, path) != "\r\ncafé" {
+		t.Fatalf("deletion did not apply to the reviewed occurrence: %+v", accepted)
+	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/agentops"
 	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
 
@@ -36,7 +37,7 @@ type schema struct {
 
 var properties = map[string]object{
 	"id":          {"type": "string", "minLength": 1, "description": "Exact section, thread, message or suggestion ID returned by doct."},
-	"guard":       {"type": "string", "minLength": 1, "description": "Current guard for this exact ID from thread.controls or trash. Inspect again after a conflict; do not retry."},
+	"guard":       {"type": "string", "minLength": 1, "description": "For review requests, answers, assignments and proposals use the whole thread guard (thread.controls[0]); for moderation use the exact target's guard from controls or trash. Inspect again after a conflict; do not retry."},
 	"undo":        {"type": "string", "minLength": 1, "description": "Action ID in the target control's undo field."},
 	"quote":       {"type": "string", "minLength": 1, "description": "Exact Markdown source, including any markup."},
 	"start":       {"type": "integer", "minimum": 0, "description": "Zero-based UTF-8 byte start; required for repeated quotes."},
@@ -58,7 +59,7 @@ func define(level permission, name, description string, required []string, optio
 	for _, key := range optional {
 		input.Properties[key] = properties[key]
 	}
-	if level != reader {
+	if level != reader && name != "trash" {
 		input.Properties["revision"] = properties["revision"]
 	}
 	return tool{Name: name, Description: description, Input: input, level: level}
@@ -72,17 +73,22 @@ var catalog = []tool{
 	define(reader, "threads", "List all discussions and their current locations.", nil),
 	define(reader, "thread", "Inspect a thread by ID, including replies, suggested edits and per-target controls.", []string{"id"}),
 	define(reader, "inbox", "List open threads assigned to or mentioning this reviewer.", nil),
+	define(reader, "notifications", "List current assignments, mentions, review requests, responses and replies for this reviewer.", nil),
+	define(reader, "summary", "List outstanding requests, completions, approvals, stale reviews and pending proposals.", nil),
 	define(reader, "changes", "Read section and discussion changes since a cursor, or get an initial snapshot.", nil, "since"),
 	define(reader, "link", "Get a portable reference to a visible message by message ID.", []string{"id"}),
 	define(commenter, "comment", "Start a discussion on an exact source passage.", []string{"quote", "body"}, "start"),
 	define(commenter, "reply", "Append a message to an open thread by ID.", []string{"id", "body"}),
-	define(commenter, "suggest", "Propose replacing the attached passage of a thread by ID, without editing Markdown.", []string{"id", "replacement"}),
-	define(editor, "assign", "Assign a thread by ID to a reviewer.", []string{"id", "assignee"}),
-	define(editor, "unassign", "Remove the assignment from a thread by ID.", []string{"id"}),
+	define(commenter, "complete", "Record evidence of completion for a request addressed to you. Use its request message ID and reviewed revision.", []string{"id", "body", "revision"}, "guard"),
+	define(commenter, "approve", "Endorse the reviewed revision with evidence by request message ID. Does not apply a proposal or resolve the thread.", []string{"id", "body", "revision"}, "guard"),
+	define(commenter, "suggest", "Propose replacing the attached passage of a thread by ID, without editing Markdown.", []string{"id", "replacement"}, "guard"),
+	define(editor, "request", "Ask the named reviewer a question on the current passage by thread ID. Does not change the assignment.", []string{"id", "assignee", "body"}, "guard"),
+	define(editor, "assign", "Assign a thread by ID to a reviewer.", []string{"id", "assignee"}, "guard"),
+	define(editor, "unassign", "Remove the assignment from a thread by ID.", []string{"id"}, "guard"),
 	define(editor, "resolve", "Resolve a thread by ID.", []string{"id"}),
 	define(editor, "reopen", "Reopen a thread by ID.", []string{"id"}),
-	define(editor, "accept", "Apply a pending suggestion by suggestion ID. This edits the Markdown file.", []string{"id"}),
-	define(editor, "reject", "Reject a pending suggestion by suggestion ID without editing Markdown.", []string{"id"}),
+	define(editor, "accept", "Apply a pending suggestion by suggestion ID. This edits the Markdown file.", []string{"id"}, "guard"),
+	define(editor, "reject", "Reject a pending suggestion by suggestion ID without editing Markdown.", []string{"id"}, "guard"),
 	define(editor, "edit", "Correct a comment or reply by message ID. The original author stays; prior text is retained privately.", []string{"id", "guard", "body"}),
 	define(editor, "delete", "Withdraw one comment or reply by message ID, retaining its body privately for undo. Other messages stay visible.", []string{"id", "guard"}),
 	define(editor, "unhighlight", "Remove a thread's highlight by thread ID without hiding the discussion or changing its placement.", []string{"id", "guard"}),
@@ -111,6 +117,19 @@ func toolsFor(role string) ([]tool, error) {
 		}
 	}
 	return tools, nil
+}
+
+// A remote launch never inherits the local commenter or editor permissions.
+func agentTools(launch review.Access, role string) []tool {
+	grant := launch
+	grant.Role = role
+	var tools []tool
+	for _, t := range catalog {
+		if t.level == reader || session.Allowed(launch, t.Name) && session.Allowed(grant, t.Name) {
+			tools = append(tools, t)
+		}
+	}
+	return tools
 }
 
 func (t tool) request(args json.RawMessage, access review.Access) (agentops.Request, error) {
@@ -143,15 +162,18 @@ func (t tool) request(args json.RawMessage, access review.Access) (agentops.Requ
 	if q.Start != nil && *q.Start < 0 {
 		return q, errors.New("start must be nonnegative")
 	}
-	if t.Name == "assign" && !review.ValidHandle(q.Assignee) {
+	if (t.Name == "assign" || t.Name == "request") && !review.ValidHandle(q.Assignee) {
 		return q, errors.New("invalid assignee handle")
 	}
 	if q.Body != "" && strings.TrimSpace(q.Body) == "" {
 		return q, errors.New("body must not be blank")
 	}
-	q.Op, q.Access = t.Name, access
+	q.Op = t.Name
+	if !access.Agent {
+		q.Access = access
+	}
 	switch t.Name {
-	case "comment", "reply", "suggest", "inbox":
+	case "inbox", "notifications":
 		q.Author = access.Name
 	case "delete_thread":
 		q.Op = "delete-thread"
@@ -164,20 +186,35 @@ func (s *server) call(ctx context.Context, params fields) (object, *rpcError) {
 	if !params.only("name", "arguments") || name == "" || (args != nil && args[0] != '{') {
 		return nil, invalidParams("expected a tool name and optional arguments object")
 	}
+	var view *session.View
+	if s.access.Agent {
+		var err error
+		view, err = s.refresh(ctx)
+		if err != nil {
+			return nil, invalidParams("agent session unavailable; cannot invoke tools")
+		}
+	}
 	for _, t := range s.tools {
 		if name != t.Name {
 			continue
 		}
 		q, err := t.request(args, s.access)
-		if err == nil {
-			err = s.beforeCall(ctx)
+		q.Session = view
+		if err == nil && !s.access.Agent {
+			if err = s.throttle(ctx); err == nil {
+				err = s.checkFile()
+			}
 		}
 		var result any
 		if err == nil {
 			result, err = agentops.Execute(ctx, s.path, q)
 		}
 		if err != nil {
-			result = object{"error": err.Error()}
+			message := err.Error()
+			if s.access.Agent && strings.Contains(message, s.token) {
+				message = "invalid tool input or session response"
+			}
+			result = object{"error": message}
 		}
 		data, marshalErr := json.Marshal(result)
 		if marshalErr != nil {

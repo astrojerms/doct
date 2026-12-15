@@ -423,16 +423,20 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
         invalidate('The source or discussion changed. Copy any draft, cancel and review the latest version before trying again.');
       }
     },
-    clear({keepDraft = false} = {}) {
+    clear() {
       lists.clear();
-      if (!keepDraft || !dialog.open || (!reviewer.value && !contribution.value)) return close();
+      close();
+    },
+    detach(reason) {
+      lists.clear();
+      if (!dialog.open || (!reviewer.value && !contribution.value)) return close();
       // Detach even an in-flight action. A late response must not close this
       // draft or revive it if the same review and thread IDs reappear.
       intent = null;
       cancel.disabled = contribution.disabled = false;
       if (document.activeElement === deletion) contribution.focus();
       reviewer.readOnly = contribution.readOnly = deletion.disabled = true;
-      invalidate('The review session changed. Copy your draft before cancelling and reviewing the new session.');
+      invalidate(`${reason} Copy your draft before cancelling and reviewing the latest version.`);
     }
   };
 }

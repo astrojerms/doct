@@ -780,7 +780,9 @@ function render({markdown, html, ...snapshot}, reviewer) {
   }
   const dismissed = switched && $('dialog[open]');
   if (switched) {
-    collaboration.clear({keepDraft: !shared});
+    // readUpdates rejects a changed login before render. Losing the review
+    // invalidates the target, not the signed-in reviewer's unsent text.
+    collaboration.detach(replaced ? 'The review changed.' : 'The review session changed.');
     reader.clear();
     room.clear();
     follow = null;

@@ -18,7 +18,7 @@ const (
 	dim            = "\x1b[3m"
 	cursorStyle    = "\x1b[7;1m"
 	selectionStyle = "\x1b[7m"
-	activeStyle    = "\x1b[1;4m"
+	activeStyle    = "\x1b[7;4m" // Reverse the underline; bold underline already denotes H1.
 	highlightStyle = "\x1b[4m"
 	inlineCode     = "\x1b[1;3m"
 	blockCode      = "\x1b[1;23m"

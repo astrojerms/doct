@@ -152,6 +152,82 @@ func TestDiscussionAttributionAndWithdrawal(t *testing.T) {
 	}
 }
 
+func TestRepeatedHeadingMarkWithoutColor(t *testing.T) {
+	// Read the effective attributes on the heading letters, not the order
+	// of the SGR parameters or the palette's foreground/background colors.
+	type attrs struct{ bold, underline, reverse bool }
+	tokens := regexp.MustCompile("\x1b\\[([0-9;]*)m|[A-Za-z]")
+	heading := func(t *testing.T, m *model) []attrs {
+		t.Helper()
+		_, row, _ := strings.Cut(m.View(), "›")
+		row, _, _ = strings.Cut(row, " │ ")
+		var style attrs
+		var letters strings.Builder
+		var styles []attrs
+		for _, token := range tokens.FindAllStringSubmatch(row, -1) {
+			if token[0][0] != '\x1b' {
+				letters.WriteString(token[0])
+				styles = append(styles, style)
+				continue
+			}
+			if strings.HasPrefix(token[1], "38;") || strings.HasPrefix(token[1], "48;") {
+				continue // Palette colors, not attributes.
+			}
+			for code := range strings.SplitSeq(token[1], ";") {
+				switch code {
+				case "0":
+					style = attrs{}
+				case "1":
+					style.bold = true
+				case "4":
+					style.underline = true
+				case "7":
+					style.reverse = true
+				}
+			}
+		}
+		if letters.String() != "BuildvsBuild" {
+			t.Fatalf("missing marked heading: %q", row)
+		}
+		return styles
+	}
+
+	for _, theme := range []string{"system", "light", "dark"} {
+		t.Run(theme, func(t *testing.T) {
+			m := localModel(t, "# Build vs Build")
+			m.reader.Theme = theme
+			deliver(t, m, tea.WindowSizeMsg{Width: 120, Height: 20})
+			deliver(t, m, runes("gllllllvlH")) // Inactive mark on "vs".
+			enterField(t, m, "$vhhhhcWhich build?")
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
+			deliver(t, m, runes("]]"))
+			if !m.threads || m.current().Anchor.Start != len("# Build vs ") {
+				t.Fatal(m.View())
+			}
+			followed := heading(t, m)
+			active := followed[7]
+			for _, style := range followed[8:] {
+				if style != active {
+					t.Fatalf("cursor not hidden on second Build: %+v", followed)
+				}
+			}
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
+			cursor := heading(t, m)
+			deliver(t, m, runes("vl"))
+			selected := heading(t, m)
+			if cursor[8] != active || selected[9] != active {
+				t.Fatal("lost active mark beyond cursor or selection")
+			}
+			states := []attrs{followed[0], followed[5], active, cursor[7], selected[7], selected[8]}
+			for i, style := range states {
+				if style == (attrs{}) || slices.Contains(states[:i], style) {
+					t.Fatalf("indistinguishable heading, inactive mark, active mark, cursor, selection or selected cursor: %+v", states)
+				}
+			}
+		})
+	}
+}
+
 func TestThemeKeepsSelectionAndRestoresBackground(t *testing.T) {
 	m := localModel(t, "**Exact** passage with `code` and 界.")
 	deliver(t, m, tea.WindowSizeMsg{Width: 110, Height: 18})

@@ -1,0 +1,215 @@
+package session
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/review"
+)
+
+func presentedServer(t *testing.T, serve http.HandlerFunc) string {
+	t.Helper()
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	s := httptest.NewServer(serve)
+	t.Cleanup(s.Close)
+	return s.URL
+}
+
+func reviewRequest() review.Submission {
+	return review.Submission{
+		ReviewID: rand.Text(), Instance: rand.Text(), DocumentID: rand.Text(), SubmissionID: rand.Text(),
+		Revision: (document.Snapshot{Markdown: []byte("é\r\né")}).Revision(), Author: "Jo", Note: "Questions",
+		Comments: []review.DraftComment{{Start: 0, Quote: "é", Body: "First?"}, {Start: 4, Quote: "é", Body: "Second?"}},
+	}
+}
+
+func reviewReceipt(req review.Submission) review.Receipt {
+	ids := make([]string, len(req.Comments))
+	for i := range ids {
+		ids[i] = rand.Text()
+	}
+	return review.Receipt{ReviewID: req.ReviewID, DocumentID: req.DocumentID, Instance: req.Instance,
+		Revision: req.Revision, SubmissionID: req.SubmissionID, Cursor: 3, Finish: req.Finish, ThreadIDs: ids}
+}
+
+func TestPresentationReadAndOrdinaryReply(t *testing.T) {
+	req := reviewRequest()
+	v := View{Instance: req.Instance, DocumentID: req.DocumentID, Path: "notes.md", Markdown: "é\r\né",
+		Revision: req.Revision, Threads: []Thread{}, Presentation: &Presentation{ReviewID: req.ReviewID, Title: "Plan", Author: "Ada"}}
+	url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/document":
+			if r.Header.Get("Doct-View") != "source" {
+				t.Error("requested a rendered presentation")
+			}
+			json.NewEncoder(w).Encode(v)
+		case "/api/threads":
+			var a Action
+			if err := json.NewDecoder(r.Body).Decode(&a); err != nil || a.Op != "reply" || a.ID != "existing" || a.Instance != v.Instance ||
+				a.ExpectedDocumentID == nil || *a.ExpectedDocumentID != v.DocumentID || a.Revision != v.Revision {
+				t.Errorf("missing ordinary reply preconditions: %+v, %v", a, err)
+			}
+			json.NewEncoder(w).Encode(Result{Revision: v.Revision, DocumentID: v.DocumentID, Thread: &Thread{Thread: review.Thread{ID: "existing"}}})
+		default:
+			t.Error("ordinary action treated as a submission")
+		}
+	})
+	if got, err := Read(t.Context(), url); err != nil || !reflect.DeepEqual(got, v) {
+		t.Fatalf("presentation read: %+v, %v", got, err)
+	}
+	if _, err := Apply(t.Context(), url, Action{Op: "reply", ID: "existing", Author: "Jo", Body: "reply"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPresentationReadRejectsAmbiguousBinding(t *testing.T) {
+	req := reviewRequest()
+	view := fmt.Sprintf(`{"path":"x.md","revision":%q,"markdown":"é\r\né","threads":[],"document_id":%q,"instance":%q,"presentation":{"review_id":%q,"title":"Title","author":"Author","cursor":0,"finished":false}}`, req.Revision, req.DocumentID, req.Instance, req.ReviewID)
+	for _, change := range [][2]string{
+		{`"instance":`, `"instance":"different","instance":`}, {req.Instance, ""}, {req.DocumentID, " "}, {req.ReviewID, "other"},
+		{`"cursor":0,`, ""}, {`"cursor":0`, `"cursor":-1`}, {`,"finished":false`, ""}, {`false`, `true`},
+		{`"Author"`, `" "`}, {`"Title"`, `"\ud800"`}, {`"Title"`, `"` + strings.Repeat("é", 2049) + `"`},
+		{`"x.md"`, `"/private/x.md"`}, {`é`, `e`}, {`"presentation":`, `"presentation":null,"presentation":`},
+	} {
+		t.Run(change[0], func(t *testing.T) {
+			body := strings.Replace(view, change[0], change[1], 1)
+			url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) })
+			if got, err := Read(t.Context(), url); err == nil || got.Presentation != nil || got.Markdown != "" {
+				t.Fatalf("returned invalid presentation: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestPresentationLostReceiptRetriesOnlyOnRequest(t *testing.T) {
+	for _, kind := range []string{"comments", "note", "finish"} {
+		t.Run(kind, func(t *testing.T) {
+			req := reviewRequest()
+			if kind != "comments" {
+				req.Comments = nil
+			}
+			if kind == "finish" {
+				req.Finish, req.Note = true, ""
+			}
+			want := reviewReceipt(req)
+			var attempts atomic.Int32
+			url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+				var got review.Submission
+				if r.Method != http.MethodPost || r.URL.Path != "/api/review" || r.Header.Get("Content-Type") != "application/json" ||
+					json.NewDecoder(r.Body).Decode(&got) != nil || !reflect.DeepEqual(got, req) {
+					t.Errorf("wrong submission: %s %s, %+v", r.Method, r.URL, got)
+				}
+				if attempts.Add(1) == 1 {
+					panic(http.ErrAbortHandler)
+				}
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				json.NewEncoder(w).Encode(want)
+			})
+			if got, err := SubmitReview(t.Context(), url, req); !errors.Is(err, ErrSubmissionUncertain) || got.Cursor != 0 || attempts.Load() != 1 {
+				t.Fatalf("lost receipt acknowledged or replayed: %+v, %v (%d attempts)", got, err, attempts.Load())
+			}
+			if got, err := SubmitReview(t.Context(), url, req); err != nil || !reflect.DeepEqual(got, want) || attempts.Load() != 2 {
+				t.Fatalf("retry: %+v, %v (%d attempts)", got, err, attempts.Load())
+			}
+		})
+	}
+}
+
+func TestPresentationInvalidReceiptIsUncertain(t *testing.T) {
+	req := reviewRequest()
+	r := reviewReceipt(req)
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range [][2]string{
+		{r.Instance, "other"}, {r.Revision, "other"}, {r.ReviewID, "other"}, {r.DocumentID, "other"}, {r.SubmissionID, "other"},
+		{r.ThreadIDs[0], ""}, {r.ThreadIDs[1], r.ThreadIDs[0]}, {`,"` + r.ThreadIDs[1] + `"`, ""},
+		{`"finish":false,`, ""}, {`false`, `true`}, {`"cursor":3`, `"cursor":0`},
+		{`"cursor":3`, `"cursor":1,"cursor":3`}, {`}`, `} {}`}, {`}`, `}` + strings.Repeat(" ", 64<<10)},
+	} {
+		t.Run(change[0], func(t *testing.T) {
+			body := strings.Replace(string(data), change[0], change[1], 1)
+			url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, body)
+			})
+			if got, err := SubmitReview(t.Context(), url, req); !errors.Is(err, ErrSubmissionUncertain) || got.Cursor != 0 || got.ThreadIDs != nil {
+				t.Fatalf("accepted a malformed receipt: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestPresentationStatusAndNoRedirect(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   error
+	}{
+		{400, ErrInvalid}, {401, ErrAccess}, {403, ErrDenied}, {404, ErrAccess}, {409, ErrStale},
+		{500, ErrSubmissionUncertain}, {503, ErrSubmissionUncertain}, {307, ErrSubmissionUncertain},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			var calls atomic.Int32
+			url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Location", "/different-review")
+				w.WriteHeader(tc.status)
+				if calls.Add(1) == 1 && tc.status == 409 {
+					fmt.Fprintf(w, `{"error":%q}`, SubmissionConflictMessage)
+				} else {
+					io.WriteString(w, `{"error":"/private/details"}`)
+				}
+			})
+			_, err := SubmitReview(t.Context(), url, reviewRequest())
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), fmt.Sprint(tc.status)) || strings.Contains(err.Error(), "private") ||
+				calls.Load() != 1 || tc.status == 409 && errors.Is(err, ErrAccess) {
+				t.Fatalf("unexpected or unsafe failure: %v (%d attempts)", err, calls.Load())
+			}
+			if tc.status == 409 {
+				if _, err := SubmitReview(t.Context(), url, reviewRequest()); !errors.Is(err, ErrAccess) || !errors.Is(err, ErrStale) {
+					t.Fatalf("unrecognized conflict treated as an unchanged session: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestPresentationNeverTransmitsInvalidOrRedirectedWork(t *testing.T) {
+	url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) { t.Error("sent private work") })
+	req := reviewRequest()
+	for _, target := range []string{"plan.md", "http://192.0.2.1:80", "https://127.0.0.1:80", url + "/d/other", url + "?id=other"} {
+		if _, err := SubmitReview(t.Context(), target, req); !errors.Is(err, ErrAccess) {
+			t.Fatalf("unsafe destination %q: %v", target, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := SubmitReview(ctx, url, req); !errors.Is(err, context.Canceled) || errors.Is(err, ErrSubmissionUncertain) {
+		t.Fatalf("canceled before sending: %v", err)
+	}
+	for _, note := range []string{"\xff", strings.Repeat("é", 1<<19)} {
+		req.Note = note
+		if _, err := SubmitReview(t.Context(), url, req); !errors.Is(err, ErrInvalid) || errors.Is(err, ErrSubmissionUncertain) {
+			t.Fatalf("invalid text: %v", err)
+		}
+	}
+	t.Setenv("DOCT_TOKEN", rand.Text()+rand.Text())
+	t.Setenv("DOCT_ORIGIN", "https://localhost")
+	if _, err := SubmitReview(t.Context(), url, reviewRequest()); !errors.Is(err, ErrAccess) {
+		t.Fatalf("credential change allowed anonymous submission: %v", err)
+	}
+}

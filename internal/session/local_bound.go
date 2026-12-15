@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -86,6 +87,17 @@ func disclose(v View, access review.Access) (View, error) {
 		v.Actor = &Actor{Name: access.Name, Role: access.Role, Agent: access.Agent, SourceWrite: Allowed(access, "accept")}
 	}
 	return v, nil
+}
+
+// BoundReplyAs lets an explicitly bound host condition a reply on the whole
+// inspected discussion, including its placement. Ordinary replies (including
+// HTTP) still reject the guard field.
+func BoundReplyAs(store *review.Store, a Action, access review.Access) (Result, error) {
+	if a.Op != "reply" || strings.TrimSpace(a.Guard) == "" || strings.TrimSpace(a.Revision) == "" {
+		return Result{}, fmt.Errorf("%w: guarded reply requires a revision and discussion guard", ErrInvalid)
+	}
+	a.replyGuard, a.Guard = a.Guard, ""
+	return BoundApplyAs(store, a, access)
 }
 
 // BoundApplyAs always targets the initialized review in store. An explicit

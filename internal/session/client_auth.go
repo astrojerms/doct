@@ -174,7 +174,7 @@ func (s remoteSession) send(ctx context.Context, method, path, accept string, bo
 		return nil, err
 	}
 	req.Header.Set("Accept", accept)
-	if s.workspace && path == "/api/document" {
+	if path == "/api/document" && (s.workspace || s.presentationTarget()) {
 		req.Header.Set("Doct-View", "source")
 	}
 	if body != nil {

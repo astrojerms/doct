@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/markdown"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -18,12 +19,24 @@ import (
 // Render returns an inert fragment. Only exact UTF-8 text runs have a
 // span[data-start], giving their byte offset in the unmodified source.
 func Render(path string, source []byte) string {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".htm", ".html":
+	if isHTML(path) {
 		return renderHTML(source)
-	default:
-		return markdown.Render(source)
 	}
+	return markdown.Render(source)
+}
+
+// Rich adds offline Markdown previews for the browser and reading copies.
+// HTML reviews never gain access to Markdown resources.
+func Rich(path string, source []byte, images asset.Set) string {
+	if isHTML(path) {
+		return renderHTML(source)
+	}
+	return markdown.Rich(source, images)
+}
+
+func isHTML(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".htm" || ext == ".html"
 }
 
 func renderHTML(source []byte) string {

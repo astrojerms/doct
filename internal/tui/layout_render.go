@@ -64,12 +64,19 @@ var tagStyle = map[string]string{
 	"th": "th", "strong": "strong", "em": "em", "code": "code", "a": "link",
 }
 
-func numericAttr(tag html.Token, key string, fallback int) int {
+func attribute(tag html.Token, key string) string {
 	for _, attr := range tag.Attr {
 		if attr.Key == key {
-			if n, err := strconv.Atoi(attr.Val); err == nil {
-				return n
-			}
+			return attr.Val
+		}
+	}
+	return ""
+}
+
+func numericAttr(tag html.Token, key string, fallback int) int {
+	if value := attribute(tag, key); value != "" {
+		if n, err := strconv.Atoi(value); err == nil {
+			return n
 		}
 	}
 	return fallback
@@ -82,13 +89,23 @@ func (p *pageLayout) open(tag html.Token) {
 	switch tag.Data {
 	case "span":
 		p.start = numericAttr(tag, "data-start", -1)
+		if p.start < 0 && attribute(tag, "class") == "document-image" {
+			// Keep a cue even for empty alt text. Only the nested mapped
+			// runs, never this marker or a destination, supply endpoints.
+			p.write("[Image] ", -1, "marker")
+		}
 	case "p":
 		p.gap = true
 	case "h1", "h2", "h3", "h4", "h5", "h6":
 		p.gap = true
 		p.heading = strings.Repeat("#", int(tag.Data[1]-'0')) + " "
 	case "pre":
-		p.gap, p.pre = true, true
+		p.gap = true
+		if kind := attribute(tag, "data-diagram"); kind != "" {
+			p.write(kind+" · source", -1, "marker")
+			p.emitLine()
+		}
+		p.pre = true
 	case "blockquote":
 		p.gap = true
 		p.quotes++

@@ -331,6 +331,65 @@ func TestLayoutLiteralCodeAndRaw(t *testing.T) {
 	}
 }
 
+func TestLayoutDiagramSource(t *testing.T) {
+	for _, example := range []struct{ header, kind string }{
+		{"graph LR", "Flowchart"},
+		{"flowchart TD", "Flowchart"},
+		{"sequenceDiagram", "Sequence diagram"},
+		{"stateDiagram-v2", "State diagram"},
+		{"erDiagram", "Entity-relationship diagram"},
+		{"unknownDiagram", "Mermaid"},
+	} {
+		// A malformed tail must not hide even part of the example. A
+		// similar declaration in a non-Mermaid block stays plain code.
+		source := "~~~mermaid\r\n%% comment\r\n" + example.header + "\r\n\tA -->\r\n~~~\r\n\r\n```\r\nsequenceDiagram\r\n```"
+		rows := Layout(source, 60, false)
+		checkLayout(t, rows, source, 60)
+		var lines []string
+		for _, row := range rows {
+			lines = append(lines, layoutText(row))
+		}
+		want := example.kind + " · source\n%% comment\n" + example.header + "\n    A -->\nsequenceDiagram"
+		if strings.Join(lines, "\n") != want {
+			t.Fatalf("%s: expected %q, got %q", example.header, want, lines)
+		}
+		if _, _, err := rows.Range(0, 0, 1, 0); err == nil {
+			t.Fatal("accepted a diagram caption as a selection endpoint")
+		}
+		start, end, err := rows.Range(2, 0, 3, len(rows[3].Cells)-1)
+		if err != nil || source[start:end] != example.header+"\r\n\tA -->" {
+			t.Fatalf("diagram range [%d,%d): %v", start, end, err)
+		}
+	}
+}
+
+func TestLayoutIllustratedDesign(t *testing.T) {
+	const controls = "\x1b]0;bad\a\u009b2J\u202e"
+	const source = "![Search **panel**](mock.png) ![](https://invalid.example/private.png)\n\n" +
+		"> - ~~~mermaid\n>   sequenceDiagram\n>   A->>B: " + controls + "retry\n>   ~~~\n\n" +
+		"| View | State |\n| --- | --- |\n| ![\u009b2J\u202eAccount](local.svg) | Ready |"
+	for _, width := range []int{1, 8, 19, 76} {
+		for _, compact := range []bool{false, true} {
+			checkLayout(t, layoutPage(source, width, false, compact), source, width)
+		}
+		checkLayout(t, Layout(source, width, true), source, width)
+	}
+	rows := Layout(source, 76, false)
+	if got := strings.TrimSpace(layoutText(rows[0])); got != "[Image] Search panel [Image]" {
+		t.Fatalf("missing image fallback or exposed destination: %q", got)
+	}
+	if _, _, err := rows.Range(0, 0, 0, 8); err == nil {
+		t.Fatal("image cue supplied a selection endpoint")
+	}
+	start, end, err := rows.Range(0, 8, 0, 19)
+	if err != nil || start != 2 || source[start:end] != "Search **panel" {
+		t.Fatalf("image description range [%d,%d): %v", start, end, err)
+	}
+	if got := layoutText(rows[len(rows)-1]); !strings.Contains(got, "[Image]") || !strings.Contains(got, "Account") || !strings.Contains(got, "Ready") {
+		t.Fatalf("lost table content around an image: %q", got)
+	}
+}
+
 func TestLayoutAlignedAndStackedTable(t *testing.T) {
 	const source = "| Name | Quantity | Note |\r\n|---|---|---|\r\n| 界 |  | e\u0301 |\r\n| A | longer | X |\r\n| A | longer | X |"
 	for _, width := range []int{22, 18, 8, 2} {

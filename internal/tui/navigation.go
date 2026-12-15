@@ -35,21 +35,48 @@ func (m *model) atByte(offset int) (point, bool) {
 	return point{}, false
 }
 
+// readingOffset is for navigation only. Prefer the text introduced by a
+// marker, or the last mapped cell on the row for a trailing decoration.
+// On a wholly unmapped row, seek just past the preceding text so atByte
+// finds the next passage even if the entire spacer disappears.
+func (rows Rows) readingOffset(p point) int {
+	if len(rows) == 0 {
+		return 0
+	}
+	row := rows[p.row]
+	for _, ch := range row.Cells[p.col:] {
+		if ch.Start >= 0 {
+			return ch.Start
+		}
+	}
+	if row.through > 0 && (p.row == 0 || row.through > rows[p.row-1].through) {
+		return row.through - 1
+	}
+	return row.through
+}
+
+func (m *model) reflowCursor(old Rows, cursor Cell) point {
+	r := min(m.cursor.row, len(m.rows)-1)
+	if m.raw && cursor.Start < 0 && len(old) > 0 && old[m.cursor.row].origin >= 0 {
+		// Even an empty raw line has its own source position.
+		origin := old[m.cursor.row].origin
+		r = sort.Search(len(m.rows), func(i int) bool { return m.rows[i].origin > origin }) - 1
+	} else if end := m.rows[len(m.rows)-1].through; end > 0 {
+		// Stay by the last visible text if no mapped cell follows the
+		// cursor, including when a narrow window clips the final glyph.
+		p, _ := m.atByte(min(old.readingOffset(m.cursor), end-1))
+		return p
+	}
+	return point{r, min(m.cursor.col, max(0, len(m.rows[r].Cells)-1))}
+}
+
 func (m *model) reflow() {
 	old := m.rows
 	cursor := cell(old, m.cursor)
 	m.pageWidth, m.pageCompact = m.textWidth(), m.compact()
 	m.rows = layoutPage(m.view.Markdown, m.pageWidth, m.raw, m.pageCompact)
 	m.project()
-	p, ok := m.atByte(max(0, cursor.Start))
-	if !ok || len(old) > 0 && cursor.Start < 0 {
-		p.row = min(m.cursor.row, len(m.rows)-1)
-		if m.raw && len(old) > 0 && old[m.cursor.row].origin >= 0 {
-			origin := old[m.cursor.row].origin
-			p.row = sort.Search(len(m.rows), func(i int) bool { return m.rows[i].origin > origin }) - 1
-		}
-		p.col = min(m.cursor.col, max(0, len(m.rows[p.row].Cells)-1))
-	}
+	p := m.reflowCursor(old, cursor)
 	// Keep the same amount of context above the cursor when wrapping changes.
 	m.top = max(0, p.row-(m.cursor.row-m.top))
 	m.cursor = p

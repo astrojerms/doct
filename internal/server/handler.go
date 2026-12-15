@@ -453,9 +453,15 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		} else {
 			fail(w, http.StatusBadRequest, err.Error())
 		}
-	case b.store != nil:
-		b.denyDocument(w)
 	default:
+		if b.store != nil {
+			// A write can fail even when the review is still readable.
+			// Recheck both files (including source validity) without retrying the write.
+			if _, _, err := b.store.Read(nil); err != nil || !p.active() {
+				b.denyDocument(w)
+				return
+			}
+		}
 		// Filesystem and sidecar errors may contain local paths.
 		fail(w, http.StatusInternalServerError, "cannot update review")
 	}

@@ -208,6 +208,41 @@ func TestWorkspaceHTTPInspectedTarget(t *testing.T) {
 	}
 }
 
+func TestWorkspaceHTTPWriteFailureKeepsReadableBinding(t *testing.T) {
+	s := serveReviews(t, true)
+	var v session.View
+	s.call(t, "/d/A/api/document", s.human, "", 200, &v)
+	reply := fmt.Sprintf(`{"op":"reply","id":%q,"body":"unsent","document_id":"A","expected_document_id":"A","revision":%q,"instance":%q}`, v.Threads[0].ID, v.Revision, v.Instance)
+	path := filepath.Join(s.root, v.Path)
+
+	// An interrupted acceptance blocks writes but still allows inspection.
+	workspacePrivateFile(t, path+".doct.txn", "interrupted")
+	var problem struct{ Error string }
+	s.call(t, "/d/A/api/threads", s.human, reply, 500, &problem)
+	if problem.Error != "cannot update review" {
+		t.Fatal("write failure exposed storage details")
+	}
+	var after session.View
+	s.call(t, "/d/A/api/document", s.human, "", 200, &after)
+	if after.Instance != v.Instance || after.DocumentID != v.DocumentID || len(after.Threads[0].Messages) != 1 {
+		t.Fatal("failed reply changed the review or session")
+	}
+
+	if err := os.Remove(path + ".doct.txn"); err != nil {
+		t.Fatal(err)
+	}
+	s.call(t, "/d/A/api/threads", s.human, reply, 200, nil)
+
+	// The same request must not treat an unreadable binding as a save error.
+	workspacePrivateFile(t, path, "\xff")
+	s.call(t, "/d/A/api/threads", s.human, reply, 404, nil)
+	workspacePrivateFile(t, path, source)
+	if err := os.Remove(path + ".doct.json"); err != nil {
+		t.Fatal(err)
+	}
+	s.call(t, "/d/A/api/threads", s.human, reply, 404, nil)
+}
+
 func TestWorkspaceHTTPPermissionsBeforeReads(t *testing.T) {
 	s := serveReviews(t, true)
 	s.call(t, "/api/workspace", "", "", 401, nil)

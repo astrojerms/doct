@@ -36,6 +36,10 @@ def cli(*args):
     return json.loads(subprocess.check_output([DOCT, *args, "--json"], timeout=LIMIT))
 
 
+def read_source(target):
+    return subprocess.check_output([DOCT, "read", target], timeout=LIMIT)
+
+
 def receive(fd, *markers):
     # Match new output only, including redraws split across multiple reads.
     deadline = time.monotonic() + LIMIT
@@ -538,6 +542,159 @@ def discussion():
     assert DOC.read_bytes() == source
 
 
+def proposals():
+    settings = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps(dict(confirm=False)))
+    prefix = "# Notes\r\n\r\nKeep **café**. Remove "
+    quote, suffix = "**café**", " here.  \r\nEnd"
+    source = (prefix + quote + suffix).encode()
+    DOC.write_bytes(source)
+    start = len(prefix.encode())
+    initial = cli("comment", DOC, "--quote", quote, "--start", str(start), "--body", "Second copy?")
+    thread = initial["thread"]
+    tid = thread["id"]
+    # The other proposal is longer than the viewport and contains terminal controls.
+    other = cli("suggest", DOC, tid, "--author", "Sam", "--with",
+                "<b>first</b>\n" + UNSAFE + "123456789 " * 140 + "Middle-" * 12
+                + "abcde" * 300 + "Last-" * 5)["suggestion"]
+    with terminal(DOC, columns=48) as (see, _):
+        see("", "Notes")
+        before = REVIEW.read_bytes()
+        see("+", "Replacement:")
+        see("\r", "y propose deletion")
+        assert REVIEW.read_bytes() == before, "empty input published a deletion"
+        see("y", "Saved suggest")
+        first, deletion = cli("thread", DOC, tid)["thread"]["suggestions"]
+        assert first == other and deletion["replacement"] == "" and deletion["status"] == "pending"
+        assert deletion["anchor"]["start"] == start and deletion["anchor"]["quote"] == quote
+        assert deletion["anchor"]["revision"] == initial["revision"]
+        before = REVIEW.read_bytes()
+        see("p", "Proposal 1/2", other["id"], "Sam", "Space next page", '<b>first</b>\\n')
+        see("G", "Last-")
+        # Jumping over unseen pages is not inspecting the full change.
+        see("a", "Read the entire diff first")
+        see(" ", "Middle-")
+        see(" ", "Last-", "a Accept")
+        see("\x1b", "Cancelled")
+        assert REVIEW.read_bytes() == before and DOC.read_bytes() == source
+
+        see("pn", "Proposal 2/2", tid, deletion["id"], f"bytes [{start},{start+len(quote.encode())})",
+            r'- "**caf\u00e9**"', '+ "" (deletion)', "a Accept")
+        see("a", "Accept proposal?", "y confirm")
+        see("\x1b[200~y\x1b[201~\x1b", "Cancelled")
+        assert REVIEW.read_bytes() == before and DOC.read_bytes() == source
+        see("pn", deletion["id"], "a Accept")
+        see("a", "Accept proposal?", "y confirm")
+        see("y", "Saved accept")
+
+    expected = (prefix + suffix).encode()
+    assert read_source(DOC) == DOC.read_bytes() == expected
+    saved = cli("thread", DOC, tid)["thread"]
+    assert saved["suggestions"] == [other, dict(deletion, status="accepted")]
+    assert saved["messages"] == thread["messages"] and saved["status"] == "open"
+
+
+def decision_races():
+    source = b"Same and Same.\r\nEnd"
+    DOC.write_bytes(source)
+    tid = cli("comment", DOC, "--quote", "Same", "--start", "9", "--body", "Repeated")["thread"]["id"]
+    old = cli("suggest", DOC, tid, "--with", "Different")["suggestion"]
+
+    def stale(see):
+        before = REVIEW.read_bytes(), DOC.read_bytes()
+        see("", "Action stale")
+        see("y\x1b", "Cancelled")
+        assert (REVIEW.read_bytes(), DOC.read_bytes()) == before, "stale confirmation wrote files"
+
+    with terminal(DOC) as (see, _):
+        see("", "Repeated")
+        see("p", old["id"], "bytes [9,13)", "a Accept")
+        see("a", "Accept proposal?")
+        cli("reattach", DOC, tid, "--quote", "Same", "--start", "0")
+        stale(see)
+        see("p", old["id"], "stale: moved", "bytes [9,13)", "r Reject")
+        see("a", "Cannot accept stale")
+        see("r", "Reject proposal?")
+        cli("reject", DOC, old["id"])
+        stale(see)
+
+    fresh = cli("suggest", DOC, tid, "--with", "First")["suggestion"]
+    edited = source + b"\r\nHuman edit"
+    with terminal(DOC) as (see, _):
+        see("", "Repeated")
+        see("pn", fresh["id"], "bytes [0,4)", "a Accept")
+        see("a", "Accept proposal?")
+        DOC.write_bytes(edited)
+        stale(see)
+        see("pn", fresh["id"], "stale: unplaced", "r Reject")
+        see("r", "Reject proposal?", "y confirm")
+        see("y", "Saved reject")
+    saved = cli("thread", DOC, tid)["thread"]
+    assert saved["suggestions"] == [dict(old, status="rejected"), dict(fresh, status="rejected")]
+    assert DOC.read_bytes() == edited
+
+
+def collaboration():
+    source = "First topic. Other topic."
+    DOC.write_text(source)
+    cli("comment", DOC, "--quote", "First", "--body", "Unrelated")
+    tid = cli("comment", DOC, "--quote", "Other", "--author", "Sam",
+              "--body", "Check @Jo, please")["thread"]["id"]
+    with ExitStack() as sessions:
+        _, url = serve(sessions)
+        with terminal(url, columns=54) as (see, _):
+            see("", "connected", "Unrelated")
+            see("i", "Inbox 1/1", "mention", tid)
+            see("\r", "Threads focus 2/2", "Check @Jo")
+            see("=Jo\r", "Saved assign", "Assigned to Jo")
+            see("I", "Notifications", "assignment", tid)
+            see("n", "mention")
+            see("\x1b", "Cancelled")
+            see("", "Check @Jo", resize=(32, 140))
+            see("-", "Saved unassign")
+            assert not cli("thread", DOC, tid)["thread"].get("assignee")
+            see("QJo\r", "Question:")
+            see("Which tests?\r", "Saved request")
+            thread = cli("reply", DOC, tid, "--body", "Approved")["thread"]
+            _, request, reply = thread["messages"]
+            assert request["request"]["to"] == "Jo" and "response" not in reply
+            see("", "Approved")
+            see("S", "Summary 1/1", "outstanding", request["id"])
+            see("\x1b", "Cancelled")
+            see("mn", "Request to Jo", "c Complete", request["id"])
+            see("c", "Complete:")
+            see("Unit tests passed\r", "Saved complete")
+            see("+Better\r", "Saved suggest")
+            saved = cli("thread", DOC, tid)["thread"]
+            evidence = saved["messages"][-1]
+            assert evidence["response"] == {"request_id": request["id"], "outcome": "complete"}
+            assert evidence["body"] == "Unit tests passed" and saved["status"] == "open"
+            proposal, = saved["suggestions"]
+            see("S", "complete", request["id"], evidence["id"])
+            see("n", "pending", proposal["id"])
+            see("\r", "Proposal 1/1", "local editor", '- "Other"', '+ "Better"', "r Reject")
+            before = REVIEW.read_bytes()
+            see("a", "Not permitted")
+            see("y\x1b", "Cancelled")
+            assert REVIEW.read_bytes() == before and DOC.read_text() == source
+
+            see("p", proposal["id"], "r Reject")
+            see("r", "Reject proposal?", "y confirm")
+            cli("reply", DOC, tid, "--author", "Sam", "--body", "Wait")
+            before = REVIEW.read_bytes()
+            see("", "Action stale")
+            see("y\x1b", "Cancelled")
+            assert REVIEW.read_bytes() == before, "rejected on a changed discussion"
+            see("p", proposal["id"], "r Reject")
+            see("r", "Reject proposal?")
+            see("y", "Saved reject")
+        assert read_source(url) == DOC.read_bytes() == source.encode()
+        final = cli("thread", DOC, tid)["thread"]
+        assert final["suggestions"] == [dict(proposal, status="rejected")]
+        assert final["messages"][:-1] == saved["messages"] and final["messages"][-1]["body"] == "Wait"
+
+
 def peer(op, tid, mid, *args):
     thread = cli("thread", DOC, tid)["thread"]
     control = next(c for c in thread["controls"] if c["id"] == mid)
@@ -971,6 +1128,18 @@ def unavailable():
 
 def interrupted_post():
     target = os.environ["TEST_ORIGIN"]
+    if SCENARIO in ("replace_reject", "lost_reject"):
+        thread, = cli("threads", DOC)["threads"]
+        proposal, = thread["suggestions"]
+        with terminal(target) as (see, _):
+            see("", "Original")
+            see("p", proposal["id"], "r Reject")
+            see("r", "Reject proposal?", "y confirm")
+            see("y", "Action stale")
+            see("y\x1b", "Cancelled")
+        status = "rejected" if SCENARIO == "lost_reject" else "pending"
+        assert cli("thread", DOC, thread["id"])["thread"]["suggestions"] == [dict(proposal, status=status)]
+        return
     if SCENARIO == "restored_reply":
         with terminal(target, quit_keys=b"\x03") as (see, _):
             see("", "Original")
@@ -1011,4 +1180,6 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
  "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
  "initialized": initialized,
  "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
- "restored_reply": interrupted_post, "lost_response": interrupted_post}[SCENARIO]()
+ "restored_reply": interrupted_post, "lost_response": interrupted_post,
+ "replace_reject": interrupted_post, "lost_reject": interrupted_post,
+ "proposals": proposals, "decision_races": decision_races, "collaboration": collaboration}[SCENARIO]()

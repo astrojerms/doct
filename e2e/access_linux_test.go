@@ -2,23 +2,32 @@ package e2e
 
 import (
 	"os/exec"
+	"reflect"
 	"testing"
 )
 
 func accessTerminal(t *testing.T) (*accessSession, func(string, string)) {
 	t.Helper()
+	s := newAccess(t)
+	return s, startTerminalSession(t, s)
+}
+
+func startTerminalSession(t *testing.T, s *accessSession) func(string, string) {
+	t.Helper()
 	home := t.TempDir()
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"} {
 		t.Setenv(name, home)
 	}
-	s := newAccess(t)
 	s.start(t, "127.0.0.1")
-	terminal := func(role, token string) {
+	return func(role, token string) {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), "python3", "-I", "access.py", binary, s.dir, role)
 		cmd.Env = append(cmd.Environ(), "DOCT_TOKEN="+token, "TERM=xterm-256color")
 		if role == "moderated" {
 			cmd.Env = append(cmd.Env, "TEST_MODERATOR="+s.editor)
+		}
+		if role == "lose-write" {
+			cmd.Env = append(cmd.Env, "TEST_ACCESS="+s.access)
 		}
 		if role == "revoked" {
 			cmd.Env = append(cmd.Env, "TEST_ACCESS="+s.access, "TEST_CERT="+s.cert, "TEST_KEY="+s.key)
@@ -28,7 +37,95 @@ func accessTerminal(t *testing.T) (*accessSession, func(string, string)) {
 			t.Fatalf("%s terminal: %v\n%s", role, err, out)
 		}
 	}
-	return s, terminal
+}
+
+func TestAccessTUICollaboration(t *testing.T) {
+	requireTestTrust(t)
+	s := newAccess(t)
+	initial := s.json(t, "comment", path, "--quote", "**it**", "--body", "@bot, review this?", "--json")
+	id, rev := initial.Thread.ID, initial.Revision
+	s.enableAgents(t, initial.DocumentID)
+	terminal := startTerminalSession(t, s)
+	inspect := func() agentThread {
+		t.Helper()
+		return decode[struct{ Thread agentThread }](t, s.ok(t, "thread", path, id, "--json")).Thread
+	}
+
+	terminal("questions", s.editor)
+	asked := inspect()
+	if asked.Assignee != "bot" || len(asked.Messages) != 3 {
+		t.Fatal("expected assignment and two requests")
+	}
+	for i, handle := range []string{"bot", "Mina"} {
+		m := asked.Messages[i+1]
+		q := m.Request
+		if m.ID == "" || m.Author != "Sam" || m.Agent || q == nil || q.To != handle ||
+			q.Revision != rev || q.Start != len("Ship ") || q.Quote != "**it**" {
+			t.Fatalf("wrong request for %s: %+v", handle, m)
+		}
+	}
+
+	// A scoped, non-human client can submit evidence and an edit, not apply it.
+	bot := s.remoteMCP(t, s.bot, "bot", "proposer")
+	bot.call(t, "reply", params{"id": id, "body": "Approved"})
+	bot.call(t, "complete", params{"id": asked.Messages[1].ID, "revision": rev, "body": "Tests passed"})
+	change := decode[proposal](t, bot.call(t, "suggest", params{
+		"id": id, "revision": rev, "replacement": "**this**",
+	})).Suggestion
+	t.Setenv("DOCT_TOKEN", "")
+	terminal("answer", s.commenter)
+	reviewed := inspect()
+	if reviewed.Status != "open" || reviewed.Assignee != "bot" || len(reviewed.Messages) != 6 ||
+		len(reviewed.Suggestions) != 2 || !reflect.DeepEqual(reviewed.Messages[:3], asked.Messages) {
+		t.Fatal("evidence or proposals replaced the discussion")
+	}
+	reply, work, approval := reviewed.Messages[3], reviewed.Messages[4], reviewed.Messages[5]
+	if !reply.Agent || reply.Author != "bot" || reply.Body != "Approved" || reply.Response != nil ||
+		!work.Agent || work.Author != "bot" || work.Response == nil || work.Response.Outcome != "complete" ||
+		work.Response.RequestID != asked.Messages[1].ID || approval.Agent || approval.Author != "Mina" ||
+		approval.Response == nil || approval.Response.Outcome != "approve" ||
+		approval.Response.RequestID != asked.Messages[2].ID || approval.Body != "Timing checked" {
+		t.Fatal("wrong actor, request or outcome for evidence")
+	}
+	alternate := reviewed.Suggestions[1]
+	if reviewed.Suggestions[0] != change || !change.Agent || change.Author != "bot" || change.Status != "pending" ||
+		alternate.Agent || alternate.Author != "Mina" || alternate.Replacement != "later" || alternate.Status != "pending" {
+		t.Fatal("approval must leave both independently attributed edits pending")
+	}
+
+	before := s.contents(t, path+".doct.json")
+	s.noSecrets(t, before)
+	terminal("inspect", s.reader)
+	terminal("handoff", s.editor)
+	if s.contents(t, path+".doct.json") != before {
+		t.Fatal("reader or discussion editor decided a proposal without authorization or confirmation")
+	}
+	s.check(t, true)
+	terminal("publish", s.writer)
+	const want = "Ship **this** now.\n"
+	if s.cli(t, s.reader, true, "read", s.base) != want || s.contents(t, path) != want {
+		t.Fatal("wrong edit published")
+	}
+	final := inspect()
+	change.Status = "accepted"
+	if final.ID != id || final.Status != "open" || !reflect.DeepEqual(final.Messages, reviewed.Messages) ||
+		!reflect.DeepEqual(final.Suggestions, []suggestion{change, alternate}) {
+		t.Fatal("decision changed the wrong proposal or lost evidence")
+	}
+}
+
+func TestAccessTUILoseSourceAuthority(t *testing.T) {
+	s := newAccess(t)
+	initial := s.json(t, "comment", path, "--quote", "Ship", "--body", "Timing?", "--json")
+	s.ok(t, "suggest", path, initial.Thread.ID, "--with", "Delay")
+	s.enableAgents(t, initial.DocumentID)
+	terminal := startTerminalSession(t, s)
+	before := s.contents(t, path+".doct.json")
+	terminal("lose-write", s.writer)
+	if s.contents(t, path+".doct.json") != before {
+		t.Fatal("accepted after access revocation")
+	}
+	s.check(t, true)
 }
 
 func TestAccessTUIFirstHighlight(t *testing.T) {
@@ -43,13 +140,20 @@ func TestAccessTUIFirstHighlight(t *testing.T) {
 }
 
 func TestAccessTUIReviewLoss(t *testing.T) {
-	s, terminal := accessTerminal(t)
-	s.ok(t, "comment", path, "--quote", "Ship", "--body", "Opening")
 	for _, change := range []string{"removed", "replaced", "revoked"} {
-		terminal(change, s.commenter)
-		terminal("after-loss", s.commenter)
+		t.Run(change, func(t *testing.T) {
+			s, terminal := accessTerminal(t)
+			s.ok(t, "comment", path, "--quote", "Ship", "--body", "Opening")
+			terminal(change, s.commenter)
+			if change == "revoked" {
+				// Restoring the policy cannot reactivate the original server.
+				// Log in to a fresh process with the same reviewer and profile.
+				s.start(t, "127.0.0.1")
+			}
+			terminal("after-loss", s.commenter)
+			s.check(t, true)
+		})
 	}
-	s.check(t, true)
 }
 
 func TestAccessTUI(t *testing.T) {

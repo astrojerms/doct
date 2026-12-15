@@ -27,6 +27,7 @@ func TestTUI(t *testing.T) {
 		"author", "discussion", "live_discussion", "stale", "purge",
 		"navigate", "filters", "detached", "narrow", "settings", "formatting",
 		"recovery", "live_recovery", "initialized", "draft_scope", "unavailable",
+		"proposals", "decision_races", "collaboration",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			runTUI(t, t.TempDir(), scenario)
@@ -35,7 +36,7 @@ func TestTUI(t *testing.T) {
 }
 
 func TestTUIInterruptedPost(t *testing.T) {
-	for _, scenario := range []string{"first_comment", "restored_reply", "lost_response"} {
+	for _, scenario := range []string{"first_comment", "restored_reply", "lost_response", "replace_reject", "lost_reject"} {
 		t.Run(scenario, func(t *testing.T) {
 			d := newDraft(t, "Stable source.")
 			review := filepath.Join(d.dir, path+".doct.json")
@@ -48,7 +49,10 @@ func TestTUIInterruptedPost(t *testing.T) {
 				}
 			} else {
 				r := d.json(t, "comment", path, "--quote", "Stable", "--body", "Original", "--json")
-				if scenario == "restored_reply" {
+				if scenario == "replace_reject" || scenario == "lost_reject" {
+					d.ok(t, "suggest", path, r.Thread.ID, "--with", "Updated")
+				}
+				if scenario == "restored_reply" || scenario == "replace_reject" {
 					replacement = strings.Replace(d.contents(t, path+".doct.json"), r.DocumentID, "another-review", 1)
 					if err := os.WriteFile(review+".incoming", []byte(replacement), 0600); err != nil {
 						t.Fatal(err)
@@ -74,7 +78,7 @@ func TestTUIInterruptedPost(t *testing.T) {
 				},
 				ModifyResponse: func(r *http.Response) error {
 					if r.Request.Method == http.MethodPost {
-						if scenario == "lost_response" {
+						if scenario == "lost_response" || scenario == "lost_reject" {
 							r.Body.Close()
 							panic(http.ErrAbortHandler) // Commit succeeded; the terminal never sees the result.
 						}
@@ -94,6 +98,9 @@ func TestTUIInterruptedPost(t *testing.T) {
 			}
 			if replacement != "" && d.contents(t, path+".doct.json") != replacement {
 				t.Fatal("terminal wrote into the replacement review")
+			}
+			if d.contents(t, path) != d.source {
+				t.Fatal("interrupted post changed the source")
 			}
 		})
 	}

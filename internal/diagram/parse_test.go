@@ -131,6 +131,31 @@ func TestMermaidKindDoesNotRequireValidBody(t *testing.T) {
 	}
 }
 
+func TestMermaidEntityEscapesFallBackToSource(t *testing.T) {
+	for _, source := range []string{
+		"stateDiagram-v2\nPending --> Approved: age #62; 18",
+		"sequenceDiagram\nA->>B: SELECT 1#59;",
+		"sequenceDiagram\nA->>B: Retry#59; Note over B: Cached",
+		`flowchart LR; A["Use #quot;quotes#quot;"] --> B`,
+		`erDiagram; CUSTOMER ||--o{ ORDER : "places #amp; tracks"`,
+	} {
+		if d, err := Parse(source); d != nil || err == nil {
+			t.Errorf("accepted unsupported entity in %q: %+v", source, d)
+		}
+	}
+}
+
+func TestMermaidLiteralHashesAndComments(t *testing.T) {
+	const source = "graph LR\r\n  %% #59; #quot;\r\n" + `A["C#; R&D #42 open"]; A --> B`
+	d := readGraph(t, source)
+	if len(d.Nodes) != 2 || d.Nodes[0].Label != "C#; R&D #42 open" || len(d.Edges) != 1 || d.Edges[0].Span.Start != strings.Index(source, "A --> B") {
+		t.Fatalf("lost a literal or statement boundary: %+v", d)
+	}
+	if !strings.Contains(SVG(d), "C#; R&amp;D #42 open") {
+		t.Error("literal label was not escaped as text")
+	}
+}
+
 func TestMalformedOrActiveGraphHasNoPartialModel(t *testing.T) {
 	for _, source := range []string{
 		"", "graph LR", "graph LR\n%% comments only", "graph LR unexpected\nA", "graph other\nA", "pie\nA",

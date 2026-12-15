@@ -2,6 +2,7 @@ package diagram
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -109,6 +110,8 @@ func Parse(source string) (*Diagram, error) {
 	return d, nil
 }
 
+var entityEscape = regexp.MustCompile(`#\w+;`)
+
 // Keep byte offsets in the original string, including CRLF and indentation.
 // An unquoted semicolon separates statements; comments occupy a whole line.
 func statements(source string) []statement {
@@ -126,6 +129,11 @@ func statements(source string) []statement {
 				return nil // configuration directive, not a comment
 			}
 			continue
+		}
+		// Mermaid processes #59; and #quot; even inside quotes. Without
+		// decoding them we can neither display the label nor split at the ';'.
+		if entityEscape.MatchString(line) {
+			return nil
 		}
 		start, quoted := 0, false
 		for i := range len(line) + 1 {

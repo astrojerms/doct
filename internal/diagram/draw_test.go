@@ -183,6 +183,53 @@ func TestGraphBranchesAndReturn(t *testing.T) {
 	}
 }
 
+func TestGraphCrossedTracks(t *testing.T) {
+	for _, dir := range []string{"LR", "RL", "TD", "TB", "BT"} {
+		t.Run(dir, func(t *testing.T) {
+			for _, source := range []string{
+				"A; B; C; D; C -->|c| W; A -->|a| X; D -->|d| Y; B -->|b| Z",
+				"A; B; C; D; W -->|c| C; X -->|a| A; Y -->|d| D; Z -->|b| B",
+				"W; X; Y; Z; C -->|c| W; A -->|a| X; D -->|d| Y; B -->|b| Z; A --> W; D --> Z; W --> C; Z --> B",
+				"A --> B; A --> C; B --> E; B --> D; C --> D; C --> E; E --> A; D --> D; A --> D",
+			} {
+				_, edges := graphDrawing(t, "flowchart "+dir+"\n"+source)
+				checkGraphCrossings(t, source, edges)
+			}
+		})
+	}
+}
+
+// At a crossing both paths must continue straight through. No turn or
+// endpoint may lie on another path.
+func checkGraphCrossings(t *testing.T, source string, edges []drawnGroup) {
+	t.Helper()
+	paths := make([][]point, len(edges))
+	for i, edge := range edges {
+		paths[i] = slices.Compact(drawnPoints(t, edge.Path.Points))
+	}
+	for i, path := range paths {
+		for h, p := range path {
+			if h > 0 && h+1 < len(path) {
+				a, b := path[h-1], path[h+1]
+				if a.x == b.x || a.y == b.y {
+					continue // straight run
+				}
+			}
+			for j, other := range paths {
+				if i == j {
+					continue
+				}
+				for k, b := range other[1:] {
+					a := other[k]
+					if min(a.x, b.x) <= p.x && p.x <= max(a.x, b.x) && min(a.y, b.y) <= p.y && p.y <= max(a.y, b.y) {
+						t.Fatalf("%s: edge %d meets edge %d at %v: %v and %v", source, i, j, p, path, other)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestGraphDistinctPaths(t *testing.T) {
 	nodes, edges := graphDrawing(t, "stateDiagram\n[*] --> Busy\nBusy --> Busy: retry\nBusy --> [*]: done")
 	if len(nodes[0].Circles) != 1 || len(nodes[2].Circles) != 2 {

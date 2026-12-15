@@ -172,6 +172,42 @@ func (n *graphNode) ports(edges []*route, sign int) {
 	}
 }
 
+// A lane shared with another edge's port can merge the two paths between
+// their bends. Sweep both faces of the gap in order, moving lanes past
+// conflicting ports without changing their order or crowding their labels.
+func (l *layer) clearPorts(next *layer) int {
+	if len(l.local) == 0 || len(l.outgoing) == 1 && len(next.incoming) == 1 {
+		return 0
+	}
+	type port struct {
+		v    int
+		edge *route
+	}
+	ports := make([]port, 0, len(l.outgoing)+len(next.incoming))
+	for _, e := range l.outgoing {
+		ports = append(ports, port{e.start.y, e})
+	}
+	for _, e := range next.incoming {
+		ports = append(ports, port{e.finish.y, e})
+	}
+	slices.SortFunc(ports, func(a, b port) int { return a.v - b.v })
+	for i, e := range l.local {
+		if i > 0 {
+			prev := l.local[i-1]
+			e.lane = max(e.lane, prev.lane+prev.dv+e.dv+16)
+		}
+		for len(ports) > 0 && ports[0].v < e.lane+8 {
+			p := ports[0]
+			ports = ports[1:]
+			if p.edge != e {
+				e.lane = max(e.lane, p.v+8)
+			}
+		}
+	}
+	last := l.local[len(l.local)-1]
+	return last.lane + last.dv
+}
+
 // Orthogonal runs get separate tracks. Turn the outermost port first to
 // avoid cutting through its neighbour on a fan-out or fan-in.
 func bends(edges []*route, base, sign int) int {
@@ -211,6 +247,7 @@ func layout(nodes []graphNode, edges []route) (length, low, high int) {
 		high = max(high, layers[i].lanes())
 	}
 	low = -high
+	localHigh := high
 	// Returns, loops and connections spanning intervening ranks run outside
 	// the node bands. They must have lanes before assigning the ports.
 	for i := range edges {
@@ -229,13 +266,29 @@ func layout(nodes []graphNode, edges []route) (length, low, high int) {
 			high = e.lane + e.dv
 		}
 	}
+	for i := range nodes {
+		n := &nodes[i]
+		n.ports(n.in, -1)
+		n.ports(n.out, 1)
+	}
+	// Clearing ports can expand the positive side of the local band.
+	// Move the outer tracks on that side together to preserve clearance.
+	band := 0
+	for i := 0; i+1 < len(layers); i++ {
+		band = max(band, layers[i].clearPorts(&layers[i+1]))
+	}
+	if extra := band - localHigh; extra > 0 {
+		for i := range edges {
+			e := &edges[i]
+			if e.to.rank != e.from.rank+1 && e.lane > 0 {
+				e.lane += extra
+			}
+		}
+		high += extra
+	}
 	for i := range layers {
 		l := &layers[i]
 		// Bends are relative to the face of this layer until its u is known.
-		for _, n := range l.nodes {
-			n.ports(n.in, -1)
-			n.ports(n.out, 1)
-		}
 		length += bends(l.incoming, 0, -1) + l.depth
 		for _, n := range l.nodes {
 			n.u = length

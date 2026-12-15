@@ -672,8 +672,8 @@ def collaboration():
             approval = cli("thread", DOC, tid)["thread"]["messages"][-1]
             assert approval["response"] == {"request_id": second["id"], "outcome": "approve"}
             see("S", "Summary 1/2", "outstanding", request["id"])
-            see("\x1b", "Cancelled")
-            see("mn", "Request to Jo", "c Complete", request["id"])
+            see("\r", "Threads focus 2/3")
+            see("m", "Request to Jo", "c Complete", request["id"])
             see("c", "Complete:")
             see("Unit tests passed\r", "Saved complete")
             see("+Better\r", "Saved suggest")
@@ -705,6 +705,24 @@ def collaboration():
         final = cli("thread", DOC, tid)["thread"]
         assert final["suggestions"] == [dict(proposal, status="rejected")]
         assert final["messages"][:-1] == saved["messages"] and final["messages"][-1]["body"] == "Wait"
+
+    # On a highlight both messages can be answered, including the first.
+    path = Path("reopen.md")
+    path.write_text("Review this.")
+    tid = cli("highlight", path, "--quote", "this")["thread"]["id"]
+    for question in ("Who tested?", "Which checks?"):
+        cli("request", path, tid, "--author", "Sam", "--to", "Jo", "--body", question)
+    cli("resolve", path, tid)
+    first, second = cli("thread", path, tid)["thread"]["messages"]
+    with terminal(path) as (see, _):
+        see("", "resolved", "Which checks?")
+        see("Sn", "Summary 2/2", "resolved", second["id"])
+        see("\r", "Threads focus 1/1")
+        see("x", "Saved reopen")
+        see("maChecks passed\r", "Saved approve")
+    messages = cli("thread", path, tid)["thread"]["messages"]
+    assert messages[:-1] == [first, second]
+    assert messages[-1]["response"] == {"request_id": second["id"], "outcome": "approve"}
 
 
 def peer(op, tid, mid, *args):

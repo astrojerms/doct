@@ -407,9 +407,6 @@ func (m *model) install(v session.View) {
 	if t := m.current(); t != nil && (!switched || old.DocumentID != v.DocumentID) {
 		id, messages = t.ID, len(t.Messages)
 	}
-	if m.savedID != "" && !switched {
-		id = m.savedID
-	}
 	m.view = v
 	if switched || initialized || old.Revision == "" {
 		if d := m.draft; switched && d != nil && d.Op != "author" {
@@ -432,7 +429,7 @@ func (m *model) install(v session.View) {
 		m.project()
 	}
 	t := m.current()
-	if t == nil || t.ID != id || m.savedID != "" || switched {
+	if t == nil || t.ID != id || switched || m.savedID != "" && m.find.message.id == "" {
 		m.threadTop = 0
 	}
 	m.wrapDiscussion()

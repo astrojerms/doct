@@ -100,6 +100,69 @@ func TestActivityRequestSurvivesUnrelatedRefresh(t *testing.T) {
 	}
 }
 
+func TestRequestSelectionSurvivesSameThreadSaves(t *testing.T) {
+	for _, save := range []string{"reopen", "reply"} {
+		t.Run(save, func(t *testing.T) {
+			m := twoRequests(t)
+			second := m.current().Messages[1].ID
+			if save == "reopen" {
+				deliver(t, m, runes("x"))
+				enterField(t, m, "Sn")
+				deliver(t, m, runes("x"))
+			} else {
+				enterField(t, m, "In")
+				enterField(t, m, "rChecking now")
+			}
+			enterField(t, m, "maChecks passed")
+			messages := m.current().Messages
+			answer := messages[len(messages)-1]
+			if answer.Response == nil || answer.Response.RequestID != second || answer.Response.Outcome != "approve" {
+				t.Fatalf("selected second request %s before %s, recorded %+v", second, save, answer.Response)
+			}
+			// Saving the answer must not silently offer the other question.
+			deliver(t, m, runes("ma"))
+			if m.draft != nil || m.panel == nil || m.panel.id != second {
+				t.Fatalf("approval moved to a different request: %s", m.View())
+			}
+		})
+	}
+}
+
+func TestRequestSelectionEndsAtThreadOrReviewChange(t *testing.T) {
+	m := twoRequests(t)
+	enterField(t, m, "Sn")
+	enterField(t, m, "v$cDifferent discussion")
+	deliver(t, m, runes("m"))
+	if m.panel == nil || !strings.Contains(m.View(), "Different discussion") {
+		t.Fatalf("newly saved thread inherited the previous message: %s", m.View())
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	enterField(t, m, "Sn")
+	v := m.view
+	v.DocumentID = "another-review" // Same thread and message IDs.
+	m.install(v)
+	deliver(t, m, runes("m"))
+	if m.panel != nil || m.current() != nil {
+		t.Fatalf("replacement review inherited the selection: %s", m.View())
+	}
+}
+
+func TestMissingSearchMessageCannotBecomeARequest(t *testing.T) {
+	m := twoRequests(t)
+	enterField(t, m, "rWhich checks?")
+	enterField(t, m, "/Which checks?")
+	// Another message still matches the search, but the request is gone.
+	v := m.view
+	v.Threads = []session.Thread{*m.current()}
+	messages := v.Threads[0].Messages
+	v.Threads[0].Messages = append(messages[:1:1], messages[2:]...)
+	m.install(v)
+	deliver(t, m, runes("m"))
+	if m.panel != nil || !strings.Contains(m.View(), "choose again") {
+		t.Fatalf("missing search target retargeted: %s", m.View())
+	}
+}
+
 func TestActivityReplyCannotBecomeARequest(t *testing.T) {
 	m := twoRequests(t)
 	before, err := os.ReadFile(m.target + ".doct.json")
@@ -137,6 +200,11 @@ func TestActivityReplyCannotBecomeARequest(t *testing.T) {
 	deliver(t, m, runes("m"))
 	if m.panel != nil || !strings.Contains(m.View(), "choose again") {
 		t.Fatalf("missing reply retargeted: %s", m.View())
+	}
+	enterField(t, m, "=Jo")
+	deliver(t, m, runes("m"))
+	if m.panel != nil || !strings.Contains(m.View(), "choose again") {
+		t.Fatalf("saving an assignment retargeted the missing reply: %s", m.View())
 	}
 }
 

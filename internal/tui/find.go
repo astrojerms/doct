@@ -93,7 +93,7 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 	f := &m.find
 	if switched {
 		open := f.dialog != nil
-		selected := id != "" || f.message.id != ""
+		selected := f.lost || id != "" || f.message.id != ""
 		*f = findState{}
 		if selected {
 			// Even the same thread ID belongs to a different review.
@@ -104,6 +104,11 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 			// Swallow continued typing until Esc; it is not a command stream.
 			f.dialog = &findDialog{stale: true}
 		}
+	} else if m.savedID != "" && m.savedID != id {
+		// Creating or restoring another thread changes focus. A write to
+		// this thread is just a refresh of the selected message by ID.
+		id = m.savedID
+		f.message, f.showMatch = messageFocus{}, false
 	}
 	if changed {
 		if f.atSource > 0 {
@@ -144,17 +149,18 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 				}
 			}
 			if !found {
-				f.message, m.threadTop = messageFocus{}, 0
-				f.showMatch = false
+				// Losing a search match doesn't select a different message.
+				f.message.search, f.showMatch = false, false
 				m.notice = "Message no longer matches · n to continue"
 			}
-		case f.message.id != "" && messageIndex(t, f.message.id) < 0:
+		}
+		if t != nil && !f.message.search && f.message.id != "" && messageIndex(t, f.message.id) < 0 {
 			// Keep the ID so m cannot fall back to the first message.
 			f.messageTop, m.threadTop = 0, 0
 			m.notice = "Message disappeared · [ ] choose again"
 		}
 		f.lost = m.active < 0
-		if f.lost || m.savedID != "" {
+		if f.lost {
 			f.message, f.showMatch = messageFocus{}, false
 		}
 	}

@@ -8,7 +8,7 @@ Let people and agents discuss one Markdown or HTML file or select a review in a 
 
 ### Requirement: Serve one local review
 
-`doct serve PATH [--addr HOST:PORT] [--access FILE --cert CERT --key KEY]` SHALL default to open HTTP at `127.0.0.1:7331` and print the listening base URL as the first stdout line. Open HTTP SHALL be loopback-only. An authenticated listener SHALL require all three security options and serve HTTPS, including on loopback. Expose the embedded browser client and the selected document's review only. Reading a session SHALL NOT create a sidecar or modify the source.
+`doct serve PATH [--asset RELATIVE ...] [--addr HOST:PORT] [--access FILE --cert CERT --key KEY]` SHALL default to open HTTP at `127.0.0.1:7331` and print the listening base URL as the first stdout line. Open HTTP SHALL be loopback-only. An authenticated listener SHALL require all three security options and serve HTTPS, including on loopback. Expose only the browser client and selected review. Reading SHALL NOT create a sidecar or modify source.
 
 #### Scenario: Start on an available port
 
@@ -52,7 +52,7 @@ The server SHALL restrict the request host to the listener, reject cross-origin 
 
 ### Requirement: Select rendered passages on a specific revision
 
-The browser SHALL offer Comment and Highlight to authorized reviewers on a rendered selection through visible controls and a context menu. It SHALL select the nonempty exact Markdown or HTML source range between mapped endpoints on the displayed revision, using zero-based UTF-8 byte offsets and an exclusive end. It SHALL decline unsupported endpoints rather than guess or search for the visible string.
+The browser SHALL offer Comment and Highlight to authorized reviewers on a rendered selection through visible controls and a context menu. It SHALL select the nonempty exact Markdown or HTML source range between mapped endpoints on the displayed revision, using zero-based UTF-8 byte offsets and an exclusive end. Preserve ranges across syntax highlighting. Decline unsupported endpoints rather than guess or search for the visible string.
 
 #### Scenario: Comment on the second occurrence
 
@@ -64,7 +64,7 @@ The browser SHALL offer Comment and Highlight to authorized reviewers on a rende
 #### Scenario: Highlight across formatting
 
 - **GIVEN** the source `a *bold* word`
-- **WHEN** a reader highlights from the start of `a` through the end of `word`
+- **WHEN** a reviewer highlights from the start of `a` through the end of `word`
 - **THEN** the open thread has no messages and quotes `a *bold* word`, including the intervening syntax
 
 #### Scenario: Decline an unmapped endpoint
@@ -84,6 +84,18 @@ The browser SHALL offer Comment and Highlight to authorized reviewers on a rende
 - **WHEN** a reviewer selects from the start of `A` through the end of `C`
 - **THEN** the exact quote is `A &amp; <em>B</em> C`, not the decoded display string
 - **AND** a boundary inside text with no reliable source mapping is not silently rounded
+
+#### Scenario: Reattach across colored code tokens
+
+- **GIVEN** a Go block with multibyte text followed by two identical `return worker` lines separated by CRLF
+- **WHEN** a reviewer reattaches a thread to the second `return worker` across the keyword and identifier
+- **THEN** the stored range starts at the second keyword's UTF-8 byte offset and quotes exactly `return worker` on the original revision
+
+#### Scenario: Discuss diagram source rather than generated text
+
+- **GIVEN** two Mermaid statements with identical visible labels
+- **WHEN** a reviewer comments on the second label in the displayed source
+- **THEN** the thread targets that occurrence in the Markdown and generated labels or image pixels cannot supply selection endpoints
 
 ### Requirement: Work with margin threads
 
@@ -544,3 +556,30 @@ Every workspace write SHALL bind route ID, inspected document ID, displayed inst
 - **WHEN** access configuration changes, is replaced, disappears or becomes unsafe
 - **THEN** protected access stops including existing cookies, bearer calls and idle streams, and restoring the file cannot revive the server without restart
 - **AND** a changed browser login invalidates its previous instance and cannot inherit previously displayed content, drafts or permissions
+
+### Requirement: Limit image access to the authorized document view
+
+Live file views SHALL use only the image bytes granted at launch for that listener. Apply the document's access checks before disclosing images. Do not offer file routes, grant discovery or client-selected paths. Keep images out of source-only responses and events. Workspace serving SHALL NOT accept image grants or infer them from workspace access.
+
+#### Scenario: Refresh without reopening a granted path
+
+- **GIVEN** `doct serve notes/plan.md --asset img/map.png` and a document referencing that image
+- **WHEN** the file is replaced after launch and the author saves the Markdown with an additional reference to an ungranted sibling
+- **THEN** a fresh browser still sees the original map and no sibling image
+- **AND** removing the map reference removes its payload from the next snapshot
+
+#### Scenario: Read a protected image without gaining file access
+
+- **WHEN** an authenticated HTTPS reader opens the rendered snapshot and requests the granted image by path
+- **THEN** the snapshot shows the image but the direct request discloses no file
+- **AND** unauthenticated, revoked or out-of-scope requests cannot retrieve image data even with the exact name
+
+#### Scenario: Read only the original source
+
+- **WHEN** a client requests `GET /api/document` with `Doct-View: source` for an illustrated design
+- **THEN** the exact Markdown and revision match the browser snapshot without rendered images, diagrams or highlighted markup
+
+#### Scenario: Keep workspace documents separate
+
+- **WHEN** a workspace document references a local image beside another authorized document
+- **THEN** even a reader of both sees no image payload and `doct workspace ROOT serve --asset img/map.png` fails without advertising a listener

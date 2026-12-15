@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/astrojerms/doct/internal/asset"
+	"github.com/astrojerms/doct/internal/portable"
 	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -21,6 +23,7 @@ import (
 // both the local bind address and the public host. No proxy is trusted.
 type Config struct {
 	Addr, Access, Cert, Key string
+	Assets                  []string // explicit document-relative image grants for one file
 }
 
 // Serve calls ready with the session URL after binding and returns nil on
@@ -39,14 +42,13 @@ func ServeWorkspace(ctx context.Context, root string, config Config, ready func(
 	if session.Remote(root) {
 		return errors.New("serve requires a local workspace")
 	}
-	var private []string
-	if config.shared() {
-		if err := config.checkSharing(); err != nil {
-			return err
-		}
-		private = []string{config.Access, config.Cert, config.Key}
+	if len(config.Assets) != 0 {
+		return errors.New("asset grants require a single document")
 	}
-	workspace, err := project.Open(root, private...)
+	if err := config.checkSharing(); err != nil {
+		return err
+	}
+	workspace, err := project.Open(root, config.privateFiles()...)
 	if err != nil {
 		if config.shared() {
 			// A path or an invalid manifest field might contain a secret.
@@ -80,7 +82,12 @@ func serve(ctx context.Context, path string, workspace *project.Project, config 
 		return err
 	}
 	var documentID string
+	var images asset.Set
 	if workspace == nil {
+		images, err = portable.Images(path, config.Assets, config.privateFiles()...)
+		if err != nil {
+			return err
+		}
 		view, err := session.LocalView(path)
 		if err != nil {
 			return err
@@ -98,6 +105,7 @@ func serve(ctx context.Context, path string, workspace *project.Project, config 
 	}
 	handler := newHandler(path, net.JoinHostPort(host, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)))
 	handler.project = workspace
+	handler.images = images
 	if auth != nil {
 		if err := handler.protect(auth, documentID); err != nil {
 			ln.Close()
@@ -202,6 +210,13 @@ func drainOnShutdown(ctx context.Context, srv *http.Server) {
 
 func (c Config) shared() bool {
 	return c.Access != "" || c.Cert != "" || c.Key != ""
+}
+
+func (c Config) privateFiles() []string {
+	if !c.shared() {
+		return nil
+	}
+	return []string{c.Access, c.Cert, c.Key}
 }
 
 func (c Config) checkSharing() error {

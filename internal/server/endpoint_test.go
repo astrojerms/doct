@@ -79,18 +79,18 @@ func TestSharedStartupFailsClosed(t *testing.T) {
 	expired, expiredKey := keyPair(t, time.Now().Add(-time.Hour), x509.ExtKeyUsageServerAuth)
 	client, clientKey := keyPair(t, time.Now().Add(time.Hour), x509.ExtKeyUsageClientAuth)
 	const addr = "127.0.0.1:0"
-	valid := Config{addr, access, cert, key}
+	valid := Config{Addr: addr, Access: access, Cert: cert, Key: key}
 	for _, tc := range []struct {
 		name, path string
 		config     Config
 	}{
-		{"no cert", s.path, Config{addr, access, "", key}},
-		{"no key", s.path, Config{addr, access, cert, ""}},
-		{"no access", s.path, Config{addr, "", cert, key}},
-		{"host mismatch", s.path, Config{"127.0.0.2:0", access, cert, key}},
-		{"wrong key", s.path, Config{addr, access, cert, clientKey}},
-		{"expired", s.path, Config{addr, access, expired, expiredKey}},
-		{"client only", s.path, Config{addr, access, client, clientKey}},
+		{"no cert", s.path, Config{Addr: addr, Access: access, Key: key}},
+		{"no key", s.path, Config{Addr: addr, Access: access, Cert: cert}},
+		{"no access", s.path, Config{Addr: addr, Cert: cert, Key: key}},
+		{"host mismatch", s.path, Config{Addr: "127.0.0.2:0", Access: access, Cert: cert, Key: key}},
+		{"wrong key", s.path, Config{Addr: addr, Access: access, Cert: cert, Key: clientKey}},
+		{"expired", s.path, Config{Addr: addr, Access: access, Cert: expired, Key: expiredKey}},
+		{"client only", s.path, Config{Addr: addr, Access: access, Cert: client, Key: clientKey}},
 		{"serving credentials", access, valid},
 		{"serving private key", key, valid},
 	} {

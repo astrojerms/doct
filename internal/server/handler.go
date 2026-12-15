@@ -14,9 +14,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/markup"
 	"github.com/astrojerms/doct/internal/project"
+	"github.com/astrojerms/doct/internal/reading"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
@@ -54,6 +56,7 @@ var workspaceIndex = strings.Replace(index, "<html ", "<html data-workspace ", 1
 var scripts = map[string]string{
 	"/app.js":           script,
 	"/reader.js":        readerScript,
+	"/rich.js":          reading.Script,
 	"/drafts.js":        draftsScript,
 	"/room.js":          roomScript,
 	"/collaboration.js": collaborationScript,
@@ -69,6 +72,7 @@ type site struct {
 	access       *access
 	project      *project.Project
 	presentation *presentation
+	images       asset.Set
 	feed         feed
 	feeds        sync.Map // configured workspace document ID -> *feed
 }
@@ -116,7 +120,8 @@ func (s *site) allowed(r *http.Request) bool {
 func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+	const policy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+	h.Set("Content-Security-Policy", policy)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
@@ -175,12 +180,18 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		shell := index
 		if s.project != nil {
 			shell = workspaceIndex
+		} else if s.access != nil || len(s.images) != 0 {
+			// The public login shell must not disclose whether grants exist.
+			h.Set("Content-Security-Policy", policy+"; img-src data:")
 		}
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, shell)
 	case "/style.css":
 		h.Set("Content-Type", "text/css; charset=utf-8")
 		io.WriteString(w, style)
+	case "/rich.css":
+		h.Set("Content-Type", "text/css; charset=utf-8")
+		io.WriteString(w, reading.Style)
 	case "/api/login":
 		if r.Header.Get("Origin") != s.origin {
 			fail(w, http.StatusForbidden, "expected same-origin login")
@@ -276,7 +287,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			return
 		}
 		v.Instance, v.Actor = b.user.instance, b.user.actor
-		if b.store != nil && r.Header.Get("Doct-View") == "source" {
+		if r.Header.Get("Doct-View") == "source" {
 			// Preserve the strict source schema used by CLI and terminal clients.
 			if v.Presentation != nil {
 				v.Presentation.SubmissionKey = ""
@@ -284,7 +295,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			b.respond(w, v)
 			return
 		}
-		v.HTML = markup.Render(v.Path, []byte(v.Markdown))
+		v.HTML = markup.Rich(v.Path, []byte(v.Markdown), b.site.images)
 		// The header routes an open review only. No caller can change a
 		// protected principal's notifications by supplying another name.
 		var name string

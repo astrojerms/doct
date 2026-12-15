@@ -128,6 +128,10 @@ func project(fragment, source string, cuts []boundary) string {
 		if end > len(source) || source[at:end] != string(text) {
 			continue
 		}
+		if copied == 0 {
+			// A later span may follow several large embedded images.
+			out.Grow(len(fragment))
+		}
 		out.WriteString(fragment[copied:rawStart])
 		p.writeRun(&out, source, at, end)
 		copied = pos

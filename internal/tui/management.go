@@ -448,15 +448,20 @@ func (m *model) saveAuthor(name string) {
 		old := m.author
 		m.useDefault(name)
 		if old != m.author {
-			id := ""
-			if t := m.current(); t != nil {
-				id = t.ID
-			}
-			m.bindProfile()
-			m.find.clearFilters()
-			m.refreshFind(id, false, false)
-			m.project()
-			m.wrapDiscussion()
+			m.rebindReviewer()
 		}
 	}
+}
+
+// A new reviewer gets a fresh profile, not a different discussion target.
+func (m *model) rebindReviewer() {
+	id := ""
+	if t := m.current(); t != nil {
+		id = t.ID
+	}
+	m.bindProfile()
+	m.find.clearFilters()
+	m.refreshFind(id, false, false)
+	m.project()
+	m.wrapDiscussion()
 }

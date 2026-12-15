@@ -169,11 +169,10 @@ func (m *model) banner() string {
 	case m.syncing && m.task == "":
 		state = "refreshing"
 	}
-	if m.batch != nil {
-		return m.reviewBanner(state, mode)
-	}
 	var label string
-	if m.work != nil && m.view.DocumentID != "" {
+	if m.batch != nil {
+		label = m.reviewLabel(state, mode)
+	} else if m.work != nil && m.view.DocumentID != "" {
 		label = Safe(m.view.Path) + " · #" + Safe(m.view.DocumentID) + " · " + state + " · " + mode
 		if actor := m.view.Actor; actor != nil {
 			label += " · as " + contributor(actor.Name, actor.Agent) + " (" + Safe(actor.Role) + ")"

@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,13 +14,69 @@ import (
 
 func presentationModel(t *testing.T) *model {
 	t.Helper()
+	return presentView(t, session.View{DocumentID: "doc", Revision: "first", Markdown: "é go *go*"})
+}
+
+func presentView(t *testing.T, v session.View) *model {
+	t.Helper()
 	m := newModel(t.Context(), "http://127.0.0.1:7331", "Jo")
 	m.streaming = true
-	deliver(t, m, snapshotMsg{view: session.View{
-		DocumentID: "doc", Instance: "instance", Revision: "first", Markdown: "é go *go*",
-		Presentation: &session.Presentation{ReviewID: "review", Title: "A plan", Author: "Ada"},
-	}})
+	v.Instance = "instance"
+	v.Presentation = &session.Presentation{ReviewID: "review", Title: "A plan", Author: "Ada"}
+	deliver(t, m, snapshotMsg{view: v})
 	return m
+}
+
+func TestPresentationReviewerKeepsApprovalTarget(t *testing.T) {
+	for _, selection := range []string{"Sn", "/Which"} {
+		t.Run(selection, func(t *testing.T) {
+			host := twoRequests(t)
+			thread, second := host.current().ID, host.current().Messages[1].ID
+			if selection == "/Which" {
+				// Clearing the search also reveals an earlier discussion.
+				enterField(t, host, "gv$cNeighbor")
+				threads := host.view.Threads
+				threads[0], threads[1] = threads[1], threads[0]
+			}
+			m := presentView(t, host.view)
+			enterField(t, m, selection)
+			enterField(t, m, "AAda")
+			if m.findSummary() != "" {
+				t.Fatalf("reviewer inherited filters: %s", m.findSummary())
+			}
+			deliver(t, m, runes("maChecks passed"))
+			if d := m.draft; d == nil || d.Op != "approve" || d.Author != "Ada" || d.thread != thread || d.ID != second {
+				t.Fatalf("expected Ada to approve %s in thread %s:\n%s", second, thread, m.View())
+			}
+		})
+	}
+}
+
+func TestPresentationReplyCheckpointWarning(t *testing.T) {
+	privateHome(t)
+	m := presentView(t, discussion(t, "Question").view)
+	m.persist = true
+	m.bindProfile()
+	deliver(t, m, runes("rUnsent"))
+	if strings.Contains(m.View(), "Memory only") {
+		t.Fatal("unexpected warning with writable profile")
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "doct", "terminal")
+	if err := os.Rename(root, root+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(root, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.resize(26, 8)
+	deliver(t, m, runes(" text"))
+	if v := m.View(); !strings.Contains(v, "Memory only") || !strings.Contains(v, "Reply: Unsent text") || !strings.Contains(v, "0 unsent") {
+		t.Fatalf("missing storage warning or reply after checkpoint failure:\n%s", v)
+	}
 }
 
 func TestPresentationPrivateComposition(t *testing.T) {

@@ -128,11 +128,7 @@ func (m *model) changeReviewer(name string) {
 	if m.author != name {
 		m.author = name
 		m.batch = &privateReview{}
-		m.bindProfile()
-		m.find = findState{}
-		m.refreshFind("", false, false)
-		m.project()
-		m.wrapDiscussion()
+		m.rebindReviewer()
 	}
 }
 

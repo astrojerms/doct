@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func (m *model) reviewBanner(state, mode string) string {
+func (m *model) reviewLabel(state, mode string) string {
 	b, p := m.batch, m.view.Presentation
 	label := fmt.Sprintf("%d unsent", len(b.comments))
 	if b.note != "" {
@@ -22,7 +22,7 @@ func (m *model) reviewBanner(state, mode string) string {
 		label = "Unconfirmed · " + label
 	}
 	label += " · " + p.Title + " · Presenter " + p.Author + " · Reviewer " + m.author + " · " + state + " · " + mode
-	return title + line(Safe(label), m.width) + reset
+	return Safe(label)
 }
 
 func (m *model) reviewHelp(add func(string)) {

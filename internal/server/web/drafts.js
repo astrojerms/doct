@@ -11,6 +11,9 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   // A tab-only edit and a newer durable edit may have the same starting
   // checkpoint. Keep the former by object identity, never over the latter.
   const memory = new Set();
+  // Workspace can show unsent text after its document disappears. Only
+  // explicit discard there should also retire the corresponding drafts.
+  const detached = new Set();
   // A protected workspace can revisit a review in this login, but must
   // never read or write durable drafts, including drafts from open mode.
   const volatile = shared && document.documentElement.hasAttribute('data-workspace');
@@ -77,6 +80,10 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
   }
 
   function change(copy, raw) {
+    // A restored in-memory copy keeps its identity across edits. Even if
+    // the text later matches again, it is no longer the detached version.
+    // Durable versions have unique keys and are checked by retire().
+    detached.delete(copy);
     copy.raw = raw;
     if (volatile) {
       if (raw === null) memory.delete(copy);
@@ -238,6 +245,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
 
   function reconcile() {
     if (name !== author.value) {
+      detached.clear();
       name = author.value;
       if (active) {
         active = null;
@@ -306,8 +314,22 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
       active = null;
       reconcile();
     },
+    detach() {
+      if (active?.copy) detached.add(active.copy);
+    },
+    discardDetached() {
+      let removed = true;
+      for (const copy of detached) {
+        change(copy, null);
+        if (memory.has(copy)) removed = false;
+      }
+      return removed;
+    },
     reset(endSession = false) {
-      if (volatile && endSession) memory.clear();
+      if (endSession) {
+        detached.clear();
+        if (volatile) memory.clear();
+      }
       active = null;
       hideList();
       status();

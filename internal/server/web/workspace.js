@@ -77,7 +77,7 @@ function describe(target) {
   return `Thread ${display(target.thread)}` + (target.id ? ` · Message ${display(target.id)}` : '');
 }
 
-export function createWorkspace({shared, request, button, copy, notify, connection, account, expired, changed, leave, open, refresh}) {
+export function createWorkspace({shared, request, button, copy, notify, connection, account, expired, changed, leave, open, refresh, discardDrafts}) {
   const panel = $('#workspace');
   const title = $('#workspace-title');
   const home = $('#workspace-open');
@@ -150,7 +150,10 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
         field.value = text;
         recovery.append(field);
       }
-      button(recovery, 'Discard unsent text', discard);
+      button(recovery, 'Discard unsent text', () => {
+        if (!discardDrafts()) notify('Browser storage unavailable. A saved draft may reappear after reloading.');
+        discard();
+      });
     }
     recovery.hidden = !recovery.childElementCount;
   }

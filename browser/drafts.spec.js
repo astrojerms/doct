@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { test } = require('./open');
-const { button, card, change, copyLink, message: entry } = require('./discussion');
+const { button, card, change, copyLink, fillStorage, message: entry } = require('./discussion');
 
 const source = 'é queue or **shared queue today**?';
 const list = page => page.getByRole('region', { name: 'Saved drafts' });
@@ -346,20 +346,6 @@ test('ignore corrupted cache and invalid byte boundaries; display draft markup a
   await expect(message(page)).toHaveValue('');
   expect(existsSync(`${session.file}.doct.json`)).toBe(false);
 });
-
-async function fillStorage(page) {
-  // Exercise a real localStorage quota failure without changing the app API.
-  await page.evaluate(() => {
-    for (let size = 1024 * 1024, i = 0; size >= 512 && i < 40; ) {
-      try {
-        localStorage.setItem(`other-${i++}`, 'x'.repeat(size));
-      } catch (error) {
-        if (error.name !== 'QuotaExceededError') throw error;
-        size /= 2;
-      }
-    }
-  });
-}
 
 test('keep an unsaved draft available in this tab when browser storage fills up', async ({ page, session }) => {
   await session.open(source);

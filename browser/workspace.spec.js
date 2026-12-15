@@ -3,7 +3,7 @@ const { randomBytes } = require('node:crypto');
 const { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
 const { dirname, join } = require('node:path');
 const { test: base, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
-const { button, card, message, copyLink, change } = require('./discussion');
+const { button, card, message, copyLink, change, fillStorage } = require('./discussion');
 
 const source = 'é queue or **shared queue today**?\n\nCapacity and cost.\n';
 const second = Buffer.byteLength(source.slice(0, source.lastIndexOf('queue')));
@@ -757,6 +757,61 @@ test('keep unsent approval evidence for copying after browser Back', async ({ pa
   expect(read(plan).messages).toEqual(before);
   expect(await stored(page)).not.toContain(body);
 });
+
+for (const mode of ['open', 'protected', 'full storage']) {
+  test(`discard only the detached reply after temporary document loss (${mode})`, async ({ page, workspace }) => {
+    const { plan, thread, start, read } = workspace;
+    const reviewer = { ...user('Sam', 'commenter'), documents: [plan.id] };
+    await page.goto(await start(mode === 'protected' ? [reviewer] : undefined));
+    if (mode === 'protected') await signIn(page, reviewer);
+    else await page.locator('#author').fill(reviewer.name);
+
+    const field = page.locator('#message');
+    const drafts = page.locator('#drafts');
+    const copy = page.getByRole('textbox', { name: 'Draft text', exact: true });
+    async function openPlan() {
+      await row(page, plan).click(live);
+      await active(page, plan);
+    }
+    async function detach(body, count) {
+      await button(card(page, thread.id), 'Reply').click();
+      await field.fill(body);
+      if (mode === 'full storage') await expect(page.locator('#draft-note')).toContainText('Browser storage unavailable');
+      renameSync(plan.file, `${plan.file}.away`);
+      await expect(copy).toHaveCount(count, live);
+      await expect(copy.last()).toHaveValue(body);
+    }
+
+    await openPlan();
+    if (mode === 'full storage') await fillStorage(page);
+    const keep = 'First idea. '.repeat(100);
+    await detach(keep, 1);
+    renameSync(`${plan.file}.away`, plan.file);
+    await openPlan();
+    await button(drafts, 'Restore draft').click();
+    await expect(field).toHaveValue(keep);
+    // Even a return to identical text is a new version, not the detached one.
+    await field.fill(`${keep}More`);
+    await field.fill(keep);
+    await page.locator('#workspace-open').click();
+    await openPlan();
+    await detach('Withdraw this idea. '.repeat(100), 2);
+    await button(page, 'Discard unsent text').click();
+    await expect(copy).toHaveCount(0);
+    renameSync(`${plan.file}.away`, plan.file);
+    if (mode === 'open') {
+      await page.reload();
+      await page.locator('#author').fill(reviewer.name);
+    }
+    await openPlan();
+    await expect(drafts).toContainText('First idea');
+    await expect(drafts).not.toContainText('Withdraw this idea');
+    await button(drafts, 'Restore draft').click();
+    await expect(field).toHaveValue(keep);
+    expect(read(plan).messages).toEqual(thread.messages);
+    if (mode === 'protected') expect(await stored(page)).not.toMatch(/First idea|Withdraw this idea/);
+  });
+}
 
 test('detach a protected edit for copying only until access is revoked', async ({ page, session, workspace }) => {
   const { plan, design, thread, start } = workspace;

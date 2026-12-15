@@ -706,23 +706,56 @@ def collaboration():
         assert final["suggestions"] == [dict(proposal, status="rejected")]
         assert final["messages"][:-1] == saved["messages"] and final["messages"][-1]["body"] == "Wait"
 
+
+def approval_target():
     # On a highlight both messages can be answered, including the first.
-    path = Path("reopen.md")
-    path.write_text("Review this.")
-    tid = cli("highlight", path, "--quote", "this")["thread"]["id"]
+    DOC.write_text("Review this.")
+    tid = cli("highlight", DOC, "--quote", "this")["thread"]["id"]
     for question in ("Who tested?", "Which checks?"):
-        cli("request", path, tid, "--author", "Sam", "--to", "Jo", "--body", question)
-    cli("resolve", path, tid)
-    first, second = cli("thread", path, tid)["thread"]["messages"]
-    with terminal(path) as (see, _):
-        see("", "resolved", "Which checks?")
-        see("Sn", "Summary 2/2", "resolved", second["id"])
-        see("\r", "Threads focus 1/1")
-        see("x", "Saved reopen")
-        see("maChecks passed\r", "Saved approve")
-    messages = cli("thread", path, tid)["thread"]["messages"]
-    assert messages[:-1] == [first, second]
-    assert messages[-1]["response"] == {"request_id": second["id"], "outcome": "approve"}
+        cli("request", DOC, tid, "--author", "Sam", "--to", "Jo", "--body", question)
+    first, second = cli("thread", DOC, tid)["thread"]["messages"]
+    reopen = SCENARIO == "reopen_approval"
+    with ExitStack() as sessions:
+        if reopen:
+            cli("resolve", DOC, tid)
+            target = DOC
+        else:
+            _, target = serve(sessions)
+        with terminal(target) as (see, _):
+            see("", "resolved" if reopen else "connected", "Which checks?")
+            see("Sn", "Summary 2/2", "resolved" if reopen else "outstanding", second["id"])
+            see("\r", "Threads focus 1/1")
+            if reopen:
+                see("x", "Saved reopen")
+            else:
+                see("s", "Status: open", "1 matches")
+            see("maChecks passed\r", "Saved approve")
+    saved = cli("thread", DOC, tid)["thread"]
+    assert saved["status"] == "open" and saved["messages"][:-1] == [first, second]
+    approval = saved["messages"][-1]
+    assert approval["author"] == "Jo" and approval["body"] == "Checks passed", approval
+    assert approval["response"] == {"request_id": second["id"], "outcome": "approve"}, saved
+
+
+def denied_suggestion():
+    DOC.write_text("Review this.")
+    tid = cli("highlight", DOC, "--quote", "this")["thread"]["id"]
+    cli("assign", DOC, tid, "--to", "Jo")
+    with ExitStack() as sessions:
+        _, url = serve(sessions)
+        with terminal(url) as (see, _):
+            see("", "connected", "Assigned to Jo", tid)
+            cli("resolve", url, tid)
+            see("", "resolved · attached")
+            before = REVIEW.read_bytes()
+            # One write: the bullet is replacement text, not the unassign key.
+            see("+- item", "Requires an open, attached thread")
+            saved = cli("thread", url, tid)["thread"]
+            assert saved["id"] == tid and saved["status"] == "resolved" and saved.get("assignee") == "Jo", saved
+            assert REVIEW.read_bytes() == before and DOC.read_text() == "Review this."
+            see("-", "Saved unassign")
+        saved = cli("thread", DOC, tid)["thread"]
+        assert saved["status"] == "resolved" and not saved.get("assignee"), saved
 
 
 def peer(op, tid, mid, *args):
@@ -1212,4 +1245,6 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
  "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
  "restored_reply": interrupted_post, "lost_response": interrupted_post,
  "replace_reject": interrupted_post, "lost_reject": interrupted_post,
- "proposals": proposals, "decision_races": decision_races, "collaboration": collaboration}[SCENARIO]()
+ "proposals": proposals, "decision_races": decision_races, "collaboration": collaboration,
+ "reopen_approval": approval_target, "filter_approval": approval_target,
+ "denied_suggestion": denied_suggestion}[SCENARIO]()

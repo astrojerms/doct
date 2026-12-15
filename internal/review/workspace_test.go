@@ -126,6 +126,31 @@ func TestWorkspaceReadAcrossPublication(t *testing.T) {
 	}
 }
 
+func TestWorkspaceBusyAfterConsecutivePublications(t *testing.T) {
+	b := newBoundCase(t, true)
+	checks := 0
+	doc, file, err := b.Read(func(id string) error {
+		if id != b.DocumentID() {
+			return ErrDenied
+		}
+		checks++
+		// Publish after both loads, not during the intervening reauthorization.
+		if checks == 1 || checks == 3 {
+			return b.UpdateChecked(nil, func(_ document.Snapshot, f *File) (bool, error) {
+				return true, f.Threads[0].Reply("lee", "published")
+			})
+		}
+		return nil
+	})
+	if !errors.Is(err, ErrBusy) || doc.Markdown != nil || file.DocumentID != "" {
+		t.Fatalf("expected contention without a snapshot: %v", err)
+	}
+	_, current, err := b.Read(nil)
+	if err != nil || current.DocumentID != b.DocumentID() || len(current.Threads[0].Messages) != 3 {
+		t.Fatalf("fresh read lost a publication: %v", err)
+	}
+}
+
 func TestWorkspaceRejectsSubstitutionBeforeRevision(t *testing.T) {
 	b := newBoundCase(t, true)
 	deny := func(string) error { return ErrDenied }
@@ -141,7 +166,10 @@ func TestWorkspaceRejectsSubstitutionBeforeRevision(t *testing.T) {
 	if doc, f, err := b.Read(nil); !errors.Is(err, errWrongReview) || doc.Markdown != nil || f.DocumentID != "" {
 		t.Fatalf("disclosed replacement: %v", err)
 	}
-	if err := b.Check(); !errors.Is(err, errWrongReview) {
+	if err := b.Check(func() bool { return false }); !errors.Is(err, ErrDenied) {
+		t.Fatalf("checked the replacement before authorization: %v", err)
+	}
+	if err := b.Check(nil); !errors.Is(err, errWrongReview) {
 		t.Fatalf("replacement remained eligible for events: %v", err)
 	}
 	if _, err := b.AcceptChecked(b.proposal.ID, "stale", "", nil); !errors.Is(err, errWrongReview) {

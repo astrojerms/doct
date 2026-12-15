@@ -212,6 +212,96 @@ func TestWatchBoundViewsDiscussionAndIdleRevocation(t *testing.T) {
 	})
 }
 
+func TestWatchBoundViewsAcrossPublications(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, path := boundReview(t, project.Adjacent)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		var checks, gaps, views int
+		reader := review.Access{Role: "reader", Name: "sam", DocumentID: store.DocumentID()}
+		reader.Active = func() bool {
+			// Each attempt checks access before opening and after loading.
+			// Publish at both loaded-snapshot checks, then let the next poll win.
+			checks++
+			if checks == 2 || checks == 4 {
+				if views == 0 {
+					a := Action{Op: "comment", Author: "jo", Quote: "one", Body: fmt.Sprint(checks)}
+					if _, err := BoundApplyAs(store, a, review.Access{}); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					// Subsequent contention can end at identical contents.
+					// A paused client still needs a freshly checked view.
+					if err := os.WriteFile(path+".new", []byte("one worker"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(path+".new", path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			return true
+		}
+		err := WatchBoundViews(ctx, store, reader, func(v View, err error) {
+			if err != nil {
+				if !errors.Is(err, ErrSnapshotInterrupted) || v.DocumentID != "" || v.Markdown != "" || v.Threads != nil || gaps != views {
+					t.Fatalf("unexpected interruption: %+v, %v", v, err)
+				}
+				gaps++
+				return
+			}
+			if gaps != views+1 || v.DocumentID != reader.DocumentID || v.Markdown != "one worker" ||
+				len(v.Threads) != 2 || v.Threads[1].Messages[0].Body != "4" {
+				t.Fatalf("unreconciled view after %d interruptions: %+v", gaps, v)
+			}
+			views++
+			checks = 0
+			if views == 2 {
+				cancel()
+			}
+		})
+		if !errors.Is(err, context.Canceled) || views != 2 {
+			t.Fatalf("watch stopped after %d views and %d interruptions: %v", views, gaps, err)
+		}
+	})
+}
+
+func TestWatchBoundBusyStopsWithoutNotification(t *testing.T) {
+	for _, stop := range []string{"cancel", "revoke"} {
+		t.Run(stop, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store, _ := boundReview(t, project.Shared)
+				limit, want := time.Second, ErrAccess
+				if stop == "cancel" {
+					limit, want = time.Millisecond, context.DeadlineExceeded
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), limit)
+				defer cancel()
+				start := time.Now()
+				reader := review.Access{Role: "reader", Name: "sam", DocumentID: store.DocumentID()}
+				checks := 0
+				reader.Active = func() bool {
+					if time.Since(start) > 0 {
+						return false
+					}
+					checks++
+					if checks == 2 || checks == 4 {
+						a := Action{Op: "comment", Author: "jo", Quote: "one", Body: "published"}
+						if _, err := BoundApplyAs(store, a, review.Access{}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return true
+				}
+				err := WatchBound(ctx, store, reader, func() { t.Fatal("unverified invalidation") })
+				if !errors.Is(err, want) {
+					t.Fatalf("busy watch returned %v, want %v", err, want)
+				}
+			})
+		})
+	}
+}
+
 func TestWatchBoundViewsReconcilesIndependentRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store, path := boundReview(t, project.Adjacent)

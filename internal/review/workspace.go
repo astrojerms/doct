@@ -32,6 +32,10 @@ func JournalPath(source, id string, project bool) string {
 }
 
 var (
+	// ErrBusy means both optimistic reads raced a replacement. No snapshot
+	// was verified. Only a fresh authorized read can resolve the binding.
+	ErrBusy = errors.New("workspace review is changing; retry the read")
+
 	errWrongReview   = errors.New("review does not match the configured document ID")
 	errMissingReview = errors.New("configured review missing; restore it or migrate the initialized review to the configured storage")
 )
@@ -191,13 +195,18 @@ func (s *Store) marker() (diskFile, error) {
 
 // Check revalidates a binding before disclosing a rendered view or event.
 // The review must still be readable with the same ID. An ordinary editor
-// save can change the source without changing that binding.
-func (s *Store) Check() error {
-	err := s.check()
-	if s.snapshotReplaced(err) {
-		return s.check()
+// save can change the source without changing that binding. Reauthorize
+// before each attempt, including when the first read raced a publication.
+func (s *Store) Check(authorized func() bool) error {
+	for range 2 {
+		if authorized != nil && !authorized() {
+			return ErrDenied
+		}
+		if err := s.check(); !s.snapshotReplaced(err) {
+			return err
+		}
 	}
-	return err
+	return ErrBusy
 }
 
 // Reacquire once only when publication raced an optimistic read. Never
@@ -232,18 +241,20 @@ func (s *Store) checkRead(review diskFile) error {
 // Read allows inspecting an interrupted acceptance at the selected location
 // so a reviewer can obtain the current guard and revision for recovery.
 func (s *Store) Read(check func(string) error) (document.Snapshot, File, error) {
-	doc, file, err := s.read(check)
-	if !s.snapshotReplaced(err) {
-		return doc, file, err
-	}
-	// Reauthorize before reopening either file as well as against the
-	// actual ID on the fresh snapshot.
-	if check != nil {
-		if err := check(s.id); err != nil {
-			return document.Snapshot{}, File{}, err
+	for attempt := range 2 {
+		// Reauthorize before reopening either file as well as against the
+		// actual ID on the fresh snapshot.
+		if attempt != 0 && check != nil {
+			if err := check(s.id); err != nil {
+				return document.Snapshot{}, File{}, err
+			}
+		}
+		doc, file, err := s.read(check)
+		if !s.snapshotReplaced(err) {
+			return doc, file, err
 		}
 	}
-	return s.read(check)
+	return document.Snapshot{}, File{}, ErrBusy
 }
 
 func (s *Store) read(check func(string) error) (document.Snapshot, File, error) {

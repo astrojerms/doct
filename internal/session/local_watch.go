@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"time"
 
@@ -13,7 +14,7 @@ const localViewHeartbeat = 15 * time.Second
 // WatchBound sends only invalidations. Even an idle subscription must stop
 // when the grant, configuration or actual review is no longer valid.
 func WatchBound(ctx context.Context, store *review.Store, access review.Access, changed func()) error {
-	return watchBound(ctx, store, access, 0, func(s localSnapshot) error {
+	return watchBound(ctx, store, access, 0, nil, func(s localSnapshot) error {
 		if err := checkAccess(access, s.file.DocumentID); err != nil {
 			return err
 		}
@@ -23,9 +24,11 @@ func WatchBound(ctx context.Context, store *review.Store, access review.Access, 
 }
 
 // WatchBoundViews projects each change and periodically reconciles independent
-// reads. A failed check ends the watch, never switching to a replacement review.
+// reads. Contention interrupts the view until the next verified snapshot;
+// permission or binding loss ends the watch.
 func WatchBoundViews(ctx context.Context, store *review.Store, access review.Access, changed func(View, error)) error {
-	return watchBound(ctx, store, access, localViewHeartbeat, func(s localSnapshot) error {
+	interrupted := func() { changed(View{}, ErrSnapshotInterrupted) }
+	return watchBound(ctx, store, access, localViewHeartbeat, interrupted, func(s localSnapshot) error {
 		v, err := s.boundView(ThreadFilter{}, access)
 		if err != nil {
 			return err
@@ -38,7 +41,7 @@ func WatchBoundViews(ctx context.Context, store *review.Store, access review.Acc
 	})
 }
 
-func watchBound(ctx context.Context, store *review.Store, access review.Access, heartbeat time.Duration, changed func(localSnapshot) error) error {
+func watchBound(ctx context.Context, store *review.Store, access review.Access, heartbeat time.Duration, interrupted func(), changed func(localSnapshot) error) error {
 	return pollLocal(ctx, func() (localSnapshot, error) {
 		return readBoundSnapshot(store, access)
 	}, func(s localSnapshot, err error) error {
@@ -46,7 +49,7 @@ func watchBound(ctx context.Context, store *review.Store, access review.Access, 
 			return err
 		}
 		return changed(s)
-	}, heartbeat)
+	}, heartbeat, interrupted)
 }
 
 func watchLocal(ctx context.Context, path string, changed func(localSnapshot, error), heartbeat time.Duration) error {
@@ -55,62 +58,64 @@ func watchLocal(ctx context.Context, path string, changed func(localSnapshot, er
 	}, func(s localSnapshot, err error) error {
 		changed(s, err)
 		return nil
-	}, heartbeat)
+	}, heartbeat, nil)
 }
 
 // Compare contents without locating anchors on unchanged polls. Keep only
 // the revision and review for comparison, not the previous Markdown bytes.
-func pollLocal(ctx context.Context, read func() (localSnapshot, error), changed func(localSnapshot, error) error, heartbeat time.Duration) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	initial, err := read()
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	revision, file := initial.revision, initial.file
-	notified := time.Now()
-	if err := changed(initial, nil); err != nil {
-		return err
-	}
+func pollLocal(ctx context.Context, read func() (localSnapshot, error), changed func(localSnapshot, error) error, heartbeat time.Duration, interrupted func()) error {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
-	var failed time.Time
+	var revision string
+	var file review.File
+	var failed, notified time.Time
+	var busy bool
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		current, err := read()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		now := time.Now()
+		due := heartbeat > 0 && now.Sub(notified) >= heartbeat
+		switch {
+		case errors.Is(err, review.ErrBusy):
+			// No invalidation or data until a fresh poll succeeds. Notify
+			// view subscribers only once, even if the first read is busy.
+			if !busy && interrupted != nil {
+				interrupted()
+			}
+			busy = true
+		case err != nil:
+			// A single-file editor save can briefly remove or truncate
+			// either file. Bound subscriptions instead fail immediately.
+			if notified.IsZero() {
+				return err
+			}
+			if failed.IsZero() {
+				failed = now
+				if err := changed(localSnapshot{}, err); err != nil {
+					return err
+				}
+			} else if now.Sub(failed) >= time.Second {
+				return err
+			}
+		case busy || notified.IsZero() || due || !failed.IsZero() || current.revision != revision || !reflect.DeepEqual(current.file, file):
+			// Even unchanged contents must reconcile a paused view or a
+			// separate read that saw a save between polls.
+			busy = false
+			revision, file = current.revision, current.file
+			failed, notified = time.Time{}, now
+			if err := changed(current, nil); err != nil {
+				return err
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case now := <-ticker.C:
-			current, err := read()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if err != nil {
-				// A single-file editor save can briefly remove or truncate
-				// either file. Bound subscriptions instead fail immediately.
-				if failed.IsZero() {
-					failed = now
-					if err := changed(localSnapshot{}, err); err != nil {
-						return err
-					}
-				} else if now.Sub(failed) >= time.Second {
-					return err
-				}
-				continue
-			}
-			// A separate snapshot read can see a save that starts and ends
-			// between polls. The server provides its own per-stream heartbeat.
-			due := heartbeat > 0 && now.Sub(notified) >= heartbeat
-			if due || !failed.IsZero() || current.revision != revision || !reflect.DeepEqual(current.file, file) {
-				revision, file = current.revision, current.file
-				failed, notified = time.Time{}, now
-				if err := changed(current, nil); err != nil {
-					return err
-				}
-			}
+		case <-ticker.C:
 		}
 	}
 }

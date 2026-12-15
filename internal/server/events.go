@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -15,11 +16,12 @@ import (
 // "refetch", so a slow subscriber only needs one pending invalidation.
 type feed struct {
 	mu      sync.Mutex
-	clients map[chan struct{}]struct{}
+	clients map[chan struct{}]*principal
 	cancel  context.CancelFunc
+	done    chan struct{}
 }
 
-func (f *feed) subscribe(path string) chan struct{} {
+func (f *feed) subscribe(b binding) chan struct{} {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	ch := make(chan struct{}, 1)
@@ -27,28 +29,60 @@ func (f *feed) subscribe(path string) chan struct{} {
 		// Watch sends the first notification after establishing its baseline.
 		ctx, cancel := context.WithCancel(context.Background())
 		f.cancel = cancel
-		f.clients = make(map[chan struct{}]struct{})
-		go f.watch(ctx, path)
+		f.clients = make(map[chan struct{}]*principal)
+		f.done = make(chan struct{})
+		go f.watch(ctx, b.site.path, b.store, f.done)
 	} else {
 		ch <- struct{}{}
 	}
-	f.clients[ch] = struct{}{}
+	f.clients[ch] = b.user
 	return ch
 }
 
 func (f *feed) unsubscribe(ch chan struct{}) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	delete(f.clients, ch)
-	if len(f.clients) == 0 {
-		f.cancel()
+	if len(f.clients) != 0 {
+		f.mu.Unlock()
+		return
 	}
+	f.cancel()
+	done := f.done
+	f.mu.Unlock()
+	// A workspace can close its root as soon as the last handler exits.
+	<-done
 }
 
-func (f *feed) watch(ctx context.Context, path string) {
-	session.Watch(ctx, path, func() { f.notify(ctx, false) })
-	// Invalidate even if the first read failed. End the streams so clients
-	// reconnect and get a fresh baseline when the files become readable.
+// A shared workspace poll is on behalf of at least one current subscriber
+// bound to this ID. Each recipient must independently reauthorize before
+// receiving even an invalidation.
+func (f *feed) active(ctx context.Context) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ctx.Err() == nil {
+		for _, p := range f.clients {
+			if p.active() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *feed) watch(ctx context.Context, path string, store *review.Store, done chan struct{}) {
+	defer close(done)
+	changed := func() { f.notify(ctx, false) }
+	if store == nil {
+		session.Watch(ctx, path, changed)
+		// Legacy single-file clients reconcile even a failed watch.
+		changed()
+	} else {
+		access := review.Access{
+			Role: "reader", DocumentID: store.DocumentID(),
+			Active: func() bool { return f.active(ctx) },
+		}
+		session.WatchBound(ctx, store, access, changed)
+	}
 	f.notify(ctx, true)
 }
 
@@ -59,12 +93,13 @@ func (f *feed) notify(ctx context.Context, final bool) {
 		return // A canceled watcher no longer owns the subscriber list.
 	}
 	for ch := range f.clients {
+		if final {
+			close(ch)
+			continue
+		}
 		select {
 		case ch <- struct{}{}:
 		default:
-		}
-		if final {
-			close(ch)
 		}
 	}
 	if final {
@@ -73,7 +108,8 @@ func (f *feed) notify(ctx context.Context, final bool) {
 	}
 }
 
-func (s *site) events(w http.ResponseWriter, r *http.Request, p *principal) {
+func (b binding) events(w http.ResponseWriter, r *http.Request) {
+	s, p := b.site, b.user
 	var expiry <-chan time.Time
 	if p.revoked != nil {
 		timer := time.NewTimer(time.Until(p.expires))
@@ -87,15 +123,28 @@ func (s *site) events(w http.ResponseWriter, r *http.Request, p *principal) {
 		defer ticker.Stop()
 		recheck = ticker.C
 	}
-	ch := s.feed.subscribe(s.path)
-	defer s.feed.unsubscribe(ch)
+	f := &s.feed
+	event := "data: changed\n\n"
+	if b.store != nil {
+		// Only configured stores reach this point, bounding the feed map by
+		// the number of included documents, not requests or credentials.
+		id := b.store.DocumentID()
+		value, ok := s.feeds.Load(id)
+		if !ok {
+			value, _ = s.feeds.LoadOrStore(id, &feed{})
+		}
+		f = value.(*feed)
+		event = fmt.Sprintf("data: {\"document_id\":%q,\"instance\":%q}\n\n", id, p.instance)
+	}
+	ch := f.subscribe(b)
+	defer f.unsubscribe(ch)
 	scope := p.reviewAccess().DocumentID
 	started := false
 	defer func() {
 		// Before the first flush, a revoked subscription is still an
 		// ordinary denied HTTP request, not a successful empty stream.
 		if !started && r.Context().Err() == nil {
-			p.denyDocument(w)
+			b.denyDocument(w)
 		}
 	}()
 	ctrl := http.NewResponseController(w)
@@ -126,11 +175,11 @@ func (s *site) events(w http.ResponseWriter, r *http.Request, p *principal) {
 		// reconnect) and every invalidation. Never publish even the fact of
 		// a change to a different review. This also covers a failed watch.
 		permitted := true
-		if scope != "" {
+		if b.store == nil && scope != "" {
 			file, err := review.Load(s.path)
 			permitted = err == nil && file.DocumentID == scope
 		}
-		if !permitted || !p.active() {
+		if !permitted || !b.active() {
 			return
 		}
 		if !started {
@@ -138,7 +187,7 @@ func (s *site) events(w http.ResponseWriter, r *http.Request, p *principal) {
 			started = true
 		}
 		ctrl.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		if _, err := io.WriteString(w, "data: changed\n\n"); err != nil || ctrl.Flush() != nil {
+		if _, err := io.WriteString(w, event); err != nil || ctrl.Flush() != nil {
 			return
 		}
 	}

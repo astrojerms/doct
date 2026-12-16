@@ -70,15 +70,21 @@ type mediaBlock struct {
 	first, last int
 }
 
-func (m *model) layout() {
+// Locate the current code caption during the media pass. Unlike diagrams
+// and images, ordinary code blocks are unbounded and need no retained index.
+func (m *model) layout(offset int) int {
 	m.pageWidth, m.pageCompact = m.textWidth(), m.compact()
 	m.rows = layoutPage(m.view.Markdown, m.pageWidth, m.raw, m.pageCompact, m.previews())
 	h := &m.highlights
 	h.media = h.media[:0]
 	if m.raw {
-		return
+		return -1
 	}
+	caption := -1
 	for i := range m.rows {
+		if caption < 0 && m.rows[i].origin == offset {
+			caption = i
+		}
 		s := m.rows[i].media
 		if s.end == 0 {
 			continue
@@ -89,6 +95,7 @@ func (m *model) layout() {
 			h.media = append(h.media, mediaBlock{s, i, i})
 		}
 	}
+	return caption
 }
 
 func (m *model) mediaAt(offset int) (mediaBlock, bool) {
@@ -123,11 +130,22 @@ func (m *model) readingOffset() int {
 	return m.rows.readingOffset(m.cursor)
 }
 
-func (m *model) reflowCursor(old Rows, cursor Cell, offset int) point {
+func (m *model) reflowCursor(old Rows, cursor Cell, offset, caption int) point {
 	if len(old) == 0 {
 		return m.firstPoint()
 	}
-	if m.raw && cursor.Start < 0 && old[m.cursor.row].origin >= 0 {
+	previous := old[m.cursor.row]
+	if caption >= 0 {
+		if previous.panel && previous.origin == offset {
+			// Keep the cursor within a wrapped caption on resize.
+			for i := m.cursor.row; i > 0 && old[i-1].origin == offset && caption+1 < len(m.rows) && m.rows[caption+1].origin == offset; i-- {
+				caption++
+			}
+			return point{caption, min(m.cursor.col, max(0, len(m.rows[caption].Cells)-1))}
+		}
+		return point{row: caption}
+	}
+	if m.raw && cursor.Start < 0 && !previous.panel && previous.origin >= 0 {
 		// Even an empty raw line has its own source position.
 		return m.rawLine(offset)
 	}
@@ -160,7 +178,7 @@ func (m *model) reflow() {
 	old := m.rows
 	cursor := cell(old, m.cursor)
 	offset := m.readingOffset()
-	m.layout()
+	caption := m.layout(offset)
 	// A narrow fallback can expose statements which a wider drawing would
 	// hide. Preserve the passage under the cursor, not a discussion the
 	// reader has left. Raw rows have no media, so an explicit t still wins.
@@ -174,14 +192,14 @@ func (m *model) reflow() {
 			*t.Location.Start <= cursor.Start && cursor.End <= *t.Location.End
 		if selection || hit || followed {
 			m.raw = true
-			m.layout()
+			caption = m.layout(offset)
 			if selection && m.draft == nil {
 				m.notice = "Selection in raw source · Esc to cancel"
 			}
 		}
 	}
 	m.project()
-	p := m.reflowCursor(old, cursor, offset)
+	p := m.reflowCursor(old, cursor, offset, caption)
 	// Keep the same amount of context above the cursor when wrapping changes.
 	m.top = max(0, p.row-(m.cursor.row-m.top))
 	m.cursor = p
@@ -219,7 +237,7 @@ func (m *model) trackColumn() {
 }
 
 func (m *model) firstPoint() point {
-	// Include the caption even for indented code without a fence offset.
+	// Code captions precede the first mapped cell and are not indexed media.
 	if m.rows[0].panel {
 		return point{}
 	}

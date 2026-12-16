@@ -60,24 +60,55 @@ func TestFollowFallbackTextThroughReflow(t *testing.T) {
 	}
 }
 
-func TestCodeCaptionAfterDrawing(t *testing.T) {
-	source := dispatch + "\n```go\nreturn false\n```\n"
-	m := localModel(t, source)
-	deliver(t, m, runes("Gkv"))
-	if m.mark != nil || !strings.Contains(layoutText(m.rows[m.cursor.row]), "go") {
-		t.Fatalf("expected an unselectable Go caption: %s", m.View())
-	}
-	start := strings.Index(source, "```go")
-	if line, ok := m.editorLine(); !ok || line != 1+strings.Count(source[:start], "\n") {
-		t.Errorf("wrong editor line: %d, ok=%t", line, ok)
-	}
-	deliver(t, m, runes("t"))
-	if !m.raw || cell(m.rows, m.cursor).Start != start {
-		t.Fatalf("caption opened byte %d, want %d", cell(m.rows, m.cursor).Start, start)
-	}
-	deliver(t, m, runes("t"))
-	if m.raw || !strings.Contains(layoutText(m.rows[m.cursor.row]), "go") {
-		t.Fatalf("did not return to caption: %s", m.View())
+func TestCodeCaptionNavigation(t *testing.T) {
+	const indented = "    echo done\n"
+	const fenced = "```go\nreturn false\n```\n"
+	const diagram = "~~~mermaid\n~~~\n"
+	for _, tc := range []struct {
+		name, prefix, block, label, body string
+	}{
+		{"leading indented", "", indented, "Code", "echo done"},
+		{"leading fenced", "", fenced, "go", "return false"},
+		{"quoted fenced", "> ", "```go\n> return false\n> ```\n", "go", "return false"},
+		{"indented after drawing", dispatch + "\n", indented, "Code", "echo done"},
+		{"fenced after drawing", dispatch + "\n", fenced, "go", "return false"},
+		{"second indented", indented + "\nCafé\r\n\r\n", indented, "Code", "echo done"},
+		{"second fenced", fenced + "\n", fenced, "go", "return false"},
+		{"past artifact limit", strings.Repeat("~~~\n~~~\n", 1024), fenced, "go", "return false"},
+		{"past diagram limit", strings.Repeat(diagram, 64), "~~~mermaid\nA --> B\n~~~\n", "preview limit", "A --> B"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.prefix + tc.block
+			m := localModel(t, source)
+			if tc.prefix != "" {
+				deliver(t, m, runes("Gk"))
+			}
+			row := m.cursor.row
+			deliver(t, m, runes("v"))
+			if m.mark != nil || !strings.Contains(layoutText(m.rows[row]), tc.label) {
+				t.Fatalf("expected an unselectable %q caption: %s", tc.label, m.View())
+			}
+			for c := range m.rows[row].Cells {
+				if _, _, err := m.rows.Range(row, c, row, c); err == nil {
+					t.Fatalf("caption supplied a selection endpoint at column %d", c)
+				}
+			}
+			if line, ok := m.editorLine(); !ok || line != 1+strings.Count(tc.prefix, "\n") {
+				t.Errorf("wrong editor line: %d, ok=%t", line, ok)
+			}
+			deliver(t, m, runes("t"))
+			if !m.raw || cell(m.rows, m.cursor).Start != len(tc.prefix) {
+				t.Fatalf("caption opened byte %d, want %d", cell(m.rows, m.cursor).Start, len(tc.prefix))
+			}
+			deliver(t, m, runes("t"))
+			if m.raw || m.cursor.row != row {
+				t.Fatalf("did not return to caption row %d: %s", row, m.View())
+			}
+			deliver(t, m, runes("j$v"))
+			if m.mark == nil || cell(m.rows, *m.mark).End != strings.LastIndex(source, tc.body)+len(tc.body) {
+				t.Fatalf("lost selectable body of this block: %s", m.View())
+			}
+		})
 	}
 }
 

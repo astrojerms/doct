@@ -86,12 +86,9 @@ func (p *pageLayout) panel(tag html.Token) {
 			label = "╭─ " + label
 		}
 	}
-	// An ordinary fence supplies only its opening byte. Anchor all wrapped
-	// caption rows there, without claiming the body or mapping label cells.
-	caption := p.media
-	if caption.end == 0 && start >= 0 {
-		caption = span{start, start + 1}
-	}
+	// Keep the source position on the caption rows only. The code itself
+	// has its own text spans, and the label cells have none.
+	origin := numericAttr(tag, "data-code-start", -1)
 	first := len(p.rows)
 	p.caption(label, "label", format)
 	for _, line := range lines {
@@ -107,7 +104,8 @@ func (p *pageLayout) panel(tag html.Token) {
 	}
 	for i := first; i < len(p.rows); i++ {
 		row := &p.rows[i]
-		row.panel, row.drawing, row.media = true, p.drawing, caption
+		row.panel, row.drawing, row.media = true, p.drawing, p.media
+		row.origin = origin
 	}
 	if p.drawing {
 		p.media = span{}

@@ -2,6 +2,8 @@ package markdown
 
 import (
 	"bufio"
+	"bytes"
+	"strconv"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/asset"
@@ -36,7 +38,8 @@ type TerminalImage struct {
 type terminalProjection struct {
 	TerminalDocument
 	preview
-	ends sourceEnds
+	ends         sourceEnds
+	limitCaption bool
 }
 
 // Terminal renders the same source runs as Render, with syntax spans and
@@ -64,6 +67,14 @@ func languageLabel(word string) bool {
 	return word != ""
 }
 
+// An ordinary code caption needs a position even when the block isn't an
+// artifact or the inventory is full. Never put that position on a text span.
+func (w *documentWriter) codeOrigin(start int) {
+	w.WriteString(` data-code-start="`)
+	w.Write(strconv.AppendInt(w.AvailableBuffer(), int64(start), 10))
+	w.WriteByte('"')
+}
+
 func (w *documentWriter) terminalCode(source []byte, lines *text.Segments, fence *ast.FencedCodeBlock, language string) {
 	w.WriteString(`<pre`)
 	var tokens []syntaxToken
@@ -78,10 +89,14 @@ func (w *documentWriter) terminalCode(source []byte, lines *text.Segments, fence
 		w.WriteString(string(kind))
 		w.WriteByte('"')
 	} else if fence != nil {
-		w.hook(fence.Pos())
+		w.codeOrigin(fence.Pos())
 		if language != "" {
 			tokens = w.terminal.syntax(language, source, lines)
 		}
+	} else {
+		// Goldmark's first indented segment starts after the indentation.
+		// Anchor its caption to the raw line, not the first selectable byte.
+		w.codeOrigin(bytes.LastIndexByte(source[:lines.At(0).Start], '\n') + 1)
 	}
 	w.WriteString(`><code>`)
 	w.codeLines(source, lines, tokens)
@@ -93,6 +108,11 @@ func (w *documentWriter) terminalDiagram(source []byte, fence *ast.FencedCodeBlo
 	// A missing close is normally an implicit fence end, but not when
 	// boundary tracking overflowed. Never hide source on a guessed range.
 	if t.diagrams == maxDiagrams || end == 0 && len(t.ends) > maxEnds {
+		// Only the first excess drawing has a generated limit caption.
+		if !t.limitCaption {
+			w.codeOrigin(fence.Pos())
+			t.limitCaption = true
+		}
 		return "Mermaid"
 	}
 	body, complete := diagramBody(source, fence.Lines())

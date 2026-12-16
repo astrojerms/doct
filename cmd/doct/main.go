@@ -123,6 +123,7 @@ version 2. Review requests, responses and agent contributions require version
 artifact discussion requires version 5. Upgrade clients before writing
 these formats.
 
+` + revisionHelp + `
 ` + presentationHelp + `
 Serve one local document:
   doct serve PATH [--addr 127.0.0.1:7331] [--asset RELATIVE ...]
@@ -183,8 +184,8 @@ answers and replies. Supply handles without @. Only the named reviewer can
 answer a request, using its message ID and reviewed revision. Neither outcome
 resolves a thread or applies an edit. Summary separates current and stale work.
 
-Suggest proposes a replacement (--with '' for deletion); only accept edits
-Markdown. Inspect the exact proposal with thread. A changed source revision
+Suggest proposes a replacement (--with '' for deletion); only accept applies
+it. Inspect the exact proposal with thread. A changed source revision
 or moved target prevents acceptance. Reject stale proposals and suggest again.
 One-shot review commands accept --json. Add --revision REV to a write to
 require the source revision from doct read --json PATH. For the review work
@@ -256,6 +257,13 @@ func run(args []string, stdout io.Writer) error {
 		return read(args[1:], stdout)
 	case "workspace":
 		return workspaceCommand(args[1:], stdout)
+	case "edit":
+		// A positional message ID always belongs to the guarded review command.
+		if len(args) <= 2 || strings.HasPrefix(args[2], "-") {
+			return revisionCommand(args, stdout)
+		}
+	case "checkpoint", "history", "show", "compare", "restore":
+		return revisionCommand(args, stdout)
 	case "present", "resume":
 		return present(args, os.Stdin, stdout)
 	case "feedback":

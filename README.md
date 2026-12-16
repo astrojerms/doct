@@ -147,6 +147,7 @@ sample document in a new temporary directory on a [supported system](#storage-an
 (
   set -euo pipefail
   work=$(mktemp -d)
+  work=$(cd "$work" && pwd -P)
   printf 'Review files: %s\n' "$work"
   go build -o "$work/doct" ./cmd/doct
   cd "$work"
@@ -268,7 +269,7 @@ revision. Here's a disposable Bash example with `doct` on `PATH` and `jq`:
 (
   set -euo pipefail
   work=$(mktemp -d)
-  cd "$work"
+  cd -P "$work"
   printf 'Use one database per worker.\\n' > plan.md
   thread=$(doct comment plan.md --quote 'one database' --body 'Shared?' \\
     --author Sam --json | jq -er .thread.id)
@@ -518,7 +519,8 @@ Try the v0.11.0 reading views and multiline editor from this checkout
 with Go 1.25 or later. No server is needed:
 
 ```sh
-work=$(mktemp -d)
+work=$(mktemp -d) || exit 1
+work=$(cd "$work" && pwd -P) || exit 1
 printf 'Use **one database** per worker.\n' > "$work/plan.md"
 go run ./cmd/doct tui "$work/plan.md" --author Sam
 ```
@@ -719,7 +721,8 @@ From the repository root with Go 1.25 or later, start a review of a sample
 file. Leave this terminal running:
 
 ```sh
-work=$(mktemp -d)
+work=$(mktemp -d) || exit 1
+work=$(cd "$work" && pwd -P) || exit 1
 printf '# Plan\n\nUse **one database** per worker.\n' > "$work/plan.md"
 go run ./cmd/doct serve "$work/plan.md"
 ```

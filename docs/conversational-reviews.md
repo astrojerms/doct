@@ -35,8 +35,8 @@ without a model account and without any provider service.
    this Bash setup so it won't replace an installed release:
 
    ```bash
-   work=$(mktemp -d)
-   work=$(cd "$work" && pwd -P)
+   work=$(mktemp -d) || exit 1
+   work=$(cd "$work" && pwd -P) || exit 1
    go build -o "$work/doct" ./cmd/doct
    export PATH="$work:$PATH"
    command -v doct

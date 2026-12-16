@@ -1,7 +1,7 @@
 const { test: base, expect } = require('@playwright/test');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -26,8 +26,12 @@ async function openLive(page, url) {
 }
 
 const test = base.extend({
+  // TMPDIR and Playwright's output parent can be aliases (e.g. /var on macOS).
+  // Resolve only the directories created for the test, never individual inputs.
+  workDir: async ({}, use, info) => use(realpathSync(info.outputPath())),
+
   binary: [async ({}, use) => {
-    const dir = mkdtempSync(join(tmpdir(), 'doct-browser-'));
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'doct-browser-')));
     const binary = join(dir, 'doct');
     try {
       execFileSync('go', ['build', '-o', binary, './cmd/doct'], { cwd: join(__dirname, '..') });
@@ -37,9 +41,9 @@ const test = base.extend({
     }
   }, { scope: 'worker' }],
 
-  session: async ({ binary, page }, use, info) => {
-    const file = info.outputPath('plan.md');
-    const home = info.outputPath('profile');
+  session: async ({ binary, page, workDir }, use) => {
+    const file = join(workDir, 'plan.md');
+    const home = join(workDir, 'profile');
     const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, DOCT_AUTHOR: undefined,
       DOCT_TOKEN: undefined, DOCT_ORIGIN: undefined };
     const cli = (...args) => JSON.parse(execFileSync(binary, [...args, '--json'], { env, timeout: 10000 }));

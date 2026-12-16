@@ -1,6 +1,6 @@
 const { expect } = require('@playwright/test');
-const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { mkdirSync, readFileSync, symlinkSync, writeFileSync } = require('node:fs');
+const { dirname, join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { test, user, tokenField, signIn, expectSignedOut } = require('./sharing');
 const { test: openTest, gotoReview, openLive } = require('./open');
@@ -37,8 +37,8 @@ const feedback = 'Can we reuse this?\n\n```mermaid\ngraph LR\nClient --> Server\
 const wire = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80" viewBox="0 0 240 80">' +
   '<rect width="240" height="80" fill="#cdeaff"/><text x="20" y="45">Worker panel</text></svg>';
 
-async function illustrations(page, info) {
-  mkdirSync(info.outputPath('img'));
+async function illustrations(page, workDir) {
+  mkdirSync(join(workDir, 'img'));
   // Generate actual raster files without checking in binary fixtures or adding an encoder.
   const rasters = await page.evaluate(() => ['png', 'jpeg'].map((type, i) => {
     const canvas = document.createElement('canvas');
@@ -49,10 +49,10 @@ async function illustrations(page, info) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     return canvas.toDataURL(`image/${type}`).split(',')[1];
   }));
-  rasters.forEach((data, i) => writeFileSync(info.outputPath(assets[i]), Buffer.from(data, 'base64')));
-  writeFileSync(info.outputPath('img/wire.svg'), wire);
-  writeFileSync(info.outputPath('wire.svg'), wire.replace('Worker panel', 'Private neighbor'));
-  writeFileSync(info.outputPath('active.svg'), active);
+  rasters.forEach((data, i) => writeFileSync(join(workDir, assets[i]), Buffer.from(data, 'base64')));
+  writeFileSync(join(workDir, 'img/wire.svg'), wire);
+  writeFileSync(join(workDir, 'wire.svg'), wire.replace('Worker panel', 'Private neighbor'));
+  writeFileSync(join(workDir, 'active.svg'), active);
 }
 
 // Count requests, not successful responses. A denied probe is still a failure.
@@ -157,9 +157,9 @@ for (const { change, granted, width, edited } of [
   { change: 'grant an image on unchanged source', granted: false, width: 240 },
   { change: 'grant an image on edited source', granted: false, width: 240, edited: true },
 ]) {
-  openTest(`renew image grants after restart: ${change}`, async ({ page, session }, info) => {
+  openTest(`renew image grants after restart: ${change}`, async ({ page, session, workDir }) => {
     const { file, start, stop } = session;
-    const image = info.outputPath('wire.svg');
+    const image = join(workDir, 'wire.svg');
     const assets = ['wire.svg'];
     const text = `Check **workers**. ![Remote](${remote})`;
     const illustrated = `${text}\n\n![Panel](wire.svg)`;
@@ -205,7 +205,7 @@ for (const example of [
   { language: 'mermaid', source: 'flowchart LR\nClient --> Server', quote: 'Server', image: 'route.svg', width: 1, height: 1024 },
 ]) {
   const { language, source, quote, image, width, height } = example;
-  openTest(`keep linked ${language} source in view as a tall image loads`, { tag: '@journey' }, async ({ page, session }, info) => {
+  openTest(`keep linked ${language} source in view as a tall image loads`, { tag: '@journey' }, async ({ page, session, workDir }) => {
     const { file, start, cli } = session;
     if (image.endsWith('.png')) {
       const png = await page.evaluate(([w, h]) => {
@@ -215,9 +215,9 @@ for (const example of [
         canvas.getContext('2d').fillRect(0, 0, w, h);
         return canvas.toDataURL().split(',')[1];
       }, [width, height]);
-      writeFileSync(info.outputPath(image), Buffer.from(png, 'base64'));
+      writeFileSync(join(workDir, image), Buffer.from(png, 'base64'));
     } else {
-      writeFileSync(info.outputPath(image), `<svg viewBox="0 0 ${width} ${height}"><rect width="1" height="100"/></svg>`);
+      writeFileSync(join(workDir, image), `<svg viewBox="0 0 ${width} ${height}"><rect width="1" height="100"/></svg>`);
     }
     writeFileSync(file, `![The full route from the client to the worker](${image})\n\n~~~${language}\n${source}\n~~~`);
     const { thread } = cli('comment', file, '--quote', quote, '--body', 'Check this step');
@@ -308,9 +308,9 @@ test.describe('phone passage navigation', () => {
   }
 });
 
-openTest('show the first mapped word of a discussion spanning a tall illustration', { tag: '@journey' }, async ({ page, session }, info) => {
+openTest('show the first mapped word of a discussion spanning a tall illustration', { tag: '@journey' }, async ({ page, session, workDir }) => {
   const { file, start, cli } = session;
-  writeFileSync(info.outputPath('plan.svg'), '<svg width="320" height="1600"><rect width="320" height="1600"/></svg>');
+  writeFileSync(join(workDir, 'plan.svg'), '<svg width="320" height="1600"><rect width="320" height="1600"/></svg>');
   const image = '![Plan](plan.svg)';
   const code = `~~~go\n${'x'.repeat(112)}; return\n~~~\n\n${image}`;
   const table = `| Name | Role |\n| --- | --- |\n| ${'W'.repeat(120)} | Worker |\n\n${image}`;
@@ -458,12 +458,22 @@ test.describe('diagram discussion navigation', () => {
   });
 });
 
+// Exercise the macOS-style temporary directory alias even on Linux. The
+// worker owns the parent and removes the link when it removes the binary.
+const protectedTest = test.extend({
+  privateRoot: [async ({ binary }, use) => {
+    const alias = join(dirname(binary), 'tmp');
+    symlinkSync('.', alias);
+    await use(alias);
+  }, { scope: 'worker' }],
+});
+
 test.describe('illustrated Markdown', () => {
   test.use({ fileName: 'plan.md', assets: [assets, { scope: 'test' }] });
 
-  test('restore a colored token, reattach across lines and follow diagram source offline', { tag: '@journey' }, async ({ page, context, session }, info) => {
+  test('restore a colored token, reattach across lines and follow diagram source offline', { tag: '@journey' }, async ({ page, context, session, workDir }) => {
     const { file, start, run, cli } = session;
-    await illustrations(page, info);
+    await illustrations(page, workDir);
     writeFileSync(file, source);
     const url = await start();
     const checkLive = await open(page, url);
@@ -518,7 +528,7 @@ test.describe('illustrated Markdown', () => {
     checkLive();
     await page.goto('about:blank');
 
-    const copy = info.outputPath('recipient');
+    const copy = join(workDir, 'recipient');
     mkdirSync(copy);
     const html = join(copy, 'design.html');
     run('export', file, '--html', '--with-discussions', '-o', html, ...assets.flatMap(path => ['--asset', path]));
@@ -545,8 +555,8 @@ test.describe('illustrated Markdown', () => {
     checkFile();
   });
 
-  test('show only the admitted snapshot to a signed-in reader', { tag: '@journey' }, async ({ page, session }, info) => {
-    await illustrations(page, info);
+  protectedTest('show only the admitted snapshot to a signed-in reader', { tag: '@journey' }, async ({ page, session, workDir }) => {
+    await illustrations(page, workDir);
     writeFileSync(session.file, source);
     const reader = user('Jo', 'reader');
     const check = await open(page, await session.start([reader]));
@@ -555,7 +565,7 @@ test.describe('illustrated Markdown', () => {
     await signIn(page, reader);
     await design(page);
     await images(page);
-    writeFileSync(info.outputPath('img/wire.svg'), active);
+    writeFileSync(join(workDir, 'img/wire.svg'), active);
     await page.reload();
     await images(page);
     await button(page, 'Sign out').click();
@@ -565,9 +575,9 @@ test.describe('illustrated Markdown', () => {
   });
 });
 
-presentTest('present a design and resume without inheriting its illustrations', { tag: '@journey' }, async ({ page, presentation }, info) => {
-  await illustrations(page, info);
-  const file = info.outputPath('design.md');
+presentTest('present a design and resume without inheriting its illustrations', { tag: '@journey' }, async ({ page, presentation, workDir }) => {
+  await illustrations(page, workDir);
+  const file = join(workDir, 'design.md');
   const ready = await presentation.present(source, { file, assets });
   const check = await open(page, ready.url);
   await expect(page.locator('#review-title')).toHaveText(ready.title);

@@ -1,5 +1,6 @@
 const { expect } = require('@playwright/test');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { join: joinPath } = require('node:path');
 const { openLive } = require('./open');
 const { test, queue } = require('./present');
 const { button, card } = require('./discussion');
@@ -84,10 +85,10 @@ async function queueByKeyboard(page, query, occurrence, body) {
   await expect(message(page)).toBeHidden();
 }
 
-test('privately reconsider three passages by keyboard, then send two in preview order', { tag: '@journey' }, async ({ page, context, presentation }, info) => {
+test('privately reconsider three passages by keyboard, then send two in preview order', { tag: '@journey' }, async ({ page, context, presentation, workDir }) => {
   const { present, cli } = presentation;
   const source = '# A\r\n\r\nCafé: worker and worker.';
-  const file = info.outputPath('design notes.md');
+  const file = joinPath(workDir, 'design notes.md');
   const ready = await present(source, { file, title: 'Worker storage', author: 'Ada' });
   const { review_id, document_id, revision } = ready;
   const original = readFileSync(`${file}.doct.json`, 'utf8');

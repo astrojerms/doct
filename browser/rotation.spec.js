@@ -1,5 +1,6 @@
 const { expect } = require('@playwright/test');
 const { writeFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { crc32 } = require('node:zlib');
 const { test, openLive, painted } = require('./open');
 const { card } = require('./discussion');
@@ -42,14 +43,14 @@ async function rotatedImage(page, format) {
 
 for (const format of ['png', 'jpeg']) {
   test(`keep a linked passage visible below a rotated ${format.toUpperCase()}`, { tag: '@journey' },
-    async ({ page, session }, info) => checkRotation(page, session, info, format));
+    async ({ page, session, workDir }) => checkRotation(page, session, workDir, format));
 }
 
-async function checkRotation(page, session, info, format) {
+async function checkRotation(page, session, workDir, format) {
   const { file, cli, start } = session;
   const quote = 'Follow the route.';
   const name = `route.${format}`;
-  writeFileSync(info.outputPath(name), await rotatedImage(page, format));
+  writeFileSync(join(workDir, name), await rotatedImage(page, format));
   writeFileSync(file, `![Route](${name})\n\n${quote}`);
   const { thread } = cli('comment', file, '--quote', quote, '--body', 'Check direction');
   const url = await start(undefined, file, [name]);

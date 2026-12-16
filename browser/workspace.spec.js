@@ -15,8 +15,8 @@ const stored = page => page.evaluate(() => JSON.stringify([localStorage, session
 const live = { timeout: 10000 };
 
 const test = base.extend({
-  workspace: async ({ session }, use, info) => {
-    const root = info.outputPath('workspace');
+  workspace: async ({ session, workDir }, use) => {
+    const root = join(workDir, 'workspace');
     function create(path, text) {
       const file = join(root, path);
       mkdirSync(dirname(file), { recursive: true });

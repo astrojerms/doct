@@ -98,11 +98,11 @@ async function inspectAnswers(page, threads) {
 }
 
 test('hand off one design across the browser, host, MCP and terminal, then keep it', { tag: '@journey' },
-  async ({ page, binary, presentation }, info) => {
+  async ({ page, binary, presentation, workDir }) => {
     test.skip(process.platform !== 'linux', 'The interactive part requires a Linux PTY');
     const { cli, resume } = presentation;
     const env = { ...presentation.env, PATH: `${dirname(binary)}:${process.env.PATH}` };
-    const dir = info.outputPath('task');
+    const dir = join(workDir, 'task');
     mkdirSync(dir, { mode: 0o700 });
     const state = join(dir, 'state.json');
     const checkpoint = () => JSON.parse(readFileSync(state));
@@ -211,7 +211,7 @@ test('hand off one design across the browser, host, MCP and terminal, then keep 
       return { identity, revision, history, complete, sidecar: readFileSync(`${path}.doct.json`) };
     });
 
-    const destination = info.outputPath('kept design');
+    const destination = join(workDir, 'kept design');
     const promoted = cli('promote', saved.identity.review_id, destination);
     expect(promoted).toMatchObject({ ...saved.identity, temporary: false, path: join(destination, 'review.md') });
     const reopened = await resume(promoted.review_id);

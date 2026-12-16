@@ -2,13 +2,14 @@ const { expect } = require('@playwright/test');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { writeFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { test: base } = require('./open');
 const { button } = require('./discussion');
 
 const test = base.extend({
-  presentation: async ({ binary }, use, info) => {
-    const home = info.outputPath('profile');
+  presentation: async ({ binary, workDir }, use) => {
+    const home = join(workDir, 'profile');
     const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, DOCT_AUTHOR: undefined,
       DOCT_TOKEN: undefined, DOCT_ORIGIN: undefined };
     const cli = (...args) => JSON.parse(execFileSync(binary, [...args, '--json'], { env, timeout: 10000 }));

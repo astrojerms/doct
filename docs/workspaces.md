@@ -20,7 +20,7 @@ Use Bash, Go 1.25 or later and `jq` on Linux or macOS. Start at the root of this
 
 ```bash
 work=$(mktemp -d) || exit 1
-work=$(cd "$work" && pwd -P)
+work=$(cd "$work" && pwd -P) || exit 1
 go build -o "$work/doct" ./cmd/doct || exit 1
 export PATH="$work:$PATH"
 mkdir -p "$work/example/plan" "$work/example/design"
@@ -167,7 +167,7 @@ This Bash example creates a private file outside the sample project with two uni
 
 ```bash
 private=$(mktemp -d) || exit 1
-private=$(cd "$private" && pwd -P)
+private=$(cd "$private" && pwd -P) || exit 1
 (
   set -euo pipefail
   umask 077

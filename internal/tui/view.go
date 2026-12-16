@@ -313,7 +313,7 @@ func (m *model) banner() string {
 		alerts += "Memory only · "
 	}
 	if m.batch != nil {
-		return surface(bannerStyle, line(alerts+m.reviewLabel(state, mode), m.width), m.width)
+		return surface(bannerStyle, m.reviewLabel(alerts, state, mode), m.width)
 	}
 
 	label, used := fit(alerts+state+" · "+mode, m.width)

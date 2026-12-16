@@ -222,6 +222,27 @@ func (r *Root) CheckFile(name string, limit int64) error {
 	return f.Close()
 }
 
+// ReadUnchanged reopens a previously checked file for a bounded range
+// check. A miss requires a fresh authorized read, never reuse of old data.
+func (r *Root) ReadUnchanged(name string, limit int64, previous File, dst []byte, offset int64) (bool, error) {
+	if r != previous.root || name != previous.name {
+		return false, nil
+	}
+	f, st, err := r.open(name, limit)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	if st != previous.stat {
+		return false, nil
+	}
+	_, err = f.ReadAt(dst, offset)
+	if changed := previous.CheckIdentity(); changed != nil {
+		return false, changed
+	}
+	return err == nil, err
+}
+
 func (r *Root) Read(name string, limit int64) (File, error) {
 	f, st, err := r.open(name, limit)
 	if err != nil {

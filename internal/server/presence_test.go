@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
@@ -181,6 +183,55 @@ func TestPresenceQuietReview(t *testing.T) {
 			t.Fatal("presence changed the document")
 		}
 	})
+}
+
+// A renewal after a discussion change may validate that version once. Even
+// though workspace requests obtain fresh stores, the next reviewers should
+// not pay for decoding every message again.
+func TestPresenceRenewalCost(t *testing.T) {
+	for _, mode := range []string{"single", "workspace"} {
+		t.Run(mode, func(t *testing.T) {
+			ws := serveReviews(t, false)
+			path := filepath.Join(ws.root, "a/notes.md")
+			s, route := ws.site, "/d/A/api/presence"
+			if mode == "single" {
+				s, route = newHandler(path, s.host), "/api/presence"
+			}
+			v := session.View{Instance: s.instance, DocumentID: "A"}
+			contact := func(body string) *httptest.ResponseRecorder {
+				return request(t, s, browserPost(s, route, body, nil), 200)
+			}
+			var joined session.PresenceResult
+			if err := json.Unmarshal(contact(roomBody(t, v, "Jo", "")).Body.Bytes(), &joined); err != nil {
+				t.Fatal(err)
+			}
+			body := roomBody(t, v, "", joined.Lease)
+			renew := func() { contact(body) }
+			small := testing.AllocsPerRun(3, renew)
+
+			file, err := review.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 64 {
+				if err := file.Threads[0].Reply("Lee", strings.Repeat("x", 512)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			data, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path+".doct.json", data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			large := testing.AllocsPerRun(3, renew) // warm-up includes the changed version
+			t.Logf("allocations/renewal: one message %.0f, 65 messages %.0f", small, large)
+			if large > small+100 {
+				t.Fatal("renewal cost scaled with discussion length")
+			}
+		})
+	}
 }
 
 func TestPresenceProtectedClients(t *testing.T) {

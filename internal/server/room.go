@@ -19,7 +19,7 @@ func (s *site) observeReview(started time.Time, id string, err error) {
 // Caller holds roomMu. Only an observed binding, never a request field,
 // determines which leases are no longer valid.
 func (s *site) observeRoom() (string, error) {
-	id, err := review.PresenceID(s.path)
+	id, err := s.roomIdentity.PresenceID(s.path)
 	s.presence.observe(time.Now(), id, err)
 	return id, err
 }
@@ -40,7 +40,11 @@ func (b binding) checkPresence(w http.ResponseWriter, expected string) bool {
 	var err error
 	if b.store != nil {
 		id = b.store.DocumentID()
-		err = b.store.CheckPresence(p.authorized)
+		identity, ok := s.boundRooms.Load(id)
+		if !ok {
+			identity, _ = s.boundRooms.LoadOrStore(id, &review.PresenceIdentity{})
+		}
+		err = identity.(*review.PresenceIdentity).CheckPresence(b.store, p.authorized)
 		b.lostBinding(err)
 	} else {
 		if !p.active() {

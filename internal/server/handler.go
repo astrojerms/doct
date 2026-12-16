@@ -92,6 +92,8 @@ type site struct {
 	feed         feed
 	feeds        sync.Map   // configured workspace document ID -> *feed
 	roomMu       sync.Mutex // single-file ID observation through roster update
+	roomIdentity review.PresenceIdentity
+	boundRooms   sync.Map // configured document ID -> *review.PresenceIdentity
 	presence     presenceRoster
 }
 

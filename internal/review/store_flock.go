@@ -6,10 +6,20 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // Don't follow a symlink or block on a FIFO swapped in after Lstat.
 const reviewOpenFlags = syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+
+func presenceChangeTime(f *os.File) (int64, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
+		return 0, err
+	}
+	return st.Ctim.Nano(), nil
+}
 
 const identityFormat = "%d:%d:%d"
 

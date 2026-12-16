@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/agentops"
 	"github.com/astrojerms/doct/internal/anchor"
@@ -32,6 +34,18 @@ func (c command) author() (authorResult, error) {
 }
 
 func (c command) execute(ctx context.Context, out io.Writer) error {
+	if c.bodyStdin {
+		// Read only after validating all options and the author, before
+		// taking any lock. Do not trim the draft or accept a partial read.
+		var draft strings.Builder
+		if _, err := io.Copy(&draft, os.Stdin); err != nil {
+			return fmt.Errorf("reading --body-stdin: %w", err)
+		}
+		c.Body = draft.String()
+		if !utf8.ValidString(c.Body) || strings.TrimSpace(c.Body) == "" {
+			return fmt.Errorf("--body-stdin requires nonblank UTF-8 text")
+		}
+	}
 	var doc *workspace.Document
 	if c.DocumentID != "" {
 		client, err := workspace.Open(c.path)

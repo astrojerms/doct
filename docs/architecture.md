@@ -28,6 +28,12 @@ Inspection starts from the current discussion, not a copy of the entire sidecar.
 
 Private history separates ordered action evidence from the data needed for undo. Undo restores the immediately preceding state on one target, not a whole-file snapshot. It cannot serve as redo or unlock earlier undo actions. Prior revisions can remain even after undo. [Purge](../README.md#purge-retained-content) removes the selected recovery payloads, not the evidence needed to reject incompatible histories. A retired thread retains non-content evidence such as IDs, times, digests and final proposal decisions. Digests are not encryption; predictable text may be guessable.
 
+### Local discussion references
+
+A [GitHub reference](github.md#reference-format) identifies a selection, not a snapshot of its messages. `internal/review` binds the `document_id`, exact Markdown revision and selected thread using three SHA-256 digests. The last covers the thread ID, original quote, stored anchor and complete typed target. Equal source bytes alone can't distinguish a replacement review, a different occurrence or two rectangles on one image.
+
+`reference` and `follow` use an explicit local Markdown file and its initialized adjacent sidecar. Match a visible selection before returning the same current detail as `thread`. New replies or resolution don't break the reference; a different revision or selection does. No path lookup from the token, image grant, history retrieval or GitHub request. A digest can confirm guesses, not prove authorship or grant access. Live message links and workspace fragments retain their own scopes.
+
 ## Local writes
 
 A caller can guard a write with a Markdown revision. This cannot detect two replies racing without changing a single Markdown byte. Cooperating doct writers take an advisory lock on the containing directory and reload the latest review under lock. Locking only the sidecar would not protect its replacement. The writer validates the update, prepares a private temporary file in the same directory, rechecks the Markdown revision and publishes by atomic rename.
@@ -35,6 +41,8 @@ A caller can guard a write with a Markdown revision. This cannot detect two repl
 For discussion management, the caller supplies a target ID and opaque guard from the inspected view. Check them under the same lock. Guards bind review identity, target state and action history. Undoing an edit or reattaching a thread back to the same passage does not restore an earlier guard. A whole-thread guard covers its messages, mark, anchor, status, assignment and proposals. Status and assignment remain ordinary version 1 fields: guards compare their current values, not intervening changes that returned them to those values. Undo names the specific action as well. A guard is a precondition, not a permission: authorization is checked separately.
 
 This serializes even unrelated reviews in that directory. It requires a [supported local filesystem](../README.md#storage-and-safety) and cannot prevent a save by another editor after the check. The two files are not a transaction.
+
+A [guarded local reply](editor.md#guard-a-local-reply) checks both the displayed revision and the inspected whole-thread guard under that lock. A discussion reference can't replace either: the reference survives a reply, the guard doesn't. This form alone accepts a body on stdin. Neither the CLI options nor the reference add an HTTP, workspace or MCP operation.
 
 ### Local Markdown revisions
 
@@ -207,3 +215,13 @@ Search reads one current projection. Source hits are revision-relative UTF-8 ran
 `internal/tui` presents the document and its discussion in a [keyboard-driven review](../README.md#terminal-review). It uses the same Markdown renderer as the browser. A visible grapheme or tab has a display width and, where known, a half-open interval of source bytes. The cursor selects whole cells, not individual screen columns. A selection spans the first cell's start through the last cell's end, preserving intervening source syntax but not inserting line breaks at screen wraps. Raw mode exposes Markdown syntax. Neither view passes through untrusted terminal controls.
 
 Local file changes and session events both trigger snapshot refreshes. Drafts stay in the client and remain separate from their selected range or thread. A change of revision or server instance requires a fresh choice of target before posting. For a local path, the user can hand the terminal to an external editor at the source line; doct does not run a shell or treat a remote document name as a local path.
+
+## Vim review
+
+The opt-in [Vim plugin](editor.md) is a local CLI client, independent of terminal handoff and `doct edit`. Explicit commands run a trusted executable with separate arguments. Treat filenames, discussion text and diagnostics as data. Before returning or sending, check the original saved buffer against disk and the inspected review. Map only an attached current UTF-8 byte offset to an exact line and byte column, accounting for line endings. Don't relocate by searching the buffer.
+
+Drafts stay in memory. Only explicit submission sends the text over stdin with the inspected revision and guard. A rejected or uncertain send leaves the draft for inspection, not automatic replay. The plugin doesn't save Markdown, record checkpoints or load project configuration.
+
+## macOS distribution
+
+[Direct and Homebrew installs](installation.md) use the same native release archives. The formula pins each archive's checksum; the release notes pin the checksum list covering the formula and both archives. Verification depends on trusting the release source. [Publication](../CONTRIBUTING.md#publish-a-release) is separate from CI: stage the exact tested bytes from the merged commit, then verify public downloads and upgrades on each architecture. The installed version comes from Go's module metadata, not the archive name.

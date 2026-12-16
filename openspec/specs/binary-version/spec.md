@@ -8,7 +8,7 @@ Let users and MCP clients identify the running doct binary offline, even when se
 
 ### Requirement: Identify the running binary offline
 
-`doct version` and `doct --version` SHALL print exactly `doct <version>` followed by one newline to stdout and exit successfully without opening a document, starting a session or using the network. The version SHALL be the running binary's Go main module version verbatim, or `devel` when build information or the version is missing or the version is `(devel)`.
+`doct version` and `doct --version` SHALL print exactly `doct <version>` followed by one newline to stdout and exit successfully without opening a document, starting a session or using the network. The version SHALL be the running binary's Go main module version verbatim, or `devel` when build information or the version is missing or the version is `(devel)`. Both macOS release archives and the Homebrew install SHALL report the full release tag.
 
 #### Scenario: Check an installed release
 
@@ -25,6 +25,12 @@ Let users and MCP clients identify the running doct binary offline, even when se
 
 - **WHEN** Go provides no build information, an empty main module version or `(devel)`
 - **THEN** both commands print `doct devel` followed by one newline
+
+#### Scenario: Check the active copy after a macOS upgrade
+
+- **GIVEN** a v0.15.0 copy earlier on the shell path than a new v0.16.0 archive or Homebrew installation
+- **WHEN** a reviewer checks `command -v doct` and `doct version` before and after putting the new installation first
+- **THEN** the paths identify different copies and the versions change from `doct v0.15.0` to `doct v0.16.0`
 
 ### Requirement: Reject extra arguments
 

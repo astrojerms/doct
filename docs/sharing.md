@@ -9,6 +9,7 @@ Choose what the recipient needs. A recipient can keep anything you send.
 | Goal | Share | Discussion |
 | --- | --- | --- |
 | Send the source | The file alone | Omitted |
+| [Point to one thread in a GitHub PR](github.md) | One inspected `doct:v1:` reference | No content or access; the recipient needs their own matching review |
 | [Edit independently](#pack-an-editable-copy) | A `.doct` archive | Optional, editable after unpacking |
 | [Bring changes back](offline-sync.md) | A private `doct sync checkout` for a trusted file owner | Current shareable review and private starting point for reconciliation |
 | [Read in a browser](#export-a-reading-copy) | One HTML file | Optional, read-only |
@@ -21,9 +22,9 @@ A [returning checkout](offline-sync.md#travel-and-retire-a-checkout) is an excep
 
 A raw `.doct.json` can include earlier edits and deleted messages and threads **even when inspection no longer shows them**. Use `pack` or `export` rather than copying the sidecar for a recipient who shouldn't receive recovery data. That won't remove the same words from a surviving reply, quote, suggestion, asset or the source. [Purge](../README.md#purge-retained-content) only removes selected retained content from the current local review; it can't recall a copy.
 
-**Version 4 reviews require doct v0.10.0 or a checkout with presentation support.** Check for [submitted cover notes](../README.md#send-a-review) before sharing. The raw sidecar and `pack --with-discussions` include permanent notes, authors, submission IDs, order and finish history even after withdrawing messages or purging threads. They don't transfer the private presentation registry or let a recipient resume your session. A standalone HTML export with discussions shows threads, not submission history. To omit all review data, share just the source or pack without discussions.
+**Version 4 reviews require doct v0.10.0 or later.** Check for [submitted cover notes](../README.md#send-a-review) before sharing. The raw sidecar and `pack --with-discussions` include permanent notes, authors, submission IDs, order and finish history even after withdrawing messages or purging threads. They don't transfer the private presentation registry or let a recipient resume your session. A standalone HTML export with discussions shows threads, not submission history. To omit all review data, share just the source or pack without discussions.
 
-**Version 5 reviews require v0.13.0 or this checkout.** Even without the
+**Version 5 reviews require v0.13.0 or later.** Even without the
 picture, visible [artifact threads](rich-documents.md#choose-a-target)
 can disclose old statements, names, relative paths, rectangles and hashes
 of the original images. A hash can confirm a guess about a file. Check
@@ -64,7 +65,7 @@ to verify regions. Without the grant the original questions remain readable.
 
 ## Export a reading copy
 
-With this checkout, [try an illustrated handoff](rich-documents.md) to
+[Try an illustrated handoff](rich-documents.md) to
 include Mermaid diagrams, highlighted examples and selected local images.
 `pack --asset` transfers original files, not display permission. For
 Markdown, repeat `--asset RELATIVE` on `export --html` or `serve` for each

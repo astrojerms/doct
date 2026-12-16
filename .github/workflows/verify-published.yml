@@ -1,0 +1,75 @@
+name: Verify published macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full main commit from the successful Stage macOS release job
+        type: string
+        required: true
+      manifest_sha256:
+        description: Lowercase SHA-256 of SHA256SUMS from that job
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  MANIFEST: ${{ inputs.manifest_sha256 }}
+
+jobs:
+  verify:
+    name: Verify published macOS (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: amd64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: Require the staged main commit and manifest digest
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          test "$GITHUB_REPOSITORY" = astrojerms/doct
+          test "$GITHUB_REF" = refs/heads/main
+          test "$COMMIT" = "$GITHUB_SHA"
+          [[ "$MANIFEST" =~ ^[0-9a-f]{64}$ ]]
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check tag target and checksum pin in the published notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          tag=$(cat packaging/macos/version)
+          test "$(git rev-parse --verify "refs/tags/$tag^{commit}")" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" |
+            jq -e --arg tag "$tag" --arg pin "SHA256SUMS: $MANIFEST" '
+              .tag_name == $tag and .draft == false and .prerelease == false and
+              ([.body | split("\n")[] | rtrimstr("\r") | select(startswith("SHA256SUMS:"))] == [$pin])'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: packaging/macos/go-version
+          cache: false
+      - name: Download public assets without credentials and verify against staging
+        run: |
+          tag=$(cat packaging/macos/version)
+          dir="$RUNNER_TEMP/bundle"
+          mkdir "$dir"
+          for file in SHA256SUMS doct.rb "doct-$tag-darwin-arm64.tar.gz" "doct-$tag-darwin-amd64.tar.gz"; do
+            curl --proto '=https' -fsSL -o "$dir/$file" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file"
+          done
+          go run ./packaging/macos verify "$GITHUB_SHA" "$dir" "$MANIFEST"
+      - name: Install and upgrade directly and with Homebrew
+        run: bash packaging/macos/native.sh published "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"

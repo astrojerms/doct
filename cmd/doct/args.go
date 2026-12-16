@@ -18,6 +18,7 @@ type command struct {
 	agentops.Request
 	path, role, reviewID string
 	asJSON, clearAuthor  bool
+	bodyStdin            bool
 	assets               []string // nil unless this invocation permits local grants
 }
 
@@ -93,6 +94,9 @@ func (c *command) parse(args []string) error {
 		}
 	}
 	if idKind != "" {
+		if c.Op == "reply" && len(args) > 0 && strings.HasPrefix(args[0], "-") {
+			return errors.New("reply requires a thread ID; IDs starting with '-' are not supported")
+		}
 		if len(args) == 0 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") {
 			if c.DocumentID != "" {
 				return fmt.Errorf("workspace %s requires a %s ID", c.Op, idKind)
@@ -114,10 +118,10 @@ func (c *command) parse(args []string) error {
 	case "edit", "delete", "unhighlight", "delete-thread", "undo":
 		requireGuard = true
 		fallthrough
-	case "suggest", "accept", "reject", "assign", "unassign", "request", "complete", "approve":
+	case "suggest", "accept", "reject", "assign", "unassign", "request", "complete", "approve", "reply":
 		values["--guard"] = &c.Guard
 		fallthrough
-	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach", "purge":
+	case "init", "highlight", "comment", "resolve", "reopen", "reattach", "purge":
 		values["--revision"] = &c.Revision
 	case "changes", "watch":
 		values["--since"] = &c.Since
@@ -161,6 +165,17 @@ func (c *command) parse(args []string) error {
 
 	if err := c.options(args, values); err != nil {
 		return err
+	}
+	if c.Op == "reply" && (c.Guard != "" || c.bodyStdin) {
+		if c.DocumentID != "" || !localMarkdown(c.path) {
+			return errors.New("reply with --guard or --body-stdin requires a local Markdown file (.md or .markdown), not a session URL or workspace")
+		}
+		if c.Guard == "" || c.Revision == "" {
+			return errors.New("guarded reply requires both --guard and --revision from the inspected thread")
+		}
+		if c.bodyStdin == (c.Body != "") {
+			return errors.New("guarded reply requires exactly one of --body and --body-stdin")
+		}
 	}
 	if c.Op == "comment" {
 		// options removes supplied flags. An explicit empty ID guards
@@ -213,7 +228,7 @@ func (c *command) parse(args []string) error {
 		}
 		c.Start = &offset
 	}
-	if message && strings.TrimSpace(c.Body) == "" {
+	if message && !c.bodyStdin && strings.TrimSpace(c.Body) == "" {
 		return errors.New("--body requires nonblank text")
 	}
 	if authored {
@@ -243,6 +258,8 @@ func (c *command) options(args []string, values map[string]*string) error {
 		switch {
 		case name == "--json" && !inline && !c.asJSON && c.Op != "tui" && c.Op != "mcp" && c.Op != "migrate":
 			c.asJSON = true
+		case name == "--body-stdin" && !inline && !c.bodyStdin && c.Op == "reply":
+			c.bodyStdin = true
 		case name == "--clear" && !inline && !c.clearAuthor && c.Op == "author":
 			c.clearAuthor = true
 		case (name == "--open" || name == "--resolved") && !inline && c.Op == "threads":

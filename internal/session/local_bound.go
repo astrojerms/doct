@@ -2,7 +2,6 @@ package session
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/astrojerms/doct/internal/asset"
@@ -113,10 +112,9 @@ func BoundReplyAs(store *review.Store, a Action, access review.Access) (Result, 
 
 // BoundReplyWithAssets projects the answer using the host's admitted images.
 func BoundReplyWithAssets(store *review.Store, a Action, access review.Access, images asset.Set) (Result, error) {
-	if a.Op != "reply" || strings.TrimSpace(a.Guard) == "" || strings.TrimSpace(a.Revision) == "" {
-		return Result{}, fmt.Errorf("%w: guarded reply requires a revision and discussion guard", ErrInvalid)
+	if err := a.guardReply(); err != nil {
+		return Result{}, err
 	}
-	a.replyGuard, a.Guard = a.Guard, ""
 	return BoundApplyWithAssets(store, a, access, images)
 }
 

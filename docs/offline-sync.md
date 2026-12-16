@@ -6,7 +6,7 @@ adjacent discussion (the **hub**). On return, preview and apply both
 people's changes together. There's no server, background upload or automatic
 winner. [Seeing who's here in a live review](#see-whos-here) is separate.
 
-[Build this checkout](../README.md#install-or-upgrade) for everyone involved.
+[Install doct v0.15.0 or later](../README.md#install-or-upgrade) for everyone involved.
 Use Linux or macOS. For someone with less access, use a [protected live
 review](sharing.md#invite-reviewers-over-https) or [send an independent
 copy](sharing.md#pack-an-editable-copy) instead.

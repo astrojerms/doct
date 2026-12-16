@@ -14,7 +14,7 @@ you can inspect and answer those threads but can't select new regions.
 
 For just one file, keep using the [ordinary commands](../README.md#try-a-review). They **never** read project settings, even when run inside the project.
 
-[Conversational reviews](conversational-reviews.md) require v0.10.0 or a checkout with `doct present`. They cover one local Markdown file, not a workspace. `doct present FILE` uses adjacent storage and can initialize a competing review if the real one is in project storage. [Move it back first](#move-review-storage), or use `--temporary` to review an independent copy of the source without its discussion. Workspace comments still post immediately. Workspace MCP doesn't offer `feedback`, and the presentation's `review_id` isn't a workspace `document_id`.
+[Conversational reviews](conversational-reviews.md) require v0.10.0 or later. They cover one local Markdown file, not a workspace. `doct present FILE` uses adjacent storage and can initialize a competing review if the real one is in project storage. [Move it back first](#move-review-storage), or use `--temporary` to review an independent copy of the source without its discussion. Workspace comments still post immediately. Workspace MCP doesn't offer `feedback`, and the presentation's `review_id` isn't a workspace `document_id`.
 
 ## Try two reviews
 
@@ -145,6 +145,8 @@ This identifies `worker` in `One worker writes.` by **zero-based UTF-8 byte rang
 Plain `link` prints a portable `#document?…`, `#thread?…`, `#message?…` or `#passage?…` fragment. `link` and `follow` with `--json` identify `path`, `document_id`, `revision`, `link`, `kind` and applicable target IDs or coordinates. Quote fragments in the shell. Paste the fragment alone on a line in a message, or append it to the trusted workspace root URL for a browser. The CLI and terminal take a fragment, **not** a full link, and `follow` requires the destination's ID. Fragments are limited to 4,096 bytes. Don't share references to private work in a public discussion: even an unauthorized reader can see the literal IDs you posted.
 
 A missing, withdrawn, hidden, replaced or denied target is unavailable. Check your login and ask the owner about access. doct doesn't select a different message or the nearest copy of a quote.
+
+A [GitHub discussion reference](github.md) isn't a workspace fragment. `doct follow PATH REF` and the [Vim plugin](editor.md) require direct access to a local Markdown file and its adjacent review. Neither uses workspace grants or finds reviews in project storage.
 
 ## Choose the documents
 

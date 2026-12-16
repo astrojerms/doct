@@ -83,7 +83,7 @@ type Action struct {
 	// A non-nil empty ID requires the review to be uninitialized.
 	ExpectedDocumentID *string `json:"expected_document_id,omitempty"`
 
-	// Only BoundReplyAs accepts a discussion guard on a reply.
+	// Only explicit guarded reply entry points set this, never the wire.
 	replyGuard string
 }
 
@@ -95,9 +95,9 @@ type Result struct {
 	Thread     *Thread `json:"thread,omitempty"`
 }
 
-// Placement is independent of whether the reviewer suppressed the mark.
-// Typed discussions never use the quote, even on the original revision.
-func projectThread(p review.Projection, t *review.Thread, source []byte, revision string, index *artifact.Index) Thread {
+// ProjectThread locates a visible thread independently of mark suppression.
+// Typed discussions require the snapshot's artifact index, never quote fallback.
+func ProjectThread(p review.Projection, t *review.Thread, source []byte, revision string, index *artifact.Index) Thread {
 	out := Thread{Thread: *t, Controls: p.Controls(t)}
 	if t.Target.IsZero() {
 		out.Location = t.Anchor.Locate(source, revision)
@@ -186,7 +186,7 @@ func (s *localSnapshot) view(filter ThreadFilter, access review.Access) View {
 	}
 	p := s.file.Project(access)
 	v.Threads = s.project(filter, func(t *review.Thread) Thread {
-		return projectThread(p, t, s.doc.Markdown, s.revision, index)
+		return ProjectThread(p, t, s.doc.Markdown, s.revision, index)
 	})
 	v.Trash = p.Trash()
 	return v
@@ -212,6 +212,26 @@ func (s *localSnapshot) project(filter ThreadFilter, project func(*review.Thread
 // the revision guard; the store still checks for edits before publication.
 func LocalApply(path string, a Action) (Result, error) {
 	return LocalApplyAs(path, a, review.Access{})
+}
+
+// LocalGuardedReply is for direct file callers only. Ordinary actions,
+// including replies received over HTTP, still reject the guard field.
+func LocalGuardedReply(path string, a Action, access review.Access) (Result, error) {
+	if access.Role != "" || access.Agent || Remote(path) {
+		return Result{}, ErrDenied
+	}
+	if err := a.guardReply(); err != nil {
+		return Result{}, err
+	}
+	return LocalApplyAs(path, a, access)
+}
+
+func (a *Action) guardReply() error {
+	if a.Op != "reply" || strings.TrimSpace(a.Guard) == "" || strings.TrimSpace(a.Revision) == "" {
+		return fmt.Errorf("%w: guarded reply requires a revision and discussion guard", ErrInvalid)
+	}
+	a.replyGuard, a.Guard = a.Guard, ""
+	return nil
 }
 
 // LocalApplyAs takes authority separately from the untrusted action. A
@@ -322,7 +342,7 @@ func updateError(err error) error {
 func result(file *review.File, changed *review.Thread, access review.Access, source []byte, revision string, index *artifact.Index) Result {
 	r := Result{DocumentID: file.DocumentID, Revision: revision}
 	if changed != nil {
-		t := projectThread(file.Project(access), changed, source, revision, index)
+		t := ProjectThread(file.Project(access), changed, source, revision, index)
 		r.Thread = &t
 	}
 	return r

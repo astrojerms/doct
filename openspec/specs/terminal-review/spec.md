@@ -150,7 +150,7 @@ The terminal SHALL refresh after local file or review changes and after live not
 
 ### Requirement: Keep terminal output and editor handoff safe
 
-The terminal SHALL neutralize untrusted control sequences in document text, discussion, labels and diagnostics. `e` SHALL invoke the configured local editor at the relevant source line for paths only, without shell evaluation, and return control to the review even on editor failure.
+The terminal SHALL neutralize untrusted control sequences in document text, discussion, labels and diagnostics. `e` SHALL invoke the configured local editor at the relevant source line for paths only, without shell evaluation, and return control to the review even on editor failure. Vim discussion navigation remains a separate opt-in action. The handoff SHALL NOT pass discussion text, drafts, credentials or commands from a review to the editor.
 
 #### Scenario: Display untrusted data
 
@@ -167,6 +167,12 @@ The terminal SHALL neutralize untrusted control sequences in document text, disc
 
 - **WHEN** a reviewer presses `e` for a URL or the configured local editor fails to start
 - **THEN** the terminal indicates the problem and remains usable without opening a server-supplied path
+
+#### Scenario: Return from a Vim discussion
+
+- **GIVEN** a local terminal review with Vim configured as the external editor and the integration installed
+- **WHEN** the reviewer presses `e`, explicitly opens the discussion in Vim, replies, returns to the passage and quits Vim
+- **THEN** the terminal resumes on the original file and shows the new reply once without a Markdown save or checkpoint
 
 ### Requirement: Manage individual discussions from the keyboard
 

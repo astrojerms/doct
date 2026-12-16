@@ -101,7 +101,8 @@ type ReviewResult struct {
 	Diffs      map[string]string `json:"diffs,omitempty"`
 }
 
-func detail(result session.Result) ReviewResult {
+// Detail includes proposal diffs from the same snapshot as the thread.
+func Detail(result session.Result) ReviewResult {
 	r := ReviewResult{
 		Path: result.Path, Revision: result.Revision, DocumentID: result.DocumentID,
 		Instance: result.Instance, Thread: result.Thread,
@@ -254,7 +255,7 @@ func (q *operation) run(ctx context.Context) (any, error) {
 			if len(v.Threads) == 0 {
 				return nil, fmt.Errorf("thread %q not found", q.ID)
 			}
-			return detail(session.Result{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]}), nil
+			return Detail(session.Result{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]}), nil
 		}
 		return list(v), nil
 	case "link", "follow", "trash":

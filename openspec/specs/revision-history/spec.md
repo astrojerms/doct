@@ -45,7 +45,7 @@ Let local writers edit ordinary Markdown, keep private checkpoints and compare d
 
 ### Requirement: Keep both sides of a deliberate source change
 
-Before replacing Markdown on editor save or confirmed restore, doct SHALL preserve the outgoing version unless the latest entry already has the same source and captured images. Record the successful result as a new entry, even when returning to earlier content. An unchanged save or restore SHALL report no source change without replacing the file or recording history. Reading, drafting, comparing, ordinary review activity and cancellation SHALL NOT create checkpoints.
+Before replacing Markdown on editor save, confirmed restore or sync, doct SHALL preserve the outgoing version unless the latest entry already has the same source and captured images. Record the successful result as a new entry, even when returning to earlier content. An unchanged save or restore SHALL report no source change without replacing the file or recording history. Reading, drafting, comparing, ordinary review activity and cancellation SHALL NOT create checkpoints.
 
 #### Scenario: Round-trip a first edit
 
@@ -63,6 +63,30 @@ Before replacing Markdown on editor save or confirmed restore, doct SHALL preser
 
 - **WHEN** only an external image differs from a chosen entry
 - **THEN** preview explains that restoring Markdown will not recover the old image and completing the operation changes neither file nor history
+
+#### Scenario: Keep each writer's last save
+
+- **GIVEN** a hub and a checkout with different unrecorded Markdown edits
+- **WHEN** synchronization replaces both sources with a combined design
+- **THEN** each writer can compare their exact outgoing Markdown with the new entry using that file's own history
+- **AND** neither binding inherits the other's checkpoints, images or discussion recovery
+
+#### Scenario: Replace only the changed file
+
+- **WHEN** sync updates just the checkout's Markdown and both discussions
+- **THEN** only the checkout gains source history and the hub source is not replaced
+- **AND** checkout creation, preview, deferral, discussion-only sync and reconnecting unchanged add no entries
+
+#### Scenario: Require room at both ends
+
+- **WHEN** either history cannot safely retain the required versions before sync
+- **THEN** neither pair changes and no saved choice is discarded to make room
+
+#### Scenario: Distinguish a pending result
+
+- **WHEN** sync stops after a source replacement but before completion
+- **THEN** the previous Markdown is recoverable and matching bytes alone do not establish a successful sync
+- **AND** finishing recovery records the result once, without duplicate versions on retry
 
 ### Requirement: Inspect current and recorded versions without writing
 

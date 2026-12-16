@@ -80,6 +80,18 @@ once you're done with both `plan.md` and `plan.md.doct.json`.
    start. In the demo that's the **second** `worker`, not the first or
    screen column 18. Use `q` in the list or detail to close without jumping.
 
+In detail, `agent` before a quoted name marks an agent contribution.
+`Edited by` gives the editor and time separately from the original author
+and posting time. Message text is indented. A reply saying “approved”
+isn't an approval: look for `Outcome: approve` or `Outcome: complete`
+and the request message ID. A completion records evidence, not approval.
+
+Each request shows who was asked, the reviewed revision, byte range and
+quote. An unanswered request on the same passage is `outstanding`. An
+answer is `current` only while the revision and attached passage still
+match. Even a move to identical words elsewhere makes that review `stale`.
+Neither outcome accepts an edit.
+
 You can also start from the [terminal review](../README.md#terminal-review)
 with Vim configured as your external editor. `e` hands off the local path
 and line. Invoke the plugin yourself, return to the passage and quit Vim
@@ -111,9 +123,12 @@ error. The plugin won't save, reload, initialize a review or find a substitute.
   first text match. You can still read and reply to an open, unplaced
   thread. A removed mark stays removed.
 - **Diagram or region:** check the [typed selection](rich-documents.md#choose-a-target),
-  not just the quoted line. Two edges can share one statement. A jump is
-  to attached source, not a rendered object. The plugin doesn't open
-  images; a region stays unverified even with a file beside the Markdown.
+  not just the quoted line. Two edges can share one statement. Compare
+  the stored target and reviewed bytes with today's placement and source
+  preview. A jump is to attached source, not a rendered object. For a
+  region, compare the original image SHA-256 as well as the path and
+  rectangle: the picture can change without changing the Markdown.
+  The plugin doesn't open images, so the region stays unverified.
 - **Send rejected or confirmation lost:** keep the draft split open.
   Switch to the original source with `Ctrl-W w` as needed and inspect
   again, or use `doct thread PATH ID` separately. Check for your reply

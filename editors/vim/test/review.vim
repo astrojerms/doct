@@ -127,6 +127,87 @@ function! s:Boundaries() abort
   endfor
 endfunction
 
+function! s:Evidence() abort
+  let path = 'evidence.md'
+  call writefile(['Café / Café'], path)
+  let view = DoctJSON(['comment', path, '--quote', 'Café', '--start', '0',
+        \ '--author', 'Ben', '--body', 'Check these figures.'])
+  let id = view.thread.id
+  let reply = ['reply', path, id, '--author', 'Ben', '--body']
+  let human = DoctJSON(reply + ['Superseded wording']).thread
+  let edited = DoctJSON(['edit', path, human.messages[-1].id, '--guard', human.controls[-1].guard,
+        \ '--body', 'Revised figures.']).thread.messages[-1]
+  let ask = ['request', path, id, '--to', 'Ben', '--author', 'Jo', '--body']
+  let first = DoctJSON(ask + ['Check totals?']).thread.messages[-1].id
+  let second = DoctJSON(ask + ['Approve?']).thread.messages[-1].id
+  call Doct(ask + ['Check units?'])
+  let prose = DoctJSON(reply + ['approved']).thread.messages[-1]
+  let answer = ['--author', 'Ben', '--revision', view.revision, '--body']
+  call Doct(['complete', path, first] + answer + ['Totals match.'])
+  call Doct(['approve', path, second] + answer + ['approved'])
+
+  " Local CLI authors have no agent flag. Model a shared review with an agent opener.
+  let file = path . '.doct.json'
+  let review = json_decode(join(readfile(file), "\n"))
+  let review.threads[0].messages[0].agent = v:true
+  call writefile([json_encode(review)], file)
+  edit evidence.md
+  DoctThreads
+  call s:Displayed('agent "Ben"')
+  execute "normal \<CR>"
+  call s:Displayed('by agent "Ben" at ' . view.thread.created_at . "\n  Check these figures.",
+        \ 'by "Ben" at ' . edited.created_at . "\n" . 'Edited by "' . edited.edited_by
+        \ . '" at ' . edited.edited_at . "\n  Revised figures.",
+        \ 'Message "' . prose.id . '" by "Ben" at ' . prose.created_at . "\n  approved")
+  call assert_notmatch('Superseded wording', join(getline(1, '$')))
+  call s:Displayed('Message "' . first . '"', 'Message "' . second . '"', 'Request to "Ben" (outstanding)',
+        \ "Reviewed bytes [0, 5): Café\n  Approve?",
+        \ 'Outcome: complete for request "' . first . '" (current)' . "\n  Totals match.",
+        \ 'Outcome: approve for request "' . second . '" (current)' . "\n  approved")
+  normal q
+
+  " Neither another copy on the same revision nor the same copy on a new revision inherits approval.
+  call Doct(['reattach', path, id, '--quote', 'Café', '--start', '8'])
+  execute 'DoctThread ' . id
+  call s:Displayed('attached at bytes [8, 13)', 'Reviewed bytes [0, 5): Café',
+        \ 'Outcome: approve for request "' . second . '" (stale)')
+  normal q
+  call writefile(['Café / Café', '', 'New paragraph.'], path)
+  edit!
+  call Doct(['reattach', path, id, '--quote', 'Café', '--start', '0'])
+  execute 'DoctThread ' . id
+  call s:Displayed('attached at bytes [0, 5)', 'Reviewed revision: ' . view.revision,
+        \ 'Request to "Ben" (stale)', 'Outcome: complete for request "' . first . '" (stale)',
+        \ 'Outcome: approve for request "' . second . '" (stale)')
+  normal q
+endfunction
+
+function! s:ImageVersions() abort
+  let path = 'versions.md'
+  call writefile(['<!-- id: panel -->', '![Queue](panel.svg)'], path)
+  let versions = []
+  for width in [40, 50]
+    let svg = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">'
+          \ . printf('<rect width="%d" height="20"/></svg>', width)
+    call writefile([svg], 'panel.svg', 'b')
+    let listing = DoctJSON(['artifacts', path, '--asset', 'panel.svg'])
+    let image = listing.artifacts[0]
+    let target = {'kind': 'region', 'artifact': image.target.artifact, 'image': image.image,
+          \ 'rect': {'x': 1123, 'y': 100, 'width': 4000, 'height': 6000}}
+    let thread = DoctJSON(['comment', path, '--asset', 'panel.svg', '--target', json_encode(target),
+          \ '--revision', listing.revision, '--expected-document-id', listing.document_id, '--body', 'This box?']).thread
+    call add(versions, [thread.id, sha256(svg)])
+  endfor
+  edit versions.md
+  for i in [0, 1]
+    execute 'DoctThread ' . versions[i][0]
+    call s:Displayed('panel.svg x=1123 y=100 width=4000 height=6000', 'detached: unverified image',
+          \ 'Original image SHA-256: ' . versions[i][1])
+    call assert_notmatch(versions[1 - i][1], join(getline(1, '$')))
+    normal q
+  endfor
+endfunction
+
 function! s:Edges() abort
   let path = 'jobs.md'
   let chain = 'A --> B --> C'
@@ -140,12 +221,15 @@ function! s:Edges() abort
           \ '--expected-document-id', view.document_id, '--revision', view.revision])
   endfor
   let chosen = DoctJSON(['threads', path]).threads[2]
+  let diagram[3] = 'A[Run] --> B --> C'
   call writefile(['# Jobs', ''] + diagram, path, 'b')
   edit jobs.md
   let source = bufnr('%')
   DoctThreads
   execute "normal 2j\<CR>"
   call s:Displayed(chosen.id, 'moved', 'edge', edges[1].target.element, 'Direction?')
+  call s:Displayed('Reviewed revision: ' . view.revision, chain, 'Current preview: ' . diagram[3],
+        \ 'Current revision: sha256:' . sha256(join(readfile(path, 'b'), "\n")))
   call assert_equal(-1, stridx(join(getline(1, '$')), edges[0].target.element))
   DoctReturn
   call s:At(source, 6, 1)
@@ -154,4 +238,6 @@ endfunction
 call s:Review()
 call s:Relocation()
 call s:Boundaries()
+call s:Evidence()
+call s:ImageVersions()
 call s:Edges()

@@ -4,6 +4,22 @@ function! s:text(value) abort
         \ '\=printf("<%04X>", char2nr(submatch(0)))', 'g')
 endfunction
 
+function! s:quoted(value) abort
+  return s:text(json_encode(a:value))
+endfunction
+
+function! s:author(name, agent) abort
+  return (a:agent ? 'agent ' : '') . s:quoted(a:name)
+endfunction
+
+function! s:thread_author(thread) abort
+  " A highlight's first reply is not its opener, even under the same name.
+  let first = get(a:thread.messages, 0, {})
+  let agent = get(first, 'agent', 0) && first.author ==# a:thread.author
+        \ && first.created_at ==# a:thread.created_at && !has_key(first, 'response')
+  return s:author(a:thread.author, agent)
+endfunction
+
 function! s:placement(thread) abort
   let loc = a:thread.location
   if loc.state !=# 'attached'
@@ -27,30 +43,73 @@ function! s:target(target) abort
   return s:text(label)
 endfunction
 
-function! s:detail(thread) abort
+function! s:reviewed(lines, selection) abort
+  let sel = a:selection
+  call add(a:lines, 'Reviewed revision: ' . s:text(sel.revision))
+  call add(a:lines, printf('Reviewed bytes [%d, %d): %s',
+        \ sel.start, sel.start + strlen(sel.quote), s:text(sel.quote)))
+endfunction
+
+" Match doct summary against this inspection, not a second read or the old anchor start.
+function! s:request_states(thread, revision) abort
+  let states = {}
+  let loc = a:thread.location
+  for msg in a:thread.messages
+    if has_key(msg, 'request')
+      let q = msg.request
+      let current = q.revision ==# a:revision && loc.state ==# 'attached'
+            \ && loc.start == q.start && loc.end == q.start + strlen(q.quote)
+            \ && q.quote ==# a:thread.anchor.quote
+      let states[msg.id] = current ? 'outstanding' : 'stale'
+    elseif has_key(msg, 'response') && states[msg.response.request_id] ==# 'outstanding'
+      let states[msg.response.request_id] = 'current'
+    endif
+  endfor
+  return states
+endfunction
+
+function! s:detail(thread, revision) abort
   let t = a:thread
-  let lines = ['Thread: ' . s:text(t.id) . '  ' . t.status . '  by ' . s:text(t.author)
-        \ . (get(t, 'unhighlighted', 0) ? '  (unhighlighted)' : ''),
-        \ 'Original: ' . s:text(t.original_quote)]
+  let lines = ['Thread: ' . s:text(t.id) . '  ' . t.status . '  by ' . s:thread_author(t)
+        \ . (get(t, 'unhighlighted', 0) ? '  (unhighlighted)' : '')]
   if has_key(t, 'target')
-    call add(lines, 'Target: ' . s:target(t.target))
+    call add(lines, 'Stored target: ' . s:target(t.target))
+    if has_key(t.target, 'image')
+      call add(lines, 'Original image SHA-256: ' . s:text(t.target.image.sha256))
+    endif
+    call s:reviewed(lines, t.anchor)
+  else
+    call add(lines, 'Original: ' . s:text(t.original_quote))
   endif
   call add(lines, 'Placement: ' . s:placement(t))
-  let quote = get(t, 'current_quote', t.anchor.quote)
-  if quote !=# t.original_quote
-    call add(lines, (t.location.state ==# 'attached' ? 'Current: ' : 'Anchor: ') . s:text(quote))
+  if has_key(t, 'current_quote')
+    call add(lines, 'Current preview: ' . s:text(t.current_quote))
+  elseif t.anchor.quote !=# t.original_quote
+    call add(lines, (t.location.state ==# 'attached' ? 'Current: ' : 'Anchor: ') . s:text(t.anchor.quote))
   endif
-  for msg in get(t, 'messages', [])
+
+  let states = s:request_states(t, a:revision)
+  for msg in t.messages
     call add(lines, '')
-    call add(lines, s:text(msg.author) . '  ' . s:text(msg.created_at)
-          \ . (has_key(msg, 'edited_at') ? '  (edited)' : ''))
+    call add(lines, 'Message ' . s:quoted(msg.id) . ' by ' . s:author(msg.author, get(msg, 'agent', 0))
+          \ . ' at ' . s:text(msg.created_at))
     if get(msg, 'deleted', 0)
       call add(lines, '  [withdrawn]')
-    else
-      for part in split(msg.body, "\n", 1)
-        call add(lines, '  ' . s:text(part))
-      endfor
+      continue
     endif
+    if has_key(msg, 'edited_at')
+      call add(lines, 'Edited by ' . s:quoted(msg.edited_by) . ' at ' . s:text(msg.edited_at))
+    elseif has_key(msg, 'request')
+      call add(lines, 'Request to ' . s:quoted(msg.request.to) . ' (' . states[msg.id] . ')')
+      call s:reviewed(lines, msg.request)
+    elseif has_key(msg, 'response')
+      let reply = msg.response
+      call add(lines, 'Outcome: ' . s:text(reply.outcome) . ' for request '
+            \ . s:quoted(reply.request_id) . ' (' . states[reply.request_id] . ')')
+    endif
+    for part in split(msg.body, "\n", 1)
+      call add(lines, '  ' . s:text(part))
+    endfor
   endfor
   return lines
 endfunction
@@ -58,11 +117,11 @@ endfunction
 function! s:render(ctx) abort
   let ctx = a:ctx
   let lines = ['File: ' . s:text(ctx.path), 'Review: ' . s:text(ctx.document_id),
-        \ 'Revision: ' . ctx.revision]
+        \ 'Current revision: ' . ctx.revision]
   if has_key(ctx, 'thread')
     call add(lines, 'Enter return  r reply  :DoctThreads list  q close')
     call add(lines, 'Draft: :DoctSend to send or :DoctCancel to discard')
-    call extend(lines, s:detail(ctx.thread))
+    call extend(lines, s:detail(ctx.thread, ctx.revision))
     let row = 1
   else
     call add(lines, 'j/k select  Enter inspect  q close')
@@ -70,7 +129,7 @@ function! s:render(ctx) abort
     for t in ctx.threads
       let preview = strcharpart(t.original_quote, 0, 48)
       call add(lines, s:text(t.id) . '  ' . t.status . '  ' . s:placement(t)
-            \ . '  ' . s:text(t.author) . ': ' . s:text(preview))
+            \ . '  ' . s:thread_author(t) . ': ' . s:text(preview))
     endfor
     if empty(ctx.threads)
       call add(lines, 'No visible threads')

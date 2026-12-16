@@ -133,8 +133,10 @@ func serve(ctx context.Context, path string, workspace *project.Project, config 
 	})
 }
 
+const writeTimeout = 30 * time.Second
+
 func httpServer(ctx context.Context, handler http.Handler, secure *tls.Config) *http.Server {
-	return &http.Server{
+	srv := &http.Server{
 		Handler:   handler,
 		TLSConfig: secure,
 		// Protocol diagnostics can contain arbitrary client-supplied bytes.
@@ -142,9 +144,15 @@ func httpServer(ctx context.Context, handler http.Handler, secure *tls.Config) *
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      writeTimeout,
 		IdleTimeout:       time.Minute,
 	}
+	if secure != nil {
+		// A stream deadline can't send an HTTP/2 reset over a stalled
+		// socket. Bound a lack of progress on the connection itself too.
+		srv.HTTP2 = &http.HTTP2Config{WriteByteTimeout: writeTimeout}
+	}
+	return srv
 }
 
 func run(ctx context.Context, srv *http.Server, ln net.Listener, started func()) error {

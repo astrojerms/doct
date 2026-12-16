@@ -335,7 +335,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			Notifications []session.ThreadNotifications `json:"notifications"`
 			Inbox         []string                      `json:"inbox"`
 		}{v, comments, session.Summary(v), session.Notifications(v, name), ids}
-		b.respondWithArticle(w, doc, article)
+		b.respondWithArticle(snapshotWriter{w, r.Context(), b}, doc, article)
 	case "/api/review":
 		b.submit(w, r)
 	case "/api/threads":
@@ -364,6 +364,69 @@ func (b binding) check() error {
 		return session.ErrAccess
 	}
 	return err
+}
+
+// During a long delivery a scoped credential can lose the review even if
+// the source path and access file are unchanged. Bound stores check their
+// own IDs in check; a single-file agent needs the live sidecar ID too.
+func (b binding) checkDelivery() error {
+	if b.store == nil && b.user.documentID != "" {
+		file, err := review.Load(b.site.path)
+		if err != nil || file.DocumentID != b.user.documentID {
+			return session.ErrAccess
+		}
+	}
+	return b.check()
+}
+
+// Only browser snapshots can contain the large inline article. Slice the
+// JSON encoder's buffer directly; don't marshal another copy of the images.
+type snapshotWriter struct {
+	http.ResponseWriter
+	ctx context.Context
+	b   binding
+}
+
+func (w snapshotWriter) Write(data []byte) (int, error) {
+	const chunk = 64 << 10
+	if len(data) <= chunk {
+		return w.ResponseWriter.Write(data)
+	}
+	ctrl := http.NewResponseController(w.ResponseWriter)
+	limit := time.Now().Add(5 * time.Minute)
+	var recheck time.Time
+	for sent := 0; sent < len(data); {
+		// Reopening a review can be expensive. Check at the same cadence
+		// as event subscriptions and again before completing the body.
+		end := min(sent+chunk, len(data))
+		if w.ctx.Err() != nil || !w.b.user.live() {
+			panic(http.ErrAbortHandler)
+		}
+		if !time.Now().Before(recheck) || end == len(data) {
+			if w.b.checkDelivery() != nil {
+				// Returning normally would finish a truncated chunked response.
+				panic(http.ErrAbortHandler)
+			}
+			recheck = time.Now().Add(500 * time.Millisecond)
+		}
+		now := time.Now()
+		if !now.Before(limit) {
+			panic(http.ErrAbortHandler)
+		}
+		deadline := now.Add(writeTimeout)
+		if deadline.After(limit) {
+			deadline = limit
+		}
+		if err := ctrl.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			panic(http.ErrAbortHandler)
+		}
+		n, err := w.ResponseWriter.Write(data[sent:end])
+		if err != nil || n != end-sent {
+			panic(http.ErrAbortHandler)
+		}
+		sent = end
+	}
+	return len(data), nil
 }
 
 func (b binding) respond(w http.ResponseWriter, value any) {

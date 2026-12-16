@@ -59,7 +59,7 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 	for _, role := range []string{"", "commenter", "proposer"} {
 		c := w.tools(t, role)
 		ids := workspaceToolIDs(t, c)
-		for _, name := range []string{"tree", "workspace_search", "workspace_inbox", "link", "follow", "read", "changes"} {
+		for _, name := range []string{"tree", "workspace_search", "workspace_inbox", "link", "follow", "read", "artifacts", "changes"} {
 			if _, ok := ids[name]; !ok {
 				t.Fatalf("missing tool %s", name)
 			}
@@ -73,7 +73,7 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 				want = all[1:]
 			case "suggest":
 				want = all[2:]
-			case "read", "section", "outline", "threads", "thread", "link", "follow", "search", "summary", "notifications", "inbox", "changes":
+			case "read", "artifacts", "section", "outline", "threads", "thread", "link", "follow", "search", "summary", "notifications", "inbox", "changes":
 			default:
 				t.Fatalf("unexpected HTTPS agent tool %s", name)
 			}
@@ -113,6 +113,7 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 		{"document_id": "alpha", "path": "c/notes.md"}, {"document_id": "alpha", "url": w.base}, {"document_id": "alpha", "role": "editor"},
 	} {
 		c.denied(t, "read", args)
+		c.denied(t, "artifacts", args)
 	}
 	c.denied(t, "tree", params{"allow": []string{"extra_grant"}})
 	c.denied(t, "workspace_inbox", params{"as": "Sam"})

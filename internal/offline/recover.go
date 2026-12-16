@@ -76,12 +76,28 @@ func (e endpoint) bound() bool {
 	if e.Path != e.p.Path || e.ParentID != e.p.ParentID || e.DocumentID != e.p.DocumentID || e.Source.Mode != uint32(e.p.Source.Info.Mode()) {
 		return false
 	}
+	if !e.Source.permits(e.Markdown, e.p.Source) || !e.Review.permits(e.Sidecar, e.p.Review) {
+		return false
+	}
 	h := e.History
 	if !e.Markdown.present() {
 		return h == (revision.SyncHistory{}) && !e.Outgoing.present() && !*e.saved
 	}
 	return h.Path == e.Path && h.ParentID == e.ParentID && h.DocumentID == e.DocumentID &&
 		h.Before == e.Source.Digest && h.Before == e.Outgoing.ID.Digest && h.After == e.Markdown.ID.Digest && e.Outgoing.present()
+}
+
+// Bind both the original and the staged permissions. A different editor
+// inode is handled by the normal interrupted-save checks, not overwritten.
+func (id fileIdentity) permits(r retained, current boundfs.File) bool {
+	if r.present() && (r.ID.Mode != id.Mode || r.ID.Group != id.Group) {
+		return false
+	}
+	if current.AccessGroup() == id.Group {
+		return true
+	}
+	object := current.ObjectID()
+	return object != id.ObjectID && object != r.ID.ObjectID
 }
 
 // A completed journal has no remaining content writes. A marker may
@@ -119,7 +135,7 @@ func (e endpoint) sourceChanged() bool {
 }
 
 func (e endpoint) sourceID() fileIdentity {
-	return fileIdentity{e.p.Source.ObjectID(), e.p.Revision, uint32(e.p.Source.Info.Mode())}
+	return identify(e.p.Source, e.p.Revision)
 }
 
 // The empty, bound stage must correspond to the file now at the destination.
@@ -224,7 +240,7 @@ func (t *publication) inspect() error {
 // ObjectID ends in mtime, which changes on an in-place write.
 func sameInodeAndMode(a, b fileIdentity) bool {
 	i, j := strings.LastIndexByte(a.ObjectID, ':'), strings.LastIndexByte(b.ObjectID, ':')
-	return i > 0 && j > 0 && a.ObjectID[:i] == b.ObjectID[:j] && a.Mode == b.Mode
+	return i > 0 && j > 0 && a.ObjectID[:i] == b.ObjectID[:j] && a.Mode == b.Mode && a.Group == b.Group
 }
 
 // The seal and common state can be repaired in place. Require the same

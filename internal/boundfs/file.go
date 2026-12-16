@@ -25,16 +25,16 @@ type File struct {
 // Ignore access time: the checks themselves may update it.
 type stamp struct {
 	identity
-	mode         uint32
-	size         int64
-	mtime, ctime unix.Timespec
+	mode, uid, gid uint32
+	size           int64
+	mtime, ctime   unix.Timespec
 }
 
 func metadata(st *unix.Stat_t) (stamp, error) {
 	if st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || st.Size < 0 {
 		return stamp{}, errUnsafe
 	}
-	return stamp{id(st), uint32(st.Mode), st.Size, st.Mtim, st.Ctim}, nil
+	return stamp{id(st), uint32(st.Mode), st.Uid, st.Gid, st.Size, st.Mtim, st.Ctim}, nil
 }
 
 func (want stamp) match(name string, got stamp) error {
@@ -44,7 +44,7 @@ func (want stamp) match(name string, got stamp) error {
 	if got.identity != want.identity {
 		return replacement(name)
 	}
-	if got.mode != want.mode {
+	if got.mode != want.mode || got.uid != want.uid || got.gid != want.gid {
 		return errChanged
 	}
 	return modification{

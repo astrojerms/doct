@@ -5,6 +5,7 @@ package boundfs
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -33,6 +34,10 @@ const stagedName = "data"
 // Stage writes and syncs the proposed bytes but does not publish. Keep data
 // unchanged and defer Discard, including on successful publication.
 func (r *Root) Stage(name string, data []byte, mode os.FileMode) (*Stage, error) {
+	return r.stage(name, data, mode, nil)
+}
+
+func (r *Root) stage(name string, data []byte, mode os.FileMode, group *uint32) (*Stage, error) {
 	parent, err := r.parent(name)
 	if err != nil {
 		return nil, err
@@ -47,7 +52,7 @@ func (r *Root) Stage(name string, data []byte, mode os.FileMode) (*Stage, error)
 		return nil, err
 	}
 	s := &Stage{root: r, name: name, data: data, dir: dir, fd: fd, binding: id(&st)}
-	if err := s.prepare(mode.Perm(), &st); err != nil {
+	if err := s.prepare(mode.Perm(), &st, group); err != nil {
 		s.Discard()
 		return nil, err
 	}
@@ -104,9 +109,9 @@ func privateDir(st *unix.Stat_t) bool {
 	return st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0077 == 0 && int(st.Uid) == os.Geteuid()
 }
 
-func (s *Stage) prepare(mode os.FileMode, dir *unix.Stat_t) error {
-	// Let the empty file inherit the destination's group before clearing
-	// setgid. Verify the directory is exactly 0700 before writing any bytes.
+func (s *Stage) prepare(mode os.FileMode, dir *unix.Stat_t, group *uint32) error {
+	// Allow setgid inheritance before clearing the directory bit. The
+	// inherited group need not be the group of the file being replaced.
 	fd, err := unix.Openat(s.fd, stagedName, openFlags|unix.O_CREAT|unix.O_EXCL|unix.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -114,6 +119,19 @@ func (s *Stage) prepare(mode os.FileMode, dir *unix.Stat_t) error {
 	s.file = os.NewFile(uintptr(fd), stagedName)
 	if err := clearStageSetgid(s.fd, dir); err != nil {
 		return err
+	}
+	if group != nil {
+		st, err := descriptor(fd)
+		if err != nil {
+			return err
+		}
+		// Change only our new, still empty 0600 file. In particular,
+		// never copy the old owner's UID or repair a retained stage.
+		if st.gid != *group {
+			if err := unix.Fchown(fd, -1, int(*group)); err != nil {
+				return fmt.Errorf("cannot preserve the original file group: %w", err)
+			}
+		}
 	}
 	if _, err := s.file.Write(s.data); err != nil {
 		return err
@@ -132,6 +150,9 @@ func (s *Stage) prepare(mode os.FileMode, dir *unix.Stat_t) error {
 		return errChanged
 	}
 	s.stat, err = descriptor(fd)
+	if err == nil && group != nil && s.stat.gid != *group {
+		return errChanged
+	}
 	return err
 }
 

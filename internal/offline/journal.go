@@ -129,6 +129,18 @@ func (r *retained) stage(p *pair, data []byte, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	return r.keep(p, stage, mode)
+}
+
+func (r *retained) replacement(p *pair, dst boundfs.File, data []byte) error {
+	stage, err := dst.StageReplacement(data)
+	if err != nil {
+		return err
+	}
+	return r.keep(p, stage, dst.Info.Mode())
+}
+
+func (r *retained) keep(p *pair, stage *boundfs.Stage, mode os.FileMode) error {
 	defer stage.Discard()
 	var next retained
 	f, err := stage.Keep(func(name string) error {

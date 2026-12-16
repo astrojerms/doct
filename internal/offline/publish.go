@@ -55,6 +55,15 @@ func (t *publication) check() error {
 		if err := e.p.check(); err != nil {
 			return err
 		}
+		// Probe the replacements before journaling and on resume. Once
+		// sealed, cleanup may already have removed unused stages.
+		if !t.j.Complete {
+			for _, r := range []*retained{&e.Markdown, &e.Sidecar} {
+				if r.file != nil && r.file.CheckWritable() != nil {
+					return errEvidence
+				}
+			}
+		}
 		if m := *e.marker; m != nil {
 			if err := m.Check(); err != nil {
 				return err
@@ -119,7 +128,7 @@ func (t *publication) stage(ends [2]endpoint, source, hubReview, workReview, nex
 			if err := e.Outgoing.stage(p, p.Source.Data, 0600); err != nil {
 				return err
 			}
-			if err := e.Markdown.stage(p, source, p.Source.Info.Mode().Perm()); err != nil {
+			if err := e.Markdown.replacement(p, p.Source, source); err != nil {
 				return err
 			}
 			birth, err := e.Markdown.file.BirthTime()
@@ -130,7 +139,7 @@ func (t *publication) stage(ends [2]endpoint, source, hubReview, workReview, nex
 		}
 		sidecar := [2][]byte{hubReview, workReview}[i]
 		if !bytes.Equal(p.Review.Data, sidecar) {
-			if err := e.Sidecar.stage(p, sidecar, p.Review.Info.Mode().Perm()); err != nil {
+			if err := e.Sidecar.replacement(p, p.Review, sidecar); err != nil {
 				return err
 			}
 		}

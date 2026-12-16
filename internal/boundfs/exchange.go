@@ -22,6 +22,27 @@ func CheckOwner(info os.FileInfo) error {
 	return nil
 }
 
+// AccessGroup identifies the group selected by the permission bits. A
+// private file grants nothing to group or others, so its GID is immaterial.
+// Even 0604 needs the original group: its members must not gain other-read.
+func (f File) AccessGroup() uint32 {
+	if f.Info.Mode().Perm()&0077 == 0 {
+		return 0
+	}
+	return f.Info.Sys().(*syscall.Stat_t).Gid
+}
+
+// StageReplacement prepares an exchange stage with this destination's
+// permissions. Other staging (including private backups) inherits as usual.
+func (f File) StageReplacement(data []byte) (*Stage, error) {
+	mode := f.Info.Mode().Perm()
+	if mode&0077 == 0 {
+		return f.root.Stage(f.name, data, mode)
+	}
+	gid := f.AccessGroup()
+	return f.root.stage(f.name, data, mode, &gid)
+}
+
 // CheckWritableDir probes the directory itself, without a trial write. As for
 // CheckWritable, respect removed permissions even for privileged processes.
 func CheckWritableDir(dir *os.File) error {

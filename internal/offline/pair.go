@@ -22,23 +22,30 @@ type pair struct {
 }
 
 // Plans bind even change time. A persistent stage needs a different identity:
-// publishing it changes its name and can change ctime, but not mode or bytes.
+// publishing it can change its name and ctime, but not access or bytes.
 type pairIdentity struct {
 	Path, ParentID, DocumentID, Source, Review string
+	SourceGroup, ReviewGroup                   uint32
 }
 
 func (p *pair) identity() pairIdentity {
-	return pairIdentity{p.Path, p.ParentID, p.DocumentID, p.Source.Fingerprint(), p.Review.Fingerprint()}
+	return pairIdentity{p.Path, p.ParentID, p.DocumentID, p.Source.Fingerprint(), p.Review.Fingerprint(),
+		p.Source.AccessGroup(), p.Review.AccessGroup()}
 }
 
 type fileIdentity struct {
 	ObjectID string `json:"object_id"`
 	Digest   string `json:"digest"`
 	Mode     uint32 `json:"mode"`
+	Group    uint32 `json:"group,omitempty"`
 }
 
 func fileID(f boundfs.File) fileIdentity {
-	return fileIdentity{f.ObjectID(), (document.Snapshot{Markdown: f.Data}).Revision(), uint32(f.Info.Mode())}
+	return identify(f, (document.Snapshot{Markdown: f.Data}).Revision())
+}
+
+func identify(f boundfs.File, digest string) fileIdentity {
+	return fileIdentity{f.ObjectID(), digest, uint32(f.Info.Mode()), f.AccessGroup()}
 }
 
 func openPair(path string, work bool) (*pair, error) {
@@ -183,8 +190,10 @@ func (p *pair) access(dir os.FileInfo) error {
 		if requireFileOwner && !owner {
 			return errors.New("sync in a sticky directory requires ownership of the directory or of both Markdown and adjacent review")
 		}
-		if mode != mode.Perm() || mode&0444 == 0 || owner && mode&0600 != 0600 || f.CheckWritable() != nil {
-			return errors.New("restore ordinary read and write permissions on both Markdown and adjacent review")
+		// A teammate may write through the group today, but will own the
+		// replacement. Owner permissions must suffice after that rename.
+		if mode != mode.Perm() || mode&0600 != 0600 || f.CheckWritable() != nil {
+			return errors.New("both Markdown and adjacent review need ordinary read and write permissions for you and for the file owner")
 		}
 	}
 	return nil

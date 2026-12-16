@@ -21,6 +21,15 @@ copy](sharing.md#pack-an-editable-copy) instead.
   Own the working directory (`0700`) and both working files (`0600`).
   If an editor resets permissions on save, verify the file and restore its
   mode, for example `chmod 600 ada/plan.md`. Don't change modes recursively.
+- Both hub files need owner read and write bits, even if you write through
+  a team group. Sync replaces changed files as **your** user, keeping each
+  file's ordinary permission bits and, for any group or other access, its
+  original group. This applies even in a setgid directory. If you can't
+  preserve that group, apply stops before starting the exchange. Use a
+  trusted account with the right access rather than widening permissions.
+  Don't use sync where files or directories depend on extended ACLs,
+  inherited metadata, keeping a different account as owner or special file
+  modes. Remember that the hub sidecar can include private discussion history.
 - Choose one UTF-8 `.md` or `.markdown` file and its adjacent
   `PATH.doct.json` (v1–5), **16 MiB each** at most, including the merged
   result. For a new review, run `doct init PATH` first. For project storage,

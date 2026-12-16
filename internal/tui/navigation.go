@@ -36,30 +36,54 @@ func (m *model) atByte(offset int) (point, bool) {
 	return point{}, false
 }
 
-// readingOffset is for navigation only. Prefer the text introduced by a
-// marker, or the last mapped cell on the row for a trailing decoration.
-// On a wholly unmapped row, seek just past the preceding text so atByte
-// finds the next passage even if the entire spacer disappears.
-func (rows Rows) readingOffset(p point) int {
+// readingOffset is for navigation only. A spacer borrows the next passage
+// or construct, falling back to the previous one at EOF. Only the cursor
+// needs this walk; through alone cannot distinguish consecutive drawings.
+func (rows Rows) readingOffset(p point, raw bool) int {
 	if len(rows) == 0 {
 		return 0
 	}
 	row := rows[p.row]
-	if row.origin >= 0 && cell(rows, p).Start < 0 {
+	if row.origin >= 0 && cell(rows, p).Start < 0 && (raw || len(row.Cells) != 0) {
 		return row.origin
 	}
-	for _, ch := range row.Cells[p.col:] {
-		if ch.Start >= 0 {
-			return ch.Start
+	for i := p.row; i < len(rows); i++ {
+		row := rows[i]
+		if rows.hasText(i) {
+			// Prefer the text introduced by a marker, or the last mapped
+			// cell on this row for a trailing decoration.
+			for _, ch := range row.Cells[p.col:] {
+				if ch.Start >= 0 {
+					return ch.Start
+				}
+			}
+			return row.through - 1
+		}
+		if offset, ok := row.constructOffset(); ok {
+			return offset
+		}
+		p.col = 0
+	}
+	for i := p.row - 1; i >= 0; i-- {
+		if rows.hasText(i) {
+			return rows[i].through - 1
+		}
+		if offset, ok := rows[i].constructOffset(); ok {
+			return offset
 		}
 	}
-	if row.media.end > 0 {
-		return row.media.start
+	return 0
+}
+
+func (rows Rows) hasText(i int) bool {
+	return rows[i].through > 0 && (i == 0 || rows[i].through > rows[i-1].through)
+}
+
+func (r Row) constructOffset() (int, bool) {
+	if r.media.end > 0 {
+		return r.media.start, true
 	}
-	if row.through > 0 && (p.row == 0 || row.through > rows[p.row-1].through) {
-		return row.through - 1
-	}
-	return row.through
+	return r.origin, r.panel && r.origin >= 0
 }
 
 // Media intervals are for navigation, never atByte, Range or selection.
@@ -127,7 +151,7 @@ func (m *model) readingOffset() int {
 			return *t.Location.Start
 		}
 	}
-	return m.rows.readingOffset(m.cursor)
+	return m.rows.readingOffset(m.cursor, m.raw)
 }
 
 func (m *model) reflowCursor(old Rows, cursor Cell, offset, caption int) point {

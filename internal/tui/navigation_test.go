@@ -195,6 +195,85 @@ func TestFallbackSelectionSurvivesDrawingReflow(t *testing.T) {
 	}
 }
 
+func TestReflowOnDrawingGap(t *testing.T) {
+	const fence = "```mermaid\ngraph LR\nA --> B\n```\n\n"
+	drawings := strings.Repeat(fence, 6)
+	for _, tc := range []struct {
+		name, prefix string
+	}{
+		{"resize", ""},
+		{"after prose", "End\n\n"},
+		{"toggle", "End\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.prefix + drawings + "End"
+			m := localModel(t, source)
+			deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			deliver(t, m, runes("Gkv"))
+			if m.mark != nil || len(m.rows[m.cursor.row].Cells) != 0 || !m.rows[m.cursor.row-1].drawing {
+				t.Fatal("expected an unselectable spacer after the last drawing")
+			}
+			if tc.name == "toggle" {
+				deliver(t, m, runes("t"))
+			} else {
+				deliver(t, m, tea.WindowSizeMsg{Width: 81, Height: 24})
+			}
+			start := strings.LastIndex(source, "End")
+			if at := cell(m.rows, m.cursor).Start; at != start {
+				t.Fatalf("cursor at row %d byte %d, want final paragraph at byte %d", m.cursor.row, at, start)
+			}
+			// Once on the passage, a reverse selection and unsent comment
+			// must remain on those exact bytes through another layout change.
+			deliver(t, m, runes("$v0cdraft"))
+			deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 24})
+			if m.draft == nil || m.draft.Body != "draft" || m.draft.Quote != "End" || m.draft.Start == nil ||
+				*m.draft.Start != start || cell(m.rows, m.cursor).Start != start || m.mark == nil || cell(m.rows, *m.mark).End != len(source) {
+				t.Fatalf("lost the selected occurrence or its draft: %s", m.View())
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name, suffix, keys string
+	}{
+		{"between drawings", "End", ""},
+		{"raw blank before last drawing", "End", "tGkkkkkk"},
+		{"trailing rule", "---", "Gk"},
+		{"trailing raw blank", "", "tGj"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "Before\n\n" + drawings + tc.suffix
+			m := localModel(t, source)
+			deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			start := strings.LastIndex(source, "```mermaid")
+			if tc.keys == "" {
+				// One row above the last drawing, regardless of its height.
+				deliver(t, m, runes("G"))
+				last := m.highlights.media[len(m.highlights.media)-1]
+				deliver(t, m, runes(strings.Repeat("k", m.cursor.row-last.first+1)))
+			} else {
+				deliver(t, m, runes(tc.keys))
+			}
+			if len(m.rows[m.cursor.row].Cells) != 0 {
+				t.Fatalf("expected a gap, got %q", layoutText(m.rows[m.cursor.row]))
+			}
+			if m.raw {
+				deliver(t, m, runes("t"))
+			} else {
+				deliver(t, m, tea.WindowSizeMsg{Width: 81, Height: 24})
+			}
+			deliver(t, m, runes("v"))
+			if row := m.rows[m.cursor.row]; !row.drawing || row.media.start != start || m.mark != nil {
+				t.Fatalf("wanted the last drawing at byte %d, got row %d, media %+v, mark %v", start, m.cursor.row, row.media, m.mark)
+			}
+			deliver(t, m, runes("t"))
+			if at := cell(m.rows, m.cursor).Start; !m.raw || at != start {
+				t.Fatalf("opened raw byte %d, wanted final fence at %d", at, start)
+			}
+		})
+	}
+}
+
 func TestReflowOnParagraphGap(t *testing.T) {
 	const paragraph = "Same text\n\n"
 	for _, change := range []string{"density", "width", "height"} {

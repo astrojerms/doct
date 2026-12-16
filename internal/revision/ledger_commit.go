@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 
 	"golang.org/x/sys/unix"
@@ -83,6 +84,45 @@ func (d *ledgerDir) abort(extra string, data []byte, added []record) error {
 	return d.file.Sync()
 }
 
+// Publish an empty inventory bound to the staged directory's identity. The
+// directory rename preserves that identity. Never replace even an empty
+// destination, and never roll back a rename if syncing its parent fails.
+func (d *ledgerDir) publishInitial(path string, idx ledgerIndex, data []byte) (err error) {
+	parent, _, err := d.root.OpenDir(filepath.Dir(d.rel))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	fd := int(parent.Fd())
+	stage := filepath.Base(d.rel)
+	target := path[1:]
+	_, err = d.write("index", data)
+	written := err == nil
+	defer func() {
+		if d.rel == target || d.checkDir(false) != nil {
+			return
+		}
+		if written {
+			err = errors.Join(err, d.abort("index", data, nil))
+		}
+		err = errors.Join(err, unix.Unlinkat(fd, stage, unix.AT_REMOVEDIR))
+	}()
+	if err != nil {
+		return err
+	}
+	if err := d.file.Sync(); err != nil {
+		return err
+	}
+	if _, err := d.pin("index", data); err != nil || d.inventory(idx) != nil {
+		return errLedger
+	}
+	if err := publishLedger(fd, stage, filepath.Base(target)); err != nil {
+		return err
+	}
+	d.rel = target
+	return parent.Sync()
+}
+
 // commit runs under the same directory lock as review decisions. publish
 // must check the staged inventory alongside its live preconditions and return
 // true whenever a source rename might have happened. For a checkpoint it
@@ -108,10 +148,7 @@ func (l *ledger) commit(before *snapshot, after snapshot, from string, publish f
 		return Entry{}, err
 	}
 	if first {
-		if _, err := d.write("index", index); err != nil {
-			return Entry{}, err
-		}
-		if err := d.file.Sync(); err != nil {
+		if err := d.publishInitial(l.directory, old, index); err != nil {
 			return Entry{}, err
 		}
 	}

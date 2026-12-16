@@ -3,6 +3,7 @@
 package revision
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -39,6 +40,11 @@ func accessLedger(path string, create bool) (*ledgerDir, error) {
 		return nil, err
 	}
 	d := &ledgerDir{root: root, rel: path[1:]}
+	if create {
+		// A crash here can strand metadata, never a payload or a broken
+		// binding. Only publishInitial makes this directory discoverable.
+		d.rel = filepath.Join(filepath.Dir(d.rel), ".doct-"+rand.Text())
+	}
 	if err := d.checkDir(create); err != nil {
 		d.close()
 		return nil, err
@@ -67,14 +73,21 @@ func (d *ledgerDir) checkDir(create bool) error {
 			file.Close()
 			return errors.New("revision history requires trusted user-owned config parents and private directories (chmod 700)")
 		}
-		if name == d.rel && d.file == nil {
-			d.home, d.file = home, file
+		if name == d.rel {
+			if d.file == nil {
+				d.home, d.file = home, file
+				return nil
+			}
+			// After the exclusive rename this is a new path for the
+			// already pinned directory, not authority to bind another one.
+			file.Close()
+			if home != d.home {
+				return errLedger
+			}
 			return nil
 		}
 		if create && name == revisions {
-			if err = unix.Mkdirat(int(file.Fd()), filepath.Base(d.rel), 0700); err == nil {
-				err = file.Sync()
-			}
+			err = unix.Mkdirat(int(file.Fd()), filepath.Base(d.rel), 0700)
 		}
 		file.Close()
 		if err != nil {

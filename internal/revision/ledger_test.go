@@ -6,11 +6,126 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestLedgerInitialShortWrite(t *testing.T) {
+	// Limit only a child process, after its source and review exist. The first
+	// index cannot fit, just as on a filesystem with a few bytes remaining.
+	if os.Getenv("DOCT_TEST_SHORT_INDEX") == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLedgerInitialShortWrite$")
+		cmd.Env = append(os.Environ(), "DOCT_TEST_SHORT_INDEX=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return
+	}
+	opts := actionFile(t, "original")
+	var original unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_FSIZE, &original); err != nil {
+		t.Fatal(err)
+	}
+	signal.Ignore(unix.SIGXFSZ)
+	limit := original
+	limit.Cur = 8
+	if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := Checkpoint(opts)
+	if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &original); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(writeErr, unix.EFBIG) && !errors.Is(writeErr, io.ErrShortWrite) {
+		t.Fatalf("expected short index write, got %v", writeErr)
+	}
+	actionHistory(t, opts)
+	actionCheckpoint(t, opts)
+	actionHistory(t, opts, "checkpoint")
+}
+
+func TestLedgerInitialInterruption(t *testing.T) {
+	for _, window := range []string{"before index", "partial index", "published index"} {
+		t.Run(window, func(t *testing.T) {
+			opts := actionFile(t, "original")
+			dir := actionHistory(t, opts).Directory
+			d, err := accessLedger(dir, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch window {
+			case "partial index":
+				_, err = d.write("index", []byte("partial"))
+			case "published index":
+				err = withLive(opts, func(l *live) error {
+					store, err := openLedger(l.binding)
+					if err != nil {
+						return err
+					}
+					idx := store.index
+					idx.Home = d.home
+					data, err := idx.encode()
+					if err != nil {
+						return err
+					}
+					return d.publishInitial(dir, idx, data)
+				})
+			}
+			// Simulate process exit without running staging cleanup.
+			d.close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = os.Lstat(dir)
+			if window == "published index" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("incomplete history visible: %v", err)
+			}
+			actionHistory(t, opts)
+			actionCheckpoint(t, opts)
+			actionHistory(t, opts, "checkpoint")
+		})
+	}
+}
+
+func TestLedgerInitialCollision(t *testing.T) {
+	opts := actionFile(t, "original")
+	err := withLive(opts, func(l *live) error {
+		store, err := openLedger(l.binding)
+		if err != nil {
+			return err
+		}
+		// Even an empty directory appearing after the initial read is
+		// potentially damaged history, not ours to replace.
+		if err := os.MkdirAll(store.directory, 0700); err != nil {
+			return err
+		}
+		_, err = store.commit(nil, snapshot{Markdown: l.Source}, "", func(func() error) (bool, error) {
+			t.Fatal("replaced another history")
+			return false, nil
+		})
+		if !errors.Is(err, unix.EEXIST) {
+			t.Fatalf("expected exclusive publication failure, got %v", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := History(opts); !errors.Is(err, errLedger) {
+		t.Fatalf("missing index no longer rejected: %v", err)
+	}
+}
 
 func TestLedgerIsolation(t *testing.T) {
 	opts := actionFile(t, "private version")

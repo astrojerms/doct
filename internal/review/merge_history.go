@@ -154,10 +154,16 @@ func (d discussion) same(other discussion) bool {
 // decision. A saved discussion stays frozen until an explicit undo; retirement
 // may then discard only the payloads, not the evidence or the child order.
 func (d discussion) checkFrom(base discussion) error {
+	return d.checkAncestry(base, false)
+}
+
+// A checkout can have a retired projection of a still-recoverable discussion.
+// Only sync can prove that exception and check the stripped ownership evidence.
+func (d discussion) checkAncestry(base discussion, recoverable bool) error {
 	if d.origin != base.origin || !d.thread.CreatedAt.Equal(base.thread.CreatedAt) || !extendsMark(base.h, d.h, base.thread) {
 		return errors.New("rewritten thread origin or history")
 	}
-	if base.content == nil {
+	if base.content == nil && !recoverable {
 		if !d.same(base) {
 			return errors.New("retired discussion changed")
 		}
@@ -185,7 +191,7 @@ func (d discussion) checkFrom(base discussion) error {
 			continue
 		}
 		a, b := base.file.history(prev.ID), d.file.history(next.ID)
-		if !extends(a, b) || d.content != nil && a.Owner != b.Owner {
+		if !extends(a, b) || d.content != nil && !recoverable && a.Owner != b.Owner {
 			return errors.New("rewritten child history or ownership")
 		}
 		if len(a.Steps) == len(b.Steps) {

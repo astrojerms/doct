@@ -1,0 +1,127 @@
+package review
+
+import (
+	"bytes"
+	"encoding/json"
+	"testing"
+)
+
+func TestSyncHubEvidenceAndUnsupportedWork(t *testing.T) {
+	base := mergeExample(t)
+	mergeQuestion(&base, "question", 3)
+	work := base.SharingCopy()
+	work.Threads[0].Messages = append(work.Threads[0].Messages, mergeReply("offline", 4))
+	hub := mergeSnapshot(t, base)
+	mergeAnswer(&hub, "answer", "question", "approve")
+	hub.Threads[0].Suggestions[0].Status = "rejected"
+	mergeSubmit(t, &hub, mergePresentationA, "operation-number-1", "shared delivery")
+	if err := hub.Reattach(&hub.Threads[0], modelSelection(t, "new target")); err != nil {
+		t.Fatal(err)
+	}
+	got := syncOK(t, base, work, hub, false)
+	thread := got.Shared.Threads[0]
+	if thread.Anchor != hub.Threads[0].Anchor || thread.OriginalQuote != base.Threads[0].OriginalQuote || thread.Suggestions[0].Status != "rejected" || len(got.Shared.Deliveries) != 1 || len(thread.Messages) != 4 || thread.Messages[2].ID != "offline" || !thread.Messages[3].Agent || thread.Messages[3].Response.Outcome != "approve" {
+		t.Fatal("offline reply displaced hub request, decision, reattachment or attribution")
+	}
+	for name, change := range map[string]func(*File){
+		"answer":   func(f *File) { mergeAnswer(f, "answer", "question", "approve") },
+		"request":  func(f *File) { mergeQuestion(f, "new-question", 5) },
+		"decision": func(f *File) { f.Threads[0].Suggestions[0].Status = "rejected" },
+		"proposal": func(f *File) { f.Threads[0].Suggestions[1].Replacement = "new" },
+		"edit":     func(f *File) { mergeAction(t, f, "edit", "first", "private edit") },
+		"undo": func(f *File) {
+			mergeAction(t, f, "delete", "first", "")
+			mergeAction(t, f, "undo", "first", "")
+		},
+		"purge": func(f *File) {
+			mergeAction(t, f, "delete", "first", "")
+			mergeAction(t, f, "purge", "first", "")
+		},
+		"unhighlight": func(f *File) { mergeAction(t, f, "unhighlight", "topic", "") },
+		"reattach": func(f *File) {
+			if err := f.Reattach(&f.Threads[0], modelSelection(t, "new target")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"delivery": func(f *File) { mergeSubmit(t, f, mergePresentationB, "operation-number-2", "private note") },
+		"agent":    func(f *File) { f.Stamp(&f.Threads[0], Access{Agent: true}) },
+		"owner":    func(f *File) { f.Stamp(&f.Threads[0], Access{Role: "commenter", Name: "Ada", Key: []byte("new")}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := mergeSnapshot(t, work)
+			change(&bad)
+			syncBlocked(t, base, bad, hub)
+		})
+	}
+	for name, change := range map[string]func(*File){
+		"missing delivery": func(f *File) { f.Deliveries = nil; f.Version = 3 },
+		"decision":         func(f *File) { f.Threads[0].Suggestions[0].Status = "accepted" },
+		"response":         func(f *File) { f.Threads[0].Messages[3].Response.Outcome = "complete" },
+		"agent":            func(f *File) { f.Threads[0].Messages[3].Agent = false },
+		"rewritten body":   func(f *File) { f.Threads[0].Messages[0].Body = "private rewrite" },
+		"history loss":     func(f *File) { f.History = nil },
+	} {
+		t.Run("hub "+name, func(t *testing.T) {
+			bad := mergeSnapshot(t, got.Shared)
+			change(&bad)
+			syncBlocked(t, got.Shared, got.Shared, bad)
+		})
+	}
+}
+
+func TestSyncArtifactAndParentIdentity(t *testing.T) {
+	base := mergeExample(t)
+	work := base.SharingCopy()
+	a, target := regionEvidence()
+	th, err := work.AddTarget(a, target, "Ada", "private comment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := syncOK(t, base, work, base, false)
+	if got.Shared.Version != 5 || got.Shared.Threads[1].Target != target || got.Shared.Threads[1].Anchor != a || got.Shared.Threads[1].ID != th.ID {
+		t.Fatal("lost typed region identity or original evidence")
+	}
+	next := mergeSnapshot(t, got.Shared)
+	next.Threads[1].Messages = append(next.Threads[1].Messages, mergeReply("reply", 8))
+	bad := mergeSnapshot(t, got.Shared)
+	bad.Threads[1].Target.Rect.X = 5000
+	syncBlocked(t, got.Shared, next, bad)
+	syncBlocked(t, got.Shared, bad, got.Shared)
+	bad = mergeSnapshot(t, got.Shared)
+	bad.Threads[0].Messages = append(bad.Threads[0].Messages, mergeReply("reply", 8))
+	syncBlocked(t, got.Shared, next, bad)
+	bad = mergeSnapshot(t, next)
+	bad.Threads[1].Messages[1].Author = "Other"
+	syncBlocked(t, got.Shared, next, bad)
+	bad = mergeSnapshot(t, got.Shared)
+	bad.Threads[1].Messages = append(bad.Threads[1].Messages, bad.Threads[0].Messages[0])
+	bad.Threads[0].Messages = []Message{}
+	syncBlocked(t, got.Shared, next, bad)
+}
+
+func TestSyncCanonicalEvidenceDoesNotRewriteMatchingFiles(t *testing.T) {
+	f := mergeExample(t)
+	mergeAction(t, &f, "edit", "first", "current")
+	hub, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, lineage, err := ProjectForSync(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := json.Marshal(f.SharingCopy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := SyncDiscussion(base, work, hub, lineage, nil)
+	if err != nil || !got.Unchanged || !bytes.Equal(got.Hub, hub) || !bytes.Equal(got.Work, work) {
+		t.Fatalf("rewrote semantically matching files: %v", err)
+	}
+	if _, err := ValidateSyncBase(base, ""); err == nil {
+		t.Fatal("accepted missing lineage")
+	}
+	if _, err := ValidateSyncBase(syncBytes(t, f), lineage); err == nil {
+		t.Fatal("accepted a base containing local recovery payloads")
+	}
+}

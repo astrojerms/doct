@@ -38,7 +38,17 @@ func History(opts Options) (Listing, error) {
 		if err != nil {
 			return Listing{}, err
 		}
-		return Listing{Meta: l.meta(opts.Path), Directory: store.directory, Entries: store.entries, Interrupted: store.interrupted}, nil
+		list := Listing{Meta: l.meta(opts.Path), Directory: store.directory, Entries: store.entries}
+		const recovery = "\nHistory writes are blocked. Stop writers, inspect doct show PATH current and preserve wanted copies privately. To start fresh, move the whole inactive history directory to a private location."
+		switch {
+		case store.interrupted:
+			list.Interrupted = true
+			list.Recovery = "Interrupted write; outcome unknown. Compare current with the last entry (verified outgoing version)." + recovery
+		case store.dirty:
+			list.IncompleteStaging = true
+			list.Recovery = "Incomplete staging; private files may contain plaintext. Only committed entries are listed. None is verified as the previous version for this attempt." + recovery
+		}
+		return list, nil
 	})
 }
 

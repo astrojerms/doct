@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/astrojerms/doct/internal/revision"
 )
 
 func TestRevisionHelp(t *testing.T) {
@@ -60,6 +63,63 @@ func TestRevisionArguments(t *testing.T) {
 	for _, dest := range []string{"new.html", "other.html"} {
 		if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("unexpected comparison output at %s: %v", dest, err)
+		}
+	}
+}
+
+func TestRevisionHistoryStaging(t *testing.T) {
+	isolatePresentation(t)
+	const path = "plan.md"
+	if err := os.WriteFile(path, []byte("earlier design"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, "init", path)
+	invoke(t, "checkpoint", path)
+	if err := os.WriteFile(path, []byte("external work"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	type listing struct {
+		Directory, Recovery string
+		Entries             []struct{ ID string }
+		Interrupted         bool
+		IncompleteStaging   bool `json:"incomplete_staging"`
+	}
+	history := func() (listing, string) {
+		t.Helper()
+		raw := invoke(t, "history", path, "--json")
+		var h listing
+		if err := json.Unmarshal([]byte(raw), &h); err != nil {
+			t.Fatal(err)
+		}
+		return h, raw
+	}
+	clean, _ := history()
+	if clean.Interrupted || clean.IncompleteStaging || clean.Recovery != "" || len(clean.Entries) != 1 {
+		t.Fatalf("unexpected committed history: %+v", clean)
+	}
+	if err := os.WriteFile(filepath.Join(clean.Directory, "preparing"), []byte("private staging"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, raw := history()
+	if !h.IncompleteStaging || h.Interrupted || h.Directory != clean.Directory || len(h.Entries) != 1 || h.Entries[0] != clean.Entries[0] {
+		t.Errorf("staging not distinguished from committed or pending history: %+v", h)
+	}
+	human := invoke(t, "history", path)
+	for _, text := range []string{raw, human} {
+		for _, secret := range []string{"earlier design", "external work", "private staging"} {
+			if strings.Contains(text, secret) {
+				t.Error("history disclosed private content")
+			}
+		}
+	}
+	var empty bytes.Buffer
+	if err := printHistory(&empty, revision.Listing{IncompleteStaging: h.IncompleteStaging, Recovery: h.Recovery}); err != nil {
+		t.Fatal(err)
+	}
+	for _, advice := range []string{h.Recovery, human, empty.String()} {
+		if !strings.Contains(advice, "staging") || !strings.Contains(advice, "blocked") || !strings.Contains(advice, "move") ||
+			strings.Contains(advice, "outgoing") || strings.Contains(advice, "doct checkpoint") {
+			t.Errorf("misleading staging guidance: %q", advice)
 		}
 	}
 }

@@ -152,7 +152,7 @@ Errors exit nonzero with diagnostics on stderr. Don't retry a write blindly.
 | Command | Inspect |
 | --- | --- |
 | `checkpoint` | `entry.id` for the new choice |
-| `history` | `directory` and `entries` in recording order with `id`, UTC `created_at`, `kind`, `revision` and captured image paths and SHA-256 digests |
+| `history` | `directory` and `entries` in recording order with `id`, UTC `created_at`, `kind`, `revision` and captured image paths and SHA-256 digests. Check `incomplete_staging` and `interrupted` before writing; either flag adds [recovery guidance](#interrupted-writes). |
 | `show` | `version.selector`, `version.revision` and exact `version.markdown` |
 | `compare` | `before`, `after`, source changes, image evidence and placements by thread ID |
 | `restore` | `state` (`preview`, `unchanged` or `restored`), `selected`, preview `guard` for a change or new `entry` with `restored_from` on success |
@@ -216,12 +216,23 @@ Stop writers. Preserve the files and private history before acting. A
 Resolve that first; it blocks checkpointing, saving and restore confirmation.
 
 Source replacement and private history are separate writes. After an
-uncertain save or restore, inspect `doct show PATH current` and
-`doct history PATH`. If history reports an interruption, the last recorded
-entry is the **previous** version, not proof that the proposed change landed.
-Run `doct compare PATH ID current` with that ID. Even matching bytes don't
-prove who wrote them. Preserve all wanted versions separately. To start a
-fresh history after interruption, move that entire inactive history directory
-to a private location. Don't remove pieces or roll back over newer work.
+uncertain checkpoint, save or restore, inspect `doct show PATH current`
+and `doct history PATH`. Look for one of these warnings:
+
+- **Incomplete staging** (`incomplete_staging: true` in JSON): private
+  files may contain plaintext, even if no versions are listed. Staged
+  files aren't selectable. Only committed entries are listed; don't assume
+  the latest one is the version just before the attempt.
+- **Interrupted write** (`interrupted: true`): the last listed entry is
+  the verified **previous** version. Run `doct compare PATH ID current`
+  with that ID. The result of the write is unknown. Even matching bytes
+  don't prove who wrote them.
+
+Either warning blocks new checkpoints and changes through save or restore.
+JSON includes a `recovery` message with the warning; when neither flag is
+present, there's no staging or pending write to recover. Preserve all wanted
+versions separately. To start fresh, move the entire inactive history
+directory shown by `history` to a private location. Don't remove pieces
+or roll back over newer work.
 If storage is damaged, don't trust its contents or overwrite it; recover
 from a verified backup. `doct read --json PATH` works independently of history.

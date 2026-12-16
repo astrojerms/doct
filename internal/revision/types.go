@@ -29,9 +29,11 @@ type Image struct {
 
 type Listing struct {
 	Meta
-	Directory   string  `json:"directory"`
-	Entries     []Entry `json:"entries"`
-	Interrupted bool    `json:"interrupted,omitempty"`
+	Directory         string  `json:"directory"`
+	Entries           []Entry `json:"entries"`
+	Interrupted       bool    `json:"interrupted,omitempty"`
+	IncompleteStaging bool    `json:"incomplete_staging,omitempty"`
+	Recovery          string  `json:"recovery,omitempty"`
 }
 
 type Recorded struct {

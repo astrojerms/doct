@@ -4,8 +4,11 @@ package revision
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -95,6 +98,61 @@ func TestActionSelection(t *testing.T) {
 		t.Error("accepted current as restore target")
 	}
 	actionHistory(t, opts, "checkpoint", "checkpoint")
+}
+
+func TestActionHistoryRecovery(t *testing.T) {
+	for _, state := range []string{"empty", "populated"} {
+		t.Run(state, func(t *testing.T) {
+			opts := actionFile(t, "older design")
+			if state == "populated" {
+				actionCheckpoint(t, opts)
+			}
+			actionWrite(t, opts.Path, []byte("external work"))
+			clean, err := History(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop := errors.New("publication interrupted")
+			err = withLive(opts, func(l *live) error {
+				store, err := openLedger(l.binding)
+				if err != nil {
+					return err
+				}
+				before := snapshot{Markdown: l.Source}
+				_, err = store.commit(&before, snapshot{Markdown: []byte("private draft")}, "", func(check func() error) (bool, error) {
+					if err := check(); err != nil {
+						return false, err
+					}
+					return true, stop
+				})
+				return err
+			})
+			if !errors.Is(err, stop) {
+				t.Fatalf("staging failed: %v", err)
+			}
+			pending, err := History(opts)
+			if err != nil || !pending.Interrupted || pending.IncompleteStaging || !strings.Contains(pending.Recovery, "outgoing") ||
+				len(pending.Entries) != len(clean.Entries)+1 || pending.Entries[len(clean.Entries)].Revision != clean.Revision {
+				t.Fatalf("pending write lost its previous version: %+v, %v", pending, err)
+			}
+
+			// Leave only the reserved payloads, as before publishing pending.
+			if err := os.Remove(filepath.Join(clean.Directory, "pending")); err != nil {
+				t.Fatal(err)
+			}
+			staged, err := History(opts)
+			if err != nil || staged.Interrupted || !staged.IncompleteStaging || staged.Recovery == "" ||
+				staged.Directory != clean.Directory || staged.Meta != clean.Meta || !reflect.DeepEqual(staged.Entries, clean.Entries) {
+				t.Fatalf("incomplete staging changed the available versions: %+v, %v", staged, err)
+			}
+			if _, err := Show(opts, pending.Entries[len(clean.Entries)].ID); err == nil {
+				t.Fatal("staged payload remained selectable")
+			}
+			if _, err := Checkpoint(opts); err == nil {
+				t.Fatal("wrote over staged payloads")
+			}
+		})
+	}
 }
 
 func TestActionEditorConflict(t *testing.T) {

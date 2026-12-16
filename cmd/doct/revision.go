@@ -198,13 +198,17 @@ func printHistory(out io.Writer, list revision.Listing) error {
 	if _, err := fmt.Fprintf(out, "current  %s  %s\nPrivate history: %s\n", list.Revision, printable(list.Path), printable(list.Directory)); err != nil {
 		return err
 	}
-	if list.Interrupted {
-		if _, err := fmt.Fprintln(out, "Interrupted write; outcome unknown. Compare current with the last entry (verified outgoing version).\nWrites are blocked. Preserve wanted copies privately and move the whole history directory aside while inactive."); err != nil {
+	if list.Recovery != "" {
+		if _, err := fmt.Fprintln(out, list.Recovery); err != nil {
 			return err
 		}
 	}
 	if len(list.Entries) == 0 {
-		_, err := fmt.Fprintln(out, "No recorded versions. Use doct checkpoint PATH to keep the current file.")
+		message := "No recorded versions."
+		if list.Recovery == "" {
+			message += " Use doct checkpoint PATH to keep the current file."
+		}
+		_, err := fmt.Fprintln(out, message)
 		return err
 	}
 	for _, entry := range list.Entries {

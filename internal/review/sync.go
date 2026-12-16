@@ -1,6 +1,7 @@
 package review
 
 import (
+	"bytes"
 	"errors"
 	"reflect"
 	"slices"
@@ -125,22 +126,44 @@ func SyncDiscussion(base, work, hub []byte, lineage string, useWork map[string]b
 		}
 	}
 	result.Shared = merged.SharingCopy()
-	result.Work = work
-	// A common state advance must fit even when a compact, independently
-	// written working file already matches and need not be replaced.
-	sameBase := reflect.DeepEqual(&result.Shared, &result.Base)
-	sameWork := reflect.DeepEqual(&result.Shared, local)
-	if !sameBase || !sameWork {
-		projected, err := encodeSync(&result.Shared)
+	// syncAncestor proved the base is canonical. Reuse it for an exact
+	// match, but compare encodings on a mismatch: optional empty arrays
+	// and equivalent UTC timestamps need not decode to identical Go values.
+	projected := base
+	if !reflect.DeepEqual(&result.Shared, &result.Base) {
+		projected, err = encodeSync(&result.Shared)
 		if err != nil {
 			return SyncResult{}, err
 		}
-		if !sameWork {
-			result.Work = projected
-		}
 	}
-	result.Unchanged = sameBase && sameWork && syncLineage(&merged, &result.Shared) == lineage
+	// Preserve independently formatted work. Only the new common state
+	// needs to fit the shared limits in canonical form.
+	sameWork := bytes.Equal(work, projected)
+	if !sameWork && !bytes.Equal(work, base) {
+		canonical, err := encodeReview(local)
+		if err != nil {
+			return SyncResult{}, errSyncHistory
+		}
+		sameWork = bytes.Equal(canonical, projected)
+	}
+	result.Work = work
+	if !sameWork {
+		result.Work = projected
+	}
+	result.Unchanged = sameWork && bytes.Equal(projected, base) && syncLineage(&merged, &result.Shared) == lineage
 	return result, nil
+}
+
+// The canonical base has no Saved or Prior payloads, so pointer equality
+// requires their absence on the working copy too. Compare every retired
+// child in order, independent of the decoded UTC location.
+func sameSyncHistory(a, b history) bool {
+	return a.Target == b.Target && a.Owner == b.Owner && a.Origin == b.Origin &&
+		a.Saved == b.Saved && slices.Equal(a.Steps, b.Steps) &&
+		slices.EqualFunc(a.Retired, b.Retired, func(x, y retired) bool {
+			x.CreatedAt, y.CreatedAt = x.CreatedAt.UTC(), y.CreatedAt.UTC()
+			return x == y
+		})
 }
 
 // A working copy is an ordinary review, not authority to import management
@@ -149,7 +172,7 @@ func validateOffline(base, work *File) error {
 	if len(work.Deliveries) != len(base.Deliveries) || !deliveryPrefix(base.Deliveries, work.Deliveries) {
 		return errors.New("offline presentation deliveries cannot be synchronized")
 	}
-	if !reflect.DeepEqual(base.History, work.History) {
+	if !slices.EqualFunc(base.History, work.History, sameSyncHistory) {
 		for _, h := range work.History {
 			prior := base.history(h.Target)
 			if h.Owner != prior.Owner {
@@ -182,7 +205,9 @@ func validateOffline(base, work *File) error {
 				version = 5
 			}
 		}
-		if !reflect.DeepEqual(t.Suggestions, prior.Suggestions) {
+		if !slices.EqualFunc(t.Suggestions, prior.Suggestions, func(a, b Suggestion) bool {
+			return sameProposal(a, b) && a.Status == b.Status
+		}) {
 			return errors.New("offline proposals or suggestion decisions cannot be synchronized")
 		}
 		if len(t.Messages) < len(prior.Messages) || !slices.EqualFunc(prior.Messages, t.Messages[:len(prior.Messages)], sameMessage) {

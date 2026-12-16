@@ -173,6 +173,13 @@ func TestSyncHiddenLineageAndRetirement(t *testing.T) {
 	syncBlocked(t, base, stale, purged)
 	retired := syncOK(t, hub, got.Shared, purged, false)
 	requireAbsent(t, retired.Work, "private hidden", "private corrected")
+	if retired.Unchanged || bytes.Equal(retired.Work, got.Work) {
+		t.Fatal("purge of a hidden discussion must advance its retirement evidence")
+	}
+	archived := syncOK(t, hub, got.Shared, got.Shared, false)
+	if archived.Unchanged || !bytes.Equal(archived.Work, got.Work) {
+		t.Fatal("a real archive must advance lineage even when the shared discussion is identical")
+	}
 	syncBlocked(t, purged, retired.Shared, restored)
 	// Unrelated offline work can still return directly after purge.
 	work.Threads = append(work.Threads, Thread{ID: "other", Author: "Bo", CreatedAt: mergeTime(5), Status: "open", OriginalQuote: th.OriginalQuote, Anchor: th.Anchor, Messages: []Message{}})

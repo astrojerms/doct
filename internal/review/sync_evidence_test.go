@@ -99,6 +99,50 @@ func TestSyncArtifactAndParentIdentity(t *testing.T) {
 	syncBlocked(t, got.Shared, next, bad)
 }
 
+func TestSyncOptionalArrays(t *testing.T) {
+	f := mergeExample(t)
+	f.Threads[0].Suggestions = nil
+	mergeQuestion(&f, "question", 3)
+	base := syncBytes(t, f)
+	for name, variant := range map[string][]byte{
+		"suggestions": bytes.Replace(base, []byte(`"messages":`), []byte(`"suggestions": [], "messages":`), 1),
+		"history":     bytes.Replace(base, []byte(`"threads":`), []byte(`"history": [], "threads":`), 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, pair := range [][2][]byte{{variant, base}, {base, variant}, {variant, variant}} {
+				work, hub := pair[0], pair[1]
+				got, err := SyncDiscussion(base, work, hub, "", nil)
+				if err != nil || !got.Unchanged || !bytes.Equal(got.Hub, hub) || !bytes.Equal(got.Work, work) {
+					t.Errorf("work variant %t, hub variant %t: unchanged=%t, err=%v", bytes.Equal(work, variant), bytes.Equal(hub, variant), got.Unchanged, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSyncCanonicalUTC(t *testing.T) {
+	f := mergeExample(t)
+	for i := range f.Threads[0].Suggestions {
+		f.Threads[0].Suggestions[i].Status = "rejected"
+	}
+	for _, hidden := range []bool{false, true} {
+		if hidden {
+			mergeAction(t, &f, "delete-thread", "topic", "")
+		}
+		hub := syncBytes(t, f)
+		base, lineage, err := ProjectForSync(hub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		work := bytes.ReplaceAll(base, []byte(`:00Z"`), []byte(`:00+00:00"`))
+		hub = bytes.ReplaceAll(hub, []byte(`:01Z"`), []byte(`:01+00:00"`))
+		got, err := SyncDiscussion(base, work, hub, lineage, nil)
+		if err != nil || !got.Unchanged || !bytes.Equal(got.Hub, hub) || !bytes.Equal(got.Work, work) {
+			t.Errorf("hidden=%t: matching UTC timestamps did not converge: unchanged=%t, err=%v", hidden, got.Unchanged, err)
+		}
+	}
+}
+
 func TestSyncCanonicalEvidenceDoesNotRewriteMatchingFiles(t *testing.T) {
 	f := mergeExample(t)
 	mergeAction(t, &f, "edit", "first", "current")

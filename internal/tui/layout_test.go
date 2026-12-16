@@ -78,7 +78,7 @@ func TestLayoutHiddenMarkup(t *testing.T) {
 func TestLayoutStylesAndDecorations(t *testing.T) {
 	const source = "# Read **this**\n\n> 3. `é`\n> 4. *two*\n\n| a | b |\n|---|---|\n| a | b |\n\n```\nx\n\ny\n```"
 	rows := Layout(source, 60, false)
-	want := []string{"# Read this", "│ 3. é", "│ 4. two", "a │ b", "a │ b", "x", "", "y"}
+	want := []string{"Read this", "━━━━━━━━━", "│ 3. é", "│ 4. two", "a │ b", "──┼──", "a │ b", "╭─ Code", "│ x", "│ ", "│ y"}
 	if len(rows) != len(want) {
 		t.Fatalf("unexpected rows: %v", rows)
 	}
@@ -87,15 +87,15 @@ func TestLayoutStylesAndDecorations(t *testing.T) {
 			t.Errorf("row %d: got %q, want %q", i, got, line)
 		}
 	}
-	if rows[0].Cells[2].Style != "h1" || rows[0].Cells[7].Style != "strong" || rows[1].Cells[5].Style != "code" || rows[3].Cells[0].Style != "th" || rows[7].Cells[0].Style != "pre" {
+	if rows[0].Cells[0].Style != "h1" || rows[0].Cells[5].Style != "strong" || rows[2].Cells[5].Style != "code" || rows[4].Cells[0].Style != "th" || rows[10].Cells[2].Style != "pre" {
 		t.Errorf("missing styles: %v", rows)
 	}
-	for _, point := range [][2]int{{0, 0}, {1, 0}, {1, 2}, {4, 2}, {6, 0}, {-1, 0}, {0, -1}, {8, 0}, {7, 1}} {
+	for _, point := range [][2]int{{1, 0}, {2, 0}, {2, 2}, {5, 0}, {6, 1}, {7, 0}, {9, 0}, {-1, 0}, {0, -1}, {11, 0}, {10, 3}} {
 		if _, _, err := rows.Range(0, 2, point[0], point[1]); err == nil {
 			t.Errorf("accepted unsupported endpoint %v", point)
 		}
 	}
-	start, end, err := rows.Range(4, 0, 4, 4)
+	start, end, err := rows.Range(6, 0, 6, len(rows[6].Cells)-1)
 	if err != nil || source[start:end] != "a | b" || start != strings.LastIndex(source, "a | b") {
 		t.Errorf("repeated table row [%d,%d): %v", start, end, err)
 	}
@@ -209,7 +209,7 @@ func TestLayoutRepeatedWrappedSelection(t *testing.T) {
 	const source = "Café one database per worker; one database per worker."
 	for _, compact := range []bool{true, false} {
 		for _, width := range []int{9, 17, 38, 80} {
-			rows := layoutPage(source, width, false, compact)
+			rows := layoutPage(source, width, false, compact, nil)
 			checkLayout(t, rows, source, width)
 			var stops [][2]int
 			var joined strings.Builder
@@ -272,15 +272,21 @@ func TestLayoutWordsAcrossStyles(t *testing.T) {
 func TestLayoutSectionSpacingAndNesting(t *testing.T) {
 	const source = "# A\n## B\n### C\n#### D\n##### E\n###### F\n\nFirst\nline\n\nSecond\n\n> - parent\n>   - nested words continue"
 	for _, compact := range []bool{true, false} {
-		rows := layoutPage(source, 17, false, compact)
+		rows := layoutPage(source, 17, false, compact, nil)
 		checkLayout(t, rows, source, 17)
 		index := 0
 		for i, style := range []string{"h1", "h2", "h3", "h4", "h5", "h6"} {
-			label := strings.Repeat("#", i+1) + " "
-			if !strings.HasPrefix(layoutText(rows[index]), label) || rows[index].Cells[len(label)].Style != style {
+			label := []string{"A", "▌ B", "◆ C", "  ▸ D", "    ▸ E", "      ▸ F"}[i]
+			if layoutText(rows[index]) != label || rows[index].Cells[len(rows[index].Cells)-1].Style != style {
 				t.Fatalf("missing %s level cue on row %d: %v", style, index, rows[index])
 			}
 			index++
+			if i == 0 {
+				if layoutText(rows[index]) != "━" {
+					t.Fatal("title lacks its rule")
+				}
+				index++
+			}
 			if !compact {
 				if len(rows[index].Cells) != 0 || rows[index].origin != -1 {
 					t.Fatalf("missing unmapped gap after %s: %v", style, rows[index])
@@ -302,17 +308,128 @@ func TestLayoutSectionSpacingAndNesting(t *testing.T) {
 	}
 }
 
+func TestLayoutSectionLabelAndQuote(t *testing.T) {
+	const source = "## Claim #42\n\n> a [link](hidden) wraps here"
+	rows := Layout(source, 11, false)
+	checkLayout(t, rows, source, 11)
+	if layoutText(rows[0]) != "▌ Claim #42" {
+		t.Fatalf("heading: %q", layoutText(rows[0]))
+	}
+	start, end, err := rows.Range(0, 2, 0, 10)
+	if err != nil || source[start:end] != "Claim #42" {
+		t.Fatalf("literal # in heading: [%d,%d) %v", start, end, err)
+	}
+	for _, row := range rows[1:] {
+		if !strings.HasPrefix(layoutText(row), "│ ") || row.Cells[2].Style != "quote" {
+			t.Fatalf("lost quotation across a wrap: %v", row)
+		}
+	}
+	if len(rows) < 3 || rows[1].Cells[4].Style != "link" {
+		t.Fatalf("lost link in wrapped quote: %v", rows)
+	}
+}
+
+func TestLayoutCodeTokens(t *testing.T) {
+	for _, tc := range []struct{ language, code, style string }{
+		{"python", "def demo():", "keyword"},
+		{"typescript", "interface Sample", "keyword"},
+		{"javascript", "// example", "comment"},
+		{"json", "42", "number"},
+		{"shell", "echo test", "keyword"},
+		{"sql", "'query'", "string"},
+		{"yaml", "ready: true", "keyword"},
+		{"unknown", "return false", "pre"},
+		{"go", strings.Repeat("return ", 2049), "pre"},
+	} {
+		source := "```" + tc.language + "\n" + tc.code + "\n```"
+		rows := Layout(source, 24, false)
+		checkLayout(t, rows, source, 24)
+		if layoutText(rows[0]) != "╭─ "+tc.language || rows[1].Cells[2].Style != tc.style {
+			t.Errorf("%s panel: %v", tc.language, rows[:2])
+		}
+	}
+
+	const source = "```go\r\n\treturn false\r\n\treturn false\r\n\r\n// 界e\u0301 👩‍💻\r\n```"
+	for _, width := range []int{7, 23} {
+		rows := Layout(source, width, false)
+		checkLayout(t, rows, source, width)
+		start := strings.LastIndex(source, "return false")
+		end := strings.Index(source, "\r\n```")
+		var first, last point
+		for r, row := range rows {
+			for c, ch := range row.Cells {
+				if ch.Start == start {
+					first = point{r, c}
+				}
+				if ch.End == end {
+					last = point{r, c}
+				}
+			}
+		}
+		a, b, err := rows.Range(first.row, first.col, last.row, last.col)
+		if err != nil || a != start || b != end || cell(rows, first).Style != "keyword" || cell(rows, last).Style != "comment" {
+			t.Fatalf("width %d: styled second occurrence [%d,%d) want [%d,%d), %v", width, a, b, start, end, err)
+		}
+	}
+}
+
+func TestLayoutDiagramDrawingAndFallback(t *testing.T) {
+	const source = "```mermaid\r\nflowchart LR\r\n%% comment\r\nA[Ready] --> B[Done]\r\n```\r\n\r\nAfter"
+	for _, width := range []int{6, 74} {
+		rows := Layout(source, width, false)
+		checkLayout(t, rows, source, width)
+		var visible strings.Builder
+		for _, row := range rows[:len(rows)-1] {
+			visible.WriteString(strings.TrimPrefix(layoutText(row), "│ "))
+			if width == 74 {
+				if !row.drawing || !row.panel || row.media.start != 0 || row.media.end < strings.Index(source, "Done") {
+					t.Fatalf("lost drawing navigation: %v", row)
+				}
+				for _, ch := range row.Cells {
+					if ch.Start >= 0 {
+						t.Fatalf("drawing supplied an endpoint: %+v", ch)
+					}
+				}
+			}
+		}
+		text := visible.String()
+		if layoutText(rows[len(rows)-1]) != "After" || strings.Count(text, "Ready") != 1 || strings.Count(text, "Done") != 1 {
+			t.Fatalf("width %d: incomplete or duplicate drawing: %q", width, text)
+		}
+		if width == 74 {
+			if !strings.Contains(text, "Flowchart · t source") || strings.Contains(text, "comment") {
+				t.Fatalf("drawing: %q", text)
+			}
+		} else if !strings.Contains(text, "cannot fit") || !strings.Contains(text, "%% comment") {
+			t.Fatalf("narrow fallback: %q", text)
+		}
+	}
+}
+
+func TestLayoutDiagramBudgetPreservesSource(t *testing.T) {
+	const source = "```mermaid\nflowchart LR\nA --> B\n```\n\nAfter"
+	doc := markdown.Terminal([]byte(source), nil)
+	p := pageLayout{doc: &doc, width: 74, compact: true, drawn: maxDrawingCells - 1}
+	rows := p.renderFragment(doc.HTML)
+	checkLayout(t, rows, source, p.width)
+	if !strings.Contains(layoutText(rows[0]), "preview limit") || rows[0].drawing || layoutText(rows[len(rows)-1]) != "After" {
+		t.Fatalf("expected a complete source fallback followed by prose: %v", rows)
+	}
+	a, b, err := rows.Range(1, 2, 2, len(rows[2].Cells)-1)
+	if err != nil || source[a:b] != "flowchart LR\nA --> B" {
+		t.Fatalf("diagram source after limit [%d,%d): %v", a, b, err)
+	}
+}
+
 func TestLayoutLiteralCodeAndRaw(t *testing.T) {
 	const source = "```\r\n  a bcdefghij\r\n\r\n\tz\r\n```\r\n"
 	for _, raw := range []bool{true, false} {
 		for _, compact := range []bool{true, false} {
-			rows := layoutPage(source, 7, raw, compact)
+			rows := layoutPage(source, 7, raw, compact, nil)
 			checkLayout(t, rows, source, 7)
-			want := []string{"  a bcd", "efghij", "", "    z"}
-			style := "pre"
+			want := []string{"╭─ Code", "│   a b", "│ cdefg", "│ hij", "│ ", "│     z"}
 			if raw {
-				want = append(append([]string{"```"}, want...), "```")
-				style = "plain"
+				want = []string{"```", "  a bcd", "efghij", "", "    z", "```"}
 			}
 			if len(rows) != len(want) {
 				t.Fatalf("raw=%t: unexpected line count: %v", raw, rows)
@@ -321,7 +438,19 @@ func TestLayoutLiteralCodeAndRaw(t *testing.T) {
 				if got := layoutText(row); got != want[i] {
 					t.Fatalf("raw=%t row %d: got %q, want %q", raw, i, got, want[i])
 				}
-				for _, ch := range row.Cells {
+				if row.panel == raw {
+					t.Fatalf("raw=%t: incorrect panel at row %d", raw, i)
+				}
+				for c, ch := range row.Cells {
+					style := "pre"
+					switch {
+					case raw:
+						style = "plain"
+					case i == 0:
+						style = "label"
+					case c < 2:
+						style = "edge"
+					}
 					if ch.Style != style {
 						t.Fatalf("raw=%t: incorrect style %+v", raw, ch)
 					}
@@ -343,20 +472,20 @@ func TestLayoutDiagramSource(t *testing.T) {
 		// A malformed tail must not hide even part of the example. A
 		// similar declaration in a non-Mermaid block stays plain code.
 		source := "~~~mermaid\r\n%% comment\r\n" + example.header + "\r\n\tA -->\r\n~~~\r\n\r\n```\r\nsequenceDiagram\r\n```"
-		rows := Layout(source, 60, false)
-		checkLayout(t, rows, source, 60)
+		rows := Layout(source, 74, false)
+		checkLayout(t, rows, source, 74)
 		var lines []string
 		for _, row := range rows {
 			lines = append(lines, layoutText(row))
 		}
-		want := example.kind + " · source\n%% comment\n" + example.header + "\n    A -->\nsequenceDiagram"
+		want := example.kind + " · source (unsupported or too large)\n│ %% comment\n│ " + example.header + "\n│     A -->\n╭─ Code\n│ sequenceDiagram"
 		if strings.Join(lines, "\n") != want {
 			t.Fatalf("%s: expected %q, got %q", example.header, want, lines)
 		}
 		if _, _, err := rows.Range(0, 0, 1, 0); err == nil {
 			t.Fatal("accepted a diagram caption as a selection endpoint")
 		}
-		start, end, err := rows.Range(2, 0, 3, len(rows[3].Cells)-1)
+		start, end, err := rows.Range(2, 2, 3, len(rows[3].Cells)-1)
 		if err != nil || source[start:end] != example.header+"\r\n\tA -->" {
 			t.Fatalf("diagram range [%d,%d): %v", start, end, err)
 		}
@@ -370,12 +499,12 @@ func TestLayoutIllustratedDesign(t *testing.T) {
 		"| View | State |\n| --- | --- |\n| ![\u009b2J\u202eAccount](local.svg) | Ready |"
 	for _, width := range []int{1, 8, 19, 76} {
 		for _, compact := range []bool{false, true} {
-			checkLayout(t, layoutPage(source, width, false, compact), source, width)
+			checkLayout(t, layoutPage(source, width, false, compact, nil), source, width)
 		}
 		checkLayout(t, Layout(source, width, true), source, width)
 	}
 	rows := Layout(source, 76, false)
-	if got := strings.TrimSpace(layoutText(rows[0])); got != "[Image] Search panel [Image]" {
+	if got := strings.TrimSpace(layoutText(rows[0])); got != "[Image] Search panel [Image] No description" {
 		t.Fatalf("missing image fallback or exposed destination: %q", got)
 	}
 	if _, _, err := rows.Range(0, 0, 0, 8); err == nil {
@@ -385,7 +514,12 @@ func TestLayoutIllustratedDesign(t *testing.T) {
 	if err != nil || start != 2 || source[start:end] != "Search **panel" {
 		t.Fatalf("image description range [%d,%d): %v", start, end, err)
 	}
-	if got := layoutText(rows[len(rows)-1]); !strings.Contains(got, "[Image]") || !strings.Contains(got, "Account") || !strings.Contains(got, "Ready") {
+	for _, r := range []int{1, 2, len(rows) - 1} {
+		if !strings.Contains(layoutText(rows[r]), "Preview: ") || rows[r].media.end <= rows[r].media.start {
+			t.Errorf("missing image status or navigation on row %d: %q", r, layoutText(rows[r]))
+		}
+	}
+	if got := layoutText(rows[len(rows)-2]); !strings.Contains(got, "[Image]") || !strings.Contains(got, "Account") || !strings.Contains(got, "Ready") {
 		t.Fatalf("lost table content around an image: %q", got)
 	}
 }

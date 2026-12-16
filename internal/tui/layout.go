@@ -24,8 +24,11 @@ type Rows []Row
 
 type Row struct {
 	Cells   []Cell
-	origin  int // raw byte offset, even on empty rows; -1 in rendered mode
-	through int // end of the last mapped cell up to and including this row
+	origin  int  // raw byte offset, even on empty rows; -1 in rendered mode
+	through int  // end of the last mapped cell up to and including this row
+	media   span // navigation only: containing Markdown construct, never a selection
+	drawing bool // this row substitutes for hidden diagram source
+	panel   bool // continue the panel background to the column edge
 }
 
 // EditorOffset finds a source position for the editor, not a selection
@@ -44,7 +47,7 @@ func (rows Rows) EditorOffset(row, col int) (int, bool) {
 		if ch.Start >= 0 {
 			return ch.Start, true
 		}
-		if ch.Style != "marker" {
+		if ch.Style != "marker" && ch.Style != "edge" {
 			break
 		}
 	}
@@ -88,10 +91,10 @@ func Safe(s string) string {
 // Layout wraps the source without extra block spacing. Even an empty or
 // entirely hidden document has a row for the cursor.
 func Layout(source string, width int, raw bool) Rows {
-	return layoutPage(source, width, raw, true)
+	return layoutPage(source, width, raw, true, nil)
 }
 
-func layoutPage(source string, width int, raw, compact bool) Rows {
+func layoutPage(source string, width int, raw, compact bool, previews *pagePreviews) Rows {
 	width = max(1, width)
 	var rows Rows
 	if raw {
@@ -106,7 +109,7 @@ func layoutPage(source string, width int, raw, compact bool) Rows {
 			return Rows{{origin: 0}}
 		}
 	} else {
-		rows = renderedRows(source, width, compact)
+		rows = renderedRows(source, width, compact, previews)
 	}
 	if len(rows) == 0 {
 		return Rows{{origin: -1}}

@@ -11,19 +11,30 @@ import (
 
 // Consume only the local renderer's inert HTML, never markup supplied by a
 // session. Its data-start spans are the sole authority for source positions.
-func renderedRows(source string, width int, compact bool) Rows {
-	return renderFragment(markdown.Render([]byte(source)), width, "", compact)
+func renderedRows(source string, width int, compact bool, previews *pagePreviews) Rows {
+	doc := markdown.Terminal([]byte(source), previews.assets())
+	p := pageLayout{width: width, compact: compact, doc: &doc, previews: previews}
+	return p.renderFragment(doc.HTML)
 }
 
 func layoutHTML(fragment string, width int, prefix string) Rows {
-	return renderFragment(fragment, max(1, width), prefix, true)
+	p := pageLayout{width: max(1, width), author: prefix, compact: true}
+	return p.renderFragment(fragment)
 }
 
-func renderFragment(fragment string, width int, prefix string, compact bool) Rows {
+func (p *pageLayout) renderFragment(fragment string) Rows {
 	z := html.NewTokenizer(strings.NewReader(fragment))
-	p := pageLayout{width: width, styles: []string{"plain"}, start: -1, author: prefix, compact: compact}
+	p.styles, p.start = []string{"plain"}, -1
 	for {
-		switch z.Next() {
+		token := z.Next()
+		if p.drawing && token != html.ErrorToken {
+			// Consume the corresponding source without emitting a duplicate.
+			if token == html.EndTagToken && z.Token().Data == "pre" {
+				p.drawing = false
+			}
+			continue
+		}
+		switch token {
 		case html.ErrorToken: // end of the in-memory fragment
 			p.attribution() // Keep attribution even if the body rendered empty.
 			p.flush()
@@ -57,6 +68,13 @@ type pageLayout struct {
 	author            string
 	pre, compact, gap bool
 	table             *pageTable
+	doc               *markdown.TerminalDocument // nil for passive discussion markup
+	previews          *pagePreviews
+	pictures          []picture
+	token             string
+	media             span
+	drawing           bool
+	drawn             int
 }
 
 var tagStyle = map[string]string{
@@ -89,23 +107,25 @@ func (p *pageLayout) open(tag html.Token) {
 	switch tag.Data {
 	case "span":
 		p.start = numericAttr(tag, "data-start", -1)
-		if p.start < 0 && attribute(tag, "class") == "document-image" {
-			// Keep a cue even for empty alt text. Only the nested mapped
-			// runs, never this marker or a destination, supply endpoints.
-			p.write("[Image] ", -1, "marker")
+		if p.start < 0 {
+			class := attribute(tag, "class")
+			if class == "document-image" {
+				p.image(tag)
+			} else if style, ok := strings.CutPrefix(class, "tok-"); ok {
+				p.token = style
+			}
 		}
 	case "p":
 		p.gap = true
 	case "h1", "h2", "h3", "h4", "h5", "h6":
 		p.gap = true
-		p.heading = strings.Repeat("#", int(tag.Data[1]-'0')) + " "
+		p.heading = [...]string{"", "▌ ", "◆ ", "  ▸ ", "    ▸ ", "      ▸ "}[tag.Data[1]-'1']
 	case "pre":
 		p.gap = true
-		if kind := attribute(tag, "data-diagram"); kind != "" {
-			p.write(kind+" · source", -1, "marker")
-			p.emitLine()
+		if p.doc != nil {
+			p.panel(tag)
 		}
-		p.pre = true
+		p.pre = !p.drawing
 	case "blockquote":
 		p.gap = true
 		p.quotes++
@@ -135,7 +155,7 @@ func (p *pageLayout) open(tag html.Token) {
 		p.table.newRow()
 	case "hr":
 		p.gap = true
-		p.write("───", -1, "marker")
+		p.write(strings.Repeat("─", min(12, p.width)), -1, "marker")
 	}
 }
 
@@ -145,15 +165,23 @@ func (p *pageLayout) close(tag string) {
 	}
 	switch tag {
 	case "span":
+		if p.start < 0 {
+			p.token = ""
+		}
 		p.start = -1
 	case "h1", "h2", "h3", "h4", "h5", "h6":
-		p.flush()
+		if tag == "h1" && p.doc != nil && p.line.Len() > 0 {
+			p.title()
+		} else {
+			p.flush()
+		}
 		p.heading = ""
 	case "pre":
 		if p.line.Len() != 0 {
 			p.emitLine()
 		}
 		p.pre = false
+		p.media = span{}
 	case "blockquote":
 		p.quotes--
 	case "ol", "ul":
@@ -169,6 +197,7 @@ func (p *pageLayout) close(tag string) {
 		p.separate()
 		p.rows = p.table.layout(p.rows, p.width, p.format())
 		p.table = nil
+		p.showPictures()
 	}
 }
 
@@ -176,6 +205,11 @@ func (p *pageLayout) text(text string) {
 	style := p.styles[len(p.styles)-1]
 	if p.pre {
 		style = "pre"
+		if p.token != "" {
+			style = p.token
+		}
+	} else if style == "plain" && p.quotes > 0 {
+		style = "quote"
 	}
 	start := p.start
 	for text != "" {
@@ -200,11 +234,16 @@ func (p *pageLayout) text(text string) {
 // source markers. Bound the entire prefix and reserve space for wide text.
 func (p *pageLayout) format() lineFormat {
 	budget := min(12, max(0, p.width-2))
+	rail := ""
+	if p.pre && p.doc != nil && budget >= 2 {
+		rail = "│ "
+		budget -= 2
+	}
 	label := p.heading
-	if len(label) > budget {
+	if utf8.RuneCountInString(label) > budget {
 		label = ""
 	}
-	budget -= len(label)
+	budget -= utf8.RuneCountInString(label)
 	indent := 0
 	for i := len(p.lists) - 1; i >= 0 && budget > 0; i-- {
 		n := p.lists[i].indent
@@ -220,7 +259,8 @@ func (p *pageLayout) format() lineFormat {
 	}
 	p.bullet, p.heading = "", ""
 	prefix := strings.Repeat("│ ", min(p.quotes, budget/2)) + strings.Repeat(" ", indent)
-	return lineFormat{first: prefix + label, next: prefix + strings.Repeat(" ", utf8.RuneCountInString(label)), literal: p.pre}
+	next := strings.Repeat(" ", utf8.RuneCountInString(label))
+	return lineFormat{first: prefix + label + rail, next: prefix + next + rail, literal: p.pre}
 }
 
 func (p *pageLayout) attribution() {
@@ -255,6 +295,20 @@ func (p *pageLayout) flush() {
 
 func (p *pageLayout) emitLine() {
 	p.separate()
+	first := len(p.rows)
 	p.rows = p.rows.wrap(p.width, -1, p.line.Len(), p.format(), lineCells(p.line.String(), p.runs))
 	p.resetLine()
+	if p.pre && p.doc != nil {
+		for i := first; i < len(p.rows); i++ {
+			row := &p.rows[i]
+			row.panel, row.media = true, p.media
+			for c := range row.Cells {
+				if row.Cells[c].Style != "marker" {
+					break
+				}
+				row.Cells[c].Style = "edge"
+			}
+		}
+	}
+	p.showPictures()
 }

@@ -3,6 +3,7 @@ package offline
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -61,6 +62,8 @@ func planSource(base, work, hub []byte) (sourcePlan, error) {
 	if err != nil {
 		return sourcePlan{}, err
 	}
+	matchSourceGaps(we, he, w, h)
+	matchSourceGaps(he, we, h, w)
 	p := sourcePlan{base: base}
 	p.combine(b, w, h, splitSource(we, he, w, h), splitSource(he, we, h, w))
 	return p, nil
@@ -104,56 +107,157 @@ func singleSource(base, next []byte, direction string) sourcePlan {
 type sourceEdit struct {
 	start, end, from, to int
 	ambiguous            int // number of non-mandatory matches
+	before, after        int // shared insertion lengths; -1 for a disputed gap
 }
 
 func (e sourceEdit) growth() int { return e.to - e.from - (e.end - e.start) }
 
-// Expose shared edits embedded at either edge of a longer replacement. For
-// example, a shared insertion followed immediately by a rewrite must not be
-// inserted again. Never split a deletion, a disputed alignment or a gap into
-// invented line correspondences. Equal-sized rewrites have one slot per line.
+func (e sourceEdit) remainingGrowth() int {
+	return e.growth() - max(e.before, 0) - max(e.after, 0)
+}
+
+// Only a whole insertion establishes agreement. If the boundary line occurs
+// in a different insertion, treating them as independent could duplicate it.
+func sourceGap(replacement, insert []int, before bool) int {
+	n := len(insert)
+	start, edge := 0, 0
+	if !before {
+		start, edge = len(replacement)-n, len(replacement)-1
+	}
+	if n <= len(replacement) && slices.Equal(replacement[start:start+n], insert) {
+		return n
+	}
+	if slices.Contains(insert, replacement[edge]) {
+		return -1
+	}
+	return 0
+}
+
+// A replacement can contain inserted lines even when it shrinks or deletes
+// the original passage. Compare both complete gap insertions with the original
+// replacement, before attributing any lines to a rewrite or the opposite gap.
+func matchSourceGaps(edits, other []sourceEdit, side, peer sourceLines) {
+	for i := range edits {
+		e := &edits[i]
+		if e.ambiguous != 0 || e.start == e.end || e.from == e.to {
+			continue
+		}
+		for len(other) > 0 && other[0].start < e.start {
+			other = other[1:]
+		}
+		for _, o := range other {
+			if o.start > e.end {
+				break
+			}
+			if o.start != o.end {
+				continue
+			}
+			replacement, insert := side.ids[e.from:e.to], peer.ids[o.from:o.to]
+			switch o.start {
+			case e.start:
+				e.before = sourceGap(replacement, insert, true)
+			case e.end:
+				e.after = sourceGap(replacement, insert, false)
+			}
+		}
+	}
+}
+
+// For adjacent rewrites, compare the growth not already explained by the
+// outer gaps. Without room for the block in both original expansions, the
+// same words could be a line replacement rather than a shared insertion.
+func adjacentSourceGap(left, right sourceEdit, a, b sourceLines) int {
+	l, r := left.remainingGrowth(), right.remainingGrowth()
+	if max(l, r) <= 0 {
+		return 0
+	}
+	var n int
+	if l > r {
+		n = sourceGap(b.ids[right.from:right.to], a.ids[left.to-l:left.to], true)
+	} else {
+		n = sourceGap(a.ids[left.from:left.to], b.ids[right.from:right.from+r], false)
+	}
+	if n > 0 && n > min(left.growth(), right.growth()) {
+		return -1
+	}
+	return n
+}
+
+// Inspect each edge against the same unsplit edit. Shared sub-rewrites can
+// cover base lines too, unlike a pure insertion at a gap.
 func splitSource(edits, other []sourceEdit, side, peer sourceLines) []sourceEdit {
-	var out []sourceEdit
-	for _, e := range edits {
-		if e.ambiguous != 0 || e.start == e.end || e.growth() < 0 {
+	out := make([]sourceEdit, 0, len(edits))
+	for _, original := range edits {
+		e := original
+		if e.ambiguous != 0 || e.start == e.end || e.from == e.to {
 			out = append(out, e)
 			continue
 		}
-		var tail sourceEdit
-		if e.growth() > 0 {
-			for len(other) > 0 && other[0].end < e.start {
-				other = other[1:]
+		for len(other) > 0 && other[0].end < e.start {
+			other = other[1:]
+		}
+		var head, tail sourceEdit
+		growth := e.remainingGrowth()
+		for _, o := range other {
+			if o.start > e.end {
+				break
 			}
-			for _, o := range other {
-				if o.start > e.end {
-					break
-				}
-				// Two adjacent rewrites can share an inserted block at
-				// their common gap even when neither edit is a pure insert.
-				if n := e.growth(); n > 0 && o.growth() == n && o.ambiguous == 0 {
-					if o.end == e.start {
-						o.start, o.from = o.end, o.to-n
-					} else if o.start == e.end {
-						o.end, o.to = o.start, o.from+n
-					}
-				}
-				if o.ambiguous != 0 || o.from == o.to || o.end > e.end || o.growth() < 0 || o.growth() > e.growth() {
-					continue
-				}
-				n := o.to - o.from
-				if o.start == e.start && o.end < e.end && side.span(e.from, e.from+n) == peer.span(o.from, o.to) {
-					out = append(out, sourceEdit{start: e.start, end: o.end, from: e.from, to: e.from + n})
-					e.start, e.from = o.end, e.from+n
-				} else if o.end == e.end && o.start > e.start && side.span(e.to-n, e.to) == peer.span(o.from, o.to) {
-					tail = sourceEdit{start: o.start, end: e.end, from: e.to - n, to: e.to}
-					e.end, e.to = o.start, e.to-n
-				}
+			if o.ambiguous != 0 || o.start == o.end || o.from == o.to {
+				continue
+			}
+			if o.end == e.start {
+				e.before = adjacentSourceGap(o, original, peer, side)
+				continue
+			}
+			if o.start == e.end {
+				e.after = adjacentSourceGap(original, o, side, peer)
+				continue
+			}
+			if growth <= 0 || o.growth() < 0 || o.growth() > growth {
+				continue
+			}
+			n := o.to - o.from
+			if n > e.to-e.from {
+				continue
+			}
+			if o.start == e.start && o.end < e.end && side.span(e.from, e.from+n) == peer.span(o.from, o.to) {
+				head = sourceEdit{start: e.start, end: o.end, from: e.from, to: e.from + n}
+			} else if o.end == e.end && o.start > e.start && side.span(e.to-n, e.to) == peer.span(o.from, o.to) {
+				tail = sourceEdit{start: o.start, end: e.end, from: e.to - n, to: e.to}
 			}
 		}
+		if n := e.before; n > 0 {
+			head = sourceEdit{start: e.start, end: e.start, from: e.from, to: e.from + n}
+		}
+		if n := e.after; n > 0 {
+			tail = sourceEdit{start: e.end, end: e.end, from: e.to - n, to: e.to}
+		}
+		// One copy cannot establish agreement at two different gaps.
+		if head.to != 0 && tail.to != 0 && head.to > tail.from {
+			e.before, e.after = -1, -1
+			out = append(out, e)
+			continue
+		}
+		if head.to != 0 {
+			out = append(out, head)
+			e.start, e.from = head.end, head.to
+		}
+		if tail.to != 0 {
+			e.end, e.to = tail.start, tail.from
+		}
+		// Equal-sized rewrites have one slot per line. Never divide a
+		// deletion or a disputed passage into invented correspondences.
 		if e.growth() == 0 {
 			for i := e.start; i < e.end; i++ {
 				j := e.from + i - e.start
-				out = append(out, sourceEdit{start: i, end: i + 1, from: j, to: j + 1})
+				line := sourceEdit{start: i, end: i + 1, from: j, to: j + 1}
+				if i == e.start {
+					line.before = e.before
+				}
+				if i+1 == e.end {
+					line.after = e.after
+				}
+				out = append(out, line)
 			}
 		} else {
 			out = append(out, e)
@@ -170,14 +274,17 @@ func splitSource(edits, other []sourceEdit, side, peer sourceLines) []sourceEdit
 // unterminated last replacement cannot be followed by an independent append:
 // that would silently concatenate two different lines.
 func (e sourceEdit) extent(side sourceLines) (int, int) {
-	if e.growth() > 0 || (e.ambiguous > 0 && e.ambiguous < e.to-e.from) {
-		return 2 * e.start, 2 * e.end
+	// A known shared gap is already accounted for on both sides; don't
+	// fold it back into a larger rewrite and manufacture a disagreement.
+	expands := e.growth() > 0 || (e.ambiguous > 0 && e.ambiguous < e.to-e.from)
+	start, end := 2*e.start+1, 2*e.end-1
+	if e.before < 0 || (expands && e.before == 0) {
+		start--
 	}
-	end := 2*e.end - 1
-	if e.to > e.from && e.to == len(side.ids) && !strings.HasSuffix(side.text, "\n") {
+	if e.after < 0 || (expands && e.after == 0) || (e.to > e.from && e.to == len(side.ids) && !strings.HasSuffix(side.text, "\n")) {
 		end++
 	}
-	return 2*e.start + 1, end
+	return start, end
 }
 
 // Walk the two ordered lists together. A conflict is a connected component

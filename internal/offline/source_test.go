@@ -13,6 +13,12 @@ func TestSourceCompatible(t *testing.T) {
 		{"shared gap before rewrite", "a\nb\n", "new\nA\nb\n", "new\na\nb\n", "new\nA\nb\n"},
 		{"shared gap after rewrite", "a\nb\n", "A\nnew\nb\n", "a\nnew\nb\n", "A\nnew\nb\n"},
 		{"shared gap between rewrites", "a\nb\n", "A\nnew\nb\n", "a\nnew\nB\n", "A\nnew\nB\n"},
+		{"shared gaps around deletion", "draft\n", "Heading\nFooter\n", "Heading\ndraft\nFooter\n", "Heading\nFooter\n"},
+		{"only heading shared with deletion", "draft\n", "Heading\n", "Heading\ndraft\nFooter\n", "Heading\nFooter\n"},
+		{"only footer shared with deletion", "draft\n", "Footer\n", "Heading\ndraft\nFooter\n", "Heading\nFooter\n"},
+		{"shared gaps adjoining corrections", "a\nb\n", "top\nA\nmid\nb\n", "top\na\nmid\nB\n", "top\nA\nmid\nB\n"},
+		{"shared gaps adjoining deletion", "a\nb\n", "top\nmid\nb\n", "top\na\nmid\nB\n", "top\nmid\nB\n"},
+		{"same replacement on separate lines", "a\nb\n", "done\nb\n", "a\ndone\n", "done\ndone\n"},
 		{"shared insertion and separate edits", "a\nb\nc\nd\n", "A\nb\nnew\nc\nd\n", "a\nb\nnew\nc\nD\n", "A\nb\nnew\nc\nD\n"},
 		{"deletion next to insert", "a\nb\nc", "a\nc", "a\nb\nnew\nc", "a\nnew\nc"},
 		{"adjacent deletions", "a\nb\nc", "b\nc", "a\nc", "c"},
@@ -40,6 +46,33 @@ func TestSourceCompatible(t *testing.T) {
 	}
 }
 
+func TestSourceSharedEdges(t *testing.T) {
+	// Vary the size of the removed passage independently of its replacement
+	// and the shared gaps. Each side also has a correction of its own.
+	for _, original := range []string{"a\n", "a\nb\n", "a\nb\nc\nd\n"} {
+		for _, replacement := range []string{"", "A\n", "A\nB\n"} {
+			for _, head := range []string{"", "heading\r\n", "heading\r\nsub\n"} {
+				for _, foot := range []string{"", "footer\n", "note\nfooter\n"} {
+					base := "left\nbefore\n" + original + "after\nright"
+					rewrite := "LEFT\nbefore\n" + head + replacement + foot + "after\nright"
+					insert := "left\nbefore\n" + head + original + foot + "after\nRIGHT"
+					want := "LEFT\nbefore\n" + head + replacement + foot + "after\nRIGHT"
+					for _, sides := range [][2]string{{rewrite, insert}, {insert, rewrite}} {
+						p, err := planSource([]byte(base), []byte(sides[0]), []byte(sides[1]))
+						if err != nil {
+							t.Fatal(err)
+						}
+						got, err := p.resolve(nil)
+						if err != nil || string(got) != want {
+							t.Fatalf("base %q, sides %q: got %q, %v; want %q", base, sides, got, err, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestSourceDisputedPassage(t *testing.T) {
 	for _, tc := range []struct {
 		name, base, work, hub string
@@ -50,6 +83,11 @@ func TestSourceDisputedPassage(t *testing.T) {
 		{"two indistinguishable lines", "x\nx\n", "X\nx\n", "x\n", 2},
 		{"repeated paragraph", "A\nB\nA\nB\n", "A\nB\n", "A\nB\nA\nC\n", 4},
 		{"ambiguous boundary insert", "x\nx\n", "y\nx\n", "y\nx\nx\n", 2},
+		{"one copy for two gaps", "draft\n", "same\n", "same\ndraft\nsame\n", 1},
+		{"overlapping shared gaps", "a\nb\n", "head\nsame\nfoot\n", "head\nsame\na\nb\nsame\nfoot\n", 2},
+		{"partial shared gap", "draft\n", "footer\n", "draft\nfooter\nextra\n", 1},
+		{"uncertain gap between rewrites", "a\nb\n", "mid\nb\n", "a\nmid\nB\n", 2},
+		{"partial gap between rewrites", "a\nb\n", "mid\nb\n", "a\nmid\nextra\nB\n", 2},
 		{"different insertions", "", "one\n", "two\n", 0},
 		{"same added prefix at gap", "", "same\none\n", "same\ntwo\n", 0},
 		{"delete against blank", "text\n", "", "\n", 1},
@@ -148,6 +186,31 @@ func TestSourceCommonPortionDoesNotSettleDisagreement(t *testing.T) {
 		got, err := p.resolve([]string{choice})
 		if err != nil || string(got) != "A\nB\n"+choice+"\nD\nE\n" {
 			t.Fatalf("got %q, %v", got, err)
+		}
+	}
+}
+
+func TestSourceSharedEdgesAroundConflict(t *testing.T) {
+	base := "one\ntwo\nthree\nkeep\ndraft\n"
+	work := "head\nfoot\nkeep\nwork\n"
+	hub := "head\none\nTWO\nthree\nfoot\nkeep\nhub\n"
+	for _, sides := range [][2]string{{work, hub}, {hub, work}} {
+		p, err := planSource([]byte(base), []byte(sides[0]), []byte(sides[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.conflicts) != 2 || p.conflicts[0].Base != "one\ntwo\nthree\n" || p.conflicts[1].Base != "draft\n" {
+			t.Fatalf("conflicts %+v", p.conflicts)
+		}
+		for i, choices := range [][]string{{"work", "hub"}, {"hub", "work"}} {
+			want := "head\nfoot\nkeep\nhub\n"
+			if sides[i] == hub {
+				want = "head\none\nTWO\nthree\nfoot\nkeep\nwork\n"
+			}
+			got, err := p.resolve(choices)
+			if err != nil || string(got) != want {
+				t.Fatalf("sides %q, choices %q: got %q, %v; want %q", sides, choices, got, err, want)
+			}
 		}
 	}
 }

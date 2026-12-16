@@ -157,7 +157,8 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	var receipt review.Receipt
 	var checked, replay bool
-	err := b.store.UpdateWithAssets(check, b.site.images, func(doc *review.Source, f *review.File) (bool, error) {
+	store := b.store.WithBindingLoss(b.site.presence.lose)
+	err := store.UpdateWithAssets(check, b.site.images, func(doc *review.Source, f *review.File) (bool, error) {
 		// No outline work for a replay, finish, note alone or rejected batch.
 		var sections []insight.Section
 		section := func(start int) (string, int) {

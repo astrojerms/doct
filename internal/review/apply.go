@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/document"
@@ -46,7 +47,7 @@ func digest(data []byte) string {
 // Accept applies an exact proposal to a local file, or finishes a verified
 // interrupted publication without writing the Markdown again.
 func Accept(path, id, revision string) (Suggestion, error) {
-	edit, err := AcceptChecked(path, id, revision, "", nil)
+	edit, err := LocalWriter{Path: path}.AcceptChecked(id, revision, "", nil)
 	if err != nil {
 		return Suggestion{}, err
 	}
@@ -65,7 +66,8 @@ type AcceptedEdit struct {
 // AcceptChecked checks authority and the inspected whole-thread guard under
 // the same lock that protects both replacements. As in UpdateChecked, check
 // sees the actual review ID, never a caller-supplied identity.
-func AcceptChecked(path, id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
+func (local LocalWriter) AcceptChecked(id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
+	path := local.Path
 	lock, managed, err := lockReview(path)
 	if err != nil {
 		return AcceptedEdit{}, err
@@ -74,14 +76,18 @@ func AcceptChecked(path, id, revision, guard string, check func(string) error) (
 
 	// During recovery the source may already be the edited version. Check
 	// it before completing the decision or clearing any journal.
+	started := time.Now()
 	source, err := readRegular(path, managed)
+	if err == nil && !utf8.Valid(source.data) {
+		err = fmt.Errorf("%q is not valid UTF-8", path)
+	}
 	if err != nil {
+		if local.Observe != nil {
+			local.Observe(started, "", err)
+		}
 		return AcceptedEdit{}, err
 	}
-	if !utf8.Valid(source.data) {
-		return AcceptedEdit{}, fmt.Errorf("%q is not valid UTF-8", path)
-	}
-	file, review, err := load(path+sidecarSuffix, managed)
+	file, review, err := local.load(managed)
 	if err != nil {
 		return AcceptedEdit{}, err
 	}

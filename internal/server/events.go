@@ -81,13 +81,15 @@ func (f *feed) watch(ctx context.Context, s *site, store *review.Store, done cha
 		access := review.Access{
 			Role: "reader", DocumentID: store.DocumentID(),
 			Active: func() bool { return f.active(ctx) },
+			// Use the start of the failed poll, not the lifetime of the
+			// subscription or the time its final notification is delivered.
+			Observe: func(started time.Time, _ string, err error) {
+				if err != nil && !errors.Is(err, session.ErrAccess) && !errors.Is(err, review.ErrBusy) {
+					s.presence.lose(started, store.DocumentID())
+				}
+			},
 		}
-		err := session.WatchBound(ctx, store, access, changed)
-		// A bound watch may be the first to detect a replacement between
-		// presence renewals. Closing a subscription alone is not revocation.
-		if err != nil && ctx.Err() == nil && !errors.Is(err, session.ErrAccess) && !errors.Is(err, review.ErrBusy) {
-			s.presence.invalidate(store.DocumentID())
-		}
+		session.WatchBound(ctx, store, access, changed)
 	}
 	f.notify(ctx, true)
 }

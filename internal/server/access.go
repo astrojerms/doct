@@ -40,12 +40,17 @@ func (p *principal) active() bool {
 	if !p.authorized() {
 		return false
 	}
-	if p.actor == nil || p.access.project != nil || p.access.document.available() {
+	return p.actor == nil || p.access.project != nil || p.access.documentAvailable()
+}
+
+// Even a quiet event stream can detect loss between presence renewals.
+func (a *access) documentAvailable() bool {
+	started := time.Now()
+	if a.document.available() {
 		return true
 	}
-	// Even a quiet event stream can detect loss between presence renewals.
-	if p.access.presence != nil {
-		p.access.presence.invalidate("")
+	if a.presence != nil {
+		a.presence.observe(started, "", session.ErrAccess)
 	}
 	return false
 }
@@ -94,7 +99,7 @@ func (a *access) policyActiveLocked() bool {
 	if a.project != nil && a.project.Check() != nil || !a.policy.unchanged(a.project) {
 		a.revoked = true
 		if a.presence != nil {
-			a.presence.invalidate("")
+			a.presence.invalidate()
 		}
 		for id := range a.logins {
 			a.revokeLocked(id)

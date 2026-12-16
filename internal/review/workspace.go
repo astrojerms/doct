@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"time"
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/asset"
@@ -51,6 +52,7 @@ type Store struct {
 	stem, alternate string
 	validate        func() error
 	lockContext     context.Context
+	bindingLost     func(time.Time, string)
 }
 
 func NewStore(root *boundfs.Root, source, id string, project bool, validate func() error) (*Store, error) {
@@ -323,6 +325,23 @@ func (s *Store) read(check func(string) error, images asset.Set) (Source, File, 
 	return source, file, nil
 }
 
+// WithBindingLoss reports a lost binding under the write lock. Reopening
+// the files after rejection can miss a replacement followed by restoration.
+// Only the configured ID is reported, never another review's identity.
+func (s Store) WithBindingLoss(report func(time.Time, string)) *Store {
+	s.bindingLost = report
+	return &s
+}
+
+func (s *Store) loadForWrite() (writeSet, File, error) {
+	started := time.Now()
+	w, file, err := s.load()
+	if err != nil && s.bindingLost != nil && !errors.Is(err, ErrBusy) && !s.snapshotChanged(err) {
+		s.bindingLost(started, s.id)
+	}
+	return w, file, err
+}
+
 // UpdateChecked serializes with moves, acceptances and adjacent writers. fn
 // receives the current exact source, not a path to reopen outside the root.
 func (s *Store) UpdateChecked(check func(string) error, fn func(document.Snapshot, *File) (bool, error)) error {
@@ -339,7 +358,7 @@ func (s *Store) UpdateWithAssets(check func(string) error, images asset.Set, fn 
 		return err
 	}
 	defer unlock()
-	w, file, err := s.load()
+	w, file, err := s.loadForWrite()
 	if err != nil {
 		return err
 	}
@@ -357,7 +376,7 @@ func (s *Store) AcceptChecked(id, revision, guard string, check func(string) err
 		return AcceptedEdit{}, err
 	}
 	defer unlock()
-	w, file, err := s.load()
+	w, file, err := s.loadForWrite()
 	if err != nil {
 		return AcceptedEdit{}, err
 	}

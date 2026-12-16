@@ -26,9 +26,9 @@ func (s *site) observeRoom() (string, error) {
 
 // A failed binding ends consent even if the same files are later restored.
 // Exclude publication races and failures specific to the caller's login.
-func (b binding) lostBinding(err error) {
+func (b binding) lostBinding(started time.Time, err error) {
 	if err != nil && !errors.Is(err, review.ErrBusy) && b.user.authorized() {
-		b.site.presence.invalidate(b.store.DocumentID())
+		b.site.presence.lose(started, b.store.DocumentID())
 	}
 }
 
@@ -44,8 +44,9 @@ func (b binding) checkPresence(w http.ResponseWriter, expected string) bool {
 		if !ok {
 			identity, _ = s.boundRooms.LoadOrStore(id, &review.PresenceIdentity{})
 		}
+		started := time.Now()
 		err = identity.(*review.PresenceIdentity).CheckPresence(b.store, p.authorized)
-		b.lostBinding(err)
+		b.lostBinding(started, err)
 	} else {
 		if !p.active() {
 			s.unavailable(w, p, review.ErrDenied)

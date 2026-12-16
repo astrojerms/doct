@@ -23,23 +23,22 @@ type presenceRoster struct {
 
 type presenceRoom struct {
 	members map[string]presenceLease // private lease -> one client, not one account
-	since   time.Time
 	timer   *time.Timer
 }
 
 type presenceLease struct {
 	name, instance string
-	until          time.Time
+	joined, until  time.Time
 	revoked        <-chan struct{}
 }
 
 // Even a room with no further requests must forget the display names. One
 // timer per room suffices; a read always enforces the exact deadlines itself.
-func (r *presenceRoster) newRoom(id string, now time.Time) *presenceRoom {
+func (r *presenceRoster) newRoom(id string) *presenceRoom {
 	if r.rooms == nil {
 		r.rooms = make(map[string]*presenceRoom)
 	}
-	room := &presenceRoom{members: make(map[string]presenceLease), since: now}
+	room := &presenceRoom{members: make(map[string]presenceLease)}
 	r.rooms[id] = room
 	room.timer = time.AfterFunc(session.PresenceTTL, func() {
 		r.mu.Lock()
@@ -80,13 +79,34 @@ func (r *presenceRoster) drop(id string) {
 	delete(r.rooms, id)
 }
 
-func (r *presenceRoster) invalidate(id string) {
+func (r *presenceRoster) invalidate() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key := range r.rooms {
-		if id == "" || key == id {
-			r.drop(key)
+		r.drop(key)
+	}
+}
+
+// A delayed check may arrive after restoration and another explicit join.
+// Retire only leases that preceded the check, even in a reused room. A
+// refresh does not confer new consent. Caller holds r.mu.
+func (r *presenceRoster) retire(started time.Time, id string, room *presenceRoom) {
+	for key, lease := range room.members {
+		if !lease.joined.After(started) {
+			delete(room.members, key)
 		}
+	}
+	if len(room.members) == 0 {
+		r.drop(id)
+	}
+}
+
+// A workspace or presentation has one fixed binding per configured ID.
+func (r *presenceRoster) lose(started time.Time, id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if room := r.rooms[id]; room != nil {
+		r.retire(started, id, room)
 	}
 }
 
@@ -100,8 +120,8 @@ func (r *presenceRoster) observe(started time.Time, id string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key, room := range r.rooms {
-		if !room.since.After(started) && (err != nil || key != id) {
-			r.drop(key)
+		if err != nil || key != id {
+			r.retire(started, key, room)
 		}
 	}
 }
@@ -120,15 +140,17 @@ func (r *presenceRoster) contact(p *principal, q session.PresenceRequest) (sessi
 		return result, http.StatusUnauthorized
 	}
 	id := *q.DocumentID
-	now := time.Now()
+	sample := session.PresenceNow()
+	now := sample.Now
+	joined := now
 	room := r.rooms[id]
 	if room != nil {
-		room.prune(now)
+		room.prune(sample)
 	}
 	result.Instance, result.DocumentID = p.instance, id
 	if q.Op == "join" {
 		if room == nil {
-			room = r.newRoom(id, now)
+			room = r.newRoom(id)
 		} else if len(room.members) >= session.MaxParticipants {
 			return result, http.StatusTooManyRequests
 		}
@@ -147,13 +169,16 @@ func (r *presenceRoster) contact(p *principal, q session.PresenceRequest) (sessi
 			return result, http.StatusOK
 		}
 		result.Lease = q.Lease
-		q.Name = room.members[q.Lease].name
+		member := room.members[q.Lease]
+		q.Name, joined = member.name, member.joined
 	}
 	until := now.Add(session.PresenceTTL)
 	if p.revoked != nil && p.expires.Before(until) {
-		until = p.expires
+		// Cap by remaining login lifetime without moving the lease's wall
+		// deadline after a clock change.
+		until = now.Add(p.expires.Sub(now))
 	}
-	room.members[result.Lease] = presenceLease{name: q.Name, instance: p.instance, until: until, revoked: p.revoked}
+	room.members[result.Lease] = presenceLease{name: q.Name, instance: p.instance, joined: joined, until: until, revoked: p.revoked}
 	result.Participants = make([]session.Participant, 0, len(room.members))
 	for key, member := range room.members {
 		result.Participants = append(result.Participants, session.Participant{Name: member.name, Self: key == result.Lease})

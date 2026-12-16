@@ -118,6 +118,82 @@ func TestRoomSingleFileTransitions(t *testing.T) {
 	enterRoom(t, s, v, "", "", second.Lease, 409)
 }
 
+func TestRoomRejectedWriteObservation(t *testing.T) {
+	for _, change := range []string{"replacement", "removed", "invalid", "stale source", "wrong guard", "invalid reply"} {
+		t.Run(change, func(t *testing.T) {
+			s := newSite(t)
+			applyAs(t, s, "", getView(t, s), session.Action{Op: "comment", Author: "Lee", Quote: "Plan", Body: "Why?"}, 200)
+			v := getView(t, s)
+			joined := enterRoom(t, s, v, "", "Jo", "", 200)
+			original := sidecar(t, s)
+			path := s.path + ".doct.json"
+			reply := session.Action{Op: "reply", Author: "Lee", ID: v.Threads[0].ID, Body: "Because", ExpectedDocumentID: &v.DocumentID}
+			status, refresh := 409, 409
+			switch change {
+			case "replacement":
+				workspacePrivateFile(t, path, strings.Replace(original, v.DocumentID, "Replacement", 1))
+			case "removed":
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			case "invalid":
+				workspacePrivateFile(t, path, "{")
+				status = 500
+			case "stale source":
+				v.Revision, refresh = "old", 200
+			case "wrong guard":
+				wrong := "Replacement"
+				reply.ExpectedDocumentID, refresh = &wrong, 200
+			case "invalid reply":
+				reply.Body, status, refresh = "", 400, 200
+			}
+			applyAs(t, s, "", v, reply, status)
+			// No watcher, snapshot or presence request saw the intervening review.
+			workspacePrivateFile(t, path, original)
+			enterRoom(t, s, v, "", "", joined.Lease, refresh)
+		})
+	}
+}
+
+func TestRoomRejectedAcceptance(t *testing.T) {
+	s := newSite(t)
+	if _, err := session.LocalApply(s.path, session.Action{Op: "init"}); err != nil {
+		t.Fatal(err)
+	}
+	editor := rand.Text() + rand.Text()
+	startProtected(t, s, fmt.Sprintf(`{"users":[{"name":"Jo","role":"editor","source_write":true,"token":%q}]}`, editor))
+	v := snapshot(t, s, editor, nil)
+	joined := enterRoom(t, s, v, editor, "", "", 200)
+	accept := session.Action{Op: "accept", ID: "gone", Guard: "stale", ExpectedDocumentID: &v.DocumentID}
+	// A stale suggestion on this review is not an identity change.
+	applyAs(t, s, editor, v, accept, 409)
+	enterRoom(t, s, v, editor, "", joined.Lease, 200)
+	path, original := s.path+".doct.json", sidecar(t, s)
+	workspacePrivateFile(t, path, strings.Replace(original, v.DocumentID, "Replacement", 1))
+	applyAs(t, s, editor, v, accept, 409)
+	workspacePrivateFile(t, path, original)
+	enterRoom(t, s, v, editor, "", joined.Lease, 409)
+}
+
+func TestRoomDelayedObservation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSite(t)
+		v := getView(t, s)
+		first := enterRoom(t, s, v, "", "Jo", "", 200)
+		started := time.Now()
+		time.Sleep(time.Millisecond)
+		// The original files are back before the check is delivered.
+		enterRoom(t, s, v, "", "", first.Lease, 200)
+		next := enterRoom(t, s, v, "", "Lee", "", 200)
+		s.observeReview(started, "Replacement", nil)
+		enterRoom(t, s, v, "", "", first.Lease, 409)
+		current := enterRoom(t, s, v, "", "", next.Lease, 200)
+		if len(current.Participants) != 1 || current.Participants[0].Name != "Lee" {
+			t.Fatal("late observation changed a subsequent join")
+		}
+	})
+}
+
 func TestRoomIdleSingleFileWatch(t *testing.T) {
 	for _, change := range []string{"replacement", "first init", "missing", "invalid", "invalid baseline", "same review"} {
 		t.Run(change, func(t *testing.T) {
@@ -240,7 +316,7 @@ func TestRoomSingleFileAgent(t *testing.T) {
 }
 
 func TestRoomSingleFileAgentObservation(t *testing.T) {
-	for _, route := range []string{"/api/document", "/api/presence"} {
+	for _, route := range []string{"/api/document", "/api/presence", "/api/threads"} {
 		t.Run(route, func(t *testing.T) {
 			s := newSite(t)
 			init, err := session.LocalApply(s.path, session.Action{Op: "init"})
@@ -248,14 +324,17 @@ func TestRoomSingleFileAgentObservation(t *testing.T) {
 				t.Fatal(err)
 			}
 			human, bot := rand.Text()+rand.Text(), rand.Text()+rand.Text()
-			startProtected(t, s, fmt.Sprintf(`{"users":[{"name":"Jo","token":%q,"role":"reader"}],"agents":[{"name":"bot","token":%q,"grants":[{"document_id":%q,"role":"reader"}]}]}`, human, bot, init.DocumentID))
+			startProtected(t, s, fmt.Sprintf(`{"users":[{"name":"Jo","token":%q,"role":"reader"}],"agents":[{"name":"bot","token":%q,"grants":[{"document_id":%q,"role":"commenter"}]}]}`, human, bot, init.DocumentID))
 			v := snapshot(t, s, human, nil)
 			first := enterRoom(t, s, v, human, "", "", 200)
 			agent := snapshot(t, s, bot, nil)
 			denied := func() {
-				if route == "/api/document" {
+				switch route {
+				case "/api/document":
 					request(t, s, bearer(httptest.NewRequest("GET", s.origin+route, nil), bot), 401)
-				} else {
+				case "/api/threads":
+					applyAs(t, s, bot, agent, session.Action{Op: "comment", Quote: "Plan", Body: "Why?"}, 401)
+				case "/api/presence":
 					enterRoom(t, s, agent, bot, "", "", 401)
 				}
 			}
@@ -316,6 +395,20 @@ func TestRoomWorkspaceScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.call(t, routeA, "", roomBody(t, a, "", first.Lease), 409, nil)
+
+	s.call(t, routeA, "", join, 200, &first)
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	// Seeing B at A's configured location retires A, not B's own room.
+	workspacePrivateFile(t, path, `{"version":1,"document_id":"B","threads":[]}`)
+	reply := fmt.Sprintf(`{"op":"reply","id":%q,"author":"Jo","body":"Why?","document_id":"A","revision":%q,"instance":%q}`, a.Threads[0].ID, a.Revision, a.Instance)
+	s.call(t, "/d/A/api/threads", "", reply, 404, nil)
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	s.call(t, routeA, "", roomBody(t, a, "", first.Lease), 409, nil)
+	s.call(t, routeB, "", roomBody(t, b, "", other.Lease), 200, nil)
 }
 
 func TestRoomWorkspaceCatalogLoss(t *testing.T) {
@@ -367,6 +460,12 @@ func TestRoomWorkspaceBusy(t *testing.T) {
 	b.serve(w, httptest.NewRequest("GET", s.origin+"/d/A/api/document", nil), "/api/document")
 	if w.Code != 503 {
 		t.Fatalf("expected a busy review, got HTTP %d", w.Code)
+	}
+	reply := fmt.Sprintf(`{"op":"reply","id":%q,"body":"Why?","document_id":"A","revision":%q,"instance":%q}`, v.Threads[0].ID, v.Revision, v.Instance)
+	w = httptest.NewRecorder()
+	b.apply(w, browserPost(s.site, "/d/A/api/threads", reply, nil))
+	if w.Code != 503 {
+		t.Fatalf("expected a busy write, got HTTP %d", w.Code)
 	}
 	s.call(t, "/d/A/api/presence", s.human, roomBody(t, v, "", joined.Lease), 200, nil)
 }
@@ -429,6 +528,38 @@ func TestRoomIdleRevocation(t *testing.T) {
 				}
 				s.call(t, path, s.human, roomBody(t, v, "", joined.Lease), status, nil)
 			})
+		})
+	}
+}
+
+func TestRoomPresentationRejectedWrite(t *testing.T) {
+	for _, route := range []string{"/api/threads", "/api/review"} {
+		t.Run(route, func(t *testing.T) {
+			var restore func()
+			s := presentationSite(t, func() error {
+				if restore != nil {
+					restore()
+				}
+				return nil
+			})
+			v := getView(t, s)
+			joined := enterRoom(t, s, v, "", "Jo", "", 200)
+			path, original := s.path+".doct.json", sidecar(t, s)
+			// The locked read sees a replacement. Restore the original before
+			// the handler checks readability to classify the failure.
+			restore = func() {
+				workspacePrivateFile(t, path, strings.Replace(original, v.DocumentID, "Replacement", 1))
+				restore = func() {
+					workspacePrivateFile(t, path, original)
+					restore = nil
+				}
+			}
+			if route == "/api/review" {
+				submitBatch(t, s, batchFor(v), 500)
+			} else {
+				applyAs(t, s, "", v, session.Action{Op: "comment", Author: "Lee", Quote: "Intro", Body: "Why?"}, 500)
+			}
+			enterRoom(t, s, v, "", "", joined.Lease, 409)
 		})
 	}
 }

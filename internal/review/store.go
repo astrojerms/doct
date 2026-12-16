@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
@@ -199,11 +200,42 @@ func Update(doc document.Snapshot, fn func(*File) error) error {
 // under lock, both before fn and at publication. Returning false, nil from
 // fn verifies the same preconditions but skips a redundant publication.
 func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*File) (bool, error)) error {
-	return UpdateWithAssets(doc, check, nil, func(_ *Source, f *File) (bool, error) { return fn(f) })
+	return LocalWriter{Path: doc.Path}.update(doc, check, nil, func(_ *Source, f *File) (bool, error) { return fn(f) })
+}
+
+// LocalWriter targets one adjacent review. Observe is optional and receives
+// only filesystem observations, never a client's expected ID or a candidate
+// that has not yet been published.
+type LocalWriter struct {
+	Path    string
+	Observe func(time.Time, string, error)
+}
+
+// Start after acquiring the lock: a participant may have joined while we
+// waited. Report the loaded ID before checking any grant or write guard.
+func (local LocalWriter) load(managed bool) (File, diskFile, error) {
+	started := time.Now()
+	file, original, err := load(local.Path+sidecarSuffix, managed)
+	if local.Observe != nil {
+		local.Observe(started, file.DocumentID, err)
+	}
+	return file, original, err
 }
 
 // UpdateWithAssets shares the checked source inventory with the update.
-func UpdateWithAssets(doc document.Snapshot, check func(string) error, images asset.Set, fn func(*Source, *File) (bool, error)) error {
+func (local LocalWriter) UpdateWithAssets(check func(string) error, images asset.Set, fn func(*Source, *File) (bool, error)) error {
+	started := time.Now()
+	doc, err := document.Read(local.Path)
+	if err != nil {
+		if local.Observe != nil {
+			local.Observe(started, "", err)
+		}
+		return err
+	}
+	return local.update(doc, check, images, fn)
+}
+
+func (local LocalWriter) update(doc document.Snapshot, check func(string) error, images asset.Set, fn func(*Source, *File) (bool, error)) error {
 	name := doc.Path + sidecarSuffix
 	lock, managed, err := lockReview(name)
 	if err != nil {
@@ -217,7 +249,7 @@ func UpdateWithAssets(doc document.Snapshot, check func(string) error, images as
 	if managed && len(doc.Markdown) > MaxSharedBytes {
 		return fmt.Errorf("presentation source exceeds %d byte limit", MaxSharedBytes)
 	}
-	file, original, err := load(name, managed)
+	file, original, err := local.load(managed)
 	if err != nil {
 		return err
 	}
@@ -226,6 +258,9 @@ func UpdateWithAssets(doc document.Snapshot, check func(string) error, images as
 		managed: managed,
 		source:  diskFile{name: doc.Path, data: doc.Markdown},
 		review:  original,
+	}
+	if local.Observe != nil && original.info == nil {
+		w.initialized = local.Observe
 	}
 	return w.update(file, check, images, fn)
 }
@@ -237,6 +272,7 @@ type writeSet struct {
 	dir            string // single-file staging directory, preserving symlink/..
 	managed        bool   // ordinary path writer in a locked presentation directory
 	source, review diskFile
+	initialized    func(time.Time, string, error)
 }
 
 func (w *writeSet) bounded() bool {
@@ -331,7 +367,15 @@ func (w *writeSet) update(file File, check func(string) error, images asset.Set,
 	if !write {
 		return commit()
 	}
-	return tmp.replace(&w.review, commit)
+	if w.initialized == nil {
+		return tmp.replace(&w.review, commit)
+	}
+	started := time.Now()
+	if err := tmp.replace(&w.review, commit); err != nil {
+		return err
+	}
+	w.initialized(started, file.DocumentID, nil)
+	return nil
 }
 
 func (w *writeSet) checkUpdate(write bool) error {

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/project"
@@ -45,10 +46,11 @@ func (s *site) bindWorkspace(p *principal, id string) (binding, error) {
 	if user == nil {
 		return binding{}, session.ErrAccess
 	}
+	started := time.Now()
 	store, err := s.project.Store(id)
 	if err != nil {
 		if !errors.Is(err, review.ErrBusy) {
-			s.presence.invalidate(id)
+			s.presence.lose(started, id)
 		}
 		return binding{}, err
 	}
@@ -127,8 +129,9 @@ func (s *site) catalog(w http.ResponseWriter, r *http.Request, p *principal) {
 		if err != nil {
 			return session.View{}, err
 		}
+		started := time.Now()
 		v, err := session.BoundCatalogViewAs(b.store, q.Op, b.user.reviewAccess())
-		b.lostBinding(err)
+		b.lostBinding(started, err)
 		return v, err
 	}
 	result, err := catalog.Run(r.Context(), q, docs, actor, read)

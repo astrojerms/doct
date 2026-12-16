@@ -291,8 +291,7 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 			defer cancel()
 			b.store = b.store.WithLockContext(ctx)
 		}
-	} else if s.access != nil && !s.access.document.available() {
-		s.presence.invalidate("")
+	} else if s.access != nil && !s.access.documentAvailable() {
 		if route == "/api/presence" {
 			s.unavailable(w, p, session.ErrAccess)
 			return
@@ -306,6 +305,7 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	switch route {
 	case "/api/document":
+		started := time.Now()
 		var v session.View
 		var err error
 		if b.site.presentation != nil {
@@ -313,15 +313,13 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 		} else if b.store != nil {
 			v, err = session.BoundViewAs(b.store, b.user.reviewAccess())
 		} else {
-			started := time.Now()
-			v, err = session.LocalViewWithAssets(b.site.path, b.user.reviewAccess(), b.site.images)
-			if !errors.Is(err, session.ErrAccess) {
-				b.site.observeReview(started, v.DocumentID, err)
-			}
+			access := b.user.reviewAccess()
+			access.Observe = b.site.observeReview
+			v, err = session.LocalViewWithAssets(b.site.path, access, b.site.images)
 		}
 		if err != nil {
 			if b.store != nil {
-				b.lostBinding(err)
+				b.lostBinding(started, err)
 			}
 			if b.store != nil || errors.Is(err, session.ErrAccess) {
 				b.denyDocument(w, err)
@@ -409,8 +407,9 @@ func articleKey(v *session.View) string {
 func (b binding) check() error {
 	var err error
 	if b.store != nil {
+		started := time.Now()
 		err = b.store.Check(b.user.authorized)
-		b.lostBinding(err)
+		b.lostBinding(started, err)
 	}
 	if !b.user.active() {
 		return session.ErrAccess
@@ -510,11 +509,6 @@ func (b binding) denyDocument(w http.ResponseWriter, err error) {
 	if b.store != nil {
 		b.site.unavailable(w, p, err)
 		return
-	}
-	// An otherwise current single-file agent can lose its pinned review.
-	// A denied read does not identify the replacement, only the lost ID.
-	if p.documentID != "" && errors.Is(err, session.ErrAccess) && p.active() {
-		b.site.presence.invalidate(p.documentID)
 	}
 	if p.actor != nil && !p.actor.Agent && p.authorized() {
 		fail(w, http.StatusInternalServerError, "cannot read document or review")
@@ -664,13 +658,11 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 	var result session.Result
 	var err error
 	if b.store != nil {
-		result, err = session.BoundApplyWithAssets(b.store, a.Action, access, b.site.images)
+		store := b.store.WithBindingLoss(b.site.presence.lose)
+		result, err = session.BoundApplyWithAssets(store, a.Action, access, b.site.images)
 	} else {
-		started := time.Now()
+		access.Observe = b.site.observeReview
 		result, err = session.LocalApplyWithAssets(b.site.path, a.Action, access, b.site.images)
-		if err == nil {
-			b.site.observeReview(started, result.DocumentID, nil)
-		}
 	}
 	if b.store != nil || !a.Target.IsZero() {
 		result.Instance = p.instance
@@ -709,8 +701,9 @@ func (b binding) writeFailed(w http.ResponseWriter, err error) {
 			}
 			return nil
 		}
+		started := time.Now()
 		if _, _, err := b.store.Read(check); err != nil || !b.user.active() {
-			b.lostBinding(err)
+			b.lostBinding(started, err)
 			b.denyDocument(w, err)
 			return
 		}

@@ -83,20 +83,28 @@ def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, hom
         def take_tty():
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-        def see(keys, *markers, split_at=None, check_cooked=False, resize=None):
+        def send_prefix(prefix):
+            os.write(master, prefix)
+            # Linux polls the raw slave's input queue. Wait for doct to
+            # read the prefix, then continue without a redraw or sleep.
+            deadline = time.monotonic() + LIMIT
+            while select.select([slave], [], [], 0)[0]:
+                if time.monotonic() >= deadline:
+                    raise AssertionError("terminal did not read input prefix")
+                os.sched_yield()
+
+        def see(keys, *markers, split_at=None, check_cooked=False, resize=None, barrier=False):
             if resize:
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", *resize, 0, 0))
             if keys:
                 keys = keys if isinstance(keys, bytes) else keys.encode()
+                if barrier:
+                    # As in presentation.py, dispatch two inert events in
+                    # separate reads so the renderer finishes the receipt.
+                    send_prefix(b"\x07")
+                    send_prefix(b"\x07")
                 if split_at:
-                    os.write(master, keys[:split_at])
-                    # Linux polls the raw slave's input queue. Wait for doct to
-                    # read the prefix, then continue without a redraw or sleep.
-                    deadline = time.monotonic() + LIMIT
-                    while select.select([slave], [], [], 0)[0]:
-                        if time.monotonic() >= deadline:
-                            raise AssertionError("terminal did not read input prefix")
-                        os.sched_yield()
+                    send_prefix(keys[:split_at])
                     keys = keys[split_at:]
                 os.write(master, keys)
             _, raw = receive(master, *markers)

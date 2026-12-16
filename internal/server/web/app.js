@@ -740,14 +740,16 @@ function focusThread(destination, suggestion) {
   if (!destination || card.hidden) return;
   const sourceBlock = range && revealSource(range);
   room.reveal(thread.id);
-  if (!compact.matches || destination !== 'passage' || !range) {
-    target.focus({preventScroll: true});
-    target.scrollIntoView({block: target === card ? 'nearest' : 'center'});
-  } else (sourceBlock || article).focus({preventScroll: true});
+  // The rail's card gaps depend on where the passage lands in the viewport.
   if (range && (!compact.matches || destination === 'passage')) {
     passage(range);
-    if (target === card && !compact.matches) room.align(thread.id);
+    if (compact.matches) {
+      (sourceBlock || article).focus({preventScroll: true});
+      return;
+    }
   }
+  target.focus({preventScroll: true});
+  room.align(card, target);
 }
 
 function passage(range) {

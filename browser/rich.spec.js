@@ -5,7 +5,7 @@ const { pathToFileURL } = require('node:url');
 const { test, user, tokenField, signIn, expectSignedOut } = require('./sharing');
 const { test: openTest, gotoReview, openLive } = require('./open');
 const { test: presentTest } = require('./present');
-const { button, card } = require('./discussion');
+const { button, card, message } = require('./discussion');
 
 const assets = ['img/plan.png', 'img/photo.jpg', 'img/wire.svg'];
 const remote = 'https://outside.invalid/probe';
@@ -285,6 +285,36 @@ openTest('show the first mapped word of a discussion spanning a tall illustratio
     expect(Math.round((await first.boundingBox()).y)).toBeGreaterThanOrEqual(bar.y + bar.height);
   }
 });
+
+for (const viewport of [{ width: 1440, height: 1000 }, { width: 360, height: 720 }]) {
+  openTest(`keep the Next unread reply visible when diagram source opens at ${viewport.width}px`,
+    { tag: '@journey' }, async ({ page, session }) => {
+      const { file, cli, start } = session;
+      await page.setViewportSize(viewport);
+      const edge = 'Client --> Server';
+      writeFileSync(file, `${'Earlier notes.\n\n'.repeat(20)}\`\`\`mermaid\nflowchart LR\n${edge}\n\`\`\`\n`);
+      const { thread } = cli('comment', file, '--quote', edge, '--body', 'Check the route');
+      cli('reply', file, thread.id, '--body', 'First hop');
+      const latest = cli('reply', file, thread.id, '--body', 'Second hop').thread.messages.at(-1);
+      await openLive(page, await start());
+      const note = card(page, thread.id);
+      const reply = message(note, latest.id);
+      const code = page.locator('#document details code');
+      await expect(code).toBeHidden();
+
+      await button(page, 'Next unread').press('Enter');
+      await expect(reply).toBeFocused();
+      await expect(reply).toHaveAttribute('aria-current', 'true');
+      await projected(code, edge);
+      await expect(reply).toBeInViewport({ ratio: 1 });
+      const heading = await page.locator('.rail-heading').boundingBox();
+      expect((await reply.boundingBox()).y).toBeGreaterThanOrEqual(heading.y + heading.height);
+
+      // On a phone the passage and reply share one scroll position.
+      if (viewport.width === 360) await note.getByRole('link').press('Enter');
+      await expect(code).toBeInViewport({ ratio: 1 });
+    });
+}
 
 test.describe('diagram discussion navigation', () => {
   test.use({ fileName: 'plan.md' });

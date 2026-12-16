@@ -7,13 +7,13 @@ This guide uses single-document commands. To search several reviews or give an a
 - [Receive a review](#receive-a-review) when the agent's answer is itself a document (v0.10.0 or later).
 - [Ask about one arrow or part of a wireframe](#ask-about-an-artifact) with v0.13.0 or later. No browser or screen coordinates required.
 - [Follow a PR reference locally](#follow-a-pr-reference-locally) and guard a reply against changes to both source and discussion (v0.16.0 or this checkout).
-- [Try both sides locally](#try-a-handoff) without a server or a model provider. Upgrade clients before writing [version 3 reviews](../README.md#storage-and-safety).
+- [Try both sides locally](#try-a-handoff) without a server or a model provider. Upgrade clients before writing [version 3 reviews](storage.md#storage-and-safety).
 - [Invite a remote agent](sharing.md#give-an-agent-access) with a separate credential for an initialized review. It can [connect via CLI or MCP](#connect-a-remote-agent) without receiving an editor token or a repository copy.
-- [Review the proposal in the browser](../README.md#live-browser-review) or [terminal](../README.md#terminal-review). Open HTTP can't accept edits. A human HTTPS editor needs separate, explicit [source-write permission](sharing.md#set-up-access).
+- [Review the proposal in the browser](browser.md#live-browser-review) or [terminal](terminal.md#terminal-review). Open HTTP can't accept edits. A human HTTPS editor needs separate, explicit [source-write permission](sharing.md#set-up-access).
 
 ## Receive a review
 
-For a design, report or plan, [present the Markdown](../README.md#present-a-markdown-answer) and give the reviewer the printed browser URL and terminal command. For short answers stay in chat. The [optional skill](../skills/doct/SKILL.md) and [runnable host examples](conversational-reviews.md#try-two-rounds) don't require a specific provider. Upgrade clients before the first send or finish: either requires at least [version 4](../README.md#storage-and-safety), or version 5 for artifact discussions.
+For a design, report or plan, [present the Markdown](present.md#present-a-markdown-answer) and give the reviewer the printed browser URL and terminal command. For short answers stay in chat. The [optional skill](../skills/doct/SKILL.md) and [runnable host examples](conversational-reviews.md#try-two-rounds) don't require a specific provider. Upgrade clients before the first send or finish: either requires at least [version 4](storage.md#storage-and-safety), or version 5 for artifact discussions.
 
 **The host keeps the foreground server alive and decides when to resume the task.** Read `review.ready` immediately from `doct present --json` and save the task with its `review_id`, `document_id`, local `path` and processed cursor (initially 0). Use the **presentation** `review_id` for delivery, not the sidecar's `document_id`. Presenting the same file again starts a different conversation.
 
@@ -23,7 +23,7 @@ For a design, report or plan, [present the Markdown](../README.md#present-a-mark
 
 Check both IDs and process every `review.submitted` in cursor order, even if `review.finished` follows in the same result. Inspect the current thread by ID before replying or suggesting. A stale target, hidden discussion or lost access isn't permission to act on a similar quote. A corrected opener returns its current body; a withdrawn opener or hidden thread disappears from feedback. The submission and permanent cover note remain. An empty comments array alone doesn't mean finish.
 
-Use the exact `section_id` and `section_start` to distinguish headings. When available, `heading` is a preview of at most 512 UTF-8 bytes, including an ellipsis if shortened. The comment body and original quote aren't truncated. The [presentation limits](../README.md#storage-and-safety) also cap `document_id` at 256 bytes.
+Use the exact `section_id` and `section_start` to distinguish headings. When available, `heading` is a preview of at most 512 UTF-8 bytes, including an ellipsis if shortened. The comment body and original quote aren't truncated. The [presentation limits](storage.md#storage-and-safety) also cap `document_id` at 256 bytes.
 
 For a submitted artifact, [compare its identity and current placement](conversational-reviews.md#answer-a-question-about-a-drawing) separately. Don't treat two selections on the same statement as interchangeable. Use a separately approved `--asset` on each in-place poll or MCP launch to verify a region.
 
@@ -207,7 +207,7 @@ doct read plan.md
 doct thread plan.md "$id"
 ```
 
-The sentence now reads “Use a separate database owned by each worker.” The original quote, message and accepted suggestion remain on the thread even though the old passage is gone. Use `doct resolve plan.md "$id"` to close the discussion or [reattach it](../README.md#selecting-and-finding-a-passage) to continue. To decline an edit **instead** of accepting, run `doct reject plan.md "$proposal"` while it is pending.
+The sentence now reads “Use a separate database owned by each worker.” The original quote, message and accepted suggestion remain on the thread even though the old passage is gone. Use `doct resolve plan.md "$id"` to close the discussion or [reattach it](cli.md#selecting-and-finding-a-passage) to continue. To decline an edit **instead** of accepting, run `doct reject plan.md "$proposal"` while it is pending.
 
 ## Commands and JSON
 
@@ -240,7 +240,7 @@ Punctuation between handles separates them: `@alice/@bob` mentions both. For amb
 - Addresses such as `+@sam.dev`, `sales€@sam.dev` and `<*@sam.dev>` do not count. Outside angle brackets, non-ASCII spaces and punctuation separate prose from a handle (`Ask—@sam`), but symbols such as `€` can end an address’s local part. Use a space before the `@` to make a mention clear.
 - Outside an address in angle brackets, matching runs of asterisks, tildes, backticks or single quotes can mark a phrase on one line. `**@sam:**` and `**@alice, @bob**` count as mentions, but an unpaired `*@sam` reads as an address.
 
-`assign` and `unassign` return `path`, `revision`, `document_id` and `thread` in JSON, plus `diffs` if there are suggestions. `inbox` returns `path`, `revision`, `document_id` and a `threads` array. See [thread fields](../README.md#json-for-scripts).
+`assign` and `unassign` return `path`, `revision`, `document_id` and `thread` in JSON, plus `diffs` if there are suggestions. `inbox` returns `path`, `revision`, `document_id` and a `threads` array. See [thread fields](cli.md#json-for-scripts).
 
 ### Requests and responses
 
@@ -284,7 +284,7 @@ Both JSON results include `path`, `revision` and `document_id`. The remaining ar
 
 For project storage use the [workspace recovery procedure](workspaces.md#recover-a-review) instead of these single-file commands.
 
-Use a trusted local directory on a [supported filesystem](../README.md#storage-and-safety). The Markdown must be a regular file, not a symlink. Acceptance replaces the file by rename, preserving ordinary read/write/execute permissions, not necessarily ownership, ACLs or hard links. Avoid simultaneous saves by editors: the final check cannot stop a write after it.
+Use a trusted local directory on a [supported filesystem](storage.md#storage-and-safety). The Markdown must be a regular file, not a symlink. Acceptance replaces the file by rename, preserving ordinary read/write/execute permissions, not necessarily ownership, ACLs or hard links. Avoid simultaneous saves by editors: the final check cannot stop a write after it.
 
 The Markdown and sidecar are **not one atomic transaction**. Readers may briefly see the new text and a still-pending proposal. `PATH.doct.txn` is reserved for recovery. If doct reports **pending sync**, stop here and use [sync recovery](offline-sync.md#recover-after-interruption), not `accept`. The following steps are only for interrupted acceptance:
 
@@ -304,7 +304,7 @@ doct changes TARGET [--since CURSOR] [--json]
 doct watch TARGET [--since CURSOR] --json
 ```
 
-All five commands take a local path or session URL. For the handoff above, try `doct search plan.md --query ownership --author Jo --assignee sam --status open --json`. Unlike `inbox`, [search](../README.md#find-a-discussion) doesn't assume the caller's handle and can find resolved discussions. Neither tool reads or updates a person's unread list. Source hits use non-overlapping ranges in the original UTF-8 bytes, not screen columns or offsets into lowercased text.
+All five commands take a local path or session URL. For the handoff above, try `doct search plan.md --query ownership --author Jo --assignee sam --status open --json`. Unlike `inbox`, [search](discussions.md#find-a-discussion) doesn't assume the caller's handle and can find resolved discussions. Neither tool reads or updates a person's unread list. Source hits use non-overlapping ranges in the original UTF-8 bytes, not screen columns or offsets into lowercased text.
 
 `search --json` and the MCP `search` tool return `path`, `revision`, `document_id` and two arrays. No matches means empty arrays, not an error.
 

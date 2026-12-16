@@ -12,7 +12,7 @@ you can inspect and answer those threads but can't select new regions.
 - [Choose the documents](#choose-the-documents) and [limit access](#choose-who-can-read-and-write) before inviting a person or [connecting an agent](#connect-an-agent).
 - Keep reviews beside their sources by default or [move review storage](#move-review-storage). No new review format is required.
 
-For just one file, keep using the [ordinary commands](../README.md#try-a-review). They **never** read project settings, even when run inside the project.
+For just one file, keep using the [ordinary commands](cli.md#try-a-review). They **never** read project settings, even when run inside the project.
 
 [Conversational reviews](conversational-reviews.md) require v0.10.0 or later. They cover one local Markdown file, not a workspace. `doct present FILE` uses adjacent storage and can initialize a competing review if the real one is in project storage. [Move it back first](#move-review-storage), or use `--temporary` to review an independent copy of the source without its discussion. Workspace comments still post immediately. Workspace MCP doesn't offer `feedback`, and the presentation's `review_id` isn't a workspace `document_id`.
 
@@ -69,14 +69,14 @@ On a live URL, open one document and [join presence](offline-sync.md#see-whos-he
 | --- | --- |
 | Navigator | Up/Down or `j`/`k` to move, `g`/`G` for first/last, Enter to open. `l` or Right shows details including revision and snippet; `j`/`k` scroll, Esc returns. `i` inbox, `b` bookmarks (`d` removes), `R` recent, Esc or `W` tree. |
 | Workspace search | `/` then text and Enter. `f` author, `a` assignee, `s` status, Ctrl-U clears the field. `C` clears filters to list all discussions. `[` and `]` change pages. |
-| Reading a document | `W` returns to the tree. Ctrl-W also works during a draft or save. Ctrl-L cycles [reading views](../README.md#choose-a-reading-view), Tab switches panes, `r` replies, Ctrl-J inserts a newline, `t` switches raw/rendered views. `?` help, `q` quit. |
+| Reading a document | `W` returns to the tree. Ctrl-W also works during a draft or save. Ctrl-L cycles [reading views](terminal.md#choose-a-reading-view), Tab switches panes, `r` replies, Ctrl-J inserts a newline, `t` switches raw/rendered views. `?` help, `q` quit. |
 | Sharing | `L` shows the link; Esc closes it. `b` bookmarks the target. Use `v` to select a passage, focus the discussion for a thread or use `m` to pick a message. `F` opens **Follow link**; paste a fragment and press Enter. From a message it can pick up a fragment on its own line. |
 
-Check the path and ID before posting. A switch doesn't cancel a change already sent or move a draft to the next document. In a local or open terminal review, return to the original document and use `B` to find [saved drafts](../README.md#resume-a-draft). **Ctrl-W abandons an unfinished protected terminal draft.** If a save lost its response, inspect the original review before trying again. No external editor, terminal author switch or irreversible purge from a workspace.
+Check the path and ID before posting. A switch doesn't cancel a change already sent or move a draft to the next document. In a local or open terminal review, return to the original document and use `B` to find [saved drafts](preferences.md#resume-a-draft). **Ctrl-W abandons an unfinished protected terminal draft.** If a save lost its response, inspect the original review before trying again. No external editor, terminal author switch or irreversible purge from a workspace.
 
 Bookmarks and recent documents are personal, not shared review data. Keep up to 32 bookmarks and 16 recent documents per workspace and reviewer. These lists store references, not source or snippets. Local terminal lists are private to the project and author on your device. Open browser and terminal lists are specific to the origin, server instance and author. Protected lists and drafts stay in memory. Reloading, losing access, signing out or quitting can lose unsent work. Access is checked again before showing or following a saved reference. Don't treat browser history or a copied fragment as private storage.
 
-For local and open workspace sessions, the terminal keeps references, visits and [plaintext drafts](../README.md#resume-a-draft) under `doct/workspaces/<scope-hash>/` in your [user configuration directory](../README.md#reading-preferences), not under the project root. Keep that directory private. Close the terminal review before removing a profile to clear its saved state.
+For local and open workspace sessions, the terminal keeps references, visits and [plaintext drafts](preferences.md#resume-a-draft) under `doct/workspaces/<scope-hash>/` in your [user configuration directory](preferences.md#reading-preferences), not under the project root. Keep that directory private. Close the terminal review before removing a profile to clear its saved state.
 
 ## Find open work
 
@@ -102,7 +102,7 @@ Results are in relative path order; source hits precede discussions within a doc
 
 ### Work on one document
 
-`doct workspace ROOT|ORIGIN doc ID COMMAND` takes the usual [review](../README.md#review-commands) or [agent](agent-review.md#commands-and-json) command **without its path or URL argument**. For example:
+`doct workspace ROOT|ORIGIN doc ID COMMAND` takes the usual [review](cli.md#review-commands) or [agent](agent-review.md#commands-and-json) command **without its path or URL argument**. For example:
 
 ```sh
 rev=$(doct workspace . doc "$design" read --json | jq -er .revision)
@@ -123,7 +123,7 @@ and pass that `document_id` instead of `expected_document_id` to typed
 `comment`. Never carry the selection across documents, even when the
 drawings match. Use **Artifacts** in the browser or `Y` in the terminal.
 
-You can also highlight, comment, reply, reattach, resolve, reopen, [manage a discussion](../README.md#manage-a-discussion), assign work, request evidence and [decide a proposal](agent-review.md#proposals-and-decisions) within your role. Keep the inspected source revision and required target guards. Over HTTPS, accepting requires both `--revision` and `--guard` and an opted-in human editor. A document ID doesn't replace a revision, guard or permission. If the target changes, inspect it again. No automatic write retry.
+You can also highlight, comment, reply, reattach, resolve, reopen, [manage a discussion](discussions.md#manage-a-discussion), assign work, request evidence and [decide a proposal](agent-review.md#proposals-and-decisions) within your role. Keep the inspected source revision and required target guards. Over HTTPS, accepting requires both `--revision` and `--guard` and an opted-in human editor. A document ID doesn't replace a revision, guard or permission. If the target changes, inspect it again. No automatic write retry.
 
 ### Link to a passage or discussion
 
@@ -245,7 +245,7 @@ Keep `adjacent` for compatibility unless you want reviews together under `.doct/
 
 3. Check each expected ID and discussion before resuming. To reverse, change `storage` to `adjacent` first and run both commands with `--to adjacent`. Move back before using single-file tools such as `pack`, `export`, `purge`, `present` or a single-file server. Don't serve a partly moved project.
 
-Migration preserves [version 4 and 5](../README.md#storage-and-safety) submissions, cover notes, finish records and artifact selections. It doesn't redirect a presentation's local registration. Resume and feedback require the original binding, including the adjacent sidecar. Upgrade every workspace client and merge driver before publishing an artifact discussion; v0.12.0 can't open v5.
+Migration preserves [version 4 and 5](storage.md#storage-and-safety) submissions, cover notes, finish records and artifact selections. It doesn't redirect a presentation's local registration. Resume and feedback require the original binding, including the adjacent sidecar. Upgrade every workspace client and merge driver before publishing an artifact discussion; v0.12.0 can't open v5.
 
 Each move preserves the review bytes, IDs and history. The project name is `.doct/reviews/KEY.doct.json`, where `KEY` is lowercase hexadecimal SHA-256 of the exact document ID bytes, without an added newline. It's not a hash of the source or path. For example, inspect the design's file name with:
 

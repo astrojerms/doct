@@ -19,7 +19,7 @@ A reviewer can also [ask about one arrow or part of a wireframe](rich-documents.
 
 The initial goal is asynchronous review with live discussion updates, not simultaneous keystroke editing, a hosted workspace, or a new Markdown dialect.
 
-**Released in v0.9.0 or earlier:** [review from the keyboard](../README.md#terminal-review) or [use the CLI](../README.md#try-a-review) offline. Both can also join a [live browser review](../README.md#live-browser-review). [Correct or withdraw a message](../README.md#manage-a-discussion) without losing replies, or remove a highlight and keep discussing the passage. Use the browser or CLI to reattach a thread after edits. Use the [local CLI or MCP tools](agent-review.md) to assign work, read a section, propose changes and decide on exact edits.
+**Released in v0.9.0 or earlier:** [review from the keyboard](terminal.md#terminal-review) or [use the CLI](cli.md#try-a-review) offline. Both can also join a [live browser review](browser.md#live-browser-review). [Correct or withdraw a message](discussions.md#manage-a-discussion) without losing replies, or remove a highlight and keep discussing the passage. Use the browser or CLI to reattach a thread after edits. Use the [local CLI or MCP tools](agent-review.md) to assign work, read a section, propose changes and decide on exact edits.
 
 [Request evidence](agent-review.md#try-a-handoff) from a person or an agent on the exact passage you reviewed. A reply, an approval and a decision to change the source are separate actions. Review the proposed edit in the browser or terminal. A [remote agent](sharing.md#give-an-agent-access) can suggest wording without receiving permission to apply it.
 

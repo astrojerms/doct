@@ -130,7 +130,7 @@ grants before running it.
   stays in memory, not saved discussion drafts. `e` in local `doct tui`
   still opens your external editor. The [Vim plugin](editor.md) works on
   discussions, not checkpoints. `doct edit PATH MESSAGE_ID --body TEXT
-  --guard TOKEN` [corrects a message](../README.md#correct-a-reply-and-undo-a-withdrawal).
+  --guard TOKEN` [corrects a message](discussions.md#correct-a-reply-and-undo-a-withdrawal).
 - **Choose a version:** use a whole listed entry ID or `current` for the
   file on disk, never an ID prefix or the Markdown SHA-256 `revision`.
   `FROM` is before, `TO` after. Restore requires an entry ID. Use `show`

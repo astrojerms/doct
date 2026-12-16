@@ -6,23 +6,23 @@ Open a file directly or [choose Markdown and HTML documents for a workspace](wor
 
 [Limit reviewers and agents](workspaces.md#choose-who-can-read-and-write) to specific documents. CLI and MCP clients target workspace documents by stable ID. Keep adjacent sidecars or [move reviews into a project directory](workspaces.md#move-review-storage). Single-file commands don't open a workspace automatically.
 
-Use the [terminal](../README.md#terminal-review) or CLI offline, or join a [live browser review](../README.md#live-browser-review). [Correct or withdraw a message](../README.md#manage-a-discussion) without losing replies. Remove a mark, resolve a thread or delete the discussion separately. Upgrade clients before writing [version 2 reviews](../README.md#storage-and-safety).
+Use the [terminal](terminal.md#terminal-review) or CLI offline, or join a [live browser review](browser.md#live-browser-review). [Correct or withdraw a message](discussions.md#manage-a-discussion) without losing replies. Remove a mark, resolve a thread or delete the discussion separately. Upgrade clients before writing [version 2 reviews](storage.md#storage-and-safety).
 
 [Agent review](agent-review.md) keeps assignments, inbox queries, suggestions, decisions, section reads, change streams and role-limited MCP tools local. Only explicit acceptance of an exact suggestion changes the source. Remote editor permission covers the discussion, not the source.
 
 [Share](sharing.md) a document with selected assets or export a standalone HTML reading copy. Include discussions explicitly. Review existing HTML in a passive browser preview, merge sidecars with Git or invite reviewers over protected HTTPS.
 
-Follow a link to a comment, delete it and still see the replies. Undo while the text is retained. A separate [local purge](../README.md#purge-retained-content) removes retained text from the current sidecar, not Git history, exports or other copies.
+Follow a link to a comment, delete it and still see the replies. Undo while the text is retained. A separate [local purge](discussions.md#purge-retained-content) removes retained text from the current sidecar, not Git history, exports or other copies.
 
-[Search one review](../README.md#find-a-discussion) by text, author, assignment and status. Use the browser or terminal to jump to the next unread discussion, navigate headings, adjust reading preferences and resume an unfinished local or open-session reply. Protected drafts stay in memory. Agents can search and read the outline without accessing personal state.
+[Search one review](discussions.md#find-a-discussion) by text, author, assignment and status. Use the browser or terminal to jump to the next unread discussion, navigate headings, adjust reading preferences and resume an unfinished local or open-session reply. Protected drafts stay in memory. Agents can search and read the outline without accessing personal state.
 
 [Ask for evidence](agent-review.md#try-a-handoff) on a particular passage and revision. See requests, responses, mentions, assignments and pending proposals in the browser and terminal. Inspect the diff and decide whether to apply it. Approval alone never changes the source. Acceptance requires separate write permission and an exact match to the reviewed revision and current passage.
 
-[Give a remote agent access](sharing.md#give-an-agent-access) to selected reviews over HTTPS, without sharing a person's account or giving it source-write permission. Use the CLI or MCP without a particular model provider. Upgrade review clients before writing [version 3 reviews](../README.md#storage-and-safety).
+[Give a remote agent access](sharing.md#give-an-agent-access) to selected reviews over HTTPS, without sharing a person's account or giving it source-write permission. Use the CLI or MCP without a particular model provider. Upgrade review clients before writing [version 3 reviews](storage.md#storage-and-safety).
 
 ## Released in [v0.10.0 — Conversational reviews](https://github.com/astrojerms/doct/releases/tag/v0.10.0)
 
-[Review an agent's answer in place](../README.md#present-a-markdown-answer) on Linux or macOS. The first send or finish writes a [version 4 review](../README.md#storage-and-safety); upgrade everyone sharing that sidecar first.
+[Review an agent's answer in place](present.md#present-a-markdown-answer) on Linux or macOS. The first send or finish writes a [version 4 review](storage.md#storage-and-safety); upgrade everyone sharing that sidecar first.
 
 ### Example: review a storage design
 
@@ -33,14 +33,14 @@ doct present design.md --title "Worker storage" --author Ada --wait --json
 ```
 
 1. **Open the answer.** The host gives you the browser URL and terminal command from the first line of output while keeping the process alive. It can also pipe Markdown straight into `doct present` for a temporary review.
-2. **[Send feedback together](../README.md#send-a-review).** Privately draft “Who coordinates writes?” on one passage and “What happens after a crash?” on another. Add a shared cover note comparing alternatives and choose **Send review**.
+2. **[Send feedback together](present.md#send-a-review).** Privately draft “Who coordinates writes?” on one passage and “What happens after a crash?” on another. Add a shared cover note comparing alternatives and choose **Send review**.
 3. **[Continue the task](agent-review.md#receive-a-review).** The host, not doct, resumes the task using the submission stream or a later CLI or local MCP poll. The agent answers both threads and suggests a recovery paragraph. Read it at the same URL, send another round or choose **Finish review**. With `--wait`, the server exits after reporting finish. Neither sending nor finishing grants source-write permission.
 4. **[Keep the design](conversational-reviews.md#retention-and-compatibility).** List, resume or archive local presentations. Promote a temporary answer with its discussion to a new directory, or deliberately clean up archived temporary work.
 5. **[Enable the optional skill](conversational-reviews.md#install-the-skill)** for long designs, research and plans. Keep short answers in chat. [Resume manually](conversational-reviews.md#continue-the-task) if the host can't wait or schedule another turn. No need to transcribe comments.
 
 ## Released in [v0.11.0 — Terminal reading and review](https://github.com/astrojerms/doct/releases/tag/v0.11.0)
 
-[Open a long design in the terminal](../README.md#terminal-review). Read at a comfortable width, scan heading levels, compare table values and follow indented code. Choose automatic, comfortable or compact spacing and system, light or dark appearance. A selected passage still points to the same Markdown bytes after wrapping or resizing.
+[Open a long design in the terminal](terminal.md#terminal-review). Read at a comfortable width, scan heading levels, compare table values and follow indented code. Choose automatic, comfortable or compact spacing and system, light or dark appearance. A selected passage still points to the same Markdown bytes after wrapping or resizing.
 
 Follow margin marks to quotes, read replies by author and time and inspect IDs with `m`. Switch between Review, Focus and Reader with Ctrl-L. Even when only one pane fits, Tab brings back the other without losing your draft. Ctrl-J starts another line without sending.
 
@@ -54,11 +54,11 @@ Pack selected PNG, JPEG and passive SVG files with the Markdown. After unpacking
 
 [Point to one step or arrow](rich-documents.md#choose-a-target), a sequence participant or a region of a wireframe. Discuss a whole drawing, code block, table or image separately from its source. [Name targets](rich-documents.md#keep-selections-distinct) so discussions can follow a rearranged diagram. A missing or ambiguous selection stays readable without a guessed mark.
 
-[Inspect and reply by ID](agent-review.md#ask-about-an-artifact) in the browser, terminal, CLI or MCP. [Send a mixed review](conversational-reviews.md#answer-a-question-about-a-drawing) with passage and artifact questions. Verify image regions with separate explicit grants. Upgrade all clients before saving [version 5 reviews](../README.md#storage-and-safety).
+[Inspect and reply by ID](agent-review.md#ask-about-an-artifact) in the browser, terminal, CLI or MCP. [Send a mixed review](conversational-reviews.md#answer-a-question-about-a-drawing) with passage and artifact questions. Verify image regions with separate explicit grants. Upgrade all clients before saving [version 5 reviews](storage.md#storage-and-safety).
 
 ## Released in [v0.14.0 — Editing and revision history](https://github.com/astrojerms/doct/releases/tag/v0.14.0)
 
-[Correct Markdown from the keyboard](../README.md#edit-markdown-and-compare-designs) or keep using an external editor. [Compare two designs](revision-history.md) with their diagram source, drawings, granted images and today's discussion targets. Keep checkpoints privately, [inspect competing changes](revision-history.md#if-someone-else-saves) and [restore earlier Markdown](revision-history.md#restore-only-the-markdown) without rolling back the review.
+[Correct Markdown from the keyboard](workflows.md#edit-markdown-and-compare-designs) or keep using an external editor. [Compare two designs](revision-history.md) with their diagram source, drawings, granted images and today's discussion targets. Keep checkpoints privately, [inspect competing changes](revision-history.md#if-someone-else-saves) and [restore earlier Markdown](revision-history.md#restore-only-the-markdown) without rolling back the review.
 
 ## Released in [v0.15.0 — Offline synchronization and presence](https://github.com/astrojerms/doct/releases/tag/v0.15.0)
 
@@ -72,9 +72,9 @@ On Apple silicon or Intel, [install or upgrade a macOS release](installation.md)
 
 ## In this checkout: [v0.17.0 — Terminal visual redesign](https://github.com/astrojerms/doct/milestone/17)
 
-[Trace a stalled job in the terminal](rich-documents.md#try-the-terminal). Follow four kinds of Mermaid drawing, compare the table with the highlighted Go guard and press `t` for source. [Preview a local image](rich-documents.md#terminal-image-previews) with an explicit grant or keep reading the description. Start in dark or [choose light, system or monochrome](../README.md#reading-preferences).
+[Trace a stalled job in the terminal](rich-documents.md#try-the-terminal). Follow four kinds of Mermaid drawing, compare the table with the highlighted Go guard and press `t` for source. [Preview a local image](rich-documents.md#terminal-image-previews) with an explicit grant or keep reading the description. Start in dark or [choose light, system or monochrome](preferences.md#reading-preferences).
 
-[Follow a margin mark](../README.md#choose-a-reading-view) to the discussion card. Switch panes or resize while drafting without losing the passage, arrow or reply. See [#81](https://github.com/astrojerms/doct/issues/81) for the 80×24 and 128×44 visual review and release status.
+[Follow a margin mark](terminal.md#choose-a-reading-view) to the discussion card. Switch panes or resize while drafting without losing the passage, arrow or reply. See [#81](https://github.com/astrojerms/doct/issues/81) for the 80×24 and 128×44 visual review and release status.
 
 ## Future work
 

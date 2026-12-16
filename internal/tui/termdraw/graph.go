@@ -39,12 +39,20 @@ func (e *link) local() bool { return e.to.rank == e.from.rank+1 }
 func graph(d *diagram.Diagram, width int) ([]string, bool) {
 	g := chart{horizontal: d.Direction == diagram.LR || d.Direction == diagram.RL,
 		reverse: d.Direction == diagram.RL || d.Direction == diagram.BT}
-	if !g.layers(d) || !g.arrange(width) {
+	g.layers(d)
+	if !g.arrange(width) {
 		return nil, false
 	}
 	c := newCanvas(width)
+	displayed := make(map[string]bool, len(d.Nodes))
 	for _, rank := range g.ranks {
 		for _, b := range rank {
+			// Both synthesized IDs and wrapping can collapse distinct labels.
+			key := b.displayKey()
+			if displayed[key] {
+				return nil, false
+			}
+			displayed[key] = true
 			g.drawBox(c, b)
 		}
 	}
@@ -54,14 +62,27 @@ func graph(d *diagram.Diagram, width int) ([]string, bool) {
 	return c.lines()
 }
 
-func (g *chart) layers(d *diagram.Diagram) bool {
+func (b *box) displayKey() string {
+	if len(b.lines) <= 1 { // Includes entry and exit symbols.
+		return strings.TrimSpace(b.label)
+	}
+	// Spaces at a line's edges are indistinguishable from box padding.
+	var key strings.Builder
+	key.Grow(len(b.label) + len(b.lines))
+	for _, line := range b.lines {
+		key.WriteString(strings.TrimSpace(line))
+		key.WriteByte('\n')
+	}
+	return strings.TrimSpace(key.String())
+}
+
+func (g *chart) layers(d *diagram.Diagram) {
 	boxes := make([]box, len(d.Nodes))
 	byID := make(map[string]*box, len(boxes))
 	counts := make(map[string]int, len(boxes))
 	for _, node := range d.Nodes {
 		counts[strings.TrimSpace(node.Label)]++
 	}
-	displayed := make(map[string]bool, len(boxes))
 	for i, node := range d.Nodes {
 		b := &boxes[i]
 		b.shape, b.label = node.Shape, node.Label
@@ -75,12 +96,6 @@ func (g *chart) layers(d *diagram.Diagram) bool {
 				b.label += " " + node.ID
 			}
 		}
-		// A synthesized name could coincide with another authored label.
-		key := strings.TrimSpace(b.label)
-		if displayed[key] {
-			return false
-		}
-		displayed[key] = true
 		byID[node.ID] = b
 	}
 	g.edges = make([]link, len(d.Edges))
@@ -130,7 +145,6 @@ func (g *chart) layers(d *diagram.Diagram) bool {
 		b := &boxes[i]
 		g.ranks[b.rank] = append(g.ranks[b.rank], b)
 	}
-	return true
 }
 
 // Separate ports keep parallel edges and labeled branches independent. Use

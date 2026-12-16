@@ -133,6 +133,34 @@ func TestGraphConnections(t *testing.T) {
 	}
 }
 
+func TestGraphWrappedLabelIdentity(t *testing.T) {
+	const flow = "graph LR\nA[NotificationService] --> B[Notification Service]"
+	for _, tc := range []struct {
+		source string
+		width  int
+	}{
+		{flow, 40},
+		{"graph TB\nA[Notification] --> B[Notification] --> C[NotificationA]", 16},
+		{`stateDiagram-v2
+state "Notification Server" as A
+state "Notification  Server" as B
+A --> B`, 16},
+	} {
+		d, err := diagram.Parse(tc.source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lines, ok := Draw(d, tc.width); ok || lines != nil {
+			t.Errorf("expected complete source fallback for %q, got:\n%s", tc.source, strings.Join(lines, "\n"))
+		}
+	}
+
+	wide := strings.Join(drawGraph(t, flow, 60), "\n")
+	if !strings.Contains(wide, "NotificationService") || !strings.Contains(wide, "Notification Service") {
+		t.Fatalf("lost distinct labels at full width:\n%s", wide)
+	}
+}
+
 func TestGraphWrapAndBounds(t *testing.T) {
 	lines := drawGraph(t, "flowchart LR\nA[東京東京東京] --> B[Café Café]", 26)
 	picture := strings.Join(lines, "\n")

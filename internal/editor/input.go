@@ -24,11 +24,14 @@ type decoder struct {
 }
 
 func (d *decoder) loneEsc() bool {
-	return !d.pasting && !d.escaped && len(d.pending) == 1 && d.pending[0] == '\x1b'
+	return !d.pasting && !d.escaped && (string(d.pending) == "\x1b" || string(d.pending) == "\x1b\x1b")
 }
 
 // Honor a standalone Escape without losing the start of a delayed paste.
 func (d *decoder) escape(m *model) {
+	// Two Escapes may have been waiting for an Alt-prefixed ANSI key.
+	// Only the last can still begin a delayed paste.
+	d.pending = d.pending[len(d.pending)-1:]
 	d.escaped = true
 	m.handle(key{kind: tea.KeyEsc})
 }
@@ -86,7 +89,11 @@ func (d *decoder) feed(m *model, data []byte) bool {
 				d.pending = bytes.Clone(src)
 				return false
 			}
-			k.kind, src = kind, src[n:]
+			src = src[n:]
+			if kind == tea.KeyNull {
+				continue
+			}
+			k.kind = kind
 		case src[0] < ' ' || src[0] == 127:
 			k.kind, src = tea.KeyType(src[0]), src[1:]
 		default:
@@ -121,14 +128,44 @@ func escapeSequence(b []byte) (tea.KeyType, int) {
 	if len(b) == 1 {
 		return tea.KeyNull, 0
 	}
-	if b[1] != '[' && b[1] != 'O' {
-		return tea.KeyEsc, 1
+	switch b[1] {
+	case '\x1b':
+		if len(b) == 2 {
+			return tea.KeyNull, 0
+		}
+		// An Alt prefix can modify a CSI or SS3 key, but never a paste.
+		if (b[2] != '[' && b[2] != 'O') || bytes.HasPrefix(b[1:], []byte(pasteStart)) {
+			return tea.KeyEsc, 1
+		}
+		_, n := escapeSequence(b[1:])
+		if n == 0 {
+			return tea.KeyNull, 0
+		}
+		return tea.KeyNull, n + 1
+	case '[', 'O':
+		// CSI or SS3 below.
+	default:
+		// Alt plus one character, including a control byte or DEL.
+		if !utf8.FullRune(b[1:]) {
+			return tea.KeyNull, 0
+		}
+		_, size := utf8.DecodeRune(b[1:])
+		return tea.KeyNull, 1 + size
 	}
 	for i := 2; i < len(b); i++ {
 		if b[i] < ' ' || b[i] > '~' {
 			return tea.KeyNull, i // interrupted; leave a new Escape for framing
 		}
 		if b[i] >= '@' {
+			// Linux function keys and modified arrows have an extra byte.
+			if i == 2 && b[1] == '[' && (b[i] == '[' || b[i] == 'O') {
+				if len(b) == 3 {
+					return tea.KeyNull, 0
+				}
+				if bytes.IndexByte([]byte("ABCDEabcd"), b[3]) >= 0 {
+					return tea.KeyNull, 4
+				}
+			}
 			return navigation[string(b[1:i+1])], i + 1
 		}
 	}

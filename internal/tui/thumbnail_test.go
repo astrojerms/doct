@@ -89,6 +89,50 @@ func TestThumbnailToggleKeepsSourceAndSelection(t *testing.T) {
 	}
 }
 
+func TestThumbnailMultilineDescription(t *testing.T) {
+	const source = "![Job 42\nis running](panel.svg)\n\nAfter"
+	m := panelModel(t, source)
+	for _, hidden := range []bool{false, true} {
+		m.hidePreviews = hidden
+		rows := layoutPage(source, 70, false, true, m.previews())
+		got := previewText(rows)
+		if !strings.HasPrefix(got, "[Image] Job 42\nis running\nPreview: ") || strings.Contains(got, "Running") == hidden || !strings.HasSuffix(got, "After\n") {
+			t.Errorf("hidden=%t: interrupted description or misplaced preview:\n%s", hidden, got)
+			continue
+		}
+		start, end, err := rows.Range(0, 8, 1, len(rows[1].Cells)-1)
+		if err != nil || source[start:end] != "Job 42\nis running" {
+			t.Errorf("description range [%d,%d): %v", start, end, err)
+		}
+	}
+}
+
+func TestThumbnailDescriptionEndsOnBreak(t *testing.T) {
+	const source = "![First](other.svg) ![**Job** 42  \nis running\n](https://example.org)\n\nAfter"
+	got := previewText(Layout(source, 70, false))
+	if got != "[Image] First [Image] Job 42\nis running\nImage 1 · Preview: needs --asset\nImage 2 · Preview: not a local image\nAfter\n" {
+		t.Fatalf("expected both statuses after the complete description and before the next paragraph:\n%s", got)
+	}
+}
+
+func TestThumbnailCaptionBudget(t *testing.T) {
+	const limit = 4096
+	source := strings.Repeat("![](a)\n\n", limit+3) + "![Still **visible**](a)\n\nAfter"
+	rows := Layout(source, 70, false)
+	got := previewText(rows)
+	if n := strings.Count(got, "Preview limit"); n != 1 {
+		t.Errorf("got %d limit explanations, want one for all remaining images", n)
+	}
+	if !strings.HasSuffix(got, "[Image] Still visible\nAfter\n") {
+		t.Fatal("expected the remaining description and following prose without another explanation")
+	}
+	r := len(rows) - 2
+	start, end, err := rows.Range(r, 8, r, len(rows[r].Cells)-1)
+	if err != nil || source[start:end] != "Still **visible" {
+		t.Fatalf("over-budget description range [%d,%d): %v", start, end, err)
+	}
+}
+
 func TestThumbnailFallbacks(t *testing.T) {
 	const source = "![Job 42](panel.svg)"
 	m := panelModel(t, source)

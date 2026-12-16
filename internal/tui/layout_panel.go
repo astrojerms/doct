@@ -124,10 +124,16 @@ type picture struct {
 // associated status and picture just beneath it, in the same order, so
 // inline images never break a value or interrupt segmentation of a line.
 func (p *pageLayout) image(tag html.Token) {
+	p.imageOpen = true
 	p.write("[Image] ", -1, "marker")
 	image, ok := p.doc.Images[numericAttr(tag, "data-artifact-start", -1)]
 	if !ok {
-		p.write("Preview limit · ", -1, "marker")
+		// Keep the inline cues and mapped descriptions, but bound the
+		// explanation even for a page full of empty image references.
+		if !p.imageLimitShown {
+			p.pictures = append(p.pictures, picture{status: "Preview limit reached for remaining images"})
+			p.imageLimitShown = true
+		}
 		return
 	}
 	if !image.HasAlt {

@@ -71,6 +71,8 @@ type pageLayout struct {
 	doc               *markdown.TerminalDocument // nil for passive discussion markup
 	previews          *pagePreviews
 	pictures          []picture
+	imageOpen         bool
+	imageLimitShown   bool
 	token             string
 	media             span
 	drawing           bool
@@ -165,8 +167,16 @@ func (p *pageLayout) close(tag string) {
 	}
 	switch tag {
 	case "span":
+		// Mapped text spans close inside the enclosing token or image.
 		if p.start < 0 {
 			p.token = ""
+			if p.imageOpen {
+				p.imageOpen = false
+				if p.line.Len() == 0 {
+					// A trailing break already emitted the last description line.
+					p.showPictures()
+				}
+			}
 		}
 		p.start = -1
 	case "h1", "h2", "h3", "h4", "h5", "h6":
@@ -310,5 +320,7 @@ func (p *pageLayout) emitLine() {
 			}
 		}
 	}
-	p.showPictures()
+	if !p.imageOpen {
+		p.showPictures()
+	}
 }

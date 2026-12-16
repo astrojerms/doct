@@ -78,19 +78,15 @@ func (r *Root) StageDir(name string, files ...File) (*DirStage, error) {
 	}
 	defer unix.Close(parent)
 	dir := ".doct-" + rand.Text()
-	if err := unix.Mkdirat(parent, dir, 0700); err != nil {
-		return nil, err
-	}
-	fd, err := r.directory(dir, false)
+	fd, st, err := createStageDir(parent, dir)
 	if err != nil {
 		return nil, err
 	}
-	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || !privateDir(&st) {
-		unix.Close(fd)
-		return nil, errUnsafe
-	}
 	s := &DirStage{root: r, dir: dir, name: name, fd: fd, binding: id(&st), names: make([]string, 0, len(files)), files: make([]File, 0, len(files))}
+	if err := r.bind(dir, fd, &st); err != nil {
+		s.Discard()
+		return nil, err
+	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		s.Discard()
 		return nil, err

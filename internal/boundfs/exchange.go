@@ -55,30 +55,41 @@ func (f File) ObjectID() string {
 }
 
 // Keep makes a private stage durable for an exchange that can outlive the
-// process. On success the caller owns cleanup via File.Remove and
-// RemoveEmptyDir. Defer Discard as usual to handle errors before handoff.
-func (s *Stage) Keep() (string, error) {
+// process. Validate the retained name and snapshot before handing cleanup
+// to the caller. Defer Discard as usual for all failures before handoff.
+// The returned File shares the staged data; keep it unchanged.
+func (s *Stage) Keep(check func(name string) error) (File, error) {
 	if s.fd < 0 || s.published {
-		return "", fs.ErrClosed
+		return File{}, fs.ErrClosed
 	}
 	parent, err := s.root.parent(s.name)
 	if err != nil {
-		return "", err
+		return File{}, err
 	}
 	defer unix.Close(parent)
 	if err := unix.Fsync(s.fd); err != nil {
-		return "", err
+		return File{}, err
 	}
 	if err := unix.Fsync(parent); err != nil {
-		return "", err
+		return File{}, err
 	}
-	if st, err := regular(s.fd, stagedName); err != nil || st != s.stat || !s.bound(parent) {
-		return "", errChanged
+	name := path.Join(path.Dir(s.name), s.dir, stagedName)
+	if check != nil {
+		if err := check(name); err != nil {
+			return File{}, err
+		}
+	}
+	f := File{s.data, s.Info, s.root, name, s.stat}
+	if err := f.Check(); err != nil {
+		return File{}, err
+	}
+	if !s.bound(parent) {
+		return File{}, errChanged
 	}
 	s.file.Close()
 	unix.Close(s.fd)
 	s.fd = -1
-	return path.Join(path.Dir(s.name), s.dir, stagedName), nil
+	return f, nil
 }
 
 // RemoveEmptyDir removes only a pinned, private, empty staging directory.

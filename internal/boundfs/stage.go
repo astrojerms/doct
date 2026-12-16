@@ -42,16 +42,9 @@ func (r *Root) Stage(name string, data []byte, mode os.FileMode) (*Stage, error)
 		return nil, err
 	}
 	dir := ".doct-" + rand.Text()
-	if err := unix.Mkdirat(parent, dir, 0700); err != nil {
-		return nil, err
-	}
-	fd, st, err := openDir(parent, dir)
+	fd, st, err := createStageDir(parent, dir)
 	if err != nil {
 		return nil, err
-	}
-	if !privateDir(&st) {
-		unix.Close(fd)
-		return nil, errUnsafe
 	}
 	s := &Stage{root: r, name: name, data: data, dir: dir, fd: fd, binding: id(&st)}
 	if err := s.prepare(mode.Perm()); err != nil {
@@ -59,6 +52,32 @@ func (r *Root) Stage(name string, data []byte, mode os.FileMode) (*Stage, error)
 		return nil, err
 	}
 	return s, nil
+}
+
+// A team directory can pass setgid to subdirectories despite mkdir's mode.
+// Strip it only from an exclusively created, verified private directory,
+// before writing anything or creating children that would inherit it too.
+func createStageDir(parent int, name string) (int, unix.Stat_t, error) {
+	if err := unix.Mkdirat(parent, name, 0700); err != nil {
+		return -1, unix.Stat_t{}, err
+	}
+	fd, st, err := openDir(parent, name)
+	if err != nil {
+		return -1, st, err
+	}
+	if privateDir(&st) && st.Mode == unix.S_IFDIR|unix.S_ISGID|0700 {
+		if err = unix.Fchmod(fd, 0700); err == nil {
+			err = unix.Fstat(fd, &st)
+		}
+	}
+	if err == nil && (!privateDir(&st) || st.Mode != unix.S_IFDIR|0700) {
+		err = errUnsafe
+	}
+	if err != nil {
+		unix.Close(fd)
+		return -1, st, err
+	}
+	return fd, st, nil
 }
 
 func privateDir(st *unix.Stat_t) bool {
@@ -91,10 +110,14 @@ func (s *Stage) prepare(mode os.FileMode) error {
 	return err
 }
 
+func (s *Stage) owned(parent int, st *unix.Stat_t) bool {
+	return unix.Fstatat(parent, s.dir, st, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+		s.binding == id(st) && int(st.Uid) == os.Geteuid()
+}
+
 func (s *Stage) bound(parent int) bool {
 	var st unix.Stat_t
-	return unix.Fstatat(parent, s.dir, &st, unix.AT_SYMLINK_NOFOLLOW) == nil &&
-		privateDir(&st) && s.binding == id(&st)
+	return s.owned(parent, &st) && st.Mode == unix.S_IFDIR|0700
 }
 
 // Discard never follows or removes a substituted path, even on failure.
@@ -109,7 +132,10 @@ func (s *Stage) Discard() {
 	parent, err := s.root.parent(s.name)
 	if err == nil {
 		defer unix.Close(parent)
-		if s.bound(parent) {
+		// A mode change can itself be why handoff failed. Still discard
+		// our own plaintext through the original directory descriptor.
+		var st unix.Stat_t
+		if s.owned(parent, &st) {
 			if !s.published && s.file != nil {
 				entry, err := regular(s.fd, stagedName)
 				opened, openErr := descriptor(int(s.file.Fd()))

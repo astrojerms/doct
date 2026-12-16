@@ -129,20 +129,25 @@ func (r *retained) stage(p *pair, data []byte, mode os.FileMode) error {
 		return err
 	}
 	defer stage.Discard()
-	r.Name, err = stage.Keep()
+	var next retained
+	f, err := stage.Keep(func(name string) error {
+		if stage.Info.Mode() != mode || boundfs.CheckOwner(stage.Info) != nil {
+			return errEvidence
+		}
+		next.Name = name
+		id, err := next.directory(p.Root)
+		if err != nil {
+			return err
+		}
+		next.DirID = id
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	r.DirID, err = r.directory(p.Root)
-	if err != nil {
-		return err
-	}
-	f, err := p.Root.Read(r.Name, int64(len(data)))
-	if err != nil || !os.SameFile(f.Info, stage.Info) || !bytes.Equal(data, f.Data) || f.Info.Mode() != mode {
-		return errEvidence
-	}
-	r.ID = fileID(f)
-	r.file = &f
+	next.ID = fileID(f)
+	next.file = &f
+	*r = next
 	return nil
 }
 

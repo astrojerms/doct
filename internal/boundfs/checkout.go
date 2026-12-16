@@ -43,10 +43,7 @@ func (r *Root) StageCheckout(name string, files map[string][]byte, statePath str
 }
 
 func (s *DirStage) addState(dir, name string, data []byte) error {
-	if err := unix.Mkdirat(s.fd, dir, 0700); err != nil {
-		return err
-	}
-	fd, st, err := openDir(s.fd, dir)
+	fd, st, err := createStageDir(s.fd, dir)
 	if err != nil {
 		return err
 	}

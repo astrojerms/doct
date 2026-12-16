@@ -22,8 +22,9 @@ func TestExchangeRetainsAndPublishesLocalFiles(t *testing.T) {
 			must(t, err)
 			stage, err := first.Stage(tc.name, []byte("after"), tc.mode)
 			must(t, err)
-			name, err := stage.Keep()
+			kept, err := stage.Keep(nil)
 			must(t, err)
+			name := kept.name
 			stage.Discard()
 			must(t, first.Close())
 			// Resume with no live descriptors or cached root.
@@ -54,6 +55,22 @@ func TestExchangeRetainsAndPublishesLocalFiles(t *testing.T) {
 	}
 }
 
+func TestExchangeRejectsLooseStageBeforeHandoff(t *testing.T) {
+	dir := temp(t)
+	root := bind(t, dir)
+	stage, err := root.Stage("file", []byte("private draft"), 0600)
+	must(t, err)
+	defer stage.Discard()
+	f, err := stage.Keep(func(name string) error {
+		return os.Chmod(dir+"/"+path.Dir(name), 0755)
+	})
+	if err == nil || f.Info != nil {
+		t.Fatal("released an unsafe stage")
+	}
+	stage.Discard()
+	must(t, root.CheckEntries("."))
+}
+
 func TestExchangeRejectsRacingSubstitution(t *testing.T) {
 	for _, target := range []string{"destination", "stage", "directory", "permissions"} {
 		t.Run(target, func(t *testing.T) {
@@ -65,10 +82,9 @@ func TestExchangeRejectsRacingSubstitution(t *testing.T) {
 			s, err := r.Stage("file", []byte("new"), 0600)
 			must(t, err)
 			defer s.Discard()
-			name, err := s.Keep()
+			staged, err := s.Keep(nil)
 			must(t, err)
-			staged, err := r.Read(name, 3)
-			must(t, err)
+			name := staged.name
 			want := "original"
 			f, err := staged.ReplaceChecked(old, func() error {
 				write(t, dir+"/save", "external")

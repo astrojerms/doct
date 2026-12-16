@@ -244,7 +244,13 @@ func (t *publication) advance() error {
 			if err := r.stage(t.work, next, 0600); err != nil {
 				return err
 			}
+			previous := t.record
 			if err := t.saveJournal(); err != nil {
+				// Only a committed or uncertain journal rename can have
+				// registered this new stage for the next recovery.
+				if t.record == previous && !errors.Is(err, boundfs.ErrRenameUncertain) {
+					return errors.Join(err, r.remove(t.work.Root))
+				}
 				return err
 			}
 		}

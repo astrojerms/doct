@@ -67,6 +67,55 @@ remaining uncertainty. Get independent review and passing CI on the latest
 commit before merging. Agents start with the [doct project brief](AGENTS.md)
 for the coordination, review and merge rules.
 
+### Compare terminal screenshots
+
+In **End-to-end tests**, CI runs `doct tui` in Linux PTYs connected to
+xterm.js in headless Chromium. Download `terminal-visual-<full SHA>-<attempt>`
+from the CI run for the PR head or `main` push. Match `settings.json` to the
+reviewed commit. Compare `before/` (v0.16.0) and `after/` at 80×24 and 128×44.
+These PNGs and settings are review evidence, **not** release assets.
+
+To reproduce, use a clean Linux checkout with tags, Python 3, DejaVu Sans
+Mono 2.37 (`fonts-dejavu-mono` on Ubuntu 24.04)
+and the browser setup above. In Bash at the repository root:
+
+```bash
+set -euo pipefail
+sha=$(git rev-parse HEAD)
+test -z "$(git status --porcelain)"
+baseline=dcdb9c38cb3c915a98ed502b9ef46dabfc0f9a8a
+test "$(git rev-parse 'refs/tags/v0.16.0^{commit}')" = "$baseline"
+work=$(mktemp -d)
+git clone -q --no-checkout . "$work/baseline"
+(
+  cd "$work/baseline"
+  git checkout -q --detach "$baseline"
+  CGO_ENABLED=0 go build -trimpath -buildvcs=true -o "$work/before" ./cmd/doct
+)
+CGO_ENABLED=0 go build -trimpath -buildvcs=true -o "$work/after" ./cmd/doct
+cd browser
+npm run terminal-visual -- --before "$work/before" --after "$work/after" \
+  --sha "$sha" --output "$work/terminal-visual"
+```
+
+Use only disposable copies of the bundled queue example and synthetic
+discussions. For a local candidate-only check, omit the baseline build and
+`--before "$work/before"`. To try uncommitted changes locally, replace the
+`sha` assignment and clean-tree check with
+`sha=0000000000000000000000000000000000000000`. Those captures aren't
+evidence for a commit.
+
+Approval requires **both** sets of screenshots. For an intentional change,
+append `--capture-only` to the last command to capture without comparing.
+Inspect the actual images at
+both sizes for hierarchy, contrast, spacing, clipping, pane boundaries,
+keyboard focus and caret. Only then update the reference from `browser/`
+with `npm run terminal-visual -- --approve "$work/terminal-visual"`.
+Rerun the comparison with fresh output. Don't commit the capture directory.
+Link the CI artifact and independent visual review for the exact head on
+[#81](https://github.com/astrojerms/doct/issues/81); a passing comparison
+doesn't replace that review.
+
 ### Check Safari on macOS
 
 **Not verified in Safari by the Linux browser jobs.** Playwright's WebKit
@@ -126,7 +175,7 @@ DOCT_BUNDLE_DIR="$bundle" go test -count=1 ./packaging/macos
 The temporary local tag supplies Go's module version. Never push a rehearsal
 tag or publish this build. Leave native installation tests to disposable
 macOS runners; they install and upgrade a real local tap. Before publication
-they test local archives, not yet-public URLs. The v0.15.0 baseline is built
+they test local archives, not yet-public URLs. The v0.16.0 baseline is built
 from pinned source on the runner, not by users.
 
 ### Identify the staged bytes
@@ -157,7 +206,7 @@ PR artifacts or mixed runs. If necessary rerun the entire workflow and
 start verification over.
 
 From **Stage macOS release** in that successful attempt, record the run URL,
-attempt, artifact name `doct-v0.16.0-<full main SHA>`, numeric artifact ID
+attempt, artifact name `doct-v0.17.0-<full main SHA>`, numeric artifact ID
 (`id`), ZIP SHA-256 (`zipsha`) and **separate** `SHA256SUMS` SHA-256
 (`digest`). Set those variables from the summary, using 64 lowercase hex
 digits without `sha256:` for each digest. Fetch by ID, not by name:
@@ -237,7 +286,7 @@ Require **Verify published macOS (arm64)** and **Verify published macOS
 Homebrew fetches, direct and Homebrew installs and upgrades, preserved
 discussions and refusal of newer formats. Record the tag, SHA, release URL,
 CI and dispatch links, artifact ID, all digests and results on the release
-issue ([#73](https://github.com/astrojerms/doct/issues/73) for v0.16.0).
+issue ([#81](https://github.com/astrojerms/doct/issues/81) for v0.17.0).
 Rehearsal isn't proof of publication. Report any failure without claiming
 verification; if the published bytes need fixing, use a new version and
 repeat the gates.

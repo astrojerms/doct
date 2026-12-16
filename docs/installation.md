@@ -24,24 +24,25 @@ comment and replies. You won't need to initialize, export or migrate the review.
 
 ## Choose a release and method
 
-1. Open [v0.16.0](https://github.com/astrojerms/doct/releases/tag/v0.16.0)
+1. Open [v0.17.0](https://github.com/astrojerms/doct/releases/tag/v0.17.0)
    in `astrojerms/doct`. Use only a published release with a **SHA-256 of
    `SHA256SUMS`** in its notes and the four named assets below. If these
    aren't available, stop. Don't use GitHub's source archives. For a later
    upgrade choose a [newer release](https://github.com/astrojerms/doct/releases)
    and change the tag on the first line of the block to match its notes.
-   For v0.16.0 the list is `SHA256SUMS` and covers `doct.rb`,
-   `doct-v0.16.0-darwin-arm64.tar.gz` and `doct-v0.16.0-darwin-amd64.tar.gz`.
+   For v0.17.0 the list is `SHA256SUMS` and covers `doct.rb`,
+   `doct-v0.17.0-darwin-arm64.tar.gz` and `doct-v0.17.0-darwin-amd64.tar.gz`.
 2. Use a native Terminal, not Rosetta. Choose **one** method on the first
    line, leaving the rest of the block intact:
    - `direct` installs or replaces `~/.local/bin/doct`. Use only a directory
      you control and a destination you intend to replace.
    - `install` creates a dedicated `local/doct` tap in Homebrew. Use this
      for the first Homebrew install, including when switching from a Go
-     install such as v0.15.0. Don't reuse an unrelated tap.
+     install. Don't reuse an unrelated tap.
    - `upgrade` refreshes **that same tap** with the new release's verified
-     `doct.rb` before `brew upgrade`. `brew update` alone won't update this
-     local formula. There is no remote tap to clone or push.
+     `doct.rb` before `brew upgrade`. Use this if you installed v0.16.0
+     through the tap. `brew update` alone won't update this local formula.
+     There is no remote tap to clone or push.
 3. Run the whole block. At the prompt paste just the 64 lowercase hex digits
    from the notes, **not** a digest calculated from the download itself.
    The formula is executable Ruby. Like the binary, it must be verified
@@ -50,7 +51,7 @@ comment and replies. You won't need to initialize, export or migrate the review.
    source. If in doubt, confirm the digest independently with the publisher.
 
 ```sh
-/bin/bash -s direct v0.16.0 <<'SH'
+/bin/bash -s direct v0.17.0 <<'SH'
 set -euo pipefail
 method=$1
 tag=$2
@@ -136,7 +137,7 @@ The block checks the pinned list and the selected download. For Homebrew,
 `tap-new` runs in developer mode for that command only, without setting up
 Git. Approve only the intended local formula if prompted. Homebrew checks the
 native archive against the hash in that formula. Look for the installed
-version `0.16.0` in `brew list --versions local/doct/doct`, not just a new
+version `0.17.0` in `brew list --versions local/doct/doct`, not just a new
 formula on disk. The block checks the installation receipt's `source.tap`
 and that Homebrew linked that version. If it stops before **Installed**, don't continue
 as though it worked. Check the method, tag, digest, network and any Homebrew
@@ -215,8 +216,8 @@ doct version
 doct --version
 ```
 
-Expect the selected path and `doct v0.16.0` twice (or your chosen tag).
-If you still see `doct v0.15.0`, `devel`, a different version or a different
+Expect the selected path and `doct v0.17.0` twice (or your chosen tag).
+If you still see `doct v0.16.0`, `devel`, a different version or a different
 path, use `type -a doct` to find aliases, functions or an older copy earlier
 on `PATH`. Check the full installed path printed above directly. For Homebrew
 also compare `"$(brew --prefix local/doct/doct)/bin/doct" version`. Fix

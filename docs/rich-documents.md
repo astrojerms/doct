@@ -2,8 +2,50 @@
 
 Follow [a job that times out](examples/queue.md) through four diagrams, a
 Go example and a [status panel](examples/img/queue.svg). The document is
-ordinary Markdown. You can change it in an editor; the browser needs no
-Mermaid installation, network connection or access to your directory.
+ordinary Markdown. Neither the terminal nor the browser needs a Mermaid
+installation. [Try it locally](#try-the-terminal) or
+[send a copy for review](#try-the-handoff).
+
+## Try the terminal
+
+Use [v0.17.0 or this checkout](../README.md#install-or-upgrade) on Linux
+or macOS. From the repository root, copy just the example and the panel
+to a fresh directory. No server or account is needed.
+
+```sh
+work=$(mktemp -d) || exit 1
+work=$(cd "$work" && pwd -P) || exit 1
+mkdir "$work/img" || exit 1
+cp docs/examples/queue.md "$work/" || exit 1
+cp docs/examples/img/queue.svg "$work/img/" || exit 1
+doct tui "$work/queue.md" --asset img/queue.svg --author Jo
+```
+
+1. **Read the panel.** Job 42 has 18 seconds left. Look for the running
+   badge and timer bar or the [preview status](#terminal-image-previews).
+   Press `:`, type `image previews` and choose **Hide image previews**.
+   Repeat for **Show image previews**. In the table, who discards a late
+   result from a previous worker?
+2. **Follow the decision.** Press `o`, choose **Which result wins?** with
+   the arrows and press Enter. Move down with `j` to the flowchart.
+   Follow **Check** A (expiry) to **Check** B (token). From **Current
+   claim?**, **yes** leads to **Save result**, **no** to **Discard result**.
+   Press `t` on the drawing to inspect `A[Check] --> B[Check]`, then `t`
+   again to return. Compare the two `return false` lines in the Go panel.
+3. **Ask about the arrow.** Press `Y` and use `n`/`p` to find `compare`
+   from A to B in `verify`. Check the target, press Enter, type “Can we
+   skip this on expiry?” and press Enter to post (`y` if prompted).
+   This writes a [version 5 review](../README.md#storage-and-safety)
+   beside the copy, not in the repository.
+4. **Try a reply.** Visit the thread with `]`, press `r` and start typing.
+   Switch panes with Tab, cycle Review → Focus → Reader with Ctrl-L and
+   resize the window. Your draft stays on that arrow, separate from posted
+   messages. Press Esc to cancel the reply or Enter to send it. Press `?`
+   for help or `q` to quit in normal mode.
+
+Reopen with `NO_COLOR=1 doct tui "$work/queue.md" --asset img/queue.svg`
+to read without colors. Omit `--asset img/queue.svg` to withhold the image
+entirely. The four Unicode drawings don't need an image grant.
 
 ## Try the handoff
 
@@ -38,7 +80,8 @@ and change the discussion. Use a trusted machine and don't forward the port.
 3. In a second terminal run `doct tui URL` with the printed URL. Use
    `[` and `]` to visit the threads, `m` for details, Esc to return and `r`
    to reply to an open question. Press `t` for the original fences and
-   image reference. Compare `doct threads URL --json` or
+   image reference. A URL terminal uses the listener's region evidence
+   but never downloads the panel. Compare `doct threads URL --json` or
    [ask another question without a browser](agent-review.md#ask-about-an-artifact).
 4. Stop the server with Ctrl-C. In the same directory, make a reading copy:
 
@@ -66,6 +109,13 @@ In the terminal press `Y`, then `n`/`p` to step through whole artifacts
 and their parts, `j`/`k` to scroll and Enter to comment. On a local path,
 use `doct tui copy/queue.md --asset img/queue.svg` to verify the image.
 
+Use `Y` for the object even if the drawing doesn't fit. For the **words**
+instead, press `t` on the drawing and move to the `C` in the second
+`Check`. Press `v`, then Right four times, then `c`. That comment is on
+five source characters, not node B or its incoming arrow. Following a
+text thread or search hit hidden by a drawing reveals the actual statement.
+Generated labels, arrows and thumbnails aren't text selection boundaries.
+
 | In the [example](examples/queue.md) | Ask about… |
 | --- | --- |
 | Whole flowchart `verify` | “Do both checks run in one transaction?” |
@@ -85,7 +135,8 @@ attempt count in this wireframe. They are ten-thousandths of the oriented
 picture, not screen pixels: from its top left go 70% right and 30% down,
 then cover 30% of each dimension. Width and height must be positive; the
 right and bottom edges can't exceed 10000. Zoom or resize and follow the
-discussion again. The mark should stay on the same area.
+discussion again. The browser mark stays on the same area. In the terminal,
+check the rectangle, not the position of a cell in the thumbnail.
 
 ## Keep selections distinct
 
@@ -205,15 +256,27 @@ directives, actions, markup or an unfinished statement can leave the
 **whole block** as source. Split large diagrams rather than relying on a
 partial picture.
 
+In a terminal, a diagram also has to fit the reading column and leave
+room to route every connection clearly. Try widening the window, switching
+to **Reader** or shortening labels. A drawing can use up to 160 columns
+by 128 lines; the document allows 131,072 drawing cells in all. If a
+drawing can't be shown, read the explanation and the complete source.
+A layout limit doesn't remove otherwise valid [targets](#choose-a-target).
+
 ## Compare code and tables
 
 Use a pipe table with a header and separator row. Keep units in the header
-and give long examples their own fenced block. For local syntax coloring,
-label the fence `go`, `python`, `javascript`, `typescript`, `json`, `bash`,
+and give long examples their own fenced block. The terminal aligns values
+under headers where they fit and keeps row and column labels with values
+when they don't. Selecting across cells quotes the intervening Markdown
+pipes, not display padding.
+
+For syntax coloring in the terminal, browser or standalone HTML, label
+the fence `go`, `python`, `javascript`, `typescript`, `json`, `bash`,
 `sql` or `yaml`. Short names include `py`, `js`, `ts`, `sh` and `yml`.
 Unknown languages and fences over 64 KiB or 2,048 colored tokens stay
-plain. A page considers up to 64 Mermaid blocks,
-4 MiB of drawings and 32,768 colored tokens. Beyond the preview limits,
+plain. A document allows up to 64 Mermaid blocks and 32,768 colored
+tokens. HTML drawings also have a 4 MiB limit. Beyond the preview limits,
 read and discuss the original text instead.
 Keep the document within 1,024 artifacts and 4,096 naming hints.
 Beyond these limits doct won't assume a match in a partial list is unique.
@@ -249,10 +312,10 @@ doct serve received/plan.md --asset img/panel.png --asset img/site.jpg --asset i
   Only referenced, granted images are recorded. Restoring Markdown never
   replaces the image files.
 - **Viewing takes a snapshot** at launch. Repeat `--asset` for each approved
-  file on single-file `serve`, in-place `present` or `resume`, or
-  `export --html`. Remove sensitive metadata (including EXIF in JPEG and
-  PNG) before granting images. Share only what's safe for every reader. Only
-  matching Markdown images appear, but a later source edit can reference
+  file on local single-file `tui`, single-file `serve`, in-place `present`
+  or `resume`, or `export --html`. Remove sensitive metadata (including
+  EXIF in JPEG and PNG) before granting images. Share only what's safe for
+  every reader. Only matching images appear, but a later edit can reference
   any grant. Restart to change the images. No grants for workspaces, stdin,
   temporary or managed presentations. HTML input, links and discussions
   can't load them.
@@ -288,6 +351,38 @@ doct serve received/plan.md --asset img/panel.png --asset img/site.jpg --asset i
   are considered, including ungranted ones. A page can display up to 128
   placements, 67,108,864 pixels or 24 MiB encoded, whichever comes first.
   The original Markdown can still disclose the destination to readers.
+
+### Terminal image previews
+
+`doct tui PATH --asset RELATIVE` opts into thumbnails of matching Markdown
+images. Use a Unicode terminal with 256 colors or truecolor and
+[light or dark appearance](../README.md#reading-preferences). Thumbnails
+use ordinary colored cells, not a terminal graphics protocol. They're an
+approximation; inspect fine detail in the browser with an approved grant.
+
+- Press `:`, search for `image previews` and press Enter to hide or show
+  them for this session. This neither changes the grant nor reloads the
+  file. Restart with a fresh grant to see a replacement. Invalid grants
+  still stop startup, even in monochrome.
+- System, reduced color, `NO_COLOR=1`, `TERM=dumb` or a non-UTF-8 locale
+  leaves a description and status instead. For thumbnails, doct checks
+  `LC_ALL`, then `LC_CTYPE`, then `LANG`. An explicit `C` or `POSIX`
+  locale disables them; with none set, doct assumes Unicode.
+- Thumbnails need at least 8 columns and use at most 68 columns by 14
+  rows each. The page limits above apply, plus a total of 16,384 thumbnail
+  cells per document. Unsupported or excess images keep their descriptions,
+  as do ungranted files and remote references.
+  `doct tui URL` never takes a local grant or downloads thumbnails.
+  Workspaces don't accept image grants either.
+- For an SVG thumbnail, prefer opaque solid fills, simple rectangles,
+  circles, ellipses, stroked lines and short, well-spaced text. A valid
+  [passive SVG](#draw-a-passive-svg-wireframe) can still be too complex
+  for terminal cells. Avoid paths, polygons, `tspan`, translucent fills
+  and crowded labels for this view.
+- Hiding a thumbnail doesn't prevent [numeric region selection](#choose-a-target)
+  on a verified image. Without evidence, discuss the reference or reply
+  to an existing open region thread instead. Seeing a thumbnail doesn't
+  grant posting permission.
 
 ## Draw a passive SVG wireframe
 

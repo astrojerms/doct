@@ -25,7 +25,7 @@ func TestTUI(t *testing.T) {
 	for _, scenario := range []string{
 		"offline", "utf8", "paste", "editor", "reader_failure", "connected",
 		"author", "discussion", "live_discussion", "stale", "purge",
-		"navigate", "filters", "detached", "narrow", "reading", "settings", "formatting",
+		"navigate", "filters", "detached", "narrow", "reading", "structure", "settings", "formatting",
 		"recovery", "live_recovery", "initialized", "draft_scope", "unavailable",
 		"proposals", "proposal_frames", "decision_races", "collaboration",
 		"reopen_approval", "filter_approval", "denied_suggestion", "denied_request",
@@ -36,9 +36,23 @@ func TestTUI(t *testing.T) {
 	}
 }
 
+func TestQueueGuardTUI(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "docs", "examples", "queue.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newDraft(t, string(source))
+	runTUI(t, d.dir, "guard")
+	if d.contents(t, path) != d.source {
+		t.Fatal("review changed the queue example")
+	}
+}
+
 func TestRichDocumentTUI(t *testing.T) {
 	isolatePresentation(t)
-	source := "~~~mermaid\nsequenceDiagram\nA->>B: Café one database per worker; one database per worker\n~~~\n\n" +
+	// A supported exchange and an unsupported semicolon-separated statement.
+	source := "~~~mermaid\nsequenceDiagram\nA->>B: Allocate\nB-->>A: Ready\n~~~\n\n" +
+		"~~~mermaid\nsequenceDiagram\nA->>B: Café one database per worker; one database per worker\n~~~\n\n" +
 		"![Search panel](mock.png)\n\n```mermaid\nunknownDiagram\nA -->\n\x1b]0;untrusted title\x07\n```\n\n" +
 		"```go\nfmt.Println(\"Café: retry after timeout; retry after timeout\")\n```\n\nEnd of design.\n"
 	d := newDraft(t, strings.ReplaceAll(source, "\n", "\r\n"))

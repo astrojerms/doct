@@ -24,7 +24,7 @@ LIMIT = 8
 UNSAFE = "\x1b]0;untrusted title\x07"
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 LIGHT = b"\x1b[38;5;234;48;5;255m"
-DARK = b"\x1b[38;5;255;48;5;234m"
+DARK = b"\x1b[38;5;254;48;5;233m"
 
 
 def profile(name):
@@ -227,9 +227,9 @@ def paste():
             assert not REVIEW.exists(), "pasted CR submitted a cancelled draft"
 
             # Wait for a real command after the frame before inspecting disk.
-            see("\x1b\x1b[200~vH\x1b[201~t", "doct · local · raw", split_at=split_at)
+            see("\x1b\x1b[200~vH\x1b[201~t", "local · raw", split_at=split_at)
             assert not REVIEW.exists(), "Esc followed by pasted vH created a highlight"
-            see("t", "doct · local · rendered")
+            see("t", "local · rendered")
 
         see("vcDraft", "Draft")
         see("\x1b[200~q\x1b[201~", "Draftq", split_at=1)
@@ -293,7 +293,7 @@ def editor():
 
     def crash(see, doc=DOC):
         see("Ge", f"editing +3 {doc.resolve()}")
-        raw = see("crash\r", "leaving terminal raw", "Editor failed:", "doct · local · rendered")
+        raw = see("crash\r", "leaving terminal raw", "Editor failed:", "local · rendered")
         # A PTY doesn't emulate keyboard modes. Check the recovery commands
         # on the alternate screen, then inject reports still in flight.
         _, alt, resumed = raw.rpartition(b"\x1b[?1049h")
@@ -350,8 +350,8 @@ def editor():
         program.unlink()
         for _ in range(3):
             see("e", "Editor failed:")
-            see("t", "doct · local · raw", f"Updated **{update}**")
-            see("t", "doct · local · rendered")
+            see("t", "local · raw", f"Updated **{update}**")
+            see("t", "local · rendered")
             counts.append(descriptors(pid))
 
     # The watcher and a snapshot read may temporarily open a file each.
@@ -657,7 +657,8 @@ def proposal_frames():
     proposal = cli("suggest", DOC, tid, "--with", "hidden replacement")["suggestion"]
     before = REVIEW.read_bytes()
     with terminal(DOC, columns=100, rows=11) as (see, _):
-        see("", "Review this.", "p Proposals: 1")
+        see("", "Review this.", "Tab threads")
+        see("\t", "Threads focus", "p Proposals: 1")
         # Seven rows fit; only the added text is below the fold.
         first = see("p", proposal["id"], '- "this"', "Space next page")
         assert b"hidden replacement" not in first
@@ -1103,25 +1104,30 @@ def narrow():
 def rich_document():
     url = os.environ["TEST_ORIGIN"]
     source, before = DOC.read_bytes(), REVIEW.read_bytes()
-    markers = ("Sequence diagram · source", "sequenceDiagram", "A->>B: Café",
+    markers = ("Sequence diagram · t source", "Allocate", "Ready",
+               "Sequence diagram · source", "sequenceDiagram", "A->>B: Café",
                "[Image] Search panel", "Mermaid · source", "unknownDiagram", "A -->",
-               "untrusted title", "fmt.Println", "End of design.")
-    with terminal(url, forbidden=(UNSAFE,)) as (see, _):
-        rendered = see("", "Storage design", *markers)
-        assert b"mock.png" not in CSI.sub(b"", rendered)
-        see("t", "raw", "~~~mermaid", "![Search panel](mock.png)", "```go")
+               "untrusted title", "╭─ go", "fmt.Println", "End of design.")
+    with terminal(url, columns=128, rows=44, forbidden=(UNSAFE,)) as (see, _):
+        rendered = CSI.sub(b"", see("", "Storage design", "Preview: unavailable over URL", *markers))
+        assert b"mock.png" not in rendered and b"A->>B: Allocate" not in rendered
+        see("t", "raw", "~~~mermaid", "A->>B: Allocate", "![Search panel](mock.png)", "```go")
+        see("t", "rendered", "Sequence diagram · t source", "Allocate")
     assert REVIEW.read_bytes() == before
 
     cases = [("one database per worker", "Why per worker?"),
              ("retry after timeout", "How long?")]
-    with terminal(DOC, columns=44, forbidden=(UNSAFE,)) as (see, _):
+    with terminal(DOC, columns=52, rows=44, forbidden=(UNSAFE,)) as (see, _):
         initial = CSI.sub(b"", see("", *markers))
         for quote, body in cases:
-            # At this width only the second occurrence straddles a wrap.
-            assert quote.encode() in initial and (quote + "; " + quote).encode() not in initial, initial
+            # Only the second copy crosses a wrap. Move down to its end
+            # without counting generated continuation rails as characters.
+            assert (quote + "; ").encode() in initial and (quote + "; " + quote).encode() not in initial, initial
             see("/" + quote + "\r", "Match 1/2")
-            see("n", "Match 2/2")
-            see("Cv" + "l" * (len(quote) - 1), "Selection")
+            start = source.rindex(quote.encode())
+            see("n", "Match 2/2", f"bytes [{start},{start + len(quote)})")
+            suffix = '")' if quote == cases[-1][0] else ""
+            see("Cvj$" + "h" * len(suffix), "Selection")
             if quote == cases[-1][0]:
                 see("", "Selection", "Threads", quote + "; " + quote, resize=(32, 150))
             see("c" + body + "\r", "Saved comment")
@@ -1132,11 +1138,93 @@ def rich_document():
         assert len(threads) == len(cases), threads
         for thread, (quote, body) in zip(threads, cases):
             start = source.rindex(quote.encode())
-            assert thread["anchor"]["quote"] == quote and thread["anchor"]["start"] == start, thread
-            assert thread["location"] == {"state": "attached", "start": start,
-                                          "end": start + len(quote.encode())}, thread
+            exact_text(thread, quote, start)
             message, = thread["messages"]
             assert message["body"] == body, thread
+
+
+def exact_text(thread, quote, start):
+    assert "target" not in thread, thread
+    assert (thread["anchor"]["quote"], thread["anchor"]["start"]) == (quote, start), thread
+    assert thread["location"] == dict(state="attached", start=start, end=start + len(quote.encode())), thread
+
+
+def structure():
+    doc = Path("Operator " + "workflow " * 16 + "notes.md")
+    source = ("# Café\r\n\r\n## Claim #42\r\n\r\n> Follow the [runbook](guide.md).\r\n\r\n"
+              "- Claim\r\n  - Verify\r\n\r\n| Signal | Next action | Actor |\r\n"
+              "| --- | --- | --- |\r\n| Retry |   | Queue |\r\n| Finish | Save | Worker |\r\n").encode()
+    doc.write_bytes(source)
+    with terminal(doc, columns=128, rows=44, credentials={"NO_COLOR": "1"}) as (see, _):
+        initial = see("", "local · rendered", "Review", "Document focus", "No threads yet",
+                      "Café", "Claim #42", "Follow the runbook.", "Verify", "Next action", "Worker")
+        assert b"38;5;" not in initial and b"48;5;" not in initial
+        text = CSI.sub(b"", initial)
+        assert all(hidden not in text for hidden in (b"# Caf", b"## Claim", b"guide.md", b"| --- |"))
+        narrow = see("", "Review", "Document focus", "local", "Tab threads", "Claim #42", resize=(24, 80))
+        assert b"No threads yet" not in CSI.sub(b"", narrow)
+        discussion = see("\t", "Threads focus", "No threads yet", "Tab document")
+        assert b"Claim #42" not in CSI.sub(b"", discussion)
+        see("\x0c", "Focus", "Threads focus")
+        see("\x0c", "Reader", "Document focus", "Claim #42")
+        see("\x0c", "Review", "Document focus")
+        see("?", "Keyboard help", "Ctrl+L", "Tab")
+        see("\x1b", "Document focus")
+        see("t", "local · raw", "# Café", "## Claim #42", "[runbook](guide.md)")
+        see("t", "local · rendered", "Claim #42", "Follow the runbook.")
+        see("oj", "Outline 2/2", "Claim #42")
+        see("\r", "Claim #42")
+        see("v$H", "Saved highlight")
+        see("\t", "Threads focus", "attached", "Claim #42", "Highlight by")
+        see("\t", "Document focus")
+        see("/Retry\r", "Match 1/1")
+        see("Cv$", "Selection")
+        see("", "Selection", "Columns", "Row 1", "Queue", resize=(44, 18))
+        see("", "Selection", "Signal", "Next action", "Actor", "Retry", "Queue", resize=(44, 128))
+        see("cMissing step?\r", "Saved comment", "Missing step?")
+    heading, row = cli("threads", doc)["threads"]
+    exact_text(heading, "Claim #42", source.index(b"Claim #42"))
+    assert not heading["messages"]
+    exact_text(row, "Retry |   | Queue", source.index(b"Retry"))
+    assert [m["body"] for m in row["messages"]] == ["Missing step?"]
+    assert doc.read_bytes() == source
+
+
+def guard():
+    source = DOC.read_bytes()
+    quote = "return false"
+    first, second = source.index(quote.encode()), source.rindex(quote.encode())
+    with terminal(DOC, columns=80, rows=24) as (see, _):
+        see("", "Recover a stalled job")
+        see("/Discard its result\r", "Match 1/1", "Discard its result", "Queue")
+        see("", "Signal", "Next action", "Who acts?", "Discard its result", resize=(44, 128))
+        see("C/return false\r", f"Match 1/2 · bytes [{first},{first + len(quote)})", "╭─ go")
+        see("n", f"Match 2/2 · bytes [{second},{second + len(quote)})", 'if current == ""')
+        see("Cv" + "l" * (len(quote) - 1), "Selection")
+        see("", "Selection", "╭─ go", "        return false", resize=(24, 80))
+        see("", "Selection", "╭─ go", "        return false", "No threads yet", resize=(44, 128))
+        see("cMissing token?\r", "Saved comment", "Missing token?", "open · attached")
+        selected, = cli("threads", DOC)["threads"]
+        exact_text(selected, quote, second)
+        cli("comment", DOC, "--quote", quote, "--start", str(first), "--body", "Expired?")
+        see("", "Threads 1/2")
+        see("[", "Expired?", "›", "return false")
+        see("]", "Missing token?", "›", "return false")
+        before = REVIEW.read_bytes()
+        see("rYes.\x1b[D", "Draft", "Reply: Yes▏.")
+        see("\t", "Threads focus")
+        see("\x0c", "Focus", "Missing token?")
+        see("", "Focus", "Threads focus", "Yes▏.", resize=(24, 80))
+        see("\x0c", "Reader", "Document focus", "return false")
+        see("\x0c", "Review", "Document focus")
+        assert REVIEW.read_bytes() == before
+        see(" indeed\r", "Saved reply")
+    saved, other = cli("threads", DOC)["threads"]
+    exact_text(saved, quote, second)
+    exact_text(other, quote, first)
+    assert saved["id"] == selected["id"]
+    assert [m["body"] for m in saved["messages"]] == ["Missing token?", "Yes indeed."]
+    assert [m["body"] for m in other["messages"]] == ["Expired?"]
 
 
 def reading():
@@ -1147,6 +1235,7 @@ def reading():
     DOC.write_bytes(source.encode())
     with terminal(DOC, columns=44, rows=18) as (see, _):
         initial = see("", "Review", f"Café {phrase}; one", "worker.", "Storage")
+        assert DARK in initial
         # Only the second copy should cross a screen row. Navigate by visible
         # graphemes, not bytes or rendered row coordinates, and select backwards.
         assert line.encode() not in CSI.sub(b"", initial)
@@ -1154,7 +1243,7 @@ def reading():
         see("", line, "Threads", "Selection", resize=(32, 150))
         see(":density", "* Density: automatic")
         see(": comfortable\r", "Selection", "Density: comfortable")
-        see(":theme", "* Theme: system")
+        see(":theme", "* Theme: dark")
         assert LIGHT in see(": light\r", "Selection", "Theme: light")
         see(":theme", "* Theme: light")
         assert DARK in see(": dark\r", "Selection", "Theme: dark")
@@ -1180,7 +1269,7 @@ def reading():
         see("m", "Messages 1/1", thread["id"], opener["id"])
         see("\x1b", "Cancelled")
         before = REVIEW.read_bytes()
-        see("rOK.\x0aGo.\x1b[D", "Reply: OK.", "Go▏.")
+        see("rOK.\x0aGo.\x1b[D", "Draft", "Reply: OK.", "Go▏.")
         see("\x10", "OK▏.")
         see("\x0e", "Go▏.")
         see("\x0c", "Focus", "Threads focus")
@@ -1194,7 +1283,7 @@ def reading():
         assert REVIEW.read_bytes() == before, "newline or pane change submitted a draft"
         cli("reply", DOC, thread["id"], "--author", "Mira", "--body", "I can help")
         see("", "I can help")
-        see("", line, "I can help", "OK.", "Go▏.", resize=(32, 150))
+        see("", line, "↳ Mira · ", "I can help", "OK.", "Go▏.", resize=(32, 150))
         see(" now", "Go now▏.")
         see("\r", "Saved reply", "Go now.")
     saved, other = cli("threads", DOC)["threads"]
@@ -1213,8 +1302,24 @@ def settings():
     current = cli("comment", DOC, "--quote", "current", "--body", "Active question")["thread"]["id"]
     settings = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/settings.json"
     settings.parent.mkdir(parents=True)
-    settings.write_text(json.dumps(dict(theme="light", width=20, hide_resolved=True, confirm=True)))
     before = REVIEW.read_bytes()
+    for theme in (None, "system"):
+        prefs = {"width": 20}
+        if theme:
+            prefs["theme"] = theme
+        settings.write_text(json.dumps(prefs))
+        with terminal(DOC) as (see, _):
+            raw = see("", "01234567890123456789", "more", "Past question")
+            assert b"01234567890123456789more" not in CSI.sub(b"", raw)
+            if theme:
+                assert b"38;5;" not in raw and b"48;5;" not in raw
+            else:
+                assert DARK in raw
+            see(":theme", "* Theme: " + (theme or "dark"))
+            see("\x1b", "Past question")
+        assert json.loads(settings.read_bytes()) == prefs
+    assert REVIEW.read_bytes() == before
+    settings.write_text(json.dumps(dict(theme="light", width=20, hide_resolved=True, confirm=True)))
     with terminal(DOC) as (see, _):
         raw = see("", "Active question", "01234567890123456789")
         assert LIGHT in raw and b"01234567890123456789more" not in CSI.sub(b"", raw)
@@ -1475,9 +1580,9 @@ def workspace_split_paste():
     with terminal(workspace=".") as (see, _):
         see("", *ALPHA_SELECTED)
         # Send nothing beyond the opener until a new program owns the PTY.
-        see("\r\x1b[200~", "a/notes.md", "Ask @bot", " · rendered · ")
-        see("x\x1b[201~t", " · raw · ")
-        see("t", " · rendered · ")
+        see("\r\x1b[200~", "a/notes.md", "Ask @bot", "local · rendered")
+        see("x\x1b[201~t", "local · raw")
+        see("t", "local · rendered")
 
 
 def workspace_memory():
@@ -1657,16 +1762,15 @@ def workspace():
 
     with review(columns=200) as (see, _):
         see("", tree + " 1/2", design["path"], plan["path"], "#" + a, "#" + b, "1 open / 1 total")
-        # The footer always advertises "t raw/rendered". Wait for both
-        # the banner and the changed source row before toggling again.
-        see("\r", design["path"], "Design check", " · rendered · ", "Café worker or worker.")
+        # Distinguish the current mode from the footer's toggle shortcut.
+        see("\r", design["path"], "Design check", " · rendered", "Café worker or worker.")
         if protected:
             see("\t", "Threads focus")
             see("W", tree + " 1/2", design["path"])
             see("\r", design["path"], "Design check")
             see("z", "No unread discussions")
-        see("t", " · raw · ", "Café *worker* or worker.")
-        see("t", " · rendered · ", "Café worker or worker.")
+        see("t", " · raw", "Café *worker* or worker.")
+        see("t", " · rendered", "Café worker or worker.")
         see("L", "Copy link", "#document?document=" + a)
         see("\x1b", "Threads")
         see("m", "Messages 1/1", mid, a)
@@ -1820,14 +1924,16 @@ def workspace():
 
 
 os.chdir(DIRECTORY)
-os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()),
+os.environ.pop("NO_COLOR", None)
+os.environ.pop("COLORTERM", None)
+os.environ.update(TERM="xterm-256color", LC_ALL="C.UTF-8", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()),
                   **profile("home"))
 if __name__ == "__main__":
     {"offline": offline, "utf8": utf8, "paste": paste, "editor": editor,
      "reader_failure": reader_failure, "connected": connected, "author": author,
      "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge,
      "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow, "reading": reading,
-     "rich_document": rich_document,
+     "structure": structure, "guard": guard, "rich_document": rich_document,
      "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
      "initialized": initialized,
      "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,

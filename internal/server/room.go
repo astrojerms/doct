@@ -3,35 +3,24 @@ package server
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/astrojerms/doct/internal/review"
 )
 
-// A single-file listener can acquire a review ID without restarting. Never
-// transfer consent across that boundary, even if the old sidecar returns.
-// A delayed snapshot must not evict a newer join: confirm the change under
-// the same lock as a presence operation, only when the observed ID differs.
-func (b binding) observeReview(id string) {
-	s := b.site
-	if b.store != nil || !s.presence.mismatch(id) {
-		return
-	}
+// Serialize single-file observations with presence checks. Use the observed
+// identity itself: reopening the sidecar could miss a replacement and restore.
+func (s *site) observeReview(started time.Time, id string, err error) {
 	s.roomMu.Lock()
 	defer s.roomMu.Unlock()
-	if b.user.active() {
-		s.observeRoom()
-	}
+	s.presence.observe(started, id, err)
 }
 
 // Caller holds roomMu. Only an observed binding, never a request field,
 // determines which leases are no longer valid.
 func (s *site) observeRoom() (string, error) {
 	id, err := review.PresenceID(s.path)
-	if err == nil {
-		s.presence.retain(id)
-	} else if !errors.Is(err, review.ErrBusy) {
-		s.presence.invalidate("")
-	}
+	s.presence.observe(time.Now(), id, err)
 	return id, err
 }
 

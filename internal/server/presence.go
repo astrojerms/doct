@@ -3,12 +3,14 @@ package server
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -21,6 +23,7 @@ type presenceRoster struct {
 
 type presenceRoom struct {
 	members map[string]presenceLease // private lease -> one client, not one account
+	since   time.Time
 	timer   *time.Timer
 }
 
@@ -32,11 +35,11 @@ type presenceLease struct {
 
 // Even a room with no further requests must forget the display names. One
 // timer per room suffices; a read always enforces the exact deadlines itself.
-func (r *presenceRoster) newRoom(id string) *presenceRoom {
+func (r *presenceRoster) newRoom(id string, now time.Time) *presenceRoom {
 	if r.rooms == nil {
 		r.rooms = make(map[string]*presenceRoom)
 	}
-	room := &presenceRoom{members: make(map[string]presenceLease)}
+	room := &presenceRoom{members: make(map[string]presenceLease), since: now}
 	r.rooms[id] = room
 	room.timer = time.AfterFunc(session.PresenceTTL, func() {
 		r.mu.Lock()
@@ -87,19 +90,17 @@ func (r *presenceRoster) invalidate(id string) {
 	}
 }
 
-// A single-file listener has only one current review, including the empty
-// ID before initialization. Only observations of the actual file count.
-func (r *presenceRoster) mismatch(id string) bool {
+// Single-file rooms include the empty ID before initialization. An actual
+// read failure is distinct from both a missing sidecar and a busy publication.
+// A slow read must not evict a room subsequently joined for a different ID.
+func (r *presenceRoster) observe(started time.Time, id string, err error) {
+	if errors.Is(err, review.ErrBusy) {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.rooms) != 0 && r.rooms[id] == nil
-}
-
-func (r *presenceRoster) retain(id string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for key := range r.rooms {
-		if key != id {
+	for key, room := range r.rooms {
+		if !room.since.After(started) && (err != nil || key != id) {
 			r.drop(key)
 		}
 	}
@@ -127,7 +128,7 @@ func (r *presenceRoster) contact(p *principal, q session.PresenceRequest) (sessi
 	result.Instance, result.DocumentID = p.instance, id
 	if q.Op == "join" {
 		if room == nil {
-			room = r.newRoom(id)
+			room = r.newRoom(id, now)
 		} else if len(room.members) >= session.MaxParticipants {
 			return result, http.StatusTooManyRequests
 		}

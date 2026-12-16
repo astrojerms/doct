@@ -47,7 +47,9 @@ func (s *site) bindWorkspace(p *principal, id string) (binding, error) {
 	}
 	store, err := s.project.Store(id)
 	if err != nil {
-		s.presence.invalidate(id)
+		if !errors.Is(err, review.ErrBusy) {
+			s.presence.invalidate(id)
+		}
 		return binding{}, err
 	}
 	return binding{site: s, user: user, store: store}, nil
@@ -125,7 +127,9 @@ func (s *site) catalog(w http.ResponseWriter, r *http.Request, p *principal) {
 		if err != nil {
 			return session.View{}, err
 		}
-		return session.BoundCatalogViewAs(b.store, q.Op, b.user.reviewAccess())
+		v, err := session.BoundCatalogViewAs(b.store, q.Op, b.user.reviewAccess())
+		b.lostBinding(err)
+		return v, err
 	}
 	result, err := catalog.Run(r.Context(), q, docs, actor, read)
 	if r.Context().Err() != nil || !s.workspaceActive(w, p) {

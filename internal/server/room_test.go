@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -117,6 +118,79 @@ func TestRoomSingleFileTransitions(t *testing.T) {
 	enterRoom(t, s, v, "", "", second.Lease, 409)
 }
 
+func TestRoomIdleSingleFileWatch(t *testing.T) {
+	for _, change := range []string{"replacement", "first init", "missing", "invalid", "invalid baseline", "same review"} {
+		t.Run(change, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newSite(t)
+				path := s.path + ".doct.json"
+				if change != "first init" {
+					if _, err := session.LocalApply(s.path, session.Action{Op: "init"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				v := getView(t, s)
+				joined := enterRoom(t, s, v, "", "Jo", "", 200)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				stream := httptest.NewRequestWithContext(ctx, "GET", s.origin+"/api/events", nil)
+				w := &workspaceStreamRecorder{ResponseRecorder: httptest.NewRecorder()}
+				expectEvent := func() {
+					t.Helper()
+					synctest.Wait()
+					if event, flushed := w.takeEvents(); !flushed || event != "data: changed\n\n" {
+						t.Fatalf("expected one flushed invalidation without participation details, got %q", event)
+					}
+				}
+				if change != "invalid baseline" {
+					go s.ServeHTTP(w, stream)
+					expectEvent()
+				}
+
+				if change != "first init" && change != "same review" {
+					if err := os.Rename(path, path+".saved"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				switch change {
+				case "replacement", "first init":
+					if _, err := session.LocalApply(s.path, session.Action{Op: "init"}); err != nil {
+						t.Fatal(err)
+					}
+				case "invalid", "invalid baseline":
+					workspacePrivateFile(t, path, "{")
+				case "same review":
+					if _, err := session.LocalApply(s.path, session.Action{Op: "comment", Author: "Lee", Quote: "Plan", Body: "Why?"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if change == "invalid baseline" {
+					go s.ServeHTTP(w, stream)
+				} else {
+					time.Sleep(500 * time.Millisecond)
+				}
+				expectEvent()
+				// Restore before the next poll. No snapshot or presence request
+				// besides the watch has observed the intervening review.
+				want := 409
+				switch change {
+				case "first init":
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				case "same review":
+					want = 200
+				default:
+					if err := os.Rename(path+".saved", path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				enterRoom(t, s, v, "", "", joined.Lease, want)
+			})
+		})
+	}
+}
+
 func TestRoomHumanAccess(t *testing.T) {
 	s, users := sharedSite(t)
 	reader := snapshot(t, s, users.reader, nil)
@@ -165,6 +239,44 @@ func TestRoomSingleFileAgent(t *testing.T) {
 	enterRoom(t, s, agent, bot, "", "", 401)
 }
 
+func TestRoomSingleFileAgentObservation(t *testing.T) {
+	for _, route := range []string{"/api/document", "/api/presence"} {
+		t.Run(route, func(t *testing.T) {
+			s := newSite(t)
+			init, err := session.LocalApply(s.path, session.Action{Op: "init"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			human, bot := rand.Text()+rand.Text(), rand.Text()+rand.Text()
+			startProtected(t, s, fmt.Sprintf(`{"users":[{"name":"Jo","token":%q,"role":"reader"}],"agents":[{"name":"bot","token":%q,"grants":[{"document_id":%q,"role":"reader"}]}]}`, human, bot, init.DocumentID))
+			v := snapshot(t, s, human, nil)
+			first := enterRoom(t, s, v, human, "", "", 200)
+			agent := snapshot(t, s, bot, nil)
+			denied := func() {
+				if route == "/api/document" {
+					request(t, s, bearer(httptest.NewRequest("GET", s.origin+route, nil), bot), 401)
+				} else {
+					enterRoom(t, s, agent, bot, "", "", 401)
+				}
+			}
+			path := s.path + ".doct.json"
+			original := sidecar(t, s)
+			replace := func() { workspacePrivateFile(t, path, `{"version":1,"document_id":"Replacement","threads":[]}`) }
+			replace()
+			denied()
+			workspacePrivateFile(t, path, original)
+			enterRoom(t, s, v, human, "", first.Lease, 409)
+
+			// That agent's old grant is not evidence of loss by the new review.
+			replace()
+			next := snapshot(t, s, human, nil)
+			current := enterRoom(t, s, next, human, "", "", 200)
+			denied()
+			enterRoom(t, s, next, human, "", current.Lease, 200)
+		})
+	}
+}
+
 func TestRoomWorkspaceScope(t *testing.T) {
 	s := serveReviews(t, false)
 	var a, b session.View
@@ -204,6 +316,59 @@ func TestRoomWorkspaceScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.call(t, routeA, "", roomBody(t, a, "", first.Lease), 409, nil)
+}
+
+func TestRoomWorkspaceCatalogLoss(t *testing.T) {
+	for _, change := range []string{"replacement", "missing", "invalid"} {
+		t.Run(change, func(t *testing.T) {
+			s := serveReviews(t, false)
+			join := func(id string) string {
+				t.Helper()
+				var v session.View
+				var joined session.PresenceResult
+				s.call(t, "/d/"+id+"/api/document", "", "", 200, &v)
+				s.call(t, "/d/"+id+"/api/presence", "", roomBody(t, v, "Jo", ""), 200, &joined)
+				return roomBody(t, v, "", joined.Lease)
+			}
+			refreshA, refreshB := join("A"), join("B")
+			path := filepath.Join(s.root, "a/notes.md.doct.json")
+			if err := os.Rename(path, path+".saved"); err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "replacement":
+				workspacePrivateFile(t, path, `{"version":1,"document_id":"B","threads":[]}`)
+			case "invalid":
+				workspacePrivateFile(t, path, "{")
+			}
+			tree := s.call(t, "/api/workspace", "", "", 200, nil)
+			if strings.Contains(tree, "a/notes.md") || !strings.Contains(tree, "b/notes.md") {
+				t.Fatal("catalog did not isolate the lost binding")
+			}
+			if err := os.Rename(path+".saved", path); err != nil {
+				t.Fatal(err)
+			}
+			s.call(t, "/d/B/api/presence", "", refreshB, 200, nil)
+			s.call(t, "/d/A/api/presence", "", refreshA, 409, nil)
+		})
+	}
+}
+
+func TestRoomWorkspaceBusy(t *testing.T) {
+	s := serveReviews(t, true)
+	var v session.View
+	var joined session.PresenceResult
+	s.call(t, "/d/A/api/document", s.human, "", 200, &v)
+	s.call(t, "/d/A/api/presence", s.human, roomBody(t, v, "", ""), 200, &joined)
+	busy := false
+	b := contendedBinding(t, s, v, func() bool { return busy })
+	busy = true
+	w := httptest.NewRecorder()
+	b.serve(w, httptest.NewRequest("GET", s.origin+"/d/A/api/document", nil), "/api/document")
+	if w.Code != 503 {
+		t.Fatalf("expected a busy review, got HTTP %d", w.Code)
+	}
+	s.call(t, "/d/A/api/presence", s.human, roomBody(t, v, "", joined.Lease), 200, nil)
 }
 
 func TestRoomWorkspaceGrants(t *testing.T) {

@@ -74,7 +74,7 @@ func (f *feed) watch(ctx context.Context, s *site, store *review.Store, done cha
 	defer close(done)
 	changed := func() { f.notify(ctx, false) }
 	if store == nil {
-		session.Watch(ctx, s.path, changed)
+		session.WatchLocalReview(ctx, s.path, s.observeReview, changed)
 		// Legacy single-file clients reconcile even a failed watch.
 		changed()
 	} else {
@@ -85,7 +85,7 @@ func (f *feed) watch(ctx context.Context, s *site, store *review.Store, done cha
 		err := session.WatchBound(ctx, store, access, changed)
 		// A bound watch may be the first to detect a replacement between
 		// presence renewals. Closing a subscription alone is not revocation.
-		if err != nil && ctx.Err() == nil && !errors.Is(err, session.ErrAccess) {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, session.ErrAccess) && !errors.Is(err, review.ErrBusy) {
 			s.presence.invalidate(store.DocumentID())
 		}
 	}

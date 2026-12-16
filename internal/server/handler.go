@@ -311,13 +311,15 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 		} else if b.store != nil {
 			v, err = session.BoundViewAs(b.store, b.user.reviewAccess())
 		} else {
+			started := time.Now()
 			v, err = session.LocalViewWithAssets(b.site.path, b.user.reviewAccess(), b.site.images)
+			if !errors.Is(err, session.ErrAccess) {
+				b.site.observeReview(started, v.DocumentID, err)
+			}
 		}
 		if err != nil {
 			if b.store != nil {
 				b.lostBinding(err)
-			} else if !errors.Is(err, session.ErrAccess) {
-				b.site.presence.invalidate("")
 			}
 			if b.store != nil || errors.Is(err, session.ErrAccess) {
 				b.denyDocument(w, err)
@@ -327,7 +329,6 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			return
 		}
 		v.Instance, v.Actor = b.user.instance, b.user.actor
-		b.observeReview(v.DocumentID)
 		if r.Header.Get("Doct-View") == "source" {
 			// Preserve the strict source schema used by CLI and terminal clients.
 			if v.Presentation != nil {
@@ -420,7 +421,9 @@ func (b binding) check() error {
 // own IDs in check; a single-file agent needs the live sidecar ID too.
 func (b binding) checkDelivery() error {
 	if b.store == nil && b.user.documentID != "" {
+		started := time.Now()
 		file, err := review.Load(b.site.path)
+		b.site.observeReview(started, file.DocumentID, err)
 		if err != nil || file.DocumentID != b.user.documentID {
 			return session.ErrAccess
 		}
@@ -505,6 +508,11 @@ func (b binding) denyDocument(w http.ResponseWriter, err error) {
 	if b.store != nil {
 		b.site.unavailable(w, p, err)
 		return
+	}
+	// An otherwise current single-file agent can lose its pinned review.
+	// A denied read does not identify the replacement, only the lost ID.
+	if p.documentID != "" && errors.Is(err, session.ErrAccess) && p.active() {
+		b.site.presence.invalidate(p.documentID)
 	}
 	if p.actor != nil && !p.actor.Agent && p.authorized() {
 		fail(w, http.StatusInternalServerError, "cannot read document or review")
@@ -656,14 +664,17 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 	if b.store != nil {
 		result, err = session.BoundApplyWithAssets(b.store, a.Action, access, b.site.images)
 	} else {
+		started := time.Now()
 		result, err = session.LocalApplyWithAssets(b.site.path, a.Action, access, b.site.images)
+		if err == nil {
+			b.site.observeReview(started, result.DocumentID, nil)
+		}
 	}
 	if b.store != nil || !a.Target.IsZero() {
 		result.Instance = p.instance
 	}
 	switch {
 	case err == nil:
-		b.observeReview(result.DocumentID)
 		b.respond(w, result)
 	case errors.Is(err, session.ErrAccess) || !p.active():
 		b.denyDocument(w, err)
@@ -697,6 +708,7 @@ func (b binding) writeFailed(w http.ResponseWriter, err error) {
 			return nil
 		}
 		if _, _, err := b.store.Read(check); err != nil || !b.user.active() {
+			b.lostBinding(err)
 			b.denyDocument(w, err)
 			return
 		}

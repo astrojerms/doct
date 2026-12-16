@@ -134,6 +134,7 @@ func TestPresentationMCPRejectOverridesAndReplayVisibleOnly(t *testing.T) {
 		`"after":null`, `"after":-1`, `"after":2`, `"after":0.5`, `"after":"0"`, `"after":true`, `"after":0,"after":1`,
 		`"after":18446744073709551616`, `"After":0`, `"wait":true`, `"finish":true`, `"path":"other"`, `"review_id":"other"`,
 		`"document_id":"other"`, `"author":"Jo"`, `"role":"editor"`, `"instance":"live"`, `"source_write":true`, `"unknown":0`,
+		`"asset":"panel.svg"`, `"target":{}`, `"images":{}`,
 	} {
 		lines = append(lines, invoke(len(lines), "feedback", `{`+arg+`}`))
 	}
@@ -199,6 +200,10 @@ func TestPresentationMCPGuardedReply(t *testing.T) {
 func TestPresentationMCPRejectWrongLaunch(t *testing.T) {
 	l, _ := publishedReview(t)
 	defer l.Close()
+	var managed bytes.Buffer
+	if err := RunPresentation(t.Context(), l.Path, "bot", "reader", l.ReviewID, workspaceInput(initialize), &managed, "panel.svg"); err == nil || managed.Len() != 0 {
+		t.Fatalf("accepted a grant for a managed presentation: %s, %v", &managed, err)
+	}
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -309,7 +314,7 @@ func TestPresentationMCPRejectReplacementAfterDiscovery(t *testing.T) {
 		workspaceInput(list, discover, invoke(4, "feedback", `{}`), invoke(5, "read", `{}`), invoke(6, "outline", `{}`),
 			invoke(7, "thread", fmt.Sprintf(`{"id":%q}`, id)), invoke(8, "changes", `{}`), invoke(9, "search", `{"query":"private"}`),
 			invoke(10, "reply", fmt.Sprintf(`{"id":%q,"body":"forbidden"}`, id)), invoke(11, "comment", `{"quote":"and","body":"forbidden"}`),
-			invoke(12, "accept", fmt.Sprintf(`{"id":%q}`, proposal.Thread.Suggestions[0].ID)))))
+			invoke(12, "accept", fmt.Sprintf(`{"id":%q}`, proposal.Thread.Suggestions[0].ID)), invoke(13, "artifacts", `{}`))))
 	var source agentops.Source
 	if err := json.Unmarshal(r[2].content(t, false), &source); err != nil || source.Markdown != presentationText || source.DocumentID != batch.DocumentID || source.Path != l.Path {
 		t.Fatalf("bad read before replacement: %+v, %v", source, err)

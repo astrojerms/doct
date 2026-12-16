@@ -59,9 +59,12 @@ func RunWorkspace(ctx context.Context, target, identity, role, allow string, in 
 	s.tools = append(s.tools, define(reader, "follow", "Resolve a portable reference in this document without opening it.", []string{"fragment"}))
 	for i := range s.tools {
 		t := &s.tools[i]
-		if t.Name == "link" {
+		switch t.Name {
+		case "link":
 			*t = define(reader, "link", "Link this document, or specify exactly one of message id, thread_id, or revision with start and end.", nil, "id", "thread_id", "revision", "start", "end")
-		} else {
+		case "comment":
+			*t = commentTool(true)
+		default:
 			// The original property maps also belong to single-file servers.
 			t.Input.Properties = maps.Clone(t.Input.Properties)
 		}

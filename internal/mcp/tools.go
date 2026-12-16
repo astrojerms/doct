@@ -32,6 +32,7 @@ type schema struct {
 	Type                 string            `json:"type"`
 	Properties           map[string]object `json:"properties"`
 	Required             []string          `json:"required,omitempty"`
+	OneOf                []object          `json:"oneOf,omitempty"`
 	AdditionalProperties bool              `json:"additionalProperties"`
 }
 
@@ -72,22 +73,23 @@ func define(level permission, name, description string, required []string, optio
 
 var documentTools = []tool{
 	define(reader, "read", "Read the exact Markdown and its revision.", nil),
+	define(reader, "artifacts", "List artifacts and diagram elements in source order with selectable targets, image evidence and byte ranges. Use revision and document_id from this result to comment.", nil),
 	define(reader, "search", "Find source byte ranges and current discussions. Author, assignee and status filters intersect and exclude source hits.", nil, "query", "author", "assignee", "status"),
 	define(reader, "outline", "List Markdown headings, section IDs and source byte ranges.", nil),
 	define(reader, "section", "Read one section by outline ID, including subsections.", []string{"id"}),
-	define(reader, "threads", "List all discussions and their current locations.", nil),
-	define(reader, "thread", "Inspect a thread by ID, including replies, suggested edits and per-target controls.", []string{"id"}),
+	define(reader, "threads", "List visible discussions with original anchors, artifact targets and current placement or uncertainty.", nil),
+	define(reader, "thread", "Inspect a thread by ID, including the original selection, current placement, replies, suggested edits and per-target controls.", []string{"id"}),
 	define(reader, "inbox", "List open threads assigned to or mentioning this reviewer.", nil),
 	define(reader, "notifications", "List current assignments, mentions, review requests, responses and replies for this reviewer.", nil),
 	define(reader, "summary", "List outstanding requests, completions, approvals, stale reviews and pending proposals.", nil),
 	define(reader, "changes", "Read section and discussion changes since a cursor, or get an initial snapshot.", nil, "since"),
 	define(reader, "link", "Get a portable reference to a visible message by message ID.", []string{"id"}),
-	define(commenter, "comment", "Start a discussion on an exact source passage.", []string{"quote", "body"}, "start"),
-	define(commenter, "reply", "Append a message to an open thread by ID.", []string{"id", "body"}),
+	commentTool(false),
+	define(commenter, "reply", "Append a message to an open thread by ID, even if its original target is unplaced.", []string{"id", "body"}),
 	define(commenter, "complete", "Record evidence of completion for a request addressed to you. Use its request message ID and reviewed revision.", []string{"id", "body", "revision"}, "guard"),
 	define(commenter, "approve", "Endorse the reviewed revision with evidence by request message ID. Does not apply a proposal or resolve the thread.", []string{"id", "body", "revision"}, "guard"),
-	define(commenter, "suggest", "Propose replacing the attached passage of a thread by ID, without editing Markdown.", []string{"id", "replacement"}, "guard"),
-	define(editor, "request", "Ask the named reviewer a question on the current passage by thread ID. Does not change the assignment.", []string{"id", "assignee", "body"}, "guard"),
+	define(commenter, "suggest", "Propose replacing the attached passage of a text thread by ID, without editing Markdown.", []string{"id", "replacement"}, "guard"),
+	define(editor, "request", "Ask the named reviewer a question on the attached passage of a text thread by ID. Does not change the assignment.", []string{"id", "assignee", "body"}, "guard"),
 	define(editor, "assign", "Assign a thread by ID to a reviewer.", []string{"id", "assignee"}, "guard"),
 	define(editor, "unassign", "Remove the assignment from a thread by ID.", []string{"id"}, "guard"),
 	define(editor, "resolve", "Resolve a thread by ID.", []string{"id"}),
@@ -145,6 +147,11 @@ func (t tool) decode(args json.RawMessage, dst any) error {
 	// a missing replacement must not become a request for deletion.
 	return strictjson.Decode(args, dst, func(key string, value any) error {
 		if keys, ok := value.(map[string]bool); ok {
+			if key != "" {
+				// Nested target objects have their own strict decoder. Only
+				// the outer record is checked against the tool's arguments.
+				return nil
+			}
 			for name := range keys {
 				if _, allowed := t.Input.Properties[name]; !allowed {
 					return fmt.Errorf("%s does not accept %q", t.Name, name)
@@ -155,7 +162,7 @@ func (t tool) decode(args json.RawMessage, dst any) error {
 					return fmt.Errorf("%s requires %q", t.Name, name)
 				}
 			}
-		} else if value == "" && key != "replacement" && key != "query" {
+		} else if value == "" && key != "replacement" && key != "query" && key != "expected_document_id" {
 			return fmt.Errorf("%s must not be empty", key)
 		}
 		return nil
@@ -178,6 +185,16 @@ func (t tool) request(args json.RawMessage, identity string) (agentops.Request, 
 	}
 	q.Op = t.Name
 	switch t.Name {
+	case "comment":
+		if q.Target.IsZero() {
+			if q.Quote == "" || q.ExpectedDocumentID != nil {
+				return q, errors.New("passage comment requires quote and does not accept expected_document_id")
+			}
+		} else if q.Quote != "" || q.Start != nil || q.Revision == "" || q.ExpectedDocumentID == nil && q.DocumentID == "" {
+			return q, errors.New("target comment requires revision and document identity from artifacts, without quote or start")
+		} else if q.DocumentID != "" && q.Target.Kind == "region" {
+			return q, errors.New("workspace comments cannot select image regions")
+		}
 	case "inbox", "notifications":
 		q.Author = identity
 	case "delete_thread":
@@ -212,7 +229,7 @@ func (s *server) call(ctx context.Context, params fields) (object, *rpcError) {
 		q, err := t.request(args, s.access.Name)
 		q.Session = view
 		if err == nil && !s.access.Agent {
-			q.Access = s.access
+			q.Access, q.Images = s.access, s.images
 			if err = s.throttle(ctx); err == nil {
 				err = s.checkFile()
 			}

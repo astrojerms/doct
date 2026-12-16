@@ -5,9 +5,83 @@ package boundfs
 import (
 	"errors"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestStagePreservesTeamGroup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		parent os.FileMode
+		keep   bool
+	}{
+		{"revision", os.ModeSetgid | 0770, false},
+		{"exchange", os.ModeSetgid | 0770, true},
+		{"owned-sticky-exchange", os.ModeSetgid | os.ModeSticky | 0770, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := temp(t)
+			// A supplementary group exposes lost inheritance on Linux. If
+			// unavailable, still exercise privacy and exact permission bits.
+			groups, err := os.Getgroups()
+			must(t, err)
+			if os.Geteuid() == 0 {
+				groups = append(groups, 1)
+			}
+			for _, gid := range groups {
+				if gid != os.Getegid() && os.Chown(dir, -1, gid) == nil {
+					break
+				}
+			}
+			must(t, os.Chmod(dir, tc.parent))
+			parent, err := os.Stat(dir)
+			must(t, err)
+			if parent.Mode()&os.ModeSetgid == 0 {
+				t.Skip("filesystem does not support setgid directories")
+			}
+			const name = "doc.md"
+			file := dir + "/" + name
+			write(t, file, "before")
+			must(t, os.Chmod(file, 0660))
+			r := bind(t, dir)
+			old, err := r.Read(name, 6)
+			must(t, err)
+			group := old.Info.Sys().(*syscall.Stat_t).Gid
+			s, err := r.Stage(name, []byte("after"), old.Info.Mode().Perm())
+			must(t, err)
+			defer s.Discard()
+			private, err := os.Stat(dir + "/" + s.dir)
+			must(t, err)
+			if private.Mode() != os.ModeDir|0700 {
+				t.Fatalf("stage mode: %v", private.Mode())
+			}
+			if tc.keep {
+				kept, err := s.Keep(nil)
+				must(t, err)
+				_, err = kept.ReplaceChecked(old, nil)
+				must(t, err)
+				must(t, r.RemoveEmptyDir(s.dir))
+			} else {
+				_, err = s.Publish(&old)
+				must(t, err)
+				s.Discard()
+			}
+			must(t, r.CheckEntries(".", name))
+			expect(t, file, "after")
+			info, err := os.Stat(file)
+			must(t, err)
+			if gid := info.Sys().(*syscall.Stat_t).Gid; gid != group || info.Mode() != 0660 {
+				t.Fatalf("published gid %d mode %v, want gid %d mode 0660", gid, info.Mode(), group)
+			}
+			parent, err = os.Stat(dir)
+			must(t, err)
+			if parent.Mode() != os.ModeDir|tc.parent {
+				t.Fatalf("changed team directory mode: %v", parent.Mode())
+			}
+		})
+	}
+}
 
 func TestFreshReadsButNoStaleWrites(t *testing.T) {
 	dir := temp(t)

@@ -42,12 +42,12 @@ func (r *Root) Stage(name string, data []byte, mode os.FileMode) (*Stage, error)
 		return nil, err
 	}
 	dir := ".doct-" + rand.Text()
-	fd, st, err := createStageDir(parent, dir)
+	fd, st, err := freshStageDir(parent, dir)
 	if err != nil {
 		return nil, err
 	}
 	s := &Stage{root: r, name: name, data: data, dir: dir, fd: fd, binding: id(&st)}
-	if err := s.prepare(mode.Perm()); err != nil {
+	if err := s.prepare(mode.Perm(), &st); err != nil {
 		s.Discard()
 		return nil, err
 	}
@@ -55,9 +55,8 @@ func (r *Root) Stage(name string, data []byte, mode os.FileMode) (*Stage, error)
 }
 
 // A team directory can pass setgid to subdirectories despite mkdir's mode.
-// Strip it only from an exclusively created, verified private directory,
-// before writing anything or creating children that would inherit it too.
-func createStageDir(parent int, name string) (int, unix.Stat_t, error) {
+// Accept that bit only on a newly created, owner-private directory.
+func freshStageDir(parent int, name string) (int, unix.Stat_t, error) {
 	if err := unix.Mkdirat(parent, name, 0700); err != nil {
 		return -1, unix.Stat_t{}, err
 	}
@@ -65,15 +64,36 @@ func createStageDir(parent int, name string) (int, unix.Stat_t, error) {
 	if err != nil {
 		return -1, st, err
 	}
-	if privateDir(&st) && st.Mode == unix.S_IFDIR|unix.S_ISGID|0700 {
-		if err = unix.Fchmod(fd, 0700); err == nil {
-			err = unix.Fstat(fd, &st)
-		}
+	if !privateDir(&st) || st.Mode&^unix.S_ISGID != unix.S_IFDIR|0700 {
+		unix.Close(fd)
+		return -1, st, errUnsafe
 	}
-	if err == nil && (!privateDir(&st) || st.Mode != unix.S_IFDIR|0700) {
-		err = errUnsafe
+	return fd, st, nil
+}
+
+func clearStageSetgid(fd int, st *unix.Stat_t) error {
+	if st.Mode&unix.S_ISGID == 0 {
+		return nil
 	}
+	if err := unix.Fchmod(fd, 0700); err != nil {
+		return err
+	}
+	if err := unix.Fstat(fd, st); err != nil {
+		return err
+	}
+	if !privateDir(st) || st.Mode != unix.S_IFDIR|0700 {
+		return errUnsafe
+	}
+	return nil
+}
+
+// Private directory trees must not propagate setgid to their children.
+func createStageDir(parent int, name string) (int, unix.Stat_t, error) {
+	fd, st, err := freshStageDir(parent, name)
 	if err != nil {
+		return -1, st, err
+	}
+	if err := clearStageSetgid(fd, &st); err != nil {
 		unix.Close(fd)
 		return -1, st, err
 	}
@@ -84,12 +104,17 @@ func privateDir(st *unix.Stat_t) bool {
 	return st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0077 == 0 && int(st.Uid) == os.Geteuid()
 }
 
-func (s *Stage) prepare(mode os.FileMode) error {
+func (s *Stage) prepare(mode os.FileMode, dir *unix.Stat_t) error {
+	// Let the empty file inherit the destination's group before clearing
+	// setgid. Verify the directory is exactly 0700 before writing any bytes.
 	fd, err := unix.Openat(s.fd, stagedName, openFlags|unix.O_CREAT|unix.O_EXCL|unix.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
 	s.file = os.NewFile(uintptr(fd), stagedName)
+	if err := clearStageSetgid(s.fd, dir); err != nil {
+		return err
+	}
 	if _, err := s.file.Write(s.data); err != nil {
 		return err
 	}

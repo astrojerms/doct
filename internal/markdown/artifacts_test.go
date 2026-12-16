@@ -142,12 +142,22 @@ func TestArtifactWrappedImageHints(t *testing.T) {
 		body, name string
 	}{
 		{link, "panel"},
+		{ref + "\r\n===", "panel"},
+		{link + "\r\n---", "panel"},
+		{"# " + ref + " #", "panel"},
+		{"### " + link, "panel"},
+		{"__" + link + "__ caption\r\n---", "panel"},
+		{"## [*" + ref + "*](details.md)", "panel"},
 		{"*" + ref + "*", "panel"},
 		{"**" + link + "** caption", "panel"},
 		{"[**" + ref + "**][more]\r\n\r\n[more]: details.md", "panel"},
 		{link + "\r\n" + ref, "panel"},
 		{"\r\n" + link, ""},
 		{"See " + link, ""},
+		{"## See " + link, ""},
+		{"See " + ref + "\r\n---", ""},
+		{"> " + link + "\r\n> ---", ""},
+		{"# ~~" + ref + "~~", ""},
 		{"[See " + ref + "](details.md)", ""},
 		{"**See " + link + "**", ""},
 		{"[\r\n" + ref + "](details.md)", ""},
@@ -161,6 +171,8 @@ func TestArtifactWrappedImageHints(t *testing.T) {
 	}
 	for _, body := range []string{
 		link + " **" + link + "**",
+		"# " + link + " " + ref,
+		"__" + link + " " + ref + "__\r\n===",
 		"[" + ref + " *" + ref + "*](details.md)",
 		"[" + ref + "\r\n*" + ref + "*](details.md)",
 		"**" + link + " " + ref + "**",

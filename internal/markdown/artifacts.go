@@ -236,27 +236,21 @@ func adjacentNames(source []byte, node ast.Node, start int) []string {
 	return names
 }
 
-// A wrapper can lead the paragraph on behalf of an image, but text before
-// the image at any level separates it from the hint.
+// A leading image stays adjacent to its hint when a paragraph becomes a
+// heading. Follow only leading inline wrappers and stop at the first block
+// so a hint outside the containing list, quote or table can't reach inside.
 func leadingImageBlock(n ast.Node) ast.Node {
-	for {
-		parent := n.Parent()
-		if parent.FirstChild() != n {
+	for n.Type() == ast.TypeInline {
+		if n.PreviousSibling() != nil {
 			return nil
 		}
-		switch parent.Kind() {
-		case ast.KindLink, ast.KindEmphasis:
-			n = parent
-		case ast.KindParagraph, ast.KindTextBlock:
-			return parent
-		default:
-			return nil
-		}
+		n = n.Parent()
 	}
+	return n
 }
 
 // Check the entire leading wrapper and the rest of the hint's target line.
-// A separate image on a later line of the paragraph doesn't share the hint.
+// A separate image on a later line of the block doesn't share the hint.
 func otherImage(source []byte, block ast.Node, n *ast.Image) bool {
 	end := lineEnd(source, n.Pos())
 	inLeading := true

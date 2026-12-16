@@ -64,7 +64,7 @@ func TestArtifactWrappedImages(t *testing.T) {
 	view.DocumentID = opened.DocumentID
 	whole := decode[artifactResult](t, bot.call(t, "comment", view.comment(linked, "Second panel?"))).Thread
 
-	check := func(state string) {
+	check := func(regionState, wholeState string) {
 		t.Helper()
 		got := decode[artifactResult](t, d.ok(t, "threads", path, "--asset", "panel.svg", "--json")).Threads
 		if len(got) != 2 || got[0].ID != opened.Thread.ID || got[1].ID != whole.ID {
@@ -73,23 +73,30 @@ func TestArtifactWrappedImages(t *testing.T) {
 		got[0].original(t, region, source, view.Revision)
 		got[1].original(t, linked, source, view.Revision)
 		start := strings.Index(d.source, first)
-		got[0].Location.check(t, state, start, start+len(first))
+		got[0].Location.check(t, regionState, start, start+len(first))
 		start = strings.Index(d.source, second)
-		got[1].Location.check(t, "attached", start, start+len(second))
+		got[1].Location.check(t, wholeState, start, start+len(second))
 	}
-	check("attached")
+	check("attached", "attached")
 	const moved = "# Café\n\n" + backup + primary + "[" + first + "](details.md)\n\n"
 	d.edit(t, moved)
-	check("attached")
+	check("attached", "attached")
 	d.edit(t, moved+primary+"**["+first+"](other.md)**\n")
-	check("ambiguous")
+	check("ambiguous", "attached")
+	// Making the originals headings must not transfer either discussion
+	// to a copy that still uses paragraphs.
+	const headings = primary + "[" + first + "](details.md)\n---\n\n<!-- id: second -->\n## " + second + "\n\n"
+	d.edit(t, headings+source)
+	check("ambiguous", "ambiguous")
+	d.edit(t, headings)
+	check("attached", "attached")
 	d.edit(t, "["+first+"](details.md)\n\n"+second)
 	anonymous := decode[artifactListing](t, bot.call(t, "artifacts", params{}))
 	if len(anonymous.Artifacts) != 2 || anonymous.Artifacts[0].Target != nil || anonymous.Artifacts[1].Target != nil {
 		t.Fatalf("selected between anonymous copies: %+v", anonymous.Artifacts)
 	}
 	d.edit(t, source)
-	check("attached")
+	check("attached", "attached")
 }
 
 func TestArtifactGuide(t *testing.T) {

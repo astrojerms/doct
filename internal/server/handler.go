@@ -35,6 +35,12 @@ var style string
 //go:embed web/artifacts.css
 var artifactStyle string
 
+//go:embed web/presence.css
+var presenceStyle string
+
+//go:embed web/presence.js
+var presenceScript string
+
 //go:embed web/artifacts.js
 var artifactScript string
 
@@ -68,6 +74,7 @@ var scripts = map[string]string{
 	"/rich.js":          reading.Script,
 	"/drafts.js":        draftsScript,
 	"/room.js":          roomScript,
+	"/presence.js":      presenceScript,
 	"/collaboration.js": collaborationScript,
 	"/workspace.js":     workspaceScript,
 	"/presentation.js":  presentationScript,
@@ -83,7 +90,9 @@ type site struct {
 	presentation *presentation
 	images       asset.Set
 	feed         feed
-	feeds        sync.Map // configured workspace document ID -> *feed
+	feeds        sync.Map   // configured workspace document ID -> *feed
+	roomMu       sync.Mutex // single-file ID observation through roster update
+	presence     presenceRoster
 }
 
 func newHandler(path, host string) *site {
@@ -139,11 +148,16 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "untrusted host or origin")
 		return
 	}
-	if (s.access != nil || s.project != nil || s.presentation != nil) && (r.URL.User != nil || r.URL.ForceQuery || r.URL.RawQuery != "") {
+	if (s.access != nil || s.project != nil || s.presentation != nil || r.URL.Path == "/api/presence") &&
+		(r.URL.User != nil || r.URL.ForceQuery || r.URL.RawQuery != "") {
 		fail(w, http.StatusBadRequest, "unexpected URL parameters")
 		return
 	}
 	route, id := r.URL.Path, ""
+	if route == "/api/presence" && (r.URL.RawPath != "" || r.URL.Opaque != "") {
+		fail(w, http.StatusNotFound, "not found")
+		return
+	}
 	if s.project != nil {
 		route, id = workspaceRoute(r.URL)
 		if route == "" {
@@ -176,7 +190,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fallthrough
-	case "/api/threads":
+	case "/api/threads", "/api/presence":
 		method = http.MethodPost
 	}
 	if r.Method != method {
@@ -202,6 +216,9 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/artifacts.css":
 		h.Set("Content-Type", "text/css; charset=utf-8")
 		io.WriteString(w, artifactStyle)
+	case "/presence.css":
+		h.Set("Content-Type", "text/css; charset=utf-8")
+		io.WriteString(w, presenceStyle)
 	case "/rich.css":
 		h.Set("Content-Type", "text/css; charset=utf-8")
 		io.WriteString(w, reading.Style)
@@ -211,7 +228,7 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.login(w, r)
-	case "/api/workspace", "/api/document", "/api/events", "/api/threads", "/api/review", "/api/logout":
+	case "/api/workspace", "/api/document", "/api/events", "/api/threads", "/api/review", "/api/logout", "/api/presence":
 		s.api(w, r, route, id)
 	default:
 		if js, ok := scripts[route]; ok {
@@ -273,6 +290,11 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 			b.store = b.store.WithLockContext(ctx)
 		}
 	} else if s.access != nil && !s.access.document.available() {
+		s.presence.invalidate("")
+		if route == "/api/presence" {
+			s.unavailable(w, p, session.ErrAccess)
+			return
+		}
 		b.denyDocument(w, session.ErrAccess)
 		return
 	}
@@ -292,6 +314,11 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			v, err = session.LocalViewWithAssets(b.site.path, b.user.reviewAccess(), b.site.images)
 		}
 		if err != nil {
+			if b.store != nil {
+				b.lostBinding(err)
+			} else if !errors.Is(err, session.ErrAccess) {
+				b.site.presence.invalidate("")
+			}
 			if b.store != nil || errors.Is(err, session.ErrAccess) {
 				b.denyDocument(w, err)
 			} else {
@@ -300,6 +327,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			return
 		}
 		v.Instance, v.Actor = b.user.instance, b.user.actor
+		b.observeReview(v.DocumentID)
 		if r.Header.Get("Doct-View") == "source" {
 			// Preserve the strict source schema used by CLI and terminal clients.
 			if v.Presentation != nil {
@@ -346,6 +374,16 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			Inbox         []string                      `json:"inbox"`
 		}{v, comments, session.Summary(v), session.Notifications(v, name), ids}
 		b.respondWithArticle(snapshotWriter{w, r.Context(), b}, doc, article)
+	case "/api/presence":
+		if b.user.actor != nil && b.user.actor.Agent {
+			if err := b.checkDelivery(); err != nil {
+				b.denyDocument(w, err)
+				return
+			}
+			fail(w, http.StatusForbidden, "presence is for human reviewers only")
+			return
+		}
+		b.presence(w, r)
 	case "/api/review":
 		b.submit(w, r)
 	case "/api/threads":
@@ -369,6 +407,7 @@ func (b binding) check() error {
 	var err error
 	if b.store != nil {
 		err = b.store.Check(b.user.authorized)
+		b.lostBinding(err)
 	}
 	if !b.user.active() {
 		return session.ErrAccess
@@ -477,13 +516,17 @@ func (b binding) denyDocument(w http.ResponseWriter, err error) {
 const maxRequest = 1 << 20
 
 func readJSON(w http.ResponseWriter, r *http.Request, dst any, check func(string, any) error) bool {
+	return readJSONLimit(w, r, dst, check, maxRequest)
+}
+
+func readJSONLimit(w http.ResponseWriter, r *http.Request, dst any, check func(string, any) error, limit int64) bool {
 	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || kind != "application/json" || len(r.Header.Values("Content-Type")) != 1 ||
 		(params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
 		fail(w, http.StatusUnsupportedMediaType, "expected application/json")
 		return false
 	}
-	data, ok := readBody(w, r, maxRequest)
+	data, ok := readBody(w, r, limit)
 	return ok && decodeJSON(w, data, dst, check)
 }
 
@@ -491,7 +534,11 @@ func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		fail(w, http.StatusRequestEntityTooLarge, "request exceeds 1 MiB")
+		message := "request exceeds 1 MiB"
+		if limit < maxRequest {
+			message = "request exceeds size limit"
+		}
+		fail(w, http.StatusRequestEntityTooLarge, message)
 		return nil, false
 	}
 	if err != nil {
@@ -616,6 +663,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case err == nil:
+		b.observeReview(result.DocumentID)
 		b.respond(w, result)
 	case errors.Is(err, session.ErrAccess) || !p.active():
 		b.denyDocument(w, err)

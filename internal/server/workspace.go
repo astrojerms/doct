@@ -15,7 +15,7 @@ import (
 )
 
 // Never clean, redirect or unescape a selector into an accepted spelling.
-// Only the three document operations may have a prefix, and must have one.
+// Only document operations may have a prefix, and must have one.
 func workspaceRoute(u *url.URL) (route, id string) {
 	if u.RawPath != "" || u.Opaque != "" {
 		return "", ""
@@ -23,7 +23,7 @@ func workspaceRoute(u *url.URL) (route, id string) {
 	rest, scoped := strings.CutPrefix(u.Path, "/d/")
 	if !scoped {
 		switch u.Path {
-		case "/api/document", "/api/threads", "/api/events":
+		case "/api/document", "/api/threads", "/api/events", "/api/presence":
 			return "", ""
 		}
 		return u.Path, ""
@@ -31,7 +31,7 @@ func workspaceRoute(u *url.URL) (route, id string) {
 	id, operation, ok := strings.Cut(rest, "/")
 	if ok && project.ValidID(id) {
 		switch operation {
-		case "api/document", "api/threads", "api/events":
+		case "api/document", "api/threads", "api/events", "api/presence":
 			return rest[len(id):], id
 		}
 	}
@@ -47,6 +47,7 @@ func (s *site) bindWorkspace(p *principal, id string) (binding, error) {
 	}
 	store, err := s.project.Store(id)
 	if err != nil {
+		s.presence.invalidate(id)
 		return binding{}, err
 	}
 	return binding{site: s, user: user, store: store}, nil

@@ -173,7 +173,7 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 		}
 		var publish bool
 		var err error
-		receipt, publish, err = f.Submit(doc, req, section)
+		receipt, publish, err = f.SubmitWithAssets(doc, req, section, b.site.images)
 		// Shape validation precedes reconciliation. Only a valid request
 		// under this binding can rule out an earlier identical operation.
 		checked = !errors.Is(err, review.ErrInvalidSubmission) || req.Validate() == nil

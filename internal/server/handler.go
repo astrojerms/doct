@@ -32,6 +32,12 @@ var index string
 //go:embed web/style.css
 var style string
 
+//go:embed web/artifacts.css
+var artifactStyle string
+
+//go:embed web/artifacts.js
+var artifactScript string
+
 //go:embed web/app.js
 var script string
 
@@ -57,6 +63,7 @@ var workspaceIndex = strings.Replace(index, "<html ", "<html data-workspace ", 1
 
 var scripts = map[string]string{
 	"/app.js":           script,
+	"/artifacts.js":     artifactScript,
 	"/reader.js":        readerScript,
 	"/rich.js":          reading.Script,
 	"/drafts.js":        draftsScript,
@@ -192,6 +199,9 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/style.css":
 		h.Set("Content-Type", "text/css; charset=utf-8")
 		io.WriteString(w, style)
+	case "/artifacts.css":
+		h.Set("Content-Type", "text/css; charset=utf-8")
+		io.WriteString(w, artifactStyle)
 	case "/rich.css":
 		h.Set("Content-Type", "text/css; charset=utf-8")
 		io.WriteString(w, reading.Style)
@@ -275,11 +285,11 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 		var v session.View
 		var err error
 		if b.site.presentation != nil {
-			v, err = session.PresentedView(b.store, b.user.reviewAccess(), b.site.presentation.meta)
+			v, err = session.PresentedViewWithAssets(b.store, b.user.reviewAccess(), b.site.presentation.meta, b.site.images)
 		} else if b.store != nil {
 			v, err = session.BoundViewAs(b.store, b.user.reviewAccess())
 		} else {
-			v, err = session.LocalViewAs(b.site.path, b.user.reviewAccess())
+			v, err = session.LocalViewWithAssets(b.site.path, b.user.reviewAccess(), b.site.images)
 		}
 		if err != nil {
 			if b.store != nil || errors.Is(err, session.ErrAccess) {
@@ -434,7 +444,7 @@ func (b binding) respond(w http.ResponseWriter, value any) {
 }
 
 func (b binding) respondWithArticle(w http.ResponseWriter, value any, article string) {
-	if err := b.check(); err != nil {
+	if err := b.checkDelivery(); err != nil {
 		b.denyDocument(w, err)
 		return
 	}
@@ -529,8 +539,12 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		case "author", "body":
 			valid = a.PostsMessage() || a.Op == "request" || a.Op == "complete" || a.Op == "approve" ||
 				field == "author" && (a.Op == "highlight" || a.Op == "suggest") || field == "body" && a.Op == "edit"
+		case "target":
+			valid = a.Op == "comment"
+		case "id":
+			valid = a.Target.IsZero()
 		case "quote", "start":
-			valid = a.Op == "comment" || a.Op == "highlight" || a.Op == "reattach"
+			valid = a.Target.IsZero() && (a.Op == "comment" || a.Op == "highlight" || a.Op == "reattach")
 		default:
 			return nil
 		}
@@ -556,6 +570,10 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fail(w, http.StatusForbidden, "not permitted to change this discussion")
+		return
+	}
+	if !a.Target.IsZero() && (a.ExpectedDocumentID == nil || a.Instance == "") {
+		fail(w, http.StatusBadRequest, "expected_document_id and instance are required")
 		return
 	}
 	if b.site.presentation != nil && a.Instance == "" {
@@ -589,10 +607,12 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 	var result session.Result
 	var err error
 	if b.store != nil {
-		result, err = session.BoundApplyAs(b.store, a.Action, access)
-		result.Instance = p.instance
+		result, err = session.BoundApplyWithAssets(b.store, a.Action, access, b.site.images)
 	} else {
-		result, err = session.LocalApplyAs(b.site.path, a.Action, access)
+		result, err = session.LocalApplyWithAssets(b.site.path, a.Action, access, b.site.images)
+	}
+	if b.store != nil || !a.Target.IsZero() {
+		result.Instance = p.instance
 	}
 	switch {
 	case err == nil:

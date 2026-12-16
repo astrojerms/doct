@@ -92,6 +92,10 @@ func (r record) bytes() int {
 	return n
 }
 
+func replacement(kind string) bool {
+	return kind == "edit" || kind == "restore" || kind == "sync"
+}
+
 func (idx ledgerIndex) validate(b binding, home string) error {
 	if idx.Version != 1 || idx.Home != home || idx.Binding != b || idx.Records == nil {
 		return errLedger
@@ -125,10 +129,13 @@ func (idx ledgerIndex) validate(b binding, home string) error {
 		switch r.Kind {
 		case "checkpoint":
 		case "before":
-			if i+1 == len(idx.Records) || (idx.Records[i+1].Kind != "edit" && idx.Records[i+1].Kind != "restore") {
+			if i+1 == len(idx.Records) || !replacement(idx.Records[i+1].Kind) {
 				return errLedger
 			}
-		case "edit", "restore":
+		case "edit", "restore", "sync":
+			if r.Kind == "sync" && (len(r.Images) != 0 || i > 0 && len(idx.Records[i-1].Images) != 0) {
+				return errLedger
+			}
 			if i == 0 || idx.Records[i-1].Revision == r.Revision || r.Kind == "restore" && seen[r.RestoredFrom] != r.Revision {
 				return errLedger
 			}

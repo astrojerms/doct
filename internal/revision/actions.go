@@ -44,9 +44,15 @@ func History(opts Options) (Listing, error) {
 		case store.interrupted:
 			list.Interrupted = true
 			list.Recovery = "Interrupted write; outcome unknown. Compare current with the last entry (verified outgoing version)." + recovery
+			if records := store.index.Records; records[len(records)-1].Kind == "sync" {
+				list.Recovery = "Interrupted sync. The last entry is the outgoing version. Keep this history in place and run doct sync recover WORK HUB."
+			}
 		case store.dirty:
 			list.IncompleteStaging = true
 			list.Recovery = "Incomplete staging; private files may contain plaintext. Only committed entries are listed. None is verified as the previous version for this attempt." + recovery
+			if err := l.uninterrupted(); err != nil {
+				list.Recovery = "Incomplete staging; keep this history in place. " + err.Error()
+			}
 		}
 		return list, nil
 	})

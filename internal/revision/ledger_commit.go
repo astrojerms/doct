@@ -133,6 +133,12 @@ func (l *ledger) commit(before *snapshot, after snapshot, from string, publish f
 	if err != nil {
 		return Entry{}, err
 	}
+	return l.stage(added, sources, reserveIDs(), publish)
+}
+
+// A sync stages both histories before replacing either source. In that case
+// leave the pending inventory for the exchange journal to finish explicitly.
+func (l *ledger) stage(added []record, sources []snapshot, nextIDs [2]string, publish func(func() error) (bool, error)) (entry Entry, err error) {
 	first := l.index.Home == ""
 	d, err := accessLedger(l.directory, first)
 	if err != nil {
@@ -177,7 +183,7 @@ func (l *ledger) commit(before *snapshot, after snapshot, from string, publish f
 	}
 	next := old
 	next.Records = append(slices.Clip(old.Records), added...)
-	next.Next = reserveIDs()
+	next.Next = nextIDs
 	if err := next.validate(l.binding, d.home); err != nil {
 		return Entry{}, err
 	}
@@ -193,7 +199,7 @@ func (l *ledger) commit(before *snapshot, after snapshot, from string, publish f
 	if err := d.file.Sync(); err != nil {
 		return Entry{}, err
 	}
-	if before != nil {
+	if added[len(added)-1].Kind != "checkpoint" {
 		if err := d.move(extra, "pending"); err != nil {
 			keep = true
 			return Entry{}, fmt.Errorf("could not prepare revision; inspect history before retrying: %w", err)
@@ -209,6 +215,13 @@ func (l *ledger) commit(before *snapshot, after snapshot, from string, publish f
 			return errLedger
 		}
 		return d.inventory(next, extra)
+	}
+	if publish == nil {
+		if err := check(); err != nil {
+			return Entry{}, err
+		}
+		keep = true
+		return added[len(added)-1].Entry, nil
 	}
 	published, err := publish(check)
 	if !published {

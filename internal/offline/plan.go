@@ -24,7 +24,7 @@ func planID(work, hub *pair, s *checkoutState) (string, error) {
 	err := json.NewEncoder(h).Encode(struct {
 		Domain, Checkout, Binding string
 		Work, Hub                 pairIdentity
-	}{"doct.sync.plan.v3", s.ID, s.Binding, work.identity(), hub.identity()})
+	}{"doct.sync.plan.v4", s.ID, s.Binding, work.identity(), hub.identity()})
 	if err != nil {
 		return "", err
 	}

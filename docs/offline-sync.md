@@ -143,9 +143,13 @@ Each choice affects just one disagreement. Both files now end with
 the reminder. Bo still needs a fresh preview and apply to see the result.
 
 - **Markdown:** independent lines combine, including adjacent edits. The
-  same change counts once. Different words on one line, overlapping changes,
-  competing insertions at a gap and ambiguous repeated lines can require
-  decisions. Choose a whole affected passage, not a whole file. Deletion is
+  same change counts once. If you each replace a different line with `Done`,
+  both lines say `Done`, even if you also added the same title and footer.
+  If a rewrite adds or removes lines and the same words could be a shared
+  insertion instead, choose between the two versions of the passage.
+  Different words on one line, overlapping changes, competing insertions
+  at a gap and ambiguous repeated lines can also require decisions.
+  Choose a whole affected passage, not a whole file. Deletion is
   different from a blank line. Spaces, CRLF and missing final newlines count.
   No conflict markers are inserted. For different wording, edit deliberately
   and preview again.

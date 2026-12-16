@@ -21,9 +21,10 @@ func TestSourceCompatible(t *testing.T) {
 		{"only heading shared with deletion", "draft\n", "Heading\n", "Heading\ndraft\nFooter\n", "Heading\nFooter\n"},
 		{"only footer shared with deletion", "draft\n", "Footer\n", "Heading\ndraft\nFooter\n", "Heading\nFooter\n"},
 		{"shared gaps adjoining corrections", "a\nb\n", "top\nA\nmid\nb\n", "top\na\nmid\nB\n", "top\nA\nmid\nB\n"},
-		{"shared gaps adjoining deletion", "a\nb\n", "top\nmid\nb\n", "top\na\nmid\nB\n", "top\nmid\nB\n"},
+		{"same replacement between shared gaps", "a\nb\n", "top\nmid\nb\nend\n", "top\na\nmid\nend\n", "top\nmid\nmid\nend\n"},
 		{"same replacement on separate lines", "a\nb\n", "done\nb\n", "a\ndone\n", "done\ndone\n"},
 		{"independent corrections between shared gaps", "a\nb\n", "top\nA\nb\nend\n", "top\na\nB\nend\n", "top\nA\nB\nend\n"},
+		{"independent correction beside expansion", "a\nb\n", "top\nmid\nb\n", "top\na\nother\nB\n", "top\nmid\nother\nB\n"},
 		{"reverse shared gaps", "Heading\nFooter\nRetry once.\n", "Heading\ndraft\nFooter\nRetry twice.\n", "Heading\nFooter\nRetry once.\n", "Heading\ndraft\nFooter\nRetry twice.\n"},
 		{"shared insertion and separate edits", "a\nb\nc\nd\n", "A\nb\nnew\nc\nd\n", "a\nb\nnew\nc\nD\n", "A\nb\nnew\nc\nD\n"},
 		{"deletion next to insert", "a\nb\nc", "a\nc", "a\nb\nnew\nc", "a\nnew\nc"},
@@ -52,6 +53,89 @@ func TestSourceCompatible(t *testing.T) {
 	}
 }
 
+// Adding the same new lines outside a passage must preserve its outcome.
+// Check the published bytes, including both possible choices for a dispute.
+func checkSourceWrappers(t *testing.T, base, work, hub, want string, disputed bool) {
+	t.Helper()
+	for _, prefix := range []string{"", "Heading\n", "top\n", "Title\r\nSubtitle\n"} {
+		for _, suffix := range []string{"", "End\n", "Note\nClosing\r\n"} {
+			for _, sides := range [][2]string{{work, hub}, {hub, work}} {
+				w, h := prefix+sides[0]+suffix, prefix+sides[1]+suffix
+				p, err := planSource([]byte(base), []byte(w), []byte(h))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !disputed {
+					got, err := p.resolve(nil)
+					if err != nil || string(got) != prefix+want+suffix {
+						t.Errorf("base %q, work %q, hub %q: got %q, %v; want %q", base, w, h, got, err, prefix+want+suffix)
+					}
+					continue
+				}
+				if len(p.conflicts) != 1 {
+					got, err := p.resolve(nil)
+					t.Errorf("base %q, work %q, hub %q: want one choice, got %d; unchosen result %q, %v", base, w, h, len(p.conflicts), got, err)
+					continue
+				}
+				for i, choice := range []string{"work", "hub"} {
+					got, err := p.resolve([]string{choice})
+					if err != nil || string(got) != prefix+sides[i]+suffix {
+						t.Errorf("base %q, work %q, hub %q, %s: got %q, %v; want %q", base, w, h, choice, got, err, prefix+sides[i]+suffix)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSourceAdjacentBoundaries(t *testing.T) {
+	for _, tc := range []struct{ name, base, work, hub, want string }{
+		{"same correction", "a\nb\n", "done\nb\n", "a\ndone\n", "done\ndone\n"},
+		{"distinct corrections", "a\nb\n", "A\nb\n", "a\nB\n", "A\nB\n"},
+		{"shared block", "a\nb\n", "A\none\ntwo\nb\n", "a\none\ntwo\nB\n", "A\none\ntwo\nB\n"},
+		{"disjoint shrinking rewrites", "a\nb\nc\nd\n", "A\nc\nd\n", "a\nb\nD\n", "A\nD\n"},
+		{"disjoint expansion", "a\nb\n", "A\nextra\nb\n", "a\nB\n", "A\nextra\nB\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkSourceWrappers(t, tc.base, tc.work, tc.hub, tc.want, false)
+		})
+	}
+	for _, tc := range []struct{ name, base, work, hub string }{
+		{"block between shrinking rewrites", "a\nb\nc\nd\ne\nf\n", "first\nsecond\nd\ne\nf\n", "a\nb\nc\nfirst\nsecond\n"},
+		{"one shrinking rewrite", "a\nb\nc\n", "mid\nc\n", "a\nb\nmid\n"},
+		{"uncertain gap", "a\nb\n", "mid\nb\n", "a\nmid\nB\n"},
+		{"partial gap", "a\nb\n", "mid\nb\n", "a\nmid\nextra\nB\n"},
+		{"competing gaps", "a\nb\n", "A\nmid\nb\n", "a\nother\nB\n"},
+		{"repeated gap", "a\nb\n", "A\nmid\nb\n", "a\nmid\nmid\n"},
+		{"shifted block", "a\nb\nc\n", "shared\nA\nb\nc\n", "a\nshared\n"},
+		{"growth claimed at both edges", "a\nb\nc\n", "A\nfirst\nb\nsecond\nC\n", "a\nfirst\nsecond\nc\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkSourceWrappers(t, tc.base, tc.work, tc.hub, "", true)
+		})
+	}
+}
+
+func TestSourceShrinkageAfterInteriorInsertion(t *testing.T) {
+	base := "a\nb\nc\nd\ne\n"
+	work := "A\ninside\nmid\nd\ne\n"
+	hub := "a\ninside\nb\nc\nmid\nE\n"
+	for _, sides := range [][2]string{{work, hub}, {hub, work}} {
+		p, err := planSource([]byte(base), []byte(sides[0]), []byte(sides[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, choice := range []string{"work", "hub"} {
+			// The first correction remains independent of the disputed block.
+			want := "A" + sides[i][1:]
+			got, err := p.resolve([]string{choice})
+			if err != nil || string(got) != want {
+				t.Fatalf("sides %q, %s: got %q, %v; want %q", sides, choice, got, err, want)
+			}
+		}
+	}
+}
+
 func TestSourceSharedEdges(t *testing.T) {
 	// Vary the size of the removed passage independently of its replacement
 	// and the shared gaps. Each side also has a correction of its own.
@@ -59,6 +143,7 @@ func TestSourceSharedEdges(t *testing.T) {
 		for _, replacement := range []string{"", "A\n", "A\nB\n"} {
 			for _, head := range []string{"", "heading\r\n", "heading\r\nsub\n"} {
 				for _, foot := range []string{"", "footer\n", "note\nfooter\n"} {
+					checkSourceWrappers(t, original, head+replacement+foot, head+original+foot, head+replacement+foot, false)
 					base := "left\nbefore\n" + original + "after\nright"
 					rewrite := "LEFT\nbefore\n" + head + replacement + foot + "after\nright"
 					insert := "left\nbefore\n" + head + original + foot + "after\nRIGHT"
@@ -100,6 +185,7 @@ func TestSourceSharedGapsAcrossRewrite(t *testing.T) {
 					}
 				}
 			}
+			checkSourceWrappers(t, strings.Join(lines, ""), rewrite, original, rewrite, false)
 			work := "LEFT\nbefore\n" + rewrite + "after\nright"
 			hub := "left\nbefore\n" + original + "after\nRIGHT"
 			want := "LEFT\nbefore\n" + rewrite + "after\nRIGHT"
@@ -138,8 +224,7 @@ func TestSourceDisputedPassage(t *testing.T) {
 		{"shared line away from edge", "a\nb\n", "A\nnew\n", "new\na\nb\n", 2},
 		{"uncertain gap between rewrites", "a\nb\n", "mid\nb\n", "a\nmid\nB\n", 2},
 		{"partial gap between rewrites", "a\nb\n", "mid\nb\n", "a\nmid\nextra\nB\n", 2},
-		{"competing gaps between rewrites", "a\nb\n", "top\nmid\nb\n", "top\na\nother\nB\n", 2},
-		{"masked gap between rewrites", "a\nb\n", "top\nmid\nb\nend\n", "top\na\nmid\nend\n", 2},
+		{"competing gaps between rewrites", "a\nb\n", "A\nmid\nb\n", "a\nother\nB\n", 2},
 		{"block between shrinking rewrites", "a\nb\nc\nd\ne\nf\n", "first\nsecond\nd\ne\nf\n", "a\nb\nc\nfirst\nsecond\n", 6},
 		{"overlap after gap", "a\nb\nc\nd\n", "A\nmid\nd\n", "a\nb\n", 4},
 		{"different insertions", "", "one\n", "two\n", 0},

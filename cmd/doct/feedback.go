@@ -19,9 +19,10 @@ import (
 func feedback(args []string, out io.Writer) error {
 	var after, timeout string
 	var wait, asJSON bool
+	var assets []string
 	id, err := presentationOptions(args,
 		map[string]*string{"--after": &after, "--timeout": &timeout},
-		map[string]*bool{"--wait": &wait, "--json": &asJSON}, nil)
+		map[string]*bool{"--wait": &wait, "--json": &asJSON}, &assets)
 	if err != nil {
 		return err
 	}
@@ -54,6 +55,9 @@ func feedback(args []string, out io.Writer) error {
 		return fmt.Errorf("cannot open feedback: %w", err)
 	}
 	defer lease.Close()
+	if err := lease.BindImages(assets...); err != nil {
+		return fmt.Errorf("cannot verify feedback images: %w", err)
+	}
 	waitCtx := ctx
 	if duration > 0 {
 		var cancel context.CancelFunc
@@ -112,6 +116,17 @@ func writeFeedbackEvent(out io.Writer, event presentation.Event) error {
 			fmt.Fprint(w, " (stale; inspect the current thread)")
 		}
 		fmt.Fprintln(w)
+		if !c.Target.IsZero() {
+			fmt.Fprintf(w, "    Target: %q\n    Current revision %s: %s", c.Target.String(), printable(c.CurrentRevision), printable(c.Location.State))
+			if c.Location.State == "attached" {
+				if c.CurrentHeading != "" {
+					fmt.Fprintf(w, " under %q", c.CurrentHeading)
+				}
+				fmt.Fprintf(w, ", bytes [%d, %d): %q\n", *c.Location.Start, *c.Location.End, c.CurrentQuote)
+			} else {
+				fmt.Fprintf(w, " (%q)\n", c.Location.Reason)
+			}
+		}
 	}
 	return w.Flush()
 }

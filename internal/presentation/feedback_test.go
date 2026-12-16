@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/review"
@@ -118,6 +119,129 @@ func TestFeedbackReviewedCoordinates(t *testing.T) {
 	}
 }
 
+func TestFeedbackPromotedEdge(t *testing.T) {
+	home := indexEnv(t)
+	const original = "# First\n\n```mermaid\nflowchart LR\n%% id: pipe\n%% edge: send\nA --> B\n```\n"
+	l, err := Create("", strings.NewReader(original), "", "", true)
+	indexMust(t, err)
+	defer l.Close()
+	var edge artifact.Element
+	for _, e := range artifact.Build(l.Path, []byte(original), nil).Entries()[0].Elements {
+		if e.Kind == "edge" {
+			edge = e
+			break
+		}
+	}
+	if edge.Target.IsZero() {
+		t.Fatal("expected selectable edge")
+	}
+	req := review.Submission{Comments: []review.DraftComment{
+		{Start: edge.Start, Quote: original[edge.Start:edge.End], Body: "which path?", Target: edge.Target},
+		{Start: edge.Start, Quote: original[edge.Start:edge.End], Body: "which wording?"},
+	}}
+	receipt := sendFeedback(t, l, req)
+	first := pollFeedback(t, l, 0)
+	c := first.Events[0].Comments[0]
+	if c.Stale || c.Target != edge.Target || c.Heading != "First" || c.CurrentHeading != "First" ||
+		c.CurrentQuote != c.Quote || c.CurrentRevision != receipt.Revision || c.Location.State != "attached" ||
+		!first.Events[0].Comments[1].Target.IsZero() {
+		t.Fatalf("wrong submitted meaning: %+v", first)
+	}
+	indexMust(t, l.Close())
+	saved, err := Promote(receipt.ReviewID, filepath.Join(home, "saved"))
+	indexMust(t, err)
+	resumed, err := Resume(saved.ReviewID)
+	indexMust(t, err)
+	defer resumed.Close()
+	if got := pollFeedback(t, resumed, 0); !reflect.DeepEqual(first, got) {
+		t.Fatalf("promotion changed feedback: %+v", got)
+	}
+
+	const moved = "# Café revisited\n\n```mermaid\nflowchart TD\n%% id: pipe\n%% edge: send\nA -->|later| B\n```\n"
+	for _, tc := range []struct{ source, state string }{
+		{moved, "attached"}, {original + moved, "ambiguous"}, {"# Gone\n\nA --> B\n", "detached"},
+	} {
+		indexMust(t, os.WriteFile(saved.Path, []byte(tc.source), 0600))
+		e := pollFeedback(t, resumed, 0).Events[0]
+		got := e.Comments[0]
+		if !got.Stale || e.Revision != receipt.Revision || got.Target != c.Target || got.ThreadID != c.ThreadID ||
+			got.Start != c.Start || got.End != c.End || got.Quote != c.Quote || got.Heading != "" ||
+			got.SectionID != c.SectionID || got.SectionStart != c.SectionStart ||
+			got.CurrentRevision != (document.Snapshot{Markdown: []byte(tc.source)}).Revision() || got.Location.State != tc.state {
+			t.Fatalf("expected %s on original delivery: %+v", tc.state, e)
+		}
+		if tc.state == "attached" {
+			if got.CurrentHeading != "Café revisited" || !strings.Contains(got.CurrentQuote, "later") ||
+				tc.source[*got.Location.Start:*got.Location.End] != got.CurrentQuote {
+				t.Fatalf("wrong current context: %+v", got)
+			}
+		} else if got.Location.Reason == "" || got.Location.Start != nil || got.Location.End != nil || got.CurrentQuote != "" || got.CurrentHeading != "" {
+			t.Fatalf("guessed placement or no explanation: %+v", got)
+		}
+	}
+
+	// A deliberate retry in the resumed session acknowledges even a now
+	// missing edge. Changing just that target must not reuse the receipt.
+	req.ReviewID, req.DocumentID = saved.ReviewID, saved.DocumentID
+	req.SubmissionID, req.Revision = receipt.SubmissionID, receipt.Revision
+	req.Author, req.Instance = "Jo", "new-listener"
+	retry := func() (review.Receipt, error) {
+		var got review.Receipt
+		err := resumed.Store.UpdateChecked(nil, func(doc document.Snapshot, f *review.File) (bool, error) {
+			var write bool
+			var err error
+			got, write, err = f.Submit(doc, req, nil)
+			return write, err
+		})
+		return got, err
+	}
+	receipt.Instance = req.Instance
+	if got, err := retry(); err != nil || !reflect.DeepEqual(got, receipt) {
+		t.Fatalf("lost original receipt: %+v, %v", got, err)
+	}
+	req.Comments[0].Target = artifact.Target{}
+	if _, err := retry(); !errors.Is(err, review.ErrSubmissionConflict) {
+		t.Fatalf("accepted changed intent: %v", err)
+	}
+	_, err = session.LocalApply(saved.Path, session.Action{Op: "reply", ID: c.ThreadID, Author: "Sam", Body: "answer"})
+	indexMust(t, err)
+	indexMust(t, os.WriteFile(saved.Path, []byte(original), 0600))
+	if got := pollFeedback(t, resumed, 0); !reflect.DeepEqual(first, got) {
+		t.Fatalf("retry or reply changed delivery: %+v", got)
+	}
+}
+
+func TestFeedbackRejectsDamagedTargetBeforePromotion(t *testing.T) {
+	l := newFeedbackReview(t, "```go\nrun()\n```\n")
+	doc, _, err := l.Store.Read(nil)
+	indexMust(t, err)
+	entry := artifact.Build(doc.Path, doc.Markdown, nil).Entries()[0]
+	sendFeedback(t, l, review.Submission{Comments: []review.DraftComment{{
+		Target: entry.Target, Start: entry.Start, Quote: string(doc.Markdown[entry.Start:entry.End]), Body: "hidden",
+	}}})
+	_, file, err := l.Store.Read(nil)
+	indexMust(t, err)
+	file.Deliveries[0].Items[0].TargetDigest = ""
+	bad, err := json.Marshal(file)
+	indexMust(t, err)
+	indexMust(t, os.WriteFile(l.Path+".doct.json", bad, 0600))
+	if p, err := l.Feedback(t.Context(), 0, false); err == nil || p.Events != nil {
+		t.Fatalf("disclosed unbound selection: %+v, %v", p, err)
+	}
+	indexMust(t, l.Close())
+	dest := filepath.Join(os.Getenv("HOME"), "saved")
+	if _, err := Promote(l.ReviewID, dest); err == nil {
+		t.Fatal("promoted unbound selection")
+	}
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("published invalid review: %v", err)
+	}
+	if host, err := Resume(l.ReviewID); err == nil {
+		host.Close()
+		t.Fatal("resumed unbound selection")
+	}
+}
+
 func TestFeedbackLongHeadingPreview(t *testing.T) {
 	prefix := strings.Repeat("x", 508)
 	quote := prefix + "世界"
@@ -130,10 +254,30 @@ func TestFeedbackLongHeadingPreview(t *testing.T) {
 }
 
 func TestFeedbackReplayAfterModeration(t *testing.T) {
-	l := newFeedbackReview(t, "one two")
-	r := sendFeedback(t, l, review.Submission{Note: "shared", Comments: []review.DraftComment{
-		{Quote: "one", Body: "old"}, {Start: 4, Quote: "two", Body: "hidden"},
-	}})
+	t.Run("text", func(t *testing.T) {
+		checkModeratedFeedback(t, newFeedbackReview(t, "one two"), []review.DraftComment{
+			{Quote: "one", Body: "old"}, {Start: 4, Quote: "two", Body: "hidden"},
+		})
+	})
+	t.Run("typed", func(t *testing.T) {
+		const source = "![one](one.svg)\n\n![two](two.svg)\n"
+		l := newFeedbackReview(t, source)
+		var comments []review.DraftComment
+		for _, e := range artifact.Build(l.Path, []byte(source), nil).Entries() {
+			comments = append(comments, review.DraftComment{
+				Quote: source[e.Start:e.End], Start: e.Start, Target: e.Target, Body: "question",
+			})
+		}
+		if len(comments) != 2 || comments[0].Target.IsZero() || comments[1].Target.IsZero() {
+			t.Fatalf("missing image choices: %+v", comments)
+		}
+		checkModeratedFeedback(t, l, comments)
+	})
+}
+
+func checkModeratedFeedback(t *testing.T, l *Lease, comments []review.DraftComment) {
+	t.Helper()
+	r := sendFeedback(t, l, review.Submission{Note: "shared", Comments: comments})
 	replay := func() Event {
 		t.Helper()
 		p := pollFeedback(t, l, 0)
@@ -161,6 +305,11 @@ func TestFeedbackReplayAfterModeration(t *testing.T) {
 		}
 	}
 	original := replay().Comments
+	for i, want := range comments {
+		if original[i].Target != want.Target || original[i].Stale {
+			t.Fatalf("lost target: %+v", original[i])
+		}
+	}
 	if _, err := session.LocalApply(l.Path, session.Action{Op: "reply", ID: r.ThreadIDs[0], Author: "agent", Body: "not the opener"}); err != nil {
 		t.Fatal(err)
 	}

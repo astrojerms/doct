@@ -48,6 +48,19 @@ async function scenes(page, term, session, directory, images, before) {
     images[file] = sha256(png);
     steps.push({ file, width: png.readUInt32BE(16), height: png.readUInt32BE(20) });
   }
+  // In this unmarked document the TUI paints the reading cursor in reverse
+  // video. A visible landmark alone doesn't tell us which block t will open.
+  async function assertCursorOn(text) {
+    const row = lines.findIndex(line => line.includes(text));
+    assert(row >= 0 && await page.evaluate(y => {
+      const buffer = window.term.buffer.active;
+      const line = buffer.getLine(buffer.viewportY + y);
+      for (let x = 0; x < line.length; x++) {
+        if (line.getCell(x).isInverse()) return true;
+      }
+      return false;
+    }, row), `${cols}x${rows}: expected reading cursor on ${text}`);
+  }
   async function seek(text) {
     for (let n = 0; n < 180; n++) {
       if (visible(text)) return;
@@ -83,13 +96,21 @@ async function scenes(page, term, session, directory, images, before) {
     for (const [name, tail, detail] of sections) {
       await seek(tail);
       // Include the closing brace or border below the last label.
-      if (lines.slice(-4).some(line => line.includes(tail))) await act('jj');
+      const drawing = name === 'flowchart' && !before;
+      if (lines.slice(-4).some(line => line.includes(tail))) {
+        await act('jj');
+        // Keep the border in view, but leave the spacer for the drawing itself.
+        if (drawing) await act('kk');
+      }
+      if (drawing) await assertCursorOn(tail);
       await snap(name, tail, detail);
       if (name === 'flowchart') {
         await act('t');
+        if (drawing) await assertCursorOn('```mermaid');
         await seek('D[Discard result]');
-        await snap('raw', 'flowchart LR', 'D[Discard result]');
+        await snap('raw', 'local · raw', 'flowchart LR', '%% id: verify', 'D[Discard result]');
         await act('t');
+        if (drawing) await assertCursorOn('Flowchart · t source');
       }
     }
   } else {

@@ -3,7 +3,7 @@ package offline
 import (
 	"bytes"
 	"errors"
-	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -62,8 +62,12 @@ func planSource(base, work, hub []byte) (sourcePlan, error) {
 	if err != nil {
 		return sourcePlan{}, err
 	}
-	matchSourceGaps(we, he, w, h)
-	matchSourceGaps(he, we, h, w)
+	classifySource(we, he, w, h)
+	classifySource(he, we, h, w)
+	classifyAdjacent(we, he, w, h)
+	classifyAdjacent(he, we, h, w)
+	classifyOverlap(we, he, w, h)
+	classifyOverlap(he, we, h, w)
 	p := sourcePlan{base: base}
 	p.combine(b, w, h, splitSource(we, he, w, h), splitSource(he, we, h, w))
 	return p, nil
@@ -108,88 +112,227 @@ type sourceEdit struct {
 	start, end, from, to int
 	ambiguous            int // number of non-mandatory matches
 	before, after        int // shared insertion lengths; -1 for a disputed gap
+	interior             []sourceGap
+	unexplained          int  // growth not accounted for by explicit gaps
+	whole                bool // splitting could change the apparent correspondence
+}
+
+type sourceGap struct {
+	at, from, to int
 }
 
 func (e sourceEdit) growth() int { return e.to - e.from - (e.end - e.start) }
 
-func (e sourceEdit) remainingGrowth() int {
-	return e.growth() - max(e.before, 0) - max(e.after, 0)
+// Index the entire original replacement. A repeated line is not evidence
+// for choosing one position over another.
+func sourcePositions(lines []int) map[int]int {
+	positions := make(map[int]int, len(lines))
+	for i, id := range lines {
+		if positions[id] != 0 {
+			positions[id] = -1
+		} else {
+			positions[id] = i + 1
+		}
+	}
+	return positions
 }
 
-// Only a whole insertion establishes agreement. If the boundary line occurs
-// in a different insertion, treating them as independent could duplicate it.
-func sourceGap(replacement, insert []int, before bool) int {
-	n := len(insert)
-	start, edge := 0, 0
-	if !before {
-		start, edge = len(replacement)-n, len(replacement)-1
+// Return the unique start of a complete block, -1 for no common lines,
+// or -2 for partial, reordered or ambiguous agreement.
+func sourceBlock(positions map[int]int, block []int) int {
+	start := positions[block[0]] - 1
+	for i, id := range block {
+		pos := positions[id]
+		if pos < 0 || (start < 0 && pos != 0) || (start >= 0 && pos != start+i+1) {
+			return -2
+		}
 	}
-	if n <= len(replacement) && slices.Equal(replacement[start:start+n], insert) {
-		return n
-	}
-	if slices.Contains(insert, replacement[edge]) {
-		return -1
-	}
-	return 0
+	return start
 }
 
-// A replacement can contain inserted lines even when it shrinks or deletes
-// the original passage. Compare both complete gap insertions with the original
-// replacement, before attributing any lines to a rewrite or the opposite gap.
-func matchSourceGaps(edits, other []sourceEdit, side, peer sourceLines) {
+// Classify against the unsplit spans on both sides. A deletion plus an
+// insertion can have exactly the size of a line-for-line correction. Only
+// ordered, disjoint blocks at known gaps justify subdividing that passage.
+func classifySource(edits, other []sourceEdit, side, peer sourceLines) {
 	for i := range edits {
 		e := &edits[i]
-		if e.ambiguous != 0 || e.start == e.end || e.from == e.to {
+		if e.start == e.end || e.from == e.to {
 			continue
 		}
-		for len(other) > 0 && other[0].start < e.start {
+		for len(other) > 0 && other[0].end < e.start {
 			other = other[1:]
 		}
-		for _, o := range other {
+		e.unexplained = e.growth()
+		var positions map[int]int
+		cursor := e.from
+		for j := range other {
+			o := &other[j]
 			if o.start > e.end {
 				break
 			}
 			if o.start != o.end {
 				continue
 			}
-			replacement, insert := side.ids[e.from:e.to], peer.ids[o.from:o.to]
+			if positions == nil {
+				positions = sourcePositions(side.ids[e.from:e.to])
+			}
+			n := o.to - o.from
+			pos := sourceBlock(positions, peer.ids[o.from:o.to])
+			if pos == -1 && (o.start == e.start || o.start == e.end) {
+				continue
+			}
+			from := e.from + pos
+			if pos < 0 || from < cursor || e.ambiguous != 0 ||
+				(o.start == e.start && from != e.from) || (o.start == e.end && from+n != e.to) {
+				e.whole = true
+				if o.start == e.start {
+					e.before = -1
+				} else if o.start == e.end {
+					e.after = -1
+				}
+				continue
+			}
+			e.unexplained -= n
 			switch o.start {
 			case e.start:
-				e.before = sourceGap(replacement, insert, true)
+				e.before = n
 			case e.end:
-				e.after = sourceGap(replacement, insert, false)
+				e.after = n
+			default:
+				e.interior = append(e.interior, sourceGap{o.start, from, from + n})
 			}
+			cursor = from + n
 		}
 	}
 }
 
-// For adjacent rewrites, compare the growth not already explained by the
-// outer gaps. Without room for the block in both original expansions, the
-// same words could be a line replacement rather than a shared insertion.
+// A gap can also be embedded in two adjoining rewrites. Decide it once,
+// from both original spans, before either side starts consuming lines.
+func classifyAdjacent(edits, other []sourceEdit, side, peer sourceLines) {
+	for i := range edits {
+		e := &edits[i]
+		if e.start == e.end || e.from == e.to {
+			continue
+		}
+		for len(other) > 0 && other[0].start < e.end {
+			other = other[1:]
+		}
+		if len(other) == 0 || other[0].start != e.end {
+			continue
+		}
+		o := &other[0]
+		if o.start != o.end && o.from != o.to {
+			n := adjacentSourceGap(*e, *o, side, peer)
+			e.after, o.before = n, n
+		}
+	}
+}
+
 func adjacentSourceGap(left, right sourceEdit, a, b sourceLines) int {
-	l, r := left.remainingGrowth(), right.remainingGrowth()
-	if max(l, r) <= 0 {
+	l, r := left.unexplained, right.unexplained
+	n := max(l, r)
+	x, y := a.ids[left.from:left.to], b.ids[right.from:right.to]
+	if n <= 0 {
+		// Ordinary adjacent corrections can intentionally use the same
+		// words. With removed lines or other insertions, a matching
+		// boundary could instead be a single shared block.
+		if left.growth() != 0 || right.growth() != 0 {
+			if len(x) > len(y) {
+				x, y = y, x
+			}
+			positions := sourcePositions(x)
+			for _, id := range y {
+				if positions[id] != 0 {
+					return -1
+				}
+			}
+		}
 		return 0
 	}
-	var n int
+	var pos, want int
 	if l > r {
-		n = sourceGap(b.ids[right.from:right.to], a.ids[left.to-l:left.to], true)
+		pos = sourceBlock(sourcePositions(y), x[len(x)-n:])
 	} else {
-		n = sourceGap(a.ids[left.from:left.to], b.ids[right.from:right.from+r], false)
+		pos = sourceBlock(sourcePositions(x), y[:n])
+		want = len(x) - n
 	}
-	if n > 0 && n > min(left.growth(), right.growth()) {
+	if pos == -1 && min(left.growth(), right.growth()) <= 0 {
+		return 0
+	}
+	if pos < 0 || pos != want || n > min(left.growth(), right.growth()) ||
+		left.ambiguous != 0 || right.ambiguous != 0 {
 		return -1
 	}
 	return n
+}
+
+// A confirmed gap resets the base coordinate for subsequent corrections.
+// Count from it rather than treating the inserted block as replacements.
+func (e sourceEdit) slot(offset int) int {
+	start, from := e.start, e.from+max(e.before, 0)
+	i := sort.Search(len(e.interior), func(i int) bool { return e.interior[i].from > offset })
+	if i > 0 {
+		g := e.interior[i-1]
+		start, from = g.at, g.to
+	}
+	if offset < from || offset >= e.to-max(e.after, 0) {
+		return -1
+	}
+	return start + offset - from
+}
+
+// Splitting overlapping corrections independently can put the same new
+// line in two slots. Check each pair from the longer side, indexing a large
+// passage once rather than scanning it for each smaller edit.
+func classifyOverlap(edits, other []sourceEdit, side, peer sourceLines) {
+	for i := range edits {
+		e := &edits[i]
+		if e.start == e.end || e.from == e.to {
+			continue
+		}
+		for len(other) > 0 && other[0].end <= e.start {
+			other = other[1:]
+		}
+		var positions map[int]int
+		for j := range other {
+			o := &other[j]
+			if o.start >= e.end {
+				break
+			}
+			n := o.to - o.from
+			if o.start == o.end || n == 0 || n > e.to-e.from {
+				continue
+			}
+			// A complete common suffix can also be identified from
+			// its end, even when the preceding rewrite expands.
+			if e.end == o.end && e.start < o.start && e.unexplained > 0 &&
+				o.growth() >= 0 && o.growth() <= e.unexplained && len(e.interior) == 0 &&
+				side.span(e.to-n, e.to) == peer.span(o.from, o.to) {
+				continue
+			}
+			if positions == nil {
+				positions = sourcePositions(side.ids[e.from:e.to])
+			}
+			for k, id := range peer.ids[o.from:o.to] {
+				pos := positions[id]
+				if pos == 0 {
+					continue
+				}
+				if pos < 0 || e.slot(e.from+pos-1) != o.slot(o.from+k) {
+					e.whole, o.whole = true, true
+					break
+				}
+			}
+		}
+	}
 }
 
 // Inspect each edge against the same unsplit edit. Shared sub-rewrites can
 // cover base lines too, unlike a pure insertion at a gap.
 func splitSource(edits, other []sourceEdit, side, peer sourceLines) []sourceEdit {
 	out := make([]sourceEdit, 0, len(edits))
-	for _, original := range edits {
-		e := original
-		if e.ambiguous != 0 || e.start == e.end || e.from == e.to {
+	for _, e := range edits {
+		if e.start == e.end || e.from == e.to {
 			out = append(out, e)
 			continue
 		}
@@ -197,7 +340,7 @@ func splitSource(edits, other []sourceEdit, side, peer sourceLines) []sourceEdit
 			other = other[1:]
 		}
 		var head, tail sourceEdit
-		growth := e.remainingGrowth()
+		growth := e.unexplained
 		for _, o := range other {
 			if o.start > e.end {
 				break
@@ -205,15 +348,7 @@ func splitSource(edits, other []sourceEdit, side, peer sourceLines) []sourceEdit
 			if o.ambiguous != 0 || o.start == o.end || o.from == o.to {
 				continue
 			}
-			if o.end == e.start {
-				e.before = adjacentSourceGap(o, original, peer, side)
-				continue
-			}
-			if o.start == e.end {
-				e.after = adjacentSourceGap(original, o, side, peer)
-				continue
-			}
-			if growth <= 0 || o.growth() < 0 || o.growth() > growth {
+			if len(e.interior) != 0 || growth <= 0 || o.growth() < 0 || o.growth() > growth {
 				continue
 			}
 			n := o.to - o.from
@@ -232,9 +367,20 @@ func splitSource(edits, other []sourceEdit, side, peer sourceLines) []sourceEdit
 		if n := e.after; n > 0 {
 			tail = sourceEdit{start: e.end, end: e.end, from: e.to - n, to: e.to}
 		}
-		// One copy cannot establish agreement at two different gaps.
-		if head.to != 0 && tail.to != 0 && head.to > tail.from {
-			e.before, e.after = -1, -1
+		// Even a shared edge must stay with a disputed passage if
+		// separating it could consume text claimed at another gap.
+		if len(e.interior) > 0 {
+			if head.to > e.interior[0].from || (tail.to != 0 && tail.from < e.interior[len(e.interior)-1].to) {
+				e.whole = true
+			}
+		}
+		if e.ambiguous != 0 || e.whole || e.before < 0 || e.after < 0 || (head.to != 0 && tail.to != 0 && head.to > tail.from) {
+			if e.before != 0 {
+				e.before = -1
+			}
+			if e.after != 0 {
+				e.after = -1
+			}
 			out = append(out, e)
 			continue
 		}
@@ -245,26 +391,34 @@ func splitSource(edits, other []sourceEdit, side, peer sourceLines) []sourceEdit
 		if tail.to != 0 {
 			e.end, e.to = tail.start, tail.from
 		}
-		// Equal-sized rewrites have one slot per line. Never divide a
-		// deletion or a disputed passage into invented correspondences.
-		if e.growth() == 0 {
-			for i := e.start; i < e.end; i++ {
-				j := e.from + i - e.start
-				line := sourceEdit{start: i, end: i + 1, from: j, to: j + 1}
-				if i == e.start {
-					line.before = e.before
-				}
-				if i+1 == e.end {
-					line.after = e.after
-				}
-				out = append(out, line)
-			}
-		} else {
-			out = append(out, e)
+		for _, g := range e.interior {
+			out = appendSourceSpan(out, sourceEdit{start: e.start, end: g.at, from: e.from, to: g.from, before: e.before, after: 1})
+			out = append(out, sourceEdit{start: g.at, end: g.at, from: g.from, to: g.to})
+			e.start, e.from, e.before = g.at, g.to, 1
 		}
+		out = appendSourceSpan(out, e)
 		if tail.to != 0 {
 			out = append(out, tail)
 		}
+	}
+	return out
+}
+
+// Only a residual, undisputed, equal-sized rewrite has one slot per line.
+func appendSourceSpan(out []sourceEdit, e sourceEdit) []sourceEdit {
+	if e.growth() != 0 || e.end-e.start == 1 {
+		return append(out, e)
+	}
+	for i := e.start; i < e.end; i++ {
+		j := e.from + i - e.start
+		line := sourceEdit{start: i, end: i + 1, from: j, to: j + 1}
+		if i == e.start {
+			line.before = e.before
+		}
+		if i+1 == e.end {
+			line.after = e.after
+		}
+		out = append(out, line)
 	}
 	return out
 }

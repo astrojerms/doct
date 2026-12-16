@@ -10,15 +10,21 @@ func TestSourceCompatible(t *testing.T) {
 	for _, tc := range []struct{ name, base, work, hub, want string }{
 		{"shared title adjacent corrections and removal", "draft\r\nCafé\r\nnext\r\nkeep  \r\nafter\r\nlast", "ready\r\nCafé\r\nNEXT\r\nkeep  \r\nadded\r\nafter\r\n", "ready\r\nCafe\u0301\r\nnext\r\nkeep  \r\nafter\r\nlast", "ready\r\nCafe\u0301\r\nNEXT\r\nkeep  \r\nadded\r\nafter\r\n"},
 		{"partial shared rewrite", "a\nb\nc\nd\n", "A\nB\nc\nd\n", "a\nB\nC\nd\n", "A\nB\nC\nd\n"},
+		{"shared correction following gap", "a\nb\n", "head\nA\nB\n", "head\na\nB\n", "head\nA\nB\n"},
+		{"shared correction following interior gap", "a\nb\nc\n", "A\nmid\nB\nC\n", "a\nmid\nb\nC\n", "A\nmid\nB\nC\n"},
+		{"shared correction after expanding rewrite", "a\nb\n", "head\nA\nB\n", "a\nB\n", "head\nA\nB\n"},
 		{"shared gap before rewrite", "a\nb\n", "new\nA\nb\n", "new\na\nb\n", "new\nA\nb\n"},
 		{"shared gap after rewrite", "a\nb\n", "A\nnew\nb\n", "a\nnew\nb\n", "A\nnew\nb\n"},
 		{"shared gap between rewrites", "a\nb\n", "A\nnew\nb\n", "a\nnew\nB\n", "A\nnew\nB\n"},
 		{"shared gaps around deletion", "draft\n", "Heading\nFooter\n", "Heading\ndraft\nFooter\n", "Heading\nFooter\n"},
+		{"shared gaps inside correction", "draft\nRetry twice.\n", "Heading\nFooter\nRetry once.\n", "Heading\ndraft\nFooter\nRetry twice.\n", "Heading\nFooter\nRetry once.\n"},
 		{"only heading shared with deletion", "draft\n", "Heading\n", "Heading\ndraft\nFooter\n", "Heading\nFooter\n"},
 		{"only footer shared with deletion", "draft\n", "Footer\n", "Heading\ndraft\nFooter\n", "Heading\nFooter\n"},
 		{"shared gaps adjoining corrections", "a\nb\n", "top\nA\nmid\nb\n", "top\na\nmid\nB\n", "top\nA\nmid\nB\n"},
 		{"shared gaps adjoining deletion", "a\nb\n", "top\nmid\nb\n", "top\na\nmid\nB\n", "top\nmid\nB\n"},
 		{"same replacement on separate lines", "a\nb\n", "done\nb\n", "a\ndone\n", "done\ndone\n"},
+		{"independent corrections between shared gaps", "a\nb\n", "top\nA\nb\nend\n", "top\na\nB\nend\n", "top\nA\nB\nend\n"},
+		{"reverse shared gaps", "Heading\nFooter\nRetry once.\n", "Heading\ndraft\nFooter\nRetry twice.\n", "Heading\nFooter\nRetry once.\n", "Heading\ndraft\nFooter\nRetry twice.\n"},
 		{"shared insertion and separate edits", "a\nb\nc\nd\n", "A\nb\nnew\nc\nd\n", "a\nb\nnew\nc\nD\n", "A\nb\nnew\nc\nD\n"},
 		{"deletion next to insert", "a\nb\nc", "a\nc", "a\nb\nnew\nc", "a\nnew\nc"},
 		{"adjacent deletions", "a\nb\nc", "b\nc", "a\nc", "c"},
@@ -73,6 +79,44 @@ func TestSourceSharedEdges(t *testing.T) {
 	}
 }
 
+func TestSourceSharedGapsAcrossRewrite(t *testing.T) {
+	// Each line is either deleted or corrected on one side. Insert the
+	// same blocks on both sides at every subset of the four original gaps.
+	lines := []string{"a\n", "b\n", "c\n"}
+	gaps := []string{"head\n", "first\nnote\n", "second\r\n", "end\n"}
+	base := "left\nbefore\na\nb\nc\nafter\nright"
+	for keep := range 1 << len(lines) {
+		for insert := 1; insert < 1<<len(gaps); insert++ {
+			var rewrite, original string
+			for i, gap := range gaps {
+				if insert&(1<<i) != 0 {
+					rewrite += gap
+					original += gap
+				}
+				if i < len(lines) {
+					original += lines[i]
+					if keep&(1<<i) != 0 {
+						rewrite += strings.ToUpper(lines[i])
+					}
+				}
+			}
+			work := "LEFT\nbefore\n" + rewrite + "after\nright"
+			hub := "left\nbefore\n" + original + "after\nRIGHT"
+			want := "LEFT\nbefore\n" + rewrite + "after\nRIGHT"
+			for _, sides := range [][2]string{{work, hub}, {hub, work}} {
+				p, err := planSource([]byte(base), []byte(sides[0]), []byte(sides[1]))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := p.resolve(nil)
+				if err != nil || string(got) != want {
+					t.Fatalf("sides %q: got %q, %v; want %q", sides, got, err, want)
+				}
+			}
+		}
+	}
+}
+
 func TestSourceDisputedPassage(t *testing.T) {
 	for _, tc := range []struct {
 		name, base, work, hub string
@@ -86,8 +130,18 @@ func TestSourceDisputedPassage(t *testing.T) {
 		{"one copy for two gaps", "draft\n", "same\n", "same\ndraft\nsame\n", 1},
 		{"overlapping shared gaps", "a\nb\n", "head\nsame\nfoot\n", "head\nsame\na\nb\nsame\nfoot\n", 2},
 		{"partial shared gap", "draft\n", "footer\n", "draft\nfooter\nextra\n", 1},
+		{"partial interior block", "a\nb\n", "new\nB\n", "a\nnew\nextra\nb\n", 2},
+		{"competing interior block", "a\nb\n", "head\nnew\nB\n", "head\na\nother\nb\n", 2},
+		{"repeated interior block", "a\nb\n", "new\nnew\n", "a\nnew\nb\n", 2},
+		{"reversed shared gaps", "a\nb\nc\n", "second\nfirst\nC\n", "a\nfirst\nb\nsecond\nc\n", 3},
+		{"shifted overlapping rewrites", "a\nb\nc\n", "A\nmid\nc\n", "a\nB\nmid\n", 3},
+		{"shared line away from edge", "a\nb\n", "A\nnew\n", "new\na\nb\n", 2},
 		{"uncertain gap between rewrites", "a\nb\n", "mid\nb\n", "a\nmid\nB\n", 2},
 		{"partial gap between rewrites", "a\nb\n", "mid\nb\n", "a\nmid\nextra\nB\n", 2},
+		{"competing gaps between rewrites", "a\nb\n", "top\nmid\nb\n", "top\na\nother\nB\n", 2},
+		{"masked gap between rewrites", "a\nb\n", "top\nmid\nb\nend\n", "top\na\nmid\nend\n", 2},
+		{"block between shrinking rewrites", "a\nb\nc\nd\ne\nf\n", "first\nsecond\nd\ne\nf\n", "a\nb\nc\nfirst\nsecond\n", 6},
+		{"overlap after gap", "a\nb\nc\nd\n", "A\nmid\nd\n", "a\nb\n", 4},
 		{"different insertions", "", "one\n", "two\n", 0},
 		{"same added prefix at gap", "", "same\none\n", "same\ntwo\n", 0},
 		{"delete against blank", "text\n", "", "\n", 1},

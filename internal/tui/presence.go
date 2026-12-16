@@ -64,7 +64,7 @@ func (p *presenceState) start(parent context.Context, send func(tea.Msg), call p
 			msg.done = done
 			send(msg)
 		}
-		last := maintainPresence(ctx, call, publish)
+		last := maintainPresence(ctx, call, publish, session.PresenceNow)
 		last.finished = true
 		publish(last)
 	}()
@@ -72,14 +72,14 @@ func (p *presenceState) start(parent context.Context, send func(tea.Msg), call p
 
 // A request never overlaps its successor. Measure freshness conservatively
 // from request start, not receipt; only renew an existing, unexpired lease.
-func maintainPresence(ctx context.Context, call presenceCall, publish func(presenceMsg)) presenceMsg {
+func maintainPresence(ctx context.Context, call presenceCall, publish func(presenceMsg), clock func() session.PresenceTime) presenceMsg {
 	const timeout = 3 * time.Second
 	if ctx.Err() != nil {
 		return presenceMsg{status: "Left presence"}
 	}
 	// If the user leaves mid-join, finish obtaining the lease so it can be
 	// retired immediately. A lost join response must never cause a retry.
-	started := time.Now()
+	started := clock().Now
 	join, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	result, err := call(join, "join", "")
 	cancel()
@@ -96,7 +96,7 @@ func maintainPresence(ctx context.Context, call presenceCall, publish func(prese
 	lease := result.Lease
 	expires := started.Add(session.PresenceTTL)
 	for ctx.Err() == nil {
-		if !time.Now().Before(expires) {
+		if clock().Remaining(expires) <= 0 {
 			return presenceMsg{status: "Presence ended"}
 		}
 		if err == nil {
@@ -107,22 +107,29 @@ func maintainPresence(ctx context.Context, call presenceCall, publish func(prese
 		select {
 		case <-ctx.Done():
 			continue
-		case <-time.After(min(session.PresenceInterval, time.Until(expires))):
+		case <-time.After(min(session.PresenceInterval, clock().Remaining(expires))):
 		}
-		started = time.Now()
-		if !started.Before(expires) {
+		now := clock()
+		left := now.Remaining(expires)
+		if left <= 0 {
 			return presenceMsg{status: "Presence ended"}
 		}
 		if ctx.Err() != nil {
 			break
 		}
-		refresh, cancel := context.WithTimeout(ctx, min(timeout, expires.Sub(started)))
+		started = now.Now
+		refresh, cancel := context.WithTimeout(ctx, min(timeout, left))
 		result, err = call(refresh, "refresh", lease)
 		cancel()
 		if ctx.Err() != nil {
 			break
 		}
 		if err == nil {
+			// A response buffered across suspend cannot revive an expired
+			// lease, even if the renewal itself was sent just before sleep.
+			if clock().Remaining(expires) <= 0 {
+				return presenceMsg{status: "Presence ended"}
+			}
 			expires = started.Add(session.PresenceTTL)
 		} else if !errors.Is(err, session.ErrPresenceInterrupted) && !errors.Is(err, context.DeadlineExceeded) {
 			return presenceMsg{status: "Presence ended", err: err}
@@ -177,6 +184,10 @@ func (m *model) receivePresence(msg presenceMsg) tea.Cmd {
 	}
 	if p.stop == nil {
 		return nil // Leave won over a queued result from this worker.
+	}
+	if session.PresenceNow().Remaining(msg.started.Add(session.PresenceTTL)) <= 0 {
+		p.end()
+		return nil
 	}
 	if !m.streaming || m.refreshErr != nil || msg.started.Before(p.disconnected) {
 		p.disconnect()

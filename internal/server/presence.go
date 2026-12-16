@@ -47,18 +47,18 @@ func (r *presenceRoster) newRoom(id string, now time.Time) *presenceRoom {
 		if r.rooms[id] != room {
 			return
 		}
-		next := room.prune(time.Now())
-		if next.IsZero() {
+		next := room.prune(session.PresenceNow())
+		if next == 0 {
 			delete(r.rooms, id)
 		} else {
-			room.timer.Reset(time.Until(next))
+			room.timer.Reset(next)
 		}
 	})
 	return room
 }
 
-func (room *presenceRoom) prune(now time.Time) time.Time {
-	var next time.Time
+func (room *presenceRoom) prune(now session.PresenceTime) time.Duration {
+	var next time.Duration
 	for key, member := range room.members {
 		select {
 		case <-member.revoked:
@@ -66,10 +66,10 @@ func (room *presenceRoom) prune(now time.Time) time.Time {
 			continue
 		default:
 		}
-		if !now.Before(member.until) {
+		if left := now.Remaining(member.until); left <= 0 {
 			delete(room.members, key)
-		} else if next.IsZero() || member.until.Before(next) {
-			next = member.until
+		} else if next == 0 || left < next {
+			next = left
 		}
 	}
 	return next

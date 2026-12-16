@@ -93,6 +93,35 @@ func TestPresenceExpiryAndRejoin(t *testing.T) {
 	})
 }
 
+func TestPresenceExpiresOnEitherClock(t *testing.T) {
+	for _, clock := range []string{"wall", "monotonic"} {
+		t.Run(clock, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newSite(t)
+				v := getView(t, s)
+				joined := enterRoom(t, s, v, "", "Jo", "", 200)
+				room := s.presence.rooms[v.DocumentID]
+				now := session.PresenceNow()
+				// Suspend can stop monotonic time. A clock correction can
+				// instead hold wall time back while monotonic time advances.
+				moving := &now.Wall
+				if clock == "monotonic" {
+					moving = &now.Now
+				}
+				*moving = moving.Add(session.PresenceTTL - time.Second)
+				if left := room.prune(now); left != time.Second {
+					t.Fatalf("next expiry in %v, want 1s", left)
+				}
+				*moving = moving.Add(time.Second)
+				room.prune(now)
+				other := enterRoom(t, s, v, "", "Sam", "", 200)
+				expectParticipants(t, other, session.Participant{Name: "Sam", Self: true})
+				enterRoom(t, s, v, "", "", joined.Lease, 409)
+			})
+		})
+	}
+}
+
 func TestPresenceCapacity(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSite(t)

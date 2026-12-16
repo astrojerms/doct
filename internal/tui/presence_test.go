@@ -233,6 +233,80 @@ func TestPresenceRenewalDoesNotTouchDraftOrReadState(t *testing.T) {
 	})
 }
 
+func TestPresenceStopsRenewingOnEitherClock(t *testing.T) {
+	for _, moving := range []string{"wall", "monotonic"} {
+		t.Run(moving, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				now := session.PresenceNow()
+				clock := func() session.PresenceTime { return now }
+				call := func(ctx context.Context, op, lease string) (session.PresenceResult, error) {
+					if op != "join" {
+						t.Fatalf("sent %s after a minute of silence", op)
+					}
+					return session.PresenceResult{Lease: "original"}, nil
+				}
+				publish := func(msg presenceMsg) {
+					if moving == "wall" {
+						now.Wall = now.Wall.Add(session.PresenceTTL)
+					} else {
+						now.Now = now.Now.Add(session.PresenceTTL)
+					}
+				}
+				if last := maintainPresence(t.Context(), call, publish, clock); last.status != "Presence ended" {
+					t.Fatalf("expired participation: %s", last.status)
+				}
+			})
+		})
+	}
+}
+
+func TestPresenceDelayedRefreshCannotExtendExpiredLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var p presenceState
+		var messages []presenceMsg
+		var renewals int
+		p.start(t.Context(), func(msg tea.Msg) {
+			messages = append(messages, msg.(presenceMsg))
+		}, func(ctx context.Context, op, lease string) (session.PresenceResult, error) {
+			if op == "refresh" {
+				renewals++
+				if renewals > 1 {
+					return session.PresenceResult{}, session.ErrStale
+				}
+				// The response succeeded, but the worker didn't resume to
+				// process it until the original silence deadline.
+				time.Sleep(session.PresenceTTL - session.PresenceInterval)
+			}
+			return session.PresenceResult{Lease: "original"}, nil
+		})
+		<-p.done
+		if renewals != 1 || len(messages) != 2 || messages[0].status != "Joined" ||
+			!messages[1].finished || messages[1].status != "Presence ended" {
+			t.Fatalf("late success revived expired participation: %d renewals, %+v", renewals, messages)
+		}
+	})
+}
+
+func TestPresenceExpiredQueuedList(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := actorModel(t, "reader")
+		defer m.cancel()
+		next := presenceUpdates(t, m)
+		m.presence.start(m.ctx, m.send, func(ctx context.Context, op, lease string) (session.PresenceResult, error) {
+			if op != "join" {
+				return session.PresenceResult{}, session.ErrStale
+			}
+			return session.PresenceResult{Lease: "old", Participants: []session.Participant{{Name: "Jo"}}}, nil
+		})
+		queued := next()
+		time.Sleep(session.PresenceTTL)
+		deliver(t, m, queued)
+		if strings.Contains(m.View(), "• Jo") || m.presence.status == "Joined" {
+			t.Fatal("queued list shown after expiry")
+		}
+	})
+}
+
 func TestPresenceCannotConfirmAReplacement(t *testing.T) {
 	m := newModel(t.Context(), "http://127.0.0.1:7331", strings.Repeat("界", 36))
 	m.streaming = true

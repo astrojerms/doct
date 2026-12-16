@@ -1,10 +1,16 @@
+## ADDED Requirements
+
 ### Requirement: Take only an authorized working copy
+
 Checkout and reconnect SHALL exchange only the selected Markdown and current shareable review with the evidence needed to reconcile it. Keep private recovery, source history, assets, credentials, drafts and personal state out of the exchange. Keep checkout evidence private and separate from ordinary sharing. Explain the trust required for plaintext copies, including earlier visible content that later withdrawal, purge or revocation cannot recall.
+
 #### Scenario: Leave private data behind
+
 - **GIVEN** a review with edited messages, withdrawals, a hidden thread, protected contributions, a private draft and illustrated checkpoints
 - **WHEN** the owner inspects a new checkout including its private starting state
 - **THEN** the visible review retains stable identities, attribution and current bodies but no superseded or hidden payloads, undo access to the originals, drafts, credentials, saved versions or image files
 - **AND** the hub still has its own undo choices and the reviewer knows to protect the entire working directory
+
 #### Scenario: Keep sync separate from ordinary sharing
 
 - **WHEN** the reviewer packs a checkout with discussions or exports a reading copy

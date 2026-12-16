@@ -112,6 +112,8 @@ async function images(page) {
     ['Plan', 'data:image/png', 60, 40], ['Photo', 'data:image/jpeg', 80, 40], ['Panel', 'data:image/svg+xml', 240, 80],
   ]);
   await expect(page.locator('#document img')).toHaveCount(3);
+  expect(await pictures.evaluateAll(list => list.every(img =>
+    img.width === img.naturalWidth && img.height === img.naturalHeight))).toBe(true);
 }
 
 function locationOf(quote) {
@@ -194,6 +196,55 @@ for (const { change, granted, width, edited } of [
     await button(page, 'Use selection').click();
     await expect(button(page, 'Post comment')).toBeEnabled();
     checkRequests();
+  });
+}
+
+for (const example of [
+  { language: 'go', source: 'return worker', quote: 'return', image: 'plan.png', width: 320, height: 1600 },
+  { language: 'mermaid', source: 'flowchart LR\nClient --> Server', quote: 'Server', image: 'route.svg', width: 1, height: 1024 },
+]) {
+  const { language, source, quote, image, width, height } = example;
+  openTest(`keep linked ${language} source in view as a tall image loads`, { tag: '@journey' }, async ({ page, session }, info) => {
+    const { file, start, cli } = session;
+    if (image.endsWith('.png')) {
+      const png = await page.evaluate(([w, h]) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').fillRect(0, 0, w, h);
+        return canvas.toDataURL().split(',')[1];
+      }, [width, height]);
+      writeFileSync(info.outputPath(image), Buffer.from(png, 'base64'));
+    } else {
+      writeFileSync(info.outputPath(image), `<svg viewBox="0 0 ${width} ${height}"><rect width="1" height="100"/></svg>`);
+    }
+    writeFileSync(file, `![The full route from the client to the worker](${image})\n\n~~~${language}\n${source}\n~~~`);
+    const { thread } = cli('comment', file, '--quote', quote, '--body', 'Check this step');
+    const url = await start(undefined, file, [image]);
+    await expect(card(page, thread.id)).toHaveAttribute('aria-current', 'true');
+    const img = page.locator('#document img');
+    expect(await img.evaluate(async el => {
+      await el.decode();
+      return [el.naturalWidth, el.naturalHeight];
+    })).toEqual([width, height]);
+    await projected(page.locator('#document pre code'), quote);
+    const bounds = await page.evaluate(() => {
+      const [range] = CSS.highlights.get('active');
+      const rect = range.getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom, bar: document.querySelector('.bar').getBoundingClientRect().bottom };
+    });
+    expect(bounds.top).toBeGreaterThanOrEqual(bounds.bar);
+    expect(bounds.bottom).toBeLessThanOrEqual(page.viewportSize().height);
+    const box = await img.boundingBox();
+    expect(box.width).toBeCloseTo(width, 1);
+    expect(box.height).toBeCloseTo(height, 1);
+
+    if (width > 1) {
+      await page.setViewportSize({ width: 320, height: 640 });
+      const scaled = await img.boundingBox();
+      expect(scaled.width).toBeLessThan(width);
+      expect(scaled.height).toBeCloseTo(scaled.width * height / width, 0);
+    }
   });
 }
 

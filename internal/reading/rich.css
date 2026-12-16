@@ -89,7 +89,8 @@
   max-width: 100%;
   height: auto;
   background: white;
-  border: 1px solid var(--rule);
+  /* Don't subtract a border from the image's reserved width, even at 1px. */
+  box-shadow: 0 0 0 1px var(--rule);
   border-radius: 7px;
 }
 .document-image .image-description:not(:empty) { display: block; margin-top: .45em; }

@@ -2,6 +2,7 @@ package markdown
 
 import (
 	"bytes"
+	"strconv"
 
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/renderer/html"
@@ -15,24 +16,23 @@ const (
 	maxImageCaptions = 4096 // bound even repeated empty, ungranted images
 )
 
-func (p *preview) imageURL(destination []byte) string {
+func (p *preview) imageSource(destination []byte) (url string, width, height int) {
 	// Exact portable grant keys only. Never resolve, decode, normalize or
 	// probe destinations. Bound hashing of a repeated reference definition.
 	if len(p.images) == 0 || p.placements == maxPlacements || len(destination) > 1024 {
-		return ""
+		return "", 0, 0
 	}
-	image, ok := p.images[string(destination)]
-	if !ok {
-		return ""
-	}
-	url := image.DataURL()
-	if len(url) > maxImageBytes-p.imageBytes || image.Pixels() > maxImagePixels-p.pixels {
-		return ""
+	image := p.images[string(destination)]
+	url = image.DataURL()
+	pixels := image.Pixels()
+	if url == "" || len(url) > maxImageBytes-p.imageBytes || pixels > maxImagePixels-p.pixels {
+		return "", 0, 0
 	}
 	p.placements++
 	p.imageBytes += len(url)
-	p.pixels += image.Pixels()
-	return url
+	p.pixels += pixels
+	width, height = image.Dimensions()
+	return url, width, height
 }
 
 func renderImage(w util.BufWriter, source []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -62,9 +62,14 @@ func renderImage(w util.BufWriter, source []byte, node ast.Node, entering bool) 
 		}
 		return ast.WalkContinue, nil
 	}
-	if url := p.imageURL(node.(*ast.Image).Destination); url != "" {
+	if url, width, height := p.imageSource(node.(*ast.Image).Destination); url != "" {
+		// Passage navigation measures the page before even a data URL has loaded.
 		w.WriteString(`<span class="document-image"><img src="`)
 		w.WriteString(url)
+		w.WriteString(`" width="`)
+		w.WriteString(strconv.Itoa(width))
+		w.WriteString(`" height="`)
+		w.WriteString(strconv.Itoa(height))
 		w.WriteString(`" alt="`)
 		if !imageAlt(w, source, node) {
 			w.WriteString("Image")

@@ -34,8 +34,10 @@ func TestRichImageDescriptionAndExactGrant(t *testing.T) {
 	}
 	for i, alt := range []string{`A café & <x> " onerror="no`, "Again"} {
 		image := images[i]
-		if len(image.Attr) != 2 || attr(image, "src") != img.DataURL() || attr(image, "alt") != alt || image.NextSibling == nil || contents(image.NextSibling) != alt {
-			t.Fatalf("image %d has unsafe attributes or lost its description", i)
+		if len(image.Attr) != 4 || attr(image, "src") != img.DataURL() || attr(image, "alt") != alt ||
+			attr(image, "width") != "80" || attr(image, "height") != "40" ||
+			image.NextSibling == nil || contents(image.NextSibling) != alt {
+			t.Fatalf("image %d has unsafe attributes or lost its dimensions or description", i)
 		}
 	}
 	bold := elements(root, "strong")

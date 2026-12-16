@@ -21,7 +21,7 @@ func (m *model) reviewLabel(state, mode string) string {
 	if b.pending != nil && m.task != "review" {
 		label = "Unconfirmed · " + label
 	}
-	label += " · " + p.Title + " · Presenter " + p.Author + " · Reviewer " + m.author + " · " + state + " · " + mode
+	label += " · " + state + " · " + mode + " · " + p.Title + " · Presenter " + p.Author + " · Reviewer " + m.author
 	return Safe(label)
 }
 

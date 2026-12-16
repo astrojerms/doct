@@ -14,11 +14,14 @@ type geometry struct {
 
 func panes(width, height int, solo bool) geometry {
 	g := geometry{width: width, height: height, solo: solo}
-	g.split = !solo && width >= 80
+	// Keep at least 73 columns for the document and 36 for a conversation.
+	// Below that, Tab gives the focused pane the full reading area.
+	const splitWidth = 112
+	g.split = !solo && width >= splitWidth
 	g.single = !g.split
 	g.docWidth, g.threadWidth = width, width
 	if g.split {
-		g.threadWidth = width * 2 / 5
+		g.threadWidth = 36 + (width-splitWidth)/2
 		g.docWidth = width - g.threadWidth - 3 // divider
 	}
 	// Banner, pane heading, status and hint. Extra input lines take space
@@ -95,6 +98,9 @@ func (m *model) textWidth() int {
 	width := m.docWidth
 	// On very narrow screens give even the gutter back to the text.
 	if width >= 20 && !m.compact() {
+		if width >= 80 {
+			width-- // Use the full three-cell inset on both sides.
+		}
 		width -= 5
 	} else if width >= 8 {
 		width -= 3
@@ -139,12 +145,8 @@ func (m *model) arrange(w, h int, recolor bool) {
 	if len(m.rows) == 0 {
 		return
 	}
-	if w == old.width && h == old.height {
-		m.docHeight, m.threadHeight = old.docHeight, old.threadHeight
-	} else if m.draft != nil {
-		height := max(0, h-4-m.composerExtra())
-		m.docHeight, m.threadHeight = height, height
-	}
+	height := m.paneHeight()
+	m.docHeight, m.threadHeight = height, height
 	spacing := m.pageCompact != m.compact()
 	reflow := m.pageWidth != m.textWidth() || spacing && !m.raw
 	if reflow {
@@ -160,8 +162,21 @@ func (m *model) arrange(w, h int, recolor bool) {
 	}
 }
 
+// Keep space above the article and the first card outside the cursor and
+// scroll ranges. Full-screen inspectors always retain their entire viewport.
+func (m *model) paneGap() int {
+	if !m.compact() && m.height >= 18 {
+		return 1
+	}
+	return 0
+}
+
+func (m *model) paneHeight() int {
+	return max(0, m.height-4-m.composerExtra()-m.paneGap())
+}
+
 func (m *model) fitComposer() {
-	height := max(0, m.height-4-m.composerExtra())
+	height := m.paneHeight()
 	if height == m.docHeight {
 		return
 	}

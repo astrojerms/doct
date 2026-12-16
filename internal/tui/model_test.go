@@ -23,6 +23,8 @@ func localModel(t *testing.T, text string) *model {
 		t.Fatal(err)
 	}
 	m := newModel(t.Context(), path, "Ada")
+	// Shared review journeys start with the document and discussion visible.
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 24})
 	deliver(t, m, connectionMsg{true})
 	return m
 }

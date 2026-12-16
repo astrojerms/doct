@@ -48,7 +48,7 @@ func TestThreadScrollingAndDetachedHighlight(t *testing.T) {
 	if !strings.Contains(m.View(), "last words") || strings.Contains(m.View(), "Document focus") {
 		t.Fatal(m.View())
 	}
-	deliver(t, m, tea.WindowSizeMsg{Width: 110, Height: 16})
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 16})
 	if !strings.Contains(m.View(), "last words") || !strings.Contains(m.View(), activeStyle+"Find me") {
 		t.Fatal(m.View())
 	}

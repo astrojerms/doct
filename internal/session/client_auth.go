@@ -159,7 +159,11 @@ var sharedTransport = &http.Transport{
 // Workspaces and presentation submissions span multiple requests. Never
 // silently change credentials between them.
 func (s remoteSession) currentCredentials() bool {
-	return !s.workspace && s.reviewTransport == nil || s.token == os.Getenv("DOCT_TOKEN") && s.origin == os.Getenv("DOCT_ORIGIN")
+	return !s.workspace && s.reviewTransport == nil || s.credentialsMatch()
+}
+
+func (s remoteSession) credentialsMatch() bool {
+	return s.token == os.Getenv("DOCT_TOKEN") && s.origin == os.Getenv("DOCT_ORIGIN")
 }
 
 func (s remoteSession) send(ctx context.Context, method, path, accept string, body io.Reader) (*http.Response, error) {
@@ -182,9 +186,11 @@ func (s remoteSession) send(ctx context.Context, method, path, accept string, bo
 		req.Header.Set("Content-Type", "application/json")
 	}
 	transport := http.DefaultTransport
+	if s.reviewTransport != nil || path == "/api/presence" {
+		req.GetBody = nil // A private POST must never be replayed.
+	}
 	if s.reviewTransport != nil {
 		transport = s.reviewTransport
-		req.GetBody = nil // A private POST must never be replayed.
 	} else if s.token != "" {
 		transport = sharedTransport
 		req.Header.Set("Authorization", "Bearer "+s.token)

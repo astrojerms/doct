@@ -64,8 +64,12 @@ func PresentedViewWithAssets(store *review.Store, access review.Access, meta Pre
 // Presentations are announced as numeric loopback HTTP origins. Never send a
 // draft to a DNS name, a workspace route or a credentialed server.
 func (s remoteSession) presentationTarget() bool {
-	host, ok := strings.CutPrefix(s.base, "http://")
-	if !ok || s.workspace || s.token != "" {
+	return !s.workspace && s.token == "" && loopbackOrigin(s.base)
+}
+
+func loopbackOrigin(base string) bool {
+	host, ok := strings.CutPrefix(base, "http://")
+	if !ok {
 		return false
 	}
 	addr, err := netip.ParseAddrPort(host)

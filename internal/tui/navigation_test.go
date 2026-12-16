@@ -1,11 +1,98 @@
 package tui
 
 import (
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+func TestFollowFallbackTextThroughReflow(t *testing.T) {
+	design, err := os.ReadFile("../../docs/examples/queue.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(design)
+	start := strings.Index(source, "B[Check]") + len("B[")
+	for _, mode := range []string{"document", "reply", "moved away"} {
+		t.Run(mode, func(t *testing.T) {
+			m := localModel(t, source)
+			deliver(t, m, tea.WindowSizeMsg{Width: 36, Height: 24})
+			if _, err := session.LocalApply(m.target, session.Action{Op: "highlight", Author: "Kai", Quote: "Check", Start: &start}); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, m, connectionMsg{true})
+			deliver(t, m, runes("]"))
+			if m.raw || cell(m.rows, m.cursor).Start != start {
+				t.Fatalf("expected the second Check in the fallback: %s", m.View())
+			}
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
+			switch mode {
+			case "reply":
+				deliver(t, m, runes("runsent"))
+			case "moved away":
+				deliver(t, m, runes("g"))
+			}
+			deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 24})
+			if mode == "moved away" {
+				if m.raw || m.top != 0 {
+					t.Fatalf("discussion took over unrelated reading: %s", m.View())
+				}
+				return
+			}
+			if !m.raw || cell(m.rows, m.cursor).Start != start || m.activeSpan() != (span{start, start + len("Check")}) {
+				t.Fatalf("lost the followed occurrence: %s", m.View())
+			}
+			if mode == "reply" {
+				if m.draft == nil || m.draft.Body != "unsent" || m.draft.ID != m.current().ID {
+					t.Fatalf("lost the reply: %s", m.View())
+				}
+				return
+			}
+			deliver(t, m, runes("t"))
+			deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			if m.raw || !m.rows[m.cursor.row].drawing || m.activeSpan() != (span{}) {
+				t.Fatalf("explicit return to drawing did not stick: %s", m.View())
+			}
+		})
+	}
+}
+
+func TestCodeCaptionAfterDrawing(t *testing.T) {
+	source := dispatch + "\n```go\nreturn false\n```\n"
+	m := localModel(t, source)
+	deliver(t, m, runes("Gkv"))
+	if m.mark != nil || !strings.Contains(layoutText(m.rows[m.cursor.row]), "go") {
+		t.Fatalf("expected an unselectable Go caption: %s", m.View())
+	}
+	start := strings.Index(source, "```go")
+	if line, ok := m.editorLine(); !ok || line != 1+strings.Count(source[:start], "\n") {
+		t.Errorf("wrong editor line: %d, ok=%t", line, ok)
+	}
+	deliver(t, m, runes("t"))
+	if !m.raw || cell(m.rows, m.cursor).Start != start {
+		t.Fatalf("caption opened byte %d, want %d", cell(m.rows, m.cursor).Start, start)
+	}
+	deliver(t, m, runes("t"))
+	if m.raw || !strings.Contains(layoutText(m.rows[m.cursor.row]), "go") {
+		t.Fatalf("did not return to caption: %s", m.View())
+	}
+}
+
+func TestLeadingCodeCaptionVisible(t *testing.T) {
+	m := localModel(t, "```go\n"+strings.Repeat("return false\n", 30)+"```\n")
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	for _, keys := range []string{"", "Gg"} {
+		if keys != "" {
+			deliver(t, m, runes(keys))
+		}
+		if m.top != 0 || !strings.Contains(plainView(m.View()), "╭─ go") {
+			t.Errorf("after %q: missing language badge (top %d)", keys, m.top)
+		}
+	}
+}
 
 func TestDrawingNavigationByConstructNotLabel(t *testing.T) {
 	block := strings.ReplaceAll(dispatch, "\n", "\r\n")

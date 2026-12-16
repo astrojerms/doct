@@ -162,11 +162,17 @@ func (m *model) reflow() {
 	offset := m.readingOffset()
 	m.layout()
 	// A narrow fallback can expose statements which a wider drawing would
-	// hide. Keep a literal search or either selection endpoint visible.
+	// hide. Preserve the passage under the cursor, not a discussion the
+	// reader has left. Raw rows have no media, so an explicit t still wins.
 	if cursor.Start >= 0 {
-		selection := m.mark != nil && (m.inDrawing(cursor.Start) || m.inDrawing(cell(old, *m.mark).Start))
-		hit := m.find.showMatch && m.find.atSource != 0 && m.inDrawing(cursor.Start)
-		if selection || hit {
+		hidden := m.inDrawing(cursor.Start)
+		selection := m.mark != nil && (hidden || m.inDrawing(cell(old, *m.mark).Start))
+		hit := hidden && m.find.showMatch && m.find.atSource != 0
+		t := m.current()
+		followed := hidden && old[m.cursor.row].media.end > 0 && t != nil &&
+			t.Target.IsZero() && !t.Unhighlighted && t.Location.State == "attached" &&
+			*t.Location.Start <= cursor.Start && cursor.End <= *t.Location.End
+		if selection || hit || followed {
 			m.raw = true
 			m.layout()
 			if selection && m.draft == nil {
@@ -213,6 +219,10 @@ func (m *model) trackColumn() {
 }
 
 func (m *model) firstPoint() point {
+	// Include the caption even for indented code without a fence offset.
+	if m.rows[0].panel {
+		return point{}
+	}
 	first, found := m.atByte(0)
 	if blocks := m.highlights.media; len(blocks) != 0 && (!found || blocks[0].first < first.row) {
 		return point{row: blocks[0].first}

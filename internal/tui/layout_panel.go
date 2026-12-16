@@ -65,9 +65,10 @@ func (p *pageLayout) panel(tag html.Token) {
 	indent := utf8.RuneCountInString(format.next)
 	var lines []string
 	label := attribute(tag, "data-language")
+	start := numericAttr(tag, "data-artifact-start", -1)
 	if kind := attribute(tag, "data-diagram"); kind != "" {
 		reason := "preview limit"
-		if d, ok := p.doc.Diagrams[numericAttr(tag, "data-artifact-start", -1)]; ok {
+		if d, ok := p.doc.Diagrams[start]; ok {
 			p.media = span{d.Start, d.End}
 			lines, reason = p.draw(d, p.width-indent)
 		}
@@ -85,6 +86,12 @@ func (p *pageLayout) panel(tag html.Token) {
 			label = "╭─ " + label
 		}
 	}
+	// An ordinary fence supplies only its opening byte. Anchor all wrapped
+	// caption rows there, without claiming the body or mapping label cells.
+	caption := p.media
+	if caption.end == 0 && start >= 0 {
+		caption = span{start, start + 1}
+	}
 	first := len(p.rows)
 	p.caption(label, "label", format)
 	for _, line := range lines {
@@ -100,7 +107,7 @@ func (p *pageLayout) panel(tag html.Token) {
 	}
 	for i := first; i < len(p.rows); i++ {
 		row := &p.rows[i]
-		row.panel, row.drawing, row.media = true, p.drawing, p.media
+		row.panel, row.drawing, row.media = true, p.drawing, caption
 	}
 	if p.drawing {
 		p.media = span{}

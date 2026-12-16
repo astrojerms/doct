@@ -1,0 +1,179 @@
+package revision
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/review"
+)
+
+// The persistent key deliberately excludes the source inode. External
+// editors can replace it without starting a different review.
+type binding struct {
+	Path       string `json:"path"`
+	ParentID   string `json:"parent_id"`
+	DocumentID string `json:"document_id"`
+}
+
+// A live observation is valid only during one directory lock. Across
+// invocations pin Identity for a pending edit, never the sidecar inode:
+// posting an ordinary reply replaces the sidecar.
+type live struct {
+	binding
+	Source   []byte
+	Review   review.File
+	Identity string
+
+	root    *boundfs.Root
+	source  boundfs.File
+	sidecar boundfs.File
+}
+
+func validateSource(data []byte) error {
+	if len(data) > review.MaxSharedBytes {
+		return errors.New("Markdown exceeds 16 MiB")
+	}
+	if !utf8.Valid(data) {
+		return errors.New("Markdown is not valid UTF-8")
+	}
+	return nil
+}
+
+func withLive(opts Options, fn func(*live) error) error {
+	name := opts.Path
+	ext := strings.ToLower(filepath.Ext(name))
+	if !utf8.ValidString(name) || strings.Contains(name, "://") || (ext != ".md" && ext != ".markdown") {
+		return errors.New("choose a local UTF-8 Markdown path (.md or .markdown)")
+	}
+	// Don't erase a possible symlink before /.. when opening the parent.
+	if !filepath.IsAbs(name) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		name = cwd + string(filepath.Separator) + name
+	}
+	abs := filepath.Clean(name)
+	if !utf8.ValidString(abs) {
+		return errors.New("expected an absolute UTF-8 source path")
+	}
+	if err := boundfs.OutsideStorage(abs); err != nil {
+		return err
+	}
+	dir, base := filepath.Split(name)
+	root, err := boundfs.Open(dir)
+	if err != nil {
+		return fmt.Errorf("open Markdown directory; select the trusted real path without links: %w", err)
+	}
+	defer root.Close()
+	unlock, err := root.Lock(".")
+	if err != nil {
+		return fmt.Errorf("lock Markdown directory: %w", err)
+	}
+	defer unlock()
+	parent, id, err := root.OpenDir(".")
+	if err != nil {
+		return err
+	}
+	parent.Close()
+	source, err := root.Read(base, review.MaxSharedBytes)
+	if err != nil {
+		return fmt.Errorf("open Markdown; select the trusted real path without links (16 MiB maximum): %w", err)
+	}
+	if err := validateSource(source.Data); err != nil {
+		return err
+	}
+	sidecar, err := root.Read(review.ReviewPath(base, "", false), review.MaxSharedBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("no adjacent review; run doct init PATH for a new review or move the project review back first")
+	}
+	if err != nil {
+		return fmt.Errorf("open adjacent review; select the trusted real path without links (16 MiB maximum): %w", err)
+	}
+	file, err := review.DecodeShared(sidecar.Data)
+	if err != nil {
+		return fmt.Errorf("invalid adjacent review: %w", err)
+	}
+	if err := file.ValidateSource(base, source.Data); err != nil {
+		return err
+	}
+	l := live{
+		binding: binding{Path: abs, ParentID: id, DocumentID: file.DocumentID},
+		Source:  source.Data, Review: file, Identity: source.Fingerprint(),
+		root: root, source: source, sidecar: sidecar,
+	}
+	if err := fn(&l); err != nil {
+		return err
+	}
+	if err := l.check(false); err != nil {
+		return fmt.Errorf("cannot verify final state; inspect the file and history before continuing: %w", err)
+	}
+	return nil
+}
+
+// Checking the exact sidecar within the lock also protects a projection
+// from a concurrent, non-cooperating replacement that removed a discussion.
+func (l *live) check(write bool) error {
+	if err := l.sidecar.Check(); err != nil {
+		return fmt.Errorf("adjacent review changed: %w", err)
+	}
+	if err := l.source.Check(); err != nil {
+		return fmt.Errorf("Markdown changed: %w", err)
+	}
+	if !write {
+		return nil
+	}
+	if err := l.source.CheckWritable(); err != nil {
+		return fmt.Errorf("Markdown is not writable: %w", err)
+	}
+	return l.uninterrupted()
+}
+
+func (l *live) uninterrupted() error {
+	if err := l.root.Absent(review.JournalPath(filepath.Base(l.Path), "", false)); err != nil {
+		return fmt.Errorf("possible interrupted acceptance; inspect both files and retry accept with the same suggestion ID before recording revisions: %w", err)
+	}
+	return nil
+}
+
+// Explicit checkpoints persist an observation but need no source write access.
+func (l *live) checkpoint() error {
+	if err := l.check(false); err != nil {
+		return err
+	}
+	return l.uninterrupted()
+}
+
+// replace runs only after the ledger has made the preimage durable. A true
+// result means the rename committed or cannot be ruled out. In either case
+// the caller must preserve recovery evidence even on error.
+func (l *live) replace(data []byte, verify func() error) (bool, error) {
+	if err := validateSource(data); err != nil {
+		return false, err
+	}
+	base := filepath.Base(l.Path)
+	if err := l.Review.ValidateSource(base, data); err != nil {
+		return false, err
+	}
+	stage, err := l.root.Stage(base, data, l.source.Info.Mode().Perm())
+	if err != nil {
+		return false, err
+	}
+	defer stage.Discard()
+	result, err := stage.PublishChecked(&l.source, func() error {
+		if err := verify(); err != nil {
+			return err
+		}
+		return l.check(true)
+	})
+	if err != nil {
+		return result.Info != nil || errors.Is(err, boundfs.ErrRenameUncertain), err
+	}
+	l.source, l.Source, l.Identity = result, result.Data, result.Fingerprint()
+	return true, nil
+}

@@ -30,6 +30,7 @@ func (*Root) CheckFile(string, int64) error      { return errors.ErrUnsupported 
 func (*Root) RegularOrAbsent(string, int64) bool { return false }
 func (*Root) Absent(string) error                { return errors.ErrUnsupported }
 func (File) CheckIdentity() error                { return errors.ErrUnsupported }
+func (File) CheckWritable() error                { return errors.ErrUnsupported }
 func (File) Check() error                        { return errors.ErrUnsupported }
 func (File) Sync() error                         { return errors.ErrUnsupported }
 func (File) Remove() error                       { return errors.ErrUnsupported }

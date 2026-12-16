@@ -57,6 +57,11 @@ command (requires administrator access). The tests build `doct`, serve temporary
 documents on loopback and stop their own servers. No running session is needed.
 Rerun any `npm test` command from `browser/` without reinstalling.
 
+For the [editor](docs/editor.md) checks, run `editors/vim/test/run.sh` from
+the repository root on Linux with a UTF-8 locale, Go, a POSIX shell,
+`mktemp`, Vim 9.1 with jobs, channels, JSON and SHA-256, and Neovim on
+`PATH`. The harness builds doct and drives both editors headlessly.
+
 Push a topic branch and open a PR against `main`. Include what you ran and any
 remaining uncertainty. Get independent review and passing CI on the latest
 commit before merging. Agents start with the [doct project brief](AGENTS.md)
@@ -89,3 +94,150 @@ any steps not run. Don't report a Safari pass from WebKit results.
 5. Narrow the window and repeat navigation and composition. Check contrast,
    focus, reachable controls and scrolling in light and dark appearance,
    then switch macOS appearance while the reader uses **System**.
+
+## Publish a release
+
+For maintainers only. [Installing or upgrading doct](docs/installation.md)
+doesn't require any of these steps. CI can stage downloads but can't tag
+or publish. Only the designated publisher should proceed, using local `gh`
+authentication for `astrojerms/doct`. Never put credentials in commands
+or evidence. **Stop at any missing, failed or mismatched check.**
+
+### Prepare and rehearse
+
+Before each release PR, set `packaging/macos/version` to the new tag (one
+line, including `v`). In `packaging/macos/native.sh` set `previous` and
+`previous_commit` to the preceding release's tag and verified full commit
+ID. Update the installation examples and release links. Review the pinned
+Go toolchain in `packaging/macos/go-version` and CI runner and action pins.
+Don't commit generated formulae or archives.
+
+To rehearse packaging, use that exact Go version and a disposable clean
+checkout of the candidate with Git history. From its root:
+
+```bash
+set -euo pipefail
+sha=$(git rev-parse HEAD)
+bundle=$(mktemp -d)
+go run ./packaging/macos build "$sha" "$bundle"
+DOCT_BUNDLE_DIR="$bundle" go test -count=1 ./packaging/macos
+```
+
+The temporary local tag supplies Go's module version. Never push a rehearsal
+tag or publish this build. Leave native installation tests to disposable
+macOS runners; they install and upgrade a real local tap. Before publication
+they test local archives, not yet-public URLs. The v0.15.0 baseline is built
+from pinned source on the runner, not by users.
+
+### Identify the staged bytes
+
+After independent review, required PR checks and merge, use a **fresh clean
+checkout of the exact merged `main` commit**, not the PR head. Work in a
+dedicated Bash shell with Git, Go, `gh`, `jq`, `shasum` and `unzip`. Set
+`sha` to the full merged commit ID and `run` to the numeric **CI** run ID
+for its `main` push. Keep `main` at that commit through public verification.
+
+```bash
+set -euo pipefail
+repo=astrojerms/doct
+tag=$(<packaging/macos/version)
+[[ $(git rev-parse HEAD) == "$sha" && -z $(git status --porcelain) ]]
+[[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
+gh run view "$run" -R "$repo" \
+  --json url,workflowName,event,headBranch,headSha,attempt,status,conclusion,jobs \
+  --jq '.jobs |= map({name,conclusion,url})'
+```
+
+Check the workflow is [CI](.github/workflows/ci.yml), event `push`, branch
+`main`, head exactly `$sha`, completed successfully. Open the run and require
+success for **Unit tests and static checks**, **End-to-end tests**,
+**Package macOS**, **Verify macOS (arm64)**, **Verify macOS (amd64)** and
+**Stage macOS release** for this attempt. No skipped jobs, earlier attempts,
+PR artifacts or mixed runs. If necessary rerun the entire workflow and
+start verification over.
+
+From **Stage macOS release** in that successful attempt, record the run URL,
+attempt, artifact name `doct-v0.16.0-<full main SHA>`, numeric artifact ID
+(`id`), ZIP SHA-256 (`zipsha`) and **separate** `SHA256SUMS` SHA-256
+(`digest`). Set those variables from the summary, using 64 lowercase hex
+digits without `sha256:` for each digest. Fetch by ID, not by name:
+
+```bash
+work=$(mktemp -d)
+bundle=$work/bundle
+api="repos/$repo/actions/artifacts/$id"
+gh api "$api" | jq -e --arg name "doct-$tag-$sha" --arg sha "$sha" \
+  --arg hash "sha256:$zipsha" --argjson run "$run" --argjson id "$id" '
+  .id == $id and .name == $name and .expired == false and .digest == $hash
+  and .workflow_run.id == $run and .workflow_run.head_branch == "main"
+  and .workflow_run.head_sha == $sha'
+gh api "$api/zip" > "$work/stage.zip"
+printf '%s  %s\n' "$zipsha" "$work/stage.zip" | shasum -a 256 -c -
+assets=("doct-$tag-darwin-arm64.tar.gz" "doct-$tag-darwin-amd64.tar.gz" doct.rb SHA256SUMS)
+printf '%s\n' "${assets[@]}" | sort > "$work/expected"
+unzip -Z1 "$work/stage.zip" | sort | diff - "$work/expected"
+unzip -q "$work/stage.zip" -d "$bundle"
+go run ./packaging/macos verify "$sha" "$bundle" "$digest"
+```
+
+Require the exact four files, pinned manifest, archive and formula checksums,
+final versioned GitHub URLs, both native architectures, module versions and
+commit identities. Never substitute a local rebuild or a candidate formula
+with test URLs. Record the verified checksums before tagging.
+
+### Tag and attach once
+
+Confirm the tag matches the intended release, the same run and `main` head
+still qualify and there is no release (including drafts) or existing asset
+for this tag. Use `gh release list -R "$repo"` and check the repository's
+tags and releases. **Never move a tag, overwrite an asset or use `--clobber`.**
+For a new lightweight tag create the ref directly at the verified SHA:
+
+```bash
+gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$sha"
+```
+
+If interrupted, reconcile remote state first. Reuse only an already verified
+tag at exactly that commit. Don't repeat creation or upload over a partial
+release. Prepare user-facing notes in `$work/notes` including the installation
+link. Append one plain `SHA256SUMS: <digest>` line, with no Markdown markup:
+
+```bash
+check_tag() {
+  gh api "repos/$repo/git/ref/tags/$tag" |
+    jq -e --arg sha "$sha" '.object.type == "commit" and .object.sha == $sha'
+}
+check_tag
+printf '\nSHA256SUMS: %s\n' "$digest" >> "$work/notes"
+go run ./packaging/macos verify "$sha" "$bundle" "$digest"
+(
+  cd "$bundle"
+  gh release create "$tag" -R "$repo" --verify-tag --target "$sha" --draft \
+    --title "$tag" --notes-file "$work/notes" "${assets[@]}"
+)
+gh release view "$tag" -R "$repo" --json tagName,isDraft,body,assets
+```
+
+Check the draft tag, notes and exactly four uploaded asset names and
+`sha256:` digests against the staged files (`shasum -a 256 "$bundle"/*`).
+If anything differs, stop. Otherwise publish and start the separate
+[public verification](.github/workflows/verify-published.yml):
+
+```bash
+check_tag
+[[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
+gh release edit "$tag" -R "$repo" --verify-tag --draft=false
+gh workflow run verify-published.yml -R "$repo" --ref main \
+  -f commit="$sha" -f manifest_sha256="$digest"
+```
+
+Check the dispatched run's SHA and inputs against the recorded evidence.
+Require **Verify published macOS (arm64)** and **Verify published macOS
+(amd64)** to pass on macOS 15 using public downloads, including actual
+Homebrew fetches, direct and Homebrew installs and upgrades, preserved
+discussions and refusal of newer formats. Record the tag, SHA, release URL,
+CI and dispatch links, artifact ID, all digests and results on the release
+issue ([#73](https://github.com/astrojerms/doct/issues/73) for v0.16.0).
+Rehearsal isn't proof of publication. Report any failure without claiming
+verification; if the published bytes need fixing, use a new version and
+repeat the gates.

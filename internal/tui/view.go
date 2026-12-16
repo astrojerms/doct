@@ -304,24 +304,32 @@ func (m *model) banner() string {
 
 	label, used := fit(alerts+state+" · "+mode, m.width)
 	room := m.width - used
-	if m.width >= 40 && room >= 11 {
-		label = accentStyle + "doct · " + reset + label
-		room -= 7
+	var name, role, identity string
+	if room >= 2 && (!m.remote || m.view.Revision != "") {
+		if actor := m.view.Actor; actor != nil {
+			name, role = contributor(actor.Name, actor.Agent), " ("+Safe(actor.Role)+")"
+		} else {
+			name = Safe(m.author)
+		}
+		identity = "as " + name + role
 	}
-	if room < 2 || m.remote && m.view.Revision == "" {
+
+	// Branding must leave room for the authenticated identity and its separator.
+	identityWidth := uniseg.StringWidth(identity)
+	const brandWidth = 7 // "doct · "
+	if m.width >= 40 && room >= 11 && (role == "" || room > brandWidth+identityWidth) {
+		label = accentStyle + "doct · " + reset + label
+		room -= brandWidth
+	}
+	if identity == "" {
 		return surface(bannerStyle, label, m.width)
 	}
 
-	name, role := Safe(m.author), ""
-	if actor := m.view.Actor; actor != nil {
-		name, role = contributor(actor.Name, actor.Agent), " ("+Safe(actor.Role)+")"
-	}
 	path := Safe(m.view.Path)
-	identity := "as " + name + role
 	// Spend spare columns on breathing room, not the other way round.
 	// Always leave a visible gap between adjacent fields.
 	pathWidth := uniseg.StringWidth(path)
-	spare := room - uniseg.StringWidth(identity) - pathWidth
+	spare := room - identityWidth - pathWidth
 	edge, gap, right := 0, 1, 1
 	if spare >= 9 {
 		edge, gap, right = 2, 3, 2
@@ -333,7 +341,13 @@ func (m *model) banner() string {
 	// Reserve the role even when the name itself is wider than the screen.
 	if n := room - right - len("as ") - uniseg.StringWidth(role); n > 0 {
 		if path != "" && n >= 24 {
-			n -= gap + min(11, pathWidth)
+			withPath := n - gap - min(11, pathWidth)
+			if role == "" {
+				n = withPath
+			} else if identityWidth > room-right {
+				// Share space only when the account already needs clipping.
+				n = max(24, withPath)
+			}
 		}
 		if s := line(name, n); s != name {
 			identity = "as " + line(s, n-1) + "…" + role

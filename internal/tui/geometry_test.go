@@ -57,6 +57,27 @@ func TestReviewFrameKeepsFocusAndConnection(t *testing.T) {
 	check("Review", "Threads", "document", true, true)
 }
 
+func TestProtectedIdentitySurvivesBannerResize(t *testing.T) {
+	m := actorModel(t, "commenter")
+	const state = "connected · rendered"
+	for _, name := range []string{"Jo", strings.Repeat("設計", 5)} {
+		m.view.Actor.Name = name
+		identity := "as " + name + " (commenter)"
+		minWidth := uniseg.StringWidth(state + " " + identity)
+		for width := minWidth - 1; width <= minWidth+12; width++ {
+			deliver(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+			banner, _, _ := strings.Cut(plainView(m.View()), "\n")
+			want := " " + identity
+			if width < minWidth {
+				want = "… (commenter)"
+			}
+			if !strings.Contains(banner, state) || !strings.Contains(banner, want) || uniseg.StringWidth(banner) != width {
+				t.Errorf("at %d columns, want connection and %q in banner: %q", width, want, banner)
+			}
+		}
+	}
+}
+
 func TestRoleAndActionsTakePriorityOverLongNames(t *testing.T) {
 	m := actorModel(t, "reader")
 	m.view.Path = strings.Repeat("設計/", 80) + "plan.md"

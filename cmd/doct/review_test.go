@@ -23,6 +23,8 @@ func TestReviewHelp(t *testing.T) {
 		"read [--json] PATH", "init PATH", "highlight PATH", "comment PATH", "threads PATH",
 		"thread PATH ID", "reply PATH ID", "resolve PATH ID", "reopen PATH ID", "reattach PATH ID",
 		"--quote", "--start", "--body", "--author", "--revision", "--open", "--resolved",
+		"artifacts PATH", "comment PATH --target JSON", "--expected-document-id ID", "--instance INSTANCE",
+		"tui PATH [--author NAME] [--asset RELATIVE ...]", "version 5",
 		"outline PATH", "section PATH ID", "changes PATH", "watch PATH", "--since CURSOR",
 		"suggest PATH THREAD_ID --with TEXT", "accept PATH SUGGESTION_ID", "reject PATH SUGGESTION_ID",
 		"assign PATH THREAD_ID --to NAME", "unassign PATH THREAD_ID", "inbox PATH --as NAME",

@@ -93,13 +93,19 @@ func (m *model) manage(key string) {
 	}
 	c, _ := m.view.Control(t.ID)
 	if (key == "u" || key == "U") && t.Unhighlighted && c.Undo == "" {
-		m.notice = "No authorized undo available · use doct reattach to restore the mark"
+		m.notice = "No authorized undo available"
+		if t.Target.IsZero() {
+			m.notice += " · use doct reattach to restore the mark"
+		}
 		return
 	}
 	switch key {
 	case "U":
 		if t.Unhighlighted {
-			m.notice = "Thread highlight removed · u to undo or use doct reattach"
+			m.notice = "Thread highlight removed · u to undo"
+			if t.Target.IsZero() {
+				m.notice += " or use doct reattach"
+			}
 			return
 		}
 		m.confirm("unhighlight", c, false)

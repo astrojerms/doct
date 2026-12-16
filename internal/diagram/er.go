@@ -42,29 +42,30 @@ func erText(s string) string {
 }
 
 func parseER(d *Diagram, lines []statement) bool {
-	type entityState struct {
-		index    int
-		declared bool
-	}
-	entities := make(map[string]entityState)
-	entity := func(id string, span Span) int {
+	entities := make(map[string]int)
+	entity := func(id string, span Span, declaration bool) int {
 		if !validID(ER, id) {
 			return -1
 		}
-		state, ok := entities[id]
+		i, ok := entities[id]
 		if !ok {
-			state.index = len(d.Nodes)
+			i = len(d.Nodes)
+			entities[id] = i
 			d.Nodes = append(d.Nodes, Node{ID: id, Label: id, Shape: Rectangle})
 		}
-		n := &d.Nodes[state.index]
+		n := &d.Nodes[i]
 		n.Refs = append(n.Refs, span)
-		entities[id] = state
-		return state.index
+		n.member.use(span, declaration)
+		if n.member.ambiguous {
+			return -1
+		}
+		return i
 	}
 	body := -1
 	for _, line := range lines {
 		if body >= 0 {
 			if line.Text == "}" {
+				d.Nodes[body].member.span.End = line.Span.End
 				body = -1
 			} else if !addERField(&d.Nodes[body], line) {
 				return false
@@ -81,20 +82,21 @@ func parseER(d *Diagram, lines []statement) bool {
 		}
 		if r := erRelation.FindStringSubmatch(line.Text); r != nil {
 			label := erText(r[6])
-			if label == "" || entity(r[1], line.Span) < 0 || entity(r[5], line.Span) < 0 {
+			if label == "" || entity(r[1], line.Span, false) < 0 || entity(r[5], line.Span, false) < 0 {
 				return false
 			}
 			d.Edges = append(d.Edges, Edge{
 				From: r[1], To: r[5], Label: label, Arrow: Arrow(r[3]),
 				Left: leftCard[r[2]], Right: rightCard[r[4]], Span: line.Span,
+				member: line.connection(line.Span),
 			})
 			continue
 		}
 		decl := erDeclaration.FindStringSubmatch(line.Text)
-		if decl == nil || entities[decl[1]].declared {
+		if decl == nil {
 			return false
 		}
-		i := entity(decl[1], line.Span)
+		i := entity(decl[1], line.Span, true)
 		if i < 0 {
 			return false
 		}
@@ -106,9 +108,6 @@ func parseER(d *Diagram, lines []statement) bool {
 			}
 			d.Nodes[i].Label = erText(decl[2])
 		}
-		state := entities[decl[1]]
-		state.declared = true
-		entities[decl[1]] = state
 		if decl[3] == "" {
 			continue
 		}
@@ -202,7 +201,7 @@ func drawER(s *scene, d *Diagram) (int, int) {
 		c := cards[n.ID]
 		c.y = y
 		c.height = max(c.height, c.ports*46+10)
-		s.group("node", i)
+		s.group("node", i, n.member)
 		s.rect("box", margin, y, width, c.height, 8)
 		s.rect("accent", margin, y, width, 44, 8)
 		s.text("bold", margin+width/2, y+22, n.Label)
@@ -234,7 +233,7 @@ func drawER(s *scene, d *Diagram) (int, int) {
 		if e.Arrow == ".." {
 			class = "dashed"
 		}
-		s.group("edge", i)
+		s.group("edge", i, e.member)
 		s.path(class, point{x + 24, a}, point{right, a}, point{right, b}, point{x + 24, b})
 		erEndpoint(s, x, a, e.Left)
 		erEndpoint(s, x, b, e.Right)

@@ -44,6 +44,8 @@ func (m *model) drawPanel() {
 				add("Text only · no target")
 			case d.thread != "":
 				add(fmt.Sprintf("Reply to thread %q", d.thread))
+			case d.typed:
+				add("Artifact comment · Y to select again")
 			default:
 				add(fmt.Sprintf("Comment at byte %d", d.start))
 			}
@@ -69,6 +71,7 @@ func (m *model) drawPanel() {
 		add(fmt.Sprintf("Thread %q", t.ID))
 		add(fmt.Sprintf("Document %q", m.view.DocumentID))
 		add("by " + Safe(t.Author) + " · " + t.CreatedAt.Format(time.RFC3339Nano))
+		m.panelTarget(t, add)
 		if len(t.Messages) == 0 {
 			add("No messages")
 		} else {
@@ -93,6 +96,7 @@ func (m *model) drawPanel() {
 			add(fmt.Sprintf("Document %q", m.view.DocumentID))
 			add("by " + contributor(msg.Author, msg.Agent) + " · " + msg.CreatedAt.Format(time.RFC3339Nano))
 			m.messageDetails(t, msg, add)
+			m.panelTarget(t, add)
 			if m.canAnswer(t, msg) {
 				actions = append(actions, "c Complete", "a Approve")
 			}

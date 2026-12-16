@@ -164,7 +164,7 @@ func (h history) validateThread(t Thread) error {
 			}
 			unmarked = true
 		case "reattach":
-			if hidden {
+			if hidden || !t.Target.IsZero() || h.Saved != nil && !h.Saved.Target.IsZero() {
 				return errors.New("invalid reattachment")
 			}
 			unmarked = false
@@ -197,7 +197,8 @@ func (h history) validateThread(t Thread) error {
 		return errors.New("thread visibility does not match its history")
 	}
 	if hidden {
-		if t.Author != "" || t.Status != "" || t.OriginalQuote != "" || t.Anchor != (anchor.Anchor{}) || t.Messages != nil || t.Assignee != "" || t.Suggestions != nil || t.Unhighlighted {
+		if t.Author != "" || t.Status != "" || t.OriginalQuote != "" || t.Anchor != (anchor.Anchor{}) || !t.Target.IsZero() ||
+			t.Messages != nil || t.Assignee != "" || t.Suggestions != nil || t.Unhighlighted {
 			return errors.New("deleted thread contains discussion data")
 		}
 		if removed {

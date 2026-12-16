@@ -8,6 +8,8 @@ A designer highlights “one database per worker” in the browser and asks in t
 
 The discussion remains useful even if the sentence disappears. Reviewers can find the original quote, read the replies, and decide whether to attach the thread elsewhere or resolve it. Sharing just the Markdown still gives someone a clean, readable document.
 
+A reviewer can also [ask about one arrow or part of a wireframe](rich-documents.md#choose-a-target). An agent should be able to tell which connection the reviewer meant without seeing the drawing. If the author moves a step, the question follows its identity. If two steps now compete for that identity, the discussion stays available without pointing at either.
+
 ## Priorities
 
 - Work locally and offline first. A server should enable live review, not be required to open a file.

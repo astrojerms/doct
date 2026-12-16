@@ -67,7 +67,8 @@ async function seal(submissionKey, bytes) {
 
 // One queue for one live binding. No storage, history state, URL or draft
 // checkpoint contains this work; even a second tab starts with an empty list.
-export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, hasDraft, synced, presentationChanged}) {
+export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, hasDraft, synced,
+  presentationChanged, targetLabel, syncTargets}) {
   const {document_id, instance, path, presentation} = getView();
   const {review_id, title, author: presenter, submission_key} = presentation;
   const modal = room.modal(dialog);
@@ -94,12 +95,21 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     row.dataset.start = start;
     const target = row.querySelector('.review-target');
     target.classList.toggle('stale', !!stale);
-    target.textContent = `${stale ? 'Stale · ' : ''}UTF-8 bytes ${start}–${item.end} (end exclusive)`;
+    target.textContent = stale ? 'Stale · ' : '';
+    if (item.target) {
+      const identity = document.createElement('bdi');
+      identity.textContent = item.label;
+      target.append(identity, ' · ');
+    }
+    target.append(`UTF-8 bytes ${start}–${item.end} (end exclusive)`);
     if (stale) target.append(` · ${item.revision}`);
     else row.querySelector('blockquote').textContent = quote;
   }
 
-  function setTarget(item, {start, quote}) {
+  function setTarget(item, {target, start, quote}) {
+    // Preserve the original choice even if a later inventory no longer lists it.
+    item.target = target;
+    item.label = target && targetLabel(target);
     item.revision = revision;
     item.start = start;
     item.quote = quote;
@@ -163,6 +173,9 @@ export function createPresentation({signal, request, room, notify, refresh, clea
 
   function retarget(selection) {
     if (!selecting || !accepting() || selection.revision !== revision) return;
+    if (!!selecting.target !== !!selection.target) {
+      return notify(selecting.target ? 'Choose an artifact target, not a text passage.' : 'Choose a text passage, not an artifact target.');
+    }
     const item = selecting;
     setTarget(item, selection);
     failure = '';
@@ -178,7 +191,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     if (hasDraft()) return 'Complete or cancel your current draft before sending.';
     if (editing) return 'Save or cancel your comment edit before sending.';
     if (stale || noteStale) return 'Document changed. ' +
-      (stale ? 'Reselect or remove each stale passage. ' : '') + (noteStale ? 'Review your note against the latest revision.' : '');
+      (stale ? 'Reselect or remove each stale selection. ' : '') + (noteStale ? 'Review your note against the latest revision.' : '');
     if (finishing && finishRevision !== revision) return 'Document changed. Cancel and review the latest revision before finishing.';
     if (note.value && !note.value.trim()) return 'Enter a nonblank note or clear it.';
     return failure || unavailable || (!synced() ? 'Wait for the review to reconnect.' : '');
@@ -190,6 +203,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     const view = getView();
     cursor = Math.max(cursor, view.presentation.cursor);
     finished ||= view.presentation.finished;
+    if (finished || signal.aborted) selecting = null;
+    syncTargets();
     if (revision !== view.revision) {
       for (const item of items) {
         item.stale = true;
@@ -205,15 +220,18 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     else window.removeEventListener('beforeunload', warnBeforeLeaving);
     $('#review-state').textContent = finished ? 'Review finished' : 'Review open';
     $('#review-status').textContent = signal.aborted ? 'Session changed' : sending ? 'Sending…' : intent ? 'Not confirmed' :
-      unavailable || (selecting ? 'Reselect passage' : stale || noteStale ? 'Document changed' : hasDraft() ? 'Draft in progress' :
+      unavailable || (selecting ? (selecting.target ? 'Reselect artifact target' : 'Reselect passage') :
+      stale || noteStale ? 'Document changed' : hasDraft() ? 'Draft in progress' :
       note.value ? 'Unsent note' : items.length ? 'Private to this tab' : result || (cursor ? `Latest event #${cursor}` : ''));
     const count = $('#unsent-count');
     count.textContent = `${items.length} unsent`;
     count.classList.toggle('pending', pending);
     finish.disabled = finished || pending || !synced() || signal.aborted;
-    $('#review-help').textContent = (selecting ? `Replacing comment ${items.indexOf(selecting) + 1}. Select text and choose Use selection, or search and choose Use match. Preview review cancels reselection.` :
+    $('#review-help').textContent = (selecting ? `Replacing comment ${items.indexOf(selecting) + 1}. ` +
+      (selecting.target ? 'Choose a new target in Artifacts or on the drawing.' :
+        'Select text and choose Use selection, or search and choose Use match.') + ' Preview review cancels reselection.' :
       finished ? 'No more submissions. Copy any unsent work before leaving.' :
-      'Select text or choose a source result in Search to queue comments. Unsent reviews are private to this tab and lost on reload or close.') +
+      'Select text, a source result in Search or an artifact target to queue comments. Unsent reviews are private to this tab and lost on reload or close.') +
       ' Replies, highlights and other thread actions are shared immediately.';
     $('#hint').textContent = finished ? 'Select text to highlight a passage.' : 'Queue comments privately, then open Preview review to send them together.';
 
@@ -308,7 +326,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
         if (finishing) intent.finish = true;
         else {
           if (note.value) intent.note = note.value;
-          intent.comments = items.map(({start, quote, body}) => ({start, quote, body}));
+          intent.comments = items.map(({start, quote, body, target}) => ({start, quote, body, target}));
         }
         after = cursor;
       }
@@ -392,7 +410,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       unavailable = status === 403 ? 'Permission denied' : status === 404 ? 'Review unavailable' : '';
     },
     get accepting() { return accepting(); },
-    get reselecting() { return !!selecting; },
+    get reselectingText() { return !!selecting && !selecting.target; },
+    get reselectingTarget() { return !!selecting?.target; },
     matches,
     allowRename() {
       if (dirty() || signal.aborted) {

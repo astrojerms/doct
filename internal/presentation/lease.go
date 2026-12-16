@@ -19,7 +19,7 @@ import (
 type Lease struct {
 	Record
 	Store  *review.Store
-	Images asset.Set `json:"-"` // Listener-local snapshot, never part of Record.
+	Images asset.Set `json:"-"` // Launch-local snapshot, never part of Record.
 
 	registry     *registry
 	home, homeID string
@@ -195,6 +195,28 @@ func (l *Lease) checkJournal() error {
 	return nil
 }
 
+// BindImages admits a launch's explicit grants under the verified source
+// directory. Call once after opening and matching the review, before use.
+func (l *Lease) BindImages(assets ...string) error {
+	if len(assets) == 0 {
+		return nil
+	}
+	// Persistent stdin is managed too. A promoted file now has its own
+	// verified directory outside the registry.
+	if l.root == l.dir {
+		return errManagedAssets
+	}
+	images, err := portable.BoundImages(l.root, l.Path, assets)
+	if err != nil {
+		return err
+	}
+	if err := l.Store.Check(nil); err != nil {
+		return err
+	}
+	l.Images = images
+	return nil
+}
+
 // PrepareResume excludes another host but leaves the archived state untouched
 // on disk until the listener succeeds and the caller invokes Activate.
 func PrepareResume(id string, assets ...string) (*Lease, error) {
@@ -202,14 +224,8 @@ func PrepareResume(id string, assets ...string) (*Lease, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = l.checkJournal(); err == nil && len(assets) != 0 {
-		// Persistent stdin is also managed. A promoted file, on the other
-		// hand, now has its own verified directory outside the registry.
-		if l.root == l.dir {
-			err = errManagedAssets
-		} else {
-			l.Images, err = portable.BoundImages(l.root, l.Path, assets)
-		}
+	if err = l.checkJournal(); err == nil {
+		err = l.BindImages(assets...)
 	}
 	if err != nil {
 		l.Close()

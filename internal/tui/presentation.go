@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
@@ -30,7 +31,8 @@ type privateReview struct {
 
 type privateComment struct {
 	review.DraftComment
-	stale bool
+	revision string
+	stale    bool
 }
 
 // Never advance guards or rebuild the body for an uncertain operation.
@@ -133,6 +135,10 @@ func (m *model) changeReviewer(name string) {
 }
 
 func (m *model) privateSelection(start int, quote string) {
+	m.privateTarget(start, quote, artifact.Target{})
+}
+
+func (m *model) privateTarget(start int, quote string, target artifact.Target) {
 	b := m.batch
 	if !m.canDraftReview() {
 		return
@@ -143,7 +149,10 @@ func (m *model) privateSelection(start int, quote string) {
 	}
 	if b.reselect {
 		c := &b.comments[b.index]
-		c.Start, c.Quote, c.stale = start, quote, false
+		// A deliberate choice replaces the entire selection, never just
+		// its bytes (two regions can have identical source evidence).
+		c.Start, c.Quote, c.Target = start, quote, target
+		c.revision, c.stale = m.view.Revision, false
 		m.mark = nil
 		m.drawReview(true)
 		return
@@ -152,7 +161,9 @@ func (m *model) privateSelection(start int, quote string) {
 		m.notice = "100 comments · V to review before adding more"
 		return
 	}
-	m.draft = &draft{Action: session.Action{Op: "private", Start: &start, Quote: quote}}
+	m.draft = &draft{Action: session.Action{
+		Op: "private", Revision: m.view.Revision, Start: &start, Quote: quote, Target: target,
+	}}
 }
 
 func (m *model) cancelPrivate() {
@@ -195,7 +206,10 @@ func (m *model) queuePrivate() {
 	case "revise":
 		b.comments[b.index].Body = d.Body
 	case "private":
-		b.comments = append(b.comments, privateComment{review.DraftComment{Start: *d.Start, Quote: d.Quote, Body: d.Body}, d.stale})
+		b.comments = append(b.comments, privateComment{
+			DraftComment: review.DraftComment{Start: *d.Start, Quote: d.Quote, Body: d.Body, Target: d.Target},
+			revision:     d.Revision, stale: d.stale,
+		})
 	}
 	m.closePrivate()
 	if !b.preview {
@@ -289,7 +303,8 @@ func (m *model) reviewKey(key string) tea.Cmd {
 			}
 			m.draft = &draft{Action: session.Action{Op: "note", Body: b.note}}
 		case "e":
-			m.draft = &draft{Action: session.Action{Op: "revise", Body: b.comments[b.index].Body}}
+			c := b.comments[b.index]
+			m.draft = &draft{Action: session.Action{Op: "revise", Body: c.Body, Target: c.Target}, stale: c.stale}
 		case "d":
 			m.askReview("remove")
 		case "r":

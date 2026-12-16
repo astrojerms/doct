@@ -14,6 +14,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/session"
@@ -25,8 +27,10 @@ import (
 // Run owns the terminal until the user quits, yielding it to a local editor
 // only between programs. ExecProcess replaces the input reader without closing
 // it; a normal shutdown closes it and restores the terminal before the handoff.
-func Run(target, author string, out io.Writer) error {
-	return run(newModel(context.Background(), target, author), out)
+func Run(target, author string, out io.Writer, images asset.Set) error {
+	m := newModel(context.Background(), target, author)
+	m.images = images
+	return run(m, out)
 }
 
 func run(m *model, out io.Writer) error {
@@ -163,6 +167,8 @@ type model struct {
 	target, author      string
 	remote, fixedAuthor bool
 	view                session.View
+	images              asset.Set
+	targets             *targetPicker
 	savedID, savedOp    string
 	notice, noticeHint  string
 
@@ -249,7 +255,7 @@ func (m *model) fail(err error) tea.Cmd {
 		m.work.clearPersonal()
 		m.nav, m.share, m.launch = nil, nil, catalog.Target{}
 	}
-	m.draft, m.panel = nil, nil
+	m.draft, m.panel, m.targets = nil, nil, nil
 	m.continuity, m.find = continuity{}, findState{}
 	m.view, m.rows, m.discussion, m.mark = session.View{}, nil, nil, nil
 	m.discussionScroll = discussionScroll{}
@@ -440,7 +446,7 @@ func (m *model) refresh() tea.Cmd {
 		return nil
 	}
 	m.loading, m.dirty = true, false
-	ctx, target, remote := m.ctx, m.target, m.remote
+	ctx, target, remote, images := m.ctx, m.target, m.remote, m.images
 	if doc := m.bound; doc != nil {
 		return m.work.request(ctx, func() tea.Msg {
 			v, err := doc.Read(ctx)
@@ -448,7 +454,7 @@ func (m *model) refresh() tea.Cmd {
 		})
 	}
 	return func() tea.Msg {
-		v, err := session.Read(ctx, target)
+		v, err := session.ReadWithAssets(ctx, target, images)
 		if err == nil && remote && v.Instance == "" {
 			err = errors.New("session document has no server instance")
 		}
@@ -471,7 +477,7 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		m.checkpoint(d, true)
 	}
 	m.task, m.syncing, m.obsolete = a.Op, true, m.loading
-	ctx, target, actor := m.ctx, m.target, m.view.Actor
+	ctx, target, actor, images := m.ctx, m.target, m.view.Actor, m.images
 	if doc := m.bound; doc != nil {
 		displayed := m.view
 		return m.work.request(ctx, func() tea.Msg {
@@ -483,7 +489,7 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		if a.ExpectedDocumentID != nil {
 			// Recheck the current session before posting, without refreshing
 			// the guards sent to the writer. It checks them again under lock.
-			v, err := session.Read(ctx, target)
+			v, err := session.ReadWithAssets(ctx, target, images)
 			if err != nil {
 				return appliedMsg{err: err}
 			}
@@ -495,7 +501,7 @@ func (m *model) submit(a session.Action) tea.Cmd {
 				return appliedMsg{err: session.ErrStale}
 			}
 		}
-		result, err := session.Apply(ctx, target, a)
+		result, err := session.ApplyWithAssets(ctx, target, a, images)
 		return appliedMsg{result, err}
 	}
 }
@@ -528,24 +534,36 @@ func (m *model) install(v session.View) {
 	restarted := old.Revision != "" && old.Instance != v.Instance
 	switched := replaced || restarted || old.DocumentID != "" && old.DocumentID != v.DocumentID
 	initialized := old.DocumentID == "" && v.DocumentID != "" && old.Revision != ""
+	if m.targets != nil && (changed || switched || initialized || !reflect.DeepEqual(old.Artifacts, v.Artifacts)) {
+		// Do not interpret a pending Enter against a replacement inventory.
+		m.targets = &targetPicker{stale: true}
+	}
 	if changed || switched {
 		m.invalidate()
 	} else if d := m.draft; initialized && d != nil && d.Op == "comment" {
-		// Only the ongoing selection can adopt the first ID. Leave its
-		// checkpoint alone until the reviewer edits the live text again.
-		if d.stale || d.restored || d.unconfirmed {
+		// Only an ongoing text selection can adopt the first ID. A typed
+		// selection keeps even the original, uninitialized review guard.
+		if d.stale || d.restored || d.unconfirmed || !d.Target.IsZero() {
 			d.markStale()
 		} else {
 			id := v.DocumentID
 			d.ExpectedDocumentID = &id
 		}
 	}
+	if d := m.draft; d != nil && !d.stale && !d.Target.IsZero() {
+		if _, _, ok := artifact.Lookup(v.Artifacts, d.Target); !ok {
+			d.markStale()
+		}
+	}
 	// An open server restart can keep the same discussion by ID, but not
 	// a message selection or a target from a different local profile.
 	sameReview := !replaced && old.DocumentID == v.DocumentID
 	id, messages := "", 0
+	follow := false
 	if t := m.current(); t != nil && (!switched || sameReview && m.find.message.id == "") {
 		id, messages = t.ID, len(t.Messages)
+		follow = changed && !switched && !t.Target.IsZero() && m.mark == nil && m.draft == nil &&
+			(m.threads || m.cursor == m.highlights.targets[m.active])
 	}
 	m.view = v
 	if v.Presentation != nil {
@@ -586,6 +604,9 @@ func (m *model) install(v session.View) {
 		m.threadPlace = discussionPlace{}
 	}
 	m.wrapDiscussion()
+	if follow && t != nil && t.ID == id && m.highlights.targets[m.active].row >= 0 {
+		m.followThread()
+	}
 	m.refreshManagement(switched)
 	m.recoverParked()
 	if d := m.draft; d != nil && d.Op == "reply" {

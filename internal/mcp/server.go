@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/astrojerms/doct/internal/asset"
+	"github.com/astrojerms/doct/internal/portable"
 	"github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -28,6 +30,7 @@ type server struct {
 	path      string
 	access    review.Access
 	directory os.FileInfo
+	images    asset.Set
 	token     string
 	instance  string
 	grant     string
@@ -38,11 +41,11 @@ type server struct {
 
 // Run serves newline-delimited JSON-RPC until EOF. Calls run serially. Neither
 // client metadata nor tool arguments select the file, identity or permissions.
-func Run(ctx context.Context, path, identity, role string, in io.Reader, out io.Writer) error {
-	return new(server).run(ctx, path, identity, role, in, out)
+func Run(ctx context.Context, path, identity, role string, in io.Reader, out io.Writer, assets ...string) error {
+	return new(server).run(ctx, path, identity, role, in, out, assets)
 }
 
-func (s *server) run(ctx context.Context, path, identity, role string, in io.Reader, out io.Writer) error {
+func (s *server) run(ctx context.Context, path, identity, role string, in io.Reader, out io.Writer, assets []string) error {
 	if !review.ValidHandle(identity) {
 		return errors.New("mcp requires a valid --as handle")
 	}
@@ -52,6 +55,9 @@ func (s *server) run(ctx context.Context, path, identity, role string, in io.Rea
 	}
 	s.access = review.Access{Name: identity, Role: role}
 	if session.Remote(path) {
+		if len(assets) != 0 {
+			return errors.New("remote mcp cannot grant local images")
+		}
 		scheme, _, _ := strings.Cut(path, "://")
 		if !strings.EqualFold(scheme, "https") {
 			return errors.New("remote mcp requires HTTPS")
@@ -74,11 +80,26 @@ func (s *server) run(ctx context.Context, path, identity, role string, in io.Rea
 		}
 		s.tools, s.access.SourceWrite = tools, role == "editor"
 		if s.lease != nil {
+			if len(assets) != 0 {
+				if err := s.lease.BindImages(assets...); err != nil {
+					return err
+				}
+			}
 			s.path, s.access.DocumentID = s.lease.Path, s.lease.DocumentID
 			s.access.Active = func() bool { return ctx.Err() == nil }
 			s.addPresentationTools()
 		} else if err := s.bind(path); err != nil {
 			return err
+		} else if len(assets) != 0 {
+			// Check the original path, not the resolved label: image grants
+			// must not follow symlinks even in the document's parent path.
+			s.images, err = portable.Images(path, assets)
+			if err != nil {
+				return err
+			}
+			if err := s.checkFile(); err != nil {
+				return err
+			}
 		}
 	}
 	return s.serve(ctx, in, out)

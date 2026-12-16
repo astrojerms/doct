@@ -43,7 +43,7 @@ func WatchBoundViews(ctx context.Context, store *review.Store, access review.Acc
 
 func watchBound(ctx context.Context, store *review.Store, access review.Access, heartbeat time.Duration, interrupted func(), changed func(localSnapshot) error) error {
 	return pollLocal(ctx, func() (localSnapshot, error) {
-		return readBoundSnapshot(store, access)
+		return readBoundSnapshot(store, access, nil)
 	}, func(s localSnapshot, err error) error {
 		if err != nil {
 			return err
@@ -54,7 +54,7 @@ func watchBound(ctx context.Context, store *review.Store, access review.Access, 
 
 func watchLocal(ctx context.Context, path string, changed func(localSnapshot, error), heartbeat time.Duration) error {
 	return pollLocal(ctx, func() (localSnapshot, error) {
-		return readLocalSnapshot(path)
+		return readLocalSnapshot(path, nil)
 	}, func(s localSnapshot, err error) error {
 		changed(s, err)
 		return nil

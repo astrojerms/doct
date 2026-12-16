@@ -6,6 +6,7 @@
   <title>doct</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/rich.css">
+  <link rel="stylesheet" href="/artifacts.css">
   <script defer src="/rich.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
@@ -50,6 +51,10 @@
         <button id="outline" aria-label="Outline" title="Outline" aria-haspopup="dialog">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h2m3 0h9m-14 5h2m3 0h9"/></svg>
           <span>Outline</span>
+        </button>
+        <button id="artifacts" aria-label="Artifacts" title="Artifacts" aria-haspopup="dialog" hidden>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h6v5H3zM11 12h6v5h-6zM9 5.5h5V12M11 14.5H6V8"/></svg>
+          <span>Artifacts</span>
         </button>
         <button id="commands" aria-label="Commands" aria-keyshortcuts="Control+k Meta+k" title="Commands (Ctrl or ⌘ + K)" aria-haspopup="dialog">
           Commands <kbd aria-hidden="true">?</kbd>
@@ -175,6 +180,7 @@
       <p id="draft-note" role="status" hidden></p>
       <form id="composer" hidden>
         <label for="message"></label>
+        <p id="composer-target" class="target-label" hidden></p>
         <blockquote></blockquote>
         <p id="edit-note" hidden>Earlier text is retained in the review. Only the latest change can be undone.</p>
         <p id="post-mode" hidden></p>
@@ -249,6 +255,32 @@
     <p id="find-count" role="status"></p>
     <div id="results"></div>
     <button id="more-results" hidden>More results</button>
+  </dialog>
+
+  <dialog id="artifact-picker" aria-labelledby="artifact-title">
+    <header>
+      <h2 id="artifact-title">Artifacts</h2>
+      <button>Close</button>
+    </header>
+    <div id="artifact-browser">
+      <input id="artifact-query" type="search" aria-label="Find a target" placeholder="Find a target" autocomplete="off" spellcheck="false" autofocus>
+      <p id="artifact-help"></p>
+      <p id="artifact-count" role="status"></p>
+      <div id="artifact-list"></div>
+    </div>
+    <form id="region-form" method="dialog" autocomplete="off" hidden>
+      <bdi id="region-title"></bdi>
+      <div id="region-preview" class="image-plane"></div>
+      <p id="region-help">Measure from the top left in units of 1/10000 of the image. Use whole numbers. The right and bottom edges cannot exceed 10000.</p>
+      <div role="group" aria-label="Region coordinates" aria-describedby="region-help">
+        <label>X<input name="x" type="number" min="0" max="9999" required></label>
+        <label>Y<input name="y" type="number" min="0" max="9999" required></label>
+        <label>Width<input name="width" type="number" min="1" max="10000" required></label>
+        <label>Height<input name="height" type="number" min="1" max="10000" required></label>
+      </div>
+      <p id="region-error" role="alert"></p>
+      <footer><button type="submit" class="primary">Use region</button></footer>
+    </form>
   </dialog>
 
   <dialog id="palette" aria-labelledby="palette-title">
@@ -348,7 +380,7 @@
       <p id="submission-id"></p>
     </details>
     <div id="review-batch">
-      <p id="queue-help">Select a passage or choose a source result in Search to add a comment. You can also send a note on its own.</p>
+      <p id="queue-help">Select a passage, choose a source result in Search or pick a target in Artifacts to add a comment. You can also send a note on its own.</p>
       <ol id="review-items"></ol>
       <label for="cover-note">Cover note (optional)</label>
       <textarea id="cover-note" rows="3" autocomplete="off" aria-describedby="note-disclosure"></textarea>

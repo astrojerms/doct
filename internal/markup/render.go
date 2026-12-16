@@ -3,7 +3,6 @@ package markup
 
 import (
 	"bytes"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,7 +18,7 @@ import (
 // Render returns an inert fragment. Only exact UTF-8 text runs have a
 // span[data-start], giving their byte offset in the unmodified source.
 func Render(path string, source []byte) string {
-	if isHTML(path) {
+	if !markdown.IsDocument(path) {
 		return renderHTML(source)
 	}
 	return markdown.Render(source)
@@ -28,15 +27,10 @@ func Render(path string, source []byte) string {
 // Rich adds offline Markdown previews for the browser and reading copies.
 // HTML reviews never gain access to Markdown resources.
 func Rich(path string, source []byte, images asset.Set) string {
-	if isHTML(path) {
+	if !markdown.IsDocument(path) {
 		return renderHTML(source)
 	}
 	return markdown.Rich(source, images)
-}
-
-func isHTML(path string) bool {
-	ext := strings.ToLower(filepath.Ext(path))
-	return ext == ".htm" || ext == ".html"
 }
 
 func renderHTML(source []byte) string {

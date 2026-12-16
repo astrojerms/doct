@@ -19,7 +19,7 @@ import (
 const presentationHelp = `Present Markdown for local review (Linux and macOS):
   doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]
   doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--wait] [--json]
-  doct feedback REVIEW_ID [--after N] [--wait [--timeout D]] [--json]
+  doct feedback REVIEW_ID [--asset RELATIVE ...] [--after N] [--wait [--timeout D]] [--json]
   doct sessions [--json]
   doct archive REVIEW_ID [--json]
   doct promote REVIEW_ID NEW_DIR [--json]
@@ -31,9 +31,10 @@ storage; --persistent keeps that copy. Source and review: 16 MiB each.
 Title and presenter are display labels, not the reviewer's identity.
 
 Only for a file in place, repeat --asset for each PNG, JPEG or passive SVG
-to display, relative to the Markdown file's directory. Grants last only
-until you stop serving. Name images again on resume. No grants for stdin
-or managed copies, even with --persistent.
+to display, relative to the Markdown file's directory. Each command needs
+its own grants. Name images again on resume or feedback to verify regions;
+otherwise regions are unverified. No grants for stdin or managed copies,
+even with --persistent.
 
 Keep present or resume running in the foreground. Open the printed URL or
 run the terminal command. Loopback only (default 127.0.0.1:0); anyone with

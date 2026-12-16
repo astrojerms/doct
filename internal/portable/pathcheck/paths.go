@@ -10,8 +10,10 @@ import (
 )
 
 const (
-	Sidecar = ".doct.json"
-	Journal = ".doct.txn"
+	Sidecar      = ".doct.json"
+	Journal      = ".doct.txn"
+	Workspace    = "doct.workspace.json"
+	maxNameBytes = 1024
 )
 
 // Reserved reports whether name has a review or recovery suffix.
@@ -24,6 +26,21 @@ func Reserved(name string) bool {
 	}
 	start := strings.LastIndexByte(name[:last], '.')
 	return start >= 0 && (strings.EqualFold(name[start:], Sidecar) || strings.EqualFold(name[start:], Journal))
+}
+
+// PrivateImage detects private storage even in the document's parent path
+// and even if the host has changed its configuration root.
+func PrivateImage(name string) bool {
+	var previous string
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.EqualFold(part, ".doct") || strings.HasPrefix(part, ".doct-") ||
+			strings.EqualFold(part, Workspace) || Reserved(part) ||
+			strings.EqualFold(previous, "doct") && strings.EqualFold(part, "sessions") {
+			return true
+		}
+		previous = part
+	}
+	return false
 }
 
 // Keep names unambiguous even when carried to a different operating system.
@@ -60,10 +77,18 @@ func Fold(name string) string {
 // cannot double as a directory, including on case-insensitive volumes.
 type Paths map[string]string
 
+// Image applies the same portable restrictions to a reference in Markdown
+// and an explicit grant. Only the latter has a set for checking collisions.
+func (seen Paths) Image(name string, key func(string) string) bool {
+	return len(name) <= maxNameBytes && !strings.ContainsAny(name, "#%") &&
+		!strings.HasPrefix(name, ".") && !strings.Contains(name, "/.") &&
+		!PrivateImage(name) && seen.Check(name, key, false) == nil
+}
+
 // Check validates a portable name. A non-nil set also checks and records
 // collisions under key. Only a declared review may use a reserved suffix.
 func (seen Paths) Check(name string, key func(string) string, review bool) error {
-	if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.Count(name, "/") >= 32 {
+	if len(name) > maxNameBytes || !fs.ValidPath(name) || name == "." || strings.Count(name, "/") >= 32 {
 		return fmt.Errorf("unsafe portable path %q", name)
 	}
 	for pos := 0; pos < len(name); {

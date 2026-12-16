@@ -75,6 +75,12 @@ func (d *RemoteDocument) Apply(ctx context.Context, v View, a Action) (Result, e
 	if s.token != "" {
 		a.Author = ""
 	}
+	if !a.Target.IsZero() {
+		if a.Target.Kind == "region" {
+			return Result{}, ErrDenied
+		}
+		a.ExpectedDocumentID = &s.documentID
+	}
 	if err := a.Bind(v); err != nil {
 		return Result{}, err
 	}
@@ -109,7 +115,7 @@ func (r workspaceResponse) UnmarshalJSON(data []byte) error {
 			return err
 		}
 	}
-	return strictjson.Decode(data, r.out, nil)
+	return strictjson.Decode(data, r.out, checkProjectionField)
 }
 
 func (s remoteSession) eventInstance(data string) (string, error) {

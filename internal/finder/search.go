@@ -5,6 +5,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -165,6 +166,8 @@ type ThreadHit struct {
 	Status        string           `json:"status"`
 	Quote         string           `json:"quote"`
 	OriginalQuote string           `json:"original_quote"`
+	Target        artifact.Target  `json:"target,omitzero"`
+	CurrentQuote  string           `json:"current_quote,omitempty"`
 	Unhighlighted bool             `json:"unhighlighted,omitempty"`
 	Location      anchor.Location  `json:"location"`
 	Snippet       string           `json:"snippet"`
@@ -206,6 +209,7 @@ func SearchLimit(v session.View, f Filter, limit int) (result Result, overflow b
 		hit.Snippet = text
 		hit.ID, hit.Author, hit.Assignee, hit.Status = t.ID, t.Author, t.Assignee, t.Status
 		hit.Quote, hit.OriginalQuote = t.Anchor.Quote, t.OriginalQuote
+		hit.Target, hit.CurrentQuote = t.Target, t.CurrentQuote
 		hit.Unhighlighted, hit.Location = t.Unhighlighted, t.Location
 		result.Threads = append(result.Threads, hit)
 	}

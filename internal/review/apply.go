@@ -103,7 +103,11 @@ func (tx *acceptance) accept(file File, id, revision, guard string, check func(s
 			return AcceptedEdit{}, err
 		}
 	}
-	current := digest(tx.source.data)
+	source := Source{Snapshot: tx.snapshot()}
+	if err := source.validate(&file); err != nil {
+		return AcceptedEdit{}, err
+	}
+	current := source.Revision()
 	if revision != "" && revision != current {
 		return AcceptedEdit{}, fmt.Errorf("stale revision: %w", ErrRevisionChanged)
 	}
@@ -159,7 +163,12 @@ func (tx *acceptance) apply(current string, file *File, t *Thread, s *Suggestion
 		if err != nil {
 			return err
 		}
-		tx.after = digest(edited)
+		// The edit may restore a different thread's reviewed revision.
+		next := Source{Snapshot: document.Snapshot{Path: tx.source.name, Markdown: edited}}
+		if err := next.validate(file); err != nil {
+			return err
+		}
+		tx.after = next.Revision()
 	} else if tx.marker.info == nil {
 		return fmt.Errorf("stale revision for suggestion %q: %w", s.ID, ErrRevisionChanged)
 	}
@@ -174,7 +183,7 @@ func (tx *acceptance) apply(current string, file *File, t *Thread, s *Suggestion
 		Pending: digest(tx.review.data), Accepted: digest(accepted),
 	}
 	if tx.marker.info != nil {
-		if err := tx.verify(intent, s, original, pending); err != nil {
+		if err := tx.verify(intent, file, s, original, pending); err != nil {
 			return err
 		}
 		if !pending || original {
@@ -275,7 +284,7 @@ func (tx *acceptance) record(intent acceptIntent, edited os.FileInfo) error {
 // Verify the phase from the current files. The staged inode distinguishes a
 // rename from a manual save of identical text. Even with a forged journal,
 // reversing the exact edit must reproduce the selected Markdown revision.
-func (tx *acceptance) verify(want acceptIntent, s *Suggestion, original, pending bool) error {
+func (tx *acceptance) verify(want acceptIntent, file *File, s *Suggestion, original, pending bool) error {
 	var saved acceptIntent
 	if err := strictjson.Decode(tx.marker.data, &saved, nil); err != nil {
 		return fmt.Errorf("invalid acceptance journal %q: %w", tx.marker.name, err)
@@ -307,7 +316,8 @@ func (tx *acceptance) verify(want acceptIntent, s *Suggestion, original, pending
 	if err != nil || digest(before) != s.Anchor.Revision {
 		return conflict
 	}
-	return nil
+	prior := Source{Snapshot: document.Snapshot{Path: tx.source.name, Markdown: before}, revision: s.Anchor.Revision}
+	return prior.validate(file)
 }
 
 func (tx *acceptance) checkFiles(dest *diskFile) error {

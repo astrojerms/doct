@@ -57,6 +57,9 @@ func (f *File) Project(a Access) Projection {
 
 // Bind child guards and proofs to both IDs, not to the mutable thread state.
 func (p Projection) messageScope(t *Thread) string {
+	if !t.Target.IsZero() {
+		return stateDigest([3]string{p.document, t.ID, threadTargetDigest(t)})
+	}
 	return stateDigest([2]string{p.document, t.ID})
 }
 
@@ -196,6 +199,9 @@ func (p Projection) Trash() []Control {
 func (f *File) Reattach(t *Thread, a anchor.Anchor) error {
 	if t.Hidden() {
 		return errors.New("cannot reattach a deleted thread")
+	}
+	if !t.Target.IsZero() {
+		return errors.New("cannot reattach an artifact discussion to text")
 	}
 	if err := validateAnchor(a); err != nil {
 		return err

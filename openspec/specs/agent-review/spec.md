@@ -24,7 +24,7 @@ Let people and agents find assignments and current mentions, read relevant Markd
 
 ### Requirement: Propose and inspect an exact edit
 
-`doct suggest PATH THREAD_ID --with TEXT [--author NAME]` SHALL require an open, attached thread and a replacement different from its quote. A pending suggestion SHALL retain its ID, display author, UTC creation time, exact replacement and immutable anchor (current revision, UTF-8 byte start and quote at the located range). `suggest`, `accept` and `reject` SHALL return `suggestion` and a readable `diff` in JSON.
+`doct suggest PATH THREAD_ID --with TEXT [--author NAME]` SHALL require an open, attached text thread and a replacement different from its quote. A pending suggestion SHALL retain its ID, display author, UTC creation time, exact replacement and immutable anchor (current revision, UTF-8 byte start and quote at the located range). `suggest`, `accept` and `reject` SHALL return `suggestion` and a readable `diff` in JSON.
 
 #### Scenario: Propose after a passage moves
 
@@ -42,13 +42,19 @@ Let people and agents find assignments and current mentions, read relevant Markd
 
 - **WHEN** a reviewer omits `--with`, supplies the original quote unchanged or selects a detached, ambiguous or resolved thread
 - **THEN** no suggestion is created
-- **AND** an explicit `--with ''` on an open attached thread proposes deleting its passage
+- **AND** an explicit `--with ''` on an open attached text thread proposes deleting its passage
 
 #### Scenario: Reattach without moving the edit
 
 - **GIVEN** a pending suggestion on the second copy of a quote
 - **WHEN** a reviewer reattaches the thread to the first copy
 - **THEN** the suggestion still identifies the second copy at its original byte start
+
+#### Scenario: Do not edit a diagram by treating its evidence as a passage
+
+- **WHEN** even an editor uses an attached typed thread to propose replacing or deleting its quoted statement
+- **THEN** the operation fails without creating a proposal or changing the document
+- **AND** an independently selected text thread on that statement remains eligible under ordinary proposal rules
 
 ### Requirement: Decide a suggestion without rebasing it
 
@@ -179,7 +185,7 @@ Acceptance SHALL load the latest review under the cooperating directory lock, ve
 
 ### Requirement: Limit MCP to one file and one role
 
-`doct mcp PATH --as NAME [--role reader|commenter|editor]` SHALL bind one regular local file and fixed handle. `doct mcp HTTPS_URL --as NAME [--role reader|commenter|proposer]` SHALL pin one agent, review, origin and instance. Default to reader. Serve newline-delimited JSON-RPC 2.0 on stdio only, without other stdout. Support 2025-06-18 initialization, `ping`, `tools/list` with input schemas and `tools/call` with JSON text results.
+`doct mcp PATH --as NAME [--role reader|commenter|editor] [--asset RELATIVE ...]` SHALL bind one regular local file and fixed handle. `doct mcp HTTPS_URL --as NAME [--role reader|commenter|proposer]` SHALL pin one agent, review, origin and instance. Default to reader. Serve newline-delimited JSON-RPC 2.0 on stdio only, without other stdout. Support 2025-06-18 initialization, `ping`, `tools/list` with input schemas and `tools/call` with JSON text results.
 
 #### Scenario: Discover and call read tools
 
@@ -193,9 +199,15 @@ Acceptance SHALL load the latest review under the cooperating directory lock, ve
 - **THEN** it cannot start a usable tool session
 - **AND** a valid launch cannot switch upstream, actor, review or instance through tool arguments or reconnect
 
+#### Scenario: Bind image access at launch only
+
+- **WHEN** a local MCP reader starts with an explicit valid image grant and inspects the referenced image and a region thread
+- **THEN** it can verify the rectangle without acquiring comment permission or receiving the file bytes
+- **AND** a remote launch cannot add local grants and no tool call can grant an image or change the binding
+
 ### Requirement: Enforce capabilities on every tool call
 
-Readers SHALL have `read`, `outline`, `section`, `threads`, `thread`, `search`, `inbox`, `changes`, `summary`, `notifications` and `link`. Local commenters add `comment`, `reply`, `complete`, `approve` and `suggest`. Local editors add `request`, `assign`, `unassign`, `resolve`, `reopen`, `accept`, `reject`, `edit`, `delete`, `unhighlight`, `delete_thread`, `trash` and `undo`. Reject unexpected arguments. No tool SHALL manage preferences or purge.
+Readers SHALL have `read`, `artifacts`, `outline`, `section`, `threads`, `thread`, `search`, `inbox`, `changes`, `summary`, `notifications` and `link`. Local commenters add `comment`, `reply`, `complete`, `approve` and `suggest`. Local editors add `request`, `assign`, `unassign`, `resolve`, `reopen`, `accept`, `reject`, `edit`, `delete`, `unhighlight`, `delete_thread`, `trash` and `undo`. Reject unexpected arguments. No tool SHALL manage preferences or purge.
 
 #### Scenario: Bind the commenter's identity and target
 
@@ -257,6 +269,12 @@ Readers SHALL have `read`, `outline`, `section`, `threads`, `thread`, `search`, 
 - **WHEN** a local commenter posts evidence and proposes an edit, and the local MCP editor inspects and accepts its exact target
 - **THEN** the proposal reaches a final decision without requiring a network connection or new credentials
 - **AND** neither process can substitute another notification recipient, file, role or author on a write
+
+#### Scenario: Discover targets without write authority
+
+- **WHEN** a reader discovers and calls `artifacts` and then attempts a typed `comment` directly
+- **THEN** discovery and inspection succeed within the launch scope but the write is neither offered nor accepted
+- **AND** a commenter can discover the target form of `comment` and use it without gaining `request` or source-write authority
 
 ### Requirement: Derive agent results from current discussion only
 
@@ -375,3 +393,54 @@ CLI `doc ID link` and workspace MCP `link` SHALL produce a document, thread, vis
 - **WHEN** an agent builds a link for the second occurrence of a phrase using its inspected revision and byte range and a reviewer follows the same fragment from CLI or TUI
 - **THEN** both identify the same document and occurrence and the link can also be used at the workspace browser root
 - **AND** changing the addressed document, mixing selector kinds, using a stale revision or supplying a withdrawn message cannot resolve an alternate target
+
+### Requirement: Discover artifact targets without rendering
+
+`doct artifacts PATH|URL [--json]` and the MCP `artifacts` tool SHALL provide the same source-ordered inventory without initializing a review. Return structured `path`, `revision`, `document_id`, `artifacts` and for live CLI use `instance`. Identify each artifact and member, human description, source context and selectable `target` or reason unavailable. Keep CLI text terminal-safe. Preserve the existing `read` outputs.
+
+#### Scenario: Distinguish two steps in a script
+
+- **GIVEN** a document containing a flowchart with two Run nodes and a table
+- **WHEN** a script compares `artifacts --json` with the MCP result for the same source
+- **THEN** `.artifacts[0].target` identifies the drawing and its `elements` distinguish both Run targets and their connections by identity and source ranges
+- **AND** the table has its own whole target and discovery does not require HTML or a sidecar
+
+#### Scenario: Grant only selected evidence
+
+- **WHEN** a local user supplies repeatable `--asset RELATIVE` to single-file `artifacts`, `comment`, `thread` or `threads`
+- **THEN** the same validation and limits as a live preview apply before use and only referenced admitted images supply `image` evidence for regions
+- **AND** without a grant the image reference remains discussable but its regions cannot be verified or created
+- **AND** URL and workspace commands reject local grants
+
+### Requirement: Open a typed discussion from structured evidence
+
+`comment` SHALL accept CLI `--target JSON` or MCP `target` object instead of a quote and start. Require the body, `--revision` and `--expected-document-id` (MCP `revision`, `expected_document_id`), including an explicit empty ID if uninitialized. Workspace `doc ID` or `document_id` supplies that identity. Require `--instance` for URL CLI writes in this form. Preserve the inspected guards through publication; never infer a new target.
+
+#### Scenario: Start separate discussions on one statement
+
+- **WHEN** a CLI commenter uses a listed edge target and an MCP commenter supplies the same statement as a text quote
+- **THEN** the first result includes `thread.target` and the second does not, even if their original ranges coincide
+- **AND** a typed comment creates an immediate discussion, not a presentation submission
+
+#### Scenario: Ask about one verified region
+
+- **WHEN** a commenter combines the listed artifact identity and `image` evidence with `kind: region` and a valid `rect`
+- **THEN** the stored result identifies exactly that rectangle and image, not the entire reference
+- **AND** supplying stale bytes, invalid bounds, ambiguous identity, mixed selectors, unexpected fields or missing guards fails without mutation
+
+### Requirement: Answer the same visual question across clients
+
+CLI and MCP `thread` and `threads` SHALL distinguish source and typed discussions, preserving `target`, original `anchor`, revision and current `location` in structured results. Expose readable identity, source context and placement or reason for uncertainty without rendering. Retain normal visibility, status, attribution and reply rules. A typed reply SHALL address the thread ID, not a new selector.
+
+#### Scenario: Answer after movement and removal
+
+- **GIVEN** a browser question on a sequence participant
+- **WHEN** an agent inspects the thread after the participant moves and again after it disappears
+- **THEN** the original identity and source stay fixed, the current revision and context show the move and the later result explains the missing placement without current coordinates
+- **AND** a permitted `reply` by ID appears in that open thread without changing its target, source or submission history
+
+#### Scenario: Observe losing evidence
+
+- **WHEN** a `changes` comparison sees the same visible region thread go from verified to unverified without a Markdown edit
+- **THEN** the changed placement is reported without claiming the original question moved to another image
+- **AND** hiding the thread instead reports removal by ID without private target history

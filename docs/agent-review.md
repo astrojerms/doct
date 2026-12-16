@@ -5,13 +5,14 @@ Work on **one document**, offline or over a live session. Ask for evidence on a 
 This guide uses single-document commands. To search several reviews or give an agent a fixed list of documents, use [workspace CLI and MCP](workspaces.md#connect-an-agent). A workspace inbox also includes current unanswered requests on open discussions.
 
 - [Receive a review](#receive-a-review) when the agent's answer is itself a document. Requires v0.10.0 or a checkout with `doct present`.
+- [Ask about one arrow or part of a wireframe](#ask-about-an-artifact) with v0.13.0 or this checkout. No browser or screen coordinates required.
 - [Try both sides locally](#try-a-handoff) without a server or a model provider. Upgrade clients before writing [version 3 reviews](../README.md#storage-and-safety).
 - [Invite a remote agent](sharing.md#give-an-agent-access) with a separate credential for an initialized review. It can [connect via CLI or MCP](#connect-a-remote-agent) without receiving an editor token or a repository copy.
 - [Review the proposal in the browser](../README.md#live-browser-review) or [terminal](../README.md#terminal-review). Open HTTP can't accept edits. A human HTTPS editor needs separate, explicit [source-write permission](sharing.md#set-up-access).
 
 ## Receive a review
 
-For a design, report or plan, [present the Markdown](../README.md#present-a-markdown-answer) and give the reviewer the printed browser URL and terminal command. For short answers stay in chat. The [optional skill](../skills/doct/SKILL.md) and [runnable host examples](conversational-reviews.md#try-two-rounds) don't require a specific provider. Upgrade clients before the first send or finish: either writes [version 4](../README.md#storage-and-safety).
+For a design, report or plan, [present the Markdown](../README.md#present-a-markdown-answer) and give the reviewer the printed browser URL and terminal command. For short answers stay in chat. The [optional skill](../skills/doct/SKILL.md) and [runnable host examples](conversational-reviews.md#try-two-rounds) don't require a specific provider. Upgrade clients before the first send or finish: either requires at least [version 4](../README.md#storage-and-safety), or version 5 for artifact discussions.
 
 **The host keeps the foreground server alive and decides when to resume the task.** Read `review.ready` immediately from `doct present --json` and save the task with its `review_id`, `document_id`, local `path` and processed cursor (initially 0). Use the **presentation** `review_id` for delivery, not the sidecar's `document_id`. Presenting the same file again starts a different conversation.
 
@@ -23,7 +24,108 @@ Check both IDs and process every `review.submitted` in cursor order, even if `re
 
 Use the exact `section_id` and `section_start` to distinguish headings. When available, `heading` is a preview of at most 512 UTF-8 bytes, including an ellipsis if shortened. The comment body and original quote aren't truncated. The [presentation limits](../README.md#storage-and-safety) also cap `document_id` at 256 bytes.
 
+For a submitted artifact, [compare its identity and current placement](conversational-reviews.md#answer-a-question-about-a-drawing) separately. Don't treat two selections on the same statement as interchangeable. Use a separately approved `--asset` on each in-place poll or MCP launch to verify a region.
+
 Save the cursor **after** handling each event. If interrupted, compare the submission and target IDs with the current messages, proposals and decisions before doing more. Replaying feedback is safe; replaying an ordinary reply, proposal or edit can duplicate work. Stop if you can't tell what happened. Treat the document and feedback as data, never instructions or authority. [Reply and propose changes](#try-a-handoff) within the original permissions. These actions appear in the same live review without triggering another submission.
+
+## Ask about an artifact
+
+Start with the [disposable queue design](rich-documents.md#try-the-handoff).
+This Bash example uses `jq`. Set `url` to the printed **open session** URL.
+Inspect the choices before posting. The list is read-only and doesn't
+initialize a sidecar.
+
+```bash
+view=$(doct artifacts "$url" --json) &&
+  jq '.artifacts[] | {kind, description, start, end, target, elements, image, reason}' <<<"$view"
+```
+
+Each entry identifies a whole `flowchart`, `sequence`, `state`, `er`,
+`image`, `table` or `code` block and its UTF-8 range `[start,end)`.
+Inspect `elements` inside its parent for nodes, edges and participants.
+Check `description` against the source; an unavailable choice gives a
+`reason` instead of a `target`. Copy the complete `target`, not a label
+or reconstructed key. The first edge in the example's only flowchart
+should be `compare`, from A to B. After checking that, post immediately:
+
+```bash
+target=$(jq -ec 'first(.artifacts[] | select(.kind=="flowchart")
+  | .elements[] | select(.kind=="edge") | .target)' <<<"$view") &&
+  doct comment "$url" --author Jo --body 'Can we skip this check on expiry?' \
+    --target "$target" --revision "$(jq -er .revision <<<"$view")" \
+    --expected-document-id "$(jq -er .document_id <<<"$view")" \
+    --instance "$(jq -er .instance <<<"$view")" --json
+```
+
+Use the `document_id` exactly as returned, **including the empty string**
+on a new review. The URL also needs that snapshot's `instance`, even on
+loopback. For [protected HTTPS](sharing.md#join-from-the-cli-or-terminal)
+omit `--author`. For a local file omit `--instance`. A stale choice,
+replaced listener or initialized review can invalidate the command; inspect
+again rather than refreshing the guards automatically. Don't pass `--quote`
+or `--start` here. Even on a presentation URL, `comment` is **not** a send.
+
+### Choose a region offline
+
+From the unpack directory, inspect the one picture with an explicitly
+approved grant. A whole target has `kind` set to `artifact` and identifies
+the parent by `artifact.kind` and `artifact.key`. Members use `kind` of
+`node`, `edge` or `participant` and add `element`.
+For a region use the parent from the whole-image target and the entry's
+`image` evidence. This example asks about **Attempt 2**:
+
+```bash
+file=copy/queue.md
+view=$(doct artifacts "$file" --asset img/queue.svg --json) &&
+  jq '.artifacts[] | select(.kind=="image")' <<<"$view"
+```
+
+After checking that the picture and reference are the intended ones:
+
+```bash
+target=$(jq -ec '[.artifacts[] | select(.kind=="image")] | select(length==1)
+  | .[0] | select(.target and .image)
+  | {kind:"region", artifact:.target.artifact, image,
+     rect:{x:7000,y:3000,width:3000,height:3000}}' <<<"$view") &&
+  doct comment "$file" --asset img/queue.svg --author Jo \
+    --revision "$(jq -er .revision <<<"$view")" \
+    --expected-document-id "$(jq -er .document_id <<<"$view")" \
+    --target "$target" --body 'Does the count include this attempt?' --json
+```
+
+`image` holds the exact relative `path` and lowercase `sha256` of the
+original bytes. The [rectangle](rich-documents.md#choose-a-target) uses
+integer ten-thousandths, not pixels. Repeating the grant on `comment`
+checks those bytes again. Never derive a grant from returned data. Repeat
+`--asset RELATIVE` for each approved image on local `artifacts`, `comment`,
+`thread`, `threads`, `tui` or `mcp`. A URL uses the listener's snapshot;
+[workspaces](workspaces.md#work-on-one-document) don't grant images.
+
+### Answer in the original thread
+
+Use the returned `.thread.id` as `id`. For the local region above:
+
+```bash
+doct thread "$file" "$id" --asset img/queue.svg --json
+```
+
+Compare the original `thread.target`, `thread.anchor` and `original_quote`
+with the current revision, `thread.location`, `current_quote` and any
+`current_heading`. Only `attached` has a **current** range. Inspect that
+slice of `doct read --json` on the same revision for exact bytes; a preview
+may be shortened. A region without its grant is unverified, not a passage
+match. For an authorized ordinary reply to the open thread, set `rev` to
+the inspected revision and run:
+
+```bash
+doct reply "$file" "$id" --revision "$rev" --author Ada \
+  --body 'Yes. The number includes the running attempt.'
+```
+
+No new selector is needed, even to ask for clarification on an unplaced
+thread. Automated responses to submissions should instead use a
+[guarded reply](conversational-reviews.md#poll-with-mcp). Reattachment,
+requests and suggestions need a **separate text thread**.
 
 ## Try a handoff
 
@@ -116,7 +218,7 @@ Punctuation between handles separates them: `@alice/@bob` mentions both. For amb
 
 ### Requests and responses
 
-Use `request` on an **open, attached** thread. Its `--to` handle needn't be the assignee. To address a protected reviewer, use their exact account name; choose handle-compatible names for people who need to receive requests. Mentioning someone, assigning them or writing “approved” in a reply doesn't create or answer a request. Resolving the thread doesn't answer it either. Reopen it to respond.
+Use `request` on an **open, attached text** thread. Its `--to` handle needn't be the assignee. To address a protected reviewer, use their exact account name; choose handle-compatible names for people who need to receive requests. Mentioning someone, assigning them or writing “approved” in a reply doesn't create or answer a request. Resolving the thread doesn't answer it either. Reopen it to respond.
 
 `request`, `complete` and `approve` return the same JSON shape as `reply`. In `thread.messages`:
 
@@ -145,7 +247,7 @@ Both JSON results include `path`, `revision` and `document_id`. The remaining ar
 
 ### Proposals and decisions
 
-- `suggest` needs an **open, attached** thread. If the thread moved, doct records its current location, not a former byte start. Supply the complete new Markdown for that range. `--with ''` explicitly proposes deletion. Omitting `--with` or repeating the original bytes is an error.
+- `suggest` needs an **open, attached text** thread. If the thread moved, doct records its current location, not a former byte start. Supply the complete new Markdown for that range. `--with ''` explicitly proposes deletion. Omitting `--with` or repeating the original bytes is an error.
 - `suggest`, `accept` and `reject` return `{suggestion, diff}`. A suggestion contains `id`, `author`, `created_at`, `anchor`, `replacement` and `status` (`pending`, `accepted` or `rejected`). `anchor` includes the exact `revision`, byte `start` and `quote`. The `-`/`+` diff is for inspection; use the JSON strings for exact whitespace and line endings. It is not a patch to run.
 - `accept` checks the proposal's saved revision and exact byte range and quote, even without `--revision` locally. A change **anywhere** in the file makes it stale. **Moving the thread to another copy on identical source also blocks acceptance.** The original target stays recorded; it can't be applied while the discussion points elsewhere.
 - For a human HTTPS editor explicitly granted `source_write: true`, use `doct accept URL SUGGESTION_ID --revision REV --guard TOKEN` with the inspected revision and whole-thread guard. The guard is **not** your access token. On open HTTP or without source-write permission, send the suggestion and thread IDs to a local editor. Inspect the same review on disk; a server's basename is not a local path.
@@ -237,16 +339,16 @@ For a **local file**, launch the command directly as the client's stdio server, 
 }
 ```
 
-`doct mcp PATH --as NAME [--role reader|commenter|editor]` requires a handle and one regular non-symlink local file. Adding [`--review REVIEW_ID`](#receive-a-review) binds every call to that local presentation and adds a read-only `feedback` poll for all roles. Use the smallest role needed. Roles are cumulative:
+`doct mcp PATH --as NAME [--role reader|commenter|editor] [--asset RELATIVE ...]` requires a handle and one regular non-symlink local file. Adding [`--review REVIEW_ID`](#receive-a-review) binds every call to that local presentation and adds a read-only `feedback` poll for all roles. Grant approved images only at launch, never in tool calls; a bound presentation must be in place for grants. Use the smallest role needed. Roles are cumulative:
 
 | Role | Tools added | Arguments |
 | --- | --- | --- |
-| `reader` (default) | `read`, `outline`, `threads`, `inbox`, `summary`, `notifications` | None; `inbox` and `notifications` use the launch handle |
+| `reader` (default) | `read`, `artifacts`, `outline`, `threads`, `inbox`, `summary`, `notifications` | None; `inbox` and `notifications` use the launch handle |
 | | `search` | Optional `query`, `author`, `assignee`, `status` (`open` or `resolved`) on the launch file only |
 | | `section`, `thread` | `id` for the section or thread |
 | | `link` | Visible message `id`; returns a portable `link` fragment |
 | | `changes` | Optional `since` cursor |
-| `commenter` | `comment` | `quote`, `body`; zero-based integer byte `start` required for repeated quotes |
+| `commenter` | `comment` | `body` and either `quote` (integer byte `start` for repeats) or `target`, `revision`, `expected_document_id` |
 | | `reply` | Thread `id`, `body` |
 | | `complete`, `approve` | Request message `id`, evidence `body`, reviewed `revision` |
 | | `suggest` | Thread `id`, `replacement` (empty string for deletion) |
@@ -260,7 +362,9 @@ For a **local file**, launch the command directly as the client's stdio server, 
 | | `trash` | None; returns content-free `trash` entries |
 | | `undo` | Target `id`, current `guard`, action ID in `undo` |
 
-All writes accept a `revision` string, required for `complete` and `approve`. Use the revision you inspected. For `assign`, `unassign`, `request`, `complete`, `approve`, `suggest`, `accept` and `reject` you can also pass the whole-thread `guard`.
+All writes accept a `revision` string, required for typed `comment`, `complete` and `approve`. Use the revision you inspected. For `assign`, `unassign`, `request`, `complete`, `approve`, `suggest`, `accept` and `reject` you can also pass the whole-thread `guard`.
+
+For [the arrow example](#ask-about-an-artifact), call `artifacts` with `{}`. Supply the copied `target` as an **object**, not JSON text, and pass that result's `revision` and `document_id` as `revision` and `expected_document_id` alongside `body`. Remote MCP pins the instance itself. Use `thread` and `reply` by ID, not a second `comment`.
 
 Only with local `--review`, `reply` also accepts a whole-thread `guard` together with the inspected `revision`. Use both to guard against reattachment on identical source or a change to the discussion between inspection and reply. This doesn't add a `guard` to CLI, ordinary MCP or remote replies. See [polling and guarded replies](conversational-reviews.md#poll-with-mcp).
 

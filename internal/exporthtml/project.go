@@ -6,10 +6,62 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/clipperhouse/uax29/v2/graphemes"
 	xhtml "golang.org/x/net/html"
 )
+
+// Only the current snapshot's start and member number are DOM coordinates.
+// Never send the inventory, a sidecar ID or the original offsets as a mark.
+type targetSite struct {
+	Start       int
+	Element     *int
+	Description string
+	Member      string
+}
+
+func targetSites(view session.View) map[int]*targetSite {
+	var sites map[int]*targetSite
+	var hosts map[artifact.Ref]*artifact.Entry
+	for i := range view.Threads {
+		t := &view.Threads[i]
+		if t.Target.IsZero() || t.Location.State != "attached" {
+			continue
+		}
+		if hosts == nil {
+			sites = make(map[int]*targetSite)
+			hosts = make(map[artifact.Ref]*artifact.Entry, len(view.Artifacts))
+			for j := range view.Artifacts {
+				entry := &view.Artifacts[j]
+				if !entry.Target.IsZero() {
+					hosts[entry.Target.Artifact] = entry
+				}
+			}
+		}
+		entry := hosts[t.Target.Artifact]
+		if entry == nil {
+			continue
+		}
+		// A verified region uses its unique reference as the host. Diagram
+		// members need their own ordinal within the placed drawing.
+		site := targetSite{Start: entry.Start, Description: entry.Description}
+		if t.Target.Element != "" {
+			for j := range entry.Elements {
+				if entry.Elements[j].Target == t.Target {
+					site.Element = &j
+					site.Member = entry.Elements[j].Description
+					break
+				}
+			}
+			if site.Element == nil {
+				continue
+			}
+		}
+		sites[i] = &site
+	}
+	return sites
+}
 
 // Each boundary starts a piece on which the set of covering threads is
 // constant. Remember only the furthest end, rather than nesting highlights or
@@ -23,7 +75,7 @@ type boundary struct {
 func boundaries(source string, threads []session.Thread) (cuts []boundary, split map[int]bool) {
 	for i := range threads {
 		loc := threads[i].Location
-		if loc.State == "attached" && !threads[i].Unhighlighted {
+		if threads[i].Target.IsZero() && loc.State == "attached" && !threads[i].Unhighlighted {
 			cuts = append(cuts, boundary{*loc.Start, *loc.End, i + 1}, boundary{*loc.End, *loc.End, i + 1})
 		}
 	}

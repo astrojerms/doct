@@ -69,7 +69,8 @@ func CheckRecordLimit(data []byte, limit int) error {
 	}
 }
 
-// Decode validates an exact sidecar snapshot using the same rules as Load.
+// Decode validates a sidecar without its document, as needed for Git merges.
+// Call ValidateSource as well when the source is available.
 func Decode(data []byte) (File, error) {
 	var file File
 	if err := strictjson.Decode(data, &file, checkStoredField); err != nil {
@@ -98,7 +99,7 @@ func checkStoredField(field string, value any) error {
 		if value != true {
 			return errors.New("expected a true marker")
 		}
-	case "edited_by", "owner", "origin", "nonce", "snapshot", "decision", "current":
+	case "edited_by", "owner", "origin", "nonce", "snapshot", "decision", "current", "target_digest":
 		if value == "" {
 			return errors.New("empty history field")
 		}

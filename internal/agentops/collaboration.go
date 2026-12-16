@@ -69,6 +69,19 @@ func (q *operation) apply(ctx context.Context) (any, error) {
 	a := session.Action{
 		Op: q.Op, ID: q.ID, Revision: q.Revision, Quote: q.Quote, Body: q.Body,
 		Author: q.Author, Start: q.Start, Guard: q.Guard, Undo: q.Undo, Assignee: q.Assignee,
+		Target: q.Target, ExpectedDocumentID: q.ExpectedDocumentID, Instance: q.Instance,
+	}
+	if !a.Target.IsZero() && q.doc == nil {
+		if a.ExpectedDocumentID == nil || a.Revision == "" {
+			return nil, fmt.Errorf("%w: target requires revision and expected_document_id", session.ErrInvalid)
+		}
+		if q.Session != nil && a.Instance == "" {
+			// Only the remote MCP launcher's pinned session may supply this.
+			a.Instance = q.Session.Instance
+		}
+		if session.Remote(q.path) != (a.Instance != "") {
+			return nil, fmt.Errorf("%w: instance is required for a URL target and not allowed locally", session.ErrInvalid)
+		}
 	}
 	if q.Op == "suggest" {
 		a.Replacement = &q.Replacement
@@ -86,13 +99,13 @@ func (q *operation) apply(ctx context.Context) (any, error) {
 		// missing live preconditions without refreshing supplied ones.
 		r, err = q.doc.Apply(ctx, session.View{}, a)
 	case q.store != nil && q.Op == "reply" && q.Guard != "":
-		r, err = session.BoundReplyAs(q.store, a, q.Access)
+		r, err = session.BoundReplyWithAssets(q.store, a, q.Access, q.Images)
 	case q.store != nil:
-		r, err = session.BoundApplyAs(q.store, a, q.Access)
-	case q.Access.Role != "":
-		r, err = session.LocalApplyAs(q.path, a, q.Access)
-	default:
+		r, err = session.BoundApplyWithAssets(q.store, a, q.Access, q.Images)
+	case session.Remote(q.path):
 		r, err = session.Apply(ctx, q.path, a)
+	default:
+		r, err = session.LocalApplyWithAssets(q.path, a, q.Access, q.Images)
 	}
 	if err != nil {
 		return nil, err

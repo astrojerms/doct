@@ -48,7 +48,13 @@ Follow margin marks to quotes, read replies by author and time and inspect IDs w
 
 [Follow a stalled job](rich-documents.md) through a flowchart, a sequence, a state diagram and an entity-relationship diagram. Read tables and highlighted code in the browser and offline HTML. Review the original statements or image descriptions in a terminal.
 
-Pack selected PNG, JPEG and passive SVG files with the Markdown. After unpacking, choose which images to show for each file review or export. Discuss the source text, not image regions or generated labels.
+Pack selected PNG, JPEG and passive SVG files with the Markdown. After unpacking, choose which images to show for each file review or export.
+
+## Available in this checkout: [v0.13.0 — Artifact discussions](https://github.com/astrojerms/doct/milestone/13)
+
+[Point to one step or arrow](rich-documents.md#choose-a-target), a sequence participant or a region of a wireframe. Discuss a whole drawing, code block, table or image separately from its source. [Name targets](rich-documents.md#keep-selections-distinct) so discussions can follow a rearranged diagram. A missing or ambiguous selection stays readable without a guessed mark.
+
+[Inspect and reply by ID](agent-review.md#ask-about-an-artifact) in the browser, terminal, CLI or MCP. [Send a mixed review](conversational-reviews.md#answer-a-question-about-a-drawing) with passage and artifact questions. Verify image regions with separate explicit grants. Upgrade all clients before saving [version 5 reviews](../README.md#storage-and-safety).
 
 ## Upcoming milestones
 
@@ -57,12 +63,6 @@ Work is authorized from v0.11.0 through v0.16.0. The milestones below are planne
 Across milestones, give people and agents equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document security or permission exceptions. Test real clients against the same review, including denied operations and stale writes. Keep the optional skill current so agents can author readable documents and artifacts, interpret feedback and respond in place.
 
 D2, charts from CSV or JSON, OpenAPI previews and math are ideas to explore, not planned formats.
-
-### [v0.13.0 — Artifact discussions](https://github.com/astrojerms/doct/milestone/13)
-
-Discuss a whole artifact, a diagram node, edge or participant, or a region of an image. Ask “Who retries this write?” on an arrow and keep the thread on that connection when the diagram rearranges. Follow stable element identities, not screen positions. If a target disappears or becomes ambiguous, show the discussion as unplaced rather than guessing.
-
-Give browser, terminal, CLI and MCP reviewers equivalent target context so an agent can answer the same question without seeing the rendered diagram.
 
 ### [v0.14.0 — Editing and revision history](https://github.com/astrojerms/doct/milestone/14)
 

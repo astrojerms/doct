@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -146,6 +148,83 @@ func TestMigratePreservesReviewAndSource(t *testing.T) {
 	if legacy.DocumentID != moveID {
 		t.Fatal("single-file client lost the review after moving back")
 	}
+}
+
+func TestMigratePreservesSubmittedArtifactsAndChecksEvidence(t *testing.T) {
+	f := newMoveFixture(t)
+	doc := document.Snapshot{Path: f.source, Markdown: []byte("```mermaid\nflowchart LR\nA --> B\n```\n\n![panel](panel.svg)\n")}
+	writeMoveFile(t, f.source, doc.Markdown)
+	image, err := asset.Decode([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>`))
+	moveOK(t, err)
+	images := asset.Set{"panel.svg": image}
+	entries := artifact.Build(doc.Path, doc.Markdown, images).Entries()
+	if len(entries) != 2 || entries[0].Kind != "flowchart" || entries[1].Kind != "image" {
+		t.Fatalf("missing submission choices: %+v", entries)
+	}
+	req := review.Submission{
+		ReviewID: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", DocumentID: moveID, Instance: "listener",
+		Revision: doc.Revision(), SubmissionID: "artifact-migration", Author: "jo",
+	}
+	for _, e := range entries {
+		target := e.Target
+		if e.Kind == "image" {
+			target.Kind, target.Image = "region", e.Image
+			target.Rect = artifact.Rect{Width: 5000, Height: 5000}
+		}
+		req.Comments = append(req.Comments, review.DraftComment{
+			Target: target, Start: e.Start, Quote: string(doc.Markdown[e.Start:e.End]), Body: "Can we discuss?",
+		})
+	}
+	file := review.NewFile()
+	file.DocumentID = moveID
+	_, _, err = file.SubmitWithAssets(doc, req, func(int) (string, int) { return "preamble", 0 }, images)
+	moveOK(t, err)
+	data, err := json.MarshalIndent(file, "", "   ")
+	moveOK(t, err)
+	writeMoveFile(t, f.adjacent, data)
+	moveOK(t, f.open(t, Shared).Migrate(moveID, Shared))
+	checkMoveFile(t, f.shared, data)
+	checkMoveFile(t, f.adjacent, nil)
+	p := f.open(t, Adjacent)
+	moveOK(t, p.Migrate(moveID, Adjacent))
+	checkMoveFile(t, f.adjacent, data)
+	checkMoveFile(t, f.shared, nil)
+
+	// A structurally valid change on the same quoted image still violates
+	// the original submission. Neither copy may be published on failure.
+	file.Threads[1].Target.Rect.X++
+	tampered, err := json.Marshal(file)
+	moveOK(t, err)
+	writeMoveFile(t, f.adjacent, tampered)
+	if err := f.open(t, Shared).Migrate(moveID, Shared); err == nil {
+		t.Fatal("migrated a region that did not match delivery evidence")
+	}
+	checkMoveFile(t, f.adjacent, tampered)
+	checkMoveFile(t, f.shared, nil)
+	checkMoveFile(t, f.source, doc.Markdown)
+}
+
+func TestMigrationRejectsWrongOriginalImage(t *testing.T) {
+	f := newMoveFixture(t)
+	doc := document.Snapshot{Path: f.source, Markdown: []byte("<!-- id: panel -->\n![View](one.svg)\n")}
+	writeMoveFile(t, f.source, doc.Markdown)
+	idx := artifact.Build(doc.Path, doc.Markdown, nil)
+	target := idx.Entries()[0].Target
+	a, err := idx.Select(target, doc.Revision())
+	moveOK(t, err)
+	file := review.NewFile()
+	file.DocumentID = moveID
+	th, err := file.AddTarget(a, target, "Lee", "Which field?")
+	moveOK(t, err)
+	th.Target.Artifact.Key = "id:other"
+	data, err := json.Marshal(file)
+	moveOK(t, err)
+	writeMoveFile(t, f.adjacent, data)
+	if err := f.open(t, Shared).Migrate(moveID, Shared); err == nil {
+		t.Fatal("migrated a reference absent from its reviewed revision")
+	}
+	checkMoveFile(t, f.adjacent, data)
+	checkMoveFile(t, f.shared, nil)
 }
 
 func TestMigrationRefusesConflicts(t *testing.T) {

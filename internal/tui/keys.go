@@ -107,6 +107,10 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 				m.insertText(string(k.Runes[i:]))
 				return nil
 			}
+			if p := m.targets; p != nil && p.region {
+				p.typeRegion(string(k.Runes[i:]))
+				return nil
+			}
 			if m.findTyping() {
 				m.findText(string(k.Runes[i:]))
 				return nil
@@ -158,7 +162,7 @@ func (m *model) inputBusy() bool {
 // After a text-entry shortcut the rest of this read is input, never commands.
 // The next iteration delivers it to the editor; if entry failed, discard it.
 func (m *model) refusedInput(key rune) bool {
-	if m.nav != nil || m.draft != nil || m.find.dialog != nil || m.help {
+	if m.nav != nil || m.draft != nil || m.find.dialog != nil || m.targets != nil || m.help {
 		return false
 	}
 	if m.batch != nil && m.batch.preview {
@@ -184,7 +188,7 @@ func (m *model) textShortcut(key rune) bool {
 		return m.work != nil
 	case 'E':
 		return m.panel != nil && m.panel.id != ""
-	case 'm', ':', 'c', 'r', 'A', '=', 'Q', '+', '/', 'f', 'a':
+	case 'm', ':', 'c', 'r', 'A', '=', 'Q', '+', '/', 'f', 'a', 'Y':
 		return true
 	}
 	return false
@@ -254,11 +258,14 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 			if *d.ExpectedDocumentID == m.view.DocumentID {
 				// Displace only the prefill. The previous version remains
 				// readable, even if it never made it to disk.
-				if old, ok := m.takePrefill(d.ID); ok {
+				saved.typed = !d.Target.IsZero()
+				if old, ok := m.takePrefill(d.ID, saved.typed); ok {
 					m.addKept(keptDraft{text: old.text, record: old.record})
 				}
 				saved.reselect, saved.thread = true, d.ID
-				if d.Op == "comment" {
+				if saved.typed {
+					kept = "Draft kept · Y to select again · R read-only"
+				} else if d.Op == "comment" {
 					saved.start = *d.Start
 					kept = "Draft kept · v then c to select again · R read-only"
 				} else if replyIndex(m.view, d.ID) >= 0 {
@@ -357,6 +364,10 @@ func (m *model) canResolve() bool {
 }
 
 func (m *model) command(key string) tea.Cmd {
+	if m.targets != nil {
+		m.targetKey(key)
+		return nil
+	}
 	if m.find.dialog != nil {
 		return m.findKey(key)
 	}
@@ -404,7 +415,7 @@ func (m *model) command(key string) tea.Cmd {
 			return nil
 		}
 		if b.reselect && key == "H" {
-			m.notice = "Reselect with c · Esc cancel"
+			m.notice = "Reselect with c or Y · Esc cancel"
 			return nil
 		}
 		if key == "A" && m.mark == nil {
@@ -464,6 +475,8 @@ func (m *model) command(key string) tea.Cmd {
 	switch key {
 	case ":":
 		m.openCommands()
+	case "Y":
+		m.openTargets()
 	case "/", "o", "f", "a", "s", "w", "C", "z", "n", "N", "B":
 		if m.mark != nil {
 			m.notice = "Esc to cancel selection first"
@@ -596,7 +609,7 @@ func (m *model) beginDraft(a session.Action) {
 	document := m.view.DocumentID
 	a.ExpectedDocumentID = &document
 	m.draft = &draft{Action: a, store: m.store}
-	if old, ok := m.takePrefill(a.ID); ok {
+	if old, ok := m.takePrefill(a.ID, !a.Target.IsZero()); ok {
 		m.draft.Body, m.draft.record = old.text.body, old.record
 		m.checkpoint(m.draft, false)
 	}

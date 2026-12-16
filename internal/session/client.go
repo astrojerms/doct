@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/review"
 )
 
@@ -31,14 +33,27 @@ func Read(ctx context.Context, target string) (View, error) {
 	return ReadThreads(ctx, target, ThreadFilter{})
 }
 
+// ReadWithAssets binds local placement to the granted snapshots.
+func ReadWithAssets(ctx context.Context, target string, images asset.Set) (View, error) {
+	return ReadThreadsWithAssets(ctx, target, ThreadFilter{}, images)
+}
+
 // ReadThreads selects local threads before placement. A server supplies a
 // complete snapshot, so validate that snapshot before filtering it.
 func ReadThreads(ctx context.Context, target string, filter ThreadFilter) (View, error) {
+	return ReadThreadsWithAssets(ctx, target, filter, nil)
+}
+
+// ReadThreadsWithAssets never mixes client-side grants with a listener's view.
+func ReadThreadsWithAssets(ctx context.Context, target string, filter ThreadFilter, images asset.Set) (View, error) {
 	if err := ctx.Err(); err != nil {
 		return View{}, err
 	}
 	if !Remote(target) {
-		return LocalThreadsAs(target, filter, review.Access{})
+		return LocalThreadsWithAssets(target, filter, review.Access{}, images)
+	}
+	if len(images) != 0 {
+		return View{}, fmt.Errorf("%w: local image grants are not allowed for URLs", ErrInvalid)
 	}
 	s, err := remoteFor(target)
 	if err != nil {
@@ -66,34 +81,41 @@ func (v *View) FilterThreads(filter ThreadFilter) {
 }
 
 func (s remoteSession) readView(ctx context.Context) (View, error) {
+	view, _, err := s.readSnapshot(ctx)
+	return view, err
+}
+
+func (s remoteSession) readSnapshot(ctx context.Context) (View, *artifact.Index, error) {
 	var view View
 	if err := s.requestJSON(ctx, "/api/document", nil, &view); err != nil {
-		return View{}, err
+		return View{}, nil, err
 	}
 	if view.Presentation != nil && !s.presentationTarget() {
-		return View{}, ErrAccess
+		return View{}, nil, ErrAccess
 	}
 	if s.workspace && (view.DocumentID != s.documentID || view.Instance == "" || len(view.Markdown) > review.MaxSharedBytes) {
-		return View{}, ErrAccess
+		return View{}, nil, ErrAccess
 	}
 	if err := s.checkActor(view.Actor); err != nil {
-		return View{}, err
+		return View{}, nil, err
 	}
 	if view.Actor != nil && (view.Instance == "" || view.Actor.Agent && !review.ValidHandle(view.DocumentID)) {
-		return View{}, fmt.Errorf("%w: incomplete authenticated session", ErrAccess)
+		return View{}, nil, fmt.Errorf("%w: incomplete authenticated session", ErrAccess)
 	}
 	if view.Revision == "" || view.Threads == nil {
-		return View{}, errors.New("incomplete session document")
+		return View{}, nil, errors.New("incomplete session document")
 	}
-	for i := range view.Threads {
-		if err := s.checkLocation(&view.Threads[i]); err != nil {
-			return View{}, err
-		}
+	index, err := s.checkProjection(&view)
+	if err != nil {
+		return View{}, nil, err
 	}
-	return view, nil
+	return view, index, nil
 }
 
 func (a Action) remoteGuards() error {
+	if !a.Target.IsZero() && strings.TrimSpace(a.Instance) == "" {
+		return fmt.Errorf("%w: remote artifact comment requires an explicit instance", ErrInvalid)
+	}
 	if a.Op == "accept" && (strings.TrimSpace(a.Revision) == "" || strings.TrimSpace(a.Guard) == "") {
 		return fmt.Errorf("%w: remote acceptance requires an explicit revision and discussion guard", ErrInvalid)
 	}
@@ -108,6 +130,9 @@ func (a Action) remoteGuards() error {
 func (a *Action) Bind(v View) error {
 	if err := a.remoteGuards(); err != nil {
 		return err
+	}
+	if !a.Target.IsZero() && (a.Revision != v.Revision || a.Instance != v.Instance || *a.ExpectedDocumentID != v.DocumentID) {
+		return ErrStale
 	}
 	if v.Revision == "" || v.Instance == "" || a.Collaboration() && v.DocumentID == "" {
 		return errors.New("incomplete session preconditions")
@@ -165,11 +190,19 @@ func (a Action) targets(t *Thread) bool {
 // Apply submits a single change. Remote writes require a revision, so fetch one
 // if needed, but never refresh an explicit guard or retry a failed write.
 func Apply(ctx context.Context, target string, a Action) (Result, error) {
+	return ApplyWithAssets(ctx, target, a, nil)
+}
+
+// ApplyWithAssets uses the same launch grants as an interactive local view.
+func ApplyWithAssets(ctx context.Context, target string, a Action, images asset.Set) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
 	if !Remote(target) {
-		return LocalApply(target, a)
+		return LocalApplyWithAssets(target, a, review.Access{}, images)
+	}
+	if len(images) != 0 {
+		return Result{}, fmt.Errorf("%w: local image grants are not allowed for URLs", ErrInvalid)
 	}
 	if a.Op == "purge" {
 		return Result{}, ErrDenied
@@ -258,8 +291,11 @@ func (s remoteSession) submit(ctx context.Context, a *Action) (Result, error) {
 	if a.ExpectedDocumentID != nil && *a.ExpectedDocumentID != "" && result.DocumentID != *a.ExpectedDocumentID {
 		return Result{}, fmt.Errorf("%w: unexpected session document", ErrAccess)
 	}
-	if result.Thread != nil {
-		if err := s.checkLocation(result.Thread); err != nil {
+	if t := result.Thread; t != nil {
+		if err := s.checkLocation(t); err != nil {
+			return Result{}, err
+		}
+		if err := s.checkTargetResult(a, &result); err != nil {
 			return Result{}, err
 		}
 	}
@@ -268,6 +304,9 @@ func (s remoteSession) submit(ctx context.Context, a *Action) (Result, error) {
 
 func (s remoteSession) checkLocation(t *Thread) error {
 	l := t.Location
+	if t.Target.IsZero() && (t.CurrentQuote != "" || l.Reason != "") {
+		return ErrAccess
+	}
 	if l.State == "attached" && (l.Start == nil || l.End == nil || *l.Start < 0 || *l.End <= *l.Start) {
 		if s.workspace {
 			return errors.New("invalid workspace thread location")
@@ -360,14 +399,16 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 	}
 	dst := out
 	var limited io.LimitedReader
-	if path == "/api/document" && s.presentationTarget() {
+	if path == "/api/document" {
 		dst = &openDocument{out}
+	} else if path == "/api/threads" {
+		dst = &actionResponse{out.(*Result)}
 	}
 	if s.workspace {
 		// Leave room for worst-case JSON escaping of both 16 MiB inputs
 		// and IDs repeated in controls, plus guards and locations.
 		limit := int64(320 << 20)
-		records := 2 * review.MaxSharedRecords
+		records := projectionRecords
 		if path == "/api/workspace" {
 			limit = 16 << 20
 			records = 1024 // 200 inbox rows with up to three reasons each

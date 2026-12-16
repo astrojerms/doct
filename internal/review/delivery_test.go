@@ -209,6 +209,8 @@ func TestPresentationStorageStrictJSON(t *testing.T) {
 		{`"start":0,"section_id"`, `"section_id"`},
 		{`,"section_start":0`, ``},
 		{`"section_start":0`, `"section_start":null`},
+		{`"section_start":0`, `"section_start":0,"target_digest":""`},
+		{`"section_start":0`, `"section_start":0,"target_digest":null`},
 		{`"section_start":0`, `"section_Start":0`},
 		{`"cursor":1`, `"cursor":1,"cursor":1`},
 		{`"items":[`, `"finish":false,"items":[`},
@@ -222,6 +224,104 @@ func TestPresentationStorageStrictJSON(t *testing.T) {
 		}
 		if _, err := DecodeShared(bad); err == nil || strings.Contains(err.Error(), "sensitive-token") {
 			t.Fatalf("accepted or disclosed malformed delivery at %q: %v", change[0], err)
+		}
+	}
+}
+
+func TestPresentationStorageRejectsSubstitutedTarget(t *testing.T) {
+	f := NewFile()
+	doc, images, req := mixedBatch(t, f.DocumentID)
+	if _, _, err := f.SubmitWithAssets(doc, req, preambleSection, images); err != nil {
+		t.Fatal(err)
+	}
+	for name, corrupt := range map[string]func(*File, *Delivery){
+		"missing digest": func(_ *File, d *Delivery) { d.Items[1].TargetDigest = "" },
+		"invalid digest": func(_ *File, d *Delivery) { d.Items[1].TargetDigest = "private.svg" },
+		"added to text":  func(_ *File, d *Delivery) { d.Items[0].TargetDigest = d.Items[1].TargetDigest },
+		"other region":   func(f *File, _ *Delivery) { f.Threads[1].Target = f.Threads[2].Target },
+		"other edge":     func(f *File, _ *Delivery) { f.Threads[3].Target = f.Threads[4].Target },
+		"substituted digest": func(_ *File, d *Delivery) {
+			d.Items[1].TargetDigest = d.Items[2].TargetDigest
+		},
+		"original occurrence": func(f *File, d *Delivery) {
+			d.Items[1].Start++
+			f.Threads[1].Anchor.Start++
+		},
+		"reviewed revision": func(f *File, d *Delivery) {
+			d.Revision = digest([]byte("other"))
+			for i := range f.Threads {
+				f.Threads[i].Anchor.Revision = d.Revision
+			}
+		},
+		"original quote": func(f *File, _ *Delivery) {
+			th := &f.Threads[1]
+			th.Anchor.Quote = strings.Replace(th.Anchor.Quote, "plan", "view", 1)
+			th.OriginalQuote = th.Anchor.Quote
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := reloadDiscussion(t, f)
+			corrupt(&bad, &bad.Deliveries[0])
+			data, err := json.Marshal(bad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodeShared(data); err == nil || strings.Contains(err.Error(), "private.svg") {
+				t.Fatalf("accepted or disclosed mismatched selection: %v", err)
+			}
+		})
+	}
+}
+
+func TestPresentationStorageRetiredRegion(t *testing.T) {
+	f := NewFile()
+	doc, images, req := mixedBatch(t, f.DocumentID)
+	req.Comments = req.Comments[1:2]
+	receipt, _, err := f.SubmitWithAssets(doc, req, preambleSection, images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := stateDigest(f.Deliveries)
+	data, err := json.Marshal(f.Deliveries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := []string{"private.svg", req.Comments[0].Target.Image.SHA256, `"rect"`, req.Comments[0].Body, "data:image/"}
+	requireAbsent(t, data, private...)
+	control := func(i int) Control { return f.Controls(&f.Threads[0], Access{})[i] }
+	localChange(t, &f, "edit", control(1), "new private question")
+	localChange(t, &f, "delete", control(1), "")
+	localChange(t, &f, "delete-thread", control(0), "")
+	f = reloadDiscussion(t, f)
+	bad := reloadDiscussion(t, f)
+	bad.Deliveries[0].Items[0].TargetDigest = digest([]byte("another selection"))
+	if bad.Validate() == nil {
+		t.Fatal("did not verify the digest against a hidden thread")
+	}
+	shared := f.SharingCopy()
+	th := localChange(t, &f, "undo", f.Trash(Access{})[0], "")
+	if th.Target != req.Comments[0].Target || !th.Messages[0].Deleted {
+		t.Fatal("undo changed the region or revived a withdrawn message")
+	}
+	localChange(t, &f, "delete-thread", control(0), "")
+	localChange(t, &f, "purge", f.Trash(Access{})[0], "")
+	for _, retired := range []File{shared, f} {
+		requireAbsent(t, storedDiscussion(t, retired), append(private, "new private question")...)
+		retired = reloadDiscussion(t, retired)
+		got, write, err := retired.Submit(doc, req, nil)
+		if err != nil || write || !reflect.DeepEqual(got, receipt) || stateDigest(retired.Deliveries) != evidence || !retired.Threads[0].Hidden() {
+			t.Fatalf("replay after retirement: %+v write=%t err=%v", got, write, err)
+		}
+		retired.Version = 4
+		if retired.Validate() == nil {
+			t.Fatal("v4 accepted a retired typed delivery")
+		}
+		retired.Version = 5
+		for _, replacement := range []string{"", digest([]byte("other region"))} {
+			retired.Deliveries[0].Items[0].TargetDigest = replacement
+			if retired.Validate() == nil {
+				t.Fatal("retirement allowed removal or substitution of target evidence")
+			}
 		}
 	}
 }

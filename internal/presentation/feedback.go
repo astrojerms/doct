@@ -8,7 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -34,19 +35,24 @@ type Event struct {
 	Comments     []FeedbackComment `json:"comments"`
 }
 
-// FeedbackComment pairs the current visible opener with its reviewed target,
-// not the current location of a relocated or reattached thread.
+// FeedbackComment pairs the visible opener with its original reviewed bytes.
+// Only typed discussions also report a separate current placement.
 type FeedbackComment struct {
-	ThreadID     string `json:"thread_id"`
-	MessageID    string `json:"message_id"`
-	Body         string `json:"body"`
-	Start        int    `json:"start"`
-	End          int    `json:"end"`
-	Quote        string `json:"quote"`
-	SectionID    string `json:"section_id"`
-	SectionStart int    `json:"section_start"`
-	Heading      string `json:"heading"`
-	Stale        bool   `json:"stale"`
+	ThreadID        string          `json:"thread_id"`
+	MessageID       string          `json:"message_id"`
+	Body            string          `json:"body"`
+	Start           int             `json:"start"`
+	End             int             `json:"end"`
+	Quote           string          `json:"quote"`
+	SectionID       string          `json:"section_id"`
+	SectionStart    int             `json:"section_start"`
+	Heading         string          `json:"heading"`
+	Stale           bool            `json:"stale"`
+	Target          artifact.Target `json:"target,omitzero"`
+	CurrentRevision string          `json:"current_revision,omitempty"`
+	Location        anchor.Location `json:"location,omitzero"`
+	CurrentQuote    string          `json:"current_quote,omitempty"`
+	CurrentHeading  string          `json:"current_heading,omitempty"`
 }
 
 var ErrCursor = errors.New("feedback cursor outside this review's history")
@@ -92,7 +98,7 @@ func (l *Lease) feedback(ctx context.Context, after int, wait bool) (Page, *revi
 			return Page{}, nil, err
 		}
 		var page Page
-		snapshot, err := l.Store.ObserveFeedback(func(doc document.Snapshot, file *review.File) error {
+		snapshot, err := l.Store.ObserveFeedbackWithAssets(l.Images, func(doc *review.Source, file *review.File) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -147,10 +153,15 @@ func awaitChange(ctx context.Context, snapshot *review.FeedbackSnapshot) error {
 	}
 }
 
-func (p *Page) project(doc document.Snapshot, file *review.File, after int) {
+func (p *Page) project(doc *review.Source, file *review.File, after int) {
 	threads := file.Threads
-	var revision string
 	var outline []insight.Section
+	heading := func(start int, original *review.DeliveryItem) string {
+		if outline == nil {
+			outline = insight.Outline(string(doc.Markdown))
+		}
+		return feedbackHeading(outline, start, original)
+	}
 	for i := range file.Deliveries {
 		d := &file.Deliveries[i]
 		if d.ReviewID != p.ReviewID || d.Cursor <= after {
@@ -180,20 +191,23 @@ func (p *Page) project(doc document.Snapshot, file *review.File, after int) {
 				Start: item.Start, End: item.Start + len(t.OriginalQuote), Quote: t.OriginalQuote,
 				SectionID: item.SectionID, SectionStart: item.SectionStart, Stale: true,
 			}
-			if revision == "" {
-				revision = doc.Revision()
+			revision := doc.Revision()
+			if revision == d.Revision && item.SectionID != "preamble" {
+				comment.Heading = heading(item.Start, &item)
 			}
-			if revision == d.Revision {
-				if t.Anchor.Revision == revision {
-					loc := t.Anchor.Locate(doc.Markdown, revision)
-					comment.Stale = !review.MatchesTarget(revision, loc, t.Anchor.Quote, d.Revision, item.Start, t.OriginalQuote)
+			if !t.Target.IsZero() {
+				comment.Target, comment.CurrentRevision = t.Target, revision
+				loc := doc.Artifacts().Locate(t.Target)
+				comment.Location = loc
+				if loc.State == "attached" {
+					comment.CurrentQuote = artifact.CurrentQuote(doc.Markdown, loc)
+					comment.CurrentHeading = heading(*loc.Start, nil)
+					comment.Stale = !review.MatchesTarget(revision, loc, t.Anchor.Quote, d.Revision, item.Start, t.OriginalQuote) ||
+						string(doc.Markdown[*loc.Start:*loc.End]) != t.OriginalQuote
 				}
-				if item.SectionID != "preamble" {
-					if outline == nil {
-						outline = insight.Outline(string(doc.Markdown))
-					}
-					comment.Heading = feedbackHeading(outline, item)
-				}
+			} else if revision == d.Revision && t.Anchor.Revision == revision {
+				loc := t.Anchor.Locate(doc.Markdown, revision)
+				comment.Stale = !review.MatchesTarget(revision, loc, t.Anchor.Quote, d.Revision, item.Start, t.OriginalQuote)
 			}
 			event.Comments = append(event.Comments, comment)
 		}
@@ -201,9 +215,9 @@ func (p *Page) project(doc document.Snapshot, file *review.File, after int) {
 	}
 }
 
-func feedbackHeading(outline []insight.Section, item review.DeliveryItem) string {
-	i := sort.Search(len(outline), func(i int) bool { return outline[i].Start > item.Start })
-	if i == 0 || outline[i-1].ID != item.SectionID || outline[i-1].Start != item.SectionStart {
+func feedbackHeading(outline []insight.Section, start int, original *review.DeliveryItem) string {
+	i := sort.Search(len(outline), func(i int) bool { return outline[i].Start > start })
+	if i == 0 || original != nil && (outline[i-1].ID != original.SectionID || outline[i-1].Start != original.SectionStart) {
 		return ""
 	}
 	// A single long heading can be referenced by many comments. Limit its

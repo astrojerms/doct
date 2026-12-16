@@ -94,6 +94,43 @@ func TestAcceptPreservesSelectionAndHistory(t *testing.T) {
 	storeFiles(t, filepath.Dir(doc.Path), "notes", "notes.doct.json")
 }
 
+func TestAcceptChecksOriginalArtifactBeforePublishing(t *testing.T) {
+	for _, reviewed := range []string{"before", "after"} {
+		t.Run(reviewed, func(t *testing.T) {
+			doc := storeDocument(t)
+			title, replacement := "Plan", "Draft"
+			if reviewed == "after" {
+				title, replacement = replacement, title
+			}
+			doc.Markdown = []byte(strings.Replace(regionSource, "Plan", title, 1))
+			if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := propose(t, doc, 2, title, replacement)
+			f, err := Load(doc.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, target := regionEvidence()
+			a.Start++
+			if _, err := f.AddTarget(a, target, "Lee", "private"); err != nil {
+				t.Fatal(err)
+			}
+			before := storedDiscussion(t, f)
+			if err := os.WriteFile(doc.Path+sidecarSuffix, before, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Accept(doc.Path, s.ID, doc.Revision()); err == nil {
+				t.Fatal("accepted despite inconsistent evidence on the reviewed revision")
+			}
+			if !bytes.Equal(storeBytes(t, doc.Path), doc.Markdown) || !bytes.Equal(storeBytes(t, doc.Path+sidecarSuffix), before) {
+				t.Fatal("failed acceptance changed source or review")
+			}
+			storeFiles(t, filepath.Dir(doc.Path), "notes", "notes.doct.json")
+		})
+	}
+}
+
 func TestAcceptRefusesMovedThreadButFinishesPublishedEdit(t *testing.T) {
 	doc := storeDocument(t)
 	doc.Markdown = []byte("café\r\ncafé")

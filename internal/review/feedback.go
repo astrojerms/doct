@@ -1,6 +1,9 @@
 package review
 
-import "github.com/astrojerms/doct/internal/document"
+import (
+	"github.com/astrojerms/doct/internal/asset"
+	"github.com/astrojerms/doct/internal/document"
+)
 
 // FeedbackSnapshot binds a projection to the files it was read from.
 type FeedbackSnapshot struct {
@@ -11,10 +14,21 @@ type FeedbackSnapshot struct {
 // publication (including a withdrawal) during projection invalidates the result.
 // As in Read, project may run twice. Only use the last result on success.
 func (s *Store) ObserveFeedback(project func(document.Snapshot, *File) error) (*FeedbackSnapshot, error) {
+	return s.ObserveFeedbackWithAssets(nil, func(source *Source, file *File) error {
+		return project(source.Snapshot, file)
+	})
+}
+
+// ObserveFeedbackWithAssets shares the validated inventory with projection.
+func (s *Store) ObserveFeedbackWithAssets(images asset.Set, project func(*Source, *File) error) (*FeedbackSnapshot, error) {
 	for range 2 {
 		w, file, err := s.load()
 		if err == nil {
-			result := project(w.snapshot(), &file)
+			source := Source{Snapshot: w.snapshot(), images: images}
+			if err := source.validate(&file); err != nil {
+				return nil, err
+			}
+			result := project(&source, &file)
 			if err = w.source.bound.CheckIdentity(); err == nil {
 				err = s.checkRead(w.review)
 			}

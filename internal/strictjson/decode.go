@@ -60,7 +60,7 @@ func checkFields(dec *json.Decoder, field string, check func(string, any) error)
 				return err
 			}
 			name := key.(string)
-			if strings.Trim(name, "abcdefghijklmnopqrstuvwxyz_") != "" {
+			if name == "" || name[0] >= '0' && name[0] <= '9' || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz_0123456789") != "" {
 				return fmt.Errorf("unsupported field %q", name)
 			}
 			if seen[name] {

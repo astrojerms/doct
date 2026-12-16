@@ -32,9 +32,7 @@ func validSequenceLabel(text string) bool {
 
 func parseSequence(d *Diagram, lines []statement) bool {
 	index := make(map[string]int)
-	declared := make(map[string]bool)
-	depth := make(map[string]int)
-	participant := func(id string, span Span) *Participant {
+	participant := func(id string, span Span, declaration bool) *Participant {
 		i, ok := index[id]
 		if !ok {
 			i = len(d.Participants)
@@ -43,16 +41,19 @@ func parseSequence(d *Diagram, lines []statement) bool {
 		}
 		p := &d.Participants[i]
 		p.Refs = append(p.Refs, span)
+		p.member.use(span, declaration)
 		return p
 	}
 	for _, line := range lines {
 		if decl := seqDeclaration.FindStringSubmatch(line.Text); decl != nil {
 			id, alias := decl[2], decl[3]
-			if !validID(Sequence, id) || declared[id] {
+			if !validID(Sequence, id) {
 				return false
 			}
-			declared[id] = true
-			p := participant(id, line.Span)
+			p := participant(id, line.Span, true)
+			if p.member.ambiguous {
+				return false
+			}
 			p.Actor = decl[1] == "actor"
 			if alias != "" {
 				if !validSequenceLabel(alias) {
@@ -93,10 +94,21 @@ func parseSequence(d *Diagram, lines []statement) bool {
 		if !validID(Sequence, m.From) || !validID(Sequence, m.To) || (m.Note != "" || m.Arrow != "") && !validSequenceLabel(m.Label) {
 			return false
 		}
-		participant(m.From, line.Span)
+		participant(m.From, line.Span, false)
 		if m.From != m.To {
-			participant(m.To, line.Span)
+			participant(m.To, line.Span, false)
 		}
+		if m.Arrow != "" {
+			m.member = line.connection(m.Span)
+		}
+		d.Messages = append(d.Messages, m)
+	}
+	return len(d.Participants) > 0
+}
+
+func balancedActivations(messages []Message) bool {
+	depth := make(map[string]int)
+	for _, m := range messages {
 		// A request opens the receiver; a return closes the sender.
 		switch m.Activation {
 		case 1:
@@ -107,14 +119,13 @@ func parseSequence(d *Diagram, lines []statement) bool {
 			}
 			depth[m.From]--
 		}
-		d.Messages = append(d.Messages, m)
 	}
 	for _, open := range depth {
 		if open != 0 {
 			return false
 		}
 	}
-	return len(d.Participants) > 0
+	return true
 }
 
 type seqLane struct {
@@ -223,7 +234,7 @@ func drawSequence(s *scene, d *Diagram) (int, int) {
 		lane.x = width + lane.left
 		width = lane.x + lane.right + lane.overhang
 		x := lane.x
-		s.group("participant", i)
+		s.group("participant", i, p.member)
 		s.line("dashed", x, 66, x, y+8)
 		s.line("line", x-9, y+8, x+9, y+8)
 		s.rect("box", x-lane.half, 20, 2*lane.half, 46, 9)
@@ -245,7 +256,7 @@ func drawSequence(s *scene, d *Diagram) (int, int) {
 		if m.Note == "" && m.Arrow == "" {
 			continue
 		}
-		s.group("event", i)
+		s.group("event", i, m.member)
 		rows[i].draw(s, m)
 		s.end()
 	}

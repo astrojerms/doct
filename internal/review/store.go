@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/dirlock"
 	"github.com/astrojerms/doct/internal/document"
@@ -30,7 +31,31 @@ var ErrPublicationUncertain = errors.New("cannot confirm review publication")
 // Load reads the review beside a Markdown path. A missing review has no ID.
 func Load(path string) (File, error) {
 	file, _, err := load(path+sidecarSuffix, false)
-	return file, err
+	if err != nil || file.Version < 5 {
+		return file, err
+	}
+	doc, err := document.Read(path)
+	if err != nil {
+		return File{}, err
+	}
+	if err := file.ValidateSource(path, doc.Markdown); err != nil {
+		return File{}, err
+	}
+	return file, nil
+}
+
+// LoadWithAssets checks the sidecar against the caller's exact snapshot,
+// without reopening the source or looking up any images on disk.
+func LoadWithAssets(doc document.Snapshot, images asset.Set) (Source, File, error) {
+	file, _, err := load(doc.Path+sidecarSuffix, false)
+	if err != nil {
+		return Source{}, File{}, err
+	}
+	source := Source{Snapshot: doc, images: images}
+	if err := source.validate(&file); err != nil {
+		return Source{}, File{}, err
+	}
+	return source, file, nil
 }
 
 func load(name string, managed bool) (File, diskFile, error) {
@@ -174,6 +199,11 @@ func Update(doc document.Snapshot, fn func(*File) error) error {
 // under lock, both before fn and at publication. Returning false, nil from
 // fn verifies the same preconditions but skips a redundant publication.
 func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*File) (bool, error)) error {
+	return UpdateWithAssets(doc, check, nil, func(_ *Source, f *File) (bool, error) { return fn(f) })
+}
+
+// UpdateWithAssets shares the checked source inventory with the update.
+func UpdateWithAssets(doc document.Snapshot, check func(string) error, images asset.Set, fn func(*Source, *File) (bool, error)) error {
 	name := doc.Path + sidecarSuffix
 	lock, managed, err := lockReview(name)
 	if err != nil {
@@ -199,7 +229,7 @@ func UpdateChecked(doc document.Snapshot, check func(string) error, fn func(*Fil
 		source:  diskFile{name: doc.Path, data: doc.Markdown},
 		review:  original,
 	}
-	return w.update(file, check, fn)
+	return w.update(file, check, images, fn)
 }
 
 // A writeSet belongs to one locked operation. Single-file callers supply
@@ -239,17 +269,20 @@ func checkReviewOutput(data []byte, bounded bool) error {
 	return nil
 }
 
-func (w *writeSet) update(file File, check func(string) error, fn func(*File) (bool, error)) error {
+func (w *writeSet) update(file File, check func(string) error, images asset.Set, fn func(*Source, *File) (bool, error)) error {
 	documentID := file.DocumentID
 	if check != nil {
 		if err := check(documentID); err != nil {
 			return err
 		}
 	}
+	source := Source{Snapshot: w.snapshot(), images: images}
 	if w.review.info == nil {
 		file = NewFile()
+	} else if err := source.validate(&file); err != nil {
+		return err
 	}
-	write, err := fn(&file)
+	write, err := fn(&source, &file)
 	if err != nil {
 		return err
 	}
@@ -258,6 +291,9 @@ func (w *writeSet) update(file File, check func(string) error, fn func(*File) (b
 	}
 	var tmp stagedFile
 	if write {
+		if err := source.validate(&file); err != nil {
+			return err
+		}
 		data, err := w.encode(&file)
 		if err != nil {
 			return err

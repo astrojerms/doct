@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/finder"
 	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/review"
@@ -104,17 +105,18 @@ type Entry struct {
 }
 
 type Match struct {
-	DocumentID string   `json:"document_id"`
-	Path       string   `json:"path"`
-	Revision   string   `json:"revision"`
-	Kind       string   `json:"kind"`
-	ThreadID   string   `json:"thread_id,omitempty"`
-	MessageID  string   `json:"message_id,omitempty"`
-	Start      int      `json:"start"`
-	End        int      `json:"end"`
-	Snippet    string   `json:"snippet"`
-	Fragment   string   `json:"fragment"`
-	Reasons    []string `json:"reasons,omitempty"`
+	DocumentID string          `json:"document_id"`
+	Path       string          `json:"path"`
+	Revision   string          `json:"revision"`
+	Kind       string          `json:"kind"`
+	ThreadID   string          `json:"thread_id,omitempty"`
+	MessageID  string          `json:"message_id,omitempty"`
+	Start      int             `json:"start"`
+	End        int             `json:"end"`
+	Snippet    string          `json:"snippet"`
+	Fragment   string          `json:"fragment"`
+	Reasons    []string        `json:"reasons,omitempty"`
+	Target     artifact.Target `json:"target,omitzero"`
 }
 
 // Run requires configured documents already narrowed by the principal's
@@ -243,7 +245,7 @@ func (p *page) search(path string, v *session.View, matcher finder.Matcher) {
 	for i := range v.Threads {
 		thread := &v.Threads[i]
 		if id, text, ok := matcher.Preview(thread); ok {
-			p.discussion(path, v, thread.ID, id, text, nil)
+			p.discussion(path, v, thread, id, text, nil)
 			if p.HasMore {
 				return
 			}
@@ -251,15 +253,15 @@ func (p *page) search(path string, v *session.View, matcher finder.Matcher) {
 	}
 }
 
-func (p *page) discussion(path string, v *session.View, thread, message, text string, reasons []string) {
+func (p *page) discussion(path string, v *session.View, thread *session.Thread, message, text string, reasons []string) {
 	// Escaping costs at most three bytes per byte of a child ID. If even
 	// that fits, a skipped row needs no fragment allocation. Otherwise we
 	// must check whether this discussion actually contributes a row.
-	if p.skip > 0 && len("#thread?document=&thread=")+len(v.DocumentID)+3*len(thread) <= maxFragment {
+	if p.skip > 0 && len("#thread?document=&thread=")+len(v.DocumentID)+3*len(thread.ID) <= maxFragment {
 		p.skip--
 		return
 	}
-	t := Target{Kind: "thread", DocumentID: v.DocumentID, ThreadID: thread}
+	t := Target{Kind: "thread", DocumentID: v.DocumentID, ThreadID: thread.ID}
 	if message != "" {
 		t.Kind, t.MessageID = "message", message
 	}
@@ -277,7 +279,8 @@ func (p *page) discussion(path string, v *session.View, thread, message, text st
 	if p.take() {
 		p.Matches = append(p.Matches, Match{
 			Path: path, DocumentID: v.DocumentID, Revision: v.Revision, Kind: t.Kind,
-			ThreadID: thread, MessageID: t.MessageID, Snippet: snippet(text), Fragment: fragment, Reasons: reasons,
+			ThreadID: thread.ID, MessageID: t.MessageID, Snippet: snippet(text), Fragment: fragment, Reasons: reasons,
+			Target: thread.Target,
 		})
 	}
 }

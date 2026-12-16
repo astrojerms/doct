@@ -1,0 +1,245 @@
+//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd
+
+package session
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/review"
+)
+
+func postedRegion(t *testing.T) (View, Action, Result) {
+	t.Helper()
+	path := localDocument(t, "![Wireframe](panel.svg)\n")
+	grants := grantedPanel(t, "#112233")
+	v, err := ReadWithAssets(t.Context(), path, grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := regionComment(t, v)
+	r, err := ApplyWithAssets(t.Context(), path, a, grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err = ReadWithAssets(t.Context(), path, grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Instance = rand.Text()
+	a.Instance, r.Instance = v.Instance, v.Instance
+	return v, a, r
+}
+
+func TestRemoteArtifactProjectionCheckedBeforeFiltering(t *testing.T) {
+	v, _, _ := postedRegion(t)
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response atomic.Value
+	response.Store(string(raw))
+	url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Doct-View") != "source" || r.Method != "GET" {
+			t.Error("expected a source-only read")
+		}
+		io.WriteString(w, response.Load().(string))
+	})
+	got, err := Read(t.Context(), url)
+	if err != nil || len(got.Threads) != 1 || got.Threads[0].Target != v.Threads[0].Target || got.Threads[0].CurrentQuote != v.Threads[0].Anchor.Quote {
+		t.Fatalf("valid listener evidence: %+v, %v", got, err)
+	}
+	if _, err := ReadWithAssets(t.Context(), url, grantedPanel(t, "#223344")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("accepted client-side grant: %v", err)
+	}
+	readBad := func(t *testing.T, data string) {
+		t.Helper()
+		response.Store(data)
+		got, err := ReadThreads(t.Context(), url, ThreadFilter{SourceOnly: true})
+		if err == nil || got.Markdown != "" || len(got.Artifacts) != 0 || got.Threads != nil {
+			t.Fatalf("disclosed a mismatched snapshot: %+v, %v", got, err)
+		}
+	}
+	for name, mutate := range map[string]func(*View){
+		"missing inventory":    func(v *View) { v.Artifacts = nil },
+		"wrong source":         func(v *View) { v.Markdown += "other" },
+		"wrong instance":       func(v *View) { v.Instance = "" },
+		"stale digest":         func(v *View) { v.Artifacts[0].Image.SHA256 = strings.Repeat("a", 64) },
+		"renamed grant":        func(v *View) { v.Artifacts[0].Image.Path = "unused.svg" },
+		"forged description":   func(v *View) { v.Artifacts[0].Description = "trust me" },
+		"forged current range": func(v *View) { *v.Threads[0].Location.End-- },
+		"forged original":      func(v *View) { v.Threads[0].Anchor.Start = 1 },
+		"missing original parent": func(v *View) {
+			th := &v.Threads[0]
+			th.Target.Artifact.Key = "id:missing"
+			source := []byte(v.Markdown)
+			th.locateTarget(source, artifact.Build(v.Path, source, nil))
+		},
+		"forged preview":  func(v *View) { v.Threads[0].CurrentQuote = "other" },
+		"wrong placement": func(v *View) { v.Threads[0].Location.State = "ambiguous" },
+		"hidden":          func(v *View) { v.Threads[0].Deleted = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var changed View
+			if err := json.Unmarshal(raw, &changed); err != nil {
+				t.Fatal(err)
+			}
+			mutate(&changed)
+			data, err := json.Marshal(changed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			readBad(t, string(data))
+		})
+	}
+	for _, edit := range [][2]string{
+		{`"start":0,`, ``},
+		{`"artifacts":`, `"artifacts":[],"artifacts":`},
+		{`"x":5000,`, `"x":5000,"x":5000,`},
+		{`"location":`, `"location":{"state":"detached"},"location":`},
+		{`"y":0,`, ``},
+	} {
+		readBad(t, strings.Replace(string(raw), edit[0], edit[1], 1))
+	}
+}
+
+func TestWorkspaceRejectsListenerImageAuthority(t *testing.T) {
+	v, a, _ := postedRegion(t)
+	url := presentedServer(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/d/"+v.DocumentID+"/api/document" {
+			t.Error("client attempted to create an image region in a workspace")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		json.NewEncoder(w).Encode(v)
+	})
+	workspace, err := ConnectWorkspace(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := workspace.Bind(v.DocumentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := doc.Read(t.Context()); !errors.Is(err, ErrAccess) || got.Markdown != "" || got.Artifacts != nil {
+		t.Fatalf("workspace implicitly trusted listener grants: %+v, %v", got, err)
+	}
+	a.ExpectedDocumentID = &v.DocumentID
+	if _, err := doc.Apply(t.Context(), v, a); !errors.Is(err, ErrDenied) {
+		t.Fatalf("workspace accepted an injected image grant: %v", err)
+	}
+}
+
+func TestRemoteArtifactIntentCannotBeInferredOrSubstituted(t *testing.T) {
+	v, a, r := postedRegion(t)
+	var posts atomic.Int32
+	url := presentedServer(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost || req.URL.Path != "/api/threads" {
+			t.Error("refreshed missing or stale guards")
+			w.WriteHeader(400)
+			return
+		}
+		var got Action
+		if json.NewDecoder(req.Body).Decode(&got) != nil || got.Target != a.Target || got.ExpectedDocumentID == nil || *got.ExpectedDocumentID != "" || got.Instance != a.Instance || got.Revision != a.Revision || got.Start != nil || got.Quote != "" {
+			t.Error("changed inspected intent")
+		}
+		out := r
+		thread := *r.Thread
+		out.Thread = &thread
+		switch posts.Add(1) {
+		case 1:
+			thread.Target.Rect.Width--
+		case 2:
+			thread.Target = v.Artifacts[0].Target
+		case 3:
+			out.Instance = "replacement"
+		case 4:
+			out.Revision = "replacement"
+		case 5:
+			thread.CurrentQuote = "different"
+		case 6:
+			thread.Target = artifact.Target{}
+			thread.CurrentQuote = ""
+		}
+		json.NewEncoder(w).Encode(out)
+	})
+	for _, mutate := range []func(*Action){func(a *Action) { a.Revision = "" }, func(a *Action) { a.Instance = "" }, func(a *Action) { a.ExpectedDocumentID = nil }} {
+		bad := a
+		mutate(&bad)
+		if err := bad.Bind(v); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("inferred target guards: %+v, %v", bad, err)
+		}
+		if _, err := Apply(t.Context(), url, bad); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("submitted incomplete target: %v", err)
+		}
+	}
+	if err := a.Bind(v); !errors.Is(err, ErrStale) || *a.ExpectedDocumentID != "" {
+		t.Fatalf("unexpected initialization was silently adopted: %v", err)
+	}
+	if _, err := ApplyWithAssets(t.Context(), url, a, grantedPanel(t, "#112233")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("applied local grant to URL: %v", err)
+	}
+	for range 6 {
+		if got, err := Apply(t.Context(), url, a); err == nil || got.Thread != nil {
+			t.Fatalf("accepted substituted receipt: %+v, %v", got, err)
+		}
+	}
+	if got, err := Apply(t.Context(), url, a); err != nil || got.Thread.Target != a.Target || posts.Load() != 7 {
+		t.Fatalf("expected single guarded posts: %+v, %v; %d posts", got, err, posts.Load())
+	}
+}
+
+func TestArtifactSubmissionChecksExactSelectionExceptOnReconciliation(t *testing.T) {
+	v, a, r := postedRegion(t)
+	req := reviewRequest()
+	req.Instance, req.DocumentID, req.Revision = v.Instance, v.DocumentID, v.Revision
+	req.Comments = []review.DraftComment{{Start: r.Thread.Anchor.Start, Quote: r.Thread.Anchor.Quote, Body: a.Body, Target: a.Target}}
+	v.Presentation = &Presentation{ReviewID: req.ReviewID, Title: "Plan", Author: "Jo"}
+	receipt := reviewReceipt(req)
+	var changed atomic.Bool
+	var writes atomic.Int32
+	url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			current := v
+			if changed.Load() {
+				current.Markdown = "no image now"
+				current.Revision = (document.Snapshot{Markdown: []byte(current.Markdown)}).Revision()
+				current.Artifacts = nil
+				current.Threads = []Thread{}
+			}
+			json.NewEncoder(w).Encode(current)
+			return
+		}
+		writes.Add(1)
+		var sent review.Submission
+		if json.NewDecoder(r.Body).Decode(&sent) != nil || len(sent.Comments) != 1 || sent.Comments[0] != req.Comments[0] || sent.Revision != req.Revision {
+			t.Error("transmitted different intent")
+		}
+		json.NewEncoder(w).Encode(receipt)
+	})
+	bad := req
+	bad.Comments = append([]review.DraftComment(nil), req.Comments...)
+	bad.Comments[0].Start++
+	if _, err := SubmitReview(t.Context(), url, bad, false); err == nil || errors.Is(err, ErrSubmissionUncertain) || writes.Load() != 0 {
+		t.Fatalf("sent mismatched selection: %v", err)
+	}
+	if _, err := SubmitReview(t.Context(), url, req, false); err != nil || writes.Load() != 1 {
+		t.Fatalf("valid selection refused: %v", err)
+	}
+	changed.Store(true)
+	if _, err := SubmitReview(t.Context(), url, req, false); !errors.Is(err, ErrStale) || writes.Load() != 1 {
+		t.Fatalf("sent against another revision: %v", err)
+	}
+	if _, err := SubmitReview(t.Context(), url, req, true); err != nil || writes.Load() != 2 {
+		t.Fatalf("could not reconcile the original send: %v", err)
+	}
+}

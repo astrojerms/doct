@@ -80,6 +80,10 @@ func (m *model) collaborationAction(op string) (session.Action, bool) {
 	a.ExpectedDocumentID = &id
 	switch op {
 	case "request", "suggest", "complete", "approve":
+		if !t.Target.IsZero() {
+			m.notice = "Requires a text discussion · v to select a passage"
+			return session.Action{}, false
+		}
 		if t.Status != "open" || t.Location.State != "attached" {
 			m.notice = "Requires an open, attached thread"
 			return session.Action{}, false
@@ -174,14 +178,14 @@ func (m *model) collaborationHelp(add func(string)) {
 	}
 	if m.allowed("assign") {
 		add("= / -               assign a handle / unassign")
-		add("Q                   request review · handle Enter question Enter")
+		add("Q                   request review on text · handle Enter question Enter")
 	}
 	if m.allowed("complete") {
 		add("@handle             mention in a message")
 		add("In m on your request c Complete / a Approve · enter evidence, not an edit")
 	}
 	if m.allowed("suggest") {
-		add("+                   suggest replacement · empty Enter then y for deletion")
+		add("+                   suggest text replacement · empty Enter then y for deletion")
 	}
 }
 

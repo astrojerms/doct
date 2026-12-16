@@ -9,9 +9,11 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
@@ -88,6 +90,125 @@ func TestPresentationStreamRechecksBlockedReplay(t *testing.T) {
 				t.Fatalf("after finish: %+v, %v", event, err)
 			}
 		})
+	}
+}
+
+func TestFeedbackRegionGrants(t *testing.T) {
+	home := presentationHome(t)
+	const source = "![Wire](wire.svg)"
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="10" height="10"/></svg>`
+	path := filepath.Join(home, "design.md")
+	image := filepath.Join(home, "wire.svg")
+	for name, contents := range map[string]string{path: source, image: svg, filepath.Join(home, "extra.svg"): svg} {
+		if err := os.WriteFile(name, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host, err := presentation.Prepare(path, nil, "", "", false, "wire.svg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.Close()
+	if _, err := host.Activate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	entry := artifact.Build(path, []byte(source), host.Images).Entries()[0]
+	target := artifact.Target{Kind: "region", Artifact: entry.Target.Artifact, Image: entry.Image,
+		Rect: artifact.Rect{X: 5000, Width: 5000, Height: 5000}}
+	for _, req := range []review.Submission{
+		{SubmissionID: "first-submission", Comments: []review.DraftComment{{Quote: source, Target: target, Body: "corner?"}}},
+		{SubmissionID: "finish-submission", Finish: true},
+	} {
+		err := host.Store.UpdateChecked(nil, func(doc document.Snapshot, f *review.File) (bool, error) {
+			req.ReviewID, req.DocumentID, req.Revision = host.ReviewID, host.DocumentID, doc.Revision()
+			req.Instance, req.Author = "live", "Jo"
+			_, write, err := f.SubmitWithAssets(doc, req, func(int) (string, int) { return "preamble", 0 }, host.Images)
+			return write, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(t.TempDir())
+	poll := func(flags ...string) presentation.FeedbackComment {
+		t.Helper()
+		raw := invoke(t, append([]string{"feedback", host.ReviewID, "--json"}, flags...)...)
+		var page presentation.Page
+		if err := json.Unmarshal([]byte(raw), &page); err != nil || page.Cursor != 2 || !page.Finished ||
+			strings.Contains(raw, "target_digest") || strings.Contains(raw, "extra.svg") || strings.Contains(raw, "data:image") {
+			t.Fatalf("unsafe replay: %s, %v", raw, err)
+		}
+		c := page.Events[0].Comments[0]
+		if c.Target != target || c.CurrentRevision != page.Events[0].Revision || c.Quote != source {
+			t.Fatalf("lost region: %+v", c)
+		}
+		return c
+	}
+	missing := poll()
+	if !missing.Stale || missing.Location.State != "detached" || missing.Location.Reason == "" || missing.Location.Start != nil {
+		t.Fatalf("inherited listener grants: %+v", missing)
+	}
+	granted := poll("--asset", "extra.svg", "--asset=wire.svg")
+	if granted.Stale || granted.Location.State != "attached" || granted.ThreadID != missing.ThreadID || granted.CurrentQuote != source {
+		t.Fatalf("unverified matching grant: %+v", granted)
+	}
+	for _, name := range []string{"missing.svg", "../wire.svg", "wire.svg"} {
+		var out bytes.Buffer
+		if err := run([]string{"feedback", host.ReviewID, "--json", "--asset", "wire.svg", "--asset", name}, &out); err == nil || out.Len() != 0 {
+			t.Fatalf("partial result for invalid grant %q: %v, %s", name, err, out.String())
+		}
+	}
+	if err := os.WriteFile(image, []byte(strings.Replace(svg, `width="10"`, `width="11"`, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	changed := poll("--asset", "wire.svg")
+	if !changed.Stale || changed.Location.State != "detached" || changed.Location.Reason == "" || changed.Location.Reason == missing.Location.Reason {
+		t.Fatalf("missed replacement: %+v", changed)
+	}
+	text := invoke(t, "feedback", host.ReviewID, "--asset", "wire.svg")
+	for _, want := range []string{target.Image.SHA256, "5000", changed.Location.Reason, "stale"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in %q", want, text)
+		}
+	}
+	var out bytes.Buffer
+	if err := (presentationOutput{out: &out, asJSON: true, wait: true}).stream(t.Context(), host); err != nil {
+		t.Fatal(err)
+	}
+	var event presentation.Event
+	if err := json.NewDecoder(&out).Decode(&event); err != nil || event.Comments[0].Stale || event.Comments[0].Location.State != "attached" {
+		t.Fatalf("wait stream reopened image: %+v, %v", event, err)
+	}
+	if err := host.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		grants []string
+		want   presentation.FeedbackComment
+	}{{nil, missing}, {[]string{"wire.svg"}, changed}, {[]string{"wire.svg"}, granted}} {
+		if !tc.want.Stale {
+			if err := os.WriteFile(image, []byte(svg), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		resumed, err := presentation.PrepareResume(host.ReviewID, tc.grants...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := resumed.Activate(t.Context()); err != nil {
+			resumed.Close()
+			t.Fatal(err)
+		}
+		page, err := resumed.Feedback(t.Context(), 0, false)
+		resumed.Close()
+		if err != nil || page.Cursor != 2 {
+			t.Fatalf("resume lost delivery: %+v, %v", page, err)
+		}
+		got := page.Events[0].Comments[0]
+		if got.Stale != tc.want.Stale || got.Location.Reason != tc.want.Location.Reason ||
+			got.Location.State != tc.want.Location.State || got.ThreadID != granted.ThreadID || got.Target != target {
+			t.Fatalf("unexpected region after resume: %+v", got)
+		}
 	}
 }
 

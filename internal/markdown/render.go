@@ -27,7 +27,12 @@ func newPipeline(nodes renderer.NodeRenderer) pipeline {
 		goldmark.WithExtensions(extension.NewTable(extension.WithTableCellAlignMethod(extension.TableCellAlignAttribute))),
 		goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(nodes, 100))),
 	)
-	return pipeline{md, goldmark.New(goldmark.WithRenderer(md.Renderer()))}
+	plain := goldmark.New(goldmark.WithRenderer(md.Renderer()))
+	if _, ok := nodes.(sourceRenderer); ok {
+		md.Parser().AddOptions(sourceBounds{})
+		plain.Parser().AddOptions(sourceBounds{})
+	}
+	return pipeline{md, plain}
 }
 
 var review = newPipeline(sourceRenderer{})
@@ -52,9 +57,10 @@ type documentWriter struct {
 	*bufio.Writer
 	preview *preview
 	image   ast.Node // an image nested in a description contributes only text
+	hooks   int
 }
 
-func (p pipeline) render(source []byte, rich *preview) string {
+func (p pipeline) markdown(source []byte) goldmark.Markdown {
 	// Goldmark pads every short table row to the delimiter's column count
 	// during parsing. Bound that multiplier before it allocates any cells.
 	// For extreme lines keep the pipes as ordinary mapped Markdown text.
@@ -66,9 +72,13 @@ func (p pipeline) render(source []byte, rich *preview) string {
 			break
 		}
 	}
+	return md
+}
+
+func (p pipeline) render(source []byte, rich *preview) string {
 	var out strings.Builder
 	// The in-memory writer and node renderers cannot return an error.
-	_ = md.Convert(source, &documentWriter{Writer: bufio.NewWriter(&out), preview: rich})
+	_ = p.markdown(source).Convert(source, &documentWriter{Writer: bufio.NewWriter(&out), preview: rich})
 	return out.String()
 }
 
@@ -175,35 +185,53 @@ func inlineText(w util.BufWriter, source []byte, node ast.Node, entering bool) (
 	return ast.WalkContinue, nil
 }
 
+func fenceLanguage(source []byte, fence *ast.FencedCodeBlock) string {
+	if fence != nil {
+		word, _, _ := bytes.Cut(fence.Language(source), []byte{'\t'})
+		if len(word) <= 32 {
+			return string(word)
+		}
+	}
+	return ""
+}
+
 func codeBlock(w util.BufWriter, source []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
 	if !entering {
 		return ast.WalkContinue, nil
 	}
-	var language string
-	if fence, ok := node.(*ast.FencedCodeBlock); ok {
-		word, _, _ := bytes.Cut(fence.Language(source), []byte{'\t'})
-		if len(word) <= 32 {
-			language = string(word)
-		}
-	}
+	fence, _ := node.(*ast.FencedCodeBlock)
+	language := fenceLanguage(source, fence)
 	out := w.(*documentWriter)
 	lines := node.Lines()
 	if strings.EqualFold(language, "mermaid") {
-		out.mermaid(source, lines)
+		out.mermaid(source, fence)
 	} else {
 		var tokens []syntaxToken
 		if out.preview != nil && language != "" {
 			tokens = out.preview.syntax(language, source, lines)
 		}
-		out.pre(source, lines, tokens, "")
+		out.pre(source, lines, tokens, "", fence)
 	}
 	return ast.WalkContinue, nil
 }
 
-func (w *documentWriter) pre(source []byte, lines *text.Segments, tokens []syntaxToken, kind string) {
+func (w *documentWriter) hook(start int) {
+	if w.hooks < MaxArtifacts {
+		w.hooks++
+		w.WriteString(` data-artifact-start="`)
+		w.WriteString(strconv.Itoa(start))
+		w.WriteByte('"')
+	}
+}
+
+func (w *documentWriter) pre(source []byte, lines *text.Segments, tokens []syntaxToken, kind string, fence *ast.FencedCodeBlock) {
 	switch {
 	case w.preview != nil:
-		w.WriteString(`<pre tabindex="0"><code>`)
+		w.WriteString(`<pre tabindex="0"`)
+		if fence != nil {
+			w.hook(fence.Pos())
+		}
+		w.WriteString(`><code>`)
 	case kind != "":
 		w.WriteString(`<pre data-diagram="`)
 		w.WriteString(kind)

@@ -1,4 +1,4 @@
-// Package review manages discussions about passages of a Markdown document.
+// Package review manages discussions about passages and artifacts in a document.
 package review
 
 import (
@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/artifact"
 )
 
 type File struct {
@@ -21,20 +22,22 @@ type File struct {
 	Deliveries []Delivery `json:"deliveries,omitempty"`
 }
 
-// Thread keeps the first quote even when the reviewer selects a new anchor.
+// Thread keeps the first quote even when a text discussion is reattached.
+// A nonzero Target and its original Anchor are one immutable selection.
 // Location is derived from the current source, independently of Status.
 type Thread struct {
-	ID            string        `json:"id"`
-	Author        string        `json:"author,omitempty"`
-	CreatedAt     time.Time     `json:"created_at"`
-	Status        string        `json:"status,omitempty"`
-	OriginalQuote string        `json:"original_quote,omitempty"`
-	Anchor        anchor.Anchor `json:"anchor,omitzero"`
-	Messages      []Message     `json:"messages,omitzero"`
-	Deleted       bool          `json:"deleted,omitempty"`
-	Unhighlighted bool          `json:"unhighlighted,omitempty"`
-	Assignee      string        `json:"assignee,omitempty"`
-	Suggestions   []Suggestion  `json:"suggestions,omitempty"`
+	ID            string          `json:"id"`
+	Author        string          `json:"author,omitempty"`
+	CreatedAt     time.Time       `json:"created_at"`
+	Status        string          `json:"status,omitempty"`
+	OriginalQuote string          `json:"original_quote,omitempty"`
+	Anchor        anchor.Anchor   `json:"anchor,omitzero"`
+	Target        artifact.Target `json:"target,omitzero"`
+	Messages      []Message       `json:"messages,omitzero"`
+	Deleted       bool            `json:"deleted,omitempty"`
+	Unhighlighted bool            `json:"unhighlighted,omitempty"`
+	Assignee      string          `json:"assignee,omitempty"`
+	Suggestions   []Suggestion    `json:"suggestions,omitempty"`
 }
 
 type Message struct {
@@ -82,16 +85,36 @@ func validTime(t time.Time) bool {
 
 func (t *Thread) Hidden() bool { return t.Deleted }
 
+// ValidateTarget checks a visible or saved artifact discussion without access
+// to the original document, image grants or private management history.
+func (t *Thread) ValidateTarget() error {
+	if t.Hidden() || t.Anchor.Quote != t.OriginalQuote || t.Target.ValidateAnchor(t.Anchor) != nil {
+		return errors.New("invalid original artifact selection")
+	}
+	if len(t.Messages) == 0 || t.Messages[0].Author != t.Author || !t.Messages[0].CreatedAt.Equal(t.CreatedAt) {
+		return errors.New("missing or mismatched artifact comment")
+	}
+	if len(t.Suggestions) != 0 {
+		return errors.New("artifact discussions cannot contain text suggestions")
+	}
+	for i := range t.Messages {
+		if t.Messages[i].typed() {
+			return errors.New("artifact discussions cannot contain review requests or responses")
+		}
+	}
+	return nil
+}
+
 // Validate checks stored data without requiring the original Markdown.
 func (f *File) Validate() error {
-	if f.Version < 1 || f.Version > 4 || f.Version == 2 && len(f.History) == 0 {
+	if f.Version < 1 || f.Version > 5 || f.Version == 2 && len(f.History) == 0 {
 		return fmt.Errorf("unsupported review version %d or missing history", f.Version)
 	}
 	if f.Version == 1 && f.History != nil {
 		return errors.New("unexpected history in version 1")
 	}
-	if f.Version < 4 && f.Deliveries != nil || f.Version == 4 && len(f.Deliveries) == 0 {
-		return errors.New("delivery history requires version 4 and at least one delivery")
+	if f.Version == 4 && f.Deliveries == nil || f.Deliveries != nil && (f.Version < 4 || len(f.Deliveries) == 0) {
+		return errors.New("delivery history requires version 4 or later and at least one delivery")
 	}
 	if !validText(f.DocumentID) {
 		return errors.New("invalid document ID")
@@ -164,7 +187,14 @@ func (f *File) Validate() error {
 		if t.OriginalQuote == "" || !utf8.ValidString(t.OriginalQuote) {
 			return fmt.Errorf("thread %d: invalid original quote", i)
 		}
-		if err := validateAnchor(t.Anchor); err != nil {
+		if !t.Target.IsZero() {
+			if f.Version < 5 {
+				return fmt.Errorf("thread %d: artifact discussion requires version 5", i)
+			}
+			if err := t.ValidateTarget(); err != nil {
+				return fmt.Errorf("thread %d: %w", i, err)
+			}
+		} else if err := validateAnchor(t.Anchor); err != nil {
 			return fmt.Errorf("thread %d: %w", i, err)
 		}
 		if t.Assignee != "" && !ValidHandle(t.Assignee) {
@@ -229,6 +259,10 @@ func (f *File) Add(a anchor.Anchor, author, body string) (*Thread, error) {
 	if err := validateAnchor(a); err != nil {
 		return nil, err
 	}
+	return f.add(a, author, body)
+}
+
+func (f *File) add(a anchor.Anchor, author, body string) (*Thread, error) {
 	if !validText(author) {
 		return nil, errors.New("expected a nonblank UTF-8 author")
 	}
@@ -245,6 +279,24 @@ func (f *File) Add(a anchor.Anchor, author, body string) (*Thread, error) {
 		OriginalQuote: a.Quote, Anchor: a, Messages: messages,
 	})
 	return &f.Threads[len(f.Threads)-1], nil
+}
+
+// AddTarget records the exact selection derived by artifact.Index.Select under
+// the write lock. A rejected selection must not upgrade an existing review.
+func (f *File) AddTarget(a anchor.Anchor, target artifact.Target, author, body string) (*Thread, error) {
+	if target.ValidateAnchor(a) != nil {
+		return nil, errors.New("invalid artifact selection")
+	}
+	if body == "" {
+		return nil, errors.New("artifact discussions require a comment")
+	}
+	t, err := f.add(a, author, body)
+	if err != nil {
+		return nil, err
+	}
+	t.Target = target
+	f.Version = max(f.Version, 5)
+	return t, nil
 }
 
 func (t *Thread) Reply(author, body string) error {

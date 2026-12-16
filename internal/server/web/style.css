@@ -286,6 +286,20 @@ main:has(#threads[hidden]) { display: block; max-width: calc(var(--measure) + 2 
 }
 .card:is(.unplaced, .resolved, .unhighlighted) > blockquote { border-color: var(--control); }
 .removed { margin-top: 8px; color: var(--muted); font-size: 13px; }
+.target-label {
+  margin-block: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--green);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+.target-context { margin-block: 8px; font-size: 13px; }
+.target-context p { margin-bottom: 6px; unicode-bidi: isolate; }
+.target-context pre { max-height: 15em; overflow: auto; }
+.target-context mark { color: var(--ink); background: var(--warm); text-decoration: underline; }
+.unplaced:has(.target-label) .placement { text-transform: none; }
 summary { color: var(--muted); font-size: 13px; margin-bottom: 12px; }
 .messages { font-size: var(--discussion); }
 .messages strong { font-weight: 650; unicode-bidi: isolate; }

@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
-DOCT, DIRECTORY, SCENARIO = sys.argv[1:]
+DOCT, DIRECTORY, SCENARIO = sys.argv[1:4]
 DOC = Path("draft notes.md")
 REVIEW = Path(f"{DOC}.doct.json")
 LIMIT = 8
@@ -1814,20 +1814,21 @@ def workspace():
 os.chdir(DIRECTORY)
 os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("editor").resolve()),
                   **profile("home"))
-{"offline": offline, "utf8": utf8, "paste": paste, "editor": editor,
- "reader_failure": reader_failure, "connected": connected, "author": author,
- "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge,
- "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow, "reading": reading,
- "rich_document": rich_document,
- "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
- "initialized": initialized,
- "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
- "restored_reply": interrupted_post, "lost_response": interrupted_post,
- "replace_reject": interrupted_post, "lost_reject": interrupted_post,
- "proposals": proposals, "proposal_frames": proposal_frames, "decision_races": decision_races,
- "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
- "denied_suggestion": denied_suggestion, "denied_request": denied_request,
- "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,
- "workspace_reconnect": workspace_reconnect, "workspace_interrupted_edit": workspace_interrupted_edit,
- "workspace_interrupted_reply": workspace_interrupted_reply, "workspace_kept_replies": workspace_kept_replies,
- "workspace_local": workspace, "workspace_open": workspace, "workspace_protected": workspace}[SCENARIO]()
+if __name__ == "__main__":
+    {"offline": offline, "utf8": utf8, "paste": paste, "editor": editor,
+     "reader_failure": reader_failure, "connected": connected, "author": author,
+     "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge,
+     "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow, "reading": reading,
+     "rich_document": rich_document,
+     "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
+     "initialized": initialized,
+     "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
+     "restored_reply": interrupted_post, "lost_response": interrupted_post,
+     "replace_reject": interrupted_post, "lost_reject": interrupted_post,
+     "proposals": proposals, "proposal_frames": proposal_frames, "decision_races": decision_races,
+     "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
+     "denied_suggestion": denied_suggestion, "denied_request": denied_request,
+     "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,
+     "workspace_reconnect": workspace_reconnect, "workspace_interrupted_edit": workspace_interrupted_edit,
+     "workspace_interrupted_reply": workspace_interrupted_reply, "workspace_kept_replies": workspace_kept_replies,
+     "workspace_local": workspace, "workspace_open": workspace, "workspace_protected": workspace}[SCENARIO]()

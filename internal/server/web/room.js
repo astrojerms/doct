@@ -140,6 +140,13 @@ function marginFocus(control) {
     };
   }
   if (control === row) return () => document.getElementById(id);
+  if (control.matches('.target-context pre, .card > blockquote[tabindex]')) {
+    const selector = control.matches('pre') ? '.target-context pre' : 'blockquote[tabindex]';
+    return () => {
+      const next = document.getElementById(id);
+      return next?.querySelector(selector) || next;
+    };
+  }
   const tag = control.tagName;
   const label = tag === 'A' ? control.href : control.textContent;
   return () => {
@@ -328,7 +335,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
   article.onclick = event => {
     // A range spanning multiple blocks can also enclose generated controls
     // and graphics. Only mapped text is a passage hit.
-    if (!getSelection().isCollapsed || !event.target.closest('span[data-start]')) return;
+    if (event.defaultPrevented || !getSelection().isCollapsed || !event.target.closest('span[data-start]')) return;
     const ids = [];
     for (const [id, range] of ranges) {
       for (const rect of range.getClientRects()) {
@@ -399,6 +406,8 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
   function launch() {
     if (!ready) return;
     for (const [key, [label, run]] of Object.entries(shortcuts)) command(label, run, key);
+    const artifacts = $('#artifacts');
+    if (!artifacts.hidden) command('Artifacts', () => artifacts.click());
     for (const item of $('#activity-nav').children) command(item.textContent, () => item.click());
     for (const item of document.querySelectorAll('#presentation:not([hidden]) button:enabled')) {
       command(item.textContent, () => item.click());

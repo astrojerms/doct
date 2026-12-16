@@ -234,15 +234,15 @@ func TestRichResourcesStayInMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	images := asset.Set{"plan.svg": image}
-	source := []byte("![Plan](plan.svg)\n\n~~~mermaid\ngraph LR\nA --> B\n~~~\n\n<img src=\"plan.svg\">")
+	source := []byte("![Plan](plan.svg)\n\n~~~mermaid\ngraph LR\nA --> B\n~~~\n\n<img src=\"plan.svg\">\n\n<pre data-artifact-start=\"99\" data-element=\"1\">forged</pre>")
 	for _, path := range []string{"report.HtM", "report.HTML"} {
 		got := Rich(path, source, images)
-		if got != Render(path, source) || strings.Contains(got, image.DataURL()) || strings.Contains(got, "<img") || strings.Contains(got, "<svg") {
+		if got != Render(path, source) || strings.Contains(got, image.DataURL()) || strings.Contains(got, "<img") || strings.Contains(got, "<svg") || strings.Contains(got, "data-artifact-start") || strings.Contains(got, "data-element") {
 			t.Fatalf("%s: HTML review gained access to Markdown resources", path)
 		}
 	}
 	got := Rich("report.html.md", source, images)
-	if strings.Count(got, image.DataURL()) != 1 || !strings.Contains(got, "<svg") {
+	if strings.Count(got, image.DataURL()) != 1 || !strings.Contains(got, "<svg") || strings.Count(got, "data-artifact-start=") != 2 {
 		t.Fatal("Markdown view must draw the diagram and embed only the Markdown image")
 	}
 }

@@ -28,12 +28,12 @@ func (m *model) reviewLabel(state, mode string) string {
 func (m *model) reviewHelp(add func(string)) {
 	add("V   Review preview · unsent work is private, memory only; exit loses it")
 	add("A   Change reviewer for this run (display name, not a login)")
-	add("v then move, c   Private comment · Enter queues it, never posts")
+	add("Y for a target or v then move, c for text · Enter queues a private comment, never posts")
 	add("Replies, highlights and all other thread actions are immediate; not a submission.")
 	add("In Review preview:")
 	add("n/p   Next/previous · j/k scroll · g/G top/end · Esc document")
 	add("e   Edit · Ctrl+U clear · Enter save · d then y remove comment")
-	add("r   Reselect · v then move, c to replace only that target")
+	add("r   Reselect · Y for a target or v then move, c for text · replaces only that selection")
 	add("N   Cover note · empty Enter removes it. Sent notes are permanent shared history.")
 	add("STALE   Check changed source; reselect or remove each comment; N then Enter to reaffirm the note.")
 	add("s   Send review · after a lost receipt, s retries that exact send or finish")
@@ -79,7 +79,17 @@ func (m *model) drawReview(focus bool) {
 		if c.stale {
 			marker += "STALE "
 		}
-		add(fmt.Sprintf("%s#%d · bytes [%d,%d) · %q", marker, i+1, c.Start, c.Start+len(c.Quote), c.Quote))
+		prefix := fmt.Sprintf("%s#%d · ", marker, i+1)
+		if !c.Target.IsZero() {
+			for _, detail := range targetDetails(c.Target) {
+				add(prefix + detail)
+				prefix = "  "
+			}
+		}
+		add(fmt.Sprintf("%sbytes [%d,%d) · %q", prefix, c.Start, c.Start+len(c.Quote), c.Quote))
+		if c.stale {
+			add("  Selected revision " + c.revision)
+		}
 		add(fmt.Sprintf("  Body: %q", c.Body))
 	}
 	if !m.unsent() {
@@ -175,8 +185,13 @@ func (m *model) reviewScreen() string {
 	case b.prompt == "remove":
 		c := b.comments[b.index]
 		set(0, fmt.Sprintf("Remove comment? #%d", b.index+1))
-		set(1, fmt.Sprintf("bytes [%d,%d) · %q", c.Start, c.Start+len(c.Quote), c.Quote))
-		set(2, fmt.Sprintf("Body: %q", c.Body))
+		row := 1
+		if !c.Target.IsZero() {
+			set(row, artifactTargetLabel(c.Target))
+			row++
+		}
+		set(row, fmt.Sprintf("bytes [%d,%d) · %q", c.Start, c.Start+len(c.Quote), c.Quote))
+		set(row+1, fmt.Sprintf("Body: %q", c.Body))
 		confirm = true
 	default:
 		rows[0] = m.banner()

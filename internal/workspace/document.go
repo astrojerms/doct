@@ -93,8 +93,31 @@ func (d *Document) Apply(ctx context.Context, v session.View, a session.Action) 
 	if a.ExpectedDocumentID != nil && *a.ExpectedDocumentID != d.id {
 		return session.Result{}, session.ErrStale
 	}
+	if !a.Target.IsZero() {
+		// The selected workspace ID is itself the review precondition.
+		// Never acquire a typed selection's guards from a new read.
+		if a.Target.Kind == "region" {
+			return session.Result{}, session.ErrDenied
+		}
+		a.ExpectedDocumentID = &d.id
+		if a.Revision == "" {
+			a.Revision = v.Revision
+		}
+		if d.Remote() && a.Instance == "" {
+			a.Instance = v.Instance
+			if c.launch.Agent && v.DocumentID == "" {
+				// A remote MCP launch pins the listener before serving tools.
+				c.mu.Lock()
+				a.Instance = c.instance
+				c.mu.Unlock()
+			}
+		}
+		if a.Revision == "" || d.Remote() && a.Instance == "" {
+			return session.Result{}, session.ErrInvalid
+		}
+	}
 	if v.DocumentID == "" {
-		if v.Path != "" || v.Instance != "" || v.Revision != "" || v.Actor != nil || v.Threads != nil || v.Trash != nil || v.Markdown != "" || v.HTML != "" {
+		if v.Path != "" || v.Instance != "" || v.Revision != "" || v.Actor != nil || v.Threads != nil || v.Trash != nil || v.Markdown != "" || v.HTML != "" || v.Artifacts != nil {
 			return session.Result{}, session.ErrStale
 		}
 		if d.Remote() {

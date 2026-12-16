@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
 )
 
@@ -30,9 +32,10 @@ type Submission struct {
 }
 
 type DraftComment struct {
-	Start int    `json:"start"`
-	Quote string `json:"quote"`
-	Body  string `json:"body"`
+	Start  int             `json:"start"`
+	Quote  string          `json:"quote"`
+	Body   string          `json:"body"`
+	Target artifact.Target `json:"target,omitzero"`
 }
 
 type Receipt struct {
@@ -68,9 +71,13 @@ func (req Submission) Validate() error {
 	if len(req.Comments) > maxSubmissionComments {
 		return fmt.Errorf("%w: at most %d comments per batch", ErrInvalidSubmission, maxSubmissionComments)
 	}
-	for i, c := range req.Comments {
+	for i := range req.Comments {
+		c := &req.Comments[i]
 		if !validText(c.Body) || c.Quote == "" || !utf8.ValidString(c.Quote) || c.Start < 0 {
 			return fmt.Errorf("%w: comment %d needs an exact selection and nonblank body", ErrInvalidSubmission, i+1)
+		}
+		if !c.Target.IsZero() && c.Target.Validate() != nil {
+			return fmt.Errorf("%w: comment %d has an invalid artifact target", ErrInvalidSubmission, i+1)
 		}
 	}
 	return nil
@@ -84,6 +91,63 @@ func (req Submission) digest() string {
 	return stateDigest(req)
 }
 
+// The digest identifies a replay. Check the delivery and the openings it
+// references against that intent before returning their IDs. File validation
+// guarantees the referenced threads occur in order, even across merges.
+func (f *File) matchesDelivery(d *Delivery, req *Submission) bool {
+	if d.Revision != req.Revision || d.Author != req.Author || d.Note != req.Note ||
+		d.Finish != req.Finish || len(d.Items) != len(req.Comments) {
+		return false
+	}
+	threads := f.Threads
+	for i := range d.Items {
+		item, c := &d.Items[i], &req.Comments[i]
+		for len(threads) > 0 && threads[0].ID != item.ThreadID {
+			threads = threads[1:]
+		}
+		if len(threads) == 0 || !f.matchesOriginal(&threads[0], d, item, c) {
+			return false
+		}
+		threads = threads[1:]
+	}
+	return true
+}
+
+func (f *File) matchesOriginal(t *Thread, d *Delivery, item *DeliveryItem, c *DraftComment) bool {
+	a := anchor.Anchor{Revision: d.Revision, Start: c.Start, Quote: c.Quote}
+	if item.Start != c.Start || item.TargetDigest != targetDigest(c.Target, a) {
+		return false
+	}
+
+	// Reattachment preserves OriginalQuote. After purge, compare only the
+	// surviving fingerprints, using the retry itself as the source of text.
+	var original string
+	if t.Hidden() {
+		h := f.history(t.ID)
+		if h.Saved != nil {
+			t = h.Saved
+		} else {
+			origin := Thread{ID: t.ID, Author: d.Author, CreatedAt: t.CreatedAt, OriginalQuote: c.Quote, Anchor: a, Target: c.Target}
+			if h.Origin != threadOrigin(origin) {
+				return false
+			}
+			original = h.Retired[0].Current
+		}
+	}
+	if !t.Hidden() && t.OriginalQuote != c.Quote {
+		return false
+	}
+	// The first edit or withdrawal commits to the submitted body, even
+	// when all recovery copies are gone. Never compare a correction to it.
+	if steps := f.history(item.MessageID).Steps; len(steps) > 0 {
+		original = steps[0].Before
+	}
+	if original == "" {
+		return t.Messages[0].Body == c.Body
+	}
+	return original == msgDigest(Message{ID: item.MessageID, Author: d.Author, CreatedAt: t.CreatedAt, Body: c.Body})
+}
+
 func (d *Delivery) receipt(documentID, instance string) Receipt {
 	ids := make([]string, len(d.Items))
 	for i := range d.Items {
@@ -95,10 +159,22 @@ func (d *Delivery) receipt(documentID, instance string) Receipt {
 	}
 }
 
-// Submit runs inside Store.UpdateChecked, after the caller verifies access,
-// presentation ID and live instance. Return the bool to the store and disclose
-// the receipt only if the entire checked update succeeds, even for a replay.
+// Submit uses no image grants. See SubmitWithAssets for publication checks.
 func (f *File) Submit(doc document.Snapshot, req Submission, section func(start int) (id string, offset int)) (Receipt, bool, error) {
+	return f.SubmitWithAssets(doc, req, section, nil)
+}
+
+// SubmitWithAssets uses a standalone snapshot and its image grants.
+func (f *File) SubmitWithAssets(doc document.Snapshot, req Submission, section func(start int) (id string, offset int), images asset.Set) (Receipt, bool, error) {
+	source := Source{Snapshot: doc, images: images}
+	return f.SubmitWithSource(&source, req, section)
+}
+
+// SubmitWithSource runs inside Store.UpdateWithAssets, after the caller verifies
+// access, presentation ID and live instance. Only the listener's immutable
+// grants can verify new regions. Disclose the receipt only if the entire
+// checked update succeeds, even for a replay.
+func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start int) (id string, offset int)) (Receipt, bool, error) {
 	if err := req.Validate(); err != nil {
 		return Receipt{}, false, err
 	}
@@ -118,6 +194,11 @@ func (f *File) Submit(doc document.Snapshot, req Submission, section func(start 
 			if d.Digest != req.digest() {
 				return Receipt{}, false, fmt.Errorf("%w: submission ID already used for different feedback", ErrSubmissionConflict)
 			}
+			if !f.matchesDelivery(d, &req) {
+				// A matching intent cannot be rejected just because its
+				// receipt can no longer be confirmed.
+				return Receipt{}, false, ErrPublicationUncertain
+			}
 			return d.receipt(f.DocumentID, req.Instance), false, nil
 		}
 		last = d
@@ -135,10 +216,19 @@ func (f *File) Submit(doc document.Snapshot, req Submission, section func(start 
 
 	// Validate the entire batch before deriving sections or creating threads.
 	anchors := make([]anchor.Anchor, len(req.Comments))
-	for i, c := range req.Comments {
-		a, err := anchor.Select(doc.Markdown, req.Revision, c.Quote, &c.Start)
-		if err != nil {
-			return Receipt{}, false, fmt.Errorf("%w: comment %d: %v", ErrInvalidSubmission, i+1, err)
+	for i := range req.Comments {
+		c := &req.Comments[i]
+		if c.Target.IsZero() {
+			a, err := anchor.Select(doc.Markdown, req.Revision, c.Quote, &c.Start)
+			if err != nil {
+				return Receipt{}, false, fmt.Errorf("%w: comment %d: %v", ErrInvalidSubmission, i+1, err)
+			}
+			anchors[i] = a
+			continue
+		}
+		a, err := doc.Artifacts().Select(c.Target, req.Revision)
+		if err != nil || a.Start != c.Start || a.Quote != c.Quote {
+			return Receipt{}, false, fmt.Errorf("%w: comment %d does not match the selected artifact", ErrInvalidSubmission, i+1)
 		}
 		anchors[i] = a
 	}
@@ -159,15 +249,23 @@ func (f *File) Submit(doc document.Snapshot, req Submission, section func(start 
 	candidate := *f
 	candidate.Threads = slices.Grow(candidate.Threads, len(anchors))
 	for i, a := range anchors {
-		t, err := candidate.Add(a, req.Author, req.Comments[i].Body)
+		c := &req.Comments[i]
+		var t *Thread
+		var err error
+		if c.Target.IsZero() {
+			t, err = candidate.Add(a, req.Author, c.Body)
+		} else {
+			t, err = candidate.AddTarget(a, c.Target, req.Author, c.Body)
+		}
 		if err != nil {
 			return Receipt{}, false, fmt.Errorf("%w: comment %d: %v", ErrInvalidSubmission, i+1, err)
 		}
 		d.Items[i].ThreadID, d.Items[i].MessageID = t.ID, t.Messages[0].ID
+		d.Items[i].TargetDigest = threadTargetDigest(t)
 	}
 	d.Digest = req.digest()
 	candidate.Deliveries = append(candidate.Deliveries, d)
-	candidate.Version = 4
+	candidate.Version = max(candidate.Version, 4)
 	*f = candidate
 	return d.receipt(f.DocumentID, req.Instance), true, nil
 }

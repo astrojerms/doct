@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	Filename     = "doct.workspace.json"
+	Filename     = pathcheck.Workspace
 	MaxDocuments = 256
 	Adjacent     = "adjacent"
 	Shared       = "project"

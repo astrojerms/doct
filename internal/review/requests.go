@@ -59,9 +59,12 @@ func (pending *pendingRequests) observe(version int, m *Message) error {
 	return nil
 }
 
-// Selection captures the current attached range, including legitimate moves
+// Selection captures the current attached text range, including legitimate moves
 // since the discussion was opened. The thread's original anchor stays intact.
 func (t *Thread) Selection(source []byte, revision string) (anchor.Anchor, error) {
+	if !t.Target.IsZero() {
+		return anchor.Anchor{}, errors.New("review requests and suggestions require a text discussion")
+	}
 	loc := t.Anchor.Locate(source, revision)
 	if loc.State != "attached" {
 		return anchor.Anchor{}, fmt.Errorf("thread is %s; reattach it first: %w", loc.State, ErrStale)
@@ -70,7 +73,7 @@ func (t *Thread) Selection(source []byte, revision string) (anchor.Anchor, error
 }
 
 func (t *Thread) matchesSelection(a anchor.Anchor) bool {
-	return a.Quote == t.Anchor.Quote && (a.Revision != t.Anchor.Revision || a.Start == t.Anchor.Start)
+	return t.Target.IsZero() && a.Quote == t.Anchor.Quote && (a.Revision != t.Anchor.Revision || a.Start == t.Anchor.Start)
 }
 
 // MatchesTarget compares saved evidence with the discussion's actual current

@@ -15,6 +15,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/buildinfo"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/portable"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/tui"
 )
@@ -58,14 +59,16 @@ Usage (PATH is a local file or a session URL):
   doct version
   doct --version
   doct author [--set NAME | --clear] [--json]
-  doct tui PATH [--author NAME]
+  doct tui PATH [--author NAME] [--asset RELATIVE ...]
   doct read [--json] PATH
+  doct artifacts PATH [--asset RELATIVE ...] [--json]
   doct search PATH [--query TEXT] [--author NAME] [--assignee NAME] [--status open|resolved] [--json]
   doct init PATH
   doct highlight PATH --quote TEXT [--start N] [--author NAME]
-  doct comment PATH --quote TEXT [--start N] --body TEXT [--author NAME]
-  doct threads PATH [--open | --resolved]
-  doct thread PATH ID
+  doct comment PATH --quote TEXT [--start N] --body TEXT [--author NAME] [--asset RELATIVE ...]
+  doct comment PATH --target JSON --revision REV --expected-document-id ID [--instance INSTANCE] --body TEXT [--author NAME] [--asset RELATIVE ...]
+  doct threads PATH [--open | --resolved] [--asset RELATIVE ...]
+  doct thread PATH ID [--asset RELATIVE ...]
   doct reply PATH ID --body TEXT [--author NAME]
   doct resolve PATH ID
   doct reopen PATH ID
@@ -85,6 +88,19 @@ inspect, set or clear your saved terminal display name. Contributions use
 --author, DOCT_AUTHOR, the saved name, then local, in that order. A display
 name does not prove ownership.
 
+Use doct artifacts PATH --json to discover diagrams, members, fenced code,
+tables and local image references. Copy a target object from artifacts or
+elements instead of --quote and --start. Supply the same snapshot's
+--revision and --expected-document-id ('' before initialization). A URL also
+requires its --instance. Reply by thread ID, even if the target is unplaced.
+Only text threads support reattach, request and suggest.
+
+For an image region, combine kind "region", the artifact and verified image
+objects and a rect with integer x, y, width and height in basis points
+(0–10000 from top left, positive area inside the image). Repeat --asset
+for each local image to verify, relative to the Markdown file. Each command
+needs its own grants. URLs use the listener's grants; workspaces have none.
+
 Search matches literal text ignoring case in source, quotes and current
 messages. Filters combine and limit results to discussions. For search,
 --author filters by exact creator or participant name, not your identity.
@@ -103,8 +119,9 @@ The first highlight or comment creates PATH.doct.json; init is optional.
 The sidecar can retain quotes after the source text is deleted. Recording
 discussion history or verified message ownership upgrades the sidecar to
 version 2. Review requests, responses and agent contributions require version
-3. Sending or finishing a presented review requires version 4. Upgrade
-clients before writing these formats.
+3. Sending or finishing a presented review requires version 4. Saving an
+artifact discussion requires version 5. Upgrade clients before writing
+these formats.
 
 ` + presentationHelp + `
 Serve one local document:
@@ -177,7 +194,7 @@ that entire discussion unchanged. URL accept requires both --guard and
 
 ` + workspaceHelp + `
 MCP over stdio (reader by default):
-  doct mcp PATH --as NAME [--role reader|commenter|editor] [--review REVIEW_ID]
+  doct mcp PATH --as NAME [--role reader|commenter|editor] [--review REVIEW_ID] [--asset RELATIVE ...]
   doct mcp HTTPS_URL --as NAME [--role reader|commenter|proposer]
 
 Use one local file or a protected session with matching agent credentials.
@@ -210,7 +227,8 @@ when serving, presenting or exporting the Markdown. Export embeds only
 referenced, granted images in a standalone HTML page. Use new output paths.
 Pack and export omit discussions by default. Adding --with-discussions
 includes current discussion, not recovery data. Quotes and replies may
-still reveal text removed from the document.
+still reveal text removed from the document. Region discussions retain
+the original image path and digest even when the image isn't shared.
 
 Merge takes three discussion sidecars, not source files. As a Git merge driver
 use doct merge %O %A %B. Only a clean merge replaces OURS; conflicts leave the
@@ -260,11 +278,19 @@ func run(args []string, stdout io.Writer) error {
 	if err := cmd.parse(args[1:]); err != nil {
 		return err
 	}
-	switch cmd.Op {
-	case "tui":
-		return tui.Run(cmd.path, cmd.Author, stdout)
-	case "mcp":
+	if cmd.Op == "mcp" {
+		// A presentation admits grants against its own bound directory.
 		return cmd.runMCP(context.Background(), os.Stdin, stdout)
+	}
+	if len(cmd.assets) != 0 {
+		images, err := portable.Images(cmd.path, cmd.assets)
+		if err != nil {
+			return err
+		}
+		cmd.Images = images
+	}
+	if cmd.Op == "tui" {
+		return tui.Run(cmd.path, cmd.Author, stdout, cmd.Images)
 	}
 	return cmd.run(stdout)
 }

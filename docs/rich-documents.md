@@ -7,8 +7,11 @@ Mermaid installation, network connection or access to your directory.
 
 ## Try the handoff
 
-On Linux or macOS, use `doct` built from this checkout. From the repository
-root, send just the Markdown and one wireframe to a fresh directory.
+On Linux or macOS, use `doct` built from this checkout. **Before posting
+artifact comments**, upgrade all readers of the review to v0.13.0 or this
+checkout. Saving one writes a [version 5 sidecar](../README.md#storage-and-safety)
+that v0.12.0 can't open. From the repository root, send just the Markdown
+and one wireframe to a fresh directory.
 Use its physical path: image grants refuse symlinks even in parent directories.
 
 ```sh
@@ -29,28 +32,126 @@ and change the discussion. Use a trusted machine and don't forward the port.
    both branches from **Current claim?**, the queue's reply, the timeout
    back to **Queued** and the one-to-many relationship from queue to job.
    Narrow the window; scroll wide blocks to see the last column or label.
-2. Enter an author. Select the **second** `return false` in the Go sample
-   and comment “Can the current token be empty?” Use Tab to reach the state
-   diagram's source control and open it. Comment on `Busy --> Queued` in
-   the source. Select text, not a drawn arrow or image pixels.
-3. In a second terminal, run `doct tui URL` with the actual printed URL.
-   Compare the two discussions with the source. The terminal shows diagram
-   kinds, statements and the image description, not graphics. Press `t` for
-   the original fences and image reference. Quit with `q`.
+2. Enter an author. Start separate discussions using the choices below.
+   Check each selection before **Post comment**. Reopen the threads to
+   compare their targets, even when the selected statements are identical.
+3. In a second terminal run `doct tui URL` with the printed URL. Use
+   `[` and `]` to visit the threads, `m` for details, Esc to return and `r`
+   to reply to an open question. Press `t` for the original fences and
+   image reference. Compare `doct threads URL --json` or
+   [ask another question without a browser](agent-review.md#ask-about-an-artifact).
 4. Stop the server with Ctrl-C. In the same directory, make a reading copy:
 
    ```sh
    doct export copy/queue.md --html --with-discussions --asset img/queue.svg -o review.html
    ```
 
-   Open `review.html` offline. Follow each thread back to its marked passage.
-   Then run `doct serve copy/queue.md --addr 127.0.0.1:0` **without** the
-   grant. The four diagrams still draw; the status panel is now text only.
+   Open `review.html` offline. Use **Show target** on an artifact thread
+   and **Show passage** on a text thread. Then run
+   `doct serve copy/queue.md --addr 127.0.0.1:0` **without** the grant.
+   The four diagrams still draw; the panel is text only. Its rectangle
+   is unverified, but you can still read and answer the question.
 
 For [queued feedback](conversational-reviews.md) instead of immediate posts,
 use `doct present copy/queue.md --asset img/queue.svg` in place of `serve`.
 After stopping, use `doct sessions` to find the ID and
 `doct resume REVIEW_ID --asset img/queue.svg` to show the panel again.
+
+## Choose a target
+
+Open **Artifacts** in the browser. Search, move to a choice with Tab or
+Down and press Enter. Or click a shape or arrow directly; a marked one
+takes you to its discussion. Use the list to start another discussion.
+In the terminal press `Y`, then `n`/`p` to step through whole artifacts
+and their parts, `j`/`k` to scroll and Enter to comment. On a local path,
+use `doct tui copy/queue.md --asset img/queue.svg` to verify the image.
+
+| In the [example](examples/queue.md) | Ask about… |
+| --- | --- |
+| Whole flowchart `verify` | “Do both checks run in one transaction?” |
+| Node `B`, the **Check** that compares tokens | “What if the token is empty?” Node `A` checks expiry instead. |
+| Arrow `compare` from `A` to `B` | “Can we skip the comparison on expiry?” |
+| Participant `W` in `claims` | “Does the worker keep the token after restart?” |
+| Whole image `panel` | “Should operators see this screen at all?” No image grant is needed to discuss the reference. |
+| Region of `panel` | “Is **Attempt 2** clear?” Select the area around the attempt count. |
+| Table `actions` or code block `guard` | “Does this cover all outcomes?” |
+| Text, not an artifact | Select the second `return false` in the Go sample, or open the diagram source and select `Busy --> Queued`. In the terminal use `v`, movement and `c`. |
+
+**Select a region.** Drag inside the displayed picture or choose its region
+in **Artifacts**. Check `x`, `y`, width and height and choose **Use region**.
+In the terminal, select the verified image, press `R`, type
+`7000,3000,3000,3000` and press Enter. These four integers enclose the
+attempt count in this wireframe. They are ten-thousandths of the oriented
+picture, not screen pixels: from its top left go 70% right and 30% down,
+then cover 30% of each dimension. Width and height must be positive; the
+right and bottom edges can't exceed 10000. Zoom or resize and follow the
+discussion again. The mark should stay on the same area.
+
+## Keep selections distinct
+
+Give a drawing a unique name and use stable IDs for its parts. These
+comments are optional in ordinary Markdown. Put a single `%% id: NAME`
+inside the fence on its own line, and `%% edge: NAME` directly before
+a **single** connection, not a chain. For example, even two otherwise
+identical messages can have separate discussions:
+
+````markdown
+```mermaid
+sequenceDiagram
+    %% id: delivery
+    participant W as Worker
+    participant Q as Queue
+    %% edge: first
+    W->>Q: Save
+    %% edge: retry
+    W->>Q: Save
+```
+
+<!-- id: primary -->
+![First view](img/queue.svg)
+
+<!-- id: backup -->
+![Second view](img/queue.svg)
+````
+
+For each image, fenced code block or pipe table, place `<!-- id: NAME -->`
+alone on the line immediately above it, with no blank line. Use a different
+name for each artifact in the document and for each named edge within a
+drawing. Names are case-sensitive: start with an ASCII letter or `_`, then
+use ASCII letters, digits, `_` or `-`, up to 64 characters total. Keep names
+with their objects when moving them; don't reuse a name for a replacement.
+
+- **Inside a drawing**, choose nodes by ID, not by caption. This includes
+  named states and entities. A sequence participant keeps its ID when its
+  alias changes. Declare each once, then reuse its ID. An unnamed edge
+  needs unique ordered endpoints, connection type (including cardinality)
+  and label together. This also applies to transitions, relationships and
+  messages. Name **both** identical edges, not just one.
+- **Without an artifact name**, a drawing needs a unique structure: same
+  family, IDs and relationships, regardless of statement order or layout.
+  An unnamed table or code block needs an exact source match; an unnamed
+  image needs a unique matching local path. A named copy can still make
+  an unnamed match ambiguous. Name identical artifacts before review.
+
+### If a discussion loses its mark
+
+Try this on your disposable copy. Move the flowchart, change `LR` to `TD`
+and rename `B[Check]` to `B[Compare]`. Follow B and its incoming arrow.
+The current source moves; the reviewed revision and statement stay fixed.
+Then copy the whole drawing, including `%% id: verify`. Neither copy wins,
+even at the old position. Remove both, then restore just the original.
+
+| What you see | What to check |
+| --- | --- |
+| `ambiguous` | Competing parent names or structures, conflicting declarations, duplicate connections. Inspect **all** candidates, not the closest one. |
+| `detached` | A missing name, changed structure, unsupported diagram or missing member. Restoring a unique match can restore placement; changing the source needs separate permission. |
+| Unverified or changed image | Check the exact relative path and grant. New bytes, even a metadata change, break verification. Restart with the original bytes explicitly granted to verify again. An existing listener keeps its snapshot. |
+| Attached but unmarked | Check whether the highlight was deliberately removed. Resolution and placement are separate. |
+
+Unplaced threads retain the original selection and conversation. Reply
+by thread ID; don't pick a similar label or reattach to a line of text.
+For a different target, start another discussion. For a review request
+or wording change, select the source passage separately.
 
 ## Write a diagram
 
@@ -114,6 +215,10 @@ Unknown languages and fences over 64 KiB or 2,048 colored tokens stay
 plain. A page considers up to 64 Mermaid blocks,
 4 MiB of drawings and 32,768 colored tokens. Beyond the preview limits,
 read and discuss the original text instead.
+Keep the document within 1,024 artifacts and 4,096 naming hints.
+Beyond these limits doct won't assume a match in a partial list is unique.
+More than 64 Mermaid blocks can also prevent placing unnamed drawings.
+HTML documents and discussion bodies don't supply artifact targets.
 
 ## Choose the images readers can see
 
@@ -146,6 +251,13 @@ doct serve received/plan.md --asset img/panel.png --asset img/site.jpg --asset i
   any grant. Restart to change the images. No grants for workspaces, stdin,
   temporary or managed presentations. HTML input, links and discussions
   can't load them.
+- **Verifying a region is a separate choice for each process.** Use the
+  same explicit grants on local single-file `artifacts`, `comment`,
+  `thread`, `threads`, `tui` and `mcp`, and on in-place
+  [feedback reads](conversational-reviews.md#answer-a-question-about-a-drawing).
+  URLs use only the listener's snapshot. A saved rectangle identifies the
+  path and SHA-256 of the original file, not the preview. It doesn't contain
+  the picture or grant access. Never turn a path from feedback into a grant.
 - Match the exact relative name, including case, starting at the Markdown
   directory. Use [portable paths](sharing.md#pack-an-editable-copy) with `/`;
   avoid hidden names, `./`, `..`, `%`, queries and fragments. Don't grant

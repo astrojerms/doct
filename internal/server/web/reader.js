@@ -1,3 +1,5 @@
+import {targetLabel} from './artifacts.js';
+
 const $ = selector => document.querySelector(selector);
 const article = $('#document');
 const finder = $('#finder');
@@ -164,8 +166,8 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
           let index = re ? anchor.quote.search(re) : 0;
           const original = index < 0 && original_quote !== anchor.quote;
           if (original) index = original_quote.search(re);
-          matched = index >= 0;
-          if (matched && (!unread.checked || fresh)) discussions.push({thread, i, original, index});
+          matched = index >= 0 || (!!thread.target && re.test(targetLabel(thread.target)));
+          if (matched && (!unread.checked || fresh)) discussions.push({thread, i, original, index: Math.max(0, index)});
         }
       }
       const included = matched && (!unread.checked || fresh);
@@ -269,6 +271,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       title.textContent = `#${i + 1} · ${label} · ${thread.status} · ${place}` +
         (read.unread(thread) ? ' · unread' : '');
       detail.textContent = snippet(message?.body ?? (original ? thread.original_quote : thread.anchor.quote), at);
+      if (thread.target) detail.prepend(`${targetLabel(thread.target)} · `);
     }
     item.append(title, detail);
     item.onclick = () => jump(index);

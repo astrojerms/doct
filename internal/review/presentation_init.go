@@ -23,6 +23,10 @@ func PresentationID(root *boundfs.Root, source string, fresh bool, validate func
 	if err := root.Absent(source + intentSuffix); err != nil {
 		return "", boundfs.File{}, interrupted(source)
 	}
+	original, err := readSource(root, source)
+	if err != nil {
+		return "", boundfs.File{}, err
+	}
 	name := source + sidecarSuffix
 	if fresh {
 		if err := root.Absent(name); err != nil {
@@ -31,15 +35,14 @@ func PresentationID(root *boundfs.Root, source string, fresh bool, validate func
 	} else {
 		file, _, err := readReview(root, name)
 		if err == nil {
+			if err := file.ValidateSource(source, original.data); err != nil {
+				return "", boundfs.File{}, err
+			}
 			return file.DocumentID, boundfs.File{}, nil
 		}
 		if !errors.Is(err, errMissingReview) {
 			return "", boundfs.File{}, err
 		}
-	}
-	original, err := readSource(root, source)
-	if err != nil {
-		return "", boundfs.File{}, err
 	}
 	file := NewFile()
 	store, err := NewStore(root, source, file.DocumentID, false, validate)

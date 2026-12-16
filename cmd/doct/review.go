@@ -74,12 +74,14 @@ func (c command) execute(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	w := bufio.NewWriter(out)
-	if doc != nil && c.Op != "link" && c.Op != "follow" && c.Op != "summary" && c.Op != "changes" {
+	if doc != nil && c.Op != "link" && c.Op != "follow" && c.Op != "summary" && c.Op != "changes" && c.Op != "artifacts" {
 		fmt.Fprintf(w, "Document %q\n", c.DocumentID)
 	}
 	switch r := result.(type) {
 	case finder.Result:
 		printSearch(w, r)
+	case agentops.ArtifactsResult:
+		printArtifacts(w, r)
 	case agentops.Outline:
 		for _, s := range r.Sections {
 			fmt.Fprintf(w, "%s H%d %q bytes [%d, %d)\n", printable(s.ID), s.Level, s.Heading, s.Start, s.End)
@@ -137,6 +139,35 @@ func (c command) execute(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("unexpected result for doct %s", c.Op)
 	}
 	return w.Flush()
+}
+
+func printArtifacts(w io.Writer, r agentops.ArtifactsResult) {
+	fmt.Fprintf(w, "Review %q for %q at revision %s\n", r.DocumentID, r.Path, printable(r.Revision))
+	if r.Instance != "" {
+		fmt.Fprintf(w, "Instance: %q\n", r.Instance)
+	}
+	if len(r.Artifacts) == 0 {
+		fmt.Fprintln(w, "No artifacts.")
+		return
+	}
+	choice := func(indent, kind, key string, start, end int, description, reason string) {
+		fmt.Fprintf(w, "%s%s %q bytes [%d, %d): %q", indent, printable(kind), key, start, end, description)
+		if reason != "" {
+			fmt.Fprintf(w, " (unavailable: %s)", printable(reason))
+		}
+		fmt.Fprintln(w)
+	}
+	for i := range r.Artifacts {
+		a := &r.Artifacts[i]
+		choice("", a.Kind, a.Key, a.Start, a.End, a.Description, a.Reason)
+		if a.Image.Path != "" {
+			fmt.Fprintf(w, "  Verified image %q sha256:%s\n", a.Image.Path, printable(a.Image.SHA256))
+		}
+		for j := range a.Elements {
+			e := &a.Elements[j]
+			choice("  ", e.Kind, e.Key, e.Start, e.End, e.Description, e.Reason)
+		}
+	}
 }
 
 func printSummary(w io.Writer, r agentops.SummaryResult) {
@@ -214,13 +245,13 @@ func printPurge(w io.Writer, r agentops.PurgeResult) {
 func printReview(w io.Writer, r *agentops.ReviewResult) {
 	switch {
 	case r.Thread != nil:
-		printDetail(w, r.Thread, r.Diffs)
+		printDetail(w, r.Thread, r.Revision, r.Diffs)
 	case r.Threads != nil:
 		if len(r.Threads) == 0 {
 			fmt.Fprintln(w, "No matching threads.")
 		}
 		for i := range r.Threads {
-			printThread(w, &r.Threads[i])
+			printThread(w, &r.Threads[i], r.Revision)
 		}
 	default:
 		fmt.Fprintf(w, "Review %q for %q at %s\n", r.DocumentID, r.Path, printable(r.Revision))
@@ -247,6 +278,12 @@ func printSearch(w io.Writer, r finder.Result) {
 			fmt.Fprint(w, ", highlight removed")
 		}
 		fmt.Fprintf(w, ": %q\n", hit.Snippet)
+		if !hit.Target.IsZero() {
+			fmt.Fprintf(w, "  Target: %s\n", printable(hit.Target.String()))
+			if hit.CurrentQuote != "" {
+				fmt.Fprintf(w, "  Current source: %q\n", hit.CurrentQuote)
+			}
+		}
 		for _, m := range hit.Messages {
 			fmt.Fprintf(w, "  Message %q by %s%q\n", m.ID, agentLabel(m.Agent), m.Author)
 		}
@@ -257,13 +294,26 @@ func printPlacement(w io.Writer, id, status string, location anchor.Location) {
 	fmt.Fprintf(w, "Thread %q: %s, %s", id, printable(status), printable(location.State))
 	if location.State == "attached" {
 		fmt.Fprintf(w, " bytes [%d, %d)", *location.Start, *location.End)
+	} else if location.Reason != "" {
+		fmt.Fprintf(w, " (unplaced: %s)", printable(location.Reason))
 	}
 }
 
-func printThread(w io.Writer, t *session.Thread) {
+func printThread(w io.Writer, t *session.Thread, revision string) {
 	printPlacement(w, t.ID, t.Status, t.Location)
 	agent := t.HasOpener() && t.Messages[0].Agent
-	fmt.Fprintf(w, " by %s%q at %s: %q\n", agentLabel(agent), t.Author, t.CreatedAt.Format(time.RFC3339Nano), t.Anchor.Quote)
+	fmt.Fprintf(w, " by %s%q at %s", agentLabel(agent), t.Author, t.CreatedAt.Format(time.RFC3339Nano))
+	if t.Target.IsZero() {
+		fmt.Fprintf(w, ": %q\n", t.Anchor.Quote)
+	} else {
+		fmt.Fprintf(w, "\n  Target: %s\n", printable(t.Target.String()))
+		fmt.Fprintf(w, "  Reviewed revision %s, bytes [%d, %d): %q\n", printable(t.Anchor.Revision), t.Anchor.Start, t.Anchor.Start+len(t.Anchor.Quote), t.Anchor.Quote)
+		fmt.Fprintf(w, "  Current revision %s", printable(revision))
+		if t.CurrentQuote != "" {
+			fmt.Fprintf(w, ": %q", t.CurrentQuote)
+		}
+		fmt.Fprintln(w)
+	}
 	if t.Unhighlighted {
 		fmt.Fprintln(w, "  Highlight removed (unhighlighted).")
 	}
@@ -275,8 +325,8 @@ func printThread(w io.Writer, t *session.Thread) {
 	}
 }
 
-func printDetail(w io.Writer, t *session.Thread, diffs map[string]string) {
-	printThread(w, t)
+func printDetail(w io.Writer, t *session.Thread, revision string, diffs map[string]string) {
+	printThread(w, t, revision)
 	for i := range t.Messages {
 		m := &t.Messages[i]
 		fmt.Fprintf(w, "  Message %q by %s%q at %s", m.ID, agentLabel(m.Agent), m.Author, m.CreatedAt.Format(time.RFC3339Nano))
@@ -350,7 +400,7 @@ func printChanges(w io.Writer, d *insight.Delta) {
 		fmt.Fprintf(w, "Section order: %q\n", d.SectionOrder)
 	}
 	for i := range d.Threads {
-		printDetail(w, &d.Threads[i], nil)
+		printDetail(w, &d.Threads[i], d.Revision, nil)
 	}
 	for _, id := range d.RemovedThreads {
 		fmt.Fprintf(w, "Removed thread %q\n", id)

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -179,6 +180,107 @@ func TestPresentationStaleEditorAndNote(t *testing.T) {
 	r := m.batch.pending.request
 	if r.Note != "check both" || r.Author != "Jo" || r.Revision != "first" || !reflect.DeepEqual(r.Comments, []review.DraftComment{{Start: 3, Quote: "go", Body: "question"}}) {
 		t.Fatalf("wrong reselection: %+v", r)
+	}
+}
+
+func TestPresentationRegionsOnSameImage(t *testing.T) {
+	const quote = "![Plan](panel.png)"
+	m := presentView(t, session.View{DocumentID: "doc", Revision: "first", Markdown: quote})
+	m.resize(120, 36)
+	left := artifact.Target{
+		Kind: "region", Artifact: artifact.Ref{Kind: "image", Key: "id:panel"},
+		Image: artifact.Image{Path: "panel.png", SHA256: strings.Repeat("a", 64)},
+		Rect:  artifact.Rect{Width: 5000, Height: 10000},
+	}
+	right := left
+	right.Rect.X = 5000
+	m.privateTarget(0, quote, left)
+	enterField(t, m, "Left")
+	m.privateTarget(0, quote, right)
+	enterField(t, m, "Right")
+	m.privateSelection(0, quote)
+	enterField(t, m, "Text")
+	deliver(t, m, runes("V"))
+	screen := flushProposal(t, m)
+	if !strings.Contains(screen, "region 0,0,5000,10000") || !strings.Contains(screen, "region 5000,0,5000,10000") ||
+		!strings.Contains(screen, left.Image.SHA256) || strings.Count(screen, quote) != 3 {
+		t.Fatal(screen)
+	}
+	deliver(t, m, runes("nd"))
+	if screen := flushProposal(t, m); !strings.Contains(screen, "5000,0,5000,10000") {
+		t.Fatal(screen)
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	enterField(t, m, "e!")
+	flushProposal(t, m)
+	_, cmd := m.Update(runes("s"))
+	if cmd == nil {
+		t.Fatal(m.View())
+	}
+	attempt := m.batch.pending
+	want := []review.DraftComment{
+		{Quote: quote, Target: left, Body: "Left"},
+		{Quote: quote, Target: right, Body: "Right!"},
+		{Quote: quote, Body: "Text"},
+	}
+	if !reflect.DeepEqual(attempt.request.Comments, want) {
+		t.Fatalf("wrong ordered batch: %+v", attempt.request)
+	}
+	m.Update(deliveryMsg{attempt: attempt, err: session.ErrSubmissionUncertain})
+	v := m.view
+	v.Revision, v.Markdown = "changed", "Removed."
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, runes("r"))
+	if screen := flushProposal(t, m); !strings.Contains(screen, "retry unchanged") || !strings.Contains(screen, "Right!") {
+		t.Fatal(screen)
+	}
+	_, cmd = m.Update(runes("s"))
+	if cmd == nil || !reflect.DeepEqual(m.batch.pending.request, attempt.request) ||
+		!reflect.DeepEqual(m.batch.pending.request.Comments, want) {
+		t.Fatal("uncertain retry changed the reviewed selections")
+	}
+}
+
+func TestPresentationStaleTargetReselection(t *testing.T) {
+	const quote = "A[Run] --> B[Run]"
+	const source = "```mermaid\nflowchart LR\n%% id: plan\n" + quote + "\n```"
+	m := presentView(t, session.View{DocumentID: "doc", Revision: "first", Markdown: source})
+	m.resize(120, 36)
+	a := artifact.Target{Kind: "node", Artifact: artifact.Ref{Kind: "flowchart", Key: "id:plan"}, Element: "A"}
+	b := a
+	b.Element = "B"
+	m.privateTarget(strings.Index(source, quote), quote, a)
+	deliver(t, m, runes("Run?"))
+	v := m.view
+	v.Revision, v.Markdown = "second", "é\n\n"+source
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	enterField(t, m, "Ve!")
+	if screen := flushProposal(t, m); !strings.Contains(screen, "Selected revision first") ||
+		!strings.Contains(screen, "Target: node A") || !strings.Contains(screen, "Run?!") {
+		t.Fatal(screen)
+	}
+	if _, cmd := m.Update(runes("s")); cmd != nil || m.batch.pending != nil || !strings.Contains(m.View(), "STALE #1") {
+		t.Fatal("editing a body must not refresh a stale target")
+	}
+	deliver(t, m, runes("r"))
+	start := strings.Index(v.Markdown, quote)
+	m.privateTarget(start, quote, b)
+	flushProposal(t, m)
+	_, cmd := m.Update(runes("s"))
+	want := review.DraftComment{Start: start, Quote: quote, Target: b, Body: "Run?!"}
+	if cmd == nil || m.batch.pending.request.Revision != "second" ||
+		!reflect.DeepEqual(m.batch.pending.request.Comments, []review.DraftComment{want}) {
+		t.Fatalf("wrong explicit reselection: %s", m.View())
+	}
+	m.Update(deliveryMsg{attempt: m.batch.pending, err: session.ErrSubmissionRejected})
+	deliver(t, m, runes("r"))
+	m.privateSelection(start, quote)
+	flushProposal(t, m)
+	_, cmd = m.Update(runes("s"))
+	want.Target = artifact.Target{}
+	if cmd == nil || !reflect.DeepEqual(m.batch.pending.request.Comments, []review.DraftComment{want}) {
+		t.Fatal("explicit passage reselection retained a previous target")
 	}
 }
 

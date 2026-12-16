@@ -234,6 +234,11 @@ func TestUnsafeCommandsNeverContactSession(t *testing.T) {
 	u := server.URL
 	for _, args := range [][]string{
 		{"purge", u, "id", "--json"}, {"purge", u, "id", "--confirm=guard"}, {"mcp", u, "--as=Lee"},
+		{"artifacts", u, "--asset=x.svg"}, {"threads", u, "--asset=x.svg"}, {"thread", u, "id", "--asset=x.svg"},
+		{"comment", u, "--quote=text", "--body=question", "--asset=x.svg"},
+		{"comment", u, "--target", `{"kind":"artifact","artifact":{"kind":"code","key":"id:panel"}}`, "--revision=rev", "--expected-document-id=", "--body=question"},
+		{"comment", u, "--quote=text", "--instance=server", "--body=question"},
+		{"tui", u, "--asset=x.svg"}, {"mcp", u, "--as=Lee", "--asset=x.svg"},
 		{"accept", u, "id"}, {"accept", u, "id", "--guard=g"}, {"accept", u, "id", "--revision=rev"},
 		{"complete", u, "id", "--body=proof"}, {"approve", u, "id", "--body=proof", "--revision= "},
 		{"suggest", u, "id"}, {"request", u, "id", "--to=Lee", "--body= "},

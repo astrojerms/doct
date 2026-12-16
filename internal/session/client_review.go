@@ -64,7 +64,7 @@ func SubmitReview(ctx context.Context, target string, req review.Submission, ret
 		return d.DialContext(ctx, network, addr)
 	}}
 	defer s.reviewTransport.CloseIdleConnections()
-	v, err := s.readView(ctx)
+	v, index, err := s.readSnapshot(ctx)
 	if err != nil {
 		return review.Receipt{}, err
 	}
@@ -74,6 +74,21 @@ func SubmitReview(ctx context.Context, target string, req review.Submission, ret
 	}
 	if !retry && (v.Revision != req.Revision || v.Presentation.Finished) {
 		return review.Receipt{}, fmt.Errorf("Review changed: %w", ErrStale)
+	}
+	// A deliberate retry reconciles the sealed selection, not a fresh one.
+	if !retry {
+		for _, item := range req.Comments {
+			if item.Target.IsZero() {
+				continue
+			}
+			if index == nil {
+				return review.Receipt{}, ErrStale
+			}
+			loc := index.Locate(item.Target)
+			if loc.State != "attached" || *loc.Start != item.Start || v.Markdown[*loc.Start:*loc.End] != item.Quote {
+				return review.Receipt{}, fmt.Errorf("%w: artifact selection changed", ErrStale)
+			}
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return review.Receipt{}, err

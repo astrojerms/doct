@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -25,11 +26,12 @@ func TestProtectedImageSnapshot(t *testing.T) {
 	path := filepath.Join(root, "plan.md")
 	image := filepath.Join(root, "wire.svg")
 	workspacePrivateFile(t, image, wireframe)
+	workspacePrivateFile(t, filepath.Join(root, "unused.svg"), strings.Replace(wireframe, "eeddcc", "ccffee", 1))
 	const body = "![Panel](wire.svg)\n\n```mermaid\nflowchart LR\nA --> B\n```\n"
 	workspacePrivateFile(t, path, body)
 	access, users := accessFile(t)
 	cert, certKey := keyPair(t, time.Now().Add(time.Hour), x509.ExtKeyUsageServerAuth)
-	config := Config{Addr: "127.0.0.1:0", Access: workspaceTestPath(t, access), Cert: workspaceTestPath(t, cert), Key: workspaceTestPath(t, certKey), Assets: []string{"wire.svg"}}
+	config := Config{Addr: "127.0.0.1:0", Access: workspaceTestPath(t, access), Cert: workspaceTestPath(t, cert), Key: workspaceTestPath(t, certKey), Assets: []string{"wire.svg", "unused.svg"}}
 	pem, err := os.ReadFile(cert)
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +100,9 @@ func TestProtectedImageSnapshot(t *testing.T) {
 	read := func(view string, articles ...string) (session.View, string) {
 		t.Helper()
 		data, headers := get("/api/document", users.reader, view, 200, articles...)
+		if strings.Contains(data, "unused.svg") || view == "source" && strings.Contains(data, "data:image/") {
+			t.Fatal("snapshot exposed unused grants or included source-only image data")
+		}
 		dec := json.NewDecoder(strings.NewReader(data))
 		if view == "source" {
 			dec.DisallowUnknownFields()
@@ -129,6 +134,10 @@ func TestProtectedImageSnapshot(t *testing.T) {
 	plain, _ := read("source", key)
 	if plain.Markdown != body || plain.Revision != first.Revision || plain.Instance != first.Instance || plain.HTML != "" {
 		t.Fatal("source view mixed rendered assets with the original snapshot")
+	}
+	if len(first.Artifacts) != 2 || first.Artifacts[0].Image.SHA256 == "" || len(first.Artifacts[1].Elements) == 0 ||
+		!reflect.DeepEqual(plain.Artifacts, first.Artifacts) || !reflect.DeepEqual(same.Artifacts, first.Artifacts) {
+		t.Fatal("source or reused article lost available targets")
 	}
 	workspacePrivateFile(t, image, "not an image anymore")
 	workspacePrivateFile(t, filepath.Join(root, "neighbor.svg"), wireframe)

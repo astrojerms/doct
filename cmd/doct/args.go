@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -17,6 +18,7 @@ type command struct {
 	agentops.Request
 	path, role, reviewID string
 	asJSON, clearAuthor  bool
+	assets               []string // nil unless this invocation permits local grants
 }
 
 func newCommand(op string) command {
@@ -53,7 +55,7 @@ func (c *command) parse(args []string) error {
 	}
 	var idKind string
 	switch c.Op {
-	case "init", "highlight", "comment", "threads", "search", "tui", "outline", "changes", "watch", "inbox", "summary", "notifications", "mcp", "trash", "author":
+	case "init", "highlight", "comment", "threads", "search", "tui", "outline", "artifacts", "changes", "watch", "inbox", "summary", "notifications", "mcp", "trash", "author":
 	case "thread", "reply", "resolve", "reopen", "reattach", "suggest", "assign", "unassign", "request", "unhighlight", "delete-thread":
 		idKind = "thread"
 	case "complete", "approve":
@@ -83,6 +85,13 @@ func (c *command) parse(args []string) error {
 		}
 		c.path, args = args[0], args[1:]
 	}
+	remote := session.Remote(c.path)
+	if c.DocumentID == "" && !remote {
+		switch c.Op {
+		case "artifacts", "comment", "thread", "threads", "tui", "mcp":
+			c.assets = []string{}
+		}
+	}
 	if idKind != "" {
 		if len(args) == 0 || strings.TrimSpace(args[0]) == "" || strings.HasPrefix(args[0], "-") {
 			if c.DocumentID != "" {
@@ -97,10 +106,10 @@ func (c *command) parse(args []string) error {
 	answer := c.Op == "complete" || c.Op == "approve"
 	message := c.Op == "comment" || c.Op == "reply" || c.Op == "request" || answer || c.Op == "edit"
 	authored := message && c.Op != "edit" || c.Op == "highlight" || c.Op == "tui" || c.Op == "suggest"
-	remoteAccept := c.Op == "accept" && session.Remote(c.path)
+	remoteAccept := c.Op == "accept" && remote
 	requireGuard := remoteAccept
 	values := make(map[string]*string)
-	var start string
+	var start, target, expected string
 	switch c.Op {
 	case "edit", "delete", "unhighlight", "delete-thread", "undo":
 		requireGuard = true
@@ -119,6 +128,14 @@ func (c *command) parse(args []string) error {
 		values["--as"] = &c.Author
 	}
 	switch c.Op {
+	case "comment":
+		values["--target"] = &target
+		if c.DocumentID == "" {
+			values["--expected-document-id"] = &expected
+		}
+		if remote {
+			values["--instance"] = &c.Instance
+		}
 	case "mcp":
 		values["--role"], values["--review"] = &c.role, &c.reviewID
 	case "suggest":
@@ -144,6 +161,33 @@ func (c *command) parse(args []string) error {
 
 	if err := c.options(args, values); err != nil {
 		return err
+	}
+	if c.Op == "comment" {
+		// options removes supplied flags. An explicit empty ID guards
+		// creation of the first thread; omission is not equivalent.
+		if c.DocumentID == "" && values["--expected-document-id"] == nil {
+			c.ExpectedDocumentID = &expected
+		}
+		if target != "" {
+			if c.Quote != "" || start != "" {
+				return errors.New("--target cannot be combined with --quote or --start")
+			}
+			if c.Revision == "" {
+				return errors.New("--target requires --revision")
+			}
+			if c.DocumentID == "" && c.ExpectedDocumentID == nil {
+				return errors.New("--target requires --expected-document-id (use '' if uninitialized)")
+			}
+			if remote && c.Instance == "" {
+				return errors.New("--target on a session URL requires --instance")
+			}
+			if err := json.Unmarshal([]byte(target), &c.Target); err != nil {
+				return fmt.Errorf("invalid --target: %w", err)
+			}
+			delete(values, "--quote")
+		} else if c.ExpectedDocumentID != nil || c.Instance != "" {
+			return errors.New("--expected-document-id and --instance are only for --target")
+		}
 	}
 	for _, required := range []string{"--quote", "--with", "--to", "--as", "--undo"} {
 		if values[required] != nil {
@@ -206,6 +250,12 @@ func (c *command) options(args []string, values map[string]*string) error {
 				return errors.New("choose only one of --open and --resolved")
 			}
 			c.Status = name[2:]
+		case name == "--asset" && c.assets != nil:
+			value, args = pathValue(value, inline, args)
+			if strings.TrimSpace(value) == "" {
+				return errors.New("--asset requires a relative path")
+			}
+			c.assets = append(c.assets, value)
 		case values[name] != nil:
 			if !inline {
 				if len(args) == 0 || strings.HasPrefix(args[0], "--") {
@@ -213,11 +263,11 @@ func (c *command) options(args []string, values map[string]*string) error {
 				}
 				value, args = args[0], args[1:]
 			}
-			if value == "" && name != "--with" && name != "--query" {
+			if value == "" && name != "--with" && name != "--query" && name != "--expected-document-id" {
 				return fmt.Errorf("%s cannot be empty", name)
 			}
 			switch name {
-			case "--guard", "--confirm", "--undo", "--set", "--revision":
+			case "--guard", "--confirm", "--undo", "--set", "--revision", "--instance":
 				if strings.TrimSpace(value) == "" {
 					return fmt.Errorf("%s requires a nonblank value", name)
 				}

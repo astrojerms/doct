@@ -29,7 +29,8 @@ function browse() {
   const cards = Array.from(document.querySelectorAll('#threads .card'));
   const marks = Array.from(document.querySelectorAll('#document mark[data-thread]'));
   const filter = $('#filter');
-  let current, visible = cards;
+  const targets = new Map();
+  let current, lookup, visible = cards;
 
   // Only projectable cards carry offsets. Projection split every overlap at
   // its endpoints, so a piece may belong to several such cards.
@@ -39,13 +40,15 @@ function browse() {
 
   function select(card) {
     current?.removeAttribute('aria-current');
+    targets.get(current)?.classList.remove('artifact-active');
     current = card;
     current?.setAttribute('aria-current', 'true');
+    targets.get(card)?.classList.add('artifact-active');
     let last;
     for (const mark of marks) {
       if (mark.classList.toggle('active', !!card && covers(card, mark))) last = mark;
     }
-    if (card) openDiagramSources($('#document'), source => source.querySelector('mark.active'));
+    if (last) openDiagramSources($('#document'), source => source.querySelector('mark.active'));
     return last;
   }
 
@@ -71,9 +74,41 @@ function browse() {
   $('#next').onclick = () => move(1);
   $('#prev').onclick = () => move(-1);
 
+  function linkTarget(card, button) {
+    lookup ??= prepareArtifacts($('#document'));
+    const { host, member, parent, kind, x, y, width, height } = button.dataset;
+    const element = lookup(Number(host), member === undefined ? undefined : Number(member), parent);
+    const rect = kind === 'region' ? {
+      x: Number(x), y: Number(y), width: Number(width), height: Number(height),
+    } : undefined;
+    const mark = element && artifactMark(element, { kind, rect });
+    if (!mark) {
+      button.replaceWith('Target not visible in this rendering');
+      return;
+    }
+    targets.set(card, mark);
+    mark.tabIndex = 0;
+    mark.setAttribute('title', 'Show discussion');
+    mark.setAttribute('aria-keyshortcuts', 'Enter Space');
+    if (kind !== 'artifact') {
+      mark.setAttribute('role', 'button');
+      mark.setAttribute('aria-label', `Show ${kind} discussion`);
+      mark.ownerSVGElement?.setAttribute('role', 'group');
+    }
+    button.hidden = false;
+    button.onclick = () => {
+      select(card);
+      showArtifact(mark);
+    };
+  }
+
   for (const card of cards) {
     const button = card.querySelector('.jump');
     if (!button) continue;
+    if (button.dataset.kind) {
+      linkTarget(card, button);
+      continue;
+    }
     let lo = 0, hi = marks.length;
     while (lo < hi) {
       const mid = Math.floor((lo + hi) / 2);
@@ -107,22 +142,32 @@ function browse() {
     mark.setAttribute('role', 'button');
     mark.title = 'Show discussion';
   }
-  $('#document').onclick = event => {
-    const mark = event.target.closest('mark[data-thread]');
-    if (!mark) return;
-    let matches = visible.filter(card => covers(card, mark));
+  function visit(mark) {
+    const matchesMark = mark.matches('mark[data-thread]')
+      ? card => covers(card, mark)
+      : card => targets.get(card) === mark;
+    let matches = visible.filter(matchesMark);
     if (!matches.length) {
       filter.value = 'all';
       applyFilter();
-      matches = cards.filter(card => covers(card, mark));
+      matches = cards.filter(matchesMark);
     }
     select(matches[(matches.indexOf(current) + 1) % matches.length]);
     jump(current);
+  }
+  const selector = 'mark[data-thread], .artifact-mark';
+  $('#document').onclick = event => {
+    const mark = closestArtifact(event.target, selector);
+    if (!mark) return;
+    // A whole diagram can also contain zoom buttons, a disclosure and
+    // independently marked source. Let those retain their own behavior.
+    if (mark.matches('.document-diagram') && event.target.closest('button, details')) return;
+    visit(mark);
   };
   $('#document').onkeydown = event => {
-    if (event.target.matches('mark[data-thread]') && (event.key === 'Enter' || event.key === ' ')) {
+    if (event.target.matches(selector) && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
-      event.target.click();
+      visit(event.target);
     }
   };
 }

@@ -118,11 +118,18 @@ mark.active, mark[data-thread]:hover { background: #fac449; text-decoration: und
 .card[aria-current] { border-color: var(--green); box-shadow: 0 0 0 2px #10634e1a; }
 .card header { gap: 10px; text-transform: capitalize; color: var(--muted); font-size: 13px; }
 .card header strong { color: var(--green); }
-.card:not([data-start]) .placement { color: var(--amber); }
+.card:not([data-start], :has(> .jump[data-kind])) .placement, .reason { color: var(--amber); }
+.target { margin-top: 12px; line-height: 1.55; }
+.target strong { display: block; color: var(--green); text-transform: capitalize; }
+.target + p, .target + small, .card p + small { display: block; margin-top: 10px; }
+.evidence { font-size: 13px; }
+.evidence p { margin-bottom: 10px; }
+.evidence bdi { font-family: ui-monospace, monospace; }
+#document .artifact-mark { cursor: pointer; }
 .status { margin-left: auto; padding: 2px 9px; border-radius: 20px; background: var(--tint); color: var(--green); font-weight: 600; }
 [data-status=resolved] .status { color: var(--muted); background: var(--soft); }
 .card blockquote { margin: 14px 0; padding-left: 11px; border-left: 3px solid #e6b742; font: 17px/1.4 var(--prose); max-height: 10em; overflow: auto; }
-.card:not([data-start]) blockquote { border-color: #c7cec9; }
+.card:not([data-start], :has(> .jump[data-kind])) blockquote { border-color: #c7cec9; }
 .card [dir=auto]:not(.comment) { white-space: pre-wrap; }
 .comment { margin-top: 4px; overflow: auto; }
 .comment :is(h1,h2,h3,h4,h5,h6) { font-size: 1.1em; margin-block: .6em .25em; }

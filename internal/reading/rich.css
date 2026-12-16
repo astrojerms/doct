@@ -84,6 +84,13 @@
   color: var(--muted);
   font: 15px/1.5 system-ui, sans-serif;
 }
+/* Keep captions and padding outside the oriented image coordinate plane. */
+.image-plane {
+  display: block;
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+}
 .document-image img {
   display: block;
   max-width: 100%;
@@ -101,6 +108,46 @@
   background: var(--soft);
 }
 .document-image.unavailable .image-description:not(:empty) { margin: 0; }
+
+.artifact-hit {
+  stroke: transparent;
+  stroke-width: 14px;
+  stroke-dasharray: none;
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
+}
+:is(.artifact-mark, .artifact-draft) {
+  --target-stroke: #a66104;
+  --target-fill: #fff0c3;
+  --target-weight: 3px;
+}
+.artifact-active {
+  --target-stroke: #924000;
+  --target-fill: #ffd25c;
+  --target-weight: 5px;
+}
+.artifact-draft {
+  --target-stroke: #076851;
+  --target-fill: #a9ecd7;
+  --target-weight: 4px;
+}
+[data-artifact-start]:is(.artifact-mark, .artifact-draft) {
+  box-shadow: 0 0 0 var(--target-weight) var(--target-stroke), 0 0 0 calc(var(--target-weight) + 1px) white;
+}
+g[data-element]:is(.artifact-mark, .artifact-draft) > :is(rect, polygon, circle, line, polyline) {
+  stroke: var(--target-stroke);
+  stroke-width: var(--target-weight);
+  vector-effect: non-scaling-stroke;
+}
+g[data-element]:is(.artifact-mark, .artifact-draft) > :is(rect, polygon, circle):not([fill="none"]) {
+  fill: var(--target-fill);
+}
+.region-mark {
+  position: absolute;
+  box-shadow: inset 0 0 0 var(--target-weight) var(--target-stroke), 0 0 0 1px white;
+  background: color-mix(in srgb, var(--target-fill) 32%, transparent);
+}
+.region-mark.artifact-active, .region-mark.artifact-draft { z-index: 1; }
 
 @media print {
   .diagram-zoom { display: none; }

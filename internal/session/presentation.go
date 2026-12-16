@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/strictjson"
@@ -35,10 +36,15 @@ func (p Presentation) valid() bool {
 // PresentedView projects the discussion and submission state from one checked
 // snapshot. Never trust a cached cursor or disclose the store's directory.
 func PresentedView(store *review.Store, access review.Access, meta Presentation) (View, error) {
+	return PresentedViewWithAssets(store, access, meta, nil)
+}
+
+// PresentedViewWithAssets uses this listener's grants, never a registration's.
+func PresentedViewWithAssets(store *review.Store, access review.Access, meta Presentation, images asset.Set) (View, error) {
 	if access.Agent || access.Role != "" && access.Role != "open" {
 		return View{}, ErrAccess
 	}
-	s, err := readBoundSnapshot(store, access)
+	s, err := readBoundSnapshot(store, access, images)
 	if err != nil {
 		return View{}, err
 	}
@@ -74,23 +80,33 @@ type documentGuard struct {
 	Presentation *Presentation `json:"presentation"`
 }
 
-// Ordinary servers also send browser-only fields, and their single-file
-// reviews do not have workspace size limits. Only presented source views use
-// the bounded, strict schema. Detect even an explicit null before decoding.
+// Ordinary single-file reviews do not have workspace size limits. Detect
+// presentations (even explicit null) before decoding any discussion records.
 type openDocument struct{ out any }
 
 func (r openDocument) UnmarshalJSON(data []byte) error {
 	var mode struct {
-		Presentation json.RawMessage `json:"presentation"`
+		Presentation fieldPresent     `json:"presentation"`
+		Artifacts    inventoryPresent `json:"artifacts"`
 	}
 	if err := json.Unmarshal(data, &mode); err != nil {
 		return err
 	}
-	if mode.Presentation == nil {
-		return json.Unmarshal(data, r.out)
+	if !mode.Presentation {
+		v, full := r.out.(*View)
+		if !full {
+			return json.Unmarshal(data, r.out)
+		}
+		// Older listeners may include additional browser fields. A typed
+		// thread still needs strict decoding when its last artifact is gone.
+		if !mode.Artifacts {
+			if err := json.Unmarshal(data, v); err != nil || !v.hasTargets() {
+				return err
+			}
+		}
+		return strictjson.Decode(data, v, checkProjectionField)
 	}
-	// As in workspace views, every thread and message may add a control.
-	if err := review.CheckRecordLimit(data, 2*review.MaxSharedRecords); err != nil {
+	if err := review.CheckRecordLimit(data, projectionRecords); err != nil {
 		return err
 	}
 	var v View
@@ -106,7 +122,7 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 				return ErrAccess
 			}
 		}
-		return nil
+		return checkProjectionField(field, value)
 	}); err != nil {
 		return err
 	}

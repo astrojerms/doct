@@ -42,7 +42,7 @@ func drawGraph(s *scene, d *Diagram) (int, int) {
 	origin, unit := project(0, 0), project(1, 0)
 	for i := range edges {
 		e, model := &edges[i], &d.Edges[i]
-		s.group("edge", i)
+		s.group("edge", i, model.member)
 		style := "line"
 		switch model.Arrow {
 		case Thick:
@@ -73,7 +73,7 @@ func drawGraph(s *scene, d *Diagram) (int, int) {
 		if !horizontal {
 			w, h = h, w
 		}
-		s.group("node", i)
+		s.group("node", i, n.node.member)
 		drawNode(s, n.node, p.x, p.y, w, h)
 		s.end()
 	}

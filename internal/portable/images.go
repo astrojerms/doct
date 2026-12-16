@@ -12,7 +12,6 @@ import (
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/portable/pathcheck"
-	"github.com/astrojerms/doct/internal/project"
 )
 
 const (
@@ -70,8 +69,7 @@ func BoundImages(root *boundfs.Root, document string, names []string) (asset.Set
 		return nil, errAsset
 	}
 	for _, name := range names {
-		if seen.Check(name, imageKey, false) != nil || strings.ContainsAny(name, "#%") ||
-			strings.HasPrefix(name, ".") || strings.Contains(name, "/.") || privateImagePath(dir+name, configRoot) {
+		if !seen.Image(name, imageKey) || privateImagePath(dir+name, configRoot) {
 			return nil, errAsset
 		}
 	}
@@ -106,19 +104,5 @@ func imageKey(name string) string {
 }
 
 func privateImagePath(abs, configRoot string) bool {
-	if configRoot != "" && strings.HasPrefix(abs, configRoot) {
-		return true
-	}
-	// The registry remains private even if the host changes config roots
-	// or selects a document inside the registry itself.
-	var previous string
-	for part := range strings.SplitSeq(abs, "/") {
-		if strings.EqualFold(part, ".doct") || strings.HasPrefix(part, ".doct-") ||
-			strings.EqualFold(part, project.Filename) || pathcheck.Reserved(part) ||
-			strings.EqualFold(previous, "doct") && strings.EqualFold(part, "sessions") {
-			return true
-		}
-		previous = part
-	}
-	return false
+	return configRoot != "" && strings.HasPrefix(abs, configRoot) || pathcheck.PrivateImage(abs)
 }

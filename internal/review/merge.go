@@ -143,7 +143,10 @@ func mergeField[T comparable](field string, base T, ours *T, theirs T) error {
 }
 
 func sameOrigin(a, b *Thread) bool {
-	return a.Author == b.Author && a.CreatedAt.Equal(b.CreatedAt) && a.OriginalQuote == b.OriginalQuote
+	// Text may be reattached; a typed discussion's original anchor and
+	// semantic identity are inseparable even when both tips agree on an edit.
+	return a.Author == b.Author && a.CreatedAt.Equal(b.CreatedAt) && a.OriginalQuote == b.OriginalQuote &&
+		a.Target == b.Target && (a.Target.IsZero() || a.Anchor == b.Anchor)
 }
 
 func (m mergeInputs) mergeThread(base, ours, theirs *Thread) error {
@@ -166,7 +169,7 @@ func (m mergeInputs) mergeThread(base, ours, theirs *Thread) error {
 		}
 	}
 	if !sameOrigin(ours, theirs) || !sameOrigin(ours, base) {
-		return errors.New("different author, creation time or original quote")
+		return errors.New("different author, creation time, original quote or artifact selection")
 	}
 	if err := mergeField("status", base.Status, &ours.Status, theirs.Status); err != nil {
 		return err

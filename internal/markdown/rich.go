@@ -42,11 +42,14 @@ func (p *preview) syntax(language string, source []byte, lines *text.Segments) [
 	return tokens
 }
 
-func table(w util.BufWriter, _ []byte, _ ast.Node, entering bool) (ast.WalkStatus, error) {
-	rich := w.(*documentWriter).preview != nil
+func table(w util.BufWriter, _ []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
+	out := w.(*documentWriter)
+	rich := out.preview != nil
 	if entering {
 		if rich {
-			w.WriteString(`<div class="table-view" tabindex="0" role="region" aria-label="Table">`)
+			w.WriteString(`<div class="table-view" tabindex="0" role="region" aria-label="Table"`)
+			out.hook(node.FirstChild().Pos())
+			w.WriteByte('>')
 		}
 		w.WriteString("<table>\n")
 	} else {
@@ -75,10 +78,35 @@ func diagramBody(source []byte, lines *text.Segments) (string, bool) {
 	return body.String(), true
 }
 
-func (w *documentWriter) mermaid(source []byte, lines *text.Segments) {
+// Both discovery and rendering must admit exactly the same whole drawings.
+func (p *preview) drawing(body string, complete bool) (*diagram.Diagram, string, bool) {
+	if p.diagrams == maxDiagrams {
+		return nil, "", true
+	}
+	p.diagrams++
+	if !complete {
+		return nil, "", false
+	}
+	d, err := diagram.Parse(body)
+	if err != nil {
+		return nil, "", false
+	}
+	if p.svgBytes == maxSVGBytes {
+		return d, "", false
+	}
+	svg := diagram.SVG(d)
+	if svg == "" || len(svg) > maxSVGBytes-p.svgBytes {
+		return d, "", false
+	}
+	p.svgBytes += len(svg)
+	return d, svg, false
+}
+
+func (w *documentWriter) mermaid(source []byte, fence *ast.FencedCodeBlock) {
+	lines := fence.Lines()
 	p := w.preview
 	if p != nil && p.diagrams == maxDiagrams {
-		w.pre(source, lines, nil, "")
+		w.pre(source, lines, nil, "", fence)
 		return
 	}
 	body, complete := diagramBody(source, lines)
@@ -87,30 +115,28 @@ func (w *documentWriter) mermaid(source []byte, lines *text.Segments) {
 		if kind == "" {
 			kind = "Mermaid"
 		}
-		w.pre(source, lines, nil, string(kind))
+		w.pre(source, lines, nil, string(kind), nil)
 		return
 	}
 
-	p.diagrams++
-	if complete && p.svgBytes < maxSVGBytes {
-		if d, err := diagram.Parse(body); err == nil {
-			svg := diagram.SVG(d)
-			if svg != "" && len(svg) <= maxSVGBytes-p.svgBytes {
-				p.svgBytes += len(svg)
-				w.WriteString(`<figure class="document-diagram"><figcaption>`)
-				w.WriteString(string(d.Kind))
-				w.WriteString(`</figcaption><div class="diagram-view" tabindex="0" role="region" aria-label="`)
-				w.WriteString(string(d.Kind))
-				w.WriteString(`">`)
-				w.WriteString(svg)
-				w.WriteString(`</div><details><summary>Mermaid source</summary>`)
-				w.pre(source, lines, nil, "")
-				w.WriteString("</details></figure>\n")
-				return
-			}
-		}
+	d, svg, _ := p.drawing(body, complete)
+	if svg == "" {
+		w.WriteString(`<figure class="document-diagram unavailable"`)
+		w.hook(fence.Pos())
+		w.WriteString(`><figcaption>Mermaid · Preview unavailable</figcaption>`)
+		w.pre(source, lines, nil, "", nil)
+	} else {
+		w.WriteString(`<figure class="document-diagram"`)
+		w.hook(fence.Pos())
+		w.WriteString(`><figcaption>`)
+		w.WriteString(string(d.Kind))
+		w.WriteString(`</figcaption><div class="diagram-view" tabindex="0" role="region" aria-label="`)
+		w.WriteString(string(d.Kind))
+		w.WriteString(`">`)
+		w.WriteString(svg)
+		w.WriteString(`</div><details><summary>Mermaid source</summary>`)
+		w.pre(source, lines, nil, "", nil)
+		w.WriteString("</details>")
 	}
-	w.WriteString(`<figure class="document-diagram unavailable"><figcaption>Mermaid · Preview unavailable</figcaption>`)
-	w.pre(source, lines, nil, "")
 	w.WriteString("</figure>\n")
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strconv"
 
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/util"
@@ -16,23 +17,27 @@ const (
 	maxImageCaptions = 4096 // bound even repeated empty, ungranted images
 )
 
-func (p *preview) imageSource(destination []byte) (url string, width, height int) {
+func localImage(destination []byte) bool {
+	return len(destination) <= 1024 && asset.ValidPath(string(destination))
+}
+
+func (p *preview) imageSource(destination []byte) asset.Image {
 	// Exact portable grant keys only. Never resolve, decode, normalize or
 	// probe destinations. Bound hashing of a repeated reference definition.
-	if len(p.images) == 0 || p.placements == maxPlacements || len(destination) > 1024 {
-		return "", 0, 0
+	p.references++
+	if p.references > maxImageCaptions || len(p.images) == 0 || p.placements == maxPlacements || len(destination) > 1024 {
+		return asset.Image{}
 	}
 	image := p.images[string(destination)]
-	url = image.DataURL()
+	url := image.DataURL()
 	pixels := image.Pixels()
 	if url == "" || len(url) > maxImageBytes-p.imageBytes || pixels > maxImagePixels-p.pixels {
-		return "", 0, 0
+		return asset.Image{}
 	}
 	p.placements++
 	p.imageBytes += len(url)
 	p.pixels += pixels
-	width, height = image.Dimensions()
-	return url, width, height
+	return image
 }
 
 func renderImage(w util.BufWriter, source []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -55,16 +60,26 @@ func renderImage(w util.BufWriter, source []byte, node ast.Node, entering bool) 
 		w.WriteString(`<span class="document-image">`)
 		return ast.WalkContinue, nil
 	}
-	p.references++
+	destination := node.(*ast.Image).Destination
+	image := p.imageSource(destination)
 	if p.references > maxImageCaptions {
 		if !imageAlt(nil, source, node) {
 			w.WriteString("[Image]")
 		}
 		return ast.WalkContinue, nil
 	}
-	if url, width, height := p.imageSource(node.(*ast.Image).Destination); url != "" {
+	w.WriteString(`<span class="document-image`)
+	if image.DataURL() == "" {
+		w.WriteString(` unavailable`)
+	}
+	w.WriteByte('"')
+	if localImage(destination) {
+		out.hook(node.Pos())
+	}
+	if url := image.DataURL(); url != "" {
 		// Passage navigation measures the page before even a data URL has loaded.
-		w.WriteString(`<span class="document-image"><img src="`)
+		width, height := image.Dimensions()
+		w.WriteString(`><span class="image-plane"><img src="`)
 		w.WriteString(url)
 		w.WriteString(`" width="`)
 		w.WriteString(strconv.Itoa(width))
@@ -74,9 +89,9 @@ func renderImage(w util.BufWriter, source []byte, node ast.Node, entering bool) 
 		if !imageAlt(w, source, node) {
 			w.WriteString("Image")
 		}
-		w.WriteString(`"><span class="image-description">`)
+		w.WriteString(`"></span><span class="image-description">`)
 	} else {
-		w.WriteString(`<span class="document-image unavailable"><span class="image-description">`)
+		w.WriteString(`><span class="image-description">`)
 		if !imageAlt(nil, source, node) {
 			w.WriteString("Image unavailable")
 		}

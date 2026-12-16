@@ -12,24 +12,6 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-const (
-	reset          = "\x1b[0m"
-	title          = "\x1b[1m"
-	dim            = "\x1b[3m"
-	cursorStyle    = "\x1b[7;1m"
-	selectionStyle = "\x1b[7m"
-	activeStyle    = "\x1b[7;4m" // Reverse the underline; bold underline already denotes H1.
-	highlightStyle = "\x1b[4m"
-	inlineCode     = "\x1b[1;3m"
-	blockCode      = "\x1b[1;23m"
-)
-
-var textStyle = map[string]string{
-	"h1": "\x1b[4;1m", "h2": title, "h3": title, "h4": title, "h5": title, "h6": title,
-	"th": title, "strong": title, "em": dim, "link": "\x1b[3;4m",
-	"code": inlineCode, "pre": blockCode, "marker": dim,
-}
-
 // Fit plain text before adding trusted styles. Clipping at a byte or rune
 // count could overflow a pane or cut a grapheme in half.
 func fit(text string, width int) (string, int) {
@@ -589,62 +571,7 @@ func (m *model) View() string {
 	if m.fatal != nil || m.next != nil {
 		return "" // Do not render cached content after access loss or handoff.
 	}
-	view := m.screen()
-	switch m.reader.Theme {
-	case "light":
-		return paint(view, m.width, lightBase, lightTheme)
-	case "dark":
-		return paint(view, m.width, darkBase, darkTheme)
-	}
-	return view
-}
-
-// System uses attributes on the terminal's own colors. Explicit themes
-// use the fixed xterm cube and grayscale, not configurable ANSI 0–15.
-const (
-	lightBase = "\x1b[38;5;234;48;5;255m"
-	darkBase  = "\x1b[38;5;255;48;5;234m"
-)
-
-var (
-	lightTheme = theme(lightBase, "\x1b[38;5;24m", "\x1b[38;5;54m", "\x1b[38;5;94m")
-	darkTheme  = theme(darkBase, "\x1b[38;5;117m", "\x1b[38;5;183m", "\x1b[38;5;222m")
-)
-
-func theme(base, accent, code, mark string) *strings.Replacer {
-	return strings.NewReplacer(
-		reset, reset+base, title, title+accent, textStyle["h1"], textStyle["h1"]+accent,
-		inlineCode, inlineCode+code, blockCode, blockCode+code,
-		activeStyle, activeStyle+mark, highlightStyle, highlightStyle+mark,
-	)
-}
-
-// Paint through the last column, including empty rows. The only non-text
-// runs are our SGR attributes and zero-width display receipts (CSI … z).
-func paint(view string, width int, base string, palette *strings.Replacer) string {
-	var b strings.Builder
-	spaces := strings.Repeat(" ", width)
-	for row := range strings.SplitSeq(view, "\n") {
-		if b.Len() != 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(base)
-		palette.WriteString(&b, row)
-		remaining := width
-		for {
-			text, control, ok := strings.Cut(row, "\x1b[")
-			remaining -= uniseg.StringWidth(text)
-			if !ok {
-				break
-			}
-			row = control[strings.IndexAny(control, "mz")+1:]
-		}
-		if remaining > 0 {
-			b.WriteString(spaces[:remaining])
-		}
-		b.WriteString(reset)
-	}
-	return b.String()
+	return paint(m.screen(), m.width, appearance(m.reader.Theme))
 }
 
 func (m *model) screen() string {
@@ -805,7 +732,7 @@ func (m *model) documentLine(i int) string {
 func (m *model) style(p point, ch Cell) string {
 	if !m.threads && p == m.cursor {
 		if m.mark != nil {
-			return "\x1b[7;1;4m"
+			return selectCursor
 		}
 		return cursorStyle
 	}
@@ -827,6 +754,15 @@ func (m *model) style(p point, ch Cell) string {
 		if i < len(spans) && spans[i].start <= ch.Start && spans[i].end >= ch.End {
 			return highlightStyle
 		}
+	}
+	if f := &m.find; ch.Start >= 0 && f.showMatch && f.atSource > 0 {
+		hit := f.source[f.atSource-1]
+		if ch.Start < hit.End && ch.End > hit.Start {
+			return matchStyle
+		}
+	}
+	if len(ch.Style) == 3 && ch.Style[0] == 0 {
+		return fmt.Sprintf("\x1b[38;5;%d;48;5;%dm", ch.Style[1], ch.Style[2])
 	}
 	return textStyle[ch.Style]
 }

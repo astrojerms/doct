@@ -17,7 +17,7 @@ func TestReaderProfile(t *testing.T) {
 			t.Fatalf("settings: got %+v, %v; want %+v", got, err, want)
 		}
 	}
-	defaults := Reader{Theme: "system", Density: "automatic"}
+	defaults := Reader{Theme: "dark", Density: "automatic"}
 	check(t, defaults)
 	if _, err := os.Stat(filepath.Dir(file)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("reading absent preferences created a directory: %v", err)
@@ -47,7 +47,11 @@ func TestReaderProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr = "[::1]:65535"
-	check(t, Reader{Theme: "system", Density: "automatic", Width: 20, Addr: &addr})
+	check(t, Reader{Theme: "dark", Density: "automatic", Width: 20, Addr: &addr})
+	if err := os.WriteFile(file, []byte(`{"theme":"system","width":20}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(t, Reader{Theme: "system", Density: "automatic", Width: 20})
 	for _, density := range []string{"automatic", "comfortable", "compact"} {
 		body := `{"theme":"light","width":240,"density":"` + density + `"}`
 		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
@@ -112,10 +116,10 @@ func TestReaderWithoutAbsoluteConfigIgnoresWorkingDirectory(t *testing.T) {
 	if err := os.Mkdir("doct", 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join("doct", "settings.json"), []byte(`{"theme":"dark"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join("doct", "settings.json"), []byte(`{"theme":"light"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Load(); err != nil || got.Theme != "system" {
+	if got, err := Load(); err != nil || got.Theme != "dark" {
 		t.Fatalf("working directory affected settings: %+v, %v", got, err)
 	}
 }

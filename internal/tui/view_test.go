@@ -153,6 +153,8 @@ func TestDiscussionAttributionAndWithdrawal(t *testing.T) {
 }
 
 func TestRepeatedHeadingMarkWithoutColor(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
 	// Read the effective attributes on the heading letters, not the order
 	// of the SGR parameters or the palette's foreground/background colors.
 	type attrs struct{ bold, underline, reverse bool }
@@ -229,15 +231,24 @@ func TestRepeatedHeadingMarkWithoutColor(t *testing.T) {
 }
 
 func TestThemeKeepsSelectionAndRestoresBackground(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLORTERM", "")
+	t.Setenv("NO_COLOR", "")
 	m := localModel(t, "**Exact** passage with `code` and 界.")
-	deliver(t, m, tea.WindowSizeMsg{Width: 110, Height: 18})
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 18})
 	deliver(t, m, runes("v$H"))
 	deliver(t, m, runes("gvll"))
 	sgr := regexp.MustCompile("\x1b\\[[0-9;]*m")
-	for _, tc := range []struct{ name, base string }{{"system", ""}, {"light", lightBase}, {"dark", darkBase}} {
+	for _, tc := range []struct{ name, base string }{{"system", ""}, {"light", lightIndexed.base}, {"dark", darkIndexed.base}} {
 		m.reader.Theme = tc.name
 		screen := m.View()
-		for _, want := range []string{"Document focus", "Selection", selectionStyle + "Ex", "\x1b[7;1;4ma", activeStyle, "open · attached"} {
+		plain := plainView(screen)
+		for _, want := range []string{"Document focus", "Selection", "open · attached"} {
+			if !strings.Contains(plain, want) {
+				t.Fatalf("%s lost %q while selecting a marked passage:\n%s", tc.name, want, screen)
+			}
+		}
+		for _, want := range []string{selectionStyle + "Ex", selectCursor + "a", activeStyle} {
 			if !strings.Contains(screen, want) {
 				t.Fatalf("%s lost %q on a styled selection over a highlight:\n%s", tc.name, want, screen)
 			}

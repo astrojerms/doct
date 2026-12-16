@@ -21,7 +21,7 @@ func startTerminalSession(t *testing.T, s *accessSession) func(string, string) {
 	s.start(t, "127.0.0.1")
 	return func(role, token string) {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "python3", "-I", "access.py", binary, s.dir, role)
+		cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "access.py", binary, s.dir, role)
 		cmd.Env = append(cmd.Environ(), "DOCT_TOKEN="+token, "TERM=xterm-256color")
 		if role == "moderated" {
 			cmd.Env = append(cmd.Env, "TEST_MODERATOR="+s.editor)

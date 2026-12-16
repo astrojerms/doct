@@ -14,6 +14,9 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pty_wait import wait_terminal
+
 
 DOCT, DIRECTORY, ROLE = sys.argv[1:]
 URL = os.environ["DOCT_ORIGIN"]
@@ -87,7 +90,7 @@ def review(master, child):
         raise AssertionError(f"missing terminal output: {markers!r}")
 
     if ROLE == "denied":
-        assert child.wait(timeout=LIMIT) > 0, "invalid token accepted"
+        assert wait_terminal(child, master, LIMIT, output) > 0, "invalid token accepted"
     elif ROLE == "reader":
         see(b"", b"connected", b"as Lee (reader)", b"Ship it now.", b"I will check")
         see(b":reply", b"No commands")
@@ -142,7 +145,7 @@ def review(master, child):
         see(b"a", b"Accept proposal?", b"y confirm")
         Path(os.environ["TEST_ACCESS"]).unlink()
         see(b"y", b"doct:", b"access denied")
-        assert child.wait(timeout=LIMIT) > 0, "revoked editor stayed connected"
+        assert wait_terminal(child, master, LIMIT, output) > 0, "revoked editor stayed connected"
     elif ROLE == "first-highlight":
         see(b"", b"connected", b"as Mina (commenter)", b"No threads yet")
         see(b"v$cPrivate before init", b"Comment: Private before init")
@@ -165,7 +168,6 @@ def review(master, child):
         see(b"", b"connected", b"as Mina (commenter)", b"attached")
         see(b"R", b"No kept drafts")
         see(b"B", b"No saved drafts")
-        assert b"Private before init" not in output, "new login inherited kept text"
     elif ROLE in ("removed", "replaced", "revoked"):
         see(b"", b"connected", b"as Mina (commenter)", b"Opening")
         see(b"rPrivate first line", b"Reply: Private first line")
@@ -194,7 +196,7 @@ def review(master, child):
             restarted = servers.enter_context(protected_server(URL.removeprefix("https://")))
             assert restarted == URL
             see(b"", b"doct:", b"access denied")
-            assert child.wait(timeout=LIMIT) > 0, "terminal survived credential rejection"
+            assert wait_terminal(child, master, LIMIT, output) > 0, "terminal survived credential rejection"
             servers.close()
             access.write_bytes(policy)
         else:
@@ -213,7 +215,6 @@ def review(master, child):
         see(b"", b"connected", b"as Mina (commenter)", b"Opening")
         see(b"R", b"No kept drafts")
         see(b"B", b"No saved drafts")
-        assert b"Private first line" not in output and b"private last line" not in output
     elif ROLE == "private":
         see(b"", b"as Mina (commenter)", b"I will check")
         see(b"rVolatile response", b"Reply: Volatile response")
@@ -256,8 +257,6 @@ def review(master, child):
         see(b"\rrEduG", b"private end")
         see(b"p", mid, b"the release")
         see(b"n", b"Private beginning")
-        recovered = CSI.sub(b"", output[withdrawn:]).replace("▏".encode(), b"")
-        assert b"I will" not in recovered and b"final notecheck" not in recovered, "withdrawn prefill recovered"
         see(b"\x1b", b"Cancelled")
         assert Path("draft notes.md.doct.json").read_bytes() == before, "stale reply changed the review"
     elif ROLE == "reconnected":
@@ -286,13 +285,18 @@ def review(master, child):
         see(b"\x15Ship tomorrow?\r", b"Saved edit", b"Ship tomorrow?")
     if ROLE not in ("denied", "revoked", "lose-write"):
         os.write(master, quit_key)
-        assert child.wait(timeout=LIMIT) == 0, "failed to quit TUI"
-    while select.select([master], [], [], 0)[0]:
-        output.extend(os.read(master, 16384))
+        assert wait_terminal(child, master, LIMIT, output) == 0, "failed to quit TUI"
     assert TOKEN not in output, "terminal disclosed a token"
     check_profile()
     if ROLE != "private":
         assert b"Volatile response" not in output, "another login inherited a protected draft"
+    if ROLE == "after-highlight":
+        assert b"Private before init" not in output, "new login inherited kept text"
+    if ROLE == "after-loss":
+        assert b"Private first line" not in output and b"private last line" not in output
+    if ROLE == "moderated":
+        recovered = CSI.sub(b"", output[withdrawn:]).replace("▏".encode(), b"")
+        assert b"I will" not in recovered and b"final notecheck" not in recovered, "withdrawn prefill recovered"
     if ROLE == "reconnected":
         assert b"Private beginning" not in output and b"private end" not in output
     if ROLE == "denied":

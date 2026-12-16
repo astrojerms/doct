@@ -16,6 +16,9 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pty_wait import wait_terminal
+
 
 DOCT, DIRECTORY, SCENARIO = sys.argv[1:4]
 DOC = Path("draft notes.md")
@@ -78,7 +81,7 @@ def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, hom
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         cooked = termios.tcgetattr(slave)
-        output = bytearray() if forbidden else None
+        output = bytearray()
 
         def take_tty():
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -123,17 +126,30 @@ def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, hom
             yield see, child.pid
             if quit_keys:
                 os.write(master, quit_keys)
-            status = child.wait(timeout=LIMIT)
+            status = wait_terminal(child, master, LIMIT, output)
             assert status == expected_status, status
             assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
+            assert UNSAFE.encode() not in output, "untrusted terminal escape emitted"
             if forbidden:
-                while select.select([master], [], [], 0)[0]:
-                    output.extend(os.read(master, 16384))
                 visible = CSI.sub(b"", output)
                 assert not any(text.encode() in visible for text in forbidden), "private output in terminal"
     finally:
         os.close(slave)
         os.close(master)
+
+
+def shutdown():
+    # Quit early in a frame larger than the Linux PTY queue. The privacy
+    # check must still see the last line, not just the prefix read by see().
+    DOC.write_text("~~~\nStart of paint\n" + ("0123456789" * 5 + "\n") * 110 + "Last visible marker\n~~~\n")
+    try:
+        with terminal(DOC, columns=180, rows=140, forbidden=("Last visible marker",)) as (see, _):
+            assert b"Last visible marker" not in see("", "Start of paint")
+    except AssertionError as err:
+        if str(err) != "private output in terminal":
+            raise
+    else:
+        raise AssertionError("missed forbidden output while quitting")
 
 
 def inspect_thread(see, tid):
@@ -1930,7 +1946,7 @@ os.environ.update(TERM="xterm-256color", LC_ALL="C.UTF-8", DOCT_AUTHOR="Jo", EDI
                   **profile("home"))
 if __name__ == "__main__":
     {"offline": offline, "utf8": utf8, "paste": paste, "editor": editor,
-     "reader_failure": reader_failure, "connected": connected, "author": author,
+     "reader_failure": reader_failure, "shutdown": shutdown, "connected": connected, "author": author,
      "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge,
      "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow, "reading": reading,
      "structure": structure, "guard": guard, "rich_document": rich_document,

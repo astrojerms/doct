@@ -15,7 +15,7 @@ import (
 
 func runTUI(t *testing.T, dir, scenario string) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "python3", "-I", "tui.py", binary, dir, scenario)
+	cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "tui.py", binary, dir, scenario)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("terminal session: %v\n%s", err, out)
 	}
@@ -23,7 +23,7 @@ func runTUI(t *testing.T, dir, scenario string) {
 
 func TestTUI(t *testing.T) {
 	for _, scenario := range []string{
-		"offline", "utf8", "paste", "editor", "reader_failure", "connected",
+		"offline", "utf8", "paste", "editor", "reader_failure", "shutdown", "connected",
 		"author", "discussion", "live_discussion", "stale", "purge",
 		"navigate", "filters", "detached", "narrow", "reading", "structure", "settings", "formatting",
 		"recovery", "live_recovery", "initialized", "draft_scope", "unavailable",

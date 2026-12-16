@@ -37,7 +37,7 @@ func TestPresentationTUI(t *testing.T) {
 			case "denied", "lost_send", "lost_finish":
 				target = interruptPresentationTUI(t, p.URL, scenario)
 			}
-			cmd := exec.CommandContext(t.Context(), "python3", "-I", "presentation.py", binary,
+			cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "presentation.py", binary,
 				scenario, target, p.Path, p.ReviewID, p.DocumentID, p.Revision)
 			if scenario == "restart" {
 				restartPresentationTUI(t, d, p, cmd)

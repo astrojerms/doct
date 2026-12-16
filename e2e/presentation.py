@@ -14,10 +14,14 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pty_wait import wait_terminal
+
 
 LIMIT = 10
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 ESC = "\x1b"
+UNSAFE = b"\x1b]0;sneaky\x07"
 SEND = "s Send review · f Finish review · N cover note · ? help · Esc back"
 CONFIRM = "y confirm · Esc cancel"
 SECOND = "Ghvhhhhh"  # From the final period, select the preceding six cells backwards.
@@ -63,7 +67,7 @@ def terminal(binary, url, author, columns=180, rows=36, quit_keys=b"q"):
         output = bytearray()
         while (left := deadline - time.monotonic()) > 0 and select.select([master], [], [], left)[0]:
             output.extend(os.read(master, read_size))
-            assert b"\x1b]0;sneaky\x07" not in output, "presentation title emitted a terminal command"
+            assert UNSAFE not in output, "presentation title emitted a terminal command"
             if not output.endswith(end):
                 continue
             text = CSI.sub(b"", output).decode(errors="replace")
@@ -81,19 +85,10 @@ def terminal(binary, url, author, columns=180, rows=36, quit_keys=b"q"):
             try:
                 yield see
                 press(quit_keys, time.monotonic() + LIMIT)
-                # The final repaint can fill the PTY and block exit. Watch the
-                # child as well: we keep the slave open to check its settings.
-                exited = os.pidfd_open(child.pid)
-                try:
-                    deadline = time.monotonic() + LIMIT
-                    while (left := deadline - time.monotonic()) > 0:
-                        if master not in select.select([master, exited], [], [], left)[0]:
-                            break
-                        os.read(master, 32768)
-                finally:
-                    os.close(exited)
-                status = child.wait(timeout=0)
+                tail = bytearray()
+                status = wait_terminal(child, master, LIMIT, tail)
                 assert status == 0, status
+                assert UNSAFE not in tail, "presentation title emitted a terminal command"
                 assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
             finally:
                 if child.poll() is None:

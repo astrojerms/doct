@@ -8,7 +8,7 @@ Let people and agents request and answer a review of an exact passage on one rev
 
 ### Requirement: Ask a named reviewer about one passage
 
-An authorized reviewer SHALL be able to request a review on an open attached discussion. Append a discussion message with a nonblank question as its body, a stable message ID as the request ID and `request` metadata containing `to`, `revision`, UTF-8 byte `start` and exact `quote` from the current placement. Use case-sensitive assignment handles. Keep the request distinct from assignment, mention, ordinary reply, thread resolution and proposal status. None of these grants permission.
+An authorized reviewer SHALL be able to request a review on an open attached text discussion. Append a discussion message with a nonblank question as its body, a stable message ID as the request ID and `request` metadata containing `to`, `revision`, UTF-8 byte `start` and exact `quote` from the current placement. Use case-sensitive assignment handles. Keep the request distinct from assignment, mention, ordinary reply, thread resolution and proposal status. None of these grants permission.
 
 #### Scenario: Address a question without routing by prose
 
@@ -21,6 +21,13 @@ An authorized reviewer SHALL be able to request a review on an open attached dis
 
 - **WHEN** a caller supplies a blank question, invalid recipient, stale revision or a hidden, missing, resolved, ambiguous or detached thread
 - **THEN** the request fails without adding a message, initializing a review or changing either file
+
+#### Scenario: Discuss a target without requesting a source decision
+
+- **GIVEN** an editor assigns a discussion about a diagram node to `sam` and mentions `@lee`
+- **WHEN** Sam follows the inbox entry and Lee follows the notification after the node disappears
+- **THEN** both reach the original unplaced discussion and can reply there with comment permission
+- **AND** neither client offers a passage request on that thread and even a guarded request while the node was attached would be refused
 
 ### Requirement: Answer a request once on the reviewed revision
 

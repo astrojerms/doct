@@ -8,7 +8,7 @@ Let people and agents discuss exact passages without modifying Markdown or HTML.
 
 ### Requirement: Keep a separate local review
 
-Only explicit suggestion acceptance SHALL change source bytes. `doct init PATH` or the first highlight or comment SHALL create readable `PATH.doct.json` with stable opaque `document_id` independent of revision and `threads` in creation order. Preserve valid reviews on init. Use v1 initially, at least v2 for history or verified ownership and v3 for typed messages or agent attribution. Upgrade atomically on the first write requiring it. Read all three without migration. Never downgrade.
+Only explicit suggestion acceptance SHALL change source. `doct init PATH` or first highlight or comment SHALL create readable `PATH.doct.json` with stable opaque revision-independent `document_id` and `threads` in creation order. Preserve valid reviews on init. Start at v1; require v2+ for history or verified ownership, v3+ for requests, responses or agent attribution, v4+ for deliveries and v5 for artifact targets. Upgrade atomically on first need. Read v1–5 without migration. Never downgrade.
 
 #### Scenario: Inspect before initializing
 
@@ -47,9 +47,22 @@ Only explicit suggestion acceptance SHALL change source bytes. `doct init PATH` 
 
 #### Scenario: Preserve agent attribution without upgrading ordinary human activity
 
-- **WHEN** an authorized remote agent makes its first comment, reply or suggestion on a v1 or v2 review
+- **WHEN** an authorized remote agent makes its first text comment, reply or suggestion on a v1 or v2 review
 - **THEN** the stored message or suggestion identifies the agent with `agent: true` in v3, and a later ordinary write preserves the marker and version
 - **AND** a human using the same display label locally does not acquire that marker or authority
+
+#### Scenario: Upgrade only when publishing an artifact discussion
+
+- **GIVEN** valid v1 through v4 reviews of illustrated Markdown
+- **WHEN** reviewers list targets, inspect threads, queue or cancel comments or attempt an invalid selection
+- **THEN** each sidecar stays byte-identical; ordinary text activity still needs only its previous minimum version
+- **AND** the first committed artifact comment, immediate or submitted, writes v5 while preserving IDs, thread order, history, ownership, assignments, proposals and prior deliveries
+
+#### Scenario: Keep older clients from erasing artifact evidence
+
+- **WHEN** a reviewer starts a new review with an artifact comment and later withdraws, hides and purges that discussion
+- **THEN** the first write creates v5 and subsequent writes retain v5 even without a visible artifact thread
+- **AND** doct v0.12.0 refuses review access without rewriting the file; the Markdown remains readable independently
 
 ### Requirement: Start a thread on exact source
 
@@ -69,7 +82,7 @@ Only explicit suggestion acceptance SHALL change source bytes. `doct init PATH` 
 
 ### Requirement: Report current placement independently of status
 
-A thread SHALL preserve `original_quote` and the latest explicitly selected `anchor`. On its selected revision a matching quote SHALL attach at the chosen byte start. On another revision, multiple exact matches SHALL be `ambiguous`; a unique match SHALL be `attached` only if the saved context evidence matches; otherwise the location SHALL be `detached`. `doct reattach PATH ID --quote TEXT` SHALL replace the anchor without changing identity, original quote, status or messages.
+Preserve `original_quote` and the selected `anchor`. Text SHALL attach at the matching chosen start on its revision. On another revision multiple exact matches are `ambiguous`; attach a unique one only with matching saved context; otherwise report `detached`. `doct reattach PATH ID --quote TEXT` SHALL replace a text anchor without changing ID, original quote, status or messages. Artifact targets SHALL use semantic placement, never text fallback or text reattachment.
 
 #### Scenario: Move a passage with its context
 
@@ -94,6 +107,13 @@ A thread SHALL preserve `original_quote` and the latest explicitly selected `anc
 - **WHEN** a reviewer inspects it and reattaches it to a replacement sentence
 - **THEN** it is first `detached` without offsets, then `attached` to the new sentence
 - **AND** it remains resolved with its original quote and conversation intact
+
+#### Scenario: Keep two readings of the same bytes separate
+
+- **GIVEN** a text thread and an artifact thread quoting the same diagram statement
+- **WHEN** the element loses its identity but the statement still matches a text anchor
+- **THEN** only the text thread can attach by quote or be explicitly reattached to a passage
+- **AND** a direct attempt to reattach the artifact thread fails without changing its selection, mark or status
 
 ### Requirement: Participate in a persistent discussion
 
@@ -381,3 +401,33 @@ Workspace writes and moves SHALL share locks with adjacent writers. Lock distinc
 - **WHEN** another operation attempts an unrelated mutation or migration
 - **THEN** it cannot alter the review, move it or discard the journal
 - **AND** an authorized retry of the same acceptance with verified files and journal finishes without changing source twice; corrupted, conflicting or alternate-location evidence cannot authorize recovery
+
+### Requirement: Preserve the original artifact selection through discussion changes
+
+A v5 artifact thread SHALL retain its immutable structured `target` beside the exact original `anchor` and `original_quote`. Validate visible and retained selections before use. Bind whole-thread guards and management history to the selection, not its current placement. Preserve ordinary message ownership, attribution, status and recovery rules. Never treat a target as a file grant, text edit or review request.
+
+#### Scenario: Reject incompatible evidence before disclosure or mutation
+
+- **WHEN** a review contains a target below v5, a null or unknown target, fields for the wrong kind, an invalid image digest or rectangle, an inconsistent original anchor or an artifact thread carrying a text request or proposal
+- **THEN** review reads and writes fail without falling back to text, ignoring a malformed retained copy or replacing the sidecar
+- **AND** a valid selection whose source or image is no longer available remains readable as unplaced
+
+#### Scenario: Manage the same target after it moves
+
+- **WHEN** an authorized reviewer assigns, replies to, corrects a message on, resolves, unmarks and reopens a moved artifact discussion
+- **THEN** the selection and original revision survive unchanged and another actor cannot use the author's name as ownership proof
+- **AND** a guard for a different selection with the same quote and thread ID cannot authorize deletion
+
+#### Scenario: Restore without resurrecting other content
+
+- **GIVEN** a deliberately unmarked artifact discussion with a withdrawn opener and a visible reply
+- **WHEN** a moderator hides it and later restores it after the element disappears
+- **THEN** while hidden, neither trash nor ordinary results expose its target, quote or messages
+- **AND** restoration returns the original target, unplaced and unmarked, with the opener still withdrawn and reply intact
+- **AND** hiding it again and confirming thread purge removes the target and recovery content, retaining only non-content evidence and preventing undo
+
+#### Scenario: Move a v5 review through both workspace stores
+
+- **WHEN** an owner migrates an adjacent review with a submitted region and a diagram discussion to project storage and back
+- **THEN** each move preserves all sidecar bytes including the original selections and delivery identities
+- **AND** workspace readers can inspect the discussion without an implicit image grant; malformed v5 data cannot be migrated or exposed

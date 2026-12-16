@@ -143,7 +143,7 @@ Clients SHALL offer and document applicable user settings for identity, theme, s
 
 ### Requirement: Deliberately resume unfinished comments and replies
 
-Browser and terminal SHALL privately persist local/open comments and replies in progress across reopening. Bind recovery to the reviewer, target, review identity when available, source revision and exact selection or thread. Check current identity, session, permissions and source before restoration and submission. Require a deliberate recovery choice and a separate send. Never auto-send, auto-retry or transfer drafts between logins. Protected drafts SHALL remain in volatile memory only.
+Browser and terminal SHALL privately save immediate local/open drafts across reopening. Bind each to the reviewer, review ID if available, revision and exact text selection, typed target or reply thread. Recheck identity, session, permissions and source before recovery and posting. Require deliberate recovery and a separate send. Never auto-send, auto-retry or transfer drafts between logins. Keep protected drafts in volatile memory only.
 
 #### Scenario: Reopen before posting
 
@@ -176,6 +176,14 @@ Browser and terminal SHALL privately persist local/open comments and replies in 
 
 - **WHEN** personal storage is unavailable or a submission loses its response
 - **THEN** the reviewer can still access the unsent text in the current authorized session, sees the limitation and can inspect the review before deciding what to do
+
+#### Scenario: Recover the intended region, not just its source
+
+- **GIVEN** two unfinished immediate comments on different regions of one image
+- **WHEN** the reviewer reopens with matching identity and evidence and restores one
+- **THEN** the selected rectangle and body belong together and posting it does not discard the other draft
+- **AND** replacing the granted image without editing the Markdown blocks posting the old selection on the new image
+- **AND** unsent presentation queue items are never offered as saved drafts
 
 ### Requirement: Read discussion Markdown without executing it
 
@@ -266,3 +274,20 @@ The terminal SHALL show the insertion point and distinguish `Ctrl+J` (insert new
 
 - **WHEN** a reviewer inserts text in the middle of a multiline edit and another client withdraws the message while the discussion is hidden
 - **THEN** returning cannot save the stale edit or reveal the withdrawn original through the composer or kept drafts; the reviewer's own unsent input remains recoverable within the same authorized session
+
+### Requirement: Inspect and revisit an artifact discussion
+
+Browser and terminal SHALL distinguish typed threads from text threads, provide the artifact and target identity, original revision, exact quote and range, current revision and placement, and let readers inspect surrounding source when placed. Explain uncertainty without navigating to guessed coordinates. Keep these details and permitted actions accessible by keyboard through refresh, filtering and layout changes.
+
+#### Scenario: Reach an unplaced discussion without a highlight
+
+- **WHEN** a reviewer follows a search result or next unread after an element is duplicated
+- **THEN** the same discussion shows its original target, context and ambiguity, with no active mark on either candidate
+- **AND** navigating away and back does not relocate it by quote
+
+#### Scenario: Avoid silently reselecting a pending target
+
+- **GIVEN** an immediate composer or queued comment pointing to a diagram member
+- **WHEN** the source changes while the reviewer is typing and another member now occupies its place
+- **THEN** the authorized reviewer can recover the body but must choose a fresh target on the displayed revision before posting or sending
+- **AND** a changed binding never inherits the selection

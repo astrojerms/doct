@@ -7,6 +7,76 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+func TestDrawingNavigationByConstructNotLabel(t *testing.T) {
+	block := strings.ReplaceAll(dispatch, "\n", "\r\n")
+	source := block + "\r\nBetween\r\n\r\n" + block
+	m := localModel(t, source)
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 12})
+	for _, tc := range []struct {
+		key   string
+		start int
+	}{
+		{"G", strings.LastIndex(source, "```mermaid")},
+		{"g", 0},
+	} {
+		deliver(t, m, runes(tc.key+"v"))
+		row := m.rows[m.cursor.row]
+		if m.raw || !row.drawing || m.mark != nil || !strings.Contains(m.notice, "mapped text") {
+			t.Fatalf("expected a drawing, not selectable text: %s", m.View())
+		}
+		if line, ok := m.editorLine(); !ok || line != 1+strings.Count(source[:tc.start], "\n") {
+			t.Fatalf("editor at line %d, ok %t for fence at byte %d", line, ok, tc.start)
+		}
+		deliver(t, m, runes("t"))
+		if !m.raw || cell(m.rows, m.cursor).Start != tc.start || !strings.Contains(m.View(), "%% id: dispatch") {
+			t.Fatalf("did not reveal the correct fence at %d: %s", tc.start, m.View())
+		}
+		deliver(t, m, runes("jjjt"))
+		for _, width := range []int{128, 80} {
+			deliver(t, m, tea.WindowSizeMsg{Width: width, Height: 15})
+			p := m.cursor
+			if m.raw || !m.rows[p.row].drawing || m.rows[p.row].media.start != tc.start ||
+				cell(m.rows, p).Start >= 0 || p.row < m.top || p.row >= m.top+m.docHeight {
+				t.Fatalf("lost drawing at %d: %s", tc.start, m.View())
+			}
+		}
+	}
+}
+
+func TestFallbackSelectionSurvivesDrawingReflow(t *testing.T) {
+	m := localModel(t, dispatch)
+	deliver(t, m, tea.WindowSizeMsg{Width: 12, Height: 17})
+	enterField(t, m, "/Run")
+	deliver(t, m, runes("n"))
+	start := strings.LastIndex(dispatch, "Run")
+	if m.raw || cell(m.rows, m.cursor).Start != start {
+		t.Fatalf("fallback did not expose selectable source: %s", m.View())
+	}
+	// Skip any generated indent at a soft wrap in either direction.
+	for _, step := range []struct {
+		key string
+		at  int
+	}{{"l", start + 2}, {"h", start}} {
+		if step.key == "h" {
+			deliver(t, m, runes("v"))
+		}
+		for range 12 {
+			if cell(m.rows, m.cursor).Start == step.at {
+				break
+			}
+			deliver(t, m, runes(step.key))
+		}
+	}
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 24})
+	if !m.raw || m.mark == nil || !m.cursor.before(*m.mark) {
+		t.Fatalf("drawing hid or reversed the selection: %s", m.View())
+	}
+	deliver(t, m, runes("H"))
+	if th := m.current(); th == nil || th.Anchor.Quote != "Run" || th.Anchor.Start != start || !th.Target.IsZero() {
+		t.Fatalf("reflow changed the selected occurrence: %+v", th)
+	}
+}
+
 func TestReflowOnParagraphGap(t *testing.T) {
 	const paragraph = "Same text\n\n"
 	for _, change := range []string{"density", "width", "height"} {
@@ -46,9 +116,11 @@ func TestReflowOnUnmappedStops(t *testing.T) {
 		wide, narrow      int
 	}{
 		{"heading", "## Goal", "G0", 120, 16},
-		{"hanging indent", "- " + strings.Repeat("x", 60) + " Goal", "G0", 120, 16},
+		// Fit the long token but force Goal onto a continuation line.
+		{"hanging indent", "- " + strings.Repeat("x", 60) + " Goal", "G0", 67, 16},
 		{"empty code line", "```\ncode\n\nGoal\n```", "Gk", 120, 16},
-		{"table label on its own row", "Key | Description\n---|---\nx | Goal", "Gk0", 15, 9},
+		// Fit Goal alone, not alongside the stacked column label.
+		{"table label on its own row", "Key | Description\n---|---\nx | Goal", "Gk0", 4, 3},
 		{"entity", "&copy;Goal", "G0", 120, 16},
 		{"trailing rule", "Goal\n\n---", "G", 120, 16},
 		{"trailing entity", "Goal&copy;", "G", 120, 16},

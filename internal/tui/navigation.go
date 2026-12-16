@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -44,10 +45,16 @@ func (rows Rows) readingOffset(p point) int {
 		return 0
 	}
 	row := rows[p.row]
+	if row.origin >= 0 && cell(rows, p).Start < 0 {
+		return row.origin
+	}
 	for _, ch := range row.Cells[p.col:] {
 		if ch.Start >= 0 {
 			return ch.Start
 		}
+	}
+	if row.media.end > 0 {
+		return row.media.start
 	}
 	if row.through > 0 && (p.row == 0 || row.through > rows[p.row-1].through) {
 		return row.through - 1
@@ -55,28 +62,120 @@ func (rows Rows) readingOffset(p point) int {
 	return row.through
 }
 
-func (m *model) reflowCursor(old Rows, cursor Cell) point {
-	r := min(m.cursor.row, len(m.rows)-1)
-	if m.raw && cursor.Start < 0 && len(old) > 0 && old[m.cursor.row].origin >= 0 {
+// Media intervals are for navigation, never atByte, Range or selection.
+// Keep a sparse index so following many discussions doesn't scan the page
+// for each one, even when no mapped text follows the last drawing.
+type mediaBlock struct {
+	span
+	first, last int
+}
+
+func (m *model) layout() {
+	m.pageWidth, m.pageCompact = m.textWidth(), m.compact()
+	m.rows = layoutPage(m.view.Markdown, m.pageWidth, m.raw, m.pageCompact, m.previews())
+	h := &m.highlights
+	h.media = h.media[:0]
+	if m.raw {
+		return
+	}
+	for i := range m.rows {
+		s := m.rows[i].media
+		if s.end == 0 {
+			continue
+		}
+		if n := len(h.media); n > 0 && h.media[n-1].span == s {
+			h.media[n-1].last = i
+		} else {
+			h.media = append(h.media, mediaBlock{s, i, i})
+		}
+	}
+}
+
+func (m *model) mediaAt(offset int) (mediaBlock, bool) {
+	blocks := m.highlights.media
+	i := sort.Search(len(blocks), func(i int) bool { return blocks[i].end > offset })
+	if i < len(blocks) && blocks[i].start <= offset {
+		return blocks[i], true
+	}
+	return mediaBlock{}, false
+}
+
+func (m *model) inDrawing(offset int) bool {
+	b, ok := m.mediaAt(offset)
+	return ok && m.rows[b.first].drawing
+}
+
+// Prefer the exact statement of a focused member over the containing fence.
+// Never take an offset from a different drawing, a stale draft or a label.
+func (m *model) readingOffset() int {
+	if len(m.rows) != 0 && m.rows[m.cursor.row].drawing {
+		s := m.rows[m.cursor.row].media
+		if d := m.draft; d != nil && !d.stale && !d.Target.IsZero() {
+			if start, end, ok := artifact.Lookup(m.view.Artifacts, d.Target); ok && start >= s.start && end <= s.end {
+				return start
+			}
+		} else if t := m.current(); t != nil && !t.Target.IsZero() && !t.Unhighlighted &&
+			t.Location.State == "attached" && *t.Location.Start >= s.start && *t.Location.End <= s.end &&
+			m.cursor.col == 0 && (m.cursor.row == 0 || m.rows[m.cursor.row-1].media != s) {
+			return *t.Location.Start
+		}
+	}
+	return m.rows.readingOffset(m.cursor)
+}
+
+func (m *model) reflowCursor(old Rows, cursor Cell, offset int) point {
+	if len(old) == 0 {
+		return m.firstPoint()
+	}
+	if m.raw && cursor.Start < 0 && old[m.cursor.row].origin >= 0 {
 		// Even an empty raw line has its own source position.
-		origin := old[m.cursor.row].origin
-		r = sort.Search(len(m.rows), func(i int) bool { return m.rows[i].origin > origin }) - 1
-	} else if end := m.rows[len(m.rows)-1].through; end > 0 {
-		// Stay by the last visible text if no mapped cell follows the
-		// cursor, including when a narrow window clips the final glyph.
-		p, _ := m.atByte(min(old.readingOffset(m.cursor), end-1))
+		return m.rawLine(offset)
+	}
+	p, found := m.atByte(offset)
+	if b, ok := m.mediaAt(offset); ok && (!found || cell(m.rows, p).Start > offset) {
+		r := b.first
+		if old[m.cursor.row].media == b.span && old[m.cursor.row].drawing == m.rows[r].drawing {
+			// Keep a tall drawing's visible portion through a resize.
+			for i := m.cursor.row; i > 0 && r < b.last && old[i-1].media == b.span; i-- {
+				r++
+			}
+			return point{r, min(m.cursor.col, max(0, len(m.rows[r].Cells)-1))}
+		}
+		return point{row: r}
+	}
+	if found {
 		return p
 	}
+	if end := m.rows[len(m.rows)-1].through; end > 0 {
+		// Stay by the last visible text if no mapped cell follows the
+		// cursor, including when a narrow window clips the final glyph.
+		p, _ := m.atByte(end - 1)
+		return p
+	}
+	r := min(m.cursor.row, len(m.rows)-1)
 	return point{r, min(m.cursor.col, max(0, len(m.rows[r].Cells)-1))}
 }
 
 func (m *model) reflow() {
 	old := m.rows
 	cursor := cell(old, m.cursor)
-	m.pageWidth, m.pageCompact = m.textWidth(), m.compact()
-	m.rows = layoutPage(m.view.Markdown, m.pageWidth, m.raw, m.pageCompact)
+	offset := m.readingOffset()
+	m.layout()
+	// A narrow fallback can expose statements which a wider drawing would
+	// hide. Keep a literal search or either selection endpoint visible.
+	if cursor.Start >= 0 {
+		selection := m.mark != nil && (m.inDrawing(cursor.Start) || m.inDrawing(cell(old, *m.mark).Start))
+		hit := m.find.showMatch && m.find.atSource != 0 && m.inDrawing(cursor.Start)
+		if selection || hit {
+			m.raw = true
+			m.layout()
+			if selection && m.draft == nil {
+				m.notice = "Selection in raw source · Esc to cancel"
+			}
+		}
+	}
 	m.project()
-	p := m.reflowCursor(old, cursor)
+	p := m.reflowCursor(old, cursor, offset)
 	// Keep the same amount of context above the cursor when wrapping changes.
 	m.top = max(0, p.row-(m.cursor.row-m.top))
 	m.cursor = p
@@ -113,6 +212,14 @@ func (m *model) trackColumn() {
 	}
 }
 
+func (m *model) firstPoint() point {
+	first, found := m.atByte(0)
+	if blocks := m.highlights.media; len(blocks) != 0 && (!found || blocks[0].first < first.row) {
+		return point{row: blocks[0].first}
+	}
+	return first
+}
+
 func (m *model) move(key string) {
 	p := &m.cursor
 	switch key {
@@ -134,7 +241,7 @@ func (m *model) move(key string) {
 		m.follow()
 		return // preserve the desired display column across short rows
 	case "g":
-		*p, _ = m.atByte(0)
+		*p = m.firstPoint()
 	case "G":
 		p.row = len(m.rows) - 1
 		for p.row > 0 && len(m.rows[p.row].Cells) == 0 {
@@ -184,6 +291,15 @@ func (m *model) cycle(delta int) {
 		m.selectThread(idx[m.nextIndex(delta, 0)], messageFocus{})
 		m.focusDiscussion()
 	}
+	// Only an explicit visit reveals a hidden text discussion. Repainting
+	// or toggling back to the drawing must not force raw mode again.
+	t := m.current()
+	l := t.Location
+	if t.Target.IsZero() && !t.Unhighlighted && l.State == "attached" &&
+		(m.inDrawing(*l.Start) || m.inDrawing(*l.End-1)) {
+		m.raw = true
+		m.reflow()
+	}
 	m.threadPlace = discussionPlace{message: m.find.message.id}
 	m.wrapDiscussion()
 	m.followThread()
@@ -209,7 +325,17 @@ func (m *model) followThread() {
 		}
 		return
 	}
+	m.goTo(p)
+}
+
+// Leave room below a drawing's header when jumping into it from above.
+func (m *model) goTo(p point) {
 	m.cursor = p
+	if s := m.rows[p.row].media; s.end > 0 && m.docHeight > 0 {
+		if b, ok := m.mediaAt(s.start); ok {
+			m.top = max(m.top, b.last-m.docHeight+1)
+		}
+	}
 	m.trackColumn()
 	m.follow()
 }
@@ -235,8 +361,10 @@ func scroll(key string, top, last int) int {
 type span struct{ start, end int }
 
 type projections struct {
-	targets []point // first visible cell by thread; row -1 if not projectable
-	merged  []span
+	targets    []point // first mapped cell or typed media header; row -1 if absent
+	merged     []span
+	media      []mediaBlock
+	mediaMarks map[int]bool // typed margin cues, never cell highlights
 }
 
 // Hidden syntax can surround visible text, but neither boundary may split
@@ -245,6 +373,7 @@ type projections struct {
 func (m *model) project() {
 	h := &m.highlights
 	h.targets = slices.Grow(h.targets[:0], len(m.view.Threads))
+	clear(h.mediaMarks)
 	spans := h.merged[:0]
 	visible := m.find.indices
 	for i := range m.view.Threads {
@@ -259,11 +388,19 @@ func (m *model) project() {
 			continue
 		}
 		first, ok := m.atByte(*l.Start)
-		if !ok {
+		if !ok || cell(m.rows, first).Start >= *l.End {
+			if !m.view.Threads[i].Target.IsZero() {
+				if b, found := m.mediaAt(*l.Start); found && *l.End <= b.end {
+					h.targets[i] = point{row: b.first}
+					if h.mediaMarks == nil {
+						h.mediaMarks = make(map[int]bool)
+					}
+					h.mediaMarks[b.first] = true
+				}
+			}
 			continue
 		}
-		ch := cell(m.rows, first)
-		if ch.Start < *l.Start || ch.Start >= *l.End {
+		if cell(m.rows, first).Start < *l.Start {
 			continue
 		}
 		if after, ok := m.atByte(*l.End); ok && cell(m.rows, after).Start < *l.End {

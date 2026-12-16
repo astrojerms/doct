@@ -402,6 +402,23 @@ func (m *model) describeMatch(i, n int) {
 	}
 }
 
+// The picker and draft recovery already have an authorized typed target.
+// Keep it on its drawing without treating the drawing as a literal hit.
+func (m *model) seekTarget(start, end int) {
+	if b, ok := m.mediaAt(start); ok && end <= b.end {
+		if p, found := m.atByte(start); !found || cell(m.rows, p).Start >= end {
+			m.threads = false
+			m.goTo(point{row: b.first})
+			return
+		}
+	}
+	m.seekSource(start, end, true)
+}
+
+func (m *model) rawLine(offset int) point {
+	return point{row: sort.Search(len(m.rows), func(i int) bool { return m.rows[i].origin > offset }) - 1}
+}
+
 // A rendered heading may begin after its ATX marker. A literal search,
 // however, must never skip hidden source syntax to the next visible word.
 func (m *model) seekSource(start, end int, heading bool) {
@@ -415,11 +432,10 @@ func (m *model) seekSource(start, end int, heading bool) {
 	if !ok || m.raw && cell(m.rows, p).Start > start {
 		// A newline or a control may have no cursor stop. Show its raw
 		// source row without manufacturing a mapped selection endpoint.
-		p = point{row: sort.Search(len(m.rows), func(i int) bool { return m.rows[i].origin > start }) - 1}
+		p = m.rawLine(start)
 	}
-	m.threads, m.cursor = false, p
-	m.trackColumn()
-	m.follow()
+	m.threads = false
+	m.goTo(p)
 }
 
 // A visible start alone does not guarantee that the rest of a literal hit
@@ -427,7 +443,7 @@ func (m *model) seekSource(start, end int, heading bool) {
 func (m *model) visibleSource(p point, start, end int) bool {
 	for ; p.row < len(m.rows); p.row++ {
 		for _, ch := range m.rows[p.row].Cells[p.col:] {
-			if ch.Start < 0 && ch.Style == "marker" {
+			if ch.Start < 0 && (ch.Style == "marker" || ch.Style == "edge") {
 				continue
 			}
 			if ch.Start < 0 || ch.Start > start {

@@ -155,7 +155,7 @@ func (m *model) targetKey(key string) {
 	}
 	m.targets = nil
 	if m.draft != nil {
-		m.seekSource(c.Start, c.End, true)
+		m.seekTarget(c.Start, c.End)
 	}
 }
 

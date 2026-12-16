@@ -94,9 +94,14 @@ func TestFollowArtifactThroughMoveAmbiguityAndRemoval(t *testing.T) {
 	write(current)
 	deliver(t, m, tea.WindowSizeMsg{Width: 126, Height: 24})
 	start := strings.Index(current, changed)
-	if m.activeSpan() != (span{start, start + len(changed)}) || cell(m.rows, m.cursor).Start != start || !strings.Contains(m.View(), changed) {
-		t.Fatalf("did not follow changed statement: %s", m.View())
+	if m.activeSpan() != (span{start, start + len(changed)}) || !m.rows[m.cursor.row].drawing || !strings.Contains(m.View(), changed) {
+		t.Fatalf("did not follow changed drawing: %s", m.View())
 	}
+	deliver(t, m, runes("t"))
+	if !m.raw || cell(m.rows, m.cursor).Start != start || m.current().Target != target {
+		t.Fatalf("did not reveal changed statement: %s", m.View())
+	}
+	deliver(t, m, runes("t"))
 	deliver(t, m, runes("m"))
 	for _, marker := range []string{"Target: node B", "Artifact: flowchart id:dispatch", "Current: attached", "Current revision " + m.view.Revision, "# Today", changed, "Original revision " + anchor.Revision, anchor.Quote} {
 		if !strings.Contains(m.View(), marker) {
@@ -151,7 +156,7 @@ func TestArtifactStaleIntentAndSeparateReselection(t *testing.T) {
 		t.Fatalf("stale write: %v, %s", err, m.View())
 	}
 	deliver(t, m, esc)
-	deliver(t, m, runes("vc"))
+	deliver(t, m, runes("tvc"))
 	if m.draft == nil || m.draft.Body != "" {
 		t.Fatalf("typed work leaked into a text selection: %s", m.View())
 	}

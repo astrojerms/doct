@@ -17,6 +17,7 @@ In the [stalled-job design](https://github.com/astrojerms/doct/blob/41da415b6f40
 
 - `terminal-review`: Reading hierarchy, pane focus, contextual keyboard controls and the active passage, conversation and draft.
 - `rich-documents`: Terminal code, diagrams, image previews, source access and fallbacks.
+- `artifact-discussions`: Keep typed selections and image evidence independent of terminal previews.
 - `review-experience`: Terminal appearance preferences and visual acceptance evidence.
 
 ## Impact

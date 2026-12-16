@@ -1,0 +1,58 @@
+#artifact-picker { width: 580px; }
+#artifact-query { width: 100%; }
+#artifact-help, #artifact-count, #region-help { margin-block: 12px; color: var(--muted); font-size: 14px; }
+#artifact-list button {
+  display: block;
+  width: 100%;
+  text-align: start;
+  padding: 12px;
+  border-top-color: var(--rule);
+  unicode-bidi: isolate;
+}
+#artifact-list bdi { display: block; font-weight: normal; color: var(--muted); }
+#artifact-list button:disabled { margin-bottom: 4px; }
+#artifact-list button:disabled bdi { color: var(--amber); }
+#artifact-list button[data-kind=artifact] { border-top-width: 2px; }
+#artifact-list button:not([data-kind=artifact]) { padding-inline-start: 26px; }
+#artifact-list button:focus-visible { outline-offset: -2px; }
+
+#region-preview { margin: 14px auto; }
+#region-preview img { display: block; width: auto; height: auto; max-width: 100%; max-height: 34dvh; background: white; }
+#region-form [role=group] { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+#region-form input { display: block; width: 100%; margin-top: 4px; }
+#region-error:not(:empty) { color: var(--red); margin-top: 12px; font-size: 14px; }
+#region-form footer { border: none; margin: 16px 0 0; padding: 0; justify-content: end; }
+
+/* Live overlays never intercept a new drag, even if it overlaps a discussion. */
+.region-mark { pointer-events: none; }
+#document.can-pick-artifacts .artifact-choice img {
+  cursor: crosshair;
+  touch-action: pinch-zoom;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+#document.can-pick-artifacts g.artifact-choice, #document g.artifact-mark,
+#document .document-image.artifact-mark img, #document .document-diagram.artifact-mark figcaption { cursor: pointer; }
+#document.can-pick-artifacts g.artifact-choice:hover > :is(line, rect, polygon, circle, polyline):not(.artifact-hit) {
+  stroke: #076851;
+  stroke-width: 3px;
+  vector-effect: non-scaling-stroke;
+}
+#document [data-artifact-start]:focus, #document .region-mark:focus {
+  outline: 2px solid var(--green);
+  outline-offset: 6px;
+}
+#document g[data-element]:focus { outline: 2px solid #076851; }
+
+@media (min-width: 851px) and (max-width: 1240px), (max-width: 735px) {
+  #artifacts span { display: none; }
+}
+@media (min-width: 851px) and (max-width: 950px) {
+  .bar-content:has(#artifacts:not([hidden])) #commands kbd { display: none; }
+}
+@media (max-width: 480px) {
+  #region-form [role=group] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 360px) {
+  nav:has(#artifacts:not([hidden])) button { padding-inline: 3px; }
+}

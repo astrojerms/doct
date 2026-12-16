@@ -43,6 +43,78 @@ function prepareDiagrams(article) {
   }
 }
 
+// These hooks identify geometry only within this rendering. Semantic identity
+// and eligibility come from the inventory (or the placed export), not the DOM.
+function prepareArtifacts(article) {
+  const hosts = new Map();
+  for (const block of article.querySelectorAll('[data-artifact-start]')) {
+    const start = block.dataset.artifactStart;
+    // A table without a leading pipe can start with an image in its first
+    // header cell. Both objects then begin at the exact same byte.
+    hosts.set(block.matches('.document-image') ? `image:${start}` : start, block);
+    if (!block.matches('.document-diagram')) continue;
+    for (const member of block.querySelectorAll('svg g[data-element]')) {
+      hosts.set(`${start}:${member.dataset.element}`, member);
+      // A larger transparent stroke makes a thin connector easier to hit at
+      // any zoom, without making its entire bounding box a competing target.
+      if (member.hasAttribute('data-node') || member.querySelector('.artifact-hit')) continue;
+      for (const stroke of member.querySelectorAll('line, polyline')) {
+        const hit = stroke.cloneNode(false);
+        hit.classList.add('artifact-hit');
+        stroke.before(hit);
+      }
+    }
+  }
+  return (start, index, kind) => {
+    if (kind === 'image') return hosts.get(`image:${start}`);
+    return hosts.get(index == null ? String(start) : `${start}:${index}`);
+  };
+}
+
+function positionRegion(mark, {x, y, width, height}) {
+  mark.style.left = `${x / 100}%`;
+  mark.style.top = `${y / 100}%`;
+  mark.style.width = `${width / 100}%`;
+  mark.style.height = `${height / 100}%`;
+}
+
+// Reuse one painted rectangle for every thread on the exact same region.
+const regionMarks = new WeakMap();
+function artifactMark(host, target, active = false) {
+  if (!host) return null;
+  let mark = host;
+  if (target.kind === 'region') {
+    const plane = host.querySelector('.image-plane');
+    if (!plane) return null;
+    if (!regionMarks.has(plane)) regionMarks.set(plane, new Map());
+    const marks = regionMarks.get(plane);
+    const {x, y, width, height} = target.rect;
+    const key = `${x},${y},${width},${height}`;
+    mark = marks.get(key);
+    if (!mark) {
+      mark = document.createElement('span');
+      mark.className = 'region-mark';
+      mark.dataset.rect = key;
+      positionRegion(mark, target.rect);
+      plane.append(mark);
+      marks.set(key, mark);
+    }
+  }
+  if (!mark.hasAttribute('tabindex')) mark.setAttribute('tabindex', '-1');
+  mark.classList.add('artifact-mark');
+  if (active) mark.classList.add('artifact-active');
+  return mark;
+}
+
+function removeArtifactMark(mark) {
+  if (mark.classList.contains('region-mark')) {
+    regionMarks.get(mark.parentNode).delete(mark.dataset.rect);
+    mark.remove();
+  } else {
+    mark.classList.remove('artifact-mark', 'artifact-active', 'artifact-draft');
+  }
+}
+
 // Projecting marks must not open every disclosure. Only reveal the source
 // on navigation or recovery, before focusing or measuring the passage.
 function openDiagramSources(root, covered) {

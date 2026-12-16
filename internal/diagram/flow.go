@@ -143,7 +143,7 @@ func flowLink(text string) (Arrow, string, string) {
 	}
 	if body, ok := strings.CutPrefix(text, "--"); ok && len(body) > 0 && (body[0] == ' ' || body[0] == '\t') {
 		// Stop at the first connector, not a --> suffix of a longer link.
-		label, tail := flowLabel(body, "--")
+		label, tail := flowLabel(strings.TrimLeft(body, " \t"), "--")
 		if rest, ok := strings.CutPrefix(tail, ">"); ok && label != "" && !strings.Contains(label, "--") {
 			return Directed, label, strings.TrimLeft(rest, " \t")
 		}
@@ -152,7 +152,8 @@ func flowLink(text string) (Arrow, string, string) {
 }
 
 func flowLabel(body, close string) (string, string) {
-	body = strings.TrimLeft(body, " \t")
+	// Inside shapes and pipes, leading whitespace starts a plain label.
+	// Only the -- text --> connector consumes it before a quoted string.
 	if quoted, ok := strings.CutPrefix(body, `"`); ok {
 		label, tail, found := strings.Cut(quoted, `"`)
 		rest, closed := strings.CutPrefix(strings.TrimLeft(tail, " \t"), close)
@@ -164,7 +165,7 @@ func flowLabel(body, close string) (string, string) {
 		if close == "--" && !strings.HasSuffix(label, " ") && !strings.HasSuffix(label, "\t") {
 			return "", ""
 		}
-		label = strings.TrimRight(label, " \t")
+		label = strings.Trim(label, " \t")
 		if plainText.MatchString(label) && !flowIcon.MatchString(label) {
 			return label, rest
 		}

@@ -181,6 +181,43 @@ func TestFlowShapeBoundaries(t *testing.T) {
 	}
 }
 
+func TestFlowQuotedLabelBoundaries(t *testing.T) {
+	const start = "flowchart LR\nStart --> Client\n"
+	for _, branch := range []string{
+		`Client[ "Web app" ] --> API[Backend]`,
+		"Client(\t\"Web app\")",
+		`Client([ "Web app"])`,
+		`Client(( "Web app"))`,
+		`Client{ "Ready?"}`,
+		`Client -->| "send"| API`,
+		"Client --- |\t\"send\" | API",
+		`Client -.-> | "send"| API`,
+		`Client ==> | "send"| API`,
+	} {
+		if d, err := Parse(start + branch); d != nil || err == nil {
+			t.Errorf("drew a graph with whitespace before a quote in %q: %+v", branch, d)
+		}
+	}
+
+	const source = "flowchart LR\n" +
+		`Client["Web app" ] --> |"send" | API("Backend") ---| cache | DB(["Store" ])` + "\n" +
+		"DB --\t\"read\"--> Check((\"Check\"\t)) --  \"retry\"  --> Ready{\"Ready?\" }"
+	d := readGraph(t, source)
+	if len(d.Nodes) != 5 || len(d.Edges) != 4 {
+		t.Fatalf("incomplete graph: %+v", d)
+	}
+	for i, want := range []string{"Web app", "Backend", "Store", "Check", "Ready?"} {
+		if d.Nodes[i].Label != want {
+			t.Errorf("node %d: got %q, want %q", i, d.Nodes[i].Label, want)
+		}
+	}
+	for i, want := range []string{"send", "cache", "read", "retry"} {
+		if d.Edges[i].Label != want {
+			t.Errorf("edge %d: got %q, want %q", i, d.Edges[i].Label, want)
+		}
+	}
+}
+
 func TestFlowLinkBoundaries(t *testing.T) {
 	const start = "flowchart LR\nA -- allow --> B\n"
 	for _, branch := range []string{

@@ -72,7 +72,8 @@ See the [complete examples](examples/queue.md) for the supported subset:
 
 - **Flow:** `flowchart` or `graph` with `LR`, `RL`, `TD`, `TB` or `BT`.
   Try `A`, `A[Box]`, `A(Rounded)`, `A([Stadium])`, `A((Circle))` or
-  `A{Question}`. Quote labels as `A["Save result"]`. Chain steps with
+  `A{Question}`. Put the opening quote directly after the shape delimiter
+  or pipe, as in `A["Save result"] -->|"if ready"| B`. Chain steps with
   `-->`, branch by reusing an ID, or point back to an earlier step. Other
   connectors include `---`, `-.->`, `==>` and `-- text -->`.
 - **Sequence:** `sequenceDiagram` with `participant W as Worker`, `actor`

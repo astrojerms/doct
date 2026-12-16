@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"image"
 	"image/jpeg"
 	"image/png"
 	"strings"
@@ -25,13 +26,16 @@ const (
 type Set map[string]Image
 
 type Image struct {
-	url, digest string
-	pixels      int
+	url, digest   string
+	width, height int
 }
 
 func (i Image) DataURL() string { return i.url }
 func (i Image) Digest() string  { return i.digest }
-func (i Image) Pixels() int     { return i.pixels }
+func (i Image) Pixels() int     { return i.width * i.height }
+
+// Dimensions returns the display size after applying image orientation.
+func (i Image) Dimensions() (int, int) { return i.width, i.height }
 
 func dimensions(w, h int) bool {
 	return w > 0 && h > 0 && w <= maxSide && h <= maxSide && w*h <= maxPixels
@@ -46,25 +50,30 @@ func Decode(data []byte) (Image, error) {
 	}
 	var payload []byte
 	var media string
-	var pixels int
+	var img Image
 	switch {
 	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
 		media = "image/png"
-		payload, pixels = decodePNG(data)
+		payload = img.decodePNG(data)
 	case bytes.HasPrefix(data, []byte("\xff\xd8")):
 		media = "image/jpeg"
-		if !jpegFrame(data) {
+		var headers jpegHeaders
+		if !headers.frame(data) {
 			return Image{}, errInvalid
 		}
 		cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 		if err == nil && dimensions(cfg.Width, cfg.Height) {
 			if _, err := jpeg.Decode(bytes.NewReader(data)); err == nil {
-				payload, pixels = data, cfg.Width*cfg.Height
+				payload = data
+				img.width, img.height = cfg.Width, cfg.Height
+				if headers.swapAxes {
+					img.width, img.height = img.height, img.width
+				}
 			}
 		}
 	default:
 		media = "image/svg+xml"
-		payload, pixels = decodeSVG(data)
+		payload = img.decodeSVG(data)
 	}
 	if len(payload) == 0 {
 		return Image{}, errInvalid
@@ -76,81 +85,103 @@ func Decode(data []byte) (Image, error) {
 	enc := base64.NewEncoder(base64.StdEncoding, &url)
 	enc.Write(payload)
 	enc.Close()
-	return Image{url: url.String(), digest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)), pixels: pixels}, nil
+	img.url = url.String()
+	img.digest = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+	return img, nil
 }
 
 var errInvalid = errors.New("invalid or unsupported image")
 
-func decodePNG(data []byte) ([]byte, int) {
+func (img *Image) decodePNG(data []byte) []byte {
 	// Even DecodeConfig skips arbitrary ancillary chunks. Read dimensions
 	// only from the mandatory first IHDR and bound the stream before decoding.
 	if len(data) < 33 || binary.BigEndian.Uint32(data[8:]) != 13 || string(data[12:16]) != "IHDR" {
-		return nil, 0
+		return nil
 	}
 	w, h := int(binary.BigEndian.Uint32(data[16:])), int(binary.BigEndian.Uint32(data[20:]))
 	if !dimensions(w, h) {
-		return nil, 0
+		return nil
 	}
-	indexed := data[25] == 3
+	depth, mode := data[24], data[25]
+	indexed := mode == 3
+	var paletteSize int
+	var swapAxes bool
 	seen := make(map[string]bool)
 	var filtered []byte
 	keep, idatEnd := 0, 0
 	for pos, chunks := 33, 1; pos < len(data); chunks++ {
 		if chunks >= 8192 || len(data)-pos < 12 {
-			return nil, 0
+			return nil
 		}
 		n := binary.BigEndian.Uint32(data[pos:])
 		if n > uint32(len(data)-pos-12) {
-			return nil, 0
+			return nil
 		}
 		end := pos + 12 + int(n)
 		kind := data[pos+4 : pos+8]
 		switch string(kind) {
 		case "IDAT":
 			if idatEnd != 0 && pos != idatEnd || indexed && !seen["PLTE"] {
-				return nil, 0
+				return nil
 			}
 			idatEnd = end
 		case "IEND":
 			if idatEnd == 0 || n != 0 || end != len(data) {
-				return nil, 0
+				return nil
 			}
 			if filtered != nil {
 				data = append(filtered, data[keep:]...)
 			}
-			if _, err := png.Decode(bytes.NewReader(data)); err != nil {
-				return nil, 0
+			decoded, err := png.Decode(bytes.NewReader(data))
+			if err != nil {
+				return nil
 			}
-			return data, w * h
+			// image/png extends the palette for out-of-range pixel indices.
+			if pal, ok := decoded.(*image.Paletted); ok && len(pal.Palette) != paletteSize {
+				return nil
+			}
+			img.width, img.height = w, h
+			if swapAxes {
+				img.width, img.height = h, w
+			}
+			return data
 		default:
 			if !orderedPNGChunk(kind, seen, indexed, idatEnd != 0) {
-				return nil, 0
+				return nil
 			}
 		}
 
 		switch string(kind) {
-		case "PLTE", "IDAT", "tRNS", "eXIf":
+		case "IDAT":
+		case "PLTE":
+			paletteSize = int(n) / 3
+		case "tRNS":
+			if !validTransparency(data[pos+8:end-4], mode, depth, paletteSize) {
+				return nil
+			}
+		case "eXIf":
+			swapAxes = exifSwapsAxes(data[pos+8 : end-4])
 		case "gAMA":
 			if n != 4 || binary.BigEndian.Uint32(data[pos+8:]) == 0 {
-				return nil, 0
+				return nil
 			}
 		case "cHRM":
 			if n != 32 {
-				return nil, 0
+				return nil
 			}
 		case "sRGB":
 			if n != 1 || data[pos+8] > 3 {
-				return nil, 0
+				return nil
 			}
 		case "pHYs":
 			if n != 9 || data[pos+16] > 1 {
-				return nil, 0
+				return nil
 			}
 		default:
 			// Strip text, compressed profiles and other ancillary data.
 			// image/png will only verify checksums on the retained chunks.
 			if crc32.ChecksumIEEE(data[pos+4:end-4]) != binary.BigEndian.Uint32(data[end-4:]) {
-				return nil, 0
+				return nil
 			}
 			if filtered == nil {
 				filtered = make([]byte, 0, len(data)-(end-pos))
@@ -160,7 +191,63 @@ func decodePNG(data []byte) ([]byte, int) {
 		}
 		pos = end
 	}
-	return nil, 0
+	return nil
+}
+
+func validTransparency(value []byte, mode, depth byte, paletteSize int) bool {
+	switch mode {
+	case 3: // indexed: one alpha per entry; omitted trailing entries are opaque
+		return len(value) > 0 && len(value) <= paletteSize
+	case 0, 2: // grayscale or RGB: one transparent color at the IHDR depth
+		if mode == 0 && len(value) != 2 || mode == 2 && len(value) != 6 {
+			return false
+		}
+		for len(value) > 0 {
+			if binary.BigEndian.Uint16(value)>>depth != 0 {
+				return false
+			}
+			value = value[2:]
+		}
+		return true
+	default: // images with an alpha channel cannot carry tRNS
+		return false
+	}
+}
+
+// EXIF stores the primary image orientation in TIFF IFD0. Read only that
+// directory, not thumbnails or nested offsets. Leave the original metadata
+// intact for the browser to apply the rotation or reflection itself.
+func exifSwapsAxes(data []byte) bool {
+	if len(data) < 8 {
+		return false
+	}
+	var order binary.ByteOrder
+	switch string(data[:4]) {
+	case "II\x2a\x00":
+		order = binary.LittleEndian
+	case "MM\x00\x2a":
+		order = binary.BigEndian
+	default:
+		return false
+	}
+	offset := order.Uint32(data[4:])
+	if offset < 8 || offset > uint32(len(data)-2) {
+		return false
+	}
+	dir := data[offset:]
+	count := int(order.Uint16(dir))
+	dir = dir[2:]
+	if count > len(dir)/12 {
+		return false
+	}
+	for range count {
+		if order.Uint16(dir) == 0x112 && order.Uint16(dir[2:]) == 3 && order.Uint32(dir[4:]) == 1 {
+			orientation := order.Uint16(dir[8:])
+			return orientation >= 5 && orientation <= 8
+		}
+		dir = dir[12:]
+	}
+	return false
 }
 
 // Check placement in the original stream, before filtering can hide an

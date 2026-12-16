@@ -11,6 +11,7 @@ import (
 const maxJPEGHeaders = 8192
 
 type jpegHeaders struct {
+	swapAxes      bool
 	count, scans  int
 	mode          byte
 	components    []byte // SOF triples: ID, sampling factors, quantizer ID
@@ -22,9 +23,8 @@ type jpegHeaders struct {
 	position [4][64]byte
 }
 
-func jpegFrame(data []byte) bool {
+func (h *jpegHeaders) frame(data []byte) bool {
 	data = data[2:] // SOI
-	var h jpegHeaders
 	var inScan, hasData, restarts bool
 	var nextRestart byte
 	for len(data) > 0 {
@@ -81,6 +81,10 @@ func jpegFrame(data []byte) bool {
 		data = data[n:]
 		inScan = marker == 0xda
 		switch marker {
+		case 0xe1: // APP1
+			if h.scans == 0 && bytes.HasPrefix(segment, []byte("Exif\x00\x00")) {
+				h.swapAxes = exifSwapsAxes(segment[6:])
+			}
 		case 0xdb: // DQT
 			if !h.quantizationTables(segment) {
 				return false

@@ -27,9 +27,9 @@ var startTag = regexp.MustCompile(`^<[a-z]+(\s+[a-zA-Z0-9-]+\s*=\s*("[^"]*"|'[^'
 // Read raw XML names so that no prefix or namespace alias can turn into
 // an allowed local name. Check nesting explicitly (RawToken does not), then
 // emit a fresh document in a single namespace, never the original markup.
-func decodeSVG(data []byte) ([]byte, int) {
+func (img *Image) decodeSVG(data []byte) []byte {
 	if len(data) > maxSVG || !utf8.Valid(data) {
-		return nil, 0
+		return nil
 	}
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	dec := xml.NewDecoder(bytes.NewReader(data))
@@ -37,7 +37,7 @@ func decodeSVG(data []byte) ([]byte, int) {
 	enc := xml.NewEncoder(&out)
 	var stack [maxDepth]string
 	pathBudget := 8192
-	depth, count, pixels, textBytes := 0, 0, 0, 0
+	depth, count, textBytes := 0, 0, 0
 	for {
 		start := dec.InputOffset()
 		tok, err := dec.RawToken()
@@ -45,7 +45,7 @@ func decodeSVG(data []byte) ([]byte, int) {
 			break
 		}
 		if err != nil || out.Len() > 1<<20 {
-			return nil, 0
+			return nil
 		}
 		parent := ""
 		if depth > 0 {
@@ -54,7 +54,7 @@ func decodeSVG(data []byte) ([]byte, int) {
 		switch t := tok.(type) {
 		case xml.ProcInst:
 			if start != 0 || t.Target != "xml" || !xmlHeader.Match(t.Inst) {
-				return nil, 0
+				return nil
 			}
 			continue
 		case xml.Comment:
@@ -62,47 +62,63 @@ func decodeSVG(data []byte) ([]byte, int) {
 		case xml.StartElement:
 			name := t.Name.Local
 			if t.Name.Space != "" || !allowedChild(parent, name) || depth == maxDepth || count == maxElements || len(t.Attr) > 32 {
-				return nil, 0
+				return nil
 			}
 			if !startTag.Match(data[start:dec.InputOffset()]) {
-				return nil, 0
+				return nil
 			}
 			var attrs svgAttrs
 			for i, a := range t.Attr {
 				if a.Name.Space != "" || !attrs.attribute(name, a.Name.Local, a.Value) {
-					return nil, 0
+					return nil
 				}
 				for _, prev := range t.Attr[:i] {
 					if a.Name == prev.Name {
-						return nil, 0
+						return nil
 					}
 				}
 			}
 			if name == "path" {
 				if attrs.segments == 0 || attrs.segments > pathBudget {
-					return nil, 0
+					return nil
 				}
 				pathBudget -= attrs.segments
 			}
 			if depth == 0 {
 				if count != 0 {
-					return nil, 0
+					return nil
 				}
-				pixels = attrs.pixels()
-				if pixels == 0 {
-					return nil, 0
+				img.width, img.height = attrs.viewport()
+				if !dimensions(img.width, img.height) {
+					return nil
+				}
+				// A viewBox alone gives browsers a ratio, not a size. Make
+				// the viewport match the pixel budget and reserved page space.
+				for i, a := range t.Attr {
+					switch a.Name.Local {
+					case "width":
+						t.Attr[i].Value = strconv.Itoa(img.width)
+					case "height":
+						t.Attr[i].Value = strconv.Itoa(img.height)
+					}
+				}
+				if attrs.width == 0 {
+					t.Attr = append(t.Attr, xml.Attr{Name: xml.Name{Local: "width"}, Value: strconv.Itoa(img.width)})
+				}
+				if attrs.height == 0 {
+					t.Attr = append(t.Attr, xml.Attr{Name: xml.Name{Local: "height"}, Value: strconv.Itoa(img.height)})
 				}
 				if !attrs.namespace {
 					t.Attr = append(t.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: svgNS})
-					tok = t
 				}
+				tok = t
 			}
 			stack[depth] = name
 			depth++
 			count++
 		case xml.EndElement:
 			if depth == 0 || t.Name.Space != "" || t.Name.Local != parent {
-				return nil, 0
+				return nil
 			}
 			depth--
 		case xml.CharData:
@@ -110,25 +126,25 @@ func decodeSVG(data []byte) ([]byte, int) {
 			case "text", "tspan", "title", "desc":
 				textBytes += len(t)
 				if textBytes > 64<<10 {
-					return nil, 0
+					return nil
 				}
 			default:
 				if len(bytes.Trim(data[start:dec.InputOffset()], " \t\n\r")) != 0 {
-					return nil, 0
+					return nil
 				}
 				continue
 			}
 		default: // includes DOCTYPE and entity declarations
-			return nil, 0
+			return nil
 		}
 		if enc.EncodeToken(tok) != nil {
-			return nil, 0
+			return nil
 		}
 	}
-	if pixels == 0 || depth != 0 || enc.Close() != nil || out.Len() > 1<<20 {
-		return nil, 0
+	if count == 0 || depth != 0 || enc.Close() != nil || out.Len() > 1<<20 {
+		return nil
 	}
-	return out.Bytes(), pixels
+	return out.Bytes()
 }
 
 func allowedChild(parent, name string) bool {
@@ -154,7 +170,7 @@ type svgAttrs struct {
 	width, height, boxW, boxH float64
 }
 
-func (v svgAttrs) pixels() int {
+func (v svgAttrs) viewport() (int, int) {
 	w, h := v.width, v.height
 	if v.boxW != 0 {
 		switch {
@@ -172,11 +188,7 @@ func (v svgAttrs) pixels() int {
 	if h == 0 {
 		h = 150
 	}
-	x, y := int(math.Ceil(w)), int(math.Ceil(h))
-	if !dimensions(x, y) {
-		return 0
-	}
-	return x * y
+	return int(math.Ceil(w)), int(math.Ceil(h))
 }
 
 // No general CSS, IRI, font source or event attributes. Even presentation

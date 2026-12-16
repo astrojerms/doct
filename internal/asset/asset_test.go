@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"strings"
@@ -86,6 +87,53 @@ func TestRasterSnapshot(t *testing.T) {
 	}
 }
 
+func TestOrientedDimensions(t *testing.T) {
+	for _, format := range []string{"jpeg", "png"} {
+		for _, tc := range []struct {
+			order         binary.ByteOrder
+			orientation   uint16
+			width, height int
+		}{
+			{binary.BigEndian, 3, 13, 2},
+			{binary.LittleEndian, 5, 2, 13},
+			{binary.BigEndian, 6, 2, 13},
+			{binary.LittleEndian, 8, 2, 13},
+		} {
+			t.Run(fmt.Sprintf("%s/%d", format, tc.orientation), func(t *testing.T) {
+				exif := make([]byte, 26)
+				tc.order.PutUint16(exif, 0x4949)
+				if tc.order == binary.BigEndian {
+					copy(exif, "MM")
+				}
+				tc.order.PutUint16(exif[2:], 42)
+				tc.order.PutUint32(exif[4:], 8)
+				tc.order.PutUint16(exif[8:], 1)
+				tc.order.PutUint16(exif[10:], 0x112)
+				tc.order.PutUint16(exif[12:], 3)
+				tc.order.PutUint32(exif[14:], 1)
+				tc.order.PutUint16(exif[18:], tc.orientation)
+				data := raster(t, format, 13)
+				if format == "png" {
+					data = pngChunk(data, "eXIf", string(exif))
+				} else {
+					app1 := []byte{0xff, 0xe1, 0, byte(8 + len(exif)), 'E', 'x', 'i', 'f', 0, 0}
+					data = bytes.Join([][]byte{data[:2], app1, exif, data[2:]}, nil)
+				}
+				img, err := Decode(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if w, h := img.Dimensions(); w != tc.width || h != tc.height {
+					t.Fatalf("got %dx%d, want %dx%d", w, h, tc.width, tc.height)
+				}
+				if got := snapshot(t, bytes.Clone(data), "image/"+format, 26); !bytes.Equal(got, data) {
+					t.Fatal("lost original image orientation")
+				}
+			})
+		}
+	}
+}
+
 // Insert a checksummed chunk after IHDR, before the pixel data.
 func pngChunk(data []byte, kind, text string) []byte {
 	return bytes.Join([][]byte{data[:33], pngChunkBytes(kind, text), data[33:]}, nil)
@@ -120,6 +168,48 @@ func TestPNGFraming(t *testing.T) {
 	}
 	text[len(text)-1] ^= 1
 	reject(t, bytes.Join([][]byte{data[:33], text, data[33:]}, nil)) // even stripped chunks need a valid CRC
+}
+
+func TestPNGTransparency(t *testing.T) {
+	encode := func(im image.Image) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, im); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	rect := image.Rect(0, 0, 2, 1)
+	pal := image.NewPaletted(rect, color.Palette{color.Black, color.White})
+	pal.SetColorIndex(1, 0, 1)
+	indexed := encode(pal)
+	i := bytes.Index(indexed, []byte("IDAT")) - 4
+	withAlpha := func(alpha string) []byte {
+		return bytes.Join([][]byte{indexed[:i], pngChunkBytes("tRNS", alpha), indexed[i:]}, nil)
+	}
+	rgb := image.NewRGBA(rect)
+	rgb.Set(0, 0, color.White)
+	rgb.Set(1, 0, color.Black)
+	gray := encode(image.NewGray(rect))
+	for _, data := range [][]byte{
+		withAlpha("\x00"), withAlpha("\x00\xff"),
+		pngChunk(gray, "tRNS", "\x00\xff"),
+		pngChunk(encode(rgb), "tRNS", "\x00\xff\x00\xff\x00\xff"),
+	} {
+		if got := snapshot(t, bytes.Clone(data), "image/png", 2); !bytes.Equal(got, data) {
+			t.Fatal("lost valid transparency")
+		}
+	}
+	for name, data := range map[string][]byte{
+		"empty":         withAlpha(""),
+		"extra alpha":   withAlpha("\x00\xff\xff"),
+		"missing color": bytes.Join([][]byte{indexed[:33], pngChunkBytes("PLTE", "\x00\x00\x00"), indexed[i:]}, nil),
+		"gray overflow": pngChunk(gray, "tRNS", "\x01\x00"),
+		"blue overflow": pngChunk(encode(rgb), "tRNS", "\x00\x00\x00\x00\x01\x00"),
+		"already alpha": pngChunk(encode(image.NewRGBA(rect)), "tRNS", "\x00\x00\x00\x00\x00\x00"),
+	} {
+		t.Run(name, func(t *testing.T) { reject(t, data) })
+	}
 }
 
 func TestPNGChunkBudget(t *testing.T) {
@@ -253,6 +343,31 @@ func TestRejectActiveAndMalformedSVG(t *testing.T) {
 		`<svg><line x1="1e9999"/></svg>`, `<svg><circle r="-1"/></svg>`, `<svg><polygon points="1,,2 3,4 5,6"/></svg>`,
 	} {
 		t.Run(src, func(t *testing.T) { reject(t, []byte(src)) })
+	}
+}
+
+func TestSVGViewport(t *testing.T) {
+	for _, tc := range []struct {
+		attrs         string
+		width, height int
+	}{
+		{`viewBox="0 0 1 1024"`, 1, 1024},
+		{`xmlns="http://www.w3.org/2000/svg" width="30px" viewBox="0 0 2 3"`, 30, 45},
+		{`height="10" viewBox="0 0 2 3"`, 7, 10},
+		{`width="18.5"`, 19, 150},
+		{`height="20"`, 300, 20},
+		{``, 300, 150},
+	} {
+		t.Run(tc.attrs, func(t *testing.T) {
+			data := snapshot(t, []byte(`<svg `+tc.attrs+`/>`), "image/svg+xml", tc.width*tc.height)
+			var root struct {
+				Width  int `xml:"width,attr"`
+				Height int `xml:"height,attr"`
+			}
+			if err := xml.Unmarshal(data, &root); err != nil || root.Width != tc.width || root.Height != tc.height {
+				t.Fatalf("wanted %dx%d viewport, got %s (%v)", tc.width, tc.height, data, err)
+			}
+		})
 	}
 }
 

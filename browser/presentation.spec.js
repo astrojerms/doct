@@ -652,6 +652,27 @@ async function pendingInPollingGap(page, ready, retry) {
   return submissionID(page);
 }
 
+test('do not reuse an edited article seen only during submission preflight', async ({ page, presentation }) => {
+  const ready = await presentation.present(example);
+  const snapshots = [];
+  page.on('response', response => {
+    if (response.url() === `${ready.url}/api/document`) snapshots.push(response);
+  });
+  await pendingInPollingGap(page, ready, false);
+  writeFileSync(ready.path, 'Use a **revised plan**.');
+  await button(preview(page), 'Send review').press('Enter');
+  await expect(page.locator('#document strong')).toHaveText('revised plan');
+  await expect(page.locator('#review-error')).toContainText(/Document changed/i);
+  const [original, probe, refresh] = snapshots;
+  const key = original.headers()['doct-article'];
+  expect(key).toBeTruthy();
+  expect(probe.request().headers()['doct-article']).toBe(key);
+  expect(probe.headers()['doct-article']).not.toBe(key);
+  expect(refresh.request().headers()['doct-article']).toBe(key);
+  expect((await refresh.json()).html).toContain('revised plan');
+  expect(presentation.cli('feedback', ready.review_id)).toMatchObject({ cursor: 0, events: [] });
+});
+
 for (const retry of [false, true]) {
   test(`protect a ${retry ? 'retry' : 'send'} when the listener changes after preflight`, { tag: '@journey' }, async ({ page, presentation }) => {
     const { present, stop, resume, cli } = presentation;
@@ -667,6 +688,10 @@ for (const retry of [false, true]) {
     const route = await held.promise;
     const response = await route.fetch();
     expect(response.ok()).toBe(true);
+    const key = route.request().headers()['doct-article'];
+    expect(key).toBeTruthy();
+    expect(response.headers()['doct-article']).toBe(key);
+    expect(await response.json()).not.toHaveProperty('html');
     const id = await submissionID(page);
     if (retry) expect(id).toBe(submission);
 

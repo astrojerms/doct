@@ -850,6 +850,10 @@ function focusLost() {
 }
 
 function render({markdown, html, ...snapshot}, reviewer, bytes) {
+  // The first conditional response differs on the wire even when nothing
+  // changed. Compare just the review once, without retaining the full HTML.
+  if (updates.articleKey && !updates.displayed && !html && reviewer === updates.displayedReviewer &&
+      JSON.stringify(snapshot) === JSON.stringify(view)) return;
   const initial = !view;
   const renamed = snapshot.path !== view?.path;
   // A first write assigns the review its ID. Replacing an existing ID,
@@ -973,6 +977,9 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
 async function request(path, signal, data, reviewer) {
   const options = {signal, mode: 'same-origin', redirect: 'error', cache: 'no-store'};
   if (reviewer) options.headers = {'Doct-Reviewer': reviewer};
+  if (path === '/api/document' && updates?.articleKey) {
+    (options.headers ??= {})['Doct-Article'] = updates.articleKey;
+  }
   if (path === '/api/logout') options.keepalive = true;
   if (data) {
     options.method = 'POST';
@@ -1010,7 +1017,7 @@ function setConnection(status, detail = '', readStatus) {
 
 // Serialize snapshots and coalesce invalidations during a fetch. Never
 // replay a POST: a lost response does not imply a failed write.
-let controller, updates, displayed, displayedReviewer, follow;
+let controller, updates, follow;
 const workspace = document.documentElement.hasAttribute('data-workspace') ? createWorkspace({
   shared, request, button, copy: copyLink, notify, connection: setConnection, refresh: recheck,
   account: showAccount,
@@ -1079,22 +1086,21 @@ async function readUpdates(current) {
   let delay = 500;
   while (current.pending && connected()) {
     current.pending = false;
-    let snapshot;
+    let snapshot, text, articleKey;
     const reviewer = collaboration.requestedHandle();
     const read = workspace ? new AbortController() : null;
     if (read) current.read = read;
     try {
       const deadline = read ? AbortSignal.any([signal, read.signal, AbortSignal.timeout(15000)]) : signal;
       const response = await request(`${current.prefix || ''}/api/document`, deadline, undefined, reviewer);
-      const text = await response.text();
+      text = await response.text();
       if (!connected()) break;
       if (read?.signal.aborted) continue;
       // Both polling and stream resyncs can return the same snapshot.
       // Leave the margin, scroll positions and draft controls untouched.
-      if (text !== displayed || reviewer !== displayedReviewer) {
+      if (text !== current.displayed || reviewer !== current.displayedReviewer) {
         snapshot = JSON.parse(text);
-        displayed = text;
-        displayedReviewer = reviewer;
+        articleKey = response.headers.get('Doct-Article');
       }
     } catch (error) {
       if (read?.signal.aborted) continue;
@@ -1151,6 +1157,12 @@ async function readUpdates(current) {
         return presentationChanged();
       }
       render(snapshot, reviewer, bytes);
+      // Only a rendered article can satisfy a later conditional read. A
+      // submission probe, superseded GET or previous login cannot supply it.
+      if (snapshot.html) current.articleKey = articleKey;
+      else if (articleKey !== current.articleKey) current.articleKey = null;
+      current.displayed = articleKey && snapshot.html ? null : text;
+      current.displayedReviewer = reviewer;
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && !current.pending) {
@@ -1295,7 +1307,7 @@ function clearReview(endSession = false) {
   ranges.clear();
   allRanges.clear();
   CSS.highlights?.clear();
-  source = runs = view = displayed = displayedReviewer = draft = follow = linkedReview = null;
+  source = runs = view = draft = follow = linkedReview = null;
   saving = submitted = synced = message.readOnly = $('#cancel').disabled = false;
   composer.hidden = $('main').hidden = $('nav').hidden = $('#filename').hidden = true;
   $('#account').hidden = $('#permissions').hidden = true;

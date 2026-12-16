@@ -151,6 +151,100 @@ async function projected(code, quote, key = 'active') {
   }), key)).toEqual([[offset, text, true]]);
 }
 
+test.describe('live image refresh', () => {
+  test.use({ fileName: 'plan.md', assets: [['grid.svg'], { scope: 'test' }] });
+
+  test('reuse a rendered image through a resync and peer reply, not an edit or revocation', async ({ page, session, workDir }, info) => {
+    const { file, access, cli, start } = session;
+    // A small drawing with enough encoded bytes to distinguish it from the discussion.
+    const cells = Array.from({ length: 768 }, (_, i) =>
+      `<rect x="${i % 48 * 5}" y="${Math.floor(i / 48) * 5}" width="4" height="4" fill="#426bd3"/>`);
+    writeFileSync(join(workDir, 'grid.svg'), `<svg width="240" height="80">${cells.join('')}</svg>`);
+    const text = 'Check the workers.\n\n![Grid](grid.svg)';
+    writeFileSync(file, text);
+    const { thread } = cli('comment', file, '--quote', 'workers', '--body', 'How many?');
+    const commenter = user('Jo', 'commenter');
+    const url = await start([commenter]);
+    const endpoint = `${url}/api/document`;
+    await gotoReview(page, url);
+    await expect(tokenField(page)).toBeVisible();
+
+    // The protected reader first authenticates a snapshot, then the stream's
+    // initial event requests another one without any change to either file.
+    const first = page.waitForResponse(endpoint);
+    let reads = 0;
+    const resync = page.waitForResponse(r => r.url() === endpoint && ++reads === 2);
+    await signIn(page, commenter);
+    const full = await first;
+    expect(full.request().headers()['doct-article']).toBeUndefined();
+    const key = full.headers()['doct-article'];
+    expect(key).toBeTruthy();
+    expect((await full.json()).html).toContain('data:image/svg+xml;base64,');
+    const grid = page.locator('#document img[alt="Grid"]');
+    await expect(grid).toHaveJSProperty('naturalWidth', 240);
+    const original = await grid.elementHandle();
+
+    async function reused(response) {
+      expect(response.status()).toBe(200);
+      expect(response.request().headers()['doct-article']).toBe(key);
+      expect(response.headers()['doct-article']).toBe(key);
+      const body = await response.body();
+      expect(body.includes('data:image/')).toBe(false);
+      expect(JSON.parse(body)).not.toHaveProperty('html');
+      return (await response.request().sizes()).responseBodySize;
+    }
+    const initialBytes = (await full.request().sizes()).responseBodySize;
+    const idleBytes = await reused(await resync);
+    const note = card(page, thread.id);
+    await button(note, 'Reply').click();
+    await page.getByRole('textbox', { name: 'Reply' }).fill('One per worker.');
+    const peer = page.waitForResponse(endpoint);
+    cli('reply', file, thread.id, '--body', 'Check the grid.');
+    const peerBytes = await reused(await peer);
+    await info.attach('Document response body bytes', {
+      body: JSON.stringify({ initialBytes, idleBytes, peerBytes }), contentType: 'application/json',
+    });
+    expect(initialBytes).toBeGreaterThan(40000);
+    for (const bytes of [idleBytes, peerBytes]) {
+      expect(bytes).toBeGreaterThan(0);
+      expect(bytes).toBeLessThan(initialBytes / 10);
+    }
+    await expect(note).toContainText('Check the grid.');
+    expect(await original.evaluate(img => img.isConnected && img.naturalWidth === 240)).toBe(true);
+    await button(page, 'Post reply').click();
+    await expect(note).toContainText('One per worker.');
+
+    const edited = page.waitForResponse(async r => r.url() === endpoint && (await r.json()).markdown.includes('Revised'));
+    writeFileSync(file, text.replace('Grid', 'Revised'));
+    const changed = await edited;
+    expect(changed.request().headers()['doct-article']).toBe(key);
+    const nextKey = changed.headers()['doct-article'];
+    expect(nextKey).toBeTruthy();
+    expect(nextKey).not.toBe(key);
+    expect((await changed.json()).html).toContain('data:image/svg+xml;base64,');
+    await expect(page.locator('#document img[alt="Revised"]')).toHaveJSProperty('naturalWidth', 240);
+    await expect(grid).toHaveCount(0);
+
+    const revoked = page.waitForResponse(r => r.url() === endpoint && r.status() === 401);
+    writeFileSync(access, '{}');
+    const denied = await revoked;
+    expect(denied.request().headers()['doct-article']).toBe(nextKey);
+    expect(denied.headers()['doct-article']).toBeUndefined();
+    await expectSignedOut(page);
+    await expect(page.locator('#document img')).toHaveCount(0);
+
+    // The reader clears the view on 401 without consuming the body. Read it
+    // independently with the same revoked cookie and conditional header.
+    const probe = await page.request.get(endpoint, {
+      headers: { 'Doct-Article': nextKey }, ignoreHTTPSErrors: true, maxRedirects: 0,
+    });
+    expect(probe.status()).toBe(401);
+    expect(probe.headers()['doct-article']).toBeUndefined();
+    expect((await probe.body()).includes('data:image/')).toBe(false);
+    expect(await probe.json()).toEqual({ error: 'authentication required' });
+  });
+});
+
 for (const { change, granted, width, edited } of [
   { change: 'replace an image on unchanged source', granted: true, width: 120 },
   { change: 'remove an image on unchanged source', granted: true, width: 0 },
@@ -166,7 +260,10 @@ for (const { change, granted, width, edited } of [
     writeFileSync(file, edited ? text : illustrated);
     writeFileSync(image, wire);
     const url = await start(undefined, file, granted ? assets : []);
+    const initial = page.waitForResponse(`${url}/api/document`);
     const checkRequests = await open(page, url);
+    const originalKey = (await initial).headers()['doct-article'];
+    expect(originalKey).toBeTruthy();
     const connection = page.locator('#connection');
     const panel = page.locator('#document img[alt="Panel"]');
     await expect(connection).toHaveText('Live');
@@ -184,8 +281,14 @@ for (const { change, granted, width, edited } of [
     await expect(connection).not.toHaveText('Live');
     if (edited) writeFileSync(file, illustrated);
     if (granted && width) writeFileSync(image, wire.replace('width="240"', `width="${width}"`));
+    const reconnect = page.waitForResponse(`${url}/api/document`);
     expect(await start(new URL(url).host, file, width ? assets : [])).toBe(url);
     await expect(connection).toHaveText('Live', { timeout: 15000 });
+    const fresh = await reconnect;
+    expect(fresh.request().headers()['doct-article']).toBe(originalKey);
+    expect(fresh.headers()['doct-article']).toBeTruthy();
+    expect(fresh.headers()['doct-article']).not.toBe(originalKey);
+    expect((await fresh.json()).html.includes('data:image/svg+xml;base64,')).toBe(!!width);
     await expect(draft).toHaveValue('Which worker?');
     await expect(button(page, 'Post comment')).toBeDisabled();
     if (width) await expect(panel).toHaveJSProperty('naturalWidth', width);
@@ -571,6 +674,12 @@ test.describe('illustrated Markdown', () => {
     await button(page, 'Sign out').click();
     await expectSignedOut(page);
     await expect(page.locator('#document img, #document svg')).toHaveCount(0);
+    const fresh = page.waitForResponse('**/api/document');
+    await signIn(page, reader);
+    expect((await fresh).request().headers()['doct-article']).toBeUndefined();
+    await images(page);
+    await button(page, 'Sign out').click();
+    await expectSignedOut(page);
     check();
   });
 });

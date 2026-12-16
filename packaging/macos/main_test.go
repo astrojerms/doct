@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"debug/macho"
 	"fmt"
 	"os"
 	"os/exec"
@@ -152,16 +153,27 @@ func TestBuiltBundle(t *testing.T) {
 	if err := verifyBinary(binary, "arm64", strings.Repeat("0", 40)); err == nil {
 		t.Error("accepted the wrong source commit")
 	}
+	// The linker also emits the module data in __rodata. Change the section
+	// debug/buildinfo reads, not the first matching string in the executable.
+	file, err := macho.NewFile(bytes.NewReader(binary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	section := file.Section("__go_buildinfo")
+	if section == nil {
+		t.Fatal("missing Go build information")
+	}
+	info := binary[section.Offset : uint64(section.Offset)+section.Size]
 	for _, field := range []string{"path\t" + module + "/cmd/doct", "mod\t" + module + "\t" + tag, "vcs.modified=false"} {
-		i := bytes.Index(binary, []byte(field))
+		i := bytes.Index(info, []byte(field))
 		if i < 0 {
 			t.Fatalf("missing build field %q", field)
 		}
 		i += len(field) - 1
-		binary[i] ^= 1
+		info[i] ^= 1
 		if err := verifyBinary(binary, "arm64", revision); err == nil {
 			t.Errorf("accepted a changed %q", field)
 		}
-		binary[i] ^= 1
+		info[i] ^= 1
 	}
 }

@@ -134,6 +134,45 @@ func TestArtifactHintBoundaries(t *testing.T) {
 	checkArtifactHooks(t, src, nil, entries)
 }
 
+func TestArtifactWrappedImageHints(t *testing.T) {
+	const ref = "![Plan](a.png)"
+	const link = "[" + ref + "](details.md)"
+	const hint = "<!-- id: panel -->\r\n"
+	for _, tc := range []struct {
+		body, name string
+	}{
+		{link, "panel"},
+		{"*" + ref + "*", "panel"},
+		{"**" + link + "** caption", "panel"},
+		{"[**" + ref + "**][more]\r\n\r\n[more]: details.md", "panel"},
+		{link + "\r\n" + ref, "panel"},
+		{"\r\n" + link, ""},
+		{"See " + link, ""},
+		{"[See " + ref + "](details.md)", ""},
+		{"**See " + link + "**", ""},
+		{"[\r\n" + ref + "](details.md)", ""},
+	} {
+		src := hint + tc.body
+		entries, complete := Artifacts([]byte(src), nil)
+		if !complete || len(entries) == 0 || entries[0].Name != tc.name || entries[0].Start != strings.Index(src, ref) || src[entries[0].Start:entries[0].End] != ref {
+			t.Errorf("wrong hint or image range in %q: %+v", src, entries)
+		}
+		checkArtifactHooks(t, src, nil, entries)
+	}
+	for _, body := range []string{
+		link + " **" + link + "**",
+		"[" + ref + " *" + ref + "*](details.md)",
+		"[" + ref + "\r\n*" + ref + "*](details.md)",
+		"**" + link + " " + ref + "**",
+	} {
+		entries, complete := Artifacts([]byte(hint+body), nil)
+		if !complete || len(entries) != 2 || entries[0].Name != "" || entries[1].Name != "" ||
+			entries[0].Reason == "" || !slices.Equal(entries[0].Names, []string{"panel"}) {
+			t.Errorf("lost competing hint in %q: %+v", body, entries)
+		}
+	}
+}
+
 func TestArtifactFallbackAndLimits(t *testing.T) {
 	const valid = "~~~mermaid\nflowchart LR\nA --> B\n~~~\n"
 	const invalid = "~~~mermaid\nflowchart LR\n%% id: incomplete\nA --> B\nB -->\n~~~\n"

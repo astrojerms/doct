@@ -44,6 +44,54 @@ func regionChoice(t *testing.T, image artifactChoice, left int) artifactChoice {
 	return image
 }
 
+func TestArtifactWrappedImages(t *testing.T) {
+	const first = "![First:\n    - Running\n    - Retrying](panel.svg)"
+	const second = "![Second](panel.svg)"
+	const primary = "<!-- id: first -->\n"
+	const backup = "<!-- id: second -->\n[" + second + "](details.md)\n\n"
+	const source = primary + first + "\n\n" + backup
+	d := newDraft(t, source)
+	d.writeFixture(t, "panel.svg", `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="40" height="20"/></svg>`)
+	bot := grantedMCP(t, d, path, "panel.svg")
+	view := decode[artifactListing](t, d.ok(t, "artifacts", path, "--asset", "panel.svg", "--json"))
+	bare := choice(t, source, view.Artifacts, "image", first)
+	linked := choice(t, source, view.Artifacts, "image", second)
+	if source[bare.Start:bare.End] != first || source[linked.Start:linked.End] != second || reflect.DeepEqual(bare.Target, linked.Target) {
+		t.Fatalf("wrong image choices: %+v", view.Artifacts)
+	}
+	region := regionChoice(t, bare, 5000)
+	opened := decode[artifactResult](t, bot.call(t, "comment", view.comment(region, "Top right?")))
+	view.DocumentID = opened.DocumentID
+	whole := decode[artifactResult](t, bot.call(t, "comment", view.comment(linked, "Second panel?"))).Thread
+
+	check := func(state string) {
+		t.Helper()
+		got := decode[artifactResult](t, d.ok(t, "threads", path, "--asset", "panel.svg", "--json")).Threads
+		if len(got) != 2 || got[0].ID != opened.Thread.ID || got[1].ID != whole.ID {
+			t.Fatalf("lost image discussions: %+v", got)
+		}
+		got[0].original(t, region, source, view.Revision)
+		got[1].original(t, linked, source, view.Revision)
+		start := strings.Index(d.source, first)
+		got[0].Location.check(t, state, start, start+len(first))
+		start = strings.Index(d.source, second)
+		got[1].Location.check(t, "attached", start, start+len(second))
+	}
+	check("attached")
+	const moved = "# Café\n\n" + backup + primary + "[" + first + "](details.md)\n\n"
+	d.edit(t, moved)
+	check("attached")
+	d.edit(t, moved+primary+"**["+first+"](other.md)**\n")
+	check("ambiguous")
+	d.edit(t, "["+first+"](details.md)\n\n"+second)
+	anonymous := decode[artifactListing](t, bot.call(t, "artifacts", params{}))
+	if len(anonymous.Artifacts) != 2 || anonymous.Artifacts[0].Target != nil || anonymous.Artifacts[1].Target != nil {
+		t.Fatalf("selected between anonymous copies: %+v", anonymous.Artifacts)
+	}
+	d.edit(t, source)
+	check("attached")
+}
+
 func TestArtifactGuide(t *testing.T) {
 	const wire = "img/queue.svg"
 	guide := draft{dir: "../docs/examples"}

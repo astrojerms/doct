@@ -81,9 +81,9 @@ func Artifacts(source []byte, images asset.Set) ([]Artifact, bool) {
 			if p.references > maxImageCaptions {
 				a.Reason = "image preview limit"
 			}
-			if block := n.Parent(); block.FirstChild() == n && (block.Kind() == ast.KindParagraph || block.Kind() == ast.KindTextBlock) {
+			if block := leadingImageBlock(n); block != nil {
 				names = adjacentNames(source, block, a.Start)
-				sharedHint = len(names) > 0 && otherImage(source, n)
+				sharedHint = len(names) > 0 && otherImage(source, block, n)
 			}
 		case *extast.Table:
 			a = Artifact{Kind: "table", Start: n.FirstChild().Pos(), End: tableEnd(source, n)}
@@ -236,13 +236,38 @@ func adjacentNames(source []byte, node ast.Node, start int) []string {
 	return names
 }
 
-func otherImage(source []byte, n *ast.Image) bool {
+// A wrapper can lead the paragraph on behalf of an image, but text before
+// the image at any level separates it from the hint.
+func leadingImageBlock(n ast.Node) ast.Node {
+	for {
+		parent := n.Parent()
+		if parent.FirstChild() != n {
+			return nil
+		}
+		switch parent.Kind() {
+		case ast.KindLink, ast.KindEmphasis:
+			n = parent
+		case ast.KindParagraph, ast.KindTextBlock:
+			return parent
+		default:
+			return nil
+		}
+	}
+}
+
+// Check the entire leading wrapper and the rest of the hint's target line.
+// A separate image on a later line of the paragraph doesn't share the hint.
+func otherImage(source []byte, block ast.Node, n *ast.Image) bool {
 	end := lineEnd(source, n.Pos())
+	inLeading := true
 	found := false
-	_ = ast.Walk(n.Parent(), func(child ast.Node, entering bool) (ast.WalkStatus, error) {
+	_ = ast.Walk(block, func(child ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering && child == block.FirstChild() {
+			inLeading = false
+		}
 		if entering && child.Kind() == ast.KindImage {
 			if child != n {
-				found = child.Pos() < end
+				found = inLeading || child.Pos() < end
 				return ast.WalkStop, nil
 			}
 			return ast.WalkSkipChildren, nil

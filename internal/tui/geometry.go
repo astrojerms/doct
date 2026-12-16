@@ -117,6 +117,13 @@ func (m *model) resize(w, h int) {
 	}
 	m.arrange(w, h, false)
 	m.helpTop = 0
+	if m.presence.open {
+		if m.presence.confirm {
+			m.inspection++
+			m.presence.top = 0
+		}
+		m.drawPresence()
+	}
 	if m.batch != nil && m.batch.preview {
 		m.drawReview(false)
 	}

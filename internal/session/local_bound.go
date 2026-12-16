@@ -3,6 +3,7 @@ package session
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/review"
@@ -18,7 +19,11 @@ func readBoundSnapshot(store *review.Store, access review.Access, images asset.S
 	if err := checkAccess(access, store.DocumentID()); err != nil {
 		return localSnapshot{}, err
 	}
+	started := time.Now()
 	doc, file, err := store.ReadWithAssets(func(id string) error { return checkAccess(access, id) }, images)
+	if access.Observe != nil {
+		access.Observe(started, file.DocumentID, err)
+	}
 	if err != nil {
 		return localSnapshot{}, err
 	}

@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/boundfs"
 )
 
@@ -113,6 +114,32 @@ func TestImagesRejectWholeInventory(t *testing.T) {
 	}
 	put(t, "notes/"+name, wire)
 	rejectImages(t, doc, []string{name})
+}
+
+func TestCheckoutEvidenceIsNotAnImageGrant(t *testing.T) {
+	imageDir(t)
+	for _, dir := range []string{".DOCT-SYNC", ".doct-sync"} {
+		if err := os.MkdirAll("notes/"+dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		put(t, "notes/"+dir+"/plan.md", "![Panel](state)")
+		put(t, "notes/"+dir+"/state", wire)
+		rejectImages(t, "notes/"+dir+"/plan.md", []string{"state"})
+		rejectImages(t, "notes/plan.md", []string{dir + "/state"})
+	}
+	put(t, "notes/.doct-checkout", wire)
+	rejectImages(t, "notes/plan.md", []string{".doct-checkout"})
+
+	// Storage restrictions must not invalidate ordinary preexisting v5
+	// targets with similar names, or open their files during validation.
+	target := artifact.Target{
+		Kind: "region", Artifact: artifact.Ref{Kind: "image", Key: "id:panel"},
+		Image: artifact.Image{Path: "doct-sync/state", SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(wire)))},
+		Rect:  artifact.Rect{Width: 100, Height: 100},
+	}
+	if err := target.Validate(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestImagesRejectLinksAndCredentials(t *testing.T) {

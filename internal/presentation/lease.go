@@ -185,14 +185,10 @@ func Open(id string) (*Lease, error) { return reopen(id, false) }
 
 func acquire(id string) (*Lease, error) { return reopen(id, true) }
 
-// Ordinary reads permit inspecting an interrupted acceptance for recovery.
+// Ordinary reads permit inspecting interrupted operations for recovery.
 // A serving lease must also be able to accept submissions and finish.
 func (l *Lease) checkJournal() error {
-	name := review.JournalPath(l.Store.Path(), l.Store.DocumentID(), false)
-	if err := l.root.Absent(name); err != nil {
-		return fmt.Errorf("check interrupted acceptance before starting the presentation: %w", err)
-	}
-	return nil
+	return review.CheckPending(l.root, l.Store.Path())
 }
 
 // BindImages admits a launch's explicit grants under the verified source
@@ -256,8 +252,8 @@ func (l *Lease) Activate(ctx context.Context) (string, error) {
 	if l.held == nil {
 		return "", errors.New("not a serving lease")
 	}
-	// A local acceptance may have started since preparation. Serialize the
-	// final admission check and registration with both of its replacements.
+	// A local acceptance or sync may have started since preparation.
+	// Serialize final admission and registration with publication.
 	unlock, err := l.root.LockContext(ctx, ".")
 	if err != nil {
 		return "", err

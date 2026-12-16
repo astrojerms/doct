@@ -337,6 +337,54 @@ func TestDiscussionsRequireExplicitSelectionAndValidStorage(t *testing.T) {
 	}
 }
 
+func TestPortableCheckoutStorage(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const stage = ".doct-ABCDEFGHIJKLMNOPQRSTUVWXYZ/data"
+	for _, dir := range []string{"work/.doct-sync", "work/.doct-ABCDEFGHIJKLMNOPQRSTUVWXYZ", "work/.doct-notes"} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, "work/p.md", "current")
+	put(t, "work/p.md.doct.json", validReview)
+	put(t, "work/.doct-notes/data", "public asset")
+	for _, name := range []string{".doct-checkout", ".doct-sync/state", ".doct-sync/journal", stage} {
+		put(t, "work/"+name, "private evidence")
+		if err := Pack("work/p.md", "private.doct", []string{name}, false); err == nil {
+			t.Fatalf("included private asset %q", name)
+		}
+		if err := Pack("work/"+name, "private.doct", nil, false); err == nil {
+			t.Fatalf("packed private evidence as a document: %q", name)
+		}
+		wantAbsent(t, "private.doct")
+	}
+	if err := os.Symlink(".doct-sync", "work/alias"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Pack("work/alias/state", "alias.doct", nil, false); err == nil {
+		t.Fatal("packed checkout state through a parent alias")
+	}
+	if err := Pack("work/p.md", "shared.doct", []string{".doct-notes/data"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unpack("shared.doct", "copy"); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, "copy/p.md", "current")
+	wantFile(t, "copy/p.md.doct.json", validReview)
+	wantFile(t, "copy/.doct-notes/data", "public asset")
+	wantAbsent(t, "copy/.doct-sync")
+	wantAbsent(t, "copy/.doct-checkout")
+	wantAbsent(t, "copy/"+stage)
+	marker := string(review.SyncMarker("operation", "directory", "work/p.md"))
+	put(t, "work/p.md.doct.txn", marker)
+	if err := Pack("work/p.md", "pending.doct", nil, true); err == nil {
+		t.Fatal("packed a partially published pair")
+	}
+	wantAbsent(t, "pending.doct")
+	wantFile(t, "work/p.md.doct.txn", marker)
+}
+
 func TestPackRejectsAliasesAndSpecialFiles(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.Mkdir("src", 0700); err != nil {
@@ -409,6 +457,7 @@ func TestUnpackRequiresSafeDeclaredPaths(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for i, assets := range [][]string{
 		{"p.md.doct.jſon"}, {"p.md.DOCT.JſON/img"}, {"p.md.DOCT.TXN/img"},
+		{".doct-checkout"}, {".doct-sync/state"}, {"nested/.DOCT-SYNC/journal"}, {".doct-ABCDEFGHIJKLMNOPQRSTUVWXYZ/data"},
 		{"../escaped"}, {"folder/../../escaped"}, {"/abs"}, {`C:\tmp\x`}, {`a\..\x`}, {"a:stream"}, {"a//b"}, {"a/./b"}, {"CON.txt"}, {"COM¹.foo"}, {"a. "}, {"foo\x00"}, {"p.md.doct.json"}, {"p.md.doct.txn"}, {"x", "X"}, {"K", "K"}, {"a", "a/b"}, {"a/b", "A"}, {"p.MD/x"}, {"logo", "logo"}, {strings.Repeat("a/", 32) + "b"},
 	} {
 		data, err := json.Marshal(manifest{1, "p.md", assets, false})

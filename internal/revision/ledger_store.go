@@ -236,7 +236,7 @@ func (idx ledgerIndex) precedes(next ledgerIndex) bool {
 		}
 	}
 	kind := added[delta-1].Kind
-	return (kind == "edit" || kind == "restore") && (delta == 1 || added[0].Kind == "before")
+	return replacement(kind) && (delta == 1 || added[0].Kind == "before")
 }
 
 func (l *ledger) get(id string) (Entry, snapshot, error) {

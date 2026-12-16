@@ -32,7 +32,7 @@ func (f *feed) subscribe(b binding) chan struct{} {
 		f.cancel = cancel
 		f.clients = make(map[chan struct{}]*principal)
 		f.done = make(chan struct{})
-		go f.watch(ctx, b.site.path, b.store, f.done)
+		go f.watch(ctx, b.site, b.store, f.done)
 	} else {
 		ch <- struct{}{}
 	}
@@ -70,17 +70,24 @@ func (f *feed) active(ctx context.Context) bool {
 	return false
 }
 
-func (f *feed) watch(ctx context.Context, path string, store *review.Store, done chan struct{}) {
+func (f *feed) watch(ctx context.Context, s *site, store *review.Store, done chan struct{}) {
 	defer close(done)
 	changed := func() { f.notify(ctx, false) }
 	if store == nil {
-		session.Watch(ctx, path, changed)
+		session.WatchLocalReview(ctx, s.path, s.observeReview, changed)
 		// Legacy single-file clients reconcile even a failed watch.
 		changed()
 	} else {
 		access := review.Access{
 			Role: "reader", DocumentID: store.DocumentID(),
 			Active: func() bool { return f.active(ctx) },
+			// Use the start of the failed poll, not the lifetime of the
+			// subscription or the time its final notification is delivered.
+			Observe: func(started time.Time, _ string, err error) {
+				if err != nil && !errors.Is(err, session.ErrAccess) && !errors.Is(err, review.ErrBusy) {
+					s.presence.lose(started, store.DocumentID())
+				}
+			},
 		}
 		session.WatchBound(ctx, store, access, changed)
 	}

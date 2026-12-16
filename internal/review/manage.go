@@ -27,6 +27,9 @@ type Access struct {
 	SourceWrite bool        `json:"-"`
 	Key         []byte      `json:"-"`
 	Active      func() bool `json:"-"`
+	// Observe reports the actual review binding to the listener, even
+	// when the caller's grant or a write precondition rejects it.
+	Observe func(time.Time, string, error) `json:"-"`
 }
 
 func (a Access) moderates() bool {

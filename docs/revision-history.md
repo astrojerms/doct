@@ -186,6 +186,11 @@ metadata or open handles to the old file.
   already matches both Markdown and captured images. It records the new
   result (`edit` or `restore`) separately. Identical Markdown on save or
   restore means no replacement or new entry, even if an image changed.
+- [Sync](offline-sync.md) also keeps outgoing Markdown and records the
+  result (`sync`) separately wherever it replaces source. Sync captures
+  no images. If the latest entry includes images, sync still keeps a text-only
+  outgoing checkpoint. Each location needs room in its **own** history.
+  Discussion-only exchanges and unchanged files add nothing.
 - External edits, accepting suggestions, reading, comparing, serving and
   ordinary discussion don't record versions. This is **not a backup** of
   every save. History contains no sidecar snapshots. Packing, exporting
@@ -211,9 +216,12 @@ metadata or open handles to the old file.
 
 ## Interrupted writes
 
-Stop writers. Preserve the files and private history before acting. A
-`PATH.doct.txn` marker means [interrupted suggestion acceptance](agent-review.md#interrupted-acceptance).
-Resolve that first; it blocks checkpointing, saving and restore confirmation.
+Stop writers. Preserve the files and private history before acting.
+`PATH.doct.txn` can indicate [interrupted suggestion acceptance](agent-review.md#interrupted-acceptance)
+or [pending sync](offline-sync.md#recover-after-interruption). Resolve that
+operation first; it blocks checkpointing, saving and restore confirmation.
+For a sync interruption, keep **both** histories in place and use
+`doct sync recover WORK HUB`, not the cleanup steps below.
 
 Source replacement and private history are separate writes. After an
 uncertain checkpoint, save or restore, inspect `doct show PATH current`

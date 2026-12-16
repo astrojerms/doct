@@ -124,6 +124,7 @@ artifact discussion requires version 5. Upgrade clients before writing
 these formats.
 
 ` + revisionHelp + `
+` + syncHelp + `
 ` + presentationHelp + `
 Serve one local document:
   doct serve PATH [--addr 127.0.0.1:7331] [--asset RELATIVE ...]
@@ -257,6 +258,8 @@ func run(args []string, stdout io.Writer) error {
 		return read(args[1:], stdout)
 	case "workspace":
 		return workspaceCommand(args[1:], stdout)
+	case "sync":
+		return syncCommand(args[1:], stdout)
 	case "edit":
 		// A positional message ID always belongs to the guarded review command.
 		if len(args) <= 2 || strings.HasPrefix(args[2], "-") {

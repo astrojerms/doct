@@ -84,6 +84,11 @@ func TestLocalScopeAndConflictingInspections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, doc := range []*workspace.Document{a, bind(t, c, ids[0])} {
+		if _, err := doc.Presence(ctx, v, "join", "sam", ""); !errors.Is(err, session.ErrDenied) {
+			t.Errorf("local or MCP presence: %v", err)
+		}
+	}
 	post := session.Action{Op: "comment", Quote: "same", Author: "forged", Body: "question"}
 	if _, err := b.Apply(ctx, v, post); !errors.Is(err, session.ErrStale) {
 		t.Fatalf("second document accepted first view: %v", err)

@@ -11,6 +11,21 @@ import (
 
 const localViewHeartbeat = 15 * time.Second
 
+// WatchLocalReview reports the identity from each single-file read before
+// coalescing notifications, including a failed initial read. The start time
+// lets the listener disregard observations older than a new participation.
+func WatchLocalReview(ctx context.Context, path string, observe func(time.Time, string, error), changed func()) error {
+	return pollLocal(ctx, func() (localSnapshot, error) {
+		started := time.Now()
+		s, err := readLocalSnapshot(path, nil)
+		observe(started, s.file.DocumentID, err)
+		return s, err
+	}, func(localSnapshot, error) error {
+		changed()
+		return nil
+	}, 0, nil)
+}
+
 // WatchBound sends only invalidations. Even an idle subscription must stop
 // when the grant, configuration or actual review is no longer valid.
 func WatchBound(ctx context.Context, store *review.Store, access review.Access, changed func()) error {

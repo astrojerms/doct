@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
@@ -134,7 +135,11 @@ func LocalThreadsAs(path string, filter ThreadFilter, access review.Access) (Vie
 
 // LocalThreadsWithAssets includes discovery even on a source-only read.
 func LocalThreadsWithAssets(path string, filter ThreadFilter, access review.Access, images asset.Set) (View, error) {
+	started := time.Now()
 	s, err := readLocalSnapshot(path, images)
+	if access.Observe != nil {
+		access.Observe(started, s.file.DocumentID, err)
+	}
 	if err != nil {
 		return View{}, err
 	}
@@ -218,7 +223,7 @@ func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
 // LocalApplyWithAssets takes the viewing authority separately from the action.
 func LocalApplyWithAssets(path string, a Action, access review.Access, images asset.Set) (Result, error) {
 	a.attribute(access)
-	return applyAs(pathWriter(path), a, access, images)
+	return applyAs(review.LocalWriter{Path: path, Observe: access.Observe}, a, access, images)
 }
 
 func (a *Action) attribute(access review.Access) {
@@ -232,20 +237,6 @@ func (a *Action) attribute(access review.Access) {
 type localWriter interface {
 	UpdateWithAssets(check func(string) error, images asset.Set, fn func(*review.Source, *review.File) (bool, error)) error
 	AcceptChecked(id, revision, guard string, check func(string) error) (review.AcceptedEdit, error)
-}
-
-type pathWriter string
-
-func (path pathWriter) UpdateWithAssets(check func(string) error, images asset.Set, fn func(*review.Source, *review.File) (bool, error)) error {
-	doc, err := document.Read(string(path))
-	if err != nil {
-		return err
-	}
-	return review.UpdateWithAssets(doc, check, images, fn)
-}
-
-func (path pathWriter) AcceptChecked(id, revision, guard string, check func(string) error) (review.AcceptedEdit, error) {
-	return review.AcceptChecked(string(path), id, revision, guard, check)
 }
 
 func applyAs(writer localWriter, a Action, access review.Access, images asset.Set) (Result, error) {

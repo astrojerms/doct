@@ -154,6 +154,27 @@ func TestPromotedPresentationAcceptsFreshGrantsOnly(t *testing.T) {
 	}
 }
 
+func TestPresentationPendingSyncAdmission(t *testing.T) {
+	path := filepath.Join(indexEnv(t), "plan.md")
+	indexMust(t, os.WriteFile(path, []byte("plan"), 0600))
+	host, err := Create(path, nil, "", "", false)
+	indexMust(t, err)
+	indexMust(t, host.Close())
+	pending, err := PrepareResume(host.ReviewID)
+	indexMust(t, err)
+	before := indexRead(t, path+".doct.json")
+	marker := review.SyncMarker("exchange", "directory", path)
+	indexMust(t, os.WriteFile(path+".doct.txn", marker, 0600))
+	_, err = pending.Activate(t.Context())
+	indexMust(t, pending.Close())
+	if !errors.Is(err, review.ErrSyncPending) {
+		t.Fatalf("expected sync recovery before activation: %v", err)
+	}
+	if !bytes.Equal(indexRead(t, path+".doct.txn"), marker) || !bytes.Equal(indexRead(t, path+".doct.json"), before) {
+		t.Fatal("presentation startup changed interrupted publication")
+	}
+}
+
 func TestPresentationInterruptedAcceptanceAdmission(t *testing.T) {
 	for _, phase := range []string{"resume", "prepared resume", "prepared start"} {
 		t.Run(phase, func(t *testing.T) {

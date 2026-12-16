@@ -15,7 +15,7 @@ import (
 // Unpack publishes only a complete new directory. Never replace even an
 // empty directory created by another process while we were extracting.
 func Unpack(input, output string) error {
-	dir, base, err := split(input)
+	dir, base, err := archivePath(input)
 	if err != nil {
 		return err
 	}

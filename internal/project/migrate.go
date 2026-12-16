@@ -102,11 +102,11 @@ func (p *Project) prepareMigration(id string) (*migration, error) {
 }
 
 func (m *migration) noJournals() error {
-	for _, shared := range [...]bool{false, true} {
-		name := review.JournalPath(m.doc.Path, m.doc.DocumentID, shared)
-		if err := m.project.root.Absent(name); err != nil {
-			return errors.New("cannot rule out pending acceptance; check both stores and finish recovery before migrating")
-		}
+	if err := review.CheckPending(m.project.root, m.doc.Path); err != nil {
+		return err
+	}
+	if err := m.project.root.Absent(review.JournalPath(m.doc.Path, m.doc.DocumentID, true)); err != nil {
+		return errors.New("cannot rule out pending acceptance; check both stores and finish recovery before migrating")
 	}
 	return nil
 }

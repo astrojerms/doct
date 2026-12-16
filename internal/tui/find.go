@@ -183,7 +183,7 @@ func (m *model) refreshFind(id string, switched, changed bool) {
 			m.notice = "Read · " + f.location + " · " + m.findSummary()
 		}
 	}
-	if d := f.dialog; d != nil {
+	if d := f.dialog; d != nil && !d.leaveOnly {
 		switch d.mode {
 		case "o":
 			d.stale = d.stale || changed

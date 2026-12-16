@@ -9,12 +9,15 @@ Choose what the recipient needs. A recipient can keep anything you send.
 | Goal | Share | Discussion |
 | --- | --- | --- |
 | Send the source | The file alone | Omitted |
-| [Continue offline](#pack-an-editable-copy) | A `.doct` archive | Optional, editable after unpacking |
+| [Edit independently](#pack-an-editable-copy) | A `.doct` archive | Optional, editable after unpacking |
+| [Bring changes back](offline-sync.md) | A private `doct sync checkout` for a trusted file owner | Current shareable review and private starting point for reconciliation |
 | [Read in a browser](#export-a-reading-copy) | One HTML file | Optional, read-only |
 | [Combine branches](#merge-sidecars-with-git) | Source and sidecar in Git | Includes private recovery data in repository history |
 | [Review together](#invite-reviewers-over-https) | A trusted HTTPS URL and a separate credential | Current discussion, writes limited by role |
 
 **Check for private material first.** A sidecar can reveal deleted text, names, assignments, messages and proposed edits. A quote can include markup that isn't visible on screen. Neither an archive nor an export is encrypted, signed or a redaction tool. Don't send the whole working directory: it may contain recovery files, keys or other private material.
+
+A [returning checkout](offline-sync.md#travel-and-retire-a-checkout) is an exception for trusted file owners only. Move that complete private directory, not your project. It can retain plaintext from before a withdrawal or purge. `pack` and `export` include neither its hub binding nor private starting point, deferral or pending recovery. Git's merge driver reconciles sidecars, not Markdown or checkout state. None of these methods transfers attendance.
 
 A raw `.doct.json` can include earlier edits and deleted messages and threads **even when inspection no longer shows them**. Use `pack` or `export` rather than copying the sidecar for a recipient who shouldn't receive recovery data. That won't remove the same words from a surviving reply, quote, suggestion, asset or the source. [Purge](../README.md#purge-retained-content) only removes selected retained content from the current local review; it can't recall a copy.
 
@@ -241,6 +244,8 @@ private directory: on macOS, for example, `/var` can alias `/private/var`.
 A restart ends browser sessions but unchanged tokens still work with their configured permissions. To continue verifying human message ownership across restarts, keep the same account name, token, host and port. With `:0`, the next port may differ.
 
 ### Join from a browser
+
+Signing in doesn't share your name with other readers. To appear and see others who opt in on this document, [join presence](offline-sync.md#see-whos-here) separately in a browser or live terminal. Readers, commenters and editors appear by authenticated name, once per account while any client remains joined. Agent credentials can't participate. Posting still attributes contributions independently.
 
 Open the trusted URL, enter the **Access token** and choose **Sign in**. Check the displayed name and role. The browser receives an opaque, host-only Secure, HttpOnly, SameSite=Strict session cookie, not the token. Choose **Sign out** when finished. Signing out ends that browser session and its live streams, not other people's sessions or the token itself.
 

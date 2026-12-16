@@ -150,10 +150,7 @@ func (d *Document) Apply(ctx context.Context, v session.View, a session.Action) 
 	if err != nil {
 		return session.Result{}, err
 	}
-	c.mu.Lock()
-	inspected := !c.revoked && c.actorPinned && c.instance == v.Instance && c.actor == identity
-	c.mu.Unlock()
-	if !inspected {
+	if !c.inspected(v.Instance, identity) {
 		return session.Result{}, session.ErrStale
 	}
 	r, err := d.remote.Apply(ctx, v, a)
@@ -161,6 +158,36 @@ func (d *Document) Apply(ctx context.Context, v session.View, a session.Action) 
 		return session.Result{}, err
 	}
 	return r, nil
+}
+
+func (c *Client) inspected(instance string, identity session.Actor) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.revoked && c.actorPinned && c.instance == instance && c.actor == identity
+}
+
+// Presence never opens a local store, consults the catalog or reads source.
+// Use only a previously inspected live login and this exact document.
+func (d *Document) Presence(ctx context.Context, v session.View, op, name, lease string) (session.PresenceResult, error) {
+	c := d.client
+	if !d.Remote() || c.launch.Agent || v.Actor != nil && v.Actor.Agent {
+		return session.PresenceResult{}, session.ErrDenied
+	}
+	if err := c.active(ctx); err != nil {
+		return session.PresenceResult{}, err
+	}
+	identity, err := c.identity(v.Actor, false)
+	if err != nil {
+		return session.PresenceResult{}, err
+	}
+	if !c.inspected(v.Instance, identity) {
+		return session.PresenceResult{}, session.ErrStale
+	}
+	result, err := d.remote.Presence(ctx, v, op, name, lease)
+	if err := c.checkLive(ctx, err, result.Instance, &identity); err != nil {
+		return session.PresenceResult{}, err
+	}
+	return result, nil
 }
 
 // ErrDisconnected marks a temporary gap; reconnects stay on the same binding.

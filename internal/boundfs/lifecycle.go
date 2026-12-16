@@ -60,6 +60,7 @@ type DirStage struct {
 	binding   identity
 	names     []string
 	files     []File
+	state     *checkoutFile
 }
 
 // StageDir copies checked snapshots under their basenames to a new private
@@ -77,19 +78,15 @@ func (r *Root) StageDir(name string, files ...File) (*DirStage, error) {
 	}
 	defer unix.Close(parent)
 	dir := ".doct-" + rand.Text()
-	if err := unix.Mkdirat(parent, dir, 0700); err != nil {
-		return nil, err
-	}
-	fd, err := r.directory(dir, false)
+	fd, st, err := createStageDir(parent, dir)
 	if err != nil {
 		return nil, err
 	}
-	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || !privateDir(&st) {
-		unix.Close(fd)
-		return nil, errUnsafe
-	}
 	s := &DirStage{root: r, dir: dir, name: name, fd: fd, binding: id(&st), names: make([]string, 0, len(files)), files: make([]File, 0, len(files))}
+	if err := r.bind(dir, fd, &st); err != nil {
+		s.Discard()
+		return nil, err
+	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		s.Discard()
 		return nil, err
@@ -134,6 +131,11 @@ func (s *DirStage) Check() error {
 			return err
 		}
 	}
+	if s.state != nil {
+		if err := s.checkState(); err != nil {
+			return err
+		}
+	}
 	if err := s.root.CheckEntries(s.dir, s.names...); err != nil {
 		return err
 	}
@@ -173,6 +175,9 @@ func (s *DirStage) Publish(check func() error) error {
 	for i := range s.files {
 		s.files[i].name = s.dir + "/" + s.names[i]
 	}
+	if s.state != nil {
+		s.state.file.name = s.dir + "/" + s.state.path
+	}
 	return errors.Join(unix.Fsync(parent), s.Check())
 }
 
@@ -182,8 +187,12 @@ func (s *DirStage) Discard() {
 	if s.fd < 0 {
 		return
 	}
-	defer unix.Close(s.fd)
-	s.fd = -1
+	// The nested checkout state must still be checked and removed relative
+	// to this descriptor before it is retired.
+	defer func() {
+		unix.Close(s.fd)
+		s.fd = -1
+	}()
 	if s.dir == s.name {
 		return
 	}
@@ -195,6 +204,9 @@ func (s *DirStage) Discard() {
 	if s.bound(parent) {
 		for _, f := range s.files {
 			f.Remove()
+		}
+		if s.state != nil {
+			s.discardState()
 		}
 		if s.bound(parent) {
 			unix.Unlinkat(parent, s.dir, unix.AT_REMOVEDIR)

@@ -471,6 +471,7 @@ func (m *model) saveAuthor(name string) {
 
 // A new reviewer gets a fresh profile, not a different discussion target.
 func (m *model) rebindReviewer() {
+	m.presence.end()
 	id := ""
 	if t := m.current(); t != nil {
 		id = t.ID

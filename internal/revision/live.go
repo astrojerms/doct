@@ -44,28 +44,34 @@ func validateSource(data []byte) error {
 	return nil
 }
 
-func withLive(opts Options, fn func(*live) error) error {
-	name := opts.Path
+// MarkdownPath retains the uncleaned absolute parent for boundfs.Open; use
+// the cleaned path as a binding only after opening that physical directory.
+func MarkdownPath(name string) (dir, base, abs string, err error) {
 	ext := strings.ToLower(filepath.Ext(name))
 	if !utf8.ValidString(name) || strings.Contains(name, "://") || (ext != ".md" && ext != ".markdown") {
-		return errors.New("choose a local UTF-8 Markdown path (.md or .markdown)")
+		return "", "", "", errors.New("choose a local UTF-8 Markdown path (.md or .markdown)")
 	}
 	// Don't erase a possible symlink before /.. when opening the parent.
 	if !filepath.IsAbs(name) {
 		cwd, err := os.Getwd()
 		if err != nil {
-			return err
+			return "", "", "", err
 		}
 		name = cwd + string(filepath.Separator) + name
 	}
-	abs := filepath.Clean(name)
+	abs = filepath.Clean(name)
 	if !utf8.ValidString(abs) {
-		return errors.New("expected an absolute UTF-8 source path")
+		return "", "", "", errors.New("expected an absolute UTF-8 source path")
 	}
-	if err := boundfs.OutsideStorage(abs); err != nil {
+	dir, base = filepath.Split(name)
+	return dir, base, abs, boundfs.OutsideStorage(abs)
+}
+
+func withLive(opts Options, fn func(*live) error) error {
+	dir, base, abs, err := MarkdownPath(opts.Path)
+	if err != nil {
 		return err
 	}
-	dir, base := filepath.Split(name)
 	root, err := boundfs.Open(dir)
 	if err != nil {
 		return fmt.Errorf("open Markdown directory; select the trusted real path without links: %w", err)
@@ -135,10 +141,7 @@ func (l *live) check(write bool) error {
 }
 
 func (l *live) uninterrupted() error {
-	if err := l.root.Absent(review.JournalPath(filepath.Base(l.Path), "", false)); err != nil {
-		return fmt.Errorf("possible interrupted acceptance; inspect both files and retry accept with the same suggestion ID before recording revisions: %w", err)
-	}
-	return nil
+	return review.CheckPending(l.root, filepath.Base(l.Path))
 }
 
 // Explicit checkpoints persist an observation but need no source write access.

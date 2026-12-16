@@ -37,7 +37,22 @@ type principal struct {
 // Data operations, including the final check under a write lock, require
 // both a current credential and a safe document at the selected path.
 func (p *principal) active() bool {
-	return p.authorized() && (p.actor == nil || p.access.project != nil || p.access.document.available())
+	if !p.authorized() {
+		return false
+	}
+	return p.actor == nil || p.access.project != nil || p.access.documentAvailable()
+}
+
+// Even a quiet event stream can detect loss between presence renewals.
+func (a *access) documentAvailable() bool {
+	started := time.Now()
+	if a.document.available() {
+		return true
+	}
+	if a.presence != nil {
+		a.presence.observe(started, "", session.ErrAccess)
+	}
+	return false
 }
 
 // A missing document must not prevent a browser from revoking its cookie.
@@ -68,6 +83,7 @@ type access struct {
 	project    *project.Project
 	document   servedDocument
 	policy     policyFile
+	presence   *presenceRoster
 
 	mu      sync.Mutex
 	logins  map[string]*principal
@@ -82,6 +98,9 @@ func (a *access) policyActiveLocked() bool {
 	}
 	if a.project != nil && a.project.Check() != nil || !a.policy.unchanged(a.project) {
 		a.revoked = true
+		if a.presence != nil {
+			a.presence.invalidate()
+		}
 		for id := range a.logins {
 			a.revokeLocked(id)
 		}
@@ -103,6 +122,7 @@ func (s *site) protect(a *access, documentID string) error {
 		}
 	}
 	s.access = a
+	a.presence = &s.presence
 	s.origin = "https://" + strings.TrimSuffix(s.host, ":443")
 	for credential, user := range a.principals {
 		if user.actor.Agent {

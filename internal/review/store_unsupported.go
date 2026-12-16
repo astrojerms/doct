@@ -9,6 +9,10 @@ import (
 
 const reviewOpenFlags = 0
 
+func presenceChangeTime(*os.File) (int64, error) {
+	return 0, errors.ErrUnsupported
+}
+
 // Unreachable: acceptance requires a directory lock.
 func fileIdentity(os.FileInfo) string {
 	panic(errors.ErrUnsupported)

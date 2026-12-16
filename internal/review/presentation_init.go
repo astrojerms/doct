@@ -20,8 +20,8 @@ func PresentationID(root *boundfs.Root, source string, fresh bool, validate func
 	if err := validate(); err != nil {
 		return "", boundfs.File{}, err
 	}
-	if err := root.Absent(source + intentSuffix); err != nil {
-		return "", boundfs.File{}, interrupted(source)
+	if err := CheckPending(root, source); err != nil {
+		return "", boundfs.File{}, err
 	}
 	original, err := readSource(root, source)
 	if err != nil {

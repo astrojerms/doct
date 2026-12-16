@@ -23,10 +23,15 @@ browser, terminal, CLI or MCP, even after the drawing moves.
 on a local file. Keep private checkpoints and bring back earlier wording
 without rolling back the discussion.
 
+[Bring an offline review back](#bring-an-offline-review-back) to combine
+two people's edits and replies. In a live review, [see who's here](docs/offline-sync.md#see-whos-here)
+without sharing drafts or keystrokes.
+
 ## Install or upgrade
 
 With Go 1.25 or later, install from the v0.13.0 tag for artifact
-discussions, or **build from this checkout for editing and revision history**:
+discussions, or **build from this checkout for editing, revision history,
+offline sync and live presence**:
 
 ```sh
 go install github.com/astrojerms/doct/cmd/doct@v0.13.0
@@ -231,6 +236,31 @@ that external edit before it changes again.
 or [preview a restore](docs/revision-history.md#restore-only-the-markdown).
 `doct restore plan.md ID` writes nothing until you run a separate
 confirmation. It restores **only Markdown**, not pictures or review state.
+
+## Bring an offline review back
+
+On Linux or macOS, use a trusted local Markdown file with an initialized
+adjacent review. Only take or accept a checkout from someone you trust with
+the files themselves. For a reviewer with less access, [invite them over
+HTTPS](docs/sharing.md#invite-reviewers-over-https) instead.
+
+```sh
+doct sync checkout plan.md ada
+doct tui ada/plan.md --author Ada
+doct sync preview ada/plan.md plan.md
+```
+
+Use a **new** directory per reviewer. While away, edit the working Markdown,
+highlight, comment, reply, assign or resolve. Keep moderation, requests and
+proposal decisions on the original. Bring the **whole private directory**
+back, including hidden files. It's plaintext, not an archive for sharing.
+
+Preview shows changes in both directions without publishing. Inspect them,
+then use the printed `doct sync apply` command with that plan's ID. Choose
+`work` or `hub` separately for each disagreement, or defer the whole plan.
+Each reviewer reconnects again for later changes. [Try two reviewers](docs/offline-sync.md#try-two-reviewers),
+[resolve conflicts](docs/offline-sync.md#decide-or-defer-a-conflict) or
+[recover an interrupted exchange](docs/offline-sync.md#recover-after-interruption).
 
 ## Review several documents
 
@@ -651,6 +681,8 @@ text you type won't trigger another action. Press Esc to resume or Ctrl-C to qui
 | --- | --- |
 | `?` / `q` | Show help / quit in normal mode; Ctrl-C requests exit from any mode |
 | `:` | Commands: type to narrow the list, use arrows and Enter, Esc to dismiss |
+| `:` on a live URL | [Join presence](docs/offline-sync.md#see-whos-here) (Enter to check your name and audience, then `y` to join), Live participants or Leave presence |
+| `F8` on a live URL | Leave presence, even while saving or waiting for a refresh |
 | `/`, then Enter | Search source and discussion; `n` / `N` for next / previous result |
 | `f` / `a` | Filter by author / assignee. Use Ctrl-U to clear a field, Enter to apply. |
 | `s` / `w` / `C` | Cycle status (any, open, resolved) / toggle unread / clear search and filters |
@@ -801,6 +833,11 @@ right-click menu. Enter a question and choose **Post comment**. **Highlight**
 starts a thread without a message. On a `present` or `resume` URL instead,
 [queue and send passage and artifact comments together](#send-a-review).
 
+To [see who's here](docs/offline-sync.md#see-whos-here), open **Presence**,
+check your name and audience and choose **Join presence**. Only people who
+opt in on this document see one another. Open names are unverified. Choose
+**Leave presence** to keep reviewing without appearing on the list.
+
 Open **Commands** with `?` or Ctrl-K (Command-K on Mac) outside inputs
 and dialogs. Press `/` to search, `O` for the Markdown outline or `U`
 for next unread. Use arrows and Enter in the finder, `[` and `]` to
@@ -919,6 +956,7 @@ doct export copy/plan.md --html -o plan.html --asset img/map.png
 to include them, even resolved threads and quotes from deleted passages.
 Both omit recovery payloads. An archive is editable but doesn't preserve
 previous undo actions; a reading copy is read-only.
+Neither can reconnect to the original like a [private checkout](#bring-an-offline-review-back).
 Packing a v4 or v5 review **with discussions** includes submitted cover
 notes and delivery history, even for threads no longer visible. Region
 discussions disclose the original path, image digest and rectangle even
@@ -973,6 +1011,8 @@ assignment, review requests, responses, notifications and proposal decisions.
 are separate; `doct comment` always posts immediately.
 For `edit PATH` without a message ID, `checkpoint`, `history`, `show`,
 `compare` and `restore`, see [local Markdown commands](docs/revision-history.md#command-reference).
+[Sync commands](docs/offline-sync.md#command-reference) are local only and
+guard both file pairs with a plan rather than `--revision`.
 
 ```text
 doct init PATH
@@ -1143,6 +1183,9 @@ or you could start a second discussion history.
   don't rely on this coordination on network filesystems.
 - Acceptance replaces a regular, non-symlink Markdown file and then records
   the decision in the sidecar. `PATH.doct.txn` is reserved for recovery.
-  If interrupted, [inspect both files before retrying](docs/agent-review.md#interrupted-acceptance).
+  For interrupted acceptance, [inspect both files before retrying](docs/agent-review.md#interrupted-acceptance).
+  A **pending sync** uses the same marker name but needs
+  [`doct sync recover WORK HUB`](docs/offline-sync.md#recover-after-interruption),
+  not `accept`. Don't move files or delete markers during recovery.
 
 See [Contributing](CONTRIBUTING.md) for development and testing instructions.

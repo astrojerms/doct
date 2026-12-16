@@ -1,0 +1,41 @@
+#presence .joined, #presence .interrupted,
+#presence:is([data-state=joined], [data-state=interrupted]) .others { display: none; }
+#presence[data-state=joined] { background: var(--tint); }
+#presence[data-state=interrupted] { background: var(--warm); color: var(--amber); }
+#presence[data-state=joined] .joined, #presence[data-state=interrupted] .interrupted { display: inline; }
+
+#presence-dialog button { min-height: 42px; }
+#presence-name, #presence-current bdi { white-space: pre-wrap; }
+#presence-name { display: block; font-weight: 650; }
+#presence-mode { margin-block: 8px 16px; color: var(--muted); font-size: 14px; }
+#presence-status { margin-bottom: 8px; }
+#presence-dialog > button { border-color: var(--control); }
+#presence-current { margin-top: 20px; }
+#presence-heading { font-size: 16px; }
+#presence-current ul { margin: 6px 0 0; padding: 0; list-style: none; }
+#presence-current li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  border-top: 1px solid var(--rule);
+  padding-block: 8px;
+}
+#presence-current span {
+  background: var(--tint);
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 650;
+  padding: 2px 8px;
+  border-radius: 20px;
+}
+
+@media (min-width: 851px) and (max-width: 1320px), (max-width: 765px) {
+  #presence span { display: none; }
+}
+@media (min-width: 851px) and (max-width: 980px) {
+  #commands kbd { display: none; }
+}
+@media (max-width: 390px) {
+  nav button { padding-inline: 3px; }
+}

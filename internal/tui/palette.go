@@ -16,7 +16,7 @@ type choice struct{ key, label, shortcut string }
 type findDialog struct {
 	mode, label, text, status, guard string
 	index                            int
-	stale, oversized                 bool
+	stale, oversized, leaveOnly      bool
 	commands                         []choice
 	outline                          []insight.Section
 }
@@ -47,6 +47,12 @@ func (m *model) openOutline() {
 func (m *model) openCommands() {
 	d := &findDialog{mode: ":", label: "Commands"}
 	m.find.dialog = d
+	leave := choice{"presence:leave", "Leave presence", "F8"}
+	if m.savedOp != "" {
+		d.leaveOnly = true
+		d.commands = []choice{leave}
+		return
+	}
 	add := func(key, label string) { d.commands = append(d.commands, choice{key, label, key}) }
 	if m.work != nil {
 		add("W", "Workspace tree")
@@ -174,6 +180,14 @@ func (m *model) openCommands() {
 	if !m.remote && m.work == nil {
 		add("e", "Open editor")
 	}
+	if m.canParticipate() {
+		switch {
+		case m.presence.stop != nil:
+			d.commands = append(d.commands, choice{"presence:list", "Live participants", ""}, leave)
+		case m.presence.done == nil:
+			d.commands = append(d.commands, choice{"presence:join", "Join presence", ""})
+		}
+	}
 	add("?", "Keyboard help")
 }
 
@@ -273,6 +287,14 @@ func (m *model) findKey(key string) tea.Cmd {
 	}
 	switch d.mode {
 	case ":":
+		if d.leaveOnly {
+			// Reload may have completed while typing. Preserve the receipt
+			// and never reinterpret the single choice against a new menu.
+			if m.presence.stop != nil {
+				m.presenceCommand("presence:leave")
+			}
+			return nil
+		}
 		return m.command(choices[d.index].key)
 	case "o":
 		s := d.outline[d.index]

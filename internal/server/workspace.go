@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/project"
@@ -15,7 +16,7 @@ import (
 )
 
 // Never clean, redirect or unescape a selector into an accepted spelling.
-// Only the three document operations may have a prefix, and must have one.
+// Only document operations may have a prefix, and must have one.
 func workspaceRoute(u *url.URL) (route, id string) {
 	if u.RawPath != "" || u.Opaque != "" {
 		return "", ""
@@ -23,7 +24,7 @@ func workspaceRoute(u *url.URL) (route, id string) {
 	rest, scoped := strings.CutPrefix(u.Path, "/d/")
 	if !scoped {
 		switch u.Path {
-		case "/api/document", "/api/threads", "/api/events":
+		case "/api/document", "/api/threads", "/api/events", "/api/presence":
 			return "", ""
 		}
 		return u.Path, ""
@@ -31,7 +32,7 @@ func workspaceRoute(u *url.URL) (route, id string) {
 	id, operation, ok := strings.Cut(rest, "/")
 	if ok && project.ValidID(id) {
 		switch operation {
-		case "api/document", "api/threads", "api/events":
+		case "api/document", "api/threads", "api/events", "api/presence":
 			return rest[len(id):], id
 		}
 	}
@@ -45,8 +46,12 @@ func (s *site) bindWorkspace(p *principal, id string) (binding, error) {
 	if user == nil {
 		return binding{}, session.ErrAccess
 	}
+	started := time.Now()
 	store, err := s.project.Store(id)
 	if err != nil {
+		if !errors.Is(err, review.ErrBusy) {
+			s.presence.lose(started, id)
+		}
 		return binding{}, err
 	}
 	return binding{site: s, user: user, store: store}, nil
@@ -124,7 +129,10 @@ func (s *site) catalog(w http.ResponseWriter, r *http.Request, p *principal) {
 		if err != nil {
 			return session.View{}, err
 		}
-		return session.BoundCatalogViewAs(b.store, q.Op, b.user.reviewAccess())
+		started := time.Now()
+		v, err := session.BoundCatalogViewAs(b.store, q.Op, b.user.reviewAccess())
+		b.lostBinding(started, err)
+		return v, err
 	}
 	result, err := catalog.Run(r.Context(), q, docs, actor, read)
 	if r.Context().Err() != nil || !s.workspaceActive(w, p) {

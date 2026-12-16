@@ -305,6 +305,20 @@ func TestMigrationScopeAndRename(t *testing.T) {
 	checkMoveFile(t, f.shared, nil)
 }
 
+func TestMigrationRefusesPendingSync(t *testing.T) {
+	f := newMoveFixture(t)
+	p := f.open(t, Shared)
+	marker := review.SyncMarker("exchange", "directory", f.source)
+	name := review.JournalPath(f.source, "", false)
+	writeMoveFile(t, name, marker)
+	if err := p.Migrate(moveID, Shared); !errors.Is(err, review.ErrSyncPending) {
+		t.Fatalf("expected sync recovery instead of migration: %v", err)
+	}
+	checkMoveFile(t, name, marker)
+	checkMoveFile(t, f.adjacent, f.data)
+	checkMoveFile(t, f.shared, nil)
+}
+
 func TestMigrationRefusesEitherJournal(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		for _, storage := range []string{Shared, Adjacent} {

@@ -28,6 +28,29 @@ func Reserved(name string) bool {
 	return start >= 0 && (strings.EqualFold(name[start:], Sidecar) || strings.EqualFold(name[start:], Journal))
 }
 
+func checkoutPart(name string) bool {
+	return strings.EqualFold(name, ".doct-sync") || strings.EqualFold(name, ".doct-checkout")
+}
+
+// CheckoutPath excludes private checkout evidence from editable archives,
+// including retained publication stages (.doct-<crypto/rand.Text>/data).
+func CheckoutPath(name string) bool {
+	var parent string
+	for part := range strings.SplitSeq(name, "/") {
+		if checkoutPart(part) {
+			return true
+		}
+		const prefix = ".doct-"
+		if strings.EqualFold(part, "data") && len(parent) >= len(prefix)+26 &&
+			strings.EqualFold(parent[:len(prefix)], prefix) &&
+			strings.Trim(parent[len(prefix):], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ234567") == "" {
+			return true
+		}
+		parent = part
+	}
+	return false
+}
+
 // PrivateImage detects private storage even in the document's parent path
 // and even if the host has changed its configuration root.
 func PrivateImage(name string) bool {
@@ -35,6 +58,9 @@ func PrivateImage(name string) bool {
 }
 
 func privateImage(name string, grant bool) bool {
+	if grant && CheckoutPath(name) {
+		return true
+	}
 	var previous string
 	for part := range strings.SplitSeq(name, "/") {
 		if strings.EqualFold(part, ".doct") || strings.HasPrefix(part, ".doct-") ||

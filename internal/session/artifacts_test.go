@@ -181,6 +181,38 @@ func regionComment(t *testing.T, v View) Action {
 		Target: artifact.Target{Kind: "region", Artifact: e.Target.Artifact, Image: e.Image, Rect: artifact.Rect{X: 5000, Width: 5000, Height: 5000}}}
 }
 
+func TestCommentOnMultilineImage(t *testing.T) {
+	const quote = "![Status:\n    - Running\n    - Retrying](panel.svg)"
+	const prefix = "Café\n\n"
+	images := grantedPanel(t, "#102030")
+	for _, kind := range []string{"artifact", "region"} {
+		t.Run(kind, func(t *testing.T) {
+			path := localDocument(t, prefix+quote+"\n")
+			v, err := ReadWithAssets(t.Context(), path, images)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := regionComment(t, v)
+			e := v.Artifacts[0]
+			if e.Start != len(prefix) || e.End != len(prefix)+len(quote) || e.Target.IsZero() || e.Image.Path != "panel.svg" {
+				t.Fatalf("wrong image evidence: %+v", e)
+			}
+			if kind == "artifact" {
+				a.Target = e.Target
+			}
+			r, err := ApplyWithAssets(t.Context(), path, a, images)
+			if err != nil {
+				t.Fatal(err)
+			}
+			th := r.Thread
+			if th.Target != a.Target || th.Location.State != "attached" || th.Anchor.Start != len(prefix) ||
+				th.Anchor.Quote != quote || th.CurrentQuote != quote || th.Anchor.Revision != v.Revision {
+				t.Fatalf("lost original image selection: %+v", th)
+			}
+		})
+	}
+}
+
 func TestRegionGrantIsNotASelectionCapability(t *testing.T) {
 	path := localDocument(t, "![Plan](panel.svg)\n")
 	images, other := grantedPanel(t, "#102030"), grantedPanel(t, "#102031")

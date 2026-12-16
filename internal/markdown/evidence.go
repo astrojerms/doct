@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"bytes"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/diagram"
@@ -9,12 +10,12 @@ import (
 	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 // The selection starts inside its container, but later lines include the
 // original Markdown indentation and blockquote prefixes. Neither is part of
-// a Mermaid statement or an inline image destination. Keep the stored quote
-// intact; only the isolated parser sees these logical lines.
+// a Mermaid statement. Only the diagram parser sees these logical lines.
 func logicalQuote(quote string) string {
 	first, rest, multi := strings.Cut(quote, "\n")
 	if !multi {
@@ -38,17 +39,38 @@ func (quotedReferences) Reference(label string) (parser.Reference, bool) {
 	return parser.NewReference(nil, nil, nil), label != ""
 }
 
+// The image was already inside a paragraph. Let Goldmark parse its inlines
+// without reinterpreting a continuation as a new list, heading or other block.
+var imageEvidence = parser.NewParser(
+	parser.WithBlockParsers(util.Prioritized(imageParagraph{parser.NewParagraphParser()}, 1000)),
+	parser.WithInlineParsers(parser.DefaultInlineParsers()...),
+	sourceBounds{},
+)
+
+type imageParagraph struct{ parser.BlockParser }
+
+func (p imageParagraph) Continue(node ast.Node, r text.Reader, pc parser.Context) parser.State {
+	// Skip container prefixes in the reader, keeping offsets in the original
+	// quote. A line of just '>' can itself be indented description text.
+	line, _ := r.PeekLine()
+	content := bytes.TrimLeft(line, " \t>")
+	if len(content) < len(line) && !util.IsBlank(content) {
+		r.Advance(len(line) - len(content))
+	}
+	return p.BlockParser.Continue(node, r, pc)
+}
+
 // QuotedImage requires exactly one outer image covering the quote. Only a
 // reference-style image can have a valid but unknown (empty) destination.
 func QuotedImage(quote string) (path string, ok bool) {
 	if !strings.HasPrefix(quote, "![") {
 		return "", false
 	}
-	source := []byte(logicalQuote(quote))
+	source := []byte(quote)
 	pc := quotedReferences{parser.NewContext()}
 	ends := make(sourceEnds)
 	pc.Set(endsKey, ends)
-	doc := review.withoutTables.Parser().Parse(text.NewReader(source), parser.WithContext(pc))
+	doc := imageEvidence.Parse(text.NewReader(source), parser.WithContext(pc))
 	block := doc.FirstChild()
 	if block == nil {
 		return "", false

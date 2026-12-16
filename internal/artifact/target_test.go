@@ -112,6 +112,8 @@ func TestOriginalImageRequiresDestination(t *testing.T) {
 		"![panel.svg](other.svg)",
 		`![](<other.svg> "panel.svg")`,
 		`![Outer ![Inner](panel.svg)](other.svg)`,
+		"![Status:\r\n>       - Running](\r\n>   other.svg \"panel.svg\")",
+		"![Status:\n    - Running](panel.svg)\n    ![Other](panel.svg)",
 		`![One](panel.svg) ![Two](panel.svg)`,
 		`![One](panel.svg)[two]`,
 	} {
@@ -134,6 +136,9 @@ func TestOriginalNestedAndImplicitEvidence(t *testing.T) {
 		diagramBlock("sequenceDiagram\nactor W as Worker\n%% edge: ping\nW->>+Q: ask\nQ-->>-W: reply"),
 		diagramBlock("sequenceDiagram\nactivate W\nNote over W, Q: message\ndeactivate W"),
 		"> ![alt ![inner](other.svg)](\r\n> <ui/panel image.svg>\r\n> \"title (preview)\")",
+		"> - ![Status:\r\n>       - Running\r\n>       - Retrying](\r\n>   panel.svg\r\n>   \"title\")",
+		"![Comparison:\n    >\n    threshold](panel.svg)",
+		"- > ![Status:\r\n  >     # Starting][panel]\r\n\r\n[panel]: panel.svg",
 		"![alt][panel]\n\n[panel]: a.svg",
 		"![panel][]\n\n[panel]: a.svg",
 		"![panel]\n\n[panel]: a.svg",

@@ -98,20 +98,30 @@ if [[ $method == direct ]]; then
   install -m 0755 doct "$bin/doct"
 else
   root=$(brew --prefix)
+  cellar=$(brew --cellar)
+  tap=$(brew --repository local/doct)
   receipt() {
     [[ $(plutil -extract source.tap raw "$1/INSTALL_RECEIPT.json") == local/doct ]]
   }
   if [[ $method == install ]]; then
+    for path in "$cellar/doct" "$root/opt/doct" "$root/bin/doct" "$tap"; do
+      [[ ! -e $path && ! -L $path ]] || { echo "Already present: $path"; exit 1; }
+    done
     HOMEBREW_DEVELOPER=1 brew tap-new --no-git local/doct
+    # Record the verified formula checksum and Homebrew's new tap for recovery.
+    (
+      cd "$tap"
+      printf '%s\n' "$checksum"
+      /usr/bin/find -s . -type f ! -path ./.doct-setup -exec shasum -a 256 {} +
+      /usr/bin/find -s . ! -type f -print0
+    ) > "$tap/.doct-setup"
   else
     receipt "$root/opt/doct"
   fi
-  tap=$(brew --repository local/doct)
-  [[ -d $tap/Formula && ! -e $tap/.git ]]
+  [[ -d $tap/Formula && ! -L $tap && ! -L $tap/Formula && ! -e $tap/.git ]]
   install -m 0644 doct.rb "$tap/Formula/doct.rb"
   brew "$method" --formula local/doct/doct </dev/tty
   brew list --versions local/doct/doct
-  cellar=$(brew --cellar)
   keg=$cellar/doct/${tag#v}
   receipt "$keg"
   bin=$keg/bin
@@ -136,6 +146,53 @@ These executables aren't Apple Developer ID signed or notarized. Gatekeeper
 or local policy can block them. Don't disable protections or strip quarantine
 attributes. Stop and ask your administrator about an approved installation
 if blocked. A checksum is not macOS approval.
+
+## Recover an interrupted first Homebrew install
+
+If you saw **Created local/doct** but the archive download failed, you
+may have a tap without an installed package. `install` won't replace a tap;
+`upgrade` and `uninstall` need an installation. Wait for Homebrew to finish.
+**Only** if you created this tap with the block above, never used it for
+anything else and haven't changed it, run this cleanup. It checks for an
+installation and compares the tap with the setup record before removing
+formula trust and the tap. Don't use it after an upgrade or on someone
+else's tap, even if the name matches.
+
+```sh
+/bin/bash <<'CLEANUP'
+set -euo pipefail
+root=$(brew --prefix)
+cellar=$(brew --cellar)
+tap=$(brew --repository local/doct)
+for path in "$cellar/doct" "$root/opt/doct" "$root/bin/doct"; do
+  [[ ! -e $path && ! -L $path ]] || { echo "Already present: $path"; exit 1; }
+done
+(
+  [[ ! -L $tap && ! -L $tap/Formula && ! -e $tap/.git ]]
+  cd "$tap"
+  [[ -f .doct-setup && ! -L .doct-setup ]]
+  if [[ -e Formula/doct.rb || -L Formula/doct.rb ]]; then
+    [[ -f Formula/doct.rb && ! -L Formula/doct.rb ]]
+    [[ $(cd Formula && shasum -a 256 doct.rb) == "$(head -n 1 .doct-setup)" ]]
+  fi
+  {
+    head -n 1 .doct-setup
+    /usr/bin/find -s . -type f ! -path ./.doct-setup ! -path ./Formula/doct.rb \
+      -exec shasum -a 256 {} +
+    /usr/bin/find -s . ! -type f -print0
+  } | cmp - .doct-setup
+)
+brew untrust --formula local/doct/doct
+brew untap local/doct
+echo 'Ready for a fresh install'
+CLEANUP
+```
+
+After **Ready for a fresh install**, either stop here or fix the original
+problem and repeat the [whole install block](#choose-a-release-and-method)
+with `install` and the digest from the release notes. If cleanup stops,
+leave the tap and any installation intact. Check Homebrew's diagnostics
+and the [active copy](#check-the-active-copy); don't force an untap.
 
 ## Check the active copy
 
@@ -201,7 +258,8 @@ release; don't lower the version by hand, delete the sidecar or reinitialize.
 
 Stop running clients first. For direct installation remove just your installed
 copy with `rm -i "$HOME/.local/bin/doct"`. For Homebrew, if this is the
-dedicated tap you created above:
+dedicated tap you created above and doct is installed (otherwise see
+[interrupted installation](#recover-an-interrupted-first-homebrew-install)):
 
 ```sh
 brew uninstall --formula local/doct/doct && brew untap local/doct

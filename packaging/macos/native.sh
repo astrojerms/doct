@@ -103,6 +103,9 @@ resume_review() {
     reject_future reply plan.md "$id" --author Jo --body 'Must not be saved'
 }
 
+# Exercise the actual offline cleanup instructions in a separate shell.
+sed -n "/^\\/bin\\/bash <<'CLEANUP'$/,/^CLEANUP$/p" docs/installation.md > "$work/cleanup.sh"
+
 cd "$work/direct"
 install -m 0755 "$work/old/doct" "$work/bin/doct"
 check_active "$work/bin" "$previous" "$work/old/doct"
@@ -120,8 +123,21 @@ prefix=$(brew --prefix)
 cellar=$(brew --cellar)
 [[ ! -e $cellar/doct && ! -e $prefix/bin/doct && ! -L $prefix/bin/doct ]] ||
     fail 'expected a fresh Homebrew installation without doct'
-HOMEBREW_DEVELOPER=1 brew tap-new --no-git local/doct
-formula=$(brew --repository local/doct)/Formula/doct.rb
+tap=$(brew --repository local/doct)
+formula=$tap/Formula/doct.rb
+
+create_tap() {
+    local checksum
+    checksum=$(shasum -a 256 doct.rb)
+    HOMEBREW_DEVELOPER=1 brew tap-new --no-git local/doct
+    (
+        cd "$tap"
+        printf '%s\n' "$checksum"
+        /usr/bin/find -s . -type f ! -path ./.doct-setup -exec shasum -a 256 {} +
+        /usr/bin/find -s . ! -type f -print0
+    ) > "$tap/.doct-setup"
+    install -m 0644 doct.rb "$formula"
+}
 
 check_brew() {
     local keg="$cellar/doct/${1#v}"
@@ -132,16 +148,41 @@ check_brew() {
     check_active "$prefix/bin" "$1" "$2"
 }
 
+# Keep the real archive pins but give Homebrew a corrupt local download.
+# The failure must be the checksum rejection, not a tap or runner error.
+archive="doct-$version-darwin-$arch.tar.gz"
+printf 'incomplete download\n' > "$archive"
+sed "s|https://github.com/astrojerms/doct/releases/download/$version/|file://$PWD/|g" \
+    "$bundle/doct.rb" > doct.rb
+create_tap
+if brew install --formula local/doct/doct > interrupted.log 2>&1; then
+    fail 'Homebrew installed a corrupt archive'
+fi
+cat interrupted.log
+grep -F "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" interrupted.log
+[[ ! -e $cellar/doct && -f $formula ]] || fail 'expected only the interrupted tap'
+
+# A changed tap is not disposable. After restoring it, clean up and retry
+# from the already verified bundle, never the formula from the failed tap.
+printf 'keep\n' > "$tap/private"
+if bash "$work/cleanup.sh"; then fail 'cleaned up a modified tap'; fi
+[[ $(<"$tap/private") == keep ]]
+rm "$tap/private"
+bash "$work/cleanup.sh"
+[[ ! -e $tap ]] || fail 'interrupted tap was not removed'
+(cd "$bundle" && shasum -a 256 -c SHA256SUMS)
+
 # Only substitute the download origin in rehearsal. For the published check
 # Homebrew must independently fetch the pinned release, not a seeded cache.
 if [[ $mode == candidate ]]; then
     sed "s|https://github.com/astrojerms/doct/releases/download/$version/|file://$bundle/|g" \
-        "$bundle/doct.rb" > current.rb
+        "$bundle/doct.rb" > doct.rb
 else
-    cp "$bundle/doct.rb" current.rb
+    cp "$bundle/doct.rb" doct.rb
 fi
-install -m 0644 current.rb "$formula"
+create_tap
 brew install --formula local/doct/doct
+if bash "$work/cleanup.sh"; then fail 'cleaned up an installed tap'; fi
 check_brew "$version" "$work/unpacked/doct"
 mkdir fresh
 (
@@ -162,7 +203,7 @@ install -m 0644 previous.rb "$formula"
 brew install --formula local/doct/doct
 check_brew "$previous" "$work/old/doct"
 start_review
-install -m 0644 current.rb "$formula"
+install -m 0644 doct.rb "$formula"
 brew upgrade --formula local/doct/doct
 check_brew "$version" "$work/unpacked/doct"
 resume_review

@@ -11,6 +11,7 @@ import (
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/diagram"
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
 
@@ -114,8 +115,8 @@ func (t Target) Validate() error {
 }
 
 // ValidateAnchor checks the evidence available without the original snapshot.
-// A statement alone cannot establish membership or parent uniqueness. Select
-// establishes those at publication. Typed anchors never use text relocation.
+// Neither an external name nor a reference definition can be recovered
+// from a statement alone. Index.ValidateOriginal checks the full snapshot.
 func (t Target) ValidateAnchor(a anchor.Anchor) error {
 	if err := t.Validate(); err != nil {
 		return err
@@ -129,31 +130,36 @@ func (t Target) ValidateAnchor(a anchor.Anchor) error {
 	if a.Context != "" {
 		return errors.New("unexpected text relocation context on artifact")
 	}
-	if t.Artifact.Kind == "code" || t.Artifact.Kind == "table" {
-		if strings.HasPrefix(t.Artifact.Key, "sha256:") && t.Artifact.Key != hash([]byte(a.Quote)) {
-			return errors.New("artifact does not match original quote")
-		}
-	}
+	ref := t.Artifact
+	named := strings.HasPrefix(ref.Key, "id:")
 	switch {
-	case t.Artifact.Kind == "image":
-		inline := strings.HasSuffix(a.Quote, ")")
-		if !strings.HasPrefix(a.Quote, "![") || (!strings.HasSuffix(a.Quote, "]") && !inline) {
+	case ref.Kind == "image":
+		path, ok := markdown.QuotedImage(a.Quote)
+		if !ok {
 			return errors.New("expected original image syntax")
 		}
-		// Reference definitions can be elsewhere in the document. Only inline
-		// images must have the exact granted path in the selected bytes.
-		if inline && t.Kind == "region" && !strings.Contains(a.Quote, t.Image.Path) {
-			return errors.New("image path absent from original quote")
+		if path != "" && (t.Kind == "region" && t.Image.Path != path || t.Kind == "artifact" && !named && ref.Key != hash([]byte(path))) {
+			return errors.New("image path does not match original destination")
 		}
-	case t.Kind == "artifact" && t.Artifact.Kind != "table":
-		if !strings.HasPrefix(a.Quote, "```") && !strings.HasPrefix(a.Quote, "~~~") {
+	case t.Kind != "artifact":
+		if !markdown.QuotedMember(ref.Kind, t.Kind, t.Element, a.Quote) {
+			return errors.New("diagram member does not match original statement")
+		}
+	case ref.Kind == "table":
+		if !named && ref.Key != hash([]byte(a.Quote)) || !markdown.QuotedTable(a.Quote) {
+			return errors.New("table does not match original quote")
+		}
+	default:
+		b, ok := markdown.QuotedFence(a.Quote, ref.Kind == "code")
+		if !ok || b.Kind != ref.Kind {
 			return errors.New("expected original fence")
 		}
-	case t.Kind == "node" || t.Kind == "participant":
-		// Entry and exit states share a source token but have distinct keys.
-		id, _, _ := strings.Cut(t.Element, ":")
-		if !strings.Contains(a.Quote, id) {
-			return errors.New("diagram identifier absent from original quote")
+		if ref.Kind == "code" {
+			if !named && ref.Key != hash([]byte(a.Quote)) {
+				return errors.New("code does not match original quote")
+			}
+		} else if b.Name != "" && ref.Key != "id:"+b.Name || b.Name == "" && ref.Key != "sha256:"+b.Signature {
+			return errors.New("diagram does not match original quote")
 		}
 	}
 	return nil

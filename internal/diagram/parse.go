@@ -78,7 +78,7 @@ func Parse(source string) (*Diagram, error) {
 	if len(source) > MaxSource || !utf8.ValidString(source) {
 		return nil, errUnsupported
 	}
-	lines := statements(source)
+	lines := statements(source, "")
 	if len(lines) < 2 {
 		return nil, errUnsupported
 	}
@@ -104,7 +104,7 @@ func Parse(source string) (*Diagram, error) {
 		}
 		ok = d.Direction != "" && parseGraph(d, body)
 	case Sequence:
-		ok = parseSequence(d, body)
+		ok = parseSequence(d, body) && balancedActivations(d.Messages)
 	case ER:
 		ok = parseER(d, body)
 	}
@@ -124,9 +124,8 @@ var (
 
 // Keep byte offsets in the original string, including CRLF and indentation.
 // Only flows and sequences use semicolon separators. Comments occupy a whole line.
-func statements(source string) []statement {
+func statements(source string, kind Kind) []statement {
 	var lines []statement
-	var kind Kind
 	var pending edgeHint
 	var names map[string]int
 	offset := 0
@@ -180,7 +179,7 @@ func statements(source string) []statement {
 				if len(lines) == maxStatements+1 || strings.Contains(text, "%%") {
 					return nil
 				}
-				if len(lines) == 0 {
+				if len(lines) == 0 && kind == "" {
 					kind, _ = header(text)
 				} else if kind != Sequence && directionDirective.MatchString(text) {
 					word, _ := splitWord(text)

@@ -127,21 +127,27 @@ func Artifacts(source []byte, images asset.Set) ([]Artifact, bool) {
 	return result, complete
 }
 
+func diagramFamily(kind diagram.Kind) string {
+	switch kind {
+	case diagram.Flowchart:
+		return "flowchart"
+	case diagram.Sequence:
+		return "sequence"
+	case diagram.State:
+		return "state"
+	case diagram.ER:
+		return "er"
+	}
+	return "mermaid"
+}
+
 func (p *preview) diagramArtifact(source []byte, lines *text.Segments, a *Artifact) []string {
 	body, complete := diagramBody(source, lines)
 	d, svg, overflow := p.drawing(body, complete)
 	kind := diagram.KindOf(body)
-	switch kind {
-	case diagram.Flowchart:
-		a.Kind = "flowchart"
-	case diagram.Sequence:
-		a.Kind = "sequence"
-	case diagram.State:
-		a.Kind = "state"
-	case diagram.ER:
-		a.Kind = "er"
-	default:
-		a.Kind, kind = "mermaid", "Mermaid"
+	a.Kind = diagramFamily(kind)
+	if a.Kind == "mermaid" {
+		kind = "Mermaid"
 	}
 	a.Description = string(kind)
 	if d != nil {

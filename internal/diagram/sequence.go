@@ -32,7 +32,6 @@ func validSequenceLabel(text string) bool {
 
 func parseSequence(d *Diagram, lines []statement) bool {
 	index := make(map[string]int)
-	depth := make(map[string]int)
 	participant := func(id string, span Span, declaration bool) *Participant {
 		i, ok := index[id]
 		if !ok {
@@ -102,6 +101,14 @@ func parseSequence(d *Diagram, lines []statement) bool {
 		if m.Arrow != "" {
 			m.member = line.connection(m.Span)
 		}
+		d.Messages = append(d.Messages, m)
+	}
+	return len(d.Participants) > 0
+}
+
+func balancedActivations(messages []Message) bool {
+	depth := make(map[string]int)
+	for _, m := range messages {
 		// A request opens the receiver; a return closes the sender.
 		switch m.Activation {
 		case 1:
@@ -112,14 +119,13 @@ func parseSequence(d *Diagram, lines []statement) bool {
 			}
 			depth[m.From]--
 		}
-		d.Messages = append(d.Messages, m)
 	}
 	for _, open := range depth {
 		if open != 0 {
 			return false
 		}
 	}
-	return len(d.Participants) > 0
+	return true
 }
 
 type seqLane struct {

@@ -231,6 +231,98 @@ func TestNamedRegionsFollowReferencesNotSharedBytes(t *testing.T) {
 	placed(t, renamed, e.Target, "![Panel](replacement.svg)")
 }
 
+func TestValidateOriginalChecksReviewedMemberNotLaterPlacement(t *testing.T) {
+	const head = "graph LR\n%% id: plan\n"
+	original := index(diagramBlock(head + "%% edge: first\nA --> B\n%% edge: second\nA --> B\nC --> D"))
+	e := original.Entries()[0]
+	first := member(t, e, "edge", "id:first")
+	second := member(t, e, "edge", "id:second")
+	a, err := original.Select(first, original.revision())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := original.ValidateOriginal(first, a); err != nil {
+		t.Fatal(err)
+	}
+	if original.ValidateOriginal(second, a) == nil {
+		t.Fatal("accepted a competing name on an identical statement at a different start")
+	}
+	moved := index("# Changed\n\n" + diagramBlock(head+"%% edge: first\nB --> C"))
+	if err := moved.ValidateOriginal(first, a); err != nil {
+		t.Fatal(err)
+	}
+	placed(t, moved, first, "B --> C")
+	// Even once the original revision is gone, an implicit key must still
+	// describe the selected statement, not some other valid connection.
+	implicit := member(t, index(diagramBlock(head + "C --> D")).Entries()[0], "edge", "")
+	if moved.ValidateOriginal(implicit, a) == nil {
+		t.Fatal("accepted incompatible old statement after source change")
+	}
+	for _, idx := range []*Index{index(""), index("ordinary prose"), Build("plan.html", original.source, nil)} {
+		a.Revision = idx.revision()
+		if idx.ValidateOriginal(first, a) == nil {
+			t.Fatal("accepted selection on a reviewed revision without artifacts")
+		}
+	}
+}
+
+func TestValidateOriginalImageUsesReferenceNotGrant(t *testing.T) {
+	const source = "<!-- id: panel -->\r\n![Panel][ref]\r\n\r\n[ref]: old/panel.svg\r\n"
+	grants := asset.Set{"old/panel.svg": panel(t, "#abcdef")}
+	orig := Build("design.md", []byte(source), grants)
+	e := orig.Entries()[0]
+	target := Target{Kind: "region", Artifact: e.Target.Artifact, Image: e.Image, Rect: Rect{Width: 1, Height: 1}}
+	a, err := orig.Select(target, orig.revision())
+	if err != nil {
+		t.Fatal(err)
+	}
+	grants["old/panel.svg"] = panel(t, "#112233")
+	for _, idx := range []*Index{index(source), Build("design.md", []byte(source), grants)} {
+		if err := idx.ValidateOriginal(target, a); err != nil {
+			t.Fatal(err)
+		}
+		lost(t, idx, target, "detached")
+		wrong := target
+		wrong.Image.Path = "panel.svg"
+		if idx.ValidateOriginal(wrong, a) == nil {
+			t.Fatal("accepted a different path from the reviewed definition")
+		}
+		altered := a
+		altered.Quote = "![Other][ref]"
+		if idx.ValidateOriginal(target, altered) == nil {
+			t.Fatal("accepted different source at the same range")
+		}
+	}
+	moved := index(strings.Replace(source, "old/panel.svg", "new/panel.svg", 1))
+	if err := moved.ValidateOriginal(target, a); err != nil {
+		t.Fatal(err)
+	}
+	lost(t, moved, target, "detached")
+}
+
+func TestValidateOriginalRejectsChangedInlineEvidenceAfterMove(t *testing.T) {
+	const name = "<!-- id: panel -->\n"
+	const quote = "![Panel](old/panel.svg)"
+	grants := asset.Set{"old/panel.svg": panel(t, "#123456")}
+	grants["panel.svg"] = grants["old/panel.svg"]
+	orig := Build("design.md", []byte(name+quote), grants)
+	e := orig.Entries()[0]
+	target := Target{Kind: "region", Artifact: e.Target.Artifact, Image: e.Image, Rect: Rect{Width: 1, Height: 1}}
+	a, err := orig.Select(target, orig.revision())
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := Build("design.md", []byte(name+"![Panel](panel.svg)"), grants)
+	if err := moved.ValidateOriginal(target, a); err != nil {
+		t.Fatal(err)
+	}
+	lost(t, moved, target, "detached")
+	target.Image.Path = "panel.svg"
+	if moved.ValidateOriginal(target, a) == nil {
+		t.Fatal("allowed the current path to replace the originally selected path")
+	}
+}
+
 func TestLimitsDoNotCreateFalseUniqueness(t *testing.T) {
 	const img = "![Panel](panel.svg)\n\n"
 	target := index(img).Entries()[0].Target

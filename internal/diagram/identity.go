@@ -53,20 +53,25 @@ func Names(source string) []string {
 	return names
 }
 
+func familyKind(family string) Kind {
+	switch family {
+	case "flowchart":
+		return Flowchart
+	case "state":
+		return State
+	case "sequence":
+		return Sequence
+	case "er":
+		return ER
+	}
+	return ""
+}
+
 // ValidElement checks the grammar of a stored identity. Existence and
 // uniqueness require a fresh comparison against the actual drawing.
 func ValidElement(family, kind, key string) bool {
-	var diagram Kind
-	switch family {
-	case "flowchart":
-		diagram = Flowchart
-	case "state":
-		diagram = State
-	case "sequence":
-		diagram = Sequence
-	case "er":
-		diagram = ER
-	default:
+	diagram := familyKind(family)
+	if diagram == "" {
 		return false
 	}
 	switch kind {
@@ -82,6 +87,72 @@ func ValidElement(family, kind, key string) bool {
 		to, digest, _ := strings.Cut(rest, "@sha256:")
 		return (validID(diagram, from) || diagram == State && from == "[*]:start") &&
 			(validID(diagram, to) || diagram == State && to == "[*]:end") && edgeDigest.MatchString(digest)
+	}
+	return false
+}
+
+// MatchesStatement checks a stored member against its entire original logical
+// statement. A preceding edge name is outside the quote: only a single
+// connection could have received it. The full drawing must verify the name.
+func MatchesStatement(family, kind, key, quote string) bool {
+	if len(quote) > MaxSource {
+		return false
+	}
+	d := &Diagram{Kind: familyKind(family)}
+	lines := statements(quote, d.Kind)
+	if len(lines) == 0 || lines[0].Span.Start != 0 || lines[len(lines)-1].Span.End != len(quote) {
+		return false
+	}
+	if len(lines) != 1 && !(d.Kind == ER && kind == "node") {
+		return false
+	}
+	var ok bool
+	switch d.Kind {
+	case Flowchart, State:
+		ok = parseGraph(d, lines)
+	case Sequence:
+		// Activation pairs can span statements. Check the event itself,
+		// without requiring the rest of its lifeline in this quote.
+		ok = parseSequence(d, lines)
+	case ER:
+		ok = parseER(d, lines)
+	}
+	if !ok || !withinLimits(d) {
+		return false
+	}
+	switch kind {
+	case "node":
+		for _, n := range d.Nodes {
+			if n.ID == key && !n.member.ambiguous && n.member.span == (Span{0, len(quote)}) {
+				return true
+			}
+		}
+	case "participant":
+		// Closing an activation cannot be the first use of its sender.
+		if len(d.Messages) == 1 && d.Messages[0].Activation < 0 && d.Messages[0].From == key {
+			return false
+		}
+		for _, p := range d.Participants {
+			if p.ID == key {
+				return true
+			}
+		}
+	case "edge":
+		named := strings.HasPrefix(key, "id:")
+		if len(d.Messages) == 1 {
+			m := &d.Messages[0]
+			return m.Arrow != "" && (named || key == edgeKey(d.Kind, m.From, m.To, m.connector(), "", "", m.Label))
+		}
+		if named {
+			return len(d.Edges) == 1
+		}
+		matches := 0
+		for _, e := range d.Edges {
+			if key == edgeKey(d.Kind, e.From, e.To, string(e.Arrow), string(e.Left), string(e.Right), e.Label) {
+				matches++
+			}
+		}
+		return matches == 1
 	}
 	return false
 }
@@ -165,6 +236,21 @@ func digest(fields ...string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func edgeKey(kind Kind, from, to, arrow, left, right, label string) string {
+	return from + "->" + to + "@sha256:" + digest("doct-edge-v1", string(kind), from, to, arrow, left, right, label)
+}
+
+func (m *Message) connector() string {
+	arrow := string(m.Arrow)
+	switch m.Activation {
+	case 1:
+		arrow += "+"
+	case -1:
+		arrow += "-"
+	}
+	return arrow
+}
+
 // Identity describes a complete drawing in the same order as the SVG's
 // data-element ordinals. A caller must withhold choices on preview fallback.
 func Identity(d *Diagram) (signature string, elements []Element) {
@@ -181,7 +267,7 @@ func Identity(d *Diagram) (signature string, elements []Element) {
 	}
 	counts := make(map[string]int, len(d.Edges)+len(d.Messages))
 	connection := func(m member, from, to, arrow, left, right, label string) {
-		key := from + "->" + to + "@sha256:" + digest("doct-edge-v1", string(d.Kind), from, to, arrow, left, right, label)
+		key := edgeKey(d.Kind, from, to, arrow, left, right, label)
 		// Count even named relationships against anonymous ones. Giving one
 		// of two identical arrows a name cannot establish the other's past.
 		counts[key]++
@@ -203,14 +289,7 @@ func Identity(d *Diagram) (signature string, elements []Element) {
 		if m.Arrow == "" {
 			continue
 		}
-		arrow := string(m.Arrow)
-		switch m.Activation {
-		case 1:
-			arrow += "+"
-		case -1:
-			arrow += "-"
-		}
-		connection(m.member, m.From, m.To, arrow, "", "", m.Label)
+		connection(m.member, m.From, m.To, m.connector(), "", "", m.Label)
 	}
 	for i, e := range elements {
 		if e.Kind == "edge" && counts[e.Key] > 1 {

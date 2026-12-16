@@ -72,6 +72,7 @@ func anonymousKey(b *markdown.Artifact, source []byte) string {
 // grammar inferred from generated captions, HTML or selected text.
 func Build(path string, source []byte, images asset.Set) *Index {
 	idx := &Index{source: source, entries: []Entry{}}
+	idx.revision = sync.OnceValue(document.Snapshot{Markdown: source}.Revision)
 	if !markdown.IsDocument(path) {
 		return idx
 	}
@@ -80,7 +81,6 @@ func Build(path string, source []byte, images asset.Set) *Index {
 	if len(blocks) == 0 {
 		return idx
 	}
-	idx.revision = sync.OnceValue(document.Snapshot{Markdown: source}.Revision)
 	idx.entries = make([]Entry, len(blocks))
 	idx.parents = make(map[Ref]int, len(blocks))
 	idx.paths = make(map[int]string)
@@ -199,6 +199,10 @@ func attached(start, end int) anchor.Location {
 // Locate resolves the unique parent first, even when only one copy has a
 // matching member. No previous start, label or quote participates in lookup.
 func (idx *Index) Locate(t Target) anchor.Location {
+	return idx.locate(t, true)
+}
+
+func (idx *Index) locate(t Target, verifyBytes bool) anchor.Location {
 	if t.Validate() != nil {
 		return unavailable("invalid artifact target")
 	}
@@ -223,10 +227,10 @@ func (idx *Index) Locate(t Target) anchor.Location {
 		if idx.paths[i] != t.Image.Path {
 			return unavailable("changed image path")
 		}
-		if e.Image == (Image{}) {
+		if verifyBytes && e.Image == (Image{}) {
 			return unavailable("unverified image")
 		}
-		if t.Image != e.Image {
+		if verifyBytes && t.Image != e.Image {
 			return unavailable("changed image bytes")
 		}
 		return attached(e.Start, e.End)
@@ -242,6 +246,21 @@ func (idx *Index) Locate(t Target) anchor.Location {
 		}
 		return unavailable("missing diagram element")
 	}
+}
+
+// ValidateOriginal checks a stored selection, not its current placement.
+// Only the reviewed revision can establish the exact parent, member and range.
+// Image grants attest to today's bytes, never the bytes at selection time.
+func (idx *Index) ValidateOriginal(t Target, a anchor.Anchor) error {
+	if a.Revision != idx.revision() {
+		return t.ValidateAnchor(a)
+	}
+	l := idx.locate(t, false)
+	if l.State != "attached" || a.Start != *l.Start || a.Quote != string(idx.source[*l.Start:*l.End]) ||
+		a.Before != 0 || a.After != 0 || a.Context != "" {
+		return errors.New("artifact selection does not match reviewed source")
+	}
+	return nil
 }
 
 // Select derives original evidence from the checked, immutable snapshot.

@@ -17,8 +17,8 @@ import (
 )
 
 const presentationHelp = `Present Markdown for local review (Linux and macOS):
-  doct present [FILE] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]
-  doct resume REVIEW_ID [--addr HOST:PORT] [--wait] [--json]
+  doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]
+  doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--wait] [--json]
   doct feedback REVIEW_ID [--after N] [--wait [--timeout D]] [--json]
   doct sessions [--json]
   doct archive REVIEW_ID [--json]
@@ -29,6 +29,11 @@ Present a .md or .markdown file in place, or use --temporary to copy only
 its source. Omit FILE or use - to read stdin to EOF into private temporary
 storage; --persistent keeps that copy. Source and review: 16 MiB each.
 Title and presenter are display labels, not the reviewer's identity.
+
+Only for a file in place, repeat --asset for each PNG, JPEG or passive SVG
+to display, relative to the Markdown file's directory. Grants last only
+until you stop serving. Name images again on resume. No grants for stdin
+or managed copies, even with --persistent.
 
 Keep present or resume running in the foreground. Open the printed URL or
 run the terminal command. Loopback only (default 127.0.0.1:0); anyone with
@@ -51,7 +56,7 @@ deletes only an archived temporary review; temporary reviews never expire.
 
 // Presentation commands take at most one positional argument. Keep the
 // distinction between an omitted file (stdin) and an explicitly empty value.
-func presentationOptions(args []string, values map[string]*string, flags map[string]*bool) (string, error) {
+func presentationOptions(args []string, values map[string]*string, flags map[string]*bool, assets *[]string) (string, error) {
 	if err := validArgs(args); err != nil {
 		return "", err
 	}
@@ -69,6 +74,14 @@ func presentationOptions(args []string, values map[string]*string, flags map[str
 			continue
 		}
 		name, value, inline := strings.Cut(arg, "=")
+		if name == "--asset" && assets != nil {
+			value, args = pathValue(value, inline, args)
+			if strings.TrimSpace(value) == "" {
+				return "", errors.New("--asset requires a relative path")
+			}
+			*assets = append(*assets, value)
+			continue
+		}
 		dst := values[name]
 		if dst == nil || *dst != "" {
 			return "", fmt.Errorf("unexpected argument for doct %s; see doct --help", op)
@@ -101,7 +114,8 @@ func present(args []string, input io.Reader, out io.Writer) (err error) {
 		values["--title"], values["--author"] = &title, &author
 		flags["--temporary"], flags["--persistent"] = &temporary, &persistent
 	}
-	target, err := presentationOptions(args, values, flags)
+	var assets []string
+	target, err := presentationOptions(args, values, flags, &assets)
 	if err != nil {
 		return err
 	}
@@ -110,7 +124,7 @@ func present(args []string, input io.Reader, out io.Writer) (err error) {
 		if target == "" {
 			return errors.New("doct resume requires a review ID")
 		}
-		lease, err = presentation.PrepareResume(target)
+		lease, err = presentation.PrepareResume(target, assets...)
 	} else {
 		if temporary && persistent {
 			return errors.New("choose only one of --temporary and --persistent")
@@ -121,7 +135,7 @@ func present(args []string, input io.Reader, out io.Writer) (err error) {
 		if target == "" || target == "-" {
 			target, temporary = "", !persistent
 		}
-		lease, err = presentation.Prepare(target, input, title, author, temporary)
+		lease, err = presentation.Prepare(target, input, title, author, temporary, assets...)
 	}
 	if err != nil {
 		return err

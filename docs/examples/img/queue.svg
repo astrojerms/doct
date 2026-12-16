@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="540" height="184" viewBox="0 0 540 184">
+  <title>Job 42 is running on attempt 2 with 18 seconds left</title>
+  <rect width="540" height="184" rx="12" fill="#142338"/>
+  <text x="24" y="38" fill="#b8cbe4" font-size="17">Worker queue</text>
+  <line x1="24" y1="54" x2="516" y2="54" stroke="#42556f"/>
+  <text x="24" y="94" fill="#ffffff" font-size="26" font-weight="bold">Job 42</text>
+  <rect x="140" y="69" width="112" height="32" rx="16" fill="#a3f0da"/>
+  <circle cx="159" cy="85" r="5" fill="#116450"/>
+  <text x="172" y="91" fill="#093f37" font-size="17">Running</text>
+  <text x="516" y="92" text-anchor="end" fill="#ffffff" font-size="19">Attempt 2</text>
+  <rect x="24" y="119" width="492" height="8" rx="4" fill="#42556f"/>
+  <rect x="24" y="119" width="295" height="8" rx="4" fill="#5ee1c4"/>
+  <text x="24" y="158" fill="#d2e1f5" font-size="17">Claim expires in 18 seconds</text>
+  <text x="516" y="158" text-anchor="end" fill="#d2e1f5" font-size="17">30 s total</text>
+</svg>

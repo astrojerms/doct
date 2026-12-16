@@ -47,6 +47,14 @@ doct threads copy/plan.md
 
 ## Export a reading copy
 
+With this checkout, [try an illustrated handoff](rich-documents.md) to
+include Mermaid diagrams, highlighted examples and selected local images.
+`pack --asset` transfers original files, not display permission. For
+Markdown, repeat `--asset RELATIVE` on `export --html` or `serve` for each
+approved PNG, JPEG or passive SVG. Strip sensitive metadata before granting
+files. Only referenced, granted images can appear. A bad grant stops the
+command; leaving it out lets readers see the description instead.
+
 Using the example above:
 
 ```sh
@@ -135,6 +143,7 @@ Use a private directory outside the repository. The following Bash example creat
 
 ```bash
 private=$(mktemp -d) || exit 1
+private=$(cd "$private" && pwd -P) || exit 1
 (
   set -euo pipefail
   umask 077
@@ -198,6 +207,14 @@ doct serve notes/plan.md --addr review.example.org:8443 \
 ```
 
 Replace the example host with yours. Use brackets for an IPv6 address. Wildcards and incomplete security options fail; doct doesn't fall back to HTTP. The same options protect a loopback listener. Only expose the intended port to intended reviewers. Clients must use the printed `https://` origin, not an IP or alias with different authority. Don't append query parameters.
+
+To share the [unpacked illustrated design](rich-documents.md#try-the-handoff)
+instead, replace `notes/plan.md` with `copy/queue.md --asset img/queue.svg`.
+Keep all three HTTPS options. If granting an agent access, use `copy/queue.md`
+in the `doct init` step too. Image grants require physical paths to the
+document, images, access file, certificate chain and key, with no symlinks
+even in parent directories. That's why the setup uses `pwd -P` for the new
+private directory: on macOS, for example, `/var` can alias `/private/var`.
 
 **Changing access interrupts everyone.** Stop the server with Ctrl-C, remove or replace a credential or grant and restart with the updated file. If the running server detects a change, removal or unsafe access file, it refuses protected requests (401), invalidates browser sessions and closes streams, including idle ones. Even replacing the access file with an identical copy counts. Restoring the file does not reactivate the server. New credentials and grants take effect only after restart. This does not recall copies already received.
 

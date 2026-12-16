@@ -1,8 +1,9 @@
 const $ = selector => document.querySelector(selector);
+prepareDiagrams($('#document'));
 
-function jump(target, block = 'start') {
+function jump(target) {
   target.focus({preventScroll: true});
-  target.scrollIntoView({block});
+  target.scrollIntoView({block: 'start', inline: 'nearest'});
 }
 
 const outline = $('#outline');
@@ -40,7 +41,12 @@ function browse() {
     current?.removeAttribute('aria-current');
     current = card;
     current?.setAttribute('aria-current', 'true');
-    for (const mark of marks) mark.classList.toggle('active', !!card && covers(card, mark));
+    let last;
+    for (const mark of marks) {
+      if (mark.classList.toggle('active', !!card && covers(card, mark))) last = mark;
+    }
+    if (card) openDiagramSources($('#document'), source => source.querySelector('mark.active'));
+    return last;
   }
 
   function applyFilter() {
@@ -81,8 +87,18 @@ function browse() {
     }
     button.hidden = false;
     button.onclick = () => {
-      select(card);
-      jump(first, 'center');
+      const last = select(card);
+      first.focus({preventScroll: true});
+      const rect = first.getClientRects()[0];
+      if (!rect) return;
+      const range = new Range();
+      range.setStart(first.firstChild, 0);
+      range.setEnd(last.lastChild, last.lastChild.length);
+      revealLine(range, rect);
+      const top = $('.bar').getBoundingClientRect().bottom;
+      if (rect.top < top || rect.bottom > innerHeight) {
+        window.scrollBy(0, (rect.top + rect.bottom - top - innerHeight) / 2);
+      }
     };
   }
 

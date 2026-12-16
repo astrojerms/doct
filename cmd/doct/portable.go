@@ -1,11 +1,9 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/portable"
 )
@@ -15,10 +13,8 @@ func portableCommand(args []string, out io.Writer) error {
 	if len(args) < 2 || args[1] == "" || strings.HasPrefix(args[1], "-") {
 		return fmt.Errorf("doct %s requires a local path", verb)
 	}
-	for _, arg := range args[1:] {
-		if !utf8.ValidString(arg) {
-			return errors.New("arguments must be valid UTF-8")
-		}
+	if err := validArgs(args[1:]); err != nil {
+		return err
 	}
 	input, args := args[1], args[2:]
 	var output string
@@ -31,9 +27,7 @@ func portableCommand(args []string, out io.Writer) error {
 		case verb == "pack" && name == "--with-discussions" && !inline && !discussions:
 			discussions = true
 		case name == "-o" && output == "", verb == "pack" && name == "--asset":
-			if !inline && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-				value, args = args[0], args[1:]
-			}
+			value, args = pathValue(value, inline, args)
 			if value == "" {
 				return fmt.Errorf("%s requires a path", name)
 			}

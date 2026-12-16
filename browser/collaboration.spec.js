@@ -1,6 +1,7 @@
 const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { gotoReview } = require('./open');
 const { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, message, change } = require('./discussion');
 
@@ -58,7 +59,7 @@ test.describe('narrow open review', () => {
     page.on('request', req => {
       if (new URL(req.url()).origin !== url) external.push(req.url());
     });
-    await page.goto(url);
+    await gotoReview(page, url);
     const note = card(page, thread.id);
     const author = page.getByLabel('Author', { exact: true });
     await author.fill('sam');
@@ -153,7 +154,7 @@ test.describe('narrow open review', () => {
     const { file, cli, start } = session;
     writeFileSync(file, 'Use a queue.');
     const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Check with @sam, please.');
-    await page.goto(await start());
+    await gotoReview(page, await start());
     await page.getByLabel('Author', { exact: true }).fill('sam');
     await expect(page.locator('#connection')).toHaveText('Live');
     const list = await activity(page, 'Inbox');
@@ -235,7 +236,7 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   const agent = { name: 'Scout', token: randomBytes(32).toString('hex'), grants: [{ document_id, role: 'proposer' }] };
   const url = await start([editor, publisher], [agent]);
   const act = agentClient(url, tools.cert, agent.token);
-  await page.goto(url);
+  await gotoReview(page, url);
   await tokenField(page).fill(agent.token);
   await button(page, 'Sign in').click();
   await expect(page.locator('#login-error')).toContainText(/token/i);
@@ -523,7 +524,7 @@ test('invalidate a confirmation when the same quote moves on unchanged source', 
   const { thread, revision } = discussSecond(session);
   const { suggestion } = cli('suggest', file, thread.id, '--with', 'station');
   const editor = writer();
-  await page.goto(await start([editor]));
+  await gotoReview(page, await start([editor]));
   await signIn(page, editor);
   const note = card(page, thread.id);
   const row = proposal(note, suggestion.id);

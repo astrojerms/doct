@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,9 +16,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/markup"
 	"github.com/astrojerms/doct/internal/project"
+	"github.com/astrojerms/doct/internal/reading"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
@@ -54,6 +58,7 @@ var workspaceIndex = strings.Replace(index, "<html ", "<html data-workspace ", 1
 var scripts = map[string]string{
 	"/app.js":           script,
 	"/reader.js":        readerScript,
+	"/rich.js":          reading.Script,
 	"/drafts.js":        draftsScript,
 	"/room.js":          roomScript,
 	"/collaboration.js": collaborationScript,
@@ -69,6 +74,7 @@ type site struct {
 	access       *access
 	project      *project.Project
 	presentation *presentation
+	images       asset.Set
 	feed         feed
 	feeds        sync.Map // configured workspace document ID -> *feed
 }
@@ -116,7 +122,8 @@ func (s *site) allowed(r *http.Request) bool {
 func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+	const policy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+	h.Set("Content-Security-Policy", policy)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
@@ -175,12 +182,19 @@ func (s *site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		shell := index
 		if s.project != nil {
 			shell = workspaceIndex
+		} else {
+			// A tab can reconnect to a listener with different image grants.
+			// Keep the policy independent of grants, including before login.
+			h.Set("Content-Security-Policy", policy+"; img-src data:")
 		}
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, shell)
 	case "/style.css":
 		h.Set("Content-Type", "text/css; charset=utf-8")
 		io.WriteString(w, style)
+	case "/rich.css":
+		h.Set("Content-Type", "text/css; charset=utf-8")
+		io.WriteString(w, reading.Style)
 	case "/api/login":
 		if r.Header.Get("Origin") != s.origin {
 			fail(w, http.StatusForbidden, "expected same-origin login")
@@ -276,7 +290,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			return
 		}
 		v.Instance, v.Actor = b.user.instance, b.user.actor
-		if b.store != nil && r.Header.Get("Doct-View") == "source" {
+		if r.Header.Get("Doct-View") == "source" {
 			// Preserve the strict source schema used by CLI and terminal clients.
 			if v.Presentation != nil {
 				v.Presentation.SubmissionKey = ""
@@ -284,7 +298,13 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			b.respond(w, v)
 			return
 		}
-		v.HTML = markup.Render(v.Path, []byte(v.Markdown))
+		var article string
+		if b.site.project == nil {
+			article = articleKey(&v)
+		}
+		if keys := r.Header.Values("Doct-Article"); article == "" || len(keys) != 1 || keys[0] != article {
+			v.HTML = markup.Rich(v.Path, []byte(v.Markdown), b.site.images)
+		}
 		// The header routes an open review only. No caller can change a
 		// protected principal's notifications by supplying another name.
 		var name string
@@ -315,7 +335,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			Notifications []session.ThreadNotifications `json:"notifications"`
 			Inbox         []string                      `json:"inbox"`
 		}{v, comments, session.Summary(v), session.Notifications(v, name), ids}
-		b.respond(w, doc)
+		b.respondWithArticle(snapshotWriter{w, r.Context(), b}, doc, article)
 	case "/api/review":
 		b.submit(w, r)
 	case "/api/threads":
@@ -323,6 +343,14 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	case "/api/events":
 		b.events(w, r)
 	}
+}
+
+// Only the article can be reused. Image grants are fixed for the lifetime
+// of an instance, while discussion and permissions are read on every request.
+func articleKey(v *session.View) string {
+	sum := sha256.New()
+	_ = json.NewEncoder(sum).Encode([4]string{v.Instance, v.DocumentID, v.Path, v.Revision})
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 // Rendering, publishing an edit, or waiting on a slow subscriber may have
@@ -338,10 +366,80 @@ func (b binding) check() error {
 	return err
 }
 
+// During a long delivery a scoped credential can lose the review even if
+// the source path and access file are unchanged. Bound stores check their
+// own IDs in check; a single-file agent needs the live sidecar ID too.
+func (b binding) checkDelivery() error {
+	if b.store == nil && b.user.documentID != "" {
+		file, err := review.Load(b.site.path)
+		if err != nil || file.DocumentID != b.user.documentID {
+			return session.ErrAccess
+		}
+	}
+	return b.check()
+}
+
+// Only browser snapshots can contain the large inline article. Slice the
+// JSON encoder's buffer directly; don't marshal another copy of the images.
+type snapshotWriter struct {
+	http.ResponseWriter
+	ctx context.Context
+	b   binding
+}
+
+func (w snapshotWriter) Write(data []byte) (int, error) {
+	const chunk = 64 << 10
+	if len(data) <= chunk {
+		return w.ResponseWriter.Write(data)
+	}
+	ctrl := http.NewResponseController(w.ResponseWriter)
+	limit := time.Now().Add(5 * time.Minute)
+	var recheck time.Time
+	for sent := 0; sent < len(data); {
+		// Reopening a review can be expensive. Check at the same cadence
+		// as event subscriptions and again before completing the body.
+		end := min(sent+chunk, len(data))
+		if w.ctx.Err() != nil || !w.b.user.live() {
+			panic(http.ErrAbortHandler)
+		}
+		if !time.Now().Before(recheck) || end == len(data) {
+			if w.b.checkDelivery() != nil {
+				// Returning normally would finish a truncated chunked response.
+				panic(http.ErrAbortHandler)
+			}
+			recheck = time.Now().Add(500 * time.Millisecond)
+		}
+		now := time.Now()
+		if !now.Before(limit) {
+			panic(http.ErrAbortHandler)
+		}
+		deadline := now.Add(writeTimeout)
+		if deadline.After(limit) {
+			deadline = limit
+		}
+		if err := ctrl.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			panic(http.ErrAbortHandler)
+		}
+		n, err := w.ResponseWriter.Write(data[sent:end])
+		if err != nil || n != end-sent {
+			panic(http.ErrAbortHandler)
+		}
+		sent = end
+	}
+	return len(data), nil
+}
+
 func (b binding) respond(w http.ResponseWriter, value any) {
+	b.respondWithArticle(w, value, "")
+}
+
+func (b binding) respondWithArticle(w http.ResponseWriter, value any, article string) {
 	if err := b.check(); err != nil {
 		b.denyDocument(w, err)
 		return
+	}
+	if article != "" {
+		w.Header().Set("Doct-Article", article)
 	}
 	writeJSON(w, http.StatusOK, value)
 }

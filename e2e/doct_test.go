@@ -91,9 +91,20 @@ type draft struct {
 	dir, source string
 }
 
+func localProjectDir(t *testing.T) string {
+	t.Helper()
+	// The platform temp directory itself can be reached through /var on
+	// macOS. Select a real root unless the test deliberately supplies a link.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func newDraft(t *testing.T, source string) draft {
 	t.Helper()
-	d := draft{dir: t.TempDir()}
+	d := draft{dir: localProjectDir(t)}
 	d.edit(t, source)
 	return d
 }

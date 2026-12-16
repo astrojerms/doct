@@ -1092,6 +1092,45 @@ def narrow():
     assert [m["body"] for m in messages[1:]] == ["Last answer", "Just arrived", "q:/nD!"]
 
 
+def rich_document():
+    url = os.environ["TEST_ORIGIN"]
+    source, before = DOC.read_bytes(), REVIEW.read_bytes()
+    markers = ("Sequence diagram · source", "sequenceDiagram", "A->>B: Café",
+               "[Image] Search panel", "Mermaid · source", "unknownDiagram", "A -->",
+               "untrusted title", "fmt.Println", "End of design.")
+    with terminal(url, forbidden=(UNSAFE,)) as (see, _):
+        rendered = see("", "Storage design", *markers)
+        assert b"mock.png" not in CSI.sub(b"", rendered)
+        see("t", "raw", "~~~mermaid", "![Search panel](mock.png)", "```go")
+    assert REVIEW.read_bytes() == before
+
+    cases = [("one database per worker", "Why per worker?"),
+             ("retry after timeout", "How long?")]
+    with terminal(DOC, columns=44, forbidden=(UNSAFE,)) as (see, _):
+        initial = CSI.sub(b"", see("", *markers))
+        for quote, body in cases:
+            # At this width only the second occurrence straddles a wrap.
+            assert quote.encode() in initial and (quote + "; " + quote).encode() not in initial, initial
+            see("/" + quote + "\r", "Match 1/2")
+            see("n", "Match 2/2")
+            see("Cv" + "l" * (len(quote) - 1), "Selection")
+            if quote == cases[-1][0]:
+                see("", "Selection", "Threads", quote + "; " + quote, resize=(32, 150))
+            see("c" + body + "\r", "Saved comment")
+
+    assert read_source(url) == source == DOC.read_bytes()
+    for target in (DOC, url):
+        threads = cli("threads", target)["threads"]
+        assert len(threads) == len(cases), threads
+        for thread, (quote, body) in zip(threads, cases):
+            start = source.rindex(quote.encode())
+            assert thread["anchor"]["quote"] == quote and thread["anchor"]["start"] == start, thread
+            assert thread["location"] == {"state": "attached", "start": start,
+                                          "end": start + len(quote.encode())}, thread
+            message, = thread["messages"]
+            assert message["body"] == body, thread
+
+
 def reading():
     phrase = "one database per worker"
     line = f"Café {phrase}; {phrase}."
@@ -1779,6 +1818,7 @@ os.environ.update(TERM="xterm-256color", DOCT_AUTHOR="Jo", EDITOR=str(Path("edit
  "reader_failure": reader_failure, "connected": connected, "author": author,
  "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge,
  "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow, "reading": reading,
+ "rich_document": rich_document,
  "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
  "initialized": initialized,
  "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,

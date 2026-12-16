@@ -1,6 +1,6 @@
 const { expect } = require('@playwright/test');
 const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
-const { test } = require('./open');
+const { test, openLive } = require('./open');
 const { button, card, change, copyLink, fillStorage, message: entry } = require('./discussion');
 
 const source = 'é queue or **shared queue today**?';
@@ -96,14 +96,13 @@ test('keep a linked reply in view as saved drafts arrive and on a fresh visit', 
   const { thread } = cli('comment', file, '--quote', 'queue', '--body', details);
   const { messages } = cli('reply', file, thread.id, '--body', 'Who coordinates retries?').thread;
   cli('reply', file, thread.id, '--body', details);
-  await page.goto(await start());
+  await openLive(page, await start());
   const target = tab => entry(card(tab, thread.id), messages[1].id);
   const link = await copyLink(page, target(page));
   const reader = await page.context().newPage();
   const linked = target(reader);
   const saved = button(list(reader), 'Restore draft');
-  await reader.goto(link);
-  await expect(reader.locator('#connection')).toHaveText('Live');
+  await openLive(reader, link);
   await expect(linked).toBeFocused();
   await expect(linked).toBeInViewport({ ratio: 1 });
 
@@ -118,7 +117,7 @@ test('keep a linked reply in view as saved drafts arrive and on a fresh visit', 
   await expect(linked).toBeInViewport({ ratio: 1 });
 
   await reader.goto('about:blank');
-  await reader.goto(link);
+  await openLive(reader, link);
   await expect(saved).toHaveCount(count);
   await expect(linked).toBeFocused();
   await expect(linked).toBeInViewport({ ratio: 1 });
@@ -139,7 +138,7 @@ test('keep the restored reply visible when a tall saved draft list closes', { ta
   writeFileSync(file, quotes.join(' '));
   const threads = quotes.map(quote =>
     cli('comment', file, '--quote', quote, '--body', 'Some long discussion. '.repeat(70)).thread);
-  await page.goto(await start());
+  await openLive(page, await start());
   for (const [i, thread] of threads.entries()) {
     await button(card(page, thread.id), 'Reply').press('Enter');
     await expect(message(page)).toBeFocused();

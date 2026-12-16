@@ -32,6 +32,15 @@ func validArgs(args []string) error {
 	return nil
 }
 
+// A path starting with "-" must be supplied inline so a missing value
+// cannot consume the next option or the stdin marker.
+func pathValue(value string, inline bool, args []string) (string, []string) {
+	if !inline && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return args[0], args[1:]
+	}
+	return value, args
+}
+
 func (c *command) parse(args []string) error {
 	if c.DocumentID != "" {
 		// Workspace dispatch already consumed the root or origin and ID.

@@ -36,6 +36,21 @@ func TestTUI(t *testing.T) {
 	}
 }
 
+func TestRichDocumentTUI(t *testing.T) {
+	isolatePresentation(t)
+	source := "~~~mermaid\nsequenceDiagram\nA->>B: Café one database per worker; one database per worker\n~~~\n\n" +
+		"![Search panel](mock.png)\n\n```mermaid\nunknownDiagram\nA -->\n\x1b]0;untrusted title\x07\n```\n\n" +
+		"```go\nfmt.Println(\"Café: retry after timeout; retry after timeout\")\n```\n\nEnd of design.\n"
+	d := newDraft(t, strings.ReplaceAll(source, "\n", "\r\n"))
+	p := startPresentation(t, d, "", "present", path, "--title", "Storage design")
+	t.Setenv("TEST_ORIGIN", p.URL)
+	runTUI(t, d.dir, "rich_document")
+	p.stop(t)
+	if d.contents(t, path) != d.source {
+		t.Fatal("terminal review changed the illustrated document")
+	}
+}
+
 func TestTUIInterruptedPost(t *testing.T) {
 	for _, scenario := range []string{"first_comment", "restored_reply", "lost_response", "replace_reject", "lost_reject"} {
 		t.Run(scenario, func(t *testing.T) {

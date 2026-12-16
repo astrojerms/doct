@@ -147,7 +147,6 @@ func (b binding) events(w http.ResponseWriter, r *http.Request) {
 	}
 	ch := f.subscribe(b)
 	defer f.unsubscribe(ch)
-	scope := p.reviewAccess().DocumentID
 	started := false
 	var deliveryErr error
 	defer func() {
@@ -187,15 +186,7 @@ func (b binding) events(w http.ResponseWriter, r *http.Request) {
 		// Check the actual review before the first event (including on
 		// reconnect) and every invalidation. Never publish even the fact of
 		// a change to a different review. This also covers a failed watch.
-		permitted := true
-		if b.store == nil && scope != "" {
-			file, err := review.Load(s.path)
-			permitted = err == nil && file.DocumentID == scope
-		}
-		if !permitted {
-			return
-		}
-		deliveryErr = b.check()
+		deliveryErr = b.checkDelivery()
 		if deliveryErr != nil {
 			if started && errors.Is(deliveryErr, review.ErrBusy) {
 				// Retain the pending invalidation even if the shared watch
@@ -212,7 +203,7 @@ func (b binding) events(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			started = true
 		}
-		ctrl.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		ctrl.SetWriteDeadline(time.Now().Add(writeTimeout))
 		if _, err := io.WriteString(w, event); err != nil || ctrl.Flush() != nil {
 			return
 		}

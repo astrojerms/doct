@@ -40,7 +40,7 @@ func newAccess(t *testing.T) *accessSession {
 	// Keep credentials separate from the document, and never use the caller's.
 	t.Setenv("DOCT_TOKEN", "")
 	t.Setenv("DOCT_ORIGIN", "")
-	dir := t.TempDir()
+	dir := localProjectDir(t)
 	write := func(name string, data []byte) string {
 		t.Helper()
 		file := filepath.Join(dir, name)
@@ -135,9 +135,10 @@ func (s *accessSession) serveCommand(ctx context.Context, host string, flags ...
 	return cmd
 }
 
-func (s *accessSession) start(t *testing.T, host string) {
+func (s *accessSession) start(t *testing.T, host string, flags ...string) {
 	t.Helper()
-	cmd := s.serveCommand(t.Context(), host, "--access", s.access, "--cert", s.cert, "--key", s.key)
+	flags = append(flags, "--access", s.access, "--cert", s.cert, "--key", s.key)
+	cmd := s.serveCommand(t.Context(), host, flags...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 5 * time.Second
 	var stderr bytes.Buffer

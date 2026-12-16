@@ -78,6 +78,8 @@ For `comment` and `reply`, the browser and terminal send `expected_document_id` 
 
 `GET /api/document` includes [summary and notification groups](agent-review.md#summary-and-notifications). For `inbox` (thread IDs) and `notifications`, protected snapshots use the authenticated name; open sessions can supply a `Doct-Reviewer` request header with the desired handle. An unusable handle yields empty personal lists. Don't put credentials or personal filters in the URL.
 
+Single-document browser snapshots return an opaque `Doct-Article` header bound to `instance`, `document_id`, `path` and `revision`. A browser holding that article can send the value back in a single `Doct-Article` request header. Only an exact match skips rendering and omits `html`; the response is still a fresh, authorized `200` snapshot with source, discussion and controls. The header is not a credential. `Doct-View: source` and workspace snapshots don't use it.
+
 For each collaboration write, supply the displayed `revision`, `instance`, `expected_document_id`, target `id` and the **whole thread** `guard` (`thread.controls[0].guard`), even for a request or suggestion ID. Inspect the latest view before choosing an action. The authenticated actor supplies protected authorship. On open HTTP, include `author` for `request`, `complete`, `approve` and `suggest`.
 
 | `op` | `id` | Other fields |
@@ -95,6 +97,10 @@ Only open requests for the original operations (`init` through `reattach`) can o
 Events tell clients to fetch a fresh snapshot. They are neither durable nor a log of individual edits. Reconnecting recovers current state even if several changes were missed. Repeating a write after a lost response could duplicate a message, so clients must inspect the review first.
 
 `internal/markup` routes Markdown to the Goldmark-based `internal/markdown` renderer. For existing HTML it emits passive structure without trusting source attributes or active content. Visible runs that match the source carry their starting byte offsets. The browser converts [selection endpoints](decisions/0003-rendered-coordinates.md) within those runs from DOM offsets to UTF-8 bytes, then slices the original source, not the visible string. This distinguishes repeated passages and preserves intervening syntax. Uncertain endpoints such as decoded entities are not rounded. Attached ranges can be projected back onto mapped text; unplaced threads remain in the margin.
+
+[Illustrated Markdown](rich-documents.md) adds local drawings and syntax colors to browser snapshots and standalone HTML, not source-only responses or discussion bodies. Generated labels aren't selection endpoints. A discussion on a statement points to its original source even when collapsed. The terminal uses text and descriptions, not graphics.
+
+Only the host of a single Markdown file can grant named images. Validate and snapshot them before publication. A Markdown image can select an exact name from that snapshot, never trigger a file read or network request. All document readers can see matching images under the existing access checks. There is no file route. Replacing an image doesn't change the snapshot or Markdown revision. Neither a presentation registration nor an archive inventory grants access on the next launch.
 
 ### Presentation API
 

@@ -1,5 +1,7 @@
 const { expect } = require('@playwright/test');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { join: joinPath } = require('node:path');
+const { openLive } = require('./open');
 const { test, queue } = require('./present');
 const { button, card } = require('./discussion');
 
@@ -12,8 +14,7 @@ const storage = page => page.evaluate(() => JSON.stringify([localStorage, sessio
 const example = 'Use a **shared queue today**.';
 
 async function join(page, ready, reviewer = 'Jo') {
-  await page.goto(ready.url);
-  await expect(page.locator('#connection')).toHaveText('Live');
+  await openLive(page, ready.url);
   await expect(page.locator('#review-title')).toContainText(ready.title);
   await expect(page.locator('#presenter')).toContainText(ready.author);
   await page.getByRole('textbox', { name: 'Reviewer', exact: true }).fill(reviewer);
@@ -84,10 +85,10 @@ async function queueByKeyboard(page, query, occurrence, body) {
   await expect(message(page)).toBeHidden();
 }
 
-test('privately reconsider three passages by keyboard, then send two in preview order', { tag: '@journey' }, async ({ page, context, presentation }, info) => {
+test('privately reconsider three passages by keyboard, then send two in preview order', { tag: '@journey' }, async ({ page, context, presentation, workDir }) => {
   const { present, cli } = presentation;
   const source = '# A\r\n\r\nCafé: worker and worker.';
-  const file = info.outputPath('design notes.md');
+  const file = joinPath(workDir, 'design notes.md');
   const ready = await present(source, { file, title: 'Worker storage', author: 'Ada' });
   const { review_id, document_id, revision } = ready;
   const original = readFileSync(`${file}.doct.json`, 'utf8');
@@ -651,6 +652,27 @@ async function pendingInPollingGap(page, ready, retry) {
   return submissionID(page);
 }
 
+test('do not reuse an edited article seen only during submission preflight', async ({ page, presentation }) => {
+  const ready = await presentation.present(example);
+  const snapshots = [];
+  page.on('response', response => {
+    if (response.url() === `${ready.url}/api/document`) snapshots.push(response);
+  });
+  await pendingInPollingGap(page, ready, false);
+  writeFileSync(ready.path, 'Use a **revised plan**.');
+  await button(preview(page), 'Send review').press('Enter');
+  await expect(page.locator('#document strong')).toHaveText('revised plan');
+  await expect(page.locator('#review-error')).toContainText(/Document changed/i);
+  const [original, probe, refresh] = snapshots;
+  const key = original.headers()['doct-article'];
+  expect(key).toBeTruthy();
+  expect(probe.request().headers()['doct-article']).toBe(key);
+  expect(probe.headers()['doct-article']).not.toBe(key);
+  expect(refresh.request().headers()['doct-article']).toBe(key);
+  expect((await refresh.json()).html).toContain('revised plan');
+  expect(presentation.cli('feedback', ready.review_id)).toMatchObject({ cursor: 0, events: [] });
+});
+
 for (const retry of [false, true]) {
   test(`protect a ${retry ? 'retry' : 'send'} when the listener changes after preflight`, { tag: '@journey' }, async ({ page, presentation }) => {
     const { present, stop, resume, cli } = presentation;
@@ -666,6 +688,10 @@ for (const retry of [false, true]) {
     const route = await held.promise;
     const response = await route.fetch();
     expect(response.ok()).toBe(true);
+    const key = route.request().headers()['doct-article'];
+    expect(key).toBeTruthy();
+    expect(response.headers()['doct-article']).toBe(key);
+    expect(await response.json()).not.toHaveProperty('html');
     const id = await submissionID(page);
     if (retry) expect(id).toBe(submission);
 
@@ -751,8 +777,7 @@ test('ordinary serving of a submitted review still posts immediately without a b
   await submit(page);
   await page.goto('about:blank');
   await stop();
-  await page.goto(await session.start('127.0.0.1:0', ready.path));
-  await expect(page.locator('#connection')).toHaveText('Live');
+  await openLive(page, await session.start('127.0.0.1:0', ready.path));
   await expect(page.locator('#presentation')).toBeHidden();
   await page.locator('#document strong').dblclick();
   await button(page, 'Comment').click();

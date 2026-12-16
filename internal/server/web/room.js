@@ -59,6 +59,16 @@ function settings(onResolved) {
   };
 }
 
+// Measure only the first mapped text fragment. Later blocks (even an entire
+// illustration) can extend left of or above it. Keep the full highlight intact.
+export function firstFragment(range) {
+  if (range.startContainer !== range.endContainer) {
+    range = range.cloneRange();
+    range.setEnd(range.startContainer, range.startContainer.length);
+  }
+  return range.getClientRects()[0];
+}
+
 // Leave the rail independently scrollable. Spend only spare space in the
 // visible column on alignment; a distant mark must not leave an empty rail.
 // Read all geometry before writing gaps so cards never need absolute positions.
@@ -73,7 +83,8 @@ function spaceCards(ranges) {
     if (card.hidden) continue;
     let space = 0;
     if (cursor < bottom - 96) {
-      const top = ranges.get(card.dataset.threadId)?.getBoundingClientRect().top;
+      const range = ranges.get(card.dataset.threadId);
+      const top = range && firstFragment(range)?.top;
       if (top > cursor && top < bottom) space = Math.min(top, bottom - 96) - cursor;
       cursor += space + card.getBoundingClientRect().height + gap;
     }
@@ -82,19 +93,23 @@ function spaceCards(ranges) {
   for (const [card, space] of updates) card.style.setProperty('--space', space ? `${space}px` : '');
 }
 
-// A chosen card wins over earlier, taller cards. Allow just enough trailing
-// room to bring the last discussion up to a passage near the top of the page.
-function align(ranges, id) {
-  const range = ranges.get(id);
-  if (!range || rail.hidden || compact.matches) return;
+// On a wide screen scroll only the rail, so the passage stays in view.
+// Align a card with its passage where it fits, or center the chosen message.
+function align(ranges, card, target) {
+  const range = ranges.get(card.dataset.threadId);
+  if (!range || compact.matches) {
+    target.scrollIntoView({block: target === card ? 'nearest' : 'center'});
+    return;
+  }
   spaceCards(ranges);
-  const card = cardFor(id).getBoundingClientRect();
+  const item = target.getBoundingClientRect();
   const bounds = rail.getBoundingClientRect();
   const start = bounds.top + $('.rail-heading').offsetHeight;
-  const end = Math.min(innerHeight, bounds.bottom) - 96;
-  const top = Math.max(start, Math.min(range.getBoundingClientRect().top, end));
-  const tail = Math.max(0, bounds.bottom - top - (cards.getBoundingClientRect().bottom - card.top));
-  const scroll = rail.scrollTop + card.top - top;
+  const end = Math.min(innerHeight, bounds.bottom) - item.height;
+  const desired = target === card ? firstFragment(range)?.top ?? start : (start + end) / 2;
+  const top = Math.max(start, Math.min(desired, end));
+  const tail = Math.max(0, bounds.bottom - top - (cards.getBoundingClientRect().bottom - item.top));
+  const scroll = rail.scrollTop + item.top - top;
   rail.style.setProperty('--tail', `${tail}px`);
   rail.scrollTop = scroll;
 }
@@ -311,7 +326,9 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
   };
 
   article.onclick = event => {
-    if (!getSelection().isCollapsed) return;
+    // A range spanning multiple blocks can also enclose generated controls
+    // and graphics. Only mapped text is a passage hit.
+    if (!getSelection().isCollapsed || !event.target.closest('span[data-start]')) return;
     const ids = [];
     for (const [id, range] of ranges) {
       for (const rect of range.getClientRects()) {
@@ -448,7 +465,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     rail.style.removeProperty('--tail');
     disclosure(toggle, true, 'Hide threads');
   }
-  return {prepare, layout, reveal, discuss, align: id => align(ranges, id), clear, marginFocus, modal,
+  return {prepare, layout, reveal, discuss, align: (card, target) => align(ranges, card, target), clear, marginFocus, modal,
     get showResolved() { return $('#show-resolved').checked; },
     get confirmChanges() { return $('#confirm-changes').checked; }
   };

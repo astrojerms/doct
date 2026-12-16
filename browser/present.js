@@ -2,13 +2,14 @@ const { expect } = require('@playwright/test');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { writeFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { test: base } = require('./open');
 const { button } = require('./discussion');
 
 const test = base.extend({
-  presentation: async ({ binary }, use, info) => {
-    const home = info.outputPath('profile');
+  presentation: async ({ binary, workDir }, use) => {
+    const home = join(workDir, 'profile');
     const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, DOCT_AUTHOR: undefined,
       DOCT_TOKEN: undefined, DOCT_ORIGIN: undefined };
     const cli = (...args) => JSON.parse(execFileSync(binary, [...args, '--json'], { env, timeout: 10000 }));
@@ -28,12 +29,13 @@ const test = base.extend({
         clearTimeout(timer);
       }
     }
-    function present(source, { file, title = 'Design', author = 'Host' } = {}) {
+    function present(source, { file, title = 'Design', author = 'Host', assets = [] } = {}) {
       const args = ['present'];
       if (file) {
         writeFileSync(file, source);
         args.push(file);
       }
+      for (const asset of assets) args.push('--asset', asset);
       return start([...args, '--title', title, '--author', author], file ? undefined : source);
     }
     const resume = (id, addr = '127.0.0.1:0') => start(['resume', id, '--addr', addr]);

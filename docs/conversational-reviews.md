@@ -35,8 +35,8 @@ without a model account and without any provider service.
    this Bash setup so it won't replace an installed release:
 
    ```bash
-   work=$(mktemp -d)
-   work=$(cd "$work" && pwd -P)
+   work=$(mktemp -d) || exit 1
+   work=$(cd "$work" && pwd -P) || exit 1
    go build -o "$work/doct" ./cmd/doct
    export PATH="$work:$PATH"
    command -v doct
@@ -314,8 +314,8 @@ are not idempotent. Serialize work per task and review:
 ## Command guide
 
 ```text
-doct present [FILE] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]
-doct resume REVIEW_ID [--addr HOST:PORT] [--wait] [--json]
+doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]
+doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--wait] [--json]
 doct feedback REVIEW_ID [--after N] [--wait [--timeout D]] [--json]
 doct mcp PATH --as NAME [--role reader|commenter|editor] --review REVIEW_ID
 doct sessions [--json]
@@ -328,6 +328,13 @@ doct cleanup REVIEW_ID [--json]
 | --- | --- | --- |
 | One `.md` or `.markdown` path (case-insensitive) | Persistent in place. Keep or initialize `FILE.doct.json`. | `--temporary` copies only the source into a fresh managed review, not its discussion. |
 | No file or `-` | Read stdin to EOF into a temporary managed review outside the project. | `--persistent` keeps that managed pair, ineligible for temporary cleanup. |
+
+With a build from this checkout, [present an illustrated design](rich-documents.md)
+using `doct present design.md --asset img/plan.png`. Only in-place files
+accept images. Choose again on every `resume`, relative to the bound file,
+not your current directory. Without grants, readers get descriptions.
+A missing or unsafe grant prevents startup; it won't create or reactivate
+a presentation. Diagrams and code need no grants, even over stdin.
 
 Doct preserves exact UTF-8 bytes, including CRLF. Title defaults to the
 basename or `Markdown review` for stdin, presenter to `Presenter`. Both are

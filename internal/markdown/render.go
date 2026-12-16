@@ -2,6 +2,7 @@
 package markdown
 
 import (
+	"bufio"
 	"bytes"
 	"regexp"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
@@ -35,16 +37,24 @@ var discussion = newPipeline(commentRenderer{})
 // node equal to the original UTF-8 bytes starting at that offset. Syntax and
 // transformed text are gaps in this mapping, never inferred from nearby text.
 func Render(source []byte) string {
-	return review.render(source)
+	return review.render(source, nil)
 }
 
 // Comment returns passive discussion HTML. Unlike document text, supplied
 // HTML stays visible and no part of the message is a selection endpoint.
 func Comment(source []byte) string {
-	return discussion.render(source)
+	return discussion.render(source, nil)
 }
 
-func (p pipeline) render(source []byte) string {
+// Goldmark passes a util.BufWriter through to each node renderer. Keep the
+// grants and running budgets on that writer, never on the shared parser.
+type documentWriter struct {
+	*bufio.Writer
+	preview *preview
+	image   ast.Node // an image nested in a description contributes only text
+}
+
+func (p pipeline) render(source []byte, rich *preview) string {
 	// Goldmark pads every short table row to the delimiter's column count
 	// during parsing. Bound that multiplier before it allocates any cells.
 	// For extreme lines keep the pipes as ordinary mapped Markdown text.
@@ -58,7 +68,7 @@ func (p pipeline) render(source []byte) string {
 	}
 	var out strings.Builder
 	// The in-memory writer and node renderers cannot return an error.
-	_ = md.Convert(source, &out)
+	_ = md.Convert(source, &documentWriter{Writer: bufio.NewWriter(&out), preview: rich})
 	return out.String()
 }
 
@@ -114,7 +124,8 @@ func (sourceRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 	// destinations, titles or fence attributes. Images retain their alt children.
 	reg.Register(ast.KindHTMLBlock, nil)
 	reg.Register(ast.KindRawHTML, nil)
-	reg.Register(ast.KindImage, nil)
+	reg.Register(ast.KindImage, renderImage)
+	reg.Register(extast.KindTable, table)
 	reg.Register(ast.KindLink, container("<a>", "</a>"))
 	reg.Register(ast.KindAutoLink, autoLink)
 	reg.Register(ast.KindCodeSpan, container("<code>", "</code>"))
@@ -149,7 +160,7 @@ func inlineText(w util.BufWriter, source []byte, node ast.Node, entering bool) (
 	if entering {
 		n := node.(*ast.Text)
 		if n.Parent().Kind() == ast.KindCodeSpan {
-			codeLine(w, source, n.Segment, ' ')
+			codeLine(w, source, n.Segment, ' ', nil)
 		} else {
 			s := n.Segment
 			padding(w, s.Padding)
@@ -165,21 +176,71 @@ func inlineText(w util.BufWriter, source []byte, node ast.Node, entering bool) (
 }
 
 func codeBlock(w util.BufWriter, source []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
-	if entering {
-		w.WriteString("<pre><code>")
-		lines := node.Lines()
-		for i := range lines.Len() {
-			codeLine(w, source, lines.At(i), '\n')
+	if !entering {
+		return ast.WalkContinue, nil
+	}
+	var language string
+	if fence, ok := node.(*ast.FencedCodeBlock); ok {
+		word, _, _ := bytes.Cut(fence.Language(source), []byte{'\t'})
+		if len(word) <= 32 {
+			language = string(word)
 		}
-		w.WriteString("</code></pre>\n")
+	}
+	out := w.(*documentWriter)
+	lines := node.Lines()
+	if strings.EqualFold(language, "mermaid") {
+		out.mermaid(source, lines)
+	} else {
+		var tokens []syntaxToken
+		if out.preview != nil && language != "" {
+			tokens = out.preview.syntax(language, source, lines)
+		}
+		out.pre(source, lines, tokens, "")
 	}
 	return ast.WalkContinue, nil
 }
 
+func (w *documentWriter) pre(source []byte, lines *text.Segments, tokens []syntaxToken, kind string) {
+	switch {
+	case w.preview != nil:
+		w.WriteString(`<pre tabindex="0"><code>`)
+	case kind != "":
+		w.WriteString(`<pre data-diagram="`)
+		w.WriteString(kind)
+		w.WriteString(`"><code>`)
+	default:
+		w.WriteString("<pre><code>")
+	}
+	for i := range lines.Len() {
+		tokens = codeLine(w, source, lines.At(i), '\n', tokens)
+	}
+	w.WriteString("</code></pre>\n")
+}
+
 // Keep tab padding, normalized line endings and a synthetic newline at EOF
 // outside spans. Inline code turns line endings into spaces instead.
-func codeLine(w util.BufWriter, source []byte, s text.Segment, separator byte) {
+func codeLine(w util.BufWriter, source []byte, s text.Segment, separator byte, tokens []syntaxToken) []syntaxToken {
 	padding(w, s.Padding)
+	line, newline := codeText(source, s)
+	start, end := s.Start, s.Start+len(line)
+	for len(tokens) > 0 && tokens[0].start < end {
+		token := tokens[0]
+		writeRuns(w, start, source[start:token.start], true)
+		w.WriteString(`<span class="`)
+		w.WriteString(token.class)
+		w.WriteString(`">`)
+		writeRuns(w, token.start, source[token.start:token.end], true)
+		w.WriteString("</span>")
+		start, tokens = token.end, tokens[1:]
+	}
+	writeRuns(w, start, source[start:end], true)
+	if newline {
+		w.WriteByte(separator)
+	}
+	return tokens
+}
+
+func codeText(source []byte, s text.Segment) ([]byte, bool) {
 	line := source[s.Start:s.Stop]
 	newline := len(line) > 0 && line[len(line)-1] == '\n'
 	if newline {
@@ -188,10 +249,7 @@ func codeLine(w util.BufWriter, source []byte, s text.Segment, separator byte) {
 			line = line[:len(line)-1]
 		}
 	}
-	writeRuns(w, s.Start, line, true)
-	if newline || s.ForceNewline && !s.IsEmpty() {
-		w.WriteByte(separator)
-	}
+	return line, newline || s.ForceNewline && !s.IsEmpty()
 }
 
 func padding(w util.BufWriter, count int) {

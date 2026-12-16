@@ -2,6 +2,10 @@
 
 A workspace lets you follow a question from a proposal to its design notes without sharing the rest of the checkout. You choose individual documents, not a directory to crawl. Each keeps its own source, review ID, discussion and permissions.
 
+Workspace Markdown can show [diagrams and highlighted code](rich-documents.md).
+Local images stay descriptions even if you can read every document.
+`workspace ROOT serve` doesn't accept `--asset`.
+
 - [Try two reviews](#try-two-reviews) offline, then [open the browser or terminal](#navigate-and-bookmark).
 - [Choose the documents](#choose-the-documents) and [limit access](#choose-who-can-read-and-write) before inviting a person or [connecting an agent](#connect-an-agent).
 - Keep reviews beside their sources by default or [move review storage](#move-review-storage). No new review format is required.
@@ -16,7 +20,7 @@ Use Bash, Go 1.25 or later and `jq` on Linux or macOS. Start at the root of this
 
 ```bash
 work=$(mktemp -d) || exit 1
-work=$(cd "$work" && pwd -P)
+work=$(cd "$work" && pwd -P) || exit 1
 go build -o "$work/doct" ./cmd/doct || exit 1
 export PATH="$work:$PATH"
 mkdir -p "$work/example/plan" "$work/example/design"
@@ -163,7 +167,7 @@ This Bash example creates a private file outside the sample project with two uni
 
 ```bash
 private=$(mktemp -d) || exit 1
-private=$(cd "$private" && pwd -P)
+private=$(cd "$private" && pwd -P) || exit 1
 (
   set -euo pipefail
   umask 077

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +83,51 @@ func TestProject(t *testing.T) {
 	}
 }
 
+func TestProjectRichPassages(t *testing.T) {
+	const source = "```mermaid\r\nflowchart LR\r\nA[Café] --> B[Café]\r\n```\r\n\r\n```go\r\n\treturn worker\r\n\treturn worker\r\n```\r\n"
+	fragment := markup.Rich("design.md", []byte(source), nil)
+	for _, quote := range []string{"Café", "return worker"} {
+		start := strings.LastIndex(source, quote)
+		end := start + len(quote)
+		cuts, _ := boundaries(source, []session.Thread{{Location: anchor.Location{State: "attached", Start: &start, End: &end}}})
+		page := parse(t, []byte(project(fragment, source, cuts)))
+		var marked strings.Builder
+		drawn, pieces := false, 0
+		for n := range page.Descendants() {
+			if n.Type != html.ElementNode {
+				continue
+			}
+			if n.Data == "svg" {
+				drawn = true
+			}
+			if n.Data != "mark" {
+				continue
+			}
+			var offset string
+			for _, attr := range n.Attr {
+				if attr.Key == "data-offset" {
+					offset = attr.Val
+				}
+			}
+			if offset != strconv.Itoa(start+marked.Len()) {
+				t.Fatalf("wrong byte offset for %q: %s", quote, offset)
+			}
+			parent := n.Parent
+			for parent != nil && parent.Data != "code" {
+				parent = parent.Parent
+			}
+			if parent == nil {
+				t.Fatal("highlight escaped the mapped source")
+			}
+			marked.WriteString(text(n))
+			pieces++
+		}
+		if !drawn || marked.String() != quote || quote == "return worker" && pieces < 2 {
+			t.Fatalf("expected a drawing and exact marks across tokens for %q, got %q in %d pieces", quote, marked.String(), pieces)
+		}
+	}
+}
+
 func TestExportCurrentDiscussionOnly(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const path = "plan.md"
@@ -136,7 +182,7 @@ func TestExportCurrentDiscussionOnly(t *testing.T) {
 	if err := os.WriteFile(path+".doct.json", data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Export(path, "copy.html", true); err != nil {
+	if err := Export(path, "copy.html", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	page, err := os.ReadFile("copy.html")
@@ -247,7 +293,7 @@ func TestExportReviewEvidence(t *testing.T) {
 		if include {
 			out = "review.html"
 		}
-		if err := Export(path, out, include); err != nil {
+		if err := Export(path, out, include, nil); err != nil {
 			t.Fatal(err)
 		}
 		page, err := os.ReadFile(out)
@@ -331,7 +377,7 @@ func TestExportIsolation(t *testing.T) {
 		if optIn {
 			out = "review.html"
 		}
-		if err := Export(path, out, optIn); err != nil {
+		if err := Export(path, out, optIn, nil); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(out)

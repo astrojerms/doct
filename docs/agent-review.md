@@ -30,7 +30,8 @@ Save the cursor **after** handling each event. If interrupted, compare the submi
 Run these Bash blocks in order from the repository root with Go 1.25 or later and `jq`. They build a temporary binary and use a new sample file. Keep the shell open for the later examples.
 
 ```bash
-work=$(mktemp -d)
+work=$(mktemp -d) || exit 1
+work=$(cd "$work" && pwd -P) || exit 1
 printf 'Review file: %s/plan.md\n' "$work"
 go build -o "$work/doct" ./cmd/doct
 export PATH="$work:$PATH"

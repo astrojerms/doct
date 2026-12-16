@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { execFileSync, spawn } = require('node:child_process');
 const { createHash, randomBytes, X509Certificate } = require('node:crypto');
 const { once } = require('node:events');
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require('node:fs');
 const { request } = require('node:https');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -11,8 +11,9 @@ const { test: base } = require('./open');
 const { button } = require('./discussion');
 
 const test = base.extend({
-  tools: [async ({ binary }, use) => {
-    const dir = mkdtempSync(join(tmpdir(), 'doct-sharing-'));
+  privateRoot: [tmpdir(), { scope: 'worker' }],
+  tools: [async ({ binary, privateRoot }, use) => {
+    const dir = realpathSync(mkdtempSync(join(privateRoot, 'doct-sharing-')));
     const cert = join(dir, 'cert.pem');
     const key = join(dir, 'key.pem');
     try {
@@ -36,10 +37,11 @@ const test = base.extend({
   }, { scope: 'worker' }],
 
   fileName: ['plan.html', { option: true }],
-  session: async ({ tools, fileName }, use, info) => {
-    const file = info.outputPath(fileName);
+  assets: [[], { option: true }],
+  session: async ({ tools, fileName, assets, workDir }, use) => {
+    const file = join(workDir, fileName);
     const access = join(tools.dir, 'access.json');
-    const home = info.outputPath('profile');
+    const home = join(workDir, 'profile');
     const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, DOCT_AUTHOR: undefined,
       DOCT_TOKEN: undefined, DOCT_ORIGIN: undefined };
     const run = (...args) => execFileSync(tools.binary, args, { env, timeout: 10000 });
@@ -51,6 +53,7 @@ const test = base.extend({
     let server;
     async function start(users, agents, root) {
       const args = root ? ['workspace', root, 'serve'] : ['serve', file];
+      for (const asset of assets) args.push('--asset', asset);
       args.push('--addr', '127.0.0.1:0');
       if (users) {
         writeFileSync(access, JSON.stringify({ users, agents }), { mode: 0o600 });

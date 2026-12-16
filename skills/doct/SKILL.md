@@ -29,6 +29,79 @@ make the review itself the answer. Do not also paste the document into chat.
   reach this machine, explain the limitation. Do not promise a working link,
   widen the listener or claim the agent will wake up.
 
+## Illustrate a design
+
+With a checkout supporting `present --asset`, choose the view that answers
+the reviewer's question. Keep the conclusion in prose for text-only readers.
+Use short IDs, one statement per line and plain labels. For example, pass
+this Markdown on stdin to `doct present - --title "Retry policy" --json`:
+
+````markdown
+# Retry policy
+
+Only the current worker can finish a job. Should retries have a limit?
+
+```mermaid
+flowchart LR
+    A[Result] --> B{Current claim?}
+    B -->|yes| C[Save]
+    B -->|no| D[Discard]
+```
+
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    W->>+Queue: Claim
+    Queue-->>-W: Job and token
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> Queued
+    Queued --> Busy: claim
+    Busy --> Queued: timeout
+    Busy --> [*]: finish
+```
+
+```mermaid
+erDiagram
+    QUEUE ||--o{ JOB : contains
+```
+
+| Result | Action |
+| --- | --- |
+| Current token | Save |
+| Expired token | Discard |
+
+```go
+if expired {
+    return false
+}
+```
+````
+
+The browser draws supported blocks offline; malformed, unsupported or
+oversized diagrams stay source. Avoid directives, actions, HTML and styles.
+Use language names on code fences. Ask for comments on source statements
+or code, not drawn labels or pixels. The terminal shows diagram source and
+image descriptions; `t` reveals raw Markdown.
+
+For an approved in-place `plan.md` containing
+`![Job 42 has 18 seconds left.](img/queue.svg)`, use
+`doct present plan.md --asset img/queue.svg --json`. Repeat `--asset` only
+for explicitly authorized PNG, JPEG or passive SVG files under the document
+directory. Never infer permission from Markdown or an archive. Check for
+sensitive content and metadata first. No links, URLs, private files, stdin,
+managed copies or workspace grants. A bad grant prevents launch; report it.
+Without a grant readers get the description. On resume, check authorization
+and contents again before supplying any grant; none persist.
+
+Only if asked to share a copy, use `doct pack plan.md -o plan.doct --asset
+img/queue.svg` for original files or `doct export plan.md --html -o plan.html
+--asset img/queue.svg` for offline reading. Both omit discussions by default.
+After `doct unpack plan.doct -o copy`, the recipient can choose
+`doct serve copy/plan.md --asset img/queue.svg` on trusted loopback.
+
 ## Present once
 
 Choose one input. The examples show argument lists; pass values as data,

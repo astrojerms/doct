@@ -1,0 +1,111 @@
+/* Local scrolling preserves legible type, column relationships and indentation. */
+#document .table-view, #document pre[tabindex], .diagram-view {
+  overflow: auto;
+  scroll-padding: 12px;
+}
+#document .table-view {
+  margin-bottom: 1.05em;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+#document .table-view table {
+  display: table;
+  margin: 0;
+  width: 100%;
+  overflow-wrap: normal;
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+#document .table-view :is(th, td) { border-width: 0 1px 1px 0; vertical-align: top; }
+#document .table-view tr > :last-child { border-right: none; }
+#document .table-view tbody tr:last-child td { border-bottom: none; }
+#document .table-view th:not([align]) { text-align: inherit; }
+#document .table-view tr:nth-child(even) td { background: color-mix(in srgb, var(--soft) 40%, transparent); }
+#document pre[tabindex] { white-space: pre; color: var(--ink); }
+#document .tok-keyword { color: light-dark(#6431a0, #d8baff); font-weight: 650; }
+#document .tok-string { color: light-dark(#076041, #92e7ba); }
+#document .tok-number { color: light-dark(#984012, #ffbd8b); }
+#document .tok-comment { color: light-dark(#4a5968, #bbccdf); font-style: italic; }
+
+.document-diagram {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0 0 1.05em;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--soft);
+  color: var(--ink);
+}
+.document-diagram figcaption, .document-diagram summary {
+  margin: 0;
+  padding: 10px 14px;
+  font: 600 14px/1.5 system-ui, sans-serif;
+}
+.document-diagram figcaption { flex: 1 1 auto; }
+.diagram-zoom {
+  display: flex;
+  max-width: 100%;
+  padding: 5px 9px;
+  gap: 4px;
+}
+.diagram-zoom button {
+  padding: 3px 7px;
+  min-width: max-content;
+  width: 34px;
+  white-space: nowrap;
+  font: 600 17px/1.5 system-ui, sans-serif;
+  border-color: var(--rule);
+  background: var(--paper);
+}
+.diagram-zoom button:nth-child(2) { font-size: 13px; width: 5em; font-variant-numeric: tabular-nums; }
+.diagram-zoom button[aria-disabled=true] { color: var(--muted); background: none; cursor: default; }
+.document-diagram :is(.diagram-view, details, pre) { min-width: 0; width: 100%; }
+.diagram-view {
+  max-height: 68vh;
+  background: white;
+  border-block: 1px solid var(--rule);
+  color-scheme: light;
+  forced-color-adjust: none;
+}
+.diagram-view svg { display: block; margin-inline: auto; }
+.document-diagram summary { color: var(--green); }
+.document-diagram summary:hover { text-decoration: underline; text-underline-offset: .2em; }
+#document .document-diagram pre { margin: 0; font-size: var(--reading, 1.18rem); }
+#document .document-diagram :focus-visible { outline-offset: -3px; }
+#document .diagram-view:focus-visible { outline-color: #0c6049; }
+#document .diagram-zoom :focus-visible { outline-offset: 0; }
+.document-diagram.unavailable figcaption { color: var(--amber); border-bottom: 1px solid var(--rule); width: 100%; }
+
+.document-image {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  color: var(--muted);
+  font: 15px/1.5 system-ui, sans-serif;
+}
+.document-image img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  background: white;
+  /* Don't subtract a border from the image's reserved width, even at 1px. */
+  box-shadow: 0 0 0 1px var(--rule);
+  border-radius: 7px;
+}
+.document-image .image-description:not(:empty) { display: block; margin-top: .45em; }
+.document-image.unavailable {
+  padding: 4px 10px;
+  border: 1px dashed var(--control);
+  border-radius: 6px;
+  background: var(--soft);
+}
+.document-image.unavailable .image-description:not(:empty) { margin: 0; }
+
+@media print {
+  .diagram-zoom { display: none; }
+  .diagram-view { max-height: none; }
+  .diagram-view svg { max-width: 100%; height: auto; }
+  #document pre[tabindex] { white-space: pre-wrap; }
+  #document .table-view table { overflow-wrap: anywhere; }
+}

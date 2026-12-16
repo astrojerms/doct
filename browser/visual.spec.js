@@ -1,0 +1,105 @@
+const { expect } = require('@playwright/test');
+const { execFileSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
+const { test, painted, checkContrast } = require('./open');
+
+const design = `Compare the handoff.
+
+~~~mermaid
+flowchart LR
+  A[Start] --> B[Inspect] --> C[Confirm] --> D[Done]
+  %% ${'context '.repeat(12)}release gate
+~~~
+
+| Stage | Owner | Outcome |
+| --- | --- | --- |
+| ${'x'.repeat(90)} | | Complete |
+
+~~~go
+	const retries = 3 // ${'wait '.repeat(24)}
+	return "ready"
+~~~
+
+After the handoff.
+`;
+
+async function inspect(page) {
+  const article = page.locator('#document');
+  const table = article.getByRole('table');
+  await expect(table.getByRole('columnheader')).toHaveText(['Stage', 'Owner', 'Outcome']);
+  await expect(table.getByRole('cell')).toHaveText(['x'.repeat(90), '', 'Complete']);
+  const svg = article.locator('svg.diagram');
+  const width = async () => (await svg.boundingBox()).width;
+  const initial = await width();
+  const reset = article.getByRole('button', { name: 'Reset zoom' });
+  async function checkZoom() {
+    const singleLine = () => reset.evaluate(button => {
+      const label = document.createRange();
+      label.selectNodeContents(button);
+      const text = label.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      return text.height < 1.5 * parseFloat(getComputedStyle(button).lineHeight) &&
+        text.left >= box.left && text.right <= box.right;
+    });
+    await expect(reset).toHaveText('100%');
+    expect(await singleLine()).toBe(true);
+    await article.getByRole('button', { name: 'Zoom in' }).press('Enter');
+    await expect(reset).toHaveText('125%');
+    expect(await singleLine()).toBe(true);
+    expect(await width()).toBeGreaterThan(initial);
+    await reset.press('Enter');
+    expect(await width()).toBeCloseTo(initial, 1);
+  }
+  await checkZoom();
+  // Compare real painted surfaces, including tokens nested in mapped code.
+  const samples = ['.tok-keyword', '.tok-string', '.tok-number', '.tok-comment', 'th', 'td', '.document-diagram summary'];
+  const ink = () => article.evaluate(el => getComputedStyle(el).color);
+  const light = await ink();
+  await checkContrast(page, samples);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect.poll(ink).not.toBe(light);
+  await checkContrast(page, samples);
+  const colors = await article.locator('code [class^="tok-"]').evaluateAll(nodes => nodes.map(n => getComputedStyle(n).color));
+  expect(new Set(colors).size).toBeGreaterThanOrEqual(4);
+
+  await page.setViewportSize({ width: 375, height: 750 });
+  expect(await width()).toBeCloseTo(initial, 1);
+  await checkZoom();
+  for (const region of [article.locator('.diagram-view'), article.locator('.table-view'), article.locator('pre').filter({ hasText: 'retries' })]) {
+    await region.press('ArrowRight');
+    await expect(region).toBeFocused();
+    await expect.poll(() => region.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await expect(article.getByText('After the handoff.')).toBeVisible();
+}
+
+test('read and zoom wide examples without widening live or offline prose', { tag: '@journey' }, async ({ binary, page, session }, info) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await session.open(design);
+  await inspect(page);
+
+  // Even when the target lies far beyond the first column, the source match
+  // must be inside both its code scroller and the visible reading area.
+  const source = page.locator('.document-diagram pre');
+  await expect(source).toBeHidden();
+  await page.locator('#search').click();
+  await page.locator('#query').fill('release gate');
+  await page.locator('#query').press('Enter');
+  await expect(source).toBeVisible();
+  expect(await painted(page, 'match')).toEqual(['release gate']);
+  expect(await source.evaluate(el => {
+    const [range] = CSS.highlights.get('match');
+    const rect = range.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return el.contains(range.startContainer) && rect.left >= box.left && rect.right <= box.right &&
+      rect.top >= document.querySelector('.bar').getBoundingClientRect().bottom && rect.bottom <= innerHeight;
+  })).toBe(true);
+
+  const file = info.outputPath('design.html');
+  execFileSync(binary, ['export', session.file, '--html', '-o', file]);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto(pathToFileURL(file).href);
+  await inspect(page);
+});

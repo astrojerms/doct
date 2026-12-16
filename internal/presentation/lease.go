@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/portable"
 	"github.com/astrojerms/doct/internal/review"
 )
 
@@ -16,7 +18,8 @@ import (
 // hosts, recheck the binding on every store operation instead of blocking them.
 type Lease struct {
 	Record
-	Store *review.Store
+	Store  *review.Store
+	Images asset.Set `json:"-"` // Listener-local snapshot, never part of Record.
 
 	registry     *registry
 	home, homeID string
@@ -194,12 +197,21 @@ func (l *Lease) checkJournal() error {
 
 // PrepareResume excludes another host but leaves the archived state untouched
 // on disk until the listener succeeds and the caller invokes Activate.
-func PrepareResume(id string) (*Lease, error) {
+func PrepareResume(id string, assets ...string) (*Lease, error) {
 	l, err := acquire(id)
 	if err != nil {
 		return nil, err
 	}
-	if err := l.checkJournal(); err != nil {
+	if err = l.checkJournal(); err == nil && len(assets) != 0 {
+		// Persistent stdin is also managed. A promoted file, on the other
+		// hand, now has its own verified directory outside the registry.
+		if l.root == l.dir {
+			err = errManagedAssets
+		} else {
+			l.Images, err = portable.BoundImages(l.root, l.Path, assets)
+		}
+	}
+	if err != nil {
 		l.Close()
 		return nil, err
 	}

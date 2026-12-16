@@ -8,7 +8,7 @@ Present Markdown from a file or stdin for live local review in the browser and t
 
 ### Requirement: Present one Markdown source without rewriting it
 
-`doct present [FILE] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]` SHALL take one local Markdown file or read Markdown to EOF from stdin when `FILE` is absent or `-`. Preserve the exact UTF-8 bytes and derive the revision as for `doct read --json`. Limit the source and its review to 16 MiB each, including after writes.
+`doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]` SHALL take one local Markdown file or read Markdown to EOF from stdin when `FILE` is absent or `-`. Allow image grants only for a file presented in place. Preserve the exact UTF-8 bytes and derive the revision as for `doct read --json`. Limit the source and its review to 16 MiB each, including after writes.
 
 #### Scenario: Reject oversized identities and invalid labels without truncation
 
@@ -42,9 +42,14 @@ Present Markdown from a file or stdin for live local review in the browser and t
 - **WHEN** reviewers open the printed browser and terminal destinations and select the second `worker`
 - **THEN** both identify `worker` at UTF-8 byte range `[25,31)` on the revision of the unmodified input, whether read from a file or stdin
 
+#### Scenario: Do not borrow a directory for managed input
+
+- **WHEN** the host supplies `--asset wire.png` with stdin, even with `--persistent`, or with `present FILE --temporary`
+- **THEN** launch fails without opening an image in the working or source directory, registering a session or announcing readiness
+
 ### Requirement: Announce a usable foreground review before waiting
 
-`present` and `doct resume REVIEW_ID [--addr HOST:PORT] [--json] [--wait]` SHALL run in the foreground. Once the binding is recorded and the listener is ready, immediately flush the review identity, title, presenter, storage kind and location, browser URL and runnable terminal command to stdout. Keep diagnostics on stderr. Do not require a reviewer, feedback or another read from stdin before announcing readiness.
+`present` and `doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--json] [--wait]` SHALL run in the foreground. Once the binding is recorded and the listener is ready, immediately flush the review identity, title, presenter, storage kind and location, browser URL and runnable terminal command to stdout. Keep diagnostics on stderr. Do not require a reviewer, feedback or another read from stdin before announcing readiness.
 
 #### Scenario: Connect two clients from the first line of structured output
 
@@ -189,3 +194,19 @@ On supported local filesystems doct SHALL check the source, adjacent review and 
 - **WHEN** cleanup targets an unarchived temporary review even if finished, a persistent managed answer, an in-place file, a promoted review or an unknown ID
 - **THEN** it fails without removing data or registrations
 - **AND** unexpected files, substituted paths or links in scratch storage cannot cause deletion of unrelated data or of a link target
+
+### Requirement: Renew image grants on each presentation launch
+
+`present` and `resume` SHALL scope image grants to the current listener and the bound in-place file's directory. Never save grants or image payloads in the registration or review, include them in readiness output or inherit them on resume. Reject grants for managed copies. Invalid grants SHALL NOT start a listener or change the presentation's registration.
+
+#### Scenario: Resume from another directory with a different selection
+
+- **GIVEN** `doct present notes/plan.md --asset img/one.png --asset img/two.jpg` displayed both images before the host stopped it
+- **WHEN** the host resumes that review without grants
+- **THEN** only descriptions appear in place of the images
+- **AND** after stopping and running `doct resume REVIEW_ID --asset img/two.jpg` elsewhere, only the current `notes/img/two.jpg` appears under the same review ID, document ID and unchanged Markdown revision
+
+#### Scenario: Keep a failed resume inactive
+
+- **WHEN** a host resumes an archived presentation with a missing image grant or tries to grant an image to a managed presentation
+- **THEN** no ready event is printed, the archive status is unchanged and the host can still resume without grants

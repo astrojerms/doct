@@ -14,6 +14,10 @@ To compare several documents, [open a workspace](#review-several-documents).
 send several questions together and get replies on the same passages.
 Requires v0.10.0 or a checkout with `doct present`.
 
+[Try an illustrated design](docs/rich-documents.md) with a build from this
+checkout. Read Mermaid diagrams, tables, highlighted code and selected
+local images offline, or follow the source and descriptions in a terminal.
+
 ## Install or upgrade
 
 With Go 1.25 or later, install from the v0.10.0 tag:
@@ -143,6 +147,7 @@ sample document in a new temporary directory on a [supported system](#storage-an
 (
   set -euo pipefail
   work=$(mktemp -d)
+  work=$(cd "$work" && pwd -P)
   printf 'Review files: %s\n' "$work"
   go build -o "$work/doct" ./cmd/doct
   cd "$work"
@@ -264,7 +269,7 @@ revision. Here's a disposable Bash example with `doct` on `PATH` and `jq`:
 (
   set -euo pipefail
   work=$(mktemp -d)
-  cd "$work"
+  cd -P "$work"
   printf 'Use one database per worker.\\n' > plan.md
   thread=$(doct comment plan.md --quote 'one database' --body 'Shared?' \\
     --author Sam --json | jq -er .thread.id)
@@ -514,7 +519,8 @@ Try the v0.11.0 reading views and multiline editor from this checkout
 with Go 1.25 or later. No server is needed:
 
 ```sh
-work=$(mktemp -d)
+work=$(mktemp -d) || exit 1
+work=$(cd "$work" && pwd -P) || exit 1
 printf 'Use **one database** per worker.\n' > "$work/plan.md"
 go run ./cmd/doct tui "$work/plan.md" --author Sam
 ```
@@ -561,6 +567,8 @@ Rendered Markdown wraps prose between words where possible, distinguishes
 heading levels and keeps indentation and blank lines in code. Tables line
 up in columns when they fit; in a narrow pane, look for the row and column
 of each value. Press `t` for the original Markdown in the same view.
+For [illustrated documents](docs/rich-documents.md), read diagram source
+and image descriptions without loading graphics.
 
 Use `[` and `]` to follow discussions, even when two marks overlap. In
 the document margin, `│` marks a highlighted passage and `›` the active
@@ -713,7 +721,8 @@ From the repository root with Go 1.25 or later, start a review of a sample
 file. Leave this terminal running:
 
 ```sh
-work=$(mktemp -d)
+work=$(mktemp -d) || exit 1
+work=$(cd "$work" && pwd -P) || exit 1
 printf '# Plan\n\nUse **one database** per worker.\n' > "$work/plan.md"
 go run ./cmd/doct serve "$work/plan.md"
 ```
@@ -797,11 +806,11 @@ To [discuss existing HTML](docs/sharing.md#discuss-existing-html), run
 website. Comments anchor the original source in `plan.html.doct.json`.
 Live readers can see the entire file, even content hidden in the preview.
 
-`doct serve PATH [--addr ADDRESS]` defaults to **unauthenticated loopback
-HTTP**. Use `--addr 127.0.0.1:0` for a free port. Anyone who can reach the
-port can read, post under any name, manage ordinary messages and threads
-and reject proposals, but not accept them. Use a trusted machine and don't
-expose or forward the port.
+`doct serve PATH [--asset RELATIVE ...] [--addr ADDRESS]` defaults to
+**unauthenticated loopback HTTP**. Use `--addr 127.0.0.1:0` for a free port.
+Anyone who can reach the port can read, post under any name, manage
+ordinary messages and threads and reject proposals, but not accept them.
+Use a trusted machine and don't expose or forward the port.
 Press Ctrl-C to stop; the discussion remains beside the document.
 
 To [invite reviewers over HTTPS](docs/sharing.md#invite-reviewers-over-https),
@@ -827,12 +836,13 @@ again: the change may already be saved.
 ## Share a review
 
 To send an editable copy or a page someone can read offline, use new output
-paths. For a reviewed `plan.md` with an asset at `img/map.png`:
+paths. For a reviewed `plan.md` containing `![Delivery area](img/map.png)`
+and an approved image at that path, use a build from this checkout:
 
 ```sh
 doct pack plan.md -o plan.doct --asset img/map.png --with-discussions
 doct unpack plan.doct -o copy
-doct export plan.md --html -o plan.html
+doct export copy/plan.md --html -o plan.html --asset img/map.png
 ```
 
 `pack` and `export` **omit discussions by default**. Add `--with-discussions`
@@ -841,7 +851,11 @@ Both omit recovery payloads. An archive is editable but doesn't preserve
 previous undo actions; a reading copy is read-only.
 Packing a version 4 review **with discussions** includes submitted cover
 notes and delivery history, even for threads no longer visible.
-Repeat `--asset` for each file to pack, relative to the document directory.
+
+`pack --asset` sends the original file, relative to the document directory.
+It doesn't grant permission to display it. Choose [images to show](docs/rich-documents.md#choose-the-images-readers-can-see)
+with a fresh `--asset` per file on `serve`, in-place `present`, `resume`
+or HTML export. Remove sensitive metadata before sharing.
 Unpacking requires Linux or macOS. Export a standalone HTML page with
 discussions to browse threads and highlighted passages without a server.
 

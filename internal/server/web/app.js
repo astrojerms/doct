@@ -2,7 +2,7 @@ import {createCollaboration} from './collaboration.js';
 import {createDrafts} from './drafts.js';
 import {createPresentation} from './presentation.js';
 import {createReader} from './reader.js';
-import {createRoom} from './room.js';
+import {createRoom, firstFragment} from './room.js';
 import {createWorkspace} from './workspace.js';
 
 const $ = selector => document.querySelector(selector);
@@ -89,6 +89,7 @@ function renderDocument(markdown, html, bytes) {
   source = bytes ?? encoder.encode(markdown);
   // Only the server's passive document renderer supplies coordinate runs.
   article.innerHTML = html || '';
+  prepareDiagrams(article);
   runs = [];
   for (const span of article.querySelectorAll('span[data-start]')) {
     // HTML parsers can split a long run into adjacent text nodes. Join them
@@ -279,6 +280,7 @@ function compose(action, replace = false, restored) {
     }
     if (draft.op === 'comment') {
       const range = searchHit ? searchHit.range : restored?.range ?? getSelection().getRangeAt(0).cloneRange();
+      if (restored && range) revealSource(range);
       mark('draft', range ? [range] : []);
     } else if (draft.op === 'edit') {
       message.value = currentEdit(view).body;
@@ -736,26 +738,24 @@ function focusThread(destination, suggestion) {
   const target = proposal && card.contains(proposal) ? proposal : id ? messageFor(id) : card;
   if (target !== card) target.setAttribute('aria-current', 'true');
   if (!destination || card.hidden) return;
+  const sourceBlock = range && revealSource(range);
   room.reveal(thread.id);
-  if (!compact.matches || destination !== 'passage' || !range) {
-    target.focus({preventScroll: true});
-    target.scrollIntoView({block: target === card ? 'nearest' : 'center'});
-  } else article.focus({preventScroll: true});
+  // The rail's card gaps depend on where the passage lands in the viewport.
   if (range && (!compact.matches || destination === 'passage')) {
     passage(range);
-    if (target === card && !compact.matches) room.align(thread.id);
+    if (compact.matches) {
+      (sourceBlock || article).focus({preventScroll: true});
+      return;
+    }
   }
+  target.focus({preventScroll: true});
+  room.align(card, target);
 }
 
 function passage(range) {
-  const rect = range.getBoundingClientRect();
-  const table = range.startContainer?.parentElement.closest('table');
-  if (table) {
-    const bounds = table.getBoundingClientRect();
-    if (rect.left < bounds.left || rect.right > bounds.right) {
-      table.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
-    }
-  }
+  const rect = firstFragment(range);
+  if (!rect) return;
+  revealLine(range, rect);
   const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
   const bottom = searchHit && !tools.hidden ? tools.getBoundingClientRect().top : innerHeight;
   if (rect.top < top || rect.bottom > bottom) {
@@ -777,7 +777,10 @@ function showPassage(target) {
   context.replaceChildren(`Source bytes ${start}–${end}: `, matched, controls);
   context.hidden = false;
   const range = restoreSelection(start, end, quote);
-  if (range) mark('match', [range]);
+  if (range) {
+    revealSource(range);
+    mark('match', [range]);
+  }
   context.focus();
   context.scrollIntoView({block: 'start'});
 }
@@ -847,6 +850,10 @@ function focusLost() {
 }
 
 function render({markdown, html, ...snapshot}, reviewer, bytes) {
+  // The first conditional response differs on the wire even when nothing
+  // changed. Compare just the review once, without retaining the full HTML.
+  if (updates.articleKey && !updates.displayed && !html && reviewer === updates.displayedReviewer &&
+      JSON.stringify(snapshot) === JSON.stringify(view)) return;
   const initial = !view;
   const renamed = snapshot.path !== view?.path;
   // A first write assigns the review its ID. Replacing an existing ID,
@@ -854,10 +861,13 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   const replaced = !initial && (renamed || (view.document_id && snapshot.document_id !== view.document_id));
   // A reused address can serve identical Markdown with the same basename
   // and no sidecar. Even a matching review needs confirmation after restart.
-  const switched = replaced || (!initial && snapshot.instance !== view.instance);
+  const restarted = !initial && snapshot.instance !== view.instance;
+  const switched = replaced || restarted;
   const changed = snapshot.revision !== view?.revision;
+  // Image grants belong to the listener, not the Markdown revision.
+  const redraw = changed || renamed || restarted;
   const focused = document.activeElement;
-  const articleFocus = (changed || renamed) && article.contains(focused);
+  const articleFocus = redraw && article.contains(focused);
   if (initial) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
   if (renamed) {
     $('#filename').textContent = snapshot.path;
@@ -899,7 +909,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   }
   const replacement = !switched && room.marginFocus(focused);
   const focusTop = replacement && visibleMarginTop(focused);
-  if (changed || renamed) renderDocument(markdown, html, bytes);
+  if (redraw) renderDocument(markdown, html, changed ? bytes : source);
   if (moving && !snapshot.threads.some(t => t.id === moving)) clearSelection();
   view = snapshot;
   if (initial && view.presentation) {
@@ -967,6 +977,9 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
 async function request(path, signal, data, reviewer) {
   const options = {signal, mode: 'same-origin', redirect: 'error', cache: 'no-store'};
   if (reviewer) options.headers = {'Doct-Reviewer': reviewer};
+  if (path === '/api/document' && updates?.articleKey) {
+    (options.headers ??= {})['Doct-Article'] = updates.articleKey;
+  }
   if (path === '/api/logout') options.keepalive = true;
   if (data) {
     options.method = 'POST';
@@ -1004,7 +1017,7 @@ function setConnection(status, detail = '', readStatus) {
 
 // Serialize snapshots and coalesce invalidations during a fetch. Never
 // replay a POST: a lost response does not imply a failed write.
-let controller, updates, displayed, displayedReviewer, follow;
+let controller, updates, follow;
 const workspace = document.documentElement.hasAttribute('data-workspace') ? createWorkspace({
   shared, request, button, copy: copyLink, notify, connection: setConnection, refresh: recheck,
   account: showAccount,
@@ -1073,22 +1086,21 @@ async function readUpdates(current) {
   let delay = 500;
   while (current.pending && connected()) {
     current.pending = false;
-    let snapshot;
+    let snapshot, text, articleKey;
     const reviewer = collaboration.requestedHandle();
     const read = workspace ? new AbortController() : null;
     if (read) current.read = read;
     try {
       const deadline = read ? AbortSignal.any([signal, read.signal, AbortSignal.timeout(15000)]) : signal;
       const response = await request(`${current.prefix || ''}/api/document`, deadline, undefined, reviewer);
-      const text = await response.text();
+      text = await response.text();
       if (!connected()) break;
       if (read?.signal.aborted) continue;
       // Both polling and stream resyncs can return the same snapshot.
       // Leave the margin, scroll positions and draft controls untouched.
-      if (text !== displayed || reviewer !== displayedReviewer) {
+      if (text !== current.displayed || reviewer !== current.displayedReviewer) {
         snapshot = JSON.parse(text);
-        displayed = text;
-        displayedReviewer = reviewer;
+        articleKey = response.headers.get('Doct-Article');
       }
     } catch (error) {
       if (read?.signal.aborted) continue;
@@ -1145,6 +1157,12 @@ async function readUpdates(current) {
         return presentationChanged();
       }
       render(snapshot, reviewer, bytes);
+      // Only a rendered article can satisfy a later conditional read. A
+      // submission probe, superseded GET or previous login cannot supply it.
+      if (snapshot.html) current.articleKey = articleKey;
+      else if (articleKey !== current.articleKey) current.articleKey = null;
+      current.displayed = articleKey && snapshot.html ? null : text;
+      current.displayedReviewer = reviewer;
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && !current.pending) {
@@ -1289,7 +1307,7 @@ function clearReview(endSession = false) {
   ranges.clear();
   allRanges.clear();
   CSS.highlights?.clear();
-  source = runs = view = displayed = displayedReviewer = draft = follow = linkedReview = null;
+  source = runs = view = draft = follow = linkedReview = null;
   saving = submitted = synced = message.readOnly = $('#cancel').disabled = false;
   composer.hidden = $('main').hidden = $('nav').hidden = $('#filename').hidden = true;
   $('#account').hidden = $('#permissions').hidden = true;

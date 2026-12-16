@@ -4,6 +4,7 @@ const { once } = require('node:events');
 const { mkdirSync, readFileSync } = require('node:fs');
 const { dirname, join } = require('node:path');
 const { createInterface } = require('node:readline');
+const { openLive } = require('./open');
 const { test } = require('./present');
 const { card, message } = require('./discussion');
 
@@ -97,11 +98,11 @@ async function inspectAnswers(page, threads) {
 }
 
 test('hand off one design across the browser, host, MCP and terminal, then keep it', { tag: '@journey' },
-  async ({ page, binary, presentation }, info) => {
+  async ({ page, binary, presentation, workDir }) => {
     test.skip(process.platform !== 'linux', 'The interactive part requires a Linux PTY');
     const { cli, resume } = presentation;
     const env = { ...presentation.env, PATH: `${dirname(binary)}:${process.env.PATH}` };
-    const dir = info.outputPath('task');
+    const dir = join(workDir, 'task');
     mkdirSync(dir, { mode: 0o700 });
     const state = join(dir, 'state.json');
     const checkpoint = () => JSON.parse(readFileSync(state));
@@ -121,7 +122,7 @@ test('hand off one design across the browser, host, MCP and terminal, then keep 
       expect(ready).toMatchObject({ event: 'review.ready', temporary: true, tui: `doct tui ${url}` });
       expect(readFileSync(path)).toEqual(design);
       const before = readFileSync(`${path}.doct.json`);
-      await page.goto(url);
+      await openLive(page, url);
       await expect(page.locator('#review-title')).toContainText(ready.title);
       await page.locator('#author').fill(reviewer);
       // Reverse document order deliberately. Both passages and their headings repeat.
@@ -210,7 +211,7 @@ test('hand off one design across the browser, host, MCP and terminal, then keep 
       return { identity, revision, history, complete, sidecar: readFileSync(`${path}.doct.json`) };
     });
 
-    const destination = info.outputPath('kept design');
+    const destination = join(workDir, 'kept design');
     const promoted = cli('promote', saved.identity.review_id, destination);
     expect(promoted).toMatchObject({ ...saved.identity, temporary: false, path: join(destination, 'review.md') });
     const reopened = await resume(promoted.review_id);
@@ -219,7 +220,7 @@ test('hand off one design across the browser, host, MCP and terminal, then keep 
     expect(readFileSync(`${reopened.path}.doct.json`)).toEqual(saved.sidecar);
     expect(cli('threads', reopened.path).threads).toEqual(saved.complete);
     expect(observe(binary, env, reopened).feedback).toEqual(saved.history);
-    await page.goto(reopened.url);
+    await openLive(page, reopened.url);
     await expect(page.locator('#review-state')).toContainText('Review finished');
     await inspectAnswers(page, saved.complete);
   });

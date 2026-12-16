@@ -119,6 +119,41 @@ func TestPresentationPrepareDoesNotAdvertiseFailure(t *testing.T) {
 	}
 }
 
+func TestPromotedPresentationAcceptsFreshGrantsOnly(t *testing.T) {
+	base := indexEnv(t)
+	const name = "wire.svg"
+	l, err := Create("", strings.NewReader("![Wireframe](wire.svg)"), "", "", true)
+	indexMust(t, err)
+	indexMust(t, l.Close())
+	record, err := Promote(l.ReviewID, filepath.Join(base, "saved"))
+	indexMust(t, err)
+	_, err = Archive(record.ReviewID)
+	indexMust(t, err)
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="10" height="10"/></svg>`)
+	path := filepath.Join(filepath.Dir(record.Path), name)
+	indexMust(t, os.WriteFile(path, svg, 0600))
+	t.Chdir(base)
+	shared, err := PrepareResume(record.ReviewID, name)
+	indexMust(t, err)
+	indexMust(t, os.Remove(path))
+	_, err = shared.Activate(t.Context())
+	indexMust(t, err)
+	image, ok := shared.Images[name]
+	indexMust(t, shared.Close())
+	if !ok || !strings.HasPrefix(image.DataURL(), "data:image/svg+xml") {
+		t.Fatal("removing an admitted file dropped its snapshot")
+	}
+	if bytes.Contains(indexRead(t, filepath.Join(l.home, metaName)), []byte(name)) {
+		t.Fatal("persisted a listener-local image name")
+	}
+	plain, err := Resume(record.ReviewID)
+	indexMust(t, err)
+	defer plain.Close()
+	if len(plain.Images) != 0 || plain.Record != record {
+		t.Fatal("resume inherited a grant or changed the promoted binding")
+	}
+}
+
 func TestPresentationInterruptedAcceptanceAdmission(t *testing.T) {
 	for _, phase := range []string{"resume", "prepared resume", "prepared start"} {
 		t.Run(phase, func(t *testing.T) {

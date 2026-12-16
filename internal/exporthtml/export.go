@@ -15,6 +15,8 @@ import (
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/markup"
+	"github.com/astrojerms/doct/internal/portable"
+	"github.com/astrojerms/doct/internal/reading"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -30,7 +32,11 @@ var script string
 
 // Export never opens a sidecar without explicit permission. With discussions,
 // project the exact source bytes used to locate each thread for a reader.
-func Export(path, output string, discussions bool) error {
+func Export(path, output string, discussions bool, assets []string) error {
+	images, err := portable.Images(path, assets)
+	if err != nil {
+		return err
+	}
 	var fragment string
 	var discussion *readingReview
 	if discussions {
@@ -40,13 +46,13 @@ func Export(path, output string, discussions bool) error {
 		}
 		cuts, split := boundaries(view.Markdown, view.Threads)
 		discussion = &readingReview{Threads: view.Threads, Split: split, Requests: requestLabels(view)}
-		fragment = project(markup.Render(path, []byte(view.Markdown)), view.Markdown, cuts)
+		fragment = project(markup.Rich(path, []byte(view.Markdown), images), view.Markdown, cuts)
 	} else {
 		doc, err := document.Read(path)
 		if err != nil {
 			return err
 		}
-		fragment = markup.Render(path, doc.Markdown)
+		fragment = markup.Rich(path, doc.Markdown, images)
 	}
 
 	// Publish only the complete, private file. Link, unlike Rename, cannot
@@ -123,13 +129,21 @@ func render(w io.Writer, name string, article template.HTML, discussion *reading
 	if err != nil {
 		return err
 	}
+	css := style + "\n" + reading.Style
+	js := reading.Script + "\n" + script
 	return t.Execute(w, struct {
 		Name        string
 		Article     template.HTML
+		HasImages   bool
 		Discussions *readingReview
 		Style       template.CSS
 		StyleHash   string
 		Script      template.JS
 		ScriptHash  string
-	}{name, article, discussion, template.CSS(style), hash(style), template.JS(script), hash(script)})
+	}{
+		Name: name, Article: article, Discussions: discussion,
+		HasImages: strings.Contains(string(article), "<img "),
+		Style:     template.CSS(css), StyleHash: hash(css),
+		Script: template.JS(js), ScriptHash: hash(js),
+	})
 }

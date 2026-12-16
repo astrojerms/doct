@@ -128,7 +128,11 @@ func TestAuthenticatedOperations(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/document":
 			reads.Add(1)
-			fmt.Fprint(w, `{"instance":"server","revision":"current","actor":{"name":"Alice","role":"editor"},"threads":[]}`)
+			if r.Header.Get("Doct-View") != "source" {
+				t.Error("protected client requested browser markup and images")
+			}
+			// Older single-document servers still include HTML.
+			fmt.Fprint(w, `{"instance":"server","revision":"current","actor":{"name":"Alice","role":"editor"},"threads":[],"html":"<p>preview</p>"}`)
 		case "/api/threads":
 			posts.Add(1)
 			data, err := io.ReadAll(r.Body)

@@ -68,6 +68,7 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 		return err
 	}
 	s := newHandler("", net.JoinHostPort(host, strconv.Itoa(port)))
+	s.images = lease.Images
 	meta := session.Presentation{ReviewID: lease.ReviewID, Title: lease.Title, Author: lease.Author}
 	s.presentation, err = newPresentation(lease.Store, meta)
 	if err != nil {

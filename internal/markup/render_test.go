@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/markdown"
 	"golang.org/x/net/html"
 )
@@ -224,6 +225,25 @@ func TestMalformedHTML(t *testing.T) {
 		if visible != tc.visible || len(runs) == 0 {
 			t.Fatalf("unexpected visible content %q or mappings %v", visible, runs)
 		}
+	}
+}
+
+func TestRichResourcesStayInMarkdown(t *testing.T) {
+	image, err := asset.Decode([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8"/></svg>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := asset.Set{"plan.svg": image}
+	source := []byte("![Plan](plan.svg)\n\n~~~mermaid\ngraph LR\nA --> B\n~~~\n\n<img src=\"plan.svg\">")
+	for _, path := range []string{"report.HtM", "report.HTML"} {
+		got := Rich(path, source, images)
+		if got != Render(path, source) || strings.Contains(got, image.DataURL()) || strings.Contains(got, "<img") || strings.Contains(got, "<svg") {
+			t.Fatalf("%s: HTML review gained access to Markdown resources", path)
+		}
+	}
+	got := Rich("report.html.md", source, images)
+	if strings.Count(got, image.DataURL()) != 1 || !strings.Contains(got, "<svg") {
+		t.Fatal("Markdown view must draw the diagram and embed only the Markdown image")
 	}
 }
 

@@ -132,8 +132,13 @@ func (s serverWorkspace) call(t *testing.T, path, token, body string, status int
 func TestWorkspaceHTTPRoutesAndSchema(t *testing.T) {
 	s := serveReviews(t, false)
 	for _, path := range []string{"/", "/index.html"} {
-		if !strings.Contains(s.call(t, path, "", "", 200, nil), "data-workspace") {
+		w := request(t, s.site, httptest.NewRequest("GET", s.origin+path, nil), 200)
+		if !strings.Contains(w.Body.String(), "data-workspace") {
 			t.Fatal("workspace opened as single document")
+		}
+		policy := w.Header().Get("Content-Security-Policy")
+		if !strings.Contains(policy, "default-src 'none'") || strings.Contains(policy, "img-src") {
+			t.Fatalf("workspace shell should block images: %s", policy)
 		}
 	}
 	for _, path := range []string{

@@ -30,7 +30,7 @@ func presenceTerminal(t *testing.T, dir, scenario, origin string, auth *accessSe
 
 // Only the PTY goes through this proxy. A separate observer talks directly to
 // the same doct listener, including when the terminal's connection is down.
-func presenceProxy(t *testing.T, origin string, drop func() bool) string {
+func presenceProxy(t *testing.T, origin string, drop func(path string) bool) string {
 	t.Helper()
 	upstream, err := url.Parse(origin)
 	if err != nil {
@@ -38,7 +38,7 @@ func presenceProxy(t *testing.T, origin string, drop func() bool) string {
 	}
 	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(upstream) }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/presence" && drop() {
+		if drop(r.URL.Path) {
 			panic(http.ErrAbortHandler)
 		}
 		proxy.ServeHTTP(w, r)
@@ -49,7 +49,10 @@ func presenceProxy(t *testing.T, origin string, drop func() bool) string {
 
 func TestPresenceTUIConsent(t *testing.T) {
 	d := newDraft(t, "First passage.")
-	origin := presenceProxy(t, d.serve(t), func() bool {
+	origin := presenceProxy(t, d.serve(t), func(path string) bool {
+		if path != "/api/presence" {
+			return false
+		}
 		t.Error("presence request without consent")
 		return true
 	})
@@ -101,6 +104,27 @@ func TestPresenceTUINarrow(t *testing.T) {
 	}
 }
 
+func TestPresenceTUILeaveDuringRefresh(t *testing.T) {
+	d := newDraft(t, "First passage.")
+	d.ok(t, "comment", path, "--author", "Lee", "--quote", "First", "--body", "Earlier")
+	var posting atomic.Bool
+	proxy := presenceProxy(t, d.serve(t), func(path string) bool {
+		switch path {
+		case "/api/threads":
+			posting.Store(true)
+		case "/api/document", "/api/presence":
+			// Interrupt both the read after posting and the leave attempt.
+			return posting.Load()
+		}
+		return false
+	})
+	presenceTerminal(t, t.TempDir(), "leave", proxy, nil)
+	threads := d.json(t, "threads", path, "--json").Threads
+	if len(threads) != 1 || len(threads[0].Messages) != 2 || threads[0].Messages[1].Body != "Only once" {
+		t.Fatal("leaving during refresh lost or replayed a successful reply")
+	}
+}
+
 func TestPresenceTUIReconnect(t *testing.T) {
 	d := newDraft(t, "First passage.")
 	origin := d.serve(t)
@@ -113,8 +137,8 @@ func TestPresenceTUIReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	var requests atomic.Int32
-	proxy := presenceProxy(t, origin, func() bool {
-		if requests.Add(1) != 2 { // Let the join through, interrupt the first renewal.
+	proxy := presenceProxy(t, origin, func(path string) bool {
+		if path != "/api/presence" || requests.Add(1) != 2 { // Let the join through, interrupt the first renewal.
 			return false
 		}
 		if _, err := session.Presence(t.Context(), origin, v, "leave", "Departing", peer.Lease); err != nil {

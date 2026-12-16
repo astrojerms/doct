@@ -74,6 +74,17 @@ def narrow():
         see("\r", "Saved reply")
 
 
+def leave():
+    with terminal(TARGET) as (see, _):
+        see("", "connected", "Earlier")
+        join(see, "Jo")
+        see(ESC, "Document focus")
+        see("rOnly once\r", "Refresh failed", "F8 leave", ":Leave presence")
+        commands = see(":", "Leave presence")
+        assert b"Join presence" not in commands and b"Reply" not in commands
+        see("\x1b[19~", "Leave unconfirmed", "renewal stopped")
+
+
 def reconnect():
     with terminal(TARGET) as (see, _):
         see("", "connected", "First passage.")
@@ -134,5 +145,5 @@ def browser():
         see(ESC, "Document focus")
 
 
-{"consent": consent, "local": local, "narrow": narrow, "reconnect": reconnect,
+{"consent": consent, "local": local, "narrow": narrow, "reconnect": reconnect, "leave": leave,
  "revoke": protected, "restore": protected, "browser": browser}[SCENARIO]()

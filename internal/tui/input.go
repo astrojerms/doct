@@ -379,6 +379,9 @@ func terminalKey(params []byte, final byte) tea.KeyMsg {
 		r := kittyRune(code, flags)
 		// Only kitty reserves the private-use range for functional keys.
 		// In modifyOtherKeys even the keypad Enter value is literal text.
+		if r == 57371 && flags&^(capsLock|numLock) == 0 && text == nil {
+			return tea.KeyMsg{Type: tea.KeyF8}
+		}
 		if r == 57414 {
 			r = '\r'
 		} else if r >= 57344 && r <= 63743 && text == nil {
@@ -493,6 +496,8 @@ func navigationKey(code []byte, final byte) tea.KeyType {
 			return tea.KeyHome
 		case "4", "8":
 			return tea.KeyEnd
+		case "19":
+			return tea.KeyF8
 		}
 	default:
 		if len(code) != 0 && string(code) != "1" {

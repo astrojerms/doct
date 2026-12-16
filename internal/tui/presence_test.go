@@ -193,6 +193,109 @@ func TestPresenceLiveListAndLeave(t *testing.T) {
 	}
 }
 
+func TestPresenceLeaveWhileReviewBlocked(t *testing.T) {
+	for _, stage := range []string{"saved", "reload during leave", "saving", "workspace link"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var m *model
+				if stage == "workspace link" {
+					m = workspaceReply(t, "https://localhost", &session.Actor{Name: "Alice", Role: "commenter"})
+					deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				} else {
+					m = actorModel(t, "commenter")
+				}
+				defer m.cancel()
+				next := presenceUpdates(t, m)
+				var requests []string
+				m.presence.start(m.ctx, m.send, func(ctx context.Context, op, lease string) (session.PresenceResult, error) {
+					requests = append(requests, op)
+					if op == "leave" && (ctx.Err() != nil || lease != "original") {
+						t.Error("leave did not retire the active lease")
+					}
+					return session.PresenceResult{Lease: "original", Participants: []session.Participant{{Name: "Alice", Self: true}}}, nil
+				})
+				deliver(t, m, next())
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				enter := tea.KeyMsg{Type: tea.KeyEnter}
+				if stage == "workspace link" {
+					if _, check := m.Update(runes("L")); check == nil || m.share == nil {
+						t.Fatal("missing link check")
+					}
+				} else {
+					deliver(t, m, runes("rOnce"))
+					if _, send := m.Update(enter); send == nil || m.task != "reply" {
+						t.Fatal("missing reply")
+					}
+					if stage != "saving" {
+						if _, refresh := m.Update(appliedMsg{}); refresh == nil {
+							t.Fatal("missing refresh after successful reply")
+						}
+					}
+				}
+				if stage != "saving" {
+					m.Update(snapshotMsg{err: session.ErrSnapshotInterrupted})
+				}
+				time.Sleep(session.PresenceInterval)
+				late := next() // The independent renewal succeeded before the user left.
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyF8, Paste: true})
+				if m.presence.stop == nil {
+					t.Fatal("paste left presence")
+				}
+				switch stage {
+				case "saving", "workspace link":
+					if !strings.Contains(m.View(), "F8 leave") {
+						t.Errorf("blocked review hid opt-out:\n%s", m.View())
+					}
+					deliver(t, m, tea.KeyMsg{Type: tea.KeyF8})
+				default:
+					deliver(t, m, runes(":"))
+					if v := m.View(); !strings.Contains(v, "Leave presence") || strings.Contains(v, "Reply") || strings.Contains(v, "Join presence") {
+						t.Fatalf("expected leave-only palette during refresh:\n%s", v)
+					}
+					deliver(t, m, runes("leave presence"))
+					if stage == "reload during leave" {
+						deliver(t, m, snapshotMsg{view: m.view})
+					}
+					deliver(t, m, enter)
+				}
+				if m.presence.stop != nil || m.presence.list != nil || !strings.Contains(m.View(), "Leaving…") {
+					t.Fatalf("did not stop locally:\n%s", m.View())
+				}
+				deliver(t, m, late)
+				deliver(t, m, next())
+				if stage == "saving" {
+					if m.draft == nil || m.draft.Body != "Once" || m.task != "reply" {
+						t.Fatal("leave disturbed the pending reply")
+					}
+					m.Update(appliedMsg{})
+				}
+				if stage == "workspace link" {
+					if m.share == nil {
+						t.Fatal("leave cancelled the workspace link check")
+					}
+				} else {
+					if stage != "reload during leave" {
+						enterField(t, m, ":join presence")
+						deliver(t, m, runes("rx"))
+						if m.savedOp != "reply" || m.draft != nil || m.task != "" || m.presence.open {
+							t.Fatal("leave unlocked review actions before reload")
+						}
+						deliver(t, m, snapshotMsg{view: m.view})
+					}
+					if v := m.View(); !strings.Contains(v, "Saved reply") || m.savedOp != "" || m.syncing {
+						t.Fatalf("lost the reply receipt after reload:\n%s", v)
+					}
+				}
+				deliver(t, m, late)
+				time.Sleep(session.PresenceTTL)
+				if m.presence.done != nil || m.presence.list != nil || strings.Join(requests, ",") != "join,refresh,leave" {
+					t.Fatalf("leave did not survive a late result: %v", requests)
+				}
+			})
+		})
+	}
+}
+
 func TestPresenceRenewalDoesNotTouchDraftOrReadState(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := actorModel(t, "commenter")

@@ -62,6 +62,15 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	if k.Type == tea.KeyCtrlC && !k.Paste {
 		return m.leaveReview()
 	}
+	// Presence has its own worker. A pending save or workspace link check
+	// must not make renewal compulsory, even with the composer still open.
+	if k.Type == tea.KeyF8 && !k.Alt && !k.Paste && !event.read.stopped && m.presence.stop != nil {
+		if d := m.find.dialog; d != nil && d.mode == ":" {
+			m.find.dialog = nil
+		}
+		m.presenceCommand("presence:leave")
+		return nil
+	}
 	if b := m.batch; b != nil {
 		if b.prompt != "" {
 			return m.confirmReview(k)
@@ -385,7 +394,12 @@ func (m *model) command(key string) tea.Cmd {
 		return nil
 	}
 	if m.savedOp != "" {
-		return nil // A successful write is awaiting its first fresh snapshot.
+		// A successful write is awaiting its first fresh snapshot. The
+		// only command available here cancels independent participation.
+		if key == ":" && m.presence.stop != nil {
+			m.openCommands()
+		}
+		return nil
 	}
 	if m.panel != nil {
 		m.notice = ""

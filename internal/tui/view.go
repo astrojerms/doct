@@ -307,6 +307,9 @@ func (m *model) banner() string {
 		label = "Memory only · " + label
 	}
 	if p := &m.presence; p.done != nil {
+		if p.stop != nil && m.inputBusy() {
+			label = "F8 leave · " + label
+		}
 		label = "Presence: " + p.status + " · " + label
 	}
 	return title + line(label, m.width) + reset
@@ -417,6 +420,12 @@ func (m *model) footer() (string, string) {
 	if busy := m.busyStatus(); busy != "" {
 		status = busy
 	}
+	if m.savedOp != "" {
+		hint = "q quit"
+		if m.presence.stop != nil {
+			hint = shortcuts("F8 leave · :Leave presence · q quit", m.width)
+		}
+	}
 	return Safe(status), hint
 }
 
@@ -498,6 +507,7 @@ func (m *model) helpLines() []string {
 		add(": Join presence · Enter to check your name and audience · y to join")
 		add("Joining shares your name with other participants in this document")
 		add(": Live participants · j/k scroll · Esc back · : Leave presence")
+		add("F8                  leave presence even during a save or refresh")
 	}
 	if m.work != nil {
 		add("W / Ctrl+W          workspace tree / even during a draft or save")

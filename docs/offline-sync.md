@@ -330,8 +330,12 @@ use [protected HTTPS](sharing.md#invite-reviewers-over-https).
 3. Look for Sam and Jo, not Lee just because Lee posted. Open **Presence**
    again and choose **Leave presence**. Jo can see Sam leave on the next
    refresh. In the terminal, Esc out of the list, then `:Leave presence`
-   and Enter. Normal quit also tries to leave. You can still read and
-   discuss without joining.
+   and Enter. **F8** also leaves, even while saving or waiting for a
+   refresh. If you're joined after a successful post, **Leave presence** is
+   the only command in `:` until the review reloads. Leaving stops renewal locally
+   even if the server can't confirm it. Don't post the message again.
+   Normal quit also tries to leave. You can still read and discuss without
+   joining.
 
 Joining is optional **per client and live document**. Only joined clients
 see the list. Open names are unverified; two clients named Jo appear

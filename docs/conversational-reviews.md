@@ -187,7 +187,7 @@ url=$(jq -er .url <<<"$ready")
    press `p` to inspect the proposed change to “a separate database owned
    by each worker”. Press Esc to leave it pending. Select `a shared database`
    using `v` and movement, press `c`, type “Would that need coordination?”
-   and press Enter to queue it. Press `V` to [preview](../README.md#send-a-review),
+   and press Enter to queue it. Press `V` to [preview](present.md#send-a-review),
    then `s` to send. After **Review sent**, press `V`, `f`, then `y` to
    confirm **Finish review**. Wait for **Review finished** and quit with `q`.
 6. Poll **once** for both remaining events. Cursor `2` is a submission;

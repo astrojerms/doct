@@ -35,7 +35,7 @@ doct tui "$work/queue.md" --asset img/queue.svg --author Jo
 3. **Ask about the arrow.** Press `Y` and use `n`/`p` to find `compare`
    from A to B in `verify`. Check the target, press Enter, type “Can we
    skip this on expiry?” and press Enter to post (`y` if prompted).
-   This writes a [version 5 review](../README.md#storage-and-safety)
+   This writes a [version 5 review](storage.md#storage-and-safety)
    beside the copy, not in the repository.
 4. **Try a reply.** Visit the thread with `]`, press `r` and start typing.
    Switch panes with Tab, cycle Review → Focus → Reader with Ctrl-L and
@@ -51,7 +51,7 @@ entirely. The four Unicode drawings don't need an image grant.
 
 On Linux or macOS, [install doct](../README.md#install-or-upgrade). **Before
 posting artifact comments**, upgrade all readers of the review to v0.13.0
-or later. Saving one writes a [version 5 sidecar](../README.md#storage-and-safety)
+or later. Saving one writes a [version 5 sidecar](storage.md#storage-and-safety)
 that v0.12.0 can't open. From the repository root, send just the Markdown
 and one wireframe to a fresh directory.
 Use its physical path: image grants refuse symlinks even in parent directories.
@@ -356,7 +356,7 @@ doct serve received/plan.md --asset img/panel.png --asset img/site.jpg --asset i
 
 `doct tui PATH --asset RELATIVE` opts into thumbnails of matching Markdown
 images. Use a Unicode terminal with 256 colors or truecolor and
-[light or dark appearance](../README.md#reading-preferences). Thumbnails
+[light or dark appearance](preferences.md#reading-preferences). Thumbnails
 use ordinary colored cells, not a terminal graphics protocol. They're an
 approximation; inspect fine detail in the browser with an approved grant.
 

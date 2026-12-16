@@ -6,7 +6,7 @@
 
 `internal/anchor` selects [exact source bytes](decisions/0002-source-anchors.md) in Markdown or HTML. It records the revision, quote, start and, where useful, a digest of the quote with bounded surrounding context. `internal/session` computes placement against the current snapshot for each result. It never replaces the stored selection with an inferred move.
 
-`internal/review` stores a [discussion sidecar](decisions/0001-markdown-and-discussions.md) at `PATH.doct.json`. A document ID identifies the review across edits. A highlight starts a thread with no messages. Resolution and deliberate highlight removal are independent of placement. Reattaching a text thread restores the mark and replaces the anchor but preserves the first quote, status and discussion. The [CLI and JSON interface](../README.md#review-commands) expose these operations without a server.
+`internal/review` stores a [discussion sidecar](decisions/0001-markdown-and-discussions.md) at `PATH.doct.json`. A document ID identifies the review across edits. A highlight starts a thread with no messages. Resolution and deliberate highlight removal are independent of placement. Reattaching a text thread restores the mark and replaces the anchor but preserves the first quote, status and discussion. The [CLI and JSON interface](cli.md#review-commands) expose these operations without a server.
 
 ### Artifact identity and source evidence
 
@@ -26,7 +26,7 @@ Validate typed selections and original evidence in retained as well as visible t
 
 Inspection starts from the current discussion, not a copy of the entire sidecar. A withdrawn message keeps its position and identity with `deleted: true` and an empty body. An edited message retains its original author and creation time alongside `edited_by` and `edited_at`. A thread with `unhighlighted: true` can still be attached. A deleted thread leaves an ID and time in order; the discussion itself moves to private recovery. Hidden threads cannot have pending proposals. Visible threads expose per-target `controls`; authorized `trash` entries identify deleted threads without their contents.
 
-Private history separates ordered action evidence from the data needed for undo. Undo restores the immediately preceding state on one target, not a whole-file snapshot. It cannot serve as redo or unlock earlier undo actions. Prior revisions can remain even after undo. [Purge](../README.md#purge-retained-content) removes the selected recovery payloads, not the evidence needed to reject incompatible histories. A retired thread retains non-content evidence such as IDs, times, digests and final proposal decisions. Digests are not encryption; predictable text may be guessable.
+Private history separates ordered action evidence from the data needed for undo. Undo restores the immediately preceding state on one target, not a whole-file snapshot. It cannot serve as redo or unlock earlier undo actions. Prior revisions can remain even after undo. [Purge](discussions.md#purge-retained-content) removes the selected recovery payloads, not the evidence needed to reject incompatible histories. A retired thread retains non-content evidence such as IDs, times, digests and final proposal decisions. Digests are not encryption; predictable text may be guessable.
 
 ### Local discussion references
 
@@ -40,7 +40,7 @@ A caller can guard a write with a Markdown revision. This cannot detect two repl
 
 For discussion management, the caller supplies a target ID and opaque guard from the inspected view. Check them under the same lock. Guards bind review identity, target state and action history. Undoing an edit or reattaching a thread back to the same passage does not restore an earlier guard. A whole-thread guard covers its messages, mark, anchor, status, assignment and proposals. Status and assignment remain ordinary version 1 fields: guards compare their current values, not intervening changes that returned them to those values. Undo names the specific action as well. A guard is a precondition, not a permission: authorization is checked separately.
 
-This serializes even unrelated reviews in that directory. It requires a [supported local filesystem](../README.md#storage-and-safety) and cannot prevent a save by another editor after the check. The two files are not a transaction.
+This serializes even unrelated reviews in that directory. It requires a [supported local filesystem](storage.md#storage-and-safety) and cannot prevent a save by another editor after the check. The two files are not a transaction.
 
 A [guarded local reply](editor.md#guard-a-local-reply) checks both the displayed revision and the inspected whole-thread guard under that lock. A discussion reference can't replace either: the reference survives a reply, the guard doesn't. This form alone accepts a body on stdin. Neither the CLI options nor the reference add an HTTP, workspace or MCP operation.
 
@@ -104,7 +104,7 @@ For managed changes each side must extend the common base with coherent per-targ
 
 ## Live review
 
-`internal/session` routes the [review commands](../README.md#review-commands) and interactive terminal actions to a local path or a session URL. `internal/server` exposes these operations for one document and serves the embedded browser client. The sidecar remains authoritative even while the server runs. Local clients can participate without connecting.
+`internal/session` routes the [review commands](cli.md#review-commands) and interactive terminal actions to a local path or a session URL. `internal/server` exposes these operations for one document and serves the embedded browser client. The sidecar remains authoritative even while the server runs. Local clients can participate without connecting.
 
 | Endpoint | Contract |
 | --- | --- |
@@ -206,13 +206,13 @@ Use canonical literal IDs in routes, not paths or escaped alternatives. No URL q
 
 Search reads one current projection. Source hits are revision-relative UTF-8 ranges; thread hits refer to stable IDs and current placement, not a second attempt at quote relocation. Browser and terminal navigation operate on their own snapshots. The CLI and MCP don't read interactive search history, visits or drafts.
 
-[Personal preferences and draft recovery](../README.md#reading-preferences) are separate from review data. A visit acknowledges a particular thread state, not future replies. Every stored open-session draft is scoped to the server instance as well as the target, reviewer and review identity, even after initialization. The local terminal uses the file location rather than a content digest alone. Before initialization an empty review ID is distinct from a subsequently initialized review. Protected draft and visit state is volatile. Personal state never changes the source or sidecar.
+[Personal preferences and draft recovery](preferences.md#reading-preferences) are separate from review data. A visit acknowledges a particular thread state, not future replies. Every stored open-session draft is scoped to the server instance as well as the target, reviewer and review identity, even after initialization. The local terminal uses the file location rather than a content digest alone. Before initialization an empty review ID is distinct from a subsequently initialized review. Protected draft and visit state is volatile. Personal state never changes the source or sidecar.
 
-[Unsent presentation feedback](../README.md#send-a-review) is never a saved draft. The queue, cover note and composition stay only in client memory, scoped to reviewer, presentation, document and live instance. Live refresh preserves the work but a changed source requires explicit reselection. A replacement identity cannot inherit it.
+[Unsent presentation feedback](present.md#send-a-review) is never a saved draft. The queue, cover note and composition stay only in client memory, scoped to reviewer, presentation, document and live instance. Live refresh preserves the work but a changed source requires explicit reselection. A replacement identity cannot inherit it.
 
 ## Interactive terminal
 
-`internal/tui` presents the document and its discussion in a [keyboard-driven review](../README.md#terminal-review). It uses the same Markdown renderer as the browser. A visible grapheme or tab has a display width and, where known, a half-open interval of source bytes. The cursor selects whole cells, not individual screen columns. A selection spans the first cell's start through the last cell's end, preserving intervening source syntax but not inserting line breaks at screen wraps. Raw mode exposes Markdown syntax. Neither view passes through untrusted terminal controls.
+`internal/tui` presents the document and its discussion in a [keyboard-driven review](terminal.md#terminal-review). It uses the same Markdown renderer as the browser. A visible grapheme or tab has a display width and, where known, a half-open interval of source bytes. The cursor selects whole cells, not individual screen columns. A selection spans the first cell's start through the last cell's end, preserving intervening source syntax but not inserting line breaks at screen wraps. Raw mode exposes Markdown syntax. Neither view passes through untrusted terminal controls.
 
 Use the passive Markdown structure, syntax spans and parsed Mermaid diagrams for terminal layout. Bound drawings both per block and across the document. Show the reason and complete source rather than a partial drawing. A generated row can identify a fence for navigation without supplying any text offsets for selection. Revealing a hidden source hit or text mark uses its actual byte range. The [artifact inventory](#artifact-identity-and-source-evidence), not a cell, identifies a node, relationship or image region.
 

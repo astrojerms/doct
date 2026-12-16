@@ -92,7 +92,7 @@ answer is `current` only while the revision and attached passage still
 match. Even a move to identical words elsewhere makes that review `stale`.
 Neither outcome accepts an edit.
 
-You can also start from the [terminal review](../README.md#terminal-review)
+You can also start from the [terminal review](terminal.md#terminal-review)
 with Vim configured as your external editor. `e` hands off the local path
 and line. Invoke the plugin yourself, return to the passage and quit Vim
 to resume the terminal. This is separate from `doct edit` and doesn't

@@ -100,7 +100,7 @@ doct follow teammate/plan.md "$received"
 doct follow teammate/plan.md "$received" --json
 ```
 
-Keep those results local. The JSON is [current thread detail](../README.md#json-for-scripts):
+Keep those results local. The JSON is [current thread detail](cli.md#json-for-scripts):
 check `path` (as supplied), `document_id`, `revision`, `thread.id`,
 `thread.original_quote`, `thread.anchor`, any `thread.target`, current
 `thread.location`, status, messages and controls. In the demo, compare
@@ -140,7 +140,7 @@ other `worker`. Leave the demo directory and remove it when done.
   with `-` with `./`.
   Positional IDs must be nonblank UTF-8 without NUL or a leading `-`.
   `reference` takes no flags; `follow` accepts only `--json`. Neither is a
-  workspace fragment, [message link](../README.md#manage-a-discussion),
+  workspace fragment, [message link](discussions.md#manage-a-discussion),
   MCP operation, historical lookup or way to join a session.
 - A malformed or unsupported reference, mismatch, missing file, unreadable
   or incompatible review gives a nonzero exit, diagnostic on stderr and

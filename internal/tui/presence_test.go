@@ -32,11 +32,19 @@ func TestPresencePaletteRequiresLiveHumanConsent(t *testing.T) {
 		if !strings.Contains(m.View(), "No commands") {
 			t.Fatal(m.View())
 		}
+		deliver(t, m, runes("y"))
+		if m.presence.open || m.presence.done != nil {
+			t.Fatal("unsupported presence command accepted consent")
+		}
 	}
 	m := actorModel(t, "reader")
 	enterField(t, m, ":live participants")
 	if !strings.Contains(m.View(), "No commands") {
 		t.Fatal("non-participant offered a list")
+	}
+	deliver(t, m, runes("y"))
+	if m.presence.open || m.presence.done != nil {
+		t.Fatal("unsupported list command accepted consent")
 	}
 	deliver(t, m, esc)
 	enterField(t, m, ":join presence")
@@ -45,7 +53,8 @@ func TestPresencePaletteRequiresLiveHumanConsent(t *testing.T) {
 		strings.Contains(got, "Fake") || strings.Contains(got, "Unverified") {
 		t.Fatal(got)
 	}
-	deliver(t, m, inputKey{tea.KeyMsg{Type: tea.KeyEnter}, before, before})
+	deliver(t, m, inputKey{runes("y"), before, before})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("y")})
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune("\r\nq")})
 	deliver(t, m, esc)
 	if m.presence.done != nil || m.ctx.Err() != nil || !strings.Contains(m.View(), "Cancelled") {
@@ -124,11 +133,23 @@ func TestPresenceLiveListAndLeave(t *testing.T) {
 			defer m.cancel()
 			next := presenceUpdates(t, m)
 			deliver(t, m, runes("v$"))
-			enterField(t, m, ":join presence")
-			if screen := flushProposal(t, m); !strings.Contains(screen, "Enter join") || !strings.Contains(screen, "Unverified name") || len(requests) != 0 {
+			enterField(t, m, ":presence")
+			screen := flushProposal(t, m)
+			if !strings.Contains(screen, "Name: sam") || !strings.Contains(screen, "Visible to participants") || !strings.Contains(screen, "Unverified name") {
 				t.Fatal(screen)
 			}
-			deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+			// Holding Enter repeats in separate reads after the disclosure was painted.
+			for _, key := range []tea.KeyType{tea.KeyEnter, tea.KeyEnter, tea.KeyEnter, tea.KeyCtrlJ} {
+				read := &inputRead{frame: m.display.Load()}
+				deliver(t, m, inputKey{tea.KeyMsg{Type: key}, read, read})
+				if m.presence.done != nil || len(requests) != 0 || !strings.Contains(m.View(), "Join presence?") {
+					t.Fatalf("repeated %s consented without y:\n%s", key, m.View())
+				}
+			}
+			if !strings.Contains(screen, "y join") {
+				t.Fatal(screen)
+			}
+			deliver(t, m, runes("y"))
 			joined := next()
 			deliver(t, m, joined)
 			deliver(t, m, tea.WindowSizeMsg{Width: 22, Height: 6})
@@ -314,21 +335,20 @@ func TestPresenceCannotConfirmAReplacement(t *testing.T) {
 	deliver(t, m, snapshotMsg{view: v})
 	deliver(t, m, tea.WindowSizeMsg{Width: 23, Height: 6})
 	enterField(t, m, ":join presence")
-	if screen := flushProposal(t, m); strings.Contains(screen, "Enter join") {
+	if screen := flushProposal(t, m); strings.Contains(screen, "y join") {
 		t.Fatal("offered consent without showing the name and audience")
 	}
-	enter := tea.KeyMsg{Type: tea.KeyEnter}
-	deliver(t, m, enter)
+	deliver(t, m, runes("y"))
 	if m.presence.done != nil {
 		t.Fatal("joined without seeing the full disclosure")
 	}
 	deliver(t, m, tea.KeyMsg{Type: tea.KeySpace})
-	if screen := flushProposal(t, m); !strings.Contains(screen, "Enter join") {
+	if screen := flushProposal(t, m); !strings.Contains(screen, "y join") {
 		t.Fatal(screen)
 	}
 	v.DocumentID = "initialized"
 	deliver(t, m, snapshotMsg{view: v})
-	deliver(t, m, enter)
+	deliver(t, m, runes("y"))
 	if m.presence.done != nil || !strings.Contains(m.View(), "Presence ended") {
 		t.Fatal("a confirmation transferred to the new review")
 	}

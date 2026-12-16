@@ -322,8 +322,10 @@ use [protected HTTPS](sharing.md#invite-reviewers-over-https).
    press Enter. Check the name and audience. Choose **Join presence**.
    **Current participants** marks **You**. Esc closes without leaving.
 2. **Live terminal:** press `:`, type `Join presence` and press Enter.
-   Check the name and audience, then press Enter to confirm. Scroll **Live
-   participants** with `j`/`k` or arrows. Esc returns to the review.
+   Check the name and audience, then press `y` to join or Esc to cancel.
+   Repeating Enter won't join, and neither will pasting `y` in terminals
+   with bracketed paste. Scroll **Live participants** with `j`/`k` or
+   arrows. Esc returns to the review.
    Use `:Live participants` then Enter to look again. `?` shows help.
 3. Look for Sam and Jo, not Lee just because Lee posted. Open **Presence**
    again and choose **Leave presence**. Jo can see Sam leave on the next

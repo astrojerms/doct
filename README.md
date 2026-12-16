@@ -681,7 +681,7 @@ text you type won't trigger another action. Press Esc to resume or Ctrl-C to qui
 | --- | --- |
 | `?` / `q` | Show help / quit in normal mode; Ctrl-C requests exit from any mode |
 | `:` | Commands: type to narrow the list, use arrows and Enter, Esc to dismiss |
-| `:` on a live URL | [Join presence](docs/offline-sync.md#see-whos-here) (check the name, then Enter to confirm), Live participants or Leave presence |
+| `:` on a live URL | [Join presence](docs/offline-sync.md#see-whos-here) (Enter to check your name and audience, then `y` to join), Live participants or Leave presence |
 | `/`, then Enter | Search source and discussion; `n` / `N` for next / previous result |
 | `f` / `a` | Filter by author / assignee. Use Ctrl-U to clear a field, Enter to apply. |
 | `s` / `w` / `C` | Cycle status (any, open, resolved) / toggle unread / clear search and filters |

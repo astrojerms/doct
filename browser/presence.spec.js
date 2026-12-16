@@ -294,9 +294,13 @@ test('see a silent live terminal join and quit, not the author of an earlier dis
   const exit = once(child, 'exit');
   const timer = setTimeout(() => child.kill('SIGKILL'), 15000);
   try {
-    const lines = createInterface({ input: child.stdout });
-    const ready = await lines[Symbol.asyncIterator]().next();
-    expect(ready.value).toBe('joined');
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    expect((await lines.next()).value).toBe('unjoined');
+    const renewal = receipt(page, 'refresh');
+    await tick(page);
+    expect((await (await renewal).json()).participants).toEqual([{ name: 'Sam', self: true }]);
+    child.stdin.write('join\n');
+    expect((await lines.next()).value).toBe('joined');
     await tick(page);
     await participants(page, 'Sam', 'Jo');
     child.stdin.end('quit\n');

@@ -87,7 +87,8 @@ func (m *model) presenceKey(key string) {
 		if key == ":" {
 			m.openCommands()
 		}
-	case "enter", "ctrl+j":
+	case "y":
+		// A held palette Enter can repeat even after the prompt is visible.
 		if !p.confirm || !m.decisionDisplayed() || m.keyFrame.prefix(m.inspection) < len(p.lines) {
 			return
 		}
@@ -124,7 +125,7 @@ func (m *model) presenceScreen() string {
 			if p.top > m.display.Load().prefix(m.inspection) {
 				hint = "Space to read · Esc cancel"
 			} else {
-				hint, confirm = "Enter join · Esc cancel", 1
+				hint, confirm = "y join · Esc cancel", 1
 			}
 		}
 		// As for review submission, a burst of input cannot consent to a

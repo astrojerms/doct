@@ -184,10 +184,12 @@ If a send or finish loses its receipt, inspect first. Only a deliberate
 retry of the unchanged request with its original submission ID can recover
 that receipt safely. Don't create a second batch to retry the first.
 
-Live presence, when available, is optional for human reviewers. Don't join
-for them or infer feedback, approval or completion from attendance. A
-presentation URL or managed copy isn't a `doct sync` checkout. Use the
-original review ID for feedback, not a copied pair.
+Live presence, when available, is optional for human reviewers. In the
+live terminal, they can type `:Join presence` and press Enter to check
+their name and audience, then press `y` to join or Esc to cancel. Don't
+join for them or infer feedback, approval or completion from attendance.
+A presentation URL or managed copy isn't a `doct sync` checkout. Use
+the original review ID for feedback, not a copied pair.
 
 ## Return to the original task
 

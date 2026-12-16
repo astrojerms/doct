@@ -495,7 +495,8 @@ func (m *model) helpLines() []string {
 	var lines []string
 	add := func(text string) { lines = wrap(lines, text, m.width) }
 	if m.canParticipate() {
-		add(": Join presence · share your name with participants in this document")
+		add(": Join presence · Enter to check your name and audience · y to join")
+		add("Joining shares your name with other participants in this document")
 		add(": Live participants · j/k scroll · Esc back · : Leave presence")
 	}
 	if m.work != nil {

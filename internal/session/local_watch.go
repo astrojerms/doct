@@ -29,7 +29,7 @@ func WatchBound(ctx context.Context, store *review.Store, access review.Access, 
 func WatchBoundViews(ctx context.Context, store *review.Store, access review.Access, changed func(View, error)) error {
 	interrupted := func() { changed(View{}, ErrSnapshotInterrupted) }
 	return watchBound(ctx, store, access, localViewHeartbeat, interrupted, func(s localSnapshot) error {
-		v, err := s.boundView(ThreadFilter{}, access)
+		v, err := s.boundView(ThreadFilter{}, access, nil)
 		if err != nil {
 			return err
 		}

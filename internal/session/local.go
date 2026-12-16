@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -22,8 +24,9 @@ var (
 
 type Thread struct {
 	review.Thread
-	Location anchor.Location  `json:"location"`
-	Controls []review.Control `json:"controls"`
+	Location     anchor.Location  `json:"location"`
+	CurrentQuote string           `json:"current_quote,omitempty"`
+	Controls     []review.Control `json:"controls"`
 }
 
 // ThreadFilter matches all threads when all fields are empty. SourceOnly
@@ -56,23 +59,25 @@ type View struct {
 	DocumentID   string           `json:"document_id"`
 	Markdown     string           `json:"markdown"`
 	HTML         string           `json:"html,omitempty"`
+	Artifacts    []artifact.Entry `json:"artifacts,omitempty"`
 	Threads      []Thread         `json:"threads"`
 	Trash        []review.Control `json:"trash,omitempty"`
 }
 
 type Action struct {
-	Op          string  `json:"op"`
-	ID          string  `json:"id,omitempty"`
-	Instance    string  `json:"instance,omitempty"`
-	Revision    string  `json:"revision,omitempty"`
-	Quote       string  `json:"quote,omitempty"`
-	Body        string  `json:"body,omitempty"`
-	Author      string  `json:"author,omitempty"`
-	Start       *int    `json:"start,omitempty"`
-	Guard       string  `json:"guard,omitempty"`
-	Undo        string  `json:"undo,omitempty"`
-	Assignee    string  `json:"assignee,omitempty"`
-	Replacement *string `json:"replacement,omitempty"`
+	Op          string          `json:"op"`
+	ID          string          `json:"id,omitempty"`
+	Instance    string          `json:"instance,omitempty"`
+	Revision    string          `json:"revision,omitempty"`
+	Quote       string          `json:"quote,omitempty"`
+	Target      artifact.Target `json:"target,omitzero"`
+	Body        string          `json:"body,omitempty"`
+	Author      string          `json:"author,omitempty"`
+	Start       *int            `json:"start,omitempty"`
+	Guard       string          `json:"guard,omitempty"`
+	Undo        string          `json:"undo,omitempty"`
+	Assignee    string          `json:"assignee,omitempty"`
+	Replacement *string         `json:"replacement,omitempty"`
 
 	// A non-nil empty ID requires the review to be uninitialized.
 	ExpectedDocumentID *string `json:"expected_document_id,omitempty"`
@@ -89,14 +94,21 @@ type Result struct {
 	Thread     *Thread `json:"thread,omitempty"`
 }
 
-// ProjectThread presents a visible discussion with the caller's controls.
 // Placement is independent of whether the reviewer suppressed the mark.
-func ProjectThread(p review.Projection, t *review.Thread, source []byte, revision string) Thread {
-	return Thread{
-		Thread:   *t,
-		Location: t.Anchor.Locate(source, revision),
-		Controls: p.Controls(t),
+// Typed discussions never use the quote, even on the original revision.
+func projectThread(p review.Projection, t *review.Thread, source []byte, revision string, index *artifact.Index) Thread {
+	out := Thread{Thread: *t, Controls: p.Controls(t)}
+	if t.Target.IsZero() {
+		out.Location = t.Anchor.Locate(source, revision)
+	} else {
+		out.locateTarget(source, index)
 	}
+	return out
+}
+
+func (t *Thread) locateTarget(source []byte, index *artifact.Index) {
+	t.Location = index.Locate(t.Target)
+	t.CurrentQuote = artifact.CurrentQuote(source, t.Location)
 }
 
 // LocalView locates discussions against the exact source returned, without
@@ -110,8 +122,18 @@ func LocalViewAs(path string, access review.Access) (View, error) {
 	return LocalThreadsAs(path, ThreadFilter{}, access)
 }
 
+// LocalViewWithAssets uses only the caller's admitted image snapshots.
+func LocalViewWithAssets(path string, access review.Access, images asset.Set) (View, error) {
+	return LocalThreadsWithAssets(path, ThreadFilter{}, access, images)
+}
+
 // LocalThreadsAs selects threads before computing placement and controls.
 func LocalThreadsAs(path string, filter ThreadFilter, access review.Access) (View, error) {
+	return LocalThreadsWithAssets(path, filter, access, nil)
+}
+
+// LocalThreadsWithAssets includes discovery even on a source-only read.
+func LocalThreadsWithAssets(path string, filter ThreadFilter, access review.Access, images asset.Set) (View, error) {
 	s, err := readLocalSnapshot(path)
 	if err != nil {
 		return View{}, err
@@ -119,7 +141,11 @@ func LocalThreadsAs(path string, filter ThreadFilter, access review.Access) (Vie
 	if err := checkAccess(access, s.file.DocumentID); err != nil {
 		return View{}, err
 	}
-	return s.view(filter, access), nil
+	v := s.view(filter, access, images)
+	if err := checkAccess(access, v.DocumentID); err != nil {
+		return View{}, err
+	}
+	return v, nil
 }
 
 type localSnapshot struct {
@@ -145,15 +171,17 @@ func (s *localSnapshot) header() View {
 	return View{Path: s.doc.Path, Revision: s.revision, DocumentID: s.file.DocumentID, Threads: []Thread{}}
 }
 
-func (s *localSnapshot) view(filter ThreadFilter, access review.Access) View {
+func (s *localSnapshot) view(filter ThreadFilter, access review.Access, images asset.Set) View {
 	v := s.header()
 	v.Markdown = string(s.doc.Markdown)
+	index := artifact.Build(s.doc.Path, s.doc.Markdown, images)
+	v.Artifacts = index.Entries()
 	if filter.SourceOnly {
 		return v
 	}
 	p := s.file.Project(access)
 	v.Threads = s.project(filter, func(t *review.Thread) Thread {
-		return ProjectThread(p, t, s.doc.Markdown, s.revision)
+		return projectThread(p, t, s.doc.Markdown, s.revision, index)
 	})
 	v.Trash = p.Trash()
 	return v
@@ -184,8 +212,13 @@ func LocalApply(path string, a Action) (Result, error) {
 // LocalApplyAs takes authority separately from the untrusted action. A
 // protected contribution is attributed to the account, not a display name.
 func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
+	return LocalApplyWithAssets(path, a, access, nil)
+}
+
+// LocalApplyWithAssets takes the viewing authority separately from the action.
+func LocalApplyWithAssets(path string, a Action, access review.Access, images asset.Set) (Result, error) {
 	a.attribute(access)
-	return applyAs(pathWriter(path), a, access)
+	return applyAs(pathWriter(path), a, access, images)
 }
 
 func (a *Action) attribute(access review.Access) {
@@ -217,7 +250,7 @@ func (path pathWriter) AcceptChecked(id, revision, guard string, check func(stri
 	return review.AcceptChecked(string(path), id, revision, guard, check)
 }
 
-func applyAs(writer localWriter, a Action, access review.Access) (Result, error) {
+func applyAs(writer localWriter, a Action, access review.Access, images asset.Set) (Result, error) {
 	if !Allowed(access, a.Op) {
 		if !access.Agent && access.Role == "" {
 			return Result{}, fmt.Errorf("%w: unknown operation %q", ErrInvalid, a.Op)
@@ -242,9 +275,10 @@ func applyAs(writer localWriter, a Action, access review.Access) (Result, error)
 		if err != nil {
 			return Result{}, updateError(err)
 		}
-		return result(edit.File, edit.Thread, access, edit.Markdown, edit.Revision), nil
+		return result(edit.File, edit.Thread, access, edit.Markdown, edit.Revision, nil), nil
 	}
-	var source []byte
+	var snapshot document.Snapshot
+	var index *artifact.Index
 	var revision string
 	var updated *review.File
 	var changed *review.Thread
@@ -255,9 +289,12 @@ func applyAs(writer localWriter, a Action, access review.Access) (Result, error)
 		if a.Revision != "" && a.Revision != revision {
 			return false, fmt.Errorf("%w: current Markdown revision is %s", ErrStale, revision)
 		}
-		t, write, err := a.change(file, doc.Markdown, revision, access)
+		if !a.Target.IsZero() {
+			index = artifact.Build(doc.Path, doc.Markdown, images)
+		}
+		t, write, err := a.change(file, doc.Markdown, revision, access, index)
 		if err != nil {
-			if errors.Is(err, review.ErrStale) || errors.Is(err, review.ErrDenied) {
+			if errors.Is(err, review.ErrStale) || errors.Is(err, review.ErrDenied) || errors.Is(err, ErrStale) {
 				return false, err
 			}
 			return false, fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -265,13 +302,17 @@ func applyAs(writer localWriter, a Action, access review.Access) (Result, error)
 		if a.PostsMessage() && (access.Agent || len(access.Key) != 0) {
 			file.Stamp(t, access)
 		}
-		source, updated, changed = doc.Markdown, file, t
+		snapshot, updated, changed = doc, file, t
 		return write, nil
 	})
 	if err != nil {
 		return Result{}, updateError(err)
 	}
-	return result(updated, changed, access, source, revision), nil
+	// Ordinary replies and management need placement only for the result.
+	if index == nil && changed != nil && !changed.Target.IsZero() {
+		index = artifact.Build(snapshot.Path, snapshot.Markdown, images)
+	}
+	return result(updated, changed, access, snapshot.Markdown, revision, index), nil
 }
 
 func updateError(err error) error {
@@ -289,10 +330,10 @@ func updateError(err error) error {
 	return err
 }
 
-func result(file *review.File, changed *review.Thread, access review.Access, source []byte, revision string) Result {
+func result(file *review.File, changed *review.Thread, access review.Access, source []byte, revision string, index *artifact.Index) Result {
 	r := Result{DocumentID: file.DocumentID, Revision: revision}
 	if changed != nil {
-		t := ProjectThread(file.Project(access), changed, source, revision)
+		t := projectThread(file.Project(access), changed, source, revision, index)
 		r.Thread = &t
 	}
 	return r
@@ -313,6 +354,21 @@ func (a Action) Managed() bool {
 }
 
 func (a Action) checkGuards() error {
+	if !a.Target.IsZero() {
+		switch {
+		case a.Op != "comment":
+			return fmt.Errorf("%s does not take a target", a.Op)
+		case a.ID != "" || a.Quote != "" || a.Start != nil:
+			return errors.New("target cannot be combined with an ID, quote or start")
+		case a.ExpectedDocumentID == nil || strings.TrimSpace(a.Revision) == "":
+			return errors.New("target requires revision and expected_document_id")
+		case strings.TrimSpace(a.Body) == "":
+			return errors.New("comment requires a nonblank body")
+		}
+		if err := a.Target.Validate(); err != nil {
+			return err
+		}
+	}
 	if a.Collaboration() {
 		return a.checkCollaboration()
 	}
@@ -375,7 +431,15 @@ func (a Action) prepare(source []byte, revision string) (anchor.Anchor, error) {
 	return anchor.Anchor{}, nil
 }
 
-func (a Action) change(file *review.File, source []byte, revision string, access review.Access) (*review.Thread, bool, error) {
+func (a Action) change(file *review.File, source []byte, revision string, access review.Access, index *artifact.Index) (*review.Thread, bool, error) {
+	if !a.Target.IsZero() {
+		selection, err := index.Select(a.Target, revision)
+		if err != nil {
+			return nil, false, fmt.Errorf("%w: artifact target unavailable; inspect the current document", ErrStale)
+		}
+		t, err := file.AddTarget(selection, a.Target, a.Author, a.Body)
+		return t, true, err
+	}
 	if a.Collaboration() {
 		return a.collaborate(file, source, revision, access)
 	}

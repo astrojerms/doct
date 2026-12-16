@@ -33,7 +33,7 @@ func TestWatchLocalSnapshotDuringRewrite(t *testing.T) {
 			// The editor truncates after the poll, then restores the source
 			// immediately after the view is built. No more writes follow.
 			write("")
-			v := s.view(ThreadFilter{}, review.Access{})
+			v := s.view(ThreadFilter{}, review.Access{}, nil)
 			seen = append(seen, v.Markdown)
 			write("stable")
 		}, 0)

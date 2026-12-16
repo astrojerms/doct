@@ -74,6 +74,44 @@ func TestPresentationBoundSnapshot(t *testing.T) {
 	}
 }
 
+func TestPresentationImagePlacementDoesNotExtendToWorkspace(t *testing.T) {
+	store, path := boundReview(t, project.Adjacent)
+	if err := os.WriteFile(path, []byte("![Plan](panel.svg)\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	images := grantedPanel(t, "#123456")
+	access := review.Access{Role: "open", DocumentID: store.DocumentID()}
+	meta := Presentation{ReviewID: rand.Text(), Title: "Plan", Author: "Ada"}
+	v, err := PresentedViewWithAssets(store, access, meta, images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := regionComment(t, v)
+	if _, err := BoundApplyAs(store, a, access); !errors.Is(err, ErrStale) {
+		t.Fatalf("workspace implicitly granted an image: %v", err)
+	}
+	if _, err := BoundApplyWithAssets(store, a, access, images); err != nil {
+		t.Fatal(err)
+	}
+	unverified, err := BoundViewAs(store, access)
+	if err != nil || len(unverified.Threads) != 1 || unverified.Artifacts[0].Image.SHA256 != "" || unverified.Threads[0].Location.State != "detached" || unverified.Threads[0].Location.Reason == "" {
+		t.Fatalf("image evidence escaped presentation: %+v, %v", unverified, err)
+	}
+	v, err = PresentedViewWithAssets(store, access, meta, images)
+	if err != nil || v.Threads[0].Location.State != "attached" || v.Threads[0].Target != a.Target {
+		t.Fatalf("presentation lost placement: %+v, %v", v, err)
+	}
+	th := v.Threads[0]
+	reply := Action{Op: "reply", ID: th.ID, Author: "Sam", Body: "Yes", Revision: v.Revision, Guard: th.Controls[0].Guard}
+	got, err := BoundReplyWithAssets(store, reply, access, images)
+	if err != nil || got.Thread.Target != a.Target || got.Thread.Location.State != "attached" || len(got.Thread.Messages) != 2 {
+		t.Fatalf("bound answer: %+v, %v", got, err)
+	}
+	if _, err := BoundReplyWithAssets(store, reply, access, images); !errors.Is(err, ErrStale) {
+		t.Fatalf("replied with a stale guard: %v", err)
+	}
+}
+
 func TestPresentationReplyRequiresInspectedDiscussion(t *testing.T) {
 	store, _ := boundReview(t, project.Adjacent)
 	access := review.Access{Role: "commenter", Name: "Jo"}

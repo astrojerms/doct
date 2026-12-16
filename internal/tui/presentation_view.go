@@ -177,6 +177,7 @@ func (m *model) reviewScreen() string {
 		set(0, fmt.Sprintf("Remove comment? #%d", b.index+1))
 		set(1, fmt.Sprintf("bytes [%d,%d) · %q", c.Start, c.Start+len(c.Quote), c.Quote))
 		set(2, fmt.Sprintf("Body: %q", c.Body))
+			set(row, artifactTargetLabel(c.Target))
 		confirm = true
 	default:
 		rows[0] = m.banner()

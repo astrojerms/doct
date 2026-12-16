@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/dirlock"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
@@ -113,16 +114,18 @@ func (s *Terminal) read(name string) ([]byte, error) {
 }
 
 // Draft contains text and evidence only. No cached operation, authority or
-// request is trusted on restore. A reply has a thread instead of a range.
+// request is trusted on restore. Store only one selector: a thread for a
+// reply, a semantic target, or a range. Older clients reject unknown fields.
 type Draft struct {
-	Key         string `json:"key"`
-	Scope       string `json:"scope"`
-	Revision    string `json:"revision"`
-	Thread      string `json:"thread,omitempty"`
-	Start       *int   `json:"start,omitempty"`
-	Quote       string `json:"quote,omitempty"`
-	Body        string `json:"body"`
-	Unconfirmed bool   `json:"unconfirmed,omitempty"`
+	Key         string          `json:"key"`
+	Scope       string          `json:"scope"`
+	Revision    string          `json:"revision"`
+	Thread      string          `json:"thread,omitempty"`
+	Target      artifact.Target `json:"target,omitzero"`
+	Start       *int            `json:"start,omitempty"`
+	Quote       string          `json:"quote,omitempty"`
+	Body        string          `json:"body"`
+	Unconfirmed bool            `json:"unconfirmed,omitempty"`
 
 	// Distinguish edits even when the text returns to an earlier value.
 	// The digest binds the entire last checkpoint, not just this counter.

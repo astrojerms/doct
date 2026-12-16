@@ -112,7 +112,11 @@ func (m *model) drawActivity(add func(string)) {
 			p.lines = formatMessage(p.lines, msg, m.width, nil)
 		}
 	}
-	p.lines = formatQuote(p.lines, "Passage: "+t.Anchor.Quote, m.width, nil)
+	if t.Target.IsZero() {
+		p.lines = formatQuote(p.lines, "Passage: "+t.Anchor.Quote, m.width, nil)
+	} else {
+		m.panelTarget(t, add)
+	}
 }
 
 func (m *model) threadIndex(id string) int {

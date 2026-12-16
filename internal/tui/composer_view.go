@@ -41,6 +41,13 @@ func (m *model) composerPrompt(dst []string) int {
 		n++
 	}
 	d := m.draft
+	if !d.Target.IsZero() && (d.Op == "comment" || d.Op == "private") {
+		if dst == nil {
+			n++
+		} else {
+			notice(artifactTargetLabel(d.Target) + " · " + d.Target.Artifact.Kind + " " + d.Target.Artifact.Key)
+		}
+	}
 	private := m.privateEditor()
 	immediate := m.batch != nil && !private && d.Op != "reviewer"
 	if !private && (d.stale || d.unconfirmed) {
@@ -224,7 +231,7 @@ func (m *model) composerExtra() int {
 }
 
 func (m *model) composerLines() []string {
-	var controls [5]string // context, action, cancellation, newline and notice
+	var controls [6]string // target, context, action, cancellation, newline and notice
 	prompt := m.composerPrompt(controls[:])
 	label, width, limit := m.composerSize(prompt)
 	d := m.draft

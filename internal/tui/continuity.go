@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
@@ -39,7 +40,8 @@ type keptDraft struct {
 
 	// Only the last draft kept with Esc for a target can supply a prefill.
 	reselect bool
-	thread   string // Empty for a new passage.
+	thread   string // Empty for a new comment.
+	typed    bool   // A typed comment must never prefill a text selection.
 	start    int    // Label only; a new comment needs a fresh selection.
 }
 
@@ -56,7 +58,7 @@ func (m *model) keepDraft(d *draft) keptDraft {
 // The checkpoint's digest still binds the entire saved record, including
 // the selection. Do not hold its source text in memory across a handoff.
 func keptRecord(d preferences.Draft) preferences.Draft {
-	d.Start, d.Quote = nil, ""
+	d.Start, d.Quote, d.Target = nil, "", artifact.Target{}
 	return d
 }
 
@@ -68,9 +70,9 @@ type keptText struct {
 
 // Only a deliberate reselection or a newer prefill takes this slot. Never
 // promote older text just because the newest version was retired.
-func (m *model) takePrefill(thread string) (keptDraft, bool) {
+func (m *model) takePrefill(thread string, typed bool) (keptDraft, bool) {
 	for i := len(m.kept) - 1; i >= 0 && m.kept[i].reselect; i-- {
-		if m.kept[i].thread == thread {
+		if m.kept[i].thread == thread && m.kept[i].typed == typed {
 			d := m.kept[i]
 			m.kept = slices.Delete(m.kept, i, i+1)
 			return d, true
@@ -236,7 +238,7 @@ func (m *model) checkpoint(d *draft, sending bool) bool {
 		d.record = preferences.Draft{}
 		return true
 	}
-	d.record.Revision, d.record.Thread = d.Revision, d.ID
+	d.record.Revision, d.record.Thread, d.record.Target = d.Revision, d.ID, d.Target
 	d.record.Start, d.record.Quote, d.record.Body = d.Start, d.Quote, d.Body
 	d.record.Unconfirmed = sending || d.unconfirmed
 	d.checkpointFailed = d.store.SaveDraft(&d.record) != nil
@@ -295,10 +297,14 @@ func (m *model) recoverParked() {
 }
 
 // Data on disk is evidence, never an action. Reconstruct only a comment or
-// reply from an exact range or eligible visible thread in this fresh view.
+// reply from a verified target, exact range or visible open thread.
 func (m *model) eligible(d preferences.Draft) bool {
 	if m.readOnly() || d.Revision != m.view.Revision {
 		return false
+	}
+	if !d.Target.IsZero() {
+		_, _, ok := artifact.Lookup(m.view.Artifacts, d.Target)
+		return ok && m.batch == nil && d.Thread == "" && d.Start == nil && d.Quote == ""
 	}
 	if d.Thread != "" {
 		return d.Start == nil && d.Quote == "" && replyIndex(m.view, d.Thread) >= 0
@@ -362,6 +368,12 @@ func (m *model) restoreDraft(d preferences.Draft) {
 		m.showDraftThread(replyIndex(m.view, d.Thread))
 		a = m.action("reply")
 		a.ID = d.Thread
+	} else if !d.Target.IsZero() {
+		// Eligibility was rechecked after the review and profile refresh.
+		start, end, _ := artifact.Lookup(m.view.Artifacts, d.Target)
+		m.seekSource(start, end, true)
+		a = m.action("comment")
+		a.Target = d.Target
 	} else {
 		// The saved endpoints may have been selected in raw mode. Never
 		// round a boundary onto a nearby visible glyph.
@@ -440,6 +452,10 @@ func (m *model) pickerLines() []string {
 	}
 	if d.Thread != "" {
 		lines = wrap(lines, "Reply to #"+d.Thread, m.width)
+	} else if !d.Target.IsZero() {
+		for _, detail := range targetDetails(d.Target) {
+			lines = wrap(lines, detail, m.width)
+		}
 	} else {
 		lines = wrap(lines, fmt.Sprintf("Comment at byte %d: “%s”", *d.Start, d.Quote), m.width)
 	}

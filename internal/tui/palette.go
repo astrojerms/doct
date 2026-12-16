@@ -78,6 +78,9 @@ func (m *model) openCommands() {
 		add("n", "Next match")
 		add("N", "Previous match")
 		add("o", "Heading outline")
+		if len(m.view.Artifacts) != 0 {
+			add("Y", "Targets · artifacts, diagram elements and image regions")
+		}
 		add("z", "Next unread")
 		add("i", "Inbox and mentions")
 		add("I", "Notifications")
@@ -99,7 +102,7 @@ func (m *model) openCommands() {
 					add("-", "Unassign thread")
 				}
 			}
-			if t.Status == "open" && t.Location.State == "attached" {
+			if t.Target.IsZero() && t.Status == "open" && t.Location.State == "attached" {
 				if m.allowed("request") {
 					add("Q", "Request review")
 				}

@@ -204,6 +204,13 @@ func (m *model) wrapDiscussion() {
 		}
 	} else {
 		styled(title, "", t.Status+" · "+t.Location.State, width)
+		if !t.Target.IsZero() {
+			add(artifactTargetLabel(t.Target))
+			add(artifactLabel(t.Target))
+			if t.Location.Reason != "" {
+				add("Unplaced: " + t.Location.Reason)
+			}
+		}
 		if t.Unhighlighted {
 			add("Thread highlight removed")
 		} else if t.Location.State == "attached" && m.highlights.targets[m.active].row < 0 {
@@ -220,10 +227,19 @@ func (m *model) wrapDiscussion() {
 			add(fmt.Sprintf("p Proposals: %d", len(t.Suggestions)))
 		}
 		place = discussionPlace{part: discussionQuote}
-		m.discussion = formatQuote(m.discussion, "“"+t.Anchor.Quote+"”", width, record)
-		if t.OriginalQuote != t.Anchor.Quote {
+		if !t.Target.IsZero() {
+			if t.Location.State == "attached" {
+				add("Current: " + targetExcerpt(m.view.Markdown[*t.Location.Start:*t.Location.End]))
+			}
 			place = discussionPlace{part: discussionOriginal}
-			m.discussion = formatQuote(m.discussion, "Original: “"+t.OriginalQuote+"”", width, record)
+			add("Original: " + targetExcerpt(t.Anchor.Quote))
+			add("m · revisions and source")
+		} else {
+			m.discussion = formatQuote(m.discussion, "“"+t.Anchor.Quote+"”", width, record)
+			if t.OriginalQuote != t.Anchor.Quote {
+				place = discussionPlace{part: discussionOriginal}
+				m.discussion = formatQuote(m.discussion, "Original: “"+t.OriginalQuote+"”", width, record)
+			}
 		}
 		for i := range t.Messages {
 			msg := &t.Messages[i]
@@ -348,6 +364,9 @@ func (m *model) footer() (string, string) {
 		}
 	}
 	if m.mark == nil {
+		if len(m.view.Artifacts) != 0 {
+			hint += " · Y Targets"
+		}
 		hint += " · / search"
 		if status == "" {
 			status = m.findSummary()
@@ -368,11 +387,15 @@ func (m *model) footer() (string, string) {
 	if b := m.batch; b != nil {
 		switch {
 		case b.reselect:
-			hint = fmt.Sprintf("Reselect #%d · v move c · Esc back", b.index+1)
+			hint = fmt.Sprintf("Reselect #%d · v move c · Y Targets · Esc back", b.index+1)
 		case m.mark != nil:
 			hint = "Selection · c private · H immediate highlight · Esc cancel"
 		default:
-			hint = "V review · ? help · q quit · v select · A reviewer · : commands · r reply now"
+			hint = "V review"
+			if len(m.view.Artifacts) != 0 {
+				hint += " · Y Targets"
+			}
+			hint += " · ? help · q quit · v select · A reviewer · : commands · r reply now"
 		}
 		if status == "" {
 			status = "Private · memory only · Replies and other thread actions are immediate"
@@ -485,7 +508,11 @@ func (m *model) helpLines() []string {
 	add("h j k l / arrows    move left, down, up, right")
 	add("g G / 0 $           top, bottom / start, end of row")
 	add("t                   toggle raw and rendered Markdown")
+	add("Y                   Targets · whole artifacts, diagram elements and images")
+	add("In Targets          n/p next/previous · [ ] artifact · j/k scroll · Esc back")
 	if !m.readOnly() {
+		add("Enter               comment on target · R on verified image for a region")
+		add("Region              x,y,width,height · basis points from top left (0–10000)")
 		add("v then move         select through the cursor (either direction)")
 		if m.allowed("highlight") {
 			add("c / H               comment / highlight selection")
@@ -605,6 +632,9 @@ func paint(view string, width int, base string, palette *strings.Replacer) strin
 func (m *model) screen() string {
 	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.preview && !m.help) {
 		return m.reviewScreen()
+	}
+	if m.targets != nil {
+		return m.targetScreen()
 	}
 	if m.find.dialog != nil {
 		return m.findView()

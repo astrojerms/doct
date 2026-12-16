@@ -109,19 +109,36 @@ func formatProse(dst []string, text string, width int, prefix, style string, rec
 	return formatContent(dst, p.rows, prefix, style, record)
 }
 
+// A message has no document offsets. Count its graphemes, not columns,
+// expanded tabs, or table labels and padding whose styles can match text.
+func discussionStops(row Row) int {
+	if len(row.Cells) == 0 {
+		return 1 // Preserve empty lines in code and quotes.
+	}
+	if row.tableDecor != 0 {
+		return len(row.Cells) - int(row.tableDecor)
+	}
+	cells := row.Cells
+	for len(cells) > 0 && cells[0].Style == "marker" {
+		cells = cells[1:] // List, heading and quote prefixes or a thematic rule.
+	}
+	return len(cells)
+}
+
 func formatContent(dst []string, rows Rows, prefix, fixed string, record func(int)) []string {
 	for _, row := range rows {
 		var b strings.Builder
 		b.WriteString(prefix)
-		style, stops := "", 0
+		style := ""
 		for _, cell := range row.Cells {
-			// Count graphemes, not terminal columns, expanded tabs, list
-			// indents or the padding and labels of a reflowed table.
-			if cell.Style != "marker" {
-				stops++
-			}
 			next := fixed
-			if next == "" {
+			if cell.Style == "pre" {
+				// Cards have neither the document's code rail nor its caption.
+				next = discussionCode
+				if fixed == selectionStyle {
+					next = selectionStyle + title
+				}
+			} else if next == "" {
 				next = textStyle[cell.Style]
 			}
 			if style != next {
@@ -138,10 +155,7 @@ func formatContent(dst []string, rows Rows, prefix, fixed string, record func(in
 		}
 		dst = append(dst, b.String())
 		if record != nil {
-			if len(row.Cells) == 0 { // Preserve empty lines in code and quotes.
-				stops = 1
-			}
-			record(stops)
+			record(discussionStops(row))
 		}
 	}
 	return dst

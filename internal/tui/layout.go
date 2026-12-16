@@ -23,12 +23,13 @@ type Cell struct {
 type Rows []Row
 
 type Row struct {
-	Cells   []Cell
-	origin  int  // raw byte offset, even on empty rows; -1 in rendered mode
-	through int  // end of the last mapped cell up to and including this row
-	media   span // navigation only: containing Markdown construct, never a selection
-	drawing bool // this row substitutes for hidden diagram source
-	panel   bool // continue the panel background to the column edge
+	Cells      []Cell
+	origin     int    // raw byte offset, even on empty rows; -1 in rendered mode
+	through    int    // end of the last mapped cell up to and including this row
+	media      span   // navigation only: containing Markdown construct, never a selection
+	drawing    bool   // this row substitutes for hidden diagram source
+	panel      bool   // continue the panel background to the column edge
+	tableDecor uint32 // generated cells, including prefixes, in a table row
 }
 
 // EditorOffset finds a source position for the editor, not a selection

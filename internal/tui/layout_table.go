@@ -80,11 +80,11 @@ func (t *pageTable) layout(rows Rows, width int, format lineFormat) Rows {
 		x += w
 	}
 	for i, values := range t.rows {
-		stops := inset + len(values) + 1
+		content := 0
 		for _, v := range values {
-			stops += len(v.cells)
+			content += len(v.cells)
 		}
-		line := appendMarkers(make([]Cell, 0, stops), format.first)
+		line := appendMarkers(make([]Cell, 0, inset+content+len(values)+1), format.first)
 		format.first = format.next
 		style := "rule"
 		if i == 0 {
@@ -108,9 +108,11 @@ func (t *pageTable) layout(rows Rows, width int, format lineFormat) Rows {
 			fill(offset{blank.Len(), x})
 		}
 		rows = rows.add(line, -1)
+		rows[len(rows)-1].tableDecor = uint32(len(line) - content)
 		if i == 0 {
 			edge := appendMarkers(nil, format.next)
 			rows = rows.add(append(edge, Cell{Text: rule.String(), Width: x, Style: "rule", Start: -1, End: -1}), -1)
+			rows[len(rows)-1].tableDecor = uint32(len(edge) + 1)
 		}
 		t.rows[i] = nil
 	}
@@ -168,7 +170,7 @@ func (t *pageTable) stacked(rows Rows, width int, format lineFormat) Rows {
 		if i != 0 {
 			title = "Row " + strconv.Itoa(i)
 		}
-		rows = rows.wrap(width, -1, len(title), format, lineCells(title, []layoutRun{{source: -1, style: "label"}}))
+		rows = rows.tableDecoration(width, format, title, "label")
 		format.first = format.next
 		for col := 0; col < len(t.widths); {
 			first := col
@@ -182,7 +184,6 @@ func (t *pageTable) stacked(rows Rows, width int, format lineFormat) Rows {
 				if len(values) > 0 {
 					col = values[0].column
 				}
-				v.cells = []Cell{{Text: "—", Width: 1, Style: "rule", Start: -1, End: -1}}
 			}
 			label := marker(strconv.Itoa(first + 1))
 			indent := digits + 2
@@ -203,11 +204,23 @@ func (t *pageTable) stacked(rows Rows, width int, format lineFormat) Rows {
 	return rows
 }
 
+func (rows Rows) tableDecoration(width int, format lineFormat, text, style string) Rows {
+	start := len(rows)
+	rows = rows.wrap(width, -1, len(text), format, lineCells(text, []layoutRun{{source: -1, style: style}}))
+	for i := start; i < len(rows); i++ {
+		rows[i].tableDecor = uint32(len(rows[i].Cells))
+	}
+	return rows
+}
+
 func (rows Rows) tableField(width int, format lineFormat, v tableValue, label Cell, indent int) Rows {
 	inset := utf8.RuneCountInString(format.first)
 	if width-inset-indent < max(2, v.widest) {
 		// Give even an exceptionally wide grapheme the full pane.
-		rows = rows.wrap(width, -1, len(label.Text), format, lineCells(label.Text, []layoutRun{{source: -1, style: label.Style}}))
+		rows = rows.tableDecoration(width, format, label.Text, label.Style)
+		if len(v.cells) == 0 {
+			return rows.tableDecoration(width, format, "—", "rule")
+		}
 		return rows.wrap(width, -1, len(v.cells), format, slices.All(v.cells))
 	}
 
@@ -215,6 +228,11 @@ func (rows Rows) tableField(width int, format lineFormat, v tableValue, label Ce
 	// for its extra width up front so wrapping never needs to move text.
 	format.first += " "
 	format.next = format.first
+	decor := uint32(inset + 1)
+	if len(v.cells) == 0 {
+		v.cells = []Cell{{Text: "—", Width: 1, Style: "rule", Start: -1, End: -1}}
+		decor++
+	}
 	start := len(rows)
 	rows = rows.wrap(width-indent+1, -1, len(v.cells), format, slices.All(v.cells))
 	label.Text += strings.Repeat(" ", indent-label.Width)
@@ -224,6 +242,7 @@ func (rows Rows) tableField(width int, format lineFormat, v tableValue, label Ce
 			label = marker(strings.Repeat(" ", indent))
 		}
 		rows[i].Cells[inset] = label
+		rows[i].tableDecor = decor
 	}
 	return rows
 }

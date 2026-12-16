@@ -22,20 +22,21 @@ const (
 	highlightStyle = "\x1b[4m"
 	inlineCode     = "\x1b[1;3m"
 
-	bannerStyle = "\x1b[1001m"
-	focusStyle  = "\x1b[1002m"
-	paneStyle   = "\x1b[1003m"
-	statusStyle = "\x1b[1004m"
-	hintStyle   = "\x1b[1005m"
-	keyStyle    = "\x1b[1006m"
-	accentStyle = "\x1b[1007m"
-	mutedStyle  = "\x1b[1008m"
-	ruleStyle   = "\x1b[1009m"
-	markStyle   = "\x1b[1010m"
-	cardStyle   = "\x1b[1011m"
-	draftStyle  = "\x1b[1012m"
-	matchStyle  = "\x1b[1013m"
-	blockCode   = "\x1b[1014m"
+	bannerStyle    = "\x1b[1001m"
+	focusStyle     = "\x1b[1002m"
+	paneStyle      = "\x1b[1003m"
+	statusStyle    = "\x1b[1004m"
+	hintStyle      = "\x1b[1005m"
+	keyStyle       = "\x1b[1006m"
+	accentStyle    = "\x1b[1007m"
+	mutedStyle     = "\x1b[1008m"
+	ruleStyle      = "\x1b[1009m"
+	markStyle      = "\x1b[1010m"
+	cardStyle      = "\x1b[1011m"
+	draftStyle     = "\x1b[1012m"
+	matchStyle     = "\x1b[1013m"
+	blockCode      = "\x1b[1014m"
+	discussionCode = "\x1b[1015m"
 )
 
 var textStyle = map[string]string{
@@ -217,6 +218,7 @@ func theme(name string, rgb bool) *palette {
 		textStyle["th"]:      sgr(teal, panel) + title,
 		inlineCode:           sgr(violet, panel) + inlineCode,
 		blockCode:            sgr(body, panel),
+		discussionCode:       sgr(violet, panel) + title,
 		textStyle["label"]:   sgr(teal, panel) + title,
 		textStyle["edge"]:    sgr(blue, panel),
 		textStyle["keyword"]: sgr(violet, panel) + title,

@@ -79,19 +79,37 @@ func formatMessage(dst []string, msg *review.Message, width int, record func(int
 		return dst
 	}
 	prefix, room := discussionInset("│", width)
+	fixed := ""
+	if prefix == "" {
+		fixed = selectionStyle
+	} else {
+		prefix = ruleStyle + prefix + reset
+	}
 	rows := layoutHTML(markdown.Comment([]byte(msg.Body)), room, "")
-	return formatContent(dst, rows, prefix, "", record)
+	return formatContent(dst, rows, prefix, fixed, record)
 }
 
 func formatQuote(dst []string, text string, width int, record func(int)) []string {
 	prefix, room := discussionInset("»", width)
-	return formatContent(dst, layoutPage(text, room, true, true), prefix, dim, record)
+	style := markStyle
+	if prefix == "" {
+		style = selectionStyle
+	}
+	return formatProse(dst, text, room, prefix, style, record)
+}
+
+// Wrap plain discussion text like a paragraph, preserving hard breaks and
+// literal Markdown punctuation in a quote. Never interpret it as markup.
+func formatProse(dst []string, text string, width int, prefix, style string, record func(int)) []string {
+	p := pageLayout{width: width}
+	for line := range strings.Lines(text) {
+		line = strings.TrimSuffix(strings.TrimSuffix(line, "\r\n"), "\n")
+		p.caption(line, "plain", lineFormat{})
+	}
+	return formatContent(dst, p.rows, prefix, style, record)
 }
 
 func formatContent(dst []string, rows Rows, prefix, fixed string, record func(int)) []string {
-	if prefix == "" {
-		fixed = selectionStyle
-	}
 	for _, row := range rows {
 		var b strings.Builder
 		b.WriteString(prefix)
@@ -142,52 +160,48 @@ func (m *model) wrapDiscussion() {
 		m.record(place)
 		place.offset += stops
 	}
-	width := m.discussionWidth()
+	width := m.discussionWidth() - 2*len(m.cardPadding())
 	messageTime := "02 Jan 15:04:05 UTC"
 	if width < 26 {
 		messageTime = "02 Jan 15:04 UTC"
 	}
 	styled := func(style, prefix, text string, room int) {
-		first := len(m.discussion)
-		m.discussion = wrap(m.discussion, text, room)
-		for i := first; i < len(m.discussion); i++ {
-			row := m.discussion[i]
-			record(len(row))
-			if style != "" {
-				m.discussion[i] = prefix + style + row + reset
-			}
-		}
+		m.discussion = formatProse(m.discussion, text, room, prefix, style, record)
 	}
 	add := func(text string) { styled("", "", text, width) }
-	byline := func(style, name, stamp string) {
-		prefix, room := discussionInset("•", width)
+	byline := func(marker, style, name, stamp string) {
+		prefix, room := discussionInset(marker, width)
 		// Keep the time together when a long display name needs its own row.
 		size := uniseg.StringWidth(name) + len(stamp)
-		switch {
-		case size+3 <= room:
-			styled(style, prefix, name+" · "+stamp, room)
-		case size+1 <= room:
-			styled(style, prefix, name+" "+stamp, room)
-		default:
+		if size+1 > room {
 			styled(style, prefix, name, room)
-			styled(style, prefix, stamp, room)
+			styled(mutedStyle, prefix, stamp, room)
+			return
 		}
+		sep := " · "
+		if size+3 > room {
+			sep = " "
+		}
+		record(len(name) + len(sep) + len(stamp))
+		m.discussion = append(m.discussion, style+prefix+name+reset+mutedStyle+sep+stamp+reset)
 	}
 	if t == nil && len(m.view.Threads) > 0 {
-		add("No matches · [ ] choose · C clear")
+		styled(title, "", "No matches", width)
+		add("[ ] choose · C clear")
 	} else if t == nil {
 		styled(title, "", "No threads yet", width)
+		styled(mutedStyle, "", "Tab  Document / threads", width)
 		if !m.readOnly() {
+			add("v    Select text")
+			add("c    Comment")
 			if m.allowed("highlight") {
-				add("Select with v, then c or H.")
-			} else {
-				add("Select with v, then c.")
+				add("H    Highlight")
 			}
 		}
 	} else {
-		styled(title, "", t.Status+" · "+t.Location.State, width)
+		styled(accentStyle, "", t.Status+" · "+t.Location.State, width)
 		if !t.Target.IsZero() {
-			add(artifactTargetLabel(t.Target))
+			styled(markStyle, "", artifactTargetLabel(t.Target), width)
 			add(artifactLabel(t.Target))
 			if t.Location.Reason != "" {
 				add("Unplaced: " + t.Location.Reason)
@@ -198,7 +212,8 @@ func (m *model) wrapDiscussion() {
 		} else if t.Location.State == "attached" && m.highlights.targets[m.active].row < 0 {
 			add("No exact highlight in this view")
 		}
-		if !t.HasOpener() {
+		hasOpener := t.HasOpener()
+		if !hasOpener {
 			prefix, room := discussionInset("•", width)
 			styled(title, prefix, "Highlight by "+Safe(t.Author), room)
 		}
@@ -211,11 +226,11 @@ func (m *model) wrapDiscussion() {
 		place = discussionPlace{part: discussionQuote}
 		if !t.Target.IsZero() {
 			if t.Location.State == "attached" {
-				add("Current: " + targetExcerpt(m.view.Markdown[*t.Location.Start:*t.Location.End]))
+				styled(markStyle, "", "Current: "+targetExcerpt(m.view.Markdown[*t.Location.Start:*t.Location.End]), width)
 			}
 			place = discussionPlace{part: discussionOriginal}
-			add("Original: " + targetExcerpt(t.Anchor.Quote))
-			add("m · revisions and source")
+			styled(mutedStyle, "", "Original: "+targetExcerpt(t.Anchor.Quote), width)
+			styled(mutedStyle, "", "m · revisions and source", width)
 		} else {
 			m.discussion = formatQuote(m.discussion, "“"+t.Anchor.Quote+"”", width, record)
 			if t.OriginalQuote != t.Anchor.Quote {
@@ -230,7 +245,11 @@ func (m *model) wrapDiscussion() {
 				m.discussion = append(m.discussion, "")
 			}
 			place = discussionPlace{message: msg.ID}
-			byline(title, contributor(msg.Author, msg.Agent), msg.CreatedAt.UTC().Format(messageTime))
+			marker := "↳"
+			if i == 0 && hasOpener {
+				marker = "•"
+			}
+			byline(marker, title, contributor(msg.Author, msg.Agent), msg.CreatedAt.UTC().Format(messageTime))
 			place = discussionPlace{message: msg.ID, part: discussionDetails}
 			if r := msg.Request; r != nil {
 				add(fmt.Sprintf("Request to %s · %s", r.To, m.targetState(t, r.Revision, r.Start, r.Quote)))
@@ -241,7 +260,7 @@ func (m *model) wrapDiscussion() {
 			m.discussion = formatMessage(m.discussion, msg, width, record)
 			if msg.EditedAt != nil {
 				place = discussionPlace{message: msg.ID, part: discussionEdit}
-				byline(dim, "edited by "+Safe(msg.EditedBy), msg.EditedAt.UTC().Format(messageTime))
+				byline("·", mutedStyle, "edited by "+Safe(msg.EditedBy), msg.EditedAt.UTC().Format(messageTime))
 			}
 		}
 	}

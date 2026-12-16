@@ -23,7 +23,7 @@ func TestComposeAcrossResizeAndConfirmation(t *testing.T) {
 	composeKeys(t, m, tea.KeyCtrlJ)
 	deliver(t, m, runes("abcd"))
 	composeKeys(t, m, tea.KeyCtrlP, tea.KeyBackspace, tea.KeyLeft, tea.KeyRight)
-	if !strings.Contains(m.View(), "a界▏z") {
+	if !strings.Contains(plainView(m.View()), "a界▏z") {
 		t.Fatal(m.View())
 	}
 	composeKeys(t, m, tea.KeyCtrlN, tea.KeyLeft, tea.KeyLeft, tea.KeyLeft, tea.KeyBackspace)
@@ -36,7 +36,7 @@ func TestComposeAcrossResizeAndConfirmation(t *testing.T) {
 	paste := "q\n\x0c\x1b]0;hi\ay\n"
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune(paste)})
 	want := "a界z\na" + paste + "bcd"
-	if m.draft.Body != want || !strings.Contains(m.View(), "▏bcd") || strings.Contains(m.View(), "\x1b]") {
+	if m.draft.Body != want || !strings.Contains(plainView(m.View()), "▏bcd") || strings.Contains(m.View(), "\x1b]") {
 		t.Fatal(m.View())
 	}
 	composeKeys(t, m, tea.KeyEnter)
@@ -62,7 +62,7 @@ func TestComposerWrapKeepsCaret(t *testing.T) {
 			t.Fatalf("width %d: %q", width, lines)
 		}
 		for _, s := range lines {
-			if uniseg.StringWidth(s) > width {
+			if uniseg.StringWidth(plainView(s)) > width {
 				t.Fatalf("width %d: %q", width, s)
 			}
 		}

@@ -59,7 +59,7 @@ func TestSelectIdenticalReplyEditAndUndo(t *testing.T) {
 	deliver(t, m, runes("E!"))
 	deliver(t, m, esc)
 	deliver(t, m, runes("mnnE"))
-	if v := m.View(); !strings.Contains(v, "Edit: same▏") || !strings.Contains(v, id) {
+	if v := plainView(m.View()); !strings.Contains(v, "Edit: same▏") || !strings.Contains(v, id) {
 		t.Fatal(v)
 	}
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlU})

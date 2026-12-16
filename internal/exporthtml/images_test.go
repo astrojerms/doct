@@ -3,15 +3,94 @@
 package exporthtml
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/portable"
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"golang.org/x/net/html"
 )
+
+func TestExportRegionRequiresMatchingGrant(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	const source = "![Plan](wire.svg)"
+	const image = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><text x="5" y="30">Before</text></svg>`
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("plan.md", source)
+	write("wire.svg", image)
+	grants := []string{"wire.svg"}
+	images, err := portable.Images("plan.md", grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := session.LocalViewWithAssets("plan.md", review.Access{}, images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := view.Artifacts[0]
+	region := artifact.Target{Kind: "region", Artifact: entry.Target.Artifact, Image: entry.Image,
+		Rect: artifact.Rect{X: 5000, Y: 0, Width: 5000, Height: 5000}}
+	for _, target := range []artifact.Target{entry.Target, region} {
+		result, err := session.LocalApplyWithAssets("plan.md", session.Action{
+			Op: "comment", Author: "Jo", Revision: view.Revision, ExpectedDocumentID: &view.DocumentID,
+			Target: target, Body: "Check the " + target.Kind,
+		}, review.Access{}, images)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view.DocumentID = result.DocumentID
+	}
+	for _, tc := range []struct {
+		name     string
+		grants   []string
+		verified bool
+	}{
+		{"matching", grants, true},
+		{"unverified", nil, false},
+		{"changed", grants, false},
+	} {
+		if tc.name == "changed" {
+			write("wire.svg", strings.Replace(image, "Before", "After", 1))
+		}
+		page := readingCopy(t, tc.name+".html", true, tc.grants...)
+		var cards []string
+		for n := range parse(t, page).Descendants() {
+			if n.Type == html.ElementNode && n.Data == "section" {
+				cards = append(cards, text(n))
+			}
+		}
+		if len(cards) != 2 || !strings.Contains(cards[0], "Show target") || !strings.Contains(cards[0], "attached") {
+			t.Fatalf("%s: lost whole-reference discussion", tc.name)
+		}
+		for _, value := range []string{source, "x=5000, y=0, width=5000, height=5000", region.Image.SHA256, view.Revision} {
+			if !strings.Contains(cards[1], value) {
+				t.Errorf("%s: missing %s from region discussion", tc.name, value)
+			}
+		}
+		if strings.Contains(cards[1], "Show target") != tc.verified || strings.Contains(cards[1], "Unplaced") == tc.verified ||
+			strings.Contains(cards[1], "Current bytes") != tc.verified || bytes.Contains(page, []byte(`data-kind="region"`)) != tc.verified {
+			t.Errorf("%s: incorrect region placement: %s", tc.name, cards[1])
+		}
+		if bytes.Count(page, []byte("data:image/")) != len(tc.grants) {
+			t.Errorf("%s: target granted or duplicated image bytes", tc.name)
+		}
+	}
+}
 
 func TestOfflineImageGrants(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())

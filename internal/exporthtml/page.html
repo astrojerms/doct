@@ -45,20 +45,49 @@
       </header>
       {{range $i, $t := .Threads}}
       {{$split := index $.Discussions.Split (number $i)}}
-      {{$projectable := and .Location.Start (not $split) (not .Unhighlighted)}}
+      {{$typed := not .Target.IsZero}}
+      {{$projectable := and (not $typed) .Location.Start (not $split) (not .Unhighlighted)}}
       <section class="card" tabindex="-1" aria-label="Thread {{number $i}}" data-status="{{.Status}}" data-placement="{{.Location.State}}"{{if $projectable}} data-start="{{.Location.Start}}" data-end="{{.Location.End}}"{{end}}>
         <header>
           <strong>#{{number $i}}</strong>
           <span class="placement">{{.Location.State}}</span>
           <span class="status">{{.Status}}</span>
         </header>
+        {{if $typed}}
+        {{$site := index $.Discussions.Sites $i}}
+        <div class="target">
+          <strong>{{if eq .Target.Kind "artifact"}}Whole {{.Target.Artifact.Kind}}{{else}}{{.Target.Artifact.Kind}} · {{.Target.Kind}}{{end}}</strong>
+          <bdi>{{.Target.Artifact.Key}}</bdi>{{with .Target.Element}} / <bdi>{{.}}</bdi>{{end}}
+          {{if eq .Target.Kind "region"}}
+          <div><bdi>{{.Target.Image.Path}}</bdi></div>
+          {{with .Target.Rect}}<div>From top left, in basis points: x={{.X}}, y={{.Y}}, width={{.Width}}, height={{.Height}}</div>{{end}}
+          {{end}}
+        </div>
+        {{with .Location.Reason}}<p class="reason">Unplaced · {{.}}</p>{{end}}
+        {{with $site}}<p>Current: <bdi>{{.Description}}</bdi>{{with .Member}} · <bdi>{{.}}</bdi>{{end}}</p>{{end}}
+        <small>Reviewed source</small>
+        <blockquote dir="auto">{{.Anchor.Quote}}</blockquote>
+        <details class="evidence">
+          <summary>Source ranges and revisions</summary>
+          <p>Reviewed bytes [{{.Anchor.Start}}, {{quoteEnd .Anchor.Start .Anchor.Quote}}) · <bdi>{{.Anchor.Revision}}</bdi></p>
+          {{with .Target.Image.SHA256}}<p>Reviewed image SHA-256 · <bdi>{{.}}</bdi></p>{{end}}
+          <p>Current{{if .Location.Start}} bytes [{{.Location.Start}}, {{.Location.End}}){{end}} · <bdi>{{$.Discussions.Revision}}</bdi></p>
+          {{if and .CurrentQuote (ne .CurrentQuote .Anchor.Quote)}}<blockquote dir="auto">{{.CurrentQuote}}</blockquote>{{end}}
+        </details>
+        {{if .Unhighlighted}}Highlight removed{{else if $site}}
+        <button class="jump" hidden data-kind="{{.Target.Kind}}" data-parent="{{.Target.Artifact.Kind}}" data-host="{{$site.Start}}"
+          {{if $site.Element}}data-member="{{$site.Element}}"{{end}}
+          {{if eq .Target.Kind "region"}}{{with .Target.Rect}}data-x="{{.X}}" data-y="{{.Y}}" data-width="{{.Width}}" data-height="{{.Height}}"{{end}}{{end}}>Show target</button>
+        {{end}}
+        {{else}}
         <blockquote dir="auto">{{.Anchor.Quote}}</blockquote>
         {{if .Unhighlighted}}Highlight removed{{else if $split}}Source only · selection splits a character{{else if $projectable}}<button class="jump" hidden>Show passage</button>{{end}}
+        {{end}}
         {{if ne .Anchor.Quote .OriginalQuote}}<details><summary>Original quote</summary><blockquote dir="auto">{{.OriginalQuote}}</blockquote></details>{{end}}
         {{if .Assignee}}<p>Assigned to <strong>@{{.Assignee}}</strong></p>{{end}}
         <div class="messages">
           {{if or (not .Messages) (ne (index .Messages 0).CreatedAt .CreatedAt) (ne (index .Messages 0).Author .Author)}}
-          <div class="byline">{{template "byline" .}}</div><p>{{if .Unhighlighted}}Started this thread{{else}}Highlighted this passage{{end}}</p>
+          <div class="byline">{{template "byline" .}}</div><p>{{if or $typed .Unhighlighted}}Started this thread{{else}}Highlighted this passage{{end}}</p>
           {{end}}
           {{range .Messages}}
           {{template "contributor" .}}

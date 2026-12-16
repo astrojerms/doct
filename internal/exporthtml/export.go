@@ -40,12 +40,15 @@ func Export(path, output string, discussions bool, assets []string) error {
 	var fragment string
 	var discussion *readingReview
 	if discussions {
-		view, err := session.LocalViewAs(path, review.Access{Role: "reader"})
+		view, err := session.LocalViewWithAssets(path, review.Access{Role: "reader"}, images)
 		if err != nil {
 			return err
 		}
 		cuts, split := boundaries(view.Markdown, view.Threads)
-		discussion = &readingReview{Threads: view.Threads, Split: split, Requests: requestLabels(view)}
+		discussion = &readingReview{
+			Threads: view.Threads, Split: split, Requests: requestLabels(view),
+			Revision: view.Revision, Sites: targetSites(view),
+		}
 		fragment = project(markup.Rich(path, []byte(view.Markdown), images), view.Markdown, cuts)
 	} else {
 		doc, err := document.Read(path)
@@ -90,6 +93,8 @@ type readingReview struct {
 	Threads  []session.Thread
 	Split    map[int]bool
 	Requests map[string]requestLabel
+	Revision string
+	Sites    map[int]*targetSite
 }
 
 type requestLabel struct {
@@ -123,8 +128,9 @@ func requestLabels(view session.View) map[string]requestLabel {
 // All other user content remains escaped template data.
 func render(w io.Writer, name string, article template.HTML, discussion *readingReview) error {
 	t, err := template.New("export").Funcs(template.FuncMap{
-		"number":  func(i int) int { return i + 1 },
-		"comment": func(body string) template.HTML { return template.HTML(markdown.Comment([]byte(body))) },
+		"number":   func(i int) int { return i + 1 },
+		"quoteEnd": func(start int, quote string) int { return start + len(quote) },
+		"comment":  func(body string) template.HTML { return template.HTML(markdown.Comment([]byte(body))) },
 	}).Parse(page)
 	if err != nil {
 		return err

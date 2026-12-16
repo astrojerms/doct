@@ -12,19 +12,23 @@ import (
 )
 
 // A Cell is one cursor stop. Start and End are half-open Markdown byte
-// offsets, both -1 for decorations and text without an exact source span.
+// offsets. A negative Start and End == -1 mean there is no exact span.
 type Cell struct {
 	Text              string
 	Start, End, Width int
 	Style             string
 }
 
+// A generated prefix may be skipped to reach the text it introduces.
+// Unlike other unmapped text (Start == -1), it consumes no source bytes.
+const generatedPrefix = -2
+
 // Rows are wrapped for display. A column indexes cells, not terminal columns.
 type Rows []Row
 
 type Row struct {
 	Cells      []Cell
-	origin     int    // raw byte offset, even on empty rows; -1 in rendered mode
+	origin     int    // raw row or generated code caption byte offset; -1 otherwise
 	through    int    // end of the last mapped cell up to and including this row
 	media      span   // navigation only: containing Markdown construct, never a selection
 	drawing    bool   // this row substitutes for hidden diagram source
@@ -33,7 +37,7 @@ type Row struct {
 }
 
 // EditorOffset finds a source position for the editor, not a selection
-// endpoint. A raw line has an origin even when none of it is selectable.
+// endpoint. Raw lines and code captions can have an origin without text.
 func (rows Rows) EditorOffset(row, col int) (int, bool) {
 	if row < 0 || row >= len(rows) {
 		return 0, false
@@ -48,7 +52,7 @@ func (rows Rows) EditorOffset(row, col int) (int, bool) {
 		if ch.Start >= 0 {
 			return ch.Start, true
 		}
-		if ch.Style != "marker" && ch.Style != "edge" {
+		if ch.Start != generatedPrefix {
 			break
 		}
 	}
@@ -136,9 +140,13 @@ func lineCells(text string, runs []layoutRun) iter.Seq2[int, Cell] {
 				runs = runs[1:]
 			}
 			cell := Cell{Text: cluster, Style: runs[0].style, Start: -1, End: -1}
-			if runs[0].source >= 0 && (len(runs) == 1 || end <= runs[1].at) {
-				cell.Start = runs[0].source + at - runs[0].at
-				cell.End = cell.Start + len(cluster)
+			if len(runs) == 1 || end <= runs[1].at {
+				if runs[0].source >= 0 {
+					cell.Start = runs[0].source + at - runs[0].at
+					cell.End = cell.Start + len(cluster)
+				} else if runs[0].source == generatedPrefix {
+					cell.Start = generatedPrefix
+				}
 			}
 			if cluster != "\t" {
 				// Width is independent of cursor boundaries: uniseg can
@@ -177,7 +185,7 @@ func (rows Rows) add(cells []Cell, origin int) Rows {
 
 // Generated labels use only single-column characters.
 func marker(text string) Cell {
-	return Cell{Text: text, Width: utf8.RuneCountInString(text), Style: "marker", Start: -1, End: -1}
+	return Cell{Text: text, Width: utf8.RuneCountInString(text), Style: "marker", Start: generatedPrefix, End: -1}
 }
 
 func appendMarkers(dst []Cell, text string) []Cell {

@@ -93,7 +93,7 @@ func (t *pageTable) layout(rows Rows, width int, format lineFormat) Rows {
 		var left offset
 		fill := func(right offset) {
 			if right.x > left.x {
-				line = append(line, Cell{Text: blank.String()[left.at:right.at], Width: right.x - left.x, Style: style, Start: -1, End: -1})
+				line = append(line, Cell{Text: blank.String()[left.at:right.at], Width: right.x - left.x, Style: style, Start: generatedPrefix, End: -1})
 			}
 		}
 		for _, v := range values {

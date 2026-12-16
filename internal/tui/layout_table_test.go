@@ -2,9 +2,11 @@ package tui
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rivo/uniseg"
 )
 
@@ -50,6 +52,65 @@ func TestQueueTableFitsReviewColumn(t *testing.T) {
 		start, end, err := rows.Range(4, len(rows[4].Cells)-1, 4, 0)
 		if err != nil || source[start:end] != "Previous worker finishes | Discard its result | Queue" {
 			t.Fatalf("width %d: last action [%d,%d): %v", width, start, end, err)
+		}
+	}
+}
+
+func TestStackedTableEditorNavigation(t *testing.T) {
+	t.Setenv("EDITOR", "vi")
+	design, err := os.ReadFile("../../docs/examples/queue.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const phrase = "Previous worker finishes"
+	source := string(design)
+	start := strings.Index(source, phrase)
+	m := localModel(t, source)
+	for _, width := range []int{28, 60} {
+		deliver(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+		enterField(t, m, "/"+phrase)
+		if m.raw || cell(m.rows, m.cursor).Start != start {
+			t.Fatalf("width %d: missed rendered table value: %s", width, m.View())
+		}
+		deliver(t, m, runes("0v"))
+		if m.mark != nil || cell(m.rows, m.cursor).Start >= 0 {
+			t.Fatalf("width %d: expected an unselectable field label: %s", width, m.View())
+		}
+		deliver(t, m, runes("t"))
+		if !m.raw || cell(m.rows, m.cursor).Start != start {
+			t.Fatalf("width %d: label did not lead to raw value at %d: %s", width, start, m.View())
+		}
+		deliver(t, m, runes("t"))
+	}
+	m.keys(runes("0e"))
+	want := "+" + strconv.Itoa(1+strings.Count(source[:start], "\n"))
+	if m.editor == nil || m.editor.Args[1] != want {
+		t.Fatalf("expected editor at %s, got %v (%s)", want, m.editor, m.notice)
+	}
+}
+
+func TestTableEditorOffsetAcrossDecorations(t *testing.T) {
+	const source = "> | Key | Value |\n> | --- | --- |\n> | a long first column | ![alt](pic.png) |\n> | second | &copy;tail |"
+	for _, width := range []int{28, 80} {
+		m := model{rows: Layout(source, width, false)}
+		for _, value := range []string{"alt", "tail"} {
+			start := strings.Index(source, value)
+			p, found := m.atByte(start)
+			if !found || cell(m.rows, p).Start != start || p.col == 0 {
+				t.Fatalf("width %d: missing decorated %q", width, value)
+			}
+			// Quotation, field label or divider, and image cue may
+			// lead to alt text. Never step over a decoded entity.
+			cells := m.rows[p.row].Cells
+			for i := p.col - 1; i >= 0 && cells[i].Start < 0; i-- {
+				if _, _, err := m.rows.Range(p.row, i, p.row, p.col); err == nil {
+					t.Fatalf("width %d: selected %q before %q", width, cells[i].Text, value)
+				}
+				offset, ok := m.rows.EditorOffset(p.row, i)
+				if ok != (value == "alt") || ok && offset != start {
+					t.Errorf("width %d: %q before %q led to byte %d, ok=%t", width, cells[i].Text, value, offset, ok)
+				}
+			}
 		}
 	}
 }

@@ -123,7 +123,7 @@ type picture struct {
 // inline images never break a value or interrupt segmentation of a line.
 func (p *pageLayout) image(tag html.Token) {
 	p.imageOpen = true
-	p.write("[Image] ", -1, "marker")
+	p.write("[Image] ", generatedPrefix, "marker")
 	image, ok := p.doc.Images[numericAttr(tag, "data-artifact-start", -1)]
 	if !ok {
 		// Keep the inline cues and mapped descriptions, but bound the
@@ -135,7 +135,7 @@ func (p *pageLayout) image(tag html.Token) {
 		return
 	}
 	if !image.HasAlt {
-		p.write("No description", -1, "marker")
+		p.write("No description", generatedPrefix, "marker")
 	}
 	status, art := p.previews.preview(image, p.width)
 	p.pictures = append(p.pictures, picture{span{image.Start, image.End}, status, art})

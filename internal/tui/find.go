@@ -443,7 +443,7 @@ func (m *model) seekSource(start, end int, heading bool) {
 func (m *model) visibleSource(p point, start, end int) bool {
 	for ; p.row < len(m.rows); p.row++ {
 		for _, ch := range m.rows[p.row].Cells[p.col:] {
-			if ch.Start < 0 && (ch.Style == "marker" || ch.Style == "edge") {
+			if ch.Start == generatedPrefix {
 				continue
 			}
 			if ch.Start < 0 || ch.Start > start {

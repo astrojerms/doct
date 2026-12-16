@@ -19,13 +19,17 @@ checkout. Ask about one arrow, either of two steps labeled **Check**, or
 part of a wireframe. [Find the same target](#discuss-an-artifact) in the
 browser, terminal, CLI or MCP, even after the drawing moves.
 
+[Edit Markdown and compare designs](#edit-markdown-and-compare-designs)
+on a local file. Keep private checkpoints and bring back earlier wording
+without rolling back the discussion.
+
 ## Install or upgrade
 
-With Go 1.25 or later, install from the v0.12.0 tag for illustrated
-documents, or **build from this checkout for artifact discussions**:
+With Go 1.25 or later, install from the v0.13.0 tag for artifact
+discussions, or **build from this checkout for editing and revision history**:
 
 ```sh
-go install github.com/astrojerms/doct/cmd/doct@v0.12.0
+go install github.com/astrojerms/doct/cmd/doct@v0.13.0
 ```
 
 For the latest release use `@latest` instead. To build and install from
@@ -202,6 +206,31 @@ to verify it, even if the Markdown hasn't changed.
 To discuss the **wording** instead, select text in the source. Only text
 threads support reattachment, requests for review and proposed edits.
 Neither kind of comment changes the document.
+
+## Edit Markdown and compare designs
+
+On Linux or macOS, start with a trusted local `.md` or `.markdown` file.
+Run `doct init plan.md` first for a new review. Already using workspace
+project storage? [Move the review back](docs/workspaces.md#move-review-storage)
+instead. Then try:
+
+```sh
+doct edit plan.md
+doct history plan.md
+```
+
+Correct a sentence. Ctrl-D compares disk with your draft; Esc returns.
+Ctrl-S saves ordinary Markdown and keeps both versions privately.
+Ctrl-Q quits. Open `plan.md` in your usual editor and save another change.
+Pick a full ID from `history` and run `doct compare plan.md ID current`.
+`current` means the file on disk. Use `doct checkpoint plan.md` to keep
+that external edit before it changes again.
+
+[Compare two illustrated designs](docs/revision-history.md) offline,
+[handle a competing save](docs/revision-history.md#if-someone-else-saves)
+or [preview a restore](docs/revision-history.md#restore-only-the-markdown).
+`doct restore plan.md ID` writes nothing until you run a separate
+confirmation. It restores **only Markdown**, not pictures or review state.
 
 ## Review several documents
 
@@ -396,7 +425,8 @@ can't be undone can remain there. To remove retained copies, use a trusted
 Unrelated actions remain recoverable. IDs, timestamps, digests and decision
 evidence can remain to guard against [resurrection on merge](docs/sharing.md#merge-sidecars-with-git).
 Purging a discussion doesn't remove a [submitted cover note](#send-a-review)
-or the record that feedback was sent.
+or the record that feedback was sent. It doesn't erase
+[private Markdown checkpoints](docs/revision-history.md#keep-or-remove-history).
 
 ## Agent review
 
@@ -425,7 +455,7 @@ doct thread plan.md "$id"
 ```
 
 Use the **suggestion ID**, not the thread ID, with `doct accept plan.md ID`
-or `doct reject plan.md ID`. Only acceptance writes Markdown. An edit
+or `doct reject plan.md ID`. Only acceptance applies the proposal. An edit
 elsewhere in the file or moving the discussion to an identical passage
 makes the proposal stale. To propose a deletion, pass `--with ''` explicitly.
 
@@ -748,6 +778,9 @@ absolute path, for example `export EDITOR=vi`. Arguments are split on
 whitespace without shell expansion. Save and exit the editor to return to
 the review. If the rendered row has no known source line, press `t`
 and move to the line in raw mode. URL sessions never open a local editor.
+This external editor handoff doesn't record checkpoints. For the built-in
+source editor, run [`doct edit PATH`](#edit-markdown-and-compare-designs)
+separately.
 
 ## Live browser review
 
@@ -859,7 +892,9 @@ for CLI and terminal access. Never put a token in a URL or command argument.
 
 Use a trusted HTTP or HTTPS session base URL instead of `PATH` in `tui`,
 `read` or any [review command](#review-commands) your role permits except
-local-only `purge`. CLI JSON keeps the supplied URL as `path`.
+local-only `purge`. `edit` here means correcting a **message**. Neither
+source editing nor revision history accepts URLs. CLI JSON keeps the
+supplied URL as `path`.
 For URL writes that allow omitting `--revision`, the CLI fetches a revision
 just before writing. Pass the revision you inspected to guard against earlier
 edits. For `comment --target` pass the revision, document ID and instance
@@ -936,6 +971,8 @@ See [agent review commands](docs/agent-review.md#commands-and-json) for
 assignment, review requests, responses, notifications and proposal decisions.
 [Presentation and feedback commands](docs/conversational-reviews.md#command-guide)
 are separate; `doct comment` always posts immediately.
+For `edit PATH` without a message ID, `checkpoint`, `history`, `show`,
+`compare` and `restore`, see [local Markdown commands](docs/revision-history.md#command-reference).
 
 ```text
 doct init PATH
@@ -1063,11 +1100,16 @@ or you could start a second discussion history.
   messages and earlier edits**, names, assignments, proposals and hashes. Treat both
   files as untrusted; plain `read` and `section` output raw bytes, including
   terminal controls.
-- Writes support Linux, macOS, FreeBSD, OpenBSD, NetBSD and DragonFly BSD
+- Ordinary review writes support Linux, macOS, FreeBSD, OpenBSD, NetBSD and DragonFly BSD
   on local filesystems with directory `flock` and atomic rename. The directory
   must be readable, writable and searchable. Reads do not need locking.
   Use a regular sidecar file, not a symlink. doct refuses to overwrite
   corrupt or unsupported reviews.
+- [Local Markdown editing and history](docs/revision-history.md#files-and-permissions)
+  require Linux or macOS and an initialized adjacent review. They don't
+  upgrade or rewrite it. Checkpoints can contain removed source and original
+  images in plaintext. [Inspect and remove them](docs/revision-history.md#keep-or-remove-history)
+  separately, preferably before moving the file.
 - [Presentations](docs/conversational-reviews.md#permissions-and-limits)
   require Linux or macOS. Use regular files without hard links or symlinks
   in the path. Extensions `.md` and `.markdown` are case-insensitive.
@@ -1081,7 +1123,7 @@ or you could start a second discussion history.
 - Keep in-place files and promotion destinations **outside** `doct/sessions`.
   To save a temporary pair, stop serving and use `doct promote REVIEW_ID NEW_DIR`
   rather than moving the files yourself.
-- Reading, presenting and drafting don't upgrade a review. The first edit,
+- Reading, presenting and drafting don't upgrade a review. The first message edit,
   withdrawal, reattachment, mark removal, thread deletion or verified protected
   human message needs at least version 2. An explicit review request,
   response or remote agent message or suggestion needs at least version 3.

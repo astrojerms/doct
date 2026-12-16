@@ -56,6 +56,10 @@ Pack selected PNG, JPEG and passive SVG files with the Markdown. After unpacking
 
 [Inspect and reply by ID](agent-review.md#ask-about-an-artifact) in the browser, terminal, CLI or MCP. [Send a mixed review](conversational-reviews.md#answer-a-question-about-a-drawing) with passage and artifact questions. Verify image regions with separate explicit grants. Upgrade all clients before saving [version 5 reviews](../README.md#storage-and-safety).
 
+## Available in this checkout: [v0.14.0 — Editing and revision history](https://github.com/astrojerms/doct/milestone/14)
+
+[Correct Markdown from the keyboard](../README.md#edit-markdown-and-compare-designs) or keep using an external editor. [Compare two designs](revision-history.md) with their diagram source, drawings, granted images and today's discussion targets. Keep checkpoints privately, [inspect competing changes](revision-history.md#if-someone-else-saves) and [restore earlier Markdown](revision-history.md#restore-only-the-markdown) without rolling back the review.
+
 ## Upcoming milestones
 
 Work is authorized from v0.11.0 through v0.16.0. The milestones below are planned, not released. Agree on [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementing each change.
@@ -63,10 +67,6 @@ Work is authorized from v0.11.0 through v0.16.0. The milestones below are planne
 Across milestones, give people and agents equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document security or permission exceptions. Test real clients against the same review, including denied operations and stale writes. Keep the optional skill current so agents can author readable documents and artifacts, interpret feedback and respond in place.
 
 D2, charts from CSV or JSON, OpenAPI previews and math are ideas to explore, not planned formats.
-
-### [v0.14.0 — Editing and revision history](https://github.com/astrojerms/doct/milestone/14)
-
-Make lightweight Markdown edits alongside external editors. Compare revisions, including visual changes to artifacts, and restore an earlier version without silently overwriting newer work.
 
 ### [v0.15.0 — Offline synchronization and presence](https://github.com/astrojerms/doct/milestone/15)
 

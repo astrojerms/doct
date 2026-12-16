@@ -1,6 +1,6 @@
 # Review Markdown with an agent
 
-Work on **one document**, offline or over a live session. Ask for evidence on a passage, see who answered and inspect the exact change before deciding. A reply, a completed review, an approval and an accepted suggestion mean different things. **Only accepting a suggestion edits the source.**
+Work on **one document**, offline or over a live session. Ask for evidence on a passage, see who answered and inspect the exact change before deciding. A reply, a completed review, an approval and an accepted suggestion mean different things. **Only accepting a suggestion applies it.** Acceptance doesn't record a [Markdown checkpoint](revision-history.md). MCP `edit` corrects a message; no MCP role can edit Markdown directly, access private checkpoints or restore a file.
 
 This guide uses single-document commands. To search several reviews or give an agent a fixed list of documents, use [workspace CLI and MCP](workspaces.md#connect-an-agent). A workspace inbox also includes current unanswered requests on open discussions.
 

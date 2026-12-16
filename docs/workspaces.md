@@ -222,6 +222,12 @@ Local roles are `reader`, `commenter` and `editor`. A local commenter can sugges
 
 ## Move review storage
 
+Workspace commands don't expose [private Markdown checkpoints](revision-history.md).
+Moving a review doesn't move those versions. Note the directory from
+`doct history PATH` before moving or renaming. For local Markdown editing
+or history, use the real file path with its review back beside it, not a
+workspace ID. Don't run `init` to replace a project review.
+
 Keep `adjacent` for compatibility unless you want reviews together under `.doct/reviews/`. **Coordinate with everyone using the project.** Older versions and all single-file commands still look for `PATH.doct.json`. With project storage, using them to write can start a competing history. It can also omit the discussion you meant to share.
 
 1. Stop writers and servers. Finish interrupted acceptances first. Back up sources, configuration and reviews privately, including retained history. Keep the old paths and IDs.

@@ -2,6 +2,8 @@
 
 For a live review of several selected files, use [workspace access](workspaces.md#choose-who-can-read-and-write). If you keep reviews in the project directory, [move them back beside their sources](workspaces.md#move-review-storage) before using single-file commands to share or update them. Those commands never look up project settings.
 
+Packing, unpacking, exporting a reading copy and merging reviews don't transfer [private Markdown history](revision-history.md). Live access doesn't expose it either. Sharing a standalone `compare --html` file is different: inspect both selected designs, including old text, images and discussion targets, before sending it.
+
 Choose what the recipient needs. A recipient can keep anything you send.
 
 | Goal | Share | Discussion |

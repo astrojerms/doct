@@ -94,12 +94,18 @@ func (q *operation) apply(ctx context.Context) (any, error) {
 	var r session.Result
 	var err error
 	switch {
+	case q.Op == "reply" && q.Guard != "":
+		if q.store != nil {
+			r, err = session.BoundReplyWithAssets(q.store, a, q.Access, q.Images)
+		} else if q.doc != nil || q.Session != nil || q.Images != nil {
+			return nil, session.ErrDenied
+		} else {
+			r, err = session.LocalGuardedReply(q.path, a, q.Access)
+		}
 	case q.doc != nil:
 		// A one-shot command has no cached view. The bound client fills
 		// missing live preconditions without refreshing supplied ones.
 		r, err = q.doc.Apply(ctx, session.View{}, a)
-	case q.store != nil && q.Op == "reply" && q.Guard != "":
-		r, err = session.BoundReplyWithAssets(q.store, a, q.Access, q.Images)
 	case q.store != nil:
 		r, err = session.BoundApplyWithAssets(q.store, a, q.Access, q.Images)
 	case session.Remote(q.path):
@@ -125,7 +131,7 @@ func (q *operation) apply(ctx context.Context) (any, error) {
 		if q.doc == nil {
 			r.Path, r.Instance = q.path, ""
 		}
-		return detail(r), nil
+		return Detail(r), nil
 	}
 }
 

@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -296,7 +298,13 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			b.respond(w, v)
 			return
 		}
-		v.HTML = markup.Rich(v.Path, []byte(v.Markdown), b.site.images)
+		var article string
+		if b.site.project == nil {
+			article = articleKey(&v)
+		}
+		if keys := r.Header.Values("Doct-Article"); article == "" || len(keys) != 1 || keys[0] != article {
+			v.HTML = markup.Rich(v.Path, []byte(v.Markdown), b.site.images)
+		}
 		// The header routes an open review only. No caller can change a
 		// protected principal's notifications by supplying another name.
 		var name string
@@ -327,7 +335,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			Notifications []session.ThreadNotifications `json:"notifications"`
 			Inbox         []string                      `json:"inbox"`
 		}{v, comments, session.Summary(v), session.Notifications(v, name), ids}
-		b.respond(w, doc)
+		b.respondWithArticle(w, doc, article)
 	case "/api/review":
 		b.submit(w, r)
 	case "/api/threads":
@@ -335,6 +343,14 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	case "/api/events":
 		b.events(w, r)
 	}
+}
+
+// Only the article can be reused. Image grants are fixed for the lifetime
+// of an instance, while discussion and permissions are read on every request.
+func articleKey(v *session.View) string {
+	sum := sha256.New()
+	_ = json.NewEncoder(sum).Encode([4]string{v.Instance, v.DocumentID, v.Path, v.Revision})
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 // Rendering, publishing an edit, or waiting on a slow subscriber may have
@@ -351,9 +367,16 @@ func (b binding) check() error {
 }
 
 func (b binding) respond(w http.ResponseWriter, value any) {
+	b.respondWithArticle(w, value, "")
+}
+
+func (b binding) respondWithArticle(w http.ResponseWriter, value any, article string) {
 	if err := b.check(); err != nil {
 		b.denyDocument(w, err)
 		return
+	}
+	if article != "" {
+		w.Header().Set("Doct-Article", article)
 	}
 	writeJSON(w, http.StatusOK, value)
 }

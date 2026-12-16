@@ -93,6 +93,56 @@ func TestReviewAPI(t *testing.T) {
 	}
 }
 
+func TestArticleRefreshKeepsCurrentDiscussion(t *testing.T) {
+	s := newSite(t)
+	read := func(s *site, article string) (*httptest.ResponseRecorder, string) {
+		t.Helper()
+		r := httptest.NewRequest("GET", s.origin+"/api/document", nil)
+		if article != "" {
+			r.Header.Set("Doct-Article", article)
+		}
+		r.Header.Set("Doct-Reviewer", "Jo")
+		w := request(t, s, r, 200)
+		return w, w.Header().Get("Doct-Article")
+	}
+	w, initial := read(s, "")
+	var v session.View
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || initial == "" || v.HTML == "" {
+		t.Fatal("missing initial article")
+	}
+	thread := applyAs(t, s, "", v, session.Action{Op: "comment", Quote: "Plan", Author: "Lee", Body: "First"}, 200)
+	w, key := read(s, initial)
+	v = session.View{}
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || key == "" || key == initial || v.DocumentID == "" || v.HTML == "" {
+		t.Fatal("initializing a review did not refresh its article")
+	}
+	reply := applyAs(t, s, "", v, session.Action{Op: "reply", ID: thread.ID, Author: "Lee", Body: "@Jo **look**"}, 200)
+	w, echoed := read(s, key)
+	var current struct {
+		Markdown      string
+		Revision      string
+		Threads       []session.Thread
+		HTML          json.RawMessage               `json:"html"`
+		CommentHTML   map[string]string             `json:"comment_html"`
+		Notifications []session.ThreadNotifications `json:"notifications"`
+		Inbox         []string                      `json:"inbox"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &current); err != nil {
+		t.Fatal(err)
+	}
+	if echoed != key || current.HTML != nil || current.Markdown != source || current.Revision != v.Revision ||
+		len(current.Threads) != 1 || len(current.Threads[0].Messages) != 2 || len(current.Threads[0].Controls) == 0 ||
+		!strings.Contains(current.CommentHTML[reply.Messages[1].ID], "<strong>look</strong>") ||
+		len(current.Inbox) != 1 || current.Inbox[0] != thread.ID || len(current.Notifications) != 1 || current.Notifications[0].ThreadID != thread.ID {
+		t.Fatalf("conditional snapshot lost current discussion or repeated article: %s", w.Body)
+	}
+	w, fresh := read(newHandler(s.path, s.host), key)
+	var restarted session.View
+	if err := json.Unmarshal(w.Body.Bytes(), &restarted); err != nil || fresh == "" || fresh == key || restarted.HTML != v.HTML || restarted.Instance == v.Instance {
+		t.Fatal("replacement listener reused an old article")
+	}
+}
+
 func TestDocumentFormatsOnlyCurrentMessages(t *testing.T) {
 	s := newSite(t)
 	v := getView(t, s)

@@ -89,6 +89,13 @@ Live file views SHALL use only the image bytes granted at launch for that listen
 - **THEN** a fresh browser still sees the original map and no sibling image
 - **AND** removing the map reference removes its payload from the next snapshot
 
+#### Scenario: Refresh a discussion without downloading unchanged images
+
+- **GIVEN** a browser has the rendered article and `Doct-Article` value from a single-document snapshot
+- **WHEN** it sends that value back in one `Doct-Article` header after a reply but no change to the instance, document ID, path or revision
+- **THEN** the authorized snapshot includes the current source, reply and controls without resending `html` or its image data
+- **AND** a missing, repeated or stale value cannot suppress rendering, even at the same URL after a restart
+
 #### Scenario: Read a protected image without gaining file access
 
 - **WHEN** an authenticated HTTPS reader opens the rendered snapshot and requests the granted image by path

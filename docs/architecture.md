@@ -78,6 +78,8 @@ For `comment` and `reply`, the browser and terminal send `expected_document_id` 
 
 `GET /api/document` includes [summary and notification groups](agent-review.md#summary-and-notifications). For `inbox` (thread IDs) and `notifications`, protected snapshots use the authenticated name; open sessions can supply a `Doct-Reviewer` request header with the desired handle. An unusable handle yields empty personal lists. Don't put credentials or personal filters in the URL.
 
+Single-document browser snapshots return an opaque `Doct-Article` header bound to `instance`, `document_id`, `path` and `revision`. A browser holding that article can send the value back in a single `Doct-Article` request header. Only an exact match skips rendering and omits `html`; the response is still a fresh, authorized `200` snapshot with source, discussion and controls. The header is not a credential. `Doct-View: source` and workspace snapshots don't use it.
+
 For each collaboration write, supply the displayed `revision`, `instance`, `expected_document_id`, target `id` and the **whole thread** `guard` (`thread.controls[0].guard`), even for a request or suggestion ID. Inspect the latest view before choosing an action. The authenticated actor supplies protected authorship. On open HTTP, include `author` for `request`, `complete`, `approve` and `suggest`.
 
 | `op` | `id` | Other fields |

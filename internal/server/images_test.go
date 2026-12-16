@@ -28,8 +28,8 @@ func TestProtectedImageSnapshot(t *testing.T) {
 	const body = "![Panel](wire.svg)\n\n```mermaid\nflowchart LR\nA --> B\n```\n"
 	workspacePrivateFile(t, path, body)
 	access, users := accessFile(t)
-	cert, key := keyPair(t, time.Now().Add(time.Hour), x509.ExtKeyUsageServerAuth)
-	config := Config{Addr: "127.0.0.1:0", Access: workspaceTestPath(t, access), Cert: workspaceTestPath(t, cert), Key: workspaceTestPath(t, key), Assets: []string{"wire.svg"}}
+	cert, certKey := keyPair(t, time.Now().Add(time.Hour), x509.ExtKeyUsageServerAuth)
+	config := Config{Addr: "127.0.0.1:0", Access: workspaceTestPath(t, access), Cert: workspaceTestPath(t, cert), Key: workspaceTestPath(t, certKey), Assets: []string{"wire.svg"}}
 	pem, err := os.ReadFile(cert)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestProtectedImageSnapshot(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	get := func(route, token, view string, status int) (string, string) {
+	get := func(route, token, view string, status int, articles ...string) (string, http.Header) {
 		t.Helper()
 		r, err := http.NewRequest("GET", origin+route, nil)
 		if err != nil {
@@ -67,6 +67,9 @@ func TestProtectedImageSnapshot(t *testing.T) {
 		}
 		if view != "" {
 			r.Header.Set("Doct-View", view)
+		}
+		for _, article := range articles {
+			r.Header.Add("Doct-Article", article)
 		}
 		res, err := client.Do(r)
 		if err != nil {
@@ -80,17 +83,21 @@ func TestProtectedImageSnapshot(t *testing.T) {
 		if status != 200 && (strings.Contains(string(data), "data:image") || strings.Contains(string(data), "<svg") || strings.Contains(string(data), "wire.svg")) {
 			t.Fatal("error response revealed image data")
 		}
-		return string(data), res.Header.Get("Content-Security-Policy")
+		if (status != 200 || view == "source") && res.Header.Get("Doct-Article") != "" {
+			t.Fatal("error or source response disclosed an article key")
+		}
+		return string(data), res.Header
 	}
-	shell, policy := get("/", "", "", 200)
+	shell, headers := get("/", "", "", 200)
+	policy := headers.Get("Content-Security-Policy")
 	if strings.Contains(shell, "wire.svg") || !strings.Contains(policy, "default-src 'none'") || !strings.Contains(policy+";", "; img-src data:;") || strings.Count(policy, "data:") != 1 {
 		t.Fatalf("unexpected public shell or policy: %q", policy)
 	}
 	get("/wire.svg", users.reader, "", 404)
 	get("/api/document", "", "", 401)
-	read := func(view string) session.View {
+	read := func(view string, articles ...string) (session.View, string) {
 		t.Helper()
-		data, _ := get("/api/document", users.reader, view, 200)
+		data, headers := get("/api/document", users.reader, view, 200, articles...)
 		dec := json.NewDecoder(strings.NewReader(data))
 		if view == "source" {
 			dec.DisallowUnknownFields()
@@ -99,29 +106,44 @@ func TestProtectedImageSnapshot(t *testing.T) {
 		if err := dec.Decode(&v); err != nil || v.Actor == nil || v.Actor.Role != "reader" {
 			t.Fatalf("invalid authenticated snapshot: %v", err)
 		}
-		return v
+		return v, headers.Get("Doct-Article")
 	}
-	first, plain := read(""), read("source")
+	first, key := read("")
 	if first.Markdown != body || !strings.Contains(first.HTML, "data:image/svg+xml;base64,") || !strings.Contains(first.HTML, "<svg") {
 		t.Fatal("missing protected illustration or diagram")
 	}
+	same, echoed := read("", key)
+	if key == "" || echoed != key || same.HTML != "" || same.Markdown != body || same.Revision != first.Revision || same.Instance != first.Instance {
+		t.Fatalf("unchanged refresh: key issued=%t, HTML bytes %d -> %d", key != "", len(first.HTML), len(same.HTML))
+	}
+	for _, values := range [][]string{nil, {key, key}, {key + ", " + key}} {
+		if full, got := read("", values...); full.HTML != first.HTML || got != key {
+			t.Fatal("missing or ambiguous article key suppressed the image")
+		}
+	}
+	get("/api/document", "", "", 401, key)
+	other, headers := get("/api/document", users.editor, "", 200, key)
+	if headers.Get("Doct-Article") == key || !strings.Contains(other, "data:image/svg+xml;base64,") {
+		t.Fatal("a different credential reused the reader's article")
+	}
+	plain, _ := read("source", key)
 	if plain.Markdown != body || plain.Revision != first.Revision || plain.Instance != first.Instance || plain.HTML != "" {
 		t.Fatal("source view mixed rendered assets with the original snapshot")
 	}
 	workspacePrivateFile(t, image, "not an image anymore")
 	workspacePrivateFile(t, filepath.Join(root, "neighbor.svg"), wireframe)
 	workspacePrivateFile(t, path, body+"\n![Nearby](neighbor.svg)")
-	updated := read("")
-	if updated.Revision == first.Revision || strings.Count(updated.HTML, "data:image/") != 1 || !strings.Contains(updated.HTML, "Nearby") {
+	updated, next := read("", key)
+	if next == "" || next == key || updated.Revision == first.Revision || strings.Count(updated.HTML, "data:image/") != 1 || !strings.Contains(updated.HTML, "Nearby") {
 		t.Fatal("refresh reopened the image or disclosed an ungranted neighbor")
 	}
 	workspacePrivateFile(t, path, "![Nearby](neighbor.svg)")
-	if strings.Contains(read("").HTML, "data:image/") {
+	if removed, _ := read("", next); strings.Contains(removed.HTML, "data:image/") {
 		t.Fatal("unreferenced grant survived source update")
 	}
 	workspacePrivateFile(t, path, body)
 	workspacePrivateFile(t, access, "{}")
-	get("/api/document", users.reader, "", 401)
+	get("/api/document", users.reader, "", 401, key)
 }
 
 func TestImageGrantAdmission(t *testing.T) {

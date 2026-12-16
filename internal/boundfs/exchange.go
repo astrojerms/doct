@@ -54,6 +54,26 @@ func (f File) ObjectID() string {
 	return fmt.Sprintf("%d:%d:%d", f.stat.dev, f.stat.ino, f.stat.mtime.Nano())
 }
 
+// BirthTime returns the checked file's creation time in nanoseconds, or zero
+// when unavailable. Unlike mtime it survives an in-place edit, and helps
+// distinguish a new file allocated the same inode after an unlink.
+func (f File) BirthTime() (int64, error) {
+	file, st, err := f.root.open(f.name, f.stat.size)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	if st != f.stat {
+		return 0, errChanged
+	}
+	fd := int(file.Fd())
+	var raw unix.Stat_t
+	if err := unix.Fstat(fd, &raw); err != nil {
+		return 0, err
+	}
+	return birthTime(fd, &raw), nil
+}
+
 // Keep makes a private stage durable for an exchange that can outlive the
 // process. Validate the retained name and snapshot before handing cleanup
 // to the caller. Defer Discard as usual for all failures before handoff.

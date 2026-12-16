@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/revision"
@@ -119,34 +120,53 @@ func TestInterruptReleasedHub(t *testing.T) {
 }
 
 func TestInterruptUnverifiedRename(t *testing.T) {
-	x := newInterruptCase(t)
-	x.crash(t, "apply", "hub-rename")
-	// The rename was visible but its receipt was not persisted. New bytes
-	// alone cannot establish that the original staged file arrived.
-	interruptCheck(t, os.Rename(x.hub, x.hub+".original"))
-	interruptWrite(t, x.hub, interruptMerged)
-	files := x.pairs(t)
-	if _, err := Recover(x.work, x.hub); err == nil {
-		t.Fatal("treated an unrelated file with identical content as a verified rename")
+	for _, stage := range []string{"hub-rename", "work-rename"} {
+		t.Run(stage, func(t *testing.T) {
+			x := newInterruptCase(t)
+			x.crash(t, "apply", stage)
+			path, before := x.hub, interruptHub
+			if stage == "work-rename" {
+				path, before = x.work, interruptWork
+			}
+			// Neither identical nor divergent bytes on another inode prove
+			// the staged source arrived before the crash.
+			interruptCheck(t, os.Rename(path, path+".original"))
+			for _, text := range []string{interruptMerged, "Someone else's version\n"} {
+				interruptWrite(t, path, text)
+				files := x.pairs(t)
+				if _, err := Recover(x.work, x.hub); !errors.Is(err, ErrPending) {
+					t.Fatalf("unverified rename: %v", err)
+				}
+				files.unchanged(t)
+				interruptOutgoing(t, path, before)
+			}
+			interruptCheck(t, os.Rename(path+".original", path))
+			x.recover(t, "recovered")
+			x.checkComplete(t)
+		})
 	}
-	files.unchanged(t)
-	interruptOutgoing(t, x.hub, interruptHub)
-	interruptCheck(t, os.Rename(x.hub+".original", x.hub))
-	x.recover(t, "recovered")
-	x.checkComplete(t)
 }
 
 func TestInterruptExternalSave(t *testing.T) {
 	for _, tc := range []struct {
-		stage                                            string
-		saveWork, sameBytes, hubPublished, workPublished bool
+		stage                                                     string
+		inPlace, saveWork, sameBytes, hubPublished, workPublished bool
 	}{
 		{stage: "work-prepare", sameBytes: true},
+		{stage: "hub-rename", inPlace: true, hubPublished: true},
+		{stage: "hub-source", inPlace: true, hubPublished: true},
 		{stage: "hub-source", hubPublished: true},
+		{stage: "work-rename", inPlace: true, saveWork: true, hubPublished: true, workPublished: true},
+		{stage: "work-source", inPlace: true, saveWork: true, hubPublished: true, workPublished: true},
+		{stage: "work-source", saveWork: true, hubPublished: true, workPublished: true},
 		{stage: "hub-review", saveWork: true, hubPublished: true},
 		{stage: "work-review", saveWork: true, hubPublished: true, workPublished: true},
 	} {
-		t.Run(tc.stage, func(t *testing.T) {
+		name := tc.stage
+		if tc.inPlace {
+			name += "/in-place"
+		}
+		t.Run(name, func(t *testing.T) {
 			x := newInterruptCase(t)
 			x.crash(t, "apply", tc.stage)
 			path, choice := x.hub, "hub"
@@ -160,9 +180,32 @@ func TestInterruptExternalSave(t *testing.T) {
 			} else {
 				text = strings.Replace(text, "Offline wording", "Later save", 1)
 			}
-			interruptWrite(t, path+".save", text)
-			interruptCheck(t, os.Rename(path+".save", path))
+			if tc.inPlace {
+				interruptWrite(t, path, text)
+			} else {
+				interruptWrite(t, path+".save", text)
+				interruptCheck(t, os.Rename(path+".save", path))
+			}
 			saved := x.pairs(t)
+			if strings.HasSuffix(tc.stage, "-rename") {
+				root, err := boundfs.Open(filepath.Dir(path))
+				interruptCheck(t, err)
+				defer root.Close()
+				f, err := root.Read(filepath.Base(path), review.MaxSharedBytes)
+				interruptCheck(t, err)
+				birth, err := f.BirthTime()
+				interruptCheck(t, err)
+				if birth == 0 {
+					if _, err := Recover(x.work, x.hub); !errors.Is(err, ErrPending) {
+						t.Fatalf("accepted changed bytes without creation time: %v", err)
+					}
+					saved.unchanged(t)
+					return
+				}
+				// The recovered receipt and interruption must survive a
+				// second crash, including cancellation at the other end.
+				x.crash(t, "recover", "work-finish")
+			}
 			if tc.stage == "hub-review" {
 				x.crash(t, "recover", "work-finish") // cancelled ledger
 			}
@@ -194,6 +237,10 @@ func TestInterruptExternalSave(t *testing.T) {
 			_, err = Apply(x.work, x.hub, p.Plan, choices)
 			interruptCheck(t, err)
 			x.checkPairs(t, want)
+			again, err := Preview(x.work, x.hub)
+			if err != nil || again.State != "unchanged" {
+				t.Fatalf("after reconnect: %+v, %v", again, err)
+			}
 		})
 	}
 }

@@ -122,6 +122,11 @@ func (t *publication) stage(ends [2]endpoint, source, hubReview, workReview, nex
 			if err := e.Markdown.stage(p, source, p.Source.Info.Mode().Perm()); err != nil {
 				return err
 			}
+			birth, err := e.Markdown.file.BirthTime()
+			if err != nil {
+				return err
+			}
+			e.MarkdownBirth = birth
 		}
 		sidecar := [2][]byte{hubReview, workReview}[i]
 		if !bytes.Equal(p.Review.Data, sidecar) {

@@ -115,7 +115,34 @@ func (e endpoint) sourceChanged() bool {
 	if *e.saved {
 		want = e.Markdown.ID
 	}
-	return fileID(e.p.Source) != want
+	return e.sourceID() != want
+}
+
+func (e endpoint) sourceID() fileIdentity {
+	return fileIdentity{e.p.Source.ObjectID(), e.p.Revision, uint32(e.p.Source.Info.Mode())}
+}
+
+// The empty, bound stage must correspond to the file now at the destination.
+// An in-place save changes mtime and bytes. Accept that as rename evidence
+// only with the original device, inode and creation time; sourceChanged still
+// compares the full snapshot to stop further publication.
+func (e endpoint) renamed() bool {
+	got := e.sourceID()
+	if e.MarkdownBirth == 0 {
+		return got == e.Markdown.ID && boundfs.CheckOwner(e.p.Source.Info) == nil
+	}
+	return sameInodeAndMode(got, e.Markdown.ID) && e.sameStage(e.p.Source)
+}
+
+func (e endpoint) sameStage(f boundfs.File) bool {
+	if boundfs.CheckOwner(f.Info) != nil {
+		return false
+	}
+	if e.MarkdownBirth == 0 {
+		return true
+	}
+	birth, err := f.BirthTime()
+	return err == nil && birth == e.MarkdownBirth
 }
 
 func (t *publication) inspect() error {
@@ -138,13 +165,13 @@ func (t *publication) inspect() error {
 				// Death after rename but before the receipt: prove the
 				// actual staged inode arrived, not just matching prose.
 				if !*e.saved {
-					if fileID(e.p.Source) != e.Markdown.ID || e.p.Source.Sync() != nil {
+					if !e.renamed() || e.p.Source.Sync() != nil {
 						return errEvidence
 					}
 					*e.saved = true
 					changed = true
 				}
-			} else if *e.saved {
+			} else if *e.saved || !e.sameStage(*e.Markdown.file) {
 				return errEvidence
 			}
 		}
@@ -194,15 +221,16 @@ func (t *publication) inspect() error {
 	return nil
 }
 
-// The seal and common state can be repaired in place. Require the same
-// device and inode, permissions and complete bytes, but not the mtime
-// of the repair. Never relax identity for a document or sidecar.
-func sameCheckoutFile(a, b fileIdentity) bool {
-	if a == b {
-		return true
-	}
+// ObjectID ends in mtime, which changes on an in-place write.
+func sameInodeAndMode(a, b fileIdentity) bool {
 	i, j := strings.LastIndexByte(a.ObjectID, ':'), strings.LastIndexByte(b.ObjectID, ':')
-	return i > 0 && j > 0 && a.ObjectID[:i] == b.ObjectID[:j] && a.Digest == b.Digest && a.Mode == b.Mode
+	return i > 0 && j > 0 && a.ObjectID[:i] == b.ObjectID[:j] && a.Mode == b.Mode
+}
+
+// The seal and common state can be repaired in place. Require the same
+// device and inode, permissions and complete bytes, but not the repair mtime.
+func sameCheckoutFile(a, b fileIdentity) bool {
+	return a == b || a.Digest == b.Digest && sameInodeAndMode(a, b)
 }
 
 func (t *publication) checkBase() error {

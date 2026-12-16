@@ -45,6 +45,7 @@ type endpointRecord struct {
 	Path, ParentID, DocumentID  string
 	Source, Review              fileIdentity
 	Outgoing, Markdown, Sidecar retained
+	MarkdownBirth               int64 `json:",omitempty"`
 	History                     revision.SyncHistory
 }
 

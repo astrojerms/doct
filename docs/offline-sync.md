@@ -249,9 +249,14 @@ readers can see intermediate results. On an uncertain result:
    preview again from the last completed agreement. Inspect what already
    landed and make new choices; never roll back over the save.
 3. If access, bindings, reviews or recovery evidence no longer check out,
-   stop. Restore the original access or verified files before retrying
-   recovery. Keep private records intact. An interrupted **proposal
-   acceptance** instead needs [its own recovery](agent-review.md#interrupted-acceptance).
+   stop. If doct stopped just after replacing Markdown but before recording
+   that step, it must still be able to identify the file it published.
+   Another replacement can prevent that check, as can an in-place edit on
+   a filesystem that doesn't report file creation times. Matching text
+   alone isn't proof. Preserve the newer work and restore the original
+   access or verified files before retrying recovery. Keep private records
+   intact. An interrupted **proposal acceptance** instead needs
+   [its own recovery](agent-review.md#interrupted-acceptance).
 
 Inspect both histories with `doct history ada/plan.md` and
 `doct history team/plan.md`. Use `doct compare ada/plan.md ID current`

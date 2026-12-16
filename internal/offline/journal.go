@@ -194,17 +194,21 @@ func (r *retained) remove(root *boundfs.Root) error {
 	return root.RemoveEmptyDir(path.Dir(r.Name))
 }
 
+// Each stage has its own binding. A failed removal must not strand
+// independently removable plaintext, especially before a journal exists.
 func (t *publication) stages(fn func(*retained, *boundfs.Root) error) error {
-	o := &t.j.Operation
-	for _, e := range t.ends() {
-		for _, r := range []*retained{&e.Outgoing, &e.Markdown, &e.Sidecar} {
-			if err := fn(r, e.p.Root); err != nil {
-				return err
-			}
+	var errs []error
+	visit := func(r *retained, root *boundfs.Root) {
+		if err := fn(r, root); err != nil {
+			errs = append(errs, err)
 		}
 	}
-	if err := fn(&o.Next, t.work.Root); err != nil {
-		return err
+	for _, e := range t.ends() {
+		visit(&e.Outgoing, e.p.Root)
+		visit(&e.Markdown, e.p.Root)
+		visit(&e.Sidecar, e.p.Root)
 	}
-	return fn(&t.j.DiscussionBase, t.work.Root)
+	visit(&t.j.Operation.Next, t.work.Root)
+	visit(&t.j.DiscussionBase, t.work.Root)
+	return errors.Join(errs...)
 }

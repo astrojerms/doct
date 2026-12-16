@@ -2,7 +2,7 @@ import {createCollaboration} from './collaboration.js';
 import {createDrafts} from './drafts.js';
 import {createPresentation} from './presentation.js';
 import {createReader} from './reader.js';
-import {createRoom} from './room.js';
+import {createRoom, firstFragment} from './room.js';
 import {createWorkspace} from './workspace.js';
 
 const $ = selector => document.querySelector(selector);
@@ -751,7 +751,8 @@ function focusThread(destination, suggestion) {
 }
 
 function passage(range) {
-  const rect = range.getBoundingClientRect();
+  const rect = firstFragment(range);
+  if (!rect) return;
   const start = range.startContainer?.parentElement;
   const scroller = start?.closest('.table-view, pre[tabindex]') || start?.closest('table');
   if (scroller) {

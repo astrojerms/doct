@@ -250,6 +250,42 @@ for (const example of [
   });
 }
 
+openTest('show the first mapped word of a discussion spanning a tall illustration', { tag: '@journey' }, async ({ page, session }, info) => {
+  const { file, start, cli } = session;
+  writeFileSync(info.outputPath('plan.svg'), '<svg width="320" height="1600"><rect width="320" height="1600"/></svg>');
+  const image = '![Plan](plan.svg)';
+  const code = `~~~go\n${'x'.repeat(112)}; return\n~~~\n\n${image}`;
+  const table = `| Name | Role |\n| --- | --- |\n| ${'W'.repeat(120)} | Worker |\n\n${image}`;
+  const inline = `**Before** ${image}`;
+  writeFileSync(file, [code, table, inline].join('\n\n'));
+  const discuss = (block, word) => {
+    const quote = block.slice(block.indexOf(word), block.indexOf('Plan') + 'Plan'.length);
+    return cli('comment', file, '--quote', quote, '--body', `Check ${word}`).thread;
+  };
+  const linked = discuss(code, 'return');
+  const cell = discuss(table, 'Worker');
+  const prose = discuss(inline, 'Before');
+  const url = await start(undefined, file, ['plan.svg']);
+  await openLive(page, `${url}/#thread-${linked.id}`);
+  await expect(page.locator('#document img').first()).toHaveJSProperty('naturalHeight', 1600);
+
+  for (const [thread, selector, word] of [
+    [linked, 'pre .tok-keyword', 'return'],
+    [cell, 'td:last-child span', 'Worker'],
+    [prose, 'strong span', 'Before'],
+  ]) {
+    const note = card(page, thread.id);
+    if (thread !== linked) await note.locator(`a[href="#thread-${thread.id}"]`).press('Enter');
+    await expect(note).toHaveAttribute('aria-current', 'true');
+    const first = page.locator(`#document ${selector}`);
+    await expect(first).toHaveText(word);
+    expect(await first.evaluate(el => el.contains([...CSS.highlights.get('active')][0].startContainer))).toBe(true);
+    await expect(first).toBeInViewport({ ratio: 1 });
+    const bar = await page.locator('.bar').boundingBox();
+    expect(Math.round((await first.boundingBox()).y)).toBeGreaterThanOrEqual(bar.y + bar.height);
+  }
+});
+
 test.describe('diagram discussion navigation', () => {
   test.use({ fileName: 'plan.md' });
 

@@ -59,6 +59,16 @@ function settings(onResolved) {
   };
 }
 
+// Measure only the first mapped text fragment. Later blocks (even an entire
+// illustration) can extend left of or above it. Keep the full highlight intact.
+export function firstFragment(range) {
+  if (range.startContainer !== range.endContainer) {
+    range = range.cloneRange();
+    range.setEnd(range.startContainer, range.startContainer.length);
+  }
+  return range.getClientRects()[0];
+}
+
 // Leave the rail independently scrollable. Spend only spare space in the
 // visible column on alignment; a distant mark must not leave an empty rail.
 // Read all geometry before writing gaps so cards never need absolute positions.
@@ -73,7 +83,8 @@ function spaceCards(ranges) {
     if (card.hidden) continue;
     let space = 0;
     if (cursor < bottom - 96) {
-      const top = ranges.get(card.dataset.threadId)?.getBoundingClientRect().top;
+      const range = ranges.get(card.dataset.threadId);
+      const top = range && firstFragment(range)?.top;
       if (top > cursor && top < bottom) space = Math.min(top, bottom - 96) - cursor;
       cursor += space + card.getBoundingClientRect().height + gap;
     }
@@ -92,7 +103,7 @@ function align(ranges, id) {
   const bounds = rail.getBoundingClientRect();
   const start = bounds.top + $('.rail-heading').offsetHeight;
   const end = Math.min(innerHeight, bounds.bottom) - 96;
-  const top = Math.max(start, Math.min(range.getBoundingClientRect().top, end));
+  const top = Math.max(start, Math.min(firstFragment(range)?.top ?? start, end));
   const tail = Math.max(0, bounds.bottom - top - (cards.getBoundingClientRect().bottom - card.top));
   const scroll = rail.scrollTop + card.top - top;
   rail.style.setProperty('--tail', `${tail}px`);

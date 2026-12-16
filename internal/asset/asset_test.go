@@ -16,6 +16,22 @@ import (
 	"testing"
 )
 
+func TestImageReferencePaths(t *testing.T) {
+	if !ValidPath("design/Café 1.svg") {
+		t.Fatal("a relative Unicode image path should be eligible for an explicit grant")
+	}
+	for _, name := range []string{
+		"", ".", "./panel.png", "../panel.png", "img/.panel.png", "/panel.png", `img\panel.png`,
+		"https://example.org/panel.png", "panel%20one.png", "panel.png#preview", "panel.png?key",
+		"img/DOCT.WORKSPACE.JSON", "notes/Doct/Sessions/p.png", "img/a.doct.jſon", "a.doct.txn",
+		"NUL.png", strings.Repeat("a/", 32) + "panel.png", strings.Repeat("a", 256),
+	} {
+		if ValidPath(name) {
+			t.Errorf("ineligible image reference %q", name)
+		}
+	}
+}
+
 func snapshot(t *testing.T, data []byte, media string, pixels int) []byte {
 	t.Helper()
 	original := bytes.Clone(data)
@@ -27,7 +43,8 @@ func snapshot(t *testing.T, data []byte, media string, pixels int) []byte {
 		t.Fatal("modified input")
 	}
 	clear(data)
-	if img.Digest() != fmt.Sprintf("sha256:%x", sha256.Sum256(original)) || img.Pixels() != pixels {
+	sum := fmt.Sprintf("%x", sha256.Sum256(original))
+	if img.SHA256() != sum || img.Digest() != "sha256:"+sum || img.Pixels() != pixels {
 		t.Fatalf("wrong file digest or dimensions: %s, %d", img.Digest(), img.Pixels())
 	}
 	encoded, ok := strings.CutPrefix(img.DataURL(), "data:"+media+";base64,")

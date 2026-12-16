@@ -137,7 +137,7 @@ func (d discussion) same(other discussion) bool {
 		return false
 	}
 	if a, b := d.content, other.content; a != nil && (a.Status != b.Status || a.Assignee != b.Assignee ||
-		a.Anchor != b.Anchor || a.Unhighlighted != b.Unhighlighted) {
+		a.Target != b.Target || a.Anchor != b.Anchor || a.Unhighlighted != b.Unhighlighted) {
 		return false
 	}
 	for i, a := range d.records {

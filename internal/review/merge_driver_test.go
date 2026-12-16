@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/astrojerms/doct/internal/artifact"
 )
 
 func writeMergeInput(t *testing.T, name string, f File) []byte {
@@ -64,6 +66,19 @@ func TestMergeConflictPreservesInputs(t *testing.T) {
 		{"divergent submissions", "deliveries", func(_, a, b *File) {
 			mergeSubmit(t, a, mergePresentationA, "operation-number-1", "first intention")
 			mergeSubmit(t, b, mergePresentationA, "operation-number-1", "different intention")
+		}},
+		{"both rewrote region", "artifact selection", func(base, a, b *File) {
+			mergeRegions(t, base)
+			base.Deliveries = nil
+			*a, *b = mergeSnapshot(t, *base), mergeSnapshot(t, *base)
+			a.Threads[1].Target.Rect.Width--
+			b.Threads[1].Target.Rect.Width--
+		}},
+		{"removed region binding", "deliveries", func(base, a, b *File) {
+			mergeRegions(t, base)
+			*a, *b = mergeSnapshot(t, *base), mergeSnapshot(t, *base)
+			a.Threads[1].Target = artifact.Target{}
+			a.Deliveries[0].Items[0].TargetDigest = ""
 		}},
 		{"thread deleted", "deleted", func(_, a, _ *File) { a.Threads = []Thread{} }},
 		{"reply deleted on both sides", "deleted", func(_, a, b *File) {

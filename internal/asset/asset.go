@@ -14,6 +14,8 @@ import (
 	"image/jpeg"
 	"image/png"
 	"strings"
+
+	"github.com/astrojerms/doct/internal/portable/pathcheck"
 )
 
 const (
@@ -21,6 +23,12 @@ const (
 	maxSide   = 8192
 	maxPixels = 16 << 20
 )
+
+// ValidPath checks the spelling of a potential local image reference. It
+// neither opens the path nor grants access to its contents.
+func ValidPath(name string) bool {
+	return pathcheck.Paths(nil).Image(name, nil)
+}
 
 // Set maps explicitly granted document-relative names to immutable snapshots.
 type Set map[string]Image
@@ -33,6 +41,10 @@ type Image struct {
 func (i Image) DataURL() string { return i.url }
 func (i Image) Digest() string  { return i.digest }
 func (i Image) Pixels() int     { return i.width * i.height }
+
+// SHA256 returns the lowercase hex digest of the original admitted bytes,
+// not of the passive display payload. An absent snapshot has no digest.
+func (i Image) SHA256() string { return strings.TrimPrefix(i.digest, "sha256:") }
 
 // Dimensions returns the display size after applying image orientation.
 func (i Image) Dimensions() (int, int) { return i.width, i.height }

@@ -102,7 +102,7 @@ func flowNode(text string) (Node, string) {
 	if (id == "o" || id == "x") && (strings.HasPrefix(tail, "-") || strings.HasPrefix(tail, "=")) {
 		return Node{}, ""
 	}
-	rest := strings.TrimLeft(tail, " \t")
+	// A shape must touch its ID. Leave connector whitespace to flowLine.
 	for _, form := range [...]struct {
 		open, close string
 		shape       Shape
@@ -110,13 +110,13 @@ func flowNode(text string) (Node, string) {
 		{"([", "])", Stadium}, {"((", "))", Circle}, {"(", ")", Rounded},
 		{"[", "]", Rectangle}, {"{", "}", Diamond},
 	} {
-		if body, ok := strings.CutPrefix(rest, form.open); ok {
-			label, tail := flowLabel(body, form.close)
+		if body, ok := strings.CutPrefix(tail, form.open); ok {
+			label, rest := flowLabel(body, form.close)
 			if label == "" {
 				return Node{}, ""
 			}
 			n.Label, n.Shape = label, form.shape
-			return n, tail
+			return n, rest
 		}
 	}
 	return n, tail

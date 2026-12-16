@@ -159,6 +159,28 @@ func TestMermaidLiteralHashesAndComments(t *testing.T) {
 	}
 }
 
+func TestFlowShapeBoundaries(t *testing.T) {
+	const header = "flowchart LR\n"
+	for _, body := range []string{
+		"Client [Web app] --> API [Backend]",
+		"Client --> API\t[Backend]",
+		"Client --> API (Backend)",
+		"Client --> API ([Backend])",
+		"Client --> API ((Backend))",
+		"Client --> API\nAPI {Ready?}",
+	} {
+		if d, err := Parse(header + body); d != nil || err == nil {
+			t.Errorf("drew a detached shape in %q: %+v", body, d)
+		}
+	}
+	const source = header + "\tClient[ Web app ]\t -->  \tAPI[ Backend ]  "
+	d := readGraph(t, source)
+	if len(d.Nodes) != 2 || d.Nodes[0].Label != "Web app" || d.Nodes[1].Label != "Backend" ||
+		len(d.Edges) != 1 || d.Edges[0].From != "Client" || d.Edges[0].To != "API" {
+		t.Fatalf("lost labels or connection around whitespace: %+v", d)
+	}
+}
+
 func TestFlowLinkBoundaries(t *testing.T) {
 	const start = "flowchart LR\nA -- allow --> B\n"
 	for _, branch := range []string{

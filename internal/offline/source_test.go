@@ -1,0 +1,192 @@
+package offline
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestSourceCompatible(t *testing.T) {
+	for _, tc := range []struct{ name, base, work, hub, want string }{
+		{"shared title adjacent corrections and removal", "draft\r\nCafé\r\nnext\r\nkeep  \r\nafter\r\nlast", "ready\r\nCafé\r\nNEXT\r\nkeep  \r\nadded\r\nafter\r\n", "ready\r\nCafe\u0301\r\nnext\r\nkeep  \r\nafter\r\nlast", "ready\r\nCafe\u0301\r\nNEXT\r\nkeep  \r\nadded\r\nafter\r\n"},
+		{"partial shared rewrite", "a\nb\nc\nd\n", "A\nB\nc\nd\n", "a\nB\nC\nd\n", "A\nB\nC\nd\n"},
+		{"shared gap before rewrite", "a\nb\n", "new\nA\nb\n", "new\na\nb\n", "new\nA\nb\n"},
+		{"shared gap after rewrite", "a\nb\n", "A\nnew\nb\n", "a\nnew\nb\n", "A\nnew\nb\n"},
+		{"shared gap between rewrites", "a\nb\n", "A\nnew\nb\n", "a\nnew\nB\n", "A\nnew\nB\n"},
+		{"shared insertion and separate edits", "a\nb\nc\nd\n", "A\nb\nnew\nc\nd\n", "a\nb\nnew\nc\nD\n", "A\nb\nnew\nc\nD\n"},
+		{"deletion next to insert", "a\nb\nc", "a\nc", "a\nb\nnew\nc", "a\nnew\nc"},
+		{"adjacent deletions", "a\nb\nc", "b\nc", "a\nc", "c"},
+		{"identical deletion", "a\nb\nc\nd\ne", "A\nb\nd\ne", "a\nb\nd\nE", "A\nb\nd\nE"},
+		{"ambiguous but unrelated", "x\nx\nspacer\ntail", "x\nspacer\ntail", "x\nx\nspacer\nend", "x\nspacer\nend"},
+		{"independent final newline", "x\ny\n", "x\ny", "X\ny\n", "X\ny"},
+		{"independent trailing line", "x\ny\n", "x\nY\n", "x\ny\nz", "x\nY\nz"},
+		{"preserve empty", "a", "", "a", ""},
+		{"unchanged", "", "", "", ""},
+		{"identical insert on empty", "", "\r\n", "\r\n", "\r\n"},
+		{"deliberate reversal", "ready", "draft", "ready", "draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, sides := range [][2]string{{tc.work, tc.hub}, {tc.hub, tc.work}} {
+				p, err := planSource([]byte(tc.base), []byte(sides[0]), []byte(sides[1]))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := p.resolve(nil)
+				if err != nil || string(got) != tc.want {
+					t.Fatalf("got %q, %v; want %q; conflicts %+v", got, err, tc.want, p.conflicts)
+				}
+			}
+		})
+	}
+}
+
+func TestSourceDisputedPassage(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, work, hub string
+		lines                 int
+	}{
+		{"delete against second line rewrite", "one\ntwo\n", "", "one\nTWO\n", 2},
+		{"overlapping removals", "one\ntwo\nthree\n", "three\n", "one\n", 3},
+		{"two indistinguishable lines", "x\nx\n", "X\nx\n", "x\n", 2},
+		{"repeated paragraph", "A\nB\nA\nB\n", "A\nB\n", "A\nB\nA\nC\n", 4},
+		{"ambiguous boundary insert", "x\nx\n", "y\nx\n", "y\nx\nx\n", 2},
+		{"different insertions", "", "one\n", "two\n", 0},
+		{"same added prefix at gap", "", "same\none\n", "same\ntwo\n", 0},
+		{"delete against blank", "text\n", "", "\n", 1},
+		{"opposite order", "a\nb\n", "x\ny\n", "y\nx\n", 2},
+		{"ambiguous reorder", "a\nb\n", "b\na\n", "A\nb\n", 2},
+		{"one line different words", "one and two\n", "1 and two\n", "one and 2\n", 1},
+		{"inside multi-line deletion", "a\nb\n", "", "a\nx\nb\n", 2},
+		{"controls and endings", "a\r\n", "\x1b[31m\n", "\t\r\n", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, after := "before\n", "after"
+			wrap := func(s string) []byte { return []byte(before + s + after) }
+			for _, sides := range [][2]string{{tc.work, tc.hub}, {tc.hub, tc.work}} {
+				p, err := planSource(wrap(tc.base), wrap(sides[0]), wrap(sides[1]))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(p.conflicts) != 1 {
+					t.Fatalf("conflicts %+v; compatible changes %+v", p.conflicts, p.changes)
+				}
+				c := p.conflicts[0]
+				if c.StartLine != 2 || c.LineCount != tc.lines || c.Before != before || c.After != after || c.Base != tc.base || c.Work != sides[0] || c.Hub != sides[1] {
+					t.Fatalf("alternatives %+v", c)
+				}
+				for i, choice := range []string{"work", "hub"} {
+					got, err := p.resolve([]string{choice})
+					if err != nil || string(got) != string(wrap(sides[i])) {
+						t.Fatalf("%s: got %q, %v", choice, got, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSourceAppendAgainstMissingTerminator(t *testing.T) {
+	p, err := planSource([]byte("line\n"), []byte("line"), []byte("line\nnext"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.conflicts) != 1 || p.conflicts[0].Work != "line" || p.conflicts[0].Hub != "line\nnext" {
+		t.Fatalf("must not concatenate: %+v", p.conflicts)
+	}
+}
+
+func TestSourceMixedChoices(t *testing.T) {
+	p, err := planSource([]byte("a\nb\nc\nd\ne\nf\ng"), []byte("A\nb\nw\nc\nwork\ne\nwork\ng"), []byte("a\nb\nh\nc\nhub\ne\nhub\nG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.conflicts) != 3 || p.conflicts[0].LineCount != 0 || p.conflicts[0].StartLine != 3 || p.conflicts[1].StartLine != 4 || p.conflicts[2].StartLine != 6 {
+		t.Fatalf("ranges %+v", p.conflicts)
+	}
+	if len(p.changes) != 2 || p.changes[0].Direction != "work-to-hub" || p.changes[0].Value != "A\n" || p.changes[1].Direction != "hub-to-work" || p.changes[1].Value != "G" {
+		t.Fatalf("changes %+v", p.changes)
+	}
+	for _, bad := range [][]string{nil, {"work"}, {"work", "hub", ""}, {"hub", "hub", "hub", "hub"}} {
+		if _, err := p.resolve(bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	got, err := p.resolve([]string{"work", "hub", "work"})
+	if err != nil || string(got) != "A\nb\nw\nc\nhub\ne\nwork\nG" {
+		t.Fatalf("result %q, %v", got, err)
+	}
+}
+
+func TestSourceRepeatedRemoval(t *testing.T) {
+	// Removing one copy is compatible with neither a rewrite of the
+	// first occurrence nor a rewrite of any other possible occurrence.
+	for n := 2; n <= 8; n++ {
+		base := strings.Repeat("x\n", n)
+		hub := base[2:]
+		for i := range n {
+			work := base[:2*i] + "new\n" + base[2*i+2:]
+			p, err := planSource([]byte(base), []byte(work), []byte(hub))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.conflicts) != 1 || p.conflicts[0].Work != work || p.conflicts[0].Hub != hub {
+				t.Fatalf("rewrite %d of %d: %+v", i, n, p.conflicts)
+			}
+		}
+	}
+}
+
+func TestSourceCommonPortionDoesNotSettleDisagreement(t *testing.T) {
+	p, err := planSource([]byte("a\nb\nc\nd\ne\n"), []byte("A\nB\nwork\nD\ne\n"), []byte("a\nB\nhub\nD\nE\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.conflicts) != 1 || p.conflicts[0].Base != "c\n" || p.conflicts[0].Work != "work\n" || p.conflicts[0].Hub != "hub\n" {
+		t.Fatalf("alternatives %+v", p.conflicts)
+	}
+	for _, choice := range []string{"work", "hub"} {
+		got, err := p.resolve([]string{choice})
+		if err != nil || string(got) != "A\nB\n"+choice+"\nD\nE\n" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	}
+}
+
+func TestSourceMergedLimit(t *testing.T) {
+	// Each separate insertion fits, but together they would exceed the
+	// publishing limit. Reuse one string so the test needn't allocate a
+	// second copy or construct an oversized result.
+	block := strings.Repeat("x", 8<<20)
+	p := sourcePlan{base: []byte("line\n"), parts: []sourcePart{{value: block}, {start: 5, end: 5, value: block}}}
+	if _, err := p.resolve(nil); err == nil || !strings.Contains(err.Error(), "16 MiB") {
+		t.Fatalf("merged limit: %v", err)
+	}
+}
+
+func TestSourceAnalysisBounds(t *testing.T) {
+	if _, err := planSource(nil, []byte{0xff}, nil); err == nil {
+		t.Fatal("invalid UTF-8 accepted")
+	}
+	many := strings.Repeat("\n", maxSourceLines+1)
+	if _, err := planSource([]byte("base"), []byte(many), []byte("hub")); err == nil || !strings.Contains(err.Error(), "line limit") {
+		t.Fatalf("line budget: %v", err)
+	}
+	p, err := planSource([]byte("base"), []byte(many), []byte("base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.resolve(nil); err != nil || string(got) != many {
+		t.Fatalf("one-sided save lost: %v", err)
+	}
+	if _, err := planSource([]byte(strings.Repeat("a\n", 10000)), []byte(strings.Repeat("b\n", 20000)), []byte("hub")); !errors.Is(err, errSourceBudget) {
+		t.Fatalf("comparison budget: %v", err)
+	}
+	prefix := strings.Repeat("\n", 30000)
+	p, err = planSource([]byte(prefix+"one\ntwo"), []byte(prefix+"ONE\ntwo"), []byte(prefix+"one\nTWO"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := p.resolve(nil); err != nil || string(got) != prefix+"ONE\nTWO" {
+		t.Fatalf("small changes near end: %v", err)
+	}
+}

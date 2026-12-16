@@ -36,7 +36,7 @@ func (t *publication) resume() error {
 	}
 	t.record = &f
 	o := &t.j.Operation
-	if t.state.Seal != o.Seal || t.state.StateDir != o.StateDir {
+	if !sameCheckoutFile(fileID(t.state.marker), o.Seal) || t.state.StateDir != o.StateDir {
 		return errEvidence
 	}
 	for _, e := range t.ends() {
@@ -87,7 +87,7 @@ func (e endpoint) bound() bool {
 // A completed journal has no remaining content writes. A marker may
 // already have been removed; never reinstall one or rerun history here.
 func (t *publication) resumeRelease() error {
-	if !sameBase(fileID(t.state.File), t.j.FinalBase) {
+	if !sameCheckoutFile(fileID(t.state.File), t.j.FinalBase) {
 		return errEvidence
 	}
 	for i, e := range t.ends() {
@@ -194,10 +194,10 @@ func (t *publication) inspect() error {
 	return nil
 }
 
-// A damaged private state can be restored in place. Require the same
-// device and inode, permissions and complete state bytes, but not the
-// mtime of the repair. Never relax identity for a document or sidecar.
-func sameBase(a, b fileIdentity) bool {
+// The seal and common state can be repaired in place. Require the same
+// device and inode, permissions and complete bytes, but not the mtime
+// of the repair. Never relax identity for a document or sidecar.
+func sameCheckoutFile(a, b fileIdentity) bool {
 	if a == b {
 		return true
 	}
@@ -209,13 +209,13 @@ func (t *publication) checkBase() error {
 	o := &t.j.Operation
 	for _, r := range []*retained{&o.Next, &t.j.DiscussionBase} {
 		if r.present() && r.file == nil {
-			if !t.j.Prepared || !sameBase(fileID(t.state.File), r.ID) || t.state.File.Sync() != nil {
+			if !t.j.Prepared || !sameCheckoutFile(fileID(t.state.File), r.ID) || t.state.File.Sync() != nil {
 				return errEvidence
 			}
 			return nil
 		}
 	}
-	if !sameBase(fileID(t.state.File), o.Base) {
+	if !sameCheckoutFile(fileID(t.state.File), o.Base) {
 		return errEvidence
 	}
 	return nil

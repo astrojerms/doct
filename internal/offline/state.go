@@ -40,11 +40,11 @@ type stateHeader struct {
 
 type checkoutState struct {
 	stateHeader
-	DocumentID, StateDir, Seal, Binding string
-	Source, Review                      []byte
-	File                                boundfs.File
-	marker                              boundfs.File
-	root                                *boundfs.Root
+	DocumentID, StateDir, Binding string
+	Source, Review                []byte
+	File                          boundfs.File
+	marker                        boundfs.File
+	root                          *boundfs.Root
 }
 
 func stateDigest(s string) bool {
@@ -132,7 +132,9 @@ func (s *checkoutState) decode() error {
 		}
 	}
 	binding := sha256.New()
-	fmt.Fprintf(binding, "%s:%s:", s.Seal, s.StateDir)
+	// Plans, unlike recovery receipts, must detect even a change to the
+	// seal's permissions that was undone before the next command.
+	fmt.Fprintf(binding, "%s:%s:", s.marker.Fingerprint(), s.StateDir)
 	binding.Write(header)
 	binding.Write(content)
 	s.Binding = hex.EncodeToString(binding.Sum(nil))
@@ -171,7 +173,6 @@ func loadState(work, hub *pair) (*checkoutState, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.Seal = s.marker.Fingerprint()
 	s.File, err = checkoutFile(s.root, statePath, maxState)
 	if err != nil {
 		return nil, err

@@ -76,7 +76,7 @@ func publish(work, hub *pair, s *checkoutState, source, workReview, hubReview []
 	}
 	t := &publication{work: work, hub: hub, state: s}
 	o := &t.j.Operation
-	o.Version, o.Seal, o.StateDir, o.Base = 1, s.Seal, s.StateDir, fileID(s.File)
+	o.Version, o.Seal, o.StateDir, o.Base = 1, fileID(s.marker), s.StateDir, fileID(s.File)
 	ends := t.ends()
 	for _, e := range ends {
 		p := e.p

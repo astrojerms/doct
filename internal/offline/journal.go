@@ -33,11 +33,12 @@ type journal struct {
 }
 
 type operationRecord struct {
-	Version        int
-	Seal, StateDir string
-	Hub, Work      endpointRecord
-	Base           fileIdentity
-	Next           retained
+	Version   int
+	Seal      fileIdentity
+	StateDir  string
+	Hub, Work endpointRecord
+	Base      fileIdentity
+	Next      retained
 }
 
 type endpointRecord struct {

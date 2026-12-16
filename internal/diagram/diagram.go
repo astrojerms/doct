@@ -56,6 +56,7 @@ type Diagram struct {
 	Edges        []Edge
 	Participants []Participant
 	Messages     []Message
+	memberCount  int
 }
 
 type Node struct {
@@ -63,6 +64,7 @@ type Node struct {
 	Shape      Shape
 	Refs       []Span
 	Attributes []Attribute
+	member     member
 }
 
 type Edge struct {
@@ -70,6 +72,7 @@ type Edge struct {
 	Arrow           Arrow
 	Left, Right     Cardinality
 	Span            Span
+	member          member
 }
 
 type Attribute struct {
@@ -83,6 +86,7 @@ type Participant struct {
 	ID, Label string
 	Actor     bool
 	Refs      []Span
+	member    member
 }
 
 // Message is one sequence event. Activation +1 opens the receiver's bar,
@@ -93,4 +97,5 @@ type Message struct {
 	Activation      int
 	Note            NoteSide
 	Span            Span
+	member          member
 }

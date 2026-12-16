@@ -23,7 +23,7 @@ func (g *graph) stateLine(line statement) bool {
 		if labeled {
 			n.Label, n.Shape = label, Rounded
 		}
-		return g.add(n, line.Span)
+		return g.add(n, line.Span, line.Span)
 	}
 	if len(g.Edges) == maxEdges {
 		return false
@@ -43,10 +43,10 @@ func (g *graph) stateLine(line statement) bool {
 		return false
 	}
 	start, end := line.Span.Start, line.Span.Start+len(path)
-	if !g.add(from, Span{start, start + len(left)}) || !g.add(to, Span{end - len(right), end}) {
+	if !g.add(from, Span{start, start + len(left)}, line.Span) || !g.add(to, Span{end - len(right), end}, line.Span) {
 		return false
 	}
-	g.Edges = append(g.Edges, Edge{From: from.ID, To: to.ID, Label: label, Arrow: Directed, Span: line.Span})
+	g.Edges = append(g.Edges, Edge{From: from.ID, To: to.ID, Label: label, Arrow: Directed, Span: line.Span, member: line.connection(line.Span)})
 	return true
 }
 
@@ -60,5 +60,5 @@ func (g *graph) namedState(rest string, span Span) bool {
 		return false
 	}
 	word, id := splitWord(strings.TrimLeft(tail, " \t"))
-	return word == "as" && validID(State, id) && g.add(Node{ID: id, Label: label, Shape: Rounded}, span)
+	return word == "as" && validID(State, id) && g.add(Node{ID: id, Label: label, Shape: Rounded}, span, span)
 }

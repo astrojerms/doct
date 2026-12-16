@@ -25,6 +25,7 @@ var errUnsupported = errors.New("unsupported Mermaid diagram")
 type statement struct {
 	Text string
 	Span Span
+	hint edgeHint
 }
 
 // KindOf recognizes a header even if the body cannot be drawn. It doesn't
@@ -110,6 +111,7 @@ func Parse(source string) (*Diagram, error) {
 	if !ok || !withinLimits(d) {
 		return nil, errUnsupported
 	}
+	d.indexMembers()
 	return d, nil
 }
 
@@ -125,6 +127,8 @@ var (
 func statements(source string) []statement {
 	var lines []statement
 	var kind Kind
+	var pending edgeHint
+	var names map[string]int
 	offset := 0
 	for raw := range strings.SplitAfterSeq(source, "\n") {
 		line := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
@@ -137,6 +141,18 @@ func statements(source string) []statement {
 			if strings.HasPrefix(strings.TrimSpace(comment), "{") {
 				return nil // configuration directive, not a comment
 			}
+			if name, ok := hintName(comment, "edge:"); ok {
+				// Orphaned names still compete with names on usable edges.
+				if name != "" {
+					if names == nil {
+						names = make(map[string]int)
+					}
+					names[name]++
+				}
+				pending = edgeHint{name: name, ambiguous: name == "" || pending != (edgeHint{})}
+			} else {
+				pending = edgeHint{}
+			}
 			continue
 		}
 		// Entity syntax (#59;, #quot;, &amp;) is ambiguous even in quotes.
@@ -144,6 +160,7 @@ func statements(source string) []statement {
 		if entityEscape.MatchString(line) {
 			return nil
 		}
+		first := len(lines)
 		start, quoted := 0, false
 		for i := range len(line) + 1 {
 			if i < len(line) {
@@ -171,12 +188,25 @@ func statements(source string) []statement {
 						return nil
 					}
 				}
-				lines = append(lines, statement{text, Span{pos, pos + len(text)}})
+				lines = append(lines, statement{Text: text, Span: Span{pos, pos + len(text)}, hint: pending})
 			}
 			if i < len(line) && kind != Flowchart && kind != Sequence {
 				return nil
 			}
 			start = i + 1
+		}
+		if pending != (edgeHint{}) && len(lines)-first > 1 {
+			for i := first; i < len(lines); i++ {
+				lines[i].hint.ambiguous = true
+			}
+		}
+		pending = edgeHint{}
+	}
+	if names != nil {
+		for i := range lines {
+			if names[lines[i].hint.name] > 1 {
+				lines[i].hint.ambiguous = true
+			}
 		}
 	}
 	return lines

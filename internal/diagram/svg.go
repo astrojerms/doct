@@ -54,13 +54,19 @@ type point struct{ x, y int }
 // The drawing vocabulary is closed. Only text content comes from the author.
 type scene struct{ body strings.Builder }
 
-func (s *scene) group(kind string, index int) {
+func (s *scene) group(kind string, index int, m member) {
 	switch kind {
 	case "node", "edge", "participant", "event":
-		fmt.Fprintf(&s.body, `<g data-%s="%d">`, kind, index)
+		fmt.Fprintf(&s.body, `<g data-%s="%d"`, kind, index)
 	default:
 		panic("unknown diagram group")
 	}
+	// Use only a local ordinal. Neither authored IDs nor discussion keys
+	// become SVG attributes, and sequence notes aren't message targets.
+	if m.span.End != 0 {
+		fmt.Fprintf(&s.body, ` data-element="%d"`, m.index)
+	}
+	s.body.WriteByte('>')
 }
 
 func (s *scene) end() { s.body.WriteString(`</g>`) }

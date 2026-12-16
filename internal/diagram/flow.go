@@ -35,7 +35,7 @@ func parseGraph(d *Diagram, lines []statement) bool {
 	return len(d.Nodes) != 0
 }
 
-func (g *graph) add(n Node, ref Span) bool {
+func (g *graph) add(n Node, ref, line Span) bool {
 	i, exists := g.index[n.ID]
 	if !exists {
 		if len(g.Nodes) == maxNodes {
@@ -52,6 +52,9 @@ func (g *graph) add(n Node, ref Span) bool {
 		prev.Shape, prev.Label = n.Shape, n.Label
 	}
 	g.Nodes[i].Refs = append(g.Nodes[i].Refs, ref)
+	// A bare endpoint is a reference. A standalone node or a shape
+	// declares the ID, even if another declaration draws the same box.
+	g.Nodes[i].member.use(line, ref == line || n.Shape != "" && n.Shape != Start && n.Shape != End)
 	return true
 }
 
@@ -69,11 +72,12 @@ func (g *graph) flowLine(line statement) bool {
 		start := line.Span.End - len(text)
 		n, rest := flowNode(text)
 		end := line.Span.End - len(rest)
-		if n.ID == "" || !g.add(n, Span{start, end}) {
+		if n.ID == "" || !g.add(n, Span{start, end}, line.Span) {
 			return false
 		}
 		if link.From != "" {
 			link.To, link.Span.End = n.ID, end
+			link.member = line.connection(link.Span)
 			g.Edges = append(g.Edges, link)
 		}
 		rest = strings.TrimLeft(rest, " \t")

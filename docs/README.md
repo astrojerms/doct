@@ -1,6 +1,7 @@
 # doct guides
 
-[Try your first review](../README.md#try-a-terminal-review) with a disposable Markdown file.
+[Iterate with an agent](../README.md#iterate-with-an-agent) or
+[try your first terminal review](terminal.md) with a disposable Markdown file.
 
 ## Install or upgrade
 

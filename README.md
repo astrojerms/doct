@@ -1,10 +1,8 @@
 # doct
 
-doct lets people and agents discuss Markdown right where it's written.
-Highlight “one database per worker” and ask “Who coordinates writes?”
-An agent can reply on that passage and suggest clearer wording. Comments
-stay in a separate file beside your Markdown, so you can review offline
-without changing the document.
+Review Markdown with people and agents in your browser or terminal.
+Comment on a passage and follow the conversation as the document changes.
+doct keeps discussions in a separate file beside your Markdown.
 
 ## Install or upgrade
 
@@ -15,72 +13,42 @@ go install github.com/astrojerms/doct/cmd/doct@latest
 doct version
 ```
 
-On **macOS 15**, you can [verify and install a prebuilt release](docs/installation.md)
-without Go. For `PATH` fixes, specific versions and upgrades across a shared
-review, see [installing with Go](docs/install-go.md).
+On **macOS 15**, you can [install a prebuilt release](docs/installation.md)
+without Go. For `PATH` help or upgrades, see [installing with Go](docs/install-go.md).
 
-## Try a terminal review
+## Iterate with an agent
 
-Already have a file? Run `doct tui plan.md`. No agent or server needed.
+Make sure your agent can run `doct`, then
+[enable the doct skill](docs/conversational-reviews.md#install-the-skill).
+Try this prompt:
 
-Or create a disposable sample on Linux or macOS:
+> Draft a retry policy in `plan.md` and present it for review with doct.
+> Reply to my comments inline and suggest revisions before editing the file.
 
-```sh
-work=$(mktemp -d) &&
-printf 'Use one database per worker.\n' > "$work/plan.md"
-```
+Open the browser link or run the terminal command the agent gives you.
+Queue comments on specific passages, then choose
+[**Send review**](docs/present.md#send-a-review). If the agent doesn't resume
+automatically, tell it **“Check my doct review.”**
+Read its replies in place and repeat until you're ready to **Finish review**.
 
-[Open it in a browser](#prefer-a-browser) or start a terminal review:
+## Review an existing file
 
-```sh
-doct tui "$work/plan.md" --author Sam
-```
+- **Terminal:** Run `doct tui plan.md` to review offline.
+- **Browser:** Run `doct serve plan.md` and open the printed URL.
 
-1. Use the arrows to move to the `o` in **one**. Press `v`, then move
-   right twice to select the word.
-2. Press `c`, type `Who coordinates writes?` and press Enter to post.
-3. Try a reply yourself: press `r`, type `Each worker owns its writes.`
-   and press Enter. If you enabled confirmations, press `y` after each post prompt.
-4. Press `q` to quit. doct saved the discussion in `plan.md.doct.json`.
-   In the same shell, [list the threads](docs/cli.md) to check that your
-   comment is attached to **one**:
-
-```sh
-doct threads "$work/plan.md"
-```
+Browser and agent reviews use an unauthenticated local server by default.
+Anyone who can reach it can read and post. Don't forward the port.
 
 ### Essential terminal shortcuts
 
 | Keys | Action |
 | --- | --- |
 | Arrows or `h` `j` `k` `l` | Move |
-| `v`, move, `c` | Select a passage and start a comment |
-| Tab | Switch between the document and discussion |
-| `[` / `]` | Visit the previous / next thread |
-| `r`, type, Enter | Reply to the current open thread |
-| `/`, type, Enter | Search the document and discussion |
-| `t` | Toggle rendered Markdown and raw source |
-| `:` | Browse commands |
-| `?` / `q` | Show help / quit in normal mode |
+| `v`, move, `c` | Select a passage and comment |
+| Tab | Switch between document and discussion |
+| `[` / `]` | Previous / next thread |
+| `r` | Reply |
+| `?` / `q` | Help / quit |
 
-## Prefer a browser?
-
-**Localhost is unauthenticated.** Anyone who can reach the port can read
-and change the discussion under any name. Use a trusted machine and don't
-forward the port.
-
-Run `doct serve plan.md` for your own file, or open the sample from the same shell:
-
-```sh
-doct serve "$work/plan.md"
-```
-
-Open the printed URL, fill in **Author**, select **per worker** and choose
-**Comment**. Type your question and choose **Post comment**. Press Ctrl+C
-in the terminal to stop the server. Your discussion stays on disk.
-
-## Next steps
-
-- [Give inline feedback on an agent's answer](docs/present.md) — queue questions and send them together.
-- [Look up all terminal shortcuts](docs/terminal.md#terminal-keys) or [browser controls](docs/browser.md).
-- [Browse all guides](docs/README.md).
+[All shortcuts](docs/terminal.md#terminal-keys) · [Browser guide](docs/browser.md) ·
+[Agent skill](skills/doct/SKILL.md) · [All guides](docs/README.md)

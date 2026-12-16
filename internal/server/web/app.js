@@ -755,14 +755,7 @@ function focusThread(destination, suggestion) {
 function passage(range) {
   const rect = firstFragment(range);
   if (!rect) return;
-  const start = range.startContainer?.parentElement;
-  const scroller = start?.closest('.table-view, pre[tabindex]') || start?.closest('table');
-  if (scroller) {
-    const bounds = scroller.getBoundingClientRect();
-    if (rect.left < bounds.left || rect.right > bounds.right) {
-      scroller.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
-    }
-  }
+  revealLine(range, rect);
   const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
   const bottom = searchHit && !tools.hidden ? tools.getBoundingClientRect().top : innerHeight;
   if (rect.top < top || rect.bottom > bottom) {

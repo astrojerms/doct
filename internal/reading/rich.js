@@ -61,3 +61,37 @@ function revealSource(range) {
   else if (root !== start) openDiagramSources(root, details => range.intersectsNode(details));
   return start.closest('.table-view, pre[tabindex]');
 }
+
+// Only the first mapped line belongs in the scroll target. Walk its text runs
+// rather than including boxes for intervening images, controls or later blocks.
+function revealLine(range, first) {
+  const start = range.startContainer?.parentElement;
+  const scroller = start?.closest('.table-view, pre[tabindex]') || start?.closest('table');
+  if (!scroller || scroller.scrollWidth <= scroller.clientWidth) return;
+  const width = scroller.clientWidth;
+  const edge = scroller.getBoundingClientRect().left + scroller.clientLeft;
+  const middle = (first.top + first.bottom) / 2;
+  let left = first.left, right = first.right;
+  const walker = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT);
+  walker.currentNode = range.startContainer;
+  const part = new Range();
+  line: for (let node = walker.currentNode; node; node = walker.nextNode()) {
+    if (!node.parentElement.matches('span[data-start], mark.active')) continue;
+    part.setStart(node, node === range.startContainer ? range.startOffset : 0);
+    part.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+    for (const rect of part.getClientRects()) {
+      if (rect.top >= middle || rect.bottom <= middle) break line;
+      left = Math.min(left, rect.left);
+      right = Math.max(right, rect.right);
+      if (right - left > width) {
+        // An oversized line cannot be centered without losing its first word.
+        scroller.scrollLeft += Math.floor(first.left - edge);
+        return;
+      }
+    }
+    if (node === range.endContainer) break;
+  }
+  if (left < edge || right > edge + width) {
+    scroller.scrollLeft += (left + right - width) / 2 - edge;
+  }
+}

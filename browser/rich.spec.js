@@ -250,6 +250,64 @@ for (const example of [
   });
 }
 
+test.describe('phone passage navigation', () => {
+  test.use({ fileName: 'plan.md', viewport: { width: 360, height: 720 }, hasTouch: true });
+
+  for (const offline of [false, true]) {
+    test(`reveal the whole highlighted code phrase ${offline ? 'offline' : 'live'}`, { tag: '@journey' }, async ({ page, session }, info) => {
+      const { file, cli, run, start } = session;
+      const phrase = 'return policy.AllowDelete';
+      const wide = `return policy.${'Check'.repeat(20)}`;
+      const tall = `return policy.AllowEdit\n}\n${'// More context\n'.repeat(50)}// End`;
+      const prefix = `if ${'condition && '.repeat(10)}ready { `;
+      writeFileSync(file, [
+        '~~~go', `${prefix}${phrase} } // ${'more '.repeat(30)}`, `${prefix}${wide} }`, `${prefix}${tall}`, '~~~',
+      ].join('\n'));
+      const comment = quote => cli('comment', file, '--quote', quote, '--body', 'Check this decision').thread;
+      const short = comment(phrase);
+      const long = comment(wide);
+      const multiline = comment(tall);
+      if (offline) {
+        const html = info.outputPath('review.html');
+        run('export', file, '--html', '--with-discussions', '-o', html);
+        await page.goto(pathToFileURL(html).href);
+      } else {
+        await openLive(page, await start());
+      }
+
+      const code = page.locator('#document pre');
+      for (const [thread, fromEnd] of [[short, false], [short, true], [long, false], [multiline, false]]) {
+        await code.evaluate((el, end) => { el.scrollLeft = end ? el.scrollWidth : 0; }, fromEnd);
+        const link = offline
+          ? button(page.locator('#threads .card').filter({ hasText: thread.anchor.quote }), 'Show passage')
+          : card(page, thread.id).locator(`a[href="#thread-${thread.id}"]`);
+        await link.tap();
+        const bounds = await code.evaluate((el, offline) => {
+          const marks = el.querySelectorAll('mark.active');
+          const range = offline ? new Range() : [...CSS.highlights.get('active')][0];
+          if (offline) {
+            range.setStartBefore(marks[0]);
+            range.setEndAfter(marks[marks.length - 1]);
+          }
+          const first = range.getClientRects()[0];
+          // Later lines start at column zero and end before the first line's phrase.
+          const right = range.getBoundingClientRect().right;
+          const left = el.getBoundingClientRect().left + el.clientLeft;
+          return { text: range.toString(), left: first.left - left, top: first.top, bottom: first.bottom,
+            bar: document.querySelector('.bar').getBoundingClientRect().bottom, x: scrollX,
+            right: left + el.clientWidth - right, firstRight: left + el.clientWidth - first.right };
+        }, offline);
+        expect(bounds.text).toBe(thread.anchor.quote);
+        expect(bounds.x).toBe(0);
+        expect(bounds.top).toBeGreaterThanOrEqual(bounds.bar);
+        expect(bounds.bottom).toBeLessThanOrEqual(page.viewportSize().height);
+        expect(bounds.left).toBeGreaterThanOrEqual(-0.5);
+        expect(thread === long ? bounds.firstRight : bounds.right).toBeGreaterThanOrEqual(-0.5);
+      }
+    });
+  }
+});
+
 openTest('show the first mapped word of a discussion spanning a tall illustration', { tag: '@journey' }, async ({ page, session }, info) => {
   const { file, start, cli } = session;
   writeFileSync(info.outputPath('plan.svg'), '<svg width="320" height="1600"><rect width="320" height="1600"/></svg>');

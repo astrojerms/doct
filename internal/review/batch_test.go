@@ -166,6 +166,41 @@ func TestPresentationBatchConflict(t *testing.T) {
 	}
 }
 
+func TestPresentationBatchReplayRewrittenIntent(t *testing.T) {
+	for _, change := range []string{"author", "note", "finish", "quote", "opener", "retired opener"} {
+		t.Run(change, func(t *testing.T) {
+			f, doc, req := batchFixture()
+			if change == "author" || change == "finish" {
+				req.Comments = nil
+			}
+			if _, _, err := f.Submit(doc, req, batchSection); err != nil {
+				t.Fatal(err)
+			}
+			// Change internally consistent evidence without changing the
+			// normalized intent digest supplied by the original operation.
+			d := &f.Deliveries[0]
+			switch change {
+			case "author":
+				d.Author = "Another reviewer"
+			case "note":
+				d.Note = "A different note"
+			case "finish":
+				d.Note, d.Finish = "", true
+			case "quote":
+				f.Threads[0].OriginalQuote, f.Threads[0].Anchor.Quote = "a", "a"
+			case "opener", "retired opener":
+				f.Threads[0].Messages[0].Body = "A different question"
+				if change == "retired opener" {
+					localChange(t, &f, "delete-thread", f.Controls(&f.Threads[0], Access{})[0], "")
+					f = f.SharingCopy()
+				}
+			}
+			f = reloadDiscussion(t, f)
+			rejectBatch(t, &f, doc, req, ErrPublicationUncertain)
+		})
+	}
+}
+
 func TestPresentationBatchReplayAfterFinish(t *testing.T) {
 	f, doc, req := batchFixture()
 	first, write, err := f.Submit(doc, req, batchSection)
@@ -176,6 +211,9 @@ func TestPresentationBatchReplayAfterFinish(t *testing.T) {
 	if _, err := f.Manage("delete", control.ID, control.Guard, "", "", Access{}); err != nil {
 		t.Fatal(err)
 	}
+	localChange(t, &f, "edit", f.Controls(&f.Threads[1], Access{})[1], "A correction")
+	localChange(t, &f, "delete-thread", f.Controls(&f.Threads[2], Access{})[0], "")
+	f = f.SharingCopy()
 	doc.Markdown = []byte("replacement source")
 	note := req
 	note.Revision, note.SubmissionID, note.Comments = doc.Revision(), "second-ABCDEFGHIJ", nil

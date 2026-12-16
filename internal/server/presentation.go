@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/insight"
 	registry "github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
@@ -158,7 +157,7 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	var receipt review.Receipt
 	var checked, replay bool
-	err := b.store.UpdateChecked(check, func(doc document.Snapshot, f *review.File) (bool, error) {
+	err := b.store.UpdateWithAssets(check, b.site.images, func(doc *review.Source, f *review.File) (bool, error) {
 		// No outline work for a replay, finish, note alone or rejected batch.
 		var sections []insight.Section
 		section := func(start int) (string, int) {
@@ -173,7 +172,7 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 		}
 		var publish bool
 		var err error
-		receipt, publish, err = f.SubmitWithAssets(doc, req, section, b.site.images)
+		receipt, publish, err = f.SubmitWithSource(doc, req, section)
 		// Shape validation precedes reconciliation. Only a valid request
 		// under this binding can rule out an earlier identical operation.
 		checked = !errors.Is(err, review.ErrInvalidSubmission) || req.Validate() == nil
@@ -195,7 +194,8 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, receipt)
 		return
 	case replay, errors.Is(err, review.ErrPublicationUncertain):
-		// A failed recheck cannot repudiate a prior or possible publication.
+		// Neither inconsistent delivery evidence nor a failed final recheck
+		// can rule out publication of the original operation.
 		fail(w, http.StatusInternalServerError, "cannot confirm submission")
 		return
 	}

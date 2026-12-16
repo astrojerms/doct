@@ -133,6 +133,46 @@ func TestArtifactWorkspaceAuthority(t *testing.T) {
 	}
 }
 
+func TestArtifactPresentationUnconfirmedReplay(t *testing.T) {
+	s := presentationSite(t, nil)
+	workspacePrivateFile(t, s.path, presentedSource+"\n\n"+panel)
+	grantPanel(t, s, wireframe)
+	v := getView(t, s)
+	req := batchFor(v)
+	right := review.DraftComment{Target: panelRegion(t, v), Start: strings.Index(v.Markdown, panel), Quote: panel, Body: "This corner?"}
+	left := right
+	left.Target.Rect.X = 0
+	req.Comments = append(req.Comments, right, left)
+	receipt := submitBatch(t, s, req, 200)
+	committed := sidecar(t, s)
+	f, err := review.DecodeShared([]byte(committed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both regions fit the same image and the delivery agrees with the
+	// rewritten thread, but the original request still names the right one.
+	f.Threads[2].Target = left.Target
+	items := f.Deliveries[0].Items
+	items[2].TargetDigest = items[3].TargetDigest
+	data, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := review.DecodeShared(data); err != nil {
+		t.Fatal(err)
+	}
+	workspacePrivateFile(t, s.path+".doct.json", string(data))
+	w := request(t, s, browserPost(s, "/api/review", batchBody(t, req), nil), 500)
+	if strings.Contains(w.Body.String(), session.SubmissionRejectedCode) || strings.Contains(w.Body.String(), receipt.ThreadIDs[2]) ||
+		strings.Contains(w.Body.String(), "wire.svg") || sidecar(t, s) != string(data) {
+		t.Fatalf("repudiated, disclosed or changed a committed delivery: %s", w.Body)
+	}
+	workspacePrivateFile(t, s.path+".doct.json", committed)
+	if got := submitBatch(t, s, req, 200); !reflect.DeepEqual(got, receipt) || sidecar(t, s) != committed {
+		t.Fatal("retry after restoring the evidence did not recover the original receipt without a write")
+	}
+}
+
 func TestArtifactPresentationEnvelope(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := presentationSite(t, nil)

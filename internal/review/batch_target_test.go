@@ -158,8 +158,8 @@ func TestPresentationBatchReplayRejectsRewrittenEvidence(t *testing.T) {
 	f = reloadDiscussion(t, f)
 	before := stateDigest(f)
 	r, write, err := f.Submit(doc, req, nil)
-	if err == nil || write || !reflect.DeepEqual(r, Receipt{}) || stateDigest(f) != before || strings.Contains(err.Error(), "private.svg") {
-		t.Fatalf("acknowledged, mutated or disclosed rewritten selection: %+v write=%v err=%v", r, write, err)
+	if !errors.Is(err, ErrPublicationUncertain) || write || !reflect.DeepEqual(r, Receipt{}) || stateDigest(f) != before || strings.Contains(err.Error(), "private.svg") {
+		t.Fatalf("expected uncertain replay without mutation or disclosure: %+v write=%v err=%v", r, write, err)
 	}
 }
 

@@ -91,21 +91,61 @@ func (req Submission) digest() string {
 	return stateDigest(req)
 }
 
-// A replay supplies the original intent even after withdrawal or purge.
-// Do not acknowledge a rewritten item and thread that agree with each
-// other but no longer describe that intent.
-func (d *Delivery) matchesSelections(req Submission) bool {
-	if d.Revision != req.Revision || len(d.Items) != len(req.Comments) {
+// The digest identifies a replay. Check the delivery and the openings it
+// references against that intent before returning their IDs. File validation
+// guarantees the referenced threads occur in order, even across merges.
+func (f *File) matchesDelivery(d *Delivery, req *Submission) bool {
+	if d.Revision != req.Revision || d.Author != req.Author || d.Note != req.Note ||
+		d.Finish != req.Finish || len(d.Items) != len(req.Comments) {
 		return false
 	}
-	for i := range req.Comments {
-		c := &req.Comments[i]
-		a := anchor.Anchor{Revision: req.Revision, Start: c.Start, Quote: c.Quote}
-		if d.Items[i].Start != c.Start || d.Items[i].TargetDigest != targetDigest(c.Target, a) {
+	threads := f.Threads
+	for i := range d.Items {
+		item, c := &d.Items[i], &req.Comments[i]
+		for len(threads) > 0 && threads[0].ID != item.ThreadID {
+			threads = threads[1:]
+		}
+		if len(threads) == 0 || !f.matchesOriginal(&threads[0], d, item, c) {
 			return false
 		}
+		threads = threads[1:]
 	}
 	return true
+}
+
+func (f *File) matchesOriginal(t *Thread, d *Delivery, item *DeliveryItem, c *DraftComment) bool {
+	a := anchor.Anchor{Revision: d.Revision, Start: c.Start, Quote: c.Quote}
+	if item.Start != c.Start || item.TargetDigest != targetDigest(c.Target, a) {
+		return false
+	}
+
+	// Reattachment preserves OriginalQuote. After purge, compare only the
+	// surviving fingerprints, using the retry itself as the source of text.
+	var original string
+	if t.Hidden() {
+		h := f.history(t.ID)
+		if h.Saved != nil {
+			t = h.Saved
+		} else {
+			origin := Thread{ID: t.ID, Author: d.Author, CreatedAt: t.CreatedAt, OriginalQuote: c.Quote, Anchor: a, Target: c.Target}
+			if h.Origin != threadOrigin(origin) {
+				return false
+			}
+			original = h.Retired[0].Current
+		}
+	}
+	if !t.Hidden() && t.OriginalQuote != c.Quote {
+		return false
+	}
+	// The first edit or withdrawal commits to the submitted body, even
+	// when all recovery copies are gone. Never compare a correction to it.
+	if steps := f.history(item.MessageID).Steps; len(steps) > 0 {
+		original = steps[0].Before
+	}
+	if original == "" {
+		return t.Messages[0].Body == c.Body
+	}
+	return original == msgDigest(Message{ID: item.MessageID, Author: d.Author, CreatedAt: t.CreatedAt, Body: c.Body})
 }
 
 func (d *Delivery) receipt(documentID, instance string) Receipt {
@@ -124,11 +164,17 @@ func (f *File) Submit(doc document.Snapshot, req Submission, section func(start 
 	return f.SubmitWithAssets(doc, req, section, nil)
 }
 
-// SubmitWithAssets runs inside Store.UpdateChecked, after the caller verifies
+// SubmitWithAssets uses a standalone snapshot and its image grants.
+func (f *File) SubmitWithAssets(doc document.Snapshot, req Submission, section func(start int) (id string, offset int), images asset.Set) (Receipt, bool, error) {
+	source := Source{Snapshot: doc, images: images}
+	return f.SubmitWithSource(&source, req, section)
+}
+
+// SubmitWithSource runs inside Store.UpdateWithAssets, after the caller verifies
 // access, presentation ID and live instance. Only the listener's immutable
 // grants can verify new regions. Disclose the receipt only if the entire
 // checked update succeeds, even for a replay.
-func (f *File) SubmitWithAssets(doc document.Snapshot, req Submission, section func(start int) (id string, offset int), images asset.Set) (Receipt, bool, error) {
+func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start int) (id string, offset int)) (Receipt, bool, error) {
 	if err := req.Validate(); err != nil {
 		return Receipt{}, false, err
 	}
@@ -148,8 +194,10 @@ func (f *File) SubmitWithAssets(doc document.Snapshot, req Submission, section f
 			if d.Digest != req.digest() {
 				return Receipt{}, false, fmt.Errorf("%w: submission ID already used for different feedback", ErrSubmissionConflict)
 			}
-			if !d.matchesSelections(req) {
-				return Receipt{}, false, errors.New("delivery evidence does not match the original submission")
+			if !f.matchesDelivery(d, &req) {
+				// A matching intent cannot be rejected just because its
+				// receipt can no longer be confirmed.
+				return Receipt{}, false, ErrPublicationUncertain
 			}
 			return d.receipt(f.DocumentID, req.Instance), false, nil
 		}
@@ -168,7 +216,6 @@ func (f *File) SubmitWithAssets(doc document.Snapshot, req Submission, section f
 
 	// Validate the entire batch before deriving sections or creating threads.
 	anchors := make([]anchor.Anchor, len(req.Comments))
-	var index *artifact.Index
 	for i := range req.Comments {
 		c := &req.Comments[i]
 		if c.Target.IsZero() {
@@ -179,10 +226,7 @@ func (f *File) SubmitWithAssets(doc document.Snapshot, req Submission, section f
 			anchors[i] = a
 			continue
 		}
-		if index == nil {
-			index = artifact.Build(doc.Path, doc.Markdown, images)
-		}
-		a, err := index.Select(c.Target, req.Revision)
+		a, err := doc.Artifacts().Select(c.Target, req.Revision)
 		if err != nil || a.Start != c.Start || a.Quote != c.Quote {
 			return Receipt{}, false, fmt.Errorf("%w: comment %d does not match the selected artifact", ErrInvalidSubmission, i+1)
 		}

@@ -183,7 +183,7 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 
 ### Requirement: Target a session from the CLI
 
-`doct read`, `artifacts`, `init`, `highlight`, `comment`, `threads`, `thread`, `reply`, `resolve`, `reopen`, `reattach`, message `edit`, `delete`, `unhighlight`, `delete-thread`, `undo`, `link` and `trash` SHALL accept HTTP or HTTPS session base URLs, preserving output and error contracts with the URL as JSON `path`. Never infer or replace target guards or undo IDs or replay mutations automatically. Reject URLs for `purge`, Markdown editing and revision history, even for preview.
+`doct read`, `artifacts`, `init`, `highlight`, `comment`, `threads`, `thread`, `reply`, `resolve`, `reopen`, `reattach`, message `edit`, `delete`, `unhighlight`, `delete-thread`, `undo`, `link` and `trash` SHALL accept HTTP(S) session URLs, preserving output and errors with URL as JSON `path`. Never infer or replace target guards or undo IDs or replay writes. Reject URLs for `purge`, source edits, history, `reference`, `follow` and `reply` with `--guard` or `--body-stdin`.
 
 #### Scenario: Supply protocol preconditions
 
@@ -219,6 +219,12 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 - **WHEN** the user supplies a session URL to `doct edit URL` without a message ID or to a checkpoint, history, show, compare or restore command
 - **THEN** the CLI rejects it without contacting the listener or opening a local file
 - **AND** a permitted guarded `doct edit URL MESSAGE_ID --body TEXT --guard TOKEN` still changes only the message
+
+#### Scenario: Keep local integrations off the network
+
+- **WHEN** the user supplies an HTTP or HTTPS session URL to `reference`, `follow` or `reply` with `--guard` or `--body-stdin`
+- **THEN** doct rejects the request without contacting the listener, transmitting a draft or returning a discussion
+- **AND** existing `doct link URL MESSAGE_ID` and authorized ordinary replies remain available
 
 ### Requirement: Refresh live clients after changes and reconnects
 

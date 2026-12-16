@@ -8,12 +8,14 @@ Mermaid installation, network connection or access to your directory.
 ## Try the handoff
 
 On Linux or macOS, use `doct` built from this checkout. From the repository
-root, send just the Markdown and one wireframe to a fresh directory:
+root, send just the Markdown and one wireframe to a fresh directory.
+Use its physical path: image grants refuse symlinks even in parent directories.
 
 ```sh
-work=$(mktemp -d)
+work=$(mktemp -d) || exit 1
+work=$(cd "$work" && pwd -P) || exit 1
 doct pack docs/examples/queue.md -o "$work/queue.doct" --asset img/queue.svg
-cd "$work"
+cd "$work" || exit 1
 doct unpack queue.doct -o copy
 doct serve copy/queue.md --asset img/queue.svg --addr 127.0.0.1:0
 ```

@@ -156,6 +156,18 @@ func TestAssetsOnlyDocumentImages(t *testing.T) {
 }
 
 func TestAssetsProtectedSnapshot(t *testing.T) {
+	// Exercise both document and credential roots through a macOS-style
+	// temp alias. A subtest gets a fresh TempDir under the new TMPDIR.
+	alias := filepath.Join(t.TempDir(), "var")
+	if err := os.Symlink(".", alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", alias)
+	t.Run("LinkedTempDir", protectedAssetSnapshot)
+}
+
+func protectedAssetSnapshot(t *testing.T) {
+	t.Helper()
 	s := newAccess(t)
 	s.edit(t, "Ship ![Plan](map.png)\n\n~~~mermaid\ngraph LR\nA --> B\n~~~\n")
 	s.writeFixture(t, "map.png", planPNG(t, 3))

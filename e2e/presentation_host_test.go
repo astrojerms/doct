@@ -502,11 +502,6 @@ func TestFeedbackUnboundClients(t *testing.T) {
 		requireTestTrust(t)
 		isolatePresentation(t)
 		s := newAccess(t)
-		dir, err := filepath.EvalSymlinks(s.dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.dir = dir
 		p := startPresentation(t, s.draft, "", "present", path)
 		hostDelivery(t, p, 1, "protected-review", "SubmissionOnly", false)
 		s.enableAgents(t, p.DocumentID)

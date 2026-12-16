@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -53,7 +54,11 @@ func TestExportImageSelection(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("checked image grants require Linux or macOS")
 	}
-	t.Chdir(t.TempDir())
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
 	if err := os.Mkdir("notes", 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +74,7 @@ func TestExportImageSelection(t *testing.T) {
 	}
 	args := []string{"export", "notes/p.md", "--asset", "a.svg", "--html", "-o", "out.html", "--asset=b.svg"}
 	var out bytes.Buffer
-	err := run(append(args, "--asset", "private.svg"), &out)
+	err = run(append(args, "--asset", "private.svg"), &out)
 	if err == nil || !strings.Contains(err.Error(), "asset") || strings.Contains(err.Error(), "private.svg") || out.Len() != 0 {
 		t.Fatalf("invalid grant: %v, %q", err, out.String())
 	}

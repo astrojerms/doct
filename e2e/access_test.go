@@ -40,7 +40,7 @@ func newAccess(t *testing.T) *accessSession {
 	// Keep credentials separate from the document, and never use the caller's.
 	t.Setenv("DOCT_TOKEN", "")
 	t.Setenv("DOCT_ORIGIN", "")
-	dir := t.TempDir()
+	dir := localProjectDir(t)
 	write := func(name string, data []byte) string {
 		t.Helper()
 		file := filepath.Join(dir, name)

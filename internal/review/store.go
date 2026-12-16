@@ -210,9 +210,7 @@ func UpdateWithAssets(doc document.Snapshot, check func(string) error, images as
 		return err
 	}
 	defer lock.Close()
-	if _, err := os.Lstat(doc.Path + intentSuffix); err == nil {
-		return interrupted(doc.Path)
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := checkLocalPending(doc.Path); err != nil {
 		return err
 	}
 
@@ -313,19 +311,20 @@ func (w *writeSet) update(file File, check func(string) error, images asset.Set,
 				return err
 			}
 		}
-		if w.store != nil {
-			if err := w.store.ready(); err != nil {
-				return err
-			}
-			if err := w.store.uninterrupted(); err != nil {
-				return err
-			}
-			if err := w.source.bound.CheckIdentity(); err != nil {
-				return fmt.Errorf("%w: %w", ErrRevisionChanged, err)
-			}
-			if !write {
-				return w.review.bound.CheckIdentity()
-			}
+		if w.store == nil {
+			return checkLocalPending(w.source.name)
+		}
+		if err := w.store.ready(); err != nil {
+			return err
+		}
+		if err := w.store.uninterrupted(); err != nil {
+			return err
+		}
+		if err := w.source.bound.CheckIdentity(); err != nil {
+			return fmt.Errorf("%w: %w", ErrRevisionChanged, err)
+		}
+		if !write {
+			return w.review.bound.CheckIdentity()
 		}
 		return nil
 	}

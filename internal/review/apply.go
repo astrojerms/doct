@@ -129,6 +129,9 @@ func (tx *acceptance) accept(file File, id, revision, guard string, check func(s
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return AcceptedEdit{}, err
 	}
+	if isSyncMarker(tx.marker.data) {
+		return AcceptedEdit{}, ErrSyncPending
+	}
 	if err := tx.apply(current, &file, t, s); err != nil {
 		return AcceptedEdit{}, err
 	}
@@ -354,8 +357,12 @@ func (tx *acceptance) publish(tmp *stagedFile, dest *diskFile) error {
 			return err
 		}
 	}
-	if err := tx.marker.check(); err != nil {
-		return err
+	// Bound publications recheck the marker's identity in the callback;
+	// local publications compare the complete marker there instead.
+	if tx.store != nil {
+		if err := tx.marker.check(); err != nil {
+			return err
+		}
 	}
 	if err := tx.checkFiles(dest); err != nil {
 		return err
@@ -371,7 +378,7 @@ func (tx *acceptance) publish(tmp *stagedFile, dest *diskFile) error {
 			tx.authorize = nil
 		}
 		if tx.store == nil {
-			return nil
+			return tx.marker.check()
 		}
 		if err := tx.store.ready(); err != nil {
 			return err

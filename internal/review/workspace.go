@@ -101,16 +101,13 @@ func (s *Store) ready() error {
 		return fmt.Errorf("conflicting review location; reconcile or finish migration: %w", err)
 	}
 	if err := s.root.Absent(s.alternate + intentSuffix); err != nil {
-		return fmt.Errorf("check interrupted acceptance in the other storage location: %w", err)
+		return fmt.Errorf("check the pending operation in the other storage location: %w", err)
 	}
 	return nil
 }
 
 func (s *Store) uninterrupted() error {
-	if err := s.root.Absent(s.stem + intentSuffix); err != nil {
-		return errors.Join(interrupted(s.stem), err)
-	}
-	return nil
+	return CheckPending(s.root, s.stem)
 }
 
 func readReview(root *boundfs.Root, name string) (File, diskFile, error) {

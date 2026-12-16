@@ -12,7 +12,7 @@ import (
 // Pack writes a new archive. Relative asset names resolve at the document,
 // not the current working directory. A review is never discovered by glob.
 func Pack(input, output string, assets []string, discussions bool) error {
-	dir, base, err := split(input)
+	dir, base, err := archivePath(input)
 	if err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func optional(root *os.Root, name string) (os.FileInfo, error) {
 
 func snapshot(root *os.Root, m manifest, names []string) ([]entry, error) {
 	if m.Discussions {
-		// Don't split a cooperating acceptance across two snapshots.
+		// Don't split a cooperating acceptance or sync across two snapshots.
 		lock, err := root.Open(".")
 		if err != nil {
 			return nil, err
@@ -88,7 +88,7 @@ func snapshot(root *os.Root, m manifest, names []string) ([]entry, error) {
 	}
 	if m.Discussions {
 		if intent != nil {
-			return nil, fmt.Errorf("interrupted acceptance for %q; recover before packaging discussions", m.Document)
+			return nil, fmt.Errorf("pending operation for %q; finish acceptance or sync recovery before packaging discussions", m.Document)
 		}
 		if review == nil {
 			return nil, fmt.Errorf("--with-discussions requires an existing review %q", m.Document+sidecar)

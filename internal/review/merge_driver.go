@@ -23,9 +23,7 @@ func Merge(base, ours, theirs string) error {
 	stem := strings.TrimSuffix(ours, filepath.Ext(ours))
 	path := strings.TrimSuffix(stem, filepath.Ext(stem))
 	if strings.EqualFold(ours[len(path):], sidecarSuffix) {
-		if _, err := os.Lstat(path + intentSuffix); err == nil {
-			return interrupted(path)
-		} else if !errors.Is(err, os.ErrNotExist) {
+		if err := checkLocalPending(path); err != nil {
 			return err
 		}
 	}

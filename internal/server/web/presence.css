@@ -9,7 +9,7 @@
 #presence-name { display: block; font-weight: 650; }
 #presence-mode { margin-block: 8px 16px; color: var(--muted); font-size: 14px; }
 #presence-status { margin-bottom: 8px; }
-#presence-action { border-color: var(--control); }
+#presence-dialog > button { border-color: var(--control); }
 #presence-current { margin-top: 20px; }
 #presence-heading { font-size: 16px; }
 #presence-current ul { margin: 6px 0 0; padding: 0; list-style: none; }

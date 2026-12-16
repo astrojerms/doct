@@ -3,7 +3,8 @@ const author = $('#author');
 const trigger = $('#presence');
 const dialog = $('#presence-dialog');
 const name = $('#presence-name');
-const action = $('#presence-action');
+const joinAction = $('#presence-join');
+const leaveAction = $('#presence-leave');
 const status = $('#presence-status');
 const current = $('#presence-current');
 const list = current.querySelector('ul');
@@ -89,8 +90,16 @@ export function createPresence({shared, room, request, expired}) {
     status.textContent = text;
     trigger.title = `Presence · ${text}`;
     trigger.dataset.state = state;
-    action.textContent = active ? 'Leave presence' : 'Join presence';
-    action.classList.toggle('primary', !active);
+    // A pending Space or pointer release belongs to the original button.
+    // Transfer keyboard focus, not the activation, when the choice changes.
+    const previous = active ? joinAction : leaveAction;
+    const next = active ? leaveAction : joinAction;
+    if (next.hidden) {
+      const focused = document.activeElement === previous;
+      previous.hidden = true;
+      next.hidden = false;
+      if (focused) next.focus();
+    }
   }
 
   function post({scope, lease, name}, signal, op) {
@@ -122,7 +131,8 @@ export function createPresence({shared, room, request, expired}) {
   }
 
   function unavailable() {
-    if (!active?.lease) return;
+    if (!active) return;
+    active.interrupted = true;
     active.people = null;
     showList();
     update('Unavailable. Retrying while your participation is current.', 'interrupted');
@@ -134,6 +144,7 @@ export function createPresence({shared, room, request, expired}) {
     const start = Date.now();
     if (start >= entry.until) return end(stale);
     const signal = AbortSignal.timeout(Math.min(interval, entry.until - start));
+    entry.interrupted = false;
     let response, result;
     try {
       response = await post(entry, signal, entry.lease ? 'refresh' : 'join');
@@ -157,7 +168,11 @@ export function createPresence({shared, room, request, expired}) {
     if (response && !result && ![408, 500, 502, 503, 504].includes(response.status)) {
       return end('Unavailable. Check your access to this review before joining again.');
     }
-    if (result) {
+    if (result && entry.interrupted) {
+      // Keep only the handle needed to refresh or leave a pending join.
+      // A pre-interruption reply can't restore the list or extend our deadline.
+      entry.lease ??= result.lease;
+    } else if (result) {
       entry.lease = result.lease;
       entry.until = start + lifetime;
       const people = result.participants;
@@ -183,20 +198,23 @@ export function createPresence({shared, room, request, expired}) {
     if (!scope) return;
     checkExpiry();
     const proposed = shared ? scope.actor.name : author.value;
-    action.disabled = !validName(proposed);
-    name.textContent = action.disabled ? 'Unavailable' : proposed;
-    if (action.disabled) update(shared ? 'Not joined. This account name cannot be used for presence.' :
+    joinAction.disabled = !validName(proposed);
+    name.textContent = joinAction.disabled ? 'Unavailable' : proposed;
+    if (joinAction.disabled) update(shared ? 'Not joined. This account name cannot be used for presence.' :
       'Not joined. Enter an Author of 1–256 UTF-8 bytes, without control characters or surrounding spaces.');
     if (active?.people) showList(active.people);
     if (event.isTrusted) trigger.focus();
     modal.show();
   };
-  action.onclick = () => {
-    if (active) return end(left, true);
+  dialog.addEventListener('keydown', event => {
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+  });
+  joinAction.onclick = () => {
     active = {scope, name: name.textContent, until: Date.now() + lifetime};
     update('Joining…');
     contact(active);
   };
+  leaveAction.onclick = () => end(left, true);
   function close() {
     modal.close();
     showList();
@@ -215,7 +233,7 @@ export function createPresence({shared, room, request, expired}) {
     trigger.hidden = true;
   }
   return {
-    clear,
+    clear, unavailable,
     bind({instance, document_id, actor}, prefix = '') {
       if (scope && instance === scope.instance && document_id === scope.document_id) return;
       if (scope) clear(false);

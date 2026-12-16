@@ -1271,6 +1271,7 @@ async function readUpdates(current) {
       if (connected()) {
         // A server-side read error comes after authentication.
         if (shared && error.status === 500) current.authenticated = true;
+        presence.unavailable();
         setConnection('Retrying', error.message, error.status);
         // A closed stream and a failing document endpoint must not leave
         // a revoked login on screen when the workspace is still reachable.
@@ -1616,6 +1617,7 @@ async function subscribe(current) {
           });
           events.onerror = () => {
             if (signal.aborted) return;
+            presence.unavailable();
             setConnection('Reconnecting');
             if (events.readyState === EventSource.CLOSED) release(true);
             if (workspace) recheck();

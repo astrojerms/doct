@@ -5,6 +5,7 @@ package boundfs
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -32,6 +33,10 @@ func (r *Root) LockForCleanup() (func(), error) {
 }
 
 func (r *Root) lock(ctx context.Context, cleanup bool, dirs ...string) (func(), error) {
+	return lockDirs(ctx, cleanup, dirs, func(int) *Root { return r }, false)
+}
+
+func lockDirs(ctx context.Context, cleanup bool, dirs []string, root func(int) *Root, distinct bool) (func(), error) {
 	type lock struct {
 		identity
 		fd int
@@ -43,8 +48,8 @@ func (r *Root) lock(ctx context.Context, cleanup bool, dirs ...string) (func(), 
 		}
 		locks = nil
 	}
-	for _, name := range dirs {
-		fd, err := r.directory(name, false)
+	for i, name := range dirs {
+		fd, err := root(i).directory(name, false)
 		if err != nil {
 			unlock()
 			return nil, err
@@ -62,6 +67,10 @@ func (r *Root) lock(ctx context.Context, cleanup bool, dirs ...string) (func(), 
 	})
 	for i, l := range locks {
 		if i > 0 && locks[i-1].identity == l.identity {
+			if distinct {
+				unlock()
+				return nil, errors.New("select distinct directories for checkout and hub")
+			}
 			continue
 		}
 		if err := lockDirectory(ctx, l.fd); err != nil {
@@ -75,8 +84,8 @@ func (r *Root) lock(ctx context.Context, cleanup bool, dirs ...string) (func(), 
 			}
 		}
 	}
-	for _, name := range dirs {
-		if err := r.Dir(name, false); err != nil {
+	for i, name := range dirs {
+		if err := root(i).Dir(name, false); err != nil {
 			unlock()
 			return nil, err
 		}

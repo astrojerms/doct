@@ -25,7 +25,7 @@ func OutsideStorage(abs string) error {
 			return nil
 		}
 		base := filepath.Base(dir)
-		if strings.EqualFold(dir, private) || strings.EqualFold(base, ".doct") ||
+		if strings.EqualFold(dir, private) || strings.EqualFold(base, ".doct") || strings.EqualFold(base, ".doct-sync") ||
 			strings.EqualFold(filepath.Base(parent), "doct") && (strings.EqualFold(base, "sessions") || strings.EqualFold(base, "revisions")) {
 			return errors.New("cannot use private doct storage; choose a separate local path")
 		}

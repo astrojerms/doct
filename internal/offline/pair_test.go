@@ -5,6 +5,8 @@ package offline
 import (
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -26,6 +28,44 @@ func pairFixture(t *testing.T) string {
 	pairMust(t, os.WriteFile(name, []byte("first\r\n"), 0600))
 	pairMust(t, os.WriteFile(name+".doct.json", []byte(`{"version":1,"document_id":"one","threads":[]}`), 0600))
 	return name
+}
+
+func TestPairStickyReplacementAuthority(t *testing.T) {
+	for _, name := range []string{"Markdown", "review"} {
+		t.Run(name, func(t *testing.T) {
+			path := pairFixture(t)
+			dir := filepath.Dir(path)
+			pairMust(t, os.Chmod(dir, os.ModeSetgid|0770))
+			for _, file := range []string{path, path + ".doct.json"} {
+				pairMust(t, os.Chmod(file, 0660))
+			}
+			p, err := openPair(path, false)
+			pairMust(t, err)
+			defer p.Root.Close()
+			pairMust(t, p.load(false))
+			team, err := p.directory()
+			pairMust(t, err)
+			pairMust(t, os.Chmod(dir, os.ModeSticky|os.ModeSetgid|0770))
+			sticky, err := p.directory()
+			pairMust(t, err)
+
+			// Model teammate ownership in the stat snapshot only, without
+			// privileged chown. The files and directory are still writable.
+			file := p.Source.Info
+			if name == "review" {
+				file = p.Review.Info
+			}
+			team.Sys().(*syscall.Stat_t).Uid++
+			sticky.Sys().(*syscall.Stat_t).Uid++
+			pairMust(t, p.access(sticky)) // own both files
+			file.Sys().(*syscall.Stat_t).Uid++
+			pairMust(t, p.access(team)) // no sticky bit
+			pairMust(t, p.check())      // own the sticky directory
+			if err := p.access(sticky); err == nil || !strings.Contains(err.Error(), "sticky") {
+				t.Fatalf("accepted writable teammate %s in a sticky team directory: %v", name, err)
+			}
+		})
+	}
 }
 
 func TestPairLocksBothWriters(t *testing.T) {

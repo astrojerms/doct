@@ -107,32 +107,36 @@ func withPairs(workPath, hubPath string, recovery bool, fn func(work, hub *pair)
 	return hub.finalCheck()
 }
 
-func (p *pair) directory() error {
+func (p *pair) directory() (os.FileInfo, error) {
 	dir, id, err := p.Root.OpenDir(".")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer dir.Close()
 	if err := boundfs.CheckWritableDir(dir); err != nil {
-		return fmt.Errorf("restore read, write and search access to the original directory: %w", err)
+		return nil, fmt.Errorf("restore read, write and search access to the original directory: %w", err)
+	}
+	info, err := dir.Stat()
+	if err != nil {
+		return nil, err
 	}
 	if p.work {
-		info, err := dir.Stat()
-		if err != nil || info.Mode() != os.ModeDir|0700 || boundfs.CheckOwner(info) != nil {
-			return errors.New("use a private checkout directory owned by you (chmod 700)")
+		if info.Mode() != os.ModeDir|0700 || boundfs.CheckOwner(info) != nil {
+			return nil, errors.New("use a private checkout directory owned by you (chmod 700)")
 		}
 	} else if p.Root.Absent(checkoutIDPath) != nil || p.Root.Absent(stateDir) != nil {
-		return errors.New("a checkout cannot serve as the original hub")
+		return nil, errors.New("a checkout cannot serve as the original hub")
 	}
 	if p.ParentID != "" && id != p.ParentID {
-		return errors.New("Markdown directory identity changed")
+		return nil, errors.New("Markdown directory identity changed")
 	}
 	p.ParentID = id
-	return nil
+	return info, nil
 }
 
 func (p *pair) load(recovery bool) error {
-	if err := p.directory(); err != nil {
+	dir, err := p.directory()
+	if err != nil {
 		return err
 	}
 	if !recovery {
@@ -140,7 +144,6 @@ func (p *pair) load(recovery bool) error {
 			return err
 		}
 	}
-	var err error
 	p.Source, err = p.Root.Read(p.Name, review.MaxSharedBytes)
 	if err != nil {
 		return fmt.Errorf("open a regular Markdown file without links (16 MiB maximum): %w", err)
@@ -155,7 +158,7 @@ func (p *pair) load(recovery bool) error {
 	if err != nil {
 		return fmt.Errorf("open a regular adjacent review without links (16 MiB maximum): %w", err)
 	}
-	if err := p.access(); err != nil {
+	if err := p.access(dir); err != nil {
 		return err
 	}
 	file, err := review.DecodeShared(p.Review.Data)
@@ -167,12 +170,18 @@ func (p *pair) load(recovery bool) error {
 	return nil
 }
 
-func (p *pair) access() error {
+func (p *pair) access(dir os.FileInfo) error {
+	// Write access to the file and parent does not imply rename authority
+	// in a sticky directory. A non-owner can replace only their own files.
+	requireFileOwner := dir.Mode()&os.ModeSticky != 0 && boundfs.CheckOwner(dir) != nil
 	for _, f := range []*boundfs.File{&p.Source, &p.Review} {
 		mode := f.Info.Mode()
 		owner := boundfs.CheckOwner(f.Info) == nil
 		if p.work && (mode != 0600 || !owner) {
 			return errors.New("verify the working Markdown and review are yours and private; restore chmod 600 on both after editor replacements")
+		}
+		if requireFileOwner && !owner {
+			return errors.New("sync in a sticky directory requires ownership of the directory or of both Markdown and adjacent review")
 		}
 		if mode != mode.Perm() || mode&0444 == 0 || owner && mode&0600 != 0600 || f.CheckWritable() != nil {
 			return errors.New("restore ordinary read and write permissions on both Markdown and adjacent review")
@@ -190,10 +199,11 @@ func (p *pair) check() error {
 	if err := p.Source.Check(); err != nil {
 		return fmt.Errorf("Markdown changed; preview again: %w", err)
 	}
-	if err := p.directory(); err != nil {
+	dir, err := p.directory()
+	if err != nil {
 		return err
 	}
-	return p.access()
+	return p.access(dir)
 }
 
 func (p *pair) uninterrupted() error {

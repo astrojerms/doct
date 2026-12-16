@@ -6,6 +6,25 @@ const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 
+async function gotoReview(page, url) {
+  // Until WebKit fixes https://bugs.webkit.org/show_bug.cgi?id=325840, a
+  // fast COOP response can swap processes before the navigation starts.
+  // Let WebKit report the document request first, then send it unchanged.
+  if (page.context().browser().browserType().name() === 'webkit') {
+    const document = new URL(url);
+    document.hash = '';
+    await page.route(document.href, route => route.continue(), { times: 1 });
+  }
+  const response = await page.goto(url);
+  expect(response.headers()['cross-origin-opener-policy']).toBe('same-origin');
+}
+
+async function openLive(page, url) {
+  // doct connects on pageshow. Let the scripts load before waiting for the snapshot.
+  await gotoReview(page, url);
+  await expect(page.locator('#connection')).toHaveText('Live');
+}
+
 const test = base.extend({
   binary: [async ({}, use) => {
     const dir = mkdtempSync(join(tmpdir(), 'doct-browser-'));
@@ -52,7 +71,7 @@ const test = base.extend({
     async function open(source) {
       writeFileSync(file, source);
       const url = await start();
-      await page.goto(url);
+      await openLive(page, url);
       await expect(page.locator('#document p').first()).toBeVisible();
       return url;
     }
@@ -92,4 +111,4 @@ async function checkContrast(page, selectors = [
   }
 }
 
-module.exports = { test, painted, checkContrast };
+module.exports = { test, gotoReview, openLive, painted, checkContrast };

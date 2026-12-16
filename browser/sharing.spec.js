@@ -2,6 +2,7 @@ const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
 const { readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
+const { gotoReview } = require('./open');
 const { test, user, tokenField, signIn, expectSignedOut } = require('./sharing');
 const { button, card, message, edit, confirm, copyLink, change, purge } = require('./discussion');
 
@@ -240,9 +241,9 @@ test('protect drafts across a replacement login and browser history, including r
   const reader = user('Jo', 'reader');
   const url = await start([reviewer, reader]);
   const other = await context.newPage();
-  await other.goto(url);
+  await gotoReview(other, url);
   await expect(tokenField(other)).toBeVisible();
-  await page.goto(url);
+  await gotoReview(page, url);
   await signIn(page, reviewer);
   const entry = card(page, thread.id);
   const message = page.locator('#message');

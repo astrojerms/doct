@@ -1,6 +1,6 @@
 const { expect } = require('@playwright/test');
 const { readFileSync, writeFileSync } = require('node:fs');
-const { test, painted, checkContrast } = require('./open');
+const { test, openLive, painted, checkContrast } = require('./open');
 const { button, card, message, confirm } = require('./discussion');
 
 test('choose overlapping marks and collapse the margin while a peer replies', { tag: '@journey' }, async ({ page, session }) => {
@@ -13,7 +13,7 @@ test('choose overlapping marks and collapse the margin while a peer replies', { 
     return thread;
   });
   const [first, second] = notes.map(thread => card(page, thread.id));
-  await page.goto(await start());
+  await openLive(page, await start());
   const passage = page.locator('#document strong');
   const chooser = page.getByRole('dialog', { name: 'Overlapping highlights' });
   await passage.click();
@@ -85,7 +85,7 @@ test('keep keyboard focus visible across live card reordering without pulling a 
   writeFileSync(file, `Before.\n\n${'Context.\n\n'.repeat(32)}Target.\n\n${'After.\n\n'.repeat(24)}`);
   const { thread } = cli('comment', file, '--quote', 'Target', '--body', 'Check this');
   const url = await start();
-  await page.goto(url);
+  await openLive(page, url);
   const note = card(page, thread.id);
   const toggle = button(note, 'Collapse thread');
   await expect(toggle).toBeVisible();
@@ -126,7 +126,7 @@ test.describe('phone-sized touch review', () => {
     const { thread } = cli('comment', file, '--quote', 'queue', '--body', `One long identifier: ${'x'.repeat(160)}`);
     cli('reply', file, thread.id, '--body', 'This is a long review. '.repeat(80));
     const tail = cli('reply', file, thread.id, '--body', 'Check the last update.').thread.messages.at(-1);
-    await page.goto(await start());
+    await openLive(page, await start());
     const note = card(page, thread.id);
     const passage = page.locator('#document strong');
     await passage.tap();
@@ -175,7 +175,7 @@ test('apply readable profile settings across reviews without relaxing confirmati
   const url = await start();
   await page.setViewportSize({ width: 1600, height: 960 });
   await page.emulateMedia({ colorScheme: 'light' });
-  await page.goto(url);
+  await openLive(page, url);
   const article = page.locator('#document');
   const ink = () => article.evaluate(el => getComputedStyle(el).color);
   const size = () => article.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
@@ -211,7 +211,7 @@ test('apply readable profile settings across reviews without relaxing confirmati
   const { open, closed } = prepare(other);
   const before = readFileSync(`${other}.doct.json`, 'utf8');
   await page.emulateMedia({ colorScheme: 'light' });
-  await page.goto(await start(new URL(url).host, other));
+  await openLive(page, await start(new URL(url).host, other));
   const note = card(page, open.id);
   const resolved = card(page, closed.id);
   await expect(note).toBeVisible();
@@ -221,7 +221,7 @@ test('apply readable profile settings across reviews without relaxing confirmati
   expect(await width()).toBeLessThan(wide);
   const guest = await browser.newPage({ colorScheme: 'light' });
   try {
-    await guest.goto(url);
+    await openLive(guest, url);
     await expect(card(guest, closed.id)).toBeVisible();
     await button(guest, 'Settings').click();
     await expect(guest.getByLabel('Theme')).toHaveValue('system');

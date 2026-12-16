@@ -2,6 +2,7 @@ const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
 const { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } = require('node:fs');
 const { dirname, join } = require('node:path');
+const { gotoReview } = require('./open');
 const { test: base, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, message, copyLink, change, fillStorage } = require('./discussion');
 
@@ -96,7 +97,7 @@ test('count current discussions and answer one of two namesakes by keyboard', { 
   const urls = [];
   page.on('request', request => urls.push(request.url()));
   const url = await start();
-  await page.goto(url);
+  await gotoReview(page, url);
   await expect(rows(page)).toHaveCount(2);
   await expect(row(page, plan)).toContainText(/3 threads\s*·\s*2 open/);
   for (const doc of [design, plan]) {
@@ -150,7 +151,7 @@ test('count current discussions and answer one of two namesakes by keyboard', { 
 test('share a message from the second queue, follow from another discussion and return by history', { tag: '@journey' }, async ({ page, context, session, workspace }) => {
   const { plan, design, thread, start, read } = workspace;
   const url = await start();
-  await page.goto(url);
+  await gotoReview(page, url);
   await row(page, design).click();
   await active(page, design);
   const documentLink = await copyLink(page, page, 'Copy document link');
@@ -179,7 +180,7 @@ test('share a message from the second queue, follow from another discussion and 
   change({ cli: session.cli, file: design.file }, 'edit', target.id, original.id, 'Use the second queue');
 
   const peer = await context.newPage();
-  await peer.goto(url);
+  await gotoReview(peer, url);
   await peer.locator('#author').fill('Riley');
   await peer.locator('#workspace-bookmarks').click();
   await expect(peer.locator('#workspace-note')).toHaveText('No results');
@@ -389,7 +390,7 @@ test.describe('narrow workspace', () => {
     page.on('request', req => {
       if (new URL(req.url()).origin !== url) external.push(req.url());
     });
-    await page.goto(url);
+    await gotoReview(page, url);
     await page.locator('#author').fill('Sam');
     await page.locator('#workspace-search').tap();
     await page.locator('#workspace-query').fill('Fake review');
@@ -476,7 +477,7 @@ test('scope protected catalogs and links, decide an agent proposal and forget pr
   session.cli('assign', plan.file, thread.id, '--to', 'Sam');
   session.cli('assign', design.file, thread.id, '--to', 'Lee');
   const url = await start([editor, reader], [agent]);
-  await page.goto(url);
+  await gotoReview(page, url);
   await tokenField(page).fill(agent.token);
   await button(page, 'Sign in').click();
   await expect(page.locator('#login-error')).toContainText(/token/i);

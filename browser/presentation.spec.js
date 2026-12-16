@@ -1,5 +1,6 @@
 const { expect } = require('@playwright/test');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
+const { openLive } = require('./open');
 const { test, queue } = require('./present');
 const { button, card } = require('./discussion');
 
@@ -12,10 +13,7 @@ const storage = page => page.evaluate(() => JSON.stringify([localStorage, sessio
 const example = 'Use a **shared queue today**.';
 
 async function join(page, ready, reviewer = 'Jo') {
-  // doct connects on pageshow. Live requires a rendered snapshot, so each
-  // tab can prove readiness without Playwright's separate load notification.
-  await page.goto(ready.url, { waitUntil: 'commit' });
-  await expect(page.locator('#connection')).toHaveText('Live');
+  await openLive(page, ready.url);
   await expect(page.locator('#review-title')).toContainText(ready.title);
   await expect(page.locator('#presenter')).toContainText(ready.author);
   await page.getByRole('textbox', { name: 'Reviewer', exact: true }).fill(reviewer);
@@ -753,8 +751,7 @@ test('ordinary serving of a submitted review still posts immediately without a b
   await submit(page);
   await page.goto('about:blank');
   await stop();
-  await page.goto(await session.start('127.0.0.1:0', ready.path));
-  await expect(page.locator('#connection')).toHaveText('Live');
+  await openLive(page, await session.start('127.0.0.1:0', ready.path));
   await expect(page.locator('#presentation')).toBeHidden();
   await page.locator('#document strong').dblclick();
   await button(page, 'Comment').click();

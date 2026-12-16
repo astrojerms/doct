@@ -1,6 +1,6 @@
 const { expect } = require('@playwright/test');
 const { existsSync, readFileSync, writeFileSync } = require('node:fs');
-const { test, painted } = require('./open');
+const { test, openLive, painted } = require('./open');
 const { button, card, message, change, confirm, copyLink } = require('./discussion');
 
 test('post at the second occurrence, edit a formatted reply and revisit by link', { tag: '@journey' }, async ({ page, session }) => {
@@ -82,7 +82,7 @@ test('follow a filtered message through Back and Forward without adding it to re
     cli('comment', file, '--quote', quote, '--body', 'A question').thread);
   cli('resolve', file, first.id);
   const url = await start();
-  await page.goto(url);
+  await openLive(page, url);
   const resolved = card(page, first.id);
   const entry = message(resolved, first.messages[0].id);
   const open = card(page, second.id);
@@ -92,7 +92,7 @@ test('follow a filtered message through Back and Forward without adding it to re
   await page.keyboard.press('Escape');
   await expect(resolved).toBeHidden();
   await page.goto('about:blank');
-  await page.goto(link);
+  await openLive(page, link);
   await expect(entry).toBeFocused();
   await expect(resolved.locator('.unread')).toBeVisible();
   await expect(page.locator('#total')).toHaveText('1');
@@ -194,7 +194,7 @@ test('recover lost reading focus on a new revision without disturbing typing', {
   const source = '## Plan\n\nFirst\n\n## Plan\n\n[read](hidden-destination)\n\n';
   writeFileSync(file, source);
   const { thread } = cli('comment', file, '--quote', 'First', '--body', 'A question');
-  await page.goto(await start());
+  await openLive(page, await start());
   const article = page.locator('#document');
   const keys = page.keyboard;
   await expect(article).toContainText('First');
@@ -235,7 +235,7 @@ test('return from Commands after a live refresh without overriding a chosen dest
   const [first, second] = ['First', 'second'].map(quote =>
     cli('comment', file, '--quote', quote, '--body', 'A question').thread);
   const url = await start();
-  await page.goto(url);
+  await openLive(page, url);
   const opener = card(page, first.id);
   const destination = card(page, second.id);
   const query = page.getByLabel('Find a command');
@@ -275,7 +275,7 @@ test('return from message dialogs to the same control after a peer replies', { t
   writeFileSync(file, 'First and second.');
   const { thread } = cli('comment', file, '--quote', 'First', '--body', 'Opening question');
   const url = await start();
-  await page.goto(url);
+  await openLive(page, url);
   const note = card(page, thread.id);
   const entry = message(note, thread.messages[0].id);
   const dialog = page.getByRole('dialog');
@@ -308,7 +308,7 @@ test('return keyboard focus after filtering out the search opener without steali
   writeFileSync(file, 'First and second.');
   const first = cli('comment', file, '--quote', 'First', '--body', 'Opening question').thread;
   const second = cli('comment', file, '--quote', 'second', '--body', 'Side topic').thread;
-  await page.goto(await start());
+  await openLive(page, await start());
   const opener = card(page, first.id);
   const result = message(card(page, second.id), second.messages[0].id);
   const keys = page.keyboard;
@@ -339,7 +339,7 @@ test('return to Search after editing away the only match by keyboard', { tag: '@
   const { file, cli, start } = session;
   writeFileSync(file, 'Shared queue.');
   const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'A typpoo');
-  await page.goto(await start());
+  await openLive(page, await start());
   const note = card(page, thread.id);
   const entry = message(note, thread.messages[0].id);
   const keys = page.keyboard;
@@ -387,7 +387,7 @@ test('intersect filters and resurface an active discussion only for the right re
   const review = `${file}.doct.json`;
   const before = readFileSync(review, 'utf8');
   const url = await start();
-  await page.goto(url);
+  await openLive(page, url);
   const note = card(page, target.id);
   const unread = note.locator('.unread');
   const results = page.locator('#results');
@@ -413,7 +413,7 @@ test('intersect filters and resurface an active discussion only for the right re
   await expect(unread).toBeHidden();
   await expect(card(page, wrongAuthor.id)).toBeHidden();
   await page.goto('about:blank');
-  await page.goto(url);
+  await openLive(page, url);
   await expect(note).toBeVisible();
   await expect(unread).toBeHidden();
   const author = page.getByLabel('Author', { exact: true });
@@ -424,7 +424,7 @@ test('intersect filters and resurface an active discussion only for the right re
   await expect(unread).toBeHidden();
   const other = await browser.newPage();
   try {
-    await other.goto(url);
+    await openLive(other, url);
     await expect(card(other, target.id).locator('.unread')).toBeVisible();
   } finally {
     await other.close();
@@ -457,7 +457,7 @@ for (const state of ['collapsed', 'filtered']) {
     const { file, cli, start } = session;
     writeFileSync(file, 'Use a shared queue.');
     const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which one?', '--author', 'Ada');
-    await page.goto(await start());
+    await openLive(page, await start());
     const note = card(page, thread.id);
     const unread = note.locator('.unread');
     const draft = page.getByRole('textbox', { name: 'Reply' });
@@ -510,7 +510,7 @@ test('keep a detached result by identity and never redirect its pending reply', 
   writeFileSync(file, 'Use a pool, a queue or a worker.');
   const [first, selected, last] = ['pool', 'queue', 'worker'].map(quote =>
     cli('comment', file, '--quote', quote, '--body', 'Review item').thread);
-  await page.goto(await start());
+  await openLive(page, await start());
   const note = card(page, selected.id);
   await expect(note).toBeVisible();
   await page.keyboard.press('/');

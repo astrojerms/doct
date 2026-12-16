@@ -3,7 +3,7 @@ const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { test, user, tokenField, signIn, expectSignedOut } = require('./sharing');
-const { test: openTest } = require('./open');
+const { test: openTest, gotoReview, openLive } = require('./open');
 const { test: presentTest } = require('./present');
 const { button, card } = require('./discussion');
 
@@ -71,7 +71,8 @@ async function open(page, url) {
     if (target.origin !== origin || target.search || !readerPath.test(target.pathname)) unexpected.push(request.url());
   }
   context.on('request', record);
-  await page.goto(url);
+  if (protocol === 'file:') await page.goto(url);
+  else await gotoReview(page, url);
   return () => {
     context.off('request', record);
     expect(unexpected).toEqual([]);
@@ -221,6 +222,7 @@ for (const example of [
     writeFileSync(file, `![The full route from the client to the worker](${image})\n\n~~~${language}\n${source}\n~~~`);
     const { thread } = cli('comment', file, '--quote', quote, '--body', 'Check this step');
     const url = await start(undefined, file, [image]);
+    await openLive(page, `${url}/#thread-${thread.id}`);
     await expect(card(page, thread.id)).toHaveAttribute('aria-current', 'true');
     const img = page.locator('#document img');
     expect(await img.evaluate(async el => {
@@ -279,7 +281,7 @@ test.describe('diagram discussion navigation', () => {
   test('follow live links and overlapping highlights across diagrams', { tag: '@journey' }, async ({ page, session }) => {
     const { whole, short, later } = discussions(session);
     const url = await session.start();
-    await page.goto(`${url}/#thread-${whole.id}`);
+    await openLive(page, `${url}/#thread-${whole.id}`);
     const note = card(page, whole.id);
     await expect(note).toHaveAttribute('aria-current', 'true');
     await sources(page, 'Client --> Proxy', 'Proxy --> Server');

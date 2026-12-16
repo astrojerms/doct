@@ -24,6 +24,11 @@ make the review itself the answer. Do not also paste the document into chat.
   artifact comment writes v5, which v0.12.0 can't reopen. Upgrade all
   readers, servers and merge drivers first. Discovery and drafts don't
   upgrade a review.
+- An in-place review follows local Markdown edits and restores. Recheck
+  placement and image evidence even if an old `revision` returns. Never
+  treat it as a checkpoint ID or assume the discussion rolled back.
+  Presenting doesn't record private versions. No session or MCP role grants
+  source history or free-form editing; MCP `edit` corrects a message.
 - Use a regular `.md` or `.markdown` file in a trusted local directory
   without links, or stdin. Source and sidecar must fit 16 MiB each;
   `document_id` must fit 256 bytes. Keep titles and names nonblank and

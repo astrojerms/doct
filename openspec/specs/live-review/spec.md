@@ -183,7 +183,7 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 
 ### Requirement: Target a session from the CLI
 
-`doct read`, `artifacts`, `init`, `highlight`, `comment`, `threads`, `thread`, `reply`, `resolve`, `reopen`, `reattach`, `edit`, `delete`, `unhighlight`, `delete-thread`, `undo`, `link` and `trash` SHALL accept an HTTP or HTTPS session base URL instead of a path, preserving output and error contracts with the URL as JSON `path`. Never infer or replace a target guard or undo ID or automatically replay a mutation. `purge` SHALL reject URLs even for preview.
+`doct read`, `artifacts`, `init`, `highlight`, `comment`, `threads`, `thread`, `reply`, `resolve`, `reopen`, `reattach`, message `edit`, `delete`, `unhighlight`, `delete-thread`, `undo`, `link` and `trash` SHALL accept HTTP or HTTPS session base URLs, preserving output and error contracts with the URL as JSON `path`. Never infer or replace target guards or undo IDs or replay mutations automatically. Reject URLs for `purge`, Markdown editing and revision history, even for preview.
 
 #### Scenario: Supply protocol preconditions
 
@@ -213,6 +213,12 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 - **WHEN** a reviewer submits a typed comment using `--instance` from `doct artifacts URL --json` and the explicit revision and review ID
 - **THEN** the CLI sends those values unchanged, even on open HTTP
 - **AND** a missing value or restarted listener fails without replay against a new snapshot
+
+#### Scenario: Keep the source editor off the network
+
+- **WHEN** the user supplies a session URL to `doct edit URL` without a message ID or to a checkpoint, history, show, compare or restore command
+- **THEN** the CLI rejects it without contacting the listener or opening a local file
+- **AND** a permitted guarded `doct edit URL MESSAGE_ID --body TEXT --guard TOKEN` still changes only the message
 
 ### Requirement: Refresh live clients after changes and reconnects
 
@@ -655,3 +661,18 @@ The browser SHALL let reviewers select whole artifacts, point at diagram element
 - **WHEN** another reviewer replies elsewhere and the browser refreshes
 - **THEN** the two unsent targets remain distinct, editable and private until explicit send
 - **AND** after sending, following each thread shows the corresponding target and removing a mark clears only its indication
+
+### Requirement: Keep private revisions outside live authority
+
+Open and protected sessions SHALL expose only the authorized current view, never private checkpoints, their assets, pending Markdown edits, history operations or general source editing. An opted-in HTTPS human editor's `source_write` still permits only exact proposal acceptance. Local source saves and restores SHALL refresh clients like external saves.
+
+#### Scenario: Try to use review privileges for history
+
+- **WHEN** an open participant, protected reader, commenter, editor with `source_write` or bearer agent asks for private history or attempts to save or restore arbitrary Markdown
+- **THEN** no session grants access or changes source, discussion or history, even with a valid review guard
+
+#### Scenario: Observe only published changes
+
+- **WHEN** the local owner drafts, checkpoints, saves and later restores while an authorized client watches
+- **THEN** refreshed views show the published Markdown and current visible discussion, without pending text or checkpoint data in snapshots or events
+- **AND** reconnecting after access is revoked cannot retrieve either version

@@ -36,6 +36,14 @@ For discussion management, the caller supplies a target ID and opaque guard from
 
 This serializes even unrelated reviews in that directory. It requires a [supported local filesystem](../README.md#storage-and-safety) and cannot prevent a save by another editor after the check. The two files are not a transaction.
 
+### Local Markdown revisions
+
+[Source history](revision-history.md) is separate from discussion recovery. A revision identifies exact Markdown bytes. An entry ID identifies one observation, including any captured images. A review ID alone cannot locate it: `internal/revision` checks the absolute source path, containing directory identity and adjacent `document_id` against a private per-user store. Reopening after an external rename-on-save can recover the same history; a pending write also checks the particular source file it observed, even on identical bytes.
+
+Only an explicit checkpoint, a changed editor save or a confirmed change on restore records versions. Keep Markdown and only the referenced, granted original images, never a review snapshot. Compare each side using the same current visible review, placing its selections independently. Historical comparisons verify captured bytes without opening the old paths. Restore instead previews the chosen Markdown with **current** grants. The standalone comparison is a separate passive copy, not a history endpoint.
+
+An editor holds the draft and its starting evidence in memory. Restore confirmation binds the preview to the file, revision, review, chosen entry and image evidence, not unrelated replies. Recheck these preconditions and actual write authority under the directory lock, refusing pending acceptance recovery. Retain the outgoing version before replacing Markdown by rename with the original permission bits. Leave the review untouched. Private history and source cannot commit atomically: an [interrupted change](revision-history.md#interrupted-writes) must not count as a successful result just because the bytes match.
+
 ## Agent review
 
 Assignments and suggestions live on threads in all versions. The [inbox](agent-review.md#assignment-and-mentions) matches visible open discussions by current assignment or mention. Notifications also identify addressed requests, answers to the reviewer's own questions and replies in discussions they participated in. Derive both from current data, not a delivery history. Neither grants authority.
@@ -44,7 +52,7 @@ An explicit request is a message with `request: {to, revision, start, quote}`. I
 
 Check the addressed handle, source revision, current placement and uniqueness of the answer under the write lock. With current guards an identical retry by the same responder and actor kind returns the prior answer; different evidence or outcome conflicts. Neither answering nor resolving changes a proposal. Summaries derive current, outstanding and stale reviews and pending proposals from the visible snapshot. A mismatched revision or a discussion no longer at the reviewed start and quote makes the review stale.
 
-A suggestion snapshots the currently located passage with a new anchor. Reattaching, relocating or unmarking the thread never changes the suggestion. Only explicit acceptance can write source. Require the exact revision and bytes **and** the thread currently attached to that same range. Reattaching to another copy on unchanged source doesn't authorize either copy.
+A suggestion snapshots the currently located passage with a new anchor. Reattaching, relocating or unmarking the thread never changes the suggestion. Only explicit acceptance applies a suggestion. Require the exact revision and bytes **and** the thread currently attached to that same range. Reattaching to another copy on unchanged source doesn't authorize either copy.
 
 Acceptance holds the same directory lock across two atomic replacements, Markdown first and then review. A temporary recovery record at `PATH.doct.txn` guards against confusing an interrupted operation with an unrelated edit. Readers can observe the intermediate state. See [interrupted acceptance](agent-review.md#interrupted-acceptance) for recovery and filesystem limits.
 

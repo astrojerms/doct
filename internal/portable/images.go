@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	maxImages      = 32
-	maxImageBytes  = 16 << 20
+	MaxImages      = 32
+	MaxImageBytes  = 16 << 20
 	maxImagePixels = 64 << 20
 )
 
@@ -49,15 +49,34 @@ func Images(document string, names []string, private ...string) (asset.Set, erro
 // BoundImages uses the caller's existing binding to the absolute document's
 // parent. A presentation can thus admit grants before initializing a review.
 func BoundImages(root *boundfs.Root, document string, names []string) (asset.Set, error) {
-	if len(names) == 0 {
-		return nil, nil
+	return boundImages(root, document, names, nil)
+}
+
+// SnapshotImages admits the same explicit grants as BoundImages, also
+// returning the exact original bytes in the caller's order.
+func SnapshotImages(root *boundfs.Root, document string, names []string) (asset.Set, [][]byte, error) {
+	if len(names) > MaxImages {
+		return nil, nil, errAsset
 	}
-	if len(names) > maxImages || !filepath.IsAbs(document) {
-		return nil, errAsset
+	originals := make([][]byte, len(names))
+	images, err := boundImages(root, document, names, originals)
+	if err != nil {
+		return nil, nil, err
+	}
+	return images, originals, nil
+}
+
+// ValidImageNames checks a whole inventory without opening any file.
+func ValidImageNames(document string, names []string) bool {
+	if len(names) == 0 {
+		return true
+	}
+	if len(names) > MaxImages || !filepath.IsAbs(document) {
+		return false
 	}
 	switch strings.ToLower(filepath.Ext(document)) {
 	case ".htm", ".html":
-		return nil, errAsset
+		return false
 	}
 	dir, base := filepath.Split(document)
 	var configRoot string
@@ -66,31 +85,62 @@ func BoundImages(root *boundfs.Root, document string, names []string) (asset.Set
 	}
 	seen := make(pathcheck.Paths)
 	if seen.Check(base, imageKey, false) != nil || privateImagePath(document, configRoot) {
-		return nil, errAsset
+		return false
 	}
 	for _, name := range names {
 		if !seen.Image(name, imageKey) || privateImagePath(dir+name, configRoot) {
-			return nil, errAsset
+			return false
 		}
+	}
+	return true
+}
+
+func boundImages(root *boundfs.Root, document string, names []string, originals [][]byte) (asset.Set, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	if !ValidImageNames(document, names) {
+		return nil, errAsset
 	}
 	// boundfs requires exact spelling and a single link. Together with
 	// reserved path checks this excludes review and journal aliases without
 	// having to open either file on a document-only export.
-	if root.CheckFile(base, math.MaxInt64) != nil {
+	if root.CheckFile(filepath.Base(document), math.MaxInt64) != nil {
 		return nil, errAsset
 	}
+	return decodeImages(names, func(i int, limit int64) ([]byte, error) {
+		file, err := root.Read(names[i], limit)
+		if err == nil && originals != nil {
+			originals[i] = file.Data
+		}
+		return file.Data, err
+	})
+}
+
+// DecodeImages validates a stored inventory against the same passive content
+// and aggregate budgets as a live grant. Names never trigger file access.
+func DecodeImages(document string, names []string, originals [][]byte) (asset.Set, error) {
+	if len(originals) != len(names) || !ValidImageNames(document, names) {
+		return nil, errAsset
+	}
+	return decodeImages(names, func(i int, _ int64) ([]byte, error) {
+		return originals[i], nil
+	})
+}
+
+func decodeImages(names []string, read func(int, int64) ([]byte, error)) (asset.Set, error) {
 	images := make(asset.Set, len(names))
-	remaining, pixels := int64(maxImageBytes), maxImagePixels
-	for _, name := range names {
-		file, err := root.Read(name, min(remaining, asset.MaxBytes))
-		if err != nil {
+	remaining, pixels := int64(MaxImageBytes), maxImagePixels
+	for i, name := range names {
+		data, err := read(i, min(remaining, asset.MaxBytes))
+		if err != nil || int64(len(data)) > remaining {
 			return nil, errAsset
 		}
-		image, err := asset.Decode(file.Data)
+		image, err := asset.Decode(data)
 		if err != nil || image.Pixels() > pixels {
 			return nil, errAsset
 		}
-		remaining -= int64(len(file.Data))
+		remaining -= int64(len(data))
 		pixels -= image.Pixels()
 		images[name] = image
 	}

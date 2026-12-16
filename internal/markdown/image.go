@@ -2,11 +2,13 @@ package markdown
 
 import (
 	"bytes"
+	"iter"
 	"strconv"
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 )
 
@@ -19,6 +21,57 @@ const (
 
 func localImage(destination []byte) bool {
 	return len(destination) <= 1024 && asset.ValidPath(string(destination))
+}
+
+// imageDestinations walks outer images just as renderImage does. Keep even
+// references beyond the display budget; a checkpoint stores each file once.
+func imageDestinations(source []byte) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		doc := review.markdown(source).Parser().Parse(text.NewReader(source))
+		_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
+			img, ok := node.(*ast.Image)
+			if !entering || !ok {
+				return ast.WalkContinue, nil
+			}
+			if len(img.Destination) <= 1024 && !yield(img.Destination) {
+				return ast.WalkStop, nil
+			}
+			return ast.WalkSkipChildren, nil
+		})
+	}
+}
+
+// ImageReferences yields local image paths in source order, including
+// repeats. A reference does not establish that a file exists or was granted.
+func ImageReferences(source []byte) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for dest := range imageDestinations(source) {
+			if localImage(dest) && !yield(string(dest)) {
+				break
+			}
+		}
+	}
+}
+
+// ReferencedImages restricts an admitted grant set to exact image references.
+// Look up the parser's bytes directly: a long reference definition can be
+// reused many times without copying or revalidating its path each time.
+func ReferencedImages(source []byte, grants asset.Set) asset.Set {
+	if len(grants) == 0 {
+		return nil
+	}
+	found := make(asset.Set)
+	for dest := range imageDestinations(source) {
+		if img, ok := grants[string(dest)]; ok {
+			if _, seen := found[string(dest)]; !seen {
+				found[string(dest)] = img
+				if len(found) == len(grants) {
+					break
+				}
+			}
+		}
+	}
+	return found
 }
 
 func (p *preview) imageSource(destination []byte) asset.Image {

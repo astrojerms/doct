@@ -585,6 +585,12 @@ presentation uses **adjacent**
 storage, not workspace discovery. Don't start a separate history for a
 [project-stored review](workspaces.md#move-review-storage).
 
+An in-place review follows [local saves and restores](revision-history.md)
+like external edits. Check feedback against the current source and the
+listener's own images. Deliveries and finish state don't roll back.
+Presenting and resuming don't create or grant access to checkpoints.
+Managed temporary files aren't eligible for source history.
+
 - `doct sessions --json` lists `sessions`, including archived ones. Each
   record has `review_id`, `document_id`, absolute `path`, `title`, presenter
   `author`, `temporary` and `archived`. Keep this output private.

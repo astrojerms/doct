@@ -243,6 +243,11 @@ doct serve received/plan.md --asset img/panel.png --asset img/site.jpg --asset i
 - **Packing sends original files**, even unused ones. Check for secrets,
   including photo metadata. [Archive limits](sharing.md#pack-an-editable-copy)
   differ from viewing limits. Unpacking neither sanitizes nor grants files.
+- [**Saving a design**](revision-history.md) can retain original files
+  privately. Grant images separately for each checkpoint, source edit,
+  comparison with `current` or restore. Comparisons don't add checkpoints.
+  Only referenced, granted images are recorded. Restoring Markdown never
+  replaces the image files.
 - **Viewing takes a snapshot** at launch. Repeat `--asset` for each approved
   file on single-file `serve`, in-place `present` or `resume`, or
   `export --html`. Remove sensitive metadata (including EXIF in JPEG and

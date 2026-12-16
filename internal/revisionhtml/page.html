@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; script-src '{{.ScriptHash}}'; style-src '{{.StyleHash}}'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Revision comparison · doct</title>
+  <style>{{.Style}}</style>
+</head>
+<body>
+  <header class="bar">
+    <nav aria-label="Compare revisions">
+      <strong>doct</strong>
+      <a href="#before">Before</a>
+      <a href="#after">After</a>
+      <a href="#source">Source</a>
+      <a href="#images">Images</a>
+      <a href="#threads">Discussions</a>
+    </nav>
+  </header>
+  <main>
+    <small>Offline · Read only · Keep this copy private</small>
+    <h1>Revision comparison</h1>
+    <p class="hint">{{if .Hunks}}Markdown changed.{{else}}Markdown unchanged.{{end}} Compare images separately. “current” means the file on disk when this copy was made.</p>
+    <div class="pair" id="document">
+      <article id="before" aria-label="Before" tabindex="-1">
+        <header>
+          <h2>Before</h2>
+          {{template "identity" .Before}}
+          <details><summary>Before Markdown</summary>{{template "source" .Before}}</details>
+        </header>
+        <div class="preview" tabindex="0" role="region" aria-label="Before preview">{{preview .Before}}</div>
+      </article>
+      <article id="after" aria-label="After" tabindex="-1">
+        <header>
+          <h2>After</h2>
+          {{template "identity" .After}}
+          <details><summary>After Markdown</summary>{{template "source" .After}}</details>
+        </header>
+        <div class="preview" tabindex="0" role="region" aria-label="After preview">{{preview .After}}</div>
+      </article>
+    </div>
+    <section class="panel" id="source" aria-labelledby="source-title" tabindex="-1">
+      <h2 id="source-title">Source changes</h2>
+      {{if .Hunks}}
+      <p class="hint">Line endings: <code>\n</code> (LF), <code>\r\n</code> (CRLF). Tabs appear as <code>\t</code>, trailing spaces as <code>\s</code> and backslashes as <code>\\</code>.</p>
+      {{range .Hunks}}
+      <section>
+        <h3>Before line {{.Before}} · After line {{.After}}</h3>
+        {{range .Blocks}}
+        {{if eq .Kind "remove"}}<div class="removed"><b>− Removed</b>
+        {{else if eq .Kind "add"}}<div class="added"><b>+ Added</b>
+        {{else}}<div class="context"><b>Context</b>{{end}}
+          <pre><code>{{changes .Text}}</code></pre>
+        </div>
+        {{end}}
+      </section>
+      {{end}}
+      {{else}}<p class="hint">No Markdown changes.</p>{{end}}
+    </section>
+    <section class="panel" id="images" aria-labelledby="images-title" tabindex="-1">
+      <h2 id="images-title">Image evidence</h2>
+      <p class="hint">Compare original image bytes by SHA-256 at each exact local reference. Absent means no reference. Unavailable means no verified image to compare.</p>
+      {{if .ImageChangesLimited}}<p>Additional local image references not listed. Check both Markdown sources.</p>{{end}}
+      {{range .ImageChanges}}
+      <section>
+        <h3><bdi>{{.Path}}</bdi> · {{.Change}}</h3>
+        <div class="pair">
+          <div>Before · <code>{{.Before}}</code></div>
+          <div>After · <code>{{.After}}</code></div>
+        </div>
+      </section>
+      {{else}}<p>No local image evidence.</p>{{end}}
+    </section>
+    <section class="panel" id="threads" aria-labelledby="threads-title" tabindex="-1">
+      <h2 id="threads-title">Today's discussions</h2>
+      <p class="hint">Current selections projected onto both designs, not past discussions. Byte ranges start at zero and exclude the end.</p>
+      {{range .Placements}}
+      <section>
+        <h3><bdi>{{.ThreadID}}</bdi> · {{.Change}}</h3>
+        <p>{{.Kind}} · {{.Status}}{{if .Unhighlighted}} · Highlight removed{{end}}</p>
+        {{if not .Target.IsZero}}<p><bdi>{{.Target.String}}</bdi></p>{{end}}
+        {{with .Quote}}<p class="quote" dir="auto">{{.}}</p>{{end}}
+        <div class="pair">
+          <div>Before · {{template "placement" .Before}}</div>
+          <div>After · {{template "placement" .After}}</div>
+        </div>
+      </section>
+      {{else}}<p>No visible discussions.</p>{{end}}
+    </section>
+    <footer class="hint">Inspect either version locally with <code>doct show PATH VERSION --json</code> or read a discussion with <code>doct thread PATH ID</code>. This comparison cannot authorize a restore.</footer>
+  </main>
+  <script>{{.Script}}</script>
+</body>
+</html>
+{{define "identity"}}
+<p>Version <code>{{.Selector}}</code></p>
+<p class="identity">Revision <code>{{.Revision}}</code></p>
+{{end}}
+{{define "source"}}
+<p class="hint">Control characters other than tabs and line feeds are escaped. A literal backslash appears as <code>\\</code>.</p>
+{{if .Markdown}}<pre class="full" tabindex="0"><code>{{source .Markdown}}</code></pre>{{else}}<p>Empty file</p>{{end}}
+{{end}}
+{{define "placement"}}<b>{{.State}}</b>{{if .Start}} · bytes [{{.Start}}, {{.End}}){{end}}{{with .Reason}} · {{.}}{{end}}{{end}}

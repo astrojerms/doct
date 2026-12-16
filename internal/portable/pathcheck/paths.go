@@ -31,11 +31,15 @@ func Reserved(name string) bool {
 // PrivateImage detects private storage even in the document's parent path
 // and even if the host has changed its configuration root.
 func PrivateImage(name string) bool {
+	return privateImage(name, true)
+}
+
+func privateImage(name string, grant bool) bool {
 	var previous string
 	for part := range strings.SplitSeq(name, "/") {
 		if strings.EqualFold(part, ".doct") || strings.HasPrefix(part, ".doct-") ||
 			strings.EqualFold(part, Workspace) || Reserved(part) ||
-			strings.EqualFold(previous, "doct") && strings.EqualFold(part, "sessions") {
+			strings.EqualFold(previous, "doct") && (strings.EqualFold(part, "sessions") || grant && strings.EqualFold(part, "revisions")) {
 			return true
 		}
 		previous = part
@@ -82,7 +86,9 @@ type Paths map[string]string
 func (seen Paths) Image(name string, key func(string) string) bool {
 	return len(name) <= maxNameBytes && !strings.ContainsAny(name, "#%") &&
 		!strings.HasPrefix(name, ".") && !strings.Contains(name, "/.") &&
-		!PrivateImage(name) && seen.Check(name, key, false) == nil
+		// A stored target can predate reserved revision storage. Reject
+		// access to it on admission, not its identity in an existing review.
+		!privateImage(name, false) && seen.Check(name, key, false) == nil
 }
 
 // Check validates a portable name. A non-nil set also checks and records

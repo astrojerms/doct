@@ -60,6 +60,7 @@ type DirStage struct {
 	binding   identity
 	names     []string
 	files     []File
+	state     *checkoutFile
 }
 
 // StageDir copies checked snapshots under their basenames to a new private
@@ -134,6 +135,11 @@ func (s *DirStage) Check() error {
 			return err
 		}
 	}
+	if s.state != nil {
+		if err := s.checkState(); err != nil {
+			return err
+		}
+	}
 	if err := s.root.CheckEntries(s.dir, s.names...); err != nil {
 		return err
 	}
@@ -173,6 +179,9 @@ func (s *DirStage) Publish(check func() error) error {
 	for i := range s.files {
 		s.files[i].name = s.dir + "/" + s.names[i]
 	}
+	if s.state != nil {
+		s.state.file.name = s.dir + "/" + s.state.path
+	}
 	return errors.Join(unix.Fsync(parent), s.Check())
 }
 
@@ -182,8 +191,12 @@ func (s *DirStage) Discard() {
 	if s.fd < 0 {
 		return
 	}
-	defer unix.Close(s.fd)
-	s.fd = -1
+	// The nested checkout state must still be checked and removed relative
+	// to this descriptor before it is retired.
+	defer func() {
+		unix.Close(s.fd)
+		s.fd = -1
+	}()
 	if s.dir == s.name {
 		return
 	}
@@ -195,6 +208,9 @@ func (s *DirStage) Discard() {
 	if s.bound(parent) {
 		for _, f := range s.files {
 			f.Remove()
+		}
+		if s.state != nil {
+			s.discardState()
 		}
 		if s.bound(parent) {
 			unix.Unlinkat(parent, s.dir, unix.AT_REMOVEDIR)

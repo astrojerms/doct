@@ -1,6 +1,7 @@
 import {createArtifacts, targetLabel} from './artifacts.js';
 import {createCollaboration} from './collaboration.js';
 import {createDrafts} from './drafts.js';
+import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
@@ -459,6 +460,10 @@ const room = createRoom({
   search: () => reader.search(), outline: () => reader.outline(),
   nextUnread: () => reader.nextUnread(), nextMatch: delta => reader.nextMatch(delta)
 });
+const presence = createPresence({
+  shared, room, request,
+  expired: () => signInRequired('Your session ended. Sign in again to continue.')
+});
 const artifacts = createArtifacts({
   room, notify, canSelect: targetAction, choose: chooseTarget, visit: id => visit(id, 'card')
 });
@@ -514,6 +519,7 @@ const collaboration = createCollaboration({
 });
 author.oninput = () => {
   if (presentation && !presentation.allowRename()) return;
+  presence.authorChanged();
   workspace?.authorChanged();
   collaboration.authorChanged();
   drafts.update();
@@ -1056,6 +1062,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   if (redraw) renderDocument(markdown, html, changed ? bytes : source);
   if (moving && !snapshot.threads.some(t => t.id === moving && !t.target)) clearSelection();
   view = snapshot;
+  presence.bind(view, updates.prefix);
   artifacts.render(view);
   if (initial && view.presentation) {
     presentation = createPresentation({
@@ -1122,11 +1129,12 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
 
 async function request(path, signal, data, reviewer) {
   const options = {signal, mode: 'same-origin', redirect: 'error', cache: 'no-store'};
+  const participation = path.endsWith('/api/presence');
   if (reviewer) options.headers = {'Doct-Reviewer': reviewer};
   if (path === '/api/document' && updates?.articleKey) {
     (options.headers ??= {})['Doct-Article'] = updates.articleKey;
   }
-  if (path === '/api/logout') options.keepalive = true;
+  if (path === '/api/logout' || (participation && data.op === 'leave')) options.keepalive = true;
   if (data) {
     options.method = 'POST';
     // Firefox can send Origin: null on POST under the page's no-referrer policy.
@@ -1134,10 +1142,13 @@ async function request(path, signal, data, reviewer) {
     const sealed = path === '/api/review';
     options.headers = {'Content-Type': sealed ? 'application/octet-stream' : 'application/json'};
     options.body = sealed ? data : JSON.stringify(data);
+    if (participation && (options.body.length > 4096 || encoder.encode(options.body).length > 4096)) {
+      throw new RangeError('Presence request is too large.');
+    }
   }
   const response = await fetch(path, options);
-  // Review retries need the response itself to distinguish checked rejections.
-  if (response.ok || path === '/api/review') return response;
+  // Submission and presence handle status directly, without trusting an error body.
+  if (response.ok || path === '/api/review' || participation) return response;
   // Credential and binding loss invalidate the view even if the body is lost.
   const error = new Error(response.status === 401 ? 'Sign in required.' :
     response.status === 404 && workspace ? 'Document unavailable.' : (await response.json()).error);
@@ -1187,7 +1198,7 @@ const workspace = document.documentElement.hasAttribute('data-workspace') ? crea
     // is unavailable. Edits and collaboration inputs have no such checkpoint.
     const unsent = collaboration.unsent();
     if (unavailable) drafts.detach();
-    disconnect();
+    disconnect(!unavailable);
     clearReview();
     $('#account').hidden = !shared;
     setConnection('Connecting');
@@ -1427,7 +1438,8 @@ async function save(action) {
   }
 }
 
-function disconnect() {
+function disconnect(leavePresence = false) {
+  presence.clear(leavePresence);
   controller?.abort();
   if (updates?.clearDisabled !== undefined && author.disabled) {
     author.disabled = false;
@@ -1471,7 +1483,7 @@ function clearReview(endSession = false) {
 }
 
 function signInRequired(note, signingOut = false) {
-  disconnect();
+  disconnect(signingOut);
   if (workspace ? workspace.instance : view && (location.hash.startsWith('#thread-') || location.hash.startsWith('#message?'))) {
     history.replaceState(null, '', location.pathname + location.search);
   }
@@ -1566,7 +1578,7 @@ function start(actor) {
 
 window.onpageshow = () => start();
 window.onpagehide = () => {
-  disconnect();
+  disconnect(true);
   // The back/forward cache must not restore another user's document.
   workspace?.stop();
   if (shared || workspace || presentation) clearReview(true);

@@ -107,6 +107,12 @@ func TestImagesRejectWholeInventory(t *testing.T) {
 		rejectImages(t, path, []string{"SECRET.svg"})
 	}
 	rejectImages(t, doc, []string{"doct/sessions/other/SECRET.svg"})
+	name := "Doct/Revisions/prior/SECRET.svg"
+	if err := os.MkdirAll("notes/Doct/Revisions/prior", 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, "notes/"+name, wire)
+	rejectImages(t, doc, []string{name})
 }
 
 func TestImagesRejectLinksAndCredentials(t *testing.T) {

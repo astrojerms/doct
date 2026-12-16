@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -75,6 +76,25 @@ func TestRichImageFallbackDoesNotResolveOrProbe(t *testing.T) {
 	visible := contents(root)
 	if strings.Count(visible, "Panel") != len(destinations) || strings.Count(visible, "Image unavailable") != 2 || !strings.Contains(visible, "Outer Inner") || !strings.Contains(visible, "![Example](ui/front.svg)") {
 		t.Fatalf("lost ungranted descriptions: %q", visible)
+	}
+}
+
+func TestImageReferencesBeyondPreview(t *testing.T) {
+	img := panel(t)
+	source := []byte(strings.Repeat("![Map][m] ", maxImageCaptions) + `
+![Outer ![Nested](hidden.svg)](<last panel.svg>)
+![Remote](https://example.invalid/img) ![](../alias.svg) ![](unknown.svg)
+
+[m]: map.svg
+`)
+	paths := slices.Collect(ImageReferences(source))
+	if len(paths) != maxImageCaptions+2 || paths[0] != "map.svg" || paths[maxImageCaptions] != "last panel.svg" || paths[maxImageCaptions+1] != "unknown.svg" {
+		t.Fatal("missing or extraneous local image references")
+	}
+	grants := asset.Set{"map.svg": img, "last panel.svg": img, "hidden.svg": img}
+	got := ReferencedImages(source, grants)
+	if len(got) != 2 || got["map.svg"] != img || got["last panel.svg"] != img {
+		t.Fatal("granted references should not depend on preview limits or nested alt text")
 	}
 }
 

@@ -12,8 +12,9 @@ chat answer, with no file or server created.
 or macOS on a trusted local filesystem. This is an **open,
 unauthenticated loopback** review. Other users and programs that can reach
 the port can participate. Temporary reviews stay on disk. The first send
-**or finish** requires a [version 4 sidecar](#retention-and-compatibility).
-Upgrade everyone using a shared review before starting.
+**or finish** requires at least a [version 4 sidecar](#retention-and-compatibility).
+[Artifact comments](#answer-a-question-about-a-drawing) require version 5
+(v0.13.0 or this checkout). Upgrade everyone using a shared review first.
 
 ## Install the skill
 
@@ -237,6 +238,62 @@ approvals. This host exits after finish. Neither example schedules an AI
 provider. In a real host the event handler or poll job resumes the saved
 conversation instead of choosing the sample answers.
 
+## Answer a question about a drawing
+
+Try a **new in-place presentation** of the [unpacked design](rich-documents.md#try-the-handoff).
+Stop the ordinary `serve` process first. In the unpack directory run:
+
+```sh
+doct present copy/queue.md --asset img/queue.svg --json
+```
+
+1. Open the printed URL, enter your reviewer name and queue one question
+   on the text `30 seconds`.
+   Use **Artifacts** to queue “Can we skip this comparison?” on the
+   `compare` arrow between the two **Check** steps. Drag around **Attempt 2**
+   on the wireframe, choose **Use region** and queue “Is this the retry count?”
+   Alternatively use [terminal target selection](rich-documents.md#choose-a-target).
+2. Choose **Preview review**. Check all three choices, not just their
+   quotes. If the source changes, use **Reselect** on each stale item,
+   then choose the current artifact or passage again (terminal: `V`, select
+   the item, `r`, then `Y` for an artifact). Review the body before
+   **Send review**. A rejected selection can't publish part of the batch.
+3. In another terminal, use the `review_id` from readiness for both reads:
+
+   ```sh
+   doct feedback REVIEW_ID --after 0 --json
+   doct feedback REVIEW_ID --after 0 --asset img/queue.svg --json
+   ```
+
+   Without a grant, the region is unverified. With the separately approved
+   original file the same event can show a verified region. Compare the
+   event's `revision`, each item's `thread_id`, `message_id` and source
+   evidence with the current thread. For example, from the unpack directory:
+
+   ```sh
+   doct thread copy/queue.md THREAD_ID --asset img/queue.svg --json
+   ```
+
+   The text item has no `target`. Match the arrow by its complete
+   `target.artifact` and `target.element`, not either **Check** label.
+   For the region also compare `target.image` (relative path and SHA-256
+   of original bytes) and `target.rect`. A moved arrow may be attached
+   but stale. Changed bytes at the same path leave the region unplaced
+   even on the same Markdown revision.
+4. If authorized, [launch bound MCP](#poll-with-mcp) with the `path` from
+   readiness and the same approved grant:
+
+   ```text
+   doct mcp PATH --as ada --role commenter --review REVIEW_ID --asset img/queue.svg
+   ```
+
+   Inspect `feedback`, `read` and `thread` on this connection. Follow
+   [the guarded-write steps](#recover-without-acting-twice) for each
+   current, verified question. For example, reply to the arrow's **thread
+   ID**: “Yes, an expired claim fails before token comparison.” This is
+   an immediate reply, not a new submission. Check it on the original
+   thread. Don't convert the arrow to a passage to propose an edit.
+
 ## Continue the task
 
 The host owns the process and the task. Store the original task key,
@@ -290,7 +347,7 @@ are not idempotent. Serialize work per task and review:
      from `thread.controls[0].guard`. An ordinary `doct reply --revision`
      checks source bytes, but it can't detect a thread reattached to another
      copy of the same passage on that revision.
-   - To propose wording, inspect the thread again **after** the reply.
+   - To propose wording on a **text** thread, inspect it again **after** the reply.
      Call `suggest` with `id`, `replacement` and the newly inspected
      `revision` and whole-thread `guard`.
 
@@ -316,8 +373,8 @@ are not idempotent. Serialize work per task and review:
 ```text
 doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]
 doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--wait] [--json]
-doct feedback REVIEW_ID [--after N] [--wait [--timeout D]] [--json]
-doct mcp PATH --as NAME [--role reader|commenter|editor] --review REVIEW_ID
+doct feedback REVIEW_ID [--asset RELATIVE ...] [--after N] [--wait [--timeout D]] [--json]
+doct mcp PATH --as NAME [--role reader|commenter|editor] --review REVIEW_ID [--asset RELATIVE ...]
 doct sessions [--json]
 doct archive REVIEW_ID [--json]
 doct promote REVIEW_ID NEW_DIR [--json]
@@ -335,6 +392,12 @@ accept images. Choose again on every `resume`, relative to the bound file,
 not your current directory. Without grants, readers get descriptions.
 A missing or unsafe grant prevents startup; it won't create or reactivate
 a presentation. Diagrams and code need no grants, even over stdin.
+
+The `present --wait` and `resume --wait` streams use that listener's image
+snapshot. Separate `feedback` and bound `mcp` invocations don't inherit it:
+repeat `--asset` for each independently approved image, only for an
+in-place presentation. No image arguments on MCP calls. A path in
+feedback is evidence, never permission to open a file.
 
 Doct preserves exact UTF-8 bytes, including CRLF. Title defaults to the
 basename or `Markdown review` for stdin, presenter to `Presenter`. Both are
@@ -415,7 +478,10 @@ polled at its final cursor returns `[]` and `finished: true`.
 | `thread_id`, `message_id`, `body` | One discussion and its opening message, with the current visible Markdown body. Not a later reply. |
 | `start`, `end`, `quote` | Original zero-based UTF-8 byte range, end exclusive, and exact source including intervening syntax and line endings. Not character counts or display positions. |
 | `section_id`, `section_start`, `heading` | Last heading at or before selection start, distinguished by occurrence and byte offset. Before any heading: `preamble`, offset `0`. Heading preview is empty when unknown. |
-| `stale` | Revision or placement mismatch, including reattachment to another copy. Inspect current `thread.location`; don't act on the old passage. |
+| `target` | Artifact items only. Original whole artifact, member or rectangle, alongside the original source evidence. |
+| `current_revision`, `location` | Artifact items: current Markdown revision and placement. Only `attached` gives current `start` and `end`; otherwise inspect `reason`. |
+| `current_quote`, `current_heading` | When available, current source previews for an attached artifact; not the original quote or section. |
+| `stale` | Revision or placement mismatch, including reattachment to another copy or a region that can't be verified. Recheck current evidence before acting. |
 
 `heading` is a preview of at most **512 UTF-8 bytes**, shortened at a
 code point boundary with a trailing ellipsis inside that limit. Section ID
@@ -441,16 +507,19 @@ Browser snapshots also include the listener's public `submission_key`.
 `document_id`, `instance`, `revision`, `submission_id`, reviewer `author`
 and **one** of:
 
-- Optional `note` and ordered `comments` (`start`, `quote`, `body`). A
-  nonblank note alone is valid. No empty send or blank comment. Each
-  selection must match the reviewed bytes exactly. The whole send commits
+- Optional `note` and ordered `comments` (`start`, `quote`, `body`).
+  For an artifact add the [structured `target`](agent-review.md#ask-about-an-artifact)
+  **alongside** the exact start and quote. Both must match the selected
+  construct or statement on the reviewed revision. A nonblank note alone
+  is valid. No empty send or blank comment. The whole send commits
   together, one new anchored thread per comment, or nothing commits.
 - `finish: true` with no note or comments and a separate operation ID.
 
 Match the receipt's `review_id`, `document_id`, `instance`, `revision`,
 `submission_id`, `cursor`, `finish` and ordered `thread_ids` (`[]` for
 note-only or finish) before clearing confirmed work. Use a new ID for new
-intent. A changed request under a committed ID conflicts. HTTP errors:
+intent. A changed request under a committed ID conflicts, even if only
+the rectangle differs and every quote is identical. HTTP errors:
 `400` invalid input, `403` denial, `404` unavailable target, `409` stale,
 conflicting or finished, `503` temporary contention, `500` write failure.
 On a deliberate retry, an error with `"code":"submission_rejected"` means
@@ -536,11 +605,12 @@ storage, not workspace discovery. Don't start a separate history for a
   originals, persistent or promoted pairs, unknown files or host checkpoints.
   Manage the host's private task state separately.
 
-**Version 4:** merely presenting, reading or drafting doesn't require an
-upgrade. The first committed send or finish upgrades older v1–v3 sidecars
-in the same write. Clients supporting only through v3, including v0.9,
-reject v4. Upgrade CLI, servers, MCP processes and Git drivers; don't
-change the version by hand. Delivery history keeps IDs, cursors, attribution,
+**Versions 4 and 5:** merely presenting, reading or drafting doesn't
+upgrade the review. A committed send or finish requires at least v4.
+The first artifact comment, immediate or submitted, creates or upgrades
+to v5 in the same write. v0.9 rejects v4 and v0.12.0 rejects v5. Upgrade
+CLI, servers, MCP processes and Git drivers; don't change the version by
+hand. Delivery history keeps IDs, cursors, attribution,
 revision, request digest, notes and ordered references to the original
 passages, not extra copies of discussion bodies. Digests aren't encryption.
 

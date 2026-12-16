@@ -15,15 +15,17 @@ send several questions together and get replies on the same passages.
 Requires v0.10.0 or a checkout with `doct present`.
 
 [Try an illustrated design](docs/rich-documents.md) with a build from this
-checkout. Read Mermaid diagrams, tables, highlighted code and selected
-local images offline, or follow the source and descriptions in a terminal.
+checkout. Ask about one arrow, either of two steps labeled **Check**, or
+part of a wireframe. [Find the same target](#discuss-an-artifact) in the
+browser, terminal, CLI or MCP, even after the drawing moves.
 
 ## Install or upgrade
 
-With Go 1.25 or later, install from the v0.10.0 tag:
+With Go 1.25 or later, install from the v0.12.0 tag for illustrated
+documents, or **build from this checkout for artifact discussions**:
 
 ```sh
-go install github.com/astrojerms/doct/cmd/doct@v0.10.0
+go install github.com/astrojerms/doct/cmd/doct@v0.12.0
 ```
 
 For the latest release use `@latest` instead. To build and install from
@@ -58,9 +60,10 @@ the new binary.
 Git merge drivers. History changes and verified human messages need at least
 [version 2](#storage-and-safety). Explicit review requests, responses and
 remote agent contributions need version 3; doct v0.7.0 can't open them.
-The first **Send review** or **Finish review** requires version 4, which
-**v0.9.0 can't open**. Upgrade all clients of that sidecar before trying
-either action, or start with a temporary copy.
+**Send review** and **Finish review** require at least version 4, which
+v0.9.0 can't open. **Posting or sending an artifact comment requires
+version 5** (v0.13.0 or this checkout). Even v0.12.0 can't open that
+review. Listing targets and drafting comments don't upgrade it.
 
 `doct version` and `doct --version` work offline. Both print `doct` followed
 by the version Go embedded in the binary, including the leading `v` on a
@@ -111,13 +114,16 @@ message you can withdraw. A note alone is enough. Esc leaves the preview
 without sending. Your unsent review stays only in this tab or terminal's
 memory, not [saved drafts](#resume-a-draft). Reloading or quitting can lose it.
 Replies, highlights and other actions outside the queue take effect immediately.
-Only new passage comments in a live `present` or `resume` review use this queue.
+In a live `present` or `resume` review you can queue
+[artifact comments](#discuss-an-artifact) alongside passage comments.
 
-A send publishes all questions together, one thread each.
+A send publishes all questions together, one thread each. Check each
+target as well as the quote: two arrows can share a line of source.
 
 - **Text changed?** Reselect each stale passage (**Reselect** then **Use
   selection** or **Use match**; in the terminal preview, `r` then select
-  again with `v`, movement and `c`). Check the note against the new text
+  again with `v`, movement and `c`). Choose stale artifacts again too,
+  even if they look unchanged. Check the note against the new text
   too: choose **Use latest revision for note** or press `N` then Enter.
 - **Send or finish not confirmed?** Inspect the result first. Use **Retry
   submission** or `s` in the preview to retry that *same* operation.
@@ -170,6 +176,32 @@ sample document in a new temporary directory on a [supported system](#storage-an
 
 After the edit the thread is `detached`, not deleted. Reattaching selects a
 new passage while keeping the first quote and both messages in `plan.md.doct.json`.
+
+## Discuss an artifact
+
+Try the [worked design](docs/rich-documents.md#try-the-handoff). Choose a
+whole Mermaid drawing, fenced code block, pipe table or local image
+reference. Or ask about one node, edge, participant or image region.
+
+- **Browser:** choose **Artifacts** and find the target by name and
+  description. You can also click an unmarked node or arrow, or drag over
+  a granted image and check the rectangle before choosing **Use region**.
+- **Terminal:** `Y` opens targets; `n`/`p` step through them, Enter starts
+  a comment. On a verified image press `R` and enter `5000,0,5000,5000`
+  for the upper-right quarter. Press Enter to use it.
+- **CLI or agent:** inspect `doct artifacts PATH --json` or the MCP
+  `artifacts` tool. [Copy the target and guards](docs/agent-review.md#ask-about-an-artifact)
+  to `comment`. Use `thread` and `reply` with the resulting thread ID.
+
+Moving a drawing or resizing an image doesn't move the question to a
+different step or region. A missing or ambiguous target stays readable
+**without a guessed mark**. You can still reply to an open thread. A
+region needs [explicit image access](docs/rich-documents.md#choose-the-images-readers-can-see)
+to verify it, even if the Markdown hasn't changed.
+
+To discuss the **wording** instead, select text in the source. Only text
+threads support reattachment, requests for review and proposed edits.
+Neither kind of comment changes the document.
 
 ## Review several documents
 
@@ -498,6 +530,7 @@ A name separates drafts, not access to the device.
 
 Restoring checks the source and selection or reply target. If text
 changed, choose a fresh target rather than trusting a repeated phrase.
+A region draft also needs the original image bytes, not just the same path.
 A closed or missing thread can't receive a reply. If a send wasn't
 confirmed, inspect the discussion **before** sending again. A saved draft
 from before the review was initialized won't be offered once the review
@@ -541,7 +574,7 @@ uses `DOCT_AUTHOR`, the [saved default](#remember-a-display-name), then
 uses your authenticated name and role instead.
 
 If the URL came from `present` or `resume`, use the [Send review keys](#send-a-review)
-for new passage comments. The posting and draft recovery instructions below
+for new passage and artifact comments. The posting and draft recovery instructions below
 describe ordinary messages.
 
 `tui` needs a terminal for both input and output. For scripts or pipes,
@@ -600,7 +633,8 @@ text you type won't trigger another action. Press Esc to resume or Ctrl-C to qui
 | `t` | Switch between rendered Markdown and raw source |
 | `v`, then movement | Select a passage in either direction |
 | `c` / `H` | Comment on the selection / highlight it without a message |
-| `[` / `]` | Visit the previous / next thread and follow its passage when attached |
+| `Y` | Browse [artifact targets](#discuss-an-artifact), including image regions |
+| `[` / `]` | Visit the previous / next thread and follow its target when attached |
 | Ctrl-L / Tab | Cycle Review → Focus → Reader → Review / switch panes, including during selection or composition |
 | `r` / `x` | Reply to an open thread / resolve or reopen the current thread |
 | `i` / `I` / `S` | Inbox / notifications / review summary |
@@ -672,7 +706,7 @@ selection still starts at UTF-8 byte 31 (counting from zero), even if
 it now spans two rows.
 If a rendered boundary can't be mapped to source, cancel the selection
 with Esc, press `t` and select in raw mode. Use the browser or
-`doct reattach` to move a thread.
+`doct reattach` to move a text thread.
 
 ### Keep writing while you read
 
@@ -732,7 +766,7 @@ a nonblank **Author** before starting a comment or reply in an open review.
 Select **one database** and choose **Comment** from the selection controls or the
 right-click menu. Enter a question and choose **Post comment**. **Highlight**
 starts a thread without a message. On a `present` or `resume` URL instead,
-[queue and send passage comments together](#send-a-review).
+[queue and send passage and artifact comments together](#send-a-review).
 
 Open **Commands** with `?` or Ctrl-K (Command-K on Mac) outside inputs
 and dialogs. Press `/` to search, `O` for the Markdown outline or `U`
@@ -783,7 +817,7 @@ go run ./cmd/doct reply "$url" "$id" --revision "$rev" \
 The reply appears in the margin without reloading. Use a thread link
 (`#thread-ID`) to return to it, reply, resolve or reopen it. Save changes
 in your usual editor: the page refreshes the text and thread locations.
-To move a thread, select the new passage and reattach it from its card.
+To move a text thread, select the new passage and reattach it from its card.
 When source changes during a selection, review the new text before posting.
 
 Choose **Edit** on a message and **Save changes** or **Cancel**. If a newer
@@ -828,7 +862,8 @@ Use a trusted HTTP or HTTPS session base URL instead of `PATH` in `tui`,
 local-only `purge`. CLI JSON keeps the supplied URL as `path`.
 For URL writes that allow omitting `--revision`, the CLI fetches a revision
 just before writing. Pass the revision you inspected to guard against earlier
-edits. `complete` and `approve` require that revision; remote `accept`
+edits. For `comment --target` pass the revision, document ID and instance
+from `artifacts`. `complete` and `approve` require a revision; remote `accept`
 requires it **and** the [thread guard](docs/agent-review.md#proposals-and-decisions).
 If the connection fails during a write, inspect the thread before trying
 again: the change may already be saved.
@@ -849,8 +884,10 @@ doct export copy/plan.md --html -o plan.html --asset img/map.png
 to include them, even resolved threads and quotes from deleted passages.
 Both omit recovery payloads. An archive is editable but doesn't preserve
 previous undo actions; a reading copy is read-only.
-Packing a version 4 review **with discussions** includes submitted cover
-notes and delivery history, even for threads no longer visible.
+Packing a v4 or v5 review **with discussions** includes submitted cover
+notes and delivery history, even for threads no longer visible. Region
+discussions disclose the original path, image digest and rectangle even
+when you omit the image.
 
 `pack --asset` sends the original file, relative to the document directory.
 It doesn't grant permission to display it. Choose [images to show](docs/rich-documents.md#choose-the-images-readers-can-see)
@@ -902,11 +939,13 @@ are separate; `doct comment` always posts immediately.
 
 ```text
 doct init PATH
+doct artifacts PATH [--asset RELATIVE ...]
 doct highlight PATH --quote TEXT [--start N] [--author NAME]
 doct comment PATH --quote TEXT [--start N] --body TEXT [--author NAME]
+doct comment PATH --target JSON --revision REV --expected-document-id ID [--instance INSTANCE] --body TEXT [--author NAME] [--asset RELATIVE ...]
 doct search PATH [--query TEXT] [--author NAME] [--assignee NAME] [--status open|resolved]
-doct threads PATH [--open|--resolved]
-doct thread PATH ID
+doct threads PATH [--open|--resolved] [--asset RELATIVE ...]
+doct thread PATH ID [--asset RELATIVE ...]
 doct reply PATH ID --body TEXT [--author NAME]
 doct resolve PATH ID
 doct reopen PATH ID
@@ -923,6 +962,11 @@ doct purge PATH ID [--confirm GUARD]
 
 - `init` is optional. It starts an empty review or keeps the existing one.
   The first successful `highlight` or `comment` also initializes a review.
+- [`artifacts`](docs/agent-review.md#ask-about-an-artifact) lists choices
+  without initializing a review. For `--target` copy the same snapshot's
+  `revision`, `document_id` (even `""`) and, **required on URLs**, `instance`.
+  Don't supply `--quote` or `--start`. Use `--asset` only for a local file,
+  never a URL or workspace.
 - `highlight` opens a thread without a message. `comment` opens one with a
   message. `reply` adds to any open thread, including a highlight. Bodies
   must not be blank. [Display defaults](#remember-a-display-name) never
@@ -933,8 +977,8 @@ doct purge PATH ID [--confirm GUARD]
   Use the thread ID with `thread` to see the whole discussion. `resolve` and
   `reopen` set status; repeating either is safe. Reopen before replying to a
   resolved thread.
-- `reattach` changes the selection and restores a removed mark, even on a
-  resolved thread. It does not change the thread's ID, original quote,
+- `reattach` changes a text selection and restores a removed mark, even on a
+  resolved text thread. It does not change the thread's ID, original quote,
   messages, status or suggestion targets.
 - `delete` and `delete-thread` are different [recoverable actions](#manage-a-discussion).
   Check the ID before submitting; a CLI write doesn't prompt.
@@ -979,7 +1023,9 @@ Don't expect the hidden thread back after `delete-thread`.
 | `id`, `author`, `created_at` | Stable thread ID, creator and RFC 3339 UTC timestamp |
 | `status`, `original_quote` | `open` or `resolved`, and the first selected text |
 | `anchor` | Latest explicit selection: `revision`, `start`, `quote` and optional context evidence |
-| `location` | Current `state`; only `attached` includes `start` and `end` |
+| `target` | Only for [artifact discussions](#discuss-an-artifact): original structured selection alongside the immutable `anchor` |
+| `location` | Current `state`; only `attached` includes `start` and `end`. Unplaced artifacts have a `reason`. |
+| `current_quote`, `current_heading` | Current source previews for attached artifacts, when available; use `location` on this revision for exact bytes |
 | `messages` | Ordered array of objects with `id`, `author`, `created_at` and `body`; `[]` for a new highlight |
 | `unhighlighted` | True when the mark was deliberately removed, independent of `location` |
 | `controls` | Thread then message controls. Match by `id`; use `guard` and applicable `manage`, `undo` (action ID) and `purge` fields. |
@@ -1040,9 +1086,11 @@ or you could start a second discussion history.
   human message needs at least version 2. An explicit review request,
   response or remote agent message or suggestion needs at least version 3.
   The first submitted batch or explicit finish (even without comments)
-  requires version 4. Ordinary local assignments and proposals don't require
-  an upgrade. Undo and purge never downgrade. v0.5.1 rejects v2; v0.7.0
-  rejects v3; v0.9.0 rejects v4. Don't change the version by hand.
+  requires at least version 4. The first artifact comment, immediate or
+  submitted, creates or upgrades to version 5 in that write. Ordinary local
+  assignments and proposals don't require an upgrade. Undo and purge never
+  downgrade. v0.5.1 rejects v2; v0.7.0 rejects v3; v0.9.0 rejects v4;
+  v0.12.0 rejects v5. Don't change the version by hand.
   All versions use exact, case-sensitive field names and reject unknown or
   duplicate keys, `null` and malformed Unicode. Times use RFC 3339 UTC
   with at most nine fractional digits. Older strict readers can also reject

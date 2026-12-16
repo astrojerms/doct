@@ -3,8 +3,10 @@
 A workspace lets you follow a question from a proposal to its design notes without sharing the rest of the checkout. You choose individual documents, not a directory to crawl. Each keeps its own source, review ID, discussion and permissions.
 
 Workspace Markdown can show [diagrams and highlighted code](rich-documents.md).
+You can discuss a diagram, member, code block, table or image reference.
 Local images stay descriptions even if you can read every document.
-`workspace ROOT serve` doesn't accept `--asset`.
+Workspace commands don't accept `--asset`. Existing regions are unverified;
+you can inspect and answer those threads but can't select new regions.
 
 - [Try two reviews](#try-two-reviews) offline, then [open the browser or terminal](#navigate-and-bookmark).
 - [Choose the documents](#choose-the-documents) and [limit access](#choose-who-can-read-and-write) before inviting a person or [connecting an agent](#connect-an-agent).
@@ -108,7 +110,16 @@ doct workspace . doc "$design" threads --open --json
 doct workspace . doc "$design" changes --json
 ```
 
-Use `read`, `outline`, `section`, `search`, `threads`, `thread`, `inbox`, `notifications`, `summary`, `changes` and `watch` on that ID. `watch` requires `--json`. Keep a separate cursor per document. `path` is a display label relative to the root, **not** a local path supplied by the server. `read` and `section` without JSON print original bytes, including any terminal controls.
+Use `read`, `artifacts`, `outline`, `section`, `search`, `threads`, `thread`, `inbox`, `notifications`, `summary`, `changes` and `watch` on that ID. `watch` requires `--json`. Keep a separate cursor per document. `path` is a display label relative to the root, **not** a local path supplied by the server. `read` and `section` without JSON print original bytes, including any terminal controls.
+
+For [artifact discussions](agent-review.md#ask-about-an-artifact), inspect
+`doct workspace . doc "$design" artifacts --json`. Use `doc "$design" comment`
+with `--target`, `--body` and the inspected `--revision`. `doc ID` supplies
+the expected document ID. For a workspace URL also pass `--instance` from
+the same result. In workspace MCP, call `artifacts` with `document_id`
+and pass that `document_id` instead of `expected_document_id` to typed
+`comment`. Never carry the selection across documents, even when the
+drawings match. Use **Artifacts** in the browser or `Y` in the terminal.
 
 You can also highlight, comment, reply, reattach, resolve, reopen, [manage a discussion](../README.md#manage-a-discussion), assign work, request evidence and [decide a proposal](agent-review.md#proposals-and-decisions) within your role. Keep the inspected source revision and required target guards. Over HTTPS, accepting requires both `--revision` and `--guard` and an opted-in human editor. A document ID doesn't replace a revision, guard or permission. If the target changes, inspect it again. No automatic write retry.
 
@@ -224,7 +235,7 @@ Keep `adjacent` for compatibility unless you want reviews together under `.doct/
 
 3. Check each expected ID and discussion before resuming. To reverse, change `storage` to `adjacent` first and run both commands with `--to adjacent`. Move back before using single-file tools such as `pack`, `export`, `purge`, `present` or a single-file server. Don't serve a partly moved project.
 
-Migration preserves [version 4](../README.md#storage-and-safety) submissions, cover notes and finish records. It doesn't redirect a presentation's local registration. Resume and feedback require the original binding, including the adjacent sidecar. Upgrade every workspace client and merge driver before anyone sends or finishes a presentation on a shared review; v0.9.0 can't open v4.
+Migration preserves [version 4 and 5](../README.md#storage-and-safety) submissions, cover notes, finish records and artifact selections. It doesn't redirect a presentation's local registration. Resume and feedback require the original binding, including the adjacent sidecar. Upgrade every workspace client and merge driver before publishing an artifact discussion; v0.12.0 can't open v5.
 
 Each move preserves the review bytes, IDs and history. The project name is `.doct/reviews/KEY.doct.json`, where `KEY` is lowercase hexadecimal SHA-256 of the exact document ID bytes, without an added newline. It's not a hash of the source or path. For example, inspect the design's file name with:
 

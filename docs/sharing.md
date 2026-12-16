@@ -18,6 +18,12 @@ A raw `.doct.json` can include earlier edits and deleted messages and threads **
 
 **Version 4 reviews require doct v0.10.0 or a checkout with presentation support.** Check for [submitted cover notes](../README.md#send-a-review) before sharing. The raw sidecar and `pack --with-discussions` include permanent notes, authors, submission IDs, order and finish history even after withdrawing messages or purging threads. They don't transfer the private presentation registry or let a recipient resume your session. A standalone HTML export with discussions shows threads, not submission history. To omit all review data, share just the source or pack without discussions.
 
+**Version 5 reviews require v0.13.0 or this checkout.** Even without the
+picture, visible [artifact threads](rich-documents.md#choose-a-target)
+can disclose old statements, names, relative paths, rectangles and hashes
+of the original images. A hash can confirm a guess about a file. Check
+this evidence as well as the current source before sharing.
+
 ## Pack an editable copy
 
 With `doct` on your `PATH`, try these commands in a new directory:
@@ -41,7 +47,13 @@ doct threads copy/plan.md
 - `doct unpack FILE.doct -o NEW_DIRECTORY` requires a destination that doesn't exist, not even an empty directory. Use an existing, trusted parent for both commands. Packing needs local hard links and, for a review, directory locking on a [supported filesystem](../README.md#storage-and-safety). Unpacking requires Linux or macOS and a filesystem that supports renaming a directory without replacing a target. Avoid concurrent edits while taking a copy.
 - Both commands print the output path on success. The `.doct.json` and `.doct.txn` suffixes are reserved, even under Unicode case folding. Don't use them for document, archive, asset or destination names. Unpacking also checks for unexpected review or recovery files on the destination filesystem.
 - Use regular files with portable names and `/` separators. Avoid `./`, `..`, absolute paths, URLs, symlinks, control characters, Windows-reserved names and characters, trailing dots or spaces, names that differ only in case and collisions between file and directory names. Allow at most 32 components, 255 UTF-8 bytes per component and 1,024 bytes per relative path. The document basename has a 245-byte limit to leave room for `.doct.json`, even without discussions.
-- Limits: 256 assets, 16 MiB each for document and review, 128 MiB total payload, 1 MiB manifest and 132 MiB ZIP. A packaged review can contain at most 32,768 array entries in total, including nested messages, history, deliveries and their items. Review and payload limits apply before and after removing recovery data. The version 1 ZIP contains `manifest.json` (`version`, `document`, `assets`, `discussions`) and the declared files under `files/`. Its review can be [version 1 through 4](../README.md#storage-and-safety). Upgrade recipients and Git drivers before sharing v4; doct v0.9.0 supports only v1–v3. Invalid inventories, unsafe paths and unsupported reviews fail rather than being extracted selectively.
+- Limits: 256 assets, 16 MiB each for document and review, 128 MiB total payload, 1 MiB manifest and 132 MiB ZIP. A packaged review can contain at most 32,768 array entries in total, including nested messages, history, deliveries and their items. Review and payload limits apply before and after removing recovery data. The version 1 ZIP contains `manifest.json` (`version`, `document`, `assets`, `discussions`) and the declared files under `files/`. Its review can be [version 1 through 5](../README.md#storage-and-safety). Upgrade recipients and Git drivers before sharing; v0.9.0 rejects v4 and v0.12.0 rejects v5. Invalid inventories, unsafe paths and unsupported reviews fail rather than being extracted selectively.
+
+To continue discussing the [worked example](rich-documents.md#try-the-handoff),
+pack `copy/queue.md` with `--with-discussions` and separately choose whether
+to include `--asset img/queue.svg`. A region thread doesn't copy the image.
+After unpacking, the recipient still needs to grant that image explicitly
+to verify regions. Without the grant the original questions remain readable.
 
 **Unpacking is not sanitization.** An archive preserves original files, including executable content in HTML and binary assets. Inspect untrusted files as data; don't run them, open raw HTML in a privileged context or unpack into a served directory.
 
@@ -65,6 +77,11 @@ doct export notes/plan.md --html -o discussion.html --with-discussions
 Open the new `.html` or `.htm` file in a browser. No server or companion files are needed. The first command doesn't read the sidecar. The second shows the current discussion, including resolved and unplaced threads, quotes, authors, assignments, current messages, edit attribution and suggestions with decisions. Deliberately unmarked threads remain readable without their highlights. The page doesn't embed superseded bodies, withdrawn text, deleted threads or recovery controls. If no review exists, the discussion is empty. Export requires a destination filesystem with hard-link support and never overwrites a file.
 
 Use **Contents** to jump to a heading. Click a highlight or focus it and press Enter to read its thread. Use **Show passage** to return to a mapped passage. Step through threads or filter by status or placement. On a narrow screen use the **Document** and **Threads** links. Detached and ambiguous threads remain readable but don't point to a guessed location. This is a reading copy, not a way to post replies or import changes. The page doesn't run source scripts or fetch external resources.
+
+For an artifact, choose **Show target** to locate its current mark and
+**Source ranges and revisions** to compare evidence. Only a matching image
+granted at export can show a region mark. Filter by **Detached** or
+**Ambiguous** to read unplaced questions and see why they couldn't be marked.
 
 In a reading copy with discussions, current comments and replies display
 passive Markdown formatting. Requests, completions, approvals and agent
@@ -114,6 +131,7 @@ Finish any [interrupted acceptance](agent-review.md#interrupted-acceptance) befo
 Independent threads, replies and suggestions survive by ID. The driver respects branch order and uses creation time then ID to order independent additions. It compares status, assignee, explicit anchor and suggestion decision separately against the base. For example, one branch can reattach while the other resolves. Moving a thread does not move a proposal.
 
 - Withdrawing one message and adding an independent reply can merge. Both changes survive: the message stays withdrawn. Corrections to different messages can also merge.
+- An artifact target and its original evidence cannot be rewritten, even when both branches make the same change. A different edge or rectangle on identical source still conflicts. The driver combines compatible replies without reading images; check placement separately after merging.
 - A request and its response keep their IDs and original reviewed passage, even if the other branch reattached the thread. Check `doct summary PATH` for stale reviews after merging. The same response ID merges once; **two separate responses to one request conflict**, even if they agree. The merged review retains the highest input version.
 - Independent presentations of the same document can merge. Within one presentation, one branch's submission history must match or extend the other's. Each event keeps its original cursor. Changing or dropping a base event or sending different batches at the same cursor conflicts; the driver won't guess which came first.
 - Two competing edits of the same message, edit versus withdrawal, thread deletion versus a reply and mark removal versus reattachment conflict. Even reattaching back to the original passage records a new choice. The driver doesn't choose the most recent clock time. Incompatible assignments and proposal decisions, direct rewrites, missing history, mismatched document IDs and invalid data also fail without modifying the inputs.
@@ -248,4 +266,5 @@ The subshell limits the lifetime of these settings. Environment variables can be
 
 - If either variable is set, both are required for URL commands. `DOCT_ORIGIN` is `https://HOST[:PORT]` with no credentials, query, fragment or path beyond an optional `/`. Host case doesn't matter; the port must match explicitly, even `:443`. No redirects are followed. Use a clean environment to reconnect to open HTTP. Neither variable changes local file review.
 - `--author`, `DOCT_AUTHOR` and saved display names cannot override the authenticated name. The terminal shows the account and role and ends the protected session if authorization is lost, the server instance changes or the identity or role changes. Ordinary network interruptions can reconnect.
+- Readers can inspect `doct artifacts "$DOCT_ORIGIN" --json`. To [comment on a target](agent-review.md#ask-about-an-artifact) with posting permission, use `--target` with that snapshot's `--revision`, `--expected-document-id` and `--instance`. Never add a local `--asset` to a URL command.
 - For scripted writes, pass the `--revision` you inspected. That checks the source, not the discussion. [Discussion changes](../README.md#manage-a-discussion) also require a target guard; undo requires the matching action ID. Remote `accept` needs the explicit revision **and** whole-thread guard; `complete` and `approve` need the reviewed revision. If a write loses its response, inspect the thread or trash before retrying. See the [live API](architecture.md#live-review) for request and stream details.

@@ -4,9 +4,13 @@ package revision
 
 import (
 	"bytes"
+	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 
+	"github.com/astrojerms/doct/internal/boundfs"
 	"golang.org/x/sys/unix"
 )
 
@@ -18,6 +22,47 @@ const (
 	published
 	cancelled
 )
+
+// openLedger validates ownership, privacy and inventory even for read-only
+// callers. Sync also needs to create files in that exact ledger, or create
+// its missing directories starting at the nearest existing ancestor. Don't
+// require write access to a config parent that won't be modified.
+func (l *ledger) checkWritable() error {
+	root, err := boundfs.Open("/")
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	rel := l.directory[1:]
+	for name := rel; ; name = filepath.Dir(name) {
+		dir, home, err := root.OpenDir(name)
+		if l.index.Home == "" && name != "." && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		if name == rel && home != l.index.Home {
+			return errLedger
+		}
+		if err := boundfs.CheckWritableDir(dir); err != nil {
+			return err
+		}
+		if runtime.GOOS == "linux" && l.index.Home == "" {
+			// mkdir(0700) inherits setgid through all missing parents.
+			// The revisions directory must be exactly private on creation.
+			info, err := dir.Stat()
+			if err != nil {
+				return err
+			}
+			if info.Mode()&os.ModeSetgid != 0 {
+				return errors.New("use a configuration location where new revision directories can be mode 0700 without inheriting setgid")
+			}
+		}
+		return nil
+	}
+}
 
 // Reconstruct the inventory addressed by PlanSync. On a first save the
 // private directory is created only after the journal is durable.
@@ -174,7 +219,7 @@ func (h SyncHistory) Planned() error {
 	if state != planned || l.dirty {
 		return errLedger
 	}
-	return nil
+	return l.checkWritable()
 }
 
 // Check verifies that this operation, not another save with the same bytes,

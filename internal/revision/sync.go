@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 )
 
 // SyncHistory is the small, non-content part of one endpoint's recovery
@@ -40,6 +41,9 @@ func PlanSync(path, parentID, documentID string, before, after []byte) (SyncHist
 	l, err := openLedger(binding{Path: path, ParentID: parentID, DocumentID: documentID})
 	if err != nil {
 		return SyncHistory{}, err
+	}
+	if err := l.checkWritable(); err != nil {
+		return SyncHistory{}, fmt.Errorf("cannot write private revision history; check permissions on the storage directory or its nearest existing parent: %w", err)
 	}
 	added, _, err := l.plan(&snapshot{Markdown: before}, snapshot{Markdown: after}, "")
 	if err != nil {

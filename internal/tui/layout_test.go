@@ -421,6 +421,46 @@ func TestLayoutDiagramBudgetPreservesSource(t *testing.T) {
 	}
 }
 
+func TestLayoutDiagramLimitReportedOnce(t *testing.T) {
+	const empty = "~~~mermaid\n~~~\n"
+	const full = "~~~mermaid\nflowchart LR\nA --> B\n~~~\n"
+	for _, tc := range []struct {
+		name, prefix string
+		drawn        int
+	}{
+		{"attempts", strings.Repeat(empty, 77), 0},
+		{"cells", full, maxDrawingCells - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.prefix + full + "~~~go\nreturn\n~~~\n\nAfter"
+			doc := markdown.Terminal([]byte(source), nil)
+			p := pageLayout{doc: &doc, width: 80, compact: true, drawn: tc.drawn}
+			rows := p.renderFragment(doc.HTML)
+			checkLayout(t, rows, source, p.width)
+			var warnings, labels int
+			for _, row := range rows {
+				if strings.Contains(layoutText(row), "preview limit") {
+					warnings++
+				}
+				if warnings > 0 && len(row.Cells) > 0 && row.Cells[0].Style == "label" {
+					labels++
+				}
+			}
+			if warnings != 1 || labels != 2 { // One warning and the ordinary Go caption.
+				t.Errorf("got %d limit explanations and %d captions from first overflow", warnings, labels)
+			}
+			i := len(rows) - 5
+			a, b, err := rows.Range(i, 2, i+1, len(rows[i+1].Cells)-1)
+			if err != nil || a != strings.LastIndex(source, "flowchart LR") || source[a:b] != "flowchart LR\nA --> B" {
+				t.Fatalf("missing final diagram source [%d,%d): %v", a, b, err)
+			}
+			if !strings.Contains(layoutText(rows[i+2]), "go") || layoutText(rows[i+3]) != "│ return" || layoutText(rows[i+4]) != "After" {
+				t.Fatal("lost code or prose after diagram limit")
+			}
+		})
+	}
+}
+
 func TestLayoutLiteralCodeAndRaw(t *testing.T) {
 	const source = "```\r\n  a bcdefghij\r\n\r\n\tz\r\n```\r\n"
 	for _, raw := range []bool{true, false} {

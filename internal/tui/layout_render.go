@@ -73,6 +73,7 @@ type pageLayout struct {
 	pictures          []picture
 	imageOpen         bool
 	imageLimitShown   bool
+	diagramLimitShown bool
 	token             string
 	media             span
 	drawing           bool

@@ -36,7 +36,10 @@ func (p *pageLayout) caption(text, style string, format lineFormat) {
 
 // Markdown already bounds parsing and the number of attempts. Also bound
 // retained drawing cells across the page independently of the pane width.
-const maxDrawingCells = 128 << 10
+const (
+	maxDrawingCells = 128 << 10
+	diagramLimit    = "preview limit"
+)
 
 func (p *pageLayout) draw(d markdown.TerminalDiagram, width int) ([]string, string) {
 	if d.Diagram == nil {
@@ -50,7 +53,7 @@ func (p *pageLayout) draw(d markdown.TerminalDiagram, width int) ([]string, stri
 	for _, line := range lines {
 		used += uniseg.StringWidth(line)
 		if used > maxDrawingCells {
-			return nil, "preview limit"
+			return nil, diagramLimit
 		}
 	}
 	p.drawn = used
@@ -60,22 +63,32 @@ func (p *pageLayout) draw(d markdown.TerminalDiagram, width int) ([]string, stri
 // Every pre starts a panel. Only a successful, complete drawing suppresses
 // the mapped source between the opening and closing tags.
 func (p *pageLayout) panel(tag html.Token) {
-	p.separate()
+	bullet := p.bullet
 	format := p.format()
 	indent := utf8.RuneCountInString(format.next)
 	var lines []string
 	label := attribute(tag, "data-language")
 	start := numericAttr(tag, "data-artifact-start", -1)
 	if kind := attribute(tag, "data-diagram"); kind != "" {
-		reason := "preview limit"
+		reason := diagramLimit
 		if d, ok := p.doc.Diagrams[start]; ok {
 			p.media = span{d.Start, d.End}
 			lines, reason = p.draw(d, p.width-indent)
 		}
-		if reason == "" {
+		switch reason {
+		case "":
 			label = kind + " · t source"
 			p.drawing = true
-		} else {
+		case diagramLimit:
+			// There can be arbitrarily many more fences, even empty ones.
+			// Leave their list markers and mapped lines to the source renderer.
+			if p.diagramLimitShown {
+				p.bullet = bullet
+				return
+			}
+			p.diagramLimitShown = true
+			label = "Mermaid " + diagramLimit + " · excess diagrams shown as source"
+		default:
 			label = kind + " · source (" + reason + ")"
 		}
 	} else {
@@ -89,6 +102,7 @@ func (p *pageLayout) panel(tag html.Token) {
 	// Keep the source position on the caption rows only. The code itself
 	// has its own text spans, and the label cells have none.
 	origin := numericAttr(tag, "data-code-start", -1)
+	p.separate()
 	first := len(p.rows)
 	p.caption(label, "label", format)
 	for _, line := range lines {

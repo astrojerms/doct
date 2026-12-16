@@ -64,7 +64,7 @@ Pack selected PNG, JPEG and passive SVG files with the Markdown. After unpacking
 
 [Take a trusted Markdown review offline](offline-sync.md) and bring edits and replies back to the original files. Preview both directions, [choose per passage or assignment](offline-sync.md#decide-or-defer-a-conflict) or defer, then reconnect to catch up. Separately, [join live presence](offline-sync.md#see-whos-here) in a browser or terminal to see who else has joined this document without sharing drafts or keystrokes.
 
-## [v0.16.0 — Editor integrations and distribution](https://github.com/astrojerms/doct/milestone/16)
+## Released in [v0.16.0 — Editor integrations and distribution](https://github.com/astrojerms/doct/releases/tag/v0.16.0)
 
 [Open a discussion in Vim](editor.md), reply to the thread you inspected and return to its current passage. [Share a reference in a GitHub pull request](github.md) so a teammate with their own matching review can find that conversation offline. Neither operation gives access to a file or starts a server.
 
@@ -75,6 +75,16 @@ On Apple silicon or Intel, [install or upgrade a macOS release](installation.md)
 Agree on [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementing a change. Give people and agents equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document security or permission exceptions. Test real clients against the same review, including denied operations and stale writes. Keep the optional skill current so agents can author readable documents and artifacts, interpret feedback and respond in place.
 
 D2, charts from CSV or JSON, OpenAPI previews and math are ideas to explore, not planned formats.
+
+## Next planned milestone: [v0.17.0 — Terminal visual redesign](https://github.com/astrojerms/doct/milestone/17)
+
+Make designs easy to scan on first launch. Use spacing and color to distinguish heading levels without `#` markers, prose, lists, links and quotes. Give code panels language labels and syntax highlighting, and align table values under distinct headers. Respect light, dark and no-color preferences.
+
+Draw supported Mermaid flowcharts, sequences, state and entity-relationship diagrams with Unicode boxes and arrows. Offer optional inline previews of explicitly granted images on compatible terminals. Keep raw Markdown one action away and show a useful text alternative when a visual is unavailable.
+
+Separate navigation, reading and discussion. Show focus, connection and relevant keys in a compact status bar. Match margin marks to thread cards showing authors, status, replies and drafts. Keep the exact passage or artifact and the draft through keyboard navigation and resizing.
+
+[Review before-and-after screenshots](https://github.com/astrojerms/doct/issues/81) of the [stalled-job design](examples/queue.md) in real terminals at 80×24 and at least 120×40. Require independent visual review alongside automated visual and keyboard tests.
 
 ## Later candidate: v1.0.0 — Compatibility
 

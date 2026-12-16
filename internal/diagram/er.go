@@ -21,26 +21,34 @@ var (
 	rightCard = map[string]Cardinality{"||": one, "o|": optional, "o{": many, "|{": oneOrMore}
 )
 
-const erEntity = `([\w-]+)(?:\s*\[([^\[\]]+)\])?`
+const erLabel = `("[^"]+"|` + dashedID + `)`
 
 var (
-	erRelation    = regexp.MustCompile(`^` + erEntity + `\s*([|}][|o])(--|\.\.)([|o][|{])\s*` + erEntity + `\s*:\s*("[^"]+"|[^\s"{}|:]+)$`)
-	erDeclaration = regexp.MustCompile(`^` + erEntity + `\s*(\{.*)?$`)
-	erField       = regexp.MustCompile(`^([a-zA-Z][\w-]*(?:\(\d+(?:,\d+)?\)|\[\])?)\s+([a-zA-Z_][\w-]*)(?:\s+((?:PK|FK|UK)(?:\s*,\s*(?:PK|FK|UK))*))?(?:\s+"([^"]+)")?$`)
+	erRelation    = regexp.MustCompile(`^(` + dashedID + `)\s*([|}][|o])(--|\.\.)([|o][|{])\s*(` + dashedID + `)\s*:\s*` + erLabel + `$`)
+	erDeclaration = regexp.MustCompile(`^(` + dashedID + `)(?:\s*\[\s*` + erLabel + `\s*\])?\s*(\{.*)?$`)
+	erField       = regexp.MustCompile(`^([a-zA-Z]\w*(?:-\w+)*(?:\(\d+(?:,\d+)?\)|\[\])?)\s+(` + dashedID + `)(?:\s+((?:PK|FK|UK)(?:\s*,\s*(?:PK|FK|UK))*))?(?:\s+"([^"]+)")?$`)
+	erKey         = regexp.MustCompile(`(?i)^(PK|FK|UK)\b`)
 )
+
+// Unquoted aliases and roles must be single words, not lexer keywords.
+func erText(s string) string {
+	if strings.HasPrefix(s, `"`) {
+		return s[1 : len(s)-1]
+	}
+	if !validID(ER, s) {
+		return ""
+	}
+	return s
+}
 
 func parseER(d *Diagram, lines []statement) bool {
 	type entityState struct {
-		index             int
-		aliased, declared bool
+		index    int
+		declared bool
 	}
 	entities := make(map[string]entityState)
-	entity := func(id, alias string, span Span) int {
-		if !validID(id) {
-			return -1
-		}
-		switch strings.ToLower(id) {
-		case "erdiagram", "style", "class", "classdef", "direction", "click", "linkstyle":
+	entity := func(id string, span Span) int {
+		if !validID(ER, id) {
 			return -1
 		}
 		state, ok := entities[id]
@@ -50,17 +58,6 @@ func parseER(d *Diagram, lines []statement) bool {
 		}
 		n := &d.Nodes[state.index]
 		n.Refs = append(n.Refs, span)
-		if alias != "" {
-			alias = strings.TrimSpace(alias)
-			if len(alias) >= 2 && alias[0] == '"' && alias[len(alias)-1] == '"' {
-				alias = alias[1 : len(alias)-1]
-			}
-			if !validLabel(alias) || strings.Contains(alias, `"`) || state.aliased && n.Label != alias {
-				return -1
-			}
-			n.Label = alias
-			state.aliased = true
-		}
 		entities[id] = state
 		return state.index
 	}
@@ -74,14 +71,22 @@ func parseER(d *Diagram, lines []statement) bool {
 			}
 			continue
 		}
+		// Without a boundary these are cardinality tokens, not an entity
+		// followed by a block or relationship (o{, o| and u before |).
+		if len(line.Text) >= 2 {
+			switch line.Text[:2] {
+			case "o{", "O{", "o|", "O|", "u|", "U|":
+				return false
+			}
+		}
 		if r := erRelation.FindStringSubmatch(line.Text); r != nil {
-			label := strings.Trim(r[8], `"`)
-			if !validLabel(label) || entity(r[1], r[2], line.Span) < 0 || entity(r[6], r[7], line.Span) < 0 {
+			label := erText(r[6])
+			if label == "" || entity(r[1], line.Span) < 0 || entity(r[5], line.Span) < 0 {
 				return false
 			}
 			d.Edges = append(d.Edges, Edge{
-				From: r[1], To: r[6], Label: label, Arrow: Arrow(r[4]),
-				Left: leftCard[r[3]], Right: rightCard[r[5]], Span: line.Span,
+				From: r[1], To: r[5], Label: label, Arrow: Arrow(r[3]),
+				Left: leftCard[r[2]], Right: rightCard[r[4]], Span: line.Span,
 			})
 			continue
 		}
@@ -89,9 +94,17 @@ func parseER(d *Diagram, lines []statement) bool {
 		if decl == nil || entities[decl[1]].declared {
 			return false
 		}
-		i := entity(decl[1], decl[2], line.Span)
+		i := entity(decl[1], line.Span)
 		if i < 0 {
 			return false
+		}
+		if decl[2] != "" {
+			// Unlike a quoted relationship role, a quoted entity name
+			// doesn't admit percent signs or backslashes.
+			if strings.ContainsAny(decl[2], `%\`) {
+				return false
+			}
+			d.Nodes[i].Label = erText(decl[2])
 		}
 		state := entities[decl[1]]
 		state.declared = true
@@ -117,7 +130,7 @@ func parseER(d *Diagram, lines []statement) bool {
 
 func addERField(n *Node, line statement) bool {
 	f := erField.FindStringSubmatch(line.Text)
-	if f == nil || !validLabel(f[1]) || !validID(f[2]) || f[4] != "" && !validLabel(f[4]) {
+	if f == nil || len(f[2]) > 64 || erKey.MatchString(f[1]) || erKey.MatchString(f[2]) {
 		return false
 	}
 	for _, other := range n.Attributes {

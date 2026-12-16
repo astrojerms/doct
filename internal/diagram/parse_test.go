@@ -182,6 +182,68 @@ func TestFlowLinkBoundaries(t *testing.T) {
 	}
 }
 
+func TestMermaidUnsupportedProductionsFallBackToSource(t *testing.T) {
+	for _, source := range []string{
+		"flowchart LR\nA(-Start-) --> B[Run]",
+		"graph TD\nA --> B(-Start/)",
+		"flowchart LR\nA --> B((-Start-))",
+		"flowchart LR\nA --> B(-unfinished)",
+		"flowchart LR\nA --> B[|key:value|Run]",
+		"flowchart LR\nA --> B[fa:fa-user Account]",
+		"flowchart LR\nA --> B\nflowchart-elk",
+		"graph TD\nA --> B\ninterpolate",
+		"graph TD\nA --> B\nx-->C",
+		"stateDiagram-v2\n[*] --> In-Progress\nIn-Progress --> [*]",
+		"stateDiagram\nIn-Progress --> [*]",
+		"stateDiagram\nIn-Progress: retry",
+		"stateDiagram-v2\nstate \"Working\" as In-Progress",
+		"stateDiagram\n[*] --> Busy\nACCTITLE: Working",
+		"stateDiagram-v2\nAccDescr: Workflow\nIdle --> Busy",
+		"stateDiagram\nIdle --> Busy: direction LR",
+		"stateDiagram\nIdle --> Busy: retry:::red",
+		"stateDiagram-v2\nIdle --> Busy; Busy --> [*]",
+		"sequenceDiagram\nA->>B: Hello\nloop->>B: Again",
+		"sequenceDiagram\nparticipant End as Exit\nA->>End: Done",
+		"sequenceDiagram\nA->>B: Hello\nNote over AUTONUMBER: Count",
+		"erDiagram\naccDescr {\nCustomer orders\n}\nCUSTOMER ||--o{ ORDER : places",
+		"erDiagram\nCUSTOMER ||--o{ ORDER : places\nACCDESCR{ Customer orders }",
+		"erDiagram\nCUSTOMER ||--o{ ORDER : places\nsubgraph\nend",
+		"erDiagram\nCUSTOMER ||--o{ ORDER : places()",
+		"erDiagram\nCUSTOMER[New customer] { int id PK }",
+		"erDiagram\nCUSTOMER[Client] ||--o{ ORDER : places",
+		"erDiagram\nCUSTOMER { int PK }",
+		"erDiagram\nO{ int id PK }",
+		"erDiagram\nU||--o{ ORDER : places",
+		"erDiagram\nCUSTOMER[\"100%\"]",
+		"erDiagram\nCUSTOMER { int id PK }; ORDER",
+	} {
+		if d, err := Parse(source); d != nil || err == nil {
+			t.Errorf("drew unsupported production in %q: %+v", source, d)
+		}
+	}
+}
+
+func TestMermaidQuotedLabelsKeepLiteralDelimiters(t *testing.T) {
+	flow := readGraph(t, `flowchart LR
+job-1("-Start-") --> job-2["/Run/"]`)
+	if flow.Nodes[0].Shape != Rounded || flow.Nodes[0].Label != "-Start-" || flow.Nodes[1].Shape != Rectangle || flow.Nodes[1].Label != "/Run/" {
+		t.Fatalf("wrong quoted shapes: %+v", flow.Nodes)
+	}
+	state := readGraph(t, `stateDiagram-v2
+state "In-Progress" as In_Progress
+[*] --> In_Progress
+In_Progress --> [*]`)
+	if state.Nodes[0].Label != "In-Progress" || state.Edges[0].To != "In_Progress" || state.Edges[1].From != "In_Progress" {
+		t.Fatalf("wrong named state: %+v", state)
+	}
+	er := readGraph(t, `erDiagram
+CUSTOMER["New customer"] { int id PK }
+CUSTOMER ||--o{ ORDER : "places orders"`)
+	if er.Nodes[0].Label != "New customer" || er.Edges[0].Label != "places orders" {
+		t.Fatalf("wrong quoted entity or role: %+v", er)
+	}
+}
+
 func TestMalformedOrActiveGraphHasNoPartialModel(t *testing.T) {
 	for _, source := range []string{
 		"", "graph LR", "graph LR\n%% comments only", "graph LR unexpected\nA", "graph other\nA", "pie\nA",

@@ -48,7 +48,7 @@ func parseSequence(d *Diagram, lines []statement) bool {
 	for _, line := range lines {
 		if decl := seqDeclaration.FindStringSubmatch(line.Text); decl != nil {
 			id, alias := decl[2], decl[3]
-			if !validID(id) || declared[id] {
+			if !validID(Sequence, id) || declared[id] {
 				return false
 			}
 			declared[id] = true
@@ -90,7 +90,7 @@ func parseSequence(d *Diagram, lines []statement) bool {
 		} else {
 			return false
 		}
-		if !validID(m.From) || !validID(m.To) || (m.Note != "" || m.Arrow != "") && !validSequenceLabel(m.Label) {
+		if !validID(Sequence, m.From) || !validID(Sequence, m.To) || (m.Note != "" || m.Arrow != "") && !validSequenceLabel(m.Label) {
 			return false
 		}
 		participant(m.From, line.Span)

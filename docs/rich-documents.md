@@ -88,11 +88,18 @@ See the [complete examples](examples/queue.md) for the supported subset:
   optional `PK`, `FK` or `UK` keys and a quoted comment.
 
 Keep each diagram within 32 KiB, 128 statements, 48 nodes, 80 edges,
-16 participants, 80 sequence events and 96 fields. Use simple ASCII IDs
-(up to 64 bytes) and plain labels (up to 128 characters). Complex layouts
-can reach drawing limits sooner. Unsupported syntax, directives, actions,
-markup or an unfinished statement can leave the **whole block** as source.
-Split large diagrams rather than relying on a partial picture.
+16 participants, 80 sequence events and 96 fields. Start IDs with an ASCII
+letter or `_`, then use letters, digits or `_` (up to 64 ASCII characters).
+Flow and data IDs can also use single internal hyphens. Avoid keywords
+such as `end` and `accDescr`. For a state labeled **In-Progress**, write
+`state "In-Progress" as In_Progress` and use `In_Progress` in transitions.
+Use plain labels (up to 128 characters). Quote flow labels that start with
+punctuation, and quote multiword data aliases and relationship labels.
+
+Complex layouts can reach drawing limits sooner. Unsupported syntax,
+directives, actions, markup or an unfinished statement can leave the
+**whole block** as source. Split large diagrams rather than relying on a
+partial picture.
 
 ## Compare code and tables
 

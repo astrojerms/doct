@@ -10,13 +10,13 @@ func (g *graph) stateLine(line statement) bool {
 	path = strings.TrimRight(path, " \t")
 	if labeled {
 		label = strings.TrimLeft(label, " \t")
-		if label == "" || strings.ContainsAny(label, `"{}`) || strings.HasPrefix(label, ":") {
+		if !plainText.MatchString(label) || strings.Contains(label, "::") || strings.HasSuffix(label, ":") {
 			return false
 		}
 	}
 	left, right, transition := strings.Cut(path, "-->")
 	if !transition {
-		if !graphID(path) {
+		if !validID(State, path) {
 			return false
 		}
 		n := Node{ID: path}
@@ -34,12 +34,12 @@ func (g *graph) stateLine(line statement) bool {
 	// Use separate IDs outside the alphabet of an authored name.
 	if left == "[*]" {
 		from.ID, from.Shape = "[*]:start", Start
-	} else if !graphID(left) {
+	} else if !validID(State, left) {
 		return false
 	}
 	if right == "[*]" {
 		to.ID, to.Shape = "[*]:end", End
-	} else if !graphID(right) {
+	} else if !validID(State, right) {
 		return false
 	}
 	start, end := line.Span.Start, line.Span.Start+len(path)
@@ -56,9 +56,9 @@ func (g *graph) namedState(rest string, span Span) bool {
 		return false
 	}
 	label, tail, ok := strings.Cut(body, `"`)
-	if !ok || len(tail) == 0 || tail[0] != ' ' && tail[0] != '\t' {
+	if !ok || strings.Contains(label, "[[") || len(tail) == 0 || tail[0] != ' ' && tail[0] != '\t' {
 		return false
 	}
 	word, id := splitWord(strings.TrimLeft(tail, " \t"))
-	return word == "as" && graphID(id) && g.add(Node{ID: id, Label: label, Shape: Rounded}, span)
+	return word == "as" && validID(State, id) && g.add(Node{ID: id, Label: label, Shape: Rounded}, span)
 }

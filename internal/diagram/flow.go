@@ -1,6 +1,9 @@
 package diagram
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // A reference can precede a declaration. Until the last statement is read,
 // an empty shape means there hasn't yet been an explicit declaration.
@@ -52,15 +55,10 @@ func (g *graph) add(n Node, ref Span) bool {
 	return true
 }
 
-func graphID(id string) bool {
-	// Don't turn incomplete commands or a second header into a bare node.
-	switch id {
-	case "subgraph", "end", "direction", "classDef", "class", "style", "linkStyle", "click", "accTitle", "accDescr", "state", "note":
-		return false
-	}
-	kind, _ := header(id)
-	return kind == "" && validID(id) && !strings.Contains(id, "--") && !strings.HasSuffix(id, "-")
-}
+var (
+	flowName = regexp.MustCompile(`^` + dashedID)
+	flowIcon = regexp.MustCompile(`(?i)\bfa[brsld]?:`)
+)
 
 // In A --> B --> C the two edge spans overlap at B. Record that reference
 // once, and keep both complete edges, even if they repeat an earlier pair.
@@ -94,15 +92,17 @@ func (g *graph) flowLine(line statement) bool {
 }
 
 func flowNode(text string) (Node, string) {
-	i := 0
-	for i < len(text) && (idChar(text[i]) || text[i] == '-' && i+1 < len(text) && idChar(text[i+1])) {
-		i++
-	}
-	if !graphID(text[:i]) {
+	id := flowName.FindString(text)
+	if !validID(Flowchart, id) {
 		return Node{}, ""
 	}
-	n := Node{ID: text[:i]}
-	rest := strings.TrimLeft(text[i:], " \t")
+	n := Node{ID: id}
+	tail := text[len(id):]
+	// Adjacent o and x can be the start head of a connector, not a node.
+	if (id == "o" || id == "x") && (strings.HasPrefix(tail, "-") || strings.HasPrefix(tail, "=")) {
+		return Node{}, ""
+	}
+	rest := strings.TrimLeft(tail, " \t")
 	for _, form := range [...]struct {
 		open, close string
 		shape       Shape
@@ -111,9 +111,6 @@ func flowNode(text string) (Node, string) {
 		{"[", "]", Rectangle}, {"{", "}", Diamond},
 	} {
 		if body, ok := strings.CutPrefix(rest, form.open); ok {
-			if form.shape == Rectangle && (strings.HasPrefix(body, "/") || strings.HasPrefix(body, `\`)) {
-				return Node{}, "" // unsupported sloping shapes
-			}
 			label, tail := flowLabel(body, form.close)
 			if label == "" {
 				return Node{}, ""
@@ -122,7 +119,7 @@ func flowNode(text string) (Node, string) {
 			return n, tail
 		}
 	}
-	return n, text[i:]
+	return n, tail
 }
 
 func flowLink(text string) (Arrow, string, string) {
@@ -159,15 +156,18 @@ func flowLabel(body, close string) (string, string) {
 	if quoted, ok := strings.CutPrefix(body, `"`); ok {
 		label, tail, found := strings.Cut(quoted, `"`)
 		rest, closed := strings.CutPrefix(strings.TrimLeft(tail, " \t"), close)
-		if found && closed {
+		if found && closed && !flowIcon.MatchString(label) {
 			return label, rest
 		}
-	} else if label, rest, ok := strings.Cut(body, close); ok && !strings.ContainsAny(label, `"[]{}()|`) {
+	} else if label, rest, ok := strings.Cut(body, close); ok {
 		// Require a boundary in -- text --> so x/o heads cannot become text.
 		if close == "--" && !strings.HasSuffix(label, " ") && !strings.HasSuffix(label, "\t") {
 			return "", ""
 		}
-		return strings.TrimRight(label, " \t"), rest
+		label = strings.TrimRight(label, " \t")
+		if plainText.MatchString(label) && !flowIcon.MatchString(label) {
+			return label, rest
+		}
 	}
 	return "", ""
 }

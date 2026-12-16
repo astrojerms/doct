@@ -96,6 +96,9 @@ func Parse(source string) (*Diagram, error) {
 		d.Direction = TB
 		if word, arg := splitWord(body[0].Text); word == "direction" {
 			d.Direction = direction(arg)
+			if d.Direction == TD { // Only flowcharts accept TD as a synonym for TB.
+				return nil, errUnsupported
+			}
 			body = body[1:]
 		}
 		ok = d.Direction != "" && parseGraph(d, body)
@@ -110,12 +113,18 @@ func Parse(source string) (*Diagram, error) {
 	return d, nil
 }
 
-var entityEscape = regexp.MustCompile(`[#&]\w+;`)
+var (
+	entityEscape = regexp.MustCompile(`[#&]\w+;`)
+	// Mermaid can lex a direction directive across an entire line, even
+	// when the apparent directive is inside a node or transition label.
+	directionDirective = regexp.MustCompile(`(?i)direction[ \t]+(?:TB|BT|RL|LR|TD)`)
+)
 
 // Keep byte offsets in the original string, including CRLF and indentation.
-// An unquoted semicolon separates statements; comments occupy a whole line.
+// Only flows and sequences use semicolon separators. Comments occupy a whole line.
 func statements(source string) []statement {
 	var lines []statement
+	var kind Kind
 	offset := 0
 	for raw := range strings.SplitAfterSeq(source, "\n") {
 		line := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
@@ -154,7 +163,18 @@ func statements(source string) []statement {
 				if len(lines) == maxStatements+1 || strings.Contains(text, "%%") {
 					return nil
 				}
+				if len(lines) == 0 {
+					kind, _ = header(text)
+				} else if kind != Sequence && directionDirective.MatchString(text) {
+					word, _ := splitWord(text)
+					if kind != State || len(lines) != 1 || word != "direction" {
+						return nil
+					}
+				}
 				lines = append(lines, statement{text, Span{pos, pos + len(text)}})
+			}
+			if i < len(line) && kind != Flowchart && kind != Sequence {
+				return nil
 			}
 			start = i + 1
 		}
@@ -162,16 +182,59 @@ func statements(source string) []statement {
 	return lines
 }
 
-func idChar(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
-}
+const (
+	wordID   = `[A-Za-z_]\w*`
+	dashedID = wordID + `(?:-\w+)*`
+)
 
-func validID(s string) bool {
-	if len(s) == 0 || len(s) > 64 || s[0] == '-' {
+// Only flow and ER names can contain internal hyphens. Check the first
+// token too: a keyword followed by '-' can start a different production.
+var (
+	simpleName = regexp.MustCompile(`^` + wordID + `$`)
+	joinedName = regexp.MustCompile(`^` + dashedID + `$`)
+	// A bare label starts with text, not part of a shape or link token.
+	// Quoted strings have their own delimiters and may contain punctuation.
+	plainText = regexp.MustCompile(`^[\pL\pN_][\pL\pM\pN _.,:?!'’+#%&/=-]*$`)
+)
+
+func validID(kind Kind, id string) bool {
+	name := simpleName
+	if kind == Flowchart || kind == ER {
+		name = joinedName
+	}
+	if len(id) > 64 || !name.MatchString(id) {
 		return false
 	}
-	for i := range len(s) {
-		if !idChar(s[i]) && s[i] != '-' {
+	token, _, _ := strings.Cut(id, "-")
+	lower := strings.ToLower(token)
+	switch lower {
+	case "acctitle", "accdescr", "title", "graph", "flowchart", "statediagram", "sequencediagram", "erdiagram":
+		return false
+	}
+	switch kind {
+	case Flowchart:
+		switch token {
+		case "subgraph", "end", "direction", "classDef", "class", "style", "linkStyle", "interpolate",
+			"click", "href", "call", "_self", "_blank", "_parent", "_top", "state", "note", "swimlane":
+			return false
+		}
+	case State:
+		switch lower {
+		case "direction", "state", "note", "scale", "classdef", "class", "style", "click", "href", "default", "end", "subgraph", "linkstyle":
+			return false
+		}
+	case Sequence:
+		switch lower {
+		case "participant", "actor", "activate", "deactivate", "create", "destroy", "box", "note", "over",
+			"loop", "rect", "opt", "alt", "else", "par", "par_over", "and", "critical", "option", "break", "end",
+			"links", "link", "properties", "details", "autonumber", "off":
+			return false
+		}
+	case ER:
+		switch lower {
+		case "u":
+			return len(id) == 1 // u- starts a cardinality followed by a connector.
+		case "subgraph", "end", "direction", "classdef", "class", "style", "click", "linkstyle", "one", "many", "to":
 			return false
 		}
 	}

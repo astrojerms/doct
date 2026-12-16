@@ -104,7 +104,7 @@ func TestLayoutStylesAndDecorations(t *testing.T) {
 func TestLayoutSparseTableSeparators(t *testing.T) {
 	const source = "a|b|c|d\n---|---|---|---\nx\ny |   | z\n| | q |\nend"
 	rows := Layout(source, 15, false)
-	want := []string{"a   │ b │ c │ d", "x", "y   │   │ z", "    │ q", "end"}
+	want := []string{"a   │ b │ c │ d", "────┼───┼───┼──", "x   │ · │ · │ ·", "y   │ · │ z │ ·", "·   │ q │ · │ ·", "end │ · │ · │ ·"}
 	if len(rows) != len(want) {
 		t.Fatalf("unexpected wrapped rows: %v", rows)
 	}
@@ -113,7 +113,7 @@ func TestLayoutSparseTableSeparators(t *testing.T) {
 			t.Errorf("row %d: got %q, want %q", i, got, line)
 		}
 	}
-	start, end, err := rows.Range(2, 0, 3, len(rows[3].Cells)-1)
+	start, end, err := rows.Range(3, 0, 4, 1)
 	if err != nil || source[start:end] != "y |   | z\n| | q" {
 		t.Errorf("selection across empty columns [%d,%d): %v", start, end, err)
 	}
@@ -393,14 +393,14 @@ func TestLayoutIllustratedDesign(t *testing.T) {
 func TestLayoutAlignedAndStackedTable(t *testing.T) {
 	const source = "| Name | Quantity | Note |\r\n|---|---|---|\r\n| 界 |  | e\u0301 |\r\n| A | longer | X |\r\n| A | longer | X |"
 	for _, width := range []int{22, 18, 8, 2} {
-		rows := layoutPage(source, width, false, false)
+		rows := layoutPage(source, width, false, false, nil)
 		checkLayout(t, rows, source, width)
 		var lines []string
 		var a, last [2]int
 		for r, row := range rows {
 			lines = append(lines, layoutText(row))
 			for c, ch := range row.Cells {
-				if ch.Style == "marker" {
+				if ch.Start < 0 {
 					if _, _, err := rows.Range(r, c, r, c); err == nil {
 						t.Fatalf("accepted table decoration %+v", ch)
 					}
@@ -411,12 +411,12 @@ func TestLayoutAlignedAndStackedTable(t *testing.T) {
 				}
 			}
 		}
-		if width == 22 && (lines[1] != "界   │          │ e\u0301" || lines[2] != "A    │ longer   │ X") {
+		if width == 22 && (lines[2] != "界   │ ·        │ e\u0301" || lines[3] != "A    │ longer   │ X") {
 			t.Fatalf("misaligned table: %q", lines)
 		}
 		if width == 18 {
 			text := strings.Join(lines, "\n")
-			for _, part := range []string{"H C2  Quantity", "R1 C1  界\nR1 C3  e\u0301", "R3 C1  A\nR3 C2  longer"} {
+			for _, part := range []string{"Columns\n1  Name\n2  Quantity", "Row 1\n1 Name      界\n2 Quantity  —\n3 Note      e\u0301", "Row 3\n1 Name      A\n2 Quantity  longer"} {
 				if !strings.Contains(text, part) {
 					t.Fatalf("missing %q from %q", part, text)
 				}
@@ -435,10 +435,10 @@ func TestLayoutLargeColumnAndHostileContent(t *testing.T) {
 	source := header + "|B\n---|---\n" + strings.Repeat("x|y\n", 512)
 	rows := Layout(source, width, false)
 	checkLayout(t, rows, source, width)
-	if len(rows) != 513 {
+	if len(rows) != 514 {
 		t.Fatalf("miswrapped sparse table: %d rows", len(rows))
 	}
-	for _, row := range rows[1:] {
+	for _, row := range rows[2:] {
 		if len(row.Cells) > 6 || row.Cells[0].Text != "x" || row.Cells[len(row.Cells)-1].Text != "y" {
 			t.Fatalf("alignment padding required extra cursor stops: %d", len(row.Cells))
 		}
@@ -447,7 +447,7 @@ func TestLayoutLargeColumnAndHostileContent(t *testing.T) {
 	const controls = "\x1b]52;c;abc\a\u009b2J\u202e"
 	body := "## " + controls + "title\n\n|A|B|\n|---|---|\n|" + controls + "|**ok**|\n\n<script>inert</script>"
 	for _, w := range []int{1, 8, 72} {
-		checkLayout(t, layoutPage(body, w, false, false), body, w)
+		checkLayout(t, layoutPage(body, w, false, false, nil), body, w)
 		reply := layoutHTML(markdown.Comment([]byte(body)), w, controls)
 		checkLayout(t, reply, "", w) // comment text and attribution must stay unmapped
 	}

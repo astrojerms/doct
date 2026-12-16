@@ -31,6 +31,8 @@ func TestWorkspaceRejectsUnsafeCommandsBeforeContact(t *testing.T) {
 		{"inbox", "--as=jo", "--author=jo"}, {"mcp", "--as=jo"}, {"mcp", "--allow=A"},
 		{"doc"}, {"doc", "", "read"}, {"doc", "../a.md", "read"}, {"doc", "A", "read", "local.md"},
 		{"doc", "A", "init"}, {"doc", "A", "purge", "m"}, {"doc", "A", "export"},
+		{"doc", "A", "artifacts", "--asset=x.png"}, {"doc", "A", "threads", "--asset=x.png"},
+		{"tui", "--asset=x.png"}, {"mcp", "--as=jo", "--allow=A", "--asset=x.png"},
 		{"doc", "A", "migrate", "--to=project"}, {"doc", "A", "author", "--set=jo"},
 		{"doc", "A", "watch"}, {"doc", "A", "accept", "s", "--guard=g"},
 		{"doc", "A", "accept", "s", "--revision=r"}, {"doc", "A", "comment", "--body=hi", "--quote=\xff"},

@@ -40,6 +40,8 @@ explicit documents in the separate private access file.
 
 Use the exact document ID from list, never a path or prefix. After doc ID,
 use a review command without PATH, e.g. doc ID read --json or doc ID threads.
+For artifact comments, doc ID supplies --expected-document-id. Use the
+--revision and, on URLs, --instance from doc ID artifacts --json.
 No per-document init, purge, sharing or editor launch. Link prints a portable
 fragment; follow checks it in this workspace without opening a viewer. Passage
 links use exact UTF-8 byte ranges, end exclusive. Search and inbox return up
@@ -275,7 +277,11 @@ func (c command) queryWorkspace(args []string, out io.Writer) error {
 		if len(m.Reasons) != 0 {
 			fmt.Fprintf(w, " (%s)", printable(strings.Join(m.Reasons, ", ")))
 		}
-		fmt.Fprintf(w, ": %q\n  %s\n", m.Snippet, printable(m.Fragment))
+		fmt.Fprintf(w, ": %q\n", m.Snippet)
+		if !m.Target.IsZero() {
+			fmt.Fprintf(w, "  Target: %s\n", printable(m.Target.String()))
+		}
+		fmt.Fprintf(w, "  %s\n", printable(m.Fragment))
 	}
 	if result.Partial {
 		fmt.Fprintln(w, "Partial results: some discussions have IDs too long for a portable link.")

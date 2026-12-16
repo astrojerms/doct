@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -76,8 +77,9 @@ def discussion(url):
 
     questions = [(edge, "Which route?"), (node, "Second run?"), (flow, "Whole design?"),
                  (worker, "Which worker?")]
-    with terminal(DOC, columns=190) as (see, _):
-        see("", "local", ROUTE, "Worker")
+    with terminal(DOC, columns=190, rows=40) as (see, _):
+        initial = see("", "local", "Flowchart · t source", "Run", "Sequence diagram · t source", "Worker")
+        assert ROUTE.encode() not in CSI.sub(b"", initial)
         see("?", "Keyboard help", "Y", "Targets")
         see(ESC, "Document")
         for choice, body in questions:
@@ -86,7 +88,7 @@ def discussion(url):
                 assert not REVIEW.exists(), "discovery initialized the review"
             see(body + "\r", "Saved comment", body)
         # The same full line remains independently selectable in raw mode.
-        see("t", " · raw · ")
+        see("t", "local · raw", ROUTE)
         see("g" + "j" * source.splitlines().index(ROUTE) + "0v$c", "Comment:")
         see("Literal spelling?\r", "Saved comment")
 
@@ -106,20 +108,24 @@ def discussion(url):
         for thread in threads[1:4]:
             see("]", label(thread["target"]), thread["messages"][0]["body"])
             inspect(see, url, thread["id"])
-        see("]", "Literal spelling?")
+        # The text discussion reveals its hidden source; return to the
+        # drawing before selecting the edge on the very same statement.
+        see("]", "Literal spelling?", "connected · raw", ROUTE)
+        see("t", "connected · rendered", "Flowchart · t source")
         see("]", label(edge["target"]), "Which route?")
         choose(edge)
         see("Not reviewed", "Comment: Not reviewed")
         replace_source(moved)
-        see("", "stale", rerouted)
+        see("", "stale", "Again", "Done")
         see("\r!", "Not reviewed!")
         see(ESC, "Draft kept")
         assert REVIEW.read_bytes() == before
 
-        see("t", " · raw · ")
+        see("t", "connected · raw", rerouted)
         # Jump from a different statement, not the node sharing the edge's bytes.
         see("[", "Literal spelling?")
-        see("]", "Which route?", "› " + rerouted)
+        marked = CSI.sub(b"", see("]", "Which route?", "›", rerouted)).decode()
+        assert re.search("› +" + re.escape(rerouted), marked), marked
         moved_thread = inspect(see, url, first["id"])
         start = moved.encode().index(rerouted.encode())
         assert moved_thread["location"] == dict(state="attached", start=start, end=start + len(rerouted))
@@ -202,5 +208,6 @@ def answer(url, tid, opener, body):
         reply(see, body)
 
 
-{"discussion": discussion, "offline": offline, "commenter": commenter, "reader": reader,
- "answer": answer}[SCENARIO](*sys.argv[4:])
+if __name__ == "__main__":
+    {"discussion": discussion, "offline": offline, "commenter": commenter, "reader": reader,
+     "answer": answer}[SCENARIO](*sys.argv[4:])

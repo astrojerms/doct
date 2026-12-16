@@ -75,10 +75,16 @@ func (m *model) composerPrompt(dst []string) int {
 		return n
 	}
 	if !private && d.Op != "reviewer" {
-		if busy := m.busyStatus(); busy != "" {
-			notice(busy)
+		if busy := m.busyStatus(); busy != "" || !m.streaming {
+			if busy == "" {
+				notice("Offline · " + m.notice)
+			} else {
+				notice(busy)
+			}
 			if d.confirming {
 				key("Esc back")
+			} else if !m.inputBusy() {
+				key("Esc cancel")
 			}
 			return n
 		}
@@ -174,8 +180,13 @@ func (m *model) composerAction() (string, string) {
 	return "Enter send", "↑↓ scroll · Tab panes · Ctrl+L view"
 }
 
+const draftBadge = " Draft "
+
 func (m *model) composerSize(prompt int) (string, int, int) {
 	label := m.composerLabel()
+	if m.width >= 40 && m.multiline() && !m.draft.stale && !m.draft.unconfirmed {
+		label = draftBadge + " " + label
+	}
 	if m.width < uniseg.StringWidth(label)+4 {
 		label = line(label, 1) + ": "
 		if m.width < 6 {
@@ -259,8 +270,14 @@ func (m *model) composerLines() []string {
 	})
 	count := min(n, limit)
 	lines := make([]string, prompt+count)
-	copy(lines, controls[:prompt])
+	for i, control := range controls[:prompt] {
+		lines[i] = surface(statusStyle, control, m.width)
+	}
 	indent := strings.Repeat(" ", uniseg.StringWidth(label))
+	if rest, ok := strings.CutPrefix(label, draftBadge); ok {
+		label = focusStyle + draftBadge + reset + rest
+	}
+	const caret = cursorStyle + "▏" + reset
 	for i := range count {
 		r := window[(n-count+i)%limit]
 		prefix := indent
@@ -275,14 +292,14 @@ func (m *model) composerLines() []string {
 		if r.caret {
 			switch d.caret() {
 			case r.start:
-				text = "▏" + text
+				text = caret + text
 			case r.end:
-				text += "▏"
+				text += caret
 			default:
-				text = Safe(d.Body[r.start:d.caret()]) + "▏" + Safe(d.Body[d.caret():r.end])
+				text = Safe(d.Body[r.start:d.caret()]) + caret + Safe(d.Body[d.caret():r.end])
 			}
 		}
-		lines[prompt+i] = prefix + text
+		lines[prompt+i] = surface(draftStyle, prefix+text, m.width)
 	}
 	return lines
 }

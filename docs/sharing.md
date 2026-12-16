@@ -59,7 +59,10 @@ To continue discussing the [worked example](rich-documents.md#try-the-handoff),
 pack `copy/queue.md` with `--with-discussions` and separately choose whether
 to include `--asset img/queue.svg`. A region thread doesn't copy the image.
 After unpacking, the recipient still needs to grant that image explicitly
-to verify regions. Without the grant the original questions remain readable.
+to verify regions. Running `doct tui copy/queue.md --asset img/queue.svg`
+locally also enables a [thumbnail](rich-documents.md#terminal-image-previews)
+on compatible terminals. Without the grant the original questions remain
+readable.
 
 **Unpacking is not sanitization.** An archive preserves original files, including executable content in HTML and binary assets. Inspect untrusted files as data; don't run them, open raw HTML in a privileged context or unpack into a served directory.
 

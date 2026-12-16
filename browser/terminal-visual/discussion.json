@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "document_id": "OWOIQJXGGHNWPK2TGAXT6UTRV5",
+  "threads": [
+    {
+      "id": "J6A5OAE3TGEXYEM7S73HKGVJZA",
+      "author": "Sam",
+      "created_at": "2026-12-16T15:09:39.623796493Z",
+      "status": "open",
+      "original_quote": "Only the current claim can finish the job.",
+      "anchor": {
+        "revision": "sha256:4cee05c17cbd1bf39f41b672791138e43781a0b74768c783c1dee9458c7f3436",
+        "start": 129,
+        "quote": "Only the current claim can finish the job.",
+        "before": 30,
+        "after": 2,
+        "context": "dc9ab5f29dea575775fd25efb3066541160955e517f82749d40e4f3d452f2d32"
+      },
+      "messages": [
+        {
+          "id": "YUY4FGWQXCCWBIOWTFBQWJ3DFV",
+          "author": "Sam",
+          "created_at": "2026-12-16T15:09:39.623796493Z",
+          "body": "Can a late result overwrite a retry?"
+        },
+        {
+          "id": "54YOVKUQ4HTBPNEOAYA7AYTFBA",
+          "author": "Mira",
+          "created_at": "2026-12-16T15:09:39.673916278Z",
+          "body": "No. We check both tokens before saving."
+        }
+      ]
+    }
+  ]
+}

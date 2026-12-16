@@ -250,7 +250,10 @@ doct present copy/queue.md --asset img/queue.svg --json
    Use **Artifacts** to queue “Can we skip this comparison?” on the
    `compare` arrow between the two **Check** steps. Drag around **Attempt 2**
    on the wireframe, choose **Use region** and queue “Is this the retry count?”
-   Alternatively use [terminal target selection](rich-documents.md#choose-a-target).
+   Alternatively use the printed `doct tui URL` command. Press `Y` for
+   [targets](rich-documents.md#choose-a-target), then `R` on the verified
+   panel for numeric region entry. The terminal draws supported diagrams
+   but doesn't download the image. Use the browser to see the panel.
 2. Choose **Preview review**. Check all three choices, not just their
    quotes. If the source changes, use **Reselect** on each stale item,
    then choose the current artifact or passage again (terminal: `V`, select

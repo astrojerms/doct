@@ -14,10 +14,14 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pty_wait import wait_terminal
+
 
 LIMIT = 10
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 ESC = "\x1b"
+UNSAFE = b"\x1b]0;sneaky\x07"
 SEND = "s Send review · f Finish review · N cover note · ? help · Esc back"
 CONFIRM = "y confirm · Esc cancel"
 SECOND = "Ghvhhhhh"  # From the final period, select the preceding six cells backwards.
@@ -63,7 +67,7 @@ def terminal(binary, url, author, columns=180, rows=36, quit_keys=b"q"):
         output = bytearray()
         while (left := deadline - time.monotonic()) > 0 and select.select([master], [], [], left)[0]:
             output.extend(os.read(master, read_size))
-            assert b"\x1b]0;sneaky\x07" not in output, "presentation title emitted a terminal command"
+            assert UNSAFE not in output, "presentation title emitted a terminal command"
             if not output.endswith(end):
                 continue
             text = CSI.sub(b"", output).decode(errors="replace")
@@ -81,7 +85,10 @@ def terminal(binary, url, author, columns=180, rows=36, quit_keys=b"q"):
             try:
                 yield see
                 press(quit_keys, time.monotonic() + LIMIT)
-                assert child.wait(timeout=LIMIT) == 0
+                tail = bytearray()
+                status = wait_terminal(child, master, LIMIT, tail)
+                assert status == 0, status
+                assert UNSAFE not in tail, "presentation title emitted a terminal command"
                 assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
             finally:
                 if child.poll() is None:
@@ -275,7 +282,11 @@ def finish_elsewhere(see, before):
         # Split the real prompt at every byte. The title alone must not release
         # the next keystroke, even when it arrived in a separate PTY read.
         prompt = peer("f", "Finish review?", read_size=1)
-        assert prompt.endswith(CONFIRM), prompt
+        assert "Ends new batches for everyone. Threads are unchanged." in prompt, prompt
+        assert "Does not approve, resolve or delete anything." in prompt, prompt
+        assert "Reviewer Sam · Worker study" in prompt, prompt
+        # A painted background fills the rest of the footer with spaces.
+        assert prompt.rstrip(" ").endswith(CONFIRM), prompt
         peer(ESC, "Review preview", SEND)
         private(before, "Do not send")
         peer("f", "Finish review?", CONFIRM)
@@ -283,7 +294,8 @@ def finish_elsewhere(see, before):
     see("", "Review finished")
     see("\r", "1 unsent")
     see("V", "Review preview", "Do not send")
-    see(ESC, "Document focus")
+    # Make the repaint after dismissing the quit prompt exceed the PTY buffer.
+    see(ESC, "Document focus", size=(100, 240))
     see("q", "Discard unsent", CONFIRM)
     done, = events("finished")
     assert done["author"] == "Sam" and cli("threads", DOC)["threads"] == []

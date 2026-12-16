@@ -18,6 +18,37 @@ func enterField(t *testing.T, m *model, text string) {
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 }
 
+func TestSearchAndFollowHiddenDrawingStatement(t *testing.T) {
+	source := strings.ReplaceAll(dispatch+"\n"+dispatch+"\nAfter", "\n", "\r\n")
+	m := localModel(t, source)
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 24})
+	start := strings.LastIndex(source, "Run")
+	enterField(t, m, "/Run")
+	deliver(t, m, runes("N"))
+	if !m.raw || cell(m.rows, m.cursor).Start != start {
+		t.Fatalf("search skipped the last hidden occurrence: %s", m.View())
+	}
+	deliver(t, m, runes("Ct"))
+	if m.raw || !m.rows[m.cursor.row].drawing || m.rows[m.cursor.row].media.start != strings.LastIndex(source, "```mermaid") {
+		t.Fatalf("did not return to second drawing: %s", m.View())
+	}
+	if _, err := session.LocalApply(m.target, session.Action{Op: "highlight", Author: "Kai", Quote: "Run", Start: &start}); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, connectionMsg{true})
+	if m.raw || len(m.highlights.merged) != 0 || len(m.highlights.mediaMarks) != 0 {
+		t.Fatalf("repaint invented a mark or moved to raw: %s", m.View())
+	}
+	deliver(t, m, runes("g]"))
+	if !m.raw || cell(m.rows, m.cursor).Start != start || m.activeSpan() != (span{start, start + 3}) {
+		t.Fatalf("followed the wrong statement: %s", m.View())
+	}
+	deliver(t, m, runes("t"))
+	if m.raw || !m.rows[m.cursor.row].drawing || m.activeSpan() != (span{}) {
+		t.Fatalf("return to drawing projected a text mark: %s", m.View())
+	}
+}
+
 func TestSearchAndOutlineKeepExactSource(t *testing.T) {
 	const source = "é go *go*\r\n\r\n# Repeat\r\n\r\nfirst\r\n\r\n# Repeat\r\n\r\n[second](hidden-link)"
 	m := localModel(t, source)

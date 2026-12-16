@@ -26,12 +26,12 @@ func TestGutterFollowsIndependentOverlappingRanges(t *testing.T) {
 		t.Helper()
 		for word, want := range map[string]string{"first": first, "shared": shared, "last": last} {
 			p, ok := m.atByte(strings.Index(source, word))
-			if !ok || strings.TrimSpace(m.gutter(p.row)) != want || m.activeMark(cell(m.rows, p).Start) != (want == "›") {
+			if !ok || strings.TrimSpace(plainView(m.gutter(p.row))) != want || m.activeMark(cell(m.rows, p).Start) != (want == "›") {
 				t.Fatalf("expected %q at %s, got %q:\n%s", want, word, m.gutter(p.row), m.View())
 			}
 		}
 		for row := -1; row < len(m.rows); row++ {
-			g := m.gutter(row)
+			g := plainView(m.gutter(row))
 			if uniseg.StringWidth(g) != m.leftPad() || (row < 0 || len(m.rows[row].Cells) == 0) && strings.TrimSpace(g) != "" {
 				t.Fatalf("unmapped row or incorrect pad: row %d gutter %q", row, g)
 			}
@@ -47,6 +47,37 @@ func TestGutterFollowsIndependentOverlappingRanges(t *testing.T) {
 	if cell(m.rows, m.cursor).Start != 0 {
 		t.Fatal("active navigation did not return to the first mark")
 	}
+}
+
+func TestTypedTargetMarksOneDrawingRow(t *testing.T) {
+	m := localModel(t, "Intro\n\n"+dispatch)
+	chooseMember(t, m, "node", "B")
+	enterField(t, m, "Why this node?")
+	deliver(t, m, runes("]"))
+	header := m.cursor.row
+	if !m.rows[header].drawing {
+		t.Fatal("expected the typed discussion to follow its drawing")
+	}
+	check := func(drawing, intro string) {
+		t.Helper()
+		for i := range m.rows {
+			want := ""
+			switch i {
+			case header:
+				want = drawing
+			case 0:
+				want = intro
+			}
+			if got := strings.TrimSpace(plainView(m.gutter(i))); got != want {
+				t.Fatalf("row %d: marker %q, want %q:\n%s", i, got, want, m.View())
+			}
+		}
+	}
+	check("›", "")
+	deliver(t, m, runes("gvH"))
+	check("│", "›")
+	deliver(t, m, runes("["))
+	check("›", "│")
 }
 
 func TestGutterOmitsUnprojectableAndRemovedMarks(t *testing.T) {
@@ -86,7 +117,7 @@ func TestGutterOmitsUnprojectableAndRemovedMarks(t *testing.T) {
 		}
 	}
 	deliver(t, m, runes("t"))
-	if strings.TrimSpace(m.gutter(0)) != "›" || !m.activeMark(0) {
+	if strings.TrimSpace(plainView(m.gutter(0))) != "›" || !m.activeMark(0) {
 		t.Fatal("raw mode did not expose the marked opening emphasis delimiter")
 	}
 	for i := 1; i < len(m.rows); i++ {

@@ -19,6 +19,7 @@ import (
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/rivo/uniseg"
 )
 
 func presentationModel(t *testing.T) *model {
@@ -34,6 +35,71 @@ func presentView(t *testing.T, v session.View) *model {
 	v.Presentation = &session.Presentation{ReviewID: "review", Title: "A plan", Author: "Ada"}
 	deliver(t, m, snapshotMsg{view: v})
 	return m
+}
+
+func TestPresentationBannerAttribution(t *testing.T) {
+	m := presentationModel(t)
+	p := m.view.Presentation
+	p.Title, m.author = "Worker storage", "Joann"
+	check := func(width int, cues ...string) {
+		t.Helper()
+		deliver(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+		banner, _, _ := strings.Cut(plainView(m.View()), "\n")
+		if uniseg.StringWidth(banner) != width {
+			t.Fatalf("banner overran %d columns: %q", width, banner)
+		}
+		for _, cue := range cues {
+			if !strings.Contains(banner, cue) {
+				t.Errorf("missing %q at %d columns: %q", cue, width, banner)
+			}
+		}
+	}
+	check(40, "connected", "0 unsent", "Reviewer Joann")
+	check(80, "connected · rendered", "0 unsent", "Reviewer Joann", "Presenter Ada", "Worker storage")
+	p.Title = strings.Repeat("設計", 100)
+	check(80, "Reviewer Joann", "Presenter Ada", "設計", "…")
+	p.Author = strings.Repeat("山田", 100)
+	m.author = "Jose\u0301 李"
+	check(80, "connected · rendered", "Reviewer "+m.author, "Presenter 山田", "…")
+
+	m.memoryOnly = true
+	check(26, "Memory only", "0 unsent", "live")
+	m.streaming = false
+	check(26, "Memory only", "0 unsent", "lost")
+	m.batch.comments = []privateComment{{stale: true}}
+	check(26, "Memory only", "1 unsent", "STALE")
+	m.memoryOnly = false
+	m.batch.comments = nil
+	m.batch.note, m.batch.noteStale = "Check again", true
+	check(80, "reconnecting · rendered", "0 unsent + note", "STALE", "Reviewer "+m.author)
+	m.batch.pending = &delivery{}
+	p.Finished = true
+	check(128, "reconnecting · rendered", "Unconfirmed", "STALE", "Review finished", "Reviewer "+m.author)
+}
+
+func TestPresentationLongReviewer(t *testing.T) {
+	m := presentationModel(t)
+	const cluster = "界e\u0301"
+	m.author = strings.Repeat(cluster, 100)
+	check := func(row int) {
+		t.Helper()
+		text := strings.Split(plainView(m.View()), "\n")[row]
+		_, name, ok := strings.Cut(text, "Reviewer ")
+		prefix, _, clipped := strings.Cut(name, "…")
+		if !ok || !clipped || prefix == "" || !strings.HasPrefix(m.author, prefix) ||
+			!strings.HasSuffix(prefix, "界") && !strings.HasSuffix(prefix, "e\u0301") {
+			t.Errorf("expected visibly shortened reviewer at a grapheme boundary: %q", text)
+		}
+	}
+	for width := 78; width <= 81; width++ {
+		deliver(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+		check(0)
+	}
+	deliver(t, m, runes("V"))
+	check(1)
+	flushProposal(t, m)
+	deliver(t, m, runes("f"))
+	check(4)
 }
 
 func TestPresentationReviewerKeepsApprovalTarget(t *testing.T) {

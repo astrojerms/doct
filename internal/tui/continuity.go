@@ -371,7 +371,7 @@ func (m *model) restoreDraft(d preferences.Draft) {
 	} else if !d.Target.IsZero() {
 		// Eligibility was rechecked after the review and profile refresh.
 		start, end, _ := artifact.Lookup(m.view.Artifacts, d.Target)
-		m.seekSource(start, end, true)
+		m.seekTarget(start, end)
 		a = m.action("comment")
 		a.Target = d.Target
 	} else {

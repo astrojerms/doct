@@ -50,7 +50,7 @@ func TestNarrowComposerControls(t *testing.T) {
 			deliver(t, m, runes("?"))
 			composeKeys(t, m, tea.KeyCtrlJ)
 			deliver(t, m, runes("x"))
-			screen := m.View()
+			screen := plainView(m.View())
 			for _, want := range []string{"Enter " + tc.action, "Esc cancel", "Ctrl+J newline", "x▏"} {
 				if !strings.Contains(screen, want) {
 					t.Errorf("missing %q:\n%s", want, screen)
@@ -63,10 +63,31 @@ func TestNarrowComposerControls(t *testing.T) {
 				t.Fatal("ordinary reply looks queued privately")
 			}
 			deliver(t, m, tea.WindowSizeMsg{Width: 14, Height: 8})
-			if view := m.View(); !strings.Contains(view, "Ctrl+J newline") || !strings.Contains(view, "Esc cancel") || !strings.Contains(view, "Enter ") || !strings.Contains(view, "x▏") {
+			if view := plainView(m.View()); !strings.Contains(view, "Ctrl+J newline") || !strings.Contains(view, "Esc cancel") || !strings.Contains(view, "Enter ") || !strings.Contains(view, "x▏") {
 				t.Fatal(view)
 			}
 		})
+	}
+}
+
+func TestDisconnectedComposerKeepsExitAndCaret(t *testing.T) {
+	m := discussion(t, "Opening")
+	deliver(t, m, tea.WindowSizeMsg{Width: 24, Height: 8})
+	deliver(t, m, runes("rPending"))
+	deliver(t, m, connectionMsg{false})
+	deliver(t, m, runes("qt:"))
+	view := plainView(m.View())
+	for _, want := range []string{"Waiting for connection", "Esc cancel", "Pendingqt:▏"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("interrupted composer missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "Enter send") {
+		t.Fatalf("offered an unavailable action:\n%s", view)
+	}
+	deliver(t, m, connectionMsg{true})
+	if m.draft == nil || m.draft.Body != "Pendingqt:" || len(m.current().Messages) != 1 {
+		t.Fatalf("reconnect changed or sent the draft:\n%s", m.View())
 	}
 }
 

@@ -173,6 +173,8 @@ type model struct {
 	remote, fixedAuthor bool
 	view                session.View
 	images              asset.Set
+	hidePreviews        bool
+	thumbnails          thumbnailCache
 	targets             *targetPicker
 	savedID, savedOp    string
 	notice, noticeHint  string

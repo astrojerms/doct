@@ -6,7 +6,106 @@ import (
 
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/rivo/uniseg"
 )
+
+func TestReviewFrameKeepsFocusAndConnection(t *testing.T) {
+	m := localModel(t, "Lead sentence.")
+	enterField(t, m, "vcQuestion about this")
+	deliver(t, m, runes("g"))
+	m.view.Path = strings.Repeat("設計/", 100) + "notes.md"
+	tab := tea.KeyMsg{Type: tea.KeyTab}
+	cycle := tea.KeyMsg{Type: tea.KeyCtrlL}
+	check := func(mode, focus, switchTo string, doc, discussion bool) {
+		t.Helper()
+		screen := plainView(m.View())
+		for _, cue := range []string{"notes.md", "local · rendered", mode + " · " + focus + " focus", "Tab " + switchTo, "Ctrl+L view"} {
+			if !strings.Contains(screen, cue) {
+				t.Fatalf("missing %q at %d columns:\n%s", cue, m.width, screen)
+			}
+		}
+		if strings.Contains(screen, "Lead sentence.") != doc || strings.Contains(screen, "Question about this") != discussion {
+			t.Fatalf("wrong pane visibility at %d columns:\n%s", m.width, screen)
+		}
+		if m.pageWidth < 68 || m.leftPad() < 2 || m.pageWidth+m.leftPad() >= m.docWidth {
+			t.Fatalf("document squeezed: %d cells in %+v", m.pageWidth, m.geometry)
+		}
+		rows := strings.Split(screen, "\n")
+		if len(rows) != m.height {
+			t.Fatalf("frame has %d rows, want %d", len(rows), m.height)
+		}
+		for i, row := range rows {
+			cells := uniseg.StringWidth(row)
+			if cells > m.width || (i < 2 || i >= m.height-2) && cells != m.width {
+				t.Fatalf("row %d at %d columns has width %d: %q", i, m.width, cells, row)
+			}
+		}
+	}
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 44})
+	check("Review", "Document", "threads", true, true)
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	check("Review", "Document", "threads", true, false)
+	deliver(t, m, tab)
+	check("Review", "Threads", "document", false, true)
+	deliver(t, m, cycle)
+	check("Focus", "Threads", "document", false, true)
+	deliver(t, m, cycle)
+	check("Reader", "Document", "threads", true, false)
+	deliver(t, m, cycle)
+	deliver(t, m, tab)
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 44})
+	check("Review", "Threads", "document", true, true)
+}
+
+func TestProtectedIdentitySurvivesBannerResize(t *testing.T) {
+	m := actorModel(t, "commenter")
+	const state = "connected · rendered"
+	for _, name := range []string{"Jo", strings.Repeat("設計", 5)} {
+		m.view.Actor.Name = name
+		identity := "as " + name + " (commenter)"
+		minWidth := uniseg.StringWidth(state + " " + identity)
+		for width := minWidth - 1; width <= minWidth+12; width++ {
+			deliver(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+			banner, _, _ := strings.Cut(plainView(m.View()), "\n")
+			want := " " + identity
+			if width < minWidth {
+				want = "… (commenter)"
+			}
+			if !strings.Contains(banner, state) || !strings.Contains(banner, want) || uniseg.StringWidth(banner) != width {
+				t.Errorf("at %d columns, want connection and %q in banner: %q", width, want, banner)
+			}
+		}
+	}
+}
+
+func TestRoleAndActionsTakePriorityOverLongNames(t *testing.T) {
+	m := actorModel(t, "reader")
+	m.view.Path = strings.Repeat("設計/", 80) + "plan.md"
+	m.view.Actor.Name = strings.Repeat("Alex", 40)
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	screen := plainView(m.View())
+	for _, cue := range []string{"connected · rendered", "plan.md", "as Alex", "… (reader)", "Read-only", "Tab threads"} {
+		if !strings.Contains(screen, cue) {
+			t.Fatalf("missing %q in read-only view:\n%s", cue, screen)
+		}
+	}
+	if strings.Contains(screen, "v select") || strings.Contains(screen, "r reply") {
+		t.Fatalf("advertised write actions to a reader:\n%s", screen)
+	}
+}
+
+func TestSelectionControlsFitBeforeOptionalKeys(t *testing.T) {
+	m := actorModel(t, "commenter")
+	deliver(t, m, tea.WindowSizeMsg{Width: 40, Height: 10})
+	deliver(t, m, runes("v"))
+	if view := plainView(m.View()); !strings.Contains(view, "Selection") || !strings.Contains(view, "c comment") || strings.Contains(view, "r reply") {
+		t.Fatal(view)
+	}
+	deliver(t, m, tea.WindowSizeMsg{Width: 18, Height: 7})
+	if view := plainView(m.View()); !strings.Contains(view, "Selection") || !strings.Contains(view, "Esc cancel") {
+		t.Fatalf("no way out of the narrow selection:\n%s", view)
+	}
+}
 
 func TestReadingColumnAndDensity(t *testing.T) {
 	m := localModel(t, strings.Repeat("word ", 50)+"end\n\nNext paragraph")
@@ -153,7 +252,7 @@ func TestLayoutDoesNotVisitOrRetargetDraft(t *testing.T) {
 	height := m.docHeight
 	key(tea.KeyCtrlJ)
 	deliver(t, m, runes("Part two"))
-	if m.docHeight >= height || m.docHeight != m.threadHeight || m.docHeight+m.composerExtra()+4 != m.height {
+	if m.docHeight >= height || m.docHeight != m.threadHeight || m.docHeight+m.composerExtra() != height {
 		t.Fatalf("editor overlaps the panes: %+v", m.geometry)
 	}
 	for _, view := range []string{"Focus", "Reader", "Review"} {

@@ -25,7 +25,7 @@ type Reader struct {
 // Load reads only the user's settings, never a file relative to the document.
 // Missing settings are normal; invalid settings must not apply in part.
 func Load() (Reader, error) {
-	settings := Reader{Theme: "system", Density: "automatic"}
+	settings := Reader{Theme: "dark", Density: "automatic"}
 	path, err := preferencePath("settings.json")
 	if err != nil {
 		return settings, nil // No absolute configuration directory.

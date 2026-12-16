@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -35,48 +36,194 @@ func (m *model) atByte(offset int) (point, bool) {
 	return point{}, false
 }
 
-// readingOffset is for navigation only. Prefer the text introduced by a
-// marker, or the last mapped cell on the row for a trailing decoration.
-// On a wholly unmapped row, seek just past the preceding text so atByte
-// finds the next passage even if the entire spacer disappears.
-func (rows Rows) readingOffset(p point) int {
+// readingOffset is for navigation only. A spacer borrows the next passage
+// or construct, falling back to the previous one at EOF. Only the cursor
+// needs this walk; through alone cannot distinguish consecutive drawings.
+func (rows Rows) readingOffset(p point, raw bool) int {
 	if len(rows) == 0 {
 		return 0
 	}
 	row := rows[p.row]
-	for _, ch := range row.Cells[p.col:] {
-		if ch.Start >= 0 {
-			return ch.Start
+	if row.origin >= 0 && cell(rows, p).Start < 0 && (raw || len(row.Cells) != 0) {
+		return row.origin
+	}
+	for i := p.row; i < len(rows); i++ {
+		row := rows[i]
+		if rows.hasText(i) {
+			// Prefer the text introduced by a marker, or the last mapped
+			// cell on this row for a trailing decoration.
+			for _, ch := range row.Cells[p.col:] {
+				if ch.Start >= 0 {
+					return ch.Start
+				}
+			}
+			return row.through - 1
+		}
+		if offset, ok := row.constructOffset(); ok {
+			return offset
+		}
+		p.col = 0
+	}
+	for i := p.row - 1; i >= 0; i-- {
+		if rows.hasText(i) {
+			return rows[i].through - 1
+		}
+		if offset, ok := rows[i].constructOffset(); ok {
+			return offset
 		}
 	}
-	if row.through > 0 && (p.row == 0 || row.through > rows[p.row-1].through) {
-		return row.through - 1
-	}
-	return row.through
+	return 0
 }
 
-func (m *model) reflowCursor(old Rows, cursor Cell) point {
-	r := min(m.cursor.row, len(m.rows)-1)
-	if m.raw && cursor.Start < 0 && len(old) > 0 && old[m.cursor.row].origin >= 0 {
+func (rows Rows) hasText(i int) bool {
+	return rows[i].through > 0 && (i == 0 || rows[i].through > rows[i-1].through)
+}
+
+func (r Row) constructOffset() (int, bool) {
+	if r.media.end > 0 {
+		return r.media.start, true
+	}
+	return r.origin, r.panel && r.origin >= 0
+}
+
+// Media intervals are for navigation, never atByte, Range or selection.
+// Keep a sparse index so following many discussions doesn't scan the page
+// for each one, even when no mapped text follows the last drawing.
+type mediaBlock struct {
+	span
+	first, last int
+}
+
+// Locate the current code caption during the media pass. Unlike diagrams
+// and images, ordinary code blocks are unbounded and need no retained index.
+func (m *model) layout(offset int) int {
+	m.pageWidth, m.pageCompact = m.textWidth(), m.compact()
+	m.rows = layoutPage(m.view.Markdown, m.pageWidth, m.raw, m.pageCompact, m.previews())
+	h := &m.highlights
+	h.media = h.media[:0]
+	if m.raw {
+		return -1
+	}
+	caption := -1
+	for i := range m.rows {
+		if caption < 0 && m.rows[i].origin == offset {
+			caption = i
+		}
+		s := m.rows[i].media
+		if s.end == 0 {
+			continue
+		}
+		if n := len(h.media); n > 0 && h.media[n-1].span == s {
+			h.media[n-1].last = i
+		} else {
+			h.media = append(h.media, mediaBlock{s, i, i})
+		}
+	}
+	return caption
+}
+
+func (m *model) mediaAt(offset int) (mediaBlock, bool) {
+	blocks := m.highlights.media
+	i := sort.Search(len(blocks), func(i int) bool { return blocks[i].end > offset })
+	if i < len(blocks) && blocks[i].start <= offset {
+		return blocks[i], true
+	}
+	return mediaBlock{}, false
+}
+
+func (m *model) inDrawing(offset int) bool {
+	b, ok := m.mediaAt(offset)
+	return ok && m.rows[b.first].drawing
+}
+
+// Prefer the exact statement of a focused member over the containing fence.
+// Never take an offset from a different drawing, a stale draft or a label.
+func (m *model) readingOffset() int {
+	if len(m.rows) != 0 && m.rows[m.cursor.row].drawing {
+		s := m.rows[m.cursor.row].media
+		if d := m.draft; d != nil && !d.stale && !d.Target.IsZero() {
+			if start, end, ok := artifact.Lookup(m.view.Artifacts, d.Target); ok && start >= s.start && end <= s.end {
+				return start
+			}
+		} else if t := m.current(); t != nil && !t.Target.IsZero() && !t.Unhighlighted &&
+			t.Location.State == "attached" && *t.Location.Start >= s.start && *t.Location.End <= s.end &&
+			m.cursor.col == 0 && (m.cursor.row == 0 || m.rows[m.cursor.row-1].media != s) {
+			return *t.Location.Start
+		}
+	}
+	return m.rows.readingOffset(m.cursor, m.raw)
+}
+
+func (m *model) reflowCursor(old Rows, cursor Cell, offset, caption int) point {
+	if len(old) == 0 {
+		return m.firstPoint()
+	}
+	previous := old[m.cursor.row]
+	if caption >= 0 {
+		if previous.panel && previous.origin == offset {
+			// Keep the cursor within a wrapped caption on resize.
+			for i := m.cursor.row; i > 0 && old[i-1].origin == offset && caption+1 < len(m.rows) && m.rows[caption+1].origin == offset; i-- {
+				caption++
+			}
+			return point{caption, min(m.cursor.col, max(0, len(m.rows[caption].Cells)-1))}
+		}
+		return point{row: caption}
+	}
+	if m.raw && cursor.Start < 0 && !previous.panel && previous.origin >= 0 {
 		// Even an empty raw line has its own source position.
-		origin := old[m.cursor.row].origin
-		r = sort.Search(len(m.rows), func(i int) bool { return m.rows[i].origin > origin }) - 1
-	} else if end := m.rows[len(m.rows)-1].through; end > 0 {
-		// Stay by the last visible text if no mapped cell follows the
-		// cursor, including when a narrow window clips the final glyph.
-		p, _ := m.atByte(min(old.readingOffset(m.cursor), end-1))
+		return m.rawLine(offset)
+	}
+	p, found := m.atByte(offset)
+	if b, ok := m.mediaAt(offset); ok && (!found || cell(m.rows, p).Start > offset) {
+		r := b.first
+		if old[m.cursor.row].media == b.span && old[m.cursor.row].drawing == m.rows[r].drawing {
+			// Keep a tall drawing's visible portion through a resize.
+			for i := m.cursor.row; i > 0 && r < b.last && old[i-1].media == b.span; i-- {
+				r++
+			}
+			return point{r, min(m.cursor.col, max(0, len(m.rows[r].Cells)-1))}
+		}
+		return point{row: r}
+	}
+	if found {
 		return p
 	}
+	if end := m.rows[len(m.rows)-1].through; end > 0 {
+		// Stay by the last visible text if no mapped cell follows the
+		// cursor, including when a narrow window clips the final glyph.
+		p, _ := m.atByte(end - 1)
+		return p
+	}
+	r := min(m.cursor.row, len(m.rows)-1)
 	return point{r, min(m.cursor.col, max(0, len(m.rows[r].Cells)-1))}
 }
 
 func (m *model) reflow() {
 	old := m.rows
 	cursor := cell(old, m.cursor)
-	m.pageWidth, m.pageCompact = m.textWidth(), m.compact()
-	m.rows = layoutPage(m.view.Markdown, m.pageWidth, m.raw, m.pageCompact)
+	offset := m.readingOffset()
+	caption := m.layout(offset)
+	// A narrow fallback can expose statements which a wider drawing would
+	// hide. Preserve the passage under the cursor, not a discussion the
+	// reader has left. Raw rows have no media, so an explicit t still wins.
+	if cursor.Start >= 0 {
+		hidden := m.inDrawing(cursor.Start)
+		selection := m.mark != nil && (hidden || m.inDrawing(cell(old, *m.mark).Start))
+		hit := hidden && m.find.showMatch && m.find.atSource != 0
+		t := m.current()
+		followed := hidden && old[m.cursor.row].media.end > 0 && t != nil &&
+			t.Target.IsZero() && !t.Unhighlighted && t.Location.State == "attached" &&
+			*t.Location.Start <= cursor.Start && cursor.End <= *t.Location.End
+		if selection || hit || followed {
+			m.raw = true
+			caption = m.layout(offset)
+			if selection && m.draft == nil {
+				m.notice = "Selection in raw source · Esc to cancel"
+			}
+		}
+	}
 	m.project()
-	p := m.reflowCursor(old, cursor)
+	p := m.reflowCursor(old, cursor, offset, caption)
 	// Keep the same amount of context above the cursor when wrapping changes.
 	m.top = max(0, p.row-(m.cursor.row-m.top))
 	m.cursor = p
@@ -113,6 +260,18 @@ func (m *model) trackColumn() {
 	}
 }
 
+func (m *model) firstPoint() point {
+	// Code captions precede the first mapped cell and are not indexed media.
+	if m.rows[0].panel {
+		return point{}
+	}
+	first, found := m.atByte(0)
+	if blocks := m.highlights.media; len(blocks) != 0 && (!found || blocks[0].first < first.row) {
+		return point{row: blocks[0].first}
+	}
+	return first
+}
+
 func (m *model) move(key string) {
 	p := &m.cursor
 	switch key {
@@ -134,7 +293,7 @@ func (m *model) move(key string) {
 		m.follow()
 		return // preserve the desired display column across short rows
 	case "g":
-		*p, _ = m.atByte(0)
+		*p = m.firstPoint()
 	case "G":
 		p.row = len(m.rows) - 1
 		for p.row > 0 && len(m.rows[p.row].Cells) == 0 {
@@ -184,6 +343,15 @@ func (m *model) cycle(delta int) {
 		m.selectThread(idx[m.nextIndex(delta, 0)], messageFocus{})
 		m.focusDiscussion()
 	}
+	// Only an explicit visit reveals a hidden text discussion. Repainting
+	// or toggling back to the drawing must not force raw mode again.
+	t := m.current()
+	l := t.Location
+	if t.Target.IsZero() && !t.Unhighlighted && l.State == "attached" &&
+		(m.inDrawing(*l.Start) || m.inDrawing(*l.End-1)) {
+		m.raw = true
+		m.reflow()
+	}
 	m.threadPlace = discussionPlace{message: m.find.message.id}
 	m.wrapDiscussion()
 	m.followThread()
@@ -209,7 +377,17 @@ func (m *model) followThread() {
 		}
 		return
 	}
+	m.goTo(p)
+}
+
+// Leave room below a drawing's header when jumping into it from above.
+func (m *model) goTo(p point) {
 	m.cursor = p
+	if s := m.rows[p.row].media; s.end > 0 && m.docHeight > 0 {
+		if b, ok := m.mediaAt(s.start); ok {
+			m.top = max(m.top, b.last-m.docHeight+1)
+		}
+	}
 	m.trackColumn()
 	m.follow()
 }
@@ -235,8 +413,10 @@ func scroll(key string, top, last int) int {
 type span struct{ start, end int }
 
 type projections struct {
-	targets []point // first visible cell by thread; row -1 if not projectable
-	merged  []span
+	targets    []point // first mapped cell or typed media header; row -1 if absent
+	merged     []span
+	media      []mediaBlock
+	mediaMarks map[int]bool // typed margin cues, never cell highlights
 }
 
 // Hidden syntax can surround visible text, but neither boundary may split
@@ -245,6 +425,7 @@ type projections struct {
 func (m *model) project() {
 	h := &m.highlights
 	h.targets = slices.Grow(h.targets[:0], len(m.view.Threads))
+	clear(h.mediaMarks)
 	spans := h.merged[:0]
 	visible := m.find.indices
 	for i := range m.view.Threads {
@@ -259,11 +440,19 @@ func (m *model) project() {
 			continue
 		}
 		first, ok := m.atByte(*l.Start)
-		if !ok {
+		if !ok || cell(m.rows, first).Start >= *l.End {
+			if !m.view.Threads[i].Target.IsZero() {
+				if b, found := m.mediaAt(*l.Start); found && *l.End <= b.end {
+					h.targets[i] = point{row: b.first}
+					if h.mediaMarks == nil {
+						h.mediaMarks = make(map[int]bool)
+					}
+					h.mediaMarks[b.first] = true
+				}
+			}
 			continue
 		}
-		ch := cell(m.rows, first)
-		if ch.Start < *l.Start || ch.Start >= *l.End {
+		if cell(m.rows, first).Start < *l.Start {
 			continue
 		}
 		if after, ok := m.atByte(*l.End); ok && cell(m.rows, after).Start < *l.End {

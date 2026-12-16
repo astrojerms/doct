@@ -9,6 +9,41 @@ import (
 	"github.com/rivo/uniseg"
 )
 
+func TestDrawingMemberProjectionDoesNotSupplyTextEndpoints(t *testing.T) {
+	second := strings.Replace(dispatch, "id: dispatch", "id: later", 1)
+	source := dispatch + "\nBefore\n\n" + second
+	m := localModel(t, source)
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 24})
+	target := chooseMember(t, m, "edge", "B->C")
+	enterField(t, m, "Last arrow")
+	deliver(t, m, runes("]"))
+	row := m.cursor.row
+	if m.raw || !m.rows[row].drawing || strings.TrimSpace(m.gutter(row)) == "" || len(m.highlights.merged) != 0 {
+		t.Fatalf("expected only a margin mark for the typed edge: %s", m.View())
+	}
+	for r, line := range m.rows {
+		if !line.drawing {
+			continue
+		}
+		for c := range line.Cells {
+			if _, _, err := m.rows.Range(r, c, r, c); err == nil {
+				t.Fatalf("accepted generated endpoint %d:%d", r, c)
+			}
+		}
+		if r != row && strings.TrimSpace(m.gutter(r)) != "" {
+			t.Fatalf("marked another drawing row %d", r)
+		}
+	}
+	deliver(t, m, runes("t"))
+	if !m.raw || cell(m.rows, m.cursor).Start != strings.Index(source, "A[Run]") || m.current().Target != target {
+		t.Fatalf("did not reveal the active edge statement: %s", m.View())
+	}
+	deliver(t, m, runes("tGt"))
+	if !m.raw || cell(m.rows, m.cursor).Start != strings.LastIndex(source, "```mermaid") || m.current().Target != target {
+		t.Fatalf("active discussion stole another drawing's cursor: %s", m.View())
+	}
+}
+
 func TestLayoutBoundsLazyContinuationMarkers(t *testing.T) {
 	for _, prefix := range []string{strings.Repeat(">", 64) + " ", strings.Repeat("- ", 24), strings.Repeat("> ", 8) + "999999999. "} {
 		for _, width := range []int{1, 2, 3, 8, 80} {

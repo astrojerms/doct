@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/rivo/uniseg"
 )
 
-func (m *model) reviewLabel(state, mode string) string {
+func (m *model) reviewLabel(alerts, state, mode string) string {
 	b, p := m.batch, m.view.Presentation
 	label := fmt.Sprintf("%d unsent", len(b.comments))
 	if b.note != "" {
@@ -21,8 +23,63 @@ func (m *model) reviewLabel(state, mode string) string {
 	if b.pending != nil && m.task != "review" {
 		label = "Unconfirmed · " + label
 	}
-	label += " · " + p.Title + " · Presenter " + p.Author + " · Reviewer " + m.author + " · " + state + " · " + mode
-	return Safe(label)
+	status := state + " · " + mode + "  " + alerts + label
+	if uniseg.StringWidth(status)+uniseg.StringWidth(" · Reviewer …") > m.width {
+		// Keep storage warnings and the unsent count intact before spending
+		// the last few cells on the connection, even in a narrow composer.
+		status = strings.ReplaceAll(alerts+label, " · ", " ")
+		room := m.width - uniseg.StringWidth(status) - 1
+		if len(state) > room {
+			switch state {
+			case "connected":
+				state = "live"
+			case "reconnecting":
+				state = "lost"
+			case "refreshing":
+				state = "sync"
+			}
+		}
+		if len(state) <= room {
+			status = state + " " + status
+		}
+	}
+	return m.reviewHeading(status, p.Author, p.Title)
+}
+
+// Fit the action and connection first, then the name used to post. Neither
+// the presenter nor the title may displace it. The scrollable preview carries
+// the full quoted values even if a name cannot fit on one row.
+func (m *model) reviewHeading(status, presenter, title string) string {
+	var row strings.Builder
+	room := m.width
+	for _, field := range [...]struct{ label, value string }{
+		{"", status}, {"Reviewer ", m.author}, {"Presenter ", presenter}, {"", title},
+	} {
+		if field.value == "" {
+			continue
+		}
+		room -= len(field.label) // Role labels are ASCII.
+		if row.Len() > 0 {
+			room -= 3 // " · "
+		}
+		if room <= 0 {
+			break
+		}
+		if row.Len() > 0 {
+			row.WriteString(" · ")
+		}
+		row.WriteString(field.label)
+		value := Safe(field.value)
+		part, used := fit(value, room)
+		if part != value {
+			row.WriteString(line(part, room-1))
+			row.WriteString("…")
+			break
+		}
+		row.WriteString(part)
+		room -= used
+	}
+	return row.String()
 }
 
 func (m *model) reviewHelp(add func(string)) {
@@ -180,7 +237,7 @@ func (m *model) reviewScreen() string {
 			set(2, "No approval.")
 			set(3, "Threads unchanged.")
 		}
-		set(4, "Reviewer "+m.author+" · "+m.view.Presentation.Title)
+		set(4, m.reviewHeading("", "", m.view.Presentation.Title))
 		confirm = true
 	case b.prompt == "remove":
 		c := b.comments[b.index]
@@ -199,7 +256,7 @@ func (m *model) reviewScreen() string {
 		if n := len(b.comments); n > 0 {
 			header += fmt.Sprintf(" · %d/%d", b.index+1, n)
 		}
-		set(1, header+" · Reviewer "+m.author)
+		set(1, m.reviewHeading(header, "", ""))
 		disclosure := "Cover note becomes permanent shared history"
 		if m.width < len(disclosure) {
 			disclosure = "Note shared forever"

@@ -55,7 +55,7 @@ func TestWorkspaceTUI(t *testing.T) {
 				"version": 1, "storage": "project", "documents": documents,
 			}))
 
-			cmd := exec.CommandContext(t.Context(), "python3", "-I", "tui.py", binary, d.dir, "workspace_"+mode)
+			cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "tui.py", binary, d.dir, "workspace_"+mode)
 			var s *accessSession
 			switch mode {
 			case "protected":
@@ -139,7 +139,7 @@ func TestWorkspaceTUIRecovery(t *testing.T) {
 		defer server.Close()
 		t.Setenv("DOCT_ORIGIN", server.URL)
 		t.Setenv("DOCT_TOKEN", w.editor)
-		cmd := exec.CommandContext(t.Context(), "python3", "-I", "tui.py", binary, w.dir, "workspace_reconnect")
+		cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "tui.py", binary, w.dir, "workspace_reconnect")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		signals, err := cmd.StdoutPipe()

@@ -70,21 +70,17 @@ Pack selected PNG, JPEG and passive SVG files with the Markdown. After unpacking
 
 On Apple silicon or Intel, [install or upgrade a macOS release](installation.md) directly or through Homebrew. Verify the download and active version, then reopen the existing review.
 
+## In this checkout: [v0.17.0 — Terminal visual redesign](https://github.com/astrojerms/doct/milestone/17)
+
+[Trace a stalled job in the terminal](rich-documents.md#try-the-terminal). Follow four kinds of Mermaid drawing, compare the table with the highlighted Go guard and press `t` for source. [Preview a local image](rich-documents.md#terminal-image-previews) with an explicit grant or keep reading the description. Start in dark or [choose light, system or monochrome](../README.md#reading-preferences).
+
+[Follow a margin mark](../README.md#choose-a-reading-view) to the discussion card. Switch panes or resize while drafting without losing the passage, arrow or reply. See [#81](https://github.com/astrojerms/doct/issues/81) for the 80×24 and 128×44 visual review and release status.
+
 ## Future work
 
 Agree on [OpenSpec scenarios](../CONTRIBUTING.md#describe-the-change) before implementing a change. Give people and agents equivalent discussion operations in the browser, terminal (TUI), CLI and MCP wherever applicable. Document security or permission exceptions. Test real clients against the same review, including denied operations and stale writes. Keep the optional skill current so agents can author readable documents and artifacts, interpret feedback and respond in place.
 
 D2, charts from CSV or JSON, OpenAPI previews and math are ideas to explore, not planned formats.
-
-## Next planned milestone: [v0.17.0 — Terminal visual redesign](https://github.com/astrojerms/doct/milestone/17)
-
-Make designs easy to scan on first launch. Use spacing and color to distinguish heading levels without `#` markers, prose, lists, links and quotes. Give code panels language labels and syntax highlighting, and align table values under distinct headers. Respect light, dark and no-color preferences.
-
-Draw supported Mermaid flowcharts, sequences, state and entity-relationship diagrams with Unicode boxes and arrows. Offer optional inline previews of explicitly granted images on compatible terminals. Keep raw Markdown one action away and show a useful text alternative when a visual is unavailable.
-
-Separate navigation, reading and discussion. Show focus, connection and relevant keys in a compact status bar. Match margin marks to thread cards showing authors, status, replies and drafts. Keep the exact passage or artifact and the draft through keyboard navigation and resizing.
-
-[Review before-and-after screenshots](https://github.com/astrojerms/doct/issues/81) of the [stalled-job design](examples/queue.md) in real terminals at 80×24 and at least 120×40. Require independent visual review alongside automated visual and keyboard tests.
 
 ## Later candidate: v1.0.0 — Compatibility
 

@@ -48,7 +48,7 @@ func TestThreadScrollingAndDetachedHighlight(t *testing.T) {
 	if !strings.Contains(m.View(), "last words") || strings.Contains(m.View(), "Document focus") {
 		t.Fatal(m.View())
 	}
-	deliver(t, m, tea.WindowSizeMsg{Width: 110, Height: 16})
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 16})
 	if !strings.Contains(m.View(), "last words") || !strings.Contains(m.View(), activeStyle+"Find me") {
 		t.Fatal(m.View())
 	}
@@ -70,11 +70,18 @@ func TestConjunctAtPaneEdges(t *testing.T) {
 	deliver(t, m, runes("vH"))
 	deliver(t, m, runes("r"+conjunct+tail))
 	m.notice = strings.Repeat("a", 29) + conjunct
-	if view := m.View(); !strings.HasSuffix(view, strings.Repeat("a", 29)+"\nReply: "+conjunct+tail[:20]+"\n       x▏") {
+	unpadded := func() string {
+		rows := strings.Split(plainView(m.View()), "\n")
+		for i, row := range rows {
+			rows[i] = strings.TrimRight(row, " ")
+		}
+		return strings.Join(rows, "\n")
+	}
+	if view := unpadded(); !strings.HasSuffix(view, strings.Repeat("a", 29)+"\nReply: "+conjunct+tail[:20]+"\n       x▏") {
 		t.Fatalf("clipped inside a status or draft grapheme:\n%s", view)
 	}
 	deliver(t, m, tea.WindowSizeMsg{Width: 31, Height: 30})
-	if view := m.View(); !strings.HasSuffix(view, m.notice+"\nReply: "+conjunct+tail+"▏") {
+	if view := unpadded(); !strings.HasSuffix(view, m.notice+"\nReply: "+conjunct+tail+"▏") {
 		t.Fatalf("lost a grapheme that fits after resize:\n%s", view)
 	}
 
@@ -84,7 +91,7 @@ func TestConjunctAtPaneEdges(t *testing.T) {
 	deliver(t, m, runes("r"+body+conjunct+"!"))
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
 	deliver(t, m, runes("]"))
-	if view := m.View(); !strings.Contains(view, "│ "+body+"\n│ "+conjunct+"!") {
+	if view := unpadded(); !strings.Contains(view, "│ "+body+"\n│ "+conjunct+"!") {
 		t.Fatalf("discussion split a grapheme across rows:\n%s", view)
 	}
 	if rows := wrap(nil, conjunct+"!", 1); !slices.Equal(rows, []string{"…", "!"}) {
@@ -136,7 +143,7 @@ func TestDiscussionAttributionAndWithdrawal(t *testing.T) {
 	replies[2].Author = strings.Repeat("界", 45) + "Coda\u202e"
 	replies[2].Deleted = true
 	m.wrapDiscussion()
-	view := m.View()
+	view := plainView(m.View())
 	for _, forbidden := range []string{m.view.DocumentID, thread.ID, replies[0].ID, replies[1].ID, "\x1b[2J", "\u202e", "withdrawn words"} {
 		if strings.Contains(view, forbidden) {
 			t.Fatalf("ordinary conversation exposed %q:\n%s", forbidden, view)
@@ -153,6 +160,8 @@ func TestDiscussionAttributionAndWithdrawal(t *testing.T) {
 }
 
 func TestRepeatedHeadingMarkWithoutColor(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
 	// Read the effective attributes on the heading letters, not the order
 	// of the SGR parameters or the palette's foreground/background colors.
 	type attrs struct{ bold, underline, reverse bool }
@@ -229,15 +238,24 @@ func TestRepeatedHeadingMarkWithoutColor(t *testing.T) {
 }
 
 func TestThemeKeepsSelectionAndRestoresBackground(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLORTERM", "")
+	t.Setenv("NO_COLOR", "")
 	m := localModel(t, "**Exact** passage with `code` and 界.")
-	deliver(t, m, tea.WindowSizeMsg{Width: 110, Height: 18})
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 18})
 	deliver(t, m, runes("v$H"))
 	deliver(t, m, runes("gvll"))
 	sgr := regexp.MustCompile("\x1b\\[[0-9;]*m")
-	for _, tc := range []struct{ name, base string }{{"system", ""}, {"light", lightBase}, {"dark", darkBase}} {
+	for _, tc := range []struct{ name, base string }{{"system", ""}, {"light", lightIndexed.base}, {"dark", darkIndexed.base}} {
 		m.reader.Theme = tc.name
 		screen := m.View()
-		for _, want := range []string{"Document focus", "Selection", selectionStyle + "Ex", "\x1b[7;1;4ma", activeStyle, "open · attached"} {
+		plain := plainView(screen)
+		for _, want := range []string{"Document focus", "Selection", "open · attached"} {
+			if !strings.Contains(plain, want) {
+				t.Fatalf("%s lost %q while selecting a marked passage:\n%s", tc.name, want, screen)
+			}
+		}
+		for _, want := range []string{selectionStyle + "Ex", selectCursor + "a", activeStyle} {
 			if !strings.Contains(screen, want) {
 				t.Fatalf("%s lost %q on a styled selection over a highlight:\n%s", tc.name, want, screen)
 			}

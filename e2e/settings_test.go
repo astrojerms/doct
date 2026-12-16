@@ -78,6 +78,7 @@ func TestServePreferenceCannotEnableSharing(t *testing.T) {
 	refuse(local, "--access, --cert and --key", "--access", s.access)
 	refuse(local, "loopback", "--addr=192.0.2.1:443")
 	refuse(`{"addr":"192.0.2.1:443"}`, "loopback", "--access", s.access, "--cert", s.cert, "--key", s.key)
+	refuse(`{"addr":"localhost:0","theme":""}`, "theme must be system, light or dark")
 	refuse(`{"addr":"localhost:0","token":"`+s.reader+`"}`, "settings.json")
 	// An explicit address ignores even a broken default. Serving and reading
 	// must not depend on hidden credentials or require changing the profile.

@@ -74,23 +74,30 @@ func ReferencedImages(source []byte, grants asset.Set) asset.Set {
 	return found
 }
 
-func (p *preview) imageSource(destination []byte) asset.Image {
+// The second result distinguishes a preview limit from a missing grant.
+func (p *preview) imageSource(destination []byte) (image asset.Image, limited bool) {
 	// Exact portable grant keys only. Never resolve, decode, normalize or
 	// probe destinations. Bound hashing of a repeated reference definition.
 	p.references++
-	if p.references > maxImageCaptions || len(p.images) == 0 || p.placements == maxPlacements || len(destination) > 1024 {
-		return asset.Image{}
+	if p.references > maxImageCaptions {
+		return asset.Image{}, true
 	}
-	image := p.images[string(destination)]
+	if len(p.images) == 0 || len(destination) > 1024 {
+		return asset.Image{}, false
+	}
+	image = p.images[string(destination)]
 	url := image.DataURL()
+	if url == "" {
+		return asset.Image{}, false
+	}
 	pixels := image.Pixels()
-	if url == "" || len(url) > maxImageBytes-p.imageBytes || pixels > maxImagePixels-p.pixels {
-		return asset.Image{}
+	if p.placements == maxPlacements || len(url) > maxImageBytes-p.imageBytes || pixels > maxImagePixels-p.pixels {
+		return asset.Image{}, true
 	}
 	p.placements++
 	p.imageBytes += len(url)
 	p.pixels += pixels
-	return image
+	return image, false
 }
 
 func renderImage(w util.BufWriter, source []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -110,11 +117,15 @@ func renderImage(w util.BufWriter, source []byte, node ast.Node, entering bool) 
 	}
 	out.image = node
 	if p == nil {
-		w.WriteString(`<span class="document-image">`)
+		w.WriteString(`<span class="document-image"`)
+		if out.terminal != nil {
+			out.terminalImage(source, node.(*ast.Image))
+		}
+		w.WriteByte('>')
 		return ast.WalkContinue, nil
 	}
 	destination := node.(*ast.Image).Destination
-	image := p.imageSource(destination)
+	image, _ := p.imageSource(destination)
 	if p.references > maxImageCaptions {
 		if !imageAlt(nil, source, node) {
 			w.WriteString("[Image]")

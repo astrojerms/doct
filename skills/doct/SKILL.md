@@ -106,8 +106,13 @@ digits, `_` or `-` (64 characters total). Keep names and member IDs stable
 when moving things. Declare each member once. For otherwise identical
 connections give each a different `%% edge: NAME` within the drawing,
 directly above a single arrow, not a chain. Don't rely on captions, order
-or a nearby match. Unsupported diagrams remain source; avoid directives,
-actions, HTML and styles.
+or a nearby match. Avoid directives, actions, HTML and styles.
+
+With doct v0.17.0, the terminal draws these Mermaid families in Unicode
+and highlights supported code such as Go. Keep labels short. A complex
+drawing or a narrow pane can leave the whole example as source. Press
+`t` on a drawing for its fence and `t` again to return. Use IDs, not
+generated labels or screen positions, to identify the intended target.
 
 If authorized to include a wireframe, add this to the in-place `plan.md`:
 
@@ -134,6 +139,14 @@ sensitive content and metadata first. No links, URLs, private files, stdin,
 managed copies or workspace grants. A bad grant prevents launch; report it.
 Without a grant readers get the description. On resume, check authorization
 and contents again before supplying any grant; none persist.
+
+For a presentation, use the browser to see the panel. `doct tui URL`
+gets the description and any verified region evidence, not the picture.
+Never add `--asset` to a URL command. A separately authorized local
+`doct tui plan.md --asset img/queue.svg` can show a thumbnail in light or
+dark on a Unicode terminal with 256 colors or truecolor. Comments on
+that local path post directly, **not** to the private presentation queue.
+Don't substitute it for the printed terminal command.
 
 Tell the reviewer to use **Artifacts** in the browser or `Y` then `n`/`p`
 and Enter in the terminal. Choose the whole `verify` drawing, node `B`

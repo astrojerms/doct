@@ -72,7 +72,7 @@ func Artifacts(source []byte, images asset.Set) ([]Artifact, bool) {
 		case *ast.Image:
 			// Nested alt children are text, not additional placements.
 			status = ast.WalkSkipChildren
-			img := p.imageSource(n.Destination)
+			img, _ := p.imageSource(n.Destination)
 			if !localImage(n.Destination) {
 				return status, nil
 			}

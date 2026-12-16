@@ -16,7 +16,7 @@ func TestDraftDiscussionScrolling(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		width, height int
-	}{{"collapsed", 40, 10}, {"tiny", 22, 7}, {"split", 80, 7}} {
+	}{{"collapsed", 40, 10}, {"tiny", 22, 7}, {"split", 128, 7}} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := localModel(t, "First and last")
 			deliver(t, m, tea.WindowSizeMsg{Width: tc.width, Height: tc.height})

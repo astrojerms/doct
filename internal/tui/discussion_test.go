@@ -11,8 +11,8 @@ import (
 )
 
 func TestDiscussionFitsBetweenLayouts(t *testing.T) {
-	m := discussion(t, strings.Repeat("x", 512), "Latest reply")
-	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m := discussion(t, strings.Repeat("x", 640), "Latest reply")
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 24})
 	cycle := func() { deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlL}) }
 	for _, tc := range []struct {
 		before, whileFit string
@@ -37,7 +37,7 @@ func TestDiscussionFitsBetweenLayouts(t *testing.T) {
 
 func TestDiscussionPassageAcrossReflow(t *testing.T) {
 	m := discussion(t, strings.Repeat("x", 3200)+"\n\n**Start here**\n"+strings.Repeat("short\n", 100))
-	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 16})
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 16})
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
 	for !strings.Contains(m.threadLine(0), "Start here") {
 		if m.threadTop == m.lastThreadPage() {
@@ -52,7 +52,7 @@ func TestDiscussionPassageAcrossReflow(t *testing.T) {
 	// Clamping at the end of a tall viewport must not replace a mid-thread anchor.
 	deliver(t, m, tea.WindowSizeMsg{Width: 120, Height: 130})
 	m.command("density:comfortable")
-	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 16})
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 16})
 	m.command("view:review")
 	if !strings.Contains(m.threadLine(0), "Start here") {
 		t.Errorf("lost the paragraph after temporary clamping: %q", m.threadLine(0))
@@ -61,9 +61,9 @@ func TestDiscussionPassageAcrossReflow(t *testing.T) {
 
 func TestDiscussionMessageAfterRefresh(t *testing.T) {
 	m := discussion(t, "Opening", "Selected\nFirst line\nSecond line\n"+strings.Repeat("More\n", 16))
-	deliver(t, m, tea.WindowSizeMsg{Width: 90, Height: 40})
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 40})
 	enterField(t, m, "/Selected")
-	deliver(t, m, tea.WindowSizeMsg{Width: 90, Height: 10})
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 10})
 	if !strings.Contains(m.View(), "Selected") {
 		t.Fatalf("lost a match selected while everything fit:\n%s", m.View())
 	}
@@ -81,6 +81,80 @@ func TestDiscussionMessageAfterRefresh(t *testing.T) {
 	deliver(t, m, runes("]"))
 	if !strings.Contains(m.View(), "open · attached") || strings.Contains(m.View(), "Second line") {
 		t.Fatalf("a replacement inherited a position from the old review:\n%s", m.View())
+	}
+}
+
+func TestEmptyDiscussionAndFirstReplyToHighlight(t *testing.T) {
+	m := localModel(t, "Passage")
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	composeKeys(t, m, tea.KeyTab)
+	if view := plainView(m.View()); !strings.Contains(view, "No threads yet") || !strings.Contains(view, "Tab  Document") || strings.Contains(view, "↳") {
+		t.Fatalf("missing return path or invented reply:\n%s", view)
+	}
+	composeKeys(t, m, tea.KeyTab)
+	deliver(t, m, runes("v$H"))
+	deliver(t, m, runes("]"))
+	view := plainView(m.View())
+	for _, want := range []string{"open · attached", "Highlight by Ada", "» “Passage”"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in highlight:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "↳") || strings.Contains(view, "UTC") {
+		t.Fatalf("highlight has a message byline:\n%s", view)
+	}
+	m.author = "Kai"
+	enterField(t, m, "rFirst reply")
+	if view := plainView(m.View()); !strings.Contains(view, "↳ Kai · ") || !strings.Contains(view, "│ First reply") {
+		t.Fatalf("first reply rendered as an opener:\n%s", view)
+	}
+}
+
+func TestConversationAndDraftStayDistinct(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	m := discussion(t, "Opening", "Published")
+	deliver(t, m, runes("rDrafting"))
+	composeKeys(t, m, tea.KeyLeft)
+	// Look away from the discussion, type, and return in a different layout.
+	composeKeys(t, m, tea.KeyCtrlL, tea.KeyCtrlL)
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	deliver(t, m, runes("!"))
+	if view := plainView(m.View()); strings.Contains(view, "Published") || !strings.Contains(view, "Draft  Reply: Draftin!▏g") {
+		t.Fatalf("reader lost the active composer:\n%s", view)
+	}
+	composeKeys(t, m, tea.KeyCtrlL, tea.KeyTab)
+	for _, width := range []int{80, 128} {
+		deliver(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+		view := plainView(m.View())
+		rest := view
+		for _, want := range []string{"» “Passage”", "• Ada · ", "│ Opening", "↳ Ada · ", "│ Published", "Draft  Reply: Draftin!▏g"} {
+			var found bool
+			_, rest, found = strings.Cut(rest, want)
+			if !found {
+				t.Fatalf("missing or misplaced %q at width %d:\n%s", want, width, view)
+			}
+		}
+		if m.current() == nil || len(m.current().Messages) != 2 || m.draft == nil || m.draft.ID != m.current().ID {
+			t.Fatalf("review change published or retargeted the draft:\n%s", view)
+		}
+	}
+}
+
+func TestDiscussionWrapsWordsButNotCode(t *testing.T) {
+	const lead = "Only the current claim can finish the "
+	// Leave room for the first letter, but not for the whole word.
+	width := len(lead) + 3
+	quote := formatQuote(nil, "“"+lead+"job.”", width+1, nil)
+	if got := plainView(strings.Join(quote, "\n")); got != "» “"+lead+"\n» job.”" {
+		t.Fatalf("split quoted word: %q", got)
+	}
+	body := formatMessage(nil, &review.Message{Body: lead + "**job**."}, width, nil)
+	if got := plainView(strings.Join(body, "\n")); got != "│ "+lead+"\n│ job." || !strings.Contains(body[1], title+"job") {
+		t.Fatalf("split word or lost emphasis: %q", body)
+	}
+	code := formatMessage(nil, &review.Message{Body: "```\nfirst job\n```"}, 9, nil)
+	if got := plainView(strings.Join(code, "\n")); got != "│ first j\n│ ob" {
+		t.Fatalf("rewrapped literal code as prose: %q", got)
 	}
 }
 

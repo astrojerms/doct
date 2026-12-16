@@ -10,8 +10,8 @@ mode=$1
 arch=$2
 bundle=$(cd "$3" && pwd -P)
 version=$(<packaging/macos/version)
-previous=v0.15.0
-previous_commit=370aa64fb008796d59a70c3c607270f23d652c08
+previous=v0.16.0
+previous_commit=dcdb9c38cb3c915a98ed502b9ef46dabfc0f9a8a
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
     fail 'Homebrew test requires a disposable GitHub-hosted runner'

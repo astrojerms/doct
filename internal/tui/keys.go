@@ -546,11 +546,19 @@ func (m *model) command(key string) tea.Cmd {
 	case "esc":
 		m.mark, m.threads = nil, false
 	case "t":
+		fromDrawing := m.rows[m.cursor.row].drawing
 		m.raw = !m.raw
 		m.reflow()
 		m.wrapDiscussion()
-		if m.threads && m.current() != nil && m.mark == nil {
+		if m.threads && m.current() != nil && m.mark == nil && m.highlights.targets[m.active].row >= 0 {
 			m.followThread()
+		} else if m.rows[m.cursor.row].drawing {
+			m.goTo(m.cursor)
+		}
+		if fromDrawing && m.raw {
+			// Don't strand the opening fence at the bottom of the pane.
+			m.top = max(0, m.cursor.row-2)
+			m.follow()
 		}
 	case "v":
 		m.threads = false
@@ -658,7 +666,10 @@ func (m *model) editorLine() (int, bool) {
 		var ok bool
 		offset, ok = m.rows.EditorOffset(p.row, p.col)
 		if !ok {
-			return 0, false
+			if m.mark != nil || m.rows[p.row].media.end == 0 {
+				return 0, false
+			}
+			offset = m.readingOffset()
 		}
 	}
 	return 1 + strings.Count(m.view.Markdown[:offset], "\n"), true

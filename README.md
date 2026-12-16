@@ -17,8 +17,9 @@ adjacent review. [Install on a Mac](docs/installation.md) without building doct.
 [Review an agent's answer in place](#present-a-markdown-answer). Read a design,
 send several questions together and get replies on the same passages.
 
-[Try an illustrated design](docs/rich-documents.md). Ask about one arrow,
-either of two steps labeled **Check**, or part of a wireframe.
+[Trace a stalled job in the terminal](docs/rich-documents.md#try-the-terminal).
+Follow the arrows, compare the Go code and ask about either of two steps
+labeled **Check** or part of a wireframe.
 [Find the same target](#discuss-an-artifact) in the browser, terminal,
 CLI or MCP, even after the drawing moves.
 
@@ -44,7 +45,8 @@ or replace `@latest` with a specific tag:
 go install github.com/astrojerms/doct/cmd/doct@latest
 ```
 
-The Vim, GitHub and guarded reply examples need **v0.16.0 or this checkout**.
+The Vim, GitHub and guarded reply examples need v0.16.0 or later. For the
+new terminal views and previews, use **v0.17.0 or this checkout**.
 To install from source before a tag is available, run `go install ./cmd/doct`
 at the repository root. Whichever method you use, check which copy runs:
 
@@ -557,9 +559,17 @@ v0.10.0**: older versions reject unknown keys.
 }
 ```
 
-- `theme` is `system` (default), `light` or `dark`. System keeps the
-  terminal's foreground and background; light and dark set both. Change
-  font size in your terminal.
+- `theme` is `dark` **by default**, even if you saved other preferences
+  but no theme. Set `"theme": "system"` to keep the terminal's foreground
+  and background. `light` and `dark` set both. Change font size in your
+  terminal.
+- **Color support takes precedence.** A nonempty `NO_COLOR`, an unset
+  `TERM` or `TERM` set to `dumb`, `linux`, `vt100` or `ansi` keeps the
+  display monochrome even after a theme change. Otherwise doct looks for
+  `256color` or `-direct` in `TERM`, or `truecolor` or `24bit` in
+  `COLORTERM`. With fewer colors or in System, doct uses text attributes,
+  spacing and symbols instead of setting colors. Diagrams still work;
+  image thumbnails need color.
 - `density` is `automatic` (default), `comfortable` or `compact`.
   Automatic gives paragraphs and sections more space in a roomy window
   and switches to compact spacing in a small one. Pick either spacing
@@ -632,8 +642,10 @@ archive or HTML export.
 
 ## Terminal review
 
-Try the reading views and multiline editor with [doct](#install-or-upgrade)
-on `PATH`. No server is needed:
+Open `doct tui plan.md` to read offline. Try the
+[stalled-job design](docs/rich-documents.md#try-the-terminal) for a tour
+of the drawings, table, code and optional image preview. Or try the
+multiline editor with just [doct](#install-or-upgrade) on `PATH`:
 
 ```sh
 work=$(mktemp -d) || exit 1
@@ -668,33 +680,44 @@ use [`read`](#read-a-document) and the [review commands](#review-commands).
 
 **Ctrl-L** cycles through these views, even while selecting or drafting:
 
-- **Review** starts with the document and discussion side by side. Press
-  Tab to switch panes. When space is tight, only the active pane appears;
-  Tab brings the other one back. Widen the window to see both again.
+- **Review** is the default. At 128×44 the document and discussion sit
+  side by side; at 80×24 only the active pane appears. Press Tab to switch
+  panes. The status bar shows focus, connection and relevant keys.
 - **Focus** gives the whole reading area to the discussion.
 - **Reader** shows only the document. Tab switches between Reader and
   Focus, regardless of window size.
 
 Press `:` and type `View` to jump directly to **View: Reader**, for
-example. Try **Density: comfortable** or **Theme: dark** the same way.
+example. Try **Density: comfortable** or **Theme: light** the same way.
 `*` marks the current choice. These choices last for this session only;
 set [reading preferences](#reading-preferences) to save a density or theme.
 
-Rendered Markdown wraps prose between words where possible, distinguishes
-heading levels and keeps indentation and blank lines in code. Tables line
-up in columns when they fit; in a narrow pane, look for the row and column
-of each value. Press `t` for the original Markdown in the same view.
-For [illustrated documents](docs/rich-documents.md), read diagram source
-and image descriptions without loading graphics.
+Use `o` to jump between headings. Rendered Markdown shows the heading
+labels without `#` markers, indents lists and sets off quotes and links.
+Tables line up under their headers or reflow by row and column. Code
+panels keep indentation and blank lines, with language labels and
+[syntax highlighting](docs/rich-documents.md#compare-code-and-tables).
+
+Follow Mermaid flowcharts, sequences, states and entity relationships
+as Unicode drawings, offline or live. Press `t` on a drawing to inspect
+its fence and `t` again to return. Use `v` on the source for exact wording,
+`Y` for the [object or arrow](#discuss-an-artifact). If a drawing won't
+fit, try Reader or read the source shown instead.
+
+With a local file, `doct tui plan.md --asset img/panel.png` also opts into
+a [thumbnail](docs/rich-documents.md#terminal-image-previews) of that image
+in light or dark on a Unicode terminal with 256 colors or truecolor.
+Without a grant or on a URL, you get the description and status, not
+a download.
 
 Use `[` and `]` to follow discussions, even when two marks overlap. In
 the document margin, `│` marks a highlighted passage and `›` the active
 one. If someone removes the mark or doct can't place it reliably, the
-discussion still shows the quote and placement status. Each message shows
-who wrote it and when (UTC), separately from later edits. Press `m` for
-**Thread details and messages** to check full IDs and timestamps. Even
-a highlight with no messages has a thread ID.
-Use `n` and `p` to compare replies, then Esc to return.
+discussion card still shows the quote and placement status. Each message
+shows who wrote it and when (UTC), separately from later edits and
+your unsent draft. Press `m` for **Thread details and messages** to check
+full IDs and timestamps. Even a highlight with no messages has a thread
+ID. Use `n` and `p` to compare replies, then Esc to return.
 
 ### Terminal keys
 
@@ -705,6 +728,7 @@ text you type won't trigger another action. Press Esc to resume or Ctrl-C to qui
 | --- | --- |
 | `?` / `q` | Show help / quit in normal mode; Ctrl-C requests exit from any mode |
 | `:` | Commands: type to narrow the list, use arrows and Enter, Esc to dismiss |
+| `:` with a local image grant | Search for `image previews` to hide or show thumbnails for this session |
 | `:` on a live URL | [Join presence](docs/offline-sync.md#see-whos-here) (Enter to check your name and audience, then `y` to join), Live participants or Leave presence |
 | `F8` on a live URL | Leave presence, even while saving or waiting for a refresh |
 | `/`, then Enter | Search source and discussion; `n` / `N` for next / previous result |
@@ -716,7 +740,7 @@ text you type won't trigger another action. Press Esc to resume or Ctrl-C to qui
 | `R` | Read or copy drafts kept with Esc in this session, including edits. Use `j`/`k` to scroll, `g`/`G` for top/end and `n`/`p` to switch drafts. |
 | `h` `j` `k` `l` or arrows | Move left, down, up, right |
 | `g` / `G`, `0` / `$` | Go to top / bottom, start / end of row |
-| `t` | Switch between rendered Markdown and raw source |
+| `t` | Switch between rendered Markdown and raw source, including the current drawing's fence |
 | `v`, then movement | Select a passage in either direction |
 | `c` / `H` | Comment on the selection / highlight it without a message |
 | `Y` | Browse [artifact targets](#discuss-an-artifact), including image regions |
@@ -750,7 +774,8 @@ density or theme, cycling views with Ctrl-L and using Tab while selecting
 or typing a draft don't count as visits. Search visits each matching
 discussion once, not each occurrence in its messages.
 Press `m` for controls on the first matching message. A source hit in
-hidden syntax switches to raw mode. If the outline becomes stale,
+hidden syntax or a text thread inside a drawing reveals the original
+passage in raw mode. Press `t` to return. If the outline becomes stale,
 press Esc and reopen it with `o`.
 
 Use `@handle` in a message to mention someone. In inbox, notifications,
@@ -784,8 +809,9 @@ only your input returns. Compare with the current message before saving.
 Selections include the exact Markdown **between** the first and last
 selected characters, including intervening markup and original line endings.
 A tab, wide character or letter with a combining accent takes one cursor
-step. Wraps, gutter marks and table padding add no bytes. Try selecting
-the second `one database per worker` in
+step. Wraps, gutter marks and table padding add no bytes. Generated
+labels, drawing cells and thumbnails can't start or end a selection.
+Try selecting the second `one database per worker` in
 `Café one database per worker; one database per worker.` Resize, change
 density with `:` and return to the document. On unchanged Markdown the
 selection still starts at UTF-8 byte 31 (counting from zero), even if
@@ -990,8 +1016,8 @@ when you omit the image.
 
 `pack --asset` sends the original file, relative to the document directory.
 It doesn't grant permission to display it. Choose [images to show](docs/rich-documents.md#choose-the-images-readers-can-see)
-with a fresh `--asset` per file on `serve`, in-place `present`, `resume`
-or HTML export. Remove sensitive metadata before sharing.
+with a fresh `--asset` per file on local `tui`, `serve`, in-place `present`
+or `resume`, or HTML export. Remove sensitive metadata before sharing.
 Unpacking requires Linux or macOS. Export a standalone HTML page with
 discussions to browse threads and highlighted passages without a server.
 

@@ -14,6 +14,7 @@ from pathlib import Path
 # tui sets up a fresh profile in the fixture directory for the standalone cases.
 browser_env = dict(os.environ, TERM="xterm-256color")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pty_wait import wait_terminal
 from tui import DOC, DOCT, LIMIT, REVIEW, SCENARIO, UNSAFE, cli, launch, receive, terminal
 
 
@@ -55,7 +56,10 @@ def editor(doc=DOC, exit_key=QUIT, env=None):
         see("", doc.name, "Markdown", "Clean", "Ctrl+S", "Save keeps private history")
         yield see
         os.write(master, exit_key.encode())
-        assert child.wait(timeout=LIMIT) == 0
+        tail = bytearray()
+        status = wait_terminal(child, master, LIMIT, tail)
+        assert status == 0, status
+        assert UNSAFE.encode() not in tail, "untrusted terminal escape emitted"
 
 
 def command(*args, error=None, pipe=None):

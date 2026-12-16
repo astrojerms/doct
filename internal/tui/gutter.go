@@ -18,27 +18,44 @@ func (m *model) activeMark(start int) bool {
 	return s.start <= start && start < s.end
 }
 
-// A row can contain decoration before the first source cell, or no mapped
-// cells at all. Look up its actual interval in the sorted, merged projection;
-// testing only the preceding row's end would mark hidden Markdown as well.
 func (m *model) gutter(row int) string {
 	pad := m.leftPad()
-	spans := m.highlights.merged
-	if pad >= 2 && row >= 0 && row < len(m.rows) && len(spans) != 0 {
-		r := m.rows[row]
-		for _, ch := range r.Cells {
-			if ch.Start < 0 {
-				continue
-			}
-			if s := m.activeSpan(); s.start < r.through && ch.Start < s.end {
-				return strings.Repeat(" ", pad-2) + "› "
-			}
-			i := sort.Search(len(spans), func(i int) bool { return spans[i].end > ch.Start })
-			if i < len(spans) && spans[i].start < r.through {
-				return strings.Repeat(" ", pad-2) + "│ "
-			}
-			break
+	if pad >= 2 && row >= 0 {
+		if mark := m.marginMark(row); mark != "" {
+			return strings.Repeat(" ", pad-2) + markStyle + mark + reset + " "
 		}
 	}
 	return strings.Repeat(" ", pad)
+}
+
+func (m *model) marginMark(row int) string {
+	// A typed target marks the containing preview once, never a generated
+	// label, and never a text occurrence inside it.
+	if m.highlights.mediaMarks[row] {
+		if m.current() != nil && m.highlights.targets[m.active].row == row {
+			return "›"
+		}
+		return "│"
+	}
+	spans := m.highlights.merged
+	if len(spans) == 0 {
+		return ""
+	}
+	// Use the actual interval starting at the first mapped cell. The end
+	// of the preceding row could include hidden Markdown.
+	r := m.rows[row]
+	for _, ch := range r.Cells {
+		if ch.Start < 0 {
+			continue
+		}
+		if s := m.activeSpan(); s.start < r.through && ch.Start < s.end {
+			return "›"
+		}
+		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > ch.Start })
+		if i < len(spans) && spans[i].start < r.through {
+			return "│"
+		}
+		break
+	}
+	return ""
 }

@@ -138,8 +138,12 @@ func TestOrientedDimensions(t *testing.T) {
 					if err != nil || cfg.Width != tc.width || cfg.Height != tc.height {
 						t.Fatalf("PNG payload is %dx%d, want %dx%d (%v)", cfg.Width, cfg.Height, tc.width, tc.height, err)
 					}
-				} else if !bytes.Equal(got, data) {
-					t.Fatal("lost original JPEG orientation")
+				} else if tc.orientation > 8 {
+					if bytes.Contains(got, []byte("Exif")) {
+						t.Fatal("published invalid JPEG orientation")
+					}
+				} else if len(got) < 12 || exifOrientation(got[12:]) != tc.orientation {
+					t.Fatal("lost JPEG orientation")
 				}
 			})
 		}

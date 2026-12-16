@@ -156,7 +156,9 @@ doct serve received/plan.md --asset img/panel.png --asset img/site.jpg --asset i
   declarations (including Display P3). Browser color support varies. PNG
   text, EXIF and embedded ICC profiles are omitted; use sRGB if color
   depends on a profile. Rotated or mirrored PNGs must also fit within
-  8 MiB after applying EXIF orientation. JPEG metadata remains visible.
+  8 MiB after applying EXIF orientation. JPEG previews keep only the
+  orientation from EXIF and omit XMP. Other JPEG metadata, including
+  embedded color profiles and comments, remains visible.
 - **A bad grant stops the command**, even if unused. If any selected file
   is missing, linked, malformed, unsupported or over the limits, correct
   the selection or omit it. Nothing is served or exported. A **reference

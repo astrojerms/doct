@@ -14,6 +14,32 @@ func jpegSegment(marker byte, body ...byte) []byte {
 	return append(header, body...)
 }
 
+func TestJPEGDisplayOrientation(t *testing.T) {
+	photo := raster(t, "jpeg", 13)
+	icc := jpegSegment(0xe2, []byte("ICC_PROFILE\x00\x01\x01profile")...)
+	xmp := jpegSegment(0xe1, []byte("http://ns.adobe.com/xap/1.0/\x00private")...)
+	exif := func(value uint16) []byte {
+		tag := append([]byte("Exif\x00\x00"), exifTag(binary.LittleEndian, value)...)
+		return jpegSegment(0xe1, append(tag, "private"...)...)
+	}
+	// Only the last EXIF before the scan determines the display orientation.
+	// Keep profile and scan bytes intact, including when stripping a late APP1.
+	for value := uint16(1); value <= 8; value++ {
+		data := bytes.Join([][]byte{
+			photo[:2], xmp, exif(3), icc, exif(value), photo[2 : len(photo)-2], exif(7), photo[len(photo)-2:],
+		}, nil)
+		got := snapshot(t, data, "image/jpeg", 26)
+		want := bytes.Join([][]byte{photo[:2], icc, photo[2:]}, nil)
+		if value != 1 {
+			tag := append([]byte("Exif\x00\x00"), exifTag(binary.BigEndian, value)...)
+			want = bytes.Join([][]byte{photo[:2], jpegSegment(0xe1, tag...), icc, photo[2:]}, nil)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("orientation %d: want only the display orientation, profile and original JPEG data", value)
+		}
+	}
+}
+
 func TestJPEGHuffmanTables(t *testing.T) {
 	// Only DC category 0 and AC end-of-block are used. A decoder that
 	// checks symbols only when encountered misses corrupt table entries.

@@ -10,8 +10,11 @@ import (
 // the coefficients. Bound both metadata and work building decoder tables.
 const maxJPEGHeaders = 8192
 
+type jpegSpan struct{ start, end int }
+
 type jpegHeaders struct {
-	swapAxes      bool
+	orientation   uint16
+	app1          []jpegSpan
 	count, scans  int
 	mode          byte
 	components    []byte // SOF triples: ID, sampling factors, quantizer ID
@@ -23,7 +26,43 @@ type jpegHeaders struct {
 	position [4][64]byte
 }
 
+// Some browsers stop looking for EXIF at the first APP1, even if it's
+// XMP. Publish just the orientation used for layout, without transcoding
+// the scans or dropping color profiles in other application segments.
+func (h *jpegHeaders) display(data []byte) []byte {
+	if len(h.app1) == 0 {
+		return data
+	}
+	var tag []byte
+	if h.orientation > 1 {
+		tag = []byte{
+			0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0,
+			'M', 'M', 0, 42, 0, 0, 0, 8, // TIFF header
+			0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, // one SHORT: Orientation
+			0, byte(h.orientation), 0, 0, 0, 0, 0, 0,
+		}
+	}
+	size := len(data) + len(tag)
+	for _, span := range h.app1 {
+		size -= span.end - span.start
+	}
+	// A readable IFD may lack the final four-byte next-directory offset.
+	if size > MaxBytes {
+		return nil
+	}
+	out := make([]byte, 0, size)
+	out = append(out, data[:2]...) // SOI
+	out = append(out, tag...)
+	keep := 2
+	for _, span := range h.app1 {
+		out = append(out, data[keep:span.start]...)
+		keep = span.end
+	}
+	return append(out, data[keep:]...)
+}
+
 func (h *jpegHeaders) frame(data []byte) bool {
+	size := len(data)
 	data = data[2:] // SOI
 	var inScan, hasData, restarts bool
 	var nextRestart byte
@@ -46,6 +85,7 @@ func (h *jpegHeaders) frame(data []byte) bool {
 		if n == len(data) {
 			return false
 		}
+		start := size - len(data)
 		marker := data[n]
 		data = data[n+1:]
 		if marker == 0 { // byte-stuffed 0xff, not a marker
@@ -82,8 +122,9 @@ func (h *jpegHeaders) frame(data []byte) bool {
 		inScan = marker == 0xda
 		switch marker {
 		case 0xe1: // APP1
+			h.app1 = append(h.app1, jpegSpan{start, size - len(data)})
 			if h.scans == 0 && bytes.HasPrefix(segment, []byte("Exif\x00\x00")) {
-				h.swapAxes = exifOrientation(segment[6:]) >= 5
+				h.orientation = exifOrientation(segment[6:])
 			}
 		case 0xdb: // DQT
 			if !h.quantizationTables(segment) {

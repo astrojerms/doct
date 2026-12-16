@@ -64,9 +64,9 @@ func Decode(data []byte) (Image, error) {
 		cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 		if err == nil && dimensions(cfg.Width, cfg.Height) {
 			if _, err := jpeg.Decode(bytes.NewReader(data)); err == nil {
-				payload = data
+				payload = headers.display(data)
 				img.width, img.height = cfg.Width, cfg.Height
-				if headers.swapAxes {
+				if headers.orientation >= 5 {
 					img.width, img.height = img.height, img.width
 				}
 			}

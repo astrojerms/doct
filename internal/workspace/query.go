@@ -116,6 +116,9 @@ func (c *Client) validateRows(q catalog.Query, r *catalog.Result, actor session.
 		}
 		target := catalog.Target{Kind: m.Kind, DocumentID: m.DocumentID, ThreadID: m.ThreadID, MessageID: m.MessageID, Start: m.Start, End: m.End}
 		if m.Kind == "passage" {
+			if !m.Target.IsZero() {
+				return session.ErrAccess
+			}
 			target.Revision = m.Revision
 		}
 		if parsed, err := catalog.Parse(m.Fragment); err != nil || parsed != target {

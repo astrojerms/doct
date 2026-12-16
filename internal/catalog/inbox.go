@@ -13,7 +13,7 @@ func (p *page) inbox(path string, v *session.View, name string) {
 			continue
 		}
 		if reasons := inboxReasons(t, v.Revision, name); len(reasons) != 0 {
-			p.discussion(path, v, t.ID, "", finder.Span{}.Snippet(t.Anchor.Quote), reasons)
+			p.discussion(path, v, t, "", finder.Span{}.Snippet(t.Anchor.Quote), reasons)
 			if p.HasMore {
 				return
 			}

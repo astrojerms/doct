@@ -14,13 +14,18 @@ import (
 
 func serveDraft(t *testing.T, path string) string {
 	t.Helper()
+	return serveTarget(t, path, server.Serve)
+}
+
+func serveTarget(t *testing.T, path string, serve func(context.Context, string, server.Config, func(string)) error) string {
+	t.Helper()
 	t.Setenv("DOCT_ORIGIN", "")
 	t.Setenv("DOCT_TOKEN", "")
 	ctx, cancel := context.WithCancel(t.Context())
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- server.Serve(ctx, path, server.Config{Addr: "127.0.0.1:0"}, func(url string) { ready <- url })
+		done <- serve(ctx, path, server.Config{Addr: "127.0.0.1:0"}, func(url string) { ready <- url })
 	}()
 	select {
 	case url := <-ready:

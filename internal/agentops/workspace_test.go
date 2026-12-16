@@ -10,10 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/finder"
 	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/server"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/workspace"
 )
@@ -90,7 +92,7 @@ func TestBoundOperationsRequireTheSelectedReview(t *testing.T) {
 		t.Fatalf("unexpected outline: %+v", outline)
 	}
 	for _, q := range []Request{
-		{Op: "read"}, {Op: "section", ID: outline.Sections[0].ID}, {Op: "outline"},
+		{Op: "read"}, {Op: "section", ID: outline.Sections[0].ID}, {Op: "outline"}, {Op: "artifacts"},
 		{Op: "changes"}, {Op: "summary"}, {Op: "inbox", Author: "sam"}, {Op: "notifications", Author: "sam"},
 		{Op: "threads"}, {Op: "trash"}, {Op: "search", Query: "worker"},
 	} {
@@ -111,10 +113,110 @@ func TestBoundOperationsRequireTheSelectedReview(t *testing.T) {
 	if err := os.Rename(filepath.Join(root, "plan/notes.md.doct.json"), filepath.Join(root, "design/notes.md.doct.json")); err != nil {
 		t.Fatal(err)
 	}
-	for _, op := range []string{"read", "outline", "changes", "link"} {
+	for _, op := range []string{"read", "outline", "changes", "link", "artifacts"} {
 		if _, err := ExecuteBound(t.Context(), doc, Request{Op: op, DocumentID: id}); err == nil {
 			t.Fatalf("%s exposed a replaced review", op)
 		}
+	}
+}
+
+func TestBoundArtifactIntentDoesNotCrossDocumentsOrListeners(t *testing.T) {
+	root, doc, other := workspacePair(t)
+	for _, label := range []string{"design/notes.md", "plan/notes.md"} {
+		if err := os.WriteFile(filepath.Join(root, label), []byte("```go\nreturn nil\n```\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := workspace.Open(serveTarget(t, root, server.ServeWorkspace))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	remote, err := c.Bind(doc.DocumentID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := bound(t, remote, Request{Op: "artifacts"}).(ArtifactsResult)
+	if v.Instance == "" || v.Path != "design/notes.md" || v.DocumentID != doc.DocumentID() || len(v.Artifacts) != 1 {
+		t.Fatalf("wrong live workspace inventory: %+v", v)
+	}
+	q := Request{Op: "comment", Target: v.Artifacts[0].Target, DocumentID: v.DocumentID, Author: "jo", Body: "Why return?", Revision: v.Revision}
+	if _, err := ExecuteBound(t.Context(), remote, q); err == nil {
+		t.Fatal("fresh read silently supplied a missing CLI instance")
+	}
+	q.Instance = "stale"
+	if _, err := ExecuteBound(t.Context(), remote, q); !errors.Is(err, session.ErrStale) {
+		t.Fatalf("accepted stale listener: %v", err)
+	}
+	q.Instance = v.Instance
+	if _, err := ExecuteBound(t.Context(), other, q); !errors.Is(err, session.ErrDenied) {
+		t.Fatalf("used another document's selection: %v", err)
+	}
+	opened := bound(t, remote, q).(ReviewResult)
+	if opened.DocumentID != v.DocumentID || opened.Instance != v.Instance || opened.Thread.Target != q.Target {
+		t.Fatalf("misdirected receipt: %+v", opened)
+	}
+	if got := bound(t, doc, Request{Op: "threads"}).(ReviewResult); len(got.Threads) != 1 || got.Threads[0].ID != opened.Thread.ID {
+		t.Fatalf("wrong bound sidecar: %+v", got)
+	}
+	if got := bound(t, other, Request{Op: "threads"}).(ReviewResult); len(got.Threads) != 0 {
+		t.Fatalf("wrote to identical source: %+v", got)
+	}
+}
+
+func TestWorkspaceRegionInboxUsesEvidenceNotFileAccess(t *testing.T) {
+	root, doc, _ := workspacePair(t)
+	path := filepath.Join(root, "design/notes.md")
+	if err := os.WriteFile(path, []byte("![diagram](wire.svg)\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "design/wire.svg"), []byte(wireframe), 0600); err != nil {
+		t.Fatal(err)
+	}
+	post := regionComment(t, path)
+	opened := execute(t, path, post).(ReviewResult).Thread
+	c, err := workspace.OpenMCP(root, "sam", "commenter", []string{doc.DocumentID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	selected, err := c.Bind(doc.DocumentID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory := bound(t, selected, Request{Op: "artifacts"}).(ArtifactsResult)
+	if len(inventory.Artifacts) != 1 || inventory.Artifacts[0].Image != (artifact.Image{}) || inventory.Artifacts[0].Target.IsZero() {
+		t.Fatalf("unexpected workspace image grant or missing whole target: %+v", inventory)
+	}
+	post.DocumentID = doc.DocumentID()
+	if _, err := ExecuteBound(t.Context(), selected, post); !errors.Is(err, session.ErrDenied) {
+		t.Fatalf("accepted single-file grant override: %v", err)
+	}
+	post.Images = nil
+	if _, err := ExecuteBound(t.Context(), selected, post); !errors.Is(err, session.ErrDenied) {
+		t.Fatalf("accepted a region in workspace mode: %v", err)
+	}
+	for _, q := range []catalog.Query{{Op: "inbox"}, {Op: "search", Query: "icon"}} {
+		page, err := c.Query(t.Context(), q)
+		if err != nil || len(page.Matches) != 1 || page.Matches[0].Target != opened.Target || page.Matches[0].ThreadID != opened.ID {
+			t.Fatalf("lost workspace region in %s: %+v, %v", q.Op, page, err)
+		}
+	}
+	detail := bound(t, selected, Request{Op: "thread", ID: opened.ID}).(ReviewResult).Thread
+	if detail.Target != opened.Target || detail.Location.State != "detached" || detail.Location.Reason == "" || detail.Location.Start != nil {
+		t.Fatalf("claimed placement without a grant: %+v", detail)
+	}
+	answer := bound(t, selected, Request{Op: "reply", ID: opened.ID, Body: "I need the image."}).(ReviewResult).Thread
+	if answer.Target != opened.Target || answer.Location.State != "detached" || len(answer.Messages) != 2 || answer.Messages[1].Author != "sam" {
+		t.Fatalf("lost unverified reply or attribution: %+v", answer)
+	}
+	whole := bound(t, selected, Request{Op: "comment", Body: "Discuss the reference.", Target: inventory.Artifacts[0].Target, Revision: inventory.Revision}).(ReviewResult).Thread
+	if whole.Target != inventory.Artifacts[0].Target || whole.Location.State != "attached" {
+		t.Fatalf("whole image requires no grant: %+v", whole)
+	}
+	bound(t, doc, Request{Op: "delete-thread", ID: opened.ID, Guard: answer.Controls[0].Guard})
+	if page, err := c.Query(t.Context(), catalog.Query{Op: "inbox"}); err != nil || len(page.Matches) != 0 {
+		t.Fatalf("hidden region leaked via workspace inbox: %+v, %v", page, err)
 	}
 }
 

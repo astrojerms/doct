@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/finder"
@@ -40,6 +42,12 @@ type Request struct {
 	Guard       string `json:"guard"`
 	Undo        string `json:"undo"`
 
+	// Typed comments carry the caller's original inspection. An explicit
+	// empty expected ID means the single-file review must not yet exist.
+	Target             artifact.Target `json:"target,omitzero"`
+	ExpectedDocumentID *string         `json:"expected_document_id,omitempty"`
+	Instance           string          `json:"instance,omitempty"`
+
 	// DocumentID checks a trusted binding; it is never interpreted as a
 	// path or used here to select another review. Only workspace clients
 	// can supply it; a presentation uses the launcher's fixed identity.
@@ -51,6 +59,9 @@ type Request struct {
 	// Only a trusted launcher can constrain local access. The zero role
 	// means a direct file operation, never the MCP default reader.
 	Access review.Access `json:"-"`
+
+	// Only an explicit local single-file grant supplies immutable images.
+	Images asset.Set `json:"-"`
 
 	// Remote MCP supplies the freshly authorized, pinned snapshot for this
 	// call only. Reads consume it; writes bind to it without a second read.
@@ -70,6 +81,14 @@ type Outline struct {
 	Revision   string            `json:"revision"`
 	DocumentID string            `json:"document_id,omitempty"`
 	Sections   []insight.Section `json:"sections"`
+}
+
+type ArtifactsResult struct {
+	Path       string           `json:"path"`
+	Revision   string           `json:"revision"`
+	DocumentID string           `json:"document_id"`
+	Instance   string           `json:"instance,omitempty"`
+	Artifacts  []artifact.Entry `json:"artifacts"`
 }
 
 type ReviewResult struct {
@@ -114,14 +133,14 @@ func (q *operation) view(ctx context.Context, filter session.ThreadFilter) (sess
 	case q.doc != nil:
 		return q.doc.ReadThreads(ctx, filter)
 	case q.store != nil:
-		v, err = session.BoundThreadsAs(q.store, filter, q.Access)
+		v, err = session.BoundThreadsWithAssets(q.store, filter, q.Access, q.Images)
 	case q.Session != nil:
 		q.Session.FilterThreads(filter)
 		v = *q.Session
-	case q.Access.Role != "":
-		v, err = session.LocalThreadsAs(q.path, filter, q.Access)
-	default:
+	case session.Remote(q.path):
 		v, err = session.ReadThreads(ctx, q.path, filter)
+	default:
+		v, err = session.LocalThreadsWithAssets(q.path, filter, q.Access, q.Images)
 	}
 	v.Path = q.path
 	return v, err
@@ -162,7 +181,7 @@ func (q *operation) source(ctx context.Context) (any, error) {
 // Execute returns a single JSON result for a file or a session root.
 func Execute(ctx context.Context, path string, q Request) (any, error) {
 	remote := session.Remote(path)
-	if q.Access.Role != "" && remote || q.Session != nil && !remote || q.DocumentID != "" {
+	if remote && (q.Access.Role != "" || q.Images != nil) || !remote && q.Session != nil || q.DocumentID != "" {
 		return nil, session.ErrDenied
 	}
 	op := operation{Request: &q, path: path}
@@ -184,7 +203,7 @@ func ExecuteStore(ctx context.Context, store *review.Store, path string, q Reque
 // ExecuteBound uses only the document and authority selected by the trusted
 // launcher. A request cannot substitute a file, principal or cached view.
 func ExecuteBound(ctx context.Context, doc *workspace.Document, q Request) (any, error) {
-	if q.DocumentID == "" || q.DocumentID != doc.DocumentID() || q.Access.Role != "" || q.Session != nil {
+	if q.DocumentID == "" || q.DocumentID != doc.DocumentID() || q.Access.Role != "" || q.Session != nil || q.Images != nil {
 		return nil, session.ErrDenied
 	}
 	switch q.Op {
@@ -203,9 +222,24 @@ func (q *operation) run(ctx context.Context) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if !q.Target.IsZero() && q.Op != "comment" {
+		return nil, fmt.Errorf("%w: only comment takes a target", session.ErrInvalid)
+	}
 	switch q.Op {
 	case "read", "outline", "section":
 		return q.source(ctx)
+	case "artifacts":
+		v, err := q.view(ctx, session.ThreadFilter{SourceOnly: true})
+		if err != nil {
+			return nil, err
+		}
+		if v.Artifacts == nil {
+			v.Artifacts = []artifact.Entry{}
+		}
+		return ArtifactsResult{
+			Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID,
+			Instance: v.Instance, Artifacts: v.Artifacts,
+		}, nil
 	case "search":
 		return q.search(ctx)
 	case "threads", "thread":

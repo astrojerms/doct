@@ -99,6 +99,12 @@ startup fails, the host cannot keep the process alive or the reviewer is
 outside its loopback environment, explain why there is no usable live
 review. Don't forward the port, bind more widely or promise a wakeup.
 
+With this checkout, reviewers can [join presence](offline-sync.md#see-whos-here)
+in the browser or live terminal. Neither the presenter nor authors appear
+automatically. Joining and leaving don't send queued work, finish a review,
+advance a feedback cursor or wake a host. Resuming doesn't restore attendance.
+A managed presentation isn't a hub for offline sync.
+
 ## Try two rounds
 
 Use the build above, Python 3.8+, `jq`, two Bash terminals in the checkout

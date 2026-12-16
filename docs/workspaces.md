@@ -55,6 +55,8 @@ Sam's inbox points to **plan/notes.md**. Following the fragment goes to the ques
 
 ## Navigate and bookmark
 
+On a live URL, open one document and [join presence](offline-sync.md#see-whos-here) to see other volunteers in that review. Switching away ends participation; reopening doesn't rejoin. There's no workspace-wide list, local presence or automatic checkout. To [work offline and reconnect](offline-sync.md), a file owner must use the original Markdown and adjacent review directly, not a workspace ID or URL.
+
 **Browser:** run `doct workspace . serve --addr 127.0.0.1:0` and open the printed URL. This is **unauthenticated** loopback. Anyone who can reach that port can read every included review and change the discussion. Don't expose or forward it. Use [protected HTTPS](#choose-who-can-read-and-write) for other people. Stop the server with Ctrl-C.
 
 1. Set **Author** to `sam` in an open session. Choose **Workspace inbox** and open the plan question. Choose **Follow link** on the message to reach the design. For a pasted fragment, use **Follow link** in the navigator.
@@ -230,7 +232,7 @@ workspace ID. Don't run `init` to replace a project review.
 
 Keep `adjacent` for compatibility unless you want reviews together under `.doct/reviews/`. **Coordinate with everyone using the project.** Older versions and all single-file commands still look for `PATH.doct.json`. With project storage, using them to write can start a competing history. It can also omit the discussion you meant to share.
 
-1. Stop writers and servers. Finish interrupted acceptances first. Back up sources, configuration and reviews privately, including retained history. Keep the old paths and IDs.
+1. Stop writers and servers. Finish interrupted acceptances and [pending sync](offline-sync.md#recover-after-interruption) first. Bring outstanding checkouts back before moving the hub or its review. Back up sources, configuration and reviews privately, including retained history. Keep the old paths and IDs.
 2. Set `"storage": "project"` in `doct.workspace.json`. This sets the intended destination; it doesn't move any data. For the sample with both included documents, run:
 
    ```sh
@@ -264,5 +266,6 @@ If a review is missing from the tree, try `doct workspace . doc "$design" thread
 | Move interrupted, identical valid copies | Run the same migration again. It verifies both before removing the original. A valid destination alone is already complete. Ordinary review refuses both copies, even if identical. |
 | Different copies, wrong ID, unsafe path, missing or invalid data | Stop. Back up both copies privately. Restore the intended pair or reconcile the histories from a common base. Never choose by timestamp. Migration won't replace a conflict. |
 | Pending acceptance | Neither migration direction can proceed. Check the journal beside the review, with `.doct.txn` in place of `.doct.json`. Resolve it in the original storage mode first. |
+| Pending sync | Don't migrate, remove a marker or retry acceptance. Use [`doct sync recover WORK HUB`](offline-sync.md#recover-after-interruption) with the original files. |
 
-Source publication and recording a decision are [separate writes](agent-review.md#interrupted-acceptance). If interrupted, stop other writers, preserve both files and the journal, and inspect `doct workspace ROOT doc ID thread THREAD_ID --json`. If the intended decision is already recorded and no journal remains, don't repeat it. With a journal, retry only `doct workspace ROOT doc ID accept SAME_SUGGESTION_ID` locally after checking the current state, not with a stale revision or guard. Verified recovery can finish the decision without applying the change twice. If verification fails, reconcile the exact source, review and journal privately. Don't delete a marker just to unblock writes.
+**For interrupted acceptance only:** source publication and recording a decision are [separate writes](agent-review.md#interrupted-acceptance). Stop other writers, preserve both files and the journal, and inspect `doct workspace ROOT doc ID thread THREAD_ID --json`. If the intended decision is already recorded and no journal remains, don't repeat it. With an acceptance journal, retry only `doct workspace ROOT doc ID accept SAME_SUGGESTION_ID` locally after checking the current state, not with a stale revision or guard. Verified recovery can finish the decision without applying the change twice. If verification fails, reconcile the exact source, review and journal privately. Don't delete a marker just to unblock writes.

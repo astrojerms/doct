@@ -184,6 +184,11 @@ If a send or finish loses its receipt, inspect first. Only a deliberate
 retry of the unchanged request with its original submission ID can recover
 that receipt safely. Don't create a second batch to retry the first.
 
+Live presence, when available, is optional for human reviewers. Don't join
+for them or infer feedback, approval or completion from attendance. A
+presentation URL or managed copy isn't a `doct sync` checkout. Use the
+original review ID for feedback, not a copied pair.
+
 ## Return to the original task
 
 The **host**, not doct, schedules continuation. Keep serving while waiting

@@ -134,14 +134,14 @@ func LocalThreadsAs(path string, filter ThreadFilter, access review.Access) (Vie
 
 // LocalThreadsWithAssets includes discovery even on a source-only read.
 func LocalThreadsWithAssets(path string, filter ThreadFilter, access review.Access, images asset.Set) (View, error) {
-	s, err := readLocalSnapshot(path)
+	s, err := readLocalSnapshot(path, images)
 	if err != nil {
 		return View{}, err
 	}
 	if err := checkAccess(access, s.file.DocumentID); err != nil {
 		return View{}, err
 	}
-	v := s.view(filter, access, images)
+	v := s.view(filter, access)
 	if err := checkAccess(access, v.DocumentID); err != nil {
 		return View{}, err
 	}
@@ -149,17 +149,17 @@ func LocalThreadsWithAssets(path string, filter ThreadFilter, access review.Acce
 }
 
 type localSnapshot struct {
-	doc      document.Snapshot
+	doc      review.Source
 	revision string
 	file     review.File
 }
 
-func readLocalSnapshot(path string) (localSnapshot, error) {
-	doc, err := document.Read(path)
+func readLocalSnapshot(path string, images asset.Set) (localSnapshot, error) {
+	snapshot, err := document.Read(path)
 	if err != nil {
 		return localSnapshot{}, err
 	}
-	file, err := review.Load(path)
+	doc, file, err := review.LoadWithAssets(snapshot, images)
 	if err != nil {
 		return localSnapshot{}, err
 	}
@@ -171,10 +171,10 @@ func (s *localSnapshot) header() View {
 	return View{Path: s.doc.Path, Revision: s.revision, DocumentID: s.file.DocumentID, Threads: []Thread{}}
 }
 
-func (s *localSnapshot) view(filter ThreadFilter, access review.Access, images asset.Set) View {
+func (s *localSnapshot) view(filter ThreadFilter, access review.Access) View {
 	v := s.header()
 	v.Markdown = string(s.doc.Markdown)
-	index := artifact.Build(s.doc.Path, s.doc.Markdown, images)
+	index := s.doc.Artifacts()
 	v.Artifacts = index.Entries()
 	if filter.SourceOnly {
 		return v
@@ -230,20 +230,18 @@ func (a *Action) attribute(access review.Access) {
 // The writer decides how to acquire the current source and locked review.
 // Neither an action nor a projected path can select the storage location.
 type localWriter interface {
-	UpdateChecked(check func(string) error, fn func(document.Snapshot, *review.File) (bool, error)) error
+	UpdateWithAssets(check func(string) error, images asset.Set, fn func(*review.Source, *review.File) (bool, error)) error
 	AcceptChecked(id, revision, guard string, check func(string) error) (review.AcceptedEdit, error)
 }
 
 type pathWriter string
 
-func (path pathWriter) UpdateChecked(check func(string) error, fn func(document.Snapshot, *review.File) (bool, error)) error {
+func (path pathWriter) UpdateWithAssets(check func(string) error, images asset.Set, fn func(*review.Source, *review.File) (bool, error)) error {
 	doc, err := document.Read(string(path))
 	if err != nil {
 		return err
 	}
-	return review.UpdateChecked(doc, check, func(file *review.File) (bool, error) {
-		return fn(doc, file)
-	})
+	return review.UpdateWithAssets(doc, check, images, fn)
 }
 
 func (path pathWriter) AcceptChecked(id, revision, guard string, check func(string) error) (review.AcceptedEdit, error) {
@@ -277,12 +275,12 @@ func applyAs(writer localWriter, a Action, access review.Access, images asset.Se
 		}
 		return result(edit.File, edit.Thread, access, edit.Markdown, edit.Revision, nil), nil
 	}
-	var snapshot document.Snapshot
+	var snapshot *review.Source
 	var index *artifact.Index
 	var revision string
 	var updated *review.File
 	var changed *review.Thread
-	err := writer.UpdateChecked(check, func(doc document.Snapshot, file *review.File) (bool, error) {
+	err := writer.UpdateWithAssets(check, images, func(doc *review.Source, file *review.File) (bool, error) {
 		revision = doc.Revision()
 		// Do not disclose even revision or selection errors before checking
 		// the actual locked review against a remote agent's document grant.
@@ -290,7 +288,7 @@ func applyAs(writer localWriter, a Action, access review.Access, images asset.Se
 			return false, fmt.Errorf("%w: current Markdown revision is %s", ErrStale, revision)
 		}
 		if !a.Target.IsZero() {
-			index = artifact.Build(doc.Path, doc.Markdown, images)
+			index = doc.Artifacts()
 		}
 		t, write, err := a.change(file, doc.Markdown, revision, access, index)
 		if err != nil {
@@ -310,7 +308,7 @@ func applyAs(writer localWriter, a Action, access review.Access, images asset.Se
 	}
 	// Ordinary replies and management need placement only for the result.
 	if index == nil && changed != nil && !changed.Target.IsZero() {
-		index = artifact.Build(snapshot.Path, snapshot.Markdown, images)
+		index = snapshot.Artifacts()
 	}
 	return result(updated, changed, access, snapshot.Markdown, revision, index), nil
 }

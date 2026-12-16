@@ -126,11 +126,8 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 		if !sameLocation(t.Location, loc) || t.CurrentQuote != artifact.CurrentQuote(source, loc) {
 			return nil, ErrAccess
 		}
-		if a := t.Anchor; a.Revision == v.Revision {
-			if a.Start > len(v.Markdown)-len(a.Quote) || !strings.HasPrefix(v.Markdown[a.Start:], a.Quote) ||
-				loc.State == "attached" && (*loc.Start != a.Start || *loc.End != a.Start+len(a.Quote)) {
-				return nil, ErrAccess
-			}
+		if t.Anchor.Revision == v.Revision && index.ValidateOriginal(t.Target, t.Anchor) != nil {
+			return nil, ErrAccess
 		}
 	}
 	return index, nil

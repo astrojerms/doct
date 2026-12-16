@@ -10,8 +10,6 @@ import (
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
-	"github.com/astrojerms/doct/internal/asset"
-	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -100,7 +98,7 @@ func (l *Lease) feedback(ctx context.Context, after int, wait bool) (Page, *revi
 			return Page{}, nil, err
 		}
 		var page Page
-		snapshot, err := l.Store.ObserveFeedback(func(doc document.Snapshot, file *review.File) error {
+		snapshot, err := l.Store.ObserveFeedbackWithAssets(l.Images, func(doc *review.Source, file *review.File) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -113,7 +111,7 @@ func (l *Lease) feedback(ctx context.Context, after int, wait bool) (Page, *revi
 				Cursor: cursor, Finished: finished, Events: make([]Event, 0, cursor-after),
 			}
 			if cursor > after {
-				page.project(doc, file, after, l.Images)
+				page.project(doc, file, after)
 			}
 			return nil
 		})
@@ -155,10 +153,8 @@ func awaitChange(ctx context.Context, snapshot *review.FeedbackSnapshot) error {
 	}
 }
 
-func (p *Page) project(doc document.Snapshot, file *review.File, after int, images asset.Set) {
+func (p *Page) project(doc *review.Source, file *review.File, after int) {
 	threads := file.Threads
-	var revision string
-	var index *artifact.Index
 	var outline []insight.Section
 	heading := func(start int, original *review.DeliveryItem) string {
 		if outline == nil {
@@ -195,18 +191,13 @@ func (p *Page) project(doc document.Snapshot, file *review.File, after int, imag
 				Start: item.Start, End: item.Start + len(t.OriginalQuote), Quote: t.OriginalQuote,
 				SectionID: item.SectionID, SectionStart: item.SectionStart, Stale: true,
 			}
-			if revision == "" {
-				revision = doc.Revision()
-			}
+			revision := doc.Revision()
 			if revision == d.Revision && item.SectionID != "preamble" {
 				comment.Heading = heading(item.Start, &item)
 			}
 			if !t.Target.IsZero() {
-				if index == nil {
-					index = artifact.Build(doc.Path, doc.Markdown, images)
-				}
 				comment.Target, comment.CurrentRevision = t.Target, revision
-				loc := index.Locate(t.Target)
+				loc := doc.Artifacts().Locate(t.Target)
 				comment.Location = loc
 				if loc.State == "attached" {
 					comment.CurrentQuote = artifact.CurrentQuote(doc.Markdown, loc)

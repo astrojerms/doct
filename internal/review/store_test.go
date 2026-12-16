@@ -407,6 +407,33 @@ func TestArtifactStorageUpgrade(t *testing.T) {
 	}
 }
 
+func TestStoredRegionRequiresOriginalSourceBeforeRecovery(t *testing.T) {
+	doc := document.Snapshot{Path: filepath.Join(t.TempDir(), "plan.md"), Markdown: []byte(regionSource)}
+	if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f := regionReview(t)
+	th := &f.Threads[0]
+	th.Anchor.Start++
+	// Commit the erroneous selection to the recovery history itself. The
+	// retained copy is internally consistent but disagrees with the source.
+	localChange(t, &f, "delete-thread", f.Controls(th, Access{})[0], "")
+	bad := storedDiscussion(t, f)
+	name := doc.Path + sidecarSuffix
+	if err := os.WriteFile(name, bad, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(doc.Path); err == nil || strings.Contains(err.Error(), "private") {
+		t.Errorf("accepted or disclosed inconsistent private selection: %v", err)
+	}
+	if err := Update(doc, func(*File) error {
+		t.Error("gave corrupt recovery data to updater")
+		return nil
+	}); err == nil || !bytes.Equal(storeBytes(t, name), bad) {
+		t.Fatal("published an update with mismatched retained evidence")
+	}
+}
+
 func TestArtifactStorageRejectsInvalidRecovery(t *testing.T) {
 	doc := storeDocument(t)
 	f := regionReview(t)

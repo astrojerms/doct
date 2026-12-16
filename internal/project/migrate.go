@@ -95,7 +95,7 @@ func (p *Project) prepareMigration(id string) (*migration, error) {
 		return nil, errors.New("review copies differ; reconcile them privately before migrating")
 	}
 	file, err := review.DecodeShared(data)
-	if err != nil || file.DocumentID != id {
+	if err != nil || file.DocumentID != id || file.ValidateSource(doc.Path, m.source.Data) != nil {
 		return nil, errors.New("migration requires a valid review with the configured document ID")
 	}
 	return m, nil

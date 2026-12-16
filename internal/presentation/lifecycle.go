@@ -77,7 +77,7 @@ func (l *Lease) scratch() (scratchPair, error) {
 		return scratchPair{}, errors.New("temporary review files must belong to the current user")
 	}
 	file, err := review.DecodeShared(sidecar.Data)
-	if err != nil || file.DocumentID != l.DocumentID {
+	if err != nil || file.DocumentID != l.DocumentID || file.ValidateSource(sourceName, source.Data) != nil {
 		return scratchPair{}, errors.New("temporary review does not match the presentation")
 	}
 	p := scratchPair{l, source, sidecar}

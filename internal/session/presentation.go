@@ -44,7 +44,7 @@ func PresentedViewWithAssets(store *review.Store, access review.Access, meta Pre
 	if access.Agent || access.Role != "" && access.Role != "open" {
 		return View{}, ErrAccess
 	}
-	s, err := readBoundSnapshot(store, access)
+	s, err := readBoundSnapshot(store, access, images)
 	if err != nil {
 		return View{}, err
 	}
@@ -52,7 +52,7 @@ func PresentedViewWithAssets(store *review.Store, access review.Access, meta Pre
 	if !meta.valid() || !validDisplay(s.file.DocumentID, 256) {
 		return View{}, ErrInvalid
 	}
-	v, err := s.boundView(ThreadFilter{}, access, images)
+	v, err := s.boundView(ThreadFilter{}, access)
 	if err != nil {
 		return View{}, err
 	}

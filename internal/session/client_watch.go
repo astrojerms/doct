@@ -50,7 +50,7 @@ func WatchViews(ctx context.Context, target string, changed func(View, error)) e
 			changed(View{}, err)
 			return
 		}
-		changed(s.view(ThreadFilter{}, review.Access{}, nil), nil)
+		changed(s.view(ThreadFilter{}, review.Access{}), nil)
 	}, 0)
 }
 

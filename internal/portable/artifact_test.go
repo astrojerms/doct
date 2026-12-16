@@ -17,6 +17,44 @@ import (
 	"github.com/astrojerms/doct/internal/session"
 )
 
+func TestPortableRejectsWrongOriginalReference(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const source = "<!-- id: first -->\n![Panel](a.svg)\n\n<!-- id: second -->\n![Panel](a.svg)\n"
+	const path = "plan.md"
+	doc := document.Snapshot{Path: path, Markdown: []byte(source)}
+	idx := artifact.Build(path, doc.Markdown, nil)
+	first, second := idx.Entries()[0].Target, idx.Entries()[1].Target
+	a, err := idx.Select(first, doc.Revision())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := review.NewFile()
+	th, err := f.AddTarget(a, first, "Sam", "Why here?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	th.Target = second // Same exact quote and path, different named reference.
+	data, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, path, source)
+	put(t, path+sidecar, string(data))
+	put(t, "bad.doct", string(archive(t,
+		member{manifestName, `{"version":1,"document":"plan.md","assets":[],"discussions":true}`, 0600},
+		member{"files/plan.md", source, 0600},
+		member{"files/plan.md.doct.json", string(data), 0600},
+	)))
+	if err := Pack(path, "broken.doct", nil, true); err == nil {
+		t.Error("packed a mismatched image reference")
+	}
+	if err := Unpack("bad.doct", "broken"); err == nil {
+		t.Error("imported a mismatched image reference")
+	}
+	wantAbsent(t, "broken.doct")
+	wantAbsent(t, "broken")
+}
+
 func TestPortableArtifactDiscussions(t *testing.T) {
 	imageDir(t)
 	const path = "notes/plan.md"

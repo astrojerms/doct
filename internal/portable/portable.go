@@ -147,12 +147,16 @@ func (e *entry) read(limit int64) error {
 
 // Strip on both pack and unpack: an incoming ZIP may have been made from a
 // raw, recovery-bearing sidecar. V1 has no private history; keep its bytes.
-func (e *entry) shareReview() error {
+func (e *entry) shareReview(source *entry) error {
 	if err := e.read(review.MaxSharedBytes); err != nil {
 		return err
 	}
 	file, err := review.DecodeShared(e.data)
 	if err != nil || file.Version == 1 {
+		return err
+	}
+	// Validate recovery evidence before removing it from the sharing copy.
+	if err := file.ValidateSource(source.name, source.data); err != nil {
 		return err
 	}
 	out := bytes.NewBuffer(e.data[:0])
@@ -186,7 +190,7 @@ func validate(entries []entry, discussions bool) error {
 	if discussions {
 		storage := &entries[1]
 		originalSize := storage.size
-		if err := storage.shareReview(); err != nil {
+		if err := storage.shareReview(&entries[0]); err != nil {
 			return fmt.Errorf("invalid review %q: %w", storage.name, err)
 		}
 		if total-originalSize+storage.size > maxPayload {

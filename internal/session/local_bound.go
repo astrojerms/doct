@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -15,11 +14,11 @@ const MaxActorBytes = 4096
 // The caller narrows the configured IDs before acquiring a store. Check this
 // grant before opening files and ask the store to verify the actual review
 // under that same authority. The label is for display, never path-based I/O.
-func readBoundSnapshot(store *review.Store, access review.Access) (localSnapshot, error) {
+func readBoundSnapshot(store *review.Store, access review.Access, images asset.Set) (localSnapshot, error) {
 	if err := checkAccess(access, store.DocumentID()); err != nil {
 		return localSnapshot{}, err
 	}
-	doc, file, err := store.Read(func(id string) error { return checkAccess(access, id) })
+	doc, file, err := store.ReadWithAssets(func(id string) error { return checkAccess(access, id) }, images)
 	if err != nil {
 		return localSnapshot{}, err
 	}
@@ -41,15 +40,15 @@ func BoundThreadsWithAssets(store *review.Store, filter ThreadFilter, access rev
 	if filter.Inbox != "" && access.Role != "" && access.Role != "open" && filter.Inbox != access.Name {
 		return View{}, ErrDenied
 	}
-	s, err := readBoundSnapshot(store, access)
+	s, err := readBoundSnapshot(store, access, images)
 	if err != nil {
 		return View{}, err
 	}
-	return s.boundView(filter, access, images)
+	return s.boundView(filter, access)
 }
 
-func (s *localSnapshot) boundView(filter ThreadFilter, access review.Access, images asset.Set) (View, error) {
-	v := s.view(filter, access, images)
+func (s *localSnapshot) boundView(filter ThreadFilter, access review.Access) (View, error) {
+	v := s.view(filter, access)
 	if access.Role == "" {
 		removePurge(v.Trash)
 		for i := range v.Threads {
@@ -63,20 +62,16 @@ func (s *localSnapshot) boundView(filter ThreadFilter, access review.Access, ima
 // Counts need neither the source string nor placements. Search and inbox
 // retain the current context for typed discussions without granting images.
 func BoundCatalogViewAs(store *review.Store, op string, access review.Access) (View, error) {
-	s, err := readBoundSnapshot(store, access)
+	s, err := readBoundSnapshot(store, access, nil)
 	if err != nil {
 		return View{}, err
 	}
 	v := s.header()
-	var index *artifact.Index
 	v.Threads = s.project(ThreadFilter{}, func(t *review.Thread) Thread {
 		item := Thread{Thread: *t}
 		if !t.Target.IsZero() {
 			if op == "search" || op == "inbox" && t.Status == "open" {
-				if index == nil {
-					index = artifact.Build(s.doc.Path, s.doc.Markdown, nil)
-				}
-				item.locateTarget(s.doc.Markdown, index)
+				item.locateTarget(s.doc.Markdown, s.doc.Artifacts())
 			}
 		} else if op == "inbox" && t.Status == "open" {
 			for i := range t.Messages {

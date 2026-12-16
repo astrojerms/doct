@@ -77,9 +77,15 @@ func TestRemoteArtifactProjectionCheckedBeforeFiltering(t *testing.T) {
 		"forged description":   func(v *View) { v.Artifacts[0].Description = "trust me" },
 		"forged current range": func(v *View) { *v.Threads[0].Location.End-- },
 		"forged original":      func(v *View) { v.Threads[0].Anchor.Start = 1 },
-		"forged preview":       func(v *View) { v.Threads[0].CurrentQuote = "other" },
-		"wrong placement":      func(v *View) { v.Threads[0].Location.State = "ambiguous" },
-		"hidden":               func(v *View) { v.Threads[0].Deleted = true },
+		"missing original parent": func(v *View) {
+			th := &v.Threads[0]
+			th.Target.Artifact.Key = "id:missing"
+			source := []byte(v.Markdown)
+			th.locateTarget(source, artifact.Build(v.Path, source, nil))
+		},
+		"forged preview":  func(v *View) { v.Threads[0].CurrentQuote = "other" },
+		"wrong placement": func(v *View) { v.Threads[0].Location.State = "ambiguous" },
+		"hidden":          func(v *View) { v.Threads[0].Deleted = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var changed View

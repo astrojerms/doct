@@ -9,6 +9,7 @@ import (
 	"path"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/document"
 )
@@ -152,13 +153,20 @@ func AdjacentID(root *boundfs.Root, source string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := readSource(root, source); err != nil {
+	doc, err := readSource(root, source)
+	if err != nil {
+		return "", err
+	}
+	if err := file.ValidateSource(source, doc.data); err != nil {
 		return "", err
 	}
 	if err := s.ready(); err != nil {
 		return "", err
 	}
 	if err := s.uninterrupted(); err != nil {
+		return "", err
+	}
+	if err := doc.bound.CheckIdentity(); err != nil {
 		return "", err
 	}
 	if err := original.check(); err != nil {
@@ -238,11 +246,22 @@ func (s *Store) snapshotChanged(err error) bool {
 }
 
 func (s *Store) check() error {
-	_, review, err := s.currentReview()
+	file, review, err := s.currentReview()
 	if err != nil {
 		return err
 	}
-	if err := s.root.CheckFile(s.source, MaxSharedBytes); err != nil {
+	if file.Version >= 5 {
+		doc, err := readSource(s.root, s.source)
+		if err != nil {
+			return err
+		}
+		if err := file.ValidateSource(s.source, doc.data); err != nil {
+			return err
+		}
+		if err := doc.bound.CheckIdentity(); err != nil {
+			return err
+		}
+	} else if err := s.root.CheckFile(s.source, MaxSharedBytes); err != nil {
 		return err
 	}
 	return s.checkRead(review)
@@ -262,44 +281,62 @@ func (s *Store) checkRead(review diskFile) error {
 // Read allows inspecting an interrupted acceptance at the selected location
 // so a reviewer can obtain the current guard and revision for recovery.
 func (s *Store) Read(check func(string) error) (document.Snapshot, File, error) {
+	source, file, err := s.ReadWithAssets(check, nil)
+	return source.Snapshot, file, err
+}
+
+// ReadWithAssets shares a single source index with the caller's projection.
+func (s *Store) ReadWithAssets(check func(string) error, images asset.Set) (Source, File, error) {
 	for attempt := range 2 {
 		// Reauthorize before reopening either file as well as against the
 		// actual ID on the fresh snapshot.
 		if attempt != 0 && check != nil {
 			if err := check(s.id); err != nil {
-				return document.Snapshot{}, File{}, err
+				return Source{}, File{}, err
 			}
 		}
-		doc, file, err := s.read(check)
+		doc, file, err := s.read(check, images)
 		if !s.snapshotChanged(err) {
 			return doc, file, err
 		}
 	}
-	return document.Snapshot{}, File{}, ErrBusy
+	return Source{}, File{}, ErrBusy
 }
 
-func (s *Store) read(check func(string) error) (document.Snapshot, File, error) {
+func (s *Store) read(check func(string) error, images asset.Set) (Source, File, error) {
 	w, file, err := s.load()
 	if err != nil {
-		return document.Snapshot{}, File{}, err
+		return Source{}, File{}, err
 	}
 	if check != nil {
 		if err := check(file.DocumentID); err != nil {
-			return document.Snapshot{}, File{}, err
+			return Source{}, File{}, err
 		}
 	}
+	source := Source{Snapshot: w.snapshot(), images: images}
+	if err := source.validate(&file); err != nil {
+		return Source{}, File{}, err
+	}
 	if err := w.source.bound.CheckIdentity(); err != nil {
-		return document.Snapshot{}, File{}, err
+		return Source{}, File{}, err
 	}
 	if err := s.checkRead(w.review); err != nil {
-		return document.Snapshot{}, File{}, err
+		return Source{}, File{}, err
 	}
-	return w.snapshot(), file, nil
+	return source, file, nil
 }
 
 // UpdateChecked serializes with moves, acceptances and adjacent writers. fn
 // receives the current exact source, not a path to reopen outside the root.
 func (s *Store) UpdateChecked(check func(string) error, fn func(document.Snapshot, *File) (bool, error)) error {
+	return s.UpdateWithAssets(check, nil, func(source *Source, file *File) (bool, error) {
+		return fn(source.Snapshot, file)
+	})
+}
+
+// UpdateWithAssets supplies the same checked source index for selection and
+// publication. Only the caller can grant access to an image snapshot.
+func (s *Store) UpdateWithAssets(check func(string) error, images asset.Set, fn func(*Source, *File) (bool, error)) error {
 	unlock, err := s.root.LockContext(s.lockContext, path.Dir(s.source), path.Dir(s.stem))
 	if err != nil {
 		return err
@@ -312,9 +349,7 @@ func (s *Store) UpdateChecked(check func(string) error, fn func(document.Snapsho
 	if err := s.uninterrupted(); err != nil {
 		return err
 	}
-	return w.update(file, check, func(f *File) (bool, error) {
-		return fn(w.snapshot(), f)
-	})
+	return w.update(file, check, images, fn)
 }
 
 // AcceptChecked holds the same lock set across both replacements, including

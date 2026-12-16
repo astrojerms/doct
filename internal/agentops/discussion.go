@@ -164,7 +164,7 @@ func purge(ctx context.Context, path string, q Request) (PurgeResult, error) {
 	if q.Revision != "" && q.Revision != revision {
 		return PurgeResult{}, fmt.Errorf("%w: current Markdown revision is %s", session.ErrStale, revision)
 	}
-	file, err := review.Load(path)
+	_, file, err := review.LoadWithAssets(doc, nil)
 	if err != nil {
 		return PurgeResult{}, err
 	}

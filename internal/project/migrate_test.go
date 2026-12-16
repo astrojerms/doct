@@ -204,6 +204,29 @@ func TestMigratePreservesSubmittedArtifactsAndChecksEvidence(t *testing.T) {
 	checkMoveFile(t, f.source, doc.Markdown)
 }
 
+func TestMigrationRejectsWrongOriginalImage(t *testing.T) {
+	f := newMoveFixture(t)
+	doc := document.Snapshot{Path: f.source, Markdown: []byte("<!-- id: panel -->\n![View](one.svg)\n")}
+	writeMoveFile(t, f.source, doc.Markdown)
+	idx := artifact.Build(doc.Path, doc.Markdown, nil)
+	target := idx.Entries()[0].Target
+	a, err := idx.Select(target, doc.Revision())
+	moveOK(t, err)
+	file := review.NewFile()
+	file.DocumentID = moveID
+	th, err := file.AddTarget(a, target, "Lee", "Which field?")
+	moveOK(t, err)
+	th.Target.Artifact.Key = "id:other"
+	data, err := json.Marshal(file)
+	moveOK(t, err)
+	writeMoveFile(t, f.adjacent, data)
+	if err := f.open(t, Shared).Migrate(moveID, Shared); err == nil {
+		t.Fatal("migrated a reference absent from its reviewed revision")
+	}
+	checkMoveFile(t, f.adjacent, data)
+	checkMoveFile(t, f.shared, nil)
+}
+
 func TestMigrationRefusesConflicts(t *testing.T) {
 	foreign := []byte(`{"version":1,"document_id":"other","threads":[]}`)
 	invalid := []byte(`{"version":1,"document_id":"Plan_A","threads":[null]}`)

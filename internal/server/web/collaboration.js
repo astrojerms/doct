@@ -1,3 +1,5 @@
+import {targetLabel} from './artifacts.js';
+
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
 const activity = $('#activity');
@@ -113,6 +115,7 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
     section.dataset.group = thread.id;
     const number = `#${index + 1}`;
     section.append(identifier(`Thread ${number} · ${thread.status} ·`, thread.id));
+    if (thread.target) section.append(element('p', targetLabel(thread.target), 'target-label'));
     items.append(section);
     return (reason, label, detail, message, suggestion) => {
       const item = element('button', `${number} · ${label}`);
@@ -264,6 +267,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     if (decision) proposal(context, record, staleReason(thread, record.anchor, revision));
     else if (op === 'assign' || op === 'unassign') {
       if (thread.assignee) context.append(element('p', `Assigned to ${thread.assignee}`));
+      if (thread.target) context.append(element('p', targetLabel(thread.target), 'target-label'));
       context.append(element('pre', thread.anchor.quote, 'review-quote'));
     } else {
       if (record) {
@@ -365,7 +369,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
 
   function discussion(card, thread, mapped) {
     const actions = card.querySelector('.review-actions');
-    const open = thread.status === 'open' && thread.location.state === 'attached';
+    const open = !thread.target && thread.status === 'open' && thread.location.state === 'attached';
     if (canEdit()) {
       control(actions, thread, 'assign');
       if (thread.assignee) control(actions, thread, 'unassign');

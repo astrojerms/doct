@@ -1,9 +1,11 @@
+import {targetLabel} from './artifacts.js';
+
 const prefix = 'doct.draft.v1:';
 const encoder = new TextEncoder();
 
 // Keep independent editors (even two replies to the same thread) independent
 // in storage too. The key names a piece of work, not a target or an account.
-export function createDrafts({shared, restoreSelection, restore, getView, getDraft, canComment, synced, authorChanged, detachedCleared, refresh, preserveMargin}) {
+export function createDrafts({shared, restoreSelection, restoreTarget, restore, getView, getDraft, canComment, synced, authorChanged, detachedCleared, refresh, preserveMargin}) {
   const list = document.querySelector('#drafts');
   const note = document.querySelector('#draft-note');
   const author = document.querySelector('#author');
@@ -128,7 +130,7 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     change(active.copy ??= {}, JSON.stringify(record), receiptOnly);
   }
 
-  function begin({op, revision, id, start, quote}, restored) {
+  function begin({op, revision, id, start, quote, target}, restored) {
     if (shared && !volatile) return;
     if (restored) {
       active = {copy: restored.copy, record: restored.record, restored: true};
@@ -136,8 +138,12 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
       active ??= {};
       active.restored = false;
       active.record = {scope: scope(getView()), op, revision, uncertain: active.record?.uncertain || false};
-      if (op === 'comment') Object.assign(active.record, {start, end: start + encoder.encode(quote).length, quote});
-      else active.record.id = id;
+      if (op === 'comment') {
+        Object.assign(active.record, {start, end: start + encoder.encode(quote).length, quote});
+        // A checkpoint missing its typed evidence must never be restored
+        // as a passage, even when its exact bytes are selectable as text.
+        if (target) Object.assign(active.record, {op: 'artifact', target});
+      } else active.record.id = id;
       save();
     }
     reconcile();
@@ -166,22 +172,32 @@ export function createDrafts({shared, restoreSelection, restore, getView, getDra
     }
     const view = getView();
     if (record?.scope !== scope(view)) return;
-    const {op, revision, body, uncertain, id, start, end, quote} = record;
+    const {op, revision, body, uncertain, id, start, end, quote, target} = record;
+    if ((op === 'artifact') !== Object.hasOwn(record, 'target')) return;
     if (typeof body !== 'string' || !body || typeof uncertain !== 'boolean' ||
         typeof revision !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(revision)) return;
     let stale = revision !== view.revision ? 'Document changed.' : '';
     let range, label;
     const action = {op, revision, instance: view.instance, expected_document_id: view.document_id};
-    if (op === 'comment') {
+    if (op === 'comment' || op === 'artifact') {
       if (view.presentation) return;
       if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || typeof quote !== 'string' ||
           !quote || end - start !== encoder.encode(quote).length) return;
-      if (!stale) {
-        range = restoreSelection(start, end, quote);
-        if (!range) return;
+      Object.assign(action, {op: 'comment', start, quote});
+      if (op === 'artifact') {
+        label = `Artifact comment at byte ${start}`;
+        if (!stale) {
+          action.target = restoreTarget(target, start, end, quote);
+          if (action.target) label = targetLabel(action.target);
+          else stale = 'Target unavailable or changed.';
+        }
+      } else {
+        label = `Comment at byte ${start}`;
+        if (!stale) {
+          range = restoreSelection(start, end, quote);
+          if (!range) return;
+        }
       }
-      Object.assign(action, {start, quote});
-      label = `Comment at byte ${start}`;
     } else if (op === 'reply') {
       if (!view.document_id || typeof id !== 'string' || !id) return;
       const thread = view.threads.find(t => t.id === id);

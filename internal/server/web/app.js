@@ -1,3 +1,4 @@
+import {createArtifacts, targetLabel} from './artifacts.js';
 import {createCollaboration} from './collaboration.js';
 import {createDrafts} from './drafts.js';
 import {createPresentation} from './presentation.js';
@@ -9,6 +10,7 @@ const $ = selector => document.querySelector(selector);
 const article = $('#document');
 const tools = $('#tools');
 const composer = $('#composer');
+const composerTarget = $('#composer-target');
 const message = $('#message');
 const author = $('#author');
 const dialog = $('#action');
@@ -197,8 +199,9 @@ function showTools(event) {
   const inDocument = range && !native.isCollapsed && range.intersectsNode(article);
   selected = inDocument && native.rangeCount === 1 && selection(range);
   if (inDocument || moving) searchHit = null;
-  const replacing = draft?.op === 'comment' || presentation?.reselecting;
-  const comment = canComment() && !moving && (!draft || replacing) && (!presentation || presentation.accepting);
+  const replacing = (draft?.op === 'comment' && !draft.target) || presentation?.reselectingText;
+  const comment = canComment() && !moving && !draft?.target && !presentation?.reselectingTarget &&
+    (!draft || replacing) && (!presentation || presentation.accepting);
   const match = searchHit && comment;
   tools.hidden = !inDocument && !moving && !match;
   if (tools.hidden) return;
@@ -222,7 +225,9 @@ function showTools(event) {
 }
 
 function clearSelection() {
+  const wasMoving = moving;
   moving = selected = searchHit = null;
+  if (wasMoving) artifacts.sync();
   tools.hidden = true;
   getSelection().removeAllRanges();
 }
@@ -237,8 +242,8 @@ document.onkeydown = event => {
 };
 $('#highlight').onclick = () => save({op: 'highlight', ...selected});
 function usePassage(target, replace) {
-  if (!target || (presentation && !presentation.accepting)) return;
-  if (presentation?.reselecting) return presentation.retarget(target);
+  if (!target || draft?.target || presentation?.reselectingTarget || (presentation && !presentation.accepting)) return;
+  if (presentation?.reselectingText) return presentation.retarget(target);
   compose({op: 'comment', ...target}, replace);
 }
 $('#comment').onclick = () => usePassage(selected, false);
@@ -256,8 +261,33 @@ $('#bookmark-passage').onclick = () => workspace.bookmark(selectedPassage());
 function reattach(id) {
   if (selected) return save({op: 'reattach', id, ...selected});
   moving = id;
+  artifacts.sync();
   showTools();
   if (compact.matches) article.scrollIntoView();
+}
+
+function targetAction() {
+  if (!view || !canComment() || moving || saving || (presentation && !presentation.accepting) ||
+      presentation?.reselectingText || (draft && !draft.target)) return false;
+  return draft || presentation?.reselectingTarget ? 'replace' : 'comment';
+}
+
+function chooseTarget({target, start, end}) {
+  if (!targetAction()) return;
+  // The private queue and recovery checkpoint need the exact reviewed
+  // bytes even when several visual choices share this one source range.
+  const selection = {target, start, quote: decoder.decode(source.subarray(start, end)), revision: view.revision};
+  if (presentation?.reselectingTarget) {
+    clearSelection();
+    return presentation.retarget(selection);
+  }
+  compose({op: 'comment', ...selection}, !!draft);
+}
+
+function restoreTarget(target, start, end, quote) {
+  const choice = artifacts.choice(target);
+  if (choice && choice.start === start && choice.end === end &&
+      decoder.decode(source.subarray(start, end)) === quote) return choice.target;
 }
 
 // A draft owns its revision and quote independently of incoming snapshots.
@@ -278,7 +308,13 @@ function compose(action, replace = false, restored) {
       draft.instance = view.instance;
       draft.expected_document_id = view.document_id;
     }
-    if (draft.op === 'comment') {
+    if (draft.target) {
+      markTargets();
+      if (!compact.matches) {
+        room.reveal();
+        artifacts.reveal({target: draft.target});
+      }
+    } else if (draft.op === 'comment') {
       const range = searchHit ? searchHit.range : restored?.range ?? getSelection().getRangeAt(0).cloneRange();
       if (restored && range) revealSource(range);
       mark('draft', range ? [range] : []);
@@ -312,20 +348,34 @@ function untouchedEdit() {
   return original && message.value === original.body.replace(/\r\n?/g, '\n');
 }
 
+function staleDraft() {
+  return draft.revision !== view.revision || draft.instance !== view.instance ||
+    (draft.op !== 'edit' && draft.expected_document_id !== view.document_id);
+}
+
+function targetPlacement({state, reason}) {
+  return state === 'attached' ? state : `Unplaced · ${state} · ${reason}`;
+}
+
 function updateComposer() {
-  presentation?.update();
+  if (presentation) presentation.update();
+  else artifacts.sync();
   composer.hidden = !draft;
   $('#empty').hidden = !!draft || view.threads.length > 0;
   const quote = composer.querySelector('blockquote');
   if (!draft) {
-    quote.textContent = $('#warning').textContent = '';
+    quote.textContent = composerTarget.textContent = $('#warning').textContent = '';
     return;
   }
   const reply = draft.op === 'reply';
   const edit = draft.op === 'edit';
   const thread = draft.id && view.threads.find(t => t.id === (edit ? draft.parent : draft.id));
-  const stale = draft.revision !== view.revision || draft.instance !== view.instance ||
-    (!edit && draft.expected_document_id !== view.document_id);
+  const stale = staleDraft();
+  const target = draft.target || thread?.target;
+  composerTarget.hidden = !target;
+  composerTarget.textContent = target ? targetLabel(target) : '';
+  if (thread?.target) composerTarget.append(` · ${targetPlacement(thread.location)} · Original source`);
+  message.setAttribute('aria-describedby', target ? 'composer-target warning' : 'warning');
   composer.querySelector('label').textContent = edit ? `Edit ${draft.kind}` : reply ? 'Reply' : 'Comment';
   $('#edit-note').hidden = !edit;
   $('#post-mode').hidden = !presentation;
@@ -340,6 +390,7 @@ function updateComposer() {
   else if (reply && thread.status === 'resolved') warning = canEdit() ?
     'Reopen this thread to reply.' : 'An editor must reopen this thread before you can reply.';
   else if (stale) warning = reply ? 'Document changed. Review the new text before replying.' :
+    draft.target ? 'Document changed. Choose the target again in Artifacts and select Use target.' :
     'Document changed. Select the passage again and choose Use selection.';
   if (presentation && !reply && !edit && !presentation.accepting) {
     warning = 'This review is closed to new comments. Copy your draft before leaving.';
@@ -352,7 +403,9 @@ function updateComposer() {
 
 function closeComposer() {
   CSS.highlights?.delete('draft');
+  const target = draft?.target;
   draft = null;
+  if (target) markTargets();
   message.value = '';
   updateComposer();
 }
@@ -382,6 +435,12 @@ composer.onsubmit = event => {
     return;
   }
   const {parent, kind, ...action} = draft;
+  // Immediate typed comments have exactly one selector. The server
+  // derives their source evidence under the mutation lock.
+  if (action.target) {
+    delete action.start;
+    delete action.quote;
+  }
   action.body = message.value;
   save(action);
 };
@@ -400,11 +459,22 @@ const room = createRoom({
   search: () => reader.search(), outline: () => reader.outline(),
   nextUnread: () => reader.nextUnread(), nextMatch: delta => reader.nextMatch(delta)
 });
+const artifacts = createArtifacts({
+  room, notify, canSelect: targetAction, choose: chooseTarget, visit: id => visit(id, 'card')
+});
+const markedTargets = [];
+function markTargets() {
+  const pending = draft?.target && !staleDraft() ? draft.target : undefined;
+  const activeID = markedTargets.length ? active().thread?.id : undefined;
+  artifacts.mark(markedTargets, activeID, pending);
+}
+
 const reader = createReader({
   shared, room, navigate: visit, active, cardFor, project, mark, passage, notify,
   onMatch(target, range) {
     if (searchHit) clearSelection();
-    if (!target || !presentation?.accepting || (draft && draft.op !== 'comment')) return;
+    if (!target || !presentation?.accepting || presentation.reselectingTarget ||
+        (draft && (draft.op !== 'comment' || draft.target))) return;
     clearSelection();
     searchHit = {target, range};
     showTools();
@@ -416,12 +486,18 @@ const reader = createReader({
       if (!cardFor(id).hidden) ranges.set(id, range);
     }
     mark('threads', ranges.values());
+    markedTargets.length = 0;
+    for (const thread of view.threads) {
+      if (thread.target && thread.location.state === 'attached' && !thread.unhighlighted &&
+          !cardFor(thread.id).hidden) markedTargets.push(thread);
+    }
+    markTargets();
     focusThread();
     room.layout();
   }
 });
 const drafts = createDrafts({
-  shared, restoreSelection, refresh, canComment, preserveMargin,
+  shared, restoreSelection, restoreTarget, refresh, canComment, preserveMargin,
   getView: () => view, getDraft: () => draft, synced: () => synced,
   restore: (action, restored) => compose(action, false, restored),
   authorChanged() { if (draft) closeComposer(); },
@@ -617,25 +693,86 @@ function renderTrash() {
   }
 }
 
-function threadCard(thread, i) {
+// Keep the reviewed statement on the card. Decode current context only
+// on inspection: a single block may have many discussions, and its length
+// and position can both change independently of the original selection.
+function targetContext(card, {target, anchor, location, id}) {
+  const label = document.createElement('p');
+  label.className = 'target-label';
+  label.textContent = targetLabel(target);
+  const original = card.querySelector('blockquote');
+  const caption = document.createElement('p');
+  caption.className = 'review-target';
+  caption.textContent = 'Original source';
+  original.before(label, caption);
+  original.tabIndex = 0;
+  original.setAttribute('aria-label', caption.textContent);
+  const details = card.querySelector('details');
+  details.hidden = false;
+  details.className = 'target-context';
+  const summary = details.querySelector('summary');
+  summary.textContent = 'Target details';
+  details.replaceChildren(summary);
+  function inspect() {
+    const originalEnd = anchor.start + encoder.encode(anchor.quote).length;
+    const add = text => {
+      const info = document.createElement('p');
+      info.textContent = text;
+      details.append(info);
+    };
+    add(`Thread ${id}`);
+    add(`Original revision ${anchor.revision} · UTF-8 bytes ${anchor.start}–${originalEnd} (end exclusive)`);
+    add(`Current revision ${view.revision}`);
+    if (location.state !== 'attached') return;
+    const {start, end} = location;
+    const choice = artifacts.choice(target);
+    if (choice?.description) add(choice.description);
+    add(`Current source · UTF-8 bytes ${start}–${end} (end exclusive)`);
+    const context = document.createElement('pre');
+    context.className = 'review-quote';
+    context.tabIndex = 0;
+    const current = document.createElement('mark');
+    current.textContent = decoder.decode(source.subarray(start, end));
+    let from = Math.max(0, start - 96), to = Math.min(source.length, end + 96);
+    while ((source[from] & 0xc0) === 0x80) from++;
+    while ((source[to] & 0xc0) === 0x80) to++;
+    context.append(decoder.decode(source.subarray(from, start)), current, decoder.decode(source.subarray(end, to)));
+    details.append(context);
+  }
+  // Rebuild an expanded context before restoring its focus and scroll.
+  if (details.open) inspect();
+  else details.ontoggle = () => {
+    if (!details.open || !details.isConnected) return;
+    details.ontoggle = null;
+    inspect();
+  };
+}
+
+function threadCard(thread, i, expanded) {
   const {id, status, location, anchor, messages} = thread;
   const card = $('#thread').content.firstElementChild.cloneNode(true);
   const find = selector => card.querySelector(selector);
   card.id = `thread-${id}`;
   card.dataset.threadId = id;
+  if (expanded) find('details').open = true;
   const link = find('a');
   const hash = fragment(id);
   if (hash) link.href = hash;
   link.textContent = `#${i + 1}`;
-  link.title = 'Link to thread and passage';
+  link.title = thread.target ? 'Link to thread and target' : 'Link to thread and passage';
   link.onclick = event => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     visit(id, 'passage');
   };
-  const range = location.state === 'attached' && project(location);
+  const range = !thread.target && location.state === 'attached' && project(location);
   if (range && !thread.unhighlighted) allRanges.set(id, range);
-  find('.placement').textContent = location.state === 'attached' && !range ? 'Attached · source only' : location.state;
+  if (thread.target) {
+    find('.placement').textContent = targetPlacement(location);
+    targetContext(card, thread);
+  } else {
+    find('.placement').textContent = location.state === 'attached' && !range ? 'Attached · source only' : location.state;
+  }
   if (thread.unhighlighted) {
     find('.removed').textContent = 'Highlight removed';
     find('.removed').hidden = false;
@@ -649,7 +786,7 @@ function threadCard(thread, i) {
   card.classList.toggle('resolved', status === 'resolved');
   card.classList.toggle('unplaced', location.state !== 'attached');
   find('blockquote').textContent = anchor.quote;
-  if (thread.original_quote !== anchor.quote) {
+  if (!thread.target && thread.original_quote !== anchor.quote) {
     find('details').hidden = false;
     find('details blockquote').textContent = thread.original_quote;
   }
@@ -660,7 +797,8 @@ function threadCard(thread, i) {
     appendMessage(content, item, id, thread.controls[index + 1], opener && !index ? 'comment' : 'reply');
   });
   find('.reply').hidden = !canComment() || status === 'resolved';
-  find('.resolve').hidden = find('.reattach').hidden = !canEdit();
+  find('.resolve').hidden = !canEdit();
+  find('.reattach').hidden = !canEdit() || !!thread.target;
   find('footer').hidden = !canEdit() && find('.reply').hidden;
   find('.reply').onclick = () => compose({op: 'reply', id, revision: view.revision});
   find('.resolve').textContent = status === 'open' ? 'Resolve' : 'Reopen';
@@ -669,8 +807,10 @@ function threadCard(thread, i) {
     if (!room.confirmChanges) return save(action);
     confirmAction(action, find('.resolve').textContent, `This will ${action.op} the discussion.`, control.guard);
   };
-  find('.reattach').onmousedown = event => event.preventDefault();
-  find('.reattach').onclick = () => reattach(id);
+  if (!thread.target) {
+    find('.reattach').onmousedown = event => event.preventDefault();
+    find('.reattach').onclick = () => reattach(id);
+  }
   const control = thread.controls[0];
   const actions = find('.thread-actions');
   workspace?.actions(actions, threadTarget(id));
@@ -741,11 +881,15 @@ function focusThread(destination, suggestion) {
   const sourceBlock = range && revealSource(range);
   room.reveal(thread.id);
   // The rail's card gaps depend on where the passage lands in the viewport.
-  if (range && (!compact.matches || destination === 'passage')) {
-    passage(range);
-    if (compact.matches) {
-      (sourceBlock || article).focus({preventScroll: true});
-      return;
+  if (!compact.matches || destination === 'passage') {
+    if (range) {
+      passage(range);
+      if (compact.matches) {
+        (sourceBlock || article).focus({preventScroll: true});
+        return;
+      }
+    } else if (thread.target && thread.location.state === 'attached' && !thread.unhighlighted) {
+      if (artifacts.reveal(thread) && compact.matches) return;
     }
   }
   target.focus({preventScroll: true});
@@ -881,7 +1025,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   }
   // Preserve a live selection through the first initialization only. Never
   // migrate a recovered draft, or infer the identity of a replacement review.
-  if (!switched && !changed && !submitted && draft?.op === 'comment' && !drafts.restored() &&
+  if (!switched && !changed && !submitted && draft?.op === 'comment' && !draft.target && !drafts.restored() &&
       draft.revision === snapshot.revision && !view.document_id && snapshot.document_id) {
     draft.expected_document_id = snapshot.document_id;
   }
@@ -910,12 +1054,13 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   const replacement = !switched && room.marginFocus(focused);
   const focusTop = replacement && visibleMarginTop(focused);
   if (redraw) renderDocument(markdown, html, changed ? bytes : source);
-  if (moving && !snapshot.threads.some(t => t.id === moving)) clearSelection();
+  if (moving && !snapshot.threads.some(t => t.id === moving && !t.target)) clearSelection();
   view = snapshot;
+  artifacts.render(view);
   if (initial && view.presentation) {
     presentation = createPresentation({
       signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, presentationChanged,
-      getView: () => view, hasDraft: () => !!draft, synced: () => synced
+      getView: () => view, hasDraft: () => !!draft, synced: () => synced, targetLabel, syncTargets: () => artifacts.sync()
     });
   }
   linkedReview ||= view.document_id;
@@ -924,9 +1069,10 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   renderTrash();
   allRanges.clear();
   const ordered = view.threads.map((thread, index) => {
-    const card = threadCard(thread, index);
-    if (!switched && cardFor(thread.id)?.querySelector('details[open]')) card.querySelector('details').open = true;
-    const start = allRanges.has(thread.id) ? thread.location.start : Infinity;
+    const expanded = !switched && cardFor(thread.id)?.querySelector('details[open]');
+    const card = threadCard(thread, index, expanded);
+    const marked = thread.target ? !thread.unhighlighted && thread.location.state === 'attached' : allRanges.has(thread.id);
+    const start = marked ? thread.location.start : Infinity;
     return {card, start};
   });
   ordered.sort((a, b) => a.start - b.start);
@@ -1202,6 +1348,7 @@ async function save(action) {
   }
   if (action.author && oversizedAuthor(action.author)) return;
   saving = true;
+  artifacts.sync();
   notify('');
   const originalSelection = selected;
   action.instance ??= view.instance;
@@ -1274,7 +1421,7 @@ async function save(action) {
         $('#clear-name').disabled = clearDisabled;
         updateComposer();
         if (focusLost()) (draft ? message : $('#search')).focus();
-      }
+      } else artifacts.sync();
       refresh();
     }
   }
@@ -1304,6 +1451,8 @@ function clearReview(endSession = false) {
   $('#trash-note').textContent = $('#link-warning').textContent = '';
   $('#link-warning').hidden = $('#show-trash').hidden = true;
   clearSelection();
+  artifacts.clear();
+  markedTargets.length = 0;
   ranges.clear();
   allRanges.clear();
   CSS.highlights?.clear();
@@ -1314,7 +1463,7 @@ function clearReview(endSession = false) {
   article.replaceChildren();
   $('#cards').replaceChildren();
   for (const element of [$('#filename'), $('#name'), $('#role'), $('#permissions'), $('#count'),
-    $('#total'), $('#warning'), composer.querySelector('blockquote')]) element.textContent = '';
+    $('#total'), $('#warning'), composerTarget, composer.querySelector('blockquote')]) element.textContent = '';
   $('#name').removeAttribute('title');
   document.title = 'doct';
   message.value = token.value = '';

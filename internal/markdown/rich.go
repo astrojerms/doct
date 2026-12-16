@@ -78,18 +78,25 @@ func diagramBody(source []byte, lines *text.Segments) (string, bool) {
 	return body.String(), true
 }
 
-// Both discovery and rendering must admit exactly the same whole drawings.
-func (p *preview) drawing(body string, complete bool) (*diagram.Diagram, string, bool) {
+// Count rejected attempts too. Terminal layout needs the whole model, not
+// a second, browser-specific rendering of it.
+func (p *preview) parseDiagram(body string, complete bool) (*diagram.Diagram, bool) {
 	if p.diagrams == maxDiagrams {
-		return nil, "", true
+		return nil, true
 	}
 	p.diagrams++
 	if !complete {
-		return nil, "", false
+		return nil, false
 	}
-	d, err := diagram.Parse(body)
-	if err != nil {
-		return nil, "", false
+	d, _ := diagram.Parse(body)
+	return d, false
+}
+
+// Both discovery and browser rendering must admit the same whole drawings.
+func (p *preview) drawing(body string, complete bool) (*diagram.Diagram, string, bool) {
+	d, overflow := p.parseDiagram(body, complete)
+	if d == nil {
+		return nil, "", overflow
 	}
 	if p.svgBytes == maxSVGBytes {
 		return d, "", false

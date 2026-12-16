@@ -55,9 +55,10 @@ func Comment(source []byte) string {
 // grants and running budgets on that writer, never on the shared parser.
 type documentWriter struct {
 	*bufio.Writer
-	preview *preview
-	image   ast.Node // an image nested in a description contributes only text
-	hooks   int
+	preview  *preview
+	terminal *terminalProjection
+	image    ast.Node // an image nested in a description contributes only text
+	hooks    int
 }
 
 func (p pipeline) markdown(source []byte) goldmark.Markdown {
@@ -203,7 +204,9 @@ func codeBlock(w util.BufWriter, source []byte, node ast.Node, entering bool) (a
 	language := fenceLanguage(source, fence)
 	out := w.(*documentWriter)
 	lines := node.Lines()
-	if strings.EqualFold(language, "mermaid") {
+	if out.terminal != nil {
+		out.terminalCode(source, lines, fence, language)
+	} else if strings.EqualFold(language, "mermaid") {
 		out.mermaid(source, fence)
 	} else {
 		var tokens []syntaxToken
@@ -218,10 +221,14 @@ func codeBlock(w util.BufWriter, source []byte, node ast.Node, entering bool) (a
 func (w *documentWriter) hook(start int) {
 	if w.hooks < MaxArtifacts {
 		w.hooks++
-		w.WriteString(` data-artifact-start="`)
-		w.WriteString(strconv.Itoa(start))
-		w.WriteByte('"')
+		w.artifactStart(start)
 	}
+}
+
+func (w *documentWriter) artifactStart(start int) {
+	w.WriteString(` data-artifact-start="`)
+	w.WriteString(strconv.Itoa(start))
+	w.WriteByte('"')
 }
 
 func (w *documentWriter) pre(source []byte, lines *text.Segments, tokens []syntaxToken, kind string, fence *ast.FencedCodeBlock) {
@@ -239,6 +246,10 @@ func (w *documentWriter) pre(source []byte, lines *text.Segments, tokens []synta
 	default:
 		w.WriteString("<pre><code>")
 	}
+	w.codeLines(source, lines, tokens)
+}
+
+func (w *documentWriter) codeLines(source []byte, lines *text.Segments, tokens []syntaxToken) {
 	for i := range lines.Len() {
 		tokens = codeLine(w, source, lines.At(i), '\n', tokens)
 	}

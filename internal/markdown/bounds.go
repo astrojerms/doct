@@ -31,7 +31,7 @@ var endsKey = parser.NewContextKey()
 
 type sourceEnds map[ast.Node]int
 
-// Keep a bounded amount of parse-local metadata, and none while rendering.
+// Only artifact discovery and the terminal projection request these bounds.
 // Block parsing precedes inline parsing; nested images count here too.
 const maxEnds = MaxArtifacts + maxImageCaptions
 

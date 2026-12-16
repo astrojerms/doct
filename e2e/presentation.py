@@ -81,7 +81,19 @@ def terminal(binary, url, author, columns=180, rows=36, quit_keys=b"q"):
             try:
                 yield see
                 press(quit_keys, time.monotonic() + LIMIT)
-                assert child.wait(timeout=LIMIT) == 0
+                # The final repaint can fill the PTY and block exit. Watch the
+                # child as well: we keep the slave open to check its settings.
+                exited = os.pidfd_open(child.pid)
+                try:
+                    deadline = time.monotonic() + LIMIT
+                    while (left := deadline - time.monotonic()) > 0:
+                        if master not in select.select([master, exited], [], [], left)[0]:
+                            break
+                        os.read(master, 32768)
+                finally:
+                    os.close(exited)
+                status = child.wait(timeout=0)
+                assert status == 0, status
                 assert termios.tcgetattr(slave) == cooked, "terminal settings not restored"
             finally:
                 if child.poll() is None:
@@ -275,7 +287,11 @@ def finish_elsewhere(see, before):
         # Split the real prompt at every byte. The title alone must not release
         # the next keystroke, even when it arrived in a separate PTY read.
         prompt = peer("f", "Finish review?", read_size=1)
-        assert prompt.endswith(CONFIRM), prompt
+        assert "Ends new batches for everyone. Threads are unchanged." in prompt, prompt
+        assert "Does not approve, resolve or delete anything." in prompt, prompt
+        assert "Reviewer Sam · Worker study" in prompt, prompt
+        # A painted background fills the rest of the footer with spaces.
+        assert prompt.rstrip(" ").endswith(CONFIRM), prompt
         peer(ESC, "Review preview", SEND)
         private(before, "Do not send")
         peer("f", "Finish review?", CONFIRM)
@@ -283,7 +299,8 @@ def finish_elsewhere(see, before):
     see("", "Review finished")
     see("\r", "1 unsent")
     see("V", "Review preview", "Do not send")
-    see(ESC, "Document focus")
+    # Make the repaint after dismissing the quit prompt exceed the PTY buffer.
+    see(ESC, "Document focus", size=(100, 240))
     see("q", "Discard unsent", CONFIRM)
     done, = events("finished")
     assert done["author"] == "Sam" and cli("threads", DOC)["threads"] == []

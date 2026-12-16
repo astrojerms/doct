@@ -5,6 +5,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/artifact"
 )
 
 const (
@@ -33,6 +36,24 @@ type DeliveryItem struct {
 	Start        int    `json:"start"`
 	SectionID    string `json:"section_id"`
 	SectionStart int    `json:"section_start"`
+	TargetDigest string `json:"target_digest,omitempty"`
+}
+
+func threadTargetDigest(t *Thread) string {
+	return targetDigest(t.Target, t.Anchor)
+}
+
+// A typed anchor contains only the original revision, start and exact quote.
+// Commit to that selection and its meaning, never to mutable message content
+// or current placement. Text deliveries keep their original v4 encoding.
+func targetDigest(target artifact.Target, a anchor.Anchor) string {
+	if target.IsZero() {
+		return ""
+	}
+	return stateDigest(struct {
+		Target artifact.Target `json:"target"`
+		Anchor anchor.Anchor   `json:"anchor"`
+	}{target, a})
 }
 
 func ValidReviewID(id string) bool {
@@ -130,6 +151,9 @@ func (f *File) validateDeliveries(ids map[string]bool) error {
 // Validation may inspect private evidence. Projection must instead use only
 // visible threads and non-withdrawn messages, never Saved or Retired.
 func (f *File) matchesOpener(t *Thread, d *Delivery, item DeliveryItem) bool {
+	if item.TargetDigest != "" && (f.Version < 5 || !validDigest(item.TargetDigest)) {
+		return false
+	}
 	h := f.history(t.ID)
 	if t.Hidden() {
 		if h.Saved == nil {
@@ -139,12 +163,14 @@ func (f *File) matchesOpener(t *Thread, d *Delivery, item DeliveryItem) bool {
 				return false
 			}
 			r := h.Retired[0]
+			origin := msgDigest(Message{ID: r.ID, Author: d.Author, CreatedAt: r.CreatedAt})
 			return r.ID == item.MessageID && r.Decision == "" && r.CreatedAt.Equal(t.CreatedAt) &&
-				r.Origin != r.Current && r.Origin == msgDigest(Message{ID: r.ID, Author: d.Author, CreatedAt: r.CreatedAt})
+				r.Origin != r.Current && r.Origin == retiredOpenerOrigin(origin, item.TargetDigest)
 		}
 		t = h.Saved
 	}
-	if t.Author != d.Author || len(t.Messages) == 0 || len(t.OriginalQuote) > MaxSharedBytes-item.Start {
+	if t.Author != d.Author || len(t.Messages) == 0 || len(t.OriginalQuote) > MaxSharedBytes-item.Start ||
+		item.TargetDigest != threadTargetDigest(t) {
 		return false
 	}
 	m := &t.Messages[0]
@@ -152,11 +178,11 @@ func (f *File) matchesOpener(t *Thread, d *Delivery, item DeliveryItem) bool {
 		m.typed() || m.Agent || f.history(m.ID).Owner != "" {
 		return false
 	}
-	// A later explicit selection supersedes the original anchor. No other
-	// operation can change the reviewed quote, revision or start.
+	// Only text can be explicitly reattached. No other operation can
+	// change the reviewed quote, revision or start.
 	for _, step := range h.Steps {
 		if step.Op == "reattach" {
-			return true
+			return t.Target.IsZero()
 		}
 	}
 	return t.Anchor.Revision == d.Revision && t.Anchor.Start == item.Start && t.Anchor.Quote == t.OriginalQuote

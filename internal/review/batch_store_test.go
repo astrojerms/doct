@@ -11,6 +11,42 @@ import (
 	"github.com/astrojerms/doct/internal/document"
 )
 
+func TestPresentationBatchRejectsCorruptedReplay(t *testing.T) {
+	b := newBoundCase(t, false)
+	doc, images, req := mixedBatch(t, b.DocumentID())
+	if err := os.WriteFile(b.doc.Path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	attempt := func() error {
+		return b.UpdateChecked(nil, func(doc document.Snapshot, f *File) (bool, error) {
+			_, write, err := f.SubmitWithAssets(doc, req, preambleSection, images)
+			return write, err
+		})
+	}
+	if err := attempt(); err != nil {
+		t.Fatal(err)
+	}
+	data := storeBytes(t, b.reviewPath)
+	f, err := DecodeShared(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := f.Deliveries[0].Items
+	bad := bytes.Replace(data, []byte(items[1].TargetDigest), []byte(items[2].TargetDigest), 1)
+	if err := os.WriteFile(b.reviewPath, bad, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt(); err == nil || !bytes.Equal(bad, storeBytes(t, b.reviewPath)) {
+		t.Fatalf("replay acknowledged or repaired corrupt delivery: %v", err)
+	}
+	if _, err := b.ObserveFeedback(func(document.Snapshot, *File) error {
+		t.Fatal("projected feedback with a substituted region")
+		return nil
+	}); err == nil {
+		t.Fatal("read succeeded with a substituted region")
+	}
+}
+
 func TestPresentationBatchCheckedPublication(t *testing.T) {
 	for _, failure := range []string{"save", "revoked", "revoked on replay"} {
 		t.Run(failure, func(t *testing.T) {

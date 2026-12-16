@@ -87,6 +87,22 @@ func TestRasterSnapshot(t *testing.T) {
 	}
 }
 
+func exifTag(order binary.ByteOrder, orientation uint16) []byte {
+	exif := make([]byte, 26)
+	copy(exif, "II")
+	if order == binary.BigEndian {
+		copy(exif, "MM")
+	}
+	order.PutUint16(exif[2:], 42)
+	order.PutUint32(exif[4:], 8)
+	order.PutUint16(exif[8:], 1)
+	order.PutUint16(exif[10:], 0x112)
+	order.PutUint16(exif[12:], 3)
+	order.PutUint32(exif[14:], 1)
+	order.PutUint16(exif[18:], orientation)
+	return exif
+}
+
 func TestOrientedDimensions(t *testing.T) {
 	for _, format := range []string{"jpeg", "png"} {
 		for _, tc := range []struct {
@@ -98,20 +114,10 @@ func TestOrientedDimensions(t *testing.T) {
 			{binary.LittleEndian, 5, 2, 13},
 			{binary.BigEndian, 6, 2, 13},
 			{binary.LittleEndian, 8, 2, 13},
+			{binary.BigEndian, 9, 13, 2}, // unknown orientation, no transform
 		} {
 			t.Run(fmt.Sprintf("%s/%d", format, tc.orientation), func(t *testing.T) {
-				exif := make([]byte, 26)
-				tc.order.PutUint16(exif, 0x4949)
-				if tc.order == binary.BigEndian {
-					copy(exif, "MM")
-				}
-				tc.order.PutUint16(exif[2:], 42)
-				tc.order.PutUint32(exif[4:], 8)
-				tc.order.PutUint16(exif[8:], 1)
-				tc.order.PutUint16(exif[10:], 0x112)
-				tc.order.PutUint16(exif[12:], 3)
-				tc.order.PutUint32(exif[14:], 1)
-				tc.order.PutUint16(exif[18:], tc.orientation)
+				exif := exifTag(tc.order, tc.orientation)
 				data := raster(t, format, 13)
 				if format == "png" {
 					data = pngChunk(data, "eXIf", string(exif))
@@ -126,8 +132,14 @@ func TestOrientedDimensions(t *testing.T) {
 				if w, h := img.Dimensions(); w != tc.width || h != tc.height {
 					t.Fatalf("got %dx%d, want %dx%d", w, h, tc.width, tc.height)
 				}
-				if got := snapshot(t, bytes.Clone(data), "image/"+format, 26); !bytes.Equal(got, data) {
-					t.Fatal("lost original image orientation")
+				got := snapshot(t, bytes.Clone(data), "image/"+format, 26)
+				if format == "png" {
+					cfg, err := png.DecodeConfig(bytes.NewReader(got))
+					if err != nil || cfg.Width != tc.width || cfg.Height != tc.height {
+						t.Fatalf("PNG payload is %dx%d, want %dx%d (%v)", cfg.Width, cfg.Height, tc.width, tc.height, err)
+					}
+				} else if !bytes.Equal(got, data) {
+					t.Fatal("lost original JPEG orientation")
 				}
 			})
 		}
@@ -146,6 +158,107 @@ func pngChunkBytes(kind, text string) []byte {
 	copy(chunk[8:], text)
 	binary.BigEndian.PutUint32(chunk[8+len(text):], crc32.ChecksumIEEE(chunk[4:8+len(text)]))
 	return chunk
+}
+
+func encodePNG(t *testing.T, im image.Image) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, im); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+const displayP3 = "\x0c\x0d\x00\x01"
+
+func TestPNGColorSpace(t *testing.T) {
+	// WPT png/cicp-chunk.html: (51,102,153) in Display P3 is (27,104,157)
+	// in sRGB. The stored samples alone don't identify the color.
+	im := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	im.SetRGBA(0, 0, color.RGBA{51, 102, 153, 255})
+	data := encodePNG(t, im)
+	for _, declaration := range []string{displayP3, "\x09\x10\x00\x01", "\x01\x01\x00\x00"} {
+		tagged := pngChunk(data, "cICP", declaration)
+		got := snapshot(t, pngChunk(tagged, "tEXt", "Comment\x00private"), "image/png", 1)
+		if !bytes.Equal(got, tagged) {
+			t.Errorf("did not preserve color declaration %x and pixels alone", declaration)
+		}
+	}
+	for name, invalid := range map[string]string{
+		"short": displayP3[:3], "long": displayP3 + "private",
+		"reserved primaries": "\x03\x0d\x00\x01", "reserved transfer": "\x0c\xff\x00\x01",
+		"non-RGB matrix": "\x0c\x0d\x01\x01", "range": "\x0c\x0d\x00\x02",
+	} {
+		t.Run(name, func(t *testing.T) { reject(t, pngChunk(data, "cICP", invalid)) })
+	}
+	tagged := pngChunk(data, "cICP", displayP3)
+	reject(t, pngChunk(tagged, "cICP", displayP3))
+	tagged[33+8] ^= 1
+	reject(t, tagged)
+}
+
+func TestPNGOrientation(t *testing.T) {
+	// The input rows are ABC and DEF. Check both axes, including reflections.
+	pal := color.Palette{
+		color.NRGBA{255, 0, 0, 255}, color.NRGBA{0, 255, 0, 128}, color.NRGBA{0, 0, 255, 255},
+		color.NRGBA{255, 255, 0, 255}, color.NRGBA{0, 255, 255, 255}, color.NRGBA{0, 0, 0, 0},
+	}
+	im := image.NewPaletted(image.Rect(0, 0, 3, 2), pal)
+	copy(im.Pix, []byte{0, 1, 2, 3, 4, 5})
+	tagged := pngChunk(encodePNG(t, im), "cICP", displayP3)
+	const density = "\x00\x00\x00\x01\x00\x00\x00\x02\x00"
+	tagged = pngChunk(tagged, "pHYs", density)
+	for i, want := range []string{"ABCDEF", "CBAFED", "FEDCBA", "DEFABC", "ADBECF", "DAEBFC", "FCEBDA", "CFBEAD"} {
+		t.Run(fmt.Sprint(i+1), func(t *testing.T) {
+			exif := string(exifTag(binary.LittleEndian, uint16(i+1))) + "private"
+			data := pngChunk(tagged, "eXIf", exif)
+			got := snapshot(t, data, "image/png", 6)
+			if bytes.Contains(got, []byte("eXIf")) || bytes.Contains(got, []byte("private")) {
+				t.Error("display payload still carries EXIF")
+			}
+			if !bytes.Contains(got, pngChunkBytes("cICP", displayP3)) {
+				t.Error("lost palette color space")
+			}
+			wantDensity := density
+			if i+1 >= 5 {
+				wantDensity = density[4:8] + density[:4] + density[8:]
+			}
+			if !bytes.Contains(got, pngChunkBytes("pHYs", wantDensity)) {
+				t.Error("pixel density does not follow image axes")
+			}
+			decoded, err := png.Decode(bytes.NewReader(got))
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := decoded.Bounds().Dx()
+			for p, label := range want {
+				actual := color.NRGBA64Model.Convert(decoded.At(p%w, p/w))
+				if expected := color.NRGBA64Model.Convert(pal[label-'A']); actual != expected {
+					t.Fatalf("pixel %d = %v, want %c (%v)", p, actual, label, expected)
+				}
+			}
+			if i == 0 && !bytes.Equal(got, tagged) {
+				t.Error("unrotated PNG changed beyond metadata filtering")
+			}
+		})
+	}
+}
+
+func TestPNGOrientedColorDepth(t *testing.T) {
+	im := image.NewNRGBA64(image.Rect(0, 0, 2, 1))
+	sample := color.NRGBA64{12345, 23456, 34567, 45678}
+	im.SetNRGBA64(0, 0, sample)
+	gamma := "\x00\x00\xb1\x8f"
+	data := pngChunk(encodePNG(t, im), "gAMA", gamma)
+	data = pngChunk(data, "eXIf", string(exifTag(binary.BigEndian, 3)))
+	got := snapshot(t, data, "image/png", 2)
+	decoded, err := png.Decode(bytes.NewReader(got))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.At(1, 0) != sample || !bytes.Contains(got, pngChunkBytes("gAMA", gamma)) {
+		t.Fatal("lost or misplaced 16-bit sample, alpha or gamma")
+	}
 }
 
 func TestPNGFraming(t *testing.T) {
@@ -168,21 +281,16 @@ func TestPNGFraming(t *testing.T) {
 	}
 	text[len(text)-1] ^= 1
 	reject(t, bytes.Join([][]byte{data[:33], text, data[33:]}, nil)) // even stripped chunks need a valid CRC
+	withExif := pngChunk(data, "eXIf", string(exifTag(binary.BigEndian, 6)))
+	withExif[33+8+19] ^= 1
+	reject(t, withExif)
 }
 
 func TestPNGTransparency(t *testing.T) {
-	encode := func(im image.Image) []byte {
-		t.Helper()
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, im); err != nil {
-			t.Fatal(err)
-		}
-		return buf.Bytes()
-	}
 	rect := image.Rect(0, 0, 2, 1)
 	pal := image.NewPaletted(rect, color.Palette{color.Black, color.White})
 	pal.SetColorIndex(1, 0, 1)
-	indexed := encode(pal)
+	indexed := encodePNG(t, pal)
 	i := bytes.Index(indexed, []byte("IDAT")) - 4
 	withAlpha := func(alpha string) []byte {
 		return bytes.Join([][]byte{indexed[:i], pngChunkBytes("tRNS", alpha), indexed[i:]}, nil)
@@ -190,11 +298,11 @@ func TestPNGTransparency(t *testing.T) {
 	rgb := image.NewRGBA(rect)
 	rgb.Set(0, 0, color.White)
 	rgb.Set(1, 0, color.Black)
-	gray := encode(image.NewGray(rect))
+	gray := encodePNG(t, image.NewGray(rect))
 	for _, data := range [][]byte{
 		withAlpha("\x00"), withAlpha("\x00\xff"),
 		pngChunk(gray, "tRNS", "\x00\xff"),
-		pngChunk(encode(rgb), "tRNS", "\x00\xff\x00\xff\x00\xff"),
+		pngChunk(encodePNG(t, rgb), "tRNS", "\x00\xff\x00\xff\x00\xff"),
 	} {
 		if got := snapshot(t, bytes.Clone(data), "image/png", 2); !bytes.Equal(got, data) {
 			t.Fatal("lost valid transparency")
@@ -205,8 +313,8 @@ func TestPNGTransparency(t *testing.T) {
 		"extra alpha":   withAlpha("\x00\xff\xff"),
 		"missing color": bytes.Join([][]byte{indexed[:33], pngChunkBytes("PLTE", "\x00\x00\x00"), indexed[i:]}, nil),
 		"gray overflow": pngChunk(gray, "tRNS", "\x01\x00"),
-		"blue overflow": pngChunk(encode(rgb), "tRNS", "\x00\x00\x00\x00\x01\x00"),
-		"already alpha": pngChunk(encode(image.NewRGBA(rect)), "tRNS", "\x00\x00\x00\x00\x00\x00"),
+		"blue overflow": pngChunk(encodePNG(t, rgb), "tRNS", "\x00\x00\x00\x00\x01\x00"),
+		"already alpha": pngChunk(encodePNG(t, image.NewRGBA(rect)), "tRNS", "\x00\x00\x00\x00\x00\x00"),
 	} {
 		t.Run(name, func(t *testing.T) { reject(t, data) })
 	}

@@ -83,7 +83,7 @@ func (h *jpegHeaders) frame(data []byte) bool {
 		switch marker {
 		case 0xe1: // APP1
 			if h.scans == 0 && bytes.HasPrefix(segment, []byte("Exif\x00\x00")) {
-				h.swapAxes = exifSwapsAxes(segment[6:])
+				h.swapAxes = exifOrientation(segment[6:]) >= 5
 			}
 		case 0xdb: // DQT
 			if !h.quantizationTables(segment) {

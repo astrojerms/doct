@@ -105,7 +105,9 @@ func (img *Image) decodePNG(data []byte) []byte {
 	depth, mode := data[24], data[25]
 	indexed := mode == 3
 	var paletteSize int
-	var swapAxes bool
+	var orientation uint16
+	// Only fixed-size, singleton display declarations survive re-encoding.
+	declarations := make([][]byte, 0, 5)
 	seen := make(map[string]bool)
 	var filtered []byte
 	keep, idatEnd := 0, 0
@@ -141,10 +143,13 @@ func (img *Image) decodePNG(data []byte) []byte {
 				return nil
 			}
 			img.width, img.height = w, h
-			if swapAxes {
+			if orientation <= 1 {
+				return data
+			}
+			if orientation >= 5 {
 				img.width, img.height = h, w
 			}
-			return data
+			return encodeOrientedPNG(decoded, image.Rect(0, 0, img.width, img.height), orientation, declarations)
 		default:
 			if !orderedPNGChunk(kind, seen, indexed, idatEnd != 0) {
 				return nil
@@ -159,24 +164,15 @@ func (img *Image) decodePNG(data []byte) []byte {
 			if !validTransparency(data[pos+8:end-4], mode, depth, paletteSize) {
 				return nil
 			}
+		case "gAMA", "cHRM", "sRGB", "cICP", "pHYs":
+			if !validPNGDeclaration(string(kind), data[pos+8:end-4]) {
+				return nil
+			}
+			declarations = append(declarations, data[pos:end])
 		case "eXIf":
-			swapAxes = exifSwapsAxes(data[pos+8 : end-4])
-		case "gAMA":
-			if n != 4 || binary.BigEndian.Uint32(data[pos+8:]) == 0 {
-				return nil
-			}
-		case "cHRM":
-			if n != 32 {
-				return nil
-			}
-		case "sRGB":
-			if n != 1 || data[pos+8] > 3 {
-				return nil
-			}
-		case "pHYs":
-			if n != 9 || data[pos+16] > 1 {
-				return nil
-			}
+			orientation = exifOrientation(data[pos+8 : end-4])
+			// PNG decoders disagree about EXIF. Apply it exactly once here.
+			fallthrough
 		default:
 			// Strip text, compressed profiles and other ancillary data.
 			// image/png will only verify checksums on the retained chunks.
@@ -215,11 +211,10 @@ func validTransparency(value []byte, mode, depth byte, paletteSize int) bool {
 }
 
 // EXIF stores the primary image orientation in TIFF IFD0. Read only that
-// directory, not thumbnails or nested offsets. Leave the original metadata
-// intact for the browser to apply the rotation or reflection itself.
-func exifSwapsAxes(data []byte) bool {
+// directory, not thumbnails or nested offsets. Zero means absent or invalid.
+func exifOrientation(data []byte) uint16 {
 	if len(data) < 8 {
-		return false
+		return 0
 	}
 	var order binary.ByteOrder
 	switch string(data[:4]) {
@@ -228,26 +223,29 @@ func exifSwapsAxes(data []byte) bool {
 	case "MM\x00\x2a":
 		order = binary.BigEndian
 	default:
-		return false
+		return 0
 	}
 	offset := order.Uint32(data[4:])
 	if offset < 8 || offset > uint32(len(data)-2) {
-		return false
+		return 0
 	}
 	dir := data[offset:]
 	count := int(order.Uint16(dir))
 	dir = dir[2:]
 	if count > len(dir)/12 {
-		return false
+		return 0
 	}
 	for range count {
 		if order.Uint16(dir) == 0x112 && order.Uint16(dir[2:]) == 3 && order.Uint32(dir[4:]) == 1 {
 			orientation := order.Uint16(dir[8:])
-			return orientation >= 5 && orientation <= 8
+			if orientation <= 8 {
+				return orientation
+			}
+			return 0
 		}
 		dir = dir[12:]
 	}
-	return false
+	return 0
 }
 
 // Check placement in the original stream, before filtering can hide an

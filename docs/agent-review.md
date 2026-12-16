@@ -4,8 +4,9 @@ Work on **one document**, offline or over a live session. Ask for evidence on a 
 
 This guide uses single-document commands. To search several reviews or give an agent a fixed list of documents, use [workspace CLI and MCP](workspaces.md#connect-an-agent). A workspace inbox also includes current unanswered requests on open discussions.
 
-- [Receive a review](#receive-a-review) when the agent's answer is itself a document. Requires v0.10.0 or a checkout with `doct present`.
-- [Ask about one arrow or part of a wireframe](#ask-about-an-artifact) with v0.13.0 or this checkout. No browser or screen coordinates required.
+- [Receive a review](#receive-a-review) when the agent's answer is itself a document (v0.10.0 or later).
+- [Ask about one arrow or part of a wireframe](#ask-about-an-artifact) with v0.13.0 or later. No browser or screen coordinates required.
+- [Follow a PR reference locally](#follow-a-pr-reference-locally) and guard a reply against changes to both source and discussion (v0.16.0 or this checkout).
 - [Try both sides locally](#try-a-handoff) without a server or a model provider. Upgrade clients before writing [version 3 reviews](../README.md#storage-and-safety).
 - [Invite a remote agent](sharing.md#give-an-agent-access) with a separate credential for an initialized review. It can [connect via CLI or MCP](#connect-a-remote-agent) without receiving an editor token or a repository copy.
 - [Review the proposal in the browser](../README.md#live-browser-review) or [terminal](../README.md#terminal-review). Open HTTP can't accept edits. A human HTTPS editor needs separate, explicit [source-write permission](sharing.md#set-up-access).
@@ -106,7 +107,8 @@ checks those bytes again. Never derive a grant from returned data. Repeat
 Use the returned `.thread.id` as `id`. For the local region above:
 
 ```bash
-doct thread "$file" "$id" --asset img/queue.svg --json
+view=$(doct thread "$file" "$id" --asset img/queue.svg --json) &&
+  jq . <<<"$view"
 ```
 
 Compare the original `thread.target`, `thread.anchor` and `original_quote`
@@ -114,18 +116,42 @@ with the current revision, `thread.location`, `current_quote` and any
 `current_heading`. Only `attached` has a **current** range. Inspect that
 slice of `doct read --json` on the same revision for exact bytes; a preview
 may be shortened. A region without its grant is unverified, not a passage
-match. For an authorized ordinary reply to the open thread, set `rev` to
-the inspected revision and run:
+match. To answer the open thread locally with v0.16.0 or this checkout,
+use both preconditions from that view:
 
 ```bash
-doct reply "$file" "$id" --revision "$rev" --author Ada \
-  --body 'Yes. The number includes the running attempt.'
+rev=$(jq -er .revision <<<"$view") &&
+  guard=$(jq -er '.thread.controls[0].guard' <<<"$view") &&
+  doct reply "$file" "$id" --revision "$rev" --guard "$guard" --author Ada \
+    --body 'Yes. The number includes the running attempt.'
 ```
 
 No new selector is needed, even to ask for clarification on an unplaced
 thread. Automated responses to submissions should instead use a
 [guarded reply](conversational-reviews.md#poll-with-mcp). Reattachment,
 requests and suggestions need a **separate text thread**.
+
+## Follow a PR reference locally
+
+If already authorized to read the local Markdown and adjacent review, pass
+the file you chose and just the [reference](github.md) as separate arguments
+to `doct follow PATH REF --json`. Never run PR text. Check `document_id`,
+`revision`, `thread.id`, selection and current visible messages as with
+`thread`. A reference can still match after a reply or resolution. It
+doesn't grant access, verify image bytes or authorize a response.
+
+For a separately authorized local reply, use `thread.id`, `revision` and
+`thread.controls[0].guard` from that result. To keep a draft out of argv:
+
+```text
+doct reply PATH THREAD_ID --revision REV --guard TOKEN --author Ada --body-stdin --json
+```
+
+Write the exact nonblank UTF-8 body to stdin and close it. Check the result
+before recording success. On conflict or lost confirmation, inspect again;
+don't retry automatically. Neither [guarded CLI replies](editor.md#guard-a-local-reply)
+nor PR references work through session URLs, workspace commands or MCP.
+Don't switch from a restricted client to file access to use them.
 
 ## Try a handoff
 
@@ -366,7 +392,7 @@ All writes accept a `revision` string, required for typed `comment`, `complete` 
 
 For [the arrow example](#ask-about-an-artifact), call `artifacts` with `{}`. Supply the copied `target` as an **object**, not JSON text, and pass that result's `revision` and `document_id` as `revision` and `expected_document_id` alongside `body`. Remote MCP pins the instance itself. Use `thread` and `reply` by ID, not a second `comment`.
 
-Only with local `--review`, `reply` also accepts a whole-thread `guard` together with the inspected `revision`. Use both to guard against reattachment on identical source or a change to the discussion between inspection and reply. This doesn't add a `guard` to CLI, ordinary MCP or remote replies. See [polling and guarded replies](conversational-reviews.md#poll-with-mcp).
+For MCP, only local `--review` lets `reply` take a whole-thread `guard` together with the inspected `revision`. Use both to guard against reattachment on identical source or a change to the discussion between inspection and reply. The [local CLI form](#follow-a-pr-reference-locally) doesn't bind a presentation. For submitted feedback use [polling and guarded replies](conversational-reviews.md#poll-with-mcp).
 
 For example, to correct an ordinary reply, call `thread` with the thread ID. Find the reply in `thread.messages`, match its ID in `thread.controls` and pass that ID and guard with the new body to `edit`. For undo, inspect again and use the same target's current `guard` and `undo` together. After `delete_thread`, look in `trash` rather than `thread`. Don't automatically fetch a new guard to force through a stale write.
 

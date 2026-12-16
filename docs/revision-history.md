@@ -1,7 +1,7 @@
 # Edit Markdown and compare designs
 
-Use a trusted local file on Linux or macOS and [build doct from this
-checkout](../README.md#install-or-upgrade). You don't need Git, a server
+Use a trusted local file on Linux or macOS and [doct v0.14.0 or
+later](../README.md#install-or-upgrade). You don't need Git, a server
 or an account. A **checkpoint** keeps exact Markdown and optionally the
 images you choose. It's a private copy, not a snapshot of the discussion.
 
@@ -128,7 +128,8 @@ grants before running it.
   newline stay intact. Scroll Ctrl-D comparisons with Page Up/Down. At a
   discard prompt `y` confirms; Esc or `n` keeps the draft. Unsaved source
   stays in memory, not saved discussion drafts. `e` in local `doct tui`
-  still opens your external editor. `doct edit PATH MESSAGE_ID --body TEXT
+  still opens your external editor. The [Vim plugin](editor.md) works on
+  discussions, not checkpoints. `doct edit PATH MESSAGE_ID --body TEXT
   --guard TOKEN` [corrects a message](../README.md#correct-a-reply-and-undo-a-withdrawal).
 - **Choose a version:** use a whole listed entry ID or `current` for the
   file on disk, never an ID prefix or the Markdown SHA-256 `revision`.

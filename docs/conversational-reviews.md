@@ -7,14 +7,13 @@ the original task. Nobody has to paste the design or comments into chat.
 A short question like “Which file holds the comments?” should get a short
 chat answer, with no file or server created.
 
-**Requires doct v0.10.0 or a checkout with `present`, `resume` and
-`feedback`.** Earlier releases such as v0.9 lack these commands. Use Linux
-or macOS on a trusted local filesystem. This is an **open,
+**Requires doct v0.10.0 or later.** Use Linux or macOS on a trusted
+local filesystem. This is an **open,
 unauthenticated loopback** review. Other users and programs that can reach
 the port can participate. Temporary reviews stay on disk. The first send
 **or finish** requires at least a [version 4 sidecar](#retention-and-compatibility).
 [Artifact comments](#answer-a-question-about-a-drawing) require version 5
-(v0.13.0 or this checkout). Upgrade everyone using a shared review first.
+(v0.13.0 or later). Upgrade everyone using a shared review first.
 
 ## Install the skill
 
@@ -22,18 +21,11 @@ The [doct skill](../skills/doct/SKILL.md) is optional and self-contained.
 The commands and [two-round exercise](#try-two-rounds) work without it,
 without a model account and without any provider service.
 
-1. With Go 1.25 or later, install the tagged binary:
-
-   ```sh
-   go install github.com/astrojerms/doct/cmd/doct@v0.10.0
-   ```
-
-   Put the [Go install directory](../README.md#install-or-upgrade) on the
-   **host's** `PATH`. Get the skill and examples from the matching checkout;
-   `go install` only installs the binary.
-
-   Alternatively, build from the checkout root. The exercise below uses
-   this Bash setup so it won't replace an installed release:
+1. [Install doct](../README.md#install-or-upgrade) on the **host's** `PATH`.
+   Get the skill and examples separately from the matching checkout.
+   Alternatively, build from the checkout root with Go 1.25 or later.
+   The exercise below uses this Bash setup so it won't replace an
+   installed release:
 
    ```bash
    work=$(mktemp -d) || exit 1
@@ -99,7 +91,7 @@ startup fails, the host cannot keep the process alive or the reviewer is
 outside its loopback environment, explain why there is no usable live
 review. Don't forward the port, bind more widely or promise a wakeup.
 
-With this checkout, reviewers can [join presence](offline-sync.md#see-whos-here)
+With v0.15.0 or later, reviewers can [join presence](offline-sync.md#see-whos-here)
 in the browser or live terminal. Neither the presenter nor authors appear
 automatically. Joining and leaving don't send queued work, finish a review,
 advance a feedback cursor or wake a host. Resuming doesn't restore attendance.
@@ -350,9 +342,8 @@ are not idempotent. Serialize work per task and review:
      Check the document, reviewed revision, visible opening message, open
      thread, current attached range and exact source quote.
    - Call `reply` with `id`, `body`, the inspected `revision` and `guard`
-     from `thread.controls[0].guard`. An ordinary `doct reply --revision`
-     checks source bytes, but it can't detect a thread reattached to another
-     copy of the same passage on that revision.
+     from `thread.controls[0].guard`. The revision alone can't detect a
+     thread reattached to another copy of the same passage.
    - To propose wording on a **text** thread, inspect it again **after** the reply.
      Call `suggest` with `id`, `replacement` and the newly inspected
      `revision` and whole-thread `guard`.
@@ -392,7 +383,7 @@ doct cleanup REVIEW_ID [--json]
 | One `.md` or `.markdown` path (case-insensitive) | Persistent in place. Keep or initialize `FILE.doct.json`. | `--temporary` copies only the source into a fresh managed review, not its discussion. |
 | No file or `-` | Read stdin to EOF into a temporary managed review outside the project. | `--persistent` keeps that managed pair, ineligible for temporary cleanup. |
 
-With a build from this checkout, [present an illustrated design](rich-documents.md)
+With v0.12.0 or later, [present an illustrated design](rich-documents.md)
 using `doct present design.md --asset img/plan.png`. Only in-place files
 accept images. Choose again on every `resume`, relative to the bound file,
 not your current directory. Without grants, readers get descriptions.
@@ -458,8 +449,9 @@ should always supply it. Pass `id`, `body`, the inspected
 `revision` (required with the guard) and `thread.controls[0].guard` as
 `guard`. This prevents replying after the thread has changed, for example
 if it was reattached to a different occurrence on the same revision.
-Inspect conflicts; don't just substitute a fresh guard. Ordinary CLI and
-unbound MCP replies don't take this guard.
+Inspect conflicts; don't just substitute a fresh guard. Unbound MCP replies
+don't take this guard. The separate [guarded local CLI reply](editor.md#guard-a-local-reply)
+checks source and thread, not the presentation's `review_id`.
 
 ## Feedback format
 

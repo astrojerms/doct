@@ -10,14 +10,17 @@ or [manage a discussion](#manage-a-discussion),
 [review proposed edits with an agent](#agent-review) or [share a copy](#share-a-review).
 To compare several documents, [open a workspace](#review-several-documents).
 
+[Review in Vim](docs/editor.md) or [follow a discussion from a GitHub pull
+request](docs/github.md). Both work offline with your own Markdown and its
+adjacent review. [Install on a Mac](docs/installation.md) without building doct.
+
 [Review an agent's answer in place](#present-a-markdown-answer). Read a design,
 send several questions together and get replies on the same passages.
-Requires v0.10.0 or a checkout with `doct present`.
 
-[Try an illustrated design](docs/rich-documents.md) with a build from this
-checkout. Ask about one arrow, either of two steps labeled **Check**, or
-part of a wireframe. [Find the same target](#discuss-an-artifact) in the
-browser, terminal, CLI or MCP, even after the drawing moves.
+[Try an illustrated design](docs/rich-documents.md). Ask about one arrow,
+either of two steps labeled **Check**, or part of a wireframe.
+[Find the same target](#discuss-an-artifact) in the browser, terminal,
+CLI or MCP, even after the drawing moves.
 
 [Edit Markdown and compare designs](#edit-markdown-and-compare-designs)
 on a local file. Keep private checkpoints and bring back earlier wording
@@ -29,24 +32,29 @@ without sharing drafts or keystrokes.
 
 ## Install or upgrade
 
-With Go 1.25 or later, install from the v0.13.0 tag for artifact
-discussions, or **build from this checkout for editing, revision history,
-offline sync and live presence**:
+**macOS 15, Apple silicon or Intel:** [verify and install a prebuilt
+release](docs/installation.md) directly or through a local Homebrew tap.
+Starting with v0.16.0, check the release checksums before using the archive
+or formula. No Go toolchain or GitHub account is needed.
+
+**With Go 1.25 or later**, install the latest [published release](https://github.com/astrojerms/doct/releases)
+or replace `@latest` with a specific tag:
 
 ```sh
-go install github.com/astrojerms/doct/cmd/doct@v0.13.0
+go install github.com/astrojerms/doct/cmd/doct@latest
 ```
 
-For the latest release use `@latest` instead. To build and install from
-a checkout, run `go install ./cmd/doct` at the repository root. Check
-which copy runs:
+The Vim, GitHub and guarded reply examples need **v0.16.0 or this checkout**.
+To install from source before a tag is available, run `go install ./cmd/doct`
+at the repository root. Whichever method you use, check which copy runs:
 
 ```sh
 command -v doct
 doct version
 ```
 
-If `doct` is missing or stale, put Go's install directory first on `PATH`.
+For a Go install, if `doct` is missing or stale, put Go's install directory
+first on `PATH`.
 If `go env GOBIN` prints nothing, Go uses `bin` under the first `GOPATH`
 entry. In a Unix shell:
 
@@ -71,8 +79,8 @@ Git merge drivers. History changes and verified human messages need at least
 remote agent contributions need version 3; doct v0.7.0 can't open them.
 **Send review** and **Finish review** require at least version 4, which
 v0.9.0 can't open. **Posting or sending an artifact comment requires
-version 5** (v0.13.0 or this checkout). Even v0.12.0 can't open that
-review. Listing targets and drafting comments don't upgrade it.
+version 5** (v0.13.0 or later). Even v0.12.0 can't open that review.
+Listing targets, following references and drafting comments don't upgrade it.
 
 `doct version` and `doct --version` work offline. Both print `doct` followed
 by the version Go embedded in the binary, including the leading `v` on a
@@ -154,9 +162,9 @@ and [two-round example](docs/conversational-reviews.md#try-two-rounds).
 
 ## Try a review
 
-Run this Bash example from the repository root with Go 1.25 or later and
-`jq` (used here to extract JSON fields). It builds `doct` and creates a
-sample document in a new temporary directory on a [supported system](#storage-and-safety).
+Run this Bash example with [doct](#install-or-upgrade) and `jq` on `PATH`.
+It creates a sample document in a new temporary directory on a
+[supported system](#storage-and-safety).
 
 ```bash
 (
@@ -164,27 +172,43 @@ sample document in a new temporary directory on a [supported system](#storage-an
   work=$(mktemp -d)
   work=$(cd "$work" && pwd -P)
   printf 'Review files: %s\n' "$work"
-  go build -o "$work/doct" ./cmd/doct
   cd "$work"
   printf 'Use one database per worker.\n' > plan.md
 
-  rev=$(./doct read --json plan.md | jq -er .revision)
-  id=$(./doct comment plan.md --quote 'one database per worker' \
+  rev=$(doct read --json plan.md | jq -er .revision)
+  id=$(doct comment plan.md --quote 'one database per worker' \
     --body 'Who coordinates writes?' --author Sam --revision "$rev" \
     --json | jq -er .thread.id)
-  ./doct reply plan.md "$id" --body 'Each worker owns its writes.' --author Jo
-  ./doct threads plan.md --open
+  doct reply plan.md "$id" --body 'Each worker owns its writes.' --author Jo
+  doct threads plan.md --open
 
   # Simulate an editor replacing the passage.
   printf 'Each worker owns a separate database.\n' > plan.md
-  ./doct thread plan.md "$id"
-  ./doct reattach plan.md "$id" --quote 'Each worker owns a separate database'
-  ./doct resolve plan.md "$id" --json
+  doct thread plan.md "$id"
+  doct reattach plan.md "$id" --quote 'Each worker owns a separate database'
+  doct resolve plan.md "$id" --json
 )
 ```
 
 After the edit the thread is `detached`, not deleted. Reattaching selects a
 new passage while keeping the first quote and both messages in `plan.md.doct.json`.
+
+## Follow a discussion from Vim or GitHub
+
+Start with a saved local Markdown file and its adjacent `.doct.json`.
+
+- **In Vim**, [load the plugin](docs/editor.md#load-the-plugin) and run
+  `:DoctThreads`. Choose an open discussion, use `:DoctReply` to draft and
+  `:DoctSend` to post. `:DoctReturn` takes you to the verified passage.
+  If the file or target changed, inspect again rather than guessing a jump.
+- **On a pull request**, [share just a reference](docs/github.md). Pick an ID
+  from `doct threads plan.md` and run `doct reference plan.md THREAD_ID`.
+  Inspect the `doct:v1:` line and the PR's audience before pasting it.
+  The digests can link copies or confirm guesses. doct never posts it.
+- **Receiving one?** Pass only that token as `REF` to `doct follow PATH REF`
+  with your own authorized local file. It shows your copy's current replies
+  and status, but requires the same review, Markdown revision and selection.
+  A reference neither grants access nor fetches files. Never run PR text.
 
 ## Discuss an artifact
 
@@ -519,7 +543,7 @@ button and Ctrl-K (Command-K on Mac) still work.
 **Terminal and server:** optionally create `doct/settings.json` under
 your user configuration directory (`$XDG_CONFIG_HOME` or `~/.config` on
 Linux; `~/Library/Application Support` on macOS). This example uses
-`density` from the v0.11.0 checkout. **Omit that line if you also run
+`density`, introduced in v0.11.0. **Omit that line if you also run
 v0.10.0**: older versions reject unknown keys.
 
 ```json
@@ -608,14 +632,14 @@ archive or HTML export.
 
 ## Terminal review
 
-Try the v0.11.0 reading views and multiline editor from this checkout
-with Go 1.25 or later. No server is needed:
+Try the reading views and multiline editor with [doct](#install-or-upgrade)
+on `PATH`. No server is needed:
 
 ```sh
 work=$(mktemp -d) || exit 1
 work=$(cd "$work" && pwd -P) || exit 1
 printf 'Use **one database** per worker.\n' > "$work/plan.md"
-go run ./cmd/doct tui "$work/plan.md" --author Sam
+doct tui "$work/plan.md" --author Sam
 ```
 
 Move to the `o` in **one**. Press `v`, then `l` twice to select **one**,
@@ -624,10 +648,10 @@ press Enter. If you've enabled confirmations, press `y` after Enter for
 each message. Press `r`, type a reply, press **Ctrl-J** for a new line
 and continue typing. Press Tab to check the passage or discussion, then
 Enter to send the reply. Quit with `q` and
-inspect the result with `go run ./cmd/doct threads "$work/plan.md" --json`.
+inspect the result with `doct threads "$work/plan.md" --json`.
 
 To join a [live review](#live-browser-review) instead, use its printed base
-URL, for example `go run ./cmd/doct tui http://127.0.0.1:7331 --author Jo`.
+URL, for example `doct tui http://127.0.0.1:7331 --author Jo`.
 For a local file or an open session, `doct tui PATH|URL [--author NAME]`
 uses `DOCT_AUTHOR`, the [saved default](#remember-a-display-name), then
 `local` if you omit `--author`. A [protected session](docs/sharing.md#join-from-the-cli-or-terminal)
@@ -810,20 +834,21 @@ absolute path, for example `export EDITOR=vi`. Arguments are split on
 whitespace without shell expansion. Save and exit the editor to return to
 the review. If the rendered row has no known source line, press `t`
 and move to the line in raw mode. URL sessions never open a local editor.
-This external editor handoff doesn't record checkpoints. For the built-in
-source editor, run [`doct edit PATH`](#edit-markdown-and-compare-designs)
-separately.
+This handoff doesn't record checkpoints or open discussions. If you use
+Vim, invoke [the plugin](docs/editor.md) explicitly inside the editor.
+For the built-in source editor, run
+[`doct edit PATH`](#edit-markdown-and-compare-designs) separately.
 
 ## Live browser review
 
-From the repository root with Go 1.25 or later, start a review of a sample
-file. Leave this terminal running:
+With [doct](#install-or-upgrade) on `PATH`, start a review of a sample file.
+Leave this terminal running:
 
 ```sh
 work=$(mktemp -d) || exit 1
 work=$(cd "$work" && pwd -P) || exit 1
 printf '# Plan\n\nUse **one database** per worker.\n' > "$work/plan.md"
-go run ./cmd/doct serve "$work/plan.md"
+doct serve "$work/plan.md"
 ```
 
 Open the printed URL (default `http://127.0.0.1:7331`) in a browser. Enter
@@ -870,17 +895,17 @@ folds one card; **Hide threads** hides the margin. Expand it or choose
 mark everything read. Use [reading preferences](#reading-preferences)
 to adjust the layout and [resume a draft](#resume-a-draft) after a reload.
 
-In another terminal at the repository root, use the printed URL and `jq`
+In another terminal, use the printed URL and `jq`
 to reply to the first open thread. If your [server settings](#reading-preferences)
 changed the port, replace the example URL with the one printed at startup:
 
 ```sh
 url=http://127.0.0.1:7331
-go run ./cmd/doct read --json "$url"
-review=$(go run ./cmd/doct threads "$url" --open --json)
+doct read --json "$url"
+review=$(doct threads "$url" --open --json)
 id=$(printf '%s' "$review" | jq -er '.threads[0].id')
 rev=$(printf '%s' "$review" | jq -er .revision)
-go run ./cmd/doct reply "$url" "$id" --revision "$rev" \
+doct reply "$url" "$id" --revision "$rev" \
   --body 'Each worker owns its writes.' --author Jo
 ```
 
@@ -929,7 +954,8 @@ for CLI and terminal access. Never put a token in a URL or command argument.
 
 Use a trusted HTTP or HTTPS session base URL instead of `PATH` in `tui`,
 `read` or any [review command](#review-commands) your role permits except
-local-only `purge`. `edit` here means correcting a **message**. Neither
+`purge`, `reference`, `follow` and `reply` with `--guard` or `--body-stdin`.
+These are local only. `edit` here means correcting a **message**. Neither
 source editing nor revision history accepts URLs. CLI JSON keeps the
 supplied URL as `path`.
 For URL writes that allow omitting `--revision`, the CLI fetches a revision
@@ -944,7 +970,7 @@ again: the change may already be saved.
 
 To send an editable copy or a page someone can read offline, use new output
 paths. For a reviewed `plan.md` containing `![Delivery area](img/map.png)`
-and an approved image at that path, use a build from this checkout:
+and an approved image at that path:
 
 ```sh
 doct pack plan.md -o plan.doct --asset img/map.png --with-discussions
@@ -975,11 +1001,11 @@ to combine independent replies and report conflicting decisions.
 
 ## Read a document
 
-From the repository root with Go 1.25 or later:
+For a local file named `README.md`:
 
 ```sh
-go run ./cmd/doct read README.md
-go run ./cmd/doct read --json README.md
+doct read README.md
+doct read --json README.md
 ```
 
 `doct read [--json] PATH` takes one local UTF-8 file or session URL. It prints the
@@ -1001,8 +1027,9 @@ to stderr, leaves stdout empty and exits nonzero.
 
 ## Review commands
 
-Run `doct --help` for usage. Every command below accepts `--json`. Writes
-accept `--revision REV` to require the source revision from `doct read --json PATH`.
+Run `doct --help` for usage. All commands below except `reference` accept
+`--json`. Writes accept `--revision REV` to require the source revision
+from `doct read --json PATH`.
 This checks the source, not whether someone else has replied. Use the
 [target guard](#correct-a-reply-and-undo-a-withdrawal) where shown.
 See [agent review commands](docs/agent-review.md#commands-and-json) for
@@ -1023,7 +1050,10 @@ doct comment PATH --target JSON --revision REV --expected-document-id ID [--inst
 doct search PATH [--query TEXT] [--author NAME] [--assignee NAME] [--status open|resolved]
 doct threads PATH [--open|--resolved] [--asset RELATIVE ...]
 doct thread PATH ID [--asset RELATIVE ...]
+doct reference PATH THREAD_ID
+doct follow PATH REF
 doct reply PATH ID --body TEXT [--author NAME]
+doct reply PATH ID --revision REV --guard TOKEN (--body TEXT | --body-stdin) [--author NAME]
 doct resolve PATH ID
 doct reopen PATH ID
 doct reattach PATH ID --quote TEXT [--start N]
@@ -1054,6 +1084,18 @@ doct purge PATH ID [--confirm GUARD]
   Use the thread ID with `thread` to see the whole discussion. `resolve` and
   `reopen` set status; repeating either is safe. Reopen before replying to a
   resolved thread.
+- [`reference` and `follow`](#follow-a-discussion-from-vim-or-github) and
+  guarded replies require a local `.md` or `.markdown` path (case-insensitive,
+  no `://`) and its initialized adjacent review. Use `./` before a filename
+  starting with `-`. Pass thread IDs verbatim; these commands reject IDs
+  starting with `-`. `reference` prints just the token and a newline.
+  This isn't a [message link](#link-to-a-message) or a
+  [workspace fragment](docs/workspaces.md#link-to-a-passage-or-discussion).
+- For a [guarded local reply](docs/editor.md#guard-a-local-reply), take
+  `revision` and `thread.controls[0].guard` from the **same** inspected
+  `thread` or `follow` JSON result. The guard checks the whole discussion,
+  not just the passage. Only this form accepts `--body-stdin` for exact
+  nonblank UTF-8 text, including line endings. Don't also pass `--body`.
 - `reattach` changes a text selection and restores a removed mark, even on a
   resolved text thread. It does not change the thread's ID, original quote,
   messages, status or suggestion targets.
@@ -1082,8 +1124,8 @@ to choose explicitly.
 Review commands return one object with the current source `revision`, an
 opaque `document_id` and `path` (omitted for a local link). `init` returns
 just these fields. `threads` adds a `threads` array; without a review it
-returns `[]` and an empty `document_id` without creating files. `thread`
-and writes to a single visible thread (except purge) return `thread`.
+returns `[]` and an empty `document_id` without creating files. `thread`,
+`follow` and writes to a single visible thread (except purge) return `thread`.
 Don't expect the hidden thread back after `delete-thread`.
 
 - `search` adds `source` and `threads` arrays. [Search hits](docs/agent-review.md#read-less-and-follow-changes)

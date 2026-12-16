@@ -15,9 +15,16 @@ reviewers, fixers and mergers must read and follow the shared rules and their
 role's instructions in both before acting.
 
 Use GitHub issues for work items and decisions, PRs for changes and GitHub
-Actions for verification. In addition to repository protections, require both
-[CI](.github/workflows/ci.yml) jobs on the current PR head, even for docs:
-**Unit tests and static checks** and **End-to-end tests**.
+Actions for verification. In addition to repository protections, require all
+five [CI](.github/workflows/ci.yml) jobs on the current PR head, even for docs:
+**Unit tests and static checks**, **End-to-end tests**, **Package macOS**,
+**Verify macOS (arm64)** and **Verify macOS (amd64)**.
+
+For [macOS distribution](CONTRIBUTING.md#publish-a-release), require those
+checks and **Stage macOS release** on the exact `main` commit. Publish only
+the verified staged assets at that commit's tag. Require **Verify published
+macOS (arm64)** and **Verify published macOS (amd64)** on the public downloads
+before reporting success. A PR rehearsal isn't release evidence.
 
 ## Authority and autonomous coordination
 

@@ -7,9 +7,9 @@ Mermaid installation, network connection or access to your directory.
 
 ## Try the handoff
 
-On Linux or macOS, use `doct` built from this checkout. **Before posting
-artifact comments**, upgrade all readers of the review to v0.13.0 or this
-checkout. Saving one writes a [version 5 sidecar](../README.md#storage-and-safety)
+On Linux or macOS, [install doct](../README.md#install-or-upgrade). **Before
+posting artifact comments**, upgrade all readers of the review to v0.13.0
+or later. Saving one writes a [version 5 sidecar](../README.md#storage-and-safety)
 that v0.12.0 can't open. From the repository root, send just the Markdown
 and one wireframe to a fresh directory.
 Use its physical path: image grants refuse symlinks even in parent directories.

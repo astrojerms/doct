@@ -306,7 +306,7 @@ func TestStoreRejectsInvalidSidecars(t *testing.T) {
 		{"v2 without history", `"version":1`, `"version":2`},
 		{"deliveries before v4", `"version":1`, `"version":3,"deliveries":[]`},
 		{"v4 without deliveries", `"version":1`, `"version":4`},
-		{"unsupported version", `"version":1`, `"version":5`},
+		{"unsupported version", `"version":1`, `"version":999`},
 		{"unknown nested field", `"body":`, `"other":42,"body":`},
 		{"wrong case", `"document_id":`, `"Document_ID":`},
 		{"duplicate field", `"start":0`, `"st\u0061rt":1,"start":0`},
@@ -340,6 +340,90 @@ func TestStoreRejectsInvalidSidecars(t *testing.T) {
 			}
 			storeFiles(t, filepath.Dir(name), "notes", "notes.doct.json")
 		})
+	}
+}
+
+func TestArtifactStorageUpgrade(t *testing.T) {
+	a, target := regionEvidence()
+	for version := 1; version <= 4; version++ {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
+			doc := document.Snapshot{Path: filepath.Join(t.TempDir(), "design.md"), Markdown: []byte(regionSource)}
+			if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+				t.Fatal(err)
+			}
+			f := managementFixture(t)
+			switch version {
+			case 2:
+				f.Stamp(&f.Threads[0], Access{Role: "commenter", Name: "Ben", Key: []byte("authority")})
+				localChange(t, &f, "edit", f.Controls(&f.Threads[0], Access{})[1], "correction")
+			case 3:
+				f = answeredReview(t)
+			case 4:
+				f = storedBatch(t)
+			}
+			th := &f.Threads[0]
+			if err := th.Assign("reviewer"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := th.Suggest(th.Anchor, "Ada", "change"); err != nil {
+				t.Fatal(err)
+			}
+			name := doc.Path + sidecarSuffix
+			before := storedDiscussion(t, f)
+			if err := os.WriteFile(name, before, 0600); err != nil {
+				t.Fatal(err)
+			}
+			read, err := Load(doc.Path)
+			if err != nil || read.Version != version || !bytes.Equal(storeBytes(t, name), before) {
+				t.Fatalf("inspection migrated v%d: %v", version, err)
+			}
+			invalid := target
+			invalid.Rect.Height = 0
+			if err := Update(doc, func(f *File) error {
+				_, err := f.AddTarget(a, invalid, "Lee", "invalid")
+				return err
+			}); err == nil || !bytes.Equal(storeBytes(t, name), before) {
+				t.Fatal("invalid selection published a change")
+			}
+			if err := Update(doc, func(f *File) error {
+				_, err := f.AddTarget(a, target, "Lee", "Move this?")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			upgraded, err := Load(doc.Path)
+			if err != nil || upgraded.Version != 5 || len(upgraded.Threads) != len(f.Threads)+1 {
+				t.Fatalf("failed to upgrade v%d on first artifact comment: %v", version, err)
+			}
+			added := upgraded.Threads[len(f.Threads)]
+			if added.Target != target || added.Anchor != a || added.OriginalQuote != a.Quote {
+				t.Fatal("lost the exact artifact selection")
+			}
+			upgraded.Version, upgraded.Threads = version, upgraded.Threads[:len(f.Threads)]
+			if !bytes.Equal(storedDiscussion(t, upgraded), before) || !bytes.Equal(storeBytes(t, doc.Path), doc.Markdown) {
+				t.Fatal("upgrade changed prior discussion, history, deliveries or Markdown")
+			}
+		})
+	}
+}
+
+func TestArtifactStorageRejectsInvalidRecovery(t *testing.T) {
+	doc := storeDocument(t)
+	f := regionReview(t)
+	localChange(t, &f, "delete-thread", f.Controls(&f.Threads[0], Access{})[0], "")
+	bad := bytes.Replace(storedDiscussion(t, f), []byte(`"version": 5`), []byte(`"version": 3`), 1)
+	name := doc.Path + sidecarSuffix
+	if err := os.WriteFile(name, bad, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(doc.Path); err == nil || strings.Contains(err.Error(), "private.svg") {
+		t.Fatalf("read or exposed a hidden region under v3: %v", err)
+	}
+	if err := Update(doc, func(*File) error {
+		t.Fatal("provided corrupt private history to updater")
+		return nil
+	}); err == nil || !bytes.Equal(storeBytes(t, name), bad) {
+		t.Fatal("overwrote an invalid recovery copy")
 	}
 }
 

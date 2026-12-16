@@ -51,9 +51,21 @@ func stateDigest(v any) string {
 }
 
 func msgDigest(m Message) string { return stateDigest(m) }
-func markDigest(t Thread) string { return stateDigest(t.Anchor) }
+
+func markDigest(t Thread) string {
+	if !t.Target.IsZero() {
+		return threadTargetDigest(&t)
+	}
+	return stateDigest(t.Anchor)
+}
+
 func threadOrigin(t Thread) string {
-	return stateDigest(Thread{ID: t.ID, Author: t.Author, CreatedAt: t.CreatedAt, OriginalQuote: t.OriginalQuote})
+	origin := Thread{ID: t.ID, Author: t.Author, CreatedAt: t.CreatedAt, OriginalQuote: t.OriginalQuote}
+	// Only text anchors may change. Preserve their existing history hashes.
+	if !t.Target.IsZero() {
+		origin.Anchor, origin.Target = t.Anchor, t.Target
+	}
+	return stateDigest(origin)
 }
 
 func retiredMessage(m Message) retired {
@@ -75,10 +87,23 @@ func retiredSuggestion(s Suggestion) retired {
 	return r
 }
 
+// Bind a retired opener to its immutable artifact evidence so a delivery
+// can still be checked after the original selection has been erased.
+func retiredOpenerOrigin(origin, targetDigest string) string {
+	if targetDigest == "" {
+		return origin
+	}
+	return stateDigest([2]string{origin, targetDigest})
+}
+
 func retiredRecords(t Thread) []retired {
 	var records []retired
-	for _, m := range t.Messages {
-		records = append(records, retiredMessage(m))
+	for i, m := range t.Messages {
+		r := retiredMessage(m)
+		if i == 0 && !t.Target.IsZero() {
+			r.Origin = retiredOpenerOrigin(r.Origin, threadTargetDigest(&t))
+		}
+		records = append(records, r)
 	}
 	for _, s := range t.Suggestions {
 		records = append(records, retiredSuggestion(s))

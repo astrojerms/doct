@@ -98,7 +98,7 @@ func checkStoredField(field string, value any) error {
 		if value != true {
 			return errors.New("expected a true marker")
 		}
-	case "edited_by", "owner", "origin", "nonce", "snapshot", "decision", "current":
+	case "edited_by", "owner", "origin", "nonce", "snapshot", "decision", "current", "target_digest":
 		if value == "" {
 			return errors.New("empty history field")
 		}

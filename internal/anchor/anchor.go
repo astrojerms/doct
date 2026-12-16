@@ -26,9 +26,10 @@ type Anchor struct {
 
 // Location has a half-open byte range only when attached.
 type Location struct {
-	State string `json:"state"`
-	Start *int   `json:"start,omitempty"`
-	End   *int   `json:"end,omitempty"`
+	State  string `json:"state"`
+	Start  *int   `json:"start,omitempty"`
+	End    *int   `json:"end,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 const contextBytes = 32

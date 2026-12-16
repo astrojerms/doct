@@ -207,8 +207,22 @@ commenters may also comment, reply and answer addressed requests; proposers
 may also suggest. No remote agent can accept.
 
 Local files only:
+  doct reference PATH THREAD_ID
+  doct follow PATH REF [--json]
+  doct reply PATH ID --revision REV --guard TOKEN (--body-stdin | --body TEXT) [--author NAME] [--json]
   doct purge PATH ID
   doct purge PATH ID --confirm GUARD
+
+For reference, follow and guarded reply, choose a trusted .md or .markdown
+file with its adjacent review. Reference prints just one doct:v1: token.
+Inspect it before sharing it in a GitHub pull request. It grants no access.
+Follow takes that token alone as REF and shows today's discussion only if
+the review, exact Markdown revision and thread selection still match.
+
+To reply to a thread as inspected, use the revision and the thread's own
+guard from doct thread PATH ID --json. With both, --body-stdin reads exact
+nonblank UTF-8 through EOF instead of taking the body on the command line.
+If confirmation is lost, inspect the thread before retrying.
 
 Purge first previews one message's retained history or a deleted thread
 and all descendants. Only repeat with --confirm and the preview guard to
@@ -256,6 +270,8 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	case "read":
 		return read(args[1:], stdout)
+	case "reference", "follow":
+		return referenceCommand(args, stdout)
 	case "workspace":
 		return workspaceCommand(args[1:], stdout)
 	case "sync":

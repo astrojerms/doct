@@ -250,7 +250,7 @@ The terminal SHALL distinguish the quote, status, placement and successive messa
 
 ### Requirement: Edit multiline terminal drafts deliberately
 
-The terminal SHALL show the insertion point and distinguish `Ctrl+J` (insert newline) from `Enter` (the indicated send, save, queue or confirmation step) in multiline editors. Keep existing cancellation, confirmation, recovery and access rules. Text entry and modal prompts SHALL take precedence over ordinary shortcuts.
+The terminal SHALL show the insertion point and distinguish `Ctrl+J` (insert newline) from `Enter` (the indicated send, save, queue or confirmation step) in multiline discussion drafts. Keep existing cancellation, confirmation, recovery and access rules. Text entry and modal prompts SHALL take precedence over ordinary shortcuts. In the separate Markdown editor, `Enter` inserts a line break rather than submitting work.
 
 #### Scenario: Correct an earlier line before sending
 
@@ -291,3 +291,26 @@ Browser and terminal SHALL distinguish typed threads from text threads, provide 
 - **WHEN** the source changes while the reviewer is typing and another member now occupies its place
 - **THEN** the authorized reviewer can recover the body but must choose a fresh target on the displayed revision before posting or sending
 - **AND** a changed binding never inherits the selection
+
+### Requirement: Read a comparison before choosing what to do
+
+The terminal and standalone browser comparison SHALL identify both sides in the chosen order, distinguish additions and removals without color alone and show where prose and diagram source changed. Make long changes reachable by keyboard. Distinguish the current review's placement on each side from historical discussion. Explain how to inspect either source and continue locally without treating comparison as permission to restore.
+
+#### Scenario: Read the change in either direction
+
+- **WHEN** a reviewer compares two checkpoints in a terminal and opens the corresponding HTML offline in a narrow browser
+- **THEN** both show the same paragraph replacement and changed arrow in context, including the end of a long statement
+- **AND** reversing the choices reverses the additions and removals and the reader can identify which version to open next
+
+#### Scenario: Reconsider a restore
+
+- **GIVEN** a reviewer has disabled optional confirmations and previewed an earlier design
+- **WHEN** the reviewer stops at the preview or cancels instead of explicitly confirming
+- **THEN** the source, discussion and history remain unchanged
+- **AND** the preview distinguishes replacing Markdown from recovering an image or undoing review decisions
+
+#### Scenario: Review a stale restore
+
+- **WHEN** an external save prevents a previewed restore
+- **THEN** the refusal tells the reviewer how to compare the current file with the intended checkpoint and obtain a fresh preview for that file
+- **AND** merely inspecting the differences cannot confirm the restore

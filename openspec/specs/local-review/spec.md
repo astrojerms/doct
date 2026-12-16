@@ -8,7 +8,7 @@ Let people and agents discuss exact passages without modifying Markdown or HTML.
 
 ### Requirement: Keep a separate local review
 
-Only explicit suggestion acceptance SHALL change source. `doct init PATH` or first highlight or comment SHALL create readable `PATH.doct.json` with stable opaque revision-independent `document_id` and `threads` in creation order. Preserve valid reviews on init. Start at v1; require v2+ for history or verified ownership, v3+ for requests, responses or agent attribution, v4+ for deliveries and v5 for artifact targets. Upgrade atomically on first need. Read v1–5 without migration. Never downgrade.
+Only explicit acceptance, local save or confirmed restore SHALL edit source. `doct init PATH` or first highlight or comment SHALL create readable `PATH.doct.json` with stable opaque `document_id` across revisions and `threads` in creation order. Preserve reviews on init. Start v1; require v2+ for history or verified ownership, v3+ for requests, responses or agent attribution, v4+ for deliveries and v5 for artifact targets. Upgrade atomically on need. Read v1–5 without migration. Never downgrade.
 
 #### Scenario: Inspect before initializing
 
@@ -63,6 +63,12 @@ Only explicit suggestion acceptance SHALL change source. `doct init PATH` or fir
 - **WHEN** a reviewer starts a new review with an artifact comment and later withdraws, hides and purges that discussion
 - **THEN** the first write creates v5 and subsequent writes retain v5 even without a visible artifact thread
 - **AND** doct v0.12.0 refuses review access without rewriting the file; the Markdown remains readable independently
+
+#### Scenario: Edit without changing the review format
+
+- **WHEN** the owner checkpoints, edits, saves and restores Markdown beside a valid review
+- **THEN** the review remains byte-identical, including its ID, version, thread history, proposal decisions and any deliveries
+- **AND** no markers or review metadata enter the Markdown
 
 ### Requirement: Start a thread on exact source
 
@@ -204,7 +210,7 @@ On supported local filesystems, cooperating doct writers SHALL serialize review 
 
 ### Requirement: Guard discussion transitions independently of source edits
 
-`edit`, `delete`, `unhighlight`, `delete-thread` and `undo` SHALL require `PATH ID --guard TOKEN`. Check document, target, state and action lineage under the write lock alongside revision, storage and interrupted-acceptance checks. Reject stale intent without retry or partial publication. Undo SHALL require `--undo ACTION_ID` and restore only the latest authorized reversible action on that target once, without exposing earlier undos.
+Message `edit`, `delete`, `unhighlight`, `delete-thread` and `undo` SHALL require `PATH ID --guard TOKEN`. Check document, target, state and action lineage under the write lock alongside revision, storage and interrupted-acceptance checks. Reject stale intent without retry or partial publication. Undo SHALL require `--undo ACTION_ID` and restore only the latest authorized reversible action on that target once, without exposing earlier undos.
 
 #### Scenario: Race corrections without a source edit
 
@@ -218,6 +224,12 @@ On supported local filesystems, cooperating doct writers SHALL serialize review 
 - **WHEN** someone replies, reattaches or adds a proposal after another reviewer inspects a thread but before that reviewer submits a guarded deletion
 - **THEN** the deletion fails and the intervening change survives because the guard covers messages, anchor, mark, status, assignment and proposals
 - **AND** a guard copied from a different review or target also fails
+
+#### Scenario: Distinguish corrections from source editing
+
+- **WHEN** a reviewer uses `doct edit PATH MESSAGE_ID --body TEXT --guard TOKEN`
+- **THEN** only the guarded message correction is requested, even on a terminal
+- **AND** incomplete message options, a missing ID with those options or an invalid guard fail without opening a Markdown editor or recording a checkpoint
 
 ### Requirement: Withdraw or correct one message in place
 
@@ -431,3 +443,80 @@ A v5 artifact thread SHALL retain its immutable structured `target` beside the e
 - **WHEN** an owner migrates an adjacent review with a submitted region and a diagram discussion to project storage and back
 - **THEN** each move preserves all sidecar bytes including the original selections and delivery identities
 - **AND** workspace readers can inspect the discussion without an implicit image grant; malformed v5 data cannot be migrated or exposed
+
+### Requirement: Protect the local Markdown binding
+
+Markdown editing and revision commands SHALL require a trusted local Markdown file with a valid initialized adjacent review, each at most 16 MiB. Check the path, directory and review identity before disclosure and again before publication. Reject links, special files, private doct storage as source, unsafe aliases and unsupported storage. Never follow a replacement, initialize implicitly or use a source digest alone as identity.
+
+#### Scenario: Start from an ordinary file
+
+- **WHEN** the user tries to edit or checkpoint `notes.md` without a review
+- **THEN** doct explains how to initialize an adjacent review explicitly and creates neither review nor history
+- **AND** after `doct init notes.md` the user can edit and checkpoint that file
+
+#### Scenario: Use the real document rather than a link
+
+- **WHEN** the user selects a path through a symlink
+- **THEN** doct declines and directs the user to select the trusted real path instead, without reading through or replacing the link
+- **AND** a hard-linked source, linked review, FIFO, HTML document or managed temporary presentation is not eligible either
+
+#### Scenario: Do not transfer a pending decision
+
+- **GIVEN** an open edit or restore preview
+- **WHEN** the directory or file is replaced even with identical source, the adjacent review disappears or its ID changes
+- **THEN** the pending write fails without changing either document, adopting replacement history or applying the draft to the new binding
+
+### Requirement: Publish guarded Markdown changes safely
+
+Local saves and confirmed restores SHALL serialize with cooperating doct writers. Before atomic replacement recheck write permission, binding, exact current revision and any interrupted acceptance. Preserve ordinary source permissions and a recoverable copy of the previous bytes. Reject stale intent without automatic retry. Explain the limits of coordination with independent editors.
+
+#### Scenario: Protect the original mode
+
+- **WHEN** the owner saves a private `0600` file or restores a `0640` file
+- **THEN** readers see only complete source versions and the saved file retains its original mode
+- **AND** a read-only source cannot be replaced just because its directory permits renaming
+
+#### Scenario: Compete for one revision
+
+- **WHEN** two different edits, a restore or an exact suggestion acceptance compete to replace the same revision
+- **THEN** at most one change wins and stale writers report conflict without overwriting the winner or recording their change as applied
+- **AND** a concurrent successful reply survives in the same review
+
+#### Scenario: A save arrives from another tool
+
+- **WHEN** another editor changes the source before the final check on save or restore
+- **THEN** doct leaves the newer file intact and lets the user compare it with the pending draft or retained restore choice before deciding again
+
+#### Scenario: Preserve interrupted work
+
+- **WHEN** an interrupted suggestion acceptance needs recovery or the previous source cannot be retained safely
+- **THEN** save and restore refuse to replace source or discard recovery evidence
+- **AND** if publication is interrupted, the user can recover the previous Markdown and distinguish the actual file from an uncommitted change
+
+### Requirement: Keep source checkpoints private and bounded
+
+Revision storage SHALL be owner-only, outside shared files, scoped to path and review ID. Allow at most 256 entries and 256 MiB of combined Markdown and image payload per binding. Validate entries before use. Never retain discussion data, credentials, drafts or session grants there. Explain what persists and how to remove it. Do not silently prune saved choices, overwrite damaged history or create history during ordinary review.
+
+#### Scenario: Keep separate histories across copies and reviews
+
+- **WHEN** a document and review are copied to another path, or a new review starts at the original path
+- **THEN** neither binding inherits the earlier checkpoints, even if the Markdown matches
+- **AND** checkpointing either copy does not replace the earlier history
+
+#### Scenario: Refuse unsafe history
+
+- **WHEN** private storage is redirected, readable by others, damaged, over its limits or bound to another document
+- **THEN** doct refuses affected operations without disclosing the suspect contents, publishing partial checkpoints or replacing source or prior entries
+- **AND** ordinary `doct read PATH` still returns the source independently
+
+#### Scenario: Run out of space for a restore
+
+- **WHEN** recording both the current file and a restore would exceed the entry or payload limit
+- **THEN** neither entry is added, all previous choices remain available and the current source is unchanged
+
+#### Scenario: Keep deleted discussion out of old revisions
+
+- **GIVEN** a checkpoint taken while a discussion was visible
+- **WHEN** the reviewer withdraws a message, hides and purges a thread, then compares and restores the checkpoint
+- **THEN** neither stored history nor comparison reveals the removed discussion and the review remains purged
+- **AND** browsing, replying and purging do not capture or erase any Markdown revisions

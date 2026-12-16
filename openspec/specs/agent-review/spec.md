@@ -207,7 +207,7 @@ Acceptance SHALL load the latest review under the cooperating directory lock, ve
 
 ### Requirement: Enforce capabilities on every tool call
 
-Readers SHALL have `read`, `artifacts`, `outline`, `section`, `threads`, `thread`, `search`, `inbox`, `changes`, `summary`, `notifications` and `link`. Local commenters add `comment`, `reply`, `complete`, `approve` and `suggest`. Local editors add `request`, `assign`, `unassign`, `resolve`, `reopen`, `accept`, `reject`, `edit`, `delete`, `unhighlight`, `delete_thread`, `trash` and `undo`. Reject unexpected arguments. No tool SHALL manage preferences or purge.
+Readers SHALL have `read`, `artifacts`, `outline`, `section`, `threads`, `thread`, `search`, `inbox`, `changes`, `summary`, `notifications` and `link`. Local commenters add `comment`, `reply`, `complete`, `approve` and `suggest`. Local editors add `request`, `assign`, `unassign`, `resolve`, `reopen`, `accept`, `reject`, message `edit`, `delete`, `unhighlight`, `delete_thread`, `trash` and `undo`. Reject extra arguments. No preferences, purge, private checkpoints or free-form source edits.
 
 #### Scenario: Bind the commenter's identity and target
 
@@ -275,6 +275,13 @@ Readers SHALL have `read`, `artifacts`, `outline`, `section`, `threads`, `thread
 - **WHEN** a reader discovers and calls `artifacts` and then attempts a typed `comment` directly
 - **THEN** discovery and inspection succeed within the launch scope but the write is neither offered nor accepted
 - **AND** a commenter can discover the target form of `comment` and use it without gaining `request` or source-write authority
+
+#### Scenario: Keep local revision history outside the agent session
+
+- **GIVEN** a checkpoint containing text since removed from the file and absent from the current review
+- **WHEN** a local MCP editor lists tools, asks to read or restore the checkpoint and tries to replace Markdown through `edit`
+- **THEN** neither discovery nor direct calls grant those operations or reveal the removed text, and the file remains unchanged
+- **AND** `changes` still reports the current snapshot or changes since a cursor, not a checkpoint history
 
 ### Requirement: Derive agent results from current discussion only
 

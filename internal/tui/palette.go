@@ -176,6 +176,13 @@ func (m *model) openCommands() {
 	options("View", m.modeName(), "Review", "Focus", "Reader")
 	options("Density", m.reader.Density, "automatic", "comfortable", "compact")
 	options("Theme", m.reader.Theme, "system", "light", "dark")
+	if !m.remote && len(m.images) != 0 {
+		label := "Hide image previews"
+		if m.hidePreviews {
+			label = "Show image previews"
+		}
+		d.commands = append(d.commands, choice{"images:toggle", label, ""})
+	}
 	add("t", "Toggle raw source")
 	if !m.remote && m.work == nil {
 		add("e", "Open editor")

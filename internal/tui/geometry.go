@@ -73,6 +73,16 @@ func (m *model) readingCommand(key string) bool {
 	case "density:automatic", "density:comfortable", "density:compact":
 		m.reader.Density = strings.TrimPrefix(key, "density:")
 		m.notice = "Density: " + m.reader.Density
+	case "images:toggle":
+		m.hidePreviews = !m.hidePreviews
+		m.notice = "Image previews enabled"
+		if m.hidePreviews {
+			m.notice = "Image previews hidden"
+		}
+		if !m.raw {
+			m.reflow()
+		}
+		return true
 	case "theme:system", "theme:light", "theme:dark":
 		theme := strings.TrimPrefix(key, "theme:")
 		recolor = theme != m.reader.Theme
@@ -148,7 +158,7 @@ func (m *model) arrange(w, h int, recolor bool) {
 	height := m.paneHeight()
 	m.docHeight, m.threadHeight = height, height
 	spacing := m.pageCompact != m.compact()
-	reflow := m.pageWidth != m.textWidth() || spacing && !m.raw
+	reflow := m.pageWidth != m.textWidth() || !m.raw && (spacing || recolor && len(m.images) != 0)
 	if reflow {
 		m.reflow()
 	} else {

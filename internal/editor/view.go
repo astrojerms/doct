@@ -108,25 +108,33 @@ func (m *model) view() string {
 	return out.String()
 }
 
-// A comparison can have millions of rows. Index one byte offset per block
-// as we scroll; End scans to the last row without storing all the lines.
+// A comparison can have millions of rows. Index only the start of each
+// block, retaining the logical line's origin even mid-wrap.
 const blockRows = 128
+
+type pagePos struct {
+	at, line int // byte offsets of the screen row and its logical line
+}
 
 type pager struct {
 	title, text string
-	blocks      []int
+	blocks      []pagePos
 	width, top  int
 }
 
 func (m *model) show(title, text string) {
-	m.page = &pager{title: title, text: strings.TrimSuffix(text, "\n"), blocks: []int{0}, width: m.width}
+	m.page = &pager{title: title, text: strings.TrimSuffix(text, "\n"), blocks: []pagePos{{}}, width: m.width}
 }
 
-func (p *pager) next(at int) int {
+func (p *pager) next(pos pagePos) pagePos {
 	used := 0
-	for g := graphemes.FromString(p.text[at:]); g.Next(); {
+	if pos.at != pos.line {
+		used = 2 // side marker and continuation arrow
+	}
+	for g := graphemes.FromString(p.text[pos.at:]); g.Next(); {
 		if g.Value() == "\n" {
-			return at + g.End()
+			start := pos.at + g.End()
+			return pagePos{at: start, line: start}
 		}
 		if len(g.Value()) == 1 {
 			used++
@@ -134,28 +142,28 @@ func (p *pager) next(at int) int {
 			used += uniseg.StringWidth(g.Value())
 		}
 		if used > p.width && g.Start() != 0 {
-			return at + g.Start()
+			return pagePos{at: pos.at + g.Start(), line: pos.line}
 		}
 	}
-	return len(p.text)
+	return pagePos{at: len(p.text), line: len(p.text)}
 }
 
 // Seek to the requested row or byte, whichever comes first. After a resize
 // the byte at the top of the old screen stays on the first new row.
-func (p *pager) seek(row, limit int) (int, int) {
+func (p *pager) seek(row, limit int) (int, pagePos) {
 	block := min(row/blockRows, len(p.blocks)-1)
-	i, at := block*blockRows, p.blocks[block]
-	for i < row && at < limit {
-		next := p.next(at)
-		if next > limit {
+	i, pos := block*blockRows, p.blocks[block]
+	for i < row && pos.at < limit {
+		next := p.next(pos)
+		if next.at > limit {
 			break
 		}
-		i, at = i+1, next
+		i, pos = i+1, next
 		if i == len(p.blocks)*blockRows {
-			p.blocks = append(p.blocks, at)
+			p.blocks = append(p.blocks, pos)
 		}
 	}
-	return i, at
+	return i, pos
 }
 
 func (p *pager) scroll(kind tea.KeyType, height int) {
@@ -179,23 +187,34 @@ func (p *pager) scroll(kind tea.KeyType, height int) {
 
 func (p *pager) view(w, h int) string {
 	if w != p.width {
-		_, at := p.seek(p.top, len(p.text))
+		_, pos := p.seek(p.top, len(p.text))
 		p.width, p.blocks = w, p.blocks[:1]
-		p.top, _ = p.seek(len(p.text), at)
+		p.top, _ = p.seek(len(p.text), pos.at)
 	}
 	p.scroll(tea.KeyNull, h-2)
 	var out strings.Builder
 	fmt.Fprintf(&out, "%s %s %s  Row %d\n", inverse, p.title, plain, p.top+1)
-	_, at := p.seek(p.top, len(p.text))
+	_, pos := p.seek(p.top, len(p.text))
 	for range h - 2 {
-		if at < len(p.text) {
-			next := p.next(at)
-			row := strings.TrimSuffix(p.text[at:next], "\n")
-			at = next
-			if strings.HasPrefix(row, "+") || strings.HasPrefix(row, "-") {
-				row = bold + row + plain
+		if pos.at < len(p.text) {
+			// Only a logical line can introduce a diff record. Wrapped
+			// content can itself start with a sign or a report heading.
+			line := p.text[pos.line:]
+			side := byte(' ')
+			if strings.HasPrefix(line, "+ ") || strings.HasPrefix(line, "- ") {
+				side = line[0]
+				out.WriteString(bold)
 			}
-			out.WriteString(row)
+			if pos.at != pos.line {
+				out.WriteByte(side)
+				out.WriteString("↳")
+			}
+			next := p.next(pos)
+			out.WriteString(strings.TrimSuffix(p.text[pos.at:next.at], "\n"))
+			if side != ' ' {
+				out.WriteString(plain)
+			}
+			pos = next
 		}
 		out.WriteByte('\n')
 	}

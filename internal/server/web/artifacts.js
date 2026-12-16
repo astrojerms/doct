@@ -31,13 +31,6 @@ function identity({kind, artifact, element}) {
   return JSON.stringify([artifact.kind, artifact.key, kind === 'region' ? 'artifact' : kind, element]);
 }
 
-function show(host) {
-  if (!host.hasAttribute('tabindex')) host.setAttribute('tabindex', '-1');
-  host.focus({preventScroll: true});
-  const target = host.matches('g[data-participant]') ? host.querySelector('rect') : host;
-  target.scrollIntoView({block: host.hasAttribute('data-artifact-start') ? 'start' : 'center', inline: 'center'});
-}
-
 function regionOverlay() {
   const overlay = document.createElement('span');
   overlay.className = 'region-mark artifact-draft';
@@ -97,7 +90,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     if (!selection) return;
     if (dialog.open) close();
     if (canSelect()) choose(selection);
-    else show(hosts.get(items.get(identity(target))));
+    else showArtifact(hosts.get(items.get(identity(target))));
   }
 
   function option(kind, title, description, run) {
@@ -264,7 +257,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     // focus away from the word, even when the whole block has a discussion.
     if (event.defaultPrevented || dragged || !getSelection().isCollapsed ||
         event.target.closest('button, summary, details, a[href], span[data-start]')) return;
-    const host = event.target.closest('g[data-element], [data-artifact-start]');
+    const host = closestArtifact(event.target, 'g[data-element], [data-artifact-start]');
     const item = hits.get(host);
     if (!item) return;
     const matches = [...(marked.get(host) || [])];
@@ -327,7 +320,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
   function reveal(thread) {
     for (const [node, matches] of marked) {
       if (thread.id ? matches.some(match => match.id === thread.id) : node.classList.contains('artifact-draft')) {
-        show(node);
+        showArtifact(node);
         return true;
       }
     }

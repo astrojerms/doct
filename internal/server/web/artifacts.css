@@ -33,7 +33,7 @@
 }
 #document.can-pick-artifacts g.artifact-choice, #document g.artifact-mark,
 #document .document-image.artifact-mark img, #document .document-diagram.artifact-mark figcaption { cursor: pointer; }
-#document.can-pick-artifacts g.artifact-choice:hover > :is(line, rect, polygon, circle, polyline):not(.artifact-hit) {
+#document.can-pick-artifacts g.artifact-choice:is(:hover, .artifact-hover) > :is(line, rect, polygon, circle, polyline) {
   stroke: #076851;
   stroke-width: 3px;
   vector-effect: non-scaling-stroke;

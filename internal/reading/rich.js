@@ -43,6 +43,34 @@ function prepareDiagrams(article) {
   }
 }
 
+// The background is opaque. Insert a single hit layer above it but below
+// every drawing group, so a wide hit stroke never steals a painted crossing.
+const hitMembers = new WeakMap();
+function prepareHits(svg) {
+  if (svg.querySelector('.artifact-hit')) return;
+  const strokes = svg.querySelectorAll('g[data-element]:not([data-node]) > :is(line, polyline)');
+  if (!strokes.length) return;
+  const layer = document.createElementNS(svg.namespaceURI, 'g');
+  layer.setAttribute('aria-hidden', 'true');
+  for (const stroke of strokes) {
+    const hit = stroke.cloneNode(false);
+    hit.classList.add('artifact-hit');
+    hitMembers.set(hit, stroke.parentElement);
+    layer.append(hit);
+  }
+  layer.onpointerover = layer.onpointerout = event => {
+    const member = hitMembers.get(event.target);
+    const over = event.type === 'pointerover';
+    if (over) event.target.style.cursor = getComputedStyle(member).cursor;
+    member.classList.toggle('artifact-hover', over);
+  };
+  svg.querySelector('g').before(layer);
+}
+
+function closestArtifact(target, selector) {
+  return (hitMembers.get(target) || target).closest(selector);
+}
+
 // These hooks identify geometry only within this rendering. Semantic identity
 // and eligibility come from the inventory (or the placed export), not the DOM.
 function prepareArtifacts(article) {
@@ -53,22 +81,40 @@ function prepareArtifacts(article) {
     // header cell. Both objects then begin at the exact same byte.
     hosts.set(block.matches('.document-image') ? `image:${start}` : start, block);
     if (!block.matches('.document-diagram')) continue;
-    for (const member of block.querySelectorAll('svg g[data-element]')) {
+    const svg = block.querySelector('svg.diagram');
+    if (!svg) continue;
+    prepareHits(svg);
+    for (const member of svg.querySelectorAll('g[data-element]')) {
       hosts.set(`${start}:${member.dataset.element}`, member);
-      // A larger transparent stroke makes a thin connector easier to hit at
-      // any zoom, without making its entire bounding box a competing target.
-      if (member.hasAttribute('data-node') || member.querySelector('.artifact-hit')) continue;
-      for (const stroke of member.querySelectorAll('line, polyline')) {
-        const hit = stroke.cloneNode(false);
-        hit.classList.add('artifact-hit');
-        stroke.before(hit);
-      }
     }
   }
   return (start, index, kind) => {
     if (kind === 'image') return hosts.get(`image:${start}`);
     return hosts.get(index == null ? String(start) : `${start}:${index}`);
   };
+}
+
+// Keep keyboard focus on the semantic member, but scroll to its drawing.
+// The center of a routed connection's bounds can be far from any stroke.
+function showArtifact(host) {
+  if (!host.hasAttribute('tabindex')) host.setAttribute('tabindex', '-1');
+  host.focus({preventScroll: true});
+  let target = host;
+  if (host.matches('g[data-participant]')) {
+    target = host.querySelector('rect');
+  } else if (host.matches('g[data-edge], g[data-event]')) {
+    target = host.querySelector('polygon');
+    if (!target) {
+      // Open connections have no arrowhead. Center the destination in the
+      // diagram's own scroll port, using the current SVG zoom.
+      const stroke = host.querySelector('line, polyline');
+      const tip = stroke.getPointAtLength(stroke.getTotalLength()).matrixTransform(stroke.getScreenCTM());
+      target = host.ownerSVGElement.parentElement;
+      const box = target.getBoundingClientRect();
+      target.scrollBy(tip.x - box.left - box.width / 2, tip.y - box.top - box.height / 2);
+    }
+  }
+  target.scrollIntoView({block: host.hasAttribute('data-artifact-start') ? 'start' : 'center', inline: 'center'});
 }
 
 function positionRegion(mark, {x, y, width, height}) {

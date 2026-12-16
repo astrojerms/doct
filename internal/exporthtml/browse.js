@@ -98,8 +98,7 @@ function browse() {
     button.hidden = false;
     button.onclick = () => {
       select(card);
-      mark.focus({ preventScroll: true });
-      mark.scrollIntoView({ block: kind === 'artifact' ? 'start' : 'center', inline: 'center' });
+      showArtifact(mark);
     };
   }
 
@@ -158,7 +157,7 @@ function browse() {
   }
   const selector = 'mark[data-thread], .artifact-mark';
   $('#document').onclick = event => {
-    const mark = event.target.closest(selector);
+    const mark = closestArtifact(event.target, selector);
     if (!mark) return;
     // A whole diagram can also contain zoom buttons, a disclosure and
     // independently marked source. Let those retain their own behavior.

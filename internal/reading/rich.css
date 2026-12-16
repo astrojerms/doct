@@ -134,7 +134,7 @@
 [data-artifact-start]:is(.artifact-mark, .artifact-draft) {
   box-shadow: 0 0 0 var(--target-weight) var(--target-stroke), 0 0 0 calc(var(--target-weight) + 1px) white;
 }
-g[data-element]:is(.artifact-mark, .artifact-draft) > :is(rect, polygon, circle, line, polyline):not(.artifact-hit) {
+g[data-element]:is(.artifact-mark, .artifact-draft) > :is(rect, polygon, circle, line, polyline) {
   stroke: var(--target-stroke);
   stroke-width: var(--target-weight);
   vector-effect: non-scaling-stroke;

@@ -174,6 +174,14 @@ func (m *model) openCommands() {
 	if !m.remote && m.work == nil {
 		add("e", "Open editor")
 	}
+	if m.canParticipate() {
+		switch {
+		case m.presence.stop != nil:
+			d.commands = append(d.commands, choice{"presence:list", "Live participants", ""}, choice{"presence:leave", "Leave presence", ""})
+		case m.presence.done == nil:
+			d.commands = append(d.commands, choice{"presence:join", "Join presence", ""})
+		}
+	}
 	add("?", "Keyboard help")
 }
 

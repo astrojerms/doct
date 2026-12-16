@@ -84,6 +84,7 @@ func (m *model) lockReview(err error) tea.Cmd {
 		return m.fail(err)
 	}
 	m.cancel()
+	m.presence.end()
 	m.batch.locked = Safe(err.Error())
 	m.askReview("")
 	return nil

@@ -73,6 +73,11 @@ func run(m *model, out io.Writer) error {
 		m.send = p.Send
 		_, err := p.Run()
 		m.cancel() // Also stop the watcher if Bubble Tea exited on its own.
+		if done := m.presence.done; done != nil {
+			// The program no longer accepts input. Finish the bounded leave
+			// before closing the workspace or handing off to another document.
+			<-done
+		}
 		if err != nil {
 			// Bubble Tea starts the renderer before Init, then creates the
 			// input reader. Reader setup errors bypass shutdown. Release stops
@@ -189,9 +194,10 @@ type model struct {
 	active, threadTop  int
 	discussion         []string
 	discussionScroll
-	draft *draft
-	panel *discussionPanel
-	batch *privateReview
+	draft    *draft
+	panel    *discussionPanel
+	batch    *privateReview
+	presence presenceState
 }
 
 func newModel(ctx context.Context, target, author string) *model {
@@ -246,6 +252,7 @@ func (m *model) quit() tea.Cmd {
 	// Bubble Tea runs Quit asynchronously. Close dispatch now, before any
 	// queued input or callbacks can start more work in this program.
 	m.cancel()
+	m.presence.end()
 	return tea.Quit
 }
 
@@ -276,6 +283,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.nav != nil {
 		return m, m.navigate(msg)
 	}
+	if update, ok := msg.(presenceMsg); ok {
+		return m, m.receivePresence(update)
+	}
 	// A key, a recovery or a live change can open, resize or close the editor.
 	defer m.fitComposer()
 	switch msg := msg.(type) {
@@ -288,6 +298,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// The same watcher reconnects. A read started on the previous
 			// connection cannot re-enable writes, even if it arrives later.
 			m.streaming, m.syncing, m.obsolete = false, true, m.loading
+			m.presence.disconnect()
 			return m, nil
 		}
 		if msg.err != nil {
@@ -321,6 +332,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.streaming = msg.online
 		if !msg.online {
 			m.syncing, m.obsolete = true, m.loading
+			m.presence.disconnect()
 			break
 		}
 		return m, m.refresh()
@@ -431,6 +443,7 @@ func (m *model) retry(err error) tea.Cmd {
 		return m.lockReview(err)
 	}
 	m.refreshErr, m.syncing = err, true
+	m.presence.disconnect()
 	retry := retryMsg{watch: !m.streaming}
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return retry })
 }
@@ -534,6 +547,9 @@ func (m *model) install(v session.View) {
 	restarted := old.Revision != "" && old.Instance != v.Instance
 	switched := replaced || restarted || old.DocumentID != "" && old.DocumentID != v.DocumentID
 	initialized := old.DocumentID == "" && v.DocumentID != "" && old.Revision != ""
+	if switched || initialized {
+		m.presence.end()
+	}
 	if m.targets != nil && (changed || switched || initialized || !reflect.DeepEqual(old.Artifacts, v.Artifacts)) {
 		// Do not interpret a pending Enter against a replacement inventory.
 		m.targets = &targetPicker{stale: true}

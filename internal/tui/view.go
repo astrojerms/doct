@@ -306,6 +306,9 @@ func (m *model) banner() string {
 	if m.memoryOnly {
 		label = "Memory only · " + label
 	}
+	if p := &m.presence; p.done != nil {
+		label = "Presence: " + p.status + " · " + label
+	}
 	return title + line(label, m.width) + reset
 }
 
@@ -491,6 +494,10 @@ func suffix(s string, width int) string {
 func (m *model) helpLines() []string {
 	var lines []string
 	add := func(text string) { lines = wrap(lines, text, m.width) }
+	if m.canParticipate() {
+		add(": Join presence · share your name with participants in this document")
+		add(": Live participants · j/k scroll · Esc back · : Leave presence")
+	}
 	if m.work != nil {
 		add("W / Ctrl+W          workspace tree / even during a draft or save")
 		add("L / b / F           copy link / bookmark / follow pasted link")
@@ -632,6 +639,9 @@ func paint(view string, width int, base string, palette *strings.Replacer) strin
 func (m *model) screen() string {
 	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.preview && !m.help) {
 		return m.reviewScreen()
+	}
+	if m.presence.open {
+		return m.presenceScreen()
 	}
 	if m.targets != nil {
 		return m.targetScreen()

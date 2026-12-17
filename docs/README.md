@@ -3,9 +3,9 @@
 ## Get started
 
 1. Install or upgrade doct [with Go](getting-started/installation.md) or
-   [without Go on macOS 15](getting-started/macos.md).
-2. [Post your first comment](getting-started/first-review.md) on a disposable
-   Markdown file. Check that the discussion survives after you close doct.
+   download a binary for [Linux](getting-started/linux.md) or [macOS 15](getting-started/macos.md).
+2. [Post your first comment](getting-started/first-review.md) with `doct demo`.
+   Check the saved discussion and remove the sample when you're done.
 3. [Review an agent's answer](getting-started/working-with-agents.md) if you
    want to send questions together and read the replies in place.
 
@@ -33,8 +33,9 @@ find your feedback, recover a draft, or save a change.
 
 ## Integrate doct with other tools
 
-- [Enable the doct skill](integrations/agent-hosts.md#install-the-skill) or
-  [connect an agent host to a review](integrations/agent-hosts.md).
+- [Check your installation with `doct doctor`](reference/cli.md#agent-skill-setup)
+  and [set up the skill for Codex, Claude Code, or another host](integrations/agent-hosts.md#install-the-skill).
+- [Connect an agent host to a review](integrations/agent-hosts.md).
 - [Request evidence and review proposed edits with an agent](integrations/agents.md).
 - [Review from Vim](integrations/vim.md) or
   [reference a discussion in a GitHub pull request](integrations/github.md).

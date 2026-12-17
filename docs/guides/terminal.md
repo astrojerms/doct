@@ -49,7 +49,7 @@ for example `doct tui http://127.0.0.1:7331 --author Jo`.
   then `local`.
 - **Protected session:** [Sign in from the terminal](sharing.md#join-from-the-cli-or-terminal).
   Your authenticated name and role apply instead.
-- **Presentation:** If the URL came from `present` or `resume`, use the
+- **Presentation:** If the URL came from `demo`, `present`, or `resume`, use the
   [presentation keys](../reference/keyboard-shortcuts.md#presentation-keys)
   to queue and send new passage and artifact comments. The posting and
   recovery steps in this guide describe ordinary messages, not queued reviews.

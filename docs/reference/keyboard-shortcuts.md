@@ -119,8 +119,8 @@ artifact. Actions also depend on your role. See
 
 ## Presentation keys
 
-On a `present` or `resume` URL, new passage and artifact comments queue in
-memory. **Reloading or quitting can lose unsent work.** Replies, highlights,
+On a `demo`, `present`, or `resume` URL, new passage and artifact comments
+queue in memory. **Reloading or quitting can lose unsent work.** Replies, highlights,
 and other thread actions take effect immediately. In the browser, use
 **Preview review**. See [Send a review](../getting-started/working-with-agents.md#send-a-review)
 for both clients.

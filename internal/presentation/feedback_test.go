@@ -119,6 +119,45 @@ func TestFeedbackReviewedCoordinates(t *testing.T) {
 	}
 }
 
+func TestFeedbackReplyPlacement(t *testing.T) {
+	const source = "one and one"
+	l := newFeedbackReview(t, source)
+	open := sendFeedback(t, l, review.Submission{Comments: []review.DraftComment{{Quote: "one", Body: "Which?"}}})
+	id := open.ThreadIDs[0]
+	reply := func(body string) FeedbackReply {
+		t.Helper()
+		view, err := session.LocalView(l.Path)
+		indexMust(t, err)
+		c, ok := view.Control(id)
+		if !ok {
+			t.Fatal("missing reply target")
+		}
+		r := sendFeedback(t, l, review.Submission{Replies: []review.DraftReply{{ThreadID: id, Guard: c.Guard, Body: body}}})
+		return FeedbackReply{ThreadID: id, MessageID: r.ReplyIDs[0], Body: body}
+	}
+	earlier := reply("First follow-up")
+	move := func(start int) {
+		t.Helper()
+		_, err := session.LocalApply(l.Path, session.Action{Op: "reattach", ID: id, Quote: "one", Start: &start})
+		indexMust(t, err)
+	}
+	// A reply refers to the discussion, not the opener's original range.
+	move(strings.LastIndex(source, "one"))
+	page := pollFeedback(t, l, 0)
+	if !page.Events[0].Comments[0].Stale || !reflect.DeepEqual(page.Events[1].Replies, []FeedbackReply{earlier}) {
+		t.Fatalf("reattachment substituted an occurrence for a reply: %+v", page)
+	}
+	indexMust(t, os.WriteFile(l.Path, []byte(source+" again"), 0600))
+	move(0)
+	current := reply("Current follow-up")
+	earlier.Stale = true
+	page = pollFeedback(t, l, 1)
+	if len(page.Events) != 2 || !reflect.DeepEqual(page.Events[0].Replies, []FeedbackReply{earlier}) ||
+		!reflect.DeepEqual(page.Events[1].Replies, []FeedbackReply{current}) {
+		t.Fatalf("shared the wrong revision across replies to the same thread: %+v", page)
+	}
+}
+
 func TestFeedbackPromotedEdge(t *testing.T) {
 	home := indexEnv(t)
 	const original = "# First\n\n```mermaid\nflowchart LR\n%% id: pipe\n%% edge: send\nA --> B\n```\n"

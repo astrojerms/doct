@@ -33,6 +33,17 @@ type Event struct {
 	Revision     string            `json:"revision"`
 	Note         string            `json:"note,omitempty"`
 	Comments     []FeedbackComment `json:"comments"`
+	Replies      []FeedbackReply   `json:"replies,omitempty"`
+}
+
+// FeedbackReply points to an existing discussion, not a new selection.
+// Index is its position among the visible comments and replies together.
+type FeedbackReply struct {
+	Index     int    `json:"index"`
+	ThreadID  string `json:"thread_id"`
+	MessageID string `json:"message_id"`
+	Body      string `json:"body"`
+	Stale     bool   `json:"stale"`
 }
 
 // FeedbackComment pairs the visible opener with its original reviewed bytes.
@@ -153,8 +164,49 @@ func awaitChange(ctx context.Context, snapshot *review.FeedbackSnapshot) error {
 	}
 }
 
+type replyContent struct {
+	body  string
+	stale bool
+}
+
+// Replies can revisit any thread. Index only the requested messages, then
+// scan visible discussions once. Never consult recovery or retired evidence.
+func indexReplies(doc *review.Source, threads []review.Thread, deliveries []review.Delivery, reviewID string) map[string]replyContent {
+	index := make(map[string]replyContent)
+	for i := range deliveries {
+		d := &deliveries[i]
+		if d.ReviewID == reviewID {
+			for _, r := range d.Replies {
+				index[r.MessageID] = replyContent{stale: d.Revision != doc.Revision()}
+			}
+		}
+	}
+	for i := range threads {
+		t := &threads[i]
+		if t.Hidden() {
+			continue
+		}
+		var checked, attached bool
+		for j := range t.Messages {
+			m := &t.Messages[j]
+			content, wanted := index[m.ID]
+			if !wanted || m.Deleted {
+				continue
+			}
+			if !content.stale && !checked {
+				attached, checked = doc.Attached(t), true
+			}
+			content.body = m.Body
+			content.stale = content.stale || !attached
+			index[m.ID] = content
+		}
+	}
+	return index
+}
+
 func (p *Page) project(doc *review.Source, file *review.File, after int) {
 	threads := file.Threads
+	var replies map[string]replyContent
 	var outline []insight.Section
 	heading := func(start int, original *review.DeliveryItem) string {
 		if outline == nil {
@@ -175,7 +227,25 @@ func (p *Page) project(doc *review.Source, file *review.File, after int) {
 		if d.Finish {
 			event.Event = "review.finished"
 		}
-		for _, item := range d.Items {
+		if len(d.Replies) != 0 && replies == nil {
+			replies = indexReplies(doc, file.Threads, file.Deliveries[i:], p.ReviewID)
+		}
+		nextReply := 0
+		for pos := range len(d.Items) + len(d.Replies) {
+			if nextReply < len(d.Replies) && d.Replies[nextReply].Index == pos {
+				r := d.Replies[nextReply]
+				nextReply++
+				// Only a visible message has a nonempty body. Count only
+				// earlier visible contributions when assigning its position.
+				if content := replies[r.MessageID]; content.body != "" {
+					event.Replies = append(event.Replies, FeedbackReply{
+						Index: len(event.Comments) + len(event.Replies), ThreadID: r.ThreadID,
+						MessageID: r.MessageID, Body: content.body, Stale: content.stale,
+					})
+				}
+				continue
+			}
+			item := d.Items[pos-nextReply]
 			// Validation guarantees thread order within one presentation
 			// and an exact reference to the opener, even after a merge.
 			for threads[0].ID != item.ThreadID {

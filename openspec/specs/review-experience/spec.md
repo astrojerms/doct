@@ -143,11 +143,11 @@ Clients SHALL offer and document applicable user settings for identity, theme, s
 
 ### Requirement: Deliberately resume unfinished comments and replies
 
-Browser and terminal SHALL privately save immediate local/open drafts across reopening. Bind each to the reviewer, review ID if available, revision and exact text selection, typed target or reply thread. Recheck identity, session, permissions and source before recovery and posting. Require deliberate recovery and a separate send. Never auto-send, auto-retry or transfer drafts between logins. Keep protected drafts in volatile memory only.
+Browser and terminal SHALL privately persist ordinary local/open immediate drafts across reopening. Bind reviewer, review ID if available, revision and exact text selection, typed target or reply thread. Recheck identity, session, permissions and source before recovery and posting. Require separate, deliberate restore and send. Never auto-retry or transfer between logins. Keep protected drafts in memory only. Exclude presentation feedback from ordinary draft storage and recovery.
 
 #### Scenario: Reopen before posting
 
-- **WHEN** a reviewer reopens the same local path or open session under the same identity with an unfinished comment on the second occurrence of a phrase or a reply to a specific thread
+- **WHEN** a reviewer reopens the same local path or ordinary open session under the same identity with an unfinished comment on the second occurrence of a phrase or a reply to a specific thread
 - **THEN** they can restore that exact work or discard it, with neither choice posting a message
 - **AND** successful submission clears the matching draft without clearing unrelated work
 
@@ -159,8 +159,8 @@ Browser and terminal SHALL privately save immediate local/open drafts across reo
 
 #### Scenario: Reopen after an open server restarts
 
-- **WHEN** a reviewer returns after restart to the same URL, review ID, author and source bytes
-- **THEN** the replacement instance cannot offer the previous instance's persisted draft, even for the same thread
+- **WHEN** a reviewer returns after restart to the same ordinary open session URL, review ID, author and source bytes
+- **THEN** the replacement instance cannot offer the previous instance's persisted immediate draft, even for the same thread
 
 #### Scenario: Isolate identical documents and names
 
@@ -174,7 +174,7 @@ Browser and terminal SHALL privately save immediate local/open drafts across reo
 
 #### Scenario: Recover from unavailable storage or an uncertain write
 
-- **WHEN** personal storage is unavailable or a submission loses its response
+- **WHEN** personal storage is unavailable or an immediate post loses its response
 - **THEN** the reviewer can still access the unsent text in the current authorized session, sees the limitation and can inspect the review before deciding what to do
 
 #### Scenario: Recover the intended region, not just its source
@@ -183,7 +183,14 @@ Browser and terminal SHALL privately save immediate local/open drafts across reo
 - **WHEN** the reviewer reopens with matching identity and evidence and restores one
 - **THEN** the selected rectangle and body belong together and posting it does not discard the other draft
 - **AND** replacing the granted image without editing the Markdown blocks posting the old selection on the new image
-- **AND** unsent presentation queue items are never offered as saved drafts
+- **AND** unsent presentation queue items are never offered as ordinary saved drafts
+
+#### Scenario: Keep two replies to the same discussion separate
+
+- **GIVEN** an ordinary immediate reply draft and an unsent presentation reply to the same thread under the same name
+- **WHEN** the reviewer enables encrypted recovery for the presentation, then reopens the ordinary review
+- **THEN** ordinary recovery offers only the immediate draft; posting or discarding it neither unlocks nor clears the presentation reply
+- **AND** unlocking or discarding the presentation draft cannot import, publish or discard the immediate draft
 
 ### Requirement: Read discussion Markdown without executing it
 
@@ -286,8 +293,14 @@ The terminal SHALL show the insertion point and distinguish `Ctrl+J` (insert new
 #### Scenario: Respect the original action and authority
 
 - **WHEN** a reviewer switches views while composing private presentation feedback or a proposed replacement
-- **THEN** private feedback remains memory-only and separate from immediate replies, and neither sending a review nor deciding a proposal can bypass its preview and confirmation
+- **THEN** presentation feedback, including replies, stays private and in memory unless the reviewer enabled encrypted local recovery for that draft; neither sending a review nor deciding a proposal can bypass its preview and confirmation
 - **AND** a stale target or loss of access cannot be undone by switching back, substituting another target or retrying automatically
+
+#### Scenario: Queue a reply from the keyboard
+
+- **WHEN** a reviewer uses `r` on an eligible thread in an open presentation, writes two lines and chooses the indicated queue action with `Enter`
+- **THEN** the terminal adds the reply to the private preview, not the shared discussion, even with optional confirmations disabled
+- **AND** changing panes or cancelling an edit cannot turn the reply into an immediate post or retarget it to the newly selected thread
 
 #### Scenario: Withdraw a message during a correction
 

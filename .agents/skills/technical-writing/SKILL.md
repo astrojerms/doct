@@ -68,8 +68,15 @@ noun phrase for a concept, such as “Retry limits.”
 ## Format examples and links
 
 - Use [code formatting](https://developers.google.com/style/text-formatting)
-  for identifiers, paths, flags, commands, and literal input. Use bold for
-  visible UI labels. Match their spelling and capitalization.
+  for identifiers, paths, flags, commands, and literal input. Preserve their
+  exact spelling and capitalization.
+- Focus on the task. Name [UI elements](https://developers.google.com/style/ui-elements)
+  only when it helps the reader. Use bold for visible labels and match their
+  spelling. Unless project rules specify otherwise, match the capitalization
+  except in two cases: Use sentence case for an all-uppercase label, and
+  use sentence case for all labels you mention together if their capitalization
+  is inconsistent. For example, for a button labeled REFRESH, write “Click
+  **Refresh**.”
 - Separate commands from output. Use fenced code blocks with the language
   name. Omit shell prompts from copyable commands. Prefer concrete, safe
   sample values. If readers must substitute a value, use a descriptive

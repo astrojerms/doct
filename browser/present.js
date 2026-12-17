@@ -2,14 +2,14 @@ const { expect } = require('@playwright/test');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { writeFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { join: joinPath } = require('node:path');
 const { createInterface } = require('node:readline');
-const { test: base } = require('./open');
-const { button } = require('./discussion');
+const { test: base, openLive } = require('./open');
+const { button, card } = require('./discussion');
 
 const test = base.extend({
   presentation: async ({ binary, workDir }, use) => {
-    const home = join(workDir, 'profile');
+    const home = joinPath(workDir, 'profile');
     const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, DOCT_AUTHOR: undefined,
       DOCT_TOKEN: undefined, DOCT_ORIGIN: undefined };
     const cli = (...args) => JSON.parse(execFileSync(binary, [...args, '--json'], { env, timeout: 10000 }));
@@ -38,7 +38,11 @@ const test = base.extend({
       for (const asset of assets) args.push('--asset', asset);
       return start([...args, '--title', title, '--author', author], file ? undefined : source);
     }
-    const resume = (id, addr = '127.0.0.1:0') => start(['resume', id, '--addr', addr]);
+    function resume(id, addr = '127.0.0.1:0', assets = []) {
+      const args = ['resume', id, '--addr', addr];
+      for (const asset of assets) args.push('--asset', asset);
+      return start(args);
+    }
     async function stop() {
       if (!server || server.exitCode !== null || server.signalCode !== null) return;
       const exited = once(server, 'exit');
@@ -59,12 +63,78 @@ const test = base.extend({
   },
 });
 
+const preview = page => page.locator('#review-preview');
+const items = page => page.locator('#review-items > li');
+const note = page => page.locator('#cover-note');
+const message = page => page.locator('#message');
+
+async function join(page, ready, reviewer = 'Jo') {
+  await openLive(page, ready.url);
+  await expect(page.locator('#review-title')).toContainText(ready.title);
+  await expect(page.locator('#presenter')).toContainText(ready.author);
+  await page.getByRole('textbox', { name: 'Reviewer', exact: true }).fill(reviewer);
+}
+
+async function inspect(page) {
+  await button(page, 'Preview review').press('Enter');
+  await expect(preview(page)).toBeVisible();
+}
+
 async function queue(page, passage, body) {
   await passage.dblclick();
   await button(page, 'Comment').click();
-  await page.locator('#message').fill(body);
+  await message(page).fill(body);
   await button(page, 'Queue comment').click();
-  await expect(page.locator('#message')).toBeHidden();
+  await expect(message(page)).toBeHidden();
 }
 
-module.exports = { test, queue };
+async function queueReply(page, id, body) {
+  await button(card(page, id), 'Reply').press('Enter');
+  await expect(message(page)).toBeFocused();
+  await message(page).fill(body);
+  await button(page, 'Queue reply').press('Enter');
+  await expect(message(page)).toBeHidden();
+}
+
+function sealedBytes(request, ...privateText) {
+  expect(request.method()).toBe('POST');
+  const bytes = request.postDataBuffer();
+  const metadata = request.url() + JSON.stringify(request.headers());
+  for (const value of privateText) {
+    expect(bytes.includes(value)).toBe(false);
+    expect(metadata.includes(value)).toBe(false);
+  }
+  expect(request.headers()['content-type']).toBe('application/octet-stream');
+  expect(bytes[0]).toBe(4); // Uncompressed P-256 point.
+  expect(bytes.length).toBeGreaterThan(65 + 12 + 16); // Public key, nonce and GCM tag.
+  return bytes;
+}
+
+async function submissionID(page) {
+  const label = await page.locator('#submission-id').textContent();
+  expect(label).toMatch(/^Submission [a-zA-Z0-9_-]{16,64}$/);
+  return label.slice('Submission '.length);
+}
+
+async function submit(page, finish = false) {
+  const action = button(preview(page), finish ? 'Confirm finish' : 'Send review');
+  await expect(action).toBeEnabled();
+  const displayed = await page.evaluate(() => ({
+    review_id: document.querySelector('#review-id').textContent,
+    document_id: document.querySelector('#review-document').textContent,
+    revision: document.querySelector('#review-revision').textContent,
+    instance: document.querySelector('#review-instance').textContent,
+  }));
+  const response = page.waitForResponse('**/api/review');
+  await action.press('Enter');
+  const result = await response;
+  expect(result.ok()).toBe(true);
+  await expect(preview(page)).toBeHidden();
+  const receipt = await result.json();
+  expect(receipt.submission_id).toMatch(/^[a-zA-Z0-9_-]{16,64}$/);
+  expect(receipt).toMatchObject({ ...displayed, finish });
+  sealedBytes(result.request(), receipt.submission_id, displayed.review_id, displayed.instance);
+  return receipt;
+}
+
+module.exports = { test, queue, queueReply, join, inspect, preview, items, note, message, sealedBytes, submissionID, submit };

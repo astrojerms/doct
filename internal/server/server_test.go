@@ -249,7 +249,7 @@ func TestBrowserBoundary(t *testing.T) {
 func TestOnlyEmbeddedFiles(t *testing.T) {
 	s := newSite(t)
 	protected, _ := sharedSite(t)
-	for _, path := range []string{"/", "/index.html", "/app.js", "/reader.js", "/drafts.js", "/room.js", "/collaboration.js", "/presentation.js", "/style.css", "/rich.js", "/rich.css"} {
+	for _, path := range []string{"/", "/index.html", "/app.js", "/reader.js", "/drafts.js", "/room.js", "/collaboration.js", "/presentation.js", "/recovery.js", "/conversation.js", "/style.css", "/rich.js", "/rich.css"} {
 		w := request(t, s, httptest.NewRequest("GET", s.origin+path, nil), 200)
 		policy := w.Header().Get("Content-Security-Policy")
 		if !strings.Contains(policy, "default-src 'none'") || w.Body.Len() == 0 {

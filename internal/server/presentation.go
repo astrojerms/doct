@@ -21,6 +21,7 @@ import (
 type presentation struct {
 	store      *review.Store
 	meta       session.Presentation
+	activity   *registry.Activity
 	privateKey *ecdh.PrivateKey
 }
 
@@ -39,9 +40,10 @@ func checkBrowserPort(port int) error {
 	return nil
 }
 
-// ServePresentation borrows a foreground lease. Activate it only after binding
-// succeeds, and announce that exact snapshot before admitting any requests.
-func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, ready func(url, revision string) error) error {
+// ServePresentation borrows a foreground lease and optional activity monitor.
+// Activate only after binding succeeds, and announce that exact snapshot
+// before admitting any requests.
+func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, activity *registry.Activity, ready func(url, revision, instance string) error) error {
 	if !review.ValidReviewID(lease.ReviewID) {
 		return errors.New("invalid presentation ID")
 	}
@@ -73,6 +75,12 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 	if err != nil {
 		return err
 	}
+	if activity != nil {
+		if err := activity.Check(); err != nil {
+			return err
+		}
+		s.presentation.activity = activity
+	}
 	revision, err := lease.Activate(ctx)
 	if err != nil {
 		return err
@@ -82,7 +90,7 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 	}
 	// Advertise the explicit port even for :80. Browsers still use the
 	// canonical origin without the default port for same-origin requests.
-	if err := ready("http://"+s.host, revision); err != nil {
+	if err := ready("http://"+s.host, revision, s.instance); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {
@@ -102,8 +110,15 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 		}
 		s.ServeHTTP(w, r)
 	}), nil)
+	var watcher sync.WaitGroup
+	if activity != nil {
+		watcher.Go(func() {
+			activity.Watch(ctx, lease, s.instance, func() { s.feed.notify(ctx, false) })
+		})
+	}
 	err = run(ctx, srv, ln, nil)
 	cancel()
+	watcher.Wait()
 	users.Lock()
 	users.Unlock()
 	return err

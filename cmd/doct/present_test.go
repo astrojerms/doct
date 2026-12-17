@@ -27,6 +27,8 @@ func TestPresentationRejectsArgumentsBeforeInput(t *testing.T) {
 		{"present", "--temporary", "--persistent"}, {"present", "--persistent", "--persistent"},
 		{"present", "--title"}, {"present", "--title", "--wait"}, {"present", "--title=A", "--title=B"},
 		{"present", "--author= "}, {"present", "--author", "\xff"}, {"present", "--addr="},
+		{"present", "--host-activity"}, {"present", "--host-activity= "}, {"present", "--host-activity", "--wait"},
+		{"present", "--host-activity=one", "--host-activity=two"},
 		{"present", "--wait=false"}, {"present", "--json", "--json"}, {"present", "--wait", "--wait"},
 		{"present", "--access", "secret"}, {"present", "https://example.org/a.md"},
 		{"present", "--asset"}, {"present", "--asset="}, {"present", "--asset", "--json"},
@@ -153,6 +155,60 @@ func TestResumeGrantsLeaveArchivedPresentationInactive(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestPresentationActivityReadiness(t *testing.T) {
+	isolatePresentation(t)
+	const name = "private-worker-state"
+	if err := os.Mkdir(name, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Stop after the complete ready line. Even a failed handoff must
+	// release the serving lease and allow an independent resume.
+	launch := func(args ...string) presentationReady {
+		t.Helper()
+		r, w := io.Pipe()
+		r.Close()
+		defer w.Close()
+		var out bytes.Buffer
+		err := present(append(args, "--json"), strings.NewReader("Review"), io.MultiWriter(&out, w))
+		if !errors.Is(err, io.ErrClosedPipe) || strings.Contains(out.String(), name) {
+			t.Fatalf("handoff: %v, %s", err, out.Bytes())
+		}
+		var ready presentationReady
+		if err := json.Unmarshal(out.Bytes(), &ready); err != nil {
+			t.Fatal(err)
+		}
+		if ready.Instance == "" && bytes.Contains(out.Bytes(), []byte(`"instance"`)) {
+			t.Fatal("manual ready format included instance")
+		}
+		return ready
+	}
+	first := launch("present", "--host-activity", name)
+	second := launch("resume", first.ReviewID, "--host-activity="+name)
+	manual := launch("resume", first.ReviewID)
+	if first.Instance == "" || second.Instance == "" || first.Instance == second.Instance ||
+		manual.Instance != "" || first.Record != second.Record || first.Record != manual.Record {
+		t.Fatalf("activity binding crossed launches: %+v, %+v, %+v", first, second, manual)
+	}
+}
+
+func TestPresentationRejectsUnsafeActivityBeforeInput(t *testing.T) {
+	isolatePresentation(t)
+	const name = "private-worker-state"
+	if err := os.Mkdir(name, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(name, 0755); err != nil {
+		t.Fatal(err)
+	}
+	in := strings.NewReader("Private input")
+	var out bytes.Buffer
+	err := present([]string{"present", "--host-activity", name}, io.MultiReader(in, iotest.ErrReader(io.ErrUnexpectedEOF)), &out)
+	if err == nil || !strings.Contains(err.Error(), "--host-activity") || strings.Contains(err.Error(), name) ||
+		in.Len() != int(in.Size()) || out.Len() != 0 {
+		t.Fatalf("expected private rejection before launch: %v, %s", err, out.Bytes())
 	}
 }
 

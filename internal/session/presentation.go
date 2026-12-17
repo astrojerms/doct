@@ -16,12 +16,43 @@ import (
 // Presentation identifies the live conversation. Author is the presenter,
 // not an authenticated identity or the reviewer composing a submission.
 type Presentation struct {
-	ReviewID      string `json:"review_id"`
-	Title         string `json:"title"`
-	Author        string `json:"author"`
-	Finished      bool   `json:"finished"`
-	Cursor        int    `json:"cursor"`
-	SubmissionKey string `json:"submission_key,omitempty"` // Rendered browser snapshots only.
+	ReviewID      string        `json:"review_id"`
+	Title         string        `json:"title"`
+	Author        string        `json:"author"`
+	Finished      bool          `json:"finished"`
+	Cursor        int           `json:"cursor"`
+	SubmissionKey string        `json:"submission_key,omitempty"` // Rendered browser snapshots only.
+	Host          *HostActivity `json:"host,omitempty"`
+}
+
+// HostActivity is listener-local evidence, not presence or a delivery receipt.
+// A nil Host denotes manual operation. Disconnection has no position.
+type HostActivity struct {
+	Phase  string `json:"phase"`
+	Cursor int    `json:"cursor"`
+}
+
+func (h HostActivity) MarshalJSON() ([]byte, error) {
+	if h.Phase == "disconnected" {
+		return []byte(`{"phase":"disconnected"}`), nil
+	}
+	type wire HostActivity
+	return json.Marshal(wire(h)) // Include zero when waiting before the first send.
+}
+
+// ValidFor checks a worker's position against one presentation's consecutive
+// deliveries. A finish can follow outstanding work but isn't itself a submission.
+func (h HostActivity) ValidFor(cursor int, finished bool) bool {
+	if h.Cursor < 0 || h.Cursor > cursor || finished && h.Cursor == cursor {
+		return false
+	}
+	switch h.Phase {
+	case "waiting":
+		return true
+	case "reviewing", "responding":
+		return h.Cursor > 0
+	}
+	return false
 }
 
 func validDisplay(s string, limit int) bool {
@@ -30,7 +61,8 @@ func validDisplay(s string, limit int) bool {
 
 func (p Presentation) valid() bool {
 	return review.ValidReviewID(p.ReviewID) && validDisplay(p.Author, MaxActorBytes) && validDisplay(p.Title, MaxActorBytes) &&
-		p.Cursor >= 0 && p.Cursor <= review.MaxSharedRecords && (!p.Finished || p.Cursor > 0)
+		p.Cursor >= 0 && p.Cursor <= review.MaxSharedRecords && (!p.Finished || p.Cursor > 0) &&
+		(p.Host == nil || p.Host.Phase == "disconnected" || p.Host.ValidFor(p.Cursor, p.Finished))
 }
 
 // PresentedView projects the discussion and submission state from one checked
@@ -123,6 +155,13 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 		case "presentation":
 			keys := value.(map[string]bool)
 			if !keys["finished"] || !keys["cursor"] {
+				return ErrAccess
+			}
+		case "host":
+			keys := value.(map[string]bool)
+			// A later duplicate key can already have replaced this object
+			// with null by the time strict decoding visits the first one.
+			if v.Presentation == nil || v.Presentation.Host == nil || keys["cursor"] == (v.Presentation.Host.Phase == "disconnected") {
 				return ErrAccess
 			}
 		}

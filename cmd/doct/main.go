@@ -195,6 +195,7 @@ that entire discussion unchanged. URL accept requires both --guard and
 --revision.
 
 ` + workspaceHelp + `
+` + setupHelp + `
 MCP over stdio (reader by default):
   doct mcp PATH --as NAME [--role reader|commenter|editor] [--review REVIEW_ID] [--asset RELATIVE ...]
   doct mcp HTTPS_URL --as NAME [--role reader|commenter|proposer]
@@ -276,6 +277,8 @@ func run(args []string, stdout io.Writer) error {
 		return workspaceCommand(args[1:], stdout)
 	case "sync":
 		return syncCommand(args[1:], stdout)
+	case "setup":
+		return setupCommand(args[1:], stdout)
 	case "edit":
 		// A positional message ID always belongs to the guarded review command.
 		if len(args) <= 2 || strings.HasPrefix(args[2], "-") {

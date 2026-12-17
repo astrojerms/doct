@@ -44,13 +44,27 @@ func (r *Root) UpdateDir(name string, data map[string][]byte, old ...File) error
 		return s.Publish(func() error { return r.Absent(name) })
 	}
 
-	// Keep the original directory open across rename. A replacement at
-	// either name must never become eligible for deletion.
+	// Writers inside the package lock it, not its parent. Never wait here:
+	// the caller already holds the parent, possibly out of inode order.
+	// Keep the original locked through revalidation, rename and cleanup.
 	dir, _, err := r.OpenDir(name)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
+	fd := int(dir.Fd())
+	for {
+		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if err != unix.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("lock %s: %w", name, err)
+	}
+	if _, err := CheckReviewLock(fd); err != nil {
+		return err
+	}
 	info, err := dir.Stat()
 	if err != nil {
 		return err

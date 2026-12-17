@@ -39,19 +39,20 @@ func SubmitReview(ctx context.Context, target string, req review.Submission, flo
 	if err != nil {
 		return review.Receipt{}, err
 	}
-	return send()
+	return send(nil)
 }
 
 // PrepareReview checks the exact wire body without contacting the listener.
-// A client can checkpoint the intent before invoking send. Keep the request
-// unchanged until send returns; the preflight checks its selections and guards.
-func PrepareReview(ctx context.Context, target string, req review.Submission, floor int, retry bool) (func() (review.Receipt, error), error) {
+// A client can checkpoint the intent before invoking send, then use beforePost
+// to renew that generation after preflight, immediately before transmission.
+// Keep the request unchanged until send returns.
+func PrepareReview(ctx context.Context, target string, req review.Submission, floor int, retry bool) (func(beforePost func() error) (review.Receipt, error), error) {
 	data, err := encodeReview(ctx, req, floor)
 	if err != nil {
 		return nil, attemptError(err, retry)
 	}
-	return func() (review.Receipt, error) {
-		receipt, err := submitReview(ctx, target, req, data, floor, retry)
+	return func(beforePost func() error) (review.Receipt, error) {
+		receipt, err := submitReview(ctx, target, req, data, floor, retry, beforePost)
 		return receipt, attemptError(err, retry)
 	}, nil
 }
@@ -94,7 +95,7 @@ func encodeReview(ctx context.Context, req review.Submission, floor int) ([]byte
 	return nil, fmt.Errorf("%w: review exceeds 1 MiB", ErrInvalid)
 }
 
-func submitReview(ctx context.Context, target string, req review.Submission, data []byte, floor int, retry bool) (review.Receipt, error) {
+func submitReview(ctx context.Context, target string, req review.Submission, data []byte, floor int, retry bool, beforePost func() error) (review.Receipt, error) {
 	if err := ctx.Err(); err != nil {
 		return review.Receipt{}, err
 	}
@@ -153,6 +154,11 @@ func submitReview(ctx context.Context, target string, req review.Submission, dat
 	}
 	if err := ctx.Err(); err != nil {
 		return review.Receipt{}, err
+	}
+	if beforePost != nil {
+		if err := beforePost(); err != nil {
+			return review.Receipt{}, err
+		}
 	}
 	postCtx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()

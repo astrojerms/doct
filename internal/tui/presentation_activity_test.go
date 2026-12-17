@@ -151,13 +151,120 @@ func TestPresentationReplyAlertIdentityAndFocus(t *testing.T) {
 		t.Fatal("withdrawn reply retained")
 	}
 	composeKeys(t, m, tea.KeyEnter)
-	deliver(t, m, runes("J"))
+	if _, read := m.Update(runes("J")); read == nil || m.threads || !m.unread(m.current()) {
+		t.Fatal("jump visited the cached reply without requesting a fresh snapshot")
+	}
+	refreshDiscussion(t, m, host)
 	if !m.threads || m.find.message.id != second || m.threadPlace.message != second || m.unread(m.current()) || !strings.Contains(m.View(), "Corrected") || len(m.replies.pending) != 0 {
 		t.Fatal("jump did not focus the current visible message")
 	}
 	refreshDiscussion(t, m, host)
 	if len(m.replies.pending) != 0 {
 		t.Fatal("replayed a visited alert")
+	}
+}
+
+func TestPresentationReplyJumpDuringRefresh(t *testing.T) {
+	for _, mode := range []string{"corrected", "withdrawn", "preview", "typing", "reviewer", "listener"} {
+		t.Run(mode, func(t *testing.T) {
+			host := discussion(t, "Reading here")
+			reading := host.current().ID
+			enterField(t, host, "gv$cQuestion")
+			thread := host.current().ID
+			m := presentView(t, host.view)
+			enterField(t, m, "AAda")
+			if m.current().ID != reading {
+				deliver(t, m, runes("]"))
+			}
+			preview := mode == "preview" || mode == "listener"
+			if preview {
+				enterField(t, m, "VNKeep this note")
+			}
+			post := func(body string) replyAlert {
+				t.Helper()
+				res, err := session.LocalApply(host.target, session.Action{Op: "reply", ID: thread, Author: "Kai", Body: body})
+				if err != nil {
+					t.Fatal(err)
+				}
+				messages := res.Thread.Messages
+				return replyAlert{thread, messages[len(messages)-1].ID}
+			}
+			first, other := post("Old text"), post("Another reply")
+			refreshDiscussion(t, m, host)
+			at := m.cursor
+			checkReading := func() {
+				t.Helper()
+				if m.current().ID != reading || m.cursor != at || m.find.message.id != "" || m.batch.preview != preview ||
+					!m.unread(&m.view.Threads[m.threadIndex(thread)]) || strings.Contains(m.View(), "Old text") {
+					t.Fatalf("jump moved focus, exposed cached text or marked the target read:\n%s", m.View())
+				}
+			}
+
+			// Hold an ordinary invalidation's snapshot across J. Even its
+			// successful response predates the requested visibility check.
+			_, read := m.Update(connectionMsg{true})
+			delayed := snapshotMsg{view: m.view}
+			if read == nil {
+				t.Fatal("invalidation did not start a read")
+			}
+			switch mode {
+			case "corrected":
+				peerChange(t, host, "edit", first.message, "Corrected text")
+			case "withdrawn", "preview":
+				peerChange(t, host, "delete", first.message, "")
+			}
+			if _, cmd := m.Update(runes("J")); cmd != nil || !reflect.DeepEqual(m.replies.pending, []replyAlert{first, other}) {
+				t.Fatal("jump consumed or bypassed the outstanding read")
+			}
+			checkReading()
+			if _, next := m.Update(delayed); next == nil {
+				t.Fatal("jump accepted a snapshot requested before J")
+			}
+			checkReading()
+
+			switch mode {
+			case "typing":
+				deliver(t, m, runes("rKeep typing"))
+				composeKeys(t, m, tea.KeyLeft)
+			case "reviewer":
+				enterField(t, m, "AKai")
+			case "listener":
+				replacement := m.view
+				replacement.Instance = "replacement"
+				deliver(t, m, snapshotMsg{view: replacement})
+				if m.batch.locked == "" || m.find.message.id != "" || m.current().ID != reading || strings.Contains(m.View(), "Keep this note") {
+					t.Fatal("followed a matching ID under a replacement listener")
+				}
+				return
+			}
+			refreshDiscussion(t, m, host)
+			switch mode {
+			case "corrected":
+				if !m.threads || m.current().ID != thread || m.find.message.id != first.message || m.threadPlace.message != first.message ||
+					m.unread(m.current()) || !strings.Contains(m.View(), "Corrected text") || strings.Contains(m.View(), "Old text") {
+					t.Fatalf("did not visit the exact corrected reply:\n%s", m.View())
+				}
+			case "typing":
+				if m.current().ID != reading || m.draft == nil || m.draft.ID != reading || m.draft.Body != "Keep typing" || m.draft.tail != 1 ||
+					len(m.replies.pending) != 2 || !m.unread(&m.view.Threads[m.threadIndex(thread)]) {
+					t.Fatal("late jump displaced a new composition or consumed the alert")
+				}
+				return
+			case "reviewer":
+				if m.author != "Kai" || len(m.replies.pending) != 0 || m.current().ID != reading || m.find.message.id != "" {
+					t.Fatal("late jump followed another reviewer's alert")
+				}
+				return
+			default:
+				checkReading()
+				if preview && !strings.Contains(m.View(), "Keep this note") {
+					t.Fatal("withdrawal closed or lost the private preview")
+				}
+			}
+			if !reflect.DeepEqual(m.replies.pending, []replyAlert{other}) {
+				t.Fatal("jump redirected to or consumed the other pending reply")
+			}
+		})
 	}
 }
 

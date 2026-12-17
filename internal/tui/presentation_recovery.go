@@ -65,11 +65,11 @@ type savedReview struct {
 	Floor        int                `json:"floor"`
 }
 
-func (m *model) saveReview() bool {
+func (m *model) saveReview() ([]byte, bool) {
 	b := m.batch
 	r := &b.recovery
 	if r.store == nil {
-		return true
+		return nil, true
 	}
 	s := savedReview{Version: 1, Instance: m.view.Instance, Items: b.comments, Index: b.index,
 		Note: b.note, NoteRevision: b.noteRevision, NoteStale: b.noteStale}
@@ -83,6 +83,11 @@ func (m *model) saveReview() bool {
 	if err == nil {
 		err = r.store.Save(data)
 	}
+	r.saved(err)
+	return data, err == nil
+}
+
+func (r *reviewRecovery) saved(err error) {
 	r.dirty, r.problem = false, ""
 	if err != nil {
 		r.problem = "Unsaved · storage error"
@@ -90,7 +95,6 @@ func (m *model) saveReview() bool {
 			r.problem = "Unsaved · draft conflict"
 		}
 	}
-	return err == nil
 }
 
 func (m *model) protectReview() {

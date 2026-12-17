@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/astrojerms/doct/internal/session"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/rivo/uniseg"
 )
 
@@ -14,6 +15,7 @@ type replyAlert struct{ thread, message string }
 type replyAlerts struct {
 	seen    map[string]bool
 	pending []replyAlert
+	follow  replyAlert
 }
 
 func participated(t *session.Thread, name string) bool {
@@ -76,33 +78,45 @@ func (m *model) trackReplies() {
 	}
 }
 
-func (m *model) jumpReply() {
+func (m *model) jumpReply() tea.Cmd {
 	if !m.streaming || m.syncing || m.refreshErr != nil {
 		m.notice = "Reconnect before visiting replies"
+		return nil
+	}
+	if len(m.replies.pending) == 0 {
+		m.notice = "No new replies"
+		return nil
+	}
+	// Capture IDs, not the queue position or the body. If a read is already
+	// in flight, refresh queues another one that starts after this action.
+	m.replies.follow = m.replies.pending[0]
+	return m.refresh()
+}
+
+// Only the last authorized snapshot can complete a jump. Changing reviewer
+// resets the alerts, and trackReplies removes ineligible IDs before we get here.
+func (m *model) finishReplyJump() {
+	a := m.replies.follow
+	m.replies.follow = replyAlert{}
+	if len(m.replies.pending) == 0 || m.replies.pending[0] != a {
+		m.notice = "Reply no longer visible"
+		if m.batch.preview {
+			m.batch.problem = m.notice
+		}
 		return
 	}
-	for len(m.replies.pending) > 0 {
-		a := m.replies.pending[0]
-		m.replies.pending = m.replies.pending[1:]
-		i := m.threadIndex(a.thread)
-		if i < 0 {
-			continue
-		}
-		t := &m.view.Threads[i]
-		j := messageIndex(t, a.message)
-		if t.Hidden() || j < 0 || !isReply(t, j, m.author) || !participated(t, m.author) {
-			continue
-		}
-		m.find = findState{message: messageFocus{id: a.message}, anyStatus: true, location: t.Location.State}
-		m.findThreads()
-		m.active, m.threads = i, true
-		m.project()
-		m.cycle(0)
-		m.visitCurrent()
-		m.notice, m.noticeHint = fmt.Sprintf("Reply %d/%d · m details", j+1, len(t.Messages)), ""
-		return
-	}
-	m.notice = "No new replies"
+	i := m.threadIndex(a.thread)
+	t := &m.view.Threads[i]
+	j := messageIndex(t, a.message)
+	m.replies.pending = m.replies.pending[1:]
+	m.batch.preview, m.batch.lines = false, nil
+	m.find = findState{message: messageFocus{id: a.message}, anyStatus: true, location: t.Location.State}
+	m.findThreads()
+	m.active, m.threads = i, true
+	m.project()
+	m.cycle(0)
+	m.visitCurrent()
+	m.notice, m.noticeHint = fmt.Sprintf("Reply %d/%d · m details", j+1, len(t.Messages)), ""
 }
 
 func (m *model) hostStatus(width int) string {
@@ -146,9 +160,12 @@ func (m *model) reviewActivityRow() string {
 		if n > 1 {
 			prefix = fmt.Sprintf("%d new replies", n)
 		}
-		if m.draft != nil || m.mark != nil {
+		switch {
+		case m.replies.follow.message != "":
+			prefix += " · Checking reply… · "
+		case m.draft != nil || m.mark != nil:
 			prefix += " · J after editing · "
-		} else {
+		default:
 			prefix += " · J jump · "
 		}
 	}

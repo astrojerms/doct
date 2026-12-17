@@ -49,6 +49,7 @@ type deliveryMsg struct {
 	attempt *delivery
 	receipt review.Receipt
 	err     error
+	saveErr error
 }
 
 func differentPresentation(a, b session.View) bool {
@@ -424,10 +425,7 @@ func (m *model) reviewKey(key string) tea.Cmd {
 	n := len(b.comments)
 	switch key {
 	case "J":
-		if len(m.replies.pending) > 0 && m.streaming && !m.syncing && m.refreshErr == nil {
-			b.preview, b.lines = false, nil
-			m.jumpReply()
-		}
+		return m.jumpReply()
 	case "K":
 		m.protectReview()
 	case "u":
@@ -570,7 +568,8 @@ func (m *model) sendReview(finish bool) tea.Cmd {
 	// press cannot retry an operation before the error is displayed.
 	m.inspection++
 	b.pending, b.problem = &op, ""
-	if !m.saveReview() {
+	checkpoint, ok := m.saveReview()
+	if !ok {
 		if !retry {
 			b.pending = nil
 		}
@@ -578,9 +577,19 @@ func (m *model) sendReview(finish bool) tea.Cmd {
 		return nil
 	}
 	m.task, m.syncing, m.obsolete = "review", true, m.loading
+	store := b.recovery.store
 	return func() tea.Msg {
 		msg := deliveryMsg{attempt: &op}
-		msg.receipt, msg.err = send()
+		// The task owns the recovery handle until delivery. Reuse the exact
+		// frozen checkpoint, never read mutable UI state from this command.
+		var beforePost func() error
+		if store != nil {
+			beforePost = func() error {
+				msg.saveErr = store.Save(checkpoint)
+				return msg.saveErr
+			}
+		}
+		msg.receipt, msg.err = send(beforePost)
 		return msg
 	}
 }
@@ -594,7 +603,13 @@ func (m *model) delivered(msg deliveryMsg) tea.Cmd {
 	if errors.Is(msg.err, session.ErrAccess) {
 		return m.lockReview(msg.err)
 	}
-	if msg.err != nil {
+	if msg.saveErr != nil {
+		// Another terminal may already have acted on the frozen intent.
+		// Do not thaw it or try to replace the competing checkpoint.
+		b.recovery.saved(msg.saveErr)
+		b.problem = "Not sent · " + b.recovery.problem
+		m.drawReview(false)
+	} else if msg.err != nil {
 		b.problem = msg.err.Error()
 		if !errors.Is(msg.err, session.ErrSubmissionUncertain) {
 			b.pending = nil

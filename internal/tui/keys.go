@@ -58,6 +58,8 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 }
 
 func (m *model) inputKey(event inputKey) tea.Cmd {
+	// A delayed reply check must not steal focus from a subsequent action.
+	m.replies.follow = replyAlert{}
 	k := event.KeyMsg
 	if k.Type == tea.KeyCtrlC && !k.Paste {
 		return m.leaveReview()
@@ -129,7 +131,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 			}
 			fromPreview := m.batch != nil && m.batch.preview && !m.help
 			cmd := m.command(string(r))
-			if m.inputBusy() {
+			if m.inputBusy() || m.replies.follow.message != "" {
 				// A grouped shortcut can be blocked even when the check
 				// coalesced with an existing refresh and returned no command.
 				if slices.ContainsFunc(k.Runes[i+1:], m.textShortcut) {
@@ -445,8 +447,7 @@ func (m *model) command(key string) tea.Cmd {
 			return nil
 		}
 		if key == "J" && m.mark == nil {
-			m.jumpReply()
-			return nil
+			return m.jumpReply()
 		}
 		if key == "A" && m.mark == nil {
 			if m.unsent() || b.recovery.store != nil {

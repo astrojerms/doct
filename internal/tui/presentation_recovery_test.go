@@ -6,12 +6,16 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -199,6 +203,100 @@ func TestPresentationRecoveryConflictAndFailedStorage(t *testing.T) {
 	deliver(t, owner, runes("q"))
 	if !strings.Contains(flushProposal(t, owner), "unsaved changes") {
 		t.Fatal("quit hid unsaved work")
+	}
+}
+
+func TestPresentationProtectedPreflightConflict(t *testing.T) {
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	for _, mode := range []string{"send", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			v := recoveryView(t)
+			v.Path, v.Threads = "plan.md", []session.Thread{}
+			changed := v
+			changed.Markdown += "!"
+			changed.Revision = (document.Snapshot{Markdown: []byte(changed.Markdown)}).Revision()
+
+			held, release := make(chan struct{}), make(chan struct{}, 1)
+			var reads, posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					if reads.Add(1) == 1 {
+						close(held)
+						<-release
+						json.NewEncoder(w).Encode(v)
+					} else {
+						json.NewEncoder(w).Encode(changed)
+					}
+					return
+				}
+				posts.Add(1)
+				w.WriteHeader(http.StatusConflict)
+				w.Write([]byte(`{"error":"revision changed","code":"submission_rejected"}`))
+			}))
+			defer server.Close()
+			defer close(release)
+			prepare := func(m *model) tea.Cmd {
+				t.Helper()
+				m.target = server.URL
+				flushProposal(t, m)
+				_, cmd := m.Update(runes("s"))
+				if cmd == nil || m.batch.pending == nil {
+					t.Fatalf("failed to prepare protected send:\n%s", m.View())
+				}
+				return cmd
+			}
+
+			m := recoveryClient(t, v)
+			enterField(t, m, "VNPrivate question")
+			code := protectDraft(t, m)
+			if mode == "retry" {
+				prepare(m) // Interrupt after saving intent but before transmission.
+				m = recoveryClient(t, v)
+				unlockDraft(t, m, code)
+			}
+			send := prepare(m)
+			attempt := m.batch.pending
+			result := make(chan tea.Msg, 1)
+			go func() { result <- send() }()
+			select {
+			case <-held:
+			case <-result:
+				t.Fatal("send ended without preflight")
+			}
+
+			// A second terminal unlocks the latest generation, reconciles
+			// against the changed source and deliberately discards the draft.
+			other := recoveryClient(t, changed)
+			unlockDraft(t, other, code)
+			if !reflect.DeepEqual(other.batch.pending, attempt) {
+				t.Fatal("competing terminal did not recover the exact operation")
+			}
+			retry := prepare(other)
+			other.Update(retry())
+			if posts.Load() != 1 || other.batch.pending != nil {
+				t.Fatalf("competing terminal did not reconcile the checked rejection:\n%s", other.View())
+			}
+			deliver(t, other, runes("D"))
+			flushProposal(t, other)
+			deliver(t, other, runes("y"))
+			if other.unsent() || !strings.Contains(other.View(), "Draft discarded") {
+				t.Fatal("competing terminal could not discard rejected work")
+			}
+
+			// Release a valid original snapshot. No POST may leave the
+			// obsolete terminal, even though that revision now matches.
+			release <- struct{}{}
+			m.Update(<-result)
+			if posts.Load() != 1 || m.batch.pending != attempt || m.batch.note != "Private question" ||
+				!strings.Contains(m.View(), "draft conflict") {
+				t.Fatalf("obsolete draft sent, thawed or lost after preflight (%d POSTs):\n%s", posts.Load(), m.View())
+			}
+			if _, _, err := preferences.UnlockReview(v.Presentation.ReviewID, v.DocumentID, m.author, code); !errors.Is(err, preferences.ErrUnlock) {
+				t.Fatal("delayed send recreated discarded recovery data")
+			}
+		})
 	}
 }
 

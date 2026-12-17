@@ -347,6 +347,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case connectionMsg:
 		m.streaming = msg.online
 		if !msg.online {
+			m.replies.follow = replyAlert{}
 			m.syncing, m.obsolete = true, m.loading
 			m.presence.disconnect()
 			break
@@ -400,6 +401,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.install(msg.view)
 		if m.dirty {
 			return m, m.refresh()
+		}
+		if m.replies.follow.message != "" {
+			m.finishReplyJump()
 		}
 		m.finishRecovery()
 		if m.batch != nil && m.batch.prompt == "checking" {
@@ -455,6 +459,7 @@ func (m *model) changedAuthority(v session.View) bool {
 }
 
 func (m *model) retry(err error) tea.Cmd {
+	m.replies.follow = replyAlert{}
 	if m.bound != nil && (m.view.Revision == "" || !errors.Is(err, session.ErrSnapshotInterrupted)) {
 		return m.unavailable(err)
 	}

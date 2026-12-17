@@ -19,7 +19,7 @@ and replaces the selected sentence **only in the sample file**.
 ```bash
 (
   set -euo pipefail
-  work=$(mktemp -d)
+  work=$(mktemp -d "${TMPDIR:-/tmp}/doct.XXXXXXXX")
   work=$(cd "$work" && pwd -P)
   printf 'Review files: %s\n' "$work"
   cd "$work"

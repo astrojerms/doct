@@ -177,6 +177,8 @@ jobs:
         env:
           MANIFEST: ${{ needs.package.outputs.manifest }}
         run: go run ./packaging/macos verify "$SOURCE_SHA" "$RUNNER_TEMP/bundle" "$MANIFEST"
+      - name: Run documented Bash examples on macOS
+        run: go test -count=1 -run '^TestDocs' ./e2e
       - name: Install and upgrade directly and with Homebrew
         run: bash packaging/macos/native.sh candidate "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"
 

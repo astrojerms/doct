@@ -105,7 +105,7 @@ what to do next.
 ```bash
 (
   set -euo pipefail
-  work=$(mktemp -d)
+  work=$(mktemp -d "${TMPDIR:-/tmp}/doct.XXXXXXXX")
   cd -P "$work"
   printf 'Use one database per worker.\n' > plan.md
   thread=$(doct comment plan.md --quote 'one database' --body 'Shared?' \

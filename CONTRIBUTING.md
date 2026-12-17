@@ -49,8 +49,8 @@ reported source file and check the path relative to that file and the
 fragment after `#`.
 
 To check the executable examples, use a trusted checkout on Linux or macOS
-with Bash, `jq` and `mktemp` on `PATH`. **Read changes to marked examples
-before running them.** The tests run shell commands without a sandbox.
+with Bash, `jq`, `mkdir` and `mktemp` on `PATH`. **Read changes to marked
+examples before running them.** The tests run shell commands without a sandbox.
 
 ```sh
 go test -count=1 -run '^TestDocs' ./e2e
@@ -58,12 +58,14 @@ go test -count=1 -run '^TestDocs' ./e2e
 
 The tests build `doct` and run the marked blocks from
 [Your first review](docs/getting-started/first-review.md),
-[Try a review](docs/reference/cli.md#try-a-review) and
-[Correct a reply and undo a withdrawal](docs/guides/discussions.md#correct-a-reply-and-undo-a-withdrawal).
+[Try a review](docs/reference/cli.md#try-a-review),
+[Correct a reply and undo a withdrawal](docs/guides/discussions.md#correct-a-reply-and-undo-a-withdrawal)
+and [Pack an editable copy](docs/guides/sharing.md#pack-an-editable-copy).
 Each starts with an empty working directory and private temporary home and
 configuration. The tests reopen the saved review to check the source,
 placement, thread status and messages. No installed `doct`, account or
-running session is needed.
+running session is needed. CI runs these examples on Linux and on both
+Apple silicon and Intel Macs.
 
 Keep each `<!-- doct-example: NAME -->` on a line by itself immediately
 above its top-level Bash fence. A missing or duplicate marker fails the test.

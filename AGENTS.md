@@ -16,15 +16,18 @@ role's instructions in both before acting.
 
 Use GitHub issues for work items and decisions, PRs for changes and GitHub
 Actions for verification. In addition to repository protections, require all
-five [CI](.github/workflows/ci.yml) jobs on the current PR head, even for docs:
+seven [CI](.github/workflows/ci.yml) jobs on the current PR head, even for docs:
 **Unit tests and static checks**, **End-to-end tests**, **Package macOS**,
-**Verify macOS (arm64)** and **Verify macOS (amd64)**.
+**Verify macOS (arm64)**, **Verify macOS (amd64)**, **Verify Linux (amd64)**,
+and **Verify Linux (arm64)**.
 
-For [macOS distribution](CONTRIBUTING.md#publish-a-release), require those
-checks and **Stage macOS release** on the exact `main` commit. Publish only
-the verified staged assets at that commit's tag. Require **Verify published
-macOS (arm64)** and **Verify published macOS (amd64)** on the public downloads
-before reporting success. A PR rehearsal isn't release evidence.
+For a [release](CONTRIBUTING.md#publish-a-release), require all eight jobs:
+those seven checks and **Stage macOS release** in one attempt on the exact
+`main` push. Publish only the six verified staged files at that commit's tag.
+Require all four [public download checks](.github/workflows/verify-published.yml)
+before reporting success: **Verify published macOS (arm64)**,
+**Verify published macOS (amd64)**, **Verify published Linux (amd64)**,
+and **Verify published Linux (arm64)**. A PR rehearsal isn't release evidence.
 
 ## Authority and autonomous coordination
 

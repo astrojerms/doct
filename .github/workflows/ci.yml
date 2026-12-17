@@ -131,7 +131,7 @@ jobs:
         with:
           go-version-file: packaging/macos/go-version
           cache: false
-      - name: Build both archives and formula at the reviewed commit
+      - name: Build four native archives and the Mac formula at the reviewed commit
         id: build
         run: |
           manifest=$(go run ./packaging/macos build "$SOURCE_SHA" "$RUNNER_TEMP/bundle")
@@ -174,22 +174,49 @@ jobs:
           path: ${{ runner.temp }}/bundle
       - &verify
         name: Verify inventory, checksums, formula and binary identities
-        env:
+        env: &pin
           MANIFEST: ${{ needs.package.outputs.manifest }}
         run: go run ./packaging/macos verify "$SOURCE_SHA" "$RUNNER_TEMP/bundle" "$MANIFEST"
-      - name: Run documented Bash examples and agent setup on macOS
-        run: go test -count=1 -run '^Test(Docs|Setup)' ./e2e
+      - name: Run documented Bash examples, demo, doctor and setup on macOS
+        run: go test -count=1 -run '^Test(Docs|Demo|Doctor|Setup)' ./e2e
       - name: Install and upgrade directly and with Homebrew
+        env: *pin
         run: bash packaging/macos/native.sh candidate "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"
+
+  linux:
+    name: Verify Linux (${{ matrix.arch }})
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - *checkout-history
+      - *release-go
+      - *download
+      - *verify
+      - name: Install, upgrade and remove the Linux download
+        env: *pin
+        run: bash packaging/macos/linux.sh candidate "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"
 
   stage:
     name: Stage macOS release
-    needs: [unit, e2e, package, native]
+    needs: [unit, e2e, package, native, linux]
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.repository == 'astrojerms/doct' &&
       needs.unit.result == 'success' && needs.e2e.result == 'success' &&
-      needs.package.result == 'success' && needs.native.result == 'success'
+      needs.package.result == 'success' && needs.native.result == 'success' &&
+      needs.linux.result == 'success'
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -197,6 +224,22 @@ jobs:
       - *release-go
       - *download
       - *verify
+      # A partial rerun can inherit successful prerequisites from another attempt.
+      - name: Require seven passes in this attempt at the current main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$SOURCE_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
+            jq -e '
+              [.jobs[] | select(.head_sha == env.SOURCE_SHA and
+                .run_attempt == (env.GITHUB_RUN_ATTEMPT | tonumber) and
+                .conclusion == "success") | .name] | sort == ([
+                  "Unit tests and static checks", "End-to-end tests", "Package macOS",
+                  "Verify macOS (arm64)", "Verify macOS (amd64)",
+                  "Verify Linux (amd64)", "Verify Linux (arm64)"
+                ] | sort)'
       - name: Identify release
         id: release
         run: echo "name=doct-$(cat packaging/macos/version)-$SOURCE_SHA" >> "$GITHUB_OUTPUT"

@@ -1,4 +1,4 @@
-// Command macos prepares and checks the four files in a doct macOS release.
+// Command macos prepares and checks a doct release for macOS and Linux.
 // Run from the repository root. Neither operation publishes or runs the assets.
 package main
 
@@ -13,7 +13,15 @@ import (
 	"strings"
 )
 
-const module = "github.com/astrojerms/doct"
+const (
+	module     = "github.com/astrojerms/doct"
+	amd64Level = "v1"
+	arm64Level = "v8.0"
+)
+
+type target struct {
+	goos, arch string
+}
 
 //go:embed version
 var versionFile string
@@ -24,7 +32,10 @@ var goVersionFile string
 var (
 	tag       = strings.TrimSuffix(versionFile, "\n")
 	toolchain = "go" + strings.TrimSuffix(goVersionFile, "\n")
-	arches    = [...]string{"arm64", "amd64"}
+	targets   = [...]target{
+		{"darwin", "arm64"}, {"darwin", "amd64"},
+		{"linux", "arm64"}, {"linux", "amd64"},
+	}
 )
 
 func main() {
@@ -62,8 +73,8 @@ func run(args []string) error {
 	return nil
 }
 
-func archiveName(arch string) string {
-	return "doct-" + tag + "-darwin-" + arch + ".tar.gz"
+func (p target) archiveName() string {
+	return "doct-" + tag + "-" + p.goos + "-" + p.arch + ".tar.gz"
 }
 
 func fileDigest(path string) (string, error) {
@@ -83,16 +94,18 @@ func fileDigest(path string) (string, error) {
 // The verifier compares bytes rather than interpreting downloaded Ruby or paths.
 func metadata(dir string) (formula, manifest string, err error) {
 	var sums strings.Builder
-	var downloads [2]string
-	for i, arch := range arches {
-		name := archiveName(arch)
+	downloads := make(map[string]string, 2)
+	for _, p := range targets {
+		name := p.archiveName()
 		digest, err := fileDigest(filepath.Join(dir, name))
 		if err != nil {
 			return "", "", err
 		}
 		fmt.Fprintf(&sums, "%s  %s\n", digest, name)
-		downloads[i] = fmt.Sprintf(`url "https://%s/releases/download/%s/%s"
+		if p.goos == "darwin" {
+			downloads[p.arch] = fmt.Sprintf(`url "https://%s/releases/download/%s/%s"
     sha256 "%s"`, module, tag, name, digest)
+		}
 	}
 	formula = fmt.Sprintf(`class Doct < Formula
   desc "Review Markdown and discuss passages locally"
@@ -115,7 +128,7 @@ func metadata(dir string) (formula, manifest string, err error) {
     assert_equal "doct v#{version}\n", shell_output("#{bin}/doct version")
   end
 end
-`, module, tag[1:], downloads[0], downloads[1])
+`, module, tag[1:], downloads["arm64"], downloads["amd64"])
 	fmt.Fprintf(&sums, "%x  doct.rb\n", sha256.Sum256([]byte(formula)))
 	return formula, sums.String(), nil
 }

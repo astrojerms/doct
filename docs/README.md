@@ -1,41 +1,59 @@
-# doct guides
+# doct documentation
 
-[Iterate with an agent](../README.md#iterate-with-an-agent) or
-[try your first terminal review](terminal.md) with a disposable Markdown file.
+## Get started
 
-## Install or upgrade
+1. Install or upgrade doct [with Go](getting-started/installation.md) or
+   [without Go on macOS 15](getting-started/macos.md).
+2. [Post your first comment](getting-started/first-review.md) on a disposable
+   Markdown file. Check that the discussion survives after you close doct.
+3. [Review an agent's answer](getting-started/working-with-agents.md) if you
+   want to send questions together and read the replies in place.
 
-- [Install with Go, fix your PATH or check compatibility](install-go.md)
-- [Verify and install a macOS release directly or with Homebrew](installation.md)
+[**Troubleshoot a problem**](troubleshooting.md) if you can't open a review,
+find your feedback, recover a draft, or save a change.
 
-## Read and comment
+## Read and discuss a document
 
-- [Review in the terminal](terminal.md) · [Keyboard shortcuts](terminal.md#terminal-keys)
-- [Start a live browser review](browser.md)
-- [Find, manage or link to a discussion](discussions.md)
-- [Set reading preferences and recover drafts](preferences.md)
-- [Read and review from the command line](cli.md) · [JSON for scripts](cli.md#json-for-scripts)
-- [Review an illustrated design](rich-documents.md) · [Stalled-job example](examples/queue.md)
-
-## Work with an agent
-
-- [Write and review technical docs with the technical-writing skill](../.agents/skills/technical-writing/SKILL.md)
-- [Present a Markdown answer and send inline feedback](present.md)
-- [Run a conversation across review rounds](conversational-reviews.md) · [Optional doct skill](../skills/doct/SKILL.md)
-- [Request evidence and review proposed edits with the CLI or MCP](agent-review.md)
+- [Review offline in the terminal](guides/terminal.md) or
+  [start a live browser review](guides/browser.md).
+- [Find a thread, correct a message, or restore a discussion](guides/discussions.md).
+- [Comment on a diagram, table, code block, or image](guides/diagrams-and-images.md).
+  See the [stalled-job example](examples/queue.md).
+- [Change reading preferences](reference/configuration.md) or
+  [resume a saved draft](reference/configuration.md#resume-a-draft).
 
 ## Edit and collaborate
 
-- [Choose a review workflow](workflows.md)
-- [Edit Markdown, compare designs and restore revisions](revision-history.md)
-- [Review multiple documents in a workspace](workspaces.md)
-- [Share a copy or invite reviewers over HTTPS](sharing.md)
-- [Bring back offline changes or see who's in a live review](offline-sync.md)
-- [Review from Vim](editor.md) · [Reference a discussion from a GitHub pull request](github.md)
-- [Check storage limits, privacy and safety](storage.md)
+- [Choose a review workflow](guides/workflows.md).
+- [Edit Markdown, compare versions, and restore a revision](guides/revision-history.md).
+- [Review multiple documents in a workspace](guides/workspaces.md).
+- [Share a copy, merge discussions with Git, or invite reviewers over HTTPS](guides/sharing.md).
+- [Bring back offline changes](guides/offline-sync.md) or
+  [see who's in a live review](guides/offline-sync.md#see-whos-here).
 
-## Understand the design
+## Integrate doct with other tools
 
-- [Vision](vision.md) · [Roadmap](roadmap.md)
-- [Architecture](architecture.md) · [Design decisions](decisions/) · [Behavior specifications](../openspec/specs/)
-- [Contribute to doct](../CONTRIBUTING.md)
+- [Enable the doct skill](integrations/agent-hosts.md#install-the-skill) or
+  [connect an agent host to a review](integrations/agent-hosts.md).
+- [Request evidence and review proposed edits with an agent](integrations/agents.md).
+- [Review from Vim](integrations/vim.md) or
+  [reference a discussion in a GitHub pull request](integrations/github.md).
+
+## Reference
+
+- [Keyboard shortcuts](reference/keyboard-shortcuts.md) and
+  [configuration](reference/configuration.md)
+- [Command line](reference/cli.md), [JSON for scripts](reference/cli.md#json-for-scripts),
+  and [review requests and proposals](reference/review-commands.md)
+- [Storage, permissions, and review formats](reference/storage.md)
+- [Presentation sessions and feedback](reference/presentations.md)
+- [Model Context Protocol (MCP) tools](reference/mcp.md) and
+  [HTTP API](reference/http-api.md)
+
+## Development
+
+- [Contribute to doct](../CONTRIBUTING.md) or
+  [write and review technical documentation](../.agents/skills/technical-writing/SKILL.md).
+- Read the [vision](development/vision.md) and [roadmap](development/roadmap.md).
+- Explore the [architecture](development/architecture.md),
+  [design decisions](development/decisions/), and [behavior specifications](../openspec/specs/).

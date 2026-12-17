@@ -1,8 +1,14 @@
 # Contributing to doct
 
-Keep each PR focused on one observable outcome. For new behavior, start with a
-GitHub issue describing the use case. Check [the design notes](docs/) and
-[OpenSpec](openspec/) for existing decisions before proposing a new contract.
+Keep each pull request (PR) focused on one observable outcome. For new
+behavior, start with a GitHub issue describing the use case. Check the
+[vision](docs/development/vision.md), [architecture](docs/development/architecture.md),
+[decisions](docs/development/decisions/) and [OpenSpec scenarios](openspec/specs/)
+before proposing a new contract.
+
+- Editing a guide? [Check the documentation](#check-documentation).
+- Changing code? [Run the local checks and submit a PR](#test-and-submit).
+- Maintaining a release? [Follow the release checks](#publish-a-release).
 
 ## Describe the change
 
@@ -22,18 +28,65 @@ Typos, internal refactors and fixes that restore specified behavior can go
 straight to a PR without a new issue or proposal. Explain the existing behavior
 or link the relevant scenario. The same review and CI gates apply.
 
+## Check documentation
+
+Keep the [README](README.md) short. Put task instructions in the
+[guides](docs/README.md) and exact command or API contracts in
+[the reference](docs/reference/). Follow the
+[writing guide](.agents/skills/technical-writing/SKILL.md). When you rename a
+heading, update links to it, including links from skills.
+
+From the repository root with Go 1.25 or later:
+
+```sh
+go test -count=1 ./internal/doclinks
+```
+
+This checks local files, images and Markdown heading links in top-level
+Markdown files, `docs/`, `skills/`, `.agents/` and `coordination/`. It skips
+code samples and doesn't contact external sites. For a failure, open the
+reported source file and check the path relative to that file and the
+fragment after `#`.
+
+To check the executable examples, use a trusted checkout on Linux or macOS
+with Bash, `jq` and `mktemp` on `PATH`. **Read changes to marked examples
+before running them.** The tests run shell commands without a sandbox.
+
+```sh
+go test -count=1 -run '^TestDocs' ./e2e
+```
+
+The tests build `doct` and run the marked blocks from
+[Your first review](docs/getting-started/first-review.md),
+[Try a review](docs/reference/cli.md#try-a-review) and
+[Correct a reply and undo a withdrawal](docs/guides/discussions.md#correct-a-reply-and-undo-a-withdrawal).
+Each starts with an empty working directory and private temporary home and
+configuration. The tests reopen the saved review to check the source,
+placement, thread status and messages. No installed `doct`, account or
+running session is needed.
+
+Keep each `<!-- doct-example: NAME -->` on a line by itself immediately
+above its top-level Bash fence. A missing or duplicate marker fails the test.
+To add another example, register its file, name and expected results in
+[the example tests](e2e/docs_examples_test.go). Only register self-contained
+local examples. Don't use personal files, credentials, live servers or
+release commands.
+
 ## Test and submit
 
 Use Go 1.25 or later. Format changed Go files with `gofmt`. Add unit tests for
-core behavior and end-to-end cases for CLI changes. The end-to-end tests build
-and run the real binary; no installed `doct` is needed. Have Git on `PATH`
-for the merge driver scenarios and Python 3 on Linux for terminal scenarios.
+core behavior and end-to-end cases for CLI changes. Run these commands from
+the repository root. They include both [documentation checks](#check-documentation),
+so install the prerequisites above. Have Git on `PATH` for the merge driver
+scenarios and Python 3 on Linux for terminal scenarios.
 
 ```sh
 go vet ./...
-go test ./internal/... ./cmd/...
+go test -count=1 ./internal/... ./cmd/...
 go test -count=1 ./e2e/...
 ```
+
+### Run the browser tests
 
 The end-to-end CI job runs the browser scenarios in headless Chromium,
 repeats open and protected comment scenarios in Firefox and exercises the
@@ -57,10 +110,19 @@ command (requires administrator access). The tests build `doct`, serve temporary
 documents on loopback and stop their own servers. No running session is needed.
 Rerun any `npm test` command from `browser/` without reinstalling.
 
-For the [editor](docs/editor.md) checks, run `editors/vim/test/run.sh` from
-the repository root on Linux with a UTF-8 locale, Go, a POSIX shell,
-`mktemp`, Vim 9.1 with jobs, channels, JSON and SHA-256, and Neovim on
-`PATH`. The harness builds doct and drives both editors headlessly.
+### Test the Vim plugin
+
+For the [editor checks](docs/integrations/vim.md), use Linux with a UTF-8
+locale. Put Go, a POSIX shell, `mktemp`, Vim 9.1 with jobs, channels, JSON
+and SHA-256, and Neovim on `PATH`. From the repository root, run:
+
+```sh
+editors/vim/test/run.sh
+```
+
+The harness builds `doct` and drives both editors headlessly.
+
+### Open a pull request
 
 Push a topic branch and open a PR against `main`. Include what you ran and any
 remaining uncertainty. Get independent review and passing CI on the latest
@@ -146,7 +208,7 @@ any steps not run. Don't report a Safari pass from WebKit results.
 
 ## Publish a release
 
-For maintainers only. [Installing or upgrading doct](docs/installation.md)
+For maintainers only. [Installing or upgrading doct](docs/getting-started/macos.md)
 doesn't require any of these steps. CI can stage downloads but can't tag
 or publish. Only the designated publisher should proceed, using local `gh`
 authentication for `astrojerms/doct`. Never put credentials in commands

@@ -1,0 +1,223 @@
+# Troubleshoot doct
+
+- [doct is missing or reports the wrong version](#doct-is-missing-or-reports-the-wrong-version)
+- [The agent hasn't responded to my review](#the-agent-hasnt-responded-to-my-review)
+- [A draft is stale or missing](#a-draft-is-stale-or-missing)
+- [A discussion has no highlight](#a-discussion-has-no-highlight)
+- [A presentation won't start or resume](#a-presentation-wont-start-or-resume)
+- [I can read the review but can't post or accept an edit](#i-can-read-the-review-but-cant-post-or-accept-an-edit)
+- [An offline review is empty or won't save](#an-offline-review-is-empty-or-wont-save)
+- [The review link won't open or reaches the wrong machine](#the-review-link-wont-open-or-reaches-the-wrong-machine)
+
+## doct is missing or reports the wrong version
+
+1. In the environment that runs doct, check `command -v doct` and
+   `doct version`. Check inside the agent host or editor too. A new shell
+   can use a different `PATH` from a running app.
+2. If the command is missing, follow the [Go install directory steps](getting-started/installation.md#fix-a-missing-or-stale-go-install)
+   or [select the macOS installation](getting-started/macos.md#check-the-active-copy).
+   In Bash or Zsh, `type -a doct` also shows aliases, functions, and older
+   copies. Check any explicit executable path in your app's settings.
+3. Open a fresh shell and check the path and version again. For a release,
+   expect the exact tag, such as `doct v0.17.0`. `doct devel` means no usable
+   version was embedded. Restart affected apps, servers, and MCP sessions.
+
+If doct reports an **unsupported review version**, keep the Markdown and
+`.doct.json` file together. [Upgrade everyone sharing the review](getting-started/installation.md#upgrade-a-shared-review),
+including Git merge drivers. Don't edit the format number or reinitialize.
+Run `doct threads plan.md --json` on the original pair to check the result.
+
+## The agent hasn't responded to my review
+
+If the agent never provided a review link, [enable the doct skill](integrations/agent-hosts.md#install-the-skill)
+in the app that runs the agent and [ask for a presentation](getting-started/working-with-agents.md#ask-for-a-review).
+If you already have a review, keep it open and check these steps:
+
+1. **Check the client.** Only the browser and terminal URLs from `present`
+   or `resume` offer **Send review**. A file path, workspace, or ordinary
+   `serve` session posts directly. Replies and highlights don't submit a
+   round, even in a presentation. Ask the agent to inspect that thread
+   rather than posting it twice.
+2. **Check the preview.** Open **Preview review** or press `V`. If the
+   questions are still queued, [send the review](getting-started/working-with-agents.md#send-a-review).
+   If the result is uncertain, keep the client open. Inspect the threads
+   and submission history before using **Retry submission** or `s` for the
+   same operation. Never create a second batch to retry the first.
+3. **Return to the original task.** Say “Check my doct review.” The host
+   decides when to run the agent. Sending or finishing doesn't guarantee
+   it wakes up.
+
+If you run the host, use `doct sessions --json` privately and match the
+original `review_id` and `document_id`, not just the title. Replace
+`REVIEW_ID` below with that presentation's ID:
+
+```sh
+doct feedback REVIEW_ID --after 0 --json
+```
+
+Look for `review.submitted` in `events`. A note alone can produce an empty
+`comments` list. Only `review.finished` signals finish. This is an inspection
+from the beginning, not a reason to replay replies. Continue from the
+[last processed event](integrations/agent-hosts.md#continue-the-task).
+
+## A draft is stale or missing
+
+**Keep the original client open.** Copy any text you still need to a private
+location before closing, changing identity, or discarding anything. If a
+post lost its confirmation, inspect the discussion before sending it again.
+
+- **Queued review:** The queue and cover note exist only in that tab or
+  terminal. After a source change, [reselect the targets and recheck the note](getting-started/working-with-agents.md#check-the-submission).
+  Reloading, quitting, or restarting the listener can lose the queue.
+- **Ordinary comment or reply:** Use the same device, profile, name, and
+  review. For open HTTP, you also need the same running server instance.
+  Choose **Saved drafts** → **Restore draft**, or press `B` in the terminal
+  and `r` on a matching draft. In the browser, use **View text** to copy
+  stale text. Restoration alone doesn't post anything.
+- **Protected login or memory-only storage:** Don't expect recovery after
+  exit or a login change. For local and open reviews, check that personal
+  storage is available in your browser or terminal. See
+  [draft storage and limits](reference/configuration.md#resume-a-draft).
+
+### Recover a stale draft in the terminal
+
+If the terminal says **Draft stale** in the same review, press Esc to keep
+your text. Don't use Esc for a current draft: it cancels the draft. To
+recover the text, choose the same kind of target again:
+
+- **Passage:** Press `v`, move to extend the selection, and press `c`.
+- **Diagram, table, code block, or image:** Press `Y`, choose the original
+  [artifact or part](guides/diagrams-and-images.md#choose-a-target), and
+  press Enter. For an image region, select the same area on the verified
+  image. Selecting source text with `v` and `c` won't recover an artifact draft.
+- **Reply:** Choose the same open thread and press `r`.
+
+Check the target and text before posting. If the target is gone, press
+`R` outside the composer and target picker to read or copy kept drafts.
+This view can't send anything. If the review itself was replaced, [copy
+your text before dismissing the read-only view](guides/terminal.md#keep-writing-while-you-read).
+
+### The first comment created the review while I was typing
+
+The first time doct creates a discussion file, it assigns a document ID.
+A new, still-open text comment can continue if the session, source, and
+selection haven't changed. Saved or restored drafts from before that point
+don't transfer to the new ID. A terminal artifact draft also needs a fresh
+selection. Copy any available text before leaving and verify the target
+again.
+
+## A discussion has no highlight
+
+1. Clear filters, including the status filter, and [find the discussion](guides/discussions.md#find-a-discussion)
+   by its original quote or message. For a local file, `doct threads plan.md`
+   lists visible threads, including resolved ones. Deleted threads are in
+   **Trash** if you have access.
+2. Check placement. **Detached** means doct can't verify a match.
+   **Ambiguous** means it can't choose between candidates. Neither deletes
+   the conversation. An **attached** thread can also have its highlight
+   deliberately removed.
+3. For a text thread, compare the original quote with the current source.
+   If you're sure of the intended passage and have permission, select it in
+   the browser and choose **Reattach** on that thread. Check that the mark
+   points to the intended occurrence and the replies are still there. If
+   unsure, leave it unplaced.
+
+You can't reattach a diagram or image thread to different text. For a
+region, verify the original image bytes and the specific image grant.
+A matching filename alone isn't enough. See [diagram and image targets](guides/diagrams-and-images.md).
+
+## A presentation won't start or resume
+
+Use a trusted local machine. Presentation URLs have no login. Don't expose
+or forward the port.
+
+- **Missing session:** Run `doct sessions` under the original host account
+  and configuration directory. Use the exact review ID with
+  `doct resume REVIEW_ID`, not a document ID, title, or URL. `present`
+  starts a new presentation. A resumed finished review stays finished.
+- **Already running:** Use that process's current URL. To restart, preserve
+  unsent work and stop the original process first. Use the new URL printed
+  by `resume`. Don't remove locks or start a competing review.
+- **Unavailable files:** Verify that the original Markdown and adjacent
+  discussion still exist at the registered paths. Check for renamed
+  directories, links, or a replacement review. Don't initialize a new
+  sidecar or substitute another document with the same text.
+- **Permission denied:** On Linux or macOS, check the
+  [presentation storage requirements](reference/presentations.md#permissions-and-limits).
+  You must own the user configuration directory and its `doct` directory.
+  Neither can be group- or world-writable. Keep `doct/sessions` private
+  (`0700`). On Linux use the same private `XDG_CONFIG_HOME` for the host
+  and all session commands. Don't use `sudo` or change modes recursively.
+
+After recovery, confirm the original review ID and discussion at the newly
+printed address. Protect session listings: they include private paths.
+
+## I can read the review but can't post or accept an edit
+
+- **Open localhost:** Enter a nonblank display name to post. Open HTTP
+  never grants source writes. Ask an authorized local editor to inspect the
+  exact proposal instead of trying to accept it over that connection.
+- **HTTPS sign-in fails (401):** Check the exact trusted URL, including the
+  port. If the access file changed, the operator must restart the server.
+  A new login can lose unsent work. Preserve any text still available to
+  you, then sign in with your own current token. For terminal access,
+  [set both `DOCT_ORIGIN` and `DOCT_TOKEN` privately](guides/sharing.md#join-from-the-cli-or-terminal).
+  Never put a token in a URL, command argument, or message.
+- **“Untrusted host or origin” (403):** The server couldn't verify where
+  the browser request came from. Copy your draft privately before refreshing
+  or leaving the page. For a local review, open the exact URL printed by
+  the running server in a new tab on the same machine, directly without a
+  proxy. Check the thread before posting again. Compare `doct version` with
+  the [latest release](https://github.com/astrojerms/doct/releases/latest).
+  If the problem persists on the current release,
+  [report it](https://github.com/astrojerms/doct/issues) with the error text
+  and your doct and browser versions. Omit tokens, private URLs, and review
+  content.
+- **Action denied (403):** Check your displayed account, role, and document.
+  A reader can't post. Over HTTPS, accepting a proposal requires a human
+  editor with explicit source-write access. A display name doesn't prove
+  ownership of a message. Ask the operator to check the [access settings](guides/sharing.md#invite-reviewers-over-https).
+
+After signing in, verify your identity and the current thread before acting.
+A resolved thread can't receive a reply. Ask an editor to reopen it if
+needed. If an action lost its response, check for the change before retrying.
+
+## An offline review is empty or won't save
+
+1. Check the file location. A single-file command looks for
+   `plan.md.doct.json` beside `plan.md`. Copying only the Markdown leaves
+   the discussion behind. If your workspace uses [project storage](guides/workspaces.md#move-review-storage),
+   open it through the workspace instead. Don't initialize a second history.
+2. If reading works but writing fails, check that the containing directory
+   allows reading, writing, and traversal. Use a regular sidecar, not a
+   symlink. Local writes require [directory locking and atomic rename](reference/storage.md#supported-systems-and-permissions).
+   Don't assume a network drive provides these guarantees.
+3. If an operation is pending, **don't move files or delete `.doct.txn`**.
+   Follow the recovery steps for [interrupted acceptance](reference/review-commands.md#interrupted-acceptance)
+   or [interrupted sync](guides/offline-sync.md#recover-after-interruption).
+   They use the same marker name but different recovery commands.
+
+For `doct sync`, keep the entire private checkout, including hidden files,
+and the original hub. A Markdown file and sidecar alone aren't a checkout.
+Restore access at the original locations, then run `doct sync preview WORK HUB`
+with your working file and original hub file. Inspect the result before
+applying anything. If preview refuses the work, [preserve the checkout](guides/offline-sync.md#if-preview-refuses-the-work).
+
+## The review link won't open or reaches the wrong machine
+
+**Don't forward the port.** The default local HTTP server has no login.
+Any user or program that can reach it can read and change the discussion.
+
+1. Check that the serving process is still running. Open the exact URL it
+   printed, not a guessed port or a bookmark from a previous session. For a
+   busy port in an ordinary review, use `doct serve plan.md --addr 127.0.0.1:0`
+   and open the new URL. Check that you see the expected document.
+2. `localhost` and `127.0.0.1` point to the browser's or terminal's own
+   environment. An agent in a container, remote shell, or virtual machine
+   may have a different localhost. Use a client in the same environment as
+   the server. For a local HTTP URL, use a terminal without protected HTTPS
+   credentials set.
+3. To invite someone on another machine, [share a copy or set up protected HTTPS](guides/sharing.md).
+   A protected review supports discussion, not presentation queues or
+   agent feedback delivery. Never widen the presentation listener or
+   disable certificate checks to work around a connection problem.

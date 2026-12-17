@@ -37,7 +37,8 @@ jobs:
             exit 1
           fi
       - run: go vet ./...
-      - run: go test ./internal/... ./cmd/...
+      - name: Run unit tests and check documentation links and images
+        run: go test -count=1 ./internal/... ./cmd/...
 
   e2e:
     name: End-to-end tests
@@ -65,7 +66,10 @@ jobs:
           git checkout -q --detach "$baseline"
           go build -trimpath -buildvcs=true -o "$RUNNER_TEMP/before" ./cmd/doct
           test "$("$RUNNER_TEMP/before" version)" = 'doct v0.16.0'
-      - run: go test -count=1 ./e2e/...
+      - name: Run end-to-end tests including documented Bash examples
+        run: |
+          jq --version
+          go test -count=1 ./e2e/...
       - name: Install Vim, Neovim and terminal fonts
         run: |
           sudo apt-get update

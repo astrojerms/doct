@@ -1,0 +1,597 @@
+# Architecture
+
+The source file holds the document. A separate JSON **sidecar** holds the
+review. A browser, a terminal, and an agent can all discuss the same passage
+without inserting markers into Markdown or requiring a database. A running
+server doesn't take ownership of either file.
+
+This page describes the **current implementation**. For client contracts, see
+the [CLI](../reference/cli.md), [HTTP API](../reference/http-api.md), and
+[MCP tools](../reference/mcp.md). For earlier design choices, start with the
+[sidecar decision](decisions/0001-markdown-and-discussions.md). The
+[roadmap](roadmap.md) separates release history from future candidates.
+
+## Current boundary
+
+A comment on `plan.md` follows the same model whether it comes from a local
+command or a browser:
+
+1. **Read.** `cmd/doct` handles the command line and output.
+   `internal/document` reads a local UTF-8 file and derives its revision from
+   the exact bytes. Reading alone needs no parser, sidecar, server, or initialization.
+2. **Select.** `internal/anchor` records the revision, exact quote, start,
+   and, where useful, a digest of the quote with bounded surrounding context.
+   A selection refers to [source bytes](decisions/0002-source-anchors.md) in
+   Markdown or HTML, not pixels, terminal columns, or rendered text.
+3. **Publish.** `internal/review` checks the change under a [directory lock](#local-writes)
+   and writes the discussion to `plan.md.doct.json` by default. A highlight
+   starts a thread without a message. A comment starts one with a message.
+4. **Read again.** `internal/session` projects the visible discussion and
+   computes placement against the current snapshot. It never overwrites a
+   stored selection with an inferred move. The [live server](#live-review)
+   tells clients when to refresh, including after external saves.
+
+These identifiers answer different questions:
+
+| Value | Identifies | Example of what it can't tell you |
+| --- | --- | --- |
+| `revision` | Exact source content | Two paths with identical bytes have the same revision. A reply doesn't change it. |
+| `document_id` | A review across source edits | A review can contain many source revisions. Its ID doesn't locate a file. |
+| Thread or message `id` | An item within a review | Another review can reuse that ID. |
+| `guard` | The inspected state and action history of a target | Knowing it doesn't authorize an action. |
+| `instance` | A running listener and, on HTTPS, the credential or browser login | Restarting at the same URL doesn't preserve it. |
+| `review_id` | One [presentation](#presentation-delivery) | Two presentations of the same document are separate conversations. |
+
+### Text placement
+
+Resolution, deliberate removal of the highlight, and current placement are
+independent. For example, deleting a paragraph can leave an open discussion
+with no current range. Removing a mark can leave an attached thread.
+Reattaching a text thread restores its mark and replaces its anchor but
+preserves the first quote, status, and discussion.
+
+On the selected revision, doct checks the quote at its recorded byte start.
+After an edit, one surviving copy isn't enough to establish identity. If the
+first of two identical passages disappears, the second shouldn't inherit its
+discussion. [ADR 0002](decisions/0002-source-anchors.md) explains the context
+check, including the cases it deliberately leaves unplaced.
+
+### Artifact identity and source evidence
+
+An **artifact** is a selectable object such as a diagram, code block, table,
+or image. `internal/artifact` indexes the Markdown constructs and supported
+diagram elements used for display. It builds a bounded inventory in source
+order, not one scan per thread. A truncated prefix can't establish uniqueness.
+HTML input and discussion markup don't define artifacts.
+
+Given the same source and admitted image evidence, [discovery](../integrations/agents.md#ask-about-an-artifact)
+and placement don't depend on a browser, generated HTML, or drawing geometry.
+An artifact thread retains both an immutable `target` and its original
+`anchor`. A whole object quotes the construct, a diagram member quotes its
+defining statement or identifying use, and an image region quotes the Markdown
+image syntax. Two edges or regions can share the same bytes.
+
+| Evidence | Purpose |
+| --- | --- |
+| `target.kind` | Distinguishes `artifact`, `node`, `edge`, `participant`, and `region`. |
+| `artifact: {kind, key}` | Identifies the parent. A member needs a unique, compatible parent before it can attach. |
+| `element` | Identifies a diagram member by [authored name](../guides/diagrams-and-images.md#keep-selections-distinct) or unique structural evidence, never occurrence, screen position, or caption. |
+| `image: {path, sha256}` | Binds a region to the original admitted bytes. The Markdown revision doesn't cover the image. A whole-reference discussion doesn't require verified bytes. |
+| `rect: {x, y, width, height}` | Describes a positive-area rectangle entirely inside the oriented image, in integer ten-thousandths of its dimensions. |
+
+Placement always starts from the original choice. Only `attached` supplies
+current source offsets. Use the returned end, not the original quote length.
+`ambiguous` and `detached` include a reason rather than an approximate range.
+There's no fallback to text matching. An attached mark points to the current
+object, not to text in its statement. Replies and assignments don't require
+attachment. Reattachment, review requests, and proposals are text-only.
+
+### Current discussion and retained history
+
+The [review format](../reference/storage.md#storage-and-safety) upgrades only
+in the write that first requires a newer version. Reading, discovering
+artifacts, starting a presentation, and drafting don't upgrade a review.
+
+| Minimum version | What requires it |
+| --- | --- |
+| 1 | Basic threads, assignments, status, and suggestions |
+| 2 | A managed change, including explicit reattachment, or a protected message ownership record |
+| 3 | A review request, response, or remote agent attribution |
+| 4 | A [submitted batch or finish](#presentation-delivery) |
+| 5 | A published artifact discussion, immediately or in a batch |
+
+The writer never downgrades, even after purge. Clients must reject versions
+they don't understand, including v0.12.0 clients reading format 5. Dropping
+an unknown field could lose history, attribution, or the selection. Validation
+covers typed selections and original evidence in retained **and** visible
+threads. A malformed stored selection makes the review invalid. A missing
+object in today's document affects placement, not validity.
+
+Inspection starts from the **current discussion**, not a copy of the entire
+sidecar:
+
+- A withdrawn message retains its position and identity with `deleted: true`
+  and an empty body. An edited message retains its original author and creation
+  time alongside `edited_by` and `edited_at`.
+- Visible threads expose per-target `controls`. An `unhighlighted: true`
+  thread can still be attached. A deleted thread leaves its ID and time in
+  order. Its contents move to private recovery. Authorized `trash` entries
+  identify deleted threads without their contents. Hidden threads can't have
+  pending proposals.
+
+**Recovery** separates ordered action evidence from the payload needed for
+undo. Undo restores the immediately preceding state of one target. It doesn't
+restore a whole file, act as redo, or unlock earlier undo actions. Prior
+revisions can remain after undo.
+
+[Purge](../guides/discussions.md#purge-retained-content) removes selected
+recovery payloads, not the evidence needed to reject incompatible histories.
+A retired thread retains non-content evidence such as IDs, times, digests,
+and final proposal decisions. Digests aren't encryption. Predictable text
+may be guessable.
+
+### Local discussion references
+
+A [GitHub reference](../integrations/github.md#reference-format) identifies a
+selection, not a snapshot of its messages. `internal/review` uses three
+SHA-256 digests: one for `document_id`, one for the exact Markdown revision,
+and one covering the thread ID, original quote, stored anchor, and complete
+typed target. Equal source bytes alone can't distinguish a replacement review,
+a different occurrence, or two rectangles on one image.
+
+`reference` and `follow` require an explicit local Markdown file and its
+initialized adjacent sidecar. `follow` matches a visible selection before
+returning the same current detail as `thread`. Replies and resolution don't
+break the reference. A changed revision or selection does.
+
+The token doesn't locate a path, grant image access, retrieve history, or
+contact GitHub. A digest can confirm guesses, not prove authorship or grant
+access. Live message links and workspace fragments have separate scopes.
+
+## Local writes
+
+A revision check alone can't catch two replies racing without a change to
+Markdown. For a single-file discussion write, cooperating doct writers:
+
+1. Take an advisory lock on the containing directory. Locking only the sidecar
+   wouldn't protect its replacement.
+2. Reload the latest review. Check the requested source revision, applicable
+   review identity, target, and permissions under lock.
+3. Validate the update and prepare a private temporary file in the same directory.
+4. Recheck the source revision and publish by atomic rename.
+
+This also serializes unrelated reviews in that directory. It requires a
+[supported local filesystem](../reference/storage.md#storage-and-safety).
+A separate editor can still save after the check. The source and review are
+**not** one atomic transaction.
+
+### Target guards
+
+Discussion management requires a target ID and an opaque guard from the
+inspected view. A guard binds review identity, target state, and action
+history. Undoing an edit or reattaching to the original passage doesn't
+restore an earlier guard. Undo also names the action to reverse. Permission
+is checked separately.
+
+A whole-thread guard covers messages, mark, anchor, typed selection, status,
+assignment, and proposals. Status and assignment remain ordinary version 1
+fields: guards compare current values, not intervening changes that returned
+them to those values.
+
+A [guarded local reply](../integrations/vim.md#guard-a-local-reply) checks
+both the displayed revision and the inspected whole-thread guard under lock.
+A reference can't replace either: the reference survives a reply, the guard
+doesn't. Only this form of the CLI reply accepts a body on stdin. It doesn't
+add an HTTP, workspace, or MCP operation.
+
+### Local Markdown revisions
+
+[Source history](../guides/revision-history.md) is separate from discussion
+recovery. An entry ID identifies one observation, including any captured
+images. `internal/revision` checks the absolute source path, containing
+directory identity, and adjacent `document_id` against a private per-user
+store. A review ID alone can't locate an entry. Reopening after an external
+rename-on-save can recover the same history. A pending write also checks the
+particular source file it observed, even on identical bytes.
+
+- **Capture.** Explicit checkpoints, changed editor saves, confirmed changes
+  on restore, and source replacements during sync record versions. Keep
+  Markdown and only the referenced, granted original images, never a review
+  snapshot. Sync captures no images.
+- **Compare.** Both sides use the same current visible review and place its
+  selections independently. Historical comparison verifies captured bytes
+  without opening old paths. The standalone comparison is a separate passive
+  copy, not a history endpoint.
+- **Restore.** Preview the chosen Markdown with **current** image grants.
+  Confirmation binds the file, revision, review, entry, and image evidence,
+  not unrelated replies. The editor likewise holds its draft and starting
+  evidence in memory.
+
+Before replacement, recheck preconditions and write authority under the
+directory lock. Don't proceed during pending acceptance recovery. Retain the
+outgoing version, then replace Markdown by rename with the original permission
+bits. Leave the review untouched. Private history and source can't commit
+atomically. After an [interrupted change](../guides/revision-history.md#interrupted-writes),
+matching bytes alone don't establish success.
+
+### Returning a private checkout
+
+[Offline sync](../guides/offline-sync.md) reconciles one private working pair
+with one initialized adjacent Markdown review (the hub). `internal/offline`
+keeps a checkout identity, original hub path, directory identity, review ID,
+and the last agreed Markdown and shareable review. A trusted owner can move
+the complete checkout **between** exchanges. Neither a copied sidecar nor a
+session credential establishes this relationship. No server, MCP, or workspace
+operation grants sync access.
+
+1. **Preview.** Check local authority and both explicit paths before disclosure.
+   Compare exact lines, including terminators. Ask about overlapping or
+   ambiguous edits. `internal/review` compares discussion identities against
+   the common starting point, with separate checks for status and assignment.
+   Preserve independent additions and original anchors, not inferred placements.
+   Validate hub moderation and decisions before exposing alternatives.
+2. **Decide or defer.** The plan binds the starting point, checkout, and exact
+   files at both ends, including file identities. A private deferral remembers
+   only that plan without advancing the base. The private base can still
+   contain earlier visible plaintext.
+3. **Apply.** Recompute under ordered directory locks, recheck authority and
+   paths, and require a choice per current conflict. Check both private
+   histories before publishing. Refresh the sharing copy without exporting
+   hub recovery or overwriting private history with a stripped review. Retain
+   outgoing Markdown and record the result separately at each changed location.
+   Even if the files already agree on a **new** result, advance the base so a
+   later reversal can be recognized. No new shared sidecar version is needed.
+
+Publication is restartable, not atomic across files. `PATH.doct.txn`
+distinguishes pending sync from acceptance and blocks competing writes.
+[Explicit recovery](../guides/offline-sync.md#recover-after-interruption)
+checks both pairs and private evidence before finishing remaining steps. A
+verified intervening external save requires fresh comparison. Matching Markdown
+alone never proves completion. Readers can see intermediate files, and locks
+can't prevent an independent editor save after a check.
+
+## Agent review
+
+`internal/agentops` shares operations between the CLI and `internal/mcp`. The
+[stdio server](../reference/mcp.md#connect-an-mcp-client) binds a local file
+and display handle or a protected HTTPS review and verified agent identity.
+[Workspace mode](#workspace-boundary) adds explicit document selection. Tool
+discovery and calls enforce the launch role and, remotely, the current grant.
+This isn't a sandbox. Only local MCP editors can moderate or decide proposals.
+Neither HTTP nor MCP authorizes purge.
+
+### Routing and review evidence
+
+The [inbox](../reference/review-commands.md#assignment-and-mentions) matches
+visible open discussions by current assignment or mention. Notifications also
+identify addressed requests, answers to the reviewer's own questions, and
+replies in discussions they participated in. Both derive from current data,
+not delivery history. Neither grants authority.
+
+A review request is a message with `request: {to, revision, start, quote}`.
+Its message ID identifies the request. One later message in the same thread
+can carry `response: {request_id, outcome}` with `complete` or `approve`.
+The bodies hold the question and evidence. Both messages are immutable, but
+the entire thread can be hidden, restored, or purged. Remote agent messages
+and suggestions carry `agent: true`. That label in a shared file isn't a
+credential or signature.
+
+Under lock, check the addressed handle, source revision, current placement,
+and uniqueness of the answer. With current guards, an identical retry by the
+same responder and actor kind returns the prior answer. Different evidence
+or outcome conflicts. Summaries derive current, outstanding, and stale reviews
+and pending proposals from the visible snapshot. A changed revision or a
+thread no longer at the reviewed start and quote makes the review stale.
+
+### Suggestion acceptance
+
+Neither answering a request nor resolving a thread changes a proposal. A
+suggestion takes a new anchor at the currently located passage. Reattaching,
+relocating, or unmarking the thread never changes the suggestion. Only explicit
+acceptance applies it. Require both the exact revision and bytes **and** a
+thread currently attached to that same range. Moving to another copy on
+unchanged source doesn't authorize either copy.
+
+Acceptance holds the directory lock across two atomic replacements: Markdown
+first, then the review. A temporary recovery record at `PATH.doct.txn`
+distinguishes an interrupted operation from an unrelated edit. Readers can
+observe the intermediate state. See [interrupted acceptance](../reference/review-commands.md#interrupted-acceptance)
+for recovery and filesystem limits.
+
+### Section reads and changes
+
+`internal/insight` uses Goldmark heading boundaries to read a section with
+its descendants. It splits change records at **every** heading to avoid
+resending nested content. A portable cursor lets another process compare
+source and discussion snapshots, including placement, without a database.
+A watch emits differences, not every intervening edit.
+
+## Presentation delivery
+
+A [presentation](../integrations/agent-hosts.md) has three independent
+lifetimes: the foreground listener, the conversation from first send through
+finish, and the retained files. `internal/presentation` records the binding in
+private per-user storage. The registry, host task, and last processed position
+aren't portable review data.
+
+### Lifecycle
+
+- **Present.** Each `present` creates a new `review_id`, even for the same
+  `document_id`. A file normally keeps its adjacent review. Stdin and explicit
+  temporary copies get a managed source and sidecar. A per-presentation lock
+  excludes a competing server or lifecycle change.
+- **Resume.** Check the directory, regular files, and document identity, not
+  the previous revision. A normal editor save can replace the Markdown. Resume
+  retains the presentation ID but issues a new live `instance`.
+- **Retain or remove.** Archive changes local metadata only. Promotion publishes
+  the inactive temporary pair together in a new directory without overwriting
+  a destination. It preserves the original until the new files and binding are
+  durable. Only explicit cleanup can discard verified inactive, archived
+  temporary data.
+
+### Submission records
+
+Version 4 adds append-only `deliveries` to the sidecar, not a second queue
+file. Under the same lock as an ordinary discussion write, check the binding
+and every exact target, then publish all new threads and the delivery in
+**one** replacement. Finish is a separate delivery that closes just that
+presentation to further batches. It doesn't resolve threads, approve edits,
+or prevent ordinary discussion. See the [presentation API](../reference/http-api.md#presentation-api)
+for immediate writes, batch submissions, and retries.
+
+Each record identifies the presentation, client `submission_id`, consecutive
+`cursor` starting at 1 within that presentation, reviewer, reviewed revision,
+and request digest. It carries either `finish: true` or an optional permanent
+shared `note` and ordered `items`. Each item identifies the thread and opening
+message, original byte start, section ID, and section start. It doesn't
+duplicate a body, quote, or heading.
+
+Version 5 adds `target_digest` to each artifact item. This SHA-256 digest
+binds the original structured selection, reviewed revision, start, and quote.
+Verify it against the original thread while available, including in recovery.
+Keep only non-content evidence of a purged selection. The request digest
+covers the ordered choices, so swapping two regions on identical source isn't
+an identical retry.
+
+### Feedback projection
+
+[Feedback](../reference/presentations.md#feedback-format) combines the thread's
+first quote and original coordinates with the **current visible** opener.
+Withdrawn openers and hidden threads disappear, not the submission, even after
+purge. A changed revision or placement marks feedback stale. Derive headings
+only from the matching revision. Heading previews stop between code points
+within 512 UTF-8 bytes including the ellipsis. Keep exact section IDs, offsets,
+quotes, and bodies. Presentation admission limits `document_id` to 256 bytes.
+
+Project an artifact's original `target` separately from `current_revision`,
+`location`, and available source previews. A moved member may still attach
+on a stale revision. Without its matching grant, a region is stale even on
+unchanged source. Listener streams use their launch snapshots. A separate
+CLI poll or bound MCP launch must grant its own images for an in-place review.
+
+The local CLI and explicitly [bound stdio MCP](../integrations/agents.md#receive-a-review)
+can poll without the listener. Recheck the binding before disclosure and while
+waiting. Only the host resumes the task and stores its last processed cursor.
+Neither a snapshot comparison nor a server-sent event can reconstruct
+submission boundaries.
+
+## Sharing copies and merging reviews
+
+`internal/portable` packages the original document and selected relative
+files, not rendered content. A version 1 ZIP manifest identifies the document,
+assets, and presence of the sidecar. The optional review is an editable
+sharing copy, **not a backup**. Recovery payloads are stripped and their
+removal is recorded for merge. Active messages can keep opaque ownership tags,
+never authentication keys. Unpacking checks inventory, paths, size limits,
+and any review before publishing a new directory.
+
+`internal/exporthtml` instead produces a [standalone reading copy](../guides/sharing.md#export-a-reading-copy)
+from the passive preview. It includes a snapshot of projected discussions
+only on request.
+
+### Git merge rules
+
+The [Git driver](../guides/sharing.md#merge-sidecars-with-git) uses
+`internal/review` to reconcile histories with a shared document ID:
+
+- Preserve independent additions by ID and compare mutable fields to their
+  common base. A thread anchor is one choice, not independently mergeable
+  offsets, revision, and quote. Suggestion targets are immutable.
+- Compare artifact selections and their original evidence by value, without
+  opening Markdown or images. A changed target conflicts even if the quote
+  didn't change. Preserve delivery bindings.
+- Require each side to extend the base with coherent transitions per target.
+  Compare action lineage, not wall-clock timestamps. Reject direct rewrites,
+  missing evidence, and incompatible actions. A compatible older branch can't
+  supply recovery payloads discarded by the newer branch.
+
+Only the current-side file is replaced on a clean merge. Document content
+and current placements are outside the driver. The driver can't authenticate
+a fabricated but internally consistent history. Git can bypass it, for example
+on a fast-forward.
+
+Sharing an editable review doesn't change the archive version or grant image
+access. Hidden selections don't travel in recovery data. Visible ones can
+disclose old names, paths, and guessable hashes.
+
+## Live review
+
+`internal/session` routes [review commands](../reference/cli.md#review-commands)
+and terminal actions to a local path or session URL. `internal/server` serves
+the embedded browser client and exposes the [HTTP API](../reference/http-api.md#live-review).
+Local clients can keep participating through the files without connecting.
+A change event asks clients to reread the current projection. It isn't a log.
+[Presence](../reference/http-api.md#live-presence) is separate, opt-in,
+in-memory state for one listener and document. Joining doesn't change the
+review or trigger a refresh.
+
+### Browser rendering and selections
+
+`internal/markup` routes Markdown to the Goldmark-based `internal/markdown`
+renderer. For existing HTML it emits passive structure without trusting source
+attributes or active content. Neither source nor discussion can supply
+executable HTML or load remote resources. Raw HTML in comments is literal text.
+
+Visible runs that match source carry their starting byte offsets. The browser
+converts [selection endpoints](decisions/0003-rendered-coordinates.md) within
+those runs from DOM offsets to UTF-8 bytes, then slices the original source,
+not the visible string. This distinguishes repeated passages and preserves
+intervening syntax. Uncertain endpoints such as decoded entities aren't
+rounded. Attached ranges can project back onto mapped text. Unplaced threads
+remain in the margin.
+
+[Illustrated Markdown](../guides/diagrams-and-images.md) adds drawings and
+syntax colors to browser snapshots and standalone HTML, not source-only
+responses or discussion bodies. The [terminal](#interactive-terminal) draws
+from Markdown itself. Neither client treats generated labels as selection
+endpoints. A discussion on a statement points to its original source even
+when collapsed.
+
+### Image access
+
+Only an explicit single-file grant supplies image evidence. Validate and
+snapshot the named files before use. A Markdown image can select an exact
+name from that snapshot, never trigger a file read or network request. All
+document readers can see matching images under the existing access checks.
+[Source-only and article-reuse snapshots](../reference/http-api.md#read-a-snapshot)
+retain the same inventory and referenced image evidence without image bytes
+or a grant listing. There's no file route.
+
+Replacing an image doesn't change the launch snapshot or Markdown revision.
+Neither a saved target, presentation registration, nor archive inventory
+grants access on the next launch.
+
+### Access boundary
+
+Open HTTP is unauthenticated and loopback only. Browser-origin and host
+checks, bounded JSON requests, and a restrictive content security policy
+limit exposure to other websites, not to programs that can reach the port.
+[Protected HTTPS](../reference/http-api.md#access-boundary) checks identity
+on every operation, including idle subscriptions. An authenticated name is
+not by itself proof of message ownership.
+
+For protected human messages the server records a private ownership tag
+keyed to the credential, account, and HTTPS authority and bound to the document
+and message. A commenter needs matching proof to change an ordinary message.
+An editor can moderate ordinary messages, including agent contributions,
+without that proof. No snapshot discloses the proof. Filesystem writers
+aren't bound by these checks.
+
+[Agent grants](../guides/sharing.md#give-an-agent-access) are separate from
+human accounts and bind bearer credentials to initialized review IDs. Check
+the actual review before disclosure and again for locked writes. Open HTTP
+and all remote agents lack source-write permission. Only an explicitly
+authorized human HTTPS editor can accept a guarded proposal remotely. This
+doesn't provide a general source-edit API.
+
+## Workspace boundary
+
+[Workspace mode](../guides/workspaces.md) is explicit. Single-file interfaces
+don't look for configuration or redirect sidecar access. `internal/project`
+reads an owner-approved list of document IDs and root-relative names, with
+exclusions taking priority. `internal/workspace` lets clients query the local
+project or authorized session and bind operations to a specific ID. There's
+no shared current document. See the [workspace HTTP API](../reference/http-api.md#workspace-http-api)
+for routing, scope, and response checks.
+
+### Discovery and navigation
+
+Filter configured IDs before opening individual documents. `internal/catalog`
+derives counts, search results, and combined open work from current visible
+reviews one at a time. It doesn't store an index or promise a simultaneous
+snapshot across files. Each match has an ID-based destination. The client
+resolves it against a fresh authorized view before navigating. A workspace
+configuration change requires reopening. A broken document affects that
+binding, not the login or the rest of the tree.
+
+### Storage and publication
+
+`internal/boundfs` checks directory components under the selected root without
+following links. It revalidates identities during reads, locking, and publication.
+The review store checks both possible storage locations and the configured
+document ID, including for human reads and locked writes.
+
+When source and review live in different directories, take distinct cooperating
+directory locks in stable order. Stage each file beside its destination and
+keep the acceptance journal beside the review. An explicit [storage move](../guides/workspaces.md#move-review-storage)
+copies exact verified bytes durably before removing the original. It doesn't
+create an extra source copy, change the review schema, or automatically
+reconcile competing files.
+
+## Personal review state
+
+Search reads one current projection. Source hits are revision-relative UTF-8
+ranges. Thread hits use stable IDs and current placement, not a second attempt
+at quote relocation. Browser and terminal navigation operate on their own
+snapshots. CLI and MCP don't read interactive search history, visits, or drafts.
+
+[Personal preferences and draft recovery](../reference/configuration.md#reading-preferences)
+are separate from the source and sidecar:
+
+- A visit acknowledges a particular thread state, not future replies.
+- An open-session draft binds the server instance, target, reviewer, and
+  review identity, even after initialization. The local terminal uses file
+  location rather than a content digest alone. An empty review ID is distinct
+  from a subsequently initialized review. Protected drafts and visits stay in memory.
+- [Unsent presentation feedback](../getting-started/working-with-agents.md#send-a-review)
+  is never a saved draft. The queue, cover note, and composition stay in
+  client memory for the reviewer, presentation, document, and live instance.
+  Refresh preserves the work, but a changed source requires explicit reselection.
+  A replacement identity can't inherit it.
+
+## Interactive terminal
+
+`internal/tui` uses the same Markdown renderer as the browser for a
+[keyboard-driven review](../guides/terminal.md#terminal-review). A visible
+grapheme or tab has a display width and, where known, a half-open interval
+of source bytes. The cursor selects whole cells, not individual screen columns.
+A selection extends from the first cell's start through the last cell's end,
+preserving intervening syntax without inserting line breaks at screen wraps.
+Raw mode exposes Markdown syntax. Neither view passes through untrusted
+terminal controls.
+
+- **Drawings.** Terminal layout uses passive Markdown structure, syntax spans,
+  and parsed Mermaid diagrams. Limits apply per block and across the document.
+  Show the reason and complete source rather than a partial drawing. A
+  generated row can identify a fence for navigation without supplying text
+  offsets. Revealing a hidden source hit or mark uses its actual byte range.
+  The [artifact inventory](#artifact-identity-and-source-evidence), not a cell,
+  identifies a node, relationship, or image region.
+- **Images.** [Previews](../guides/diagrams-and-images.md#terminal-image-previews)
+  use ordinary colored Unicode cells sampled from the explicitly granted local
+  launch snapshot. Never reopen references, download images, or issue terminal
+  graphics commands. Hiding previews only changes the view. Connected terminals
+  can verify a region from listener evidence without receiving the picture.
+  Coordinates always refer to the oriented original, not a thumbnail.
+- **Refresh and editing.** Local file changes and session events both trigger
+  snapshot refreshes. Drafts stay separate from their selected range or thread.
+  A revision or instance change requires a fresh target before posting. For
+  a local path, a reviewer can hand the terminal to an external editor at the
+  source line. doct doesn't run a shell or treat a remote name as a local path.
+
+## Vim review
+
+The opt-in [Vim plugin](../integrations/vim.md) is a local CLI client,
+independent of terminal handoff and `doct edit`. Explicit commands run a
+trusted executable with separate arguments. Filenames, discussion text, and
+diagnostics are data. Before returning or sending, check the original saved
+buffer against disk and the inspected review. Map only an attached current
+UTF-8 byte offset to an exact line and byte column, accounting for line endings.
+Don't relocate by searching the buffer.
+
+Drafts stay in memory. Only explicit submission sends the text over stdin
+with the inspected revision and guard. A rejected or uncertain send leaves
+the draft for inspection, not automatic replay. The plugin doesn't save
+Markdown, record checkpoints, or load project configuration.
+
+## macOS distribution
+
+[Direct and Homebrew installs](../getting-started/macos.md) use the same
+native release archives. The formula pins each archive's checksum. Release
+notes pin the checksum list covering the formula and both archives. Verification
+depends on trusting the release source.
+
+[Publication](../../CONTRIBUTING.md#publish-a-release) is separate from CI.
+Stage the exact tested bytes from the merged commit, then verify public
+downloads and upgrades on each architecture. The installed version comes
+from Go's module metadata, not the archive name.

@@ -104,7 +104,7 @@ resume_review() {
 }
 
 # Exercise the actual offline cleanup instructions in a separate shell.
-sed -n "/^\\/bin\\/bash <<'CLEANUP'$/,/^CLEANUP$/p" docs/installation.md > "$work/cleanup.sh"
+sed -n "/^\\/bin\\/bash <<'CLEANUP'$/,/^CLEANUP$/p" docs/getting-started/macos.md > "$work/cleanup.sh"
 
 cd "$work/direct"
 install -m 0755 "$work/old/doct" "$work/bin/doct"

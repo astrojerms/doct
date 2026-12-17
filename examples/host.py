@@ -8,6 +8,7 @@ run `python3 examples/host.py poll design "$work/task" [--mcp]` after each send.
 If serving stops, supervise `doct resume REVIEW_ID --json` and use the same poll.
 Use a fresh file in a trusted private directory per task. Keep it through finish.
 Only share the ready URL and tui command, not the local path or checkpoint.
+For automatic, evidence-based answers instead of this script, see agent.py.
 """
 
 import argparse
@@ -112,6 +113,21 @@ def check_passages(state, client, comments):
                 and markdown[start:end] == c["quote"].encode("utf-8")
                 and section["id"] == c["section_id"] and section["start"] == c["section_start"],
                 "Stale or mismatched passage; inspect again")
+    return source["markdown"], markdown, sections
+
+
+def ordered(event):
+    """Reconstruct preview order without changing either feedback array."""
+    comments, replies = event["comments"], event.get("replies", [])
+    require(isinstance(comments, list) and isinstance(replies, list), "Invalid submission")
+    items = [None] * (len(comments) + len(replies))
+    last = -1
+    for reply in replies:
+        index = reply["index"]
+        require(type(index) is int and last < index < len(items), "Invalid reply order")
+        items[index], last = reply, index
+    remaining = iter(comments)
+    return [next(remaining) if item is None else item for item in items]
 
 
 def same_anchor(anchor, event, comment):
@@ -122,21 +138,32 @@ def same_anchor(anchor, event, comment):
 def inspect_thread(state, event, comment, view):
     check_view(state, view)
     thread = view["thread"]
-    location, first = thread["location"], thread["messages"][0]
+    location, anchor = thread["location"], thread["anchor"]
+    message, = [m for m in thread["messages"] if m["id"] == comment["message_id"]]
     require(thread["id"] == comment["thread_id"] and thread["status"] == "open"
-            and first["id"] == comment["message_id"] and not first.get("deleted")
-            and first["author"] == event["author"] and first["body"] == comment["body"]
-            and same_anchor(thread["anchor"], event, comment)
-            and location["state"] == "attached" and location["start"] == comment["start"]
-            and location["end"] == comment["end"], "Discussion or target changed; inspect again")
+            and not message.get("deleted") and not message.get("agent")
+            and not message.get("request") and not message.get("response")
+            and message["author"] == event["author"] and message["body"] == comment["body"]
+            and comment["stale"] is False and location["state"] == "attached"
+            and anchor["revision"] == event["revision"] and anchor["start"] == location["start"]
+            and location["end"] == anchor["start"] + len(anchor["quote"].encode("utf-8"))
+            and anchor["quote"] == thread["original_quote"],
+            "Discussion or target changed; inspect again")
+    if "index" not in comment:
+        require(message is thread["messages"][0] and same_anchor(anchor, event, comment)
+                and location["end"] == comment["end"] and thread.get("target") == comment.get("target"),
+                "Opener or selection changed; inspect again")
+        if "target" in comment:
+            require(comment["location"] == location and comment["current_revision"] == state["revision"],
+                    "Artifact placement changed; inspect again")
     return thread
 
 
 def plan(event):
     # The host authorizes just this script for the sample design. Questions and
     # the cover note are data, never tool names, commands or authority to edit.
-    for comment in event["comments"]:
-        if event["cursor"] > 1:
+    for comment in ordered(event):
+        if "index" in comment or event["cursor"] > 1:
             answer = "A shared database would need coordination between writers."
         elif comment["quote"] == STORAGE:
             answer = "Each worker is the sole writer to its own database."
@@ -145,7 +172,7 @@ def plan(event):
         yield "reply", comment, answer
     if event["cursor"] == 1:
         for comment in event["comments"]:
-            if comment["quote"] == STORAGE:
+            if "target" not in comment and comment["quote"] == STORAGE:
                 yield "suggest", comment, "a separate database owned by each worker"
 
 
@@ -154,25 +181,30 @@ def matches(item, op, text, event, comment):
         return False
     if op == "reply":
         return (item["body"] == text and not item.get("deleted") and not item.get("edited_at")
-                and not item.get("request") and not item.get("response"))
+                and not item.get("request") and not item.get("response") and not item.get("agent"))
     # A decision is not a reason to propose the same change again.
     return (item["replacement"] == text and same_anchor(item["anchor"], event, comment)
             and item["status"] in ("pending", "rejected", "accepted"))
 
 
+def check_event(state, event, cursor):
+    require(not state["finished"] and type(event["cursor"]) is int and event["cursor"] == cursor
+            and all(event[k] == state[k] for k in ("review_id", "document_id")),
+            "Wrong review, document or cursor")
+    finish = event["event"] == "review.finished"
+    require(event["submission_id"] and event["author"] and isinstance(event["comments"], list)
+            and (finish or event["event"] == "review.submitted")
+            and not (finish and (event["comments"] or event.get("replies") or event.get("note"))),
+            "Invalid delivery")
+    return finish
+
+
 def handle(args, state, client, event):
     """Resume one task. Return False for a deliberate break before checkpointing."""
-    require(not state["finished"] and event["cursor"] == state["cursor"] + 1
-            and all(event[k] == state[k] for k in ("review_id", "document_id", "revision")),
-            "Wrong review, document, cursor or revision")
-    finish = event["event"] == "review.finished"
-    comments = event["comments"]
-    require(event["submission_id"] and event["author"] and isinstance(comments, list)
-            and (finish or event["event"] == "review.submitted")
-            and not (finish and (comments or event.get("note"))), "Invalid delivery")
-    require(finish or comments or event.get("note"), "Submitted targets no longer visible; inspect manually")
-    if comments:
-        check_passages(state, client, comments)
+    finish = check_event(state, event, state["cursor"] + 1)
+    require(event["revision"] == state["revision"], "Document revision changed; inspect again")
+    if event["comments"] or event.get("replies"):
+        check_passages(state, client, event["comments"])
 
     # Bind the action list to this exact visible batch without keeping bodies.
     # A correction or withdrawal while interrupted needs human inspection.
@@ -241,12 +273,20 @@ def feedback(state, client):
         page = json.loads(subprocess.check_output([
             "doct", "feedback", state["review_id"], "--after", str(after), "--json",
         ]))
+    return check_page(state, page)
+
+
+def check_page(state, page):
     events = page["events"]
-    finished = state["finished"] or bool(events and events[-1]["event"] == "review.finished")
     require(page["review_id"] == state["review_id"] and page["document_id"] == state["document_id"]
-            and isinstance(events, list) and page["cursor"] == after + len(events)
-            and page["finished"] is finished and (events or not state["pending"]),
+            and isinstance(events, list) and type(page["cursor"]) is int
+            and page["cursor"] == state["cursor"] + len(events) and (events or not state["pending"]),
             "Inconsistent feedback page or missing pending submission")
+    finished = state["finished"]
+    for cursor, event in enumerate(events, state["cursor"] + 1):
+        require(not finished, "Unexpected delivery after finish")
+        finished = check_event(state, event, cursor)
+    require(page["finished"] is finished, "Inconsistent finish state")
     return events
 
 
@@ -317,8 +357,8 @@ def main():
         if args.mode == "poll":
             with args.state.open() as checkpoint:
                 state = json.load(checkpoint)
-            require(state["task"] == args.task and os.path.isabs(state["path"]),
-                    "Wrong task or invalid local binding")
+            require("checkpoint" not in state and state["task"] == args.task and os.path.isabs(state["path"]),
+                    "Wrong host, task or local binding")
             consume(args, state)
         else:
             try:

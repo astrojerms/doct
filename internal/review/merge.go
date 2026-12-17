@@ -22,7 +22,7 @@ func mergeReviews(base, ours, theirs File) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkNewOpeners(base.Threads, deliveries[len(base.Deliveries):]); err != nil {
+	if err := checkNewContributions(&base, deliveries[len(base.Deliveries):]); err != nil {
 		return nil, err
 	}
 	threads, err := mergeHistory("thread", base.Threads, ours.Threads, theirs.Threads, threadKey, m.mergeThread)
@@ -43,7 +43,7 @@ type mergeInputs struct {
 func sameDelivery(a, b *Delivery) bool {
 	return a.ReviewID == b.ReviewID && a.Cursor == b.Cursor && a.SubmissionID == b.SubmissionID &&
 		a.Author == b.Author && a.Revision == b.Revision && a.Digest == b.Digest &&
-		a.Note == b.Note && a.Finish == b.Finish && slices.Equal(a.Items, b.Items)
+		a.Note == b.Note && a.Finish == b.Finish && slices.Equal(a.Items, b.Items) && slices.Equal(a.Replies, b.Replies)
 }
 
 func deliveryPrefix(prefix, tip []Delivery) bool {
@@ -109,11 +109,16 @@ func mergeDeliveries(base, ours, theirs []Delivery) ([]Delivery, error) {
 	return merged, nil
 }
 
-// A send opens fresh discussions. A branch cannot turn an ordinary comment
-// already present in BASE into a new submission, even if it fits the anchor.
-func checkNewOpeners(base []Thread, additions []Delivery) error {
-	if len(base) == 0 || len(additions) == 0 {
+// A send can revisit a discussion, but cannot appropriate any existing
+// message, including one hidden or retired since the common base.
+func checkNewContributions(base *File, additions []Delivery) error {
+	if len(base.Threads) == 0 || len(additions) == 0 {
 		return nil
+	}
+	for _, e := range base.replyIndex(additions) {
+		if e.position != 0 {
+			return errors.New("new delivery references a preexisting message")
+		}
 	}
 	openers := make(map[string]bool)
 	for i := range additions {
@@ -122,8 +127,8 @@ func checkNewOpeners(base []Thread, additions []Delivery) error {
 		}
 	}
 	if len(openers) != 0 {
-		for i := range base {
-			if openers[base[i].ID] {
+		for i := range base.Threads {
+			if openers[base.Threads[i].ID] {
 				return errors.New("new delivery references a preexisting thread")
 			}
 		}

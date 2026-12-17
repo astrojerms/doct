@@ -99,6 +99,43 @@ func TestSyncArtifactAndParentIdentity(t *testing.T) {
 	syncBlocked(t, got.Shared, next, bad)
 }
 
+func TestSyncHubSubmittedReplies(t *testing.T) {
+	base := mergeExample(t)
+	hub, work := mergeSnapshot(t, base), base.SharingCopy()
+	_, sent := submitFollowups(t, &hub, storageReview)
+	mergeAction(t, &hub, "delete", sent.ReplyIDs[0], "")
+	offline := mergeReply("offline", 4)
+	offline.CreatedAt = hub.Threads[0].Messages[1].CreatedAt.Add(-1)
+	work.Threads[0].Messages = append(work.Threads[0].Messages, offline)
+	got := syncOK(t, base, work, hub, false)
+	requireAbsent(t, got.Work, "first private question")
+	m := got.Shared.Threads[0].Messages
+	if len(m) != 4 || m[1].ID != "offline" || m[2].ID != sent.ReplyIDs[0] || !m[2].Deleted ||
+		m[3].ID != sent.ReplyIDs[1] || m[3].Body != "second private question" ||
+		!sameDelivery(&got.Shared.Deliveries[0], &hub.Deliveries[0]) {
+		t.Fatal("offline reply changed or displaced a submitted reply")
+	}
+	syncBlocked(t, base, hub.SharingCopy(), base)
+	published, err := DecodeShared(got.Hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !syncOK(t, published, got.Shared, published, false).Unchanged {
+		t.Fatal("unchanged exchange did not converge")
+	}
+	// A new offline artifact cannot downgrade an existing v6 review.
+	next := mergeSnapshot(t, got.Shared)
+	a, target := regionEvidence()
+	if _, err := next.AddTarget(a, target, "Jo", "Which panel?"); err != nil {
+		t.Fatal(err)
+	}
+	back := syncOK(t, published, next, published, false)
+	if back.Shared.Version != 6 || back.Shared.Threads[2].Target != target ||
+		!sameDelivery(&back.Shared.Deliveries[0], &hub.Deliveries[0]) {
+		t.Fatal("lost the new artifact or existing reply history")
+	}
+}
+
 func TestSyncOptionalArrays(t *testing.T) {
 	f := mergeExample(t)
 	f.Threads[0].Suggestions = nil

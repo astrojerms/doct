@@ -106,3 +106,69 @@ func TestPresentationMergeConflicts(t *testing.T) {
 	mergeSubmit(t, &right, mergePresentationA, "operation-number-3", "another round")
 	mergeBothWays(t, base, left, right, true)
 }
+
+func TestPresentationMergeSubmittedReplies(t *testing.T) {
+	base := mergeExample(t)
+	a, b := mergeSnapshot(t, base), mergeSnapshot(t, base)
+	reqA, sentA := submitFollowups(t, &a, mergePresentationA)
+	reqB, sentB := submitFollowups(t, &b, mergePresentationB)
+	mergeAction(t, &a, "edit", sentA.ReplyIDs[0], "updated")
+	mergeAction(t, &a, "purge", sentA.ReplyIDs[0], "")
+	mergeAction(t, &b, "delete", sentB.ReplyIDs[0], "")
+	mergeAction(t, &b, "purge", sentB.ReplyIDs[0], "")
+	got, data := mergeBothWays(t, base, a, b, false)
+	requireAbsent(t, data, "first private question")
+	if got.Version != 6 || len(got.Threads[0].Messages) != 5 ||
+		!reflect.DeepEqual(got.Deliveries, []Delivery{a.Deliveries[0], b.Deliveries[0]}) {
+		t.Fatal("lost independent replies or changed delivery order")
+	}
+	for i, req := range []Submission{reqA, reqB} {
+		want := []Receipt{sentA, sentB}[i]
+		r, write, err := got.Submit(document.Snapshot{}, req, nil)
+		if err != nil || write || !reflect.DeepEqual(r, want) {
+			t.Fatalf("lost replay after merge: %+v write=%v err=%v", r, write, err)
+		}
+	}
+	next := mergeSnapshot(t, got)
+	mergeSubmit(t, &next, mergePresentationA, "finish-after-followups", "")
+	extended, _ := mergeBothWays(t, a, got, next, false)
+	if !reflect.DeepEqual(extended.Deliveries, next.Deliveries) || len(extended.Threads[0].Messages) != 5 {
+		t.Fatal("a common delivery prefix duplicated a contribution or lost finish")
+	}
+}
+
+func TestPresentationMergeAndSyncRejectRewrittenReplies(t *testing.T) {
+	base := mergeExample(t)
+	base.Threads[0].Suggestions = nil
+	sent := mergeSnapshot(t, base)
+	submitFollowups(t, &sent, storageReview)
+	for _, field := range []string{"index", "message"} {
+		bad := mergeSnapshot(t, sent)
+		ref := &bad.Deliveries[0].Replies[0]
+		if field == "index" {
+			ref.Index = 1
+		} else {
+			ref.MessageID = "first"
+		}
+		mergeBothWays(t, sent, bad, sent, true)
+		mergeBothWays(t, sent, bad, bad, true)
+		mergeBothWays(t, base, bad, sent, true)
+		syncBlocked(t, sent, sent, bad)
+		syncBlocked(t, sent, bad, sent)
+	}
+
+	// A structurally valid delivery of an ordinary base message is still
+	// impossible, even if both branches claim it or the parent has retired.
+	hidden := mergeSnapshot(t, base)
+	mergeAction(t, &hidden, "delete-thread", "topic", "")
+	for _, prior := range []File{base, hidden, hidden.SharingCopy()} {
+		bad := mergeSnapshot(t, prior)
+		d := sent.Deliveries[0]
+		d.Items = nil
+		d.Replies = []DeliveryReply{{ThreadID: "topic", MessageID: "first"}}
+		bad.Version, bad.Deliveries = 6, []Delivery{d}
+		mergeBothWays(t, prior, bad, prior, true)
+		mergeBothWays(t, prior, bad, bad, true)
+		syncBlocked(t, prior, prior.SharingCopy(), bad)
+	}
+}

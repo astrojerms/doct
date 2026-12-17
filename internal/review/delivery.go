@@ -18,15 +18,16 @@ const (
 // Delivery is permanent submission evidence, not a snapshot of the discussion.
 // Items refer only to opening messages; their bodies live on the threads.
 type Delivery struct {
-	ReviewID     string         `json:"review_id"`
-	SubmissionID string         `json:"submission_id"`
-	Cursor       int            `json:"cursor"`
-	Author       string         `json:"author"`
-	Revision     string         `json:"revision"`
-	Digest       string         `json:"digest"`
-	Note         string         `json:"note,omitempty"`
-	Finish       bool           `json:"finish,omitempty"`
-	Items        []DeliveryItem `json:"items,omitempty"`
+	ReviewID     string          `json:"review_id"`
+	SubmissionID string          `json:"submission_id"`
+	Cursor       int             `json:"cursor"`
+	Author       string          `json:"author"`
+	Revision     string          `json:"revision"`
+	Digest       string          `json:"digest"`
+	Note         string          `json:"note,omitempty"`
+	Finish       bool            `json:"finish,omitempty"`
+	Items        []DeliveryItem  `json:"items,omitempty"`
+	Replies      []DeliveryReply `json:"replies,omitempty"`
 }
 
 // DeliveryItem preserves the original occurrence even after reattachment.
@@ -37,6 +38,13 @@ type DeliveryItem struct {
 	SectionID    string `json:"section_id"`
 	SectionStart int    `json:"section_start"`
 	TargetDigest string `json:"target_digest,omitempty"`
+}
+
+// DeliveryReply occupies Index in the combined preview. Items fill the gaps.
+type DeliveryReply struct {
+	Index     int    `json:"index"`
+	ThreadID  string `json:"thread_id"`
+	MessageID string `json:"message_id"`
 }
 
 func threadTargetDigest(t *Thread) string {
@@ -95,15 +103,80 @@ func validDeliverySection(id string, offset, start int) bool {
 	return err == nil && n <= offset+1
 }
 
+// A reply may be the first message on a highlight. Its evidence belongs to
+// the message, not the thread creator or the thread's creation time.
+type replyEvidence struct {
+	threadID string
+	position int // one-based in the discussion; zero means not found
+	message  *Message
+	retired  *retired
+}
+
+// Index only the requested IDs, visiting even a much-discussed thread once.
+// This includes private evidence and must never be used for projection.
+func (f *File) replyIndex(deliveries []Delivery) map[string]replyEvidence {
+	var index map[string]replyEvidence
+	for i := range deliveries {
+		for _, reply := range deliveries[i].Replies {
+			if index == nil {
+				index = make(map[string]replyEvidence, len(deliveries[i].Replies))
+			}
+			index[reply.MessageID] = replyEvidence{}
+		}
+	}
+	if index == nil {
+		return nil
+	}
+	for i := range f.Threads {
+		t := &f.Threads[i]
+		if t.Hidden() {
+			h := f.history(t.ID)
+			if h.Saved == nil {
+				for j := range h.Retired {
+					r := &h.Retired[j]
+					if r.Decision != "" {
+						break // suggestions follow all retired messages
+					}
+					if _, wanted := index[r.ID]; wanted {
+						index[r.ID] = replyEvidence{threadID: t.ID, position: j + 1, retired: r}
+					}
+				}
+				continue
+			}
+			t = h.Saved
+		}
+		for j := range t.Messages {
+			// Artifacts always start with an opener. Retirement binds it
+			// to the target, so it cannot match a reply's origin either.
+			if j == 0 && !t.Target.IsZero() {
+				continue
+			}
+			m := &t.Messages[j]
+			if _, wanted := index[m.ID]; wanted {
+				index[m.ID] = replyEvidence{threadID: t.ID, position: j + 1, message: m}
+			}
+		}
+	}
+	return index
+}
+
 // Presentation streams may interleave, including after a Git merge. Each
-// stream preserves its own operation order and the creation order of its
-// threads. A thread can be submitted only once across the entire document.
+// stream preserves its own opening order and reply order on each discussion.
+// Across presentations a thread can recur, but no submitted message can.
 func (f *File) validateDeliveries(ids map[string]bool) error {
+	var replies map[string]replyEvidence
+	if f.Version == 6 {
+		replies = f.replyIndex(f.Deliveries)
+		if len(replies) == 0 {
+			return fmt.Errorf("version 6 requires submitted replies")
+		}
+	}
 	if len(f.Deliveries) == 0 {
 		return nil
 	}
 	type stream struct {
 		cursor, lastThread int
+		lastReply          map[string]int
 		finished           bool
 	}
 	streams := make(map[string]stream)
@@ -123,9 +196,26 @@ func (f *File) validateDeliveries(ids map[string]bool) error {
 		if len(d.Author) > maxSubmissionAuthor || !validText(d.Author) || !validDigest(d.Revision) || !validDigest(d.Digest) {
 			return fmt.Errorf("delivery %d: invalid attribution, revision or digest", i)
 		}
-		if d.Finish != (d.Note == "" && d.Items == nil) || d.Note != "" && !validText(d.Note) ||
-			d.Items != nil && (len(d.Items) == 0 || len(d.Items) > maxSubmissionComments) {
+		count := len(d.Items) + len(d.Replies)
+		if d.Finish != (d.Note == "" && count == 0) || d.Note != "" && !validText(d.Note) ||
+			count > maxSubmissionComments || d.Items != nil && len(d.Items) == 0 ||
+			d.Replies != nil && (f.Version < 6 || len(d.Replies) == 0) {
 			return fmt.Errorf("delivery %d: expected feedback or an explicit finish", i)
+		}
+		if len(d.Replies) != 0 && s.lastReply == nil {
+			s.lastReply = make(map[string]int)
+		}
+		last := -1
+		for j, reply := range d.Replies {
+			e := replies[reply.MessageID]
+			if reply.Index <= last || reply.Index >= count || e.threadID != reply.ThreadID ||
+				e.position <= s.lastReply[reply.ThreadID] || !f.matchesReply(e, d.Author) {
+				return fmt.Errorf("delivery %d reply %d: invalid submitted message reference", i, j)
+			}
+			last = reply.Index
+			s.lastReply[reply.ThreadID] = e.position
+			// Consume the evidence but reserve the ID against later openers.
+			replies[reply.MessageID] = replyEvidence{}
 		}
 		if len(d.Items) != 0 && threads == nil {
 			threads = make(map[string]int, len(f.Threads))
@@ -135,7 +225,9 @@ func (f *File) validateDeliveries(ids map[string]bool) error {
 		}
 		for j, item := range d.Items {
 			pos := threads[item.ThreadID]
-			if pos <= s.lastThread || !validDeliverySection(item.SectionID, item.SectionStart, item.Start) ||
+			_, submittedReply := replies[item.MessageID]
+			if submittedReply || s.lastReply[item.ThreadID] != 0 || pos <= s.lastThread ||
+				!validDeliverySection(item.SectionID, item.SectionStart, item.Start) ||
 				!f.matchesOpener(&f.Threads[pos-1], d, item) {
 				return fmt.Errorf("delivery %d item %d: invalid opening comment reference", i, j)
 			}
@@ -150,6 +242,62 @@ func (f *File) validateDeliveries(ids map[string]bool) error {
 
 // Validation may inspect private evidence. Projection must instead use only
 // visible threads and non-withdrawn messages, never Saved or Retired.
+func (f *File) matchesReply(e replyEvidence, author string) bool {
+	if m := e.message; m != nil {
+		return m.Author == author && !m.typed() && !m.Agent && f.history(m.ID).Owner == ""
+	}
+	r := e.retired
+	if r.Origin == r.Current || r.Origin != msgDigest(Message{ID: r.ID, Author: author, CreatedAt: r.CreatedAt}) {
+		return false
+	}
+	// Retirement removes ownership tags. A retained owner-only action
+	// still rules out an ordinary presentation contribution.
+	for _, step := range f.history(r.ID).Steps {
+		if step.Own {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *File) matchesOriginalReplies(d *Delivery, replies []DraftReply) bool {
+	if len(d.Replies) != len(replies) {
+		return false
+	}
+	if len(replies) == 0 {
+		return true
+	}
+	index := f.replyIndex([]Delivery{*d})
+	for i, reply := range replies {
+		ref := d.Replies[i]
+		e := index[ref.MessageID]
+		if ref.Index != reply.Index || ref.ThreadID != reply.ThreadID || e.threadID != ref.ThreadID ||
+			!f.matchesOriginalBody(e.message, e.retired, d.Author, reply.Body) {
+			return false
+		}
+	}
+	return true
+}
+
+// For an opener or reply, compare the retry with the original submission,
+// never a correction. Only the fingerprint survives withdrawal and purge.
+func (f *File) matchesOriginalBody(m *Message, r *retired, author, body string) bool {
+	var original string
+	probe := Message{Author: author, Body: body}
+	if r != nil {
+		probe.ID, probe.CreatedAt, original = r.ID, r.CreatedAt, r.Current
+	} else {
+		probe.ID, probe.CreatedAt = m.ID, m.CreatedAt
+	}
+	if steps := f.history(probe.ID).Steps; len(steps) > 0 {
+		original = steps[0].Before
+	}
+	if original == "" {
+		return m.Body == body
+	}
+	return original == msgDigest(probe)
+}
+
 func (f *File) matchesOpener(t *Thread, d *Delivery, item DeliveryItem) bool {
 	if item.TargetDigest != "" && (f.Version < 5 || !validDigest(item.TargetDigest)) {
 		return false

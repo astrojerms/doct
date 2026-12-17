@@ -10,8 +10,9 @@ mode=$1
 arch=$2
 bundle=$(cd "$3" && pwd -P)
 version=$(<packaging/macos/version)
-previous=v0.17.0
-previous_commit=740e9b269b6e962db639d505af21e685e3841e11
+previous=v0.18.0
+previous_commit=9330851f099f693c13769f7d1484fc11326b01f9
+previous_manifest=5c9f425a8c29be9cbad157e7ddd5c8ff23819a2524fb4d69346434caacb9227e
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
     fail 'native tests require a disposable GitHub-hosted runner'
@@ -155,7 +156,13 @@ skill() {
 }
 
 check_skills() {
-    local host dir package unexpected
+    local host dir unexpected
+    # Refresh the package actually installed by the preceding release.
+    skill status codex outdated false
+    skill install codex current true
+    skill install codex current false
+    skill uninstall codex absent true
+
     for host in codex claude; do
         skill status "$host" absent false
         skill install "$host" current true
@@ -164,14 +171,6 @@ check_skills() {
     unexpected=$(find "$home/.agents" "$home/.claude" \
         ! \( -type d -perm 0700 -o -type f -perm 0600 \) -print)
     [[ -z $unexpected ]] || fail "non-private skill paths: $unexpected"
-
-    # v0.17.0 had no setup. Seed an intact older managed copy separately.
-    package=$home/.agents/skills/doct
-    printf '# Earlier doct instructions\n' > "$package/SKILL.md"
-    printf 'doct skill v1 sha256:%s\n' "$(digest "$package/SKILL.md")" > "$package/.doct-install"
-    skill status codex outdated false
-    skill install codex current true
-    skill install codex current false
 
     for dir in "$home/.agents/skills" "$home/.claude/skills"; do
         mkdir "$dir/another"
@@ -194,21 +193,33 @@ check_preserved() {
     run_doct show plan.md "$checkpoint" --json | jq -ej .version.markdown | cmp - original.md
 }
 
+# Use the published predecessor even in PR rehearsals. Verify each download
+# against its staged manifest pin before extracting or using the formula.
+prepare_previous() (
+    local archive="doct-$previous-$1-$arch.tar.gz" file
+    [[ $(git rev-parse --verify "refs/tags/$previous^{commit}") == "$previous_commit" ]] ||
+        fail "wrong $previous baseline"
+    cd "$work/old"
+    local files=(SHA256SUMS "$archive")
+    if [[ $1 == darwin ]]; then files+=(doct.rb); fi
+    for file in "${files[@]}"; do
+        curl -q --proto '=https' -fsSL -o "$file" \
+            "https://github.com/astrojerms/doct/releases/download/$previous/$file"
+        if [[ $file == SHA256SUMS ]]; then
+            [[ $(digest "$file") == "$previous_manifest" ]] || fail "wrong $previous manifest"
+        else
+            grep -Fx "$(digest "$file")  $file" SHA256SUMS
+        fi
+    done
+    tar -xzf "$archive" doct
+    go version -m ./doct | grep -F "vcs.revision=$previous_commit"
+)
+
 verify_direct() {
     local archive="doct-$version-$1-$arch.tar.gz" checkpoint
     prepare_guide "$2"
     mkdir "$work"/{empty,home,old,unpacked,direct,fresh}
-
-    # Only the test runner builds a predecessor; use the tag and commit
-    # together so a moved tag cannot silently change the upgrade baseline.
-    git clone -q --no-checkout . "$work/source"
-    (
-        cd "$work/source"
-        [[ $(git rev-parse "refs/tags/$previous^{commit}") == "$previous_commit" ]] ||
-            fail "wrong $previous baseline"
-        git checkout -q --detach "$previous_commit"
-        CGO_ENABLED=0 go build -trimpath -buildvcs=true -o "$work/old/doct" ./cmd/doct
-    )
+    prepare_previous "$1"
 
     cd "$work/fresh"
     install_direct "$MANIFEST" "$bundle/SHA256SUMS" "$bundle/$archive"
@@ -222,6 +233,9 @@ verify_direct() {
     install -m 0755 "$work/old/doct" "$bin/doct"
     check_active "$bin" "$previous" "$work/old/doct"
     start_review
+    run_doct setup install --host codex
+    git -C "$root" show "$previous_commit:skills/doct/SKILL.md" |
+        cmp - "$home/.agents/skills/doct/SKILL.md"
     checkpoint=$(run_doct checkpoint plan.md --json | jq -er .entry.id)
     check_downloads
     install_direct "$MANIFEST" "$bundle/SHA256SUMS" "$bundle/$archive"
@@ -347,14 +361,8 @@ mkdir fresh
 )
 brew uninstall --formula local/doct/doct
 
-# Bootstrap the old keg from the pinned checkout using the same install stanza.
-archive="doct-$previous-darwin-$arch.tar.gz"
-tar -czf "$archive" -C "$work/old" doct
-hash=$(shasum -a 256 "$archive" | cut -d ' ' -f 1)
-sed -E -e "s|url \"[^\"]+\"|url \"file://$PWD/$archive\"|" \
-    -e "s|sha256 \"[0-9a-f]+\"|sha256 \"$hash\"|" \
-    -e "/version/s|${version#v}|${previous#v}|g" "$bundle/doct.rb" > previous.rb
-install -m 0644 previous.rb "$formula"
+# Let Homebrew fetch the old keg with the verified, unmodified release formula.
+install -m 0644 "$work/old/doct.rb" "$formula"
 brew install --formula local/doct/doct
 check_brew "$previous" "$work/old/doct"
 start_review

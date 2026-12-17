@@ -4,6 +4,7 @@ package tui
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -198,6 +199,126 @@ func TestPresentationRecoveryConflictAndFailedStorage(t *testing.T) {
 	deliver(t, owner, runes("q"))
 	if !strings.Contains(flushProposal(t, owner), "unsaved changes") {
 		t.Fatal("quit hid unsaved work")
+	}
+}
+
+func TestPresentationProtectedDraftAndUnsavedReply(t *testing.T) {
+	v := recoveryView(t)
+	m := recoveryClient(t, v)
+	enterField(t, m, "rPrivate follow-up")
+	deliver(t, m, runes("V"))
+	code := protectDraft(t, m)
+	composeKeys(t, m, tea.KeyEsc)
+	finished := *v.Presentation
+	finished.Finished, finished.Cursor = true, finished.Cursor+1
+	v.Presentation = &finished
+	deliver(t, m, snapshotMsg{view: v})
+
+	// An unsafe ordinary profile must not affect the private recovery store.
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal := filepath.Join(dir, "doct", "terminal")
+	if err := os.MkdirAll(terminal, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(terminal, 0755); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, runes("rImmediate answer"))
+	if screen := m.View(); !strings.Contains(screen, "Memory only: reply") || !strings.Contains(screen, "Private draft: Saved locally") {
+		t.Fatal(screen)
+	}
+	m.resize(26, 8)
+	if !strings.Contains(m.View(), "Memory only: reply") {
+		t.Fatal("compact banner hid the failed reply checkpoint")
+	}
+	composeKeys(t, m, tea.KeyCtrlC)
+	if screen := flushProposal(t, m); !strings.Contains(screen, "Reply will be lost") || strings.Contains(screen, "keep saved draft") {
+		t.Fatal(screen)
+	}
+	composeKeys(t, m, tea.KeyEsc)
+	deliver(t, m, runes("!"))
+	if m.draft == nil || m.draft.Body != "Immediate answer!" {
+		t.Fatal("canceling quit lost the immediate reply")
+	}
+	m.resize(80, 24)
+	composeKeys(t, m, tea.KeyCtrlC)
+	if screen := flushProposal(t, m); !strings.Contains(screen, "Reply will be lost") || !strings.Contains(screen, "Private draft: Saved locally") {
+		t.Fatal(screen)
+	}
+	_, quit := m.Update(runes("y"))
+	requireQuit(t, quit)
+
+	if err := os.Chmod(terminal, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fresh := recoveryClient(t, v)
+	unlockDraft(t, fresh, code)
+	if len(fresh.saved) != 0 || fresh.draft != nil || len(fresh.batch.comments) != 1 || fresh.batch.comments[0].Body != "Private follow-up" {
+		t.Fatal("reopening must recover only the protected queue")
+	}
+}
+
+func TestPresentationOversizedProtectedIntent(t *testing.T) {
+	for _, kind := range []string{"combined", "escaped"} {
+		t.Run(kind, func(t *testing.T) {
+			v := recoveryView(t)
+			m := recoveryClient(t, v)
+			enterField(t, m, "gv$cNew question")
+			var body string
+			switch kind {
+			case "combined":
+				body = strings.Repeat("a", 530000)
+				enterField(t, m, "r"+body)
+			case "escaped":
+				// Size the mixed request with a same-length submission ID.
+				// HTML escaping pushes it one byte over the JSON limit.
+				enterField(t, m, "rFollow-up")
+				req := review.Submission{ReviewID: v.Presentation.ReviewID, DocumentID: v.DocumentID,
+					Instance: v.Instance, Revision: v.Revision, Author: m.author, SubmissionID: rand.Text()}
+				m.batch.fillRequest(&req)
+				req.Replies = append(req.Replies, review.DraftReply{Index: 2, ThreadID: m.current().ID, Guard: threadGuard(m.current())})
+				data, err := json.Marshal(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				n := 1<<20 - len(data)
+				body = strings.Repeat("<", n/6) + strings.Repeat("x", n%6) + "!"
+			}
+			enterField(t, m, "r"+body)
+			deliver(t, m, runes("V"))
+			code := protectDraft(t, m)
+			flushProposal(t, m)
+			_, cmd := m.Update(runes("s"))
+			if cmd != nil || m.batch.pending != nil || !strings.Contains(m.View(), "1 MiB") {
+				t.Fatal("oversized request prepared for transmission or frozen")
+			}
+
+			// Interrupt before any transport result could thaw the draft.
+			fresh := recoveryClient(t, v)
+			unlockDraft(t, fresh, code)
+			if fresh.batch.pending != nil || len(fresh.batch.comments) != 3 || fresh.batch.comments[2].Body != body {
+				t.Fatal("did not recover the original editable preview")
+			}
+			deliver(t, fresh, runes("pe"))
+			composeKeys(t, fresh, tea.KeyBackspace, tea.KeyEnter)
+			if fresh.batch.comments[2].Body != body[:len(body)-1] {
+				t.Fatal("could not edit recovered oversized reply")
+			}
+			if kind == "escaped" {
+				flushProposal(t, fresh)
+				_, cmd := fresh.Update(runes("s"))
+				if cmd == nil || fresh.batch.pending == nil {
+					t.Fatal("rejected a request exactly at the encoded limit")
+				}
+				data, err := json.Marshal(fresh.batch.pending.request)
+				if err != nil || len(data) != 1<<20 {
+					t.Fatalf("expected exactly 1 MiB of JSON, got %d bytes: %v", len(data), err)
+				}
+			}
+		})
 	}
 }
 

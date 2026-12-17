@@ -73,8 +73,15 @@ func (m *model) unsent() bool {
 	return b != nil && (b.pending != nil || len(b.comments) != 0 || b.note != "" || m.privateEditor() && m.draft.Body != "")
 }
 
+// After finish an immediate reply uses the ordinary terminal checkpoint,
+// never the private queue's encrypted recovery record.
+func (m *model) unsavedReply() bool {
+	d := m.draft
+	return d != nil && d.Op == "reply" && d.Body != "" && (d.store == nil || d.checkpointFailed)
+}
+
 func (m *model) leaveReview() tea.Cmd {
-	if !m.unsent() && (m.batch == nil || m.batch.recovery.store == nil) {
+	if m.batch == nil || !m.unsent() && m.batch.recovery.store == nil && !m.unsavedReply() {
 		return m.quit()
 	}
 	m.askReview("quit")
@@ -553,12 +560,11 @@ func (m *model) sendReview(finish bool) tea.Cmd {
 		op.request = review.Submission{ReviewID: p.ReviewID, DocumentID: m.view.DocumentID, Instance: m.view.Instance,
 			Revision: m.view.Revision, Author: m.author, Finish: finish, SubmissionID: rand.Text()}
 		b.fillRequest(&op.request)
-		if b.recovery.store != nil {
-			if err := op.request.Validate(); err != nil {
-				b.problem = err.Error()
-				return nil
-			}
-		}
+	}
+	send, err := session.PrepareReview(m.ctx, m.target, op.request, op.cursor, retry)
+	if err != nil {
+		b.problem = err.Error()
+		return nil
 	}
 	// Disarm the preview as soon as its action is taken. A queued second
 	// press cannot retry an operation before the error is displayed.
@@ -572,10 +578,9 @@ func (m *model) sendReview(finish bool) tea.Cmd {
 		return nil
 	}
 	m.task, m.syncing, m.obsolete = "review", true, m.loading
-	ctx, target := m.ctx, m.target
 	return func() tea.Msg {
 		msg := deliveryMsg{attempt: &op}
-		msg.receipt, msg.err = session.SubmitReview(ctx, target, op.request, op.cursor, retry)
+		msg.receipt, msg.err = send()
 		return msg
 	}
 }

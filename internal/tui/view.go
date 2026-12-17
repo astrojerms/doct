@@ -309,11 +309,11 @@ func (m *model) banner() string {
 			alerts = "F8 leave · " + alerts
 		}
 	}
-	if m.memoryOnly && (m.batch == nil || m.batch.recovery.store == nil) {
-		alerts += "Memory only · "
-	}
 	if m.batch != nil {
 		return surface(bannerStyle, m.reviewLabel(alerts, state, mode), m.width)
+	}
+	if m.memoryOnly {
+		alerts += "Memory only · "
 	}
 
 	label, used := fit(alerts+state+" · "+mode, m.width)

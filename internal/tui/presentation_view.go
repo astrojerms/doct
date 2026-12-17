@@ -23,15 +23,24 @@ func (m *model) reviewLabel(alerts, state, mode string) string {
 	if b.pending != nil && m.task != "review" {
 		label = "Unconfirmed · " + label
 	}
+	unsavedReply := m.unsavedReply()
 	if b.recovery.store != nil {
 		alerts = b.recovery.status() + " · " + alerts
+		if unsavedReply {
+			alerts = "Private draft: " + alerts
+		}
+	} else if m.memoryOnly && !unsavedReply {
+		alerts += "Memory only · "
+	}
+	if unsavedReply {
+		alerts = "Memory only: reply · " + alerts
 	}
 	status := state + " · " + mode + "  " + alerts + label
 	if uniseg.StringWidth(status)+uniseg.StringWidth(" · Reviewer …") > m.width {
 		// Keep storage warnings and the unsent count intact before spending
 		// the last few cells on the connection, even in a narrow composer.
 		status = strings.ReplaceAll(alerts+label, " · ", " ")
-		if b.recovery.store != nil && uniseg.StringWidth(status) > m.width {
+		if b.recovery.store != nil && !unsavedReply && uniseg.StringWidth(status) > m.width {
 			storage := "Saved"
 			if b.recovery.dirty {
 				storage = "Saving"
@@ -264,7 +273,15 @@ func (m *model) reviewScreen() string {
 	confirm := false
 	switch {
 	case b.prompt == "quit":
+		next := 2
 		switch {
+		case m.unsavedReply():
+			set(0, "Quit with unsaved changes?")
+			set(1, "Reply will be lost.")
+			if m.unsent() || b.recovery.store != nil {
+				set(2, "Private draft: "+b.recovery.status())
+				next++
+			}
 		case b.recovery.store == nil:
 			set(0, "Discard unsent work and quit?")
 			set(1, "Private work is memory only and cannot be recovered.")
@@ -276,7 +293,7 @@ func (m *model) reviewScreen() string {
 			set(1, "Keep your code to unlock here later.")
 		}
 		if b.pending != nil {
-			set(2, "Unconfirmed · it may already have been shared.")
+			set(next, "Unconfirmed · it may already have been shared.")
 		}
 		confirm = true
 	case b.locked != "":

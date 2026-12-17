@@ -30,7 +30,7 @@ func presentView(t *testing.T, v session.View) *model {
 	m := newModel(t.Context(), "http://127.0.0.1:7331", "Jo")
 	m.streaming = true
 	v.Instance = "instance"
-	v.Presentation = &session.Presentation{ReviewID: "review", Title: "A plan", Author: "Ada"}
+	v.Presentation = &session.Presentation{ReviewID: rand.Text(), Title: "A plan", Author: "Ada"}
 	deliver(t, m, snapshotMsg{view: v})
 	return m
 }
@@ -434,7 +434,6 @@ func TestPresentationSubmissionListenerReplacement(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			m := presentationModel(t)
 			m.view.Path, m.view.Threads = "plan.md", []session.Thread{}
-			m.view.Presentation.ReviewID = rand.Text()
 			m.view.Revision = (document.Snapshot{Markdown: []byte(m.view.Markdown)}).Revision()
 			snapshot, err := json.Marshal(m.view)
 			if err != nil {
@@ -527,7 +526,6 @@ func TestPresentationRecoverRejectedSend(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := presentationModel(t)
 			m.view.Path, m.view.Threads = "plan.md", []session.Thread{}
-			m.view.Presentation.ReviewID = rand.Text()
 			m.view.Revision = (document.Snapshot{Markdown: []byte(m.view.Markdown)}).Revision()
 			snapshot, err := json.Marshal(m.view)
 			if err != nil {
@@ -598,7 +596,7 @@ func TestPresentationUncertainKeepsExactRequest(t *testing.T) {
 	if cmd == nil || !reflect.DeepEqual(first.request, retry.request) || retry.cursor != 0 {
 		t.Fatal("retry changed the original request or receipt floor")
 	}
-	r := review.Receipt{ReviewID: "review", DocumentID: "doc", Instance: "instance", Revision: "first", Cursor: 1, SubmissionID: first.request.SubmissionID, ThreadIDs: []string{"t"}}
+	r := review.Receipt{ReviewID: first.request.ReviewID, DocumentID: "doc", Instance: "instance", Revision: "first", Cursor: 1, SubmissionID: first.request.SubmissionID, ThreadIDs: []string{"t"}}
 	deliver(t, m, deliveryMsg{attempt: first, receipt: r})
 	if !m.unsent() {
 		t.Fatal("late result cleared a pending retry")

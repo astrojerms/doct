@@ -35,33 +35,72 @@ var (
 // After a deliberate resume the caller changes only the listener instance.
 // A retry stays uncertain unless the server confirms or rules out delivery.
 func SubmitReview(ctx context.Context, target string, req review.Submission, floor int, retry bool) (review.Receipt, error) {
-	receipt, err := submitReview(ctx, target, req, floor, retry)
-	if retry && err != nil && !errors.Is(err, ErrSubmissionRejected) && !errors.Is(err, ErrSubmissionUncertain) {
-		err = errors.Join(err, ErrSubmissionUncertain)
+	send, err := PrepareReview(ctx, target, req, floor, retry)
+	if err != nil {
+		return review.Receipt{}, err
 	}
-	return receipt, err
+	return send()
 }
 
-func submitReview(ctx context.Context, target string, req review.Submission, floor int, retry bool) (review.Receipt, error) {
+// PrepareReview checks the exact wire body without contacting the listener.
+// A client can checkpoint the intent before invoking send. Keep the request
+// unchanged until send returns; the preflight checks its selections and guards.
+func PrepareReview(ctx context.Context, target string, req review.Submission, floor int, retry bool) (func() (review.Receipt, error), error) {
+	data, err := encodeReview(ctx, req, floor)
+	if err != nil {
+		return nil, attemptError(err, retry)
+	}
+	return func() (review.Receipt, error) {
+		receipt, err := submitReview(ctx, target, req, data, floor, retry)
+		return receipt, attemptError(err, retry)
+	}, nil
+}
+
+func attemptError(err error, retry bool) error {
+	if retry && err != nil && !errors.Is(err, ErrSubmissionRejected) && !errors.Is(err, ErrSubmissionUncertain) {
+		return errors.Join(err, ErrSubmissionUncertain)
+	}
+	return err
+}
+
+func encodeReview(ctx context.Context, req review.Submission, floor int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if floor < 0 || floor > review.MaxSharedRecords {
+		return nil, fmt.Errorf("%w: invalid review cursor", ErrInvalid)
+	}
+	if err := req.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	// Bound the work of Marshal even for a queue of 100 large selections.
+	// Raw text is only a lower bound: JSON escaping and metadata count too.
+	const limit = 1 << 20
+	size := len(req.Note) + len(req.DocumentID) + len(req.Instance) + len(req.Revision)
+	for i := range req.Comments {
+		c := &req.Comments[i]
+		size += len(c.Body) + len(c.Quote) + len(c.Target.Image.Path)
+	}
+	for i := range req.Replies {
+		r := &req.Replies[i]
+		size += len(r.Body) + len(r.ThreadID) + len(r.Guard)
+	}
+	if size <= limit {
+		data, err := json.Marshal(req)
+		if err != nil || len(data) <= limit {
+			return data, err
+		}
+	}
+	return nil, fmt.Errorf("%w: review exceeds 1 MiB", ErrInvalid)
+}
+
+func submitReview(ctx context.Context, target string, req review.Submission, data []byte, floor int, retry bool) (review.Receipt, error) {
 	if err := ctx.Err(); err != nil {
 		return review.Receipt{}, err
 	}
 	s, err := remoteFor(target)
 	if err != nil || !s.presentationTarget() {
 		return review.Receipt{}, fmt.Errorf("%w: expected an open loopback presentation URL", ErrAccess)
-	}
-	if floor < 0 || floor > review.MaxSharedRecords {
-		return review.Receipt{}, fmt.Errorf("%w: invalid review cursor", ErrInvalid)
-	}
-	if err := req.Validate(); err != nil {
-		return review.Receipt{}, fmt.Errorf("%w: %w", ErrInvalid, err)
-	}
-	data, err := json.Marshal(req)
-	if err != nil {
-		return review.Receipt{}, err
-	}
-	if len(data) > 1<<20 {
-		return review.Receipt{}, fmt.Errorf("%w: review exceeds 1 MiB", ErrInvalid)
 	}
 	// An isolated pool with exactly one dial permits HTTP/1 keep-alive but
 	// cannot reconnect to a replacement listener, even on a silent close.

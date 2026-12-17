@@ -163,6 +163,25 @@ func TestPresentationBatchReplayRejectsRewrittenEvidence(t *testing.T) {
 	}
 }
 
+func TestPresentationBatchV5Digest(t *testing.T) {
+	doc := document.Snapshot{Path: "plan.md", Markdown: []byte("![plan](private.svg)")}
+	intent := `{"review_id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ","document_id":"document","instance":"","revision":"` + doc.Revision() +
+		`","submission_id":"send-0123456789_","author":"Jo","comments":[{"start":0,"quote":"![plan](private.svg)","body":"Why?",` +
+		`"target":{"kind":"artifact","artifact":{"kind":"image","key":"` + digest([]byte("private.svg")) + `"}}}]}`
+	var req Submission
+	if err := json.Unmarshal([]byte(intent), &req); err != nil {
+		t.Fatal(err)
+	}
+	f := NewFile()
+	f.DocumentID, req.Instance = req.DocumentID, "live"
+	req.Replies = []DraftReply{} // The omitted and empty lists encode identically.
+	r, write, err := f.Submit(doc, req, preambleSection)
+	if err != nil || !write || f.Version != 5 || f.Deliveries[0].Digest != digest([]byte(intent)) || r.ReplyIDs != nil {
+		t.Fatalf("pre-v6 intent changed: %+v, write=%t, err=%v", r, write, err)
+	}
+	requireAbsent(t, storedDiscussion(t, f), `"replies"`)
+}
+
 func TestPresentationBatchV4Digest(t *testing.T) {
 	// Pre-v5 normalized request bytes: an instance is not durable intent.
 	const intent = `{"review_id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ","document_id":"document","instance":"","revision":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","submission_id":"send-0123456789_","author":"Jo","comments":[{"start":0,"quote":"abc","body":"Why?"}]}`

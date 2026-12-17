@@ -226,6 +226,10 @@ The project SHALL provide and document a runnable, opt-in Python 3 standard-libr
 - **GIVEN** a submission includes a new question and two replies on one earlier discussion
 - **WHEN** the host processes the visible items in preview order
 - **THEN** it checks each exact thread and message ID, reviewer, current visible body, open state, reviewed revision, current placement and applicable passage or artifact evidence, including independently authorized image grants
+- **AND** only local `mcp --review` inspection with `thread` adds `reattached` (whether any retained action reattached the thread) and `submitted_message_ids` (currently visible submitted messages on this thread across presentations), without identifying those presentations or disclosing hidden or withdrawn content, ownership records or private history
+- **AND** both the continuation host and scripted examples stop without posting or advancing the processed cursor if this evidence is missing or inconsistent, or if a follow-up's thread was reattached before first inspection, even to identical words on the same revision
+- **AND** when reconciling an uncertain immediate reply, neither host accepts a submitted message as its result, even with the expected display name and exact answer text; conflicting or inconclusive evidence stops reconciliation without a retry or cursor advance
+- **AND** these inspection facts do not change feedback, ordinary MCP results, storage or permissions
 - **AND** its only discussion write is ordinary `reply` through `doct mcp PATH --as NAME --role commenter --review REVIEW_ID` with the inspected revision and whole-thread guard, inspecting again after each write
 - **AND** stale, changed, hidden, reattached, ambiguous or unverifiable evidence, a guard conflict or loss of access stops the affected work for inspection without guessing a target, revealing withdrawn text, dropping a guard or widening permissions
 - **AND** the host's replies do not trigger another round; no new MCP tool or role is required

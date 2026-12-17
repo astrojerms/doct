@@ -3,6 +3,7 @@ package review
 import (
 	"fmt"
 	"slices"
+	"time"
 )
 
 // Attached checks current placement with this reader's image grants.
@@ -19,7 +20,8 @@ type replyTarget struct {
 	guard    string
 	count    int
 	position int
-	staged   Thread
+	mark     string
+	messages []Message
 }
 
 // stageReplies checks the same pre-batch snapshot for every reply. Index
@@ -51,7 +53,7 @@ func (f *File) stageReplies(doc *Source, replies []DraftReply, d *Delivery) (map
 		if t.Hidden() || t.Status != "open" || p.ThreadGuard(t) != target.guard || !doc.Attached(t) {
 			return nil, fmt.Errorf("%w: reply target changed or is unavailable", ErrSubmissionConflict)
 		}
-		target.position, target.staged = i, *t
+		target.position = i
 		remaining--
 		if remaining == 0 {
 			break
@@ -64,15 +66,17 @@ func (f *File) stageReplies(doc *Source, replies []DraftReply, d *Delivery) (map
 	// Clip first so even a thread with spare capacity gets a private message
 	// array. Repeated replies share that array, in preview order.
 	for _, target := range targets {
-		target.staged.Messages = slices.Grow(slices.Clip(target.staged.Messages), target.count)
+		t := &f.Threads[target.position]
+		target.mark = f.initialMark(t)
+		target.messages = slices.Grow(slices.Clip(t.Messages), target.count)
 	}
 	d.Replies = make([]DeliveryReply, len(replies))
 	for i, r := range replies {
-		t := &targets[r.ThreadID].staged
-		if err := t.Reply(d.Author, r.Body); err != nil {
-			return nil, fmt.Errorf("%w: reply %d: %v", ErrInvalidSubmission, i+1, err)
-		}
-		d.Replies[i] = DeliveryReply{Index: r.Index, ThreadID: t.ID, MessageID: t.Messages[len(t.Messages)-1].ID}
+		target := targets[r.ThreadID]
+		created := time.Now().UTC()
+		id := d.replyID(r.Index, r.ThreadID, target.mark, created)
+		target.messages = append(target.messages, Message{ID: id, Author: d.Author, CreatedAt: created, Body: r.Body})
+		d.Replies[i] = DeliveryReply{Index: r.Index, ThreadID: r.ThreadID, MessageID: id}
 	}
 	return targets, nil
 }

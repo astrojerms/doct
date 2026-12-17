@@ -39,6 +39,8 @@ func (m mergeInputs) mergeMark(base, ours, theirs *Thread) error {
 	}
 	// Older clients could change a v1 anchor without recording an action.
 	// Do not combine such a change with a competing managed selection.
+	// Validation of the merged reply IDs also requires that this choice
+	// preserve the initial mark of every submitted reply.
 	if m.base.Version == 1 && len(a.Steps) == 0 && len(b.Steps) == 0 {
 		return mergeField("anchor", base.Anchor, &ours.Anchor, theirs.Anchor)
 	}
@@ -56,9 +58,9 @@ func (m mergeInputs) mergeMark(base, ours, theirs *Thread) error {
 func (m mergeInputs) latest(id string) (*File, history) {
 	a, b := m.ours.history(id), m.theirs.history(id)
 	if a.Target == "" || len(b.Steps) > len(a.Steps) {
-		return m.theirs.File, b
+		return m.theirs, b
 	}
-	return m.ours.File, a
+	return m.ours, a
 }
 
 func (m mergeInputs) histories(threads []Thread) []history {
@@ -114,9 +116,9 @@ type discussion struct {
 	records []retired
 }
 
-func (f *discussionSource) discussionAt(t *Thread) discussion {
+func (f *File) discussionAt(t *Thread) discussion {
 	h := f.history(t.ID)
-	d := discussion{file: f.File, thread: t, content: t, h: h, origin: h.Origin}
+	d := discussion{file: f, thread: t, content: t, h: h, origin: h.Origin}
 	if t.Hidden() {
 		d.content = h.Saved
 	} else if d.origin == "" {
@@ -125,7 +127,7 @@ func (f *discussionSource) discussionAt(t *Thread) discussion {
 	if d.content == nil {
 		d.records = h.Retired
 	} else {
-		d.records = f.retiredRecords(*d.content)
+		d.records = retiredRecords(d.content)
 	}
 	return d
 }

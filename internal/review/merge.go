@@ -17,7 +17,7 @@ func mergeReviews(base, ours, theirs File) ([]byte, error) {
 	if ours.Version < base.Version || theirs.Version < base.Version {
 		return nil, errors.New("review version downgraded")
 	}
-	m := mergeInputs{base.discussions(), ours.discussions(), theirs.discussions()}
+	m := mergeInputs{&base, &ours, &theirs}
 	deliveries, err := mergeDeliveries(base.Deliveries, ours.Deliveries, theirs.Deliveries)
 	if err != nil {
 		return nil, err
@@ -37,7 +37,7 @@ func mergeReviews(base, ours, theirs File) ([]byte, error) {
 }
 
 type mergeInputs struct {
-	base, ours, theirs *discussionSource
+	base, ours, theirs *File
 }
 
 func sameDelivery(a, b *Delivery) bool {

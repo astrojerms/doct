@@ -56,16 +56,15 @@ func SyncDiscussion(base, work, hub []byte, lineage string, useWork map[string]b
 	}
 	merged := *original
 	merged.Version = max(original.Version, local.Version)
-	common, remote, checkout := root.discussions(), original.discussions(), local.discussions()
 	join := func(base, current, offline *Thread) error {
-		tip := remote.discussionAt(current)
+		tip := original.discussionAt(current)
 		if base == nil {
-			if !tip.same(checkout.discussionAt(offline)) {
+			if !tip.same(local.discussionAt(offline)) {
 				return errSyncHistory
 			}
 			return nil
 		}
-		ancestor := common.discussionAt(base)
+		ancestor := root.discussionAt(base)
 		owners, saved := recoverable[base.ID]
 		if saved && owners != "" && tip.content != nil && owners != hiddenOwners(original, ancestor.records) {
 			return errSyncHistory

@@ -248,7 +248,7 @@ func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start 
 	}
 	d := Delivery{
 		ReviewID: req.ReviewID, SubmissionID: req.SubmissionID, Cursor: cursor,
-		Author: req.Author, Revision: req.Revision, Note: req.Note, Finish: req.Finish,
+		Author: req.Author, Revision: req.Revision, Note: req.Note, Finish: req.Finish, Digest: req.digest(),
 	}
 	targets, err := f.stageReplies(doc, req.Replies, &d)
 	if err != nil {
@@ -281,14 +281,13 @@ func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start 
 		d.Items[i].ThreadID, d.Items[i].MessageID = t.ID, t.Messages[0].ID
 		d.Items[i].TargetDigest = threadTargetDigest(t)
 	}
-	d.Digest = req.digest()
 	candidate.Deliveries = append(candidate.Deliveries, d)
 	candidate.Version = max(candidate.Version, 4)
 	// Only now can we replace existing message lists: candidate.Threads
 	// may still share its backing array with the pre-batch review.
 	if len(targets) != 0 {
 		for _, target := range targets {
-			candidate.Threads[target.position].Messages = target.staged.Messages
+			candidate.Threads[target.position].Messages = target.messages
 		}
 		candidate.Version = max(candidate.Version, 6)
 	}

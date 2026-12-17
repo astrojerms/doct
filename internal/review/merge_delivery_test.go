@@ -3,7 +3,9 @@ package review
 import (
 	"reflect"
 	"testing"
+	"time"
 
+	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/document"
 )
 
@@ -137,6 +139,72 @@ func TestPresentationMergeSubmittedReplies(t *testing.T) {
 	}
 }
 
+func TestPresentationMergeSubmittedReplyPlacement(t *testing.T) {
+	doc := document.Snapshot{Markdown: []byte("Red worker writes.\nBlue worker writes.")}
+	selectWorker := func(start int) anchor.Anchor {
+		t.Helper()
+		a, err := anchor.Select(doc.Markdown, doc.Revision(), "worker", &start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	red, blue := selectWorker(4), selectWorker(24)
+	base := NewFile()
+	th, err := base.Add(red, "Bo", "Writes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := mergeSnapshot(t, base)
+	req := Submission{
+		ReviewID: storageReview, SubmissionID: storageSend, DocumentID: sent.DocumentID,
+		Revision: doc.Revision(), Instance: "live", Author: "Ada",
+		Replies: []DraftReply{inspectedReply(&sent, 0, 0, "Which worker writes?")},
+	}
+	receipt, _, err := sent.Submit(doc, req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A v1 peer can move the same words without leaving an action. Neither
+	// merge direction may present the question as inspected on Blue.
+	legacy := mergeSnapshot(t, base)
+	legacy.Threads[0].Anchor = blue
+	mergeBothWays(t, base, sent, legacy, true)
+	syncBlocked(t, base, legacy, sent)
+	syncBlocked(t, base, sent, legacy)
+	redirected := mergeSnapshot(t, sent)
+	redirected.Threads[0].Anchor = blue
+	if redirected.Validate() == nil {
+		t.Fatal("accepted an unrecorded redirect of the submitted question")
+	}
+	rejectBatch(t, &redirected, doc, req, ErrPublicationUncertain)
+
+	// A managed move preserves the evidence needed to stop a first-seen
+	// continuation. An unrelated ordinary reply must also survive the merge.
+	peer := mergeSnapshot(t, base)
+	if err := peer.Threads[0].Reply("Ada", req.Replies[0].Body); err != nil {
+		t.Fatal(err)
+	}
+	ordinary, _ := mergeBothWays(t, base, sent, peer, false)
+	if ordinary.Reattached(th.ID) || ordinary.Threads[0].Anchor != red || len(ordinary.Threads[0].Messages) != 3 {
+		t.Fatal("ordinary reply changed the inspected passage or displaced a message")
+	}
+	if err := peer.Reattach(&peer.Threads[0], blue); err != nil {
+		t.Fatal(err)
+	}
+	moved, _ := mergeBothWays(t, base, sent, peer, false)
+	if !moved.Reattached(th.ID) || moved.Threads[0].Anchor != blue {
+		t.Fatal("lost the managed move")
+	}
+	for _, merged := range []File{ordinary, moved, syncOK(t, base, base, moved, false).Shared} {
+		got, write, err := merged.Submit(doc, req, nil)
+		if err != nil || write || !reflect.DeepEqual(got, receipt) {
+			t.Fatalf("lost original receipt: %+v write=%t err=%v", got, write, err)
+		}
+	}
+}
+
 func TestPresentationMergeAndSyncRejectRewrittenReplies(t *testing.T) {
 	base := mergeExample(t)
 	base.Threads[0].Suggestions = nil
@@ -144,12 +212,17 @@ func TestPresentationMergeAndSyncRejectRewrittenReplies(t *testing.T) {
 	submitFollowups(t, &sent, storageReview)
 	for _, field := range []string{"index", "message"} {
 		bad := mergeSnapshot(t, sent)
-		ref := &bad.Deliveries[0].Replies[0]
+		d, th := &bad.Deliveries[0], &bad.Threads[0]
+		ref, msg := &d.Replies[0], &th.Messages[1]
 		if field == "index" {
 			ref.Index = 1
 		} else {
-			ref.MessageID = "first"
+			msg.CreatedAt = msg.CreatedAt.Add(time.Second)
 		}
+		// Keep each tip locally valid; it must still conflict with the
+		// original contribution at this delivery cursor.
+		ref.MessageID = d.replyID(ref.Index, th.ID, bad.initialMark(th), msg.CreatedAt)
+		msg.ID = ref.MessageID
 		mergeBothWays(t, sent, bad, sent, true)
 		mergeBothWays(t, sent, bad, bad, true)
 		mergeBothWays(t, base, bad, sent, true)
@@ -159,23 +232,13 @@ func TestPresentationMergeAndSyncRejectRewrittenReplies(t *testing.T) {
 
 	// A structurally valid delivery of an ordinary base message is still
 	// impossible, even if both branches claim it or the parent has retired.
+	base.Threads[0].Messages = sent.Threads[0].Messages
 	hidden := mergeSnapshot(t, base)
 	mergeAction(t, &hidden, "delete-thread", "topic", "")
 	for _, prior := range []File{base, hidden, hidden.SharingCopy()} {
-		// Build even the retired forgery from a saved message so it has
-		// internally consistent retirement evidence, but no valid ancestry.
-		source := prior
-		if prior.history("topic").Retired != nil {
-			source = hidden
-		}
-		bad := mergeSnapshot(t, source)
-		d := sent.Deliveries[0]
-		d.Items = nil
-		d.Replies = []DeliveryReply{{ThreadID: "topic", MessageID: "first"}}
-		bad.Version, bad.Deliveries = 6, []Delivery{d}
-		if prior.history("topic").Retired != nil {
-			bad = bad.SharingCopy()
-		}
+		bad := mergeSnapshot(t, prior)
+		bad.Threads = append(bad.Threads, sent.Threads[1])
+		bad.Version, bad.Deliveries = 6, sent.Deliveries
 		mergeBothWays(t, prior, bad, prior, true)
 		mergeBothWays(t, prior, bad, bad, true)
 		syncBlocked(t, prior, prior.SharingCopy(), bad)

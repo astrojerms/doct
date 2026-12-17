@@ -294,7 +294,10 @@ func TestPresentationBatchReplyIntentAndEvidence(t *testing.T) {
 			th := &bad.Threads[0]
 			switch rewrite {
 			case "position":
-				d.Replies[0].Index = 1
+				ref, msg := &d.Replies[0], &th.Messages[1]
+				ref.Index = 1
+				ref.MessageID = d.replyID(ref.Index, th.ID, bad.initialMark(th), msg.CreatedAt)
+				msg.ID = ref.MessageID
 			case "missing reply":
 				d.Replies = d.Replies[:1]
 			default:

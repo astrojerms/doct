@@ -1,10 +1,14 @@
 package review
 
 import (
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
@@ -103,10 +107,35 @@ func validDeliverySection(id string, offset, start int) bool {
 	return err == nil && n <= offset+1
 }
 
+// The first action preserves the original mark even after reattachment or
+// purge. Without an action the mark itself must still agree: a v1 anchor
+// change during merge cannot silently redirect a submitted question.
+func (f *File) initialMark(t *Thread) string {
+	if steps := f.history(t.ID).Steps; len(steps) != 0 {
+		return steps[0].Before
+	}
+	return markDigest(*t)
+}
+
+var replyEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// Use the message ID itself to bind the ordinary reply to its delivery slot.
+// The request digest covers the body and guard; neither needs a second copy.
+// Only immutable evidence participates, so the ID survives moderation.
+func (d *Delivery) replyID(index int, threadID, mark string, created time.Time) string {
+	data, _ := json.Marshal([...]string{
+		"doct-submitted-reply-v1", d.ReviewID, d.SubmissionID, d.Digest, d.Revision, d.Author,
+		strconv.Itoa(d.Cursor), strconv.Itoa(index), threadID, mark, created.UTC().Format(time.RFC3339Nano),
+	})
+	sum := sha256.Sum256(data)
+	return replyEncoding.EncodeToString(sum[:16])
+}
+
 // A reply may be the first message on a highlight. Its evidence belongs to
 // the message, not the thread creator or the thread's creation time.
 type replyEvidence struct {
 	threadID string
+	mark     string
 	position int // one-based in the discussion; zero means not found
 	message  *Message
 	retired  *retired
@@ -138,13 +167,14 @@ func (f *File) replyIndex(deliveries []Delivery) map[string]replyEvidence {
 						break // suggestions follow all retired messages
 					}
 					if _, wanted := index[r.ID]; wanted {
-						index[r.ID] = replyEvidence{threadID: t.ID, position: j + 1, retired: r}
+						index[r.ID] = replyEvidence{threadID: t.ID, mark: h.Steps[0].Before, position: j + 1, retired: r}
 					}
 				}
 				continue
 			}
 			t = h.Saved
 		}
+		var mark string
 		for j := range t.Messages {
 			// Artifacts always start with an opener. Retirement binds it
 			// to the target, so it cannot match a reply's origin either.
@@ -153,7 +183,10 @@ func (f *File) replyIndex(deliveries []Delivery) map[string]replyEvidence {
 			}
 			m := &t.Messages[j]
 			if _, wanted := index[m.ID]; wanted {
-				index[m.ID] = replyEvidence{threadID: t.ID, position: j + 1, message: m}
+				if mark == "" {
+					mark = f.initialMark(t)
+				}
+				index[m.ID] = replyEvidence{threadID: t.ID, mark: mark, position: j + 1, message: m}
 			}
 		}
 	}
@@ -240,37 +273,28 @@ func (f *File) validateDeliveries(ids map[string]bool) error {
 	return nil
 }
 
-// Before stripping ownership, bind an ordinary submitted message's origin
-// to its exact delivery slot. An immediate reply, even one with the same
-// author and body, keeps its original fingerprint and cannot take its place.
-func retiredReplyOrigin(origin string, d *Delivery, reply DeliveryReply) string {
-	return stateDigest(struct {
-		Origin, ReviewID, SubmissionID, Digest string
-		Cursor                                 int
-		Reply                                  DeliveryReply
-	}{origin, d.ReviewID, d.SubmissionID, d.Digest, d.Cursor, reply})
-}
-
 // Validation may inspect private evidence. Projection must instead use only
 // visible threads and non-withdrawn messages, never Saved or Retired.
 func (f *File) matchesReply(e replyEvidence, d *Delivery, reply DeliveryReply) bool {
+	var created time.Time
 	if m := e.message; m != nil {
-		return m.Author == d.Author && !m.typed() && !m.Agent && f.history(m.ID).Owner == ""
-	}
-	r := e.retired
-	if r == nil || r.Origin == r.Current {
-		return false
-	}
-	origin := msgDigest(Message{ID: r.ID, Author: d.Author, CreatedAt: r.CreatedAt})
-	if r.Origin != retiredReplyOrigin(origin, d, reply) {
-		return false
-	}
-	for _, step := range f.history(r.ID).Steps {
-		if step.Own {
+		if m.Author != d.Author || m.typed() || m.Agent || f.history(m.ID).Owner != "" {
 			return false
 		}
+		created = m.CreatedAt
+	} else {
+		r := e.retired
+		if r == nil || r.Origin == r.Current || r.Origin != msgDigest(Message{ID: r.ID, Author: d.Author, CreatedAt: r.CreatedAt}) {
+			return false
+		}
+		for _, step := range f.history(r.ID).Steps {
+			if step.Own {
+				return false
+			}
+		}
+		created = r.CreatedAt
 	}
-	return true
+	return reply.MessageID == d.replyID(reply.Index, reply.ThreadID, e.mark, created)
 }
 
 func (f *File) matchesOriginalReplies(d *Delivery, replies []DraftReply) bool {

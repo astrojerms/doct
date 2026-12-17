@@ -113,6 +113,10 @@ func TestPresentationStorageInvalidReplies(t *testing.T) {
 		"no submitted replies": func(f *File, d *Delivery) { d.Replies = nil },
 		"empty replies":        func(f *File, d *Delivery) { d.Replies = []DeliveryReply{}; f.Version = 5 },
 		"negative":             func(_ *File, d *Delivery) { d.Replies[0].Index = -1 },
+		"changed valid index":  func(_ *File, d *Delivery) { d.Replies[0].Index = 1 },
+		"changed review":       func(_ *File, d *Delivery) { d.ReviewID = storageOther },
+		"changed submission":   func(_ *File, d *Delivery) { d.SubmissionID = "new-submission-id" },
+		"changed digest":       func(_ *File, d *Delivery) { d.Digest = digest([]byte("other")) },
 		"outside batch":        func(_ *File, d *Delivery) { d.Replies[1].Index = 3 },
 		"repeated index":       func(_ *File, d *Delivery) { d.Replies[1].Index = 0 },
 		"decreasing":           func(_ *File, d *Delivery) { d.Replies[0].Index, d.Replies[1].Index = 2, 1 },
@@ -155,22 +159,29 @@ func TestPresentationStorageInvalidReplies(t *testing.T) {
 }
 
 func TestPresentationStorageCombinedLimit(t *testing.T) {
-	f := mergeExample(t)
-	submitFollowups(t, &f, storageReview)
-	d := &f.Deliveries[0]
-	th := &f.Threads[0]
-	for i := 2; i < 100; i++ {
-		if err := th.Reply(d.Author, "one more"); err != nil {
-			t.Fatal(err)
-		}
-		d.Replies = append(d.Replies, DeliveryReply{Index: i + 1, ThreadID: th.ID, MessageID: th.Messages[i+1].ID})
+	f, doc, req := replyBatchFixture(t)
+	req.Replies = make([]DraftReply, 99)
+	reply := inspectedReply(&f, 0, 0, "one more")
+	for i := range req.Replies {
+		reply.Index = i
+		req.Replies[i] = reply
 	}
-	if f.Validate() == nil {
-		t.Fatal("accepted 100 replies plus an opener")
+	if _, _, err := f.Submit(doc, req, batchSection); err != nil {
+		t.Fatal(err)
 	}
-	d.Replies = d.Replies[:99]
 	if err := f.Validate(); err != nil {
 		t.Fatalf("rejected 99 replies plus an opener: %v", err)
+	}
+	d := &f.Deliveries[0]
+	extra, err := f.Add(f.Threads[1].Anchor, d.Author, "one too many")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := d.Items[0]
+	item.ThreadID, item.MessageID = extra.ID, extra.Messages[0].ID
+	d.Items = append(d.Items, item)
+	if f.Validate() == nil {
+		t.Fatal("accepted 99 replies plus two openers")
 	}
 }
 
@@ -198,6 +209,12 @@ func TestPresentationStorageReplyOrigins(t *testing.T) {
 	th.Messages = append(th.Messages, untouched)
 	f.Stamp(th, owner)
 	proof := f.history(untouched.ID).Owner
+	// An ordinary immediate reply has no distinguishing ownership proof,
+	// action or body, even while still visible.
+	if err := th.Reply(untouched.Author, untouched.Body); err != nil {
+		t.Fatal(err)
+	}
+	immediate := th.Messages[len(th.Messages)-1].ID
 	req, receipt := submitFollowups(t, &f, storageReview)
 	if proof == "" || untouched.Author != req.Author || untouched.Body != req.Replies[0].Body {
 		t.Fatal("expected an identical protected reply")
@@ -207,26 +224,35 @@ func TestPresentationStorageReplyOrigins(t *testing.T) {
 	shared := hidden.SharingCopy()
 	purged := reloadDiscussion(t, hidden)
 	mergeAction(t, &purged, "purge", "topic", "")
-	for name, state := range map[string]File{"visible": f, "saved": hidden, "shared": shared, "purged": purged} {
+	edited := reloadDiscussion(t, f)
+	mergeAction(t, &edited, "edit", receipt.ReplyIDs[0], "correction")
+	withdrawn := reloadDiscussion(t, edited)
+	mergeAction(t, &withdrawn, "delete", receipt.ReplyIDs[0], "")
+	restored := reloadDiscussion(t, withdrawn)
+	mergeAction(t, &restored, "undo", receipt.ReplyIDs[0], "")
+	for name, state := range map[string]File{
+		"visible": f, "edited": edited, "withdrawn": withdrawn, "restored": restored,
+		"shared withdrawal": withdrawn.SharingCopy(), "saved": hidden, "shared": shared, "purged": purged,
+	} {
 		t.Run(name, func(t *testing.T) {
 			bad := reloadDiscussion(t, state)
 			got, write, err := bad.Submit(document.Snapshot{}, req, nil)
 			if err != nil || write || !reflect.DeepEqual(got, receipt) {
 				t.Fatalf("lost legitimate reply: %+v, write=%t, err=%v", got, write, err)
 			}
-			for _, id := range []string{"question", "answer", "agent", "owned", "one", untouched.ID} {
+			for _, id := range []string{"question", "answer", "agent", "owned", "one", untouched.ID, immediate} {
 				bad.Deliveries[0].Replies[0].MessageID = id
 				if bad.Validate() == nil {
 					t.Fatalf("accepted %s as a submitted reply", id)
 				}
-			}
-			rejectBatch(t, &bad, document.Snapshot{}, req, ErrPublicationUncertain)
-			data, err := json.Marshal(bad)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := DecodeShared(data); err == nil {
-				t.Fatal("decoded a delivery redirecting a receipt to an untouched protected reply")
+				rejectBatch(t, &bad, document.Snapshot{}, req, ErrPublicationUncertain)
+				data, err := json.Marshal(bad)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := DecodeShared(data); err == nil {
+					t.Fatalf("decoded a delivery redirecting a receipt to %s", id)
+				}
 			}
 		})
 	}
@@ -294,8 +320,8 @@ func TestPresentationStorageReplyReplayRejectsSubstitution(t *testing.T) {
 				if strings.HasPrefix(change, "retired") {
 					mergeAction(t, &bad, "delete-thread", "topic", "")
 				}
+				bad = reloadDiscussion(t, bad.SharingCopy())
 			}
-			bad = reloadDiscussion(t, bad.SharingCopy())
 			rejectBatch(t, &bad, document.Snapshot{}, req, ErrPublicationUncertain)
 		})
 	}

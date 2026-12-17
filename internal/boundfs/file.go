@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 
@@ -250,6 +251,34 @@ func (r *Root) Read(name string, limit int64) (File, error) {
 	}
 	defer f.Close()
 	return r.readOpened(name, f, st)
+}
+
+// ReadOrStat returns checked metadata even when the file exceeds limit.
+// In that case it skips the contents and returns a zero File, never a
+// partial snapshot that could be mistaken for authority to replace it.
+func (r *Root) ReadOrStat(name string, limit int64) (File, os.FileInfo, error) {
+	f, st, err := r.open(name, math.MaxInt64)
+	if err != nil {
+		return File{}, nil, err
+	}
+	if st.size <= limit {
+		defer f.Close()
+		file, err := r.readOpened(name, f, st)
+		return file, file.Info, err
+	}
+
+	info, err := f.Stat()
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return File{}, nil, err
+	}
+	snapshot := File{root: r, name: name, stat: st}
+	if err := snapshot.CheckIdentity(); err != nil {
+		return File{}, nil, err
+	}
+	return File{}, info, nil
 }
 
 func (r *Root) readOpened(name string, f *os.File, st stamp) (File, error) {

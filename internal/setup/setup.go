@@ -157,7 +157,7 @@ func inspect(root *boundfs.Root) (string, []boundfs.File, error) {
 	} else if err != nil {
 		return "", nil, err
 	}
-	proof, err := read(root, pkg+"/"+receipt, int64(recordSize))
+	proof, _, err := read(root, pkg+"/"+receipt, int64(recordSize))
 	if err != nil {
 		return "", nil, err
 	}
@@ -169,19 +169,19 @@ func inspect(root *boundfs.Root) (string, []boundfs.File, error) {
 		}
 		return "unmanaged", nil, nil
 	}
-	file, err := read(root, pkg+"/"+skill, 1<<20)
+	file, skillInfo, err := read(root, pkg+"/"+skill, 1<<20)
 	if err != nil {
 		return "", nil, err
+	}
+	for _, info := range []os.FileInfo{proof.Info, skillInfo} {
+		if info != nil && (info.Mode() != 0600 || boundfs.CheckOwner(info) != nil) {
+			return "", nil, fmt.Errorf("unsafe owner or permissions on %q", info.Name())
+		}
 	}
 	return inspectManaged(root, file, proof)
 }
 
 func inspectManaged(root *boundfs.Root, file, proof boundfs.File) (string, []boundfs.File, error) {
-	for _, info := range []os.FileInfo{proof.Info, file.Info} {
-		if info != nil && (info.Mode() != 0600 || boundfs.CheckOwner(info) != nil) {
-			return "", nil, fmt.Errorf("unsafe owner or permissions on %q", info.Name())
-		}
-	}
 	match, err := root.MatchPrivateEntries(pkg, skill, receipt)
 	if err != nil {
 		return "", nil, err
@@ -196,15 +196,12 @@ func inspectManaged(root *boundfs.Root, file, proof boundfs.File) (string, []bou
 	return state, []boundfs.File{file, proof}, nil
 }
 
-// Missing and oversized regular files cannot establish ownership. Check
-// oversized files without allocating their contents; never mask unsafe paths.
-func read(root *boundfs.Root, name string, limit int64) (boundfs.File, error) {
-	if !root.RegularOrAbsent(name, limit) {
-		return boundfs.File{}, root.CheckFile(name, math.MaxInt64)
-	}
-	file, err := root.Read(name, limit)
+// Missing and oversized files both lack a content snapshot. Only missing
+// files lack metadata: managed permissions still apply to oversized edits.
+func read(root *boundfs.Root, name string, limit int64) (boundfs.File, os.FileInfo, error) {
+	file, info, err := root.ReadOrStat(name, limit)
 	if errors.Is(err, fs.ErrNotExist) {
-		return boundfs.File{}, nil
+		return boundfs.File{}, nil, nil
 	}
-	return file, err
+	return file, info, err
 }

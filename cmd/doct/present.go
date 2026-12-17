@@ -101,7 +101,7 @@ func presentationOptions(args []string, values map[string]*string, flags map[str
 	return target, nil
 }
 
-func present(args []string, input io.Reader, out io.Writer) (err error) {
+func present(args []string, input io.Reader, out io.Writer) error {
 	if len(args) == 2 && (args[1] == "--help" || args[1] == "-h") {
 		_, err := io.WriteString(out, presentationHelp)
 		return err
@@ -141,6 +141,15 @@ func present(args []string, input io.Reader, out io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	return output.foreground(lease, addr)
+}
+
+type presentationOutput struct {
+	out                io.Writer
+	asJSON, wait, demo bool
+}
+
+func (p presentationOutput) foreground(lease *presentation.Lease, addr string) (err error) {
 	defer func() {
 		if closeErr := lease.Close(); err == nil {
 			err = closeErr
@@ -150,12 +159,7 @@ func present(args []string, input io.Reader, out io.Writer) (err error) {
 	// Don't trap interrupts while the caller is still piping input to EOF.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return output.serve(ctx, lease, addr)
-}
-
-type presentationOutput struct {
-	out          io.Writer
-	asJSON, wait bool
+	return p.serve(ctx, lease, addr)
 }
 
 type presentationReady struct {
@@ -176,7 +180,12 @@ func (p presentationOutput) serve(ctx context.Context, lease *presentation.Lease
 			command = "doct tui '" + url + "'"
 		}
 		ready := presentationReady{Event: "review.ready", Record: lease.Record, Revision: revision, URL: url, TUI: command}
-		if err := p.emit(ctx, ready, func() error { return ready.print(p.out, p.wait) }); err != nil {
+		if err := p.emit(ctx, ready, func() error {
+			if p.demo {
+				return ready.printDemo(p.out)
+			}
+			return ready.print(p.out, p.wait)
+		}); err != nil {
 			return err
 		}
 		if p.wait {

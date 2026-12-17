@@ -39,7 +39,9 @@ the saved thread.
 
 ## Iterate with an agent
 
-[Enable the doct skill and review an agent's answer](docs/getting-started/working-with-agents.md).
+Terminal and browser reviews don't require a skill. For an agent, check
+`doct setup --help` and [install the optional skill](docs/integrations/agent-hosts.md#install-the-skill)
+(manually on v0.17.0). Then [review the agent's answer](docs/getting-started/working-with-agents.md).
 Try this prompt:
 
 > Draft a retry policy and present it for review with doct. Reply inline

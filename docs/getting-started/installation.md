@@ -58,6 +58,33 @@ To keep the change, put the same directory first on `PATH` in your shell
 startup file. Open a new shell and check the path and version again. If a
 different copy still runs, [check for an override](../troubleshooting.md#doct-is-missing-or-reports-the-wrong-version).
 
+## Optional: Set up an agent
+
+You don't need a skill to use the terminal or browser. To have an agent
+present answers, check `doct setup --help`. The v0.17.0 release doesn't
+include `setup`. Use the [manual installation](../integrations/agent-hosts.md#install-the-skill)
+or, with Go 1.25 or later, run these commands at the root of a trusted
+checkout that includes `setup`:
+
+```sh
+go install ./cmd/doct
+command -v doct
+doct setup --help
+```
+
+If help lists `install`, `status`, and `uninstall`, [choose the host's skills directory](../integrations/agent-hosts.md#install-the-skill).
+After upgrading doct, refresh each managed skill separately.
+
+## Remove a Go installation
+
+Save unfinished work and stop running clients. If you used `setup`,
+[uninstall the skill](../integrations/agent-hosts.md#refresh-or-remove-the-skill)
+before removing the executable. Check `command -v doct` against the
+[Go installation directory](#fix-a-missing-or-stale-go-install). Remove only
+that `doct` executable, not the directory. Run `hash -r` and check
+`command -v doct` again for other copies. Keep your documents, sidecars,
+and private data.
+
 ## Upgrade a shared review
 
 Before anyone writes with a new feature, upgrade **all** copies that use

@@ -6,7 +6,7 @@ your Markdown or HTML.
 
 [Try a review](#try-a-review) · [Read a document](#read-a-document) ·
 [Review commands](#review-commands) · [Select a passage](#selecting-and-finding-a-passage) ·
-[JSON for scripts](#json-for-scripts)
+[JSON for scripts](#json-for-scripts) · [Agent skill setup](#agent-skill-setup)
 
 ## Try a review
 
@@ -75,6 +75,54 @@ the same revision, so don't use it as a document ID.
 The command doesn't modify the file, create a sidecar or read from stdin.
 On bad arguments, an unreadable file or invalid UTF-8, it writes a diagnostic
 to stderr, leaves stdout empty and exits nonzero.
+
+## Agent skill setup
+
+```text
+doct setup --help
+doct setup install [--skills-dir DIR] [--json]
+doct setup status [--skills-dir DIR] [--json]
+doct setup uninstall [--skills-dir DIR] [--json]
+```
+
+Check help first. The v0.17.0 release doesn't include these commands.
+See [Install the skill](../integrations/agent-hosts.md#install-the-skill)
+for host activation and manual installation.
+
+On Linux and macOS, `DIR` defaults to `$HOME/.agents/skills`. Supply one
+absolute path or a path relative to the current directory. doct appends
+`doct/SKILL.md`. It doesn't search for a project root or remember `DIR`.
+The default requires an absolute `HOME`. Use the exact spelling of a
+physical path without `..` components or symbolic links. Blank paths and
+URLs aren't valid directories.
+
+`install` creates missing directories privately and writes the bundled
+file and a receipt at `doct/.doct-install`. `status` never writes. `uninstall`
+removes only an intact managed package, not its parent.
+
+Human output includes the path, state, and reload instructions. With
+`--json`, success writes only one object to stdout. For example, after
+installation, `doct setup status --json` might return:
+
+```json
+{"path":"/home/sam/.agents/skills/doct/SKILL.md","status":"current","changed":false}
+```
+
+`path` is absolute. `changed` is true only when this command changed the
+installation. `status` describes the package **after** the operation:
+
+| State | Meaning and next action |
+| --- | --- |
+| `absent` | No package. Install to add it. Another uninstall changes nothing. |
+| `current` | Intact package matches this binary. Another install changes nothing. |
+| `outdated` | Intact package differs from this binary. Install to refresh it. |
+| `modified` | The receipt is valid, but the skill changed, is missing, or the package contains extra entries. Preserve your changes. |
+| `unmanaged` | The package lacks a valid receipt. Even an identical manual copy stays manual. |
+
+Install and uninstall refuse `modified` and `unmanaged` packages. Invalid
+arguments, conflicts, and unsafe paths produce a nonzero exit, a diagnostic
+on stderr, and empty stdout, even with `--json`. Even status can fail on
+an unsafe path. See [skill setup troubleshooting](../troubleshooting.md#skill-setup-fails-or-the-host-cant-find-doct).
 
 ## Review commands
 

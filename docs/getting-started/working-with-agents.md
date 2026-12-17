@@ -1,11 +1,15 @@
 # Present a Markdown answer
 
-[Enable the doct skill](../integrations/agent-hosts.md#install-the-skill) in
-the app that runs your agent. This app is the **host**. It needs
-[doct](installation.md) on its own `PATH` and permission to keep a local
-process running. Installing doct doesn't enable the skill. If your host
-can't load skills, attach the [skill file](../../skills/doct/SKILL.md) as
-task instructions instead.
+The app that runs your agent (the **host**) needs [doct](installation.md)
+on its own `PATH` and permission to keep a local process running. To review
+a file yourself, [open it in the terminal or browser](first-review.md)
+without setting up an agent.
+
+Run `doct setup --help` in the host's environment. If it lists `install`
+and your host reads `~/.agents/skills`, run `doct setup install`, then
+`doct setup status`. Look for `current`, reload the host's skills, and
+enable doct for the task. For a different directory or a version without
+`setup` (including v0.17.0), see [Install the skill](../integrations/agent-hosts.md#install-the-skill).
 
 ## Ask for a review
 

@@ -1,6 +1,7 @@
 # Troubleshoot doct
 
 - [doct is missing or reports the wrong version](#doct-is-missing-or-reports-the-wrong-version)
+- [Skill setup fails or the host can't find doct](#skill-setup-fails-or-the-host-cant-find-doct)
 - [The agent hasn't responded to my review](#the-agent-hasnt-responded-to-my-review)
 - [A draft is stale or missing](#a-draft-is-stale-or-missing)
 - [A discussion has no highlight](#a-discussion-has-no-highlight)
@@ -26,6 +27,41 @@ If doct reports an **unsupported review version**, keep the Markdown and
 `.doct.json` file together. [Upgrade everyone sharing the review](getting-started/installation.md#upgrade-a-shared-review),
 including Git merge drivers. Don't edit the format number or reinitialize.
 Run `doct threads plan.md --json` on the original pair to check the result.
+
+## Skill setup fails or the host can't find doct
+
+- **Unknown command:** Check `doct setup --help` in the host's environment.
+  v0.17.0 doesn't support setup. [Install manually or use a checkout build](integrations/agent-hosts.md#install-the-skill).
+- **Missing skill:** Run `doct setup status` with the original `--skills-dir`
+  if you used one. Check the absolute path against the directory the host
+  reads. For a relative path, return to the same working directory first.
+  If `absent` or `outdated`, run `install` for that directory. Once
+  `current`, reload the host's skills and enable doct for the task.
+- **Unsafe path:** Use a trusted local directory you control. Check each
+  path component for symbolic links and the package for hard-linked files
+  or special files. Use the exact physical path (on macOS, for example,
+  `/private/tmp` rather than `/tmp`). Don't follow an unexpected link,
+  elevate privileges, or delete the target to get past the error.
+- **Interrupted setup or lost output:** Check [status](reference/cli.md#agent-skill-setup)
+  before retrying. A change might already have taken effect.
+  If cleanup failed, save the recovery path from the error. The active
+  skill can already be updated or absent while the previous copy remains
+  at that path. Inspect and back up that copy before removing anything.
+  An interruption can leave a hidden `.doct-*` directory beside `doct`.
+  Setup doesn't remove these leftovers. Inspect and back up any such
+  directory before deciding what to keep. Don't delete by wildcard.
+
+For `unmanaged` or `modified`, inspect the entire `doct` package, including
+hidden files. A missing or invalid receipt, edits, or extra entries can
+prevent replacement and removal. To keep a manual copy, leave it in place.
+To switch to a managed copy:
+
+1. Disable the skill. Confirm the directory is yours and safe to move.
+2. Move the entire `doct` directory to a new, unused backup location outside
+   all host skills directories. Don't overwrite an existing backup.
+3. Check for `absent`, then run `doct setup install` and check for `current`
+   at the same location. Reload the host. Keep the backup for comparison;
+   don't copy an old receipt into the new installation.
 
 ## The agent hasn't responded to my review
 

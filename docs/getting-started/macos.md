@@ -264,7 +264,11 @@ the version by hand, delete the `.doct.json` file, or reinitialize.
 
 ## Uninstall
 
-Stop running clients first. For direct installation remove just your installed
+Save unfinished work and stop running clients first. If you used a build
+with `doct setup install`, [uninstall the skill](../integrations/agent-hosts.md#refresh-or-remove-the-skill)
+with that build before removing the executable. Skip this step for v0.17.0.
+
+For direct installation remove just your installed
 copy with `rm -i "$HOME/.local/bin/doct"`. For Homebrew, if this is the
 dedicated tap you created above and doct is installed (otherwise see
 [interrupted installation](#recover-an-interrupted-first-homebrew-install)):

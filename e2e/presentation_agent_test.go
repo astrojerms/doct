@@ -195,32 +195,162 @@ def resume(task, event, context):
 	h.stopServing(t)
 }
 
-func TestPresentationAgentUncertainReply(t *testing.T) {
-	// Forward the ordinary write to a real bound MCP process, but sever
-	// stdout before the worker can record the result ID.
-	const loseResult = `#!/usr/bin/env python3
+func (h *exampleHost) queueFollowup(t *testing.T, id, author, body string, comments ...presentationComment) {
+	t.Helper()
+	guard := h.detail(t, h.URL, id).control(t, id).Guard
+	batch := h.batch("reviewer-follow-up", author, "", false, comments...)
+	batch["replies"] = []params{{"index": len(comments), "thread_id": id, "guard": guard, "body": body}}
+	h.request(t, "/api/review", batch, 200)
+}
+
+func (h *exampleHost) pickup(t *testing.T, success bool) string {
+	t.Helper()
+	if filepath.Base(h.script) == "agent.py" {
+		return h.follow(t, exampleTask, "", success)
+	}
+	return h.poll(t, exampleTask, success, "--mcp")
+}
+
+func (h *exampleHost) stoppedWithoutWriting(t *testing.T, pending bool) {
+	t.Helper()
+	before := h.ok(t, "threads", h.Path, "--json")
+	h.pickup(t, false)
+	h.saved(t, 0, false, pending)
+	if after := h.ok(t, "threads", h.Path, "--json"); after != before {
+		t.Fatalf("changed the discussion before stopping: %s", after)
+	}
+}
+
+func TestPresentationAgentFirstFollowup(t *testing.T) {
+	const source = "Red worker writes.\nBlue worker writes."
+	for _, script := range []string{"agent.py", "host.py"} {
+		for _, placement := range []string{"original", "redirected"} {
+			t.Run(script+"/"+placement, func(t *testing.T) {
+				h := startPythonExample(t, script, "serve", source, "")
+				id := decode[response](t, h.ok(t, "comment", h.Path, "--quote", "worker",
+					"--start", strconv.Itoa(strings.Index(source, "worker")), "--author", "Pat", "--body", "Ownership", "--json")).Thread.ID
+				h.queueFollowup(t, id, "Jo", "Which worker writes?")
+				h.submit(t, "finish-first-followup", "Jo", "", true)
+				if placement == "redirected" {
+					// The reply points to the discussion. Its feedback alone
+					// cannot distinguish two attached copies on this revision.
+					before := h.ok(t, "feedback", h.ReviewID, "--after", "0", "--json")
+					start := strings.LastIndex(source, "worker")
+					h.ok(t, "reattach", h.Path, id, "--quote", "worker", "--start", strconv.Itoa(start))
+					h.detail(t, h.Path, id).attached(t, start, "worker")
+					if after := h.ok(t, "feedback", h.ReviewID, "--after", "0", "--json"); after != before {
+						t.Fatalf("reattachment changed submitted reply feedback: %s", after)
+					}
+					h.stoppedWithoutWriting(t, false)
+				} else {
+					h.handled(t, h.pickup(t, true), "0")
+					h.saved(t, 2, true, false)
+					th := h.detail(t, h.Path, id)
+					if len(th.Messages) != 3 || th.Messages[2].Author != "ada" ||
+						script == "agent.py" && !strings.Contains(th.Messages[2].Body, "Red worker writes.") {
+						t.Fatalf("wrong first answer on the original occurrence: %+v", th)
+					}
+				}
+				h.stopServing(t)
+			})
+		}
+	}
+}
+
+// Interrupt one real MCP connection at the first request after batch preparation,
+// just before forwarding the write, or after receiving its result. Restarts use
+// the real binary directly, so any repeated or out-of-order write is observable.
+func interruptReply(stage string) string {
+	return strings.Replace(`#!/usr/bin/env python3
 import json, os, subprocess, sys
 doct = os.environ['TEST_DOCT']
 if sys.argv[1] != 'mcp' or os.path.exists('dropped'):
     os.execv(doct, [doct, *sys.argv[1:]])
+stage = 'STAGE'
 with subprocess.Popen([doct, *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as mcp:
     for line in sys.stdin.buffer:
         request = json.loads(line)
+        if stage == 'prepared':
+            with open('host state.json') as checkpoint:
+                if json.load(checkpoint)['pending'] is not None:
+                    open('dropped', 'x').close()
+                    break
+        reply = request.get('params', {}).get('name') == 'reply'
+        if reply and stage == 'before':
+            with open('dropped', 'x', encoding='utf-8') as out:
+                out.write(request['params']['arguments']['body'])
+            break
         mcp.stdin.write(line)
         mcp.stdin.flush()
         if 'id' not in request:
             continue
         response = mcp.stdout.readline()
-        if request.get('params', {}).get('name') == 'reply':
+        if reply and stage == 'after':
             open('dropped', 'x').close()
             break
         sys.stdout.buffer.write(response)
         sys.stdout.buffer.flush()
-`
+`, "STAGE", stage, 1)
+}
+
+func TestPresentationAgentWithdrawnCallbackInput(t *testing.T) {
+	h := startPythonExample(t, "agent.py", "serve", exampleSource, interruptReply("prepared"))
+	id := decode[response](t, h.ok(t, "comment", h.Path, "--quote", "one", "--start", "0",
+		"--author", "Pat", "--body", "Storage", "--json")).Thread.ID
+	const owner = "Alder team"
+	h.ok(t, "reply", h.Path, id, "--author", "Pat", "--body", owner)
+	h.queueFollowup(t, id, "Jo", "Who owns storage?",
+		presentationComment{Start: strings.Index(h.source, "journal"), Quote: "journal", Body: "Who owns the journal?"})
+	h.submit(t, "finish-ownership", "Jo", "", true)
+
+	// A's answer cites an ordinary message on B, not part of the submission.
+	h.follow(t, exampleTask, `
+def resume(task, event, context):
+    a, b = context["items"]
+    prior = context["threads"][b["thread_id"]]["messages"][-2]
+    return {a["message_id"]: "Owner: " + prior["body"], b["message_id"]: "Same owner."}
+`, false)
+	h.saved(t, 0, false, true)
+	actions := decode[struct {
+		Pending struct {
+			Actions []struct {
+				Text   string
+				Before []string
+			}
+		}
+	}](t, h.contents(t, filepath.Base(h.state))).Pending.Actions
+	if len(actions) != 2 || actions[0].Text != "Owner: "+owner || actions[0].Before != nil {
+		t.Fatalf("expected both answers prepared before any write attempt: %+v", actions)
+	}
+	th := h.detail(t, h.Path, id)
+	prior := th.Messages[1].ID
+	h.ok(t, "delete", h.Path, prior, "--guard", th.control(t, prior).Guard)
+	h.stoppedWithoutWriting(t, true)
+	h.stopServing(t)
+}
+
+func TestPresentationAgentSubmittedLookalike(t *testing.T) {
+	for _, script := range []string{"agent.py", "host.py"} {
+		t.Run(script, func(t *testing.T) {
+			h := startPythonExample(t, script, "serve", exampleSource, interruptReply("before"))
+			id := h.submit(t, "ownership-question", "Jo", "", false,
+				presentationComment{Start: 0, Quote: "one", Body: "Who writes?"}).ThreadIDs[0]
+			h.stoppedWithoutWriting(t, true)
+			// The very next message matches the attempted body and display
+			// name exactly, but belongs to a review, not an immediate write.
+			h.queueFollowup(t, id, "ada", h.contents(t, "dropped"))
+			h.submit(t, "finish-ownership", "Jo", "", true)
+			h.stoppedWithoutWriting(t, true)
+			h.stopServing(t)
+		})
+	}
+}
+
+func TestPresentationAgentUncertainReply(t *testing.T) {
 	for _, change := range []string{"confirmed", "ambiguous", "withdrawn", "corrected"} {
 		t.Run(change, func(t *testing.T) {
 			const source = "# Ownership\n\nAster coordinates writes.\n"
-			h := startPythonExample(t, "agent.py", "serve", source, loseResult)
+			h := startPythonExample(t, "agent.py", "serve", source, interruptReply("after"))
 			id := h.submit(t, "ownership-question", "Jo", "", false, presentationComment{
 				Start: strings.Index(source, "Aster"), Quote: "Aster", Body: "Who coordinates writes?",
 			}).ThreadIDs[0]

@@ -197,6 +197,17 @@ func (p Projection) Trash() []Control {
 	return out
 }
 
+// Reattached reports whether a discussion has ever been explicitly moved,
+// including a return to its original selection.
+func (f *File) Reattached(threadID string) bool {
+	for _, step := range f.history(threadID).Steps {
+		if step.Op == "reattach" {
+			return true
+		}
+	}
+	return false
+}
+
 // Reattach supersedes intentional mark removal. Record every selection,
 // including a return to the original anchor, to invalidate stale confirmations.
 func (f *File) Reattach(t *Thread, a anchor.Anchor) error {

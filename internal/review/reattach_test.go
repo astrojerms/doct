@@ -10,6 +10,26 @@ import (
 	"github.com/astrojerms/doct/internal/anchor"
 )
 
+func TestReattachedSurvivesReturnAndSharing(t *testing.T) {
+	f := managementFixture(t)
+	th := &f.Threads[0]
+	original := th.Anchor
+	mergeAction(t, &f, "unhighlight", th.ID, "")
+	if f.Reattached(th.ID) {
+		t.Fatal("mark removal alone is not a reattachment")
+	}
+	for _, a := range []anchor.Anchor{modelSelection(t, "elsewhere"), original} {
+		if err := f.Reattach(th, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mergeAction(t, &f, "unhighlight", th.ID, "")
+	shared := reloadDiscussion(t, f.SharingCopy())
+	if !shared.Reattached(th.ID) {
+		t.Fatal("lost the move after returning to the original selection and archiving a later action")
+	}
+}
+
 func TestReattachRequiresUnbrokenPlacementHistory(t *testing.T) {
 	base := managementFixture(t)
 	mergeAction(t, &base, "edit", base.Threads[0].Messages[0].ID, "corrected")

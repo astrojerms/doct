@@ -96,12 +96,40 @@ func retiredOpenerOrigin(origin, targetDigest string) string {
 	return stateDigest([2]string{origin, targetDigest})
 }
 
-func retiredRecords(t Thread) []retired {
+// A projection or merge may retire (or compare) many discussions. Index
+// submitted replies once per input, only when child evidence is needed.
+type discussionSource struct {
+	*File
+	replies map[string]replySlot
+}
+
+type replySlot struct {
+	delivery *Delivery
+	reply    *DeliveryReply
+}
+
+func (f *File) discussions() *discussionSource {
+	return &discussionSource{File: f}
+}
+
+func (s *discussionSource) retiredRecords(t Thread) []retired {
+	if s.Version == 6 && s.replies == nil && len(t.Messages) != 0 {
+		s.replies = make(map[string]replySlot)
+		for i := range s.Deliveries {
+			d := &s.Deliveries[i]
+			for j := range d.Replies {
+				ref := &d.Replies[j]
+				s.replies[ref.MessageID] = replySlot{d, ref}
+			}
+		}
+	}
 	var records []retired
 	for i, m := range t.Messages {
 		r := retiredMessage(m)
 		if i == 0 && !t.Target.IsZero() {
 			r.Origin = retiredOpenerOrigin(r.Origin, threadTargetDigest(&t))
+		} else if slot, ok := s.replies[m.ID]; ok && s.history(m.ID).Owner == "" {
+			r.Origin = retiredReplyOrigin(r.Origin, slot.delivery, *slot.reply)
 		}
 		records = append(records, r)
 	}
@@ -184,13 +212,13 @@ func (h *history) stripPriors() {
 // redact acts on one message, a recoverable deleted thread, or an undoable
 // mark in a sharing copy. It never stores a second copy of removed content.
 func (f *File) redact(h *history, op string) {
-	f.redactTarget(stateDigest(f.DocumentID), h, op)
+	f.discussions().redactTarget(stateDigest(f.DocumentID), h, op)
 }
 
-func (f *File) redactTarget(document string, h *history, op string) {
+func (f *discussionSource) redactTarget(document string, h *history, op string) {
 	s := step{Op: op, Before: h.last().After, After: h.last().After}
 	if t := h.Saved; t != nil {
-		h.Retired = retiredRecords(*t)
+		h.Retired = f.retiredRecords(*t)
 		s.Snapshot = stateDigest(h.Retired)
 		h.Saved = nil
 		for _, m := range t.Messages {
@@ -232,16 +260,17 @@ func (f *File) SharingCopy() File {
 		h := &out.History[i]
 		h.Steps = slices.Clone(h.Steps)
 	}
+	discussions := out.discussions()
 	for _, t := range out.Threads {
 		if i, ok := out.historyIndex(t.ID); ok {
 			h := &out.History[i]
 			if h.Saved != nil || h.last().Op == "unhighlight" {
-				out.redactTarget(document, h, "archive")
+				discussions.redactTarget(document, h, "archive")
 			}
 		}
 		for _, m := range t.Messages {
 			if i, ok := out.historyIndex(m.ID); ok && out.History[i].hasPrior() {
-				out.redactTarget(document, &out.History[i], "archive")
+				discussions.redactTarget(document, &out.History[i], "archive")
 			}
 		}
 	}

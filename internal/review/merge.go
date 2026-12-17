@@ -17,7 +17,7 @@ func mergeReviews(base, ours, theirs File) ([]byte, error) {
 	if ours.Version < base.Version || theirs.Version < base.Version {
 		return nil, errors.New("review version downgraded")
 	}
-	m := mergeInputs{&base, &ours, &theirs}
+	m := mergeInputs{base.discussions(), ours.discussions(), theirs.discussions()}
 	deliveries, err := mergeDeliveries(base.Deliveries, ours.Deliveries, theirs.Deliveries)
 	if err != nil {
 		return nil, err
@@ -37,7 +37,7 @@ func mergeReviews(base, ours, theirs File) ([]byte, error) {
 }
 
 type mergeInputs struct {
-	base, ours, theirs *File
+	base, ours, theirs *discussionSource
 }
 
 func sameDelivery(a, b *Delivery) bool {
@@ -157,7 +157,7 @@ func sameOrigin(a, b *Thread) bool {
 func (m mergeInputs) mergeThread(base, ours, theirs *Thread) error {
 	if base == nil {
 		// No common state from which to infer a change to this ID.
-		if !discussionAt(m.ours, ours).same(discussionAt(m.theirs, theirs)) {
+		if !m.ours.discussionAt(ours).same(m.theirs.discussionAt(theirs)) {
 			return errors.New("different additions with the same ID")
 		}
 		return nil

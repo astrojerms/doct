@@ -162,11 +162,20 @@ func TestPresentationMergeAndSyncRejectRewrittenReplies(t *testing.T) {
 	hidden := mergeSnapshot(t, base)
 	mergeAction(t, &hidden, "delete-thread", "topic", "")
 	for _, prior := range []File{base, hidden, hidden.SharingCopy()} {
-		bad := mergeSnapshot(t, prior)
+		// Build even the retired forgery from a saved message so it has
+		// internally consistent retirement evidence, but no valid ancestry.
+		source := prior
+		if prior.history("topic").Retired != nil {
+			source = hidden
+		}
+		bad := mergeSnapshot(t, source)
 		d := sent.Deliveries[0]
 		d.Items = nil
 		d.Replies = []DeliveryReply{{ThreadID: "topic", MessageID: "first"}}
 		bad.Version, bad.Deliveries = 6, []Delivery{d}
+		if prior.history("topic").Retired != nil {
+			bad = bad.SharingCopy()
+		}
 		mergeBothWays(t, prior, bad, prior, true)
 		mergeBothWays(t, prior, bad, bad, true)
 		syncBlocked(t, prior, prior.SharingCopy(), bad)

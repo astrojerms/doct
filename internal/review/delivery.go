@@ -209,7 +209,7 @@ func (f *File) validateDeliveries(ids map[string]bool) error {
 		for j, reply := range d.Replies {
 			e := replies[reply.MessageID]
 			if reply.Index <= last || reply.Index >= count || e.threadID != reply.ThreadID ||
-				e.position <= s.lastReply[reply.ThreadID] || !f.matchesReply(e, d.Author) {
+				e.position <= s.lastReply[reply.ThreadID] || !f.matchesReply(e, d, reply) {
 				return fmt.Errorf("delivery %d reply %d: invalid submitted message reference", i, j)
 			}
 			last = reply.Index
@@ -240,18 +240,31 @@ func (f *File) validateDeliveries(ids map[string]bool) error {
 	return nil
 }
 
+// Before stripping ownership, bind an ordinary submitted message's origin
+// to its exact delivery slot. An immediate reply, even one with the same
+// author and body, keeps its original fingerprint and cannot take its place.
+func retiredReplyOrigin(origin string, d *Delivery, reply DeliveryReply) string {
+	return stateDigest(struct {
+		Origin, ReviewID, SubmissionID, Digest string
+		Cursor                                 int
+		Reply                                  DeliveryReply
+	}{origin, d.ReviewID, d.SubmissionID, d.Digest, d.Cursor, reply})
+}
+
 // Validation may inspect private evidence. Projection must instead use only
 // visible threads and non-withdrawn messages, never Saved or Retired.
-func (f *File) matchesReply(e replyEvidence, author string) bool {
+func (f *File) matchesReply(e replyEvidence, d *Delivery, reply DeliveryReply) bool {
 	if m := e.message; m != nil {
-		return m.Author == author && !m.typed() && !m.Agent && f.history(m.ID).Owner == ""
+		return m.Author == d.Author && !m.typed() && !m.Agent && f.history(m.ID).Owner == ""
 	}
 	r := e.retired
-	if r.Origin == r.Current || r.Origin != msgDigest(Message{ID: r.ID, Author: author, CreatedAt: r.CreatedAt}) {
+	if r == nil || r.Origin == r.Current {
 		return false
 	}
-	// Retirement removes ownership tags. A retained owner-only action
-	// still rules out an ordinary presentation contribution.
+	origin := msgDigest(Message{ID: r.ID, Author: d.Author, CreatedAt: r.CreatedAt})
+	if r.Origin != retiredReplyOrigin(origin, d, reply) {
+		return false
+	}
 	for _, step := range f.history(r.ID).Steps {
 		if step.Own {
 			return false
@@ -272,7 +285,7 @@ func (f *File) matchesOriginalReplies(d *Delivery, replies []DraftReply) bool {
 		ref := d.Replies[i]
 		e := index[ref.MessageID]
 		if ref.Index != reply.Index || ref.ThreadID != reply.ThreadID || e.threadID != ref.ThreadID ||
-			!f.matchesOriginalBody(e.message, e.retired, d.Author, reply.Body) {
+			!f.matchesReply(e, d, ref) || !f.matchesOriginalBody(e.message, e.retired, d.Author, reply.Body) {
 			return false
 		}
 	}
@@ -302,8 +315,8 @@ func (f *File) matchesOpener(t *Thread, d *Delivery, item DeliveryItem) bool {
 	if item.TargetDigest != "" && (f.Version < 5 || !validDigest(item.TargetDigest)) {
 		return false
 	}
-	h := f.history(t.ID)
 	if t.Hidden() {
+		h := f.history(t.ID)
 		if h.Saved == nil {
 			// Retirement preserves the position and ordinary message origin,
 			// not the quote, author or body of the deleted discussion.
@@ -328,10 +341,8 @@ func (f *File) matchesOpener(t *Thread, d *Delivery, item DeliveryItem) bool {
 	}
 	// Only text can be explicitly reattached. No other operation can
 	// change the reviewed quote, revision or start.
-	for _, step := range h.Steps {
-		if step.Op == "reattach" {
-			return t.Target.IsZero()
-		}
+	if f.Reattached(t.ID) {
+		return t.Target.IsZero()
 	}
 	return t.Anchor.Revision == d.Revision && t.Anchor.Start == item.Start && t.Anchor.Quote == t.OriginalQuote
 }

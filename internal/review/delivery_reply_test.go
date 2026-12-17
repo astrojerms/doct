@@ -191,18 +191,54 @@ func TestPresentationStorageReplyOrigins(t *testing.T) {
 	if _, err := f.Manage("edit", c.ID, c.Guard, "", "corrected", owner); err != nil {
 		t.Fatal(err)
 	}
-	submitFollowups(t, &f, storageReview)
+	// Same author, body and parent as the next queued reply, but no
+	// owner-only action survives to distinguish it after retirement.
+	untouched := mergeReply("untouched", 8)
+	untouched.Body = "first private question"
+	th.Messages = append(th.Messages, untouched)
+	f.Stamp(th, owner)
+	proof := f.history(untouched.ID).Owner
+	req, receipt := submitFollowups(t, &f, storageReview)
+	if proof == "" || untouched.Author != req.Author || untouched.Body != req.Replies[0].Body {
+		t.Fatal("expected an identical protected reply")
+	}
 	hidden := reloadDiscussion(t, f)
 	mergeAction(t, &hidden, "delete-thread", "topic", "")
-	for _, state := range []File{f, hidden, hidden.SharingCopy()} {
-		bad := reloadDiscussion(t, state)
-		for _, id := range []string{"question", "answer", "agent", "owned", "one"} {
-			bad.Deliveries[0].Replies[0].MessageID = id
-			if bad.Validate() == nil {
-				t.Fatalf("accepted %s as a submitted reply", id)
+	shared := hidden.SharingCopy()
+	purged := reloadDiscussion(t, hidden)
+	mergeAction(t, &purged, "purge", "topic", "")
+	for name, state := range map[string]File{"visible": f, "saved": hidden, "shared": shared, "purged": purged} {
+		t.Run(name, func(t *testing.T) {
+			bad := reloadDiscussion(t, state)
+			got, write, err := bad.Submit(document.Snapshot{}, req, nil)
+			if err != nil || write || !reflect.DeepEqual(got, receipt) {
+				t.Fatalf("lost legitimate reply: %+v, write=%t, err=%v", got, write, err)
 			}
+			for _, id := range []string{"question", "answer", "agent", "owned", "one", untouched.ID} {
+				bad.Deliveries[0].Replies[0].MessageID = id
+				if bad.Validate() == nil {
+					t.Fatalf("accepted %s as a submitted reply", id)
+				}
+			}
+			rejectBatch(t, &bad, document.Snapshot{}, req, ErrPublicationUncertain)
+			data, err := json.Marshal(bad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecodeShared(data); err == nil {
+				t.Fatal("decoded a delivery redirecting a receipt to an untouched protected reply")
+			}
+		})
+	}
+	for _, retired := range []File{shared, purged} {
+		merged, data := mergeBothWays(t, f, hidden, retired, false)
+		requireAbsent(t, data, proof, `"owner"`, `"saved"`, `"prior"`, untouched.Body)
+		got, write, err := merged.Submit(document.Snapshot{}, req, nil)
+		if err != nil || write || !reflect.DeepEqual(got, receipt) {
+			t.Fatalf("lost merged receipt: %+v, write=%t, err=%v", got, write, err)
 		}
 	}
+	syncOK(t, hidden, shared, purged, false)
 }
 
 func TestPresentationStorageReplyRedaction(t *testing.T) {

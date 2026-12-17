@@ -56,9 +56,9 @@ func (m mergeInputs) mergeMark(base, ours, theirs *Thread) error {
 func (m mergeInputs) latest(id string) (*File, history) {
 	a, b := m.ours.history(id), m.theirs.history(id)
 	if a.Target == "" || len(b.Steps) > len(a.Steps) {
-		return m.theirs, b
+		return m.theirs.File, b
 	}
-	return m.ours, a
+	return m.ours.File, a
 }
 
 func (m mergeInputs) histories(threads []Thread) []history {
@@ -114,9 +114,9 @@ type discussion struct {
 	records []retired
 }
 
-func discussionAt(f *File, t *Thread) discussion {
+func (f *discussionSource) discussionAt(t *Thread) discussion {
 	h := f.history(t.ID)
-	d := discussion{file: f, thread: t, content: t, h: h, origin: h.Origin}
+	d := discussion{file: f.File, thread: t, content: t, h: h, origin: h.Origin}
 	if t.Hidden() {
 		d.content = h.Saved
 	} else if d.origin == "" {
@@ -125,7 +125,7 @@ func discussionAt(f *File, t *Thread) discussion {
 	if d.content == nil {
 		d.records = h.Retired
 	} else {
-		d.records = retiredRecords(*d.content)
+		d.records = f.retiredRecords(*d.content)
 	}
 	return d
 }
@@ -209,8 +209,8 @@ func (d discussion) checkAncestry(base discussion, recoverable bool) error {
 }
 
 func (m mergeInputs) mergeDeletion(base, ours, theirs *Thread) error {
-	root := discussionAt(m.base, base)
-	a, b := discussionAt(m.ours, ours), discussionAt(m.theirs, theirs)
+	root := m.base.discussionAt(base)
+	a, b := m.ours.discussionAt(ours), m.theirs.discussionAt(theirs)
 	switch {
 	case a.same(b), root.same(b):
 		return a.checkFrom(root)

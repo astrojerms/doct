@@ -173,7 +173,20 @@ func inspect(root *boundfs.Root) (string, []boundfs.File, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if file.Info == nil || !bytes.Equal(proof.Data, record(file.Data)) || root.CheckEntries(pkg, skill, receipt) != nil {
+	return inspectManaged(root, file, proof)
+}
+
+func inspectManaged(root *boundfs.Root, file, proof boundfs.File) (string, []boundfs.File, error) {
+	for _, info := range []os.FileInfo{proof.Info, file.Info} {
+		if info != nil && (info.Mode() != 0600 || boundfs.CheckOwner(info) != nil) {
+			return "", nil, fmt.Errorf("unsafe owner or permissions on %q", info.Name())
+		}
+	}
+	match, err := root.MatchPrivateEntries(pkg, skill, receipt)
+	if err != nil {
+		return "", nil, err
+	}
+	if !match || file.Info == nil || !bytes.Equal(proof.Data, record(file.Data)) {
 		return "modified", nil, nil
 	}
 	state := "outdated"

@@ -30,25 +30,52 @@ func (f File) Fingerprint() string {
 // CheckEntries requires the exact inventory of a managed directory. It does
 // not authorize opening or deleting those names; use checked files for that.
 func (r *Root) CheckEntries(dir string, names ...string) error {
-	fd, err := r.directory(dir, false)
+	match, err := r.matchEntries(dir, names, false)
 	if err != nil {
 		return err
 	}
+	if !match {
+		return errChanged
+	}
+	return nil
+}
+
+// MatchPrivateEntries requires an owner-private 0700 directory. Only an
+// inventory mismatch returns false without an error; a lost binding or
+// incomplete inspection is not evidence of extra or missing entries.
+func (r *Root) MatchPrivateEntries(dir string, names ...string) (bool, error) {
+	return r.matchEntries(dir, names, true)
+}
+
+func (r *Root) matchEntries(dir string, names []string, private bool) (bool, error) {
+	fd, err := r.directory(dir, false)
+	if err != nil {
+		return false, err
+	}
 	f := os.NewFile(uintptr(fd), dir)
 	defer f.Close()
+	if private {
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			return false, err
+		}
+		if !privateDir(&st) || st.Mode != unix.S_IFDIR|0700 {
+			return false, errUnsafe
+		}
+	}
 	entries, err := f.Readdirnames(len(names) + 1)
 	if err != nil && err != io.EOF {
-		return err
+		return false, err
 	}
 	if len(entries) != len(names) {
-		return errChanged
+		return false, nil
 	}
 	for _, entry := range entries {
 		if !slices.Contains(names, entry) {
-			return errChanged
+			return false, nil
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // DirStage keeps the new directory locked across publication and any change

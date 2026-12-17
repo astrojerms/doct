@@ -50,6 +50,19 @@ only an in-place file can use grants. Adding `--review REVIEW_ID` binds
 every call to the presentation and adds a read-only `feedback` poll for
 all roles. It doesn't increase write permissions.
 
+Use `feedback` with `{}` or `{"after":1}` for events strictly after a
+nonnegative position (default `0`, at most the latest cursor). It returns
+the [CLI feedback page](presentations.md#feedback-format), not a stream or
+an acknowledgement. It can't wait, submit, finish, or set host activity.
+
+Process `comments` and optional `replies` in [combined visible order](presentations.md#reply-fields-and-order).
+For either kind, call `thread` with the `thread_id` as `id` and locate
+`message_id` in `thread.messages`. Check its author and current body,
+placement, revision, and any required image evidence. Use the inspected
+thread ID, not the submitted message ID, for a guarded `reply`. Inspect
+again after each write, even for two questions on one thread. MCP replies
+are immediate: they don't advance feedback and aren't safe to replay blindly.
+
 ### Local roles and tool arguments
 
 Each role includes the tools of the previous role. `tools/list` returns the

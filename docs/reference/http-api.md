@@ -130,7 +130,7 @@ nonblank `body` for messages.
 | `highlight` | `quote`, optionally `start` | Create a text thread without a message. |
 | `comment` on text | `quote`, optionally `start`, plus `body` and recommended `expected_document_id` | Start a text discussion. |
 | `comment` on an artifact | `target`, `body`, `expected_document_id` | Start a discussion about the selected object, member, or region. |
-| `reply` | Thread `id`, `body`, and recommended `expected_document_id` | Append to an open discussion. HTTP replies don't take `guard`. |
+| `reply` | Thread `id`, `body`, and recommended `expected_document_id` | Append to an open discussion. Immediate HTTP replies don't take `guard`. |
 | `resolve`, `reopen` | Thread `id` | Set status without deciding proposals. |
 | `reattach` | Text thread `id`, `quote`, optionally `start` | Replace the selection and restore the mark, keeping the original quote and discussion. |
 
@@ -190,6 +190,9 @@ current range. See [proposals and decisions](review-commands.md#proposals-and-de
 connection and on changes to the source or review, including external saves.
 Heartbeats can also trigger a refresh. Fetch a fresh snapshot after an event
 or reconnect. Events aren't a durable log and don't identify individual edits.
+On a presentation, a host phase or cursor change or activity expiry also
+signals a refresh. Individual host heartbeats don't. Never treat a refresh
+as a submission, receipt, or answer.
 Workspace events [carry JSON instead](#workspace-http-api).
 
 ## Access boundary
@@ -273,31 +276,42 @@ use open loopback HTTP only. There is no authenticated attribution, source write
 session administration, or feedback polling through this API.
 
 `GET /api/document` adds `presentation` with `review_id`, `title`, presenter
-`author`, `finished`, and `cursor` (zero before the first delivery). Only the
-default browser view includes `submission_key`. The absolute path stays in
+`author`, `finished`, and `cursor` (zero before the first delivery).
+With `--host-activity DIR`, all views include [the current `host` object](presentations.md#live-client-wire):
+`phase` and, unless disconnected, `cursor`. There's no HTTP setter. Only
+the rendered browser view includes `submission_key`. The absolute path stays in
 local readiness output. **Every `POST /api/threads` requires `instance`, and
 `init` is forbidden.** Those operations take effect immediately, independently
 of batches and finish.
 
 For the complete [JSON request and receipt fields](presentations.md#live-client-wire):
 
-1. Bind one batch or one explicit finish to a new `submission_id` before
-   sending. Each artifact item includes `target` **alongside** `start`,
-   `quote`, and `body`. The derived selection must match those bytes. The
-   entire batch commits together or not at all.
-2. Match the receipt to the immutable request and live instance before
-   clearing work. If the result is uncertain, keep the request and ID.
-3. Under the same valid binding, a deliberate identical retry returns the
-   original receipt even if the source subsequently changed. Changed intent
-   under the same ID conflicts. This guarantee doesn't cover ordinary replies
-   or suggestions. See [submission error handling](presentations.md#live-client-wire).
+1. Bind one send or finish to a fresh `submission_id` before transmission.
+   A send can mix `comments`, `replies`, and a permanent `note`. Each reply
+   requires an explicit combined `index`, `thread_id`, whole-thread `guard`,
+   and `body`. All targets must pass together against the pre-send snapshot.
+2. Check the [entire receipt](presentations.md#confirm-the-result), including
+   ordered `thread_ids` for comments and `reply_ids` only for replies.
+   Keep an uncertain intent frozen. Don't follow redirects or retry automatically.
+3. An authorized identical retry returns the original delivery result.
+   After a deliberate rebind to a trusted `resume` of that presentation,
+   change only `instance` in the request. The receipt must name that new
+   instance. This guarantee doesn't extend to `POST /api/threads`.
 
-The built-in browser pins `presentation.submission_key` from its first
-rendered snapshot. It uses Web Crypto to encrypt the JSON for that listener,
-posts `application/octet-stream`, and keeps those bytes only in memory for
-deliberate retries. There's no plaintext fallback. This protects against port
-reuse between requests, not an untrusted initial page or local access to the
-open review. The terminal and public JSON interface don't use this envelope.
+The terminal preflights and posts JSON on **one connection per attempt**.
+The browser can't pin a connection. It pins `presentation.submission_key`
+from the first trusted rendered snapshot and seals the same JSON with Web
+Crypto. It sends `application/octet-stream` (at most 1 MiB plus 93 bytes)
+with no plaintext fallback. Both forms use the same access and validation
+checks. An unreadable envelope returns `409` without a receipt or evidence
+about an earlier attempt.
+
+For the same listener the browser retries the exact sealed bytes, saved
+only in memory unless the reviewer enabled [local recovery](configuration.md#presentation-draft-recovery).
+After explicit recovery on a new listener it seals for the new trusted key.
+A refresh can't switch keys. Sealing protects against port reuse between
+requests, not an untrusted page, access to an unlocked client, or other
+traffic on the open review.
 
 ## Workspace HTTP API
 

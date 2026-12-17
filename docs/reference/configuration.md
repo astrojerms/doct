@@ -6,7 +6,8 @@ and `doct serve`. Neither client reads preferences from the document.
 [Display names](../guides/discussions.md#remember-a-display-name) are separate;
 a protected review uses your signed-in account instead.
 
-For unfinished comments, see [Resume a draft](#resume-a-draft).
+For unfinished work, see [ordinary drafts](#resume-a-draft) or
+[encrypted presentation drafts](#presentation-draft-recovery).
 
 ## Browser settings
 
@@ -84,18 +85,17 @@ Color support takes precedence over the saved theme. Check these conditions:
 ## Resume a draft
 
 An ordinary comment or reply can survive reopening a local file or open HTTP
-review. **Saved drafts are plaintext on your device.** Use a trusted profile.
+review. **Ordinary saved drafts are plaintext on your device.** Use a trusted profile.
 A name separates drafts but doesn't restrict access to them.
 
 Reopen the same file or review under the same display name. For an open URL,
 the same server must still be running at the same address. Restarting it on
 the same file and port doesn't restore drafts.
 
-**Memory only:** Protected HTTPS reviews, edits of posted messages, and
-[queued presentation feedback](../getting-started/working-with-agents.md#send-a-review)
-don't save drafts to disk. Reloading, quitting, or losing access can lose
-unfinished work. A new login can't recover it. Protected visits also stay
-in memory.
+**Memory only:** Protected HTTPS drafts and visits and edits of posted
+messages don't persist. Reloading, quitting, or losing access can lose
+unfinished work. A new login can't recover it. Unsent presentation work
+uses [separate recovery controls](#presentation-draft-recovery).
 
 ### In the browser
 
@@ -146,6 +146,60 @@ again with `Y` and Enter. Check the target and message before sending.
 Close the review first. Clearing personal state doesn't erase posted messages.
 Drafts and visits aren't part of a sidecar, archive, or HTML export.
 
-- **Browser:** Clear site data for that origin. This also resets preferences.
+- **Browser:** Clearing site data for that origin also **deletes encrypted
+  presentation drafts** and resets preferences.
 - **Terminal:** Remove `doct/terminal` under your user configuration directory.
-  [Workspace profiles](../guides/workspaces.md#navigate-and-bookmark) are separate.
+  [Workspace profiles](../guides/workspaces.md#navigate-and-bookmark) and
+  encrypted presentation drafts are separate.
+
+## Presentation draft recovery
+
+Every round in a [live presentation](presentations.md#command-guide)
+starts in memory only. To resume after reopening, explicitly enable
+recovery for **one draft**. Use a trusted page and profile. Keep the
+43-character, case-sensitive recovery code separately, not in a URL,
+command, chat, or shared file. doct doesn't save or transmit the code.
+**Losing the code or the local data can make recovery impossible.**
+
+| Client | Where recovery works | Limits |
+| --- | --- | --- |
+| Browser | IndexedDB in the same browser profile and origin (scheme, host, and port) | Browser quotas, eviction, and clearing site data can prevent saving or recovery. |
+| Terminal on Linux or macOS | The same private `doct/recovery` directory under your [user configuration directory](#terminal-and-server-settings) | 8 MiB per serialized checkpoint before encryption. Use an owner-only directory (`0700`) and files (`0600`), with the same [parent directory restrictions](storage.md#presentation-files-and-sessions) as the session registry. |
+
+The code unlocks one draft only for the exact reviewer name, presentation,
+and document. No readable draft list is stored. Each save uses AES-256-GCM
+with a fresh random nonce. Encryption at rest doesn't authenticate an open
+listener or protect an unlocked session. There's no transfer between
+clients, profiles, or browser origins.
+
+### Save or unlock a presentation draft
+
+1. **Enable recovery.** In the browser, choose **Preview review** and
+   **Protect draft**. In the terminal, press `V` then `K`, or Ctrl-K while
+   composing. Keep the code and complete the prompt. Wait for confirmation
+   that changes are saved locally before closing.
+2. **Reopen.** Use the trusted destination for the same presentation and
+   set the exact reviewer name, including case. If the listener stopped,
+   use `doct resume REVIEW_ID --addr HOST:PORT` with the saved address for
+   browser recovery. Check the new readiness before entering the code.
+3. **Unlock.** In **Preview review**, enter the recovery code and choose
+   **Restore draft**. In the terminal, press `V` then `u`, enter the code,
+   and press Enter. For a new listener, confirm **Use this session** or
+   press `y` only after verifying the new binding. Unlocking doesn't send.
+4. **Inspect.** Check the restored composition, unfinished edits, preview
+   order, targets, and note. Reselect stale comments, inspect each changed
+   reply target again, and reconsider the note after a source change.
+   A peer's finish blocks a new send. To remove only this editable draft,
+   choose **Discard draft** and confirm, or press `D` then `y` in the
+   [terminal preview](keyboard-shortcuts.md#presentation-keys).
+
+If a save fails or another client changes or removes the draft, keep the
+current client open. Unsaved changes can be lost. A stale copy can't
+overwrite the other copy or send from the old version. A saved draft can
+still exceed the [submission limit](presentations.md#submit-a-review-or-finish).
+
+With recovery enabled, the client must save the exact pending send or
+finish before transmission. If you reopen without a confirmed result,
+the operation stays frozen. [Reconcile the receipt](presentations.md#confirm-the-result)
+with an explicit retry, even if a local cleanup failure left a copy after
+publication. Don't start another send to replace it.

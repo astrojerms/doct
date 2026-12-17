@@ -358,8 +358,9 @@ start over.
 
 For [submitted feedback](../integrations/agents.md#receive-a-review) use
 `feedback --after N`, not `changes` or `watch`. Its integer position counts sends
-and finish in a single presentation, not edits or replies. The two kinds of cursor
-aren't interchangeable.
+and finish in a single presentation. A send can include several comments
+and replies. Edits and immediate replies don't advance that position.
+The two kinds of cursor aren't interchangeable.
 
 Replace changed thread records in your cache; don't append bodies to earlier
 versions. Drop removed IDs. A withdrawn message keeps its ID with `deleted: true`

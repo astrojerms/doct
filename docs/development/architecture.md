@@ -83,8 +83,9 @@ Placement always starts from the original choice. Only `attached` supplies
 current source offsets. Use the returned end, not the original quote length.
 `ambiguous` and `detached` include a reason rather than an approximate range.
 There's no fallback to text matching. An attached mark points to the current
-object, not to text in its statement. Replies and assignments don't require
-attachment. Reattachment, review requests, and proposals are text-only.
+object, not to text in its statement. Immediate replies and assignments
+don't require attachment. [Queued replies](#submission-records) do.
+Reattachment, review requests, and proposals are text-only.
 
 ### Current discussion and retained history
 
@@ -99,9 +100,10 @@ artifacts, starting a presentation, and drafting don't upgrade a review.
 | 3 | A review request, response, or remote agent attribution |
 | 4 | A [submitted batch or finish](#presentation-delivery) |
 | 5 | A published artifact discussion, immediately or in a batch |
+| 6 | A queued reply committed in a presentation |
 
 The writer never downgrades, even after purge. Clients must reject versions
-they don't understand, including v0.12.0 clients reading format 5. Dropping
+they don't understand, including v0.18.0 clients reading format 6. Dropping
 an unknown field could lose history, attribution, or the selection. Validation
 covers typed selections and original evidence in retained **and** visible
 threads. A malformed stored selection makes the review invalid. A missing
@@ -333,20 +335,26 @@ aren't portable review data.
 
 ### Submission records
 
-Version 4 adds append-only `deliveries` to the sidecar, not a second queue
-file. Under the same lock as an ordinary discussion write, check the binding
-and every exact target, then publish all new threads and the delivery in
-**one** replacement. Finish is a separate delivery that closes just that
-presentation to further batches. It doesn't resolve threads, approve edits,
-or prevent ordinary discussion. See the [presentation API](../reference/http-api.md#presentation-api)
-for immediate writes, batch submissions, and retries.
+The sidecar holds append-only [delivery records](../reference/storage.md#presentation-delivery-records),
+not private drafts. Under the directory lock, first check authority,
+binding, and request shape. Reconcile an existing submission ID **before**
+checking current guards, revision, or finish. A successful send changes
+its own guards.
+
+For new work check the revision and all targets against one pre-send view.
+Every reply needs a visible, open thread, its peer-visible whole-thread
+guard, and attached placement with this listener's image evidence. Stage
+repeated replies on a separate copy of the same thread in preview order.
+Publish all new threads, appended messages, note, and one delivery in one
+sidecar replacement. A separate finish closes just that presentation to
+new submissions. It doesn't resolve threads or prevent ordinary discussion.
 
 Each record identifies the presentation, client `submission_id`, consecutive
 `cursor` starting at 1 within that presentation, reviewer, reviewed revision,
-and request digest. It carries either `finish: true` or an optional permanent
-shared `note` and ordered `items`. Each item identifies the thread and opening
-message, original byte start, section ID, and section start. It doesn't
-duplicate a body, quote, or heading.
+and request digest. Version 4 supports `finish: true` or a submission with
+a permanent shared `note`, ordered `items`, or both. Each item identifies
+the thread and opening message, original byte start, section ID, and
+section start. It doesn't duplicate a body, quote, or heading.
 
 Version 5 adds `target_digest` to each artifact item. This SHA-256 digest
 binds the original structured selection, reviewed revision, start, and quote.
@@ -355,13 +363,30 @@ Keep only non-content evidence of a purged selection. The request digest
 covers the ordered choices, so swapping two regions on identical source isn't
 an identical retry.
 
+Version 6 adds `replies` with the combined preview position, thread ID, and
+new message ID. A thread can recur. A submitted message can't. Append
+ordered replies, including guards and indices, to the request digest input
+only when present. This preserves v4 and v5 replay. Exclude `instance`:
+an explicitly resumed listener can confirm a previous delivery.
+
+Check parent, author, and ordinary message origin against visible, saved,
+or retired evidence. For a replay after moderation, verify the original
+body using the message's own creation time and surviving fingerprints,
+not the thread's creation time or a correction. Never reconstruct removed
+content. A matching digest without consistent evidence can't establish
+success **or** nonpublication. See [receipt and retry rules](../reference/presentations.md#confirm-the-result).
+
 ### Feedback projection
 
 [Feedback](../reference/presentations.md#feedback-format) combines the thread's
 first quote and original coordinates with the **current visible** opener.
-Withdrawn openers and hidden threads disappear, not the submission, even after
-purge. A changed revision or placement marks feedback stale. Derive headings
-only from the matching revision. Heading previews stop between code points
+For submitted replies, index visible messages by ID: a forward scan of
+openers can't revisit an earlier thread. Merge both lists in preview order,
+skip withdrawn messages and hidden threads, and recompute reply indices
+in the visible result. Keep the delivery and note even after purge. Replies
+don't repeat a quote or claim a new range. A changed revision or unverified
+placement marks feedback stale. Derive headings only from the matching
+revision. Heading previews stop between code points
 within 512 UTF-8 bytes including the ellipsis. Keep exact section IDs, offsets,
 quotes, and bodies. Presentation admission limits `document_id` to 256 bytes.
 
@@ -376,6 +401,26 @@ can poll without the listener. Recheck the binding before disclosure and while
 waiting. Only the host resumes the task and stores its last processed cursor.
 Neither a snapshot comparison nor a server-sent event can reconstruct
 submission boundaries.
+
+### Task progress and host activity
+
+The [Python continuation host](../reference/presentations.md#local-continuation-host)
+separates a supervised foreground listener from a worker for one saved
+task. Replacing the listener changes its instance, not the worker's
+processed cursor. The worker serializes consumption, inspects exact visible
+messages, and uses bound commenter MCP. Before each ordinary reply it
+records the intended text, revision, guard, and previous message IDs.
+An interruption requires a confirmed result ID or a unique matching new
+reply. Ambiguity stops processing: an MCP write and the private checkpoint
+aren't one transaction.
+
+An opt-in [heartbeat](../reference/presentations.md#host-activity) supplies
+short-lived evidence for one listener. Only phase and applicable cursor
+reach snapshots. Transitions and expiry trigger refresh, not delivery.
+Neither activity nor a reply proves finish. Clients derive reply alerts on
+participated threads from newly visible message IDs, independently of host
+activity and presence. Announcing an answer doesn't change focus or mark it
+read. A display name doesn't prove who wrote it.
 
 ## Sharing copies and merging reviews
 
@@ -401,7 +446,10 @@ The [Git driver](../guides/sharing.md#merge-sidecars-with-git) uses
   offsets, revision, and quote. Suggestion targets are immutable.
 - Compare artifact selections and their original evidence by value, without
   opening Markdown or images. A changed target conflicts even if the quote
-  didn't change. Preserve delivery bindings.
+  didn't change. Preserve delivery positions and message bindings. Only
+  compatible extensions of a presentation's history can merge. A new reply
+  can name an existing thread but can't claim a preexisting message. Offline
+  return preserves hub deliveries but can't introduce new ones from the checkout.
 - Require each side to extend the base with coherent transitions per target.
   Compare action lineage, not wall-clock timestamps. Reject direct rewrites,
   missing evidence, and incompatible actions. A compatible older branch can't
@@ -535,11 +583,20 @@ are separate from the source and sidecar:
   review identity, even after initialization. The local terminal uses file
   location rather than a content digest alone. An empty review ID is distinct
   from a subsequently initialized review. Protected drafts and visits stay in memory.
-- [Unsent presentation feedback](../getting-started/working-with-agents.md#send-a-review)
-  is never a saved draft. The queue, cover note, and composition stay in
-  client memory for the reviewer, presentation, document, and live instance.
-  Refresh preserves the work, but a changed source requires explicit reselection.
-  A replacement identity can't inherit it.
+- [Presentation drafts](../reference/configuration.md#presentation-draft-recovery)
+  start in memory, separate from ordinary drafts. Optional authenticated
+  encryption binds a checkpoint to its draft, generation, reviewer,
+  presentation, and document. A browser transaction or locked terminal
+  write compares generations before replacement or removal. The reviewer
+  keeps the random code, not the client store. A new listener requires
+  trusted readiness and deliberate confirmation, never adoption by URL.
+
+For editable work recheck every selection, reply guard, and note. For
+uncertain work keep the original intent and cursor lower bound frozen.
+With recovery enabled, save them **before** transmission. The browser pins
+a key and reuses sealed bytes on that listener. The terminal checks and
+submits on one connection per attempt. Only an explicit retry reconciles
+a lost receipt. An event or a snapshot can't clear the checkpoint.
 
 ## Interactive terminal
 

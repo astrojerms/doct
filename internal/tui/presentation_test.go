@@ -7,8 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -66,7 +64,7 @@ func TestPresentationBannerAttribution(t *testing.T) {
 	check(26, "Memory only", "0 unsent", "live")
 	m.streaming = false
 	check(26, "Memory only", "0 unsent", "lost")
-	m.batch.comments = []privateComment{{stale: true}}
+	m.batch.comments = []privateComment{{Stale: true}}
 	check(26, "Memory only", "1 unsent", "STALE")
 	m.memoryOnly = false
 	m.batch.comments = nil
@@ -124,33 +122,6 @@ func TestPresentationReviewerKeepsApprovalTarget(t *testing.T) {
 				t.Fatalf("expected Ada to approve %s in thread %s:\n%s", second, thread, m.View())
 			}
 		})
-	}
-}
-
-func TestPresentationReplyCheckpointWarning(t *testing.T) {
-	privateHome(t)
-	m := presentView(t, discussion(t, "Question").view)
-	m.persist = true
-	m.bindProfile()
-	deliver(t, m, runes("rUnsent"))
-	if strings.Contains(m.View(), "Memory only") {
-		t.Fatal("unexpected warning with writable profile")
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := filepath.Join(dir, "doct", "terminal")
-	if err := os.Rename(root, root+".old"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(root, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	m.resize(26, 8)
-	deliver(t, m, runes(" text"))
-	if v := m.View(); !strings.Contains(v, "Memory only") || !strings.Contains(v, "Reply: Unsent text") || !strings.Contains(v, "0 unsent") {
-		t.Fatalf("missing storage warning or reply after checkpoint failure:\n%s", v)
 	}
 }
 
@@ -260,6 +231,7 @@ func TestPresentationRegionsOnSameImage(t *testing.T) {
 	}
 	right := left
 	right.Rect.X = 5000
+	m.view.Artifacts = []artifact.Entry{{Target: artifact.Target{Kind: "artifact", Artifact: left.Artifact}, End: len(quote), Image: left.Image}}
 	m.privateTarget(0, quote, left)
 	enterField(t, m, "Left")
 	m.privateTarget(0, quote, right)
@@ -331,6 +303,8 @@ func TestPresentationStaleTargetReselection(t *testing.T) {
 	}
 	deliver(t, m, runes("r"))
 	start := strings.Index(v.Markdown, quote)
+	m.view.Artifacts = []artifact.Entry{{Target: artifact.Target{Kind: "artifact", Artifact: b.Artifact},
+		Elements: []artifact.Element{{Target: b, Start: start, End: start + len(quote)}}}}
 	m.privateTarget(start, quote, b)
 	flushProposal(t, m)
 	_, cmd := m.Update(runes("s"))

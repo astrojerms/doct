@@ -175,7 +175,7 @@ func (m *model) refusedInput(key rune) bool {
 		return false
 	}
 	if m.batch != nil && m.batch.preview {
-		return key == 'N' || key == 'e'
+		return key == 'N' || key == 'e' || key == 'u'
 	}
 	if p := m.panel; p != nil {
 		// Only the message picker takes edit or evidence input. In particular
@@ -191,7 +191,7 @@ func (m *model) refusedInput(key rune) bool {
 // Include the message picker: edit and evidence entry start with m.
 func (m *model) textShortcut(key rune) bool {
 	switch key {
-	case 'N', 'e':
+	case 'N', 'e', 'u':
 		return m.batch != nil && m.batch.preview
 	case 'F':
 		return m.work != nil
@@ -211,6 +211,10 @@ func (m *model) scrollDraft(key string) {
 func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 	d := m.draft
 	switch k.Type {
+	case tea.KeyCtrlK:
+		if m.privateEditor() {
+			m.protectReview()
+		}
 	case tea.KeyTab, tea.KeyCtrlL:
 		if m.privateEditor() {
 			m.batch.preview = false
@@ -348,6 +352,10 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 }
 
 func (m *model) checkpointInput(d *draft) {
+	if m.privateEditor() {
+		m.batch.recovery.changed()
+		return
+	}
 	if d.Op != "comment" || d.store == m.store {
 		m.checkpoint(d, false)
 		return
@@ -436,8 +444,12 @@ func (m *model) command(key string) tea.Cmd {
 			m.notice = "Reselect with c or Y · Esc cancel"
 			return nil
 		}
+		if key == "J" && m.mark == nil {
+			m.jumpReply()
+			return nil
+		}
 		if key == "A" && m.mark == nil {
-			if m.unsent() {
+			if m.unsent() || b.recovery.store != nil {
 				m.notice = "Unsent work · V to review before changing reviewer"
 				return nil
 			}
@@ -609,6 +621,10 @@ func (m *model) command(key string) tea.Cmd {
 					m.notice += "; x to reopen"
 				}
 				break
+			}
+			if m.batch != nil && !m.view.Presentation.Finished {
+				m.privateReply(t)
+				return nil
 			}
 			a := m.action("reply")
 			a.ID = t.ID

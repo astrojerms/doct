@@ -143,6 +143,9 @@ func (m *model) resize(w, h int) {
 	if m.batch != nil && m.batch.preview {
 		m.drawReview(false)
 	}
+	if m.batch != nil && m.batch.dialog.lines != nil {
+		m.drawReviewDialog()
+	}
 	if m.panel != nil {
 		m.panel.top = 0
 		m.drawPanel()
@@ -181,8 +184,14 @@ func (m *model) paneGap() int {
 	return 0
 }
 
+func (m *model) reviewBar() bool { return m.batch != nil && m.height >= 8 }
+
 func (m *model) paneHeight() int {
-	return max(0, m.height-4-m.composerExtra()-m.paneGap())
+	height := m.height - 4 - m.composerExtra() - m.paneGap()
+	if m.reviewBar() {
+		height--
+	}
+	return max(0, height)
 }
 
 func (m *model) fitComposer() {

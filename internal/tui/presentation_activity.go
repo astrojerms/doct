@@ -1,0 +1,156 @@
+package tui
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/astrojerms/doct/internal/session"
+	"github.com/rivo/uniseg"
+)
+
+// These are display-name matches, not authenticated messages from a host.
+// Keep identities, never bodies, through reconnects, withdrawal and edits.
+type replyAlert struct{ thread, message string }
+type replyAlerts struct {
+	seen    map[string]bool
+	pending []replyAlert
+}
+
+func participated(t *session.Thread, name string) bool {
+	if t.Author == name {
+		return true
+	}
+	for i := range t.Messages {
+		if msg := &t.Messages[i]; !msg.Deleted && msg.Author == name {
+			return true
+		}
+	}
+	for i := range t.Suggestions {
+		if t.Suggestions[i].Author == name {
+			return true
+		}
+	}
+	return false
+}
+
+func isReply(t *session.Thread, i int, reviewer string) bool {
+	msg := &t.Messages[i]
+	return !msg.Deleted && msg.Author != reviewer && msg.Request == nil && msg.Response == nil && (i != 0 || !t.HasOpener())
+}
+
+func (m *model) trackReplies() {
+	a := &m.replies
+	initial := a.seen == nil
+	if initial {
+		a.seen = make(map[string]bool)
+	}
+	var wanted map[replyAlert]bool
+	if len(a.pending) != 0 {
+		wanted = make(map[replyAlert]bool, len(a.pending))
+		for _, alert := range a.pending {
+			wanted[alert] = false
+		}
+	}
+	n := len(a.pending)
+	for i := range m.view.Threads {
+		t := &m.view.Threads[i]
+		show := !initial && !t.Hidden() && participated(t, m.author)
+		for j := range t.Messages {
+			id := t.Messages[j].ID
+			if show && isReply(t, j, m.author) {
+				alert := replyAlert{t.ID, id}
+				if !a.seen[id] {
+					a.pending = append(a.pending, alert)
+				} else if _, ok := wanted[alert]; ok {
+					wanted[alert] = true
+				}
+			}
+			a.seen[id] = true
+		}
+	}
+	if n != 0 {
+		a.pending = slices.DeleteFunc(a.pending, func(alert replyAlert) bool {
+			visible, old := wanted[alert]
+			return old && !visible
+		})
+	}
+}
+
+func (m *model) jumpReply() {
+	if !m.streaming || m.syncing || m.refreshErr != nil {
+		m.notice = "Reconnect before visiting replies"
+		return
+	}
+	for len(m.replies.pending) > 0 {
+		a := m.replies.pending[0]
+		m.replies.pending = m.replies.pending[1:]
+		i := m.threadIndex(a.thread)
+		if i < 0 {
+			continue
+		}
+		t := &m.view.Threads[i]
+		j := messageIndex(t, a.message)
+		if t.Hidden() || j < 0 || !isReply(t, j, m.author) || !participated(t, m.author) {
+			continue
+		}
+		m.find = findState{message: messageFocus{id: a.message}, anyStatus: true, location: t.Location.State}
+		m.findThreads()
+		m.active, m.threads = i, true
+		m.project()
+		m.cycle(0)
+		m.visitCurrent()
+		m.notice, m.noticeHint = fmt.Sprintf("Reply %d/%d · m details", j+1, len(t.Messages)), ""
+		return
+	}
+	m.notice = "No new replies"
+}
+
+func (m *model) hostStatus(width int) string {
+	if !m.streaming || m.refreshErr != nil {
+		return "Reconnecting · host activity unknown"
+	}
+	if m.syncing {
+		return "Refreshing host activity…"
+	}
+	p := m.view.Presentation
+	h := p.Host
+	if h == nil || h.Phase == "disconnected" {
+		label := "Manual"
+		if h != nil {
+			label = "Host disconnected"
+		}
+		const reminder = "Check my doct review"
+		if full := label + " · Return to the original task and say: " + reminder; uniseg.StringWidth(full) <= width {
+			return full
+		}
+		return label + " · " + reminder
+	}
+	last := p.Cursor
+	if p.Finished {
+		last-- // A finish is a durable event, not another question.
+	}
+	if h.Phase == "waiting" && h.Cursor < last {
+		return fmt.Sprintf("Awaiting pickup · sent %d · host through %d", last, h.Cursor)
+	}
+	label := fmt.Sprintf("Host %s · cursor %d", h.Phase, h.Cursor)
+	if h.Cursor < last {
+		label += fmt.Sprintf(" · Awaiting pickup: %d", last)
+	}
+	return label
+}
+
+func (m *model) reviewActivityRow() string {
+	prefix := ""
+	if n := len(m.replies.pending); n != 0 {
+		prefix = "1 new reply"
+		if n > 1 {
+			prefix = fmt.Sprintf("%d new replies", n)
+		}
+		if m.draft != nil || m.mark != nil {
+			prefix += " · J after editing · "
+		} else {
+			prefix += " · J jump · "
+		}
+	}
+	return surface(statusStyle, line(prefix+m.hostStatus(m.width-uniseg.StringWidth(prefix)), m.width), m.width)
+}

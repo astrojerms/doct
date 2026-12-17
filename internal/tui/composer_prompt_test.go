@@ -24,6 +24,7 @@ func TestNarrowComposerControls(t *testing.T) {
 		{"private", "vc", "queue", true, false},
 		{"revision", "Ve", "save", true, false},
 		{"note", "VN", "save", true, false},
+		{"private reply", "r", "queue", true, true},
 		{"immediate", "r", "send", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -31,6 +32,7 @@ func TestNarrowComposerControls(t *testing.T) {
 			switch {
 			case tc.presentation:
 				m = presentView(t, host.view)
+				m.view.Presentation.Finished = tc.name == "immediate"
 				if tc.keys == "Ve" {
 					enterField(t, m, "vcfirst")
 				}

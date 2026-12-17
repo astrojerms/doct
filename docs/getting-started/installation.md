@@ -1,19 +1,20 @@
 # Install or upgrade with Go
 
-Use Go 1.25 or later. If you're on macOS 15 and don't have Go, you can
-[install a verified prebuilt release](macos.md) instead.
+Use Go 1.25 or later. To install a verified download without Go, follow
+the [Linux](linux.md) or [macOS 15](macos.md) instructions for `amd64`
+or `arm64`.
 
 1. Check your Go version with `go version`. If you're upgrading, save any
    unfinished work before stopping running clients. For a shared discussion,
    [plan the upgrade with other reviewers](#upgrade-a-shared-review).
-2. Install the latest [published release](https://github.com/astrojerms/doct/releases):
+2. Choose a [published release](https://github.com/astrojerms/doct/releases).
+   For example, to install or upgrade to v0.18.0 once published, run:
 
    ```sh
-   go install github.com/astrojerms/doct/cmd/doct@latest
+   go install github.com/astrojerms/doct/cmd/doct@v0.18.0
    ```
 
-   The same command upgrades an earlier Go installation. To select a
-   specific release, replace `@latest` with its tag, such as `@v0.17.0`.
+   To use the latest published version, replace `@v0.18.0` with `@latest`.
    To build an unreleased version from a trusted checkout, run
    `go install ./cmd/doct` at the repository root instead.
 
@@ -26,7 +27,7 @@ command -v doct
 doct version
 ```
 
-Expect a path to the installed executable and a line like `doct v0.17.0`.
+Expect a path to the installed executable and a line like `doct v0.18.0`.
 Both `doct version` and `doct --version` work offline. They report the
 version Go embedded in the running copy. A checkout build can show a
 pseudo-version or a `+dirty` suffix. If version information is missing,
@@ -60,20 +61,25 @@ different copy still runs, [check for an override](../troubleshooting.md#doct-is
 
 ## Optional: Set up an agent
 
-You don't need a skill to use the terminal or browser. To have an agent
-present answers, check `doct setup --help`. The v0.17.0 release doesn't
-include `setup`. Use the [manual installation](../integrations/agent-hosts.md#install-the-skill)
-or, with Go 1.25 or later, run these commands at the root of a trusted
-checkout that includes `setup`:
+You don't need a skill to use the terminal or browser. On Linux and macOS
+with v0.18.0 or later, check the executable and one skill offline. For
+Codex, run:
 
 ```sh
-go install ./cmd/doct
-command -v doct
-doct setup --help
+doct doctor --host codex
 ```
 
-If help lists `install`, `status`, and `uninstall`, [choose the host's skills directory](../integrations/agent-hosts.md#install-the-skill).
-After upgrading doct, refresh each managed skill separately.
+For Claude Code, use `doct doctor --host claude`. For another location,
+use `--skills-dir` instead of `--host`. `doctor` reports the running path,
+version, skill path, status, and next step without installing anything.
+[Install or refresh each skill separately](../integrations/agent-hosts.md#install-the-skill).
+Even `current` doesn't mean the host loaded the skill. Reload and check
+it in the host.
+
+The v0.17.0 release doesn't include `demo`, `doctor`, or `setup`. For that
+release, [install the skill manually](../integrations/agent-hosts.md#install-the-skill).
+To try the new commands before publication, use a trusted checkout that
+includes them and [check which copy runs](#check-which-copy-runs).
 
 ## Remove a Go installation
 

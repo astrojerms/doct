@@ -72,15 +72,16 @@ export function replyAlerts({getView, navigate, synced, signal, refresh}) {
       }
       const missing = new Set(pending.keys());
       for (const thread of view.threads) {
-        let participated = thread.author === name;
+        const participated = !initial && (thread.author === name ||
+          thread.messages.some(m => !m.deleted && m.author === name) ||
+          thread.suggestions?.some(s => s.author === name));
         for (const [index, message] of thread.messages.entries()) {
           const {id, deleted, author} = message;
-          const reply = index > 0 || message.created_at !== thread.created_at;
-          if (!deleted && participated && reply && author !== name) {
-            if (!initial && !seen.has(id)) pending.set(id, thread.id);
+          const opener = index === 0 && author === thread.author && message.created_at === thread.created_at;
+          if (participated && !deleted && author !== name && !opener && !message.request && !message.response) {
+            if (!seen.has(id)) pending.set(id, thread.id);
             missing.delete(id);
           }
-          if (!deleted && author === name) participated = true;
           seen.add(id);
         }
       }

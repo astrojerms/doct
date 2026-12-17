@@ -377,6 +377,51 @@ test('catch up on replies once without moving the reviewer out of another draft'
     expect(cli('feedback', ready.review_id).events).toMatchObject([{ replies: [{ thread_id: other.id, body: text }] }]);
   });
 
+test('alert a reviewer who participated only by suggesting an edit', { tag: '@journey' },
+  async ({ page, presentation }) => {
+    const { present, cli } = presentation;
+    const ready = await present(source);
+    const { id } = cli('comment', ready.path, '--author', 'Max', '--quote', 'writer', '--body', 'What role?').thread;
+    await join(page, ready);
+    const thread = card(page, id);
+    await button(thread, 'Suggest edit').press('Enter');
+    const form = page.locator('#collaborate');
+    await form.getByLabel('Replacement').fill('coordinator');
+    await button(form, 'Suggest edit').press('Enter');
+    await expect(thread.locator('.added-text')).toHaveText('coordinator');
+    const { thread: answered } = cli('reply', ready.path, id, '--author', 'Ada', '--body', 'The coordinator owns writes.');
+    await expect(page.locator('#reply-alert')).toHaveText('1 new reply');
+    await expect(page).toHaveTitle(/^\(1\) /);
+    await button(page, 'Go to reply').press('Enter');
+    await expect(entry(thread, answered.messages.at(-1).id)).toBeFocused();
+    await expect(page.locator('#reply-alert')).toBeEmpty();
+  });
+
+test('review requests and responses on my thread are not ordinary reply alerts', { tag: '@journey' },
+  async ({ page, presentation }) => {
+    const { present, cli } = presentation;
+    const ready = await present(source);
+    const { path, revision } = ready;
+    const { id } = cli('comment', path, '--author', 'Jo', '--quote', 'worker', '--body', 'One per worker?').thread;
+    await join(page, ready);
+    const title = await page.title();
+    const thread = card(page, id);
+    const alert = page.locator('#reply-alert');
+    const request = cli('request', path, id, '--author', 'Max', '--to', 'Ada', '--body', 'Check ownership?');
+    const question = request.thread.messages.at(-1);
+    await expect(entry(thread, question.id)).toContainText('Review request to Ada');
+    await expect(alert).toBeEmpty();
+    const evidence = 'One writer per worker.';
+    const approval = cli('approve', path, question.id, '--author', 'Ada', '--revision', revision, '--body', evidence);
+    await expect(entry(thread, approval.thread.messages.at(-1).id)).toContainText(evidence);
+    await expect(alert).toBeEmpty();
+    await expect(page).toHaveTitle(title);
+    const reply = cli('reply', path, id, '--author', 'Ada', '--body', evidence).thread.messages.at(-1);
+    await expect(alert).toHaveText('1 new reply');
+    await button(page, 'Go to reply').press('Enter');
+    await expect(entry(thread, reply.id)).toBeFocused();
+  });
+
 test('a private reply survives peer finish without becoming an immediate reply draft', async ({ page, context, presentation }) => {
   const { present, cli } = presentation;
   const ready = await present(source);
@@ -487,6 +532,69 @@ test('loss of local storage blocks publication and warns before losing unsaved e
 });
 
 for (const finish of [false, true]) {
+  test(`block a recovered ${finish ? 'finish' : 'note'} until the original review history is restored`,
+    { tag: '@journey' }, async ({ page, context, presentation }) => {
+      const { present, stop, resume, cli } = presentation;
+      const ready = await present(source);
+      const { review_id, document_id, revision, url } = ready;
+      const sidecar = `${ready.path}.doct.json`;
+      const earlier = readFileSync(sidecar);
+      await join(page, ready);
+      await inspect(page);
+      await note(page).fill('First round');
+      const first = await submit(page);
+      const current = readFileSync(sidecar);
+      if (finish) await button(page, 'Finish review').press('Enter');
+      else {
+        await inspect(page);
+        await note(page).fill('Second round');
+      }
+      const code = await protect(page);
+      // Lose the request before publication, with a frozen cursor floor of 1.
+      await page.route('**/api/review', route => route.abort(), { times: 1 });
+      await button(preview(page), finish ? 'Confirm finish' : 'Send review').press('Enter');
+      await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
+      const submission_id = await submissionID(page);
+      await page.close();
+
+      async function recover(history) {
+        await stop();
+        writeFileSync(sidecar, history);
+        const resumed = await resume(review_id, new URL(url).host);
+        expect(resumed).toMatchObject({ review_id, document_id, revision, url });
+        const client = await context.newPage();
+        const posts = observePosts(client);
+        await join(client, resumed);
+        await inspect(client);
+        await unlock(client, code);
+        await button(preview(client), 'Use this session').press('Enter');
+        await expect(retry(client)).toBeEnabled();
+        expect(await submissionID(client)).toBe(submission_id);
+        expect(posts).toHaveLength(0);
+        return { client, posts };
+      }
+
+      const older = await recover(earlier);
+      await retry(older.client).press('Enter');
+      await expect(older.client.locator('#review-error')).toContainText(/review history moved backwards/i);
+      expect(older.posts).toHaveLength(0);
+      expect(cli('feedback', review_id)).toMatchObject({ cursor: 0, finished: false, events: [] });
+      expect(await submissionID(older.client)).toBe(submission_id);
+      if (!finish) await expect(note(older.client)).not.toBeEditable();
+      await older.client.close();
+
+      const { client, posts } = await recover(current);
+      const response = client.waitForResponse('**/api/review');
+      await retry(client).press('Enter');
+      expect(await (await response).json()).toMatchObject({ submission_id, cursor: 2, finish });
+      await expect(preview(client)).toBeHidden();
+      expect(posts).toHaveLength(1);
+      expect(cli('feedback', review_id)).toMatchObject({ cursor: 2, finished: finish, events: [
+        { submission_id: first.submission_id, note: 'First round' },
+        { submission_id, ...(finish ? { event: 'review.finished' } : { note: 'Second round' }) },
+      ] });
+    });
+
   test(`reconcile a lost ${finish ? 'finish' : 'mixed review'} receipt after reload and listener restart`,
     { tag: '@journey' }, async ({ page, context, presentation }) => {
       const { present, cli, stop, resume } = presentation;

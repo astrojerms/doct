@@ -716,6 +716,12 @@ export function createPresentation({signal, request, room, notify, refresh, clea
         return presentationChanged();
       }
       if (!synced()) return;
+      // An older sidecar can match both identities but publish at a cursor
+      // that could never confirm this operation against its original floor.
+      if (snapshot.presentation.cursor < after) {
+        failure = 'Review history moved backwards. Restore the original history before trying again.';
+        return;
+      }
       if (!replay) {
         if (finished || snapshot.presentation.finished || revision !== intent.revision) return;
         const changed = snapshot.revision !== intent.revision;

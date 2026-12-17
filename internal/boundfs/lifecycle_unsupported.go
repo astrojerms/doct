@@ -13,3 +13,5 @@ func (*Root) StageDir(string, ...File) (*DirStage, error) { return nil, errors.E
 func (*DirStage) Check() error                            { return errors.ErrUnsupported }
 func (*DirStage) Publish(func() error) error              { return errors.ErrUnsupported }
 func (*DirStage) Discard()                                { panic(errors.ErrUnsupported) }
+
+func (*Root) UpdateDir(string, map[string][]byte, ...File) error { return errors.ErrUnsupported }

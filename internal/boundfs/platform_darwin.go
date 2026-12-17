@@ -11,6 +11,10 @@ func publishExclusive(from int, old string, to int, name string) error {
 	return unix.RenameatxNp(from, old, to, name, unix.RENAME_EXCL)
 }
 
+func swapDirs(parent int, a, b string) error {
+	return unix.RenameatxNp(parent, a, parent, b, unix.RENAME_SWAP)
+}
+
 func birthTime(_ int, st *unix.Stat_t) int64 { return st.Btim.Nano() }
 
 func descriptorPath(fd int) (string, error) {

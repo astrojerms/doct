@@ -72,6 +72,10 @@ func (r *Root) StageDir(name string, files ...File) (*DirStage, error) {
 	if err := r.Absent(name); err != nil {
 		return nil, err
 	}
+	return r.stageDir(name, files)
+}
+
+func (r *Root) stageDir(name string, files []File) (*DirStage, error) {
 	parent, err := r.parent(name)
 	if err != nil {
 		return nil, err
@@ -171,14 +175,20 @@ func (s *DirStage) Publish(check func() error) error {
 	if err := publishExclusive(parent, s.dir, parent, s.name); err != nil {
 		return err
 	}
+	s.published(s.root)
+	return errors.Join(unix.Fsync(parent), s.Check())
+}
+
+func (s *DirStage) published(root *Root) {
 	s.dir = s.name
+	s.root = root
 	for i := range s.files {
+		s.files[i].root = root
 		s.files[i].name = s.dir + "/" + s.names[i]
 	}
 	if s.state != nil {
 		s.state.file.name = s.dir + "/" + s.state.path
 	}
-	return errors.Join(unix.Fsync(parent), s.Check())
 }
 
 // Discard only removes our checked, unpublished files. If someone changed

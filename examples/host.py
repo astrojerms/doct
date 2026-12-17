@@ -171,10 +171,54 @@ def check_thread(state, event, comment, view):
     return thread
 
 
-def plan(event):
+def guard(thread):
+    control = thread["controls"][0]
+    require(control["id"] == thread["id"] and control["guard"], "Missing whole-thread guard")
+    return control["guard"]
+
+
+def inspect_batch(state, client, event, items):
+    # Inspect every submission before the first write, including each message
+    # on a repeated thread. Feedback alone can't reveal a moved follow-up.
+    markdown, source, sections = check_passages(state, client, event["comments"])
+    views = {}
+    threads = {}
+    for item in items:
+        target = item["thread_id"]
+        if target not in views:
+            views[target] = client.call("thread", id=target)
+        thread = inspect_thread(state, event, item, views[target])
+        if target not in threads:
+            guard(thread)
+            location = thread["location"]
+            require(0 <= location["start"] < location["end"] <= len(source)
+                    and source[location["start"]:location["end"]] == thread["anchor"]["quote"].encode(),
+                    "Selection no longer matches the reviewed source")
+            threads[target] = thread
+    context = dict(markdown=markdown, sections=sections, items=items, threads=threads)
+    return context, {target: set(view["submitted_message_ids"]) for target, view in views.items()}
+
+
+def before_action(state, client, event, item, threads):
+    # The callback or a previous write may have taken time. Compare the
+    # entire inspected batch with one bound snapshot before each new write.
+    target = item["thread_id"]
+    if len(threads) == 1:
+        current = {target: inspect_thread(state, event, item, client.call("thread", id=target))}
+    else:
+        view = client.call("threads")
+        check_view(state, view)
+        current = {t["id"]: t for t in view["threads"] if t["id"] in threads}
+    require(current.keys() == threads.keys() and all(
+        guard(current[key]) == guard(thread) and current[key]["location"] == thread["location"]
+        for key, thread in threads.items()), "Discussion changed before write; inspect again")
+    return current[target]
+
+
+def plan(event, items):
     # The host authorizes just this script for the sample design. Questions and
     # the cover note are data, never tool names, commands or authority to edit.
-    for comment in ordered(event):
+    for comment in items:
         if "index" in comment or event["cursor"] > 1:
             answer = "A shared database would need coordination between writers."
         elif comment["quote"] == STORAGE:
@@ -236,8 +280,11 @@ def handle(args, state, client, event):
     """Resume one task. Return False for a deliberate break before checkpointing."""
     finish = check_event(state, event, state["cursor"] + 1)
     require(event["revision"] == state["revision"], "Document revision changed; inspect again")
-    if event["comments"] or event.get("replies"):
-        check_passages(state, client, event["comments"])
+    items = ordered(event)
+    if items:
+        context, submitted = inspect_batch(state, client, event, items)
+        threads = context["threads"]
+        require(feedback(state, client)[0] == event, "Feedback changed during inspection")
 
     # Bind the action list to this exact visible batch without keeping bodies.
     # A correction or withdrawal while interrupted needs human inspection.
@@ -248,35 +295,44 @@ def handle(args, state, client, event):
     require(pending["submission_id"] == event["submission_id"] and pending["digest"] == digest,
             "Pending feedback changed or became hidden; reconcile manually")
     actions = pending["actions"]
-    for index, (op, comment, text) in enumerate(plan(event)):
+    steps = list(plan(event, items))
+    require(len(actions) <= len(steps), "Pending action changed; inspect manually")
+    for index, (op, comment, text) in enumerate(steps):
         target = comment["thread_id"]
-        view = client.call("thread", id=target)
-        thread = inspect_thread(state, event, comment, view)
-        items = thread["messages"] if op == "reply" else thread.get("suggestions", [])
         intent = {"op": op, "thread_id": target, "text": text}
+        collection = "messages" if op == "reply" else "suggestions"
         if index < len(actions):
             saved = actions[index]
             require(saved["intent"] == intent, "Pending action changed; inspect manually")
-            submitted = set(view["submitted_message_ids"]) if op == "reply" else ()
-            result_id = confirm_action(saved, items, op, text, event, comment, submitted)
+            result_id = confirm_action(saved, threads[target].get(collection, []), op, text,
+                                       event, comment, submitted[target] if op == "reply" else ())
             actions[index] = {"intent": intent, "result_id": result_id}
             continue
 
-        control = thread["controls"][0]
-        require(control["id"] == target and control["guard"], "Missing whole-thread guard")
-        actions.append({"intent": intent, "before": [item["id"] for item in items]})
+        thread = before_action(state, client, event, comment, threads)
+        before = [item["id"] for item in thread.get(collection, [])]
+        actions.append({"intent": intent, "guard": guard(thread), "before": before})
         save(args.state, state)
         fields = {"body": text} if op == "reply" else {"replacement": text}
-        result = client.call(op, id=target, guard=control["guard"], revision=state["revision"], **fields)
+        result = client.call(op, id=target, guard=guard(thread), revision=state["revision"], **fields)
         if op == "reply":
-            item = check_thread(state, event, comment, result)["messages"][-1]
+            threads[target] = check_thread(state, event, comment, result)
+            item = threads[target]["messages"][-1]
         else:
             item = result["suggestion"]
-        require(item["id"] not in actions[index]["before"] and matches(item, op, text, event, comment),
+        require(item["id"] not in before and matches(item, op, text, event, comment),
                 "Unexpected receipt; reconcile before continuing")
         if args.step:
             return False  # Simulate stopping after publication but before saving the result.
         actions[index] = {"intent": intent, "result_id": item["id"]}
+        if op == "suggest" and index + 1 < len(steps):
+            # A proposal receipt, unlike a reply, doesn't include the updated
+            # thread. Account for just this proposal in the next guard check.
+            updated = inspect_thread(state, event, comment, client.call("thread", id=target))
+            require(updated == {**thread, "suggestions": [*thread.get("suggestions", []), item],
+                                "controls": [updated["controls"][0], *thread["controls"][1:]]},
+                    "Discussion changed after proposal; inspect again")
+            threads[target] = updated
 
     # Keep confirmed IDs through the handoff. If stdout fails, replay the
     # event from the old cursor without repeating any of its writes.

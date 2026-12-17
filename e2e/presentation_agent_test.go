@@ -229,7 +229,10 @@ func TestPresentationAgentFirstFollowup(t *testing.T) {
 				h := startPythonExample(t, script, "serve", source, "")
 				id := decode[response](t, h.ok(t, "comment", h.Path, "--quote", "worker",
 					"--start", strconv.Itoa(strings.Index(source, "worker")), "--author", "Pat", "--body", "Ownership", "--json")).Thread.ID
-				h.queueFollowup(t, id, "Jo", "Which worker writes?")
+				// A valid opener precedes the follow-up. Its answer must not
+				// escape if the second target fails its first inspection.
+				h.queueFollowup(t, id, "Jo", "Which worker writes?",
+					presentationComment{Start: 0, Quote: "Red", Body: "Who writes first?"})
 				h.submit(t, "finish-first-followup", "Jo", "", true)
 				if placement == "redirected" {
 					// The reply points to the discussion. Its feedback alone
@@ -245,8 +248,12 @@ func TestPresentationAgentFirstFollowup(t *testing.T) {
 				} else {
 					h.handled(t, h.pickup(t, true), "0")
 					h.saved(t, 2, true, false)
-					th := h.detail(t, h.Path, id)
-					if len(th.Messages) != 3 || th.Messages[2].Author != "ada" ||
+					threads := decode[response](t, h.ok(t, "threads", h.Path, "--json")).Threads
+					if len(threads) != 2 || len(threads[1].Messages) != 2 || threads[1].Messages[1].Author != "ada" {
+						t.Fatalf("missing answer to preceding opener: %+v", threads)
+					}
+					th := threads[0]
+					if th.ID != id || len(th.Messages) != 3 || th.Messages[2].Author != "ada" ||
 						script == "agent.py" && !strings.Contains(th.Messages[2].Body, "Red worker writes.") {
 						t.Fatalf("wrong first answer on the original occurrence: %+v", th)
 					}
@@ -257,9 +264,9 @@ func TestPresentationAgentFirstFollowup(t *testing.T) {
 	}
 }
 
-// Interrupt one real MCP connection at the first request after batch preparation,
-// just before forwarding the write, or after receiving its result. Restarts use
-// the real binary directly, so any repeated or out-of-order write is observable.
+// Interrupt a real MCP connection after batch preparation, just before
+// forwarding a write, or on either side of checkpointing its result.
+// Restarts use the real binary so any repeated or out-of-order write is visible.
 func interruptReply(stage string) string {
 	return strings.Replace(`#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -270,9 +277,10 @@ stage = 'STAGE'
 with subprocess.Popen([doct, *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as mcp:
     for line in sys.stdin.buffer:
         request = json.loads(line)
-        if stage == 'prepared':
+        if stage in ('prepared', 'recorded'):
             with open('host state.json') as checkpoint:
-                if json.load(checkpoint)['pending'] is not None:
+                pending = json.load(checkpoint)['pending']
+                if pending and (stage == 'prepared' or 'result_id' in pending['actions'][0]):
                     open('dropped', 'x').close()
                     break
         reply = request.get('params', {}).get('name') == 'reply'
@@ -327,6 +335,65 @@ def resume(task, event, context):
 	h.ok(t, "delete", h.Path, prior, "--guard", th.control(t, prior).Guard)
 	h.stoppedWithoutWriting(t, true)
 	h.stopServing(t)
+}
+
+func TestPresentationAgentCallbackDependencies(t *testing.T) {
+	for _, stage := range []string{"prepared", "after", "recorded"} {
+		for _, change := range []string{"unchanged", "objection"} {
+			t.Run(stage+"/"+change, func(t *testing.T) {
+				h := startPythonExample(t, "agent.py", "serve", exampleSource, interruptReply(stage))
+				id := decode[response](t, h.ok(t, "comment", h.Path, "--quote", "one", "--start", "0",
+					"--author", "Pat", "--body", "Storage", "--json")).Thread.ID
+				h.followup(t, id) // A, B, A: both answers can depend on the other thread.
+				h.submit(t, "finish-objections", "Jo", "", true)
+				h.follow(t, exampleTask, `
+def resume(task, event, context):
+    a, b, again = context["items"]
+    def report(item):
+        messages = context["threads"][item["thread_id"]]["messages"]
+        return "Objection." if any(m["body"] == "I object." for m in messages) else "No objections."
+    return {a["message_id"]: report(b), b["message_id"]: report(a), again["message_id"]: "Noted."}
+`, false)
+				h.saved(t, 0, false, true)
+				threads := decode[response](t, h.ok(t, "threads", h.Path, "--json")).Threads
+				if len(threads) != 2 || len(threads[1].Messages) != 1 {
+					t.Fatalf("unexpected discussions at interruption: %+v", threads)
+				}
+				a, b := threads[0], threads[1]
+				if stage == "prepared" {
+					if len(a.Messages) != 3 {
+						t.Fatalf("answered before interruption: %+v", a)
+					}
+				} else if len(a.Messages) != 4 || a.Messages[3].Body != "No objections." {
+					t.Fatalf("missing first publication: %+v", a)
+				}
+				if change == "objection" {
+					// Before any write, A depends on B's original guard. After
+					// one write, B depends on A plus just the worker's reply.
+					target := a.ID
+					if stage == "prepared" {
+						target = b.ID
+					}
+					h.ok(t, "reply", h.Path, target, "--author", "Pat", "--body", "I object.")
+					h.stoppedWithoutWriting(t, true)
+				} else {
+					h.handled(t, h.follow(t, exampleTask, `
+def resume(task, event, context):
+    raise AssertionError("already prepared")
+`, true), "0")
+					h.saved(t, 2, true, false)
+					got := decode[response](t, h.ok(t, "threads", h.Path, "--json")).Threads
+					if len(got) != 2 || len(got[0].Messages) != 5 || len(got[1].Messages) != 2 ||
+						got[0].Messages[3].Body != "No objections." || got[1].Messages[1].Body != "No objections." ||
+						got[0].Messages[4].Body != "Noted." ||
+						stage != "prepared" && got[0].Messages[3].ID != a.Messages[3].ID {
+						t.Fatalf("lost, regenerated or duplicated replies: %+v", got)
+					}
+				}
+				h.stopServing(t)
+			})
+		}
+	}
 }
 
 func TestPresentationAgentSubmittedLookalike(t *testing.T) {

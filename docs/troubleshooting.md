@@ -42,6 +42,11 @@ Run `doct threads plan.md --json` on the original pair to check the result.
   or special files. Use the exact physical path (on macOS, for example,
   `/private/tmp` rather than `/tmp`). Don't follow an unexpected link,
   elevate privileges, or delete the target to get past the error.
+  Keep the managed package private to its owner. If you're in a temporary
+  review, switch to your project directory before installing a project skill.
+- **Package in use:** Wait for the other writer to finish, then check
+  `doct setup status` before retrying. A review of `SKILL.md` can add a
+  discussion file to the package. Preserve that file along with the skill.
 - **Interrupted setup or lost output:** Check [status](reference/cli.md#agent-skill-setup)
   before retrying. A change might already have taken effect.
   If cleanup failed, save the recovery path from the error. The active

@@ -78,25 +78,35 @@ func TestHostActivitySnapshotsAndInvalidations(t *testing.T) {
 		}
 		quiet := func(d time.Duration) {
 			t.Helper()
+			// A timer and a watch tick can wake together. Finish both
+			// polls and any resulting flush before the next publication.
+			time.Sleep(d)
+			synctest.Wait()
 			select {
 			case frame := <-events:
 				t.Fatalf("unexpected refresh: %q", frame)
-			case <-time.After(d):
+			default:
 			}
+		}
+		changed := func() {
+			t.Helper()
+			expectPresentationChange(t, events)
+			quiet(0)
 		}
 		const disconnected = `{"phase":"disconnected"}`
 		const waiting = `{"phase":"waiting","cursor":0}`
+		quiet(0)
 		snapshots(disconnected)
 		beat(1, "waiting", 0)
-		expectPresentationChange(t, events)
+		changed()
 		snapshots(waiting)
 		quiet(2 * time.Second)
 		beat(2, "waiting", 0)
 		quiet(4 * time.Second)
 		beat(2, "waiting", 0) // Replacing the file cannot renew the same beat.
-		quiet(3500 * time.Millisecond)
+		quiet(4*time.Second - time.Nanosecond)
 		snapshots(waiting)
-		expectPresentationChange(t, events)
+		changed()
 		snapshots(disconnected)
 		beat(1, "waiting", 0)
 		quiet(500 * time.Millisecond)
@@ -107,23 +117,23 @@ func TestHostActivitySnapshotsAndInvalidations(t *testing.T) {
 			t.Fatal("activity changed discussion, deliveries or presence")
 		}
 		submitBatch(t, s, batchFor(getView(t, s)), 200)
-		expectPresentationChange(t, events)
+		changed()
 		snapshots(disconnected) // No retroactive pickup.
 		beat(4, "waiting", 0)
-		expectPresentationChange(t, events)
+		changed()
 		snapshots(waiting)
 		beat(5, "reviewing", 1)
-		expectPresentationChange(t, events)
+		changed()
 		snapshots(`{"phase":"reviewing","cursor":1}`)
 		beat(6, "responding", 1)
-		expectPresentationChange(t, events)
+		changed()
 		finish := batchFor(getView(t, s))
 		finish.Finish, finish.Comments, finish.Note = true, nil, ""
 		submitBatch(t, s, finish, 200)
-		expectPresentationChange(t, events)
+		changed()
 		snapshots(`{"phase":"responding","cursor":1}`)
 		beat(7, "reviewing", 2) // Finish isn't another submission.
-		expectPresentationChange(t, events)
+		changed()
 		snapshots(disconnected)
 		if p := getView(t, s).Presentation; !p.Finished || p.Cursor != 2 {
 			t.Fatal("activity overrode durable finish")

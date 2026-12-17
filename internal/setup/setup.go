@@ -1,0 +1,225 @@
+// Package setup manages the bundled agent skill in one explicit skills directory.
+package setup
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io/fs"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/portable/pathcheck"
+	"github.com/astrojerms/doct/skills"
+)
+
+const (
+	pkg        = "doct"
+	skill      = "SKILL.md"
+	receipt    = ".doct-install"
+	prefix     = "doct skill v1 sha256:"
+	recordSize = len(prefix) + 2*sha256.Size + 1
+)
+
+// Result describes the installation after the requested operation.
+type Result struct {
+	Path    string `json:"path"`
+	Status  string `json:"status"`
+	Changed bool   `json:"changed"`
+}
+
+// Run installs, inspects or removes the skill. An empty skillsDir selects
+// the user's default; explicit directories do not depend on HOME.
+func Run(action, skillsDir string) (Result, error) {
+	if action != "install" && action != "status" && action != "uninstall" {
+		return Result{}, fmt.Errorf("unknown setup action %q", action)
+	}
+	dir, err := directory(skillsDir)
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{Path: filepath.Join(dir, pkg, skill), Status: "absent"}
+	// Check the full target before creating any parents: the appended
+	// doct directory itself could be the user's private config directory.
+	if err := boundfs.OutsideStorageAllowMissingHome(result.Path); err != nil {
+		return Result{}, fmt.Errorf("%q: %w", result.Path, err)
+	}
+	if err := result.run(action, dir); err != nil {
+		return Result{}, fmt.Errorf("%q: %w", result.Path, err)
+	}
+	return result, nil
+}
+
+func directory(dir string) (string, error) {
+	if dir == "" {
+		home := os.Getenv("HOME")
+		if !filepath.IsAbs(home) {
+			return "", errors.New("set an absolute HOME or supply --skills-dir DIR")
+		}
+		dir = strings.TrimRight(home, "/") + "/.agents/skills"
+	}
+	first, _, _ := strings.Cut(dir, "/")
+	if strings.TrimSpace(dir) == "" || strings.Contains(first, ":") || strings.Contains(dir, "://") || strings.HasPrefix(dir, "//") {
+		return "", errors.New("expected a local skills directory")
+	}
+	if !filepath.IsAbs(dir) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		dir = cwd + "/" + dir
+	}
+	if !utf8.ValidString(dir) || strings.IndexFunc(dir, unicode.IsControl) >= 0 || strings.Contains(dir, "\\") {
+		return "", errors.New("invalid skills directory")
+	}
+	// Cleaning a link followed by /.. would silently choose a different
+	// directory before boundfs could reject the link.
+	for part := range strings.SplitSeq(dir, "/") {
+		if part == ".." {
+			return "", errors.New("use a physical skills directory without .. components")
+		}
+	}
+	dir = filepath.Clean(dir)
+	if dir == "/" {
+		return "", errors.New("choose a skills directory below the filesystem root")
+	}
+	if pathcheck.PrivateImage(dir) {
+		return "", errors.New("cannot use private doct storage or reserved review paths; choose a separate local path")
+	}
+	return dir, nil
+}
+
+func (result *Result) run(action, dir string) error {
+	if err := checkParents(dir, action == "install"); err != nil {
+		if errors.Is(err, fs.ErrNotExist) && action != "install" {
+			return nil
+		}
+		return err
+	}
+	root, err := boundfs.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	// Serialize the whole lifecycle on the shared parent. Neither an absent
+	// package nor one exchanged by an upgrade provides a stable lock.
+	unlock, err := root.Lock(".")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// Permissions may have changed while waiting for the parent lock.
+	if err := checkParents(dir, false); err != nil {
+		return err
+	}
+	state, old, err := inspect(root)
+	if err != nil {
+		return err
+	}
+	result.Status = state
+	if action == "status" || action == "install" && state == "current" || action == "uninstall" && state == "absent" {
+		return nil
+	}
+	if state == "unmanaged" || state == "modified" {
+		return fmt.Errorf("%s skill; inspect and back up the package before moving it aside", state)
+	}
+	var data map[string][]byte
+	result.Status = "absent"
+	if action == "install" {
+		data = map[string][]byte{skill: skills.Doct, receipt: record(skills.Doct)}
+		result.Status = "current"
+	}
+	if err := root.UpdateDir(pkg, data, old...); err != nil {
+		return err
+	}
+	result.Changed = true
+	return nil
+}
+
+func record(data []byte) []byte {
+	return fmt.Appendf(nil, prefix+"%x\n", sha256.Sum256(data))
+}
+
+func validRecord(data []byte) bool {
+	return len(data) == recordSize && bytes.HasPrefix(data, []byte(prefix)) &&
+		data[len(data)-1] == '\n' && len(bytes.Trim(data[len(prefix):len(data)-1], "0123456789abcdef")) == 0
+}
+
+// Check physical directories before creating children or trusting a receipt.
+// A manual package need not be private, but it mustn't allow arbitrary replacement.
+func checkDirectory(root *boundfs.Root, name string) (os.FileInfo, error) {
+	f, _, err := root.OpenDir(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&0002 != 0 && info.Mode()&os.ModeSticky == 0 {
+		return nil, fmt.Errorf("unsafe world-writable skills path component %q", name)
+	}
+	return info, nil
+}
+
+func inspect(root *boundfs.Root) (string, []boundfs.File, error) {
+	if _, err := checkDirectory(root, pkg); errors.Is(err, fs.ErrNotExist) {
+		return "absent", nil, nil
+	} else if err != nil {
+		return "", nil, err
+	}
+	proof, _, err := read(root, pkg+"/"+receipt, int64(recordSize))
+	if err != nil {
+		return "", nil, err
+	}
+	if !validRecord(proof.Data) {
+		// Even without a receipt, reject a link or device at the skill path.
+		err := root.CheckFile(pkg+"/"+skill, math.MaxInt64)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", nil, err
+		}
+		return "unmanaged", nil, nil
+	}
+	file, skillInfo, err := read(root, pkg+"/"+skill, 1<<20)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, info := range []os.FileInfo{proof.Info, skillInfo} {
+		if info != nil && (info.Mode() != 0600 || boundfs.CheckOwner(info) != nil) {
+			return "", nil, fmt.Errorf("unsafe owner or permissions on %q", info.Name())
+		}
+	}
+	return inspectManaged(root, file, proof)
+}
+
+func inspectManaged(root *boundfs.Root, file, proof boundfs.File) (string, []boundfs.File, error) {
+	match, err := root.MatchPrivateEntries(pkg, skill, receipt)
+	if err != nil {
+		return "", nil, err
+	}
+	if !match || file.Info == nil || !bytes.Equal(proof.Data, record(file.Data)) {
+		return "modified", nil, nil
+	}
+	state := "outdated"
+	if bytes.Equal(file.Data, skills.Doct) {
+		state = "current"
+	}
+	return state, []boundfs.File{file, proof}, nil
+}
+
+// Missing and oversized files both lack a content snapshot. Only missing
+// files lack metadata: managed permissions still apply to oversized edits.
+func read(root *boundfs.Root, name string, limit int64) (boundfs.File, os.FileInfo, error) {
+	file, info, err := root.ReadOrStat(name, limit)
+	if errors.Is(err, fs.ErrNotExist) {
+		return boundfs.File{}, nil, nil
+	}
+	return file, info, err
+}

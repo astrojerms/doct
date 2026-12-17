@@ -31,22 +31,48 @@ the skill, and enabling the skill grants no permissions.
    Look for `present`, `feedback`, and `resume`. Use v0.10.0 or later for
    text and v0.13.0 or later for artifact discussions. Restart hosts and MCP
    servers still using an older copy.
-2. Get the [skill file](../../skills/doct/SKILL.md) from the matching
-   release or checkout. If your host supports `SKILL.md` packages, select
-   the `skills/doct` directory in its skill manager. Alternatively, set
-   `SKILLS_DIR` to the host's existing, trusted user skills directory and
-   run this from the checkout root:
+2. Run `doct setup --help`. If it lists `install`, `status`, and
+   `uninstall`, choose **one** skills directory your host reads. Setup
+   uses the bundled file offline. It doesn't edit your shell or host
+   settings, start a server, or create a review.
+
+   For the default `~/.agents/skills/doct/SKILL.md`:
+
+   ```sh
+   doct setup install
+   doct setup status
+   ```
+
+   For a host that reads `~/.claude/skills` instead:
+
+   ```sh
+   doct setup install --skills-dir "$HOME/.claude/skills"
+   doct setup status --skills-dir "$HOME/.claude/skills"
+   ```
+
+   For one trusted project, run both commands from the project root with
+   `--skills-dir .agents/skills`. Pass the **parent** of `doct`, not the
+   package itself. Use the same directory for every operation. Expect
+   `current` and the path your host reads. If setup refuses an existing
+   copy, [preserve it before switching](../troubleshooting.md#skill-setup-fails-or-the-host-cant-find-doct).
+
+   **Manual alternative:** v0.17.0 doesn't include `setup`. Either
+   [install from a checkout with setup](../getting-started/installation.md#optional-set-up-an-agent)
+   or get the [skill file](../../skills/doct/SKILL.md) from the release or
+   checkout matching your binary. Select `skills/doct` in your host's skill
+   manager. To copy it manually instead, set `SKILLS_DIR` to the host's
+   existing, trusted user skills directory and run from the checkout root:
 
    ```sh
    mkdir "${SKILLS_DIR:?Set SKILLS_DIR to the host skills directory}/doct" &&
      cp skills/doct/SKILL.md "$SKILLS_DIR/doct/"
    ```
 
-   If `doct` already exists there, inspect it before updating. Reload the
-   host's skills and enable doct for the task. If your host doesn't discover
+   If `doct` already exists there, inspect it before updating.
+3. Reload the host's skills and enable doct for the task. If your host doesn't discover
    skills, attach the file as optional task instructions instead. To disable
    it, deselect it or remove those instructions.
-3. Confirm that the host can store the review on a trusted local filesystem
+4. Confirm that the host can store the review on a trusted local filesystem
    and keep a foreground process running on the reviewer's machine. Agree
    how the host will [continue the task](#continue-the-task). Give it only
    [the access it needs](../reference/presentations.md#permissions-and-limits).
@@ -57,7 +83,7 @@ the skill, and enabling the skill grants no permissions.
    Upgrade all clients before the first send **or finish**, which needs at
    least a [version 4 sidecar](../reference/presentations.md#retention-and-compatibility).
    Publishing an artifact comment requires version 5.
-4. Try this request:
+5. Try this request:
 
    > Present your worker storage design as a doct review. Reply inline and
    > suggest wording, but don't edit the file.
@@ -68,7 +94,32 @@ the skill, and enabling the skill grants no permissions.
    itself, return to the same task and say **Check my doct review**.
 
 For short questions or a chat-only request, stay in chat without creating
-a file or listener. The remaining sections are for host implementers.
+a file or listener.
+
+## Refresh or remove the skill
+
+After upgrading the executable, run `doct setup status` for each managed
+copy. If it reports `outdated`, run `doct setup install` with the new
+binary and check for `current`. Reload your host. See the [setup reference](../reference/cli.md#agent-skill-setup)
+for all states and JSON output.
+
+Before removing the executable, disable doct in your host. For the default
+installation, run:
+
+```sh
+doct setup uninstall
+doct setup status
+```
+
+Expect `absent`. For another installation, repeat both commands with the
+original `--skills-dir` from the same directory. Reload or restart the host.
+For manual installations, use the host's skill manager or move your manual
+copy outside the skills directory.
+
+Uninstall removes only the managed `doct` directory and its receipt. It
+keeps shared parent directories, other skills, the executable, settings,
+documents, reviews, history, drafts, and sessions. Don't run `doct cleanup
+REVIEW_ID` to uninstall a skill. That command is for a presentation.
 
 ## Present the answer
 

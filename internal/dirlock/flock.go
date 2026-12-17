@@ -4,6 +4,7 @@
 package dirlock
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -15,15 +16,37 @@ func Lock(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-		if err != syscall.EINTR {
-			break
-		}
-	}
-	if err != nil {
+	if err := lockOpened(f); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
+}
+
+func lockOpened(f *os.File) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		break
+	}
+
+	// The directory may have been replaced while we waited. Resolve the
+	// original spelling again, including any symlink/.. components.
+	locked, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := os.Stat(f.Name())
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(locked, current) {
+		return errors.New("directory changed while acquiring lock")
+	}
+	return nil
 }

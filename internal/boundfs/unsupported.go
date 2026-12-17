@@ -28,6 +28,9 @@ func (*Root) LockContext(context.Context, ...string) (func(), error) {
 func (*Root) ReadUnchanged(string, int64, File, []byte, int64) (bool, error) {
 	return false, errors.ErrUnsupported
 }
+func (*Root) ReadOrStat(string, int64) (File, os.FileInfo, error) {
+	return File{}, nil, errors.ErrUnsupported
+}
 func (*Root) Read(string, int64) (File, error)   { return File{}, errors.ErrUnsupported }
 func (*Root) CheckFile(string, int64) error      { return errors.ErrUnsupported }
 func (*Root) RegularOrAbsent(string, int64) bool { return false }

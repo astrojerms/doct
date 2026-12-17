@@ -63,6 +63,22 @@ thread ID, not the submitted message ID, for a guarded `reply`. Inspect
 again after each write, even for two questions on one thread. MCP replies
 are immediate: they don't advance feedback and aren't safe to replay blindly.
 
+Only `thread` with `--review` returns these two additional top-level fields
+alongside `thread`:
+
+- `reattached` is `true` if anyone has reattached the discussion, even to
+  the same words on the same revision. Stop automated replies for inspection.
+  A matching quote and current placement don't prove which occurrence the
+  reviewer meant.
+- `submitted_message_ids` lists the currently visible submitted comments and
+  replies on this thread in message order, or `[]` if there are none. It
+  includes submissions from any presentation of this document without
+  identifying those presentations. Never count a listed message as your
+  immediate reply when recovering a lost result, even if its author and
+  body match.
+
+If either field is missing, stop rather than assuming `false` or `[]`.
+
 ### Local roles and tool arguments
 
 Each role includes the tools of the previous role. `tools/list` returns the

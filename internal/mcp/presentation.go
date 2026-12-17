@@ -35,7 +35,10 @@ func (s *server) addPresentationTools() {
 	// The base property maps are shared by ordinary local and remote servers.
 	for i := range s.tools {
 		t := &s.tools[i]
-		if t.Name == "reply" {
+		switch t.Name {
+		case "thread":
+			t.Description += " Check reattached before answering. submitted_message_ids identifies visible submissions, not immediate replies."
+		case "reply":
 			t.Input.Properties = maps.Clone(t.Input.Properties)
 			t.Input.Properties["guard"] = object{"type": "string", "minLength": 1, "description": "Whole thread guard (thread.controls[0].guard). Supply the inspected revision with it. Inspect again after a conflict; do not retry."}
 		}

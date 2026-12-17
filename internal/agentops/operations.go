@@ -247,6 +247,17 @@ func (q *operation) run(ctx context.Context) (any, error) {
 		if q.Op == "thread" && q.ID == "" {
 			return nil, errors.New("thread ID required")
 		}
+		if q.Op == "thread" && q.store != nil {
+			r, evidence, err := session.BoundPresentationThread(q.store, q.ID, q.Access, q.Images)
+			if err != nil {
+				return nil, err
+			}
+			r.Path = q.path
+			return struct {
+				ReviewResult
+				session.ThreadEvidence
+			}{Detail(r), evidence}, nil
+		}
 		v, err := q.view(ctx, session.ThreadFilter{ID: q.ID, Status: q.Status})
 		if err != nil {
 			return nil, err

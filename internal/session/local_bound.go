@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -60,6 +61,66 @@ func (s *localSnapshot) boundView(filter ThreadFilter, access review.Access) (Vi
 		}
 	}
 	return disclose(v, access)
+}
+
+// ThreadEvidence distinguishes a redirected selection and submitted messages
+// from ordinary replies without exposing delivery or management records.
+type ThreadEvidence struct {
+	Reattached          bool     `json:"reattached"`
+	SubmittedMessageIDs []string `json:"submitted_message_ids"`
+}
+
+// BoundPresentationThread inspects one visible discussion. Use the same
+// checked snapshot for its placement, guard and reconciliation evidence.
+func BoundPresentationThread(store *review.Store, id string, access review.Access, images asset.Set) (Result, ThreadEvidence, error) {
+	s, err := readBoundSnapshot(store, access, images)
+	if err != nil {
+		return Result{}, ThreadEvidence{}, err
+	}
+	t, err := s.file.Find(id)
+	if err != nil {
+		return Result{}, ThreadEvidence{}, err
+	}
+	var index *artifact.Index
+	if !t.Target.IsZero() {
+		index = s.doc.Artifacts()
+	}
+	r := result(&s.file, t, access, s.doc.Markdown, s.revision, index)
+	evidence := ThreadEvidence{
+		Reattached:          s.file.Reattached(id),
+		SubmittedMessageIDs: submittedMessageIDs(t, s.file.Deliveries),
+	}
+	if err := checkAccess(access, r.DocumentID); err != nil {
+		return Result{}, ThreadEvidence{}, err
+	}
+	return r, evidence, nil
+}
+
+// A submission in any presentation sharing this document rules out an
+// immediate reply. Return only IDs still visible on the inspected thread.
+func submittedMessageIDs(t *review.Thread, deliveries []review.Delivery) []string {
+	submitted := make(map[string]bool)
+	for i := range deliveries {
+		d := &deliveries[i]
+		for _, item := range d.Items {
+			if item.ThreadID == t.ID {
+				submitted[item.MessageID] = true
+			}
+		}
+		for _, reply := range d.Replies {
+			if reply.ThreadID == t.ID {
+				submitted[reply.MessageID] = true
+			}
+		}
+	}
+	ids := []string{}
+	for i := range t.Messages {
+		m := &t.Messages[i]
+		if !m.Deleted && submitted[m.ID] {
+			ids = append(ids, m.ID)
+		}
+	}
+	return ids
 }
 
 // BoundCatalogViewAs projects only the evidence needed by a catalog query.

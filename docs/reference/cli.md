@@ -94,8 +94,14 @@ absolute path or a path relative to the current directory. doct appends
 `doct/SKILL.md`. It doesn't search for a project root or remember `DIR`.
 The default requires an absolute `HOME`. Use the exact spelling of a
 physical path without `..` components or symbolic links. Blank paths and
-URLs aren't valid directories. Choose a location outside doct's private
-storage, including `.doct`, `.doct-sync`, and session and revision directories.
+URLs aren't valid directories. Don't install inside doct's private storage
+or use names reserved for reviews, such as `plan.md.doct.json` or
+`plan.md.doct.txn`.
+
+Choose a skills directory owned by you or root. Use a project directory
+only if you trust everyone who can change it, including members of a
+shared group. Setup rejects world-writable directories without the sticky
+bit, which restricts who can rename or remove entries.
 
 `install` creates missing directories privately and writes the bundled
 file and a receipt at `doct/.doct-install`. `status` never writes. `uninstall`

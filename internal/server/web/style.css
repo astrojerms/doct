@@ -120,6 +120,7 @@ kbd { font: 600 12px/1.4 ui-monospace, monospace; text-align: center; color: var
 #permissions, #review-help { background: var(--tint); color: var(--green); font-size: 14px; padding: 10px max(var(--gap), calc((100% - 1540px) / 2 + var(--gap))); }
 #presentation {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
   padding: 8px max(var(--gap), calc((100% - 1540px) / 2 + var(--gap)));
@@ -136,6 +137,10 @@ kbd { font: 600 12px/1.4 ui-monospace, monospace; text-align: center; color: var
 #unsent-count { font-weight: 650; color: var(--green); background: var(--tint); border-radius: 20px; padding: 4px 10px; }
 #unsent-count.pending { color: var(--amber); background: var(--warm); margin: 0; }
 #finish-review { border-color: var(--rule); }
+.review-turn { display: grid; grid-template-columns: minmax(0, 1fr) 14rem; align-items: center; flex-basis: 100%; }
+.reply-updates { text-align: end; min-height: 30px; }
+#reply-alert { color: var(--green); font-weight: 600; }
+#jump-reply { background: var(--tint); padding: 4px 7px; font-size: 13px; }
 #post-mode { font-size: 13px; color: var(--muted); margin-block: 8px; }
 #login {
   max-width: min(410px, calc(100% - 2 * var(--gap)));
@@ -376,6 +381,8 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #activity, #collaborate, #review-preview { width: 556px; }
 #review-details, #queue-help, #note-disclosure { margin-block: 10px; color: var(--muted); font-size: 14px; }
 #review-details code, #submission-id { font-size: 12px; unicode-bidi: isolate; }
+#review-author { white-space: break-spaces; }
+#preview-alert { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #review-items { padding-inline-start: 24px; }
 #review-items li { border-top: 1px solid var(--rule); padding-block: 10px; }
 #review-items li::marker { color: var(--green); font-weight: 650; }
@@ -386,7 +393,17 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #cover-note { margin-top: 5px; }
 #note-disclosure { border-radius: 8px; padding: 10px; color: var(--amber); background: var(--warm); }
 #review-latest { border-color: var(--control); }
-#review-error:not(:empty) { font-size: 14px; color: var(--red); margin-block: 12px; }
+#review-error:not(:empty), #recovery-error:not(:empty) { font-size: 14px; color: var(--red); margin-block: 12px; }
+#review-recovery { margin-top: 16px; padding: 12px; font-size: 14px; border-radius: 8px; background: var(--soft); }
+#review-recovery p { margin-block: 6px; }
+#recovery-status { color: var(--green); }
+#recovery-status.unsaved { color: var(--red); }
+#review-recovery button { background: var(--surface); margin-block: 4px; border-color: var(--rule); }
+#recovery-code { display: block; background: var(--surface); padding: 10px; user-select: all; }
+#unlock-review { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+#recovery-input { flex: 1 1 160px; }
+.thread-inspection { max-height: 36dvh; overflow: auto; white-space: pre-wrap; unicode-bidi: plaintext; padding: 10px; background: var(--desk); border-radius: 6px; }
+#review-items .review-target.stale { color: var(--red); }
 #review-preview footer { margin: 16px 0 0; padding-top: 14px; justify-content: flex-end; }
 #review-preview footer button { font-size: 14px; }
 #activity-note, #collaboration-note { margin-block: 10px; color: var(--muted); font-size: 14px; }
@@ -541,7 +558,11 @@ html[data-workspace] #workspace-open { flex: none; }
   :root { --gap: 12px; --header: 132px; }
   .bar-content { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; }
   .identity, #account { grid-column: 1 / -1; gap: 5px; }
-  #presentation { flex-wrap: wrap; padding-block: 5px; }
+  #presentation { padding-block: 5px; }
+  .review-turn { grid-template-columns: minmax(0, 1fr) 7.5rem; font-size: 12px; }
+  .reply-updates { min-height: 48px; }
+  #reply-alert { display: block; }
+  #jump-reply { white-space: nowrap; }
   .review-heading { flex: 1 0 45%; }
   .review-progress { flex: 1 0 45%; }
   #review-title { font-size: 17px; }

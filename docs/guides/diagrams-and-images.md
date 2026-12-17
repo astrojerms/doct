@@ -133,8 +133,10 @@ navigation.
    unverified. You can still read and answer the question.
 4. Press Ctrl-C to stop the server.
 
-For [queued feedback](../integrations/agent-hosts.md) instead of immediate posts,
-use `doct present copy/queue.md --asset img/queue.svg` in place of `serve`.
+For [queued feedback](../getting-started/working-with-agents.md#send-a-review)
+instead of immediate posts, use `doct present copy/queue.md --asset img/queue.svg`
+in place of `serve`. A queued reply needs a verified, attached target.
+Upgrade all readers to v0.19.0 or later before sending one (format 6).
 After stopping, use `doct sessions` to find the ID and
 `doct resume REVIEW_ID --asset img/queue.svg` to show the panel again.
 

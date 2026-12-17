@@ -4,8 +4,11 @@ The app that runs your agent (the **host**) needs [doct](installation.md)
 on its own `PATH` and permission to keep a local process running. To review
 a sample without setting up an agent, [try `doct demo`](first-review.md).
 
-With v0.18.0 or later, check the executable and skill in the host's
-environment. Choose the command for your local host:
+Use **v0.19.0 or later** for queued replies, draft recovery, and live
+agent activity. To try automatic answers without a chat app or skill,
+[run the local Python agent](../integrations/agent-hosts.md#run-the-local-agent).
+
+For a chat app, check the executable and skill in the host's environment:
 
 - **Codex:** `doct doctor --host codex`
 - **Claude Code:** `doct doctor --host claude`
@@ -15,6 +18,7 @@ If the path is right and the skill is `absent` or `outdated`, run
 `current`. That checks the files, not whether the host loaded them.
 Reload the host's skills and select doct for the task. For another host,
 a project directory, or a manual installation, see [Install the skill](../integrations/agent-hosts.md#install-the-skill).
+Installing the skill doesn't start a worker or schedule another turn.
 
 ## Ask for a review
 
@@ -44,25 +48,32 @@ won't send a round of feedback to the agent.
 
 ## Send a review
 
-In a presentation, new comments wait in a private queue until you send
-them together. **Replies to existing threads and highlights take effect
-immediately.** They don't send the queue or notify the host of a new round.
-Ordinary `doct serve`, `doct tui FILE`, and workspace reviews post comments
-immediately too.
+In an open presentation, queue new comments and replies in any order.
+**Only this tab or terminal sees your draft.** By default, reloading or
+quitting loses it. To come back later, [enable recovery](#save-a-private-round)
+before leaving. A **sent** cover note becomes permanent shared history.
+You can't withdraw it.
 
-**Don't reload, quit, or switch names with unsent feedback.** The queue
-and cover note live only in this tab or terminal. They aren't
-[saved drafts](../reference/configuration.md#resume-a-draft). A sent cover
-note becomes permanent shared history. You can't withdraw it.
+**Before sending a queued reply**, upgrade everyone sharing the review
+to v0.19.0 or later, including servers, agents, and Git merge drivers.
+That send writes [review format 6](installation.md#upgrade-a-shared-review).
+Older clients can't reopen it.
+
+Highlights and other independent discussion actions still take effect
+immediately. So do comments and replies in ordinary `doct serve`,
+`doct tui FILE`, workspaces, and the CLI. They don't submit feedback.
 
 ### In the browser
 
 1. Select **one database per worker** and choose **Comment**. Alternatively,
    press `/`, choose a source result, and select **Comment on match**.
-2. Type `Who coordinates writes?` and choose **Queue comment**. Repeat on
-   the passage about replay to ask `What if replay fails?`.
-3. Choose **Preview review**. Check both quotes, their locations, and your
-   questions. Use **Edit** or **Remove** to make corrections.
+2. Type `Who coordinates writes?` and choose **Queue comment**. On an
+   existing open discussion, choose **Reply**, type your follow-up, and
+   choose **Queue reply**. If this is the first question, try that after
+   sending it and getting an answer.
+3. Choose **Preview review**. Check your name, the order, each quote and
+   location, and the discussion each reply belongs to. Use **Edit** or
+   **Remove** to make corrections. Use Tab and Enter to operate buttons.
 4. Optional: Add a **Cover note**. You can send a note by itself.
 5. Choose **Send review**. To leave the preview without sending, press Esc.
 
@@ -70,9 +81,10 @@ note becomes permanent shared history. You can't withdraw it.
 
 1. Move to the first character of **one database per worker**, press `v`,
    extend the selection through the final `r`, and press `c`.
-2. Type `Who coordinates writes?` and press Enter to queue it. Repeat on
-   the passage about replay to ask `What if replay fails?`.
-3. Press `V` to preview. Check both questions and their targets. Use `n` and
+2. Type `Who coordinates writes?` and press Enter to queue it. To add a
+   follow-up, use `[` or `]` to visit an existing open discussion, press
+   `r`, type your reply, and press Enter. Ctrl-J inserts a line break.
+3. Press `V` to preview. Check the order and targets. Use `n` and
    `p` to switch items, `j` and `k` to scroll, `e` to edit, or `d` then `y`
    to remove an item.
 4. Optional: Press `N` to edit a cover note and Enter to save it.
@@ -80,11 +92,10 @@ note becomes permanent shared history. You can't withdraw it.
 
 ### Check the submission
 
-Expect one new thread per comment, published together. Read replies in the
-same threads and send another round if needed. **If the agent doesn't
-respond**, return to the original task and say **“Check my doct review.”**
-The host, not doct, decides when the agent runs again. Use the same prompt
-after finishing if the host needs a reminder.
+One send publishes all the new threads, replies on existing threads, and
+the note together, or none of them. Try a second round: reply to the first
+answer with `What happens after a crash?` and queue a new question on
+the replay passage. Check both items before sending once.
 
 - **Text changed?** Reselect each stale passage. In the browser, choose
   **Reselect**, then **Use selection** or **Use match**. In the terminal
@@ -93,10 +104,85 @@ after finishing if the host needs a reminder.
   again too. Check the target, not just the quote: two arrows can share a
   source line. Recheck the note and choose **Use latest revision for note**
   or press `N` then Enter.
-- **Send or finish not confirmed?** Inspect the result before retrying.
-  Use **Retry submission** or `s` in the preview for the same operation.
-  Don't recreate the batch. A different reviewer or restarted server can't
-  recover the queue. See [missing feedback](../troubleshooting.md#the-agent-hasnt-responded-to-my-review).
+- **Discussion changed?** For each affected reply, choose **Inspect thread**
+  or press `r` on it in the terminal preview. Read the current discussion
+  and verify its placement before choosing **Use current thread** or
+  pressing `y`. Remove the reply if the thread is no longer open, visible,
+  or attached. Changing the body doesn't accept a changed target.
+- **Send or finish not confirmed?** [Check the original operation](#recover-a-send-or-finish).
+  Don't send a new copy.
+
+### Find the answer
+
+Watch the activity for your round. A worker **waiting** for feedback
+might not have picked up your latest send. **Reviewing** means it has
+received a round. **Responding** means it's working on an answer. A status
+for an earlier round doesn't confirm pickup of a later one.
+
+- **Live worker:** No chat reminder is needed.
+- **Manual or disconnected host:** Return to the original chat task and
+  say **Check my doct review**. Don't paste the questions or submit again.
+  If you're running the Python agent, [restart the worker](../integrations/agent-hosts.md#restart-the-agent-or-listener).
+- **Client offline:** Restore your own connection first. Missing live
+  updates don't tell you whether the worker stopped.
+
+Even without a worker, when someone replies on a thread you've participated
+in, the browser announces the reply and flags the tab title. Tab to **Go to
+reply** and press Enter. In the terminal, look for the banner and press
+`J` outside text entry. An alert doesn't move your cursor or mark the
+thread read. Display names don't prove who answered.
+
+## Save a private round
+
+Choose recovery separately for **each** draft, including an empty one
+before finishing. Use a trusted page, terminal, and profile. Encryption
+protects the saved copy, not an unlocked session, a compromised page,
+or the open server. Keep the random code separately, for example in a
+password manager. Don't put it in chat, a command, or a URL. doct doesn't
+save it or send it to the host.
+
+1. **Enable recovery.** In the browser, open **Preview review** or
+   **Finish review** and choose **Protect draft**. In the terminal, press
+   `V`, then `K`, or press Ctrl-K while composing. Keep the displayed code
+   and confirm when prompted (`y` in the terminal).
+2. **Wait for a local save** before leaving. Recovery includes unfinished
+   text and edits, the ordered preview, targets, and note. In the terminal,
+   use `q` outside text entry or Ctrl-C and confirm the exit. A crash can
+   lose unsaved changes. If saving fails or another copy changed, keep
+   this client open and [check storage](../troubleshooting.md#a-draft-is-stale-or-missing).
+   Local saving doesn't publish anything.
+3. **Reopen the same review** with exactly the same name, including case.
+   Use the same terminal profile or the same browser profile and origin
+   (scheme, host, and port). A browser draft stays in that origin's
+   IndexedDB. It can't move to another port or the terminal. Losing the
+   code, clearing the profile, or browser eviction can prevent recovery.
+4. **Unlock one draft.** In **Preview review**, enter the **Recovery code**
+   and choose **Restore draft**. Close the preview to continue composing.
+   In the terminal, press `V`, then `u`, enter the code, and press Enter.
+   If the listener restarted, first [verify the new destination](#finish-or-reopen-the-review).
+   Choose **Use this session** or press `y` only if you trust the new
+   listener. A familiar URL alone isn't enough.
+5. [Check every item](#check-the-submission) before sending. To delete
+   this unsent draft instead, choose **Discard draft**, then **Confirm
+   discard**, or press `V`, `D`, then `y` in the terminal. This doesn't
+   delete a different draft or a shared message.
+
+## Recover a send or finish
+
+With recovery enabled, doct saves the exact operation before sending it.
+If that save fails, nothing goes out. If the result is uncertain, keep
+the original client open or unlock the saved draft. Inspect the pending
+operation and the discussion. **Don't edit or recreate the submission.**
+Use **Retry submission** or press `s` in the terminal preview to retry
+that same operation, including a finish.
+
+If it already committed, doct returns the original receipt without
+publishing again. Otherwise the original checks still apply. A newer
+reply, an error, or even a finished review doesn't settle whose operation
+succeeded. Only a matching receipt confirms it, and only a verified
+rejection releases uncertain work for editing. Without the original
+operation, ask the host to [inspect feedback](../troubleshooting.md#the-agent-hasnt-responded-to-my-review)
+before doing anything else.
 
 ## Finish or reopen the review
 
@@ -108,11 +194,17 @@ then finish separately, even if you have no feedback:
 - **Browser:** Choose **Finish review**, then **Confirm finish**.
 - **Terminal:** Press `V`, then `f`. Press `y` to confirm or Esc to cancel.
 
-Closing the page or stopping the server doesn't record a finish. To return
-after an interruption, ask the host to resume the original review. On the
-host, `doct sessions` lists the IDs. `doct resume REVIEW_ID` starts a new
-listener for that exact ID. Open its newly printed URL. **A finished review
-stays finished**, even after resume.
+Finish doesn't mean the agent has answered everything. After finish, new
+replies post immediately. If someone finishes while you're drafting, you
+can inspect or discard that work. It won't turn into an immediate post.
+
+Closing the page or stopping the server doesn't record a finish. Ask the
+host to resume the original review. On the host, `doct sessions` lists the
+IDs. Use `doct resume REVIEW_ID --addr HOST:PORT` with the original address
+(for example, `127.0.0.1:51342`) for browser draft recovery. With the
+[Python agent](../integrations/agent-hosts.md#restart-the-agent-or-listener),
+use its `resume` command instead. Open the newly printed destination.
+**A finished review stays finished**, even after resume.
 
 To collect more submissions after finish, ask for a **new presentation**.
 Presenting the same file in place again keeps its discussion but starts a
@@ -151,4 +243,4 @@ or use an explicitly authorized independent copy.
 The default title is the filename or `Markdown review` for piped text.
 The default presenter is `Presenter`. To handle feedback yourself, see
 [how to receive a review](../integrations/agents.md#receive-a-review) or
-[try two rounds with an example host](../integrations/agent-hosts.md#try-two-rounds).
+[run two automatic rounds](../integrations/agent-hosts.md#run-the-local-agent).

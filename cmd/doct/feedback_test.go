@@ -29,13 +29,17 @@ func TestPresentationStreamRechecksBlockedReplay(t *testing.T) {
 			}
 			defer l.Close()
 			for _, req := range []review.Submission{
-				{SubmissionID: "first-submission", Note: "first"},
+				{SubmissionID: "first-submission", Note: "first", Comments: []review.DraftComment{{Quote: "worker", Body: "original"}}},
 				{SubmissionID: "second-submission", Note: "second", Comments: []review.DraftComment{{Quote: "worker", Body: "private"}}},
 				{SubmissionID: "finish-submission", Finish: true},
 			} {
 				err := l.Store.UpdateChecked(nil, func(doc document.Snapshot, f *review.File) (bool, error) {
 					req.ReviewID, req.DocumentID, req.Revision = l.ReviewID, l.DocumentID, doc.Revision()
 					req.Instance, req.Author = "live", "Jo"
+					if req.Note == "second" {
+						target := &f.Threads[0]
+						req.Replies = []review.DraftReply{{ThreadID: target.ID, Guard: f.Project(review.Access{}).ThreadGuard(target), Body: "private reply"}}
+					}
 					_, write, err := f.Submit(doc, req, func(int) (string, int) { return "preamble", 0 })
 					return write, err
 				})
@@ -58,9 +62,14 @@ func TestPresentationStreamRechecksBlockedReplay(t *testing.T) {
 			}
 			if change == "withdraw" {
 				err = l.Store.UpdateChecked(nil, func(_ document.Snapshot, f *review.File) (bool, error) {
-					c := f.Controls(&f.Threads[0], review.Access{})[1]
-					_, err := f.Manage("delete", c.ID, c.Guard, "", "", review.Access{})
-					return true, err
+					for i := range f.Threads {
+						controls := f.Controls(&f.Threads[i], review.Access{})
+						c := controls[len(controls)-1]
+						if _, err := f.Manage("delete", c.ID, c.Guard, "", "", review.Access{}); err != nil {
+							return false, err
+						}
+					}
+					return true, nil
 				})
 			} else {
 				err = os.Remove(l.Path)
@@ -80,8 +89,8 @@ func TestPresentationStreamRechecksBlockedReplay(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || event.Cursor != 2 || event.Note != "second" || len(event.Comments) != 0 {
-				t.Fatalf("withdrawn opener: %+v, %v", event, err)
+			if err != nil || event.Cursor != 2 || event.Note != "second" || len(event.Comments) != 0 || len(event.Replies) != 0 {
+				t.Fatalf("withdrawn opener or reply: %+v, %v", event, err)
 			}
 			if err := dec.Decode(&event); err != nil || event.Cursor != 3 || event.Event != "review.finished" {
 				t.Fatalf("finish: %+v, %v", event, err)

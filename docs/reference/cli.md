@@ -6,7 +6,8 @@ your Markdown or HTML.
 
 [Try a review](#try-a-review) · [Demo](#demo) · [Read a document](#read-a-document) ·
 [Review commands](#review-commands) · [Select a passage](#selecting-and-finding-a-passage) ·
-[JSON for scripts](#json-for-scripts) · [Agent skill setup](#agent-skill-setup)
+[JSON for scripts](#json-for-scripts) · [Agent skill setup](#agent-skill-setup) ·
+[Presentations and feedback](presentations.md#command-guide)
 
 ## Try a review
 
@@ -60,6 +61,8 @@ without a login.** Don't forward it.
 
 Open the printed URL or run the printed `doct tui` command in another
 terminal. [Queue a question on **30 seconds** and send the review](../getting-started/first-review.md).
+While submissions are open, follow-up replies queue too. The sample starts
+without [host activity](presentations.md#host-activity) or saved drafts.
 Ctrl-C stops the server but keeps the files. To discard just that sample,
 [archive and clean it up by ID](../getting-started/first-review.md#clean-up).
 
@@ -310,7 +313,9 @@ including line endings. Don't also pass `--body`.
 See [agent review commands](review-commands.md#commands-and-json) for
 assignment, review requests, responses, notifications and proposal decisions.
 [Presentation and feedback commands](presentations.md#command-guide)
-are separate; `doct comment` always posts immediately.
+are separate. `doct comment` and `doct reply` always post immediately,
+including on a presentation URL. To submit them in one round, use the
+live browser or `doct tui URL`.
 For `edit PATH` without a message ID, `checkpoint`, `history`, `show`,
 `compare` and `restore`, see [local Markdown commands](../guides/revision-history.md#command-reference).
 [Sync commands](../guides/offline-sync.md#command-reference) are local only and

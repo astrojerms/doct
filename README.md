@@ -46,9 +46,12 @@ and enable it in your host. Then [review an answer](docs/getting-started/working
 > Draft a retry policy and present it for review with doct. Reply inline
 > and suggest revisions without editing the source.
 
-Open the agent's link or run its terminal command. New comments stay private
-until you choose **Send review**. Replies post immediately. If the agent
-doesn't resume, tell it “Check my doct review.”
+With v0.19.0 or later, open the agent's link or run its terminal command.
+Queue comments and replies privately, then choose **Send review**. The
+[local Python agent](docs/integrations/agent-hosts.md#run-the-local-agent)
+can answer automatically while it's running. Installing the skill doesn't
+start it. For a manual or disconnected host, return to the original task
+and say “Check my doct review.”
 
 [Documentation](docs/README.md) · [Keyboard shortcuts](docs/reference/keyboard-shortcuts.md) ·
 [Troubleshooting](docs/troubleshooting.md)

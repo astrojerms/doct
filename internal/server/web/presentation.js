@@ -1,3 +1,6 @@
+import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
+import {protect, unlock} from './recovery.js';
+
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
 const dialog = $('#review-preview');
@@ -11,75 +14,69 @@ const list = $('#review-items');
 const note = $('#cover-note');
 const latest = $('#review-latest');
 const error = $('#review-error');
+const protectButton = $('#protect-review');
+const restore = $('#restore-review');
+const rebind = $('#rebind-review');
+const discard = $('#discard-review');
+const remove = $('#confirm-discard');
+const keep = $('#keep-draft');
+const code = $('#recovery-code');
+const input = $('#recovery-input');
+const storage = $('#recovery-status');
+const storageError = $('#recovery-error');
 const failures = {
-  400: 'Invalid review. Check the text and selections (100 comments and 1 MiB total maximum).',
+  400: 'Invalid review. Check the text and targets (100 comments and replies, 1 MiB total maximum).',
   403: 'Permission denied. Check access to this review.',
   404: 'Review unavailable. Check that the original presentation is still running.',
   409: 'Review conflict. Check the revision, selections and review status.',
+  413: 'This review exceeds the submission size limit.',
+  415: 'Unsupported review format. Check the listener version.',
   500: 'The server could not confirm the write.',
   503: 'The review is busy. Try again later.'
 };
-
-function confirmed(receipt, intent, after) {
-  const ids = receipt?.thread_ids;
-  return receipt?.review_id === intent.review_id && receipt.document_id === intent.document_id &&
-    receipt.instance === intent.instance && receipt.revision === intent.revision &&
-    receipt.submission_id === intent.submission_id && receipt.finish === !!intent.finish &&
-    Number.isSafeInteger(receipt.cursor) && receipt.cursor > after &&
-    Array.isArray(ids) && ids.length === (intent.comments?.length ?? 0) &&
-    ids.every(id => typeof id === 'string' && id.trim() && id !== intent.document_id) && new Set(ids).size === ids.length;
-}
-
-function checkedRejection(text) {
-  const problem = JSON.parse(text);
-  // Exactly two string keys and two string values. JSON.parse alone silently
-  // accepts duplicate codes, keeping only the last one.
-  return problem?.code === 'submission_rejected' && typeof problem.error === 'string' && problem.error &&
-    text.match(/"(?:[^"\\]|\\.)*"/g)?.length === 4;
-}
 
 function warnBeforeLeaving(event) {
   event.preventDefault();
   event.returnValue = true;
 }
 
-// A fetch can open a new connection even immediately after a successful
-// probe. Seal to the original listener, never to a key from a later GET.
-async function seal(submissionKey, bytes) {
-  const {subtle} = crypto;
-  const curve = {name: 'ECDH', namedCurve: 'P-256'};
-  const raw = atob(submissionKey);
-  if (raw.length !== 65 || raw.charCodeAt(0) !== 4 || btoa(raw) !== submissionKey) throw new Error('Invalid submission key');
-  const server = await subtle.importKey('raw', Uint8Array.from(raw, c => c.charCodeAt(0)), curve, false, []);
-  const client = await subtle.generateKey(curve, false, ['deriveBits']);
-  const secret = await subtle.deriveBits({name: 'ECDH', public: server}, client.privateKey, 256);
-  const digest = await subtle.digest('SHA-256', secret);
-  const key = await subtle.importKey('raw', digest, 'AES-GCM', false, ['encrypt']);
-
-  // Uncompressed client public key || nonce || ciphertext with 128-bit tag.
-  const envelope = new Uint8Array(65 + 12 + bytes.length + 16);
-  envelope.set(new Uint8Array(await subtle.exportKey('raw', client.publicKey)));
-  const iv = crypto.getRandomValues(envelope.subarray(65, 77));
-  const ciphertext = await subtle.encrypt({name: 'AES-GCM', iv}, key, bytes);
-  envelope.set(new Uint8Array(ciphertext), 77);
-  return envelope;
+function base64(bytes) {
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
 }
 
-// One queue for one live binding. No storage, history state, URL or draft
-// checkpoint contains this work; even a second tab starts with an empty list.
-export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, hasDraft, synced,
-  presentationChanged, targetLabel, syncTargets}) {
+function contribution({id, guard, revision, stale, start, quote, target}, body) {
+  const item = {revision, body, stale: !!stale};
+  if (id) return {...item, thread_id: id, guard};
+  return target ? {...item, start, quote, target} : {...item, start, quote};
+}
+
+function eligible(thread) {
+  return thread?.status === 'open' && thread.location.state === 'attached' &&
+    thread.controls[0].id === thread.id && !!thread.controls[0].guard;
+}
+
+// The queue belongs to one live binding. Local recovery is deliberately
+// separate from ordinary immediate drafts, even when a thread ID matches.
+export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, getDraft, synced,
+  presentationChanged, targetLabel, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, sourceText, navigate}) {
   const {document_id, instance, path, presentation} = getView();
   const {review_id, title, author: presenter, submission_key} = presentation;
   const modal = room.modal(dialog);
+  const alerts = replyAlerts({getView, navigate, synced, signal, refresh});
   const items = [];
   let reviewer = author.value;
   let cursor = presentation.cursor, finished = presentation.finished;
   let revision = getView().revision, noteStale = false;
-  let editing, selecting, intent, payload, after, finishRevision;
+  let editing, selecting, inspection, intent, payload, after, finishRevision;
   let finishing = false, sending = false, failure = '', result = '', unavailable = '';
-  const dirty = () => items.length || note.value || hasDraft() || intent;
-  const accepting = () => !finished && !signal.aborted && !intent;
+  let vault, candidate, operation, discarding = false, saveTimer, change = 0, saveState = '';
+  let checkedView, threads;
+  const dirty = () => items.length || note.value || getDraft() || intent;
+  const accepting = () => !finished && !signal.aborted && !intent && !operation && !candidate;
+  const scope = () => ({review_id, document_id, author: reviewer});
+  const current = () => !signal.aborted && reviewer === author.value;
 
   $('#presentation').hidden = $('#review-help').hidden = false;
   $('.identity label').textContent = 'Reviewer';
@@ -90,182 +87,533 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   $('#review-document').textContent = document_id;
   $('#review-instance').textContent = instance;
 
+  function matches(snapshot) {
+    return !snapshot?.actor && !!snapshot?.revision && snapshot.presentation?.review_id === review_id &&
+      snapshot.presentation.submission_key === submission_key && snapshot.document_id === document_id &&
+      snapshot.instance === instance && snapshot.path === path;
+  }
+
+  function byID(view) {
+    const index = new Map();
+    for (const thread of view.threads) index.set(thread.id, thread);
+    return index;
+  }
+
+  function threadFor(id) {
+    return (threads ??= byID(getView())).get(id);
+  }
+
+  function valid(item, index) {
+    if (item.stale || item.revision !== revision) return false;
+    const id = item.thread_id || item.id;
+    if (id) {
+      const thread = index ? index.get(id) : threadFor(id);
+      return eligible(thread) && thread.controls[0].guard === item.guard;
+    }
+    const end = item.start + encoder.encode(item.quote).length;
+    return item.target ? !!restoreTarget(item.target, item.start, end, item.quote) : sourceText(item.start, end) === item.quote;
+  }
+
   function showTarget(item) {
-    const {row, start, quote, stale} = item;
-    row.dataset.start = start;
+    const {row, start, quote, stale, thread_id} = item;
     const target = row.querySelector('.review-target');
-    target.classList.toggle('stale', !!stale);
+    const block = row.querySelector('blockquote');
+    target.classList.toggle('stale', stale);
     target.textContent = stale ? 'Stale · ' : '';
-    if (item.target) {
-      const identity = document.createElement('bdi');
-      identity.textContent = item.label;
-      target.append(identity, ' · ');
+    if (thread_id) {
+      const thread = threadFor(thread_id);
+      row.dataset.threadId = thread_id;
+      target.append(`Reply to ${thread_id}`);
+      if (!thread) target.append(' · Thread unavailable');
+      else {
+        if (thread.target) target.append(` · ${targetLabel(thread.target)}`);
+        if (thread.status !== 'open') target.append(' · Resolved');
+        if (thread.location.state !== 'attached') target.append(' · Unplaced');
+      }
+      // Do not store discussion excerpts. Redaction and reattachment take
+      // effect here even when the private reply is frozen for reconciliation.
+      const context = thread?.anchor.quote || '';
+      block.textContent = context.length > 512 ? context.slice(0, 512) + '…' : context;
+      block.hidden = !thread;
+    } else {
+      row.dataset.start = start;
+      if (item.target) {
+        const identity = document.createElement('bdi');
+        identity.textContent = targetLabel(item.target);
+        target.append(identity, ' · ');
+      }
+      target.append(`UTF-8 bytes ${start}–${start + encoder.encode(quote).length} (end exclusive)`);
+      block.textContent = quote;
     }
-    target.append(`UTF-8 bytes ${start}–${item.end} (end exclusive)`);
     if (stale) target.append(` · ${item.revision}`);
-    else row.querySelector('blockquote').textContent = quote;
   }
 
-  function setTarget(item, {target, start, quote}) {
-    // Preserve the original choice even if a later inventory no longer lists it.
-    item.target = target;
-    item.label = target && targetLabel(target);
-    item.revision = revision;
-    item.start = start;
-    item.quote = quote;
-    item.end = start + encoder.encode(quote).length;
-    item.stale = false;
-    showTarget(item);
+  function stopInspecting() {
+    if (!inspection) return;
+    const {box, item} = inspection;
+    box.hidden = true;
+    box.textContent = '';
+    if (item.row) item.row.querySelector('.renew-item').hidden = true;
+    else $('#confirm').textContent = 'Inspect thread';
+    inspection = null;
   }
 
-  function queue(selection, body) {
-    if (!accepting() || selection.revision !== revision) return false;
-    if (items.length >= 100) {
-      notify('A review can have up to 100 comments. Remove a comment in Preview review first.');
-      return false;
+  function inspect(item) {
+    const thread = threadFor(item.thread_id || item.id);
+    if (!eligible(thread) || !synced() || !accepting()) return;
+    stopInspecting();
+    const box = item.row ? item.row.querySelector('.thread-inspection') : $('#reply-inspection');
+    const {start, end} = thread.location;
+    const context = [`Thread ${thread.id} · UTF-8 bytes ${start}–${end}`, sourceText(start, end)];
+    if (thread.target) context.push(targetLabel(thread.target));
+    for (const message of thread.messages) {
+      if (!message.deleted) context.push(`${message.author}: ${message.body}`);
     }
-    const row = $('#review-item').content.firstElementChild.cloneNode(true);
-    const item = {row, body};
+    box.textContent = context.join('\n\n');
+    box.hidden = false;
+    inspection = {item, box, revision, guard: thread.controls[0].guard};
+    if (item.row) item.row.querySelector('.renew-item').hidden = false;
+    box.focus();
+  }
+
+  function renew(item) {
+    const thread = threadFor(item.thread_id || item.id);
+    if (!accepting() || !synced() || !eligible(thread) || inspection?.item !== item ||
+        inspection.revision !== revision || inspection.guard !== thread.controls[0].guard) return;
+    item.guard = inspection.guard;
+    item.revision = revision;
+    item.stale = false;
+    stopInspecting();
+    if (item.row) {
+      showTarget(item);
+      item.row.querySelector('.reselect-item').focus();
+    } else $('#message').focus();
+    changed();
+    update();
+  }
+
+  function editItem(item, body) {
+    const {row} = item;
+    const field = row.querySelector('textarea');
+    const open = body !== undefined;
+    editing = open ? item : null;
+    row.querySelector('.review-body').hidden = open;
+    row.querySelector('.item-editor').hidden = !open;
+    field.value = open ? body : '';
+    row.querySelector('.save-item').disabled = !nonblank(field.value);
+  }
+
+  function add(item) {
+    const row = item.row = $('#review-item').content.firstElementChild.cloneNode(true);
     const find = selector => row.querySelector(selector);
     const text = find('.review-body');
     const field = find('textarea');
     const save = find('.save-item');
     const edit = find('.edit-item');
-    text.textContent = body;
-    setTarget(item, selection);
+    text.textContent = item.body;
+    showTarget(item);
     list.append(row);
     items.push(item);
-    failure = result = '';
-
+    if (item.thread_id) {
+      field.setAttribute('aria-label', 'Edit reply');
+      save.textContent = 'Save reply';
+      find('.reselect-item').textContent = 'Inspect thread';
+    }
     function editMode(open) {
-      editing = open ? item : null;
-      text.hidden = find('.item-actions').hidden = open;
-      find('.item-editor').hidden = !open;
-      field.value = open ? item.body : '';
-      save.disabled = false;
+      stopInspecting();
+      editItem(item, open ? item.body : undefined);
+      changed();
       update();
       (open ? field : edit).focus();
     }
     edit.onclick = () => editMode(true);
-    field.oninput = () => { save.disabled = !field.value.trim(); };
+    field.oninput = () => {
+      save.disabled = !nonblank(field.value);
+      changed();
+    };
     save.onclick = () => {
       text.textContent = item.body = field.value;
-      failure = '';
       editMode(false);
     };
     find('.cancel-item').onclick = () => editMode(false);
     find('.remove-item').onclick = () => {
+      stopInspecting();
       const next = row.nextElementSibling || row.previousElementSibling;
       items.splice(items.indexOf(item), 1);
       row.remove();
-      failure = '';
+      changed();
       update();
       (next?.querySelector('.edit-item') || note).focus();
     };
+    find('.renew-item').onclick = () => renew(item);
     find('.reselect-item').onclick = () => {
+      if (item.thread_id) return inspect(item);
       selecting = item;
-      modal.close();
-      update();
+      dismiss();
       $('#document').focus({preventScroll: true});
     };
+  }
+
+  function queue(draft, body) {
+    if (!accepting() || !valid(draft)) return false;
+    if (items.length >= 100) {
+      notify('A review can have up to 100 comments and replies. Remove one in Preview review first.');
+      return false;
+    }
+    add(contribution(draft, body));
     return true;
   }
 
   function retarget(selection) {
-    if (!selecting || !accepting() || selection.revision !== revision) return;
+    if (!selecting || !accepting() || !valid(selection)) return;
     if (!!selecting.target !== !!selection.target) {
       return notify(selecting.target ? 'Choose an artifact target, not a text passage.' : 'Choose a text passage, not an artifact target.');
     }
     const item = selecting;
-    setTarget(item, selection);
-    failure = '';
+    Object.assign(item, contribution(selection, item.body));
+    showTarget(item);
+    changed();
     open(false);
     item.row.querySelector('.reselect-item').focus();
   }
+
+  // Revalidate every editable target, never just the selected row. Once an
+  // item was stale, even a return to the original bytes requires inspection.
+  function checkEvidence(view, restored = false) {
+    // Bytes and admitted images are fixed for a revision on this listener.
+    // A host activity update need not decode every quoted passage again.
+    const checkSelections = restored || view.revision !== checkedView?.revision;
+    const previous = threads;
+    checkedView = view;
+    threads = null;
+    let altered = false;
+    if (revision !== view.revision) {
+      if (note.value) noteStale = true;
+      revision = view.revision;
+      altered = true;
+    }
+    const draft = getDraft();
+    if (draft?.private && !draft.stale && (draft.id || checkSelections) && !valid(draft)) {
+      draft.stale = true;
+      altered = true;
+    }
+    for (const item of items) {
+      const id = item.thread_id;
+      if (!id && !checkSelections) continue;
+      if (!item.stale && !valid(item)) {
+        item.stale = true;
+        altered = true;
+        showTarget(item);
+      } else if (id) {
+        const before = previous?.get(id);
+        const now = threadFor(id);
+        if (before?.controls[0].guard !== now?.controls[0].guard ||
+            before?.location.state !== now?.location.state) showTarget(item);
+      }
+    }
+    if (inspection) {
+      const {item, guard} = inspection;
+      const thread = threadFor(item.thread_id || item.id);
+      if (finished || inspection.revision !== revision || !eligible(thread) || thread.controls[0].guard !== guard) stopInspecting();
+    }
+    return altered;
+  }
+
+  function snapshot() {
+    const draft = getDraft();
+    return {
+      instance, submission_key, revision, note: note.value, noteStale,
+      items: items.map(({row, ...item}) => item),
+      composition: draft?.private ? contribution(draft, $('#message').value) : null,
+      editing: editing ? {index: items.indexOf(editing), body: editing.row.querySelector('textarea').value} : null,
+      pending: intent ? {intent, after, payload: base64(payload)} : null
+    };
+  }
+
+  function storageStatus() {
+    const text = operation?.label || (candidate ? 'Confirm the new listener' : saveState || 'In memory only');
+    if (storage.textContent !== text) storage.textContent = text;
+    storage.classList.toggle('unsaved', saveState === 'Unsaved changes');
+    if (dirty() || saveState === 'Saving…' || saveState === 'Unsaved changes') {
+      window.addEventListener('beforeunload', warnBeforeLeaving);
+    } else window.removeEventListener('beforeunload', warnBeforeLeaving);
+    if (!signal.aborted && !sending && !intent && !unavailable && vault) $('#review-status').textContent = text;
+  }
+
+  function checkpoint() {
+    if (!vault || !current() || intent || (discarding && operation)) return;
+    clearTimeout(saveTimer);
+    change++;
+    saveState = 'Saving…';
+    storageStatus();
+    saveTimer = setTimeout(saveCheckpoint, 80);
+  }
+
+  function changed() {
+    failure = result = '';
+    checkpoint();
+  }
+
+  // The vault serializes generations. Ignore an older completion even if it
+  // succeeded: a newer edit can still be unsaved or have failed to save.
+  async function saveCheckpoint() {
+    clearTimeout(saveTimer);
+    const generation = ++change;
+    const active = vault;
+    saveState = 'Saving…';
+    storageStatus();
+    let problem = '';
+    try {
+      await active.save(snapshot());
+    } catch (err) {
+      problem = err.message;
+    }
+    if (!current() || vault !== active || generation !== change) return false;
+    saveState = problem ? 'Unsaved changes' : 'Saved locally';
+    storageError.textContent = problem;
+    storageStatus();
+    return !problem;
+  }
+
+  function hideCode() {
+    code.textContent = input.value = '';
+    $('#recovery-secret').hidden = true;
+  }
+
+  function release() {
+    clearTimeout(saveTimer);
+    change++;
+    vault?.close();
+    candidate?.vault.close();
+    candidate = vault = null;
+    saveState = '';
+    hideCode();
+  }
+
+  function reset() {
+    release();
+    stopInspecting();
+    editing = selecting = intent = payload = null;
+    items.length = 0;
+    list.replaceChildren();
+    note.value = '';
+    noteStale = finishing = discarding = false;
+    if (getDraft()?.private) closeComposer();
+  }
+
+  async function localAction(label, run) {
+    if (!current() || operation || sending || !dialog.open) return;
+    const active = operation = {label, controller: new AbortController()};
+    storageError.textContent = '';
+    stopInspecting();
+    update();
+    try {
+      await run(AbortSignal.any([signal, active.controller.signal]));
+    } catch (err) {
+      if (current() && operation === active) storageError.textContent = err.message;
+    } finally {
+      if (current() && operation === active) {
+        operation = null;
+        if (getDraft()?.private) updateComposer();
+        else update();
+        if (storageError.textContent) storageError.scrollIntoView({block: 'nearest'});
+        else if (code.textContent) code.focus();
+        else if (candidate) rebind.focus();
+        else if (editing) editing.row.querySelector('textarea').focus();
+        else if (intent) retry.focus();
+        else close.focus();
+      }
+    }
+  }
+
+  protectButton.onclick = () => localAction('Saving…', async active => {
+    const original = getView();
+    const saved = await protect(scope(), snapshot(), active);
+    if (active.aborted || !current()) return saved.vault.close();
+    vault = saved.vault;
+    code.textContent = saved.code;
+    $('#recovery-secret').hidden = false;
+    saveState = 'Saved locally';
+    // A live refresh during enrollment can invalidate a choice, but not
+    // change user input while the preview's controls are locked.
+    if (original !== getView()) checkpoint();
+  });
+
+  function adopt(saved) {
+    const state = saved.snapshot;
+    const rebound = state.instance !== instance || state.submission_key !== submission_key;
+    candidate = null;
+    failure = result = '';
+    revision = state.revision;
+    note.value = state.note;
+    noteStale = state.noteStale;
+    for (const item of state.items) add(item);
+    if (state.editing) editItem(items[state.editing.index], state.editing.body);
+    if (state.pending) {
+      intent = {...state.pending.intent, instance};
+      after = state.pending.after;
+      // A changed binding needs a new seal on explicit retry. All other
+      // request fields and the original cursor floor stay frozen.
+      payload = rebound ? null : Uint8Array.from(atob(state.pending.payload), char => char.charCodeAt(0));
+    }
+    finishing = !!intent?.finish;
+    let altered = checkEvidence(getView(), true);
+    if (state.composition) {
+      // Validate before drawing a recovered mark on a same-revision image.
+      if (!state.composition.stale && !valid(state.composition)) {
+        state.composition.stale = true;
+        altered = true;
+      }
+      restoreComposition(state.composition);
+    }
+    vault = saved.vault;
+    saveState = 'Saved locally';
+    if (altered || rebound) checkpoint();
+    dialog.scrollTop = 0;
+  }
+
+  restore.onclick = () => {
+    if (dirty() || vault || !synced()) return;
+    const secret = input.value;
+    input.value = '';
+    localAction('Restoring…', async active => {
+      const saved = await unlock(scope(), secret, active);
+      if (active.aborted || !current()) return saved.vault.close();
+      await refresh();
+      if (active.aborted || !current() || !synced() || dirty()) return saved.vault.close();
+      if (saved.snapshot.instance === instance && saved.snapshot.submission_key === submission_key) return adopt(saved);
+      candidate = saved;
+      $('#saved-instance').textContent = saved.snapshot.instance;
+      $('#current-instance').textContent = instance;
+    });
+  };
+  rebind.onclick = () => localAction('Restoring…', async active => {
+    await refresh();
+    if (!active.aborted && current() && synced() && !dirty()) adopt(candidate);
+  });
+  discard.onclick = () => {
+    discarding = true;
+    update();
+    keep.focus();
+  };
+  keep.onclick = () => {
+    discarding = false;
+    update();
+    discard.focus();
+  };
+  remove.onclick = () => localAction('Removing…', async active => {
+    clearTimeout(saveTimer);
+    change++;
+    try {
+      await vault.discard();
+    } catch (err) {
+      if (current()) {
+        discarding = false;
+        saveState = 'Unsaved changes';
+      }
+      throw err;
+    }
+    if (!active.aborted && current()) reset();
+  });
 
   function problem(stale) {
     if (signal.aborted) return 'Review session changed. Copy any private work before reloading.';
     if (sending) return finishing ? 'Finishing review…' : 'Sending review…';
     if (intent) return `${failure} Submission not confirmed. Inspect the review before retrying this exact submission.`.trim();
     if (finished) return 'Review finished. No new submissions are possible. Copy any private work before leaving.';
-    if (hasDraft()) return 'Complete or cancel your current draft before sending.';
-    if (editing) return 'Save or cancel your comment edit before sending.';
-    if (stale || noteStale) return 'Document changed. ' +
-      (stale ? 'Reselect or remove each stale selection. ' : '') + (noteStale ? 'Review your note against the latest revision.' : '');
+    if (getDraft()) return 'Complete or cancel your current draft before sending.';
+    if (editing) return 'Save or cancel your edit before sending.';
+    if (stale || noteStale) return 'Document changed or target stale. ' +
+      (stale ? 'Reselect each stale comment, inspect each stale reply, or remove it. ' : '') +
+      (noteStale ? 'Review your note against the latest revision.' : '');
     if (finishing && finishRevision !== revision) return 'Document changed. Cancel and review the latest revision before finishing.';
-    if (note.value && !note.value.trim()) return 'Enter a nonblank note or clear it.';
+    if (note.value && !nonblank(note.value)) return 'Enter a nonblank note or clear it.';
     return failure || unavailable || (!synced() ? 'Wait for the review to reconnect.' : '');
   }
 
-  // Refresh only status and availability. An incoming reply must not replace
-  // the editor, reset its caret or move focus away from a chosen row.
+  // Refresh status and availability without replacing an editor or moving
+  // focus. The same listener can report several replies in one snapshot.
   function update(opening = false) {
     const view = getView();
     cursor = Math.max(cursor, view.presentation.cursor);
     finished ||= view.presentation.finished;
     if (finished || signal.aborted) selecting = null;
+    if (view !== checkedView && checkEvidence(view)) checkpoint();
+    if (inspection && (!synced() || (!inspection.item.row && inspection.item !== getDraft()))) stopInspecting();
+    alerts(reviewer);
     syncTargets();
-    if (revision !== view.revision) {
-      for (const item of items) {
-        item.stale = true;
-        showTarget(item);
-      }
-      noteStale = !!note.value;
-      revision = view.revision;
-    }
     const stale = items.some(item => item.stale);
-    const locked = !!intent || signal.aborted;
+    const locked = !!intent || !current() || !!operation || !!candidate || discarding;
     const pending = !!dirty();
-    if (pending) window.addEventListener('beforeunload', warnBeforeLeaving);
-    else window.removeEventListener('beforeunload', warnBeforeLeaving);
+    const host = hostStatus(view.presentation.host, cursor, finished, synced());
+    if ($('#host-status').textContent !== host) $('#host-status').textContent = host;
     $('#review-state').textContent = finished ? 'Review finished' : 'Review open';
     $('#review-status').textContent = signal.aborted ? 'Session changed' : sending ? 'Sending…' : intent ? 'Not confirmed' :
       unavailable || (selecting ? (selecting.target ? 'Reselect artifact target' : 'Reselect passage') :
-      stale || noteStale ? 'Document changed' : hasDraft() ? 'Draft in progress' :
+      stale || noteStale ? 'Review stale targets' : getDraft() ? 'Draft in progress' :
       note.value ? 'Unsent note' : items.length ? 'Private to this tab' : result || (cursor ? `Latest event #${cursor}` : ''));
     const count = $('#unsent-count');
     count.textContent = `${items.length} unsent`;
     count.classList.toggle('pending', pending);
-    finish.disabled = finished || pending || !synced() || signal.aborted;
+    finish.disabled = finished || pending || !synced() || locked;
     $('#review-help').textContent = (selecting ? `Replacing comment ${items.indexOf(selecting) + 1}. ` +
       (selecting.target ? 'Choose a new target in Artifacts or on the drawing.' :
         'Select text and choose Use selection, or search and choose Use match.') + ' Preview review cancels reselection.' :
-      finished ? 'No more submissions. Copy any unsent work before leaving.' :
-      'Select text, a source result in Search or an artifact target to queue comments. Unsent reviews are private to this tab and lost on reload or close.') +
-      ' Replies, highlights and other thread actions are shared immediately.';
+      finished ? 'No more submissions. Copy any unsent work before leaving. New replies are shared immediately.' :
+      'Queue comments and replies privately. ' + (vault ? 'Check local recovery in Preview review.' :
+        'Reloading or closing loses this draft unless you protect it in Preview review.')) +
+      ' Highlights and other thread changes are shared immediately.';
     $('#hint').textContent = finished ? 'Select text to highlight a passage.' : 'Queue comments privately, then open Preview review to send them together.';
-
+    storageStatus();
     if (!dialog.open && !opening) return;
     $('#preview-title').textContent = finishing ? 'Finish review?' : 'Preview review';
     close.textContent = finishing && !intent ? 'Cancel' : 'Close';
+    close.disabled = !!operation && operation.label !== 'Restoring…';
     $('#review-batch').hidden = finishing;
     $('#finish-explanation').hidden = !finishing;
     $('#review-author').textContent = reviewer;
     $('#review-revision').textContent = intent?.revision ?? (finishing ? finishRevision : revision);
     $('#submission-id').textContent = intent ? `Submission ${intent.submission_id}` : '';
     $('#queue-help').hidden = !!items.length || finished || locked;
-    for (const {row} of items) {
-      const actions = row.querySelector('.item-actions');
-      actions.hidden = locked || !!editing;
-      row.querySelector('.reselect-item').disabled = finished || hasDraft();
+    for (const {row, thread_id} of items) {
+      row.querySelector('.item-actions').hidden = locked || !!editing;
+      row.querySelector('.edit-item').disabled = finished;
+      row.querySelector('.reselect-item').disabled = finished || (thread_id ? !synced() || !eligible(threadFor(thread_id)) : !!getDraft());
+      row.querySelector('.renew-item').disabled = locked || finished || !synced();
+      if (editing?.row === row) {
+        const field = row.querySelector('textarea');
+        field.readOnly = locked || finished;
+        row.querySelector('.save-item').disabled = locked || finished || !nonblank(field.value);
+        row.querySelector('.cancel-item').disabled = locked;
+      }
     }
     note.readOnly = locked || finished;
     latest.hidden = locked || !noteStale || finished;
     send.hidden = finishing || !!intent;
     confirm.hidden = !finishing || !!intent;
     retry.hidden = !intent;
-    const blocked = !synced() || locked || finished || hasDraft() || reviewer !== author.value;
-    send.disabled = blocked || stale || noteStale || !!editing || (note.value ? !note.value.trim() : !items.length);
+    const blocked = !synced() || locked || finished || !!getDraft();
+    send.disabled = blocked || stale || noteStale || !!editing || (note.value ? !nonblank(note.value) : !items.length);
     confirm.disabled = blocked || finishRevision !== revision;
-    retry.disabled = sending || signal.aborted || !synced() || reviewer !== author.value;
+    retry.disabled = sending || !current() || !synced() || !!operation;
     error.textContent = problem(stale);
+    $('#recovery-options').hidden = !!vault || !!candidate || !!intent || signal.aborted;
+    $('#unlock-review').hidden = pending || finishing;
+    protectButton.disabled = locked || (finished && !pending) || (!!getDraft() && !getDraft().private);
+    restore.disabled = input.disabled = locked || !synced();
+    $('#recovery-binding').hidden = !candidate;
+    rebind.disabled = !!operation || !synced() || !current();
+    discard.hidden = !vault || locked;
+    $('#discard-prompt').hidden = !discarding;
+    remove.disabled = keep.disabled = !!operation || !current();
   }
 
   function open(end) {
-    if (!reviewer.trim() || encoder.encode(reviewer).length > 4096) {
+    if (!nonblank(reviewer) || encoder.encode(reviewer).length > 4096) {
       notify('Enter a reviewer name of at most 4,096 bytes.');
       return author.focus();
     }
+    stopInspecting();
     selecting = null;
     finishing = intent ? !!intent.finish : end;
     if (!intent) {
@@ -280,6 +628,14 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   }
 
   function dismiss() {
+    if (close.disabled) return;
+    operation?.controller.abort();
+    operation = null;
+    candidate?.vault.close();
+    candidate = null;
+    discarding = false;
+    hideCode();
+    stopInspecting();
     modal.close();
     if (!intent) finishing = false;
     update();
@@ -293,109 +649,138 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   };
   note.oninput = () => {
     if (!note.value) noteStale = false;
-    failure = result = '';
+    changed();
     update();
   };
   latest.onclick = () => {
     noteStale = false;
-    failure = '';
+    changed();
     update();
     note.focus();
   };
 
-  function matches(snapshot) {
-    return !snapshot?.actor && !!snapshot?.revision && snapshot.presentation?.review_id === review_id &&
-      snapshot.presentation.submission_key === submission_key && snapshot.document_id === document_id &&
-      snapshot.instance === instance && snapshot.path === path;
+  function submission() {
+    const request = {review_id, document_id, instance, revision, submission_id: crypto.randomUUID(), author: reviewer};
+    if (finishing) return {...request, finish: true};
+    if (note.value) request.note = note.value;
+    request.comments = [];
+    for (const [index, {thread_id, guard, start, quote, target, body}] of items.entries()) {
+      if (thread_id) (request.replies ??= []).push({index, thread_id, guard, body});
+      else request.comments.push({start, quote, body, target});
+    }
+    return request;
   }
 
-  // Keep the exact operation (including the old revision) until a matching
-  // receipt or definite rejection. SSE is not an acknowledgement. An exact
-  // replay can still succeed after other submissions, source edits or finish.
+  // SSE, a later cursor or a finished snapshot cannot reconcile a lost
+  // acknowledgement. Only an explicit retry uses the frozen operation.
   async function submit() {
-    if (!dialog.open || sending || signal.aborted || !synced() || author.value !== reviewer) return;
+    if (!dialog.open || sending || !current() || !synced()) return;
     const replay = !!intent;
-    if (!replay && (finishing ? confirm : send).disabled) return;
+    if ((replay ? retry : finishing ? confirm : send).disabled) return;
+    stopInspecting();
+    clearTimeout(saveTimer);
+    if (vault) {
+      change++;
+      saveState = 'Saving…';
+    }
     sending = true;
     failure = '';
-    let attempted = false;
+    let attempted = false, saved = false;
     try {
       if (!replay) {
-        const submission_id = crypto.randomUUID();
-        intent = {review_id, document_id, instance, revision, submission_id, author: reviewer};
-        if (finishing) intent.finish = true;
-        else {
-          if (note.value) intent.note = note.value;
-          intent.comments = items.map(({start, quote, body, target}) => ({start, quote, body, target}));
-        }
+        intent = submission();
         after = cursor;
       }
-      update(); // Lock the displayed intent before the first await.
-      if (!replay) {
+      update();
+      if (!payload) {
         const text = JSON.stringify(intent);
         const bytes = text.length <= 1048576 && encoder.encode(text);
         if (!bytes || bytes.length > 1048576) {
-          failure = 'This review exceeds 1 MiB. Shorten the text or send fewer comments together.';
+          failure = 'This review exceeds 1 MiB. Shorten the text or send fewer items together.';
           return;
         }
         const sealed = await seal(submission_key, bytes);
-        if (signal.aborted) return;
+        if (!current()) return;
         payload = sealed;
       }
+      if (vault) {
+        saved = await saveCheckpoint();
+        if (!saved) return;
+      }
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
-      // Check for a known change before sending even the sealed bytes.
       const probe = await request('/api/document', deadline);
       const snapshot = await probe.json();
-      if (signal.aborted) return;
+      if (!current()) return;
       if (!matches(snapshot)) {
         if (!replay) intent = payload = null;
         return presentationChanged();
       }
-      if (!synced() || author.value !== reviewer) return;
-      if (!replay && (finished || snapshot.presentation.finished ||
-          revision !== intent.revision || snapshot.revision !== intent.revision)) return;
-      attempted = true;
-      const response = await request('/api/review', deadline, payload);
-      const media = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-      if (!response.ok) {
-        const status = response.status;
-        failure = failures[status] || '';
-        // A response before replay reconciliation says nothing about an
-        // earlier write. Only a checked rejection rules out both attempts.
-        if ((!replay && [400, 403, 404, 409].includes(status)) ||
-            (media === 'application/json' && [400, 403, 409, 500, 503].includes(status) && checkedRejection(await response.text()))) {
-          if (signal.aborted) return;
-          intent = payload = null;
-          if (status === 500) failure = 'The server could not write the review.';
-        }
+      if (!synced()) return;
+      // An older sidecar can match both identities but publish at a cursor
+      // that could never confirm this operation against its original floor.
+      if (snapshot.presentation.cursor < after) {
+        failure = 'Review history moved backwards. Restore the original history before trying again.';
         return;
       }
-      if (response.status !== 200 || media !== 'application/json') return;
-      const receipt = await response.json();
-      if (signal.aborted) return;
-      if (!confirmed(receipt, intent, after)) {
-        failure = 'The receipt did not match.';
+      if (!replay) {
+        if (finished || snapshot.presentation.finished || revision !== intent.revision) return;
+        const changed = snapshot.revision !== intent.revision;
+        const index = intent.replies && byID(snapshot);
+        for (const item of items) {
+          if (changed || !valid(item, index)) {
+            item.stale = true;
+            showTarget(item);
+          }
+        }
+        if (changed && note.value) noteStale = true;
+        if (changed && finishing) finishRevision = null;
+        if (changed || items.some(item => item.stale)) return;
+      }
+      // Another tab could have recovered, reconciled and even discarded
+      // the pending operation while we awaited the probe. Claim the next
+      // generation with the same sealed bytes before starting the POST.
+      if (vault) {
+        saved = await saveCheckpoint();
+        if (!saved || !synced()) return;
+        if (!replay && (finished || revision !== intent.revision || noteStale || items.some(item => item.stale))) return;
+      }
+      attempted = true;
+      const response = await request('/api/review', deadline, payload);
+      if (!current()) return;
+      const status = response.status;
+      failure = response.ok ? 'The receipt did not match.' : failures[status] || '';
+      const receipt = !replay && [400, 403, 404, 413, 415].includes(status) ? {rejected: true} :
+        await checkedResult(response, intent, after);
+      if (!current() || !receipt) return;
+      if (receipt.rejected) {
+        intent = payload = null;
+        if (status === 500) failure = 'The server could not write the review.';
         return;
       }
       cursor = Math.max(cursor, receipt.cursor);
       finished ||= finishing;
       result = finishing ? `Finished · #${receipt.cursor}` : `Review sent · #${receipt.cursor}`;
-      items.length = 0;
-      list.replaceChildren();
-      note.value = '';
-      noteStale = finishing = false;
-      intent = payload = null;
+      if (vault) {
+        try {
+          await vault.discard();
+        } catch (err) {
+          if (current()) notify(`${result}. ${err.message} A remaining local copy still requires the same retry.`);
+        }
+        if (!current()) return;
+      }
+      reset();
       modal.close();
     } catch {
       if (!attempted) failure = payload ? 'Could not verify the review session. Check the connection before trying again.' :
         'Could not encrypt this review. Check Web Crypto support and the presentation key. Nothing sent.';
     } finally {
-      if (!signal.aborted) {
+      if (current()) {
         if (!attempted && !replay) intent = payload = null;
         sending = false;
+        if (vault && !intent && (saved || saveState === 'Saving…')) checkpoint();
         update();
         if (dialog.open) {
-          error.scrollIntoView({block: 'nearest'});
+          (storageError.textContent ? storageError : error).scrollIntoView({block: 'nearest'});
           if (intent) retry.focus();
         }
         refresh();
@@ -403,20 +788,29 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     }
   }
   send.onclick = confirm.onclick = retry.onclick = submit;
+  signal.addEventListener('abort', () => {
+    release();
+    operation = null;
+    stopInspecting();
+  }, {once: true});
 
   return {
-    update, queue, retarget,
+    update, queue, retarget, changed, matches,
+    inspectDraft() {
+      const draft = getDraft();
+      if (inspection?.item === draft) renew(draft);
+      else inspect(draft);
+    },
     set readStatus(status) {
       unavailable = status === 403 ? 'Permission denied' : status === 404 ? 'Review unavailable' : '';
     },
     get accepting() { return accepting(); },
     get reselectingText() { return !!selecting && !selecting.target; },
     get reselectingTarget() { return !!selecting?.target; },
-    matches,
     allowRename() {
-      if (dirty() || signal.aborted) {
+      if (dirty() || vault || operation || candidate || signal.aborted) {
         author.value = reviewer;
-        notify('Send or remove unsent work and close your draft before changing reviewer.');
+        notify('Send or discard unsent work and close your draft before changing reviewer.');
         return false;
       }
       reviewer = author.value;
@@ -427,10 +821,11 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     clear() {
       window.removeEventListener('beforeunload', warnBeforeLeaving);
       modal.close();
+      release();
       items.length = 0;
       editing = selecting = intent = payload = null;
       list.replaceChildren();
-      note.value = '';
+      note.value = storageError.textContent = '';
       $('#review-details').open = false;
       for (const field of dialog.querySelectorAll('bdi, code, #submission-id')) field.textContent = '';
       $('#post-mode').textContent = '';
@@ -438,7 +833,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       $('.identity label').textContent = 'Author';
       $('#highlight').textContent = 'Highlight';
       $('#hint').textContent = 'Select text in the document to leave a comment or highlight a passage.';
-      for (const item of [preview, finish, close, latest, send, confirm, retry]) item.onclick = null;
+      for (const item of [preview, finish, close, latest, send, confirm, retry, protectButton, restore, rebind, discard, remove, keep]) item.onclick = null;
       dialog.oncancel = note.oninput = null;
     }
   };

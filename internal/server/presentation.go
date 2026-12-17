@@ -21,6 +21,7 @@ import (
 type presentation struct {
 	store      *review.Store
 	meta       session.Presentation
+	activity   *registry.Activity
 	privateKey *ecdh.PrivateKey
 }
 
@@ -39,9 +40,10 @@ func checkBrowserPort(port int) error {
 	return nil
 }
 
-// ServePresentation borrows a foreground lease. Activate it only after binding
-// succeeds, and announce that exact snapshot before admitting any requests.
-func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, ready func(url, revision string) error) error {
+// ServePresentation borrows a foreground lease and optional activity monitor.
+// Activate only after binding succeeds, and announce that exact snapshot
+// before admitting any requests.
+func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, activity *registry.Activity, ready func(url, revision, instance string) error) error {
 	if !review.ValidReviewID(lease.ReviewID) {
 		return errors.New("invalid presentation ID")
 	}
@@ -73,6 +75,12 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 	if err != nil {
 		return err
 	}
+	if activity != nil {
+		if err := activity.Check(); err != nil {
+			return err
+		}
+		s.presentation.activity = activity
+	}
 	revision, err := lease.Activate(ctx)
 	if err != nil {
 		return err
@@ -82,7 +90,7 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 	}
 	// Advertise the explicit port even for :80. Browsers still use the
 	// canonical origin without the default port for same-origin requests.
-	if err := ready("http://"+s.host, revision); err != nil {
+	if err := ready("http://"+s.host, revision, s.instance); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {
@@ -102,8 +110,15 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 		}
 		s.ServeHTTP(w, r)
 	}), nil)
+	var watcher sync.WaitGroup
+	if activity != nil {
+		watcher.Go(func() {
+			activity.Watch(ctx, lease, s.instance, func() { s.feed.notify(ctx, false) })
+		})
+	}
 	err = run(ctx, srv, ln, nil)
 	cancel()
+	watcher.Wait()
 	users.Lock()
 	users.Unlock()
 	return err
@@ -111,8 +126,11 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 
 func (p *presentation) readSubmission(w http.ResponseWriter, r *http.Request, req *review.Submission) bool {
 	checkFields := func(field string, value any) error {
-		// Start zero is a valid selection, but must be explicitly supplied.
-		if field == "comments" && !value.(map[string]bool)["start"] {
+		// Zero is valid for both positions. An omitted position, or a
+		// supplied but empty note, would be lost in the decoded struct.
+		if field == "comments" && !value.(map[string]bool)["start"] ||
+			field == "replies" && !value.(map[string]bool)["index"] ||
+			field == "note" && value == "" {
 			return review.ErrInvalidSubmission
 		}
 		return nil
@@ -159,7 +177,7 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 	var checked, replay bool
 	store := b.store.WithBindingLoss(b.site.presence.lose)
 	err := store.UpdateWithAssets(check, b.site.images, func(doc *review.Source, f *review.File) (bool, error) {
-		// No outline work for a replay, finish, note alone or rejected batch.
+		// Only a new opener needs the outline.
 		var sections []insight.Section
 		section := func(start int) (string, int) {
 			if sections == nil {
@@ -221,7 +239,7 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, review.ErrReviewCapacity):
 		reject(http.StatusBadRequest, review.ErrReviewCapacity.Error())
 	case errors.Is(err, review.ErrSubmissionConflict), errors.Is(err, review.ErrRevisionChanged):
-		reject(http.StatusConflict, "stale revision, submission conflict or finished review")
+		reject(http.StatusConflict, "stale revision or discussion, submission conflict or finished review")
 	case errors.Is(err, review.ErrBusy), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		reject(http.StatusServiceUnavailable, "document busy")
 	case checked:

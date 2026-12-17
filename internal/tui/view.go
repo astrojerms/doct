@@ -309,11 +309,11 @@ func (m *model) banner() string {
 			alerts = "F8 leave · " + alerts
 		}
 	}
-	if m.memoryOnly {
-		alerts += "Memory only · "
-	}
 	if m.batch != nil {
 		return surface(bannerStyle, m.reviewLabel(alerts, state, mode), m.width)
+	}
+	if m.memoryOnly {
+		alerts += "Memory only · "
 	}
 
 	label, used := fit(alerts+state+" · "+mode, m.width)
@@ -493,10 +493,19 @@ func (m *model) footer() (string, string) {
 			if len(m.view.Artifacts) != 0 {
 				hint += " · Y Targets"
 			}
-			hint += " · ? help · q quit · A reviewer · : commands · r reply now"
+			if m.view.Presentation.Finished {
+				hint += " · r reply now"
+			} else {
+				hint += " · r queue reply"
+			}
+			hint += " · ? help · q quit · A reviewer · : commands"
 		}
 		if status == "" {
-			status = "Private · memory only · Replies and other thread actions are immediate"
+			if m.view.Presentation.Finished {
+				status = "Review finished · new replies are immediate"
+			} else {
+				status = "Private · " + b.recovery.status() + " · V for recovery · other thread actions are immediate"
+			}
 		}
 	case m.mark != nil:
 		hint = "Selection · Esc cancel · c comment"
@@ -585,6 +594,9 @@ func (m *model) composerLabel() string {
 	switch d.Op {
 	case "private", "revise":
 		label = "Private: "
+		if d.Op == "private" && d.ID != "" {
+			label = "Reply: "
+		}
 	case "note":
 		label = "Cover note: "
 	case "reviewer":
@@ -705,7 +717,7 @@ func (m *model) helpLines() []string {
 			if m.batch == nil {
 				add("Ctrl+C              quit and keep unfinished comments and replies")
 			} else {
-				add("Only ordinary replies can be recovered from saved drafts.")
+				add("B is only for immediate drafts. Use V then u for protected review drafts.")
 			}
 		}
 	}
@@ -755,8 +767,12 @@ func (m *model) screen() string {
 	} else if m.help {
 		lines = append(lines, heading("Keyboard help", m.width, true, false))
 		help := m.helpLines()
-		lines = append(lines, help[m.helpTop:min(len(help), m.helpTop+max(0, m.height-4))]...)
+		top := min(m.helpTop, max(0, len(help)-max(0, m.height-4)))
+		lines = append(lines, help[top:min(len(help), top+max(0, m.height-4))]...)
 	} else if len(m.rows) > 0 {
+		if m.reviewBar() {
+			lines = append(lines, m.reviewActivityRow())
+		}
 		const divider = ruleStyle + " │ " + reset
 		for i := -1; i < m.docHeight; i++ {
 			switch {

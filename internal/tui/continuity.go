@@ -307,7 +307,7 @@ func (m *model) eligible(d preferences.Draft) bool {
 		return ok && m.batch == nil && d.Thread == "" && d.Start == nil && d.Quote == ""
 	}
 	if d.Thread != "" {
-		return d.Start == nil && d.Quote == "" && replyIndex(m.view, d.Thread) >= 0
+		return (m.batch == nil || m.view.Presentation.Finished) && d.Start == nil && d.Quote == "" && replyIndex(m.view, d.Thread) >= 0
 	}
 	return m.batch == nil && d.Start != nil && *d.Start >= 0 && *d.Start < len(m.view.Markdown) && d.Quote != "" &&
 		strings.HasPrefix(m.view.Markdown[*d.Start:], d.Quote)

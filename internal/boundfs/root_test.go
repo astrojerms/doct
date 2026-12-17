@@ -87,6 +87,50 @@ func TestNoFollowingOrCleaningAwayLinks(t *testing.T) {
 	expect(t, base+"/outside", "not for review")
 }
 
+func TestNamedStatDuringAtomicReplacement(t *testing.T) {
+	dir := temp(t)
+	r := bind(t, dir)
+	const name = "activity.json"
+	path := dir + "/" + name
+	write(t, path, "first")
+	var old unix.Stat_t
+	must(t, unix.Fstatat(r.fd, name, &old, unix.AT_SYMLINK_NOFOLLOW))
+	before, err := metadata(&old)
+	must(t, err)
+	write(t, path+".new", "second")
+	must(t, os.Rename(path+".new", path))
+
+	// Model the lookup returning the original inode's attributes just
+	// after rename unlinked it, without depending on syscall scheduling.
+	old.Nlink = 0
+	after, err := namedMetadata(r.fd, name, &old)
+	must(t, err)
+	if err := before.match(name, after); !Replaced(err, name) {
+		t.Fatalf("lost the replacement: %v", err)
+	}
+	fresh, err := r.Read(name, 6)
+	must(t, err)
+	if after != fresh.stat || string(fresh.Data) != "second" {
+		t.Fatal("did not identify the newly published file")
+	}
+
+	reject := func() {
+		t.Helper()
+		if _, err := namedMetadata(r.fd, name, &old); err == nil || errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("accepted unsafe replacement or treated it as absent: %v", err)
+		}
+	}
+	must(t, os.Chmod(path, 0400))
+	reject()
+	must(t, os.Chmod(path, 0600))
+	must(t, os.Link(path, path+".link"))
+	reject()
+	must(t, os.Remove(path))
+	reject()
+	must(t, os.Symlink(path+".link", path))
+	reject()
+}
+
 func TestPinsAncestorsAndParentsAcrossOperations(t *testing.T) {
 	for _, part := range []string{"ancestor", "root", "parent"} {
 		t.Run(part, func(t *testing.T) {

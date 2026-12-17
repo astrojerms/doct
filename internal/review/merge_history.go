@@ -39,6 +39,8 @@ func (m mergeInputs) mergeMark(base, ours, theirs *Thread) error {
 	}
 	// Older clients could change a v1 anchor without recording an action.
 	// Do not combine such a change with a competing managed selection.
+	// Validation of the merged reply IDs also requires that this choice
+	// preserve the initial mark of every submitted reply.
 	if m.base.Version == 1 && len(a.Steps) == 0 && len(b.Steps) == 0 {
 		return mergeField("anchor", base.Anchor, &ours.Anchor, theirs.Anchor)
 	}
@@ -114,7 +116,7 @@ type discussion struct {
 	records []retired
 }
 
-func discussionAt(f *File, t *Thread) discussion {
+func (f *File) discussionAt(t *Thread) discussion {
 	h := f.history(t.ID)
 	d := discussion{file: f, thread: t, content: t, h: h, origin: h.Origin}
 	if t.Hidden() {
@@ -125,7 +127,7 @@ func discussionAt(f *File, t *Thread) discussion {
 	if d.content == nil {
 		d.records = h.Retired
 	} else {
-		d.records = retiredRecords(*d.content)
+		d.records = retiredRecords(d.content)
 	}
 	return d
 }
@@ -209,8 +211,8 @@ func (d discussion) checkAncestry(base discussion, recoverable bool) error {
 }
 
 func (m mergeInputs) mergeDeletion(base, ours, theirs *Thread) error {
-	root := discussionAt(m.base, base)
-	a, b := discussionAt(m.ours, ours), discussionAt(m.theirs, theirs)
+	root := m.base.discussionAt(base)
+	a, b := m.ours.discussionAt(ours), m.theirs.discussionAt(theirs)
 	switch {
 	case a.same(b), root.same(b):
 		return a.checkFrom(root)

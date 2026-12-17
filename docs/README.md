@@ -19,8 +19,9 @@ find your feedback, recover a draft, or save a change.
 - [Find a thread, correct a message, or restore a discussion](guides/discussions.md).
 - [Comment on a diagram, table, code block, or image](guides/diagrams-and-images.md).
   See the [stalled-job example](examples/queue.md).
-- [Change reading preferences](reference/configuration.md) or
-  [resume a saved draft](reference/configuration.md#resume-a-draft).
+- [Change reading preferences](reference/configuration.md),
+  [resume an ordinary draft](reference/configuration.md#resume-a-draft), or
+  [save a private round for later](getting-started/working-with-agents.md#save-a-private-round).
 
 ## Edit and collaborate
 
@@ -35,7 +36,8 @@ find your feedback, recover a draft, or save a change.
 
 - [Check your installation with `doct doctor`](reference/cli.md#agent-skill-setup)
   and [set up the skill for Codex, Claude Code, or another host](integrations/agent-hosts.md#install-the-skill).
-- [Connect an agent host to a review](integrations/agent-hosts.md).
+- [Run the local Python agent](integrations/agent-hosts.md#run-the-local-agent)
+  or [connect your own host](integrations/agent-hosts.md#continue-the-task).
 - [Request evidence and review proposed edits with an agent](integrations/agents.md).
 - [Review from Vim](integrations/vim.md) or
   [reference a discussion in a GitHub pull request](integrations/github.md).

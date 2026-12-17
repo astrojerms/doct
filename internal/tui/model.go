@@ -199,6 +199,7 @@ type model struct {
 	draft    *draft
 	panel    *discussionPanel
 	batch    *privateReview
+	replies  replyAlerts
 	presence presenceState
 }
 
@@ -271,7 +272,7 @@ func (m *model) fail(err error) tea.Cmd {
 	return m.quit()
 }
 
-func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	if m.ctx.Err() != nil {
 		if m.batch == nil || m.batch.locked == "" {
 			return m, nil
@@ -290,7 +291,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	// A key, a recovery or a live change can open, resize or close the editor.
 	defer m.fitComposer()
+	defer func() {
+		if b := m.batch; b != nil && b.recovery.dirty && !b.recovery.scheduled && m.ctx.Err() == nil {
+			b.recovery.scheduled = true
+			cmd = tea.Batch(cmd, func() tea.Msg { return checkpointReviewMsg{b} })
+		}
+	}()
 	switch msg := msg.(type) {
+	case checkpointReviewMsg:
+		if b := m.batch; b == msg.batch {
+			b.recovery.scheduled = false
+			if b.recovery.dirty {
+				m.saveReview()
+			}
+		}
 	case tea.FocusMsg:
 		if m.bound != nil && m.streaming {
 			return m, m.refresh()
@@ -333,6 +347,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case connectionMsg:
 		m.streaming = msg.online
 		if !msg.online {
+			m.replies.follow = replyAlert{}
 			m.syncing, m.obsolete = true, m.loading
 			m.presence.disconnect()
 			break
@@ -387,7 +402,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.dirty {
 			return m, m.refresh()
 		}
+		if m.replies.follow.message != "" {
+			m.finishReplyJump()
+		}
 		m.finishRecovery()
+		if m.batch != nil && m.batch.prompt == "checking" {
+			m.finishUnlock()
+		}
 		if m.share != nil {
 			m.finishShare()
 		}
@@ -438,6 +459,7 @@ func (m *model) changedAuthority(v session.View) bool {
 }
 
 func (m *model) retry(err error) tea.Cmd {
+	m.replies.follow = replyAlert{}
 	if m.bound != nil && (m.view.Revision == "" || !errors.Is(err, session.ErrSnapshotInterrupted)) {
 		return m.unavailable(err)
 	}
@@ -525,7 +547,7 @@ func (m *model) invalidate() {
 	if m.panel != nil && (m.panel.pending.Op != "" || m.panel.activity == "Proposal") {
 		m.panel.stale = true
 	}
-	if m.draft != nil && m.draft.Op != "author" && m.draft.Op != "reviewer" {
+	if m.draft != nil && m.draft.Op != "author" && m.draft.Op != "reviewer" && !m.privateEditor() {
 		// Losing the target doesn't resolve an earlier write failure.
 		m.draft.markStale()
 	} else if m.mark != nil {
@@ -568,7 +590,7 @@ func (m *model) install(v session.View) {
 			d.ExpectedDocumentID = &id
 		}
 	}
-	if d := m.draft; d != nil && !d.stale && !d.Target.IsZero() {
+	if d := m.draft; d != nil && !m.privateEditor() && !d.stale && !d.Target.IsZero() {
 		if _, _, ok := artifact.Lookup(v.Artifacts, d.Target); !ok {
 			d.markStale()
 		}
@@ -585,16 +607,11 @@ func (m *model) install(v session.View) {
 	}
 	m.view = v
 	if v.Presentation != nil {
-		switch {
-		case m.batch == nil:
+		m.trackReplies()
+		if m.batch == nil {
 			m.batch = &privateReview{}
-		case changed:
-			m.refreshReview()
-		case m.batch.preview && *old.Presentation != *v.Presentation:
-			if v.Presentation.Finished && m.batch.prompt == "finish" {
-				m.batch.prompt = ""
-			}
-			m.drawReview(false)
+		} else {
+			m.refreshReview(old, changed)
 		}
 	}
 	if switched || initialized || old.Revision == "" {

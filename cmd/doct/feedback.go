@@ -105,7 +105,19 @@ func writeFeedbackEvent(out io.Writer, event presentation.Event) error {
 	if event.Note != "" {
 		fmt.Fprintf(w, "  Cover note: %q\n", event.Note)
 	}
-	for _, c := range event.Comments {
+	nextReply := 0
+	for pos := range len(event.Comments) + len(event.Replies) {
+		if nextReply < len(event.Replies) && event.Replies[nextReply].Index == pos {
+			r := &event.Replies[nextReply]
+			nextReply++
+			fmt.Fprintf(w, "  Reply to thread %q, message %q: %q", r.ThreadID, r.MessageID, r.Body)
+			if r.Stale {
+				fmt.Fprint(w, " (stale; inspect the current thread)")
+			}
+			fmt.Fprintln(w)
+			continue
+		}
+		c := &event.Comments[pos-nextReply]
 		fmt.Fprintf(w, "  Thread %q, message %q: %q\n", c.ThreadID, c.MessageID, c.Body)
 		fmt.Fprintf(w, "    Section %q at byte %d", c.SectionID, c.SectionStart)
 		if c.Heading != "" {

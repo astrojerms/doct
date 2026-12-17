@@ -17,8 +17,8 @@ import (
 )
 
 const presentationHelp = `Present Markdown for local review (Linux and macOS):
-  doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]
-  doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--wait] [--json]
+  doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--host-activity DIR] [--wait] [--json]
+  doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--host-activity DIR] [--wait] [--json]
   doct feedback REVIEW_ID [--asset RELATIVE ...] [--after N] [--wait [--timeout D]] [--json]
   doct sessions [--json]
   doct archive REVIEW_ID [--json]
@@ -39,8 +39,14 @@ even with --persistent.
 Keep present or resume running in the foreground. Open the printed URL or
 run the terminal command. Loopback only (default 127.0.0.1:0); anyone with
 port access can participate but cannot write source through the session.
-Use Send review to submit queued comments or a permanent shared note.
-Finish review closes submissions, not discussions. Stop serving with Ctrl-C.
+Use Send review to submit queued comments, replies, or a permanent shared
+note. Finish review closes submissions, not discussions. Stop serving with
+Ctrl-C. To recover a protected browser draft, resume on the same --addr.
+
+To show a worker's activity, pass --host-activity DIR on each launch.
+Use an existing private directory you own (mode 0700, no links). With
+--json, review.ready then includes the instance for the worker's heartbeat.
+This option doesn't start a worker.
 
 With --json, read the review.ready line before waiting for process exit.
 By default serving continues after finish. Add --wait to stream submissions
@@ -107,9 +113,9 @@ func present(args []string, input io.Reader, out io.Writer) error {
 		return err
 	}
 	output := presentationOutput{out: out}
-	var title, author, addr string
+	var title, author, addr, activityDir string
 	var temporary, persistent bool
-	values := map[string]*string{"--addr": &addr}
+	values := map[string]*string{"--addr": &addr, "--host-activity": &activityDir}
 	flags := map[string]*bool{"--json": &output.asJSON, "--wait": &output.wait}
 	if args[0] == "present" {
 		values["--title"], values["--author"] = &title, &author
@@ -119,6 +125,13 @@ func present(args []string, input io.Reader, out io.Writer) error {
 	target, err := presentationOptions(args, values, flags, &assets)
 	if err != nil {
 		return err
+	}
+	if activityDir != "" {
+		output.activity, err = presentation.OpenActivity(activityDir)
+		if err != nil {
+			return err
+		}
+		defer output.activity.Close()
 	}
 	var lease *presentation.Lease
 	if args[0] == "resume" {
@@ -146,6 +159,7 @@ func present(args []string, input io.Reader, out io.Writer) error {
 
 type presentationOutput struct {
 	out                io.Writer
+	activity           *presentation.Activity
 	asJSON, wait, demo bool
 }
 
@@ -168,18 +182,22 @@ type presentationReady struct {
 	Revision string `json:"revision"`
 	URL      string `json:"url"`
 	TUI      string `json:"tui"`
+	Instance string `json:"instance,omitempty"`
 }
 
 func (p presentationOutput) serve(ctx context.Context, lease *presentation.Lease, addr string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var stream chan error
-	err := server.ServePresentation(ctx, lease, addr, func(url, revision string) error {
+	err := server.ServePresentation(ctx, lease, addr, p.activity, func(url, revision, instance string) error {
 		command := "doct tui " + url
 		if strings.Contains(url, "[") { // IPv6 brackets are shell glob syntax.
 			command = "doct tui '" + url + "'"
 		}
 		ready := presentationReady{Event: "review.ready", Record: lease.Record, Revision: revision, URL: url, TUI: command}
+		if p.activity != nil {
+			ready.Instance = instance
+		}
 		if err := p.emit(ctx, ready, func() error {
 			if p.demo {
 				return ready.printDemo(p.out)

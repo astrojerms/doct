@@ -112,6 +112,10 @@ func checkStoredField(field string, value any) error {
 		if !keys["start"] || !keys["section_start"] {
 			return errors.New("missing delivery offset")
 		}
+	case "replies":
+		if !value.(map[string]bool)["index"] {
+			return errors.New("missing delivery reply index")
+		}
 	case "suggestions":
 		// Only an explicit empty replacement may request a deletion.
 		if !value.(map[string]bool)["replacement"] {

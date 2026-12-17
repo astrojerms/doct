@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -160,6 +161,105 @@ func TestPresentationMCPRejectOverridesAndReplayVisibleOnly(t *testing.T) {
 	data := r[len(r)-1].content(t, false)
 	if !bytes.Contains(data, []byte(`"comments":[]`)) || !bytes.Contains(data, []byte(batch.SubmissionID)) || !bytes.Contains(data, []byte("cover note")) || bytes.Contains(data, []byte("Which word?")) || bytes.Contains(data, []byte(batch.ThreadIDs[0])) {
 		t.Fatalf("withdrawn opener leaked or batch lost: %s", data)
+	}
+}
+
+func TestPresentationMCPThreadEvidence(t *testing.T) {
+	l, batch := publishedReview(t)
+	defer l.Close()
+	const other = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	call := func(id string) string {
+		return invoke(2, "thread", fmt.Sprintf(`{"id":%q}`, id))
+	}
+	inspect := func(id string, moved bool, submitted ...string) session.Thread {
+		t.Helper()
+		r := presentationConversation(t, l.Record, "commenter", workspaceInput(initialize, ready, call(id)))
+		data := r[1].content(t, false)
+		var detail struct {
+			Thread     session.Thread
+			Reattached *bool    `json:"reattached"`
+			Submitted  []string `json:"submitted_message_ids"`
+		}
+		if err := json.Unmarshal(data, &detail); err != nil || detail.Thread.ID != id ||
+			detail.Reattached == nil || *detail.Reattached != moved ||
+			detail.Submitted == nil || !slices.Equal(detail.Submitted, submitted) {
+			t.Fatalf("wrong evidence for %s: %s, %v", id, data, err)
+		}
+		for _, private := range []string{other, "private note", "followup-ABCDEFG", `"history"`, `"digest"`} {
+			if bytes.Contains(data, []byte(private)) {
+				t.Fatalf("thread disclosed delivery or management records: %s", data)
+			}
+		}
+		return detail.Thread
+	}
+	v, err := session.LocalView(l.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect(batch.ThreadIDs[0], false, v.Threads[0].Messages[0].ID)
+
+	// An ordinary discussion has no submitted opener or delivery range.
+	first := strings.Index(presentationText, "word")
+	post, err := session.LocalApply(l.Path, session.Action{Op: "comment", Start: &first, Quote: "word", Author: "Jo", Body: "First word"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := post.Thread.ID
+	inspect(id, false)
+	submit := func(reviewID, body string) string {
+		t.Helper()
+		var receipt review.Receipt
+		err := l.Store.UpdateChecked(nil, func(doc docfile.Snapshot, f *review.File) (bool, error) {
+			thread, err := f.Find(id)
+			if err != nil {
+				return false, err
+			}
+			guard := f.Project(review.Access{}).ThreadGuard(thread)
+			req := review.Submission{
+				ReviewID: reviewID, DocumentID: l.DocumentID, Instance: "live", Revision: doc.Revision(),
+				SubmissionID: "followup-ABCDEFG", Author: "bot", Note: "private note",
+				Replies: []review.DraftReply{{ThreadID: id, Guard: guard, Body: body}},
+			}
+			var write bool
+			receipt, write, err = f.Submit(doc, req, nil)
+			return write, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return receipt.ReplyIDs[0]
+	}
+	question := submit(l.ReviewID, "Which word?")
+	lookalike := submit(other, "answer")
+	last := strings.LastIndex(presentationText, "word")
+	if _, err := session.LocalApply(l.Path, session.Action{Op: "reattach", ID: id, Start: &last, Quote: "word"}); err != nil {
+		t.Fatal(err)
+	}
+	// A same-author, same-body immediate reply is not the submitted lookalike.
+	answer := invoke(3, "reply", fmt.Sprintf(`{"id":%q,"body":"answer"}`, id))
+	r := presentationConversation(t, l.Record, "commenter", workspaceInput(initialize, ready, answer, invoke(4, "threads", `{}`)))
+	ordinary := conversation(t, l.Path, "commenter", initialize, ready, call(id))
+	for _, response := range []reply{r[1], r[2], ordinary[1]} {
+		data := response.content(t, false)
+		if bytes.Contains(data, []byte(`"reattached"`)) || bytes.Contains(data, []byte(`"submitted_message_ids"`)) {
+			t.Fatalf("exposed evidence outside bound thread inspection: %s", data)
+		}
+	}
+	thread := inspect(id, true, question, lookalike)
+	if thread.Anchor.Start != last || thread.Location.State != "attached" || len(thread.Messages) != 4 {
+		t.Fatalf("wrong placement or missing answer: %+v", thread)
+	}
+	if _, err := session.LocalApply(l.Path, session.Action{Op: "delete", ID: question, Guard: thread.Controls[2].Guard}); err != nil {
+		t.Fatal(err)
+	}
+	thread = inspect(id, true, lookalike)
+	if _, err := session.LocalApply(l.Path, session.Action{Op: "delete-thread", ID: id, Guard: thread.Controls[0].Guard}); err != nil {
+		t.Fatal(err)
+	}
+	hidden := presentationConversation(t, l.Record, "editor", workspaceInput(initialize, ready, call(id)))
+	data := hidden[1].content(t, true)
+	if bytes.Contains(data, []byte(lookalike)) || bytes.Contains(data, []byte(`"reattached"`)) || bytes.Contains(data, []byte("First word")) {
+		t.Fatalf("hidden discussion disclosed: %s", data)
 	}
 }
 

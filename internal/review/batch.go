@@ -29,6 +29,7 @@ type Submission struct {
 	Note         string         `json:"note,omitempty"`
 	Finish       bool           `json:"finish,omitempty"`
 	Comments     []DraftComment `json:"comments,omitempty"`
+	Replies      []DraftReply   `json:"replies,omitempty"`
 }
 
 type DraftComment struct {
@@ -36,6 +37,15 @@ type DraftComment struct {
 	Quote  string          `json:"quote"`
 	Body   string          `json:"body"`
 	Target artifact.Target `json:"target,omitzero"`
+}
+
+// DraftReply occupies Index in the combined preview. Comments fill the
+// remaining positions. Guard describes the whole thread before this send.
+type DraftReply struct {
+	Index    int    `json:"index"`
+	ThreadID string `json:"thread_id"`
+	Guard    string `json:"guard"`
+	Body     string `json:"body"`
 }
 
 type Receipt struct {
@@ -47,6 +57,7 @@ type Receipt struct {
 	Cursor       int      `json:"cursor"`
 	Finish       bool     `json:"finish"`
 	ThreadIDs    []string `json:"thread_ids"`
+	ReplyIDs     []string `json:"reply_ids,omitempty"`
 }
 
 // Validate checks the request's shape and text before transmission or use.
@@ -59,17 +70,18 @@ func (req Submission) Validate() error {
 	if len(req.Author) > maxSubmissionAuthor || !validText(req.Author) {
 		return fmt.Errorf("%w: expected a nonblank author up to %d bytes", ErrInvalidSubmission, maxSubmissionAuthor)
 	}
+	total := len(req.Comments) + len(req.Replies)
 	if req.Finish {
-		if req.Note != "" || len(req.Comments) != 0 {
+		if req.Note != "" || total != 0 {
 			return fmt.Errorf("%w: finish cannot include feedback", ErrInvalidSubmission)
 		}
 		return nil
 	}
-	if (req.Note != "" || len(req.Comments) == 0) && !validText(req.Note) {
-		return fmt.Errorf("%w: expected a nonblank cover note or comments", ErrInvalidSubmission)
+	if (req.Note != "" || total == 0) && !validText(req.Note) {
+		return fmt.Errorf("%w: expected a nonblank cover note, comment or reply", ErrInvalidSubmission)
 	}
-	if len(req.Comments) > maxSubmissionComments {
-		return fmt.Errorf("%w: at most %d comments per batch", ErrInvalidSubmission, maxSubmissionComments)
+	if total > maxSubmissionComments {
+		return fmt.Errorf("%w: at most %d comments and replies combined", ErrInvalidSubmission, maxSubmissionComments)
 	}
 	for i := range req.Comments {
 		c := &req.Comments[i]
@@ -80,20 +92,31 @@ func (req Submission) Validate() error {
 			return fmt.Errorf("%w: comment %d has an invalid artifact target", ErrInvalidSubmission, i+1)
 		}
 	}
+	previous := -1
+	for i := range req.Replies {
+		r := &req.Replies[i]
+		if r.Index <= previous || r.Index >= total {
+			return fmt.Errorf("%w: reply %d has an invalid preview position", ErrInvalidSubmission, i+1)
+		}
+		if !validText(r.ThreadID) || !validText(r.Guard) || !validText(r.Body) {
+			return fmt.Errorf("%w: reply %d needs a thread ID, guard and nonblank body", ErrInvalidSubmission, i+1)
+		}
+		previous = r.Index
+	}
 	return nil
 }
 
 // The field order and JSON tags above define the stored digest. Omitted and
-// empty comment lists are equivalent. Instance guards the current connection,
+// empty lists are equivalent. Instance guards the current connection,
 // not the identity of the durable operation across a resume.
 func (req Submission) digest() string {
 	req.Instance = ""
 	return stateDigest(req)
 }
 
-// The digest identifies a replay. Check the delivery and the openings it
+// The digest identifies a replay. Check the delivery and the messages it
 // references against that intent before returning their IDs. File validation
-// guarantees the referenced threads occur in order, even across merges.
+// guarantees the new threads occur in order, even across merges.
 func (f *File) matchesDelivery(d *Delivery, req *Submission) bool {
 	if d.Revision != req.Revision || d.Author != req.Author || d.Note != req.Note ||
 		d.Finish != req.Finish || len(d.Items) != len(req.Comments) {
@@ -110,7 +133,7 @@ func (f *File) matchesDelivery(d *Delivery, req *Submission) bool {
 		}
 		threads = threads[1:]
 	}
-	return true
+	return f.matchesOriginalReplies(d, req.Replies)
 }
 
 func (f *File) matchesOriginal(t *Thread, d *Delivery, item *DeliveryItem, c *DraftComment) bool {
@@ -121,31 +144,15 @@ func (f *File) matchesOriginal(t *Thread, d *Delivery, item *DeliveryItem, c *Dr
 
 	// Reattachment preserves OriginalQuote. After purge, compare only the
 	// surviving fingerprints, using the retry itself as the source of text.
-	var original string
 	if t.Hidden() {
 		h := f.history(t.ID)
-		if h.Saved != nil {
-			t = h.Saved
-		} else {
+		if h.Saved == nil {
 			origin := Thread{ID: t.ID, Author: d.Author, CreatedAt: t.CreatedAt, OriginalQuote: c.Quote, Anchor: a, Target: c.Target}
-			if h.Origin != threadOrigin(origin) {
-				return false
-			}
-			original = h.Retired[0].Current
+			return h.Origin == threadOrigin(origin) && f.matchesOriginalBody(nil, &h.Retired[0], d.Author, c.Body)
 		}
+		t = h.Saved
 	}
-	if !t.Hidden() && t.OriginalQuote != c.Quote {
-		return false
-	}
-	// The first edit or withdrawal commits to the submitted body, even
-	// when all recovery copies are gone. Never compare a correction to it.
-	if steps := f.history(item.MessageID).Steps; len(steps) > 0 {
-		original = steps[0].Before
-	}
-	if original == "" {
-		return t.Messages[0].Body == c.Body
-	}
-	return original == msgDigest(Message{ID: item.MessageID, Author: d.Author, CreatedAt: t.CreatedAt, Body: c.Body})
+	return t.OriginalQuote == c.Quote && f.matchesOriginalBody(&t.Messages[0], nil, d.Author, c.Body)
 }
 
 func (d *Delivery) receipt(documentID, instance string) Receipt {
@@ -153,10 +160,17 @@ func (d *Delivery) receipt(documentID, instance string) Receipt {
 	for i := range d.Items {
 		ids[i] = d.Items[i].ThreadID
 	}
-	return Receipt{
+	r := Receipt{
 		ReviewID: d.ReviewID, DocumentID: documentID, Instance: instance, Revision: d.Revision,
 		SubmissionID: d.SubmissionID, Cursor: d.Cursor, Finish: d.Finish, ThreadIDs: ids,
 	}
+	if len(d.Replies) != 0 {
+		r.ReplyIDs = make([]string, len(d.Replies))
+		for i := range d.Replies {
+			r.ReplyIDs[i] = d.Replies[i].MessageID
+		}
+	}
+	return r
 }
 
 // Submit uses no image grants. See SubmitWithAssets for publication checks.
@@ -172,7 +186,7 @@ func (f *File) SubmitWithAssets(doc document.Snapshot, req Submission, section f
 
 // SubmitWithSource runs inside Store.UpdateWithAssets, after the caller verifies
 // access, presentation ID and live instance. Only the listener's immutable
-// grants can verify new regions. Disclose the receipt only if the entire
+// grants can verify image regions. Disclose the receipt only if the entire
 // checked update succeeds, even for a replay.
 func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start int) (id string, offset int)) (Receipt, bool, error) {
 	if err := req.Validate(); err != nil {
@@ -234,7 +248,11 @@ func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start 
 	}
 	d := Delivery{
 		ReviewID: req.ReviewID, SubmissionID: req.SubmissionID, Cursor: cursor,
-		Author: req.Author, Revision: req.Revision, Note: req.Note, Finish: req.Finish,
+		Author: req.Author, Revision: req.Revision, Note: req.Note, Finish: req.Finish, Digest: req.digest(),
+	}
+	targets, err := f.stageReplies(doc, req.Replies, &d)
+	if err != nil {
+		return Receipt{}, false, err
 	}
 	if len(anchors) > 0 {
 		d.Items = make([]DeliveryItem, len(anchors))
@@ -263,9 +281,16 @@ func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start 
 		d.Items[i].ThreadID, d.Items[i].MessageID = t.ID, t.Messages[0].ID
 		d.Items[i].TargetDigest = threadTargetDigest(t)
 	}
-	d.Digest = req.digest()
 	candidate.Deliveries = append(candidate.Deliveries, d)
 	candidate.Version = max(candidate.Version, 4)
+	// Only now can we replace existing message lists: candidate.Threads
+	// may still share its backing array with the pre-batch review.
+	if len(targets) != 0 {
+		for _, target := range targets {
+			candidate.Threads[target.position].Messages = target.messages
+		}
+		candidate.Version = max(candidate.Version, 6)
+	}
 	*f = candidate
 	return d.receipt(f.DocumentID, req.Instance), true, nil
 }

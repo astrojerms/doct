@@ -464,7 +464,13 @@ a presentation's `review_id` isn't a workspace `document_id`.
 
 ### What moves
 
-Migration preserves [version 4 and 5](../reference/storage.md#storage-and-safety) submissions, cover notes, finish records and artifact selections. It doesn't redirect a presentation's local registration. Resume and feedback require the original binding, including the adjacent sidecar. Upgrade every workspace client and merge driver before publishing an artifact discussion; v0.12.0 can't open v5.
+Migration preserves [versions 4–6](../reference/storage.md#storage-and-safety),
+including submissions, queued replies that were sent, cover notes, finish
+records, and artifact selections. It doesn't redirect a presentation's
+local registration. Resume and feedback require the original binding,
+including the adjacent sidecar. Upgrade every workspace client and merge
+driver before publishing an artifact discussion (v0.13.0 or later) or
+sending a queued reply (v0.19.0 or later).
 
 Each move preserves the review bytes, IDs and history. The project name is `.doct/reviews/KEY.doct.json`, where `KEY` is lowercase hexadecimal SHA-256 of the exact document ID bytes, without an added newline. It's not a hash of the source or path. For example, inspect the design's file name with:
 

@@ -8,11 +8,59 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'e2e'))
 from presentation import finish, queue, send, terminal
 
 
+def conversation():
+    from presentation import enable_recovery, queue_reply, restore, retry
+
+    # Keep the recovery code in this process only, across the two real PTYs.
+    # Each acknowledgement lets the browser inspect the same presentation.
+    def checkpoint(stage):
+        print(stage, flush=True)
+        return json.loads(input())
+
+    with terminal(binary, url, author, columns=230, rows=40, quit_keys=None) as see:
+        see('', 'connected', 'Host waiting', 'No threads yet')
+        checkpoint('waiting')
+        see('', 'Host reviewing', request['question'])
+        checkpoint('reviewing')
+        see('', 'Host responding')
+        answer_id = checkpoint('responding')
+        see('', '1 new reply')
+        see('J', 'Reply 2/2')
+        see('m', 'Messages 2/2', answer_id, 'Aster coordinates writes')
+        see('\x1b', 'Cancelled')
+        code = enable_recovery(see)
+        queue_reply(see, request['followup'])
+        see('\t', 'Document focus')
+        see('G0v$', 'Selection')
+        queue(see, request['other'], 2)
+        see('V', 'Review preview', 'Reply to #', request['followup'], request['other'])
+        see('N', 'Cover note:')
+        see(request['note'] + '\r', '2 unsent + note', request['note'])
+        checkpoint('private')
+        see('s', 'Unconfirmed · s retry exactly')
+
+    second = checkpoint('interrupted')
+    with terminal(binary, url, author, columns=230, rows=40) as see:
+        see('', 'connected', 'Host disconnected', 'Check my doct review', 'Juniper journal')
+        restore(see, code, rebind=True, pending=True)
+        retry(see, second)
+        checkpoint('reconciled')
+        see('', '1 new reply')
+        see('J', 'Reply 2/2')
+        see('m', 'Messages 2/2', second['comments'][0]['thread_id'], 'seventeen days')
+        see('\x1b', 'Cancelled')
+        checkpoint('answered')
+        finish(see)
+
+
 binary, url, author = sys.argv[1:]
-request = json.load(sys.stdin)
+request = json.loads(input())
+if 'question' in request:
+    conversation()
+    sys.exit()
 with terminal(binary, url, author, columns=230, rows=40) as see:
     if 'private' in request:
-        screen = see('', 'connected', 'No threads yet', '0 unsent')
+        screen = see('', 'connected', 'Manual', 'Check my doct review', 'No threads yet', '0 unsent')
         screen += see('V', 'Review preview')
         screen += see('\x1b', 'No threads yet')
         for text in request['private']:

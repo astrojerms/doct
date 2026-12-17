@@ -59,7 +59,7 @@ regular files without hard links or symlinks anywhere in the path. The
 | Item | Limit |
 | --- | --- |
 | UTF-8 Markdown and review sidecar | 16 MiB **each**, including after writes |
-| Sidecar array entries | 32,768 **total** across all arrays, including nested messages, history, deliveries, and delivery items |
+| Sidecar array entries | 32,768 **total** across all arrays, including nested messages, history, deliveries, and references to openers and replies |
 | `document_id` | 256 bytes |
 | Title, presenter, and reviewer | Nonblank UTF-8, at most 4,096 bytes each |
 
@@ -91,6 +91,7 @@ to the `.doct.json` format, not the doct release.
 | 3 | Request review, respond to a request or post a remote agent message or suggestion | v0.7.0 |
 | 4 | **Send review** (submit a batch) or **Finish review**, even without comments | v0.9.0 |
 | 5 | Post or send an artifact comment, immediately or in a batch (requires doct v0.13.0 or later) | v0.12.0 |
+| 6 | Send a queued reply in a presentation, alone or in a batch (requires doct v0.19.0 or later) | v0.18.0 |
 
 Reading, listing targets, following references, presenting and drafting don't
 upgrade a review. Ordinary local assignments and proposals don't require an
@@ -101,6 +102,38 @@ upgrade either, but older strict readers can reject `assignee` and
 All versions use exact, case-sensitive field names and reject unknown or
 duplicate keys, `null` and malformed Unicode. Times use RFC 3339 UTC with
 at most nine fractional digits.
+
+### Presentation delivery records
+
+The first committed **queued reply** upgrades the sidecar to v6 in the
+same write. Posting an immediate reply, saving a draft, or rejecting a
+batch doesn't require v6. Sends without replies and finish retain their
+v4 or v5 request digests and omit reply fields, even in a v6 file.
+
+`deliveries` is an append-only array. Each record includes `review_id`,
+`submission_id`, `cursor`, reviewer `author`, reviewed `revision`, and
+request `digest`. Within each presentation, submission IDs are unique
+and cursors start at 1 without gaps. A final `finish: true` carries no
+feedback. A submission includes one or more of:
+
+| Field | Stored evidence |
+| --- | --- |
+| `note` | Permanent shared cover note. |
+| `items` | Ordered openers: `thread_id`, `message_id`, original byte `start`, `section_id`, and `section_start`. Only an artifact also has `target_digest` binding its original target and source evidence. |
+| `replies` | Ordered references: original combined `index`, existing `thread_id`, and new `message_id`. No second selection, guard, or copy of the body. |
+
+Reply indices start at zero if a reply comes first. They must be explicit,
+strictly increasing, and below the combined count (at most 100). Fill the
+remaining positions from `items`. One thread can receive multiple replies,
+but a submitted message belongs to only one delivery in the document.
+Invalid history, including a v6 file missing its reply history, prevents
+opening the review.
+
+Moderation can change [visible feedback](presentations.md#reply-fields-and-order)
+without changing stored positions or receipts. Sharing with discussion
+preserves delivery evidence and notes, not private undo payloads, host
+state, or [encrypted presentation drafts](configuration.md#presentation-draft-recovery).
+Digests can confirm guesses about removed content. They aren't encryption.
 
 ## Concurrent writes and recovery
 

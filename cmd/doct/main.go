@@ -120,8 +120,8 @@ The sidecar can retain quotes after the source text is deleted. Recording
 discussion history or verified message ownership upgrades the sidecar to
 version 2. Review requests, responses and agent contributions require version
 3. Sending or finishing a presented review requires version 4. Saving an
-artifact discussion requires version 5. Upgrade clients before writing
-these formats.
+artifact discussion requires version 5. Sending a queued reply requires
+version 6. Upgrade all clients before writing these formats.
 
 ` + revisionHelp + `
 ` + syncHelp + `

@@ -96,12 +96,12 @@ func retiredOpenerOrigin(origin, targetDigest string) string {
 	return stateDigest([2]string{origin, targetDigest})
 }
 
-func retiredRecords(t Thread) []retired {
-	var records []retired
+func retiredRecords(t *Thread) []retired {
+	records := slices.Grow([]retired(nil), len(t.Messages)+len(t.Suggestions))
 	for i, m := range t.Messages {
 		r := retiredMessage(m)
 		if i == 0 && !t.Target.IsZero() {
-			r.Origin = retiredOpenerOrigin(r.Origin, threadTargetDigest(&t))
+			r.Origin = retiredOpenerOrigin(r.Origin, threadTargetDigest(t))
 		}
 		records = append(records, r)
 	}
@@ -190,7 +190,7 @@ func (f *File) redact(h *history, op string) {
 func (f *File) redactTarget(document string, h *history, op string) {
 	s := step{Op: op, Before: h.last().After, After: h.last().After}
 	if t := h.Saved; t != nil {
-		h.Retired = retiredRecords(*t)
+		h.Retired = retiredRecords(t)
 		s.Snapshot = stateDigest(h.Retired)
 		h.Saved = nil
 		for _, m := range t.Messages {

@@ -60,7 +60,22 @@ func regular(fd int, base string) (stamp, error) {
 	if err := unix.Fstatat(fd, base, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return stamp{}, err
 	}
-	return metadata(&st)
+	return namedMetadata(fd, base, &st)
+}
+
+func namedMetadata(fd int, base string, st *unix.Stat_t) (stamp, error) {
+	if st.Nlink != 0 || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return metadata(st)
+	}
+	// A rename can unlink the inode between fstatat's lookup and getattr.
+	// Check the name once more so callers comparing stamps can recognize
+	// the replacement. Never substitute a new inode for an open descriptor.
+	var next unix.Stat_t
+	if err := unix.Fstatat(fd, base, &next, unix.AT_SYMLINK_NOFOLLOW); err != nil ||
+		id(&next) == id(st) || next.Mode != st.Mode || next.Uid != st.Uid || next.Gid != st.Gid {
+		return stamp{}, errUnsafe
+	}
+	return metadata(&next)
 }
 
 func descriptor(fd int) (stamp, error) {

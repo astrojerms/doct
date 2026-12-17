@@ -119,22 +119,31 @@ artifact. Actions also depend on your role. See
 
 ## Presentation keys
 
-On a `demo`, `present`, or `resume` URL, new passage and artifact comments
-queue in memory. **Reloading or quitting can lose unsent work.** Replies, highlights,
-and other thread actions take effect immediately. In the browser, use
-**Preview review**. See [Send a review](../getting-started/working-with-agents.md#send-a-review)
-for both clients.
+On a `demo`, `present`, or `resume` URL, new passage comments, artifact
+comments, and replies queue privately while submissions are open. Highlights
+and status changes take effect immediately. **Reloading or quitting can
+lose unsent work** unless you enable [encrypted recovery](configuration.md#presentation-draft-recovery)
+for that draft. See [Send a review](../getting-started/working-with-agents.md#send-a-review).
 
-In the terminal, press `A` before drafting to change reviewer for this run.
-Select text with `v`, movement, and `c`, or choose a target with `Y` and
-Enter. Type a comment and press Enter to queue it. Press `V` to open the
-review preview, then use these keys:
+- **Browser:** Use `r` to reply, then **Queue reply**. Tab to **Preview
+  review** to edit, send, or protect the draft. On a new reply alert, Tab
+  to **Go to reply** and press Enter.
+- **Terminal:** Press `A` before drafting to change reviewer for this run.
+  Select text with `v`, movement, and `c`, choose a target with `Y` and
+  Enter, or press `r` on an open, attached thread. Type and press Enter to
+  queue. Ctrl-K in a private composer starts recovery setup. `J` in normal
+  mode visits a new reply. After finish, new replies post immediately.
+
+In the terminal, press `V` to open the review preview, then use these keys:
 
 | Keys | Action in the preview |
 | --- | --- |
 | `n` / `p`, `j` / `k`, `g` / `G` | Choose the next / previous item, scroll, or jump to the top / end. |
-| `e` / `d` | Edit a comment and save with Enter / remove it after confirming with `y`. |
-| `r` | Reselect a stale target with `Y` or a passage with `v`, movement, and `c`. |
+| `e` / `d` | Edit a comment or reply and save with Enter / remove it after confirming with `y`. |
+| `r` | Reselect a stale target with `Y` or a passage with `v`, movement, and `c`. On a reply, inspect the same thread and press `y` to renew that item. |
+| `K` | Show a new recovery code. Keep it separately, then press `y` to enable recovery for this draft. |
+| `u` | Unlock a saved draft with its code and Enter. After a listener restart, verify the new session before confirming with `y`. |
+| `D` | Discard the active draft after confirming with `y`. Not available for an uncertain send or finish. |
 | `N` | Edit the cover note. Enter saves or reaffirms it after changes. Empty Enter removes it. **Sent notes are permanent shared history.** |
 | `s` | Send the review. After a lost receipt, inspect the result first. `s` retries that exact send or finish. |
 | `f` | Finish the review for **everyone**, ending new batches but not discussion. Confirm with `y` or cancel with Esc. |

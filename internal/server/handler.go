@@ -65,6 +65,12 @@ var workspaceScript string
 //go:embed web/presentation.js
 var presentationScript string
 
+//go:embed web/recovery.js
+var recoveryScript string
+
+//go:embed web/conversation.js
+var conversationScript string
+
 var workspaceIndex = strings.Replace(index, "<html ", "<html data-workspace ", 1)
 
 var scripts = map[string]string{
@@ -78,6 +84,8 @@ var scripts = map[string]string{
 	"/collaboration.js": collaborationScript,
 	"/workspace.js":     workspaceScript,
 	"/presentation.js":  presentationScript,
+	"/recovery.js":      recoveryScript,
+	"/conversation.js":  conversationScript,
 }
 
 type site struct {
@@ -333,6 +341,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			// Preserve the strict source schema used by CLI and terminal clients.
 			if v.Presentation != nil {
 				v.Presentation.SubmissionKey = ""
+				b.site.presentation.activity.Project(v.Presentation)
 			}
 			b.respond(w, v)
 			return
@@ -374,6 +383,9 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			Notifications []session.ThreadNotifications `json:"notifications"`
 			Inbox         []string                      `json:"inbox"`
 		}{v, comments, session.Summary(v), session.Notifications(v, name), ids}
+		if v.Presentation != nil {
+			b.site.presentation.activity.Project(v.Presentation)
+		}
 		b.respondWithArticle(snapshotWriter{w, r.Context(), b}, doc, article)
 	case "/api/presence":
 		if b.user.actor != nil && b.user.actor.Agent {

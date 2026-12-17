@@ -107,7 +107,7 @@ func (t *Thread) ValidateTarget() error {
 
 // Validate checks stored data without requiring the original Markdown.
 func (f *File) Validate() error {
-	if f.Version < 1 || f.Version > 5 || f.Version == 2 && len(f.History) == 0 {
+	if f.Version < 1 || f.Version > 6 || f.Version == 2 && len(f.History) == 0 {
 		return fmt.Errorf("unsupported review version %d or missing history", f.Version)
 	}
 	if f.Version == 1 && f.History != nil {

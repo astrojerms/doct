@@ -56,7 +56,9 @@ jq '.deliveries[]? | select(has("note")) | {author, note}' notes/plan.md.doct.js
 
 Upgrade recipients and Git drivers before sharing. Version 4 reviews
 require doct v0.10.0 or later (v0.9.0 rejects them). Version 5 requires
-v0.13.0 or later (v0.12.0 rejects it).
+v0.13.0 or later (v0.12.0 rejects it). Sending a queued reply writes
+version 6. Upgrade everyone to **v0.19.0 or later** before that send.
+Even after withdrawal or purge, v0.18.0 can't open that review.
 
 Packing, unpacking, exporting a reading copy, merging reviews, and live
 access don't expose [private Markdown history](revision-history.md) or
@@ -185,7 +187,7 @@ case folding. Don't include private checkout files.
 
 The version 1 ZIP contains `manifest.json` (`version`, `document`, `assets`,
 `discussions`) and declared files under `files/`. It supports [review versions
-1 through 5](../reference/storage.md#storage-and-safety). Invalid inventories,
+1 through 6](../reference/storage.md#storage-and-safety). Invalid inventories,
 unsafe paths, and unsupported reviews fail rather than being extracted
 selectively. Unpack also checks the destination filesystem for unexpected
 review or recovery files.
@@ -313,7 +315,7 @@ Independent threads, replies and suggestions survive by ID. The driver respects 
 - Withdrawing one message and adding an independent reply can merge. Both changes survive: the message stays withdrawn. Corrections to different messages can also merge.
 - An artifact target and its original evidence cannot be rewritten, even when both branches make the same change. A different edge or rectangle on identical source still conflicts. The driver combines compatible replies without reading images; check placement separately after merging.
 - A request and its response keep their IDs and original reviewed passage, even if the other branch reattached the thread. Check `doct summary PATH` for stale reviews after merging. The same response ID merges once; **two separate responses to one request conflict**, even if they agree. The merged review retains the highest input version.
-- Independent presentations of the same document can merge. Within one presentation, one branch's submission history must match or extend the other's. Each event keeps its original cursor. Changing or dropping a base event or sending different batches at the same cursor conflicts; the driver won't guess which came first.
+- Independent presentations of the same document can merge. Within one presentation, one branch's submission history must match or extend the other's. Each event keeps its original cursor and reply order. A new submission can reply to an existing thread, but can't claim an existing message. Changing or dropping a base event or sending different batches at the same cursor conflicts.
 - Two competing edits of the same message, edit versus withdrawal, thread deletion versus a reply and mark removal versus reattachment conflict. Even reattaching back to the original passage records a new choice. The driver doesn't choose the most recent clock time. Incompatible assignments and proposal decisions, direct rewrites, missing history, mismatched document IDs and invalid data also fail without modifying the inputs.
 - Merging a compatible older copy won't revive a deleted discussion, removed mark or purged recovery payload. An incompatible attempt to restore purged content conflicts. Never fix that by copying an older sidecar over the newer one.
 

@@ -14,7 +14,6 @@ and make decisions without copying feedback into chat. Check
 
 | Milestone | What you could do | Acceptance scenarios |
 | --- | --- | --- |
-| [v0.19.0: Seamless agent conversations](https://github.com/astrojerms/doct/milestone/19) | Save private drafts, send replies and new comments together, see agent activity, and get notified of responses. Resume the same task automatically where the host supports it, with a manual fallback. Recover after a disconnect without duplicate feedback. | [Conversation and recovery](https://github.com/astrojerms/doct/issues/91) |
 | [v0.20.0: Iterative document review](https://github.com/astrojerms/doct/milestone/20) | See what changed since your last review. Compare revisions inline, trace changes to comments, and accept or reject individual edits. Keep the discussion across rounds. An agent addressing a comment doesn't resolve it for you. | [Review rounds](https://github.com/astrojerms/doct/issues/92) |
 | [v0.21.0: Interactive design documents](https://github.com/astrojerms/doct/milestone/21) | Answer questions, rank options, approve a choice, adjust parameters, or complete a checklist. Send structured decisions alongside comments. Answers stay in the review, not the Markdown, and never grant permission to run commands or edit files. | [Design decisions](https://github.com/astrojerms/doct/issues/93) |
 
@@ -76,8 +75,29 @@ clients must refuse unsupported versions rather than discard evidence.
 | Request or answer a review, or record remote agent attribution | 3 |
 | Submit a presentation batch or finish | 4 |
 | Publish an artifact discussion, immediately or in a batch | 5 |
+| Send a queued reply in a presentation | 6 |
 
-### v0.18.0: Installation and onboarding
+### v0.19.0: Seamless agent conversations
+
+[Ask a follow-up](../getting-started/working-with-agents.md) in the browser
+or live terminal. Preview replies, new comments, and a cover note together.
+Only **Send review** shares the round. Ordinary reviews still post immediately.
+[Upgrade everyone sharing the review](../getting-started/installation.md#upgrade-a-shared-review)
+before the first send that includes a reply.
+
+Drafts stay in memory unless you enable encrypted recovery for that draft.
+Keep the code separately. Return under the same name in the same terminal
+profile or browser profile and address, including the port. If a send lost
+its receipt, retry that send instead of creating another round.
+
+[Run the local Python host](../integrations/agent-hosts.md) to answer
+questions from the document automatically. Watch for activity and new
+replies without leaving the review. With a manual or disconnected host,
+return to the original task and say **Check my doct review**. See the
+[milestone](https://github.com/astrojerms/doct/milestone/19) and
+[#91](https://github.com/astrojerms/doct/issues/91) for release status.
+
+### [v0.18.0](https://github.com/astrojerms/doct/releases/tag/v0.18.0): Installation and onboarding
 
 [Try `doct demo`](../getting-started/first-review.md) to send an inline
 question from the browser or terminal without a project or agent. Check

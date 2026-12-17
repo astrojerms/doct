@@ -38,17 +38,18 @@ checksum isn't macOS approval. If Gatekeeper or local policy blocks the
 installation, stop and ask your administrator about an approved method.
 Don't disable protections or strip quarantine attributes.
 
-1. Open [v0.18.0](https://github.com/astrojerms/doct/releases/tag/v0.18.0)
-   in `astrojerms/doct`. Use only a published release with a `SHA256SUMS:`
-   line in its notes and these six assets:
+1. Open [v0.19.0](https://github.com/astrojerms/doct/releases/tag/v0.19.0)
+   in `astrojerms/doct` once published. Use only a release with a
+   `SHA256SUMS:` line in its notes and these six assets:
    - `SHA256SUMS` and `doct.rb`
-   - `doct-v0.18.0-darwin-arm64.tar.gz` and `doct-v0.18.0-darwin-amd64.tar.gz`
-   - `doct-v0.18.0-linux-arm64.tar.gz` and `doct-v0.18.0-linux-amd64.tar.gz`
+   - `doct-v0.19.0-darwin-arm64.tar.gz` and `doct-v0.19.0-darwin-amd64.tar.gz`
+   - `doct-v0.19.0-linux-arm64.tar.gz` and `doct-v0.19.0-linux-amd64.tar.gz`
 
    If any are missing, stop. Don't use GitHub's source archives. For a
-   [newer release](https://github.com/astrojerms/doct/releases), change
-   the tag in the filenames and on the first line of the block. To install
-   v0.17.0, use [that release's four-file instructions](https://github.com/astrojerms/doct/blob/v0.17.0/docs/getting-started/macos.md).
+   [different release](https://github.com/astrojerms/doct/releases) starting
+   with v0.18.0, change the tag in the filenames and on the first line of
+   the block. For v0.17.0, use
+   [that release's four-file instructions](https://github.com/astrojerms/doct/blob/v0.17.0/docs/getting-started/macos.md).
 2. Use a native Terminal, not Rosetta. Choose **one** method on the first
    line, leaving the rest of the block intact:
    - `direct` installs or replaces `~/.local/bin/doct`. Use only a directory
@@ -58,7 +59,7 @@ Don't disable protections or strip quarantine attributes.
      install. Don't reuse an unrelated tap.
    - `upgrade` refreshes **that same tap** with the new release's verified
      `doct.rb` before `brew upgrade`. Use this if you installed an earlier
-     version such as v0.17.0 through the tap. `brew update` alone won't
+     version such as v0.18.0 through the tap. `brew update` alone won't
      update this local formula.
      There is no remote tap to clone or push.
 3. Run the whole block. If Homebrew asks for approval, approve only the
@@ -71,7 +72,7 @@ Don't disable protections or strip quarantine attributes.
    source. If in doubt, confirm the digest independently with the publisher.
 
 ```sh
-/bin/bash -s direct v0.18.0 <<'SH'
+/bin/bash -s direct v0.19.0 <<'SH'
 set -euo pipefail
 [[ $(uname -s) == Darwin ]]
 method=$1
@@ -166,7 +167,7 @@ Don't force links over another installation or skip verification.
 The block verifies the checksum list and selected download. For Homebrew,
 `tap-new` uses developer mode for that command only, without setting up Git.
 Homebrew checks the native archive against the hash in the verified formula.
-Look for `0.18.0` (or your chosen version) in `brew list --versions
+Look for `0.19.0` (or your chosen version) in `brew list --versions
 local/doct/doct`, not just a new formula on disk. The block also checks the
 installation receipt's `source.tap` and that Homebrew linked that version.
 
@@ -246,7 +247,7 @@ doct --version
 doct doctor
 ```
 
-Expect `doct v0.18.0` twice (or your chosen tag). `doctor` identifies the
+Expect `doct v0.19.0` twice (or your chosen tag). `doctor` identifies the
 running executable, which can be the target of a Homebrew link. It also
 checks the default Codex skill offline. `absent` is fine for local reviews.
 To use an agent, [choose a host and check its skill](installation.md#optional-set-up-an-agent).
@@ -255,8 +256,9 @@ If the path or version differs, use `type -a doct` to find aliases,
 functions, or older copies. Check the full installed path printed above.
 For Homebrew, also compare `"$(brew --prefix local/doct/doct)/bin/doct" version`.
 Fix path order or explicit executable settings, open a fresh shell, and
-check again. Restart servers, editors, and MCP sessions. Update Git merge
-drivers and [other clients sharing the review](installation.md#upgrade-a-shared-review).
+check again. Restart servers, editors, and MCP sessions. Before sending a
+queued reply, upgrade Git merge drivers and [everyone sharing the review](installation.md#upgrade-a-shared-review)
+to v0.19.0 or later. Older copies can't open the resulting discussion.
 
 ## Open a local review
 

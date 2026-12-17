@@ -8,13 +8,13 @@ or `arm64`.
    unfinished work before stopping running clients. For a shared discussion,
    [plan the upgrade with other reviewers](#upgrade-a-shared-review).
 2. Choose a [published release](https://github.com/astrojerms/doct/releases).
-   For example, to install or upgrade to v0.18.0 once published, run:
+   For example, to install or upgrade to v0.19.0 once published, run:
 
    ```sh
-   go install github.com/astrojerms/doct/cmd/doct@v0.18.0
+   go install github.com/astrojerms/doct/cmd/doct@v0.19.0
    ```
 
-   To use the latest published version, replace `@v0.18.0` with `@latest`.
+   To use the latest published version, replace `@v0.19.0` with `@latest`.
    To build an unreleased version from a trusted checkout, run
    `go install ./cmd/doct` at the repository root instead.
 
@@ -27,7 +27,7 @@ command -v doct
 doct version
 ```
 
-Expect a path to the installed executable and a line like `doct v0.18.0`.
+Expect a path to the installed executable and a line like `doct v0.19.0`.
 Both `doct version` and `doct --version` work offline. They report the
 version Go embedded in the running copy. A checkout build can show a
 pseudo-version or a `+dirty` suffix. If version information is missing,
@@ -78,8 +78,9 @@ it in the host.
 
 The v0.17.0 release doesn't include `demo`, `doctor`, or `setup`. For that
 release, [install the skill manually](../integrations/agent-hosts.md#install-the-skill).
-To try the new commands before publication, use a trusted checkout that
-includes them and [check which copy runs](#check-which-copy-runs).
+Installing the skill doesn't start an agent. For automatic answers to
+document questions, [run the local Python host](../integrations/agent-hosts.md)
+with doct v0.19.0 or later.
 
 ## Remove a Go installation
 
@@ -100,7 +101,14 @@ file together. Reading a discussion doesn't migrate it. Some writes raise
 the [review format version](../reference/storage.md#review-format-versions),
 after which older copies can refuse to open the file.
 
-For example, posting or sending a comment on a diagram element requires
+**Before sending a queued reply, upgrade every reader and writer to
+doct v0.19.0 or later.** This includes agents and offline copies. The first
+[review you send](working-with-agents.md#send-a-review) that includes a
+reply writes format 6. v0.18.0 can't open that file. Saving a private draft,
+posting an immediate reply, sending only new comments or a note, and
+finishing don't require format 6.
+
+Posting or sending a comment on a diagram element requires
 **doct v0.13.0 or later** and writes format 5. Listing targets, following
 references, and drafting comments don't upgrade the review.
 

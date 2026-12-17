@@ -42,7 +42,7 @@ Try the [illustrated design](diagrams-and-images.md#try-the-handoff).
 Choose a whole Mermaid diagram, fenced code block, pipe table, or local
 image reference. Or ask about one node, edge, participant, or image region.
 Before posting, [upgrade everyone sharing the review](../reference/storage.md#review-format-versions)
-to v0.13.0 or later. An artifact comment writes review format 5.
+to v0.13.0 or later. An artifact comment needs at least review format 5.
 
 - **Browser:** choose **Artifacts** and find the target by name and
   description. You can also click an unmarked node or arrow, or drag over
@@ -56,7 +56,8 @@ to v0.13.0 or later. An artifact comment writes review format 5.
 
 Moving a drawing or resizing an image doesn't move the question to a
 different step or region. A missing or ambiguous target stays readable
-**without a guessed mark**. You can still reply to an open thread. A
+**without a guessed mark**. You can still post an ordinary reply on an
+open thread. A queued presentation reply requires verified placement. A
 region needs [explicit image access](diagrams-and-images.md#choose-the-images-readers-can-see)
 to verify it, even if the Markdown hasn't changed.
 
@@ -145,6 +146,11 @@ to particular documents and optionally
 Commands without `workspace` never discover project settings.
 
 ## Agent review
+
+To ask follow-up questions on an agent's answer, [send a round of
+comments and replies](../getting-started/working-with-agents.md#send-a-review).
+For automatic answers from the document, [run the local Python agent](../integrations/agent-hosts.md#run-the-local-agent).
+This is different from assigning work or requesting approval.
 
 Assignment routes work. A mention such as `@sam` gets attention. To ask
 for evidence about a specific passage and revision, **send a review request**.
@@ -270,10 +276,9 @@ browsing. Neither reconnects to the original like a [private checkout](#bring-an
 **Check what you're sending first.** `pack` and `export` omit discussions
 by default. `--with-discussions` can reveal resolved threads and quotes
 from deleted passages. Region discussions disclose the original path,
-image digest, and rectangle even without the image. Packing a v4 or v5
-review with discussions also includes submitted cover notes and delivery
-history, even for threads no longer visible. Neither format preserves undo
-payloads.
+image digest, and rectangle even without the image. Packing a review
+with discussions also includes submitted cover notes and delivery history,
+even for threads no longer visible. Neither format preserves undo payloads.
 
 On Linux or macOS, use new output paths. This example assumes a reviewed
 `plan.md` containing `![Delivery area](img/map.png)` and an approved image

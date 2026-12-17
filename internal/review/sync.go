@@ -51,20 +51,20 @@ func SyncDiscussion(base, work, hub []byte, lineage string, useWork map[string]b
 	// Deliveries can interleave after an independent Git merge. Compare by
 	// immutable stream slot, without changing the hub's order or replaying any.
 	deliveries, err := mergeDeliveries(root.Deliveries, root.Deliveries, original.Deliveries)
-	if err != nil || checkNewOpeners(local.Threads, deliveries[len(root.Deliveries):]) != nil {
+	if err != nil || checkNewContributions(local, deliveries[len(root.Deliveries):]) != nil {
 		return SyncResult{}, errSyncHistory
 	}
 	merged := *original
 	merged.Version = max(original.Version, local.Version)
 	join := func(base, current, offline *Thread) error {
-		tip := discussionAt(original, current)
+		tip := original.discussionAt(current)
 		if base == nil {
-			if !tip.same(discussionAt(local, offline)) {
+			if !tip.same(local.discussionAt(offline)) {
 				return errSyncHistory
 			}
 			return nil
 		}
-		ancestor := discussionAt(&root, base)
+		ancestor := root.discussionAt(base)
 		owners, saved := recoverable[base.ID]
 		if saved && owners != "" && tip.content != nil && owners != hiddenOwners(original, ancestor.records) {
 			return errSyncHistory
@@ -202,7 +202,7 @@ func validateOffline(base, work *File) error {
 				return errSyncHistory
 			}
 			if !t.Target.IsZero() {
-				version = 5
+				version = max(version, 5)
 			}
 		}
 		if !slices.EqualFunc(t.Suggestions, prior.Suggestions, func(a, b Suggestion) bool {

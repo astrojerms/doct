@@ -86,7 +86,8 @@ func submitBatch(t *testing.T, s *site, req review.Submission, status int) revie
 		}
 		if receipt.ReviewID != req.ReviewID || receipt.DocumentID != req.DocumentID || receipt.Instance != req.Instance ||
 			receipt.Revision != req.Revision || receipt.SubmissionID != req.SubmissionID || receipt.Finish != req.Finish ||
-			receipt.ThreadIDs == nil || len(receipt.ThreadIDs) != len(req.Comments) || !strings.Contains(w.Body.String(), `"finish":`) {
+			receipt.ThreadIDs == nil || len(receipt.ThreadIDs) != len(req.Comments) || !strings.Contains(w.Body.String(), `"finish":`) ||
+			len(receipt.ReplyIDs) != len(req.Replies) || strings.Contains(w.Body.String(), `"reply_ids":`) != (len(req.Replies) > 0) {
 			t.Fatalf("misbound receipt: %s", w.Body)
 		}
 	}
@@ -357,7 +358,7 @@ func TestPresentationCancelDuringActivation(t *testing.T) {
 	})
 	lease := presentationLease(t, s)
 	activating = true
-	err := ServePresentation(ctx, lease, "", func(string, string) error {
+	err := ServePresentation(ctx, lease, "", nil, func(string, string, string) error {
 		return errors.New("advertised a canceled presentation")
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -371,7 +372,7 @@ func TestPresentationCancelDuringActivation(t *testing.T) {
 func TestPresentationBlockedPorts(t *testing.T) {
 	lease := presentationLease(t, presentationSite(t, nil))
 	for _, addr := range []string{"127.0.0.1:6000", "localhost:10080", "[::1]:6668", "127.0.0.1:22"} {
-		err := ServePresentation(t.Context(), lease, addr, func(string, string) error {
+		err := ServePresentation(t.Context(), lease, addr, nil, func(string, string, string) error {
 			t.Errorf("advertised blocked destination %s", addr)
 			return errors.New("unexpected readiness")
 		})
@@ -656,7 +657,7 @@ func TestPresentationServeDrainsFinish(t *testing.T) {
 	marker = s.path + ".doct.json"
 	lease := presentationLease(t, s)
 	for _, addr := range []string{"0.0.0.0:0", "example.org:80", "[::]:0"} {
-		if err := ServePresentation(ctx, lease, addr, func(string, string) error {
+		if err := ServePresentation(ctx, lease, addr, nil, func(string, string, string) error {
 			t.Error("advertised a non-loopback presentation")
 			return nil
 		}); err == nil {
@@ -664,12 +665,12 @@ func TestPresentationServeDrainsFinish(t *testing.T) {
 		}
 	}
 	rejected := errors.New("activation failed")
-	if err := ServePresentation(ctx, lease, "", func(string, string) error { return rejected }); !errors.Is(err, rejected) {
+	if err := ServePresentation(ctx, lease, "", nil, func(string, string, string) error { return rejected }); !errors.Is(err, rejected) {
 		t.Fatalf("startup failure: %v", err)
 	}
 	ready, done := make(chan string, 1), make(chan error, 1)
 	go func() {
-		done <- ServePresentation(ctx, lease, "", func(url, revision string) error {
+		done <- ServePresentation(ctx, lease, "", nil, func(url, revision, instance string) error {
 			if revision != initial.Revision || !strings.HasPrefix(url, "http://127.0.0.1:") {
 				return errors.New("incorrect launch snapshot")
 			}
@@ -694,7 +695,7 @@ func TestPresentationServeDrainsFinish(t *testing.T) {
 	}
 	finish := batchFor(v)
 	finish.Finish, finish.Note, finish.Comments = true, "", nil
-	got, err := session.SubmitReview(client, url, finish, false)
+	got, err := session.SubmitReview(client, url, finish, v.Presentation.Cursor, false)
 	if err != nil || !got.Finish || got.Cursor != 1 {
 		t.Fatalf("lost receipt on shutdown: %+v, %v", got, err)
 	}

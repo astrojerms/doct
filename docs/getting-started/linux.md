@@ -15,8 +15,9 @@ manager, an account, or `sudo`.
 1. Run `command -v doct`. If you trust that copy, run `doct version`.
    Record the path and version. A Go installation in another directory
    will stay there.
-2. Send or save queued feedback, pause writes with other reviewers, and
-   stop running doct clients and servers. Back up your Markdown and its
+2. Send queued feedback or copy unsent text somewhere private before
+   closing the review. Pause writes with other reviewers and stop running
+   doct clients and servers. Back up your Markdown and its
    discussion file together. For [workspace storage](../reference/storage.md#storage-and-safety),
    use the workspace's review location, not an adjacent file.
 3. For a review stored as `plan.md` and `plan.md.doct.json`, record the
@@ -29,19 +30,20 @@ manager, an account, or `sudo`.
 
 ## Verify and install the download
 
-1. Open [v0.18.0 in astrojerms/doct](https://github.com/astrojerms/doct/releases/tag/v0.18.0).
-   Use only a published release with a `SHA256SUMS:` line in its notes and
-   these six assets. Ignore GitHub's source archives.
+1. Open [v0.19.0 in astrojerms/doct](https://github.com/astrojerms/doct/releases/tag/v0.19.0)
+   once published. Use only a release with a `SHA256SUMS:` line in its
+   notes and these six assets. Ignore GitHub's source archives.
 
    | `uname -m` | Linux download |
    | --- | --- |
-   | `x86_64` | `doct-v0.18.0-linux-amd64.tar.gz` |
-   | `aarch64` | `doct-v0.18.0-linux-arm64.tar.gz` |
+   | `x86_64` | `doct-v0.19.0-linux-amd64.tar.gz` |
+   | `aarch64` | `doct-v0.19.0-linux-arm64.tar.gz` |
 
    The other files are `SHA256SUMS`, `doct.rb`,
-   `doct-v0.18.0-darwin-amd64.tar.gz`, and `doct-v0.18.0-darwin-arm64.tar.gz`.
-   For a [newer release](https://github.com/astrojerms/doct/releases), use
-   its tag in the filenames and on the first line of the block.
+   `doct-v0.19.0-darwin-amd64.tar.gz`, and `doct-v0.19.0-darwin-arm64.tar.gz`.
+   For [another release](https://github.com/astrojerms/doct/releases)
+   starting with v0.18.0, use its tag in the filenames and on the first
+   line of the block.
 2. Copy the **64 lowercase hex digits** after `SHA256SUMS:` from the notes
    for that tag. This pins the checksum list. Don't use a hash you computed
    from the download. Checksums aren't signatures: if you don't trust the
@@ -53,7 +55,7 @@ manager, an account, or `sudo`.
    before replacing your copy.
 
 ```sh
-/bin/bash -s v0.18.0 <<'SH'
+/bin/bash -s v0.19.0 <<'SH'
 set -euo pipefail
 export LC_ALL=C
 tag=$1
@@ -129,14 +131,15 @@ doct --version
 doct doctor
 ```
 
-Expect `doct v0.18.0` twice (or your chosen tag). `doctor` identifies the
+Expect `doct v0.19.0` twice (or your chosen tag). `doctor` identifies the
 running executable and checks the default Codex skill without changing it.
 `absent` is fine for local reviews. If the result surprises you, compare
 `"$HOME/.local/bin/doct" doctor` and check your editor's executable setting.
 
 To keep the change, add the `export` line to your shell startup file and
 check again in a new shell. Restart editors, servers, and agent hosts.
-[Upgrade other clients sharing the review](installation.md#upgrade-a-shared-review).
+Before sending a queued reply, [upgrade everyone sharing the review](installation.md#upgrade-a-shared-review)
+to v0.19.0 or later. Older copies can't open the resulting discussion.
 
 ## Open a local review
 

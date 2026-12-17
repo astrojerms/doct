@@ -166,7 +166,10 @@ func (m *model) composerAction() (string, string) {
 			return "Enter send (asks first)", ""
 		}
 	case "private":
-		return "Enter queue", "memory only"
+		if m.batch.recovery.store == nil {
+			return "Enter queue", "memory only · Ctrl+K protect"
+		}
+		return "Enter queue", "private"
 	case "note":
 		if d.Body == "" && m.batch.note != "" {
 			return "Enter remove", ""

@@ -25,7 +25,9 @@ copy](sharing.md#pack-an-editable-copy).
    A matching name, ID, plan, or login doesn't grant access, even if the
    account can accept proposals online.
 2. Choose a UTF-8 `.md` or `.markdown` file and its adjacent review
-   (`PATH.doct.json`, versions 1–5). For a new review, run `doct init PATH`.
+   (`PATH.doct.json`, versions 1–6). For version 6, upgrade **both ends**
+   to v0.19.0 or later before checkout or reconnect. For a new review,
+   run `doct init PATH`.
    For project storage, [move the existing review back](workspaces.md#move-review-storage)
    instead. Sync doesn't read workspace settings or accept workspace
    selectors, managed presentations, private doct stores, HTML, session
@@ -55,8 +57,10 @@ copy](sharing.md#pack-an-editable-copy).
 | Only on the hub | Correct or withdraw messages, remove marks, reattach, delete, undo, purge, request or answer a review, propose or decide edits, contribute as a protected user or agent, or submit presentation feedback. |
 
 These restrictions concern **what you can bring back**, not what you'll
-receive. For example, you can read a proposal offline but must decide it
-on the hub. Local commands may allow unsupported actions that [block the
+receive. For example, an ordinary offline reply and a queued reply sent
+on the hub can both survive. Only the hub reply belongs to that submission.
+You can read a proposal offline but must decide it on the hub.
+Local commands may allow unsupported actions that [block the
 whole exchange](#if-preview-refuses-the-work). An offline author name
 doesn't prove ownership or agent status. Choosing Markdown never counts
 as accepting a suggestion or approving work.

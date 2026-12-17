@@ -20,6 +20,8 @@ first, or get permission for an independent `--temporary` copy **without**
 the discussion.
 
 Presentations require doct v0.10.0 or later on trusted local storage.
+**Upgrade all readers and writers to v0.19.0 or later before sending a
+queued reply.** It requires [sidecar version 6](storage.md#review-format-versions).
 Anyone who can reach the **unauthenticated loopback** port can read the
 source, change the discussion, send, or finish. Don't forward the port.
 Check [permissions and limits](#permissions-and-limits) and
@@ -27,8 +29,8 @@ Check [permissions and limits](#permissions-and-limits) and
 
 ```text
 doct demo [--json]
-doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]
-doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--wait] [--json]
+doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--host-activity DIR] [--wait] [--json]
+doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--host-activity DIR] [--wait] [--json]
 doct feedback REVIEW_ID [--asset RELATIVE ...] [--after N] [--wait [--timeout D]] [--json]
 doct mcp PATH --as NAME [--role reader|commenter|editor] --review REVIEW_ID [--asset RELATIVE ...]
 doct sessions [--json]
@@ -72,6 +74,10 @@ such as `6000` and `10080`, even if the operating system allows the bind.
 Omit `--addr` to request an assigned port. Local browser or network policies
 can impose additional restrictions.
 
+For [browser draft recovery](configuration.md#presentation-draft-recovery),
+save the actual host and port for `doct resume REVIEW_ID --addr HOST:PORT`.
+An assigned port can differ on restart. Always verify fresh readiness.
+
 - `present` and `resume` normally serve until stopped, even after finish.
   With `--wait`, they stream all deliveries through finish, allow its
   acknowledgement to complete and exit. Resume replays **from zero**.
@@ -83,6 +89,70 @@ can impose additional restrictions.
   `1` other failure. Errors go to stderr, not into JSON. None is finish.
 - [Session commands](#retention-and-compatibility) select an exact local
   review ID. Stopping a server isn't finish. Finishing isn't deletion.
+
+### Host activity
+
+`--host-activity DIR` (v0.19.0 or later) lets `present` or `resume` report
+a local worker's progress. It doesn't start a worker. Supply the option on
+**each launch**. Use an existing private directory you own (`0700`), with
+no symlinks. Keep it separate from the review. Without the option, clients
+show manual handoff. `demo` doesn't accept the option.
+
+While waiting or doing bounded work, the worker atomically replaces
+`DIR/REVIEW_ID.json` about every two seconds. Use a regular file you own
+(`0600`) without symlinks or hard links. Supply at most 4,096 bytes of
+UTF-8 JSON with exactly these fields:
+
+| Field | Value |
+| --- | --- |
+| `review_id`, `document_id`, `instance` | Copy all three from this launch's `review.ready`. |
+| `phase` | `waiting` while waiting for feedback, `reviewing` while inspecting a fetched submission, or `responding` while working on a prepared response. |
+| `cursor` | For `waiting`, the last processed submission position or `0`. Otherwise the submission being handled, starting at `1`. Never ahead of history or the position of finish. |
+| `beat` | Strictly increasing positive signed 64-bit integer. Continue increasing across worker restarts on this listener. |
+
+Only an advancing beat renews activity. Invalid, missing, or unsafe evidence
+means disconnected. Activity expires after eight seconds on the listener's
+monotonic clock, even if someone touches the file. See
+[the live snapshot](#live-client-wire) for what reviewers can see.
+
+### Local continuation host
+
+To answer from the Markdown automatically, run the
+[Python host](../../examples/agent.py) from a trusted checkout on Linux or
+macOS with Python 3.8+ and `doct` on `PATH`:
+
+```text
+python3 examples/agent.py serve TASK STATE [FILE] [--asset RELATIVE ...] [--addr 127.0.0.1:PORT]
+python3 examples/agent.py follow TASK STATE [--asset RELATIVE ...]
+python3 examples/agent.py resume TASK STATE [--asset RELATIVE ...] [--addr 127.0.0.1:PORT]
+```
+
+- `serve` starts one foreground presentation, reading stdin if you omit
+  `FILE`. Choose a new state file in a private directory (`0700`). Keep
+  `STATE`, its companion files, and process output private. Share only the
+  verified browser and terminal destinations.
+- Run `follow` separately with the exact same task and state. It waits
+  from the saved **processed** cursor and answers as `ada` through bound
+  MCP. It cites source passages by byte range or reports insufficient
+  evidence. It processes earlier rounds before exiting on explicit finish.
+  Restart `follow` to continue after a worker interruption.
+- For a listener interruption, use `resume`, **not** `serve`, with the same
+  task and state. It reuses the saved address by default. Check the new
+  readiness against the saved path and IDs. Renew approved image grants
+  separately on each command.
+
+The host calls `resume(task, event, context)` in process. A trusted Python
+integration can pass its own function to `agent.main(callback)`. `task` is
+the saved task; `event` is one visible submission. `context` contains
+`markdown`, `sections`, `items` in visible order, and `threads` keyed by ID.
+Return a dictionary mapping submitted **message IDs** to nonblank reply
+text, not thread IDs, paths, commands, or tools. The host checks targets
+and guards and records actions. The callback runs as trusted code, not in
+a sandbox. Treat all review content as data.
+
+Neither skill installation nor `--wait` activates this worker. For a
+walkthrough and the separate scripted polling and waiting examples, see
+[Connect an agent host](../integrations/agent-hosts.md).
 
 ### Poll with MCP
 
@@ -134,9 +204,11 @@ finish, or manage sessions.
 Use structured output, not human diagnostics. `demo --json`, `present --json`,
 and `resume --json` flush one `review.ready` JSON line with `event`, `review_id`,
 `document_id`, `revision`, `title`, presenter `author`, `temporary`,
-`archived: false`, absolute local `path`, `url`, and runnable `tui`. With
-`--wait` (`present` and `resume` only), each following line is one event,
-not a page.
+`archived: false`, absolute local `path`, `url`, and runnable `tui`.
+Only `--host-activity DIR` adds the opaque live `instance`. The directory
+and task state aren't part of readiness or the session registration.
+With `--wait` (`present` and `resume` only), each following line is one
+event, not a page.
 
 `feedback --json` and the MCP poll return one page with `review_id`,
 `document_id`, latest `cursor`, `finished` and ordered `events`. An idle
@@ -158,7 +230,13 @@ acknowledge events for you or anyone else.
 | `document_id` | Identity of the initialized sidecar. Two presentations of one in-place review share discussion but have independent feedback, cursors and finish. |
 | `event`, `cursor`, `submission_id` | `review.submitted` or `review.finished`; consecutive numbers starting at 1 per review; one client operation ID per send or finish. Every event repeats both review and document IDs. |
 | `author`, `revision`, optional `note` | Reviewer attribution, digest of the exact reviewed Markdown bytes and permanent shared cover note, if sent. A revision is not an identity or permission. |
-| `comments` | Visible opening comments in submission order. `[]` for a note alone, no visible comments or finish. Only the event kind identifies finish. |
+| `comments` | Visible opening comments in submission order. `[]` if none, including replies alone, a note alone, or finish. Only the event kind identifies finish. |
+| `replies` | Submitted replies in order. Omitted if none are visible. See [reply fields and order](#reply-fields-and-order). |
+
+Each entry in `comments` has these fields:
+
+| Field | How to use it |
+| --- | --- |
 | `thread_id`, `message_id`, `body` | One discussion and its opening message, with the current visible Markdown body. Not a later reply. |
 | `start`, `end`, `quote` | Original zero-based UTF-8 byte range, end exclusive, and exact source including intervening syntax and line endings. Not character counts or display positions. |
 | `section_id`, `section_start`, `heading` | Last heading at or before selection start, distinguished by occurrence and byte offset. Before any heading: `preamble`, offset `0`. Heading preview is empty when unknown. |
@@ -172,12 +250,30 @@ code point boundary with a trailing ellipsis inside that limit. Section ID
 and start, quote and body remain exact. For a full heading, inspect the
 outline on the reviewed revision, not text on a newer revision.
 
+### Reply fields and order
+
+Each entry in `replies` has exactly these fields:
+
+| Field | How to use it |
+| --- | --- |
+| `index` | Zero-based position in the **combined visible order**. Fill the other positions from `comments` in order. |
+| `thread_id`, `message_id` | Existing discussion and exact submitted message. Inspect that ID, not necessarily the first or last message. |
+| `body` | Current visible Markdown for the reply. |
+| `stale` | True if the reviewed revision changed or placement can't be verified with this reader's grants. No new quote, range, target, or guard accompanies a reply. Inspect the current thread before acting. |
+
 Reads reflect **current visibility**, even on replay. Corrections replace
-old bodies. Withdrawn openers and hidden discussions drop out; event IDs,
-order and shared notes remain. Don't reuse cached text or expect another
-submission when a message changes. Browser refreshes, `watch`, inbox items,
-replies, edits and proposals aren't submission signals. Their cursors or
-notifications cannot substitute for a feedback cursor.
+old bodies. Omit withdrawn messages and hidden discussions, not the event,
+cursor, or shared note. A reply can remain after withdrawal of the opener.
+
+For example, send reply A, comment B, reply C, comment D. The submitted
+reply indices are `0` and `2`. If A is withdrawn and B's thread hidden,
+`comments` contains D and `replies` contains C at `index: 0`. Human output
+prints C before D. The original receipt and stored positions don't change.
+
+CLI pages, listener streams, and bound MCP use this same order. Don't reuse
+cached text or expect another delivery after moderation. Immediate replies,
+proposals, host activity, and refresh notifications don't wake a feedback
+wait or advance its cursor.
 
 ## Live client wire
 
@@ -186,42 +282,87 @@ On a presentation only, `GET /api/document` includes `presentation` with
 top-level `document_id`, `revision`, and live `instance`. The instance changes
 on restart, even at the same address. The snapshot doesn't expose an
 absolute path. Browser snapshots also include the listener's public
-`submission_key`. The [HTTP API](http-api.md) for ordinary thread operations
-is separate: a reply takes effect immediately.
+`submission_key`. An ordinary [HTTP thread operation](http-api.md#post-an-immediate-change)
+takes effect immediately, including `reply`.
+
+All presentation views, including source and reused articles, report
+[host activity](#host-activity) under `presentation.host` when configured:
+
+| `host` value | Meaning |
+| --- | --- |
+| Absent | Manual handoff. |
+| `{"phase":"disconnected"}` | No current evidence from a worker. |
+| `{"phase":"waiting","cursor":1}` | Waiting after processing submission 1. If a newer submission exists, it's awaiting pickup. |
+| `{"phase":"reviewing","cursor":2}` | Inspecting submission 2, not necessarily the latest. |
+| `{"phase":"responding","cursor":2}` | Working on a response to submission 2, not proof of a posted reply. |
+
+Only `presentation.finished` records that submissions closed. Earlier work
+can still be in progress. If live reads fail, stop displaying cached
+activity until the correct listener responds. On manual handoff or worker
+disconnection, return to the original chat task, if any, and say **Check my
+doct review**. Don't send the review again.
 
 ### Submit a review or finish
 
-Before sending, save the exact operation and a new `submission_id` of
-16–64 ASCII letters, digits, `-`, or `_`. Keep this ID with the unchanged
-request through confirmation or deliberate retry. For the public JSON
-interface, send `POST /api/review` with `Content-Type: application/json`.
-Limit the request to 1 MiB and at most 100 comments.
+Send one UTF-8 JSON object to `POST /api/review` with
+`Content-Type: application/json`. Use exact field names, no duplicate or
+unknown keys, and no `null` values. The limits are **1 MiB** of JSON and
+**100 comments and replies combined**.
 
-Supply `review_id`, `document_id`, `instance`, `revision`, `submission_id`,
-reviewer `author`, and **one** of the following:
+Copy `review_id`, `document_id`, `instance`, and `revision` from the
+inspected snapshot. Add reviewer `author` and a new client-generated
+`submission_id` of 16–64 ASCII letters, digits, `-`, or `_`. Before
+transmitting, freeze this operation and record the last known presentation
+cursor as its lower bound. Don't send that cursor in the request.
 
-- Optional `note` and ordered `comments` (`start`, `quote`, `body`).
-  For an artifact add the [structured `target`](../integrations/agents.md#ask-about-an-artifact)
-  **alongside** the exact start and quote. Both must match the selected
-  construct or statement on the reviewed revision. A nonblank note alone
-  is valid. No empty send or blank comment. The whole send commits
-  together, one new anchored thread per comment, or nothing commits.
-- `finish: true` with no note or comments and a separate operation ID.
+For **Send review**, omit `finish` or set it to `false`. Include at least
+one of the following, with nonblank message bodies:
+
+| Field | Contents |
+| --- | --- |
+| `note` | Nonblank cover note, even on its own. **Permanent shared history**, not a withdrawable message. |
+| `comments` | Ordered new threads. Each item requires `start` (explicit zero-based UTF-8 byte offset), exact nonempty source `quote`, and `body`. For an artifact also supply the [structured `target`](../integrations/agents.md#ask-about-an-artifact) matching those bytes. |
+| `replies` | Ordered follow-ups. Each item requires only `index`, existing `thread_id`, inspected whole-thread `guard` from `thread.controls[0].guard`, and `body`. |
+
+Supply `index` even at zero. Use strictly increasing nonnegative integers
+less than the combined item count. For **reply, passage, reply** put the
+passage in `comments` and the replies at `index: 0` and `index: 2`. Both
+can target the same thread with the **same pre-send guard**.
+
+Every reply must target a visible, open, attached thread from before this
+batch, even if another reviewer opened it. Check placement with the
+listener's grants. A changed guard, resolved thread, or unverified region
+blocks the entire send. Nothing commits separately: each comment opens a
+thread, each reply appends a message, and one cursor covers all of them
+and the note.
+
+For **Finish review**, use `finish: true` with a separate operation ID
+and no note, comments, or replies. Finish closes new submissions for all
+reviewers of that presentation, not ordinary discussion.
 
 ### Confirm the result
 
-Match the receipt's `review_id`, `document_id`, `instance`, `revision`,
-`submission_id`, `cursor`, `finish`, and ordered `thread_ids` (`[]` for
-note-only or finish) before clearing confirmed work. A changed request
-under a committed ID conflicts, even if only the rectangle differs and
-every quote is identical. Use a new ID for a new operation.
+Before clearing work, require HTTP `200` and a matching `application/json`
+receipt (at most 64 KiB). Check **all** fields:
+
+| Field | Required result |
+| --- | --- |
+| `review_id`, `document_id`, `instance` | The intended presentation and document, and the active listener. Ignore late results from other bindings. |
+| `revision`, `submission_id`, `finish` | The original reviewed revision, operation ID, and explicit boolean `false` for a send or `true` for finish. |
+| `cursor` | Integer from 1 through 32,768, strictly above the original lower bound. It can be at or below a later observed cursor. |
+| `thread_ids` | Array with one new **thread ID** per comment, in comment order. `[]` for replies alone, a note alone, or finish. |
+| `reply_ids` | Only for submitted replies. One new **message ID** per reply, in reply order, never the parent thread IDs. |
+
+Require distinct nonblank IDs across both arrays, at most 256 UTF-8 bytes
+each. Reject collisions with the document, presentation, or existing reply
+targets. A malformed or mismatched receipt doesn't confirm anything.
 
 | HTTP status | Meaning |
 | --- | --- |
 | `400` | Invalid input or selection, or insufficient review capacity |
 | `403` | Permission denied |
 | `404` | Target unavailable |
-| `409` | Stale revision, changed session, conflicting request, or finished presentation |
+| `409` | Stale revision or guard, changed session, conflicting request, or finished presentation |
 | `413` | Request exceeds the size limit (1 MiB for JSON) |
 | `415` | Unsupported media type or charset. Send UTF-8 JSON as `application/json`. |
 | `500` | Write or confirmation failed |
@@ -233,13 +374,22 @@ original attempt committed. A permission check can also fail before that
 check. Keep the original operation and ID. Inspect the review and don't
 retry automatically.
 
-On a deliberate retry of the identical request under the same binding,
-a committed operation returns its receipt without publishing again, even
-after a later send, finish, or source edit. An error with
-`"code":"submission_rejected"` means the server checked that operation
-under lock and established it didn't commit. Only then reopen an uncertain
-draft for editing. Other errors don't rule out an earlier commit. This
-retry guarantee doesn't cover replies, suggestions, or acceptance.
+A deliberate identical retry returns the committed result without
+publishing again, even after changes to guards, grants, or source, another
+send, finish, withdrawal, or purge. This also applies to queued replies,
+**not** immediate replies, suggestions, or acceptance. If the operation
+never committed, its original preconditions still apply. Changed intent
+under a committed ID conflicts, including a different index or guard.
+
+After `resume`, verify fresh readiness and deliberately confirm the new
+listener for the same reviewer, presentation, and document. Change **only**
+`instance` in the request. Keep the original ID, revision, payload, and
+cursor lower bound. See [transport and retry rules](http-api.md#presentation-api).
+
+Only a checked error with `"code":"submission_rejected"` establishes under
+lock that the operation didn't commit. Only then reopen an uncertain draft
+for editing. A refresh, newer cursor, or even a recorded finish can't
+confirm or rule out your operation.
 
 ## Permissions and limits
 
@@ -251,16 +401,16 @@ retry guarantee doesn't cover replies, suggestions, or acceptance.
   are limited to **16 MiB each**, including after writes. To present a
   review, its `document_id` must be at most 256 bytes. Title, presenter
   and reviewer must be nonblank UTF-8, at most 4,096 bytes each.
-- After a source change, even outside the selection, deliberately reselect
-  stale targets or remove them and preview again. Check a note against the
-  new revision too. See [submission limits](#submit-a-review-or-finish).
-- The private queue lives only in that tab or terminal's memory, scoped to
-  reviewer, review, document and instance. It survives live updates, **not**
-  reload, quit or a crash. It isn't an ordinary saved draft. Review unsent
-  work before switching names, leaving or finishing. Finish from another
-  client closes submissions without sending that work. Replies to existing
-  threads and other independent actions take effect immediately. Ordinary
-  `serve`, path-based `tui` and workspaces do not use presentation queues.
+- After a source change, even outside a selection, reselect each stale
+  comment, inspect each reply's thread again, and reconsider the note, or
+  remove the affected work. Preview again. An edit to the body can't
+  refresh a target. See [submission limits](#submit-a-review-or-finish).
+- The browser and live terminal queue comments and replies privately while
+  submissions are open. Work survives live refreshes, **not** reload, quit,
+  or a crash unless you enable [encrypted draft recovery](configuration.md#presentation-draft-recovery)
+  for that draft. Finish from another client closes submissions without
+  sending, discarding, or converting your work. Ordinary `serve`, path-based
+  `tui`, and workspaces don't use presentation queues.
 - Browser **Send review**, **Finish review** and their retries use Web
   Crypto to encrypt the request for the original listener. Another process
   taking over the port between checking and sending can't read that request.
@@ -324,14 +474,11 @@ Managed temporary files aren't eligible for source history.
 
 ### Sidecar versions and sharing
 
-**Versions 4 and 5:** merely presenting, reading or drafting doesn't
-upgrade the review. A committed send or finish requires at least v4.
-The first artifact comment, immediate or submitted, creates or upgrades
-to v5 in the same write. v0.9 rejects v4 and v0.12.0 rejects v5. Upgrade
-CLI, servers, MCP processes and Git drivers; don't change the version by
-hand. Delivery history keeps IDs, cursors, attribution,
-revision, request digest, notes and ordered references to the original
-passages, not extra copies of discussion bodies. Digests aren't encryption.
+Presenting, reading, drafting, and posting an immediate reply don't
+require a format upgrade. A committed submission or finish requires at
+least v4, an artifact comment v5, and a queued reply v6. Use doct v0.19.0
+or later everywhere before that reply, including servers, MCP processes,
+and Git drivers. See [delivery records](storage.md#presentation-delivery-records).
 
 The raw sidecar can still reveal old passages and retained discussion.
 [Sharing with discussion](../guides/sharing.md#pack-an-editable-copy) includes the

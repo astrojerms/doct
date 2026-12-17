@@ -199,6 +199,7 @@ export function createDrafts({shared, restoreSelection, restoreTarget, restore, 
         }
       }
     } else if (op === 'reply') {
+      if (view.presentation && !view.presentation.finished) return;
       if (!view.document_id || typeof id !== 'string' || !id) return;
       const thread = view.threads.find(t => t.id === id);
       if (!thread) stale = 'Thread unavailable.';

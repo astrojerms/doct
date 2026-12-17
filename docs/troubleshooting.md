@@ -22,7 +22,7 @@
    In Bash or Zsh, `type -a doct` also shows aliases, functions, and older
    copies. Check any explicit executable path in your app's settings.
 3. Open a fresh shell and check the path and version again. For a release,
-   expect the exact tag, such as `doct v0.18.0`. `doct devel` means no usable
+   expect the exact tag, such as `doct v0.19.0`. `doct devel` means no usable
    version was embedded. With v0.18.0 or later, compare `doct doctor` with
    `doctor` run using the intended executable's absolute path. Each reports
    the copy that actually ran. Restart affected apps, servers, and MCP sessions.
@@ -44,7 +44,7 @@ Run `doct threads plan.md --json` on the original pair to check the result.
 
 - **Still queued:** Keep the client open. Choose **Preview review** and
   **Send review**, or press `V` then `s` in the terminal. Quitting loses
-  unsent work. Finishing doesn't send it.
+  unsaved work. Finishing doesn't send it.
 - **Missing after restart:** Each `demo` creates a different sample.
   Use the original ID with `doct feedback REVIEW_ID --json` to check for
   `review.submitted`. Run `doct resume REVIEW_ID` to reopen that sample.
@@ -110,17 +110,25 @@ If you already have a review, keep it open and check these steps:
 
 1. **Check the client.** Use the URL from the agent's `present` or `resume`
    command, not a separate `demo` sample. A file path, workspace, or ordinary
-   `serve` session posts directly. Replies and highlights don't submit a
-   round, even in a presentation. Ask the agent to inspect that thread
-   rather than posting it twice.
+   `serve` session posts directly. In an open presentation with v0.19.0
+   or later, comments **and replies** queue privately. Highlights,
+   ordinary CLI posts, and replies after finish don't submit a round.
 2. **Check the preview.** Open **Preview review** or press `V`. If the
    questions are still queued, [send the review](getting-started/working-with-agents.md#send-a-review).
    If the result is uncertain, keep the client open. Inspect the threads
    and submission history before using **Retry submission** or `s` for the
    same operation. Never create a second batch to retry the first.
-3. **Return to the original task.** Say “Check my doct review.” The host
-   decides when to run the agent. Sending or finishing doesn't guarantee
-   it wakes up.
+3. **Check activity.** If your client lost contact, reconnect before
+   judging the host. A worker waiting at an earlier cursor hasn't yet
+   reported pickup of your round. Reviewing or responding can refer to
+   earlier work too. Check for **Go to reply** in the browser or press
+   `J` at the terminal alert. A finished review can still have answers
+   in progress.
+4. **Manual or disconnected host:** Return to the original chat task and
+   say “Check my doct review.” The skill alone doesn't start a worker.
+   If you run the [Python agent](integrations/agent-hosts.md#restart-the-agent-or-listener),
+   check `follow` separately from `serve`. Restart only a stopped process,
+   using the same task and state. Don't start a fresh review.
 
 If you run the host, use `doct sessions --json` privately and match the
 original `review_id` and `document_id`, not just the title. Replace
@@ -130,9 +138,9 @@ original `review_id` and `document_id`, not just the title. Replace
 doct feedback REVIEW_ID --after 0 --json
 ```
 
-Look for `review.submitted` in `events`. A note alone can produce an empty
-`comments` list. Only `review.finished` signals finish. This is an inspection
-from the beginning, not a reason to replay replies. Continue from the
+Look for `review.submitted` in `events`. Check `replies` and `note` even
+when `comments` is empty. Only `review.finished` signals finish. This
+checks the history from the beginning. Don't repeat replies. Continue from the
 [last processed event](integrations/agent-hosts.md#continue-the-task).
 
 ## A draft is stale or missing
@@ -141,9 +149,23 @@ from the beginning, not a reason to replay replies. Continue from the
 location before closing, changing identity, or discarding anything. If a
 post lost its confirmation, inspect the discussion before sending it again.
 
-- **Queued review:** The queue and cover note exist only in that tab or
-  terminal. After a source change, [reselect the targets and recheck the note](getting-started/working-with-agents.md#check-the-submission).
-  Reloading, quitting, or restarting the listener can lose the queue.
+- **Queued review:** Without [local recovery](getting-started/working-with-agents.md#save-a-private-round),
+  a reload or exit loses the draft. Ordinary **Saved drafts** and `B` won't
+  find it. After a source or thread change, [recheck each target and note](getting-started/working-with-agents.md#check-the-submission).
+  If a send or finish is pending, [retry only that operation](getting-started/working-with-agents.md#recover-a-send-or-finish).
+- **Can't unlock:** Check the exact reviewer name (including case), review,
+  document, code, and original terminal or browser profile. A browser also
+  needs the same scheme, host, and port. Ask the host to resume at the saved
+  address. Use only the freshly announced destination. Don't give anyone
+  your code. There's no reset for a lost code, damaged copy, or cleared
+  browser storage.
+- **Save or discard failed:** Keep the client open. Check free space and
+  browser storage permissions, or verify that your terminal profile is
+  private and writable. Don't bypass ownership checks. If another client
+  saved or discarded the same draft, don't overwrite it. Compare your
+  private text with the current saved copy before continuing. An unsaved
+  change won't survive exit. If cleanup failed after a receipt, a saved
+  operation can still need the same retry, not a new send.
 - **Ordinary comment or reply:** Use the same device, profile, name, and
   review. For open HTTP, you also need the same running server instance.
   Choose **Saved drafts** → **Restore draft**, or press `B` in the terminal
@@ -210,6 +232,9 @@ or forward the port.
   and configuration directory. Use the exact review ID with
   `doct resume REVIEW_ID`, not a document ID, title, or URL. `present`
   starts a new presentation. A resumed finished review stays finished.
+  For browser draft recovery, supply `--addr HOST:PORT` with the original
+  address. For the local Python agent, [resume from its task state](integrations/agent-hosts.md#restart-the-agent-or-listener)
+  instead of running a separate listener.
 - **Already running:** Use that process's current URL. To restart, preserve
   unsent work and stop the original process first. Use the new URL printed
   by `resume`. Don't remove locks or start a competing review.

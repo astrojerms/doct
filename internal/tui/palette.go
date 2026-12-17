@@ -79,6 +79,7 @@ func (m *model) openCommands() {
 		if m.batch != nil {
 			add("V", "Review preview · cover note, Send review or Finish review")
 			add("A", "Change reviewer for this session")
+			add("J", "Jump to next new reply")
 		}
 		add("/", "Search")
 		add("n", "Next match")
@@ -118,7 +119,9 @@ func (m *model) openCommands() {
 			}
 			add("m", "Thread details and messages")
 			if !m.readOnly() && t.Status == "open" {
-				if m.batch != nil {
+				if m.batch != nil && !m.view.Presentation.Finished {
+					add("r", "Queue a private reply")
+				} else if m.batch != nil {
 					add("r", "Reply immediately")
 				} else {
 					add("r", "Reply")

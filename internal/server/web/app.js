@@ -1,5 +1,6 @@
 import {createArtifacts, targetLabel} from './artifacts.js';
 import {createCollaboration} from './collaboration.js';
+import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
@@ -54,7 +55,7 @@ if (!shared) {
   }
   $('#save-name').onclick = () => {
     if (oversizedAuthor(author.value)) return;
-    if (!author.value.trim()) {
+    if (!nonblank(author.value)) {
       notify('Enter a display name before saving.');
       return author.focus();
     }
@@ -295,14 +296,15 @@ function restoreTarget(target, start, end, quote) {
 function compose(action, replace = false, restored) {
   if (saving || !canComment()) return;
   if (!shared && oversizedAuthor(author.value)) return;
-  if (!shared && action.op !== 'edit' && !author.value.trim()) {
+  if (!shared && action.op !== 'edit' && !nonblank(author.value)) {
     notify('Enter an author name.');
     return author.focus();
   }
   if (draft && !replace) {
-    notify('Post or cancel your current draft first.');
+    notify(draft.private ? 'Queue or cancel your current draft first.' : 'Post or cancel your current draft first.');
   } else {
     draft = action;
+    if (presentation && draft.op === 'comment') draft.private = true;
     submitted = false;
     if (restored) message.value = restored.record.body;
     else if (draft.op !== 'edit') {
@@ -322,15 +324,36 @@ function compose(action, replace = false, restored) {
     } else if (draft.op === 'edit') {
       message.value = currentEdit(view).body;
       selectTarget(draft.parent, draft.id);
-    } else selectTarget(draft.id);
+    } else if (!draft.private) selectTarget(draft.id);
     clearSelection();
     updateComposer();
-    // Remove saved rows and settle recovery warnings before scrolling.
-    // A presented passage never enters ordinary cross-tab draft recovery.
-    if (!presentation || draft.op !== 'comment') drafts.begin(draft, restored);
+    if (draft.private) presentation.changed();
+    else drafts.begin(draft, restored);
   }
   room.discuss();
 }
+
+// A presentation restore runs inside the preview. Rebuild only its private
+// composer, without selecting a discussion or moving focus out of the dialog.
+function restoreComposition(item) {
+  const {thread_id, body, ...selection} = item;
+  draft = {...selection, private: true, instance: view.instance, expected_document_id: view.document_id,
+    op: thread_id ? 'reply' : 'comment', id: thread_id};
+  message.value = body;
+  submitted = false;
+  updateComposer();
+  room.reveal();
+  if (draft.target) markTargets();
+  else if (!thread_id && !staleDraft()) {
+    const {start, quote} = draft;
+    const range = restoreSelection(start, start + encoder.encode(quote).length, quote);
+    if (range) mark('draft', [range]);
+  }
+}
+
+message.addEventListener('input', () => {
+  if (draft?.private) presentation.changed();
+});
 
 // Never rebase an edit onto an intervening edit, undo or withdrawal.
 function currentEdit(snapshot) {
@@ -350,7 +373,7 @@ function untouchedEdit() {
 }
 
 function staleDraft() {
-  return draft.revision !== view.revision || draft.instance !== view.instance ||
+  return draft.stale || draft.revision !== view.revision || draft.instance !== view.instance ||
     (draft.op !== 'edit' && draft.expected_document_id !== view.document_id);
 }
 
@@ -380,8 +403,8 @@ function updateComposer() {
   composer.querySelector('label').textContent = edit ? `Edit ${draft.kind}` : reply ? 'Reply' : 'Comment';
   $('#edit-note').hidden = !edit;
   $('#post-mode').hidden = !presentation;
-  if (presentation) $('#post-mode').textContent = reply || edit ? 'Shared immediately, outside your review.' :
-    `Private in this tab · UTF-8 byte ${draft.start}. Cancel discards this draft.`;
+  if (presentation) $('#post-mode').textContent = !draft.private ? 'Shared immediately, outside your review.' :
+    `Private · ${reply ? `Reply to ${draft.id}` : `UTF-8 byte ${draft.start}`}. Cancel discards this draft.`;
   quote.textContent = draft.quote ?? thread?.anchor.quote ?? '';
   quote.hidden = !quote.textContent;
   let warning = '';
@@ -390,15 +413,22 @@ function updateComposer() {
   } else if (reply && !thread) warning = 'This thread is no longer available.';
   else if (reply && thread.status === 'resolved') warning = canEdit() ?
     'Reopen this thread to reply.' : 'An editor must reopen this thread before you can reply.';
+  else if (reply && draft.private && thread.location.state !== 'attached') warning = 'This thread is unplaced. Check its target before replying.';
+  else if (reply && draft.private && stale) warning = 'The document or thread changed. Inspect the thread before queuing your reply.';
   else if (stale) warning = reply ? 'Document changed. Review the new text before replying.' :
     draft.target ? 'Document changed. Choose the target again in Artifacts and select Use target.' :
     'Document changed. Select the passage again and choose Use selection.';
-  if (presentation && !reply && !edit && !presentation.accepting) {
-    warning = 'This review is closed to new comments. Copy your draft before leaving.';
+  if (draft.private && !presentation.accepting) {
+    warning = 'This review is closed to new submissions. Copy your draft before leaving.';
   }
   $('#warning').textContent = warning;
-  $('#confirm').hidden = !reply || !stale || thread?.status !== 'open';
-  $('#post').textContent = edit ? 'Save changes' : reply ? 'Post reply' : presentation ? 'Queue comment' : 'Post comment';
+  const confirm = $('#confirm');
+  confirm.hidden = !reply || !stale || thread?.status !== 'open' ||
+    (draft.private && (!presentation.accepting || thread.location.state !== 'attached'));
+  confirm.textContent = draft.private ? ($('#reply-inspection').hidden ? 'Inspect thread' : 'Use current thread') : 'Use latest revision';
+  confirm.disabled = !!draft.private && !synced;
+  $('#post').textContent = edit ? 'Save changes' : draft.private ? (reply ? 'Queue reply' : 'Queue comment') :
+    reply ? 'Post reply' : 'Post comment';
   $('#post').disabled = !synced || saving || !!warning;
 }
 
@@ -411,6 +441,11 @@ function closeComposer() {
   updateComposer();
 }
 $('#confirm').onclick = () => {
+  if (draft.private) {
+    presentation.inspectDraft();
+    updateComposer();
+    return;
+  }
   draft.revision = view.revision;
   draft.instance = view.instance;
   draft.expected_document_id = view.document_id;
@@ -420,17 +455,20 @@ $('#confirm').onclick = () => {
 };
 $('#cancel').onclick = () => {
   const target = draft.id && (draft.op === 'edit' ? messageFor(draft.id) : cardFor(draft.id));
+  const queued = draft.private;
   closeComposer();
-  drafts.finish();
+  if (queued) presentation.changed();
+  else drafts.finish();
   (target?.getClientRects().length ? target : article).focus();
 };
 composer.onsubmit = event => {
   event.preventDefault();
   if ($('#post').disabled) return;
-  if (!message.value.trim()) return notify(presentation ? 'Enter a nonblank message.' : 'Enter a message before posting.');
-  if (presentation && draft.op === 'comment') {
+  if (!nonblank(message.value)) return notify(presentation ? 'Enter a nonblank message.' : 'Enter a message before posting.');
+  if (draft.private) {
     if (presentation.queue(draft, message.value)) {
       closeComposer();
+      presentation.changed();
       $('#preview-review').focus();
     }
     return;
@@ -806,7 +844,22 @@ function threadCard(thread, i, expanded) {
   find('.resolve').hidden = !canEdit();
   find('.reattach').hidden = !canEdit() || !!thread.target;
   find('footer').hidden = !canEdit() && find('.reply').hidden;
-  find('.reply').onclick = () => compose({op: 'reply', id, revision: view.revision});
+  const reply = find('.reply');
+  const queued = presentation && !view.presentation.finished;
+  if (queued && location.state !== 'attached') {
+    reply.disabled = true;
+    reply.title = 'Queued replies need an attached thread.';
+  }
+  if (presentation && !queued) reply.textContent = 'Reply now';
+  reply.onclick = () => {
+    const action = {op: 'reply', id, revision: view.revision};
+    if (queued) {
+      if (!presentation.accepting) return notify('Check the pending review before starting another reply.');
+      action.private = true;
+      action.guard = control.guard;
+    }
+    compose(action);
+  };
   find('.resolve').textContent = status === 'open' ? 'Resolve' : 'Reopen';
   find('.resolve').onclick = () => {
     const action = {op: status === 'open' ? 'resolve' : 'reopen', id, revision: view.revision, instance: view.instance};
@@ -1052,7 +1105,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     if (replaced && draft?.op === 'edit') draft.id = draft.parent = null;
   }
   if (changed || switched) {
-    if (draft && draft.op !== 'edit') draft.revision = null;
+    if (draft && draft.op !== 'edit' && !draft.private) draft.revision = null;
     CSS.highlights?.delete('draft');
     if (selected || moving) notify('Document changed. Please select the passage again.');
     if (selected || switched) clearSelection();
@@ -1067,7 +1120,13 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   if (initial && view.presentation) {
     presentation = createPresentation({
       signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, presentationChanged,
-      getView: () => view, hasDraft: () => !!draft, synced: () => synced, targetLabel, syncTargets: () => artifacts.sync()
+      getView: () => view, getDraft: () => draft, synced: () => synced, targetLabel, syncTargets: () => artifacts.sync(),
+      restoreTarget, restoreComposition, closeComposer, updateComposer,
+      sourceText: (start, end) => decoder.decode(source.subarray(start, end)),
+      navigate(id, messageID) {
+        selectTarget(id, messageID, {viaLink: true, acknowledge: true});
+        focusThread('card');
+      }
     });
   }
   linkedReview ||= view.document_id;
@@ -1248,7 +1307,8 @@ async function readUpdates(current) {
     const read = workspace ? new AbortController() : null;
     if (read) current.read = read;
     try {
-      const deadline = read ? AbortSignal.any([signal, read.signal, AbortSignal.timeout(15000)]) : signal;
+      const deadline = read ? AbortSignal.any([signal, read.signal, AbortSignal.timeout(15000)]) :
+        presentation ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : signal;
       const response = await request(`${current.prefix || ''}/api/document`, deadline, undefined, reviewer);
       text = await response.text();
       if (!connected()) break;
@@ -1352,7 +1412,7 @@ async function save(action) {
   if (!synced) return notify('Wait for the review to reconnect before saving.');
   const posting = action.op === 'comment' || action.op === 'reply' || action.op === 'edit';
   if (!shared && (action.op === 'comment' || action.op === 'reply' || action.op === 'highlight')) {
-    if (!author.value.trim()) {
+    if (!nonblank(author.value)) {
       notify('Enter an author name.');
       return author.focus();
     }

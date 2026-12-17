@@ -2,69 +2,12 @@ const { expect } = require('@playwright/test');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join: joinPath } = require('node:path');
 const { openLive } = require('./open');
-const { test, queue } = require('./present');
+const { test, queue, queueReply, join, inspect, preview, items, note, message, sealedBytes, submissionID, submit } = require('./present');
 const { button, card } = require('./discussion');
 
-const preview = page => page.locator('#review-preview');
-const items = page => page.locator('#review-items > li');
-const note = page => page.locator('#cover-note');
-const message = page => page.locator('#message');
 const pending = page => page.locator('#unsent-count');
 const storage = page => page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
 const example = 'Use a **shared queue today**.';
-
-async function join(page, ready, reviewer = 'Jo') {
-  await openLive(page, ready.url);
-  await expect(page.locator('#review-title')).toContainText(ready.title);
-  await expect(page.locator('#presenter')).toContainText(ready.author);
-  await page.getByRole('textbox', { name: 'Reviewer', exact: true }).fill(reviewer);
-}
-
-async function inspect(page) {
-  await button(page, 'Preview review').press('Enter');
-  await expect(preview(page)).toBeVisible();
-}
-
-function sealedBytes(request, ...privateText) {
-  expect(request.method()).toBe('POST');
-  const bytes = request.postDataBuffer();
-  const metadata = request.url() + JSON.stringify(request.headers());
-  for (const value of privateText) {
-    expect(bytes.includes(value)).toBe(false);
-    expect(metadata).not.toContain(value);
-  }
-  expect(request.headers()['content-type']).toBe('application/octet-stream');
-  expect(bytes[0]).toBe(4); // Uncompressed P-256 point.
-  expect(bytes.length).toBeGreaterThan(65 + 12 + 16); // Public key, nonce and GCM tag.
-  return bytes;
-}
-
-async function submissionID(page) {
-  const label = await page.locator('#submission-id').textContent();
-  expect(label).toMatch(/^Submission [a-zA-Z0-9_-]{16,64}$/);
-  return label.slice('Submission '.length);
-}
-
-async function submit(page, finish = false) {
-  const action = button(preview(page), finish ? 'Confirm finish' : 'Send review');
-  await expect(action).toBeEnabled();
-  const displayed = await page.evaluate(() => ({
-    review_id: document.querySelector('#review-id').textContent,
-    document_id: document.querySelector('#review-document').textContent,
-    revision: document.querySelector('#review-revision').textContent,
-    instance: document.querySelector('#review-instance').textContent,
-  }));
-  const response = page.waitForResponse('**/api/review');
-  await action.press('Enter');
-  const result = await response;
-  expect(result.ok()).toBe(true);
-  await expect(preview(page)).toBeHidden();
-  const receipt = await result.json();
-  expect(receipt.submission_id).toMatch(/^[a-zA-Z0-9_-]{16,64}$/);
-  expect(receipt).toMatchObject({ ...displayed, finish });
-  sealedBytes(result.request(), receipt.submission_id, displayed.review_id, displayed.instance);
-  return receipt;
-}
 
 async function queueByKeyboard(page, query, occurrence, body) {
   const keys = page.keyboard;
@@ -159,6 +102,7 @@ test('privately reconsider three passages by keyboard, then send two in preview 
   expect(leaks).toEqual([]);
   expect(receipt).toMatchObject({ review_id, document_id, revision, instance: view.instance, cursor: 1 });
   expect(new Set(receipt.thread_ids).size).toBe(2);
+  expect(receipt).not.toHaveProperty('reply_ids');
   const feedback = cli('feedback', review_id);
   expect(feedback).toMatchObject({ review_id, document_id, cursor: 1, finished: false, events: [{
     event: 'review.submitted', review_id, document_id, revision, author: 'Jo',
@@ -172,7 +116,7 @@ test('privately reconsider three passages by keyboard, then send two in preview 
   expect(readFileSync(file, 'utf8')).toBe(source);
 });
 
-test('send rendered UTF-8 and CRLF evidence, see a proposal, reply now and review a later revision', { tag: '@journey' }, async ({ page, presentation }) => {
+test('send UTF-8 and CRLF evidence, then review a later revision with a private follow-up', { tag: '@journey' }, async ({ page, context, presentation }) => {
   const { present, cli } = presentation;
   const section = `## Storage\r\n\r\n${example}\r\n\r\nCafé *réplica* matters.\r\n\r\nDone now.\r\n\r\n`;
   const source = section.repeat(2);
@@ -229,25 +173,68 @@ test('send rendered UTF-8 and CRLF evidence, see a proposal, reply now and revie
   renameSync(`${path}.new`, path);
   const target = page.locator('#document strong').last();
   await expect(target).toHaveText('shared cache today');
+  // The repeated quote is ambiguous after a save. Inspect its original occurrence again.
+  cli('reattach', path, id, '--quote', 'queue', '--start', String(queueStart));
+  await expect(thread.locator('.placement')).toHaveText('attached');
+  const peer = await context.newPage();
+  await join(peer, ready);
+  await page.bringToFront();
+  const before = readFileSync(`${path}.doct.json`, 'utf8');
+  const posts = [];
+  page.on('request', req => { if (req.method() === 'POST') posts.push(req); });
+  await queueReply(page, id, 'PRIVATE first thought');
   await queue(page, target, 'How large?');
-  await button(thread, 'Reply').click();
-  await message(page).fill('Thanks for clarifying.');
-  await button(page, 'Post reply').click();
-  await expect(thread).toContainText('Thanks for clarifying.');
-  expect(cli('thread', path, id).thread.messages.at(-1)).toMatchObject({ author: 'Jo', body: 'Thanks for clarifying.' });
-  expect(cli('feedback', review_id, '--after', '1')).toMatchObject({ cursor: 1, events: [], finished: false });
+  await queueReply(page, id, 'PRIVATE reconsider this');
   await inspect(page);
-  await expect(items(page).locator('.review-body')).toHaveText('How large?');
+  const rows = items(page);
+  const followUp = 'Thanks for clarifying.';
+  await expect(rows.first()).toContainText(id);
+  await expect(rows.first()).toContainText('queue');
+  await button(rows.first(), 'Edit').press('Enter');
+  await rows.first().getByRole('textbox').fill(followUp);
+  await button(rows.first(), 'Save reply').press('Enter');
+  await button(rows.last(), 'Remove').press('Enter');
+  const cover = 'Please compare the two designs.';
+  await note(page).fill(cover);
+  await page.keyboard.press('Escape');
+  await expect(pending(page)).toContainText('2 unsent');
+  await inspect(page);
+  await expect(rows.locator('.review-body')).toHaveText([followUp, 'How large?']);
+  await expect(note(page)).toHaveValue(cover);
+  await expect(thread).not.toContainText(followUp);
+  await inspect(peer);
+  await expect(items(peer)).toHaveCount(0);
+  await expect(note(peer)).toHaveValue('');
+  await expect(peer.locator('#drafts')).toBeHidden();
+  await peer.keyboard.press('Escape');
+  for (const text of [followUp, 'PRIVATE', cover]) {
+    expect(await storage(page)).not.toContain(text);
+    await expect(peer.locator('body')).not.toContainText(text);
+  }
+  expect(posts).toEqual([]);
+  expect(readFileSync(`${path}.doct.json`, 'utf8')).toBe(before);
+  expect(cli('thread', path, id).thread.messages).toMatchObject([{ body: 'Who owns it?' }, { body: 'One per worker.' }]);
+  expect(cli('feedback', review_id, '--after', '1')).toMatchObject({ cursor: 1, events: [], finished: false });
   const second = await submit(page);
+  expect(posts).toHaveLength(1);
+  sealedBytes(posts[0], id, followUp, cover, 'How large?');
   expect(second.submission_id).not.toBe(receipt.submission_id);
   expect(second.revision).not.toBe(revision);
+  expect(second).toMatchObject({ cursor: 2, thread_ids: [expect.any(String)], reply_ids: [expect.any(String)] });
+  const [reply] = second.reply_ids;
+  await expect(card(peer, id)).toContainText(followUp);
+  await expect(card(peer, second.thread_ids[0])).toContainText('How large?');
+  expect(cli('thread', path, id).thread.messages).toMatchObject([
+    { body: 'Who owns it?' }, { body: 'One per worker.' }, { id: reply, author: 'Jo', body: followUp },
+  ]);
   await button(page, 'Finish review').click();
   const finish = await submit(page, true);
   await expect(page.locator('#review-state')).toContainText('Review finished');
   expect(cli('feedback', review_id)).toMatchObject({ cursor: 3, finished: true, events: [
     { cursor: 1, revision, comments: [{ stale: true }, { stale: true }] },
-    { cursor: 2, revision: second.revision, submission_id: second.submission_id,
-      comments: [{ body: 'How large?', quote: 'cache', stale: false }] },
+    { cursor: 2, revision: second.revision, submission_id: second.submission_id, note: cover,
+      replies: [{ index: 0, thread_id: id, message_id: reply, body: followUp, stale: false }],
+      comments: [{ thread_id: second.thread_ids[0], body: 'How large?', quote: 'cache', stale: false }] },
     { cursor: 3, event: 'review.finished', submission_id: finish.submission_id, comments: [] },
   ] });
   expect(cli('thread', path, id).thread.status).toBe('open');
@@ -784,6 +771,12 @@ test('ordinary serving of a submitted review still posts immediately without a b
   await message(page).fill('Immediate question');
   await button(page, 'Post comment').click();
   await expect(page.locator('#cards')).toContainText('Immediate question');
-  expect(cli('threads', ready.path).threads).toMatchObject([{ messages: [{ body: 'Immediate question' }] }]);
+  await button(page, 'Reply').click();
+  await message(page).fill('Immediate reply');
+  await button(page, 'Post reply').click();
+  await expect(page.locator('#cards')).toContainText('Immediate reply');
+  expect(cli('threads', ready.path).threads).toMatchObject([
+    { messages: [{ body: 'Immediate question' }, { body: 'Immediate reply' }] },
+  ]);
   expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 1, finished: false, events: [{ note: 'Keep discussing' }] });
 });

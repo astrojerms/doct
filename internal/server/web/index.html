@@ -90,6 +90,13 @@
       <span id="unsent-count" role="status"></span>
       <button id="preview-review" class="primary" aria-haspopup="dialog">Preview review</button>
       <button id="finish-review" aria-haspopup="dialog" aria-describedby="review-status">Finish review</button>
+      <div class="review-turn">
+        <span id="host-status" role="status"></span>
+        <span class="reply-updates">
+          <span id="reply-alert" role="status"></span>
+          <button id="jump-reply" aria-describedby="reply-alert" hidden>Go to reply</button>
+        </span>
+      </div>
     </section>
   </header>
   <p id="review-help" hidden></p>
@@ -197,6 +204,7 @@
         <p id="post-mode" hidden></p>
         <textarea id="message" rows="4" required autocomplete="off" aria-describedby="warning" placeholder="Mention a reviewer with @name"></textarea>
         <div id="warning" role="status"></div>
+        <div class="thread-inspection" id="reply-inspection" tabindex="0" hidden></div>
         <button type="button" id="confirm" hidden>Use latest revision</button>
         <footer>
           <button type="button" id="cancel">Cancel</button>
@@ -396,6 +404,7 @@
       <button id="close-review" autofocus>Close</button>
     </header>
     <p>Reviewer: <strong><bdi id="review-author"></bdi></strong></p>
+    <p id="preview-alert" role="status"></p>
     <details id="review-details">
       <summary>Review details</summary>
       <p><bdi id="preview-document-title"></bdi> · Presented by <bdi id="preview-presenter"></bdi></p>
@@ -407,7 +416,7 @@
       <p id="submission-id"></p>
     </details>
     <div id="review-batch">
-      <p id="queue-help">Select a passage, choose a source result in Search or pick a target in Artifacts to add a comment. You can also send a note on its own.</p>
+      <p id="queue-help">Select a passage, choose a source result in Search, pick a target in Artifacts, or reply to a thread. You can also send a note on its own.</p>
       <ol id="review-items"></ol>
       <label for="cover-note">Cover note (optional)</label>
       <textarea id="cover-note" rows="3" autocomplete="off" aria-describedby="note-disclosure"></textarea>
@@ -415,6 +424,35 @@
       <p id="note-disclosure">A sent note becomes permanent shared review history. Unlike a thread message, it cannot be withdrawn.</p>
     </div>
     <p id="finish-explanation" hidden>End submissions for everyone? This does not approve changes, resolve threads or delete history. The discussion can continue.</p>
+    <section id="review-recovery" aria-label="Local recovery">
+      <strong id="recovery-status" role="status"></strong>
+      <div id="recovery-options">
+        <p>Trust this page and browser profile before saving an encrypted draft. Keep the random code separately. You need the code, this profile, and the same address and port. Clearing or losing browser storage can erase the draft.</p>
+        <button id="protect-review">Protect draft</button>
+        <div id="unlock-review">
+          <label for="recovery-input">Recovery code</label>
+          <input id="recovery-input" type="password" autocomplete="off" spellcheck="false" autocapitalize="off">
+          <button id="restore-review">Restore draft</button>
+        </div>
+      </div>
+      <div id="recovery-secret" hidden>
+        <p>Keep this recovery code separately before closing the preview. It won’t be shown again.</p>
+        <code id="recovery-code" tabindex="0"></code>
+      </div>
+      <div id="recovery-binding" hidden>
+        <p>The listener changed. Use this session only if you opened the trusted address from the resumed review.</p>
+        <p>Saved instance: <code id="saved-instance"></code></p>
+        <p>Current instance: <code id="current-instance"></code></p>
+        <button id="rebind-review">Use this session</button>
+      </div>
+      <button id="discard-review" class="danger" hidden>Discard draft</button>
+      <div id="discard-prompt" hidden>
+        <p>Remove this draft and its saved copy? This won’t change the shared review.</p>
+        <button id="keep-draft">Keep draft</button>
+        <button id="confirm-discard" class="danger">Confirm discard</button>
+      </div>
+      <p id="recovery-error" role="alert"></p>
+    </section>
     <p id="review-error" role="alert"></p>
     <footer>
       <button class="primary" id="send-review">Send review</button>
@@ -433,6 +471,8 @@
         <button class="reselect-item">Reselect</button>
         <button class="remove-item danger">Remove</button>
       </div>
+      <div class="thread-inspection" tabindex="0" hidden></div>
+      <button class="renew-item" hidden>Use current thread</button>
       <div class="item-editor" hidden>
         <textarea rows="3" aria-label="Edit comment" autocomplete="off"></textarea>
         <button class="save-item primary">Save comment</button>

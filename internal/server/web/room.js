@@ -411,7 +411,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     const presence = $('#presence');
     if (!presence.hidden) command('Presence', () => presence.click());
     for (const item of $('#activity-nav').children) command(item.textContent, () => item.click());
-    for (const item of document.querySelectorAll('#presentation:not([hidden]) button:enabled')) {
+    for (const item of document.querySelectorAll('#presentation:not([hidden]) button:enabled:not([hidden])')) {
       command(item.textContent, () => item.click());
     }
     const card = currentCard();
@@ -419,7 +419,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
       const reply = card.querySelector('.reply');
       const status = card.querySelector('.resolve');
       const foldButton = card.querySelector('.toggle-card');
-      if (canComment() && !reply.hidden) command('Reply', () => withThread(card, reply), 'r');
+      if (canComment() && !reply.hidden && !reply.disabled) command(reply.textContent, () => withThread(card, reply), 'r');
       if (canEdit() && !status.hidden) command(status.textContent, () => withThread(card, status));
       for (const item of card.querySelectorAll('.review-actions button')) {
         command(item.textContent, () => withThread(card, item));

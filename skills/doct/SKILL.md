@@ -20,7 +20,13 @@ without creating a file or listener.
 - Text reviews need doct v0.10.0 or later on `PATH` (Linux or macOS).
   For artifact discussions use v0.13.0 or later. Check `doct version` on
   the host, not just in your own shell.
-  No provider or account is required.
+  No provider or account is required. With v0.18.0 or later, diagnose
+  setup offline with `doct doctor --host codex`, `doct doctor --host claude`
+  (Claude Code), or `doct doctor --skills-dir DIR` for the host's chosen
+  skills directory. `current` confirms the installed package matches this
+  executable, not that the host activated it. Don't install, replace, or
+  remove a skill without permission. Use `doct present` for the answer;
+  `doct demo` starts an unrelated practice review.
   The host must be allowed to store the review, supervise a foreground
   process and keep it running where the reviewer can reach its loopback port.
 - Explain the boundary first: **open, unauthenticated loopback**. Other
@@ -137,7 +143,7 @@ connections give each a different `%% edge: NAME` within the drawing,
 directly above a single arrow, not a chain. Don't rely on captions, order
 or a nearby match. Avoid directives, actions, HTML and styles.
 
-With doct v0.17.0, the terminal draws these Mermaid families in Unicode
+With doct v0.17.0 or later, the terminal draws these Mermaid families in Unicode
 and highlights supported code such as Go. Keep labels short. A complex
 drawing or a narrow pane can leave the whole example as source. Press
 `t` on a drawing for its fence and `t` again to return. Use IDs, not

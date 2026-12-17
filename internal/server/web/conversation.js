@@ -1,6 +1,10 @@
 const $ = selector => document.querySelector(selector);
 const encoder = new TextEncoder();
 
+// Match Go's strings.TrimSpace without changing the submitted bytes.
+// JavaScript trim() misses NEXT LINE (U+0085) and removes U+FEFF.
+export const nonblank = value => typeof value === 'string' && /\P{White_Space}/u.test(value);
+
 export function hostStatus(host, cursor, finished, live) {
   if (!live) return 'No live connection. Host activity unavailable.';
   const last = finished ? cursor - 1 : cursor;
@@ -139,7 +143,7 @@ export async function checkedResult(response, intent, after) {
   const strings = /"(?:[^"\\]|\\.)*"/g;
   if (!response.ok) {
     if ([400, 403, 409, 500, 503].includes(status) && result?.code === 'submission_rejected' &&
-        typeof result.error === 'string' && result.error.trim() && Object.keys(result).length === 2 &&
+        nonblank(result.error) && Object.keys(result).length === 2 &&
         text.match(strings)?.length === 4) return {rejected: true};
     return;
   }
@@ -156,7 +160,7 @@ export async function checkedResult(response, intent, after) {
   for (const reply of intent.replies || []) used.add(reply.thread_id);
   for (const ids of [result.thread_ids, result.reply_ids || []]) {
     for (const id of ids) {
-      if (typeof id !== 'string' || !id.trim() || /\p{Cs}/u.test(id) || encoder.encode(id).length > 256 || used.has(id)) return;
+      if (!nonblank(id) || /\p{Cs}/u.test(id) || encoder.encode(id).length > 256 || used.has(id)) return;
       used.add(id);
     }
   }

@@ -1,5 +1,6 @@
 import {createArtifacts, targetLabel} from './artifacts.js';
 import {createCollaboration} from './collaboration.js';
+import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
@@ -54,7 +55,7 @@ if (!shared) {
   }
   $('#save-name').onclick = () => {
     if (oversizedAuthor(author.value)) return;
-    if (!author.value.trim()) {
+    if (!nonblank(author.value)) {
       notify('Enter a display name before saving.');
       return author.focus();
     }
@@ -295,7 +296,7 @@ function restoreTarget(target, start, end, quote) {
 function compose(action, replace = false, restored) {
   if (saving || !canComment()) return;
   if (!shared && oversizedAuthor(author.value)) return;
-  if (!shared && action.op !== 'edit' && !author.value.trim()) {
+  if (!shared && action.op !== 'edit' && !nonblank(author.value)) {
     notify('Enter an author name.');
     return author.focus();
   }
@@ -463,7 +464,7 @@ $('#cancel').onclick = () => {
 composer.onsubmit = event => {
   event.preventDefault();
   if ($('#post').disabled) return;
-  if (!message.value.trim()) return notify(presentation ? 'Enter a nonblank message.' : 'Enter a message before posting.');
+  if (!nonblank(message.value)) return notify(presentation ? 'Enter a nonblank message.' : 'Enter a message before posting.');
   if (draft.private) {
     if (presentation.queue(draft, message.value)) {
       closeComposer();
@@ -1411,7 +1412,7 @@ async function save(action) {
   if (!synced) return notify('Wait for the review to reconnect before saving.');
   const posting = action.op === 'comment' || action.op === 'reply' || action.op === 'edit';
   if (!shared && (action.op === 'comment' || action.op === 'reply' || action.op === 'highlight')) {
-    if (!author.value.trim()) {
+    if (!nonblank(author.value)) {
       notify('Enter an author name.');
       return author.focus();
     }

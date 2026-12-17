@@ -194,6 +194,96 @@ test('recover a private composition and an unfinished edit without sharing eithe
     expect(readFileSync(file, 'utf8')).toBe(design);
   });
 
+test('a blank Unicode cover note stays editable and recoverable alongside a valid comment', async ({ page, presentation }) => {
+  const { present, cli } = presentation;
+  const ready = await present(source);
+  const posts = observePosts(page);
+  await join(page, ready);
+  await queue(page, page.locator('#document strong'), 'Why shared?');
+  await inspect(page);
+  const code = await protect(page);
+  await note(page).fill('\u0085');
+  await saved(page);
+  await expect(send(page)).toBeDisabled();
+  await expect(page.locator('#review-error')).toContainText(/nonblank note/i);
+  await expect(note(page)).toBeEditable();
+
+  await reload(page);
+  await unlock(page, code);
+  await expect(note(page)).toHaveValue('\u0085');
+  await expect(note(page)).toBeEditable();
+  await expect(items(page).locator('.review-body')).toHaveText('Why shared?');
+  await expect(send(page)).toBeDisabled();
+  await expect(retry(page)).toBeHidden();
+  expect(posts).toHaveLength(0);
+  expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 0, events: [] });
+
+  const corrected = '\u0085Consider overload\u0085';
+  await note(page).fill(corrected);
+  const receipt = await submit(page);
+  expect(posts).toHaveLength(1);
+  expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 1, events: [
+    { submission_id: receipt.submission_id, note: corrected, comments: [{ body: 'Why shared?' }] },
+  ] });
+});
+
+test('use server whitespace rules for the reviewer, queued bodies and unfinished edits', async ({ page, presentation }) => {
+  const { present, cli } = presentation;
+  const ready = await present(source);
+  const { id } = cli('comment', ready.path, '--quote', 'writer', '--body', 'Owner?').thread;
+  const posts = observePosts(page);
+  const blank = '\u2003\u0085\u00a0';
+  await join(page, ready, blank);
+  await button(page, 'Preview review').press('Enter');
+  await expect(preview(page)).toBeHidden();
+  await expect(page.locator('#notice')).toContainText(/reviewer name/i);
+  await expect(page.locator('#author')).toBeFocused();
+
+  // U+FEFF, unlike U+0085, is not Unicode White_Space. Keep both
+  // characters verbatim when they occur in otherwise valid input.
+  const author = '\ufeff';
+  await page.locator('#author').fill(author);
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  await message(page).fill(blank);
+  await button(page, 'Queue comment').press('Enter');
+  await expect(message(page)).toBeEditable();
+  await expect(page.locator('#notice')).toContainText(/nonblank message/i);
+  const body = '\u0085Which writer?\u0085';
+  await message(page).fill(body);
+  await button(page, 'Queue comment').press('Enter');
+  await button(card(page, id), 'Reply').press('Enter');
+  await message(page).fill(blank);
+  await button(page, 'Queue reply').press('Enter');
+  await expect(message(page)).toBeEditable();
+  await message(page).fill('First reply');
+  await button(page, 'Queue reply').press('Enter');
+  await inspect(page);
+  const code = await protect(page);
+  const row = items(page).last();
+  const edit = row.getByRole('textbox');
+  await button(row, 'Edit').press('Enter');
+  await edit.fill(blank);
+  await expect(button(row, 'Save reply')).toBeDisabled();
+  await saved(page);
+
+  await reload(page, author);
+  await unlock(page, code);
+  await expect(edit).toHaveValue(blank);
+  await expect(button(row, 'Save reply')).toBeDisabled();
+  await expect(send(page)).toBeDisabled();
+  expect(posts).toHaveLength(0);
+  const reply = '\ufeff';
+  await edit.fill(reply);
+  await button(row, 'Save reply').press('Enter');
+  await note(page).fill('\ufeff');
+  await submit(page);
+  expect(posts).toHaveLength(1);
+  expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 1, events: [
+    { author, note: '\ufeff', comments: [{ body }], replies: [{ thread_id: id, body: reply }] },
+  ] });
+});
+
 test('a restored reply requires its own inspection after same-revision reattachment', async ({ page, presentation }) => {
   const { present, cli } = presentation;
   const ready = await present(source);
@@ -494,6 +584,72 @@ test('a competing save blocks a stale send and discard but preserves both tabsâ€
   await refused(newer, code);
   expect(posts).toHaveLength(0);
   expect(presentation.cli('feedback', ready.review_id)).toMatchObject({ cursor: 0, events: [] });
+});
+
+test('a held retry preflight cannot publish a protected note discarded by another tab', async ({ page, context, presentation }) => {
+  const { present, cli } = presentation;
+  const ready = await present(source);
+  // Pause polling so the only document read we hold is the retry probe.
+  await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 10000);
+  await join(page, ready);
+  await inspect(page);
+  const text = 'Do not publish after discard';
+  await note(page).fill(text);
+  const code = await protect(page);
+  const refreshed = Promise.withResolvers();
+  const posts = observePosts(page);
+  await page.route('**/api/review', route => {
+    refreshed.resolve(page.waitForResponse('**/api/document'));
+    return route.abort();
+  }, { times: 1 });
+  await send(page).press('Enter');
+  await (await refreshed.promise).finished();
+  await expect(retry(page)).toBeEnabled();
+  const id = await submissionID(page);
+  const original = sealedBytes(posts[0], code, id, text);
+
+  const held = Promise.withResolvers();
+  await page.route('**/api/document', route => held.resolve(route), { times: 1 });
+  await retry(page).press('Enter');
+  const route = await held.promise;
+  const response = await route.fetch();
+  expect(response.ok()).toBe(true);
+  expect(await response.json()).toMatchObject({ revision: ready.revision, presentation: { cursor: 0 } });
+
+  // The clock covers the whole context. Only the probe needs to stay
+  // held now; the other tab must run its post-rejection autosave.
+  await page.clock.resume();
+  const newer = await context.newPage();
+  await join(newer, ready);
+  await inspect(newer);
+  await unlock(newer, code);
+  await expect(retry(newer)).toBeEnabled();
+  expect(await submissionID(newer)).toBe(id);
+  writeFileSync(ready.path, source + '\n\nNew revision.');
+  await expect(newer.locator('#document')).toContainText('New revision.');
+  const rejection = newer.waitForResponse('**/api/review');
+  await retry(newer).press('Enter');
+  const rejected = await rejection;
+  expect(rejected.status()).toBe(409);
+  expect(await rejected.json()).toMatchObject({ code: 'submission_rejected' });
+  expect(rejected.request().postDataBuffer()).toEqual(original);
+  await expect(note(newer)).toBeEditable();
+  await saved(newer);
+  await discard(newer);
+
+  writeFileSync(ready.path, source);
+  await route.fulfill({ response });
+  await expect(error(page)).toContainText(/conflict/i);
+  await expect(status(page)).toContainText('Unsaved');
+  await expect(note(page)).toHaveValue(text);
+  await expect(note(page)).not.toBeEditable();
+  expect(await submissionID(page)).toBe(id);
+  await refused(newer, code);
+  expect(posts).toHaveLength(1); // Only the original aborted attempt.
+  expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 0, events: [] });
 });
 
 test('loss of local storage blocks publication and warns before losing unsaved edits', async ({ page, presentation }) => {

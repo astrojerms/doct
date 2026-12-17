@@ -1,4 +1,4 @@
-import {checkedResult, hostStatus, replyAlerts, seal} from './conversation.js';
+import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
 import {protect, unlock} from './recovery.js';
 
 const $ = selector => document.querySelector(selector);
@@ -200,7 +200,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     row.querySelector('.review-body').hidden = open;
     row.querySelector('.item-editor').hidden = !open;
     field.value = open ? body : '';
-    row.querySelector('.save-item').disabled = !field.value.trim();
+    row.querySelector('.save-item').disabled = !nonblank(field.value);
   }
 
   function add(item) {
@@ -228,7 +228,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     }
     edit.onclick = () => editMode(true);
     field.oninput = () => {
-      save.disabled = !field.value.trim();
+      save.disabled = !nonblank(field.value);
       changed();
     };
     save.onclick = () => {
@@ -527,7 +527,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       (stale ? 'Reselect each stale comment, inspect each stale reply, or remove it. ' : '') +
       (noteStale ? 'Review your note against the latest revision.' : '');
     if (finishing && finishRevision !== revision) return 'Document changed. Cancel and review the latest revision before finishing.';
-    if (note.value && !note.value.trim()) return 'Enter a nonblank note or clear it.';
+    if (note.value && !nonblank(note.value)) return 'Enter a nonblank note or clear it.';
     return failure || unavailable || (!synced() ? 'Wait for the review to reconnect.' : '');
   }
 
@@ -583,7 +583,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       if (editing?.row === row) {
         const field = row.querySelector('textarea');
         field.readOnly = locked || finished;
-        row.querySelector('.save-item').disabled = locked || finished || !field.value.trim();
+        row.querySelector('.save-item').disabled = locked || finished || !nonblank(field.value);
         row.querySelector('.cancel-item').disabled = locked;
       }
     }
@@ -593,7 +593,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     confirm.hidden = !finishing || !!intent;
     retry.hidden = !intent;
     const blocked = !synced() || locked || finished || !!getDraft();
-    send.disabled = blocked || stale || noteStale || !!editing || (note.value ? !note.value.trim() : !items.length);
+    send.disabled = blocked || stale || noteStale || !!editing || (note.value ? !nonblank(note.value) : !items.length);
     confirm.disabled = blocked || finishRevision !== revision;
     retry.disabled = sending || !current() || !synced() || !!operation;
     error.textContent = problem(stale);
@@ -609,7 +609,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   }
 
   function open(end) {
-    if (!reviewer.trim() || encoder.encode(reviewer).length > 4096) {
+    if (!nonblank(reviewer) || encoder.encode(reviewer).length > 4096) {
       notify('Enter a reviewer name of at most 4,096 bytes.');
       return author.focus();
     }
@@ -735,6 +735,14 @@ export function createPresentation({signal, request, room, notify, refresh, clea
         if (changed && note.value) noteStale = true;
         if (changed && finishing) finishRevision = null;
         if (changed || items.some(item => item.stale)) return;
+      }
+      // Another tab could have recovered, reconciled and even discarded
+      // the pending operation while we awaited the probe. Claim the next
+      // generation with the same sealed bytes before starting the POST.
+      if (vault) {
+        saved = await saveCheckpoint();
+        if (!saved || !synced()) return;
+        if (!replay && (finished || revision !== intent.revision || noteStale || items.some(item => item.stale))) return;
       }
       attempted = true;
       const response = await request('/api/review', deadline, payload);

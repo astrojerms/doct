@@ -1,3 +1,5 @@
+import {nonblank} from './conversation.js';
+
 // Presentation drafts never use the ordinary draft index. The code supplies
 // 256 random bits; only its opaque digest identifies a record in IndexedDB.
 const encoder = new TextEncoder();
@@ -17,7 +19,6 @@ function fail(signal, error, message) {
 }
 
 const string = value => typeof value === 'string';
-const nonblank = value => string(value) && !!value.trim();
 const index = value => Number.isSafeInteger(value) && value >= 0;
 const revision = value => string(value) && /^sha256:[0-9a-f]{64}$/.test(value);
 const only = (value, ...keys) => value && typeof value === 'object' && !Array.isArray(value) &&

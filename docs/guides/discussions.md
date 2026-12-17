@@ -54,6 +54,11 @@ unread thread. Only these clients track unread discussions and offer a
 command palette. Opening a page or refreshing the list doesn't count as a
 visit. A new reply makes the thread unread again, even if it's selected.
 
+In a [presentation](../getting-started/working-with-agents.md#find-the-answer),
+you also get an alert for new replies from others on threads you've
+participated in. Use **Go to reply** in the browser or `J` in the terminal
+to visit the message. This doesn't require joining presence.
+
 A visit in one profile doesn't count in another. Local and open reviews
 keep visits on this device, separately by review and author. Protected
 reviews forget visits at session end. Searching, reading, and saving personal

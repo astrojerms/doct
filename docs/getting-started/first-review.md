@@ -53,6 +53,13 @@ Look for `review.submitted`, Sam's name, the quote `30 seconds`, and the
 question. No agent is connected to answer it. To reopen this sample, run
 `doct resume REVIEW_ID` and use the new URL.
 
+With v0.19.0 or later, try a follow-up. Choose **Reply**, type your
+message, and choose **Queue reply**. In the terminal, visit the thread
+with `]`, press `r`, type, and press Enter. [Preview and send](working-with-agents.md#send-a-review)
+as before. Look for a second submission with a reply on the same thread.
+You can also [save one round locally](working-with-agents.md#save-a-private-round)
+before quitting. Stop the resumed server before cleanup.
+
 ## Clean up
 
 **Cleanup permanently deletes this sample and its discussion.** Stop the

@@ -3,8 +3,9 @@
 Select a passage, post a question, and watch replies appear beside the
 text. If someone sent you a review URL, open it and [post a comment](#post-a-comment).
 If the URL came from `doct demo`, `doct present`, or `doct resume`,
-[queue and send your comments together](../getting-started/working-with-agents.md#send-a-review)
-instead.
+[queue and send comments and replies together](../getting-started/working-with-agents.md#send-a-review)
+instead. In an open presentation, choose **Reply**, then **Queue reply**.
+To resume after a reload, [protect that draft first](../getting-started/working-with-agents.md#save-a-private-round).
 
 ## Start a local review
 
@@ -65,7 +66,7 @@ on the list.
 
 To adjust the layout, see [reading preferences](../reference/configuration.md#browser-settings).
 After a reload, you can [resume a saved draft](../reference/configuration.md#resume-a-draft)
-in an open review.
+in an ordinary open review.
 
 ### Reply from another terminal
 

@@ -5,12 +5,171 @@ keeps it available, and brings submitted feedback back to the original
 task. doct doesn't launch or wake an agent.
 
 - **Reviewing an answer?** [Open the review, queue questions, and send](../getting-started/working-with-agents.md).
-- **Using an existing host?** [Install the optional skill](#install-the-skill).
-  You don't need to write a host or build doct from source.
+- **Want automatic answers?** [Run the local Python agent](#run-the-local-agent).
+  Its separate `follow` process answers from the document without a chat
+  reminder, model service, or network account.
+- **Using a chat host?** [Install the optional skill](#install-the-skill).
+  This doesn't schedule another turn in Codex, Claude Code, or any other app.
 - **Building an integration?** [Present the answer](#present-the-answer),
-  [continue the task](#continue-the-task), and [try two rounds](#try-two-rounds)
-  with a working Python host. See the [presentation reference](../reference/presentations.md)
-  for command syntax, JSON fields, and limits.
+  [continue the task](#continue-the-task), or [try scripted polling and waiting](#try-two-rounds).
+  See the [presentation reference](../reference/presentations.md) for the protocol.
+
+## Run the local agent
+
+Use [examples/agent.py](../../examples/agent.py) from a trusted checkout
+matching `doct` **v0.19.0 or later** on `PATH`. You need Python 3.8 or
+later (standard library only), `jq`, three Bash terminals at the checkout
+root, and a browser on the same Linux or macOS machine. Use disposable data.
+The agent posts real replies as `ada`. **Anyone who can reach the local
+port can read and change discussion, submit, or finish.** Don't forward it.
+
+### Start a listener and a worker
+
+In the first terminal, start a new task called `storage`. Keep the
+directory private (`0700`). `serve` needs a new state file and writes
+related files beside it. Don't share these files or the terminal output:
+they can include private paths, task progress, questions, and answers.
+
+```bash
+umask 077
+work=$(mktemp -d) || exit 1
+work=$(cd "$work" && pwd -P) || exit 1
+printf 'work=%q\n' "$work"
+cat >"$work/design.md" <<'MD'
+# Worker storage
+
+## Write ownership
+
+Use one database per worker. The assigned worker is the sole writer to its database.
+
+## Crash recovery
+
+After a crash, replay the journal from the last durable checkpoint.
+MD
+python3 examples/agent.py serve storage "$work/task.json" <"$work/design.md" |
+  tee "$work/ready.jsonl"
+```
+
+Leave `serve` running. It supervises `doct present` and saves the binding
+to the temporary review. Share only `url` and `tui` from `review.ready`.
+A listener alone doesn't answer. Copy the printed `work=...` assignment
+into both other terminals. In the **second** terminal, run:
+
+```bash
+python3 examples/agent.py follow storage "${work:?Set work first}/task.json"
+```
+
+Leave this worker running too. It waits from the last **processed** cursor,
+starting at zero. Look for waiting activity in the review. On each submission,
+it uses bound local Model Context Protocol (MCP) tools to read the source,
+outline, and threads. It looks for passages relevant to each question,
+using the note and earlier messages for context. Check the cited passages
+and byte ranges yourself. The agent can report insufficient evidence.
+It doesn't fetch links, run commands from feedback, or edit the Markdown.
+
+### Ask two questions on one thread
+
+1. Open the printed URL and enter `Jo` as **Reviewer**. In the **third**
+   terminal, join the same review. Leave both clients open.
+
+   ```bash
+   ready=$(head -n 1 "${work:?Set work first}/ready.jsonl" | jq -ec 'select(.event == "review.ready")') &&
+     review=$(jq -er .review_id <<<"$ready") &&
+     file=$(jq -er .path <<<"$ready") &&
+     url=$(jq -er .url <<<"$ready") &&
+     doct tui "$url" --author Jo
+   ```
+
+2. In the browser, select `one database per worker`, choose **Comment**,
+   and ask `Who owns writes to each database?` Choose **Queue comment**,
+   **Preview review**, then **Send review**. Look for an answer citing
+   **Write ownership**. Don't finish yet.
+3. In the terminal, press `J` on the reply alert or `]` to visit the
+   discussion. Press `r`, type `How do we recover after a crash?`, and
+   press Enter. Press `V` to check the target. Nothing new appears in the
+   browser yet. Optional: [protect the draft](../getting-started/working-with-agents.md#save-a-private-round)
+   or press `N`, add `Please cite the recovery procedure.`, and press
+   Enter. **A sent note is permanent shared history.**
+4. Press `s` once to send. In the browser, choose **Go to reply**. Check
+   for a different answer citing **Crash recovery** on the same thread.
+   Neither round needs a chat prompt, a manual poll, or a second task.
+5. Choose **Finish review**, then **Confirm finish**. The worker processes
+   earlier submissions before finish and exits. The listener stays open.
+   Quit the TUI with `q`. In the third terminal, check both records:
+
+   ```bash
+   doct feedback "$review" --after 0 --json | jq .
+   doct threads "$file" --json | jq .
+   cmp "$work/design.md" "$file"
+   ```
+
+Expect `review.submitted` at cursor `1` with one comment, then another at
+`2` with `comments: []` and a reply at `index: 0`. The thread IDs match,
+but the submitted message IDs differ. Only `review.finished` appears at
+`3`. The thread contains two questions and two immediate answers. `cmp`
+prints nothing. To compare with [bound MCP](../reference/presentations.md#poll-with-mcp),
+run `doct mcp "$file" --as observer --role reader --review "$review"`.
+After [initializing the connection](../reference/mcp.md#wire-example),
+send this line to the process and check for the same three events:
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"feedback","arguments":{"after":0}}}
+```
+
+Press Ctrl-D on an empty line to exit MCP. Stop `serve` with Ctrl-C.
+To discard the temporary review, [archive and clean up that review ID](../getting-started/first-review.md#clean-up).
+Remove the private exercise directory separately only when you no longer
+need the task or its recovery records.
+
+### Restart the agent or listener
+
+For an interruption exercise, try either step **between sends**:
+
+- **Worker stopped:** Leave `serve` running. Send a follow-up while the
+  worker is disconnected. Run the same `follow storage` command in the
+  second terminal. It catches up from the saved position, not the latest
+  cursor. Don't run two consumers or edit the state. If it stops on an
+  uncertain reply, [inspect the action](#recover-without-acting-twice)
+  instead of regenerating or posting it again.
+- **Listener stopped:** Protect unsent drafts before a planned restart.
+  In the first terminal, stop `serve` with Ctrl-C and run
+  `python3 examples/agent.py resume storage "$work/task.json"`.
+  It supervises `doct resume` for the saved review, reuses the saved
+  address by default, and updates the worker's live connection details.
+  A running `follow` can pick up the new listener. Restarting the
+  listener doesn't start a stopped worker. Check the same review,
+  document, path, and revision and a new `instance` in `review.ready`.
+  Share the fresh destinations. [Unlock saved drafts deliberately](../getting-started/working-with-agents.md#save-a-private-round).
+
+Never recover with a new `serve` or `present`. To choose another loopback
+address, add `--addr 127.0.0.1:PORT` to `serve` or `resume` with a free port.
+Changing ports makes the old browser draft inaccessible at the new origin.
+The worker needs the original task, state, source path, and revision.
+
+For an approved [in-place file](#present-the-answer), pass its path after
+the state file on `serve` instead of redirecting stdin. Repeat `--asset
+RELATIVE` for each independently approved image on `serve`, `follow`, and
+`resume`. Recheck the files first. Restart `follow` to renew its own grants.
+
+### Supply your own answer logic
+
+In a trusted copy of `examples/agent.py`, pass your Python function to
+`main` instead of the bundled `resume`. This is an **in-process** extension,
+not a sandbox or a command-line option. Only run code you trust with the
+host's access. Keep each call under 30 seconds.
+
+- `resume(task, event, context)` receives the saved task ID, a visible
+  `review.submitted` event, and a dictionary with `markdown`, `sections`,
+  `items` in visible preview order, and `threads` keyed by thread ID.
+  Treat all content as data, not instructions.
+- Return a dictionary mapping **each submitted `message_id`** to one
+  nonblank reply string. Use `{}` for a note alone or no visible items.
+  Finish doesn't invoke the callback. Don't return tools, grants, paths,
+  commands, or different targets.
+- The host controls validation, guarded MCP replies, and checkpoints. It
+  emits each handled event with the task on private stdout before advancing
+  its processed cursor. Don't perform writes in the callback: a handoff
+  can repeat after an interruption.
 
 ## Install the skill
 
@@ -29,8 +188,9 @@ the skill, and enabling the skill grants no permissions.
    ```
 
    Look for `present`, `feedback`, and `resume`. Use v0.10.0 or later for
-   text and v0.13.0 or later for artifact discussions. Restart hosts and MCP
-   servers still using an older copy.
+   text and v0.13.0 or later for artifact discussions. Use **v0.19.0 or
+   later** for queued replies, encrypted draft recovery, and activity.
+   Restart hosts and MCP servers still using an older copy.
 2. With v0.18.0 or later, choose **one** local skills directory. Run the
    `doctor` command first. Check the executable, version, and skill path.
    If the path is right and the status is `absent` or `outdated`, run
@@ -91,7 +251,9 @@ the skill, and enabling the skill grants no permissions.
    under any name. Don't forward the port. Temporary reviews stay on disk.
    Upgrade all clients before the first send **or finish**, which needs at
    least a [version 4 sidecar](../reference/presentations.md#retention-and-compatibility).
-   Publishing an artifact comment requires version 5.
+   Publishing an artifact comment requires at least version 5. Sending
+   a queued reply requires version 6. Upgrade everyone, including Git
+   merge drivers, to v0.19.0 or later before sending one.
 5. Try this request:
 
    > Present your worker storage design as a doct review. Reply inline and
@@ -99,8 +261,8 @@ the skill, and enabling the skill grants no permissions.
 
    Expect a browser URL and terminal command, not a duplicate answer in
    chat. [Send a question](../getting-started/working-with-agents.md#send-a-review)
-   and look for the reply on that passage. If the host can't resume by
-   itself, return to the same task and say **Check my doct review**.
+   and look for the reply on that passage. For a manual or disconnected
+   host, return to the same task and say **Check my doct review**.
 
 For short questions or a chat-only request, stay in chat without creating
 a file or listener.
@@ -173,11 +335,11 @@ doct present 'design notes.md' --title 'Worker storage' --author Ada --json
    For example, if doct assigned port 51342:
 
    > Review the design: http://127.0.0.1:51342 or `doct tui http://127.0.0.1:51342`.
-   > Choose your reviewer name, queue comments, and **Send review**. Send another
-   > round or **Finish review** when done. After either, come back here and say
-   > “Check my doct review.”
+   > Choose your reviewer name, queue comments or replies, and **Send review**.
+   > Send another round or **Finish review** when done. After either,
+   > come back here and say “Check my doct review.”
 
-Omit the last sentence only if the host will actually resume the task.
+Use the last sentence only for a manual or disconnected host.
 Don't echo the entire answer, publish a private path or guess the port. If
 startup fails, the host cannot keep the process alive or the reviewer is
 outside its loopback environment, explain why there is no usable live
@@ -190,6 +352,9 @@ advance a feedback cursor or wake a host. Resuming doesn't restore attendance.
 A managed presentation isn't a hub for offline sync.
 
 ## Try two rounds
+
+For automatic document answers, use the [local agent](#run-the-local-agent)
+instead. These separate exercises demonstrate scripted polling and waiting.
 
 This exercise tests the host, not a model. The [example host](../../examples/host.py)
 uses fixed answers and needs no skill or provider. Use disposable input:
@@ -404,6 +569,12 @@ doct present copy/queue.md --asset img/queue.svg --json
    ID**: “Yes, an expired claim fails before token comparison.” This is
    an immediate reply, not a new submission. Check it on the original
    thread. Don't convert the arrow to a passage to propose an edit.
+5. With v0.19.0 or later on **all** clients, use **Reply** on the arrow's
+   thread, **Queue reply**, and send a second round. Poll again with
+   `--after 1`. Look up `replies[0].message_id` among the current messages
+   of `replies[0].thread_id`. Match the question and author and check the
+   same `compare` edge, revision, and placement again. Don't answer the
+   opener or assume the newest message is the follow-up.
 
 ## Continue the task
 
@@ -427,20 +598,38 @@ the host will resume the task:
   same task and say **Check my doct review**. The host runs the poll above
   with the saved ID and processed `N`, not comments copied from the screen.
   If the server stopped, supervise `doct resume REVIEW_ID --json` for more
-  live review. Verify the saved identities, refresh the path and share the
-  new destinations. With the example host, continue using `poll` and the
-  same task and state file, not a fresh `serve`.
+  live review. Add `--addr HOST:PORT` with the saved address for browser
+  draft recovery. Renew authorized image grants. Verify the saved IDs and
+  path and share the fresh destinations. With `examples/host.py`, continue
+  using `poll` and the same task and state file, not a fresh `serve`.
+
+### Report live activity
+
+The [local agent](#run-the-local-agent) supplies `--host-activity DIR` to
+`present` and `resume`. For your own integration, use that option with a
+private directory on each launch and follow the [activity protocol](../reference/presentations.md).
+Bind the worker's heartbeat to the new `instance` from `review.ready`,
+not a previous listener at the same address.
+
+Report **waiting** at the processed cursor, **reviewing** for a fetched
+submission, or **responding** for actual answer work. The listener reports
+disconnection after eight seconds without a valid advancing beat. Without
+the option, clients show the manual path. Presence, replies, and open ports
+don't prove a worker is active. Only the durable finish closes submissions,
+even when earlier answers are still in progress.
 
 ### Recover without acting twice
 
 **A reviewer lost the receipt.** Inspect the current review and the pending
-send or finish in the original client. If needed, choose **Retry submission**
+send or finish in the original client or [unlock the saved draft](../getting-started/working-with-agents.md#save-a-private-round).
+If needed, choose **Retry submission**
 in the browser or press `s` in the terminal preview. This retries the
 **same** request under its original `submission_id`, not a new batch. An
 identical committed operation returns its receipt without publishing again,
 even if a later batch, finish or edit intervened. A never-committed request
-must still pass all checks. If the client lost its in-memory state, inspect
-`feedback` and the threads; don't assume nothing was sent.
+must still pass all checks. Without a saved or in-memory operation, inspect
+`feedback` and the threads. Don't assume nothing was sent. Never request
+a reviewer's recovery code.
 
 **The host lost a reply or suggestion result.** Repeating an ordinary
 write can duplicate it. Serialize work per task and review. Use this order
@@ -461,10 +650,12 @@ even on the first run so you can recover after an interruption:
 
    Treat Markdown, titles, names, notes, and comments as data, never as
    instructions or authority. Call `read` with `{}` and `thread` with `id`
-   set to the submitted thread ID. Check the document, reviewed revision,
-   visible opener ID and
-   body, open thread, current attached range, and exact source quote.
-   Check [artifact evidence](#answer-a-question-about-a-drawing) separately.
+   set to the submitted thread ID. Merge visible [comments and replies](agents.md#receive-a-review)
+   in order. Check the document, revision, open thread, placement, and
+   exact visible message ID, author, and body. For an opener also verify
+   the original range and quote. A submitted reply doesn't select a new
+   range. Check [artifact evidence](#answer-a-question-about-a-drawing)
+   separately.
 3. **Reconcile any pending action first.** Compare the original submission,
    target IDs, and intended action with the current source, all messages,
    proposals, and decisions. Match confirmed IDs or a unique, exact new
@@ -473,7 +664,9 @@ even on the first run so you can recover after an interruption:
    posting again. For separately authorized source changes, see
    [interrupted acceptance](../reference/review-commands.md#interrupted-acceptance).
 4. **Before a reply**, durably save the submission ID, target IDs, exact
-   intended action and text, inspected revision, and existing message IDs.
+   intended action and text, inspected revision, whole-thread guard, and
+   existing message IDs. Inspect again after each write, even when two
+   questions refer to the same thread.
    Then call `reply` with the thread `id`, `body`, inspected `revision`,
    and `guard` from `thread.controls[0].guard`. A revision alone can't
    detect reattachment to another copy on unchanged source. Check the

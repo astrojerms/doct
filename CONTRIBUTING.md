@@ -224,10 +224,12 @@ mismatched check.**
 ### Prepare and rehearse
 
 Before each release PR, set `packaging/macos/version` to the new tag (one
-line, including `v`). In `packaging/macos/native.sh` set `previous` and
-`previous_commit` to the preceding release's tag and verified full commit
-ID. Update the installation examples and release links. Review the pinned
-Go toolchain in `packaging/macos/go-version` and CI runner and action pins.
+line, including `v`). In `packaging/macos/native.sh`, set `previous`,
+`previous_commit`, and `previous_manifest` to the preceding verified
+release's tag, full commit ID, and SHA-256 of `SHA256SUMS` (not the
+artifact ZIP). Update the installation examples and release links. Review
+the Go toolchain pin in `packaging/macos/go-version` and the CI runner
+and action pins.
 Don't commit generated formulae or archives.
 
 To rehearse packaging, use that exact Go version and a disposable clean
@@ -245,9 +247,10 @@ The temporary local tag supplies Go's module version. Never push a rehearsal
 tag or publish this build. Leave native installation tests to disposable
 Ubuntu 24.04 and macOS 15 runners. They verify the same six candidate files
 before testing local archives. The Macs also install and upgrade through a
-real Homebrew tap. For v0.18.0, both platforms build the upgrade baseline
-from pinned v0.17.0 source (`740e9b269b6e962db639d505af21e685e3841e11`).
-That release didn't include Linux downloads or `setup`.
+real Homebrew tap. For v0.19.0, test upgrades from the public v0.18.0
+archives on both platforms and from the public v0.18.0 `doct.rb` on macOS.
+Check the verified baseline commit `9330851f099f693c13769f7d1484fc11326b01f9`.
+Don't substitute a source rebuild.
 
 ### Identify the staged bytes
 
@@ -278,7 +281,7 @@ artifacts, or mixed runs. If necessary, rerun the entire workflow and start
 verification over.
 
 From **Stage macOS release** in that successful attempt, record the run URL,
-attempt, artifact name `doct-v0.18.0-<full main SHA>`, numeric artifact ID
+attempt, artifact name `doct-v0.19.0-<full main SHA>`, numeric artifact ID
 (`id`), ZIP SHA-256 (`zipsha`) and **separate** `SHA256SUMS` SHA-256
 (`digest`). Set those variables from the summary, using 64 lowercase hex
 digits without `sha256:` for each digest. Fetch by ID, not by name:
@@ -372,6 +375,6 @@ installation and real Homebrew fetches, installs, and upgrades.
 
 Record the tag, SHA, release URL, CI and dispatch links, artifact ID, all
 digests, and results on the release issue
-([#90](https://github.com/astrojerms/doct/issues/90) for v0.18.0). Rehearsal
+([#91](https://github.com/astrojerms/doct/issues/91) for v0.19.0). Rehearsal
 isn't proof of publication. Report any failure without claiming verification.
 If the published bytes need fixing, use a new version and repeat the gates.

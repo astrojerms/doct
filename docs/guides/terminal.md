@@ -51,8 +51,11 @@ for example `doct tui http://127.0.0.1:7331 --author Jo`.
   Your authenticated name and role apply instead.
 - **Presentation:** If the URL came from `demo`, `present`, or `resume`, use the
   [presentation keys](../reference/keyboard-shortcuts.md#presentation-keys)
-  to queue and send new passage and artifact comments. The posting and
-  recovery steps in this guide describe ordinary messages, not queued reviews.
+  to queue comments and replies together. While submissions are open,
+  `r`, text, and Enter queue a reply. Press `V` to preview, then `s` to
+  send or `K` to [enable local recovery](../getting-started/working-with-agents.md#save-a-private-round).
+  Press `J` on a new reply alert to visit the message. The posting and
+  recovery steps below describe ordinary messages, not queued reviews.
 
 ## Choose a reading view
 

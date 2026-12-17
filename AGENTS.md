@@ -2,9 +2,9 @@
 
 doct is a local-first tool for people and agents to discuss ordinary Markdown.
 Use [Contributing](CONTRIBUTING.md) for scope, OpenSpec, local checks and PRs
-against `main`. Read the [vision](docs/vision.md), [architecture](docs/architecture.md),
-[decisions](docs/decisions/) and relevant [specs](openspec/) before planning.
-The [roadmap](docs/roadmap.md) lists candidates, not authorized work.
+against `main`. Read the [vision](docs/development/vision.md), [architecture](docs/development/architecture.md),
+[decisions](docs/development/decisions/) and relevant [specs](openspec/) before planning.
+The [roadmap](docs/development/roadmap.md) lists candidates, not authorized work.
 
 ## Required workflow
 

@@ -1,54 +1,53 @@
 # doct
 
-Review Markdown with people and agents in your browser or terminal.
-Comment on a passage and follow the conversation as the document changes.
-doct keeps discussions in a separate file beside your Markdown.
+Review Markdown with people and agents in your terminal or browser.
+Comment on a passage and follow the discussion as the text changes.
+By default, doct saves the conversation beside your file, not in the Markdown.
 
 ## Install or upgrade
 
-With **Go 1.25 or later**:
+With Go 1.25 or later:
 
 ```sh
 go install github.com/astrojerms/doct/cmd/doct@latest
 doct version
 ```
 
-On **macOS 15**, you can [install a prebuilt release](docs/installation.md)
-without Go. For `PATH` help or upgrades, see [installing with Go](docs/install-go.md).
-
-## Iterate with an agent
-
-Make sure your agent can run `doct`, then
-[enable the doct skill](docs/conversational-reviews.md#install-the-skill).
-Try this prompt:
-
-> Draft a retry policy in `plan.md` and present it for review with doct.
-> Reply to my comments inline and suggest revisions before editing the file.
-
-Open the browser link or run the terminal command the agent gives you.
-Queue comments on specific passages, then choose
-[**Send review**](docs/present.md#send-a-review). If the agent doesn't resume
-automatically, tell it **“Check my doct review.”**
-Read its replies in place and repeat until you're ready to **Finish review**.
+On macOS 15, you can [install a prebuilt release](docs/getting-started/macos.md)
+without Go. See [installation and upgrades](docs/getting-started/installation.md)
+for `PATH` help and shared reviews.
 
 ## Review an existing file
 
-- **Terminal:** Run `doct tui plan.md` to review offline.
-- **Browser:** Run `doct serve plan.md` and open the printed URL.
+[Try your first review on a disposable sample](docs/getting-started/first-review.md)
+or use your own Markdown file. If your [workspace](docs/guides/workspaces.md)
+stores reviews separately, use its workspace commands instead.
 
-Browser and agent reviews use an unauthenticated local server by default.
-Anyone who can reach it can read and post. Don't forward the port.
+**Browser and agent reviews use an unauthenticated localhost server by
+default.** Anyone who can reach it can read and change the discussion.
+Use a trusted machine and don't forward the port.
 
-### Essential terminal shortcuts
+- **Terminal, offline:** Run `doct tui plan.md`. Move with the arrow keys,
+  press `v`, extend the selection, and press `c`. Type a question and press
+  Enter to post it. Press `q` to quit.
+- **Browser:** Run `doct serve plan.md`, open the printed URL, and enter
+  your name. Select a passage, choose **Comment**, type a question, and
+  choose **Post comment**.
 
-| Keys | Action |
-| --- | --- |
-| Arrows or `h` `j` `k` `l` | Move |
-| `v`, move, `c` | Select a passage and comment |
-| Tab | Switch between document and discussion |
-| `[` / `]` | Previous / next thread |
-| `r` | Reply |
-| `?` / `q` | Help / quit |
+Both methods post comments immediately. Run `doct threads plan.md` to see
+the saved thread.
 
-[All shortcuts](docs/terminal.md#terminal-keys) · [Browser guide](docs/browser.md) ·
-[Agent skill](skills/doct/SKILL.md) · [All guides](docs/README.md)
+## Iterate with an agent
+
+[Enable the doct skill and review an agent's answer](docs/getting-started/working-with-agents.md).
+Try this prompt:
+
+> Draft a retry policy and present it for review with doct. Reply inline
+> and suggest revisions without editing the source.
+
+Open the agent's link or run its terminal command. New comments stay private
+until you choose **Send review**. Replies post immediately. If the agent
+doesn't resume, tell it “Check my doct review.”
+
+[Documentation](docs/README.md) · [Keyboard shortcuts](docs/reference/keyboard-shortcuts.md) ·
+[Troubleshooting](docs/troubleshooting.md)

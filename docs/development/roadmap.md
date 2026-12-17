@@ -1,0 +1,216 @@
+# Roadmap
+
+The [vision](vision.md) describes the product goals. The [architecture](architecture.md)
+describes the current implementation. The candidates below aren't approved
+work or release commitments. For features you can use now, see the
+[release history](#release-history).
+
+## Future work
+
+**Compatibility is a candidate for v1.0.0.** The proposed scope includes
+compatibility guarantees and migrations for stored reviews, stable CLI,
+JSON, HTTP, and MCP contracts, and security and platform testing. These
+aren't guarantees for the current release.
+
+**Other ideas, not planned formats:** D2, charts from CSV or JSON, OpenAPI
+previews, and math.
+
+Before implementing a change:
+
+1. Agree on [OpenSpec scenarios](../../CONTRIBUTING.md#describe-the-change).
+   Describe how people and agents accomplish the same task in the browser,
+   terminal, CLI, and MCP wherever applicable. Document permission and security
+   exceptions.
+2. Test real clients against the same review, including denied operations and
+   stale writes. For selection changes, include the [placement criteria](#selections-and-relocation).
+3. Keep the [optional agent skill](../integrations/agent-hosts.md#install-the-skill)
+   current so agents can author readable documents and artifacts, interpret
+   feedback, and respond in place.
+
+## Selections and relocation
+
+The [source experiments](decisions/0002-source-anchors.md) led to UTF-8 byte
+ranges and exact quotes with bounded context. A surviving match alone isn't
+proof of identity. As the examples grow, measure correct, wrong, ambiguous,
+and lost placements separately.
+
+The [rendered coordinate experiments](decisions/0003-rendered-coordinates.md)
+used labeled examples. The browser now maps selections through source spans
+in the DOM. The terminal maps grapheme clusters and tabs to source bytes
+independently of wrapping and display width. Keep testing exact round trips
+across both views. Decline uncertain boundaries instead of rounding them.
+
+## Release history
+
+Start with [installation](../getting-started/installation.md) to choose a
+version. Release numbers identify the program, not the [sidecar format](../reference/storage.md#storage-and-safety).
+**Upgrade everyone sharing a review before writing a newer format.** Older
+clients must refuse unsupported versions rather than discard evidence.
+
+| First action that needs the format | Minimum sidecar version |
+| --- | --- |
+| Manage a message or thread, reattach a passage, or record protected ownership | 2 |
+| Request or answer a review, or record remote agent attribution | 3 |
+| Submit a presentation batch or finish | 4 |
+| Publish an artifact discussion, immediately or in a batch | 5 |
+
+### [v0.17.0](https://github.com/astrojerms/doct/releases/tag/v0.17.0): Terminal visual redesign
+
+[Trace a stalled job in the terminal](../guides/diagrams-and-images.md#try-the-terminal).
+Follow four kinds of Mermaid drawing, compare a table with the highlighted
+Go guard, and press `t` for source. [Preview a local image](../guides/diagrams-and-images.md#terminal-image-previews)
+with an explicit grant or keep reading its description. Start in dark mode or
+[choose light, system, or monochrome](../reference/configuration.md#reading-preferences).
+
+[Follow a margin mark](../guides/terminal.md#choose-a-reading-view) to a
+discussion card. Switch panes or resize while drafting without losing the
+passage, arrow, or reply. See the [milestone](https://github.com/astrojerms/doct/milestone/17)
+and [#81](https://github.com/astrojerms/doct/issues/81) for the 80×24 and
+128×44 visual review and release record.
+
+### [v0.16.0](https://github.com/astrojerms/doct/releases/tag/v0.16.0): Editor integrations and distribution
+
+[Open a discussion in Vim](../integrations/vim.md), reply to the thread you
+inspected, and return to its current passage. [Share a reference in a GitHub pull request](../integrations/github.md)
+so a teammate with a matching review can find that conversation offline.
+Neither operation grants file access or starts a server.
+
+On Apple silicon or Intel, [install or upgrade a macOS release](../getting-started/macos.md)
+directly or through Homebrew. Verify the download and active version, then
+reopen the existing review.
+
+### [v0.15.0](https://github.com/astrojerms/doct/releases/tag/v0.15.0): Offline synchronization and presence
+
+[Take a trusted Markdown review offline](../guides/offline-sync.md) and bring
+edits and replies back to the original files. Preview both directions,
+[choose per passage or assignment](../guides/offline-sync.md#decide-or-defer-a-conflict)
+or defer, then reconnect to catch up.
+
+Separately, [join live presence](../guides/offline-sync.md#see-whos-here) in
+a browser or terminal to see who else joined this document without sharing
+drafts or keystrokes.
+
+### [v0.14.0](https://github.com/astrojerms/doct/releases/tag/v0.14.0): Editing and revision history
+
+[Correct Markdown from the keyboard](../guides/workflows.md#edit-markdown-and-compare-designs)
+or keep using an external editor. [Compare two designs](../guides/revision-history.md)
+with diagram source, drawings, granted images, and today's discussion targets.
+Keep checkpoints privately, [inspect competing changes](../guides/revision-history.md#if-someone-else-saves),
+and [restore earlier Markdown](../guides/revision-history.md#restore-only-the-markdown)
+without rolling back the review.
+
+### [v0.13.0](https://github.com/astrojerms/doct/releases/tag/v0.13.0): Artifact discussions
+
+[Point to one step or arrow](../guides/diagrams-and-images.md#choose-a-target),
+a sequence participant, or a region of a wireframe. Discuss a whole drawing,
+code block, table, or image separately from its source. [Name targets](../guides/diagrams-and-images.md#keep-selections-distinct)
+so discussions can follow a rearranged diagram. A missing or ambiguous
+selection stays readable without a guessed mark.
+
+[Inspect and reply by ID](../integrations/agents.md#ask-about-an-artifact)
+in the browser, terminal, CLI, or MCP. [Send a mixed review](../integrations/agent-hosts.md#answer-a-question-about-a-drawing)
+with passage and artifact questions. Verify image regions with separate,
+explicit grants. Publishing an artifact discussion requires sidecar version 5.
+
+### [v0.12.0](https://github.com/astrojerms/doct/releases/tag/v0.12.0): Rich documents and diagrams
+
+[Follow a stalled job](../guides/diagrams-and-images.md) through a flowchart,
+sequence, state diagram, and entity-relationship diagram. Read tables and
+highlighted code in the browser and offline HTML. In this release, terminal
+review used the original statements and image descriptions.
+
+Pack selected PNG, JPEG, and passive SVG files with the Markdown. After
+unpacking, choose which images to show for each file review or export.
+
+### [v0.11.0](https://github.com/astrojerms/doct/releases/tag/v0.11.0): Terminal reading and review
+
+[Open a long design in the terminal](../guides/terminal.md#terminal-review).
+Read at a comfortable width, scan heading levels, compare table values, and
+follow indented code. Choose automatic, comfortable, or compact spacing and
+system, light, or dark appearance. Wrapping and resizing preserve the
+selection's Markdown bytes.
+
+Follow margin marks to quotes, read replies by author and time, and inspect
+IDs with `m`. Switch between **Review**, **Focus**, and **Reader** with
+Ctrl-L. Even when only one pane fits, Tab brings back the other without
+losing your draft. Ctrl-J starts another line without sending.
+
+### [v0.10.0](https://github.com/astrojerms/doct/releases/tag/v0.10.0): Conversational reviews
+
+[Review an agent's answer in place](../getting-started/working-with-agents.md#present-a-markdown-answer)
+on Linux or macOS. The first send or finish requires sidecar version 4.
+
+For example, instead of printing a storage design in chat, a host can present
+its Markdown:
+
+```sh
+doct present design.md --title "Worker storage" --author Ada --wait --json
+```
+
+1. **Open the answer.** The host shares the browser URL and terminal command
+   from the first output line and keeps the process alive. It can also pipe
+   Markdown into `doct present` for a temporary review.
+2. **[Send feedback together](../getting-started/working-with-agents.md#send-a-review).**
+   Privately draft “Who coordinates writes?” on one passage and “What happens
+   after a crash?” on another. Add a shared cover note comparing alternatives
+   and choose **Send review**.
+3. **[Continue the task](../integrations/agents.md#receive-a-review).** The
+   host, not doct, resumes the task from the submission stream or a later CLI
+   or local MCP poll. Read the replies and proposed recovery paragraph at the
+   same URL. Send another round or choose **Finish review**. With `--wait`,
+   the server exits after reporting finish. Neither action grants source-write
+   permission.
+4. **[Keep the design](../reference/presentations.md#retention-and-compatibility).**
+   List, resume, or archive local presentations. Promote a temporary answer
+   with its discussion to a new directory, or deliberately clean up archived
+   temporary work.
+
+For long designs, research, and plans, the [optional skill](../integrations/agent-hosts.md#install-the-skill)
+helps hosts present the answer. Keep short answers in chat. [Resume manually](../integrations/agent-hosts.md#continue-the-task)
+if the host can't wait or schedule another turn. You don't need to transcribe
+comments.
+
+### Available by [v0.9.0](https://github.com/astrojerms/doct/releases/tag/v0.9.0)
+
+These capabilities were already available by v0.9.0, not necessarily first
+introduced in that release.
+
+- **Read and navigate.** Use the [terminal](../guides/terminal.md#terminal-review)
+  or CLI offline, or join a [live browser review](../guides/browser.md#live-browser-review).
+  [Search one review](../guides/discussions.md#find-a-discussion) by text,
+  author, assignment, and status. Navigate headings, jump to the next unread
+  discussion, adjust preferences, and resume an unfinished local or open-session
+  reply. Protected drafts stay in memory. Agents can search and read the
+  outline without accessing personal state.
+- **Manage a discussion.** [Correct or withdraw a message](../guides/discussions.md#manage-a-discussion)
+  without losing replies. Follow a message link after withdrawal. Remove a
+  mark, resolve a thread, and delete a discussion separately. Undo while the
+  text is retained. A [local purge](../guides/discussions.md#purge-retained-content)
+  removes retained text from the current sidecar, not Git history, exports,
+  or other copies. Managed changes require sidecar version 2.
+- **Work with agents offline or over HTTPS.** [Agent review](../integrations/agents.md)
+  supports assignments, inbox queries, suggestions, decisions, section reads,
+  change streams, and role-limited MCP tools offline. A [scoped HTTPS agent](../guides/sharing.md#give-an-agent-access)
+  can also read selected reviews and follow changes. Commenters can reply and
+  answer addressed requests. Proposers can additionally suggest edits. Use
+  the CLI or MCP without sharing a human account or requiring a particular
+  model provider. Remote agent attribution requires sidecar version 3.
+- **Separate evidence from edits.** [Ask for evidence](../integrations/agents.md#try-a-handoff)
+  on a particular passage and revision. Requests and responses require sidecar
+  version 3. See answers, mentions, assignments, and pending proposals in the
+  browser and terminal. Inspect the diff before deciding. Approval never
+  changes source. Acceptance requires an exact match to the reviewed revision
+  and current passage. Only a human HTTPS editor explicitly granted
+  `source_write: true` can accept remotely. Discussion editor permission alone
+  isn't enough.
+- **Share deliberately.** [Package a document and selected assets](../guides/sharing.md)
+  or export standalone HTML. Include discussions explicitly. Review existing
+  HTML in a passive browser preview, merge sidecars with Git, or invite
+  reviewers over protected HTTPS.
+- **Select workspace documents.** [Choose Markdown and HTML files](../guides/workspaces.md),
+  switch between reviews, see counts in the tree, search across files, and
+  combine open work in one inbox. Follow links, bookmark passages and
+  discussions, and return through recent documents. [Limit access](../guides/workspaces.md#choose-who-can-read-and-write)
+  by document. CLI and MCP clients use stable IDs. Keep adjacent sidecars or
+  [move reviews into a project directory](../guides/workspaces.md#move-review-storage).
+  Single-file commands don't open a workspace automatically.

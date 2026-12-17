@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -41,7 +42,24 @@ func TestSetupArguments(t *testing.T) {
 	}
 }
 
+func TestSetupUnsupportedPlatform(t *testing.T) {
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		t.Skip("setup is supported on this platform")
+	}
+	dir := t.TempDir()
+	for _, action := range []string{"install", "status", "uninstall"} {
+		var out bytes.Buffer
+		err := run([]string{"setup", action, "--skills-dir", dir, "--json"}, &out)
+		if err == nil || out.Len() != 0 || diagnostic(err) == "" {
+			t.Fatalf("unsupported setup %s: %v, stdout %q", action, err, out.String())
+		}
+	}
+}
+
 func TestSetupCustomDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("setup requires Linux or macOS")
+	}
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

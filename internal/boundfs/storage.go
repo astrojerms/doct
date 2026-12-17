@@ -11,14 +11,28 @@ import (
 // roots. This is a lexical check only: callers must separately check all
 // components of the original path without following links before use.
 func OutsideStorage(abs string) error {
+	return outsideStorage(abs, false)
+}
+
+// OutsideStorageAllowMissingHome performs the same checks for paths that can
+// be used without HOME. Always exclude named storage trees, even when there
+// is no user configuration directory.
+func OutsideStorageAllowMissingHome(abs string) error {
+	return outsideStorage(abs, true)
+}
+
+func outsideStorage(abs string, allowMissingHome bool) error {
 	if !filepath.IsAbs(abs) || filepath.Clean(abs) != abs {
 		return errors.New("expected a clean absolute path")
 	}
 	config, err := os.UserConfigDir()
-	if err != nil {
+	if err != nil && (!allowMissingHome || os.Getenv("HOME") != "") {
 		return err
 	}
-	private := filepath.Join(config, "doct")
+	var private string
+	if config != "" {
+		private = filepath.Join(config, "doct")
+	}
 	for dir := abs; ; {
 		parent := filepath.Dir(dir)
 		if parent == dir {

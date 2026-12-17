@@ -44,6 +44,11 @@ func Run(action, skillsDir string) (Result, error) {
 		return Result{}, err
 	}
 	result := Result{Path: filepath.Join(dir, pkg, skill), Status: "absent"}
+	// Check the full target before creating any parents: the appended
+	// doct directory itself could be the user's private config directory.
+	if err := boundfs.OutsideStorageAllowMissingHome(result.Path); err != nil {
+		return Result{}, fmt.Errorf("%q: %w", result.Path, err)
+	}
 	if err := result.run(action, dir); err != nil {
 		return Result{}, fmt.Errorf("%q: %w", result.Path, err)
 	}

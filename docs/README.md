@@ -19,6 +19,7 @@
 
 ## Work with an agent
 
+- [Write and review technical docs with the technical-writing skill](../.agents/skills/technical-writing/SKILL.md)
 - [Present a Markdown answer and send inline feedback](present.md)
 - [Run a conversation across review rounds](conversational-reviews.md) · [Optional doct skill](../skills/doct/SKILL.md)
 - [Request evidence and review proposed edits with the CLI or MCP](agent-review.md)

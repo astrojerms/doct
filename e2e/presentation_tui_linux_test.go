@@ -7,19 +7,36 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
 func TestPresentationTUI(t *testing.T) {
-	for _, scenario := range []string{"file", "stdin", "stale", "finish", "restart", "denied", "lost_send", "lost_finish"} {
+	for _, scenario := range []string{
+		"file", "stdin", "stale", "finish", "restart", "denied", "lost_send", "lost_finish",
+		"edit", "guard", "region", "conflict", "recover_send", "recover_finish", "other_finish", "status",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			isolatePresentation(t)
-			const source = "# A\r\n\r\nCafé: worker and worker."
+			source := presentedMarkdown
 			d := draft{dir: t.TempDir()}
 			args := []string{"present"}
+			switch scenario {
+			case "region":
+				source += "\r\n\r\n![View](panel.png)"
+				d.writeFixture(t, "panel.png", planPNG(t, 2))
+				args = append(args, "--asset", "panel.png")
+			case "status":
+				dir := filepath.Join(d.dir, "activity")
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--host-activity", dir)
+			}
 			var stdin string
 			if scenario == "stdin" {
 				stdin = source
@@ -34,23 +51,32 @@ func TestPresentationTUI(t *testing.T) {
 			}
 			target := p.URL
 			switch scenario {
-			case "denied", "lost_send", "lost_finish":
+			case "denied", "lost_send", "lost_finish", "recover_send", "recover_finish", "other_finish":
 				target = interruptPresentationTUI(t, p.URL, scenario)
 			}
 			cmd := exec.CommandContext(t.Context(), "python3", "-I", "-B", "presentation.py", binary,
-				scenario, target, p.Path, p.ReviewID, p.DocumentID, p.Revision)
-			if scenario == "restart" {
-				restartPresentationTUI(t, d, p, cmd)
-			} else if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("terminal session: %v\n%s", err, out)
+				scenario, target, p.Path, p.ReviewID, p.DocumentID, p.Revision, p.Instance)
+			switch scenario {
+			case "restart", "region", "recover_send", "other_finish":
+				restartPresentationTUI(t, d, p, cmd, scenario)
+			default:
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("terminal session: %v\n%s", err, out)
+				}
 			}
 		})
 	}
 }
 
-// Preserve the URL, review, document and revision. Only the instance changes.
-func restartPresentationTUI(t *testing.T, d draft, p *livePresentation, cmd *exec.Cmd) {
+// Resume at the same address. The old terminal must quarantine its work;
+// a new terminal must wait for fresh readiness and deliberately rebind.
+func restartPresentationTUI(t *testing.T, d draft, p *livePresentation, cmd *exec.Cmd, scenario string) {
 	t.Helper()
+	ready, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
 	var diagnostic bytes.Buffer
 	cmd.Stderr = &diagnostic
 	signals, err := cmd.StdoutPipe()
@@ -63,8 +89,27 @@ func restartPresentationTUI(t *testing.T, d draft, p *livePresentation, cmd *exe
 	scanner := bufio.NewScanner(signals)
 	queued := scanner.Scan() && scanner.Text() == "queued"
 	if queued {
+		// The peer's finish cannot confirm either Jo's committed send
+		// (now behind the latest cursor) or Jo's uncommitted finish.
+		if scenario == "recover_send" || scenario == "other_finish" {
+			p.submit(t, "finish-by-a-different-peer", "Sam", "", true)
+		}
 		p.stop(t)
-		startPresentation(t, d, "", "resume", p.ReviewID, "--addr", strings.TrimPrefix(p.URL, "http://"))
+		args := []string{"resume", p.ReviewID, "--addr", strings.TrimPrefix(p.URL, "http://")}
+		if scenario == "region" {
+			d.writeFixture(t, "panel.png", planPNG(t, 3))
+			args = append(args, "--asset", "panel.png")
+		}
+		fresh := startPresentation(t, d, "", args...)
+		if fresh.Instance == p.Instance || fresh.URL != p.URL || fresh.Revision != p.Revision ||
+			fresh.ReviewID != p.ReviewID || fresh.DocumentID != p.DocumentID {
+			t.Fatal("expected the same presentation at a new listener")
+		}
+		if scenario != "restart" {
+			if _, err := ready.Write([]byte("resumed\n")); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	if err := cmd.Wait(); err != nil || !queued || scanner.Err() != nil {
 		t.Fatalf("terminal restart: %v, %v\n%s", err, scanner.Err(), diagnostic.String())
@@ -80,10 +125,11 @@ func interruptPresentationTUI(t *testing.T, target, scenario string) string {
 		t.Fatal(err)
 	}
 	var posts atomic.Int32
+	denyFirst := scenario == "denied" || scenario == "other_finish"
 	proxy := httptest.NewServer(&httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(upstream)
-			if r.In.Method == http.MethodPost && scenario == "denied" && posts.Load() == 0 {
+			if r.In.Method == http.MethodPost && denyFirst && posts.Load() == 0 {
 				r.Out.Header.Set("Origin", "https://untrusted.invalid")
 			}
 		},
@@ -92,16 +138,16 @@ func interruptPresentationTUI(t *testing.T, target, scenario string) string {
 				return nil
 			}
 			first := posts.Add(1) == 1
-			if first && scenario == "denied" {
-				if r.StatusCode != http.StatusForbidden {
-					t.Errorf("expected an origin refusal, got %s", r.Status)
-				}
-				return nil
+			want := http.StatusOK
+			if first && denyFirst {
+				want = http.StatusForbidden
+			} else if scenario == "other_finish" {
+				want = http.StatusConflict
 			}
-			if r.Request.URL.Path != "/api/review" || r.StatusCode/100 != 2 {
-				t.Errorf("unexpected write: %s %s", r.Request.URL.Path, r.Status)
+			if r.Request.URL.Path != "/api/review" || r.StatusCode != want {
+				t.Errorf("unexpected write: %s %s, want /api/review %d", r.Request.URL.Path, r.Status, want)
 			}
-			if first {
+			if first && scenario != "denied" {
 				r.Body.Close()
 				panic(http.ErrAbortHandler)
 			}

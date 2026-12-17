@@ -111,8 +111,11 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 
 func (p *presentation) readSubmission(w http.ResponseWriter, r *http.Request, req *review.Submission) bool {
 	checkFields := func(field string, value any) error {
-		// Start zero is a valid selection, but must be explicitly supplied.
-		if field == "comments" && !value.(map[string]bool)["start"] {
+		// Zero is valid for both positions. An omitted position, or a
+		// supplied but empty note, would be lost in the decoded struct.
+		if field == "comments" && !value.(map[string]bool)["start"] ||
+			field == "replies" && !value.(map[string]bool)["index"] ||
+			field == "note" && value == "" {
 			return review.ErrInvalidSubmission
 		}
 		return nil
@@ -159,7 +162,7 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 	var checked, replay bool
 	store := b.store.WithBindingLoss(b.site.presence.lose)
 	err := store.UpdateWithAssets(check, b.site.images, func(doc *review.Source, f *review.File) (bool, error) {
-		// No outline work for a replay, finish, note alone or rejected batch.
+		// Only a new opener needs the outline.
 		var sections []insight.Section
 		section := func(start int) (string, int) {
 			if sections == nil {
@@ -221,7 +224,7 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, review.ErrReviewCapacity):
 		reject(http.StatusBadRequest, review.ErrReviewCapacity.Error())
 	case errors.Is(err, review.ErrSubmissionConflict), errors.Is(err, review.ErrRevisionChanged):
-		reject(http.StatusConflict, "stale revision, submission conflict or finished review")
+		reject(http.StatusConflict, "stale revision or discussion, submission conflict or finished review")
 	case errors.Is(err, review.ErrBusy), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		reject(http.StatusServiceUnavailable, "document busy")
 	case checked:

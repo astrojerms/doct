@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 
 	"github.com/astrojerms/doct/internal/review"
@@ -30,17 +31,27 @@ var (
 )
 
 // SubmitReview checks the live recipient and submits only on that connection.
-// An explicit retry can reconcile a lost receipt after a source change or
-// finish, but never after a binding change. Never replace a precondition.
-// A failure without ErrSubmissionUncertain rules out publication by this
-// attempt. Only ErrSubmissionRejected also rules out an earlier identical send.
-func SubmitReview(ctx context.Context, target string, req review.Submission, retry bool) (review.Receipt, error) {
+// Keep the cursor floor and reviewed request from before the first attempt.
+// After a deliberate resume the caller changes only the listener instance.
+// A retry stays uncertain unless the server confirms or rules out delivery.
+func SubmitReview(ctx context.Context, target string, req review.Submission, floor int, retry bool) (review.Receipt, error) {
+	receipt, err := submitReview(ctx, target, req, floor, retry)
+	if retry && err != nil && !errors.Is(err, ErrSubmissionRejected) && !errors.Is(err, ErrSubmissionUncertain) {
+		err = errors.Join(err, ErrSubmissionUncertain)
+	}
+	return receipt, err
+}
+
+func submitReview(ctx context.Context, target string, req review.Submission, floor int, retry bool) (review.Receipt, error) {
 	if err := ctx.Err(); err != nil {
 		return review.Receipt{}, err
 	}
 	s, err := remoteFor(target)
 	if err != nil || !s.presentationTarget() {
 		return review.Receipt{}, fmt.Errorf("%w: expected an open loopback presentation URL", ErrAccess)
+	}
+	if floor < 0 || floor > review.MaxSharedRecords {
+		return review.Receipt{}, fmt.Errorf("%w: invalid review cursor", ErrInvalid)
 	}
 	if err := req.Validate(); err != nil {
 		return review.Receipt{}, fmt.Errorf("%w: %w", ErrInvalid, err)
@@ -72,12 +83,20 @@ func SubmitReview(ctx context.Context, target string, req review.Submission, ret
 		v.DocumentID != req.DocumentID || v.Instance != req.Instance {
 		return review.Receipt{}, ErrAccess
 	}
-	if !retry && (v.Revision != req.Revision || v.Presentation.Finished) {
-		return review.Receipt{}, fmt.Errorf("Review changed: %w", ErrStale)
+	if v.Presentation.Cursor < floor {
+		return review.Receipt{}, fmt.Errorf("%w: review history moved backwards", ErrStale)
 	}
-	// A deliberate retry reconciles the sealed selection, not a fresh one.
+	// A committed send changes its own reply guards. Reconciliation must
+	// use the original evidence even after later edits, withdrawal or finish.
 	if !retry {
-		for _, item := range req.Comments {
+		if v.Revision != req.Revision || v.Presentation.Finished {
+			return review.Receipt{}, fmt.Errorf("Review changed: %w", ErrStale)
+		}
+		for i := range req.Comments {
+			item := &req.Comments[i]
+			if item.Start > len(v.Markdown) || !strings.HasPrefix(v.Markdown[item.Start:], item.Quote) {
+				return review.Receipt{}, fmt.Errorf("%w: passage changed", ErrStale)
+			}
 			if item.Target.IsZero() {
 				continue
 			}
@@ -85,9 +104,12 @@ func SubmitReview(ctx context.Context, target string, req review.Submission, ret
 				return review.Receipt{}, ErrStale
 			}
 			loc := index.Locate(item.Target)
-			if loc.State != "attached" || *loc.Start != item.Start || v.Markdown[*loc.Start:*loc.End] != item.Quote {
+			if loc.State != "attached" || *loc.Start != item.Start || *loc.End != item.Start+len(item.Quote) {
 				return review.Receipt{}, fmt.Errorf("%w: artifact selection changed", ErrStale)
 			}
+		}
+		if len(req.Replies) != 0 && !validReplyTargets(&v, req.Replies) {
+			return review.Receipt{}, fmt.Errorf("%w: discussion changed; inspect replies again", ErrStale)
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -106,42 +128,92 @@ func SubmitReview(ctx context.Context, target string, req review.Submission, ret
 		return review.Receipt{}, ErrSubmissionUncertain
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return review.Receipt{}, submissionError(resp)
-	}
 	var receipt review.Receipt
-	if !readSubmissionResponse(resp, &receipt, func(field string, value any) error {
+	if resp.StatusCode != http.StatusOK {
+		err = submissionError(resp)
+	} else if !readSubmissionResponse(resp, &receipt, func(field string, value any) error {
 		// An omitted finish flag must not confirm an ordinary send.
 		if field == "" && !value.(map[string]bool)["finish"] {
 			return ErrSubmissionUncertain
 		}
 		return nil
-	}) || !matchesSubmission(receipt, req) {
-		return review.Receipt{}, fmt.Errorf("%w: invalid review receipt", ErrSubmissionUncertain)
+	}) || !matchesSubmission(receipt, req, floor) {
+		err = fmt.Errorf("%w: invalid review receipt", ErrSubmissionUncertain)
+	}
+	if !s.currentCredentials() {
+		return review.Receipt{}, errors.Join(ErrAccess, ErrSubmissionUncertain)
+	}
+	if postCtx.Err() != nil {
+		return review.Receipt{}, fmt.Errorf("%w: %w", ErrSubmissionUncertain, postCtx.Err())
+	}
+	if err != nil {
+		return review.Receipt{}, err
 	}
 	return receipt, nil
 }
 
-func matchesSubmission(r review.Receipt, req review.Submission) bool {
-	if r.ReviewID != req.ReviewID || r.DocumentID != req.DocumentID || r.Instance != req.Instance ||
-		r.Revision != req.Revision || r.SubmissionID != req.SubmissionID || r.Finish != req.Finish ||
-		r.Cursor < 1 || r.Cursor > review.MaxSharedRecords || r.ThreadIDs == nil || len(r.ThreadIDs) != len(req.Comments) {
-		return false
+// Index just the requested discussions. Multiple replies to one thread
+// must all name its single, visible, pre-submission guard.
+func validReplyTargets(v *View, replies []review.DraftReply) bool {
+	guards := make(map[string]string, len(replies))
+	for i := range replies {
+		guards[replies[i].ThreadID] = ""
 	}
-	seen := make(map[string]bool, len(r.ThreadIDs))
-	for _, id := range r.ThreadIDs {
-		if !validDisplay(id, 256) || id == r.DocumentID || seen[id] {
+	for i := range v.Threads {
+		t := &v.Threads[i]
+		guard, wanted := guards[t.ID]
+		if !wanted {
+			continue
+		}
+		if guard != "" || t.Hidden() || t.Status != "open" || len(t.Controls) == 0 ||
+			t.Controls[0].ID != t.ID || t.Controls[0].Guard == "" || t.Location.State != "attached" {
 			return false
 		}
-		seen[id] = true
+		// readSnapshot already validated attached offsets and typed
+		// placements against this listener's inventory and image grants.
+		if t.Target.IsZero() && (*t.Location.End > len(v.Markdown) ||
+			v.Markdown[*t.Location.Start:*t.Location.End] != t.Anchor.Quote) {
+			return false
+		}
+		guards[t.ID] = t.Controls[0].Guard
+	}
+	for i := range replies {
+		if guards[replies[i].ThreadID] != replies[i].Guard {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesSubmission(r review.Receipt, req review.Submission, floor int) bool {
+	if r.ReviewID != req.ReviewID || r.DocumentID != req.DocumentID || r.Instance != req.Instance ||
+		r.Revision != req.Revision || r.SubmissionID != req.SubmissionID || r.Finish != req.Finish ||
+		r.Cursor <= floor || r.Cursor > review.MaxSharedRecords || r.ThreadIDs == nil || len(r.ThreadIDs) != len(req.Comments) ||
+		len(r.ReplyIDs) != len(req.Replies) || len(req.Replies) == 0 && r.ReplyIDs != nil {
+		return false
+	}
+	// Both lists contain new IDs in the same document namespace. A reply
+	// receipt must not substitute the ID of its existing parent thread.
+	seen := make(map[string]bool, len(r.ThreadIDs)+2*len(r.ReplyIDs))
+	for i := range req.Replies {
+		seen[req.Replies[i].ThreadID] = true
+	}
+	for _, ids := range [][]string{r.ThreadIDs, r.ReplyIDs} {
+		for _, id := range ids {
+			if !validDisplay(id, 256) || id == r.DocumentID || id == r.ReviewID || seen[id] {
+				return false
+			}
+			seen[id] = true
+		}
 	}
 	return true
 }
 
 func readSubmissionResponse(resp *http.Response, dst any, check func(string, any) error) bool {
 	const limit = 64 << 10
-	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" || resp.ContentLength > limit {
+	media, params, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" || len(resp.Header.Values("Content-Type")) != 1 ||
+		params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8") || resp.ContentLength > limit {
 		return false
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
@@ -163,7 +235,7 @@ func submissionError(resp *http.Response) error {
 		// A missing source can reappear under the original binding.
 		return fmt.Errorf("HTTP 404: %w", ErrPresentationUnavailable)
 	case http.StatusConflict:
-		err = fmt.Errorf("%w, submission conflict or finished review", ErrStale)
+		err = fmt.Errorf("%w or discussion, submission conflict or finished review", ErrStale)
 	case http.StatusServiceUnavailable:
 		err = errors.New("server busy")
 	case http.StatusInternalServerError:
@@ -175,7 +247,7 @@ func submissionError(resp *http.Response) error {
 		Error string `json:"error"`
 		Code  string `json:"code"`
 	}
-	if readSubmissionResponse(resp, &problem, nil) && problem.Code == SubmissionRejectedCode && problem.Error != "" {
+	if readSubmissionResponse(resp, &problem, nil) && problem.Code == SubmissionRejectedCode && strings.TrimSpace(problem.Error) != "" {
 		return fmt.Errorf("HTTP %d: %w: %w", resp.StatusCode, ErrSubmissionRejected, err)
 	}
 	if resp.StatusCode == http.StatusConflict {

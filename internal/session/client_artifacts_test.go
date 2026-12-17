@@ -229,17 +229,17 @@ func TestArtifactSubmissionChecksExactSelectionExceptOnReconciliation(t *testing
 	bad := req
 	bad.Comments = append([]review.DraftComment(nil), req.Comments...)
 	bad.Comments[0].Start++
-	if _, err := SubmitReview(t.Context(), url, bad, false); err == nil || errors.Is(err, ErrSubmissionUncertain) || writes.Load() != 0 {
+	if _, err := SubmitReview(t.Context(), url, bad, 0, false); err == nil || errors.Is(err, ErrSubmissionUncertain) || writes.Load() != 0 {
 		t.Fatalf("sent mismatched selection: %v", err)
 	}
-	if _, err := SubmitReview(t.Context(), url, req, false); err != nil || writes.Load() != 1 {
+	if _, err := SubmitReview(t.Context(), url, req, 0, false); err != nil || writes.Load() != 1 {
 		t.Fatalf("valid selection refused: %v", err)
 	}
 	changed.Store(true)
-	if _, err := SubmitReview(t.Context(), url, req, false); !errors.Is(err, ErrStale) || writes.Load() != 1 {
+	if _, err := SubmitReview(t.Context(), url, req, 0, false); !errors.Is(err, ErrStale) || writes.Load() != 1 {
 		t.Fatalf("sent against another revision: %v", err)
 	}
-	if _, err := SubmitReview(t.Context(), url, req, true); err != nil || writes.Load() != 2 {
+	if _, err := SubmitReview(t.Context(), url, req, 0, true); err != nil || writes.Load() != 2 {
 		t.Fatalf("could not reconcile the original send: %v", err)
 	}
 }

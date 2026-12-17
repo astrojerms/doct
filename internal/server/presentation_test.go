@@ -86,7 +86,8 @@ func submitBatch(t *testing.T, s *site, req review.Submission, status int) revie
 		}
 		if receipt.ReviewID != req.ReviewID || receipt.DocumentID != req.DocumentID || receipt.Instance != req.Instance ||
 			receipt.Revision != req.Revision || receipt.SubmissionID != req.SubmissionID || receipt.Finish != req.Finish ||
-			receipt.ThreadIDs == nil || len(receipt.ThreadIDs) != len(req.Comments) || !strings.Contains(w.Body.String(), `"finish":`) {
+			receipt.ThreadIDs == nil || len(receipt.ThreadIDs) != len(req.Comments) || !strings.Contains(w.Body.String(), `"finish":`) ||
+			len(receipt.ReplyIDs) != len(req.Replies) || strings.Contains(w.Body.String(), `"reply_ids":`) != (len(req.Replies) > 0) {
 			t.Fatalf("misbound receipt: %s", w.Body)
 		}
 	}
@@ -694,7 +695,7 @@ func TestPresentationServeDrainsFinish(t *testing.T) {
 	}
 	finish := batchFor(v)
 	finish.Finish, finish.Note, finish.Comments = true, "", nil
-	got, err := session.SubmitReview(client, url, finish, false)
+	got, err := session.SubmitReview(client, url, finish, v.Presentation.Cursor, false)
 	if err != nil || !got.Finish || got.Cursor != 1 {
 		t.Fatalf("lost receipt on shutdown: %+v, %v", got, err)
 	}

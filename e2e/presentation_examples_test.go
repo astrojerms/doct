@@ -35,7 +35,7 @@ func (h *exampleHost) command(t *testing.T, mode, task string, flags ...string) 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	t.Cleanup(cancel)
-	cmd := exec.CommandContext(ctx, "python3", append([]string{"-I", h.script, mode, task, h.state}, flags...)...)
+	cmd := exec.CommandContext(ctx, "python3", append([]string{"-IB", h.script, mode, task, h.state}, flags...)...)
 	cmd.Dir = h.dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "XDG_CONFIG_HOME=" + os.Getenv("XDG_CONFIG_HOME"), "TEST_DOCT=" + binary}
 	// Bound reads even if a broken host leaves a foreground server or stdio child running.
@@ -51,6 +51,11 @@ func startExampleHost(t *testing.T, mode, source string) *exampleHost {
 
 func startExampleHostWithDoct(t *testing.T, mode, source, interpose string) *exampleHost {
 	t.Helper()
+	return startPythonExample(t, "host.py", mode, source, interpose)
+}
+
+func startPythonExample(t *testing.T, scriptName, mode, source, interpose string) *exampleHost {
+	t.Helper()
 	isolatePresentation(t)
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0700); err != nil {
@@ -65,7 +70,7 @@ func startExampleHostWithDoct(t *testing.T, mode, source, interpose string) *exa
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	script, err := filepath.Abs("../examples/host.py")
+	script, err := filepath.Abs(filepath.Join("../examples", scriptName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,15 +91,16 @@ func startExampleHostWithDoct(t *testing.T, mode, source, interpose string) *exa
 	})
 	h.out = bufio.NewReader(stdout)
 	ready := decode[struct {
-		Event, URL, TUI, Revision, Path string
-		ReviewID                        string `json:"review_id"`
-		DocumentID                      string `json:"document_id"`
+		Event, URL, TUI, Revision, Path, Instance string
+		ReviewID                                  string `json:"review_id"`
+		DocumentID                                string `json:"document_id"`
 	}](t, h.line(t))
 	h.URL, h.Path = ready.URL, ready.Path
 	h.ReviewID, h.DocumentID, h.Revision = ready.ReviewID, ready.DocumentID, ready.Revision
 	view := h.snapshot(t)
 	h.Instance = view.Instance
 	if ready.Event != "review.ready" || ready.TUI != "doct tui "+h.URL || view.Markdown != source ||
+		scriptName == "agent.py" && (ready.Instance == "" || ready.Instance != h.Instance) ||
 		view.Presentation.ReviewID != h.ReviewID || view.DocumentID != h.DocumentID || view.Revision != h.Revision {
 		t.Fatalf("wrong handoff: %+v, live view %+v", ready, view)
 	}
@@ -285,6 +291,56 @@ func TestPresentationExampleReplay(t *testing.T) {
 	if th := h.detail(t, h.Path, round.ThreadIDs[0]); len(th.Messages) != 2 || th.Messages[1].Author != "ada" {
 		t.Fatalf("skipped or repeated feedback before finish: %+v", th)
 	}
+}
+
+func TestPresentationExampleMixedFollowup(t *testing.T) {
+	for _, mode := range []string{"serve", "wait"} {
+		t.Run(mode, func(t *testing.T) {
+			h := startExampleHost(t, mode, exampleSource)
+			consume := func(after string) {
+				t.Helper()
+				if mode == "wait" {
+					h.handled(t, h.line(t), after)
+				} else {
+					h.handled(t, h.poll(t, exampleTask, true, "--mcp"), after)
+				}
+			}
+			r := h.submit(t, "initial-question", "Jo", "", false,
+				presentationComment{Start: 0, Quote: "one", Body: "A single writer?"})
+			consume("0")
+			id := r.ThreadIDs[0]
+			h.followup(t, id)
+			consume("1")
+			h.saved(t, 2, false, false)
+			th := h.detail(t, h.Path, id)
+			other := decode[response](t, h.ok(t, "threads", h.Path, "--json")).Threads
+			if len(th.Messages) != 6 || th.Messages[4].Author != "ada" || th.Messages[5].Author != "ada" ||
+				len(other) != 2 || len(other[1].Messages) != 2 || other[1].Messages[1].Author != "ada" {
+				t.Fatalf("expected one answer per contribution: %+v", other)
+			}
+			h.submit(t, "finished-mixed-round", "Jo", "", true)
+			consume("2")
+			if mode == "wait" {
+				h.waitForExit(t)
+			} else {
+				h.stopServing(t)
+			}
+			h.saved(t, 3, true, false)
+		})
+	}
+}
+
+func (h *exampleHost) followup(t *testing.T, id string) {
+	t.Helper()
+	th := h.detail(t, h.URL, id)
+	guard := th.control(t, id).Guard
+	batch := h.batch("mixed-round-of-questions", "Jo", "Compare both copies.", false,
+		presentationComment{Start: strings.Index(h.source, "journal"), Quote: "journal", Body: "Which journal?"})
+	batch["replies"] = []params{
+		{"index": 0, "thread_id": id, "guard": guard, "body": "What if we share?"},
+		{"index": 2, "thread_id": id, "guard": guard, "body": "And after a crash?"},
+	}
+	h.request(t, "/api/review", batch, 200)
 }
 
 func TestPresentationExampleFailedOutput(t *testing.T) {

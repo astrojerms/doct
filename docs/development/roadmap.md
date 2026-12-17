@@ -7,15 +7,45 @@ work or release commitments. For features you can use now, see the
 
 ## Future work
 
-**Compatibility is a candidate for v1.0.0.** The proposed scope includes
-compatibility guarantees and migrations for stored reviews, stable CLI,
-JSON, HTTP, and MCP contracts, and security and platform testing. These
-aren't guarantees for the current release.
+The goal is to review an agent's design, ask questions, compare revisions,
+and make decisions without copying feedback into chat. Check
+[development status](https://github.com/astrojerms/doct/issues/9) for active work.
 
-**Other ideas, not planned formats:** D2, charts from CSV or JSON, OpenAPI
-previews, and math.
+### Next proposed cycle
 
-Before implementing a change:
+| Milestone | What you could do | Acceptance scenarios |
+| --- | --- | --- |
+| [v0.18.0: Installation and onboarding](https://github.com/astrojerms/doct/milestone/18) | Try a disposable review with `doct demo` and post a first comment in under a minute. Check your setup with `doct doctor`, choose a host such as Codex or Claude Code, detect an outdated skill, and install on Linux without Go. | [First review](https://github.com/astrojerms/doct/issues/90) |
+| [v0.19.0: Seamless agent conversations](https://github.com/astrojerms/doct/milestone/19) | Save private drafts, send replies and new comments together, see agent activity, and get notified of responses. Resume the same task automatically where the host supports it, with a manual fallback. Recover after a disconnect without duplicate feedback. | [Conversation and recovery](https://github.com/astrojerms/doct/issues/91) |
+| [v0.20.0: Iterative document review](https://github.com/astrojerms/doct/milestone/20) | See what changed since your last review. Compare revisions inline, trace changes to comments, and accept or reject individual edits. Keep the discussion across rounds. An agent addressing a comment doesn't resolve it for you. | [Review rounds](https://github.com/astrojerms/doct/issues/92) |
+| [v0.21.0: Interactive design documents](https://github.com/astrojerms/doct/milestone/21) | Answer questions, rank options, approve a choice, adjust parameters, or complete a checklist. Send structured decisions alongside comments. Answers stay in the review, not the Markdown, and never grant permission to run commands or edit files. | [Design decisions](https://github.com/astrojerms/doct/issues/93) |
+
+The [offline skill installer](https://github.com/astrojerms/doct/pull/89)
+is already on `main`, but not in v0.17.0. See
+[agent setup](../integrations/agent-hosts.md#install-the-skill) for the options
+available with your binary.
+
+### After the next cycle
+
+Reassess these candidates after using the first four milestones on real designs.
+
+- [v0.22.0: Review dashboard](https://github.com/astrojerms/doct/milestone/22).
+  Find pending decisions, new replies, and work waiting on agents across
+  selected projects. Search, resume, archive, promote, export, or clean up
+  eligible reviews from the browser or terminal.
+  [Dashboard scenarios](https://github.com/astrojerms/doct/issues/94).
+- [v0.23.0: Rich technical artifacts](https://github.com/astrojerms/doct/milestone/23).
+  Compare architectures side by side, zoom diagrams, and annotate wireframes.
+  Explore D2, math, charts from CSV or JSON, and OpenAPI previews. Keep
+  exact discussion targets and readable source for agents and terminals.
+  [Artifact scenarios](https://github.com/astrojerms/doct/issues/95).
+- [v1.0.0: Stability and compatibility](https://github.com/astrojerms/doct/milestone/24).
+  Define and test migration and recovery for stored reviews, stable CLI,
+  JSON, HTTP, and MCP contracts, and security and platform support. This
+  is a long-term target, not a guarantee for current releases.
+  [Compatibility scenarios](https://github.com/astrojerms/doct/issues/96).
+
+### Before implementation
 
 1. Agree on [OpenSpec scenarios](../../CONTRIBUTING.md#describe-the-change).
    Describe how people and agents accomplish the same task in the browser,

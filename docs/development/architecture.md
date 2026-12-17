@@ -318,8 +318,10 @@ aren't portable review data.
 
 - **Present.** Each `present` creates a new `review_id`, even for the same
   `document_id`. A file normally keeps its adjacent review. Stdin and explicit
-  temporary copies get a managed source and sidecar. A per-presentation lock
-  excludes a competing server or lifecycle change.
+  temporary copies get a managed source and sidecar. [`demo`](../reference/cli.md#demo)
+  uses the same temporary storage and listener with a built-in sample and
+  fresh review and document IDs. A per-presentation lock excludes a competing
+  server or lifecycle change.
 - **Resume.** Check the directory, regular files, and document identity, not
   the previous revision. A normal editor save can replace the Markdown. Resume
   retains the presentation ID but issues a new live `instance`.
@@ -584,14 +586,20 @@ with the inspected revision and guard. A rejected or uncertain send leaves
 the draft for inspection, not automatic replay. The plugin doesn't save
 Markdown, record checkpoints, or load project configuration.
 
-## macOS distribution
+## Native distribution
 
-[Direct and Homebrew installs](../getting-started/macos.md) use the same
-native release archives. The formula pins each archive's checksum. Release
-notes pin the checksum list covering the formula and both archives. Verification
-depends on trusting the release source.
+Starting in v0.18.0, one release contains six files: amd64 and arm64
+archives for [Linux](../getting-started/linux.md) and macOS, `doct.rb`,
+and `SHA256SUMS`. Release notes pin the checksum list, which covers the
+four archives and the formula. Verification depends on trusting the
+release source.
 
 [Publication](../../CONTRIBUTING.md#publish-a-release) is separate from CI.
 Stage the exact tested bytes from the merged commit, then verify public
-downloads and upgrades on each architecture. The installed version comes
-from Go's module metadata, not the archive name.
+downloads and upgrades on each platform and architecture. The installed
+version comes from Go's module metadata, not the archive name.
+
+### macOS distribution
+
+[Direct and Homebrew installs](../getting-started/macos.md) use the same
+native Mac archives. The formula pins only those two checksums.

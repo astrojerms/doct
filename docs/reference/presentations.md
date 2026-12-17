@@ -5,7 +5,8 @@
 same presentation. Stopping a process, finishing submissions, and deleting
 a temporary review are three different actions.
 
-For a first review, [present a Markdown answer](../getting-started/working-with-agents.md).
+For a first review, [try the sample](../getting-started/first-review.md) or
+[present a Markdown answer](../getting-started/working-with-agents.md).
 To connect feedback to an agent task, see the [host guide](../integrations/agent-hosts.md).
 
 ## Command guide
@@ -25,6 +26,7 @@ Check [permissions and limits](#permissions-and-limits) and
 [version compatibility](#retention-and-compatibility) before launch.
 
 ```text
+doct demo [--json]
 doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--wait] [--json]
 doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--wait] [--json]
 doct feedback REVIEW_ID [--asset RELATIVE ...] [--after N] [--wait [--timeout D]] [--json]
@@ -34,6 +36,10 @@ doct archive REVIEW_ID [--json]
 doct promote REVIEW_ID NEW_DIR [--json]
 doct cleanup REVIEW_ID [--json]
 ```
+
+[`demo`](cli.md#demo) (v0.18.0 or later) serves a built-in sample as a
+new temporary presentation until stopped. For your own Markdown, use
+`present`:
 
 | Input | Default | Alternative |
 | --- | --- | --- |
@@ -125,11 +131,12 @@ finish, or manage sessions.
 
 ### Readiness, streams, and pages
 
-Use structured output, not human diagnostics. `present --json` and
-`resume --json` flush one `review.ready` JSON line with `event`, `review_id`,
+Use structured output, not human diagnostics. `demo --json`, `present --json`,
+and `resume --json` flush one `review.ready` JSON line with `event`, `review_id`,
 `document_id`, `revision`, `title`, presenter `author`, `temporary`,
-`archived: false`, absolute local `path`, `url` and runnable `tui`. With
-`--wait`, each following line is one event, not a page.
+`archived: false`, absolute local `path`, `url`, and runnable `tui`. With
+`--wait` (`present` and `resume` only), each following line is one event,
+not a page.
 
 `feedback --json` and the MCP poll return one page with `review_id`,
 `document_id`, latest `cursor`, `finished` and ordered `events`. An idle
@@ -147,7 +154,7 @@ acknowledge events for you or anyone else.
 
 | Field | How to use it |
 | --- | --- |
-| `review_id` | One presentation, 26 characters (`A-Z`, `2-7`). New for each `present`, stable through resume and promotion. |
+| `review_id` | One presentation, 26 characters (`A-Z`, `2-7`). New for each `present` or `demo`, stable through resume and promotion. |
 | `document_id` | Identity of the initialized sidecar. Two presentations of one in-place review share discussion but have independent feedback, cursors and finish. |
 | `event`, `cursor`, `submission_id` | `review.submitted` or `review.finished`; consecutive numbers starting at 1 per review; one client operation ID per send or finish. Every event repeats both review and document IDs. |
 | `author`, `revision`, optional `note` | Reviewer attribution, digest of the exact reviewed Markdown bytes and permanent shared cover note, if sent. A revision is not an identity or permission. |

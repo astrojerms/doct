@@ -11,12 +11,15 @@ import (
 )
 
 func TestSetupArguments(t *testing.T) {
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	t.Chdir(home)
 	for _, args := range [][]string{{"--help"}, {"setup", "--help"}, {"setup", "-h"}} {
 		usage := invoke(t, args...)
-		for _, text := range []string{"doct setup install", "doct setup status", "doct setup uninstall", "--skills-dir DIR", "$HOME/.agents/skills"} {
+		for _, text := range []string{"doct setup install", "doct setup status", "doct setup uninstall", "--skills-dir DIR", "--host codex", "--host claude", "$HOME/.agents/skills", "$HOME/.claude/skills"} {
 			if !strings.Contains(usage, text) {
 				t.Errorf("%q: missing %q in help", args, text)
 			}
@@ -37,6 +40,21 @@ func TestSetupArguments(t *testing.T) {
 			t.Errorf("%q: expected error and empty stdout, got %v, %q", args, err, out.String())
 		}
 	}
+	for _, cmd := range [][]string{{"setup", "install"}, {"setup", "status"}, {"setup", "uninstall"}, {"doctor"}} {
+		for _, flags := range [][]string{
+			{"--host"}, {"--host="}, {"--host", "--json"}, {"--host", "Codex"},
+			{"--host=claude-code"}, {"--host", "claude "}, {"--host", "secret-host"},
+			{"--host", "codex", "--host=codex"}, {"--host=claude", "--host", "codex"},
+			{"--host", "codex", "--skills-dir=.agents/skills"},
+			{"--skills-dir", ".claude/skills", "--host=claude"},
+		} {
+			args := append(cmd, flags...)
+			var out bytes.Buffer
+			if err := run(args, &out); err == nil || out.Len() != 0 || strings.Contains(err.Error(), "secret-host") {
+				t.Errorf("%q: expected error without echoing input, got %v, %q", args, err, out.String())
+			}
+		}
+	}
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 		t.Fatalf("help or invalid arguments touched the home directory: %v, %v", entries, err)
 	}
@@ -47,11 +65,11 @@ func TestSetupUnsupportedPlatform(t *testing.T) {
 		t.Skip("setup is supported on this platform")
 	}
 	dir := t.TempDir()
-	for _, action := range []string{"install", "status", "uninstall"} {
+	for _, cmd := range [][]string{{"setup", "install"}, {"setup", "status"}, {"setup", "uninstall"}, {"doctor"}} {
 		var out bytes.Buffer
-		err := run([]string{"setup", action, "--skills-dir", dir, "--json"}, &out)
+		err := run(append(cmd, "--skills-dir", dir, "--json"), &out)
 		if err == nil || out.Len() != 0 || diagnostic(err) == "" {
-			t.Fatalf("unsupported setup %s: %v, stdout %q", action, err, out.String())
+			t.Fatalf("unsupported %q: %v, stdout %q", cmd, err, out.String())
 		}
 	}
 }

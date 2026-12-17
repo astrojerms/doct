@@ -1,9 +1,8 @@
 # Roadmap
 
 The [vision](vision.md) describes the product goals. The [architecture](architecture.md)
-describes the current implementation. The candidates below aren't approved
-work or release commitments. For features you can use now, see the
-[release history](#release-history).
+describes the current implementation. This roadmap doesn't authorize work
+or promise releases. For features by version, see the [release history](#release-history).
 
 ## Future work
 
@@ -11,23 +10,17 @@ The goal is to review an agent's design, ask questions, compare revisions,
 and make decisions without copying feedback into chat. Check
 [development status](https://github.com/astrojerms/doct/issues/9) for active work.
 
-### Next proposed cycle
+### Next goals
 
 | Milestone | What you could do | Acceptance scenarios |
 | --- | --- | --- |
-| [v0.18.0: Installation and onboarding](https://github.com/astrojerms/doct/milestone/18) | Try a disposable review with `doct demo` and post a first comment in under a minute. Check your setup with `doct doctor`, choose a host such as Codex or Claude Code, detect an outdated skill, and install on Linux without Go. | [First review](https://github.com/astrojerms/doct/issues/90) |
 | [v0.19.0: Seamless agent conversations](https://github.com/astrojerms/doct/milestone/19) | Save private drafts, send replies and new comments together, see agent activity, and get notified of responses. Resume the same task automatically where the host supports it, with a manual fallback. Recover after a disconnect without duplicate feedback. | [Conversation and recovery](https://github.com/astrojerms/doct/issues/91) |
 | [v0.20.0: Iterative document review](https://github.com/astrojerms/doct/milestone/20) | See what changed since your last review. Compare revisions inline, trace changes to comments, and accept or reject individual edits. Keep the discussion across rounds. An agent addressing a comment doesn't resolve it for you. | [Review rounds](https://github.com/astrojerms/doct/issues/92) |
 | [v0.21.0: Interactive design documents](https://github.com/astrojerms/doct/milestone/21) | Answer questions, rank options, approve a choice, adjust parameters, or complete a checklist. Send structured decisions alongside comments. Answers stay in the review, not the Markdown, and never grant permission to run commands or edit files. | [Design decisions](https://github.com/astrojerms/doct/issues/93) |
 
-The [offline skill installer](https://github.com/astrojerms/doct/pull/89)
-is already on `main`, but not in v0.17.0. See
-[agent setup](../integrations/agent-hosts.md#install-the-skill) for the options
-available with your binary.
-
 ### After the next cycle
 
-Reassess these candidates after using the first four milestones on real designs.
+Reassess these candidates after using the review workflows on real designs.
 
 - [v0.22.0: Review dashboard](https://github.com/astrojerms/doct/milestone/22).
   Find pending decisions, new replies, and work waiting on agents across
@@ -83,6 +76,19 @@ clients must refuse unsupported versions rather than discard evidence.
 | Request or answer a review, or record remote agent attribution | 3 |
 | Submit a presentation batch or finish | 4 |
 | Publish an artifact discussion, immediately or in a batch | 5 |
+
+### v0.18.0: Installation and onboarding
+
+[Try `doct demo`](../getting-started/first-review.md) to send an inline
+question from the browser or terminal without a project or agent. Check
+the saved comment, then remove only that sample.
+
+[Install on Linux without Go](../getting-started/linux.md) on amd64 or
+arm64. Use `doct doctor` to identify the running copy and check one skill.
+[Install or refresh the bundled skill](../integrations/agent-hosts.md#install-the-skill)
+for Codex, Claude Code, or a custom directory. Check activation in the
+host. See the [milestone](https://github.com/astrojerms/doct/milestone/18)
+and [#90](https://github.com/astrojerms/doct/issues/90) for release status.
 
 ### [v0.17.0](https://github.com/astrojerms/doct/releases/tag/v0.17.0): Terminal visual redesign
 

@@ -1,6 +1,7 @@
 # Troubleshoot doct
 
 - [doct is missing or reports the wrong version](#doct-is-missing-or-reports-the-wrong-version)
+- [The demo didn't save my comment or left files behind](#the-demo-didnt-save-my-comment-or-left-files-behind)
 - [Skill setup fails or the host can't find doct](#skill-setup-fails-or-the-host-cant-find-doct)
 - [The agent hasn't responded to my review](#the-agent-hasnt-responded-to-my-review)
 - [A draft is stale or missing](#a-draft-is-stale-or-missing)
@@ -15,28 +16,61 @@
 1. In the environment that runs doct, check `command -v doct` and
    `doct version`. Check inside the agent host or editor too. A new shell
    can use a different `PATH` from a running app.
-2. If the command is missing, follow the [Go install directory steps](getting-started/installation.md#fix-a-missing-or-stale-go-install)
-   or [select the macOS installation](getting-started/macos.md#check-the-active-copy).
+2. If the command is missing, check the installation instructions for
+   [Go](getting-started/installation.md#fix-a-missing-or-stale-go-install),
+   [Linux](getting-started/linux.md), or [macOS](getting-started/macos.md#check-the-active-copy).
    In Bash or Zsh, `type -a doct` also shows aliases, functions, and older
    copies. Check any explicit executable path in your app's settings.
 3. Open a fresh shell and check the path and version again. For a release,
-   expect the exact tag, such as `doct v0.17.0`. `doct devel` means no usable
-   version was embedded. Restart affected apps, servers, and MCP sessions.
+   expect the exact tag, such as `doct v0.18.0`. `doct devel` means no usable
+   version was embedded. With v0.18.0 or later, compare `doct doctor` with
+   `doctor` run using the intended executable's absolute path. Each reports
+   the copy that actually ran. Restart affected apps, servers, and MCP sessions.
+
+If a [Linux](getting-started/linux.md) or [macOS](getting-started/macos.md)
+download fails verification, stop before extracting or replacing anything.
+Check the release tag, operating system, architecture, and checksum list
+against that release's notes. Keep the working copy until all checks pass.
 
 If doct reports an **unsupported review version**, keep the Markdown and
 `.doct.json` file together. [Upgrade everyone sharing the review](getting-started/installation.md#upgrade-a-shared-review),
 including Git merge drivers. Don't edit the format number or reinitialize.
 Run `doct threads plan.md --json` on the original pair to check the result.
 
+## The demo didn't save my comment or left files behind
+
+`doct demo` requires v0.18.0 or later. If it can't start, check the
+[presentation storage requirements](#a-presentation-wont-start-or-resume).
+
+- **Still queued:** Keep the client open. Choose **Preview review** and
+  **Send review**, or press `V` then `s` in the terminal. Quitting loses
+  unsent work. Finishing doesn't send it.
+- **Missing after restart:** Each `demo` creates a different sample.
+  Use the original ID with `doct feedback REVIEW_ID --json` to check for
+  `review.submitted`. Run `doct resume REVIEW_ID` to reopen that sample.
+  No agent is connected to it.
+- **Cleanup refused:** Stop the serving process with Ctrl-C, then
+  [archive, check, and remove that exact sample](getting-started/first-review.md#clean-up).
+  Stopping alone doesn't delete it. Don't remove the sessions directory.
+
 ## Skill setup fails or the host can't find doct
 
-- **Unknown command:** Check `doct setup --help` in the host's environment.
-  v0.17.0 doesn't support setup. [Install manually or use a checkout build](integrations/agent-hosts.md#install-the-skill).
-- **Missing skill:** Run `doct setup status` with the original `--skills-dir`
-  if you used one. Check the absolute path against the directory the host
-  reads. For a relative path, return to the same working directory first.
-  If `absent` or `outdated`, run `install` for that directory. Once
-  `current`, reload the host's skills and enable doct for the task.
+In the host's environment, run `doct doctor --host codex` (the default),
+`doct doctor --host claude` for Claude Code, or `doct doctor --skills-dir DIR`
+for a custom installation. Return to the original working directory for
+relative paths. Use the same option on **every** setup and doctor command.
+An inspection error doesn't mean the package is missing.
+
+- **Unknown command:** Check `doct version`. v0.17.0 doesn't include `setup`
+  or `doctor`. [Upgrade or install the skill manually](integrations/agent-hosts.md#install-the-skill).
+- **Wrong location:** Check the absolute path against the directory the host
+  reads. The host shortcuts need an absolute `HOME` and only select standard
+  user directories. Use `--skills-dir` instead for a project or changed path.
+- **`absent` or `outdated`:** Check that `doctor` shows the intended binary.
+  Run `doct setup install` for that directory and check again for `current`.
+- **`current` but not available:** Activation is always `unknown` to doct.
+  Reload or restart the host. [Check the skill in the host](integrations/agent-hosts.md#install-the-skill)
+  and confirm that local policy allows it.
 - **Unsafe path:** Use a trusted local directory you control. Check each
   path component for symbolic links and the package for hard-linked files
   or special files. Use the exact physical path (on macOS, for example,
@@ -74,8 +108,8 @@ If the agent never provided a review link, [enable the doct skill](integrations/
 in the app that runs the agent and [ask for a presentation](getting-started/working-with-agents.md#ask-for-a-review).
 If you already have a review, keep it open and check these steps:
 
-1. **Check the client.** Only the browser and terminal URLs from `present`
-   or `resume` offer **Send review**. A file path, workspace, or ordinary
+1. **Check the client.** Use the URL from the agent's `present` or `resume`
+   command, not a separate `demo` sample. A file path, workspace, or ordinary
    `serve` session posts directly. Replies and highlights don't submit a
    round, even in a presentation. Ask the agent to inspect that thread
    rather than posting it twice.

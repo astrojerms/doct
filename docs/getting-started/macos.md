@@ -5,7 +5,7 @@ On macOS 15, install a prebuilt `doct` for Apple silicon (`arm64`) or Intel
 **Homebrew** if you already have a working native installation. You need an
 internet connection for the downloads, but not for local review. Neither
 method requires Go, a checkout, a GitHub account, or an editor plugin.
-For other systems, [install with Go](installation.md).
+For other systems, [install on Linux](linux.md) or [install with Go](installation.md).
 
 - **First install:** [Choose a release and method](#choose-a-release-and-method),
   then [check the active copy](#check-the-active-copy).
@@ -38,14 +38,17 @@ checksum isn't macOS approval. If Gatekeeper or local policy blocks the
 installation, stop and ask your administrator about an approved method.
 Don't disable protections or strip quarantine attributes.
 
-1. Open [v0.17.0](https://github.com/astrojerms/doct/releases/tag/v0.17.0)
-   in `astrojerms/doct`. Use only a published release with a **SHA-256 of
-   `SHA256SUMS`** in its notes and the four named assets below. If these
-   aren't available, stop. Don't use GitHub's source archives. For a later
-   upgrade choose a [newer release](https://github.com/astrojerms/doct/releases)
-   and change the tag on the first line of the block to match its notes.
-   For v0.17.0 the list is `SHA256SUMS` and covers `doct.rb`,
-   `doct-v0.17.0-darwin-arm64.tar.gz` and `doct-v0.17.0-darwin-amd64.tar.gz`.
+1. Open [v0.18.0](https://github.com/astrojerms/doct/releases/tag/v0.18.0)
+   in `astrojerms/doct`. Use only a published release with a `SHA256SUMS:`
+   line in its notes and these six assets:
+   - `SHA256SUMS` and `doct.rb`
+   - `doct-v0.18.0-darwin-arm64.tar.gz` and `doct-v0.18.0-darwin-amd64.tar.gz`
+   - `doct-v0.18.0-linux-arm64.tar.gz` and `doct-v0.18.0-linux-amd64.tar.gz`
+
+   If any are missing, stop. Don't use GitHub's source archives. For a
+   [newer release](https://github.com/astrojerms/doct/releases), change
+   the tag in the filenames and on the first line of the block. To install
+   v0.17.0, use [that release's four-file instructions](https://github.com/astrojerms/doct/blob/v0.17.0/docs/getting-started/macos.md).
 2. Use a native Terminal, not Rosetta. Choose **one** method on the first
    line, leaving the rest of the block intact:
    - `direct` installs or replaces `~/.local/bin/doct`. Use only a directory
@@ -55,20 +58,22 @@ Don't disable protections or strip quarantine attributes.
      install. Don't reuse an unrelated tap.
    - `upgrade` refreshes **that same tap** with the new release's verified
      `doct.rb` before `brew upgrade`. Use this if you installed an earlier
-     version such as v0.16.0 through the tap. `brew update` alone won't
+     version such as v0.17.0 through the tap. `brew update` alone won't
      update this local formula.
      There is no remote tap to clone or push.
 3. Run the whole block. If Homebrew asks for approval, approve only the
-   intended local formula. At the checksum prompt, paste the 64 lowercase hex digits
-   from the notes, **not** a digest calculated from the download itself.
+   intended local formula. At the checksum prompt, paste the 64 lowercase
+   hex digits after `SHA256SUMS:` in the notes for that tag, **not** a digest
+   calculated from the download itself.
    The formula is executable Ruby. Like the binary, it must be verified
    **before use**. These hashes check the bytes against the release notes;
    they aren't signatures and can't protect you from a compromised release
    source. If in doubt, confirm the digest independently with the publisher.
 
 ```sh
-/bin/bash -s direct v0.17.0 <<'SH'
+/bin/bash -s direct v0.18.0 <<'SH'
 set -euo pipefail
+[[ $(uname -s) == Darwin ]]
 method=$1
 tag=$2
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -98,9 +103,11 @@ awk -v tag="$tag" '
   length($1) == 64 && $1 ~ /^[0-9a-f]+$/ && substr($0, 65, 2) == "  " {
     seen[substr($0, 67)]++
   }
-  END { exit !(NR == 3 && seen["doct.rb"] == 1 &&
+  END { exit !(NR == 5 && seen["doct.rb"] == 1 &&
     seen["doct-" tag "-darwin-arm64.tar.gz"] == 1 &&
-    seen["doct-" tag "-darwin-amd64.tar.gz"] == 1) }
+    seen["doct-" tag "-darwin-amd64.tar.gz"] == 1 &&
+    seen["doct-" tag "-linux-arm64.tar.gz"] == 1 &&
+    seen["doct-" tag "-linux-amd64.tar.gz"] == 1) }
 ' SHA256SUMS
 fetch "$asset"
 checksum=$(shasum -a 256 "$asset")
@@ -109,9 +116,11 @@ grep -Fx "$checksum" SHA256SUMS
 if [[ $method == direct ]]; then
   tar -xzf "$asset" doct
   [[ $(./doct version) == "doct $tag" ]]
+  [[ $HOME == /* && $HOME != / ]]
   bin=$HOME/.local/bin
+  [[ ! -L $HOME/.local && ! -L $bin && ! -L $bin/doct ]]
+  [[ ! -e $bin/doct || -f $bin/doct ]]
   mkdir -p "$bin"
-  [[ ! -L $bin/doct && ! -d $bin/doct ]]
   install -m 0755 doct "$bin/doct"
 else
   root=$(brew --prefix)
@@ -157,7 +166,7 @@ Don't force links over another installation or skip verification.
 The block verifies the checksum list and selected download. For Homebrew,
 `tap-new` uses developer mode for that command only, without setting up Git.
 Homebrew checks the native archive against the hash in the verified formula.
-Look for `0.17.0` (or your chosen version) in `brew list --versions
+Look for `0.18.0` (or your chosen version) in `brew list --versions
 local/doct/doct`, not just a new formula on disk. The block also checks the
 installation receipt's `source.tap` and that Homebrew linked that version.
 
@@ -222,27 +231,36 @@ export PATH="$HOME/.local/bin:$PATH"       # direct
 export PATH="$(brew --prefix)/bin:$PATH"  # Homebrew
 ```
 
-Clear the shell's cached command paths and check both version commands:
+Clear the shell's cached command paths and check which copy runs:
 
 ```sh
 hash -r
 command -v doct
-doct version
-doct --version
 ```
 
-Expect the selected path and `doct v0.17.0` twice (or your chosen tag).
-If you still see `doct v0.16.0`, `devel`, a different version or a different
-path, use `type -a doct` to find aliases, functions or an older copy earlier
-on `PATH`. Check the full installed path printed above directly. For Homebrew
-also compare `"$(brew --prefix local/doct/doct)/bin/doct" version`. Fix
-path order or explicit executable settings, open a fresh shell and check
-again. Restart servers, editors, and MCP sessions. Update Git merge drivers
-and [other clients sharing the review](installation.md#upgrade-a-shared-review).
+Expect `doct` in the directory you selected. Once the path matches, run:
+
+```sh
+doct version
+doct --version
+doct doctor
+```
+
+Expect `doct v0.18.0` twice (or your chosen tag). `doctor` identifies the
+running executable, which can be the target of a Homebrew link. It also
+checks the default Codex skill offline. `absent` is fine for local reviews.
+To use an agent, [choose a host and check its skill](installation.md#optional-set-up-an-agent).
+
+If the path or version differs, use `type -a doct` to find aliases,
+functions, or older copies. Check the full installed path printed above.
+For Homebrew, also compare `"$(brew --prefix local/doct/doct)/bin/doct" version`.
+Fix path order or explicit executable settings, open a fresh shell, and
+check again. Restart servers, editors, and MCP sessions. Update Git merge
+drivers and [other clients sharing the review](installation.md#upgrade-a-shared-review).
 
 ## Open a local review
 
-**First install:** [Post a comment on a disposable sample](first-review.md).
+**First install:** Run `doct demo` to [try a comment on a sample](first-review.md).
 
 **Upgrade:** Inspect the same pair you backed up. Use the original filename
 and directory. These commands don't add a reply or change either file:
@@ -264,9 +282,12 @@ the version by hand, delete the `.doct.json` file, or reinitialize.
 
 ## Uninstall
 
-Save unfinished work and stop running clients first. If you used a build
-with `doct setup install`, [uninstall the skill](../integrations/agent-hosts.md#refresh-or-remove-the-skill)
-with that build before removing the executable. Skip this step for v0.17.0.
+Save unfinished work and stop running clients. If you used `doct setup install`,
+[uninstall the skill](../integrations/agent-hosts.md#refresh-or-remove-the-skill)
+before removing the executable. Use the original `--host` or `--skills-dir`.
+For example, run `doct setup uninstall --host claude` and check for `absent`
+with `doct doctor --host claude`. Reload the host. Skip these commands for
+v0.17.0, which didn't include `setup` or `doctor`.
 
 For direct installation remove just your installed
 copy with `rm -i "$HOME/.local/bin/doct"`. For Homebrew, if this is the
@@ -277,6 +298,6 @@ dedicated tap you created above and doct is installed (otherwise see
 brew uninstall --formula local/doct/doct && brew untap local/doct
 ```
 
-Remove any startup changes you no longer need and check `command -v doct`
-again for older copies. Uninstalling the executable doesn't delete documents,
-reviews or private history.
+Remove any startup changes you no longer need. Run `hash -r` and check
+`command -v doct` again for older copies. Uninstalling the executable
+doesn't delete documents, reviews, or private history.

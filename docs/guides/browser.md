@@ -2,7 +2,7 @@
 
 Select a passage, post a question, and watch replies appear beside the
 text. If someone sent you a review URL, open it and [post a comment](#post-a-comment).
-If the URL came from `doct present` or `doct resume`,
+If the URL came from `doct demo`, `doct present`, or `doct resume`,
 [queue and send your comments together](../getting-started/working-with-agents.md#send-a-review)
 instead.
 

@@ -41,11 +41,13 @@ keystroke editing, a hosted workspace, or a new Markdown dialect.
 
 ## Released capabilities
 
-These workflows are available in [v0.17.0](https://github.com/astrojerms/doct/releases/tag/v0.17.0).
-For earlier versions and compatibility notes, see the [release history](roadmap.md#release-history).
+See the [release history](roadmap.md#release-history) for versions and
+compatibility notes and [GitHub Releases](https://github.com/astrojerms/doct/releases)
+for published downloads.
 
 | Goal | Where to start |
 | --- | --- |
+| Try a review without a project | Starting in v0.18.0, [run `doct demo`](../getting-started/first-review.md) and send a question on a sample. To work with an agent, [check the running copy and skill](../integrations/agent-hosts.md#install-the-skill) with `doct doctor`. |
 | Read and discuss a document | Use the [terminal](../guides/terminal.md#terminal-review) or [CLI](../reference/cli.md#try-a-review) offline, or join a [live browser review](../guides/browser.md#live-browser-review). You can also annotate [existing HTML](../guides/sharing.md#discuss-existing-html) without inserting markers. |
 | Keep a discussion useful after edits | [Correct or withdraw a message](../guides/discussions.md#manage-a-discussion) without losing replies. Remove a mark without closing the thread, or reattach a passage in the browser or CLI. [Compare earlier Markdown](../guides/revision-history.md) without rolling back the review. |
 | Ask for evidence or a proposed edit | [Assign work and request a review](../integrations/agents.md#try-a-handoff) on an exact passage and revision. Use the CLI or [MCP tools](../reference/mcp.md) to read a section and propose changes. Inspect the diff in the browser or terminal. A reply, an approval, and accepting an edit are separate actions. A [remote agent](../guides/sharing.md#give-an-agent-access) can suggest wording but can't apply it. |

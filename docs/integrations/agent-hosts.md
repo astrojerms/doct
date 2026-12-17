@@ -31,37 +31,43 @@ the skill, and enabling the skill grants no permissions.
    Look for `present`, `feedback`, and `resume`. Use v0.10.0 or later for
    text and v0.13.0 or later for artifact discussions. Restart hosts and MCP
    servers still using an older copy.
-2. Run `doct setup --help`. If it lists `install`, `status`, and
-   `uninstall`, choose **one** skills directory your host reads. Setup
-   uses the bundled file offline. It doesn't edit your shell or host
-   settings, start a server, or create a review.
+2. With v0.18.0 or later, choose **one** local skills directory. Run the
+   `doctor` command first. Check the executable, version, and skill path.
+   If the path is right and the status is `absent` or `outdated`, run
+   `install` and check for `current`. For `modified` or `unmanaged`,
+   [preserve the existing package](../troubleshooting.md#skill-setup-fails-or-the-host-cant-find-doct).
 
-   For the default `~/.agents/skills/doct/SKILL.md`:
-
-   ```sh
-   doct setup install
-   doct setup status
-   ```
-
-   For a host that reads `~/.claude/skills` instead:
+   **[Codex](https://learn.chatgpt.com/docs/build-skills)** uses
+   `$HOME/.agents/skills/doct/SKILL.md` (also the default without `--host`):
 
    ```sh
-   doct setup install --skills-dir "$HOME/.claude/skills"
-   doct setup status --skills-dir "$HOME/.claude/skills"
+   doct doctor --host codex
+   doct setup install --host codex
+   doct setup status --host codex
    ```
 
-   For one trusted project, run both commands from the project root with
-   `--skills-dir .agents/skills`. Pass the **parent** of `doct`, not the
-   package itself. Use the same directory for every operation. Expect
-   `current` and the path your host reads. If setup refuses an existing
-   copy, [preserve it before switching](../troubleshooting.md#skill-setup-fails-or-the-host-cant-find-doct).
+   **[Claude Code](https://code.claude.com/docs/en/skills#where-skills-live)**
+   uses `$HOME/.claude/skills/doct/SKILL.md` for personal skills:
 
-   **Manual alternative:** v0.17.0 doesn't include `setup`. Either
-   [install from a checkout with setup](../getting-started/installation.md#optional-set-up-an-agent)
-   or get the [skill file](../../skills/doct/SKILL.md) from the release or
-   checkout matching your binary. Select `skills/doct` in your host's skill
-   manager. To copy it manually instead, set `SKILLS_DIR` to the host's
-   existing, trusted user skills directory and run from the checkout root:
+   ```sh
+   doct doctor --host claude
+   doct setup install --host claude
+   doct setup status --host claude
+   ```
+
+   **Another directory:** Replace `--host` and its value with
+   `--skills-dir DIR` on every command. Pass the **parent** of `doct`.
+   For example, from a trusted project root, use `--skills-dir .agents/skills`
+   for Codex or `--skills-dir .claude/skills` for Claude Code. Check that
+   your host reads that location. These commands work offline and don't
+   edit your shell or host settings, start a server, or create a review.
+
+   **Manual alternative:** v0.17.0 doesn't include `setup` or `doctor`.
+   [Upgrade doct](../getting-started/installation.md) or get the
+   [skill file](../../skills/doct/SKILL.md) from a checkout matching your
+   binary. Select `skills/doct` in your host's skill manager. To copy it
+   manually instead, set `SKILLS_DIR` to the host's existing, trusted user
+   skills directory and run from the checkout root:
 
    ```sh
    mkdir "${SKILLS_DIR:?Set SKILLS_DIR to the host skills directory}/doct" &&
@@ -69,9 +75,12 @@ the skill, and enabling the skill grants no permissions.
    ```
 
    If `doct` already exists there, inspect it before updating.
-3. Reload the host's skills and enable doct for the task. If your host doesn't discover
-   skills, attach the file as optional task instructions instead. To disable
-   it, deselect it or remove those instructions.
+3. Reload the host's skills or restart it. **`current` checks the files,
+   not host activation.** In Codex CLI, look for doct in `/skills` and
+   mention it with `$doct`. In a local Claude Code session, check `/skills`
+   and invoke `/doct`. If your host doesn't discover skills, attach the
+   file as optional task instructions instead. To disable it, deselect it
+   or remove those instructions.
 4. Confirm that the host can store the review on a trusted local filesystem
    and keep a foreground process running on the reviewer's machine. Agree
    how the host will [continue the task](#continue-the-task). Give it only
@@ -98,21 +107,23 @@ a file or listener.
 
 ## Refresh or remove the skill
 
-After upgrading the executable, run `doct setup status` for each managed
-copy. If it reports `outdated`, run `doct setup install` with the new
-binary and check for `current`. Reload your host. See the [setup reference](../reference/cli.md#agent-skill-setup)
+After upgrading the executable, run `doct doctor` for each managed copy.
+Use the original `--host` or `--skills-dir` on every command, from the
+same working directory for relative paths. If `outdated`, run
+`doct setup install` with the new binary and check for `current`. Reload
+your host. See the [setup reference](../reference/cli.md#agent-skill-setup)
 for all states and JSON output.
 
-Before removing the executable, disable doct in your host. For the default
-installation, run:
+Before removing the executable, disable doct in your host. For example,
+to remove only the Claude Code personal installation:
 
 ```sh
-doct setup uninstall
-doct setup status
+doct setup uninstall --host claude
+doct setup status --host claude
 ```
 
-Expect `absent`. For another installation, repeat both commands with the
-original `--skills-dir` from the same directory. Reload or restart the host.
+Expect `absent`. For Codex, use `--host codex` instead. For a custom
+installation, use `--skills-dir DIR` instead. Reload or restart the host.
 For manual installations, use the host's skill manager or move your manual
 copy outside the skills directory.
 

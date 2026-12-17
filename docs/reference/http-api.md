@@ -7,7 +7,7 @@ connected to:
 | Process | Snapshot | Immediate write | Other operations |
 | --- | --- | --- | --- |
 | `doct serve PATH` | `GET /api/document` | `POST /api/threads` | [Events](#events), [presence](#live-presence), and [protected login](#access-boundary) |
-| `doct present` or `doct resume` | `GET /api/document` | `POST /api/threads` with `instance`, no `init` | Events, presence, and [batch submission or finish](#presentation-api) |
+| `doct demo`, `doct present`, or `doct resume` | `GET /api/document` | `POST /api/threads` with `instance`, no `init` | Events, presence, and [batch submission or finish](#presentation-api) |
 | `doct workspace ROOT serve` | `GET /d/ID/api/document` | `POST /d/ID/api/threads` with `instance` and `document_id`, no `init` | Per-document events and presence, protected login, and [workspace queries](#workspace-http-api) |
 
 ## Live review
@@ -268,8 +268,8 @@ the document, move focus, or advance unread state.
 
 ## Presentation API
 
-Only `present` and `resume` expose `POST /api/review`. These listeners use
-open loopback HTTP only. There is no authenticated attribution, source write,
+Only `demo`, `present`, and `resume` expose `POST /api/review`. These listeners
+use open loopback HTTP only. There is no authenticated attribution, source write,
 session administration, or feedback polling through this API.
 
 `GET /api/document` adds `presentation` with `review_id`, `title`, presenter

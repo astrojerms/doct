@@ -2,14 +2,19 @@
 
 The app that runs your agent (the **host**) needs [doct](installation.md)
 on its own `PATH` and permission to keep a local process running. To review
-a file yourself, [open it in the terminal or browser](first-review.md)
-without setting up an agent.
+a sample without setting up an agent, [try `doct demo`](first-review.md).
 
-Run `doct setup --help` in the host's environment. If it lists `install`
-and your host reads `~/.agents/skills`, run `doct setup install`, then
-`doct setup status`. Look for `current`, reload the host's skills, and
-enable doct for the task. For a different directory or a version without
-`setup` (including v0.17.0), see [Install the skill](../integrations/agent-hosts.md#install-the-skill).
+With v0.18.0 or later, check the executable and skill in the host's
+environment. Choose the command for your local host:
+
+- **Codex:** `doct doctor --host codex`
+- **Claude Code:** `doct doctor --host claude`
+
+If the path is right and the skill is `absent` or `outdated`, run
+`doct setup install` with the same `--host` option. Check again for
+`current`. That checks the files, not whether the host loaded them.
+Reload the host's skills and select doct for the task. For another host,
+a project directory, or a manual installation, see [Install the skill](../integrations/agent-hosts.md#install-the-skill).
 
 ## Ask for a review
 
@@ -34,7 +39,7 @@ expose or forward the port. Even temporary reviews stay on disk.
    name for this run, or append `--author Jo` to the supplied command.
 
 If the host can't keep the review running where you can reach it, ask for
-Markdown instead and [review it locally](first-review.md). Local comments
+Markdown instead and [review it locally](../guides/terminal.md). Local comments
 won't send a round of feedback to the agent.
 
 ## Send a review
@@ -116,7 +121,8 @@ new review ID and feedback history. For temporary copies, see
 
 ## Try a presentation without an agent
 
-To practice the same steps yourself, run this on trusted localhost:
+Use [`doct demo`](first-review.md) for a built-in example. To practice
+with the storage plan above instead, run this on trusted localhost:
 
 ```sh
 printf '# Storage\n\nUse one database per worker.\n\nReplay the journal after a crash.\n' |
@@ -126,7 +132,9 @@ printf '# Storage\n\nUse one database per worker.\n\nReplay the journal after a 
 Keep the process running. Open the printed URL or run the printed command
 in another terminal. This example keeps serving after finish. Press Ctrl-C
 in the serving terminal to stop. Piped text gets a temporary copy outside
-your project. No agent will answer unless you connect a host.
+your project. No agent will answer unless you connect a host. To discard
+this copy, [archive and clean up](first-review.md#clean-up) using the
+review ID printed by `doct present`.
 
 **Before presenting an existing file:** [Upgrade everyone sharing the review](installation.md#upgrade-a-shared-review).
 A send or finish needs format 4 or later, and diagram or image comments

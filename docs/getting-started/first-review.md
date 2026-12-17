@@ -1,60 +1,74 @@
 # Post your first comment
 
-With [doct installed](installation.md), try a review on a new file. You
-don't need a repository, an agent, or an account. Use a terminal on a
-[supported local filesystem](../reference/storage.md#supported-systems-and-permissions).
+Try a review with [doct v0.18.0 or later](installation.md) on Linux or
+macOS. You don't need a project, an account, or an agent. To review your
+own file without a server, [use the terminal offline](../guides/terminal.md).
 
 ## Create a sample
 
-In a Unix shell, create a private temporary directory and a one-line plan:
+**Use a trusted machine.** Anyone who can reach the local server can read
+the document, change the discussion, send feedback, or finish the review
+under any name. Don't forward the port.
 
 ```sh
-work=$(mktemp -d) && cd -P "$work" && pwd &&
-  printf 'Use one database per worker.\n' > plan.md
+doct demo
 ```
 
-Note the printed directory for cleanup. If setup fails, stop. Otherwise,
-stay in that directory and choose **one** way to comment.
-
-## Comment in the terminal
-
-1. Run `doct tui plan.md --author Sam`. This works offline.
-2. Move to the `o` in `one` with the arrow keys. Press `v`, then move to
-   the last `r` in `worker` to select **one database per worker**.
-3. Press `c`, type `Who coordinates writes?`, and press Enter. If prompted,
-   press `y` to confirm. Press Tab to switch between the text and discussion.
-4. Press `q` to quit. [Check the saved comment](#check-the-saved-comment).
+Leave this terminal running. Note the **Review** ID. Each run creates a
+new **Try doct** sample outside your project. Choose the [browser](#comment-in-the-browser)
+or [terminal](#comment-in-the-terminal). Your question stays private in
+that client until you send it. Don't reload or quit with unsent work.
 
 ## Comment in the browser
 
-**Use a trusted machine.** The local server doesn't require a login. Anyone
-who can reach it can read and change the discussion. Don't forward the port.
-
-1. Run `doct serve plan.md --addr 127.0.0.1:0` and open the printed URL.
-2. Enter `Sam` in **Author**. Select **one database per worker** and
+1. Open the printed URL. Enter `Sam` in **Reviewer**.
+2. In “Retry failed jobs after 30 seconds.” select **30 seconds** and
    choose **Comment**.
-3. Type `Who coordinates writes?` and choose **Post comment**. Look for
-   the question beside the passage.
-4. Return to the serving terminal and press Ctrl-C to stop the server.
+3. Type `Why wait that long?` and choose **Queue comment**.
+4. Choose **Preview review**, check the quote and question, and choose
+   **Send review**. Look for your question beside the passage, then
+   [check the saved comment](#check-the-saved-comment).
+
+## Comment in the terminal
+
+1. In another terminal, run the printed `doct tui` command with its URL.
+   Press `A`, then Ctrl-U to clear the name. Type `Sam` and press Enter.
+2. Use the arrow keys to move to the `3` in **30 seconds**. Press `v`
+   and extend the selection through the final `s`, without the period.
+3. Press `c`, type `Why wait that long?`, and press Enter to queue it.
+4. Press `V` to preview. Check the quote and question, then press `s` to
+   send. Look for **Review sent** and press `q` to quit.
 
 ## Check the saved comment
 
-In the same directory, run:
+Press Ctrl-C in the terminal running `doct demo`. Stopping the server
+keeps the sample and discussion. Replace `REVIEW_ID` with the full ID
+from that run:
 
 ```sh
-doct threads plan.md --json
-doct read plan.md
+doct feedback REVIEW_ID --json
 ```
 
-Look for Sam's question and the selected quote in the first result. The
-second prints only `Use one database per worker.` The discussion lives in
-`plan.md.doct.json`, a separate file called a **sidecar**. Reopen `plan.md`
-with either client to continue the same conversation.
+Look for `review.submitted`, Sam's name, the quote `30 seconds`, and the
+question. No agent is connected to answer it. To reopen this sample, run
+`doct resume REVIEW_ID` and use the new URL.
+
+## Clean up
+
+**Cleanup permanently deletes this sample and its discussion.** Stop the
+server first. Use the two commands printed by `doct demo` for this exact
+ID, checking the session between them:
+
+1. Run `doct archive REVIEW_ID`. Archiving alone keeps the files.
+2. Run `doct sessions --json` privately. Match `review_id` and check that
+   both `temporary` and `archived` are `true`.
+3. Run `doct cleanup REVIEW_ID`. Check `doct sessions` again. Only this
+   sample should be gone.
 
 ## Optional: Try a scripted reply
 
-Use Bash with `doct` and `jq` installed. Start in **another new, empty
-temporary directory** (`work=$(mktemp -d) && cd -P "$work" && pwd`).
+Use Bash with `doct` and `jq` installed. Start in **a new, empty temporary
+directory** (`work=$(mktemp -d) && cd -P "$work" && pwd`).
 This standalone example creates a fresh plan and uses the new thread's ID
 so Jo's reply goes to Sam's question.
 
@@ -76,10 +90,8 @@ so Jo's reply goes to Sam's question.
 )
 ```
 
-Expect one open thread with both messages in order.
-
-## Clean up
-
-Close any open reviews. In each temporary directory you noted, remove only
-`plan.md` and `plan.md.doct.json`, then remove the empty directory. On your
-own documents, keep the two files together to keep the discussion.
+Expect one open thread with both messages in order. The discussion lives
+in `plan.md.doct.json`, a separate file called a **sidecar**. To discard
+this example, remove only `plan.md` and its sidecar from that temporary
+directory, then remove the empty directory. On your own documents, keep
+the two files together to keep the discussion.

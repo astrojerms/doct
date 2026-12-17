@@ -443,7 +443,7 @@ leaves. Joining doesn't grant permission to post or edit. Agent credentials,
 MCP, noninteractive CLI and local file or local workspace views don't join.
 
 On a live workspace, open one authorized document first. Switching away
-ends participation; returning doesn't rejoin. In `present` or `resume`,
+ends participation; returning doesn't rejoin. In `demo`, `present`, or `resume`,
 use **Reviewer** instead of **Author**. Joining doesn't send queued work,
 finish a review or wake a waiting host.
 

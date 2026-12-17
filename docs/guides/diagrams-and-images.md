@@ -14,7 +14,7 @@ needs a Mermaid installation.
   [write a diagram](#write-a-diagram), or
   [choose the images readers can see](#choose-the-images-readers-can-see).
 
-Both exercises assume Linux or macOS, [doct v0.17.0 or this checkout](../../README.md#install-or-upgrade),
+Both exercises assume Linux or macOS, [doct v0.17.0 or later](../../README.md#install-or-upgrade),
 and a shell at the repository root. **Before posting artifact comments**,
 upgrade all readers of the review to v0.13.0 or later. Saving one writes a
 [version 5 sidecar](../reference/storage.md#storage-and-safety) that v0.12.0

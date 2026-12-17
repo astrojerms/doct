@@ -13,36 +13,35 @@ go install github.com/astrojerms/doct/cmd/doct@latest
 doct version
 ```
 
-On macOS 15, you can [install a prebuilt release](docs/getting-started/macos.md)
-without Go. See [installation and upgrades](docs/getting-started/installation.md)
-for `PATH` help and shared reviews.
+Without Go, follow the download guide for [Linux](docs/getting-started/linux.md)
+or [macOS 15](docs/getting-started/macos.md). See [installation and upgrades](docs/getting-started/installation.md)
+for specific versions, `PATH` help, and shared reviews.
+
+## Try a review
+
+With v0.18.0 or later, run `doct demo`. No project or agent required.
+**Use a trusted machine.** Anyone who can reach the local server can read
+and change the discussion without signing in. Don't forward the port.
+
+Open the printed URL, enter your name, select **30 seconds**, and choose
+**Comment**. Type `Why wait that long?` Choose **Queue comment**, then
+**Preview review** and **Send review**. Look for your question beside the
+passage. Press Ctrl-C in the serving terminal to stop. The sample stays on
+disk. [Try the terminal or remove the sample](docs/getting-started/first-review.md).
 
 ## Review an existing file
 
-[Try your first review on a disposable sample](docs/getting-started/first-review.md)
-or use your own Markdown file. If your [workspace](docs/guides/workspaces.md)
-stores reviews separately, use its workspace commands instead.
-
-**Browser and agent reviews use an unauthenticated localhost server by
-default.** Anyone who can reach it can read and change the discussion.
-Use a trusted machine and don't forward the port.
-
-- **Terminal, offline:** Run `doct tui plan.md`. Move with the arrow keys,
-  press `v`, extend the selection, and press `c`. Type a question and press
-  Enter to post it. Press `q` to quit.
-- **Browser:** Run `doct serve plan.md`, open the printed URL, and enter
-  your name. Select a passage, choose **Comment**, type a question, and
-  choose **Post comment**.
-
-Both methods post comments immediately. Run `doct threads plan.md` to see
-the saved thread.
+Run `doct tui plan.md` [offline](docs/guides/terminal.md) or
+`doct serve plan.md` for a [local browser review](docs/guides/browser.md).
+Both post comments immediately. Run `doct threads plan.md` to see them.
+If your [workspace](docs/guides/workspaces.md) stores reviews separately,
+use its workspace commands instead.
 
 ## Iterate with an agent
 
-Terminal and browser reviews don't require a skill. For an agent, check
-`doct setup --help` and [install the optional skill](docs/integrations/agent-hosts.md#install-the-skill)
-(manually on v0.17.0). Then [review the agent's answer](docs/getting-started/working-with-agents.md).
-Try this prompt:
+Run `doct doctor --host codex` or `doct doctor --host claude` in the
+agent's environment. [Install the optional skill](docs/integrations/agent-hosts.md#install-the-skill)
+and enable it in your host. Then [review an answer](docs/getting-started/working-with-agents.md):
 
 > Draft a retry policy and present it for review with doct. Reply inline
 > and suggest revisions without editing the source.

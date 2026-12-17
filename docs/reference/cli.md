@@ -4,7 +4,7 @@ Use `doct` to read a file, discuss a passage, and inspect the result as
 JSON. Discussion commands write to a separate **sidecar** file, not to
 your Markdown or HTML.
 
-[Try a review](#try-a-review) · [Read a document](#read-a-document) ·
+[Try a review](#try-a-review) · [Demo](#demo) · [Read a document](#read-a-document) ·
 [Review commands](#review-commands) · [Select a passage](#selecting-and-finding-a-passage) ·
 [JSON for scripts](#json-for-scripts) · [Agent skill setup](#agent-skill-setup)
 
@@ -49,6 +49,26 @@ The block returns you to your original directory. To inspect the result,
 open the directory printed after `Review files:`. Remove that temporary
 directory when you're done.
 
+## Demo
+
+`doct demo [--json]` (v0.18.0 or later, Linux and macOS) starts a fresh
+[temporary presentation](presentations.md#command-guide) in the foreground.
+It uses built-in Markdown, not stdin or project files. It accepts no path,
+asset grants, or listener options and doesn't open a browser or start an
+agent. **Anyone who can reach the loopback port can read and participate
+without a login.** Don't forward it.
+
+Open the printed URL or run the printed `doct tui` command in another
+terminal. [Queue a question on **30 seconds** and send the review](../getting-started/first-review.md).
+Ctrl-C stops the server but keeps the files. To discard just that sample,
+[archive and clean it up by ID](../getting-started/first-review.md#clean-up).
+
+With `--json`, stdout contains only one newline-terminated
+[`review.ready` object](presentations.md#readiness-streams-and-pages)
+with `temporary: true`. Read it without waiting for exit. Invalid inputs
+or startup failure produce a nonzero exit, a diagnostic on stderr, and
+empty stdout.
+
 ## Read a document
 
 `doct read [--json] PATH` accepts one local UTF-8 file or a single-document
@@ -79,21 +99,31 @@ to stderr, leaves stdout empty and exits nonzero.
 ## Agent skill setup
 
 ```text
+doct doctor [--host codex|claude | --skills-dir DIR] [--json]
 doct setup --help
-doct setup install [--skills-dir DIR] [--json]
-doct setup status [--skills-dir DIR] [--json]
-doct setup uninstall [--skills-dir DIR] [--json]
+doct setup install [--host codex|claude | --skills-dir DIR] [--json]
+doct setup status [--host codex|claude | --skills-dir DIR] [--json]
+doct setup uninstall [--host codex|claude | --skills-dir DIR] [--json]
 ```
 
-Check help first. The v0.17.0 release doesn't include these commands.
-See [Install the skill](../integrations/agent-hosts.md#install-the-skill)
-for host activation and manual installation.
+These commands work offline on Linux and macOS starting in v0.18.0.
+They don't run a host, edit its settings, or start a review. See
+[Install the skill](../integrations/agent-hosts.md#install-the-skill)
+for host controls and manual installation.
 
-On Linux and macOS, `DIR` defaults to `$HOME/.agents/skills`. Supply one
-absolute path or a path relative to the current directory. doct appends
-`doct/SKILL.md`. It doesn't search for a project root or remember `DIR`.
-The default requires an absolute `HOME`. Use the exact spelling of a
-physical path without `..` components or symbolic links. Blank paths and
+### Select one directory
+
+| Option | Skills directory |
+| --- | --- |
+| No option or `--host codex` | `$HOME/.agents/skills` |
+| `--host claude` | `$HOME/.claude/skills` |
+| `--skills-dir DIR` | Absolute path or path relative to the current directory, such as `.agents/skills` |
+
+doct appends `doct/SKILL.md`. It doesn't search for hosts, other copies,
+or a project root. Repeat the same choice on every command. Don't combine
+or repeat selectors. The default and both host shortcuts require an
+absolute `HOME`. Use the exact spelling of a physical path without `..`
+components or symbolic links. Blank paths and
 URLs aren't valid directories. Don't install inside doct's private storage
 or use names reserved for reviews, such as `plan.md.doct.json` or
 `plan.md.doct.txn`.
@@ -102,6 +132,28 @@ Choose a skills directory owned by you or root. Use a project directory
 only if you trust everyone who can change it, including members of a
 shared group. Setup rejects world-writable directories without the sticky
 bit, which restricts who can rename or remove entries.
+
+### Diagnose an installation
+
+`doct doctor` reports the running executable and version, selected skill
+path, [status](#skill-states), and a next step. It never writes files.
+For example, `doct doctor --host claude --json` returns one object with
+these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `executable` | Path to the executable that actually ran, not a new search of `PATH` |
+| `version` | Output of that copy's `doct version` without the `doct ` prefix or newline |
+| `path` | Absolute path to the selected `SKILL.md` |
+| `status` | Same state as `doct setup status` for that location |
+| `next_step` | Advice for that state, not a script to execute |
+| `activation` | Always `"unknown"`. Check discovery and permissions in the host. |
+
+A successful inspection exits zero even if action is needed. A failed
+inspection isn't `absent`: invalid arguments, unsafe paths, or I/O errors
+produce a nonzero exit, a diagnostic on stderr, and empty stdout.
+
+### Install, inspect, or uninstall
 
 `install` creates missing directories privately and writes the bundled
 file and a receipt at `doct/.doct-install`. `status` never writes. `uninstall`
@@ -116,7 +168,10 @@ installation, `doct setup status --json` might return:
 ```
 
 `path` is absolute. `changed` is true only when this command changed the
-installation. `status` describes the package **after** the operation:
+installation, so it's always false for `status`. The `status` field
+describes the package **after** the operation.
+
+### Skill states
 
 | State | Meaning and next action |
 | --- | --- |

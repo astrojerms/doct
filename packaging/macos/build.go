@@ -29,7 +29,7 @@ func build(dir, revision string) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp("", "doct-macos-*")
+	tmp, err := os.MkdirTemp("", "doct-release-*")
 	if err != nil {
 		return err
 	}
@@ -79,16 +79,16 @@ func build(dir, revision string) error {
 	}
 
 	env = append(env, "GOTOOLCHAIN=local", "GOENV=off", "GOWORK=off", "GOFLAGS=", "GOEXPERIMENT=",
-		"CGO_ENABLED=0", "GOOS=darwin", "GOAMD64=v1", "GOARM64=v8.0")
+		"CGO_ENABLED=0", "GOAMD64="+amd64Level, "GOARM64="+arm64Level)
 	binary := filepath.Join(tmp, "doct")
-	for _, arch := range arches {
+	for _, p := range targets {
 		cmd := exec.Command(filepath.Join(runtime.GOROOT(), "bin/go"), "build", "-mod=readonly",
 			"-buildvcs=true", "-trimpath", "-o", binary, "./cmd/doct")
-		cmd.Dir, cmd.Env, cmd.Stderr = src, append(env, "GOARCH="+arch), os.Stderr
+		cmd.Dir, cmd.Env, cmd.Stderr = src, append(env, "GOOS="+p.goos, "GOARCH="+p.arch), os.Stderr
 		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("build darwin/%s: %w", arch, err)
+			return fmt.Errorf("build %s/%s: %w", p.goos, p.arch, err)
 		}
-		if err := archive(filepath.Join(dir, archiveName(arch)), binary); err != nil {
+		if err := archive(filepath.Join(dir, p.archiveName()), binary); err != nil {
 			return err
 		}
 	}

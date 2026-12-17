@@ -128,7 +128,8 @@ The harness builds `doct` and drives both editors headlessly.
 
 Push a topic branch and open a PR against `main`. Include what you ran and any
 remaining uncertainty. Get independent review and passing CI on the latest
-commit before merging. Agents start with the [doct project brief](AGENTS.md)
+commit before merging. Require all [seven PR jobs](AGENTS.md#required-workflow),
+even for documentation changes. Agents start with the [doct project brief](AGENTS.md)
 for the coordination, review and merge rules.
 
 ### Compare terminal screenshots
@@ -210,11 +211,15 @@ any steps not run. Don't report a Safari pass from WebKit results.
 
 ## Publish a release
 
-For maintainers only. [Installing or upgrading doct](docs/getting-started/macos.md)
-doesn't require any of these steps. CI can stage downloads but can't tag
-or publish. Only the designated publisher should proceed, using local `gh`
-authentication for `astrojerms/doct`. Never put credentials in commands
-or evidence. **Stop at any missing, failed or mismatched check.**
+For maintainers only. To install or upgrade, see the [Linux](docs/getting-started/linux.md)
+or [macOS](docs/getting-started/macos.md) instructions instead.
+
+Ship both platforms together. **Package macOS**, **Stage macOS release**, and
+the **Verify published macOS** workflow cover both Linux and macOS. CI can
+stage downloads but can't tag or publish. Only the designated publisher
+should proceed, using local `gh` authentication for `astrojerms/doct`. Never
+put credentials in commands or evidence. **Stop at any missing, failed, or
+mismatched check.**
 
 ### Prepare and rehearse
 
@@ -238,9 +243,11 @@ DOCT_BUNDLE_DIR="$bundle" go test -count=1 ./packaging/macos
 
 The temporary local tag supplies Go's module version. Never push a rehearsal
 tag or publish this build. Leave native installation tests to disposable
-macOS runners; they install and upgrade a real local tap. Before publication
-they test local archives, not yet-public URLs. The v0.16.0 baseline is built
-from pinned source on the runner, not by users.
+Ubuntu 24.04 and macOS 15 runners. They verify the same six candidate files
+before testing local archives. The Macs also install and upgrade through a
+real Homebrew tap. For v0.18.0, both platforms build the upgrade baseline
+from pinned v0.17.0 source (`740e9b269b6e962db639d505af21e685e3841e11`).
+That release didn't include Linux downloads or `setup`.
 
 ### Identify the staged bytes
 
@@ -263,14 +270,15 @@ gh run view "$run" -R "$repo" \
 
 Check the workflow is [CI](.github/workflows/ci.yml), event `push`, branch
 `main`, head exactly `$sha`, completed successfully. Open the run and require
-success for **Unit tests and static checks**, **End-to-end tests**,
-**Package macOS**, **Verify macOS (arm64)**, **Verify macOS (amd64)** and
-**Stage macOS release** for this attempt. No skipped jobs, earlier attempts,
-PR artifacts or mixed runs. If necessary rerun the entire workflow and
-start verification over.
+all eight jobs to pass in the same attempt: **Unit tests and static checks**,
+**End-to-end tests**, **Package macOS**, **Verify macOS (arm64)**,
+**Verify macOS (amd64)**, **Verify Linux (amd64)**, **Verify Linux (arm64)**,
+and **Stage macOS release**. Don't use skipped jobs, earlier attempts, PR
+artifacts, or mixed runs. If necessary, rerun the entire workflow and start
+verification over.
 
 From **Stage macOS release** in that successful attempt, record the run URL,
-attempt, artifact name `doct-v0.17.0-<full main SHA>`, numeric artifact ID
+attempt, artifact name `doct-v0.18.0-<full main SHA>`, numeric artifact ID
 (`id`), ZIP SHA-256 (`zipsha`) and **separate** `SHA256SUMS` SHA-256
 (`digest`). Set those variables from the summary, using 64 lowercase hex
 digits without `sha256:` for each digest. Fetch by ID, not by name:
@@ -286,17 +294,22 @@ gh api "$api" | jq -e --arg name "doct-$tag-$sha" --arg sha "$sha" \
   and .workflow_run.head_sha == $sha'
 gh api "$api/zip" > "$work/stage.zip"
 printf '%s  %s\n' "$zipsha" "$work/stage.zip" | shasum -a 256 -c -
-assets=("doct-$tag-darwin-arm64.tar.gz" "doct-$tag-darwin-amd64.tar.gz" doct.rb SHA256SUMS)
+assets=(
+  "doct-$tag-darwin-arm64.tar.gz" "doct-$tag-darwin-amd64.tar.gz"
+  "doct-$tag-linux-arm64.tar.gz" "doct-$tag-linux-amd64.tar.gz"
+  doct.rb SHA256SUMS
+)
 printf '%s\n' "${assets[@]}" | sort > "$work/expected"
 unzip -Z1 "$work/stage.zip" | sort | diff - "$work/expected"
 unzip -q "$work/stage.zip" -d "$bundle"
 go run ./packaging/macos verify "$sha" "$bundle" "$digest"
 ```
 
-Require the exact four files, pinned manifest, archive and formula checksums,
-final versioned GitHub URLs, both native architectures, module versions and
-commit identities. Never substitute a local rebuild or a candidate formula
-with test URLs. Record the verified checksums before tagging.
+Require exactly those six files. The pinned `SHA256SUMS` must cover the four
+archives and `doct.rb` once each. The formula must pin only the two Mac
+archives at their final versioned GitHub URLs. Verify all four platforms,
+module versions, and commit identities. Never substitute a local rebuild or
+a candidate formula with test URLs. Record the checksums before tagging.
 
 ### Tag and attach once
 
@@ -312,8 +325,9 @@ gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$sha"
 
 If interrupted, reconcile remote state first. Reuse only an already verified
 tag at exactly that commit. Don't repeat creation or upload over a partial
-release. Prepare user-facing notes in `$work/notes` including the installation
-link. Append one plain `SHA256SUMS: <digest>` line, with no Markdown markup:
+release. Prepare user-facing notes in `$work/notes` with links to both
+installation guides. Append one plain `SHA256SUMS: <digest>` line, with no
+Markdown markup:
 
 ```bash
 check_tag() {
@@ -331,7 +345,7 @@ go run ./packaging/macos verify "$sha" "$bundle" "$digest"
 gh release view "$tag" -R "$repo" --json tagName,isDraft,body,assets
 ```
 
-Check the draft tag, notes and exactly four uploaded asset names and
+Check the draft tag, notes, and exactly six uploaded asset names and
 `sha256:` digests against the staged files (`shasum -a 256 "$bundle"/*`).
 If anything differs, stop. Otherwise publish and start the separate
 [public verification](.github/workflows/verify-published.yml):
@@ -345,12 +359,19 @@ gh workflow run verify-published.yml -R "$repo" --ref main \
 ```
 
 Check the dispatched run's SHA and inputs against the recorded evidence.
-Require **Verify published macOS (arm64)** and **Verify published macOS
-(amd64)** to pass on macOS 15 using public downloads, including actual
-Homebrew fetches, direct and Homebrew installs and upgrades, preserved
-discussions and refusal of newer formats. Record the tag, SHA, release URL,
-CI and dispatch links, artifact ID, all digests and results on the release
-issue ([#81](https://github.com/astrojerms/doct/issues/81) for v0.17.0).
-Rehearsal isn't proof of publication. Report any failure without claiming
-verification; if the published bytes need fixing, use a new version and
-repeat the gates.
+Require all four public checks to pass:
+**Verify published Linux (amd64)** and **Verify published Linux (arm64)**
+on Ubuntu 24.04, and **Verify published macOS (arm64)** and
+**Verify published macOS (amd64)** on macOS 15.
+
+Each runner verifies all six public downloads against the staged manifest
+pin before testing native installation, upgrade, and removal. Check for
+checksum rejection, the active path, skill setup and diagnosis, preserved
+discussions, and refusal of newer formats. On Macs, require both direct
+installation and real Homebrew fetches, installs, and upgrades.
+
+Record the tag, SHA, release URL, CI and dispatch links, artifact ID, all
+digests, and results on the release issue
+([#90](https://github.com/astrojerms/doct/issues/90) for v0.18.0). Rehearsal
+isn't proof of publication. Report any failure without claiming verification.
+If the published bytes need fixing, use a new version and repeat the gates.

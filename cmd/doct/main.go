@@ -26,7 +26,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "doct:", diagnostic(err))
 		if len(args) > 0 {
 			switch args[0] {
-			case "feedback", "present", "resume":
+			case "feedback", "present", "resume", "demo":
 				if errors.Is(err, context.Canceled) {
 					os.Exit(130)
 				}
@@ -125,6 +125,7 @@ these formats.
 
 ` + revisionHelp + `
 ` + syncHelp + `
+` + demoHelp + `
 ` + presentationHelp + `
 Serve one local document:
   doct serve PATH [--addr 127.0.0.1:7331] [--asset RELATIVE ...]
@@ -279,6 +280,10 @@ func run(args []string, stdout io.Writer) error {
 		return syncCommand(args[1:], stdout)
 	case "setup":
 		return setupCommand(args[1:], stdout)
+	case "doctor":
+		return doctorCommand(args[1:], stdout)
+	case "demo":
+		return demo(args[1:], stdout)
 	case "edit":
 		// A positional message ID always belongs to the guarded review command.
 		if len(args) <= 2 || strings.HasPrefix(args[2], "-") {

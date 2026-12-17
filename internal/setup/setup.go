@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/portable/pathcheck"
 	"github.com/astrojerms/doct/skills"
 )
 
@@ -88,25 +89,20 @@ func directory(dir string) (string, error) {
 	if dir == "/" {
 		return "", errors.New("choose a skills directory below the filesystem root")
 	}
+	if pathcheck.PrivateImage(dir) {
+		return "", errors.New("cannot use private doct storage or reserved review paths; choose a separate local path")
+	}
 	return dir, nil
 }
 
 func (result *Result) run(action, dir string) error {
-	if action == "install" {
-		base, err := boundfs.Open("/")
-		if err != nil {
-			return err
+	if err := checkParents(dir, action == "install"); err != nil {
+		if errors.Is(err, fs.ErrNotExist) && action != "install" {
+			return nil
 		}
-		err = base.Dir(strings.TrimPrefix(dir, "/"), true)
-		base.Close()
-		if err != nil {
-			return err
-		}
+		return err
 	}
 	root, err := boundfs.Open(dir)
-	if errors.Is(err, fs.ErrNotExist) && action != "install" {
-		return nil
-	}
 	if err != nil {
 		return err
 	}
@@ -118,6 +114,10 @@ func (result *Result) run(action, dir string) error {
 		return err
 	}
 	defer unlock()
+	// Permissions may have changed while waiting for the parent lock.
+	if err := checkParents(dir, false); err != nil {
+		return err
+	}
 	state, old, err := inspect(root)
 	if err != nil {
 		return err

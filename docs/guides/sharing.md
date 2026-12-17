@@ -79,38 +79,52 @@ deleted discussions from the copy and close earlier undo actions. They leave
 the original alone. Merging a stripped copy back can remove recovery data
 or cause conflicts.
 
-1. With `doct` on your `PATH`, create a sample in a new, empty directory:
+For your own document, [check retained content](#check-what-the-recipient-can-keep)
+first and finish any [interrupted acceptance](../reference/review-commands.md#interrupted-acceptance).
+Unpack into a directory that **doesn't exist**, never into a served
+directory. Original HTML and binary files can contain executable content.
+Inspect untrusted files as data. Don't run them or open raw HTML in a
+privileged context.
 
-   ```sh
-   mkdir -p notes/img
-   printf '# Plan\n\nUse one database.\n\n[Details](img/notes.txt)\n' > notes/plan.md
-   printf 'Each worker owns its writes.\n' > notes/img/notes.txt
-   doct comment notes/plan.md --quote 'one database' --author Jo --body 'Per worker?'
-   ```
+On Linux or macOS, use a [filesystem that supports packing and unpacking](#archive-and-review-limits).
+With `doct`, `mktemp`, and `mkdir` on `PATH`, run this block in Bash.
+It creates two archives in a private temporary directory. Both contain
+the plan and its linked asset. `clean.doct` omits the discussion.
+`review.doct` includes it so the recipient can reply.
 
-2. Choose what to send. Both commands include the source and one asset.
-   Only `review.doct` includes the discussion. For your own document,
-   [check retained content](#check-what-the-recipient-can-keep) first and
-   finish any [interrupted acceptance](../reference/review-commands.md#interrupted-acceptance).
+<!-- doct-example: sharing -->
+```bash
+(
+  set -euo pipefail
+  work=$(mktemp -d "${TMPDIR:-/tmp}/doct.XXXXXXXX")
+  cd -P "$work"
+  printf 'Review files: %s\n' "$PWD"
 
-   ```sh
-   doct pack notes/plan.md -o clean.doct --asset img/notes.txt
-   doct pack notes/plan.md -o review.doct --asset img/notes.txt --with-discussions
-   ```
+  mkdir -p notes/img
+  printf '# Plan\n\nUse one database.\n\n[Details](img/notes.txt)\n' > notes/plan.md
+  printf 'Each worker owns its writes.\n' > notes/img/notes.txt
+  doct comment notes/plan.md --quote 'one database' --author Jo --body 'Per worker?'
 
-3. Unpack the trusted example into a directory that **doesn't exist**.
-   Never unpack into a served directory. Original HTML and binary files can
-   contain executable content. Inspect untrusted files as data. Don't run
-   them or open raw HTML in a privileged context.
+  doct pack notes/plan.md -o clean.doct --asset img/notes.txt
+  doct pack notes/plan.md -o review.doct --asset img/notes.txt --with-discussions
 
-   ```sh
-   doct unpack review.doct -o copy
-   doct threads copy/plan.md
-   ```
+  doct unpack review.doct -o copy
+  printf 'Imported discussion:\n'
+  doct threads copy/plan.md --json
+)
+```
 
-   Check for Jo's question. The recipient now has `copy/plan.md`,
-   `copy/img/notes.txt`, and `copy/plan.md.doct.json`. Continue with a local
-   review command or [open the browser locally](browser.md#live-browser-review).
+In the JSON after `Imported discussion:`, look for `Jo` in
+`threads[0].messages[0].author` and `Per worker?` in
+`threads[0].messages[0].body`. Without `--json`, the thread list shows
+a summary, not the question.
+
+The block returns you to your original directory. In the directory printed
+after `Review files:`, `notes/` holds the original. The recipient's copy
+contains `copy/plan.md`, `copy/img/notes.txt`, and `copy/plan.md.doct.json`.
+To continue, change to the printed directory and [open the browser locally](browser.md#live-browser-review)
+or try the [HTML export](#export-a-reading-copy) below. Remove the temporary
+directory when you're done.
 
 A shared review keeps IDs, current messages, assignments, proposals,
 placement, and mark choices. A withdrawn message keeps its place, not its

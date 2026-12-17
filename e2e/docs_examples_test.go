@@ -48,6 +48,12 @@ func TestDocsExamples(t *testing.T) {
 			firstQuote: "one database", quote: "one database",
 			messages: []string{"Sam: Shared?", "Jo: One per worker.", "Sam: Thanks!"},
 		},
+		{
+			name: "sharing", file: "guides/sharing.md",
+			source: "# Plan\n\nUse one database.\n\n[Details](img/notes.txt)\n", status: "open",
+			firstQuote: "one database", quote: "one database",
+			messages: []string{"Jo: Per worker?"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc, err := os.ReadFile(filepath.Join("../docs", tc.file))
@@ -58,7 +64,7 @@ func TestDocsExamples(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", tc.file, err)
 			}
-			out, source, th := runDocScript(t, script)
+			out, source, th := runDocScript(t, script, tc.name == "sharing")
 			if source != tc.source {
 				t.Errorf("plan.md: got %q, want %q", source, tc.source)
 			}
@@ -76,6 +82,16 @@ func TestDocsExamples(t *testing.T) {
 			switch tc.name {
 			case "cli":
 				contains(t, out, "detached")
+			case "sharing":
+				_, imported, ok := strings.Cut(out, "Imported discussion:\n")
+				if !ok {
+					t.Fatalf("missing imported discussion in %s", out)
+				}
+				got := decode[response](t, imported)
+				if got.Path != "copy/plan.md" || len(got.Threads) != 1 || len(got.Threads[0].Messages) != 1 ||
+					got.Threads[0].Messages[0].Author != "Jo" || got.Threads[0].Messages[0].Body != "Per worker?" {
+					t.Fatalf("expected Jo's question in the imported copy, got %s", imported)
+				}
 			case "undo":
 				contains(t, out, "#message?", "[deleted]")
 				reply := th.Messages[1]
@@ -121,10 +137,10 @@ func docScript(source []byte, name string) (string, error) {
 	return script, nil
 }
 
-func runDocScript(t *testing.T, script string) (string, string, thread) {
+func runDocScript(t *testing.T, script string, imported bool) (string, string, thread) {
 	t.Helper()
 	work, home, bin := localProjectDir(t), t.TempDir(), t.TempDir()
-	for _, tool := range []string{"doct", "jq", "mktemp"} {
+	for _, tool := range []string{"doct", "jq", "mktemp", "mkdir"} {
 		target := binary
 		if tool != "doct" {
 			var err error
@@ -143,16 +159,19 @@ func runDocScript(t *testing.T, script string) (string, string, thread) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", script)
 	cmd.Dir, cmd.Env, cmd.WaitDelay = work, env, time.Second
-	out, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("documented example: %v\n%s", err, out)
+		t.Fatalf("documented example: %v\n%s\n%s", err, out, &stderr)
 	}
 
-	// The quickstart uses the working directory; the other examples create
-	// their own with mktemp. Reopen the saved review in a new process.
+	// Reopen the saved review in a new process. For sharing, inspect the
+	// recipient's copy, not the original under notes/.
 	var plans []string
 	err = filepath.WalkDir(work, func(file string, entry fs.DirEntry, err error) error {
-		if err == nil && entry.Name() == "plan.md" && entry.Type().IsRegular() {
+		if err == nil && entry.Name() == "plan.md" && entry.Type().IsRegular() &&
+			(!imported || filepath.Base(filepath.Dir(file)) == "copy") {
 			plans = append(plans, file)
 		}
 		return err

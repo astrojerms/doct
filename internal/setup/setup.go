@@ -151,8 +151,26 @@ func validRecord(data []byte) bool {
 		data[len(data)-1] == '\n' && len(bytes.Trim(data[len(prefix):len(data)-1], "0123456789abcdef")) == 0
 }
 
+// Check physical directories before creating children or trusting a receipt.
+// A manual package need not be private, but it mustn't allow arbitrary replacement.
+func checkDirectory(root *boundfs.Root, name string) (os.FileInfo, error) {
+	f, _, err := root.OpenDir(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&0002 != 0 && info.Mode()&os.ModeSticky == 0 {
+		return nil, fmt.Errorf("unsafe world-writable skills path component %q", name)
+	}
+	return info, nil
+}
+
 func inspect(root *boundfs.Root) (string, []boundfs.File, error) {
-	if err := root.Dir(pkg, false); errors.Is(err, fs.ErrNotExist) {
+	if _, err := checkDirectory(root, pkg); errors.Is(err, fs.ErrNotExist) {
 		return "absent", nil, nil
 	} else if err != nil {
 		return "", nil, err

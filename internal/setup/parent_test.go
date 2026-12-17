@@ -16,6 +16,19 @@ func TestSetupStickyAncestor(t *testing.T) {
 	expect(t, "uninstall", dir, dir, "absent", true)
 }
 
+func TestSetupUnsafeManualPackage(t *testing.T) {
+	dir := temp(t)
+	pkg := dir + "/doct"
+	data := []byte("private instructions")
+	must(t, os.Mkdir(pkg, 0755))
+	must(t, os.WriteFile(pkg+"/SKILL.md", data, 0644))
+	must(t, os.Chmod(pkg, 0777))
+	reject(t, dir)
+	must(t, os.Chmod(pkg, 0755))
+	expect(t, "status", dir, dir, "unmanaged", false)
+	contents(t, pkg+"/SKILL.md", data)
+}
+
 func TestSetupForeignSkillsParent(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("changing file owners requires root")

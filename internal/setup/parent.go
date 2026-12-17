@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"strings"
 	"syscall"
 
@@ -31,18 +30,13 @@ func checkParents(dir string, create bool) error {
 		if end > 0 {
 			name = dir[1:end]
 		}
-		f, _, err := base.OpenDir(name)
+		info, err := checkDirectory(base, name)
 		if create && errors.Is(err, fs.ErrNotExist) {
 			if err := base.Dir(name, true); err != nil {
 				return err
 			}
-			f, _, err = base.OpenDir(name)
+			info, err = checkDirectory(base, name)
 		}
-		if err != nil {
-			return err
-		}
-		info, err := f.Stat()
-		f.Close()
 		if err != nil {
 			return err
 		}
@@ -50,9 +44,6 @@ func checkParents(dir string, create bool) error {
 			return fmt.Errorf("unsafe owner of skills path component %q", name)
 		}
 		shared = info.Mode()&0002 != 0
-		if shared && info.Mode()&os.ModeSticky == 0 {
-			return fmt.Errorf("unsafe world-writable skills path component %q", name)
-		}
 	}
 	return nil
 }

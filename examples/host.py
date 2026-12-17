@@ -136,6 +136,18 @@ def same_anchor(anchor, event, comment):
 
 
 def inspect_thread(state, event, comment, view):
+    # A submitted reply has no anchor of its own. Even on first inspection,
+    # the same quote at the current location need not be the original one.
+    require(view.get("reattached") is False,
+            "Cannot verify the original selection; inspect reattachment before replying")
+    submitted = view.get("submitted_message_ids")
+    require(isinstance(submitted, list) and comment["message_id"] in submitted,
+            "Cannot verify the submitted message; inspect again")
+    return check_thread(state, event, comment, view)
+
+
+def check_thread(state, event, comment, view):
+    # Common to a bound thread inspection and the guarded write's receipt.
     check_view(state, view)
     thread = view["thread"]
     location, anchor = thread["location"], thread["anchor"]
@@ -187,6 +199,27 @@ def matches(item, op, text, event, comment):
             and item["status"] in ("pending", "rejected", "accepted"))
 
 
+def confirm_action(saved, items, op, text, event, comment, submitted):
+    # An immediate answer cannot be a reviewer submission, even if the
+    # display name, body and append position all match.
+    def candidate(item):
+        return item["id"] not in submitted and matches(item, op, text, event, comment)
+
+    if "result_id" in saved:
+        require(any(item["id"] == saved["result_id"] and candidate(item) for item in items),
+                "Recorded result changed; inspect manually, do not replay")
+        return saved["result_id"]
+
+    # The checked guard fixes the append position. A changed or withdrawn
+    # result followed by a lookalike is not evidence of success.
+    before = saved["before"]
+    index = len(before)
+    require(len(items) > index and all(item["id"] == old for item, old in zip(items, before))
+            and candidate(items[index]) and not any(candidate(items[i]) for i in range(index + 1, len(items))),
+            "Missing or ambiguous result; inspect manually, do not replay")
+    return items[index]["id"]
+
+
 def check_event(state, event, cursor):
     require(not state["finished"] and type(event["cursor"]) is int and event["cursor"] == cursor
             and all(event[k] == state[k] for k in ("review_id", "document_id")),
@@ -217,20 +250,16 @@ def handle(args, state, client, event):
     actions = pending["actions"]
     for index, (op, comment, text) in enumerate(plan(event)):
         target = comment["thread_id"]
-        thread = inspect_thread(state, event, comment, client.call("thread", id=target))
+        view = client.call("thread", id=target)
+        thread = inspect_thread(state, event, comment, view)
         items = thread["messages"] if op == "reply" else thread.get("suggestions", [])
         intent = {"op": op, "thread_id": target, "text": text}
         if index < len(actions):
-            # Look through the whole discussion, not just the most recent reply.
-            # Only a new, unique, exact result (or the recorded ID) is evidence.
             saved = actions[index]
             require(saved["intent"] == intent, "Pending action changed; inspect manually")
-            found = [item["id"] for item in items
-                     if matches(item, op, text, event, comment)
-                     and (item["id"] == saved["result_id"] if "result_id" in saved
-                          else item["id"] not in saved["before"])]
-            require(len(found) == 1, "Uncertain action; inspect manually, do not replay")
-            actions[index] = {"intent": intent, "result_id": found[0]}
+            submitted = set(view["submitted_message_ids"]) if op == "reply" else ()
+            result_id = confirm_action(saved, items, op, text, event, comment, submitted)
+            actions[index] = {"intent": intent, "result_id": result_id}
             continue
 
         control = thread["controls"][0]
@@ -240,7 +269,7 @@ def handle(args, state, client, event):
         fields = {"body": text} if op == "reply" else {"replacement": text}
         result = client.call(op, id=target, guard=control["guard"], revision=state["revision"], **fields)
         if op == "reply":
-            item = inspect_thread(state, event, comment, result)["messages"][-1]
+            item = check_thread(state, event, comment, result)["messages"][-1]
         else:
             item = result["suggestion"]
         require(item["id"] not in actions[index]["before"] and matches(item, op, text, event, comment),

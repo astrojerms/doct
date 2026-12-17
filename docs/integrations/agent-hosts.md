@@ -654,14 +654,20 @@ even on the first run so you can recover after an interruption:
    in order. Check the document, revision, open thread, placement, and
    exact visible message ID, author, and body. For an opener also verify
    the original range and quote. A submitted reply doesn't select a new
-   range. Check [artifact evidence](#answer-a-question-about-a-drawing)
-   separately.
+   range. Check `reattached` in the bound `thread` result even on the
+   first poll. If it's true, both Python examples stop for inspection:
+   the same words can appear in two places on one revision. Check
+   [artifact evidence](#answer-a-question-about-a-drawing) separately.
 3. **Reconcile any pending action first.** Compare the original submission,
    target IDs, and intended action with the current source, all messages,
-   proposals, and decisions. Match confirmed IDs or a unique, exact new
-   result absent from the pre-write IDs. Skip completed work. Continue
-   only work known to be outstanding. If uncertain, report it instead of
-   posting again. For separately authorized source changes, see
+   proposals, and decisions. Recheck **all** discussions used to prepare
+   the answers before posting any of them. An answer on one thread might
+   quote a message withdrawn from another. Match confirmed IDs or a
+   unique, exact new result absent from the pre-write IDs. Exclude replies
+   listed in `submitted_message_ids` in the bound `thread` result: a
+   reviewer can submit identical text under the host's name. Skip completed
+   work. If uncertain, report it instead of posting again. For separately
+   authorized source changes, see
    [interrupted acceptance](../reference/review-commands.md#interrupted-acceptance).
 4. **Before a reply**, durably save the submission ID, target IDs, exact
    intended action and text, inspected revision, whole-thread guard, and

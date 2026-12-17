@@ -33,8 +33,8 @@ import time
 # Resolve the sibling even under python3 -I. Never import from the review directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from host import (AUTHOR, MCP, check_page, check_passages, check_view, emit, feedback,
-                      inspect_thread, matches, ordered, require, save)
+    from host import (AUTHOR, MCP, check_page, check_passages, check_thread, check_view,
+                      confirm_action, emit, feedback, inspect_thread, ordered, require, save)
 finally:
     del sys.path[0]
 
@@ -314,9 +314,10 @@ def guard(thread):
 
 
 def evidence(thread, count):
-    # Remember the inspected input, not a second copy of discussion bodies.
-    # A later submission or our own reply may append messages to this prefix.
-    return digest([thread["anchor"], thread.get("target"), thread["location"], thread["messages"][:count]])
+    # An append changes the whole-thread guard and adds a message and its
+    # control. Keep all other callback evidence, including proposal decisions.
+    return digest({**thread, "messages": thread["messages"][:count],
+                   "controls": thread["controls"][1:count + 1]})
 
 
 def inspect(state, client, event, items):
@@ -339,7 +340,16 @@ def inspect(state, client, event, items):
             require(state["targets"].setdefault(target, selection) == selection,
                     "Previously inspected selection changed; reconcile manually")
             threads[target] = thread
-    return dict(markdown=markdown, sections=sections, items=items, threads=threads)
+    if state["pending"] is not None:
+        # Any answer may depend on any inspected discussion. Check the entire
+        # saved input before reconciling or publishing even the first answer.
+        inputs = state["pending"]["inputs"]
+        require(inputs.keys() == threads.keys() and all(
+            evidence(threads[target], original["count"]) == original["digest"]
+            for target, original in inputs.items()),
+            "Inspected discussion or placement changed; reconcile manually")
+    context = dict(markdown=markdown, sections=sections, items=items, threads=threads)
+    return context, {target: set(view["submitted_message_ids"]) for target, view in views.items()}
 
 
 def prepare(args, state, event, context, callback):
@@ -362,25 +372,23 @@ def prepare(args, state, event, context, callback):
     checkpoint(args, state)
 
 
-def confirm(action, thread, event, item):
-    messages = thread["messages"]
-    if "result_id" in action:
-        candidates = [m for m in messages if m["id"] == action["result_id"]]
-    else:
-        before = action["before"]
-        require([m["id"] for m in messages[:len(before)]] == before,
-                "Pre-write history changed; inspect manually")
-        candidates = [m for m in messages[len(before):] if matches(m, "reply", action["text"], event, item)]
-        # The checked guard fixes the append position. A deleted or changed
-        # result followed by a lookalike is not evidence of success.
-        require(len(candidates) == 1 and candidates[0] is messages[len(before)],
-                "Missing or ambiguous reply; inspect manually, do not replay")
-    require(len(candidates) == 1 and matches(candidates[0], "reply", action["text"], event, item),
-            "Recorded reply changed; inspect manually, do not replay")
-    return candidates[0]["id"]
+def before_reply(state, client, event, item, threads):
+    target = item["thread_id"]
+    if len(threads) == 1:
+        return inspect_thread(state, event, item, client.call("thread", id=target))
+
+    # The callback or a previous write may have taken time. Recheck all
+    # dependencies in one bound snapshot, not one round trip per thread.
+    view = client.call("threads")
+    check_view(state, view)
+    current = {t["id"]: t for t in view["threads"] if t["id"] in threads}
+    require(current.keys() == threads.keys() and all(
+        guard(current[key]) == guard(thread) and current[key]["location"] == thread["location"]
+        for key, thread in threads.items()), "Discussion changed before reply; inspect again")
+    return current[target]
 
 
-def respond(args, state, client, event, context):
+def respond(args, state, client, event, context, submitted):
     pending = state["pending"]
     items = context["items"]
     actions = pending["actions"]
@@ -391,22 +399,23 @@ def respond(args, state, client, event, context):
     for item, action in zip(items, actions):
         target = action["thread_id"]
         original = pending["inputs"][target]
-        thread = inspect_thread(state, event, item, client.call("thread", id=target))
-        require(evidence(thread, original["count"]) == original["digest"],
-                "Inspected discussion or placement changed; reconcile manually")
-        if "result_id" in action:
-            confirm(action, thread, event, item)
-            continue
-        if "before" not in action:
-            # Only an unattempted action may use this branch. A lost receipt
-            # (including a crash just before the call) must go to confirm().
+        thread = context["threads"][target]
+        if "result_id" not in action and "before" not in action:
+            # Only an unattempted action may use this branch. A crash just
+            # before the call is indistinguishable from a lost receipt.
+            thread = before_reply(state, client, event, item, context["threads"])
             require(guard(thread) == original["guard"], "Discussion changed before reply; inspect again")
-            action.update(guard=guard(thread), before=[m["id"] for m in thread["messages"]])
+            action.update(guard=original["guard"], before=[m["id"] for m in thread["messages"]])
             checkpoint(args, state)
             result = client.call("reply", id=target, revision=action["revision"],
                                  guard=action["guard"], body=action["text"])
-            thread = inspect_thread(state, event, item, result)
-        action["result_id"] = confirm(action, thread, event, item)
+            thread = check_thread(state, event, item, result)
+            context["threads"][target] = thread
+        result_id = confirm_action(action, thread["messages"], "reply", action["text"],
+                                   event, item, submitted[target])
+        if "result_id" in action:
+            continue
+        action["result_id"] = result_id
         del action["before"]
         original["guard"] = guard(thread)
         checkpoint(args, state)
@@ -422,14 +431,14 @@ def handle(args, state, client, event, callback, activity):
             require(pending["cursor"] == event["cursor"] and pending["digest"] == digest(event)
                     and pending["submission_id"] == event["submission_id"],
                     "Pending feedback changed or was hidden; reconcile manually")
-        context = inspect(state, client, event, ordered(event))
+        context, submitted = inspect(state, client, event, ordered(event))
         require(feedback(state, client)[0] == event, "Feedback changed during inspection")
         if pending is None:
             prepare(args, state, event, context, callback)
         if context["items"]:
             require(feedback(state, client)[0] == event, "Feedback changed before reply")
             activity.set("responding", event["cursor"])
-            respond(args, state, client, event, context)
+            respond(args, state, client, event, context, submitted)
     else:
         require(state["pending"] is None, "Finish cannot replace a pending submission")
         check_view(state, client.call("read"))

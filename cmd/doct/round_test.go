@@ -174,6 +174,12 @@ func TestRoundReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	group := r.Work[0]
+	for _, id := range []string{group.ThreadID, group.Items[0].MessageID} {
+		if id == "" || !bytes.Contains(report, []byte(id)) {
+			t.Errorf("report missing ID for open discussion: %q", id)
+		}
+	}
 	for _, private := range []string{r.Guard, "Secret question body"} {
 		if bytes.Contains(report, []byte(private)) {
 			t.Errorf("report leaked %q", private)

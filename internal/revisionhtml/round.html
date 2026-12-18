@@ -36,7 +36,7 @@
         <p class="identity">Version <code>{{.Before.Selector}}</code> · Revision <code>{{.Before.Revision}}</code></p>
         <details><summary>Pass Markdown</summary>{{if not .Before.Markdown}}<p>Empty file</p>{{end}}<pre class="full" tabindex="0"><code>{{marked .Before.Markdown $.Comparison.Inline true}}</code></pre></details>
       </header>
-      <div class="preview" tabindex="0" role="region" aria-label="Pass preview">{{preview .Before}}</div>
+      <div class="preview" tabindex="0" role="region" aria-label="Pass preview">{{.BeforeView}}</div>
     </article>
     {{end}}
     <article id="after" aria-label="Current" tabindex="-1">
@@ -45,14 +45,18 @@
         <p class="identity">Revision <code>{{.Current.Revision}}</code></p>
         <details><summary>Current Markdown</summary>{{if not .Current.Markdown}}<p>Empty file</p>{{end}}<pre class="full" tabindex="0"><code>{{if .Comparison}}{{marked .Current.Markdown .Comparison.Inline false}}{{else}}{{marked .Current.Markdown nil false}}{{end}}</code></pre></details>
       </header>
-      <div class="preview" tabindex="0" role="region" aria-label="Current preview">{{preview .Current}}</div>
+      <div class="preview" tabindex="0" role="region" aria-label="Current preview">{{if .Inline}}{{.Inline.AfterView}}{{else}}{{preview .Current}}{{end}}</div>
     </article>
     <section class="panel" id="work" aria-labelledby="work-title" tabindex="-1">
       <h2 id="work-title">Outstanding work</h2>
-      {{range .Work}}<p><code>{{.ID}}</code> · {{.Kind}} · {{.Status}}</p>
+      {{range .Work}}<p>Thread <code>{{.ThreadID}}</code> ({{.Status}}) · {{.Kind}}
+        {{if .RequestID}} · Request <code>{{.RequestID}}</code>{{else if .MessageID}} · Message <code>{{.MessageID}}</code>{{end}}
+        {{with .AddressID}} · Reported addressed <code>{{.}}</code> (not verified){{end}}
+        {{if .SuggestionID}} · Proposal <code>{{.SuggestionID}}</code>{{if eq .Kind "pending_decision"}} (pending){{end}}{{end}}
+      </p>
       {{else}}<p>No outstanding work.</p>{{end}}
     </section>
-    <footer class="hint">Read a discussion locally with <code>doct thread PATH ID</code>. This report cannot mark a pass, decide a proposal or restore a version.</footer>
+    <footer class="hint">Read a discussion locally with <code>doct thread PATH ID</code>. Use the thread ID, not a message or proposal ID. This report cannot mark a pass, decide a proposal or restore a version.</footer>
   </main>
   <script>{{.Script}}</script>
 </body>

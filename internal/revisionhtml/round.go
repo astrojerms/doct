@@ -25,11 +25,15 @@ type Round struct {
 	Work       []WorkItem
 }
 
-// WorkItem names outstanding work by safe ID and status only.
+// WorkItem keeps the thread lookup separate from the records it contains.
 type WorkItem struct {
-	ID     string
-	Kind   string
-	Status string
+	ThreadID     string
+	Status       string
+	Kind         string
+	MessageID    string
+	RequestID    string
+	AddressID    string
+	SuggestionID string
 }
 
 // WriteRound publishes a new private report, like Write.

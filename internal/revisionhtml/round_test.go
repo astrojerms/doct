@@ -39,14 +39,17 @@ func TestRoundReportPrivacyAndNavigation(t *testing.T) {
 	c.Touched = revision.TouchedSections(before, after, c.Inline)
 	out, doc := roundPageFor(t, Round{
 		Handle: "jo", Baseline: "available", GeneratedAt: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC),
-		Comparison: &c, Work: []WorkItem{{ID: "thread-9", Kind: "needs_response", Status: "open"}},
+		Comparison: &c, Work: []WorkItem{{
+			ThreadID: "thread-9", Kind: "awaiting_verification", Status: "open",
+			MessageID: "message-1", AddressID: "evidence-2", SuggestionID: "proposal-3",
+		}},
 	})
 	for _, secret := range []string{"/private/author", "HIDDEN QUOTE", "doc-1"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("report discloses %q", secret)
 		}
 	}
-	for _, want := range []string{"thread-9", "needs_response", "entry-7", "2026-12-18T09:00:00Z", "Change 1 · changed"} {
+	for _, want := range []string{"thread-9", "message-1", "evidence-2", "proposal-3", "awaiting_verification", "not verified", "entry-7", "2026-12-18T09:00:00Z", "Change 1 · changed"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("report misses %q", want)
 		}

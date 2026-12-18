@@ -102,14 +102,15 @@ func pageAssets() assets {
 	return assets{template.CSS(pageStyle), template.JS(pageScript), hash(pageStyle), hash(pageScript)}
 }
 
-// parse adds the shared inline comparison partials. Rich emits inert
-// fragments with no document IDs or external references; each call has its
-// own drawing and image budgets and only that side's grants.
+// Rich emits inert fragments with no document IDs or external references;
+// each call has its own drawing and image budgets and only that side's grants.
+func preview(side revision.Side) template.HTML {
+	return template.HTML(markdown.Rich(side.Markdown, side.Assets))
+}
+
 func parse(name, body string) (*template.Template, error) {
 	t, err := template.New(name).Funcs(template.FuncMap{
-		"preview": func(side revision.Side) template.HTML {
-			return template.HTML(markdown.Rich(side.Markdown, side.Assets))
-		},
+		"preview": preview,
 		"marked":  marked,
 		"changes": func(text string) string { return visible(text, true) },
 	}).Parse(body)

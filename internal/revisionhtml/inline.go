@@ -11,22 +11,19 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/revision"
 )
 
 //go:embed inline.html
 var inlinePartial string
 
-// inlineChange is one edit with its exact text on each side and how much of
-// the added text the rendered after side can show.
+// inlineChange is one edit with its exact text on each side.
 type inlineChange struct {
 	revision.InlineEdit
 	N              int
 	Removed, Added string
-	// Hidden is set when some added bytes are syntax, diagram source or
-	// otherwise unmapped, so only the source shows the whole change.
-	Hidden bool
+	Hidden         bool // only the source shows the whole change
+	SourceOnly     bool // no rendered location for a label
 }
 
 func (c inlineChange) Label() string {
@@ -42,10 +39,11 @@ func (c inlineChange) Label() string {
 
 // inline is the rendered after side with the edits marked in place.
 type inline struct {
-	Before, After revision.Side
-	Touched       revision.Touched
-	Changes       []inlineChange
-	View          template.HTML
+	Before, After         revision.Side
+	Touched               revision.Touched
+	Changes               []inlineChange
+	BeforeView, AfterView template.HTML
+	View                  template.HTML
 }
 
 // Render emits each mapped text run as exactly one span[data-start] holding
@@ -63,16 +61,40 @@ type run struct {
 }
 
 func inlineComparison(c revision.Comparison) inline {
-	out := inline{Before: c.Before, After: c.After, Touched: c.Touched}
-	before, after := c.Before.Markdown, c.After.Markdown
-	for i, e := range c.Inline {
-		out.Changes = append(out.Changes, inlineChange{
-			InlineEdit: e, N: i + 1,
-			Removed: string(before[e.Before.Start:e.Before.End]),
-			Added:   string(after[e.After.Start:e.After.End]),
-		})
+	out := inline{
+		Before: c.Before, After: c.After, Touched: c.Touched,
+		BeforeView: preview(c.Before), AfterView: preview(c.After),
 	}
-	page := markdown.Rich(after, c.After.Assets)
+	out.View = out.AfterView
+	if len(c.Inline) == 0 {
+		return out
+	}
+	before, after := mappedRuns(string(out.BeforeView)), mappedRuns(string(out.AfterView))
+	out.Changes = make([]inlineChange, len(c.Inline))
+	for i, e := range c.Inline {
+		ch := &out.Changes[i]
+		ch.InlineEdit, ch.N = e, i+1
+		ch.Removed = string(c.Before.Markdown[e.Before.Start:e.Before.End])
+		ch.Added = string(c.After.Markdown[e.After.Start:e.After.End])
+		removed, _ := coverage(before, e.Before)
+		added, diagram := coverage(after, e.After)
+		// A diagram has a known figure for its label. For a change with no
+		// visible text on either side, don't borrow the next prose run.
+		ch.SourceOnly = removed == 0 && added == 0 && !diagram
+		ch.Hidden = ch.SourceOnly || removed < visibleBytes(ch.Removed) || added < visibleBytes(ch.Added)
+	}
+	changes := out.Changes
+	sourceOnly := func(ch inlineChange) bool { return ch.SourceOnly }
+	if slices.ContainsFunc(changes, sourceOnly) {
+		changes = slices.DeleteFunc(slices.Clone(changes), sourceOnly)
+	}
+	if len(changes) > 0 {
+		out.View = template.HTML(mark(string(out.AfterView), after, changes))
+	}
+	return out
+}
+
+func mappedRuns(page string) []run {
 	figures := diagramFigure.FindAllStringIndex(page, -1)
 	var runs []run
 	for _, m := range mappedRun.FindAllStringSubmatchIndex(page, -1) {
@@ -85,29 +107,30 @@ func inlineComparison(c revision.Comparison) inline {
 		}
 		runs = append(runs, r)
 	}
-	// Only runs outside diagrams are visible in the preview.
-	shown := make([]int, len(out.Changes))
-	for _, r := range runs {
+	return runs
+}
+
+// coverage counts non-spacing bytes in the edit's exact mapped runs.
+// A diagram's runs are in its source, not in the drawing.
+func coverage(runs []run, edit revision.Range) (shown int, diagram bool) {
+	if edit.Start == edit.End {
+		return 0, false
+	}
+	first, _ := slices.BinarySearchFunc(runs, edit.Start, func(r run, at int) int {
+		return cmp.Compare(r.start+len(r.text), at+1)
+	})
+	for _, r := range runs[first:] {
+		if r.start >= edit.End {
+			break
+		}
 		if r.figure >= 0 {
+			diagram = true
 			continue
 		}
-		first, last := overlapping(out.Changes, r.start, r.start+len(r.text))
-		for i := first; i < last; i++ {
-			ch := out.Changes[i]
-			from, to := max(r.start, ch.After.Start), min(r.start+len(r.text), ch.After.End)
-			if from < to {
-				shown[i] += visibleBytes(r.text[from-r.start : to-r.start])
-			}
-		}
+		from, to := max(edit.Start-r.start, 0), min(edit.End-r.start, len(r.text))
+		shown += visibleBytes(r.text[from:to])
 	}
-	// Line breaks and spacing between blocks are never mapped; only other
-	// unmapped bytes (syntax, diagram source, link targets) hide a change.
-	for i := range out.Changes {
-		ch := &out.Changes[i]
-		ch.Hidden = shown[i] < visibleBytes(ch.Added)
-	}
-	out.View = template.HTML(mark(page, runs, out.Changes))
-	return out
+	return shown, diagram
 }
 
 // mark splits mapped runs at edit boundaries, wraps added bytes in ins and

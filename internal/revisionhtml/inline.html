@@ -11,7 +11,7 @@
     {{range .Changes}}
     <li id="c{{.N}}">
       <h3>{{.Label}}</h3>
-      <p><a href="#v{{.N}}">In the document</a> · <a href="#b{{.N}}">Before source, bytes [{{.Before.Start}}, {{.Before.End}})</a> · <a href="#a{{.N}}">After source, bytes [{{.After.Start}}, {{.After.End}})</a></p>
+      <p>{{if .SourceOnly}}Visible only in source{{else}}<a href="#v{{.N}}">In the document</a>{{end}} · <a href="#b{{.N}}">Before source, bytes [{{.Before.Start}}, {{.Before.End}})</a> · <a href="#a{{.N}}">After source, bytes [{{.After.Start}}, {{.After.End}})</a></p>
       {{if .Removed}}<div class="removed"><b>− Removed</b><pre><code>{{changes .Removed}}</code></pre></div>{{end}}
       {{if .Added}}<div class="added"><b>+ Added</b><pre><code>{{changes .Added}}</code></pre></div>{{end}}
     </li>
@@ -25,6 +25,9 @@
   <header>
     <h2>Inline changes</h2>
     <p class="hint">The {{.After.Selector}} side, rendered, with added text marked “Change N” and underlined, and removed source shown struck through where it was. Removed text is a copy for reading, not part of the document.</p>
+    {{range .Changes}}{{if .SourceOnly}}
+    <p id="v{{.N}}"><span class="change-tag">{{.Label}}</span> Visible only in source: <a href="#b{{.N}}">Before</a> · <a href="#a{{.N}}">After</a></p>
+    {{end}}{{end}}
   </header>
   <div class="preview inline-view" tabindex="0" role="region" aria-label="Inline changes preview">{{.View}}</div>
 </article>

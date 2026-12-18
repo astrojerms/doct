@@ -34,7 +34,7 @@
           {{template "identity" .Before}}
           <details><summary>Before Markdown</summary>{{template "source" .Before}}{{if not .Before.Markdown}}<p>Empty file</p>{{end}}<pre class="full" tabindex="0"><code>{{marked .Before.Markdown .Comparison.Inline true}}</code></pre></details>
         </header>
-        <div class="preview" tabindex="0" role="region" aria-label="Before preview">{{preview .Before}}</div>
+        <div class="preview" tabindex="0" role="region" aria-label="Before preview">{{.Inline.BeforeView}}</div>
       </article>
       <article id="after" aria-label="After" tabindex="-1">
         <header>
@@ -42,7 +42,7 @@
           {{template "identity" .After}}
           <details><summary>After Markdown</summary>{{template "source" .After}}{{if not .After.Markdown}}<p>Empty file</p>{{end}}<pre class="full" tabindex="0"><code>{{marked .After.Markdown .Comparison.Inline false}}</code></pre></details>
         </header>
-        <div class="preview" tabindex="0" role="region" aria-label="After preview">{{preview .After}}</div>
+        <div class="preview" tabindex="0" role="region" aria-label="After preview">{{.Inline.AfterView}}</div>
       </article>
     </div>
     <section class="panel" id="source" aria-labelledby="source-title" tabindex="-1">

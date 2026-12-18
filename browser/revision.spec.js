@@ -276,6 +276,46 @@ function violations(page) {
   return errors;
 }
 
+test('follow source-only changes and outstanding work from an offline report', async ({ binary, page, session }) => {
+  const { file, cli } = session;
+  writeFileSync(file, 'é [Read](old) next.\n');
+  cli('init', file);
+  const { guard } = cli('round', file, '--as', 'Jo');
+  const { entry } = cli('round', file, '--as', 'Jo', '--mark-reviewed', guard);
+  writeFileSync(file, 'é [Read]() next.\n');
+  const { thread } = cli('comment', file, '--quote', 'next', '--body', 'Private question');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'private proposal');
+  const report = roundReport(binary, session, 'removed', '--as', 'Jo');
+  const reverse = compare(binary, session, 'added', 'current', entry.id);
+  const requests = await offline(page, report, reverse);
+  const errors = violations(page);
+  for (const url of [reverse, report]) {
+    await page.goto(url.href);
+    const preview = page.getByRole('region', { name: 'Inline changes preview' });
+    await expect(preview).toHaveText('é Read next.');
+    await expect(preview.locator('del,ins')).toHaveCount(0);
+    await expect(page.locator('#v1')).toContainText('Visible only in source');
+    for (const [name, prefix] of [['Before', 'b'], ['After', 'a']]) {
+      const removed = (url === report) === (name === 'Before');
+      const link = page.locator('#c1').getByRole('link', { name: `${name} source, bytes [10, ${removed ? 13 : 10})` });
+      await link.click();
+      const mark = page.locator(`#${prefix}1`);
+      await expect(mark).toBeVisible();
+      await expect(mark).toHaveText(removed ? 'old' : '⁁ change 1');
+    }
+  }
+  const work = page.locator('#work p');
+  await expect(work).toHaveCount(2);
+  for (const [row, item] of [[work.first(), thread.messages[0].id], [work.last(), suggestion.id]]) {
+    await expect(row).toContainText(item);
+    const id = await row.locator('code').first().innerText();
+    expect(cli('thread', file, id).thread.id).toBe(thread.id);
+  }
+  expect(await page.content()).not.toMatch(/Private question|private proposal/);
+  expect(errors).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
 test('read inline changes in a narrow offline comparison and round report', async ({ binary, page, session }) => {
   const { file, cli } = session;
   writeFileSync(file, '# Plan\n\nShip the old plan.\n\nSome *text* here.\n\nKeep this.\n\nFinal paragraph.\n');

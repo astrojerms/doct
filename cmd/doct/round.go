@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -160,7 +159,7 @@ func showRound(out io.Writer, a roundArgs) error {
 func markRound(out io.Writer, a roundArgs) error {
 	m, err := revision.MarkReviewed(a.RoundOptions, a.guard)
 	switch {
-	case errors.Is(err, revision.ErrStaleGuard), errors.Is(err, revision.ErrMarkInterrupted):
+	case errors.Is(err, revision.ErrStaleGuard), errors.Is(err, revision.ErrMarkInterrupted), errors.Is(err, revision.ErrMarkUncertain):
 		return fmt.Errorf("%w; inspect again with: %s", err, inspectCommand(a))
 	case err != nil:
 		return err
@@ -187,12 +186,11 @@ func roundReport(r revision.Round, now time.Time) revisionhtml.Round {
 	}
 	for _, g := range r.Work {
 		for _, item := range g.Items {
-			id := cmp.Or(item.SuggestionID, item.AddressID, item.RequestID, item.MessageID, g.ThreadID)
-			status := g.Status
-			if item.Kind == "pending_decision" {
-				status = "pending"
-			}
-			report.Work = append(report.Work, revisionhtml.WorkItem{ID: id, Kind: item.Kind, Status: status})
+			report.Work = append(report.Work, revisionhtml.WorkItem{
+				ThreadID: g.ThreadID, Status: g.Status, Kind: item.Kind,
+				MessageID: item.MessageID, RequestID: item.RequestID,
+				AddressID: item.AddressID, SuggestionID: item.SuggestionID,
+			})
 		}
 	}
 	return report

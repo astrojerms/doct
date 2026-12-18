@@ -90,6 +90,23 @@ func TestInlineView(t *testing.T) {
 	}
 }
 
+func TestSourceOnlyChange(t *testing.T) {
+	for _, c := range []struct{ before, after string }{
+		{"[Read](old) next.\n", "[Read]() next.\n"},
+		{"[Read]() next.\n", "[Read](old) next.\n"},
+		{"a &amp; b\n", "a & b\n"},
+		{"one  \ntwo\n", "one\ntwo\n"},
+	} {
+		var cmp revision.Comparison
+		cmp.Before.Markdown, cmp.After.Markdown = []byte(c.before), []byte(c.after)
+		cmp.Hunks, cmp.Inline = revision.Changes(cmp.Before.Markdown, cmp.After.Markdown)
+		v := inlineComparison(cmp)
+		if len(v.Changes) != 1 || !v.Changes[0].Hidden || strings.Contains(string(v.View), "change-tag") {
+			t.Errorf("%q → %q: expected source fallback, not a position in prose: %+v, %s", c.before, c.after, v.Changes, v.View)
+		}
+	}
+}
+
 func TestInlineViewCoarse(t *testing.T) {
 	before := strings.Repeat("removed line\n", 70000)
 	after := strings.Repeat("added line\n", 70000)

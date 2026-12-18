@@ -473,9 +473,10 @@ export function createCollaboration({shared, room, button, getView, getSource, c
         if (end > source.length || (source[start] & 0xc0) === 0x80 ||
             !replacement.every((byte, i) => source[start + i] === byte)) {
           row.append(element('p', 'The recorded replacement does not match the current source at this position, so it is not shown.', 'handoff'));
-        } else if (start === end) {
-          row.append(element('p', `Applied as a deletion at UTF-8 byte ${start} of the current revision.`, 'handoff'));
-        } else button(actions, 'Show applied change', () => showRange(start, end));
+        } else {
+          if (start === end) row.append(element('p', `Applied as a deletion at UTF-8 byte ${start} of the current revision.`, 'handoff'));
+          button(actions, 'Show applied change', () => showRange(start, end));
+        }
       }
     }
     addressedBy(row, actions, thread, suggestion.id, {thread: thread.id, suggestion: suggestion.id});

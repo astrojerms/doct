@@ -1,8 +1,8 @@
 const { expect } = require('@playwright/test');
 const { renameSync, writeFileSync } = require('node:fs');
-const { painted } = require('./open');
+const { openLive, painted } = require('./open');
 const { test, join } = require('./present');
-const { button } = require('./discussion');
+const { button, message } = require('./discussion');
 
 async function search(page, query) {
   await button(page, 'Search').click();
@@ -41,6 +41,112 @@ test('evidence replaces the search hit without retargeting a private comment', a
   await expect(page.locator('#source-match')).toBeHidden();
   await expect(page.locator('#composer blockquote')).toHaveText('queue');
   await expect(page.locator('#message')).toHaveValue('Keep this question.');
+});
+
+test('hidden, partially rendered and empty evidence shows the exact current source', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, '[Read](oldnew). Café <img src="never">');
+  const { thread } = cli('comment', file, '--quote', 'old', '--body', 'Remove the prefix.');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', '');
+  cli('accept', file, suggestion.id);
+  function report(from, to) {
+    const { thread: current, revision } = cli('thread', file, thread.id);
+    const result = cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+      '--guard', current.controls[0].guard, '--body', 'Check this range.', '--start', `${from}`, '--end', `${to}`);
+    return button(message(page, result.thread.messages.at(-1).id), 'Show reported range');
+  }
+  const hidden = report(7, 10);
+  const clipped = report(7, 12);
+  const gap = report(1, 12);
+  const point = report(18, 18);
+  await openLive(page, await start());
+  const source = page.getByRole('region', { name: 'Source match' });
+  await hidden.click();
+  await expect(source).toBeFocused();
+  await expect(source).toContainText('UTF-8 bytes 7–10');
+  await expect(source.locator('mark')).toHaveText('new');
+  await expect(source).toContainText('[Read](new). Café <img src="never">');
+  await expect(source.locator('img')).toHaveCount(0);
+  for (const [action, quote] of [[clipped, 'new).'], [gap, 'Read](new).']]) {
+    await action.click();
+    await expect(source.locator('mark')).toHaveText(quote);
+    expect(await painted(page, 'match')).toEqual([]);
+  }
+  await point.click();
+  await expect(source).toContainText('Insertion point at UTF-8 byte 18');
+  await expect(source.getByRole('img', { name: 'Insertion point' })).toBeInViewport();
+  await expect(source).toContainText('Café⁁ ');
+  await button(page, 'Show applied change').click();
+  await expect(source).toContainText('Insertion point at UTF-8 byte 7');
+  await expect(source).toContainText('[Read](⁁new).');
+  writeFileSync(file, '[Read](later).');
+  await expect(hidden).toHaveCount(0);
+  await expect(button(page, 'Show applied change')).toHaveCount(0);
+  await expect(page.locator('#source-match')).toBeEmpty();
+});
+
+test('comparison splits and rejoins preserve a draft on the second occurrence only', async ({ page, session }) => {
+  await session.open('Préface queue old queue.');
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(session.file, 'Préface queue new queue.');
+  const run = page.locator('#document p span[data-start]');
+  await expect(run).toHaveText('Préface queue new queue.');
+  const box = await run.boundingBox();
+  await run.dblclick({ position: { x: box.width - 24, y: box.height / 2 } });
+  await button(page, 'Comment').click();
+  await page.locator('#message').fill('Only this queue.');
+  for (const action of ['Compare', 'Full view', 'Compare']) {
+    await button(page, action).click();
+    await expect(page.locator('#document [data-ghost]')).toHaveCount(action === 'Compare' ? 1 : 0);
+    expect(await painted(page, 'draft')).toEqual(['queue']);
+    const byte = await page.evaluate(() => {
+      const [range] = CSS.highlights.get('draft');
+      const before = range.startContainer.data.slice(0, range.startOffset);
+      return Number(range.startContainer.parentElement.dataset.start) + new TextEncoder().encode(before).length;
+    });
+    expect(byte).toBe(Buffer.byteLength('Préface queue new '));
+    await expect(page.locator('#message')).toHaveValue('Only this queue.');
+  }
+  writeFileSync(session.file, 'Préface queue now queue.');
+  await button(page, 'Update comparison').click();
+  await expect(page.locator('#post')).toBeDisabled();
+  await expect(page.locator('#message')).toHaveValue('Only this queue.');
+  expect(await painted(page, 'draft')).toEqual([]);
+});
+
+test('a private draft spans current runs only and source evidence ends with access', async ({ page, presentation }) => {
+  const { present, cli } = presentation;
+  const ready = await present('queue old queue.');
+  const file = ready.path;
+  const { thread } = cli('comment', file, '--quote', 'old', '--body', 'Where does this go?');
+  await join(page, ready);
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(file, 'queue new queue.');
+  const { thread: current, revision } = cli('thread', file, thread.id);
+  cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+    '--guard', current.controls[0].guard, '--body', 'Here in queue new queue.', '--start', '6', '--end', '6');
+  const show = button(page, 'Show reported range');
+  await expect(show).toBeVisible();
+  await search(page, 'queue new queue');
+  await button(page, 'Comment on match').click();
+  await page.locator('#message').fill('Keep these words.');
+  await button(page, 'Compare').click();
+  await expect(page.locator('#document [data-ghost] del')).toHaveText('old');
+  expect((await painted(page, 'draft')).join('')).toBe('queue new queue');
+  await button(page, 'Full view').click();
+  expect(await painted(page, 'draft')).toEqual(['queue new queue']);
+  await show.click();
+  const context = page.locator('#source-match');
+  await expect(context).toContainText('queue ⁁new queue.');
+  const sidecar = `${file}.doct.json`;
+  renameSync(sidecar, `${sidecar}.saved`);
+  await expect(page.locator('#connection')).toHaveText('Retrying');
+  await expect(context).toBeEmpty();
+  await show.click();
+  await expect(context).toBeHidden();
+  await expect(page.locator('#message')).toHaveValue('Keep these words.');
 });
 
 test('the open outline contains only current headings before and after presentation loss', async ({ page, presentation }) => {

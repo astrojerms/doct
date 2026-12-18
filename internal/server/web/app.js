@@ -158,7 +158,7 @@ function runAfter(offset) {
   return lo;
 }
 
-function project({start, end}) {
+function project({start, end}, complete = false) {
   const index = runAfter(start);
   const first = runs[index];
   // A deletion leaves a caret, possibly at the very end of a run.
@@ -171,6 +171,13 @@ function project({start, end}) {
   let i = runAfter(end - 1);
   if (!runs[i] || runs[i].start >= end) i--;
   const last = runs[i];
+  // Evidence must include even the hidden syntax between visible endpoints.
+  if (complete) {
+    if (first.start > start || last.end < end) return;
+    for (let j = index; j < i; j++) {
+      if (runs[j].end !== runs[j + 1].start) return;
+    }
+  }
   return mappedRange(first, last, Math.max(start, first.start), Math.min(end, last.end));
 }
 
@@ -205,7 +212,8 @@ function mappedRange(first, last, start, end) {
 function mark(name, ranges) {
   if (!CSS.highlights) return;
   const highlight = new Highlight();
-  if (name === 'match') highlight.priority = 1;
+  if (name === 'draft') highlight.priority = 1;
+  if (name === 'match') highlight.priority = 2;
   for (const range of ranges) highlight.add(range);
   CSS.highlights.set(name, highlight);
 }
@@ -558,11 +566,29 @@ function filterMarks() {
   room.layout();
 }
 
+// A draft's live Range collapses when its run is replaced. Rebuild from
+// the original byte start, never a text search or the latest selection.
+function* draftRanges({start, quote}) {
+  const end = start + encoder.encode(quote).length;
+  const range = project({start, end});
+  if (!range) return;
+  if (!rounds.ghostIn(range)) {
+    yield range;
+    return;
+  }
+  // Only current runs belong to a draft spanning a comparison annotation.
+  for (let i = runAfter(start); i < runs.length && runs[i].start < end; i++) {
+    const run = runs[i];
+    yield mappedRange(run, run, Math.max(start, run.start), Math.min(end, run.end));
+  }
+}
+
 // Runs were split or rejoined. Project the same discussions onto them again.
 function remark() {
   if (!view) return;
   // A search hit holds a live Range into the runs that just changed.
   reader.clearMatch();
+  if (draft?.op === 'comment' && !draft.target && !staleDraft()) mark('draft', draftRanges(draft));
   allRanges.clear();
   for (const thread of view.threads) {
     if (thread.target || thread.location.state !== 'attached' || thread.unhighlighted) continue;
@@ -586,15 +612,16 @@ const collaboration = createCollaboration({
     focusThread('card', suggestion);
   },
   showPassage: id => visit(id, 'passage'),
-  // Highlight exact current bytes only. Evidence on another revision or in
-  // syntax with no rendered text is explained instead of guessed.
   showRange(start, end) {
+    if (!synced) return notify('Wait for the review to reconnect before following evidence.');
     reader.clearMatch();
-    const range = project({start, end});
-    if (!range) return notify('This range is visible only in source.');
+    const range = start < end && CSS.highlights && project({start, end}, true);
+    if (!range || rounds.ghostIn(range)) return showSourceRange(start, end);
     revealSource(range);
+    const rect = firstFragment(range);
+    if (!rect?.width) return showSourceRange(start, end);
     mark('match', [range]);
-    passage(range);
+    passage(range, rect);
   }
 });
 const rounds = createRounds({
@@ -1016,8 +1043,7 @@ function focusThread(destination, suggestion) {
   room.align(card, target);
 }
 
-function passage(range) {
-  const rect = firstFragment(range);
+function passage(range, rect = firstFragment(range)) {
   if (!rect) return;
   revealLine(range, rect);
   const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
@@ -1026,6 +1052,30 @@ function passage(range) {
     const space = Math.max(0, bottom - top - rect.height);
     window.scrollBy(0, rect.top - top - space / 3);
   }
+}
+
+// Keep the complete range and a little surrounding source outside the
+// selectable article. Clip only the context, on UTF-8 character boundaries.
+function showSourceRange(start, end) {
+  let from = Math.max(0, start - 52), to = Math.min(source.length, end + 52);
+  while ((source[from] & 0xc0) === 0x80) from++;
+  while ((source[to] & 0xc0) === 0x80) to--;
+  const context = $('#source-match');
+  const marked = document.createElement('mark');
+  const insertion = start === end;
+  marked.textContent = insertion ? '⁁' : decoder.decode(source.subarray(start, end));
+  if (insertion) {
+    marked.setAttribute('role', 'img');
+    marked.setAttribute('aria-label', 'Insertion point');
+  }
+  const label = insertion ? `Insertion point at UTF-8 byte ${start}` : `UTF-8 bytes ${start}–${end} (end exclusive)`;
+  const excerpt = document.createElement('pre');
+  excerpt.append(decoder.decode(source.subarray(from, start)), marked, decoder.decode(source.subarray(end, to)));
+  context.replaceChildren(`Current source · ${label}`, excerpt);
+  context.hidden = false;
+  context.focus();
+  context.scrollIntoView({block: 'start'});
+  passage(marked);
 }
 
 // A workspace passage is a reference to exact source bytes, not a relocated
@@ -1274,6 +1324,7 @@ async function request(path, signal, data, reviewer) {
   const refused = path === '/api/document' && (status === 401 || status === 403 || status === 404);
   if (!signal?.aborted && view && (refused || (presentation && path === '/api/review' && status === 404))) {
     rounds.accessLost();
+    reader.clearMatch();
     if (presentation) {
       updates.refused = true;
       if (synced) setConnection('Retrying', 'Review unavailable.', status);
@@ -1366,6 +1417,7 @@ function presentationChanged() {
   // A mismatched snapshot never reaches render. End the pass here without
   // clearing the private presentation queue the reviewer may need to copy.
   rounds.listenerChanged();
+  reader.clearMatch();
   disconnect();
   setConnection('Session changed');
   notify('Review session changed. Copy any private work before reloading to open the new session.');

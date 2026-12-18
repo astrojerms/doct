@@ -151,6 +151,28 @@ the state file on `serve` instead of redirecting stdin. Repeat `--asset
 RELATIVE` for each independently approved image on `serve`, `follow`, and
 `resume`. Recheck the files first. Restart `follow` to renew its own grants.
 
+### Resume from remaining work
+
+With doct v0.20.0 or later, [examples/resume.py](../../examples/resume.py)
+rebuilds an agent's queue from [`work`](../reference/review-commands.md#remaining-work)
+without any review pass or private history. Keep a private state file
+with the IDs you delivered and any write whose result you never saw:
+
+```sh
+python3 examples/resume.py plan design.md --as jo --state "$work/jo.json"
+python3 examples/resume.py address design.md --as jo --state "$work/jo.json" \
+    --thread THREAD_ID --message MESSAGE_ID --suggestion SUGGESTION_ID < evidence.md
+```
+
+`plan` inspects each listed thread again and prints one JSON line per
+thread. It confirms earlier evidence by message ID and target and reports
+a missing or conflicting result instead of retrying. `address` records
+the attempt first, then [reports the message addressed](../reference/review-commands.md#report-addressed-feedback)
+with a fresh revision and guard. Neither resolves feedback, decides
+proposals, or requests another round. Reporting an address writes review
+format 7, so [upgrade everyone sharing the review](../getting-started/installation.md#upgrade-a-shared-review)
+first.
+
 ### Supply your own answer logic
 
 In a trusted copy of `examples/agent.py`, pass your Python function to

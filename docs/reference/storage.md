@@ -92,6 +92,7 @@ to the `.doct.json` format, not the doct release.
 | 4 | **Send review** (submit a batch) or **Finish review**, even without comments | v0.9.0 |
 | 5 | Post or send an artifact comment, immediately or in a batch (requires doct v0.13.0 or later) | v0.12.0 |
 | 6 | Send a queued reply in a presentation, alone or in a batch (requires doct v0.19.0 or later) | v0.18.0 |
+| 7 | Report feedback addressed, or accept a proposal so that the review records its applied revision (requires doct v0.20.0 or later) | v0.19.0 |
 
 Reading, listing targets, following references, presenting and drafting don't
 upgrade a review. Ordinary local assignments and proposals don't require an
@@ -134,6 +135,39 @@ without changing stored positions or receipts. Sharing with discussion
 preserves delivery evidence and notes, not private undo payloads, host
 state, or [encrypted presentation drafts](configuration.md#presentation-draft-recovery).
 Digests can confirm guesses about removed content. They aren't encryption.
+
+### Address evidence and applied revisions
+
+The first committed [address evidence](review-commands.md#report-addressed-feedback),
+or the first acceptance that records `applied_revision`, upgrades the
+sidecar to v7 in the same write. Rejections, replies, and other writes
+keep the existing version. A pending acceptance journal written by an
+earlier release still recovers: doct records only the legacy `accepted`
+decision, with an unknown result, and doesn't upgrade the review.
+
+An address is stored on its reply message as `address` with the target
+`message_id`, the `feedback_digest` of that message's exact state, the
+reviewed `revision`, and at most one link: `suggestion_id` or `start` and
+`end`. An accepted suggestion adds `applied_revision`. Merge, history, and
+[sync](../guides/offline-sync.md) compare `status` and `applied_revision`
+together as one decision. Sync refuses to introduce address evidence or a
+decision from an offline copy.
+
+### Review passes
+
+[Review passes](../guides/revision-history.md#review-since-your-last-pass)
+never enter the sidecar. A durable pass lives under `doct/rounds/` in
+your user configuration directory, beside `doct/revisions/`, with the same
+`0700` directory and `0600` file permissions. Each record is keyed by the
+history binding and exact handle and holds only the entry ID and sorted
+SHA-256 fingerprints of visible discussion records, at most 32,768 records
+and 8 MiB per file. Packing, exporting,
+merging, syncing, and sharing never carry passes. Browser and connected
+terminal passes stay in the client unless the reviewer saves them encrypted,
+separately from drafts: the browser in its `doct-passes` IndexedDB
+database, the terminal under `doct/passes/`. Like `doct/revisions/`,
+both `doct/rounds/` and `doct/passes/` are reserved private storage and
+can't hold a review or source file.
 
 ## Concurrent writes and recovery
 

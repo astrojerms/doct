@@ -101,9 +101,10 @@ artifacts, starting a presentation, and drafting don't upgrade a review.
 | 4 | A [submitted batch or finish](#presentation-delivery) |
 | 5 | A published artifact discussion, immediately or in a batch |
 | 6 | A queued reply committed in a presentation |
+| 7 | [Address evidence](#address-evidence-and-remaining-work) or an acceptance that records `applied_revision` |
 
 The writer never downgrades, even after purge. Clients must reject versions
-they don't understand, including v0.18.0 clients reading format 6. Dropping
+they don't understand, including v0.19.0 clients reading format 7. Dropping
 an unknown field could lose history, attribution, or the selection. Validation
 covers typed selections and original evidence in retained **and** visible
 threads. A malformed stored selection makes the review invalid. A missing
@@ -216,6 +217,32 @@ bits. Leave the review untouched. Private history and source can't commit
 atomically. After an [interrupted change](../guides/revision-history.md#interrupted-writes),
 matching bytes alone don't establish success.
 
+### Review passes and rounds
+
+A review pass is one reviewer's private observation: a history entry ID
+and sorted SHA-256 fingerprints of the discussion records then visible,
+each covering a record's ID and current state, including decision and
+applied revision. `internal/revision` stores durable passes under
+`doct/rounds/`, keyed opaquely by history binding and exact handle, outside
+the ledger's inventory. A pass never holds bodies, hidden discussions,
+image bytes, guards, or keys, and never reaches HTTP, MCP, workspaces,
+URLs, or managed presentations.
+
+`doct round` reads the source, granted images, review, and pass inside
+**one locked observation**. It derives the comparison, placements, record
+classification, `work`, and the mark guard from that state, so a stale
+summary can't be marked. The baseline is `missing`, `available`, or
+`unavailable`; doct never substitutes another entry. A mark rechecks the
+guard under the directory lock, checkpoints unrecorded current source with
+the usual limits, and replaces the pass atomically. It never prunes.
+
+Inline edits are an additive `inline` list derived from the same bounded
+alignment as the existing hunks (512 line edits, 64 MiB search budget,
+exact coarse fallback). `Diff` and `Hunk` JSON are unchanged. Browser and
+connected terminal passes live in client memory and can be saved only on
+request with the existing encrypted recovery primitives, in a namespace
+separate from drafts.
+
 ### Returning a private checkout
 
 [Offline sync](../guides/offline-sync.md) reconciles one private working pair
@@ -284,6 +311,23 @@ same responder and actor kind returns the prior answer. Different evidence
 or outcome conflicts. Summaries derive current, outstanding, and stale reviews
 and pending proposals from the visible snapshot. A changed revision or a
 thread no longer at the reviewed start and quote makes the review stale.
+
+### Address evidence and remaining work
+
+Address evidence is a v7 field on a typed reply: the target message ID,
+a digest of its exact state, the reviewed revision, and at most one link
+to a same-thread suggestion or an exact range. Its `current`, `stale`, or
+`unavailable` state is derived from the visible review; it's never
+inferred from text, acceptance, or resolution. Acceptance records
+`applied_revision` in the same publication as `accepted`. Merge, history,
+and sync treat `(status, applied_revision)` as one decision, and offline
+introduction is refused. Only the first address or recorded applied
+revision upgrades a sidecar to v7.
+
+`work` is a projection of the visible review beside the unchanged
+`summary`, grouped by thread with the kinds `needs_response`,
+`awaiting_verification`, `placement_check`, and `pending_decision`. CLI,
+MCP, `doct round`, and both client snapshots compute it the same way.
 
 ### Suggestion acceptance
 

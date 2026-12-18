@@ -54,7 +54,7 @@ copy](sharing.md#pack-an-editable-copy).
 | Where | Actions |
 | --- | --- |
 | On the checkout or hub | Edit Markdown with `doct edit PATH` or another editor. Highlight, comment on a passage or [artifact](diagrams-and-images.md), post ordinary replies, assign, unassign, resolve, or reopen. |
-| Only on the hub | Correct or withdraw messages, remove marks, reattach, delete, undo, purge, request or answer a review, propose or decide edits, contribute as a protected user or agent, or submit presentation feedback. |
+| Only on the hub | Correct or withdraw messages, remove marks, reattach, delete, undo, purge, request or answer a review, propose or decide edits, report feedback addressed, contribute as a protected user or agent, or submit presentation feedback. |
 
 These restrictions concern **what you can bring back**, not what you'll
 receive. For example, an ordinary offline reply and a queued reply sent

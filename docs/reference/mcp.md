@@ -95,7 +95,8 @@ change their target, identity, role, or personal defaults.
 | `commenter` | `comment` | `body` with either `quote` (integer byte `start` for repeats) or all three of `target`, `revision`, `expected_document_id` |
 | | `reply` | Thread `id`, `body` |
 | | `complete`, `approve` | Request message `id`, evidence `body`, reviewed `revision` |
-| | `suggest` | Thread `id`, `replacement` (empty string for deletion) |
+| | `address` | Thread `id`, target `message`, evidence `body`, reviewed `revision`, whole-thread `guard`, and optionally either `suggestion` or both `start` and `end`. See [report addressed feedback](review-commands.md#report-addressed-feedback). |
+| | `suggest` | Thread `id`, replacement (empty string for deletion) |
 | `editor` | `assign` | Thread `id`, `assignee` |
 | | `request` | Thread `id`, `assignee` (recipient), `body` (question) |
 | | `unassign`, `resolve`, `reopen` | Thread `id` |
@@ -112,6 +113,12 @@ local MCP editor can moderate or decide proposals. `edit` corrects a
 **message**, not Markdown. No MCP role allows free-form source edits,
 private checkpoints, or previewing or performing a purge.
 
+`summary` returns [`work`](review-commands.md#remaining-work) beside the
+unchanged summary groups. No tool reads or marks a [review pass](../guides/revision-history.md#review-since-your-last-pass).
+A resumed agent can rebuild its queue from `work`, its saved delivery IDs,
+and a fresh `thread`. `address` reports evidence only. It can't resolve
+feedback or decide a proposal.
+
 ### Write preconditions
 
 All writes accept a `revision` string. Pass the inspected revision. It's
@@ -124,8 +131,9 @@ whole-thread guard.
   `revision`. Use its `document_id` as `expected_document_id`, even if empty.
   Remote MCP pins the instance itself. To answer the question, use `thread`
   and `reply` by ID, not another `comment`.
-- **Whole-thread guard:** for `assign`, `unassign`, `request`, `complete`,
-  `approve`, `suggest`, `accept`, and `reject`, you can pass
+- **Whole-thread guard:** `address` requires `guard`. For `assign`,
+  `unassign`, `request`, `complete`, `approve`, `suggest`, `accept`, and
+  `reject`, you can pass
   `thread.controls[0].guard` as `guard` alongside the revision. Use the
   thread guard even if `id` names a request or suggestion.
 - **Reply:** only local MCP with `--review` accepts a whole-thread `guard` on

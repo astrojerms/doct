@@ -20,6 +20,7 @@ doct notifications TARGET --as NAME
 doct suggest TARGET THREAD_ID --with TEXT [--author NAME]
 doct accept TARGET SUGGESTION_ID
 doct reject TARGET SUGGESTION_ID
+doct address TARGET THREAD_ID --message MESSAGE_ID --revision REV --guard TOKEN (--body TEXT | --body-stdin) [--suggestion SUGGESTION_ID | --start N --end N] [--author NAME]
 ```
 
 `TARGET` is a local path or a trusted session base URL. For project storage,
@@ -34,8 +35,8 @@ inspected [thread result](cli.md#json-for-scripts):
 
 | Option | What it checks | When required |
 | --- | --- | --- |
-| `--revision REV` | The Markdown bytes still match `revision`. This doesn't detect new messages, assignments, or reattachment to identical words. | `complete`, `approve`, and remote `accept` |
-| `--guard TOKEN` | The whole discussion still matches `thread.controls[0].guard`, including its selection and proposals. Don't use a message guard. | Remote `accept` |
+| `--revision REV` | The Markdown bytes still match `revision`. This doesn't detect new messages, assignments, or reattachment to identical words. | `complete`, `approve`, `address`, and remote `accept` |
+| `--guard TOKEN` | The whole discussion still matches `thread.controls[0].guard`, including its selection and proposals. Don't use a message guard. | `address` and remote `accept` |
 
 Neither check grants permission. If one fails, inspect the current passage
 and thread before deciding what to do. Don't substitute fresh values to
@@ -167,6 +168,86 @@ Check `message_id`, `request_id`, `author`, `outcome`, and `agent` where
 applicable. Notifications include resolved discussions. They describe
 current visible data, not a log of delivered alerts.
 
+### Remaining work
+
+Starting with doct v0.20.0, `summary --json` also returns `work` beside
+the unchanged `summary` arrays, and human `doct summary` ends with
+**Remaining work:**. The same projection appears in MCP
+`summary`, [`doct round`](../guides/revision-history.md#review-since-your-last-pass),
+and the browser and terminal snapshots. `work` groups items by visible
+thread in review order. An empty review returns `work: []`.
+
+Every open thread and every pending proposal appears, whether or not it's
+assigned, placed, stale, or covered by anyone's review pass. Each item
+identifies its feedback, request, address, or proposal ID and one kind:
+
+| Kind | Meaning |
+| --- | --- |
+| `needs_response` | Feedback or a request still waits for an answer. |
+| `awaiting_verification` | An author [reported the feedback addressed](#report-addressed-feedback). A reviewer still has to check it. |
+| `placement_check` | The thread is ambiguous or detached, an artifact can't be verified, or a request or proposal target is stale, moved, or unplaced. A passage that simply shifted after an edit elsewhere isn't work. The original quote or target stays reachable. |
+| `pending_decision` | A proposal waits for acceptance or rejection, including a stale one or one on a resolved thread. |
+
+Each group has `thread_id`, `status` (`open`, or `resolved` only while a
+proposal is pending), `placement` (`attached`, `ambiguous`, or `detached`),
+the distinct `kinds` in the order above, `items`, and `decided`. Items name
+`kind` plus whichever apply: `message_id`, `request_id` and recipient `to`,
+`address_id`, `suggestion_id`, `author`, `agent`, `revision`, a range
+`start` and `end`, and for `placement_check` a `reason` and `detail`. For
+the thread itself, `reason` is `ambiguous` or `detached`, and `detail`
+explains it, for example `unverified image`. For a request or proposal
+target, `reason` is `moved`, `stale`, or `unplaced`. Pending decisions
+also report `stale` and `addressed_by`.
+
+Accepted and rejected proposals appear in `decided`, not as work. Each has
+`suggestion_id`, `status`, `author`, and `result`: `applied` with its
+`applied_revision`, `unknown` for an acceptance recorded before v0.20.0,
+or `rejected`.
+Fetch message bodies with `thread`; `work` doesn't repeat them. Address
+evidence never removes a thread from work. Only a permitted resolution,
+withdrawal, or hiding does, and only once no proposal on it is pending.
+
+### Report addressed feedback
+
+`address` appends one immutable **reported addressed** message to an open
+thread. It points at an earlier comment, ordinary reply, or request
+question by `--message`. It doesn't answer a request, resolve the thread,
+decide a proposal, or edit Markdown. doct never infers it from text,
+acceptance, or resolution.
+
+1. Inspect the thread with `doct thread TARGET THREAD_ID --json`. Take
+   `revision` and `thread.controls[0].guard` from that same result.
+2. Post the evidence with exactly one of `--body` or `--body-stdin`.
+   Optionally link one piece of evidence:
+   - `--suggestion SUGGESTION_ID` for a proposal on the same thread, or
+   - both `--start N` and `--end N` for a UTF-8 byte range on that
+     revision. Pass `--start 0` explicitly for the start of the file.
+
+   For example:
+
+   ```text
+   doct address queue.md THREAD_ID --message MESSAGE_ID --revision REV --guard TOKEN --suggestion SUGGESTION_ID --body 'Proposed the expiry check.'
+   ```
+
+The output matches `reply`. In a workspace, use
+`doct workspace ROOT doc ID address …`.
+
+`thread --json` maps each address message ID to its state in
+`address_state`:
+
+- `current`: the target message and linked evidence still match.
+- `stale`: the target message changed, or a linked range is on an older revision.
+- `unavailable`: the target message was withdrawn.
+
+`addressed_by` maps each addressed message or suggestion ID to its address
+message IDs in thread order, so you can
+follow evidence in either direction. An address never transfers to a
+corrected message. You can't edit, withdraw, or undo an address message.
+
+**The first address writes review format 7.** [Upgrade every reader and
+writer](../getting-started/installation.md#upgrade-a-shared-review) to
+doct v0.20.0 or later first.
+
 ### Proposals and decisions
 
 `suggest` needs an **open, attached text** thread. Supply the complete new
@@ -177,7 +258,12 @@ deletion. Omitting `--with` or repeating the original bytes is an error.
 `suggest`, `accept`, and `reject` return `{suggestion, diff}`. The suggestion
 contains `id`, `author`, `created_at`, `anchor`, `replacement`, and `status`
 (`pending`, `accepted`, or `rejected`). The anchor holds the exact `revision`,
-byte `start`, and `quote`. Inspect the `-`/`+` diff, but use the JSON strings
+byte `start`, and `quote`. Starting with doct v0.20.0, an accepted suggestion
+also has `applied_revision`, the source revision its acceptance produced.
+An acceptance without it was recorded by an earlier release, and its
+result is unknown. The first acceptance that records `applied_revision`
+writes [review format 7](storage.md#review-format-versions). Rejections
+don't change the format. Inspect the `-`/`+` diff, but use the JSON strings
 for exact whitespace and line endings. The diff isn't a patch to run.
 
 **Only acceptance applies the edit.** Inspect the source and thread first.

@@ -8,13 +8,13 @@ or `arm64`.
    unfinished work before stopping running clients. For a shared discussion,
    [plan the upgrade with other reviewers](#upgrade-a-shared-review).
 2. Choose a [published release](https://github.com/astrojerms/doct/releases).
-   For example, to install or upgrade to v0.19.0 once published, run:
+   For example, to install or upgrade to v0.20.0 once published, run:
 
    ```sh
-   go install github.com/astrojerms/doct/cmd/doct@v0.19.0
+   go install github.com/astrojerms/doct/cmd/doct@v0.20.0
    ```
 
-   To use the latest published version, replace `@v0.19.0` with `@latest`.
+   To use the latest published version, replace `@v0.20.0` with `@latest`.
    To build an unreleased version from a trusted checkout, run
    `go install ./cmd/doct` at the repository root instead.
 
@@ -27,7 +27,7 @@ command -v doct
 doct version
 ```
 
-Expect a path to the installed executable and a line like `doct v0.19.0`.
+Expect a path to the installed executable and a line like `doct v0.20.0`.
 Both `doct version` and `doct --version` work offline. They report the
 version Go embedded in the running copy. A checkout build can show a
 pseudo-version or a `+dirty` suffix. If version information is missing,
@@ -100,6 +100,14 @@ Keep a backup of the Markdown and the adjacent `.doct.json` discussion
 file together. Reading a discussion doesn't migrate it. Some writes raise
 the [review format version](../reference/storage.md#review-format-versions),
 after which older copies can refuse to open the file.
+
+**Before reporting feedback addressed or accepting a proposal with doct
+v0.20.0, upgrade every reader and writer to v0.20.0 or later.** This
+includes agents, MCP processes, servers, Git merge drivers, and offline
+copies. The first [address evidence](../reference/review-commands.md#report-addressed-feedback)
+or the first acceptance that records its applied revision writes format 7.
+v0.19.0 can't open that file. Reading, `doct round`, marking a review
+pass, replying, and rejecting don't require format 7.
 
 **Before sending a queued reply, upgrade every reader and writer to
 doct v0.19.0 or later.** This includes agents and offline copies. The first

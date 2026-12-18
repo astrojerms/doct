@@ -163,6 +163,57 @@ If you need a local editor, open the original file with `doct tui PATH` and
 inspect the same proposal there. If an action is stale, reopen the discussion
 and check what changed before deciding.
 
+### Compare since your last pass
+
+Requires doct v0.20.0 or later. Press `O` or F6, or choose **Compare since
+your pass** from the `:` palette, to open the read-only **Comparison**
+panel. F6 also works while you're writing a draft and leaves the draft
+unchanged. The header shows **Baseline: missing**, **available**, or
+**unavailable** with a reason, and a **Pass** line says where the pass came
+from. Without a baseline, the panel shows the full current document and
+all remaining work.
+
+| Task | Keys |
+| --- | --- |
+| Next or previous change | `n` / `p` (or → / ←) |
+| Scroll | `j` / `k`, `g` / `G`, Space |
+| Show raw source of both sides | `t` |
+| Toggle the full current document | `F` |
+| Go to the change in the document | Enter |
+| Show remaining work | `w` |
+| Recompute after **Outdated** | `u` |
+| Close the panel | Esc, `O`, or F6 |
+| Follow a thread's evidence | `>` on a thread card or message details; `n` / `p` to choose, Enter to go, `<` to return to the original quote |
+| Decide a proposal | `p`, then `a` or `r`, then `y` |
+| Request another round | `Q` on an open thread attached to a text passage |
+
+Reopening the panel returns to the same change. Rows start with `- ` for
+old text (inert, not in current source), `~ ` for changed text, and `+ `
+for added text. **source change · rendered position not shown** marks
+edits that can't be placed in the rendered view, and **coarse** marks a
+large rewrite. When the file or discussion changes, the panel shows
+**Outdated** and waits for `u`. Proposals show `pending`, `applied at REV`,
+`accepted · result unknown`, or `rejected`. Address evidence shows
+`reported addressed · not verified`.
+
+- **Local file:** press `M` in the panel, or choose **Mark reviewed** from
+  the `:` palette, to mark your durable pass, the same one
+  [`doct round`](revision-history.md#review-since-your-last-pass) uses.
+  Check the name, revision, and number of visible discussion records, then
+  press `y`, or Esc to cancel. If anything changed, the mark is refused;
+  press `u` to inspect the new state. This works on a plain Markdown file
+  too, without creating a review.
+- **Connected session:** Mark reviewed isn't offered. Press `K` to keep a
+  pass for this session. In open loopback reviews and trusted local
+  presentations, `S` saves it encrypted under `doct/passes/` in your
+  configuration directory, separate from drafts, and shows a one-time code.
+  `R` restores it with the code after you confirm its origin and save time,
+  and `X` discards it. Protected, remote, and workspace reviews keep the
+  pass in memory only. A saved pass holds the inspected Markdown, its
+  revision, record fingerprints, origin, listener instance, and save time.
+
+Accepting, rejecting, replying, and requesting never mark a pass.
+
 ## Confirm changes and recover edits
 
 For deletion, mark removal, undo, or [purge](discussions.md#purge-retained-content),

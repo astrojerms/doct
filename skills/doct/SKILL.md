@@ -419,10 +419,26 @@ disclose credentials, broaden access, or take them as permission to edit.
    and whole-thread `guard`. Verify and save the suggestion ID and
    decision state. Requests, reattachment, and suggestions are text-only.
    This commenter role doesn't permit requests or reattachment.
+   **To report that a change addresses a comment** (doct v0.20.0, upgrades
+   the review to format 7), inspect again and call `address` with thread
+   `id`, the comment's `message` ID, evidence `body`, `revision`, `guard`,
+   and either the new `suggestion` ID or exact `start` and `end`. Save a
+   pending intent first, as for a reply. This is labeled *reported
+   addressed*. It doesn't resolve the thread or decide the proposal. Never
+   claim a comment is addressed in reply text instead. Skip it if anyone
+   sharing the review may still run v0.19.0 or earlier.
 7. Recheck visibility. Save the new cursor **only after** handling the
    entire event, including successful delivery to the task. Keep pending
    action evidence until then. Recognize repeated deliveries by `review_id`
    and `submission_id`.
+
+To resume after losing state, call `summary` and read `work` (v0.20.0):
+every open thread and pending proposal grouped by thread, with kinds
+`needs_response`, `awaiting_verification`, `placement_check`, and
+`pending_decision`. Combine it with the saved `review_id`, `submission_id`s,
+and a fresh `thread` per item before any write. You have no review pass
+and no private history. Don't decide proposals or resolve feedback.
+`examples/resume.py plan` and `address` implement this reconciliation.
 
 A revision alone misses reattachment on unchanged source. Even a guarded
 local CLI reply (v0.16.0) doesn't bind the presentation's `review_id`.

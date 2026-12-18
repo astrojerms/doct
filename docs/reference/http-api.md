@@ -47,6 +47,10 @@ returns `document_id: ""` and `threads: []`. Reading doesn't initialize it.
 | `artifacts` | When available, the [artifact inventory](../integrations/agents.md#ask-about-an-artifact), including source ranges and evidence for referenced, granted images. |
 | `actor` | On HTTPS, authenticated `name` and `role`, plus `agent` or `source_write` when applicable. |
 | `presentation` | Only on a [presentation listener](#presentation-api). |
+| `work` | [Remaining work](review-commands.md#remaining-work), in both views. The default view also keeps the unchanged `summary`. |
+
+No response includes a [review pass](../guides/revision-history.md#review-since-your-last-pass),
+private history, or earlier source. Browser passes stay in the page.
 
 Choose the view by request header:
 
@@ -178,6 +182,13 @@ server supplies the author.
 | `complete`, `approve` | Request message | `body` (evidence). The addressed reviewer must use the requested revision. |
 | `suggest` | Open, attached text thread | `replacement` with the complete new Markdown. `""` proposes deletion. |
 | `accept`, `reject` | Suggestion | None. Don't submit replacement text or a patch. |
+| `address` | Open thread | `message_id` (earlier message), `body` (evidence), and optionally either `suggestion_id` (same thread) or both `start` and `end` (UTF-8 bytes on the current revision). On open HTTP, `author` is optional. |
+
+`address` [reports feedback addressed](review-commands.md#report-addressed-feedback)
+and writes review format 7 on first use. It doesn't resolve, answer, or
+decide anything. Commenters and agent grants that can reply can also address.
+Unknown fields return `400`, a stale revision or guard returns `409`, and
+a reader gets `403`.
 
 Approval doesn't apply an edit. Only `accept` can change the source, and
 only a named HTTPS human editor with explicit `source_write: true` can use

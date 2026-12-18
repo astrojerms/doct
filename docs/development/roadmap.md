@@ -14,7 +14,6 @@ and make decisions without copying feedback into chat. Check
 
 | Milestone | What you could do | Acceptance scenarios |
 | --- | --- | --- |
-| [v0.20.0: Iterative document review](https://github.com/astrojerms/doct/milestone/20) | See what changed since your last review. Compare revisions inline, trace changes to comments, and accept or reject individual edits. Keep the discussion across rounds. An agent addressing a comment doesn't resolve it for you. | [Review rounds](https://github.com/astrojerms/doct/issues/92) |
 | [v0.21.0: Interactive design documents](https://github.com/astrojerms/doct/milestone/21) | Answer questions, rank options, approve a choice, adjust parameters, or complete a checklist. Send structured decisions alongside comments. Answers stay in the review, not the Markdown, and never grant permission to run commands or edit files. | [Design decisions](https://github.com/astrojerms/doct/issues/93) |
 
 ### After the next cycle
@@ -76,8 +75,27 @@ clients must refuse unsupported versions rather than discard evidence.
 | Submit a presentation batch or finish | 4 |
 | Publish an artifact discussion, immediately or in a batch | 5 |
 | Send a queued reply in a presentation | 6 |
+| Report feedback addressed, or accept a proposal and record its applied revision | 7 |
 
-### v0.19.0: Seamless agent conversations
+### v0.20.0: Iterative document review
+
+[See what changed since your own last pass](../guides/revision-history.md#review-since-your-last-pass)
+with `doct round PATH --as HANDLE`, in the [browser](../guides/browser.md#compare-since-your-last-pass),
+or in the [terminal](../guides/terminal.md#compare-since-your-last-pass).
+Each reviewer's pass is private and advances only when they choose
+**Mark reviewed**. Additions, changes, and inert removed text appear inline
+in the rendered document.
+
+Agents [report feedback addressed](../reference/review-commands.md#report-addressed-feedback)
+with explicit evidence that never resolves the thread. Accepting a proposal
+records the revision it produced. CLI, MCP, and both clients share the same
+[remaining work](../reference/review-commands.md#remaining-work).
+[Upgrade everyone sharing the review](../getting-started/installation.md#upgrade-a-shared-review)
+before the first address or acceptance. See the
+[milestone](https://github.com/astrojerms/doct/milestone/20) and
+[#92](https://github.com/astrojerms/doct/issues/92) for release status.
+
+### [v0.19.0](https://github.com/astrojerms/doct/releases/tag/v0.19.0): Seamless agent conversations
 
 [Ask a follow-up](../getting-started/working-with-agents.md) in the browser
 or live terminal. Preview replies, new comments, and a cover note together.

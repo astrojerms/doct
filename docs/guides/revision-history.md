@@ -8,6 +8,8 @@ and optionally the images you choose. It doesn't save the discussion.
 - [Try editing a design](#try-a-design-review), or use the [command reference](#command-reference)
   with your own file.
 - [Restore only the Markdown](#restore-only-the-markdown) or [handle a competing save](#if-someone-else-saves).
+- [Review what changed since your own last pass](#review-since-your-last-pass)
+  (doct v0.20.0 or later).
 - [Manage private history](#keep-or-remove-history) or [recover an interrupted write](#interrupted-writes).
 
 Before using your own document, check [files and permissions](#files-and-permissions).
@@ -143,9 +145,107 @@ coordinates its own writers and rechecks before replacement. An independent
 editor can still write after the last check. Don't rely on advisory locks
 on network filesystems or against someone controlling the directory.
 
+## Review since your last pass
+
+A **review pass** records what one reviewer deliberately inspected: one
+history entry and the discussion records that were visible then. Each
+reviewer has their own pass. Marking yours never moves anyone else's.
+Requires doct v0.20.0 or later.
+
+1. Inspect the round. Use your own handle, exactly as you type it each
+   time. `Jo` and `jo` are different reviewers:
+
+   ```sh
+   doct round queue.md --as Jo --asset img/queue.svg
+   ```
+
+   The first time, the baseline is **missing**: doct shows the full current
+   document and all remaining work, not "everything changed".
+2. Read the changes. Nothing is marked yet: the output ends with the exact
+   `--mark-reviewed` command for the state you saw. To script it, take the
+   guard from the same inspection and pass the same image grants:
+
+   ```sh
+   guard=$(doct round queue.md --as Jo --asset img/queue.svg --json | jq -er .guard)
+   doct round queue.md --as Jo --asset img/queue.svg --mark-reviewed "$guard"
+   ```
+
+   If the current source isn't in history yet, doct records a checkpoint
+   first so that the pass points at an entry you can select later.
+3. After the next revision, run `doct round queue.md --as Jo` again. doct
+   compares your pass entry with the current file and lists the sections
+   touched on each side, the discussion records that are new or changed
+   since your pass, and the remaining work.
+
+A round also works on a Markdown file without a review. Neither reading
+nor marking creates one, and there's no discussion to compare yet. The
+other history commands (`history`, `show`, `compare`, `restore`, and
+`edit`) still require a review.
+
+Running `doct init` or a first comment later gives the file a new review
+identity. Earlier passes and a guard read before then no longer apply,
+and the new review starts with a **missing** baseline. The earlier history
+and passes stay privately on disk. **Before you start the review**, run
+`doct round PATH --as HANDLE` and note `history_directory` and `pass_file`
+if you want to keep or remove them later. Afterward, both fields stay
+empty until the new review has its own history and pass. See [Recover an interrupted mark](../troubleshooting.md#recover-an-interrupted-mark)
+if a mark stops partway.
+
+To keep a private offline copy of the round, add `--html -o round.html`
+with a new file name. Treat it like a [standalone comparison](#try-a-design-review):
+it contains old source.
+
+### What a pass records
+
+A pass stores only:
+
+- The selected history entry ID.
+- SHA-256 fingerprints of each discussion record that was visible to you,
+  covering its ID and current state, including a proposal's decision and
+  applied revision.
+
+A pass **doesn't** store message bodies, hidden or withdrawn discussions,
+image bytes, guards, or keys. It isn't an approval, a read receipt, a
+delivery, or a notification state. It grants nothing and doesn't
+authenticate your handle. Nobody else, including remote readers, MCP
+clients, workspaces, and presentation peers, can see that it exists.
+
+Only `--mark-reviewed` advances a durable pass. Opening, reading,
+replying, deciding a proposal, requesting another round, refreshing,
+syncing, and quitting don't. Any write after your inspection, including
+your own reply or decision, makes the guard stale. Inspect again and
+mark with the new guard.
+
+### Baseline states
+
+| `baseline` | Meaning | What you see |
+| --- | --- | --- |
+| `missing` | You have no pass for this review and handle. A copied or moved pair also starts without one. | The full current document and all remaining work. |
+| `available` | Your pass entry exists in this file's history. | Changes from your entry to the current file. |
+| `unavailable` | The entry was removed, or the pass record is damaged or too large. | The reason, the current document, and all remaining work. doct never substitutes the latest entry or one with the same revision. |
+
+### Read a round
+
+- **Source changes** compare exact bytes, whatever caused them. Each
+  change is `added`, `removed`, or `changed`. A change too large for the
+  bounded comparison appears as one **coarse** replacement, labeled as such.
+- **Proposals** stay pending until someone decides them. An acceptance
+  recorded by v0.20.0 or later names the `applied_revision` it produced.
+  Older acceptances report an unknown result. Later edits can remove
+  accepted text, so a round never claims it's still there.
+- **Reported addressed** marks [address evidence](../reference/review-commands.md#report-addressed-feedback)
+  from an author. It's a claim, not a change or a verification, and it
+  never closes the thread.
+- **Work** lists every open thread and pending proposal, whatever your pass.
+
+doct never links a source change to a proposal or a report by matching
+text, position, or time.
+
 ## Command reference
 
 ```text
+doct round PATH --as HANDLE [--asset RELATIVE ...] [--json | --html -o NEW.html]
+doct round PATH --as HANDLE [--asset RELATIVE ...] --mark-reviewed GUARD [--json]
 doct edit PATH [--asset RELATIVE ...]
 doct checkpoint PATH [--asset RELATIVE ...] [--json]
 doct history PATH [--json]
@@ -212,6 +312,25 @@ Errors exit nonzero with diagnostics on stderr. Don't retry a write blindly.
 | `show` | `version.selector`, `version.revision` and exact `version.markdown` |
 | `compare` | `before`, `after`, source changes, image evidence and placements by thread ID |
 | `restore` | `state` (`preview`, `unchanged` or `restored`), `selected`, preview `guard` for a change or new `entry` with `restored_from` on success |
+| `round` | `handle`; `baseline.state` with `reason` when unavailable and the pass `entry` and `revision` when available; `current`; `comparison` (pass entry to current, with `inline` edits and `touched.before` and `touched.after` sections) only when available; `new` and `changed` records by `id`, `kind`, and `thread_id`; `work`; and the mark `guard` |
+| `round --mark-reviewed` | `handle`, the pass `entry` (with `id`, `kind`, and `revision`), and `checkpointed` (`true` if doct recorded a new checkpoint, `false` if it reused a matching one) |
+
+`round` also reports two local paths when they exist:
+`history_directory`, the private history for this file's current identity,
+and `pass_file`, your pass record. Both are top-level JSON fields, omitted
+when absent. Human output shows them as **Private history** and **Your pass
+file** below the baseline, and warns you to note them for a file without
+a review.
+They help you find plaintext to keep or remove, even for a file without a
+review. They aren't operations or grants. doct never sends them to another
+client, an MCP or HTTP caller, or the HTML report. Don't paste them into
+shared places.
+
+`compare` and `round` add an ordered `inline` list beside the unchanged
+diff hunks. Each edit has `kind` (`added`, `removed`, or `changed`) and
+half-open UTF-8 byte ranges on `before` and `after`, each with `start` and
+`end`. An empty range is an insertion point. Each touched section has `id`,
+`heading`, `level`, `start`, and `end` on its own side.
 
 To recover exact bytes, write to **a new private file**, not your terminal.
 Raw source can contain controls. Never redirect onto the original: the
@@ -232,7 +351,9 @@ the first sample checkpoint, create a new directory and extract the Markdown:
 
 ## Files and permissions
 
-All six commands, **including history inspection and recovery**, require
+`doct round` also works on a plain Markdown file without a review. It
+doesn't create one. The six history commands above,
+**including history inspection and recovery**, require
 the original review beside the Markdown:
 
 - Choose an existing UTF-8 `.md` or `.markdown` file (case-insensitive)
@@ -257,6 +378,12 @@ metadata or open handles to the old file.
 
 ## Keep or remove history
 
+Review passes are also plaintext, under `doct/rounds/` beside history.
+They hold only entry IDs and fingerprints, one file per binding and handle.
+Removing a pass affects only
+that reviewer's next round; it doesn't touch history, the review, or the
+source. See [troubleshooting](../troubleshooting.md#a-round-says-the-baseline-is-unavailable).
+
 History is **plaintext** under `doct/revisions/` in your user configuration
 directory (`$XDG_CONFIG_HOME` or `~/.config` on Linux,
 `~/Library/Application Support` on macOS). Own the configuration directory
@@ -271,7 +398,8 @@ revision directories private (`0700`) and files `0600`. Don't use `sudo`.
 | Changed save or confirmed restore | The outgoing version (`before`) unless the latest entry already matches both Markdown and captured images. A separate result (`edit` or `restore`). |
 | [Sync](offline-sync.md) that replaces source | Outgoing Markdown and a separate `sync` result at each changed location. No images. If the latest entry has images, sync still keeps a text-only outgoing version. |
 | Save or restore with identical Markdown | No replacement or entry, even if an image changed. |
-| External edits, suggestion acceptance, reading, comparing, serving, ordinary discussion, or discussion-only sync | No new versions. |
+| `doct round --mark-reviewed` | A checkpoint of the current file only if no existing entry matches it, then the pass record under `doct/rounds/`. Works without a review. |
+| External edits, suggestion acceptance, reading, comparing, `doct round` without a mark, serving, ordinary discussion, or discussion-only sync | No new versions. |
 
 History contains no sidecar snapshots. Packing, exporting a reading copy,
 merging reviews, and purging discussions leave it alone.

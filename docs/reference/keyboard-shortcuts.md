@@ -20,6 +20,7 @@ To turn off single-key shortcuts, open [Settings](configuration.md#browser-setti
 | `j` / `k` | Visit the next / previous thread. |
 | `u` | Visit the next unread thread. |
 | `r` | Reply to the current thread if you can post a reply. |
+| `,` / `.` | In a [comparison since your pass](../guides/browser.md#compare-since-your-last-pass), go to the previous / next change. |
 
 In **Commands**, **Search**, or **Artifacts**, type to narrow the choices.
 Use Up and Down to move through choices and Enter to select one. In search,
@@ -116,6 +117,18 @@ artifact. Actions also depend on your role. See
 | `+` | Suggest replacement text. To suggest deletion, leave the field empty, press Enter, then `y`. |
 | `p` in normal mode | Open proposals on the current thread. Use `n` / `p` to choose, `j` / `k` to scroll, or Space to page through the diff. |
 | `a` / `r` in a diff | Accept / reject if permitted. Confirm with `y` (on Windows, type the six displayed digits without Enter), or cancel with Esc. |
+
+### Compare since your pass
+
+| Keys | Action |
+| --- | --- |
+| `O` or F6 | Open or close the [comparison panel](../guides/terminal.md#compare-since-your-last-pass). F6 also works over an unsent draft. |
+| `n` / `p` (or → / ←), Enter | Choose the next / previous change, or go to it in the document. |
+| `t` / `F` / `w` | Show raw source of both sides / toggle the full current document / show remaining work. |
+| `u` | Recompute an **Outdated** comparison, or inspect again after a refused mark. |
+| `M` | On a local file, mark your pass. Confirm with `y`. |
+| `K` / `S` / `R` / `X` | In a connected session, keep the pass / save it encrypted / restore it with its code / discard it. |
+| `>` / `<` | Follow a thread's evidence / return to the original quote. |
 
 ## Presentation keys
 

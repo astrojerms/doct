@@ -82,7 +82,7 @@ func imageNames(images []Image) ([]string, bool) {
 
 func validImages(document string, images []Image) bool {
 	names, ok := imageNames(images)
-	return ok && portable.ValidImageNames(document, names)
+	return ok && portable.ValidCheckpointImageNames(document, names)
 }
 
 var errStoredImage = errors.New("invalid checkpoint image evidence")

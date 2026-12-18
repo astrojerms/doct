@@ -245,6 +245,13 @@ grants to check your baseline before deciding whether to mark again.
 doct never links a source change to a proposal or a report by matching
 text, position, or time.
 
+Each new or changed discussion record includes its thread ID. If those
+IDs together exceed 16 MiB in UTF-8, counting each occurrence, `doct round`
+and the terminal comparison stop without showing a partial result or
+replacing your pass. Use `doct summary PATH` to check current work. To
+compare source separately, use `doct history PATH` to choose an entry,
+then run `doct compare PATH ID current`.
+
 ## Command reference
 
 ```text

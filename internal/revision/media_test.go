@@ -13,6 +13,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
+	"golang.org/x/sys/unix"
 )
 
 const mediaDrawing = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30"><rect width="20" height="10"/></svg>`
@@ -134,6 +135,53 @@ func TestMediaUnusedGrantGuardedButNotCaptured(t *testing.T) {
 		if got, err := loadGrants(l, []string{"a.svg", name}); err == nil || strings.Contains(err.Error(), "SECRET") || len(got.Images) != 0 {
 			t.Fatalf("invalid unused grant admitted or disclosed: %v", err)
 		}
+	}
+}
+
+func TestMediaPreexistingPassTreeEvidence(t *testing.T) {
+	for _, name := range []string{"old/doct/passes/map.svg", "old/Doct/Rounds/map.svg"} {
+		t.Run(name, func(t *testing.T) {
+			opts := actionFile(t, "Current")
+			current := actionCheckpoint(t, opts)
+			// Seed a checksummed v0.19 entry without asking the current
+			// version to admit a new grant under a private directory.
+			l := roundLedger(t, opts)
+			idx := l.index
+			source := "![Map](" + name + ")"
+			old := observation(idx.Next[0], "checkpoint", "", snapshot{
+				Markdown: []byte(source),
+				Media:    media{Images: []Image{mediaEvidence(name, mediaDrawing)}, Originals: [][]byte{[]byte(mediaDrawing)}},
+			})
+			path := filepath.Join(l.directory, old.ID)
+			actionWrite(t, path, []byte(source+mediaDrawing))
+			var st unix.Stat_t
+			if err := unix.Lstat(path, &st); err != nil {
+				t.Fatal(err)
+			}
+			old.Stamp = stamp(&st)
+			idx.Records = append(idx.Records, old)
+			idx.Next = reserveIDs()
+			data, err := idx.encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			actionReplace(t, filepath.Join(l.directory, "index"), data)
+
+			actionHistory(t, opts, "checkpoint", "checkpoint")
+			c, err := Compare(opts, old.ID, current.ID)
+			if err != nil || c.Before.Assets[name].DataURL() == "" || string(c.After.Markdown) != "Current" {
+				t.Fatalf("cannot use stored evidence alongside other entries: %v", err)
+			}
+			assetPath := filepath.Join(filepath.Dir(opts.Path), name)
+			if err := os.MkdirAll(filepath.Dir(assetPath), 0700); err != nil {
+				t.Fatal(err)
+			}
+			mediaFile(t, assetPath, mediaDrawing)
+			opts.Assets = []string{name}
+			if _, err := Checkpoint(opts); err == nil {
+				t.Fatal("stored evidence authorized a new grant")
+			}
+		})
 	}
 }
 

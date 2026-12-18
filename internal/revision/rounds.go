@@ -147,6 +147,9 @@ type roundObservation struct {
 	grants   grants
 	current  snapshot
 	prints   Fingerprints
+	added    []RecordChange
+	changed  []RecordChange
+	deltaErr error
 	pass     passState
 	store    *ledger
 	storeErr error
@@ -173,13 +176,18 @@ func observeRound(l *live, o RoundOptions, mismatch error) (*roundObservation, e
 	}
 	obs := &roundObservation{
 		live: l, handle: o.Handle, grants: g, current: g.snapshot(l.Source),
-		prints: RecordFingerprints(l.Review.Threads), revision: sourceRevision(l.Source),
+		revision: sourceRevision(l.Source),
 	}
 	obs.pass, err = readPass(l.binding, o.Handle)
 	if err != nil {
 		return nil, err
 	}
 	obs.store, obs.storeErr = openLedger(l.binding)
+	var previous *Fingerprints
+	if obs.pass.state == passPresent {
+		previous = &obs.pass.record.Records
+	}
+	obs.added, obs.changed, obs.deltaErr = scanRecords(l.Review.Threads, &obs.prints, previous)
 	obs.guard = obs.markGuard()
 	return obs, nil
 }
@@ -297,7 +305,7 @@ func (o *roundObservation) round(path string) (Round, error) {
 			return Round{}, err
 		}
 		r.Baseline.State, r.Baseline.Revision, r.Comparison = "available", entry.Revision, &c
-		r.New, r.Changed = o.pass.record.Records.Classify(l.Review.Threads)
+		r.New, r.Changed = o.added, o.changed
 	}
 	r.Work = session.Work(o.view(path))
 	r.PassFile, r.HistoryDirectory = o.pass.file, o.historyDirectory()
@@ -324,7 +332,9 @@ func (o *roundObservation) baseline() (snapshot, Entry, string, error) {
 	if err != nil {
 		return snapshot{}, Entry{}, "the pass entry in the private revision history cannot be verified", nil
 	}
-	return s, entry, "", nil
+	// Only an available baseline needs a discussion comparison. A gone
+	// entry stays inspectable and replaceable regardless of its old IDs.
+	return s, entry, "", o.deltaErr
 }
 
 // view projects the observed review exactly as a direct local read would.
@@ -370,6 +380,13 @@ func MarkReviewed(o RoundOptions, guard string) (Marked, error) {
 		}
 		if obs.pass.state == passUnusable {
 			return Marked{}, fmt.Errorf("%w: %s %s", ErrPassUnusable, obs.pass.reason, obs.pass.file)
+		}
+		// Even a matching guard from an older client must not advance a
+		// pass if this round cannot show the complete change list.
+		if obs.deltaErr != nil {
+			if _, _, _, err := obs.baseline(); err != nil {
+				return Marked{}, err
+			}
 		}
 		if obs.prints.Len() > maxPassRecs {
 			return Marked{}, fmt.Errorf("a review pass is limited to %d discussion records", maxPassRecs)
@@ -504,12 +521,9 @@ func fingerprint(c RecordChange, state any) string {
 
 // RecordFingerprints fingerprints the currently visible records.
 func RecordFingerprints(threads []review.Thread) Fingerprints {
-	list := []string{}
-	eachVisible(threads, func(c RecordChange, state any) {
-		list = append(list, fingerprint(c, state))
-	})
-	slices.Sort(list)
-	return Fingerprints{list: list}
+	var current Fingerprints
+	scanRecords(threads, &current, nil)
+	return current
 }
 
 func (f Fingerprints) Len() int { return len(f.list) }
@@ -524,26 +538,62 @@ func (f Fingerprints) digest() string {
 
 // Classify lists current visible records that are new or changed since f,
 // in review order. Removed records are neither listed nor counted.
-func (f Fingerprints) Classify(threads []review.Thread) (added, changed []RecordChange) {
+func (f Fingerprints) Classify(threads []review.Thread) (added, changed []RecordChange, err error) {
+	return scanRecords(threads, nil, &f)
+}
+
+// A local round needs both the current fingerprints for the mark guard
+// and the changes from the previous pass. Hash each visible record once.
+// Live clients keep and compare passes separately, requesting only one.
+func scanRecords(threads []review.Thread, current, previous *Fingerprints) (added, changed []RecordChange, err error) {
+	if current != nil {
+		current.list = []string{}
+	}
 	added, changed = []RecordChange{}, []RecordChange{}
+	remaining := review.MaxSharedBytes
 	eachVisible(threads, func(c RecordChange, state any) {
+		if err != nil && current == nil {
+			return
+		}
 		fp := fingerprint(c, state)
-		i, found := slices.BinarySearchFunc(f.list, fp[:fingerprintLen/2], func(s, id string) int {
+		if current != nil {
+			current.list = append(current.list, fp)
+		}
+		if previous == nil || err != nil {
+			return
+		}
+		i, found := slices.BinarySearchFunc(previous.list, fp[:fingerprintLen/2], func(s, id string) int {
 			return strings.Compare(s[:fingerprintLen/2], id)
 		})
-		switch {
-		case !found:
-			added = append(added, c)
-		case f.list[i] != fp:
+		if found && previous.list[i] == fp {
+			return
+		}
+		// The sidecar stores a thread ID once. A round repeats it for
+		// every listed record, so charge both lists before rendering.
+		if len(c.ThreadID) > remaining {
+			added, changed = nil, nil
+			err = errors.New("thread IDs in new and changed records exceed 16 MiB; use doct summary TARGET for current work")
+			return
+		}
+		remaining -= len(c.ThreadID)
+		if found {
 			changed = append(changed, c)
+		} else {
+			added = append(added, c)
 		}
 	})
-	return added, changed
+	if current != nil {
+		slices.Sort(current.list)
+	}
+	return added, changed, err
 }
 
 func (f Fingerprints) MarshalJSON() ([]byte, error) {
 	if f.list == nil {
 		return []byte("[]"), nil
+	}
+	if err := validateFingerprints(f.list); err != nil {
+		return nil, err
 	}
 	return json.Marshal(f.list)
 }
@@ -553,6 +603,14 @@ func (f *Fingerprints) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &list); err != nil {
 		return err
 	}
+	if err := validateFingerprints(list); err != nil {
+		return err
+	}
+	f.list = list
+	return nil
+}
+
+func validateFingerprints(list []string) error {
 	if list == nil || len(list) > maxPassRecs {
 		return errors.New("invalid or oversized pass fingerprints")
 	}
@@ -561,6 +619,5 @@ func (f *Fingerprints) UnmarshalJSON(data []byte) error {
 			return errors.New("invalid pass fingerprints")
 		}
 	}
-	f.list = list
 	return nil
 }

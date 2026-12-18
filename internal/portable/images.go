@@ -66,8 +66,18 @@ func SnapshotImages(root *boundfs.Root, document string, names []string) (asset.
 	return images, originals, nil
 }
 
-// ValidImageNames checks a whole inventory without opening any file.
+// ValidImageNames checks live grant names without opening any file.
 func ValidImageNames(document string, names []string) bool {
+	return validImageNames(document, names, pathcheck.PrivateImage)
+}
+
+// ValidCheckpointImageNames checks stored evidence, not permission to read
+// those names from disk.
+func ValidCheckpointImageNames(document string, names []string) bool {
+	return validImageNames(document, names, pathcheck.PrivateCheckpointImage)
+}
+
+func validImageNames(document string, names []string, private func(string) bool) bool {
 	if len(names) == 0 {
 		return true
 	}
@@ -83,12 +93,15 @@ func ValidImageNames(document string, names []string) bool {
 	if config, err := os.UserConfigDir(); err == nil {
 		configRoot = filepath.Join(config, "doct") + "/"
 	}
+	excluded := func(abs string) bool {
+		return configRoot != "" && strings.HasPrefix(abs, configRoot) || private(abs)
+	}
 	seen := make(pathcheck.Paths)
-	if seen.Check(base, imageKey, false) != nil || privateImagePath(document, configRoot) {
+	if seen.Check(base, imageKey, false) != nil || excluded(document) {
 		return false
 	}
 	for _, name := range names {
-		if !seen.Image(name, imageKey) || privateImagePath(dir+name, configRoot) {
+		if !seen.Image(name, imageKey) || excluded(dir+name) {
 			return false
 		}
 	}
@@ -120,7 +133,7 @@ func boundImages(root *boundfs.Root, document string, names []string, originals 
 // DecodeImages validates a stored inventory against the same passive content
 // and aggregate budgets as a live grant. Names never trigger file access.
 func DecodeImages(document string, names []string, originals [][]byte) (asset.Set, error) {
-	if len(originals) != len(names) || !ValidImageNames(document, names) {
+	if len(originals) != len(names) || !ValidCheckpointImageNames(document, names) {
 		return nil, errAsset
 	}
 	return decodeImages(names, func(i int, _ int64) ([]byte, error) {
@@ -151,8 +164,4 @@ func decodeImages(names []string, read func(int, int64) ([]byte, error)) (asset.
 // filesystem access and Markdown lookup.
 func imageKey(name string) string {
 	return pathcheck.Fold(norm.NFD.String(name))
-}
-
-func privateImagePath(abs, configRoot string) bool {
-	return configRoot != "" && strings.HasPrefix(abs, configRoot) || pathcheck.PrivateImage(abs)
 }

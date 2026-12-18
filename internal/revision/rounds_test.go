@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -275,6 +276,51 @@ func TestRoundInterruptedMark(t *testing.T) {
 	}
 	if _, err := os.Stat(temp); !os.IsNotExist(err) {
 		t.Fatalf("stale temporary file remains: %v", err)
+	}
+}
+
+func TestRoundReplaceWithRestrictiveUmask(t *testing.T) {
+	opts := roundFile(t)
+	first := mark(t, opts, "Jo")
+	roundReply(t, opts, "new reply")
+	before := inspect(t, opts, "Jo")
+	mask := unix.Umask(0277)
+	defer unix.Umask(mask)
+	m, err := MarkReviewed(RoundOptions{Options: opts, Handle: "Jo"}, before.Guard)
+	if err != nil || m.Checkpointed || m.Entry.ID != first.Entry.ID {
+		t.Fatalf("mark over matching checkpoint: %+v, %v", m, err)
+	}
+	after := inspect(t, opts, "Jo")
+	if after.Baseline.State != "available" || after.Guard == before.Guard || len(after.New) != 0 {
+		t.Fatalf("replacement not usable: %+v", after.Baseline)
+	}
+	info, err := os.Stat(after.PassFile)
+	if err != nil || info.Mode() != 0600 {
+		t.Fatalf("replacement permissions: %v, %v", info, err)
+	}
+}
+
+func TestRoundUnsafeStagedModeKeepsPriorPass(t *testing.T) {
+	opts := roundFile(t)
+	mark(t, opts, "Jo")
+	roundReply(t, opts, "not reviewed")
+	before := inspect(t, opts, "Jo")
+	err := withLive(opts, func(l *live) error {
+		prior, err := readPass(l.binding, "Jo")
+		if err != nil {
+			return err
+		}
+		next := prior.record
+		next.Records = RecordFingerprints(l.Review.Threads)
+		return writePass(l.binding, "Jo", prior, next, func() error {
+			return os.Chmod(before.PassFile+".new", 0400)
+		})
+	})
+	if err == nil || errors.Is(err, ErrMarkUncertain) {
+		t.Fatalf("unsafe permissions at publication: %v", err)
+	}
+	if after := inspect(t, opts, "Jo"); after.Guard != before.Guard || len(after.New) != 1 {
+		t.Fatal("an unsafe staged replacement displaced the prior pass")
 	}
 }
 
@@ -613,6 +659,63 @@ func roundThread(id string, messages ...string) review.Thread {
 	return t
 }
 
+func TestRoundThreadIDBudget(t *testing.T) {
+	opts := roundFile(t)
+	f := roundReview(t, opts)
+	th := &f.Threads[0]
+	th.ID = strings.Repeat("a", 16<<10)
+	roundSave(t, opts, f)
+	mark(t, opts, "Jo")
+	before := inspect(t, opts, "Jo")
+	for i := range 1024 {
+		m := th.Messages[0]
+		m.ID = "reply" + strconv.Itoa(i)
+		th.Messages = append(th.Messages, m)
+	}
+	// The new replies alone fit exactly. One changed record pushes the
+	// combined output over the limit, even though the sidecar is small.
+	th.Messages[0].Body = "edited"
+	roundSave(t, opts, f)
+	o := RoundOptions{Options: opts, Handle: "Jo"}
+	r, err := InspectRound(o)
+	if err == nil || !strings.Contains(err.Error(), "thread ID") || r.Guard != "" || len(r.New)+len(r.Changed) != 0 {
+		t.Fatalf("over-budget inspection returned %d new, %d changed, error %v", len(r.New), len(r.Changed), err)
+	}
+	if _, err := MarkReviewed(o, before.Guard); !errors.Is(err, ErrStaleGuard) {
+		t.Fatalf("old guard: %v", err)
+	}
+	// A guard issued before the output limit was enforced is still bound
+	// to this exact observation. Even that guard must not replace the pass.
+	obs, err := observe(opts, func(l *live) (*roundObservation, error) {
+		return observeRound(l, o, ErrStaleGuard)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MarkReviewed(o, obs.guard); err == nil || !strings.Contains(err.Error(), "thread ID") {
+		t.Fatalf("over-budget mark: %v", err)
+	}
+	th.Messages = th.Messages[:len(th.Messages)-1]
+	roundSave(t, opts, f)
+	r = inspect(t, opts, "Jo")
+	if len(r.New) != 1023 || len(r.Changed) != 1 || r.New[0].ThreadID != th.ID || r.Changed[0].ID != th.Messages[0].ID {
+		t.Fatal("lost visible discussion at the exact output limit")
+	}
+	// Without a verified entry there is no list to print. Keep the usual
+	// recovery path and charge only actual changes after a fresh mark.
+	if err := os.Rename(r.HistoryDirectory, r.HistoryDirectory+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	roundReply(t, opts, "another reply")
+	if r := inspect(t, opts, "Jo"); r.Baseline.State != "unavailable" || len(r.Work) != 1 {
+		t.Fatal("an unavailable baseline blocked current work")
+	}
+	mark(t, opts, "Jo")
+	if r := inspect(t, opts, "Jo"); r.Baseline.State != "available" || len(r.New)+len(r.Changed) != 0 {
+		t.Fatal("a fresh pass charged unchanged records to the output budget")
+	}
+}
+
 func TestRoundClassifyRecords(t *testing.T) {
 	a := roundThread("A", "a1")
 	a.Suggestions = []review.Suggestion{
@@ -627,7 +730,10 @@ func TestRoundClassifyRecords(t *testing.T) {
 	}
 	check := func(name string, threads []review.Thread, added, changed []string) {
 		t.Helper()
-		n, c := pass.Classify(threads)
+		n, c, err := pass.Classify(threads)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !slices.Equal(ids(n), added) || !slices.Equal(ids(c), changed) {
 			t.Fatalf("%s: new %v changed %v, want %v %v", name, ids(n), ids(c), added, changed)
 		}
@@ -639,7 +745,10 @@ func TestRoundClassifyRecords(t *testing.T) {
 		review.Message{ID: "a2", Author: "Agent", Body: "fixed"},
 		review.Message{ID: "a3", Author: "Agent", Body: "addressed", Address: &review.Address{MessageID: "a1"}})
 	check("reply beside an old decision", next, []string{"a2", "a3"}, []string{})
-	n, _ := pass.Classify(next)
+	n, _, err := pass.Classify(next)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if n[1].Kind != "address" || n[1].ThreadID != "A" {
 		t.Fatalf("address evidence = %+v", n[1])
 	}
@@ -661,7 +770,7 @@ func TestRoundClassifyRecords(t *testing.T) {
 	resolved := slices.Clone(threads)
 	resolved[1].Status = "resolved"
 	check("resolved", resolved, []string{}, []string{"B"})
-	if n, c := (Fingerprints{}).Classify(nil); n == nil || c == nil {
+	if n, c, err := (Fingerprints{}).Classify(nil); err != nil || n == nil || c == nil {
 		t.Fatal("empty classification must be empty lists")
 	}
 
@@ -679,6 +788,11 @@ func TestRoundClassifyRecords(t *testing.T) {
 	reversed := slices.Clone(pass.list)
 	slices.Reverse(reversed)
 	for _, bad := range [][]string{nil, reversed, {pass.list[0], pass.list[0]}, {strings.ToUpper(pass.list[0])}, {pass.list[0][:64]}} {
+		if bad != nil {
+			if _, err := json.Marshal(Fingerprints{list: bad}); err == nil {
+				t.Fatal("encoded fingerprints that cannot be restored")
+			}
+		}
 		data, _ := json.Marshal(bad)
 		if json.Unmarshal(data, &back) == nil {
 			t.Fatalf("accepted invalid fingerprints %v", bad)

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -349,6 +350,28 @@ func passFiles(t *testing.T, home, kind string) int {
 		t.Fatal(err)
 	}
 	return len(entries)
+}
+
+func TestConnectedComparisonThreadIDBudget(t *testing.T) {
+	m := connectedModel(t, connectedView("one", "Original"))
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 24})
+	deliver(t, m, runes("OK"))
+	v := connectedView("one", "Revised")
+	var th session.Thread
+	th.ID, th.Status = strings.Repeat("x", 16<<10), "resolved"
+	for i := range 1024 {
+		th.Messages = append(th.Messages, review.Message{ID: strconv.Itoa(i)})
+	}
+	v.Threads = []session.Thread{th}
+	deliver(t, m, snapshotMsg{view: v})
+	deliver(t, m, runes("u"))
+	requireScreen(t, m, "Cannot inspect", "thread IDs", "doct summary")
+	deliver(t, m, runes("K"))
+	if m.live.pass.markdown != "Original" || len(m.compare.added)+len(m.compare.changed) != 0 {
+		t.Fatal("over-budget discussion replaced the pass or returned partial results")
+	}
+	deliver(t, m, runes("X"))
+	requireScreen(t, m, "Baseline: missing", "Revised")
 }
 
 func TestConnectedLivePassKeepSaveRestore(t *testing.T) {

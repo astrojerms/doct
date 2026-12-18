@@ -151,16 +151,21 @@ func (m *model) installRound(msg roundMsg) tea.Cmd {
 // already displayed. Nothing is requested from the listener.
 func (m *model) connectedComparison() {
 	c := m.compare
-	c.loading = false
-	c.current, c.after, c.afterRevision = m.view.Markdown, m.view.Markdown, m.view.Revision
-	c.work = session.Work(m.view)
+	c.loading, c.err = false, ""
 	switch p := m.livePass(); {
 	case p != nil:
+		var err error
+		c.added, c.changed, err = p.records.Classify(reviewThreads(m.view))
+		if err != nil {
+			c.err = err.Error()
+			c.baseline, c.edits, c.afterRevision = revision.Baseline{}, nil, ""
+			m.layoutCompare()
+			return
+		}
 		c.baseline = revision.Baseline{State: "available", Revision: p.revision}
 		c.before = p.markdown
 		_, c.edits = revision.Changes([]byte(p.markdown), []byte(m.view.Markdown))
 		c.touched = revision.TouchedSections([]byte(p.markdown), []byte(m.view.Markdown), c.edits)
-		c.added, c.changed = p.records.Classify(reviewThreads(m.view))
 		c.origin = p.labels()
 	case m.live.failed:
 		c.baseline = revision.Baseline{State: "unavailable", Reason: "restore failed · check code, reviewer and review"}
@@ -169,6 +174,8 @@ func (m *model) connectedComparison() {
 		c.baseline = revision.Baseline{State: "missing"}
 		c.origin = []string{"Pass: none · K keeps one for this session only"}
 	}
+	c.current, c.after, c.afterRevision = m.view.Markdown, m.view.Markdown, m.view.Revision
+	c.work = session.Work(m.view)
 	c.index = min(c.index, max(0, len(c.edits)-1))
 	m.layoutCompare()
 }

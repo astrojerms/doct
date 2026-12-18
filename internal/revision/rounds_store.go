@@ -104,6 +104,10 @@ func readPass(b binding, handle string) (passState, error) {
 	return d.read(b, passKey(b, handle)), nil
 }
 
+func privatePassFile(st *unix.Stat_t) bool {
+	return st.Mode == unix.S_IFREG|0600 && st.Nlink == 1 && int(st.Uid) == os.Geteuid()
+}
+
 // read never discloses a record's contents in its reason. It explains how to
 // remove only this pass, leaving history, review and source alone.
 func (d *passDir) read(b binding, key string) passState {
@@ -118,7 +122,7 @@ func (d *passDir) read(b binding, key string) passState {
 	if err == unix.ENOENT {
 		return passState{state: passMissing, identity: "absent"}
 	}
-	if err != nil || st.Mode != unix.S_IFREG|0600 || st.Nlink != 1 || int(st.Uid) != os.Geteuid() {
+	if err != nil || !privatePassFile(&st) {
 		return unusable("unsafe (expected a private regular file (chmod 600) without links)")
 	}
 	if st.Size > maxPassBytes {
@@ -171,7 +175,7 @@ var syncPassDirectory = (*os.File).Sync
 
 // writePass replaces one pass atomically: a complete, synced temporary file
 // renamed over the key. A crash leaves the previous or the new pass, never a
-// mixture. check runs last, just before the rename.
+// mixture. Recheck the live inputs and the staged file before the rename.
 func writePass(b binding, handle string, prior passState, r passRecord, check func() error) (err error) {
 	key := passKey(b, handle)
 	data, err := encodePass(r, key)
@@ -209,7 +213,14 @@ func writePass(b binding, handle string, prior passState, r passRecord, check fu
 	file := os.NewFile(uintptr(fd), temp)
 	_, err = file.Write(data)
 	if err == nil {
+		// A restrictive umask can strip owner permissions from Openat.
+		err = file.Chmod(0600)
+	}
+	if err == nil {
 		err = file.Sync()
+	}
+	if err == nil {
+		err = unix.Fstat(fd, &st)
 	}
 	if err = errors.Join(err, file.Close()); err != nil {
 		return err
@@ -219,6 +230,13 @@ func writePass(b binding, handle string, prior passState, r passRecord, check fu
 	}
 	if err := check(); err != nil {
 		return err
+	}
+	var staged unix.Stat_t
+	if err := unix.Fstatat(d.fd(), temp, &staged, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if !privatePassFile(&staged) || staged.Dev != st.Dev || staged.Ino != st.Ino || staged.Size != int64(len(data)) {
+		return errors.New("cannot publish an unsafe or changed review pass")
 	}
 	if err := unix.Renameat(d.fd(), temp, d.fd(), key); err != nil {
 		// EIO is the exception to POSIX's unchanged-destination guarantee.

@@ -4,8 +4,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
+
+// Named private trees under any doct directory, including one from a
+// previous config root: sessions, revision ledgers, review passes and saved
+// comparison passes.
+var namedStorage = []string{"sessions", "revisions", "rounds", "passes"}
 
 // OutsideStorage excludes doct's private trees even after switching config
 // roots. This is a lexical check only: callers must separately check all
@@ -40,7 +46,7 @@ func outsideStorage(abs string, allowMissingHome bool) error {
 		}
 		base := filepath.Base(dir)
 		if strings.EqualFold(dir, private) || strings.EqualFold(base, ".doct") || strings.EqualFold(base, ".doct-sync") ||
-			strings.EqualFold(filepath.Base(parent), "doct") && (strings.EqualFold(base, "sessions") || strings.EqualFold(base, "revisions")) {
+			strings.EqualFold(filepath.Base(parent), "doct") && slices.ContainsFunc(namedStorage, func(name string) bool { return strings.EqualFold(base, name) }) {
 			return errors.New("cannot use private doct storage; choose a separate local path")
 		}
 		dir = parent

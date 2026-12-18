@@ -5,8 +5,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/revision"
+	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 // Compared text uses the review's own roles. Text labels carry the meaning:
@@ -14,16 +16,59 @@ import (
 const (
 	addedStyle   = markStyle
 	removedStyle = "\x1b[9m" // Strikethrough on the old side's removed cells.
-	rawQuoteMax  = 16 << 10
+	rawPageBytes = 4 << 10
 )
 
 // comparisonBody is laid out for one width. Anchors index the label row of
 // each change. No row here is a document row: nothing in it is selectable,
 // and removed text never enters the current view's rows or source ranges.
 type comparisonBody struct {
-	lines   []string
-	anchors []int
-	source  []bool // the change is shown in source only
+	head, tail []string
+	lines      []string
+	pages      []rawPage
+	width      int
+	anchors    []int
+	source     []bool // the change is shown in source only
+}
+
+func (b comparisonBody) withMargins(head, tail []string) comparisonBody {
+	b.head, b.tail = head, tail
+	return b
+}
+
+func (b comparisonBody) len() int {
+	n := len(b.head) + len(b.lines) + len(b.tail)
+	if len(b.pages) > 0 {
+		n += b.pages[len(b.pages)-1].end
+	}
+	return n
+}
+
+// appendRows adds the visible slice [start,end), including any margins.
+func (b comparisonBody) appendRows(dst []string, start, end int) []string {
+	add := func(lines []string) {
+		dst = append(dst, lines[min(start, len(lines)):min(end, len(lines))]...)
+		start, end = max(0, start-len(lines)), max(0, end-len(lines))
+	}
+	add(b.head)
+	add(b.lines)
+	if len(b.pages) > 0 && end > 0 {
+		first := sort.Search(len(b.pages), func(i int) bool { return b.pages[i].end > start })
+		if first > 0 {
+			skipped := b.pages[first-1].end
+			start, end = start-skipped, end-skipped
+		}
+		var rows []string
+		for _, page := range b.pages[first:] {
+			rows = page.rows(rows[:0], b.width)
+			add(rows)
+			if end == 0 {
+				break
+			}
+		}
+	}
+	add(b.tail)
+	return dst
 }
 
 type compareInsert struct {
@@ -41,10 +86,26 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 	if gutter {
 		w -= 2
 	}
-	rows := Layout(after, w, false)
 	n := len(edits)
 	body := comparisonBody{anchors: make([]int, n), source: make([]bool, n)}
 
+	// Parse the complete old page once: a removed line may be inside a
+	// fence, or its markup may depend on a definition elsewhere on the page.
+	// Keep only the painted deletions before laying out the current page.
+	var old Rows
+	removed := make([][]string, n)
+	for i, e := range edits {
+		body.source[i] = e.Coarse
+		if e.Before.Start < e.Before.End && !e.Coarse {
+			if old == nil {
+				old = Layout(before, w, false)
+			}
+			removed[i] = removedRows(old, e.Before, gutter)
+			body.source[i] = len(removed[i]) == 0
+		}
+	}
+
+	rows := Layout(after, w, false)
 	// Edits are ordered and disjoint on the after side, as on the before side.
 	cellEdit := func(ch Cell) int {
 		if ch.Start < 0 {
@@ -67,19 +128,14 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 			}
 		}
 	}
-	removed := make([]Rows, n)
-	for i, e := range edits {
-		if e.Before.Start < e.Before.End && !e.Coarse {
-			removed[i] = removedRows(before, e.Before, w)
-		}
-		body.source[i] = e.Coarse ||
-			e.After.Start < e.After.End && first[i] < 0 ||
-			e.Before.Start < e.Before.End && len(removed[i]) == 0
-	}
 
 	inserts := make(map[int][]compareInsert)
 	var tail []int
 	for i, e := range edits {
+		if e.After.Start < e.After.End && first[i] < 0 {
+			body.source[i] = true
+			removed[i] = nil
+		}
 		if !body.source[i] && first[i] >= 0 {
 			inserts[first[i]] = append(inserts[first[i]], compareInsert{edit: i})
 			continue
@@ -103,20 +159,7 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 	emit := func(i int) {
 		body.anchors[i] = len(body.lines)
 		body.lines = wrapStyled(body.lines, accentStyle, changeLabel(edits[i], i, n, body.source[i]), width)
-		if body.source[i] {
-			return
-		}
-		e := edits[i]
-		from := lineStart(before, e.Before.Start)
-		for _, row := range removed[i] {
-			text := paintCells(row.Cells, func(ch Cell) string {
-				if ch.Start >= 0 && ch.Start < e.Before.End-from && ch.End > e.Before.Start-from {
-					return removedStyle
-				}
-				return mutedStyle
-			})
-			body.lines = append(body.lines, prefixed(gutter, "- ", text))
-		}
+		body.lines = append(body.lines, removed[i]...)
 	}
 	for r, row := range rows {
 		for _, in := range inserts[r] {
@@ -149,21 +192,29 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 	return body
 }
 
-// The old side is laid out from the complete lines containing the removed
-// bytes, and only rows showing some of those bytes are kept.
-func removedRows(before string, r revision.Range, width int) Rows {
-	from := lineStart(before, r.Start)
-	to := len(before)
-	if i := strings.IndexByte(before[r.End:], '\n'); i >= 0 {
-		to = r.End + i + 1
-	}
-	var kept Rows
-	for _, row := range Layout(before[from:to], width, false) {
-		for _, ch := range row.Cells {
-			if ch.Start >= 0 && ch.Start < r.End-from && ch.End > r.Start-from {
-				kept = append(kept, row)
-				break
+// Keep only rows showing some of the removed bytes. Cells on both sides
+// use absolute source offsets, even when a rendered row spans several lines.
+func removedRows(rows Rows, r revision.Range, gutter bool) []string {
+	start := sort.Search(len(rows), func(i int) bool { return rows[i].through > r.Start })
+	var kept []string
+	for i := start; i < len(rows); i++ {
+		row := rows[i]
+		if i > 0 && row.through == rows[i-1].through {
+			continue // generated rows have no source cells
+		}
+		visible := false
+		text := paintCells(row.Cells, func(ch Cell) string {
+			if ch.Start >= 0 && ch.Start < r.End && ch.End > r.Start {
+				visible = true
+				return removedStyle
 			}
+			return mutedStyle
+		})
+		if visible {
+			kept = append(kept, prefixed(gutter, "- ", text))
+		}
+		if row.through >= r.End {
+			break
 		}
 	}
 	return kept
@@ -196,42 +247,119 @@ func changeLabel(e revision.InlineEdit, i, n int, source bool) string {
 	return label
 }
 
-// rawComparison shows the exact bytes of each change and the complete lines
-// containing them on both sides, quoted so line endings stay visible.
+// A raw page indexes a bounded slice of the inspected source, not a copy
+// of its escaped text or an array of every display row at this width.
+type rawPage struct {
+	end    int // cumulative row count, excluding margins
+	label  string
+	prefix string // only the first page of a quote has a prefix
+	text   string
+	more   bool
+	ascii  bool // a single grapheme exceeds the page budget
+}
+
+func (p rawPage) rows(dst []string, width int) []string {
+	if p.label != "" {
+		return wrapStyled(dst, accentStyle, p.label, width)
+	}
+	// Only the first and last chunks carry quotes. Concatenating the
+	// wrapped rows gives one exact quoted string, including CRLFs.
+	format := func(quoted string) string {
+		if p.more {
+			quoted = quoted[:len(quoted)-1]
+		}
+		if p.prefix == "" {
+			return quoted[1:]
+		}
+		return p.prefix + quoted
+	}
+	quote := strconv.Quote
+	if p.ascii {
+		quote = strconv.QuoteToASCII
+	}
+	text := format(quote(p.text))
+	if utf8.RuneCountInString(text) == len(text) {
+		// In a quoted ASCII chunk each byte occupies exactly one cell.
+		for len(text) > 0 {
+			n := min(width, len(text))
+			dst = append(dst, text[:n])
+			text = text[n:]
+		}
+		return dst
+	}
+	start := len(dst)
+	for text != "" {
+		part := line(text, width)
+		if part == "" {
+			// Ordinary wrapping substitutes an ellipsis for a grapheme
+			// wider than the pane. Here its exact bytes must be reachable.
+			return wrap(dst[:start], format(strconv.QuoteToASCII(p.text)), width)
+		}
+		dst = append(dst, part)
+		text = text[len(part):]
+	}
+	return dst
+}
+
+// rawComparison shows the exact edits and their containing lines. Count
+// the wrapped rows with one reusable scratch page; scrolling only needs
+// to re-quote the pages intersecting the viewport.
 func rawComparison(before, after string, edits []revision.InlineEdit, width int) comparisonBody {
-	body := comparisonBody{anchors: make([]int, len(edits)), source: make([]bool, len(edits))}
+	body := comparisonBody{anchors: make([]int, len(edits)), width: width}
+	var scratch []string
+	add := func(page rawPage) {
+		scratch = page.rows(scratch[:0], width)
+		page.end = body.len() + len(scratch)
+		body.pages = append(body.pages, page)
+	}
+	quote := func(prefix, text string) {
+		start := 0
+		emit := func(end int, ascii bool) {
+			add(rawPage{prefix: prefix, text: text[start:end], more: end < len(text), ascii: ascii})
+			prefix, start = "", end
+		}
+		if len(text) > rawPageBytes {
+			for g := graphemes.FromString(text); g.Next(); {
+				if g.End()-start <= rawPageBytes {
+					continue
+				}
+				if g.Start() > start {
+					emit(g.Start(), false)
+				}
+				// Escape an exceptionally large cluster rather than
+				// displaying its pieces as separate glyphs.
+				if g.End()-start > rawPageBytes {
+					for start < g.End() {
+						cut := min(start+rawPageBytes, g.End())
+						for cut < g.End() && !utf8.RuneStart(text[cut]) {
+							cut--
+						}
+						emit(cut, true)
+					}
+				}
+			}
+		}
+		if start < len(text) || text == "" {
+			emit(len(text), false)
+		}
+	}
+	context := func(sign, source string, r revision.Range) {
+		from, to := lineStart(source, r.Start), lineEnd(source, r.End)
+		if r.End > r.Start && source[r.End-1] == '\n' {
+			to = r.End
+		}
+		quote(fmt.Sprintf("%s line %d ", sign, 1+strings.Count(source[:from], "\n")), source[from:to])
+	}
 	for i, e := range edits {
-		body.anchors[i] = len(body.lines)
-		body.lines = wrapStyled(body.lines, accentStyle, changeLabel(e, i, len(edits), false), width)
-		body.lines = wrap(body.lines, fmt.Sprintf("- bytes %d–%d %s", e.Before.Start, e.Before.End, rawQuote(before[e.Before.Start:e.Before.End])), width)
-		body.lines = wrap(body.lines, fmt.Sprintf("+ bytes %d–%d %s", e.After.Start, e.After.End, rawQuote(after[e.After.Start:e.After.End])), width)
-		body.lines = wrap(body.lines, rawLines("- ", before, e.Before), width)
-		body.lines = wrap(body.lines, rawLines("+ ", after, e.After), width)
+		body.anchors[i] = body.len()
+		add(rawPage{label: changeLabel(e, i, len(edits), false)})
+		quote(fmt.Sprintf("- bytes %d–%d ", e.Before.Start, e.Before.End), before[e.Before.Start:e.Before.End])
+		quote(fmt.Sprintf("+ bytes %d–%d ", e.After.Start, e.After.End), after[e.After.Start:e.After.End])
+		context("-", before, e.Before)
+		context("+", after, e.After)
 	}
 	return body
 }
-
-func rawLines(sign, source string, r revision.Range) string {
-	from, to := lineStart(source, r.Start), lineEnd(source, r.End)
-	if r.End > r.Start && source[r.End-1] == '\n' {
-		to = r.End
-	}
-	return fmt.Sprintf("%sline %d %s", sign, 1+strings.Count(source[:from], "\n"), rawQuote(source[from:to]))
-}
-
-// Bound what one change can put on screen, saying so explicitly.
-func rawQuote(text string) string {
-	if len(text) <= rawQuoteMax {
-		return strconv.Quote(text)
-	}
-	cut := rawQuoteMax
-	for cut > 0 && !utf8Start(text[cut]) {
-		cut--
-	}
-	return fmt.Sprintf("%s … first %d of %d bytes", strconv.Quote(text[:cut]), cut, len(text))
-}
-
-func utf8Start(b byte) bool { return b&0xC0 != 0x80 }
 
 func prefixed(gutter bool, mark, text string) string {
 	if !gutter {

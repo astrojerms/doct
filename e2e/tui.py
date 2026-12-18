@@ -614,6 +614,24 @@ def discussion():
     assert DOC.read_bytes() == source
 
 
+def comparison_view():
+    DOC.write_text("Ship the old plan.\n\nKeep this.\n\nSome *text* here.\n")
+    guard = cli("round", DOC, "--as", "Jo")["guard"]
+    cli("round", DOC, "--as", "Jo", "--mark-reviewed", guard)
+    DOC.write_text("Ship the plan.\n\nKeep this.\n\nSome **text** here.\n")
+    with terminal(DOC, credentials={"NO_COLOR": "1"}) as (see, _):
+        see("", "Ship the plan.", "Document focus")
+        frame = see("O", "Comparison · Change 1/2", "removed · not in current source",
+                    "- Ship the old plan.", "Change 2/2 · source change", "t raw")
+        assert b"\x1b[9mold \x1b[0m" in frame and frame.count(b"\x1b[9m") == 1
+        assert b"38;5;" not in frame and b"48;5;" not in frame
+        see("n", "Comparison · Change 2/2")
+        see("F", "Full current document")
+        see("F", "Comparison · Change 2/2")
+        see("t", "Some *text* here.", "Some **text** here.")
+        see("\r", "Change 2/2 · changed", "O back to comparison")
+
+
 def comparison_draft():
     DOC.write_text("Review this.")
     tid = cli("comment", DOC, "--quote", "this", "--body", "Question")["thread"]["id"]
@@ -1980,6 +1998,7 @@ if __name__ == "__main__":
      "restored_reply": interrupted_post, "lost_response": interrupted_post,
      "replace_reject": interrupted_post, "lost_reject": interrupted_post,
      "proposals": proposals, "proposal_frames": proposal_frames, "comparison_draft": comparison_draft,
+     "comparison_view": comparison_view,
      "decision_races": decision_races,
      "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
      "denied_suggestion": denied_suggestion, "denied_request": denied_request,

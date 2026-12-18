@@ -15,7 +15,6 @@ import (
 // a gutter of +, ~ or - and a label row for each change.
 const (
 	addedStyle   = markStyle
-	removedStyle = "\x1b[9m" // Strikethrough on the old side's removed cells.
 	rawPageBytes = 4 << 10
 )
 
@@ -76,6 +75,64 @@ type compareInsert struct {
 	after bool // after the anchor row, at an insertion point inside it
 }
 
+type editCoverage struct {
+	first  int    // first row with visible text, or -1
+	hidden bool   // part of the source isn't represented by whole cells
+	text   string // mapped text without whitespace, for comparing replacements
+}
+
+func editedCell(ch Cell, r revision.Range) bool {
+	return ch.Start >= r.Start && ch.End <= r.End
+}
+
+// Check the entire interval, not just its first visible byte. Row breaks
+// don't have cells, and whitespace alone doesn't give us a visible change.
+// Compare the mapped text of replacements: narrowing a syntax-only edit
+// can leave unchanged words between the two changed delimiters.
+func coverage(rows Rows, source string, r revision.Range, replacement bool) editCoverage {
+	c := editCoverage{first: -1}
+	// Most word edits fit in a single source slice. Only join separated
+	// runs when comparing text across whitespace or hidden markup.
+	var text strings.Builder
+	from, to := r.Start, r.Start
+	next := r.Start
+	start := sort.Search(len(rows), func(i int) bool { return rows[i].through > next })
+	for i := start; i < len(rows); i++ {
+		for _, ch := range rows[i].Cells {
+			if !editedCell(ch, r) {
+				continue
+			}
+			if next < ch.Start && strings.Trim(source[next:ch.Start], "\r\n") != "" {
+				c.hidden = true
+			}
+			next = ch.End
+			if strings.TrimSpace(ch.Text) == "" {
+				continue
+			}
+			if c.first < 0 {
+				c.first = i
+			}
+			if replacement {
+				if ch.Start != to {
+					text.WriteString(source[from:to])
+					from = ch.Start
+				}
+				to = ch.End
+			}
+		}
+		if rows[i].through >= r.End {
+			break
+		}
+	}
+	c.hidden = c.hidden || strings.Trim(source[next:r.End], "\r\n") != ""
+	c.text = source[from:to]
+	if text.Len() != 0 {
+		text.WriteString(c.text)
+		c.text = text.String()
+	}
+	return c
+}
+
 // renderComparison lays out the current side as an ordinary rendered page and
 // inserts each removed run as inert rows of the old side at its insertion
 // point. A change without a mapped rendered position is labeled a source
@@ -94,14 +151,19 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 	// Keep only the painted deletions before laying out the current page.
 	var old Rows
 	removed := make([][]string, n)
+	prior := make([]editCoverage, n)
 	for i, e := range edits {
 		body.source[i] = e.Coarse
 		if e.Before.Start < e.Before.End && !e.Coarse {
 			if old == nil {
 				old = Layout(before, w, false)
 			}
+			prior[i] = coverage(old, before, e.Before, e.Kind == "changed")
+			if prior[i].first < 0 {
+				body.source[i] = true
+				continue
+			}
 			removed[i] = removedRows(old, e.Before, gutter)
-			body.source[i] = len(removed[i]) == 0
 		}
 	}
 
@@ -112,33 +174,23 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 			return -1
 		}
 		j := sort.Search(n, func(j int) bool { return edits[j].After.End > ch.Start })
-		if j < n && edits[j].After.Start < edits[j].After.End && edits[j].After.Start < ch.End {
+		if j < n && editedCell(ch, edits[j].After) {
 			return j
 		}
 		return -1
 	}
-	first := make([]int, n)
-	for i := range first {
-		first[i] = -1
-	}
-	for r, row := range rows {
-		for _, ch := range row.Cells {
-			if j := cellEdit(ch); j >= 0 && first[j] < 0 {
-				first[j] = r
-			}
-		}
-	}
-
 	inserts := make(map[int][]compareInsert)
 	var tail []int
 	for i, e := range edits {
-		if e.After.Start < e.After.End && first[i] < 0 {
+		if !body.source[i] && e.After.Start < e.After.End {
+			current := coverage(rows, after, e.After, e.Kind == "changed")
+			if current.first >= 0 && (e.Kind != "changed" || current.text != prior[i].text) {
+				prior[i].hidden = prior[i].hidden || current.hidden
+				inserts[current.first] = append(inserts[current.first], compareInsert{edit: i})
+				continue
+			}
 			body.source[i] = true
 			removed[i] = nil
-		}
-		if !body.source[i] && first[i] >= 0 {
-			inserts[first[i]] = append(inserts[first[i]], compareInsert{edit: i})
-			continue
 		}
 		p := e.After.Start
 		r := sort.Search(len(rows), func(r int) bool { return rows[r].through > p })
@@ -158,7 +210,11 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 
 	emit := func(i int) {
 		body.anchors[i] = len(body.lines)
-		body.lines = wrapStyled(body.lines, accentStyle, changeLabel(edits[i], i, n, body.source[i]), width)
+		label := changeLabel(edits[i], i, n, body.source[i])
+		if !body.source[i] && prior[i].hidden {
+			label += " · source change · t raw for hidden bytes"
+		}
+		body.lines = wrapStyled(body.lines, accentStyle, label, width)
 		body.lines = append(body.lines, removed[i]...)
 	}
 	for r, row := range rows {
@@ -204,7 +260,7 @@ func removedRows(rows Rows, r revision.Range, gutter bool) []string {
 		}
 		visible := false
 		text := paintCells(row.Cells, func(ch Cell) string {
-			if ch.Start >= 0 && ch.Start < r.End && ch.End > r.Start {
+			if editedCell(ch, r) {
 				visible = true
 				return removedStyle
 			}

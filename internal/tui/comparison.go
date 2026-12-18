@@ -364,8 +364,8 @@ func (m *model) layoutCompare() {
 		}
 	}
 	c.body = body.withMargins(head, tail)
-	c.index = min(c.index, max(0, len(c.anchors)-1))
-	if len(c.anchors) != 0 && !c.full {
+	// Inspection bounds the selected edit. Full view has no change anchors.
+	if len(c.anchors) != 0 {
 		c.top = c.anchors[c.index]
 	}
 	c.top = min(c.top, m.lastComparePage())

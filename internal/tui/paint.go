@@ -20,6 +20,7 @@ const (
 	selectCursor   = "\x1b[7;1;4m"
 	activeStyle    = "\x1b[7;4m"
 	highlightStyle = "\x1b[4m"
+	removedStyle   = "\x1b[9m"
 	inlineCode     = "\x1b[1;3m"
 
 	bannerStyle    = "\x1b[1001m"
@@ -205,6 +206,7 @@ func theme(name string, rgb bool) *palette {
 		selectionStyle: sgr(blue, page) + selectionStyle,
 		activeStyle:    sgr(gold, page) + activeStyle,
 		highlightStyle: sgr(gold, "") + highlightStyle,
+		removedStyle:   removedStyle,
 		matchStyle:     sgr(violet, page) + "\x1b[7;3m",
 
 		textStyle["h1"]:      sgr(blue, "") + title,

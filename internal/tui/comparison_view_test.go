@@ -9,7 +9,92 @@ import (
 	"testing"
 
 	"github.com/astrojerms/doct/internal/revision"
+	tea "github.com/charmbracelet/bubbletea"
 )
+
+func TestComparisonRemovalPaint(t *testing.T) {
+	before, after := "Ship the old plan.\n", "Ship the plan.\n"
+	_, edits := revision.Changes([]byte(before), []byte(after))
+	body := renderComparison(before, after, edits, 80)
+	for _, p := range []*palette{mono, darkIndexed, lightRGB} {
+		view := paint(strings.Join(body.lines, "\n"), 80, p)
+		if !strings.Contains(view, "\x1b[9mold \x1b[0m") || strings.Count(view, "\x1b[9m") != 1 {
+			t.Errorf("only the removed word should be struck: %q", view)
+		}
+		plain := plainView(view)
+		if !strings.Contains(plain, "removed · not in current source") || !strings.Contains(plain, "- Ship the old plan.") {
+			t.Errorf("missing deletion cues without styles: %s", plain)
+		}
+	}
+}
+
+func TestComparisonUnmappedEdits(t *testing.T) {
+	for _, tc := range []struct{ before, after string }{
+		{"Some *text* here\n", "Some **text** here\n"},
+		{"Some **text** here\n", "Some *text* here\n"},
+		{"[Read](old) now", "[Read](new) now"},
+		{"Use &amp; here", "Use &#38; here"},
+		{"A B", "A  B"},
+		{"A\r\nB", "A\nB"},
+	} {
+		_, edits := revision.Changes([]byte(tc.before), []byte(tc.after))
+		body := renderComparison(tc.before, tc.after, edits, 90)
+		view := strings.Join(body.lines, "\n")
+		if !strings.Contains(view, "source change · rendered position not shown · t raw") ||
+			strings.Contains(view, removedStyle) || strings.Contains(view, addedStyle) {
+			t.Errorf("%q → %q: expected only a source warning, got %q", tc.before, tc.after, view)
+		}
+	}
+}
+
+func TestComparisonPartiallyMappedEdits(t *testing.T) {
+	for _, tc := range []struct{ before, after string }{
+		{"Choose **old** today.", "Choose new today."},
+		{"Choose old today.", "Choose **new** today."},
+		{"Choose [old](secret) today.", "Choose [new](other) today."},
+	} {
+		_, edits := revision.Changes([]byte(tc.before), []byte(tc.after))
+		body := renderComparison(tc.before, tc.after, edits, 90)
+		view := strings.Join(body.lines, "\n")
+		if !strings.Contains(view, "source change") || !strings.Contains(view, "t raw") ||
+			!strings.Contains(view, removedStyle+"old"+reset) || !strings.Contains(view, addedStyle+"new"+reset) ||
+			strings.Contains(view, "secret") || strings.Contains(view, "other") {
+			t.Errorf("%q → %q: missing mapped runs or hidden source warning: %q", tc.before, tc.after, view)
+		}
+	}
+}
+
+func TestComparisonRemovedSectionKeepsMappedRows(t *testing.T) {
+	before := "Stay.\n\n## Notes\n\nSee [guide](private).\n"
+	after := "Stay.\n"
+	_, edits := revision.Changes([]byte(before), []byte(after))
+	body := renderComparison(before, after, edits, 100)
+	view := plainView(strings.Join(body.lines, "\n"))
+	if !strings.Contains(view, "removed · not in current source") || !strings.Contains(view, "source change") ||
+		!strings.Contains(view, "Notes") || !strings.Contains(view, "- See guide.") || strings.Contains(view, "private") {
+		t.Fatalf("expected visible removed section and a source warning: %s", view)
+	}
+}
+
+func TestComparisonFullReturnsToSelectedChange(t *testing.T) {
+	const after = "Start new.\n\nMiddle.\n\nEnd two.\n"
+	m := connectedModel(t, connectedView("one", "Start old.\n\nMiddle.\n\nEnd one.\n"))
+	deliver(t, m, runes("O"))
+	deliver(t, m, runes("K"))
+	deliver(t, m, snapshotMsg{view: connectedView("one", after)})
+	deliver(t, m, runes("un"))
+	requireScreen(t, m, "Comparison · Change 2/2")
+	deliver(t, m, runes("F"))
+	requireScreen(t, m, "Full current document", "End two.")
+	deliver(t, m, runes("t"))
+	deliver(t, m, tea.WindowSizeMsg{Width: 100, Height: 26})
+	deliver(t, m, runes("F"))
+	requireScreen(t, m, "Comparison · Change 2/2", `"two"`)
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if at := cell(m.rows, m.cursor).Start; at != strings.Index(after, "two") {
+		t.Fatalf("Enter returned to byte %d, not the second change", at)
+	}
+}
 
 func TestRemovedRowsKeepFencedCodeContext(t *testing.T) {
 	before := "Intro\n\n```text\nkeep\n**literal** [link](destination)\nend\n```\n"

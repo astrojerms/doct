@@ -102,7 +102,7 @@
           {{else if .Address}}
           {{$label := index $.Discussions.Addresses .ID}}
           <p><strong>Reported addressed</strong>{{with $label.State}} · {{.}}{{end}} · unverified report</p>
-          <small>For message #{{$label.TargetNumber}} by <bdi>{{$label.Target.Author}}</bdi> <time datetime="{{$label.Target.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{$label.Target.CreatedAt.Format "2 Jan 2006 · 15:04 UTC"}}</time>{{with $label.Suggestion}} · linked suggestion #{{$label.SuggestionNumber}} by <bdi>{{.Author}}</bdi>, {{.Status}}{{end}}{{if .Address.Start}} · reported bytes [{{.Address.Start}}, {{.Address.End}}) of {{if eq .Address.Revision $.Discussions.Revision}}the current{{else}}an earlier{{end}} revision{{end}}</small>
+          <small>For message #{{$label.TargetNumber}}{{with $label.SuggestionStatus}} · linked suggestion #{{$label.SuggestionNumber}}, {{.}}{{end}}{{if .Address.Start}} · reported bytes [{{.Address.Start}}, {{.Address.End}}) of {{if eq .Address.Revision $.Discussions.Revision}}the current{{else}}an earlier{{end}} revision{{end}}</small>
           {{end}}
           {{if .EditedAt}}<small class="edit">Edited by <bdi>{{.EditedBy}}</bdi> <time datetime="{{.EditedAt.Format "2006-01-02T15:04:05.999999999Z07:00"}}">{{.EditedAt.Format "2 Jan 2006 · 15:04:05 UTC"}}</time></small>{{end}}
           <div class="comment" dir="auto">{{comment .Body}}</div>

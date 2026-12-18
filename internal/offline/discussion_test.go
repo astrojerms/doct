@@ -226,6 +226,31 @@ func TestDiscussionPlanChecksOriginalTextEvidence(t *testing.T) {
 	}
 }
 
+func TestDiscussionPlanChecksAddressRanges(t *testing.T) {
+	base, lineage := discussionBase(t, discussionFixture(t))
+	hub := discussionFile(t, base)
+	doc := document.Snapshot{Markdown: []byte("café")}
+	other := []byte("x")
+	start, end := 0, len(doc.Markdown)
+	th := &hub.Threads[0]
+	report, err := hub.Address(th, "Bo", false, "Revised", th.Messages[0].ID, doc.Revision(), review.AddressLink{Start: &start, End: &end}, doc.Markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*report.Address.End-- // splits é only on the reported revision
+	data := discussionBytes(t, hub)
+	if _, err := planDiscussion(base, base, data, other, doc.Markdown, other, lineage, "plan.md"); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("previewed an invalid hub range on the working Markdown: %v", err)
+	}
+	p, err := planDiscussion(base, base, data, other, other, other, lineage, "plan.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.resolve(nil, doc.Markdown); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("accepted an invalid hub range on the reconciled Markdown: %v", err)
+	}
+}
+
 func TestDiscussionPlanChecksOriginalArtifactEvidence(t *testing.T) {
 	original := []byte("![Sketch](private.png)\n")
 	other := []byte("new wording\n")

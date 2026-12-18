@@ -103,9 +103,8 @@ type readingReview struct {
 type addressLabel struct {
 	State            string // empty while current, else Stale or Unavailable
 	TargetNumber     int
-	Target           *review.Message
 	SuggestionNumber int
-	Suggestion       *review.Suggestion
+	SuggestionStatus string
 }
 
 func addressLabels(view session.View) map[string]addressLabel {
@@ -121,7 +120,7 @@ func addressLabels(view session.View) map[string]addressLabel {
 		for j := range t.Messages {
 			m := &t.Messages[j]
 			for _, id := range t.AddressedBy[m.ID] {
-				label := addressLabel{TargetNumber: j + 1, Target: m}
+				label := addressLabel{TargetNumber: j + 1}
 				switch t.AddressState[id] {
 				case review.AddressStale:
 					label.State = "Stale"
@@ -135,7 +134,7 @@ func addressLabels(view session.View) map[string]addressLabel {
 			s := &t.Suggestions[j]
 			for _, id := range t.AddressedBy[s.ID] {
 				label := labels[id]
-				label.SuggestionNumber, label.Suggestion = j+1, s
+				label.SuggestionNumber, label.SuggestionStatus = j+1, s.Status
 				labels[id] = label
 			}
 		}

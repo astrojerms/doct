@@ -52,8 +52,9 @@ func (m *Message) feedback() bool {
 	return m.Response == nil && m.Address == nil
 }
 
-// checkLink validates the stored shape of a link without the source.
-func (a *Address) checkLink() error {
+// checkLink always checks shape. Only the exact reported revision can
+// establish whether a range fits the source and falls on rune boundaries.
+func (a *Address) checkLink(revision string, source []byte) error {
 	if (a.Start == nil) != (a.End == nil) {
 		return errors.New("an address range requires both start and end")
 	}
@@ -61,17 +62,39 @@ func (a *Address) checkLink() error {
 		if a.SuggestionID != "" {
 			return errors.New("an address links either a suggestion or a range, not both")
 		}
-		if *a.Start < 0 || *a.Start > *a.End {
+		start, end := *a.Start, *a.End
+		if start < 0 || start > end {
 			return errors.New("invalid address range")
+		}
+		if revision == a.Revision && (end > len(source) || !utf8.RuneStart(byteAt(source, start)) || !utf8.RuneStart(byteAt(source, end))) {
+			return errors.New("address range must lie within the source on UTF-8 character boundaries")
 		}
 	}
 	return nil
 }
 
-// addressIndex validates the address evidence of one stored discussion in
-// message order. Messages and proposals are indexed only when needed.
+// ValidateAddresses checks the evidence in a projected discussion without
+// requiring private management history. Pass an empty revision when no
+// Markdown is available, as in a mutation response.
+func (t *Thread) ValidateAddresses(revision string, source []byte) error {
+	x := addressIndex{thread: t, revision: revision, source: source}
+	for j := range t.Messages {
+		if m := &t.Messages[j]; m.Address != nil && !m.validState(false, false) {
+			return errors.New("invalid address message")
+		}
+		if err := x.observe(7, j); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addressIndex validates the address evidence of one discussion in message
+// order. Messages and proposals are indexed only when needed.
 type addressIndex struct {
 	thread      *Thread
+	revision    string
+	source      []byte
 	feedback    map[string]bool // earlier message ID -> eligible target
 	suggestions map[string]bool
 }
@@ -105,7 +128,7 @@ func (x *addressIndex) observe(version int, j int) error {
 	if !validDigest(a.FeedbackDigest) || !validDigest(a.Revision) {
 		return errors.New("invalid address digest or revision")
 	}
-	if err := a.checkLink(); err != nil {
+	if err := a.checkLink(x.revision, x.source); err != nil {
 		return err
 	}
 	if a.SuggestionID != "" {
@@ -163,14 +186,11 @@ func (f *File) Address(t *Thread, author string, agent bool, body, messageID, re
 		MessageID: messageID, FeedbackDigest: msgDigest(*target), Revision: revision,
 		SuggestionID: link.SuggestionID, Start: link.Start, End: link.End,
 	}
-	if err := a.checkLink(); err != nil {
+	if err := a.checkLink(revision, source); err != nil {
 		return nil, err
 	}
 	if a.Start != nil {
 		start, end := *a.Start, *a.End
-		if end > len(source) || !utf8.RuneStart(byteAt(source, start)) || !utf8.RuneStart(byteAt(source, end)) {
-			return nil, errors.New("address range must lie within the source on UTF-8 character boundaries")
-		}
 		a.Start, a.End = &start, &end
 	}
 	if a.SuggestionID != "" {

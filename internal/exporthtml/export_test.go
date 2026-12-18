@@ -428,14 +428,68 @@ func TestExportAddressEvidenceAndAppliedResults(t *testing.T) {
 		}
 		for _, value := range []string{
 			"Message #1 · Lee", "Message #3 · Lee", "Suggestion #1 · pending", "Suggestion #4 · pending",
-			"Reported addressed · unverified report", "For message #1 by Lee", "linked suggestion #1 by bot, pending", "Proposed two workers",
-			"Reported addressed · Stale · unverified report", "For message #3 by Lee", "linked suggestion #4 by bot, pending", "Proposed three workers",
-			"Reported addressed · Unavailable · unverified report", "For message #2 by Jo", "reported bytes [4, 14) of the current revision", "Edited by hand",
+			"Reported addressed · unverified report", "For message #1 · linked suggestion #1, pending", "Proposed two workers",
+			"Reported addressed · Stale · unverified report", "For message #3 · linked suggestion #4, pending", "Proposed three workers",
+			"Reported addressed · Unavailable · unverified report", "For message #2 · reported bytes [4, 14) of the current revision", "Edited by hand",
 			"Suggestion #2 · accepted · result unknown", "Suggestion #3 · accepted · applied at an earlier revision",
 		} {
 			if include && !strings.Contains(discussion, value) || !include && bytes.Contains(page, []byte(value)) {
 				t.Errorf("unexpected inclusion or omission of %q in %s", value, discussion)
 			}
+		}
+	}
+}
+
+func TestExportRepeatedAddressBylines(t *testing.T) {
+	t.Chdir(t.TempDir())
+	doc := document.Snapshot{Path: "plan.md", Markdown: []byte("Use one worker.\n")}
+	if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rev := doc.Revision()
+	a, err := anchor.Select(doc.Markdown, rev, "one worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reports = 32
+	replyAuthor, proposalAuthor := strings.Repeat("Lee", 1024), strings.Repeat("Sam", 1024)
+	err = review.Update(doc, func(file *review.File) error {
+		th, err := file.Add(a, "Jo", "Why only one?")
+		if err != nil {
+			return err
+		}
+		if err := th.Reply(replyAuthor, "Add another"); err != nil {
+			return err
+		}
+		s, err := th.Suggest(a, proposalAuthor, "two workers")
+		if err != nil {
+			return err
+		}
+		for range reports {
+			if _, err := file.Address(th, "Bo", false, "Proposed", th.Messages[1].ID, rev, review.AddressLink{SuggestionID: s.ID}, doc.Markdown); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Export(doc.Path, "review.html", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	page, err := os.ReadFile("review.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, author := range []string{replyAuthor, proposalAuthor} {
+		if got := bytes.Count(page, []byte(author)); got != 1 {
+			t.Errorf("printed a referenced byline %d times, want once", got)
+		}
+	}
+	for _, label := range []string{"For message #2", "linked suggestion #1"} {
+		if got := bytes.Count(page, []byte(label)); got != reports {
+			t.Errorf("printed %q %d times, want %d", label, got, reports)
 		}
 	}
 }

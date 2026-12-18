@@ -103,6 +103,68 @@ func TestPrivateHistoryCannotHoldLocalReview(t *testing.T) {
 	}
 }
 
+func TestStoreAddressRanges(t *testing.T) {
+	doc := document.Snapshot{Path: filepath.Join(t.TempDir(), "notes"), Markdown: []byte("café")}
+	if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		start, end int
+	}{
+		{"split start", 4, 5},
+		{"split end", 0, 4},
+		{"past EOF", 0, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := managementFixture(t)
+			th := &f.Threads[0]
+			report, err := f.Address(th, "Bo", false, "Revised", th.Messages[1].ID, doc.Revision(), offsets(3, 5), doc.Markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := doc.Path + sidecarSuffix
+			original := storedDiscussion(t, f)
+			if err := os.WriteFile(name, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(doc.Path); err != nil {
+				t.Fatal(err)
+			}
+			*report.Address.Start, *report.Address.End = tc.start, tc.end
+			if err := Update(doc, func(candidate *File) error {
+				*candidate = f
+				return nil
+			}); err == nil || !bytes.Equal(storeBytes(t, name), original) {
+				t.Error("published invalid evidence")
+			}
+			for _, hidden := range []bool{false, true} {
+				if hidden {
+					mergeAction(t, &f, "delete-thread", th.ID, "")
+				}
+				data := storedDiscussion(t, f)
+				if err := os.WriteFile(name, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Load(doc.Path); err == nil {
+					t.Errorf("read invalid range on matching source (hidden=%t)", hidden)
+				}
+				if _, _, err := LoadWithAssets(doc, nil); err == nil {
+					t.Errorf("projected invalid range on matching source (hidden=%t)", hidden)
+				}
+				later := document.Snapshot{Path: doc.Path, Markdown: []byte("x")}
+				_, history, err := LoadWithAssets(later, nil)
+				if err != nil || !bytes.Equal(storedDiscussion(t, history), data) {
+					t.Fatalf("lost historical evidence (hidden=%t): %v", hidden, err)
+				}
+				if !hidden && history.Threads[0].AddressStates(later.Revision())[report.ID] != AddressStale {
+					t.Fatal("historical range is not stale")
+				}
+			}
+		})
+	}
+}
+
 func TestStoreInitialization(t *testing.T) {
 	doc := storeDocument(t)
 	dir := filepath.Dir(doc.Path)

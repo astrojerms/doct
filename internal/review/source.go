@@ -38,6 +38,19 @@ func (f *File) ValidateSource(path string, data []byte) error {
 	return s.validate(f)
 }
 
+// ValidateAddressRanges supplements structural validation without rebuilding
+// the discussion's index. The same source can check several sync inputs.
+func (s *Source) ValidateAddressRanges(t *Thread) error {
+	for i := range t.Messages {
+		if a := t.Messages[i].Address; a != nil && a.Start != nil {
+			if err := a.checkLink(s.Revision(), s.Markdown); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Source) validate(f *File) error {
 	if f.Version < 5 {
 		return nil
@@ -50,6 +63,9 @@ func (s *Source) validate(f *File) error {
 				// A retained selection must not leak into a diagnostic.
 				return errors.New("invalid review: artifact selection does not match original source")
 			}
+		}
+		if f.Version >= 7 {
+			return s.ValidateAddressRanges(t)
 		}
 		return nil
 	}

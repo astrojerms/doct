@@ -21,6 +21,7 @@ var (
 	ErrStaleGuard      = errors.New("review pass guard is stale: the source, images, discussion or pass changed since inspection; run doct round again and mark with the fresh guard")
 	ErrHistoryFull     = errCapacity
 	ErrMarkInterrupted = errors.New("mark did not complete: a new checkpoint was recorded but the pass was not replaced, so the previous pass still applies; run doct round again and mark with a fresh guard")
+	ErrMarkUncertain   = errors.New("review pass durability is uncertain: the new pass may already be visible; run doct round again to inspect the pass before continuing")
 	ErrImagesChanged   = errors.New("an image granted at launch changed on disk; reopen to inspect the current images")
 	ErrPassUnusable    = errors.New("cannot replace an unusable review pass")
 	ErrHistoryBlocked  = errors.New("mark not recorded: an interrupted revision history write blocks new checkpoints, and the previous pass still applies")
@@ -72,6 +73,8 @@ type Round struct {
 	Changed    []RecordChange      `json:"changed"`
 	Work       []session.WorkGroup `json:"work"`
 	Guard      string              `json:"guard"`
+	// VisibleRecords counts exactly the records covered by Guard for the local mark prompt.
+	VisibleRecords int `json:"-"`
 	// Local private locations for managing retained plaintext, set only
 	// when they exist. Never send them to another client or a report.
 	HistoryDirectory string `json:"history_directory,omitempty"`
@@ -243,8 +246,8 @@ func (o *roundObservation) reviewIdentity() string {
 	return o.live.sidecar.Fingerprint()
 }
 
-// InspectRound reads one reviewer's round without writing anything. A
-// non-cooperating save during the read is retried once, never mixed.
+// InspectRound reads one reviewer's round without writing anything. Retry
+// a source or review replacement once; reject a change to the image grants.
 func InspectRound(o RoundOptions) (Round, error) {
 	if err := o.validate(); err != nil {
 		return Round{}, err
@@ -272,6 +275,7 @@ func (o *roundObservation) round(path string) (Round, error) {
 	r := Round{
 		Meta: meta, Handle: o.handle, Current: o.current.side("current", meta.Revision),
 		New: []RecordChange{}, Changed: []RecordChange{}, Guard: o.guard,
+		VisibleRecords: o.prints.Len(),
 	}
 	switch o.pass.state {
 	case passMissing:
@@ -297,6 +301,11 @@ func (o *roundObservation) round(path string) (Round, error) {
 	}
 	r.Work = session.Work(o.view(path))
 	r.PassFile, r.HistoryDirectory = o.pass.file, o.historyDirectory()
+	// The grants were read one at a time. Recheck all of them before
+	// returning, even those not referenced by the current Markdown.
+	if err := o.grants.check(l); err != nil {
+		return Round{}, err
+	}
 	return r, nil
 }
 
@@ -413,7 +422,7 @@ func MarkReviewed(o RoundOptions, guard string) (Marked, error) {
 			})
 		}
 		if err != nil {
-			if !found {
+			if !found && !errors.Is(err, ErrMarkUncertain) {
 				return Marked{}, errors.Join(ErrMarkInterrupted, err)
 			}
 			return Marked{}, err

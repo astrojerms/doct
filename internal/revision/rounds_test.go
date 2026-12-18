@@ -180,6 +180,39 @@ func TestRoundPassesPerReviewer(t *testing.T) {
 	}
 }
 
+func TestRoundPassBoundToHandle(t *testing.T) {
+	opts := roundFile(t)
+	mark(t, opts, "Jo")
+	actionReplace(t, opts.Path, []byte("# Revised plan\n"))
+	mark(t, opts, "jo")
+	other, err := os.ReadFile(passFile(t, opts, "jo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := passFile(t, opts, "Jo")
+	actionReplace(t, path, other)
+	r := inspect(t, opts, "Jo")
+	if r.Baseline.State != "unavailable" || r.Baseline.Entry != "" || r.Comparison != nil {
+		t.Fatalf("used another reviewer's pass: %+v", r.Baseline)
+	}
+	if _, err := MarkReviewed(RoundOptions{Options: opts, Handle: "Jo"}, r.Guard); !errors.Is(err, ErrPassUnusable) {
+		t.Fatalf("mark over swapped pass: %v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !slices.Equal(after, other) {
+		t.Fatalf("swapped pass was not preserved: %v", err)
+	}
+}
+
+func TestRoundVisibleRecords(t *testing.T) {
+	opts := roundFile(t)
+	first := inspect(t, opts, "Jo")
+	roundReply(t, opts, "a new answer")
+	next := inspect(t, opts, "Jo")
+	if first.VisibleRecords != 3 || next.VisibleRecords != 4 || first.Guard == next.Guard {
+		t.Fatalf("records before and after reply: %d, %d", first.VisibleRecords, next.VisibleRecords)
+	}
+}
+
 func TestRoundStaleGuard(t *testing.T) {
 	opts := roundFile(t)
 	mark(t, opts, "Jo")
@@ -245,6 +278,32 @@ func TestRoundInterruptedMark(t *testing.T) {
 	}
 }
 
+func TestRoundDirectorySyncFailure(t *testing.T) {
+	for _, name := range []string{"new checkpoint", "reused checkpoint"} {
+		t.Run(name, func(t *testing.T) {
+			opts := roundFile(t)
+			mark(t, opts, "Jo")
+			actionReplace(t, opts.Path, []byte("# Revised plan\n"))
+			if name == "reused checkpoint" {
+				actionCheckpoint(t, opts)
+			}
+			before := inspect(t, opts, "Jo")
+			syncDir := syncPassDirectory
+			t.Cleanup(func() { syncPassDirectory = syncDir })
+			syncPassDirectory = func(*os.File) error { return unix.EIO }
+			_, err := MarkReviewed(RoundOptions{Options: opts, Handle: "Jo"}, before.Guard)
+			if !errors.Is(err, ErrMarkUncertain) || errors.Is(err, ErrMarkInterrupted) || !errors.Is(err, unix.EIO) {
+				t.Errorf("sync failure after rename: %v", err)
+			}
+			after := inspect(t, opts, "Jo")
+			h := actionHistory(t, opts, "checkpoint", "checkpoint")
+			if after.Baseline.Entry != h.Entries[1].ID || after.Guard == before.Guard {
+				t.Fatalf("new pass not visible after rename: %+v", after.Baseline)
+			}
+		})
+	}
+}
+
 func TestRoundUnusablePass(t *testing.T) {
 	opts := roundFile(t)
 	mark(t, opts, "Jo")
@@ -280,7 +339,7 @@ func TestRoundUnusablePass(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.Binding.DocumentID = "other"
-			data, err := encodePass(r)
+			data, err := encodePass(r, filepath.Base(path))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -412,6 +471,28 @@ func TestRoundImages(t *testing.T) {
 	}
 	if _, err := InspectRound(RoundOptions{Options: granted, Handle: "Jo", Images: launch.Current.Assets}); err == nil {
 		t.Fatal("accepted both grant names and launch snapshots")
+	}
+}
+
+func TestRoundRechecksImageGrants(t *testing.T) {
+	opts := actionFile(t, "![A](a.svg) ![B](b.svg)\n")
+	opts.Assets = []string{"a.svg", "b.svg"}
+	for _, name := range opts.Assets {
+		mediaFile(t, filepath.Join(filepath.Dir(opts.Path), name), mediaDrawing)
+	}
+	_, err := observe(opts, func(l *live) (Round, error) {
+		obs, err := observeRound(l, RoundOptions{Options: opts, Handle: "Jo"}, ErrImagesChanged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A non-cooperating writer replaces the first grant while the
+		// inspected round is still being assembled.
+		changed := strings.Replace(mediaDrawing, `width="20"`, `width="25"`, 1)
+		actionReplace(t, filepath.Join(filepath.Dir(opts.Path), "a.svg"), []byte(changed))
+		return obs.round(opts.Path)
+	})
+	if err == nil {
+		t.Fatal("returned a round with obsolete image evidence")
 	}
 }
 

@@ -161,18 +161,18 @@ Requires doct v0.20.0 or later.
 
    The first time, the baseline is **missing**: doct shows the full current
    document and all remaining work, not "everything changed".
-2. Read the changes. Nothing is marked yet: the output ends with the exact
-   `--mark-reviewed` command for the state you saw. To script it, take the
-   guard from the same inspection and pass the same image grants:
+2. Read the changes and remaining work. Nothing is marked yet. To mark
+   the state you inspected, run the exact `--mark-reviewed` command at the
+   end of that output.
 
-   ```sh
-   guard=$(doct round queue.md --as Jo --asset img/queue.svg --json | jq -er .guard)
-   doct round queue.md --as Jo --asset img/queue.svg --mark-reviewed "$guard"
-   ```
+   For scripts, add `--json` to step 1 instead. Review that result and use
+   its `guard` with `--mark-reviewed`, the same handle, and the same image
+   grants. Don't run a second inspection just to get a guard: it might
+   cover changes you haven't seen.
 
    If the current source isn't in history yet, doct records a checkpoint
    first so that the pass points at an entry you can select later.
-3. After the next revision, run `doct round queue.md --as Jo` again. doct
+3. After the next revision, repeat the command in step 1. doct
    compares your pass entry with the current file and lists the sections
    touched on each side, the discussion records that are new or changed
    since your pass, and the remaining work.
@@ -215,6 +215,10 @@ replying, deciding a proposal, requesting another round, refreshing,
 syncing, and quitting don't. Any write after your inspection, including
 your own reply or decision, makes the guard stale. Inspect again and
 mark with the new guard.
+
+If doct reports that pass durability is uncertain, the new pass might
+already be visible. Run `doct round` with the same path, handle, and image
+grants to check your baseline before deciding whether to mark again.
 
 ### Baseline states
 

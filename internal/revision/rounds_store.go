@@ -128,40 +128,53 @@ func (d *passDir) read(b binding, key string) passState {
 	if err != nil {
 		return unusable("unreadable")
 	}
-	rec, err := decodePass(f.Data, b)
+	rec, err := decodePass(f.Data, b, key)
 	if err != nil {
-		return unusable("damaged or bound to another document")
+		return unusable("damaged or bound to another document or reviewer")
 	}
 	return passState{state: passPresent, record: rec, identity: f.Fingerprint(), file: d.path(key)}
 }
 
-// The checksum detects corruption, not forgery by the storage owner.
-func encodePass(r passRecord) ([]byte, error) {
+// Include the expected opaque filename so a valid record moved between
+// handles fails verification without storing the handle. As with the
+// ledger, this detects corruption, not forgery by the storage owner.
+func passChecksum(key string, data []byte) (sum [sha256.Size]byte) {
+	h := sha256.New()
+	h.Write([]byte(key))
+	h.Write(data)
+	h.Sum(sum[:0])
+	return sum
+}
+
+func encodePass(r passRecord, key string) ([]byte, error) {
 	data, err := json.Marshal(r)
 	if err != nil || len(data)+sha256.Size > maxPassBytes {
 		return nil, errors.New("review pass limit exceeded")
 	}
-	h := sha256.Sum256(data)
+	h := passChecksum(key, data)
 	return append(data, h[:]...), nil
 }
 
-func decodePass(data []byte, b binding) (passRecord, error) {
+func decodePass(data []byte, b binding, key string) (passRecord, error) {
 	var r passRecord
 	if len(data) < sha256.Size {
 		return r, errLedger
 	}
 	body := data[:len(data)-sha256.Size]
-	if sha256.Sum256(body) != [sha256.Size]byte(data[len(body):]) || strictjson.Decode(body, &r, nil) != nil || r.validate(b) != nil {
+	if passChecksum(key, body) != [sha256.Size]byte(data[len(body):]) || strictjson.Decode(body, &r, nil) != nil || r.validate(b) != nil {
 		return passRecord{}, errLedger
 	}
 	return r, nil
 }
 
+var syncPassDirectory = (*os.File).Sync
+
 // writePass replaces one pass atomically: a complete, synced temporary file
 // renamed over the key. A crash leaves the previous or the new pass, never a
 // mixture. check runs last, just before the rename.
 func writePass(b binding, handle string, prior passState, r passRecord, check func() error) (err error) {
-	data, err := encodePass(r)
+	key := passKey(b, handle)
+	data, err := encodePass(r, key)
 	if err != nil {
 		return err
 	}
@@ -170,7 +183,6 @@ func writePass(b binding, handle string, prior passState, r passRecord, check fu
 		return err
 	}
 	defer d.close()
-	key := passKey(b, handle)
 	temp := key + ".new"
 	// Only a crashed writer of this binding and handle leaves this name, and
 	// the source directory lock excludes a live one.
@@ -188,9 +200,9 @@ func writePass(b binding, handle string, prior passState, r passRecord, check fu
 	if err != nil {
 		return err
 	}
-	renamed := false
+	removeTemp := true
 	defer func() {
-		if !renamed {
+		if removeTemp {
 			err = errors.Join(err, unix.Unlinkat(d.fd(), temp, 0))
 		}
 	}()
@@ -209,8 +221,16 @@ func writePass(b binding, handle string, prior passState, r passRecord, check fu
 		return err
 	}
 	if err := unix.Renameat(d.fd(), temp, d.fd(), key); err != nil {
+		// EIO is the exception to POSIX's unchanged-destination guarantee.
+		if err == unix.EIO {
+			removeTemp = false
+			return errors.Join(ErrMarkUncertain, err)
+		}
 		return err
 	}
-	renamed = true
-	return d.file.Sync()
+	removeTemp = false
+	if err := syncPassDirectory(d.file); err != nil {
+		return errors.Join(ErrMarkUncertain, err)
+	}
+	return nil
 }

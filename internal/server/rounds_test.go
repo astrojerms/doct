@@ -37,7 +37,7 @@ func TestAddressWireGuardsAndEvidence(t *testing.T) {
 		return request(t, s, post(s, string(data)), status)
 	}
 	before := sidecar(t, s)
-	for _, key := range []string{"id", "message_id", "body", "revision", "expected_document_id", "guard"} {
+	for _, key := range []string{"id", "message_id", "author", "body", "revision", "expected_document_id", "guard"} {
 		old := fields[key]
 		delete(fields, key)
 		submit(400)
@@ -46,9 +46,18 @@ func TestAddressWireGuardsAndEvidence(t *testing.T) {
 	// A link is either a proposal or a range, never both or half a range.
 	fields["start"], fields["end"] = 0, 4
 	submit(400)
-	delete(fields, "end")
+	fields["suggestion_id"] = ""
 	submit(400)
 	delete(fields, "start")
+	delete(fields, "end")
+	submit(400)
+	delete(fields, "suggestion_id")
+	for _, key := range []string{"start", "end"} {
+		fields[key] = 0
+		submit(400)
+		delete(fields, key)
+	}
+	fields["suggestion_id"] = proposal
 	for _, key := range []string{"quote", "assignee", "replacement", "undo", "target"} {
 		fields[key] = ""
 		submit(400)

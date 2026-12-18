@@ -399,7 +399,8 @@ to launch doct with an explicit comma-separated `--allow` list of 1–256
 distinct exact IDs without spaces. The default role is `reader`. Choose one
 launch:
 
-- **Local:** `reader`, `commenter`, or `editor`. A commenter can suggest.
+- **Local:** `reader`, `commenter`, or `editor`. A commenter can report
+  feedback addressed (`address`) and suggest edits.
   An editor can also moderate and **apply edits** to allowed documents.
   Don't grant this to an untrusted agent. To read only the sample design:
 
@@ -409,8 +410,9 @@ launch:
 
 - **Remote:** Use an HTTPS **agent** account matching `--as` with at
   least one readable allowed review. The launch role caps each current
-  document grant: `reader`, `commenter` (comment, reply, and answer
-  addressed requests), or `proposer` (also suggest). Supply Sam's verified
+  document grant: `reader`, `commenter` (comment, reply, report feedback
+  addressed with `address`, and answer requests addressed to the agent),
+  or `proposer` (also suggest). Supply Sam's verified
   `DOCT_ORIGIN` and private `DOCT_TOKEN` in the MCP server's environment,
   not a human's sign-in or settings left over from another shell. Pass
   the actual `plan` and `design` IDs from the sample:
@@ -419,8 +421,11 @@ launch:
   doct workspace "$DOCT_ORIGIN" mcp --as sam --role proposer --allow "$plan,$design"
   ```
 
-No remote agent can assign, request, moderate, decide proposals, or write
-source. No MCP tool can purge or change personal settings.
+The first [address report](../reference/review-commands.md#report-addressed-feedback)
+writes review format 7 for that document. Upgrade all readers and writers
+to doct v0.20.0 or later before granting comment access. No remote agent can
+assign, request, moderate, decide proposals, or write source. No MCP tool
+can purge or change personal settings.
 
 ### Workspace MCP tools
 

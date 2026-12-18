@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -106,5 +108,27 @@ func TestAddressCommand(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(path); string(got) != "alpha beta\n" {
 		t.Fatalf("address edited the source: %q", got)
+	}
+
+	// A listener can return a genuine feedback digest but drop a range
+	// endpoint. Reject the projection before either summary renders it.
+	view, err := session.LocalView(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view.Instance = "live"
+	messages := view.Threads[0].Messages
+	messages[len(messages)-1].Address.End = nil
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(view)
+	}))
+	defer server.Close()
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	for _, args := range [][]string{{"summary", server.URL}, {"summary", server.URL, "--json"}} {
+		var result bytes.Buffer
+		if err := run(args, &result); err == nil || result.Len() != 0 {
+			t.Errorf("malformed evidence reached summary: %v, %q", err, result.String())
+		}
 	}
 }

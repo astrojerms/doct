@@ -2,8 +2,10 @@ package session
 
 import (
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,7 +56,7 @@ func TestProjectionOpaqueEvidenceIDs(t *testing.T) {
 }
 
 func TestProjectionRebuildsOnlyUnambiguousEvidence(t *testing.T) {
-	v := View{Revision: reviewRequest().Revision, Threads: []Thread{{Thread: review.Thread{
+	v := View{Markdown: "é\r\né", Revision: reviewRequest().Revision, Threads: []Thread{{Thread: review.Thread{
 		ID: "thread", Status: "open", Messages: []review.Message{{ID: "7-Ab", Author: "Lee", Body: "Why?"}},
 		Suggestions: []review.Suggestion{{ID: "7-ab", Status: "pending"}},
 	}}}}
@@ -81,6 +83,69 @@ func TestProjectionRebuildsOnlyUnambiguousEvidence(t *testing.T) {
 	th.Messages = append(th.Messages, th.Messages[0])
 	if _, err := (remoteSession{}).checkProjection(&v); err == nil {
 		t.Fatal("expanded a report under duplicate feedback")
+	}
+}
+
+func TestRemoteAddressProjection(t *testing.T) {
+	const source = "café"
+	v := View{Path: "doc.md", DocumentID: "doc", Instance: "live", Markdown: source,
+		Revision: (document.Snapshot{Markdown: []byte(source)}).Revision(),
+		Threads: []Thread{{Thread: review.Thread{ID: "thread", Status: "open",
+			Messages: []review.Message{{ID: "feedback", Author: "Lee", Body: "Why?"}}},
+			Controls: []review.Control{}}}}
+	th := &v.Threads[0]
+	start, end := 0, len(source)
+	var f review.File
+	report, err := f.Address(&th.Thread, "Jo", false, "Checked", "feedback", v.Revision,
+		review.AddressLink{Start: &start, End: &end}, []byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := Result{DocumentID: v.DocumentID, Instance: v.Instance, Revision: v.Revision, Thread: th}
+	action := Action{Op: "address", ID: th.ID, MessageID: "feedback", Author: "Jo", Body: report.Body,
+		Instance: v.Instance, ExpectedDocumentID: &v.DocumentID, Revision: v.Revision, Guard: "inspected", Start: &start, End: &end}
+	wire := func(value any) string {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	var response atomic.Value
+	url := presentedServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(response.Load().(string)))
+	})
+	view, receipt := wire(v), wire(result)
+	response.Store(view)
+	if got, err := Read(t.Context(), url); err != nil || got.Threads[0].AddressState[report.ID] != review.AddressCurrent {
+		t.Fatalf("valid range on current source: %v", err)
+	}
+	response.Store(receipt)
+	if got, err := Apply(t.Context(), url, action); err != nil || got.Thread.AddressState[report.ID] != review.AddressCurrent {
+		t.Fatalf("valid address receipt: %v", err)
+	}
+	const link = `"start":0,"end":5`
+	for _, bad := range []string{
+		`"start":0`, `"end":5`, `"start":-1,"end":5`, `"start":3,"end":2`,
+		`"start":0,"end":4`, `"start":4,"end":5`, `"start":0,"end":6`,
+		`"suggestion_id":"other"`, `"suggestion_id":"",` + link, `"suggestion_id":"other",` + link,
+		`"start":null,"end":null`, `"start":"0","end":5`, `"end":4,` + link,
+	} {
+		response.Store(strings.Replace(view, link, bad, 1))
+		if got, err := Read(t.Context(), url); err == nil || got.Threads != nil {
+			t.Errorf("snapshot exposed invalid evidence: %s", bad)
+		}
+		response.Store(strings.Replace(receipt, link, bad, 1))
+		if got, err := Apply(t.Context(), url, action); err == nil || got.Thread != nil {
+			t.Errorf("accepted invalid or substituted address receipt: %s", bad)
+		}
+	}
+	v.Markdown = "a"
+	v.Revision = (document.Snapshot{Markdown: []byte(v.Markdown)}).Revision()
+	response.Store(wire(v))
+	if got, err := Read(t.Context(), url); err != nil || got.Threads[0].AddressState[report.ID] != review.AddressStale {
+		t.Fatalf("range on a longer historical source: %v", err)
 	}
 }
 

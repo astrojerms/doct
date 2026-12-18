@@ -59,6 +59,10 @@ require doct v0.10.0 or later (v0.9.0 rejects them). Version 5 requires
 v0.13.0 or later (v0.12.0 rejects it). Sending a queued reply writes
 version 6. Upgrade everyone to **v0.19.0 or later** before that send.
 Even after withdrawal or purge, v0.18.0 can't open that review.
+The first `address` or acceptance that records the applied revision writes
+[review format 7](../reference/storage.md#review-format-versions). Upgrade
+everyone to **v0.20.0 or later** before granting comment access. Both human
+and agent commenters can [report feedback addressed](../reference/review-commands.md#report-addressed-feedback).
 
 Packing, unpacking, exporting a reading copy, merging reviews, and live
 access don't expose [private Markdown history](revision-history.md) or
@@ -367,7 +371,7 @@ or filesystem access.
 | Role | What it allows over HTTPS |
 | --- | --- |
 | `reader` | Read the entire source and current discussion, follow live changes and copy links |
-| `commenter` | Reader access plus highlight, comment, reply, suggest, answer requests addressed to this account, edit or withdraw verified own ordinary messages and undo own changes |
+| `commenter` | Reader access plus highlight, comment, reply, report feedback addressed (`address`), suggest, answer requests addressed to this account, edit or withdraw verified own ordinary messages and undo own changes |
 | `editor` | Commenter access plus initialize, assign, unassign, request a review, reject suggestions, resolve, reopen, reattach, moderate ordinary messages, remove marks, delete threads and undo those actions |
 
 **Editors manage the discussion, not the source, by default.** Only if you
@@ -417,7 +421,7 @@ The server still serves only its selected regular file, not a symlink. Agent acc
 | Agent role | What it adds |
 | --- | --- |
 | `reader` | Entire selected source and visible discussion, section reads, inbox, notifications, summary and change tracking |
-| `commenter` | Comment, reply, complete or approve a request addressed to this handle |
+| `commenter` | Comment, reply, report feedback addressed (`address`), and complete or approve a request addressed to this handle |
 | `proposer` | Suggest an edit, including deletion of the selected passage |
 
 Agents can't assign, request, resolve, moderate even their own messages, accept or reject suggestions, purge or write source. They use **HTTPS bearer tokens only**, not browser login. An assignment or mention never grants access. Use the least powerful role that will do the job. A recipient can keep anything already read.

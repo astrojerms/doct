@@ -617,8 +617,10 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 			valid = a.Op == "comment"
 		case "id":
 			valid = a.Target.IsZero()
-		case "message_id", "suggestion_id", "end":
+		case "message_id", "end":
 			valid = a.Op == "address"
+		case "suggestion_id":
+			valid = a.Op == "address" && strings.TrimSpace(a.SuggestionID) != ""
 		case "start":
 			valid = a.Target.IsZero() && (a.Op == "comment" || a.Op == "highlight" || a.Op == "reattach" || a.Op == "address")
 		case "quote":

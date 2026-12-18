@@ -80,7 +80,7 @@ func (p *inventoryPresent) UnmarshalJSON(data []byte) error {
 
 // A missing start cannot be distinguished from byte zero after decoding.
 func checkProjectionField(field string, value any) error {
-	if field == "sha256" && value == "" {
+	if (field == "sha256" || field == "suggestion_id") && value == "" {
 		return ErrAccess
 	}
 	keys, ok := value.(map[string]bool)
@@ -108,8 +108,8 @@ func checkProjectionField(field string, value any) error {
 	return nil
 }
 
-// Keep older, text-only results readable. A response containing a target
-// must have exactly one interpretation, including its enclosing fields.
+// Keep older, text-only results readable. A response containing a target or
+// address must have exactly one interpretation, including its enclosing fields.
 type actionResponse struct{ out *Result }
 
 func (r actionResponse) UnmarshalJSON(data []byte) error {
@@ -122,9 +122,29 @@ func (r actionResponse) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if !mode.Thread.Target {
-		return json.Unmarshal(data, r.out)
+		if err := json.Unmarshal(data, r.out); err != nil || r.out.Thread == nil || !r.out.Thread.hasAddress() {
+			return err
+		}
 	}
 	return projectionSchema(false).Decode(data, r.out, checkProjectionField)
+}
+
+func (t *Thread) hasAddress() bool {
+	for i := range t.Messages {
+		if t.Messages[i].Address != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *View) hasAddresses() bool {
+	for i := range v.Threads {
+		if v.Threads[i].hasAddress() {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *View) hasTargets() bool {
@@ -141,11 +161,16 @@ func (v *View) hasTargets() bool {
 func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 	var index *artifact.Index
 	var source []byte
-	if v.Artifacts != nil || v.hasTargets() {
+	needIndex := v.Artifacts != nil || v.hasTargets()
+	if needIndex || v.hasAddresses() {
 		source = []byte(v.Markdown)
 		// openDocument already checked the revision for presentations.
-		if v.Path == "" || strings.TrimSpace(v.Instance) == "" || v.HTML != "" ||
-			v.Presentation == nil && v.Revision != (document.Snapshot{Markdown: source}).Revision() {
+		if v.Presentation == nil && v.Revision != (document.Snapshot{Markdown: source}).Revision() {
+			return nil, ErrAccess
+		}
+	}
+	if needIndex {
+		if v.Path == "" || strings.TrimSpace(v.Instance) == "" || v.HTML != "" {
 			return nil, ErrAccess
 		}
 		if s.workspace {
@@ -168,7 +193,7 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 		if err := s.checkLocation(t); err != nil {
 			return nil, err
 		}
-		if err := t.checkEvidence(v.Revision); err != nil {
+		if err := t.checkEvidence(v.Revision, source); err != nil {
 			return nil, err
 		}
 		if t.Target.IsZero() {
@@ -190,10 +215,19 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 
 // A report can appear once under its feedback and once under a proposal.
 // Reject duplicate IDs before work can expand the same list at every copy.
-func (t *Thread) checkEvidence(revision string) error {
-	t.deriveEvidence(revision)
-	if t.AddressState == nil {
+func (t *Thread) checkEvidence(revision string, source []byte) error {
+	if !t.hasAddress() {
+		t.AddressState, t.AddressedBy = nil, nil
 		return nil
+	}
+	// A mutation receipt has no source. Validate the link shape and its
+	// targets there, but check byte boundaries only on a matching snapshot.
+	sourceRevision := revision
+	if source == nil {
+		sourceRevision = ""
+	}
+	if t.ValidateAddresses(sourceRevision, source) != nil || strings.TrimSpace(t.ID) == "" {
+		return ErrAccess
 	}
 	seen := make(map[string]bool, len(t.Messages)+len(t.Suggestions))
 	seen[t.ID] = true
@@ -211,6 +245,7 @@ func (t *Thread) checkEvidence(revision string) error {
 		}
 		seen[id] = true
 	}
+	t.deriveEvidence(revision)
 	return nil
 }
 
@@ -250,9 +285,10 @@ func (s remoteSession) checkTargetResult(a *Action, r *Result) error {
 		if !a.Target.IsZero() {
 			return ErrAccess
 		}
-		return nil
-	}
-	if !t.validTarget() || r.Revision != a.Revision {
+		if a.Op != "address" {
+			return nil
+		}
+	} else if !t.validTarget() || r.Revision != a.Revision {
 		return ErrAccess
 	}
 	switch a.Op {
@@ -262,18 +298,24 @@ func (s remoteSession) checkTargetResult(a *Action, r *Result) error {
 			return ErrAccess
 		}
 	case "reply", "address":
+		if t.ID != a.ID || len(t.Messages) < 2 {
+			return ErrAccess
+		}
 		last := &t.Messages[len(t.Messages)-1]
-		if t.ID != a.ID || len(t.Messages) < 2 || last.Body != a.Body || a.Author != "" && last.Author != a.Author {
+		if last.Body != a.Body || a.Author != "" && last.Author != a.Author {
 			return ErrAccess
 		}
 		if a.Op == "address" {
-			// Artifacts cannot have proposals. Match the exact report and
-			// check its digest against the returned feedback, not wire maps.
+			// Match the exact report and its digest against the returned
+			// feedback, not the listener's derived evidence maps.
 			e := last.Address
-			if t.Status != "open" || r.Instance != a.Instance || last.Author == "" || e == nil ||
-				e.MessageID != a.MessageID || e.Revision != a.Revision || e.SuggestionID != "" || a.SuggestionID != "" ||
+			if t.Status != "open" || r.Instance != a.Instance || r.Revision != a.Revision || e == nil ||
+				e.MessageID != a.MessageID || e.Revision != a.Revision || e.SuggestionID != a.SuggestionID ||
 				!sameOffset(e.Start, a.Start) || !sameOffset(e.End, a.End) || t.AddressState[last.ID] != review.AddressCurrent {
 				return ErrAccess
+			}
+			if t.Target.IsZero() {
+				return nil
 			}
 		}
 	case "resolve", "reopen", "assign", "unassign", "unhighlight":

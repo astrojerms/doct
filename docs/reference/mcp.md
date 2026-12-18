@@ -117,13 +117,15 @@ private checkpoints, or previewing or performing a purge.
 unchanged summary groups. No tool reads or marks a [review pass](../guides/revision-history.md#review-since-your-last-pass).
 A resumed agent can rebuild its queue from `work`, its saved delivery IDs,
 and a fresh `thread`. `address` reports evidence only. It can't resolve
-feedback or decide a proposal.
+feedback or decide a proposal. The first `address` writes
+[review format 7](storage.md#review-format-versions). Upgrade all readers
+and writers to doct v0.20.0 or later before granting this permission.
 
 ### Write preconditions
 
 All writes accept a `revision` string. Pass the inspected revision. It's
-required for artifact `comment`, `complete`, `approve`, and `reply` with a
-whole-thread guard.
+required for artifact `comment`, `address`, `complete`, `approve`, and
+`reply` with a whole-thread guard.
 
 - **Artifact comment:** call `artifacts` with `{}`. For the
   [arrow example](../integrations/agents.md#ask-about-an-artifact), copy
@@ -185,7 +187,7 @@ See [origin and environment precautions](../guides/sharing.md#join-from-the-cli-
 | Remote launch role | Additional tools |
 | --- | --- |
 | `reader` (default) | Same reader tools as local MCP |
-| `commenter` | `comment`, `reply`, `complete`, `approve` |
+| `commenter` | `comment`, `reply`, `address`, `complete`, `approve` |
 | `proposer` | `suggest` |
 
 Roles are cumulative. The launch role can only **reduce** the grant.

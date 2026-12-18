@@ -172,8 +172,8 @@ content. See [discussion recovery](../guides/discussions.md#manage-a-discussion)
 Send `op`, `revision`, `instance`, `expected_document_id`, the target `id`,
 and the **whole-thread** `guard` from `thread.controls[0].guard`. Use this
 guard even when `id` names a request or suggestion. On open HTTP, include
-`author` for `request`, `complete`, `approve`, and `suggest`. On HTTPS, the
-server supplies the author.
+a nonblank `author` for `request`, `complete`, `approve`, `suggest`, and
+`address`. On HTTPS, the server supplies the author.
 
 | `op` | `id` | Additional fields |
 | --- | --- | --- |
@@ -182,13 +182,17 @@ server supplies the author.
 | `complete`, `approve` | Request message | `body` (evidence). The addressed reviewer must use the requested revision. |
 | `suggest` | Open, attached text thread | `replacement` with the complete new Markdown. `""` proposes deletion. |
 | `accept`, `reject` | Suggestion | None. Don't submit replacement text or a patch. |
-| `address` | Open thread | `message_id` (earlier message), `body` (evidence), and optionally either `suggestion_id` (same thread) or both `start` and `end` (UTF-8 bytes on the current revision). On open HTTP, `author` is optional. |
+| `address` | Open thread | `message_id` (earlier comment, ordinary reply, or request), nonblank `body` (evidence), and optionally one link: `suggestion_id` or both `start` and `end`. |
 
 `address` [reports feedback addressed](review-commands.md#report-addressed-feedback)
 and writes review format 7 on first use. It doesn't resolve, answer, or
 decide anything. Commenters and agent grants that can reply can also address.
-Unknown fields return `400`, a stale revision or guard returns `409`, and
-a reader gets `403`.
+Use a nonblank `suggestion_id` from the same thread or a range of UTF-8
+byte offsets on the current revision. Both endpoints must fall on character
+boundaries, with `0 ≤ start ≤ end ≤ source length`. Send `start: 0` explicitly
+for a range at the beginning. Omit unused fields. An empty `suggestion_id`,
+conflicting links, or unknown fields return `400`, a stale revision or guard
+returns `409`, and a reader gets `403`.
 
 Approval doesn't apply an edit. Only `accept` can change the source, and
 only a named HTTPS human editor with explicit `source_write: true` can use
@@ -230,9 +234,9 @@ also apply on open HTTP. They don't protect an open port from local programs.
 | Identity | Allowed actions within the selected review |
 | --- | --- |
 | Human reader | Read, follow events, and opt into presence. |
-| Human commenter | Reader actions, plus highlight, comment, reply, answer addressed requests, suggest, and manage verified own ordinary messages and undo own permitted actions. |
+| Human commenter | Reader actions, plus highlight, comment, reply, report feedback addressed (`address`), answer addressed requests, suggest, and manage verified own ordinary messages and undo own permitted actions. |
 | Human editor | Commenter actions, plus initialize where supported, resolve, reopen, reattach, assign, unassign, request, reject, and moderate ordinary messages and threads. Acceptance requires separate source-write permission. |
-| Bearer agent | All grants can read and follow changes. A `commenter` can also comment, reply, and answer addressed requests. A `proposer` can additionally suggest. No browser login, presence, moderation, or source writes. |
+| Bearer agent | All grants can read and follow changes. A `commenter` can also comment, reply, report feedback addressed (`address`), and answer addressed requests. A `proposer` can additionally suggest. No browser login, presence, moderation, or source writes. |
 
 Protected ownership depends on the credential, account, HTTPS authority,
 document, and message, not a matching display name. No ownership proof appears

@@ -132,10 +132,10 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 		if !full {
 			return json.Unmarshal(data, r.out)
 		}
-		// Older listeners may include additional browser fields. A typed
-		// thread still needs strict decoding when its last artifact is gone.
+		// Older listeners may include additional browser fields. Artifact
+		// targets and address evidence always require strict decoding.
 		if !mode.Artifacts {
-			if err := json.Unmarshal(data, v); err != nil || !v.hasTargets() {
+			if err := json.Unmarshal(data, v); err != nil || !v.hasTargets() && !v.hasAddresses() {
 				return err
 			}
 		}

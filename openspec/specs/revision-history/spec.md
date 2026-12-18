@@ -293,6 +293,13 @@ Store each pass in owner-only private storage under `doct/rounds/`, separate fro
 - **THEN** each side lists every touched section, including the preamble, with byte offset and outline ID to distinguish repeated headings
 - **AND** the move appears as a removal and an addition, never as a claim that a discussion or placement followed it
 
+#### Scenario: Limit the outline without limiting source changes
+
+- **WHEN** a changed side of `compare`, a restore preview or a round exceeds 256 KiB or 4,096 lines (count CRLF as one line ending, and lone CR or LF as one each)
+- **THEN** skip parsing that side's outline, return an empty section list with `touched.before_limited: true` or `touched.after_limited: true` and identify the affected side in human output
+- **AND** if the source contains none of `#`, `=` or `-`, report just the preamble without a limit flag because no heading is possible
+- **AND** preserve the exact changes and compute the other side independently. Unchanged Markdown needs neither an outline nor a limit flag.
+
 #### Scenario: Keep image changes apart
 
 - **WHEN** only a granted image changed, or an image cannot be verified on one side

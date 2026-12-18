@@ -267,8 +267,12 @@ func roundText(r revision.Round, a roundArgs) string {
 		default:
 			fmt.Fprintf(&b, ": %d inline edits\n", len(c.Inline))
 		}
-		sections(&b, "Touched sections before", c.Touched.Before)
-		sections(&b, "Touched sections after", c.Touched.After)
+		if !c.Touched.BeforeLimited {
+			sections(&b, "Touched sections before", c.Touched.Before)
+		}
+		if !c.Touched.AfterLimited {
+			sections(&b, "Touched sections after", c.Touched.After)
+		}
 		b.WriteString("\n")
 		b.WriteString(revisiontext.Compare(*c))
 	}

@@ -279,5 +279,49 @@
         }
       }
     ]
+  },
+  {
+    "name": "table before thematic break",
+    "before": "# Pricing\n\nDetails.\n\n## Costs\n\n| Item | Price |\n| --- | --- |\n| Plan | 5 |\n---\n## Next\n",
+    "after": "# Pricing\n\nDetails.\n\n## Costs\n\n| Item | Price |\n| --- | --- |\n| Plan | 12 |\n---\n## Next\n",
+    "inline": [
+      {"kind": "changed", "before": {"start": 71, "end": 72}, "after": {"start": 71, "end": 73}}
+    ],
+    "sections": ["Pricing", "Costs"]
+  },
+  {
+    "name": "quoted caption and table before setext heading",
+    "before": ">\t## Costs\r\n>\tCoût:\r\n>\tItem | Price\r\n>\t--- | ---\r\n>\tPlan | 5\r\n>\t---\r\n>\tNext\r\n>\t---",
+    "after": ">\t## Costs\r\n>\tCoût:\r\n>\tItem | Price\r\n>\t--- | ---\r\n>\tPlan | 12\r\n>\t---\r\n>\tNext\r\n>\t---",
+    "inline": [
+      {"kind": "changed", "before": {"start": 60, "end": 61}, "after": {"start": 60, "end": 62}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "nested list continuation",
+    "before": "# Top\n\n- Outer\n  - Inner\n    ## Child\n    old\n",
+    "after": "# Top\n\n- Outer\n  - Inner\n    ## Child\n    new\n",
+    "inline": [
+      {"kind": "changed", "before": {"start": 42, "end": 45}, "after": {"start": 42, "end": 45}}
+    ],
+    "sections": ["Top", "Child"]
+  },
+  {
+    "name": "setext rather than table with extra header column",
+    "before": "# Top\n\nPrices:\nItem | Price | Tax\n--- | ---\n---\nold\n",
+    "after": "# Top\n\nPrices:\nItem | Price | Tax\n--- | ---\n---\nnew\n",
+    "inline": [
+      {"kind": "changed", "before": {"start": 48, "end": 51}, "after": {"start": 48, "end": 51}}
+    ],
+    "sections": ["Top", "Prices:\nItem | Price | Tax\n--- | ---"]
+  },
+  {
+    "name": "suffix starts within a grapheme",
+    "before": "a\u0301Z",
+    "after": "b\u0301Z",
+    "inline": [
+      {"kind": "changed", "before": {"start": 0, "end": 3}, "after": {"start": 0, "end": 3}}
+    ]
   }
 ]

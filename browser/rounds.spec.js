@@ -37,19 +37,40 @@ async function mark(page) {
 test('inline edits match the shared CLI fixtures', async ({ page, session }) => {
   await session.open('# Plan\n\nShip it.\n');
   const results = await page.evaluate(async fixtures => {
-    const { inlineEdits } = await import('/inline.js');
+    const { inlineEdits, sourceLocations } = await import('/inline.js');
     const encoder = new TextEncoder();
-    return fixtures.map(({ before, after }) => {
+    return fixtures.map(({ before, after, sections }) => {
       const a = encoder.encode(before), b = encoder.encode(after);
-      return { forward: inlineEdits(a, b), reverse: inlineEdits(b, a) };
+      const forward = inlineEdits(a, b), reverse = inlineEdits(b, a);
+      const locations = sections && [sourceLocations(a)(forward[0].before), sourceLocations(b)(forward[0].after)];
+      return { forward, reverse, locations };
     });
   }, fixtures);
   const swap = { added: 'removed', removed: 'added', changed: 'changed' };
-  fixtures.forEach(({ name, inline }, i) => {
+  fixtures.forEach(({ name, inline, sections }, i) => {
+    if (sections) {
+      const titles = sections.map(s => `§ ${s.replace(/\s+/g, ' ')}`).join(', ');
+      for (const location of results[i].locations) expect(location, name).toContain(`(${titles})`);
+    }
     expect(results[i].forward, name).toEqual(inline);
     expect(results[i].reverse, `reverse: ${name}`).toEqual(inline.map(edit =>
       ({ ...edit, kind: swap[edit.kind], before: edit.after, after: edit.before })));
   });
+});
+
+test('narrow a full 16 MiB line in Chromium without indexing every grapheme', async ({ page, session }) => {
+  await session.open('Large line comparison.\n');
+  const length = 16 << 20;
+  const edits = await page.evaluate(async n => {
+    const { inlineEdits } = await import('/inline.js');
+    const before = new Uint8Array(n).fill(97);
+    const after = before.slice();
+    after[0] = 98;
+    return [inlineEdits(before, after), inlineEdits(before, after.subarray(0, 2))];
+  }, length);
+  for (const [i, end] of [1, length - 1].entries()) {
+    expect(edits[i]).toEqual([{ kind: 'changed', before: { start: 0, end }, after: { start: 0, end: 1 } }]);
+  }
 });
 
 test('compare a replacement and a final deletion without making removed text selectable', async ({ page, session }) => {
@@ -217,6 +238,31 @@ test('list the whole outline for coarse replacements, not heading lookalikes in 
   const item = changes(page).locator('.change-item');
   await expect(item).toHaveCount(1);
   expect(await item.innerText()).toMatch(/Coarse · before line 1 \(§ Old, § Old end\) · current line 1 \(§ New, § New end\)/);
+});
+
+test('a table before a thematic break stays in its parent section', async ({ page, session }) => {
+  const { before, after } = fixtures.find(f => f.name === 'table before thematic break');
+  await session.open(before);
+  await mark(page);
+  writeFileSync(session.file, after);
+  await expect(page.locator('#document td').last()).toHaveText('12');
+  await button(panel(page), 'Compare').click();
+  await expect(changes(page).locator('.change-item')).toContainText(
+    'before line 9 (§ Pricing, § Costs) · current line 9 (§ Pricing, § Costs)');
+});
+
+test('limit dense outlines independently without losing source or line numbers', async ({ page, session }) => {
+  const dense = '# A\n'.repeat(4097);
+  await session.open('Intro.\n\n' + dense);
+  await mark(page);
+  writeFileSync(session.file, 'Intro.\n\n# End\n');
+  await expect(page.locator('#document h1').first()).toHaveText('End');
+  await button(panel(page), 'Compare').click();
+  const label = await changes(page).locator('.change-item').innerText();
+  expect(label.slice(0, 110)).toContain('Coarse · before line 3 (sections not listed: outline limit) · current line 3 (§ End)');
+  await button(changes(page), 'Source of change 1').click();
+  expect(await page.locator('#source-before del').textContent()).toBe(dense);
+  expect(await page.locator('#source-after ins').textContent()).toBe('# End\n');
 });
 
 test('end the pass when an existing review replaces an uninitialized document', async ({ page, session, workDir }) => {

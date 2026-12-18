@@ -22,11 +22,14 @@ type InlineEdit struct {
 	Coarse bool   `json:"coarse,omitempty"`
 }
 
-// Touched lists every section each side's edits touch, in source order.
+// Touched lists sections in source order. A limited side has an empty
+// list, not a partial outline that might be mistaken for a complete one.
 // Alignment is never evidence that a section or discussion moved.
 type Touched struct {
-	Before []insight.Section `json:"before"`
-	After  []insight.Section `json:"after"`
+	Before        []insight.Section `json:"before"`
+	After         []insight.Section `json:"after"`
+	BeforeLimited bool              `json:"before_limited,omitempty"`
+	AfterLimited  bool              `json:"after_limited,omitempty"`
 }
 
 // Changes derives the unchanged hunks and the ordered inline edits from one
@@ -91,10 +94,18 @@ func narrow(before, after []byte, x, y Range) (Range, Range) {
 // TouchedSections lists the outline sections, and the preamble, that the
 // edits overlap or whose interior holds an insertion point, per side.
 func TouchedSections(before, after []byte, edits []InlineEdit) Touched {
-	pick := func(source []byte, side func(InlineEdit) Range) []insight.Section {
+	pick := func(source []byte, side func(InlineEdit) Range) ([]insight.Section, bool) {
 		touched := []insight.Section{}
 		if len(edits) == 0 || len(source) == 0 {
-			return touched
+			return touched, false
+		}
+		// A heading needs an ATX marker or setext underline. Without
+		// either, even a long document has just the preamble.
+		if bytes.IndexAny(source, "#=-") < 0 {
+			return []insight.Section{{ID: "preamble", End: len(source)}}, false
+		}
+		if outlineLimited(source) {
+			return touched, true
 		}
 		for _, s := range sections(string(source)) {
 			for _, e := range edits {
@@ -111,12 +122,31 @@ func TouchedSections(before, after []byte, edits []InlineEdit) Touched {
 				}
 			}
 		}
-		return touched
+		return touched, false
 	}
-	return Touched{
-		Before: pick(before, func(e InlineEdit) Range { return e.Before }),
-		After:  pick(after, func(e InlineEdit) Range { return e.After }),
+	var result Touched
+	result.Before, result.BeforeLimited = pick(before, func(e InlineEdit) Range { return e.Before })
+	result.After, result.AfterLimited = pick(after, func(e InlineEdit) Range { return e.After })
+	return result
+}
+
+// Check both parser input and potential section count before building
+// the Markdown tree or allocating labels and IDs. Keep in sync with inline.js.
+func outlineLimited(source []byte) bool {
+	const maxBytes, maxLines = 256 << 10, 4096
+	if len(source) > maxBytes {
+		return true
 	}
+	lines := 0
+	for i, c := range source {
+		if i == 0 || source[i-1] == '\n' || source[i-1] == '\r' && c != '\n' {
+			lines++
+			if lines > maxLines {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // sections is the outline plus any leading passage before the first heading.

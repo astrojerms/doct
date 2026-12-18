@@ -25,6 +25,30 @@ func actionPreview(t *testing.T, opts Options, id string) Restoration {
 	return p
 }
 
+func TestDenseOutlineCompareAndRestore(t *testing.T) {
+	const old = "# Earlier\n"
+	opts := actionFile(t, old)
+	first := actionCheckpoint(t, opts)
+	current := strings.Repeat("# B\n", 4097)
+	actionReplace(t, opts.Path, []byte(current))
+	c, err := Compare(opts, "current", first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range []*Comparison{&c, actionPreview(t, opts, first.ID).Comparison} {
+		if replay(t, current, old, result.Inline) != old || len(result.Inline) != 1 || !result.Inline[0].Coarse {
+			t.Fatalf("inexact replacement: %+v", result.Inline)
+		}
+		if len(result.Touched.Before) != 0 || len(result.Touched.After) != 1 || result.Touched.After[0].Heading != "Earlier" {
+			t.Errorf("got %d before and %d after sections", len(result.Touched.Before), len(result.Touched.After))
+		}
+		data, err := json.Marshal(result.Touched)
+		if err != nil || !bytes.Contains(data, []byte(`"before_limited":true`)) || bytes.Contains(data, []byte(`"after_limited":true`)) {
+			t.Errorf("missing or misdirected outline warning: %v", err)
+		}
+	}
+}
+
 func TestActionRestoreConflict(t *testing.T) {
 	const old = "Café\r\n\t末  "
 	opts := actionFile(t, old)

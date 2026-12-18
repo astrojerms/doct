@@ -135,7 +135,13 @@ A round SHALL complete within the existing comparison, history, image and review
 #### Scenario: Fall back on a large rewrite
 
 - **WHEN** the source changed too much for bounded alignment
-- **THEN** the round reports a coarse replacement covering the exact changed source on both sides and every touched section, labeled as coarse rather than as a precise inline change
+- **THEN** the round reports a coarse replacement covering the exact changed source on both sides, labeled as coarse rather than as a precise inline change
+- **AND** each side lists every touched section or explicitly reports the outline limit as in revision-history "Describe source changes as inline edits"
+
+#### Scenario: Compare a long line
+
+- **WHEN** the first character of a 16 MiB ASCII line changes
+- **THEN** the browser and local comparison identify the same one-byte replacement without storing a list of grapheme boundaries
 
 #### Scenario: Report a limited image comparison
 

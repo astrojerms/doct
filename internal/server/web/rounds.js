@@ -1,4 +1,4 @@
-import {inlineEdits, utf8Length} from './inline.js';
+import {inlineEdits, sourceLocations} from './inline.js';
 import {protectPass, unlockPass} from './recovery.js';
 
 // A live review pass is one reviewer's deliberate observation of this open
@@ -71,85 +71,6 @@ async function fingerprints(view) {
     id: await sha256(`doct-pass-id\0${record.key}`),
     fingerprint: await sha256(`doct-pass-state\0${record.key}\0${JSON.stringify(record.state)}`)
   })));
-}
-
-function lineStarts(bytes) {
-  const starts = [0];
-  for (let i = bytes.indexOf(10); i >= 0; i = bytes.indexOf(10, i + 1)) starts.push(i + 1);
-  return starts;
-}
-
-function lineOf(starts, offset) {
-  let lo = 0, hi = starts.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (starts[mid] <= offset) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-// Keep both sides' outlines independent, including for saved passes where
-// only the Markdown is available. A heading owns its subheadings as well.
-function headings(bytes) {
-  const out = [], parents = [], seen = new Map();
-  function add(start, level, text) {
-    const title = text.trim().replace(/\s+/g, ' ') || 'Untitled';
-    const ordinal = (seen.get(title) ?? 0) + 1;
-    seen.set(title, ordinal);
-    while (parents.at(-1)?.level >= level) parents.pop();
-    const heading = {start, level, title, ordinal, parent: parents.at(-1)};
-    out.push(heading);
-    parents.push(heading);
-  }
-
-  const text = decoder.decode(bytes);
-  const containers = /^(?: {0,3}(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))+/gm;
-  let offset = 0, fence = '', paragraph;
-  for (const match of text.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
-    const start = offset;
-    offset += utf8Length(match[0]);
-    const line = match[0].replace(/[\r\n]+$/, '').replace(containers, '');
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
-      continue;
-    }
-    const atx = /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/.exec(line);
-    const setext = paragraph && /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
-    if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) fence = marker[1];
-    else if (atx) add(start, atx[1].length, atx[2].trimEnd().replace(/[ \t]#+$/, ''));
-    else if (setext) {
-      const title = text.slice(paragraph.index, match.index).replace(containers, '');
-      add(paragraph.start, setext[1][0] === '=' ? 1 : 2, title);
-    } else if (line.trim() && !/^ {0,3}(?:[-*_][ \t]*){3,}$/.test(line) && (paragraph || !/^(?: {4}|\t)/.test(line))) {
-      paragraph ??= {start, index: match.index};
-      continue;
-    }
-    paragraph = null;
-  }
-  for (const heading of out) heading.total = seen.get(heading.title);
-  return out;
-}
-
-function sections(list, {start, end}) {
-  // Include the containing section and its ancestors at the insertion
-  // point, then each new section up to (but not including) the end.
-  let lo = 0, hi = list.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (list[mid].start <= start) lo = mid + 1;
-    else hi = mid;
-  }
-  const touched = [];
-  for (let h = list[lo - 1]; h; h = h.parent) touched.unshift(h);
-  for (let i = lo; i < list.length && list[i].start < end; i++) touched.push(list[i]);
-  const labels = touched.map(h => {
-    const title = h.title.length > 120 ? h.title.slice(0, 119) + '…' : h.title;
-    return h.total > 1 ? `§ ${title} (${h.ordinal} of ${h.total})` : `§ ${title}`;
-  });
-  if (!lo) labels.unshift('preamble');
-  return labels.join(', ');
 }
 
 function excerpt(bytes, {start, end}) {
@@ -333,16 +254,12 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const edits = inlineEdits(pass.markdown, current);
     const images = compareImages(view, current);
     if (!edits.length) return {revision: view.revision, items: [], images};
-    const before = {starts: lineStarts(pass.markdown), headings: headings(pass.markdown)};
-    const after = {starts: lineStarts(current), headings: headings(current)};
+    const before = sourceLocations(pass.markdown), after = sourceLocations(current);
     const runs = getRuns();
     const items = edits.map((edit, index) => {
       const placement = !edit.coarse && locate(edit, runs, current);
       const type = edit.coarse ? 'coarse' : placement ? edit.kind : 'source';
-      const prior = pass.markdown.length ? sections(before.headings, edit.before) : 'empty document';
-      const now = current.length ? sections(after.headings, edit.after) : 'empty document';
-      const where = `before line ${lineOf(before.starts, edit.before.start)} (${prior}) · ` +
-        `current line ${lineOf(after.starts, edit.after.start)} (${now})`;
+      const where = `before ${before(edit.before)} · current ${after(edit.after)}`;
       const text = edit.kind === 'removed' ? excerpt(pass.markdown, edit.before) : excerpt(current, edit.after);
       return {edit, type, index, placement, label: `Change ${index + 1}: ${labels[type]} · ${where}${text ? ` · “${text}”` : ''}`};
     });

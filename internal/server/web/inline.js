@@ -113,7 +113,7 @@ function lineChanges(before, after) {
   return [changes, coarse];
 }
 
-export function utf8Length(text) {
+function utf8Length(text) {
   let n = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
@@ -127,16 +127,14 @@ export function utf8Length(text) {
   return n;
 }
 
-// Byte offsets of every extended grapheme cluster boundary, including 0
-// and the length. CRLF is one cluster, so it is never split.
-function boundaries(bytes) {
-  const offsets = new Set([0]);
-  let offset = 0;
-  for (const {segment} of graphemes.segment(decoder.decode(bytes))) {
-    offset += utf8Length(segment);
-    offsets.add(offset);
-  }
-  return offsets;
+// A boundary between ASCII bytes is unambiguous except inside CRLF.
+function simpleBreak(bytes, i) {
+  return !i || i === bytes.length ||
+    (bytes[i - 1] < 128 && bytes[i] < 128 && !(bytes[i - 1] === 13 && bytes[i] === NL));
+}
+
+function clusters(bytes) {
+  return graphemes.segment(decoder.decode(bytes))[Symbol.iterator]();
 }
 
 // Trim whole common graphemes from the front, then the longest common byte
@@ -144,9 +142,10 @@ function boundaries(bytes) {
 function narrow(before, after, {a, b, n, m}) {
   const left = before.subarray(a, a + n), right = after.subarray(b, b + m);
   let prefix = 0;
-  if (left.length && right.length) {
-    const x = graphemes.segment(decoder.decode(left))[Symbol.iterator]();
-    const y = graphemes.segment(decoder.decode(right))[Symbol.iterator]();
+  while (prefix < n && prefix < m && left[prefix] === right[prefix]) prefix++;
+  if (!simpleBreak(left, prefix) || !simpleBreak(right, prefix)) {
+    prefix = 0;
+    const x = clusters(left), y = clusters(right);
     for (;;) {
       const p = x.next(), q = y.next();
       if (p.done || q.done || p.value.segment !== q.value.segment) break;
@@ -156,9 +155,16 @@ function narrow(before, after, {a, b, n, m}) {
   const x = left.subarray(prefix), y = right.subarray(prefix);
   let suffix = 0;
   while (suffix < x.length && suffix < y.length && x[x.length - 1 - suffix] === y[y.length - 1 - suffix]) suffix++;
-  if (suffix) {
-    const xs = boundaries(x), ys = boundaries(y);
-    while (suffix && !(xs.has(x.length - suffix) && ys.has(y.length - suffix))) suffix--;
+  if (suffix && (!simpleBreak(x, x.length - suffix) || !simpleBreak(y, y.length - suffix))) {
+    // As in revision.narrow, advance only the longer tails until both
+    // start on a cluster boundary. Never store a boundary per byte.
+    const xs = clusters(x), ys = clusters(y);
+    let a = x.length, b = y.length;
+    while (suffix && (a > suffix || b > suffix)) {
+      if (a > suffix) a -= utf8Length(xs.next().value.segment);
+      if (b > suffix) b -= utf8Length(ys.next().value.segment);
+      suffix = Math.min(suffix, a, b);
+    }
   }
   const edit = {
     before: {start: a + prefix, end: a + n - suffix},
@@ -179,4 +185,146 @@ export function inlineEdits(before, after) {
     }));
   }
   return changes.map(change => narrow(before, after, change));
+}
+
+// Match revision.TouchedSections before decoding the source or collecting
+// any headings. Without an ATX marker or setext underline, only the
+// preamble can be touched, regardless of document size.
+function outline(bytes) {
+  if (!bytes.includes(35) && !bytes.includes(61) && !bytes.includes(45)) return [];
+  if (bytes.length > (256 << 10)) return null;
+  let lines = 0, pipes = 0, tables = true;
+  for (let i = 0; i < bytes.length; i++) {
+    if (!i || bytes[i - 1] === NL || (bytes[i - 1] === 13 && bytes[i] !== NL)) {
+      if (++lines > 4096) return null;
+      pipes = 0;
+    }
+    // The canonical outline disables tables document-wide for wide rows.
+    if (bytes[i] === 124 && ++pipes > 32) tables = false;
+  }
+  return headings(decoder.decode(bytes), tables);
+}
+
+// Strip quote and list markers, retaining list indentation for continuation
+// lines (including nested headings). A tab stops every four columns.
+function blockLine(raw, parents) {
+  let extra = 0;
+  const line = raw.replace(/^[ \t>+*\d.)-]+/, prefix => prefix.replace(/\t/g, (_, i) => {
+    const width = 4 - (i + extra) % 4;
+    extra += width - 1;
+    return ' '.repeat(width);
+  }));
+  const quote = / {0,3}> ?/y;
+  const list = / {0,3}(?:[-+*]|\d{1,9}[.)])(?: {1,4}(?! )| )/y;
+  let pos = 0, depth = 0;
+  while (depth < parents.length) {
+    const width = parents[depth];
+    if (width) {
+      if (!line.startsWith(' '.repeat(width), pos)) break;
+      pos += width;
+    } else {
+      quote.lastIndex = pos;
+      if (!quote.test(line)) break;
+      pos = quote.lastIndex;
+    }
+    depth++;
+  }
+  if (!line.slice(pos).trim()) return {text: '', changed: false};
+  const closed = depth !== parents.length;
+  parents.length = depth;
+  for (;;) {
+    quote.lastIndex = list.lastIndex = pos;
+    if (quote.test(line)) {
+      parents.push(0);
+      pos = quote.lastIndex;
+    } else if (list.test(line)) {
+      parents.push(list.lastIndex - pos);
+      pos = list.lastIndex;
+    } else break;
+  }
+  return {text: line.slice(pos), changed: closed || depth !== parents.length};
+}
+
+// Goldmark transforms the tail of a paragraph into a table before trying
+// a setext underline. Short headers are padded; extra columns reject it.
+function tableHeader(header, delimiter) {
+  if (!/[|:]/.test(delimiter) || /^ {4}/.test(delimiter)) return false;
+  const cells = row => row.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/);
+  const columns = cells(delimiter);
+  return columns.every(cell => /^[ \t]*:?-+:?[ \t]*$/.test(cell)) && cells(header).length <= columns.length;
+}
+
+function headings(text, tables) {
+  const out = [], parents = [], containers = [], seen = new Map();
+  function add(start, level, text) {
+    const title = text.trim().replace(/\s+/g, ' ') || 'Untitled';
+    const ordinal = (seen.get(title) ?? 0) + 1;
+    seen.set(title, ordinal);
+    while (parents.at(-1)?.level >= level) parents.pop();
+    const heading = {start, level, title, ordinal, parent: parents.at(-1)};
+    out.push(heading);
+    parents.push(heading);
+  }
+
+  let offset = 0, fence = '', paragraph;
+  for (const match of text.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+    const start = offset;
+    offset += utf8Length(match[0]);
+    const {text: line, changed} = blockLine(match[0].replace(/[\r\n]+$/, ''), containers);
+    if (changed) paragraph = null;
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
+      continue;
+    }
+    const atx = /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/.exec(line);
+    const setext = paragraph && /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
+    if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) fence = marker[1];
+    else if (atx) add(start, atx[1].length, atx[2].trimEnd().replace(/[ \t]#+$/, ''));
+    else if (setext) {
+      if (!paragraph.table) add(paragraph.start, setext[1][0] === '=' ? 1 : 2, paragraph.lines.join(' '));
+    } else if (line.trim() && !/^ {0,3}(?:[-*_][ \t]*){3,}$/.test(line) && (paragraph || !/^ {4}/.test(line))) {
+      paragraph ??= {start, lines: [], table: false};
+      if (tables && paragraph.lines.length && !paragraph.table) {
+        paragraph.table = tableHeader(paragraph.lines.at(-1), line);
+      }
+      if (!paragraph.table) paragraph.lines.push(line);
+      continue;
+    }
+    paragraph = null;
+  }
+  for (const heading of out) heading.total = seen.get(heading.title);
+  return out;
+}
+
+function sections(list, {start, end}) {
+  if (!list) return 'sections not listed: outline limit';
+  // Include the containing section and its ancestors at the insertion
+  // point, then each new section up to (but not including) the end.
+  let lo = 0, hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid].start <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  const touched = [];
+  for (let h = list[lo - 1]; h; h = h.parent) touched.unshift(h);
+  for (let i = lo; i < list.length && list[i].start < end; i++) touched.push(list[i]);
+  const labels = touched.map(h => {
+    const title = h.title.length > 120 ? h.title.slice(0, 119) + '…' : h.title;
+    return h.total > 1 ? `§ ${title} (${h.ordinal} of ${h.total})` : `§ ${title}`;
+  });
+  if (!lo) labels.unshift('preamble');
+  return labels.join(', ');
+}
+
+// Edits arrive in source order. Count lines once without an array of every
+// line start, even for a coarse change after millions of matching lines.
+export function sourceLocations(bytes) {
+  const list = outline(bytes);
+  let offset = 0, line = 1;
+  return range => {
+    for (; offset < range.start; offset++) if (bytes[offset] === NL) line++;
+    return `line ${line} (${bytes.length ? sections(list, range) : 'empty document'})`;
+  };
 }

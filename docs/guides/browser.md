@@ -158,8 +158,10 @@ to the server, and nobody else sees it. For a durable pass, use
    from**. It can't be selected, copied, or commented on.
 3. Step through **Changes since your pass** with **Previous change** and
    **Next change** (`,` and `.` when keyboard shortcuts are on). Each entry
-   names its kind, line, and affected sections on both sides. **Source only**
-   marks edits that can't be placed in the preview, such as changes to link
+   names its kind, line, and affected sections on both sides. **Sections
+   not listed: outline limit** means that side exceeded 256 KiB or 4,096
+   lines. You can still inspect the exact changes. **Source only** marks
+   edits that can't be placed in the preview, such as changes to link
    destinations. **Coarse** marks a large rewrite. Open the
    source of a change to see the exact bytes of both sides, or choose
    **Full view** for the whole current document. Images aren't compared.

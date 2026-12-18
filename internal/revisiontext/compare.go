@@ -15,6 +15,12 @@ func Compare(c revision.Comparison) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Before (-): %s\n  Revision: %s\n", Safe(c.Before.Selector), Safe(c.Before.Revision))
 	fmt.Fprintf(&b, "After (+): %s\n  Revision: %s\n", Safe(c.After.Selector), Safe(c.After.Revision))
+	if c.Touched.BeforeLimited {
+		b.WriteString("Touched sections before: not listed (outline limit). Inspect the source.\n")
+	}
+	if c.Touched.AfterLimited {
+		b.WriteString("Touched sections after: not listed (outline limit). Inspect the source.\n")
+	}
 	if len(c.Hunks) == 0 {
 		b.WriteString("\nMarkdown unchanged.\n")
 	} else {

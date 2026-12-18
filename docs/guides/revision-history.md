@@ -350,6 +350,15 @@ half-open UTF-8 byte ranges on `before` and `after`, each with `start` and
 `end`. An empty range is an insertion point. Each touched section has `id`,
 `heading`, `level`, `start`, and `end` on its own side.
 
+`compare`, restore previews, and rounds check the outline separately for
+each side. For a source over 256 KiB or 4,096 lines, doct skips the outline
+and labels that side **not listed (outline limit)**. In JSON, check
+`touched.before_limited` and `touched.after_limited`. When a flag is `true`,
+the corresponding empty list doesn't mean that no sections changed.
+If the source contains no `#`, `=`, or `-`, doct can still identify the
+preamble as the only section. Either way, the exact source changes remain
+available.
+
 To recover exact bytes, write to **a new private file**, not your terminal.
 Raw source can contain controls. Never redirect onto the original: the
 shell can truncate it before doct reads it. For example, with Bash and

@@ -1,6 +1,7 @@
 package revision
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"reflect"
@@ -12,10 +13,11 @@ import (
 )
 
 type inlineFixture struct {
-	Name   string       `json:"name"`
-	Before string       `json:"before"`
-	After  string       `json:"after"`
-	Inline []InlineEdit `json:"inline"`
+	Name     string       `json:"name"`
+	Before   string       `json:"before"`
+	After    string       `json:"after"`
+	Inline   []InlineEdit `json:"inline"`
+	Sections []string     `json:"sections"`
 }
 
 // replay applies edits in order to before.
@@ -54,6 +56,18 @@ func TestInlineSharedFixture(t *testing.T) {
 			_, got := Changes([]byte(c.Before), []byte(c.After))
 			if !reflect.DeepEqual(got, c.Inline) {
 				t.Fatalf("inline %+v, want %+v", got, c.Inline)
+			}
+			if c.Sections != nil {
+				touched := TouchedSections([]byte(c.Before), []byte(c.After), got)
+				for _, side := range [][]insight.Section{touched.Before, touched.After} {
+					var names []string
+					for _, s := range side {
+						names = append(names, s.Heading)
+					}
+					if !reflect.DeepEqual(names, c.Sections) {
+						t.Errorf("touched %q, want %q", names, c.Sections)
+					}
+				}
 			}
 			if replay(t, c.Before, c.After, got) != c.After {
 				t.Fatal("replay does not yield after")
@@ -101,6 +115,40 @@ func TestInlineCoarseFallback(t *testing.T) {
 	want := []InlineEdit{{Kind: "changed", Before: Range{5, len(before)}, After: Range{5, len(after)}, Coarse: true}}
 	if !reflect.DeepEqual(edits, want) {
 		t.Fatalf("coarse edits: %+v", edits)
+	}
+}
+
+func TestInlineMaximumLine(t *testing.T) {
+	before := bytes.Repeat([]byte{'a'}, 16<<20)
+	after := bytes.Clone(before)
+	after[0] = 'b'
+	_, edits := Changes(before, after)
+	want := InlineEdit{Kind: "changed", Before: Range{0, 1}, After: Range{0, 1}}
+	if len(edits) != 1 || edits[0] != want {
+		t.Fatalf("first character: %+v", edits)
+	}
+	touched := TouchedSections(before, after, edits)
+	for _, side := range [][]insight.Section{touched.Before, touched.After} {
+		if len(side) != 1 || side[0].ID != "preamble" || side[0].End != len(before) {
+			t.Fatalf("expected the complete preamble, got %v", side)
+		}
+	}
+}
+
+func TestOutlineLimitsPerSide(t *testing.T) {
+	for _, tc := range []struct{ before, after string }{
+		{"# " + strings.Repeat("a", (256<<10)-2), "# " + strings.Repeat("b", (256<<10)-1)},
+		{strings.Repeat("# A\r\n", 4096), strings.Repeat("# B\r", 4097)},
+	} {
+		before, after := []byte(tc.before), []byte(tc.after)
+		_, edits := Changes(before, after)
+		got := TouchedSections(before, after, edits)
+		if got.BeforeLimited || len(got.Before) == 0 || !got.AfterLimited || got.After == nil || len(got.After) != 0 {
+			t.Errorf("before: %d (limited %v), after: %d (limited %v)", len(got.Before), got.BeforeLimited, len(got.After), got.AfterLimited)
+		}
+		if replay(t, tc.before, tc.after, edits) != tc.after {
+			t.Fatal("section limit lost source")
+		}
 	}
 }
 

@@ -39,6 +39,47 @@ func roundJSON(t *testing.T, path, handle string) revision.Round {
 	return r
 }
 
+func TestRoundOutlineLimit(t *testing.T) {
+	isolatePresentation(t)
+	const path = "plan.md"
+	if err := os.WriteFile(path, []byte("# Original\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, "init", path)
+	invoke(t, "round", path, "--as", "Jo", "--mark-reviewed", roundJSON(t, path, "Jo").Guard)
+	if err := os.WriteFile(path, []byte(strings.Repeat("\n", 4096)+"# Current\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := roundJSON(t, path, "Jo")
+	if r.Comparison == nil || !r.Comparison.Touched.AfterLimited || r.Comparison.Touched.BeforeLimited {
+		t.Fatal("round did not identify the limited side")
+	}
+	for _, tc := range []struct {
+		args []string
+		side string
+	}{
+		{[]string{"round", path, "--as", "Jo"}, "after"},
+		{[]string{"compare", path, r.Baseline.Entry, "current"}, "after"},
+		{[]string{"restore", path, r.Baseline.Entry}, "before"},
+	} {
+		text := invoke(t, tc.args...)
+		label := "Touched sections " + tc.side + ":"
+		if !strings.Contains(text, label+" not listed (outline limit)") || strings.Contains(text, label+" none") ||
+			!strings.Contains(text, "# Original") || !strings.Contains(text, "# Current") {
+			t.Errorf("%s did not distinguish an omitted outline from missing source", tc.args[0])
+		}
+	}
+	invoke(t, "round", path, "--as", "Jo", "--html", "-o", "round.html")
+	report, err := os.ReadFile("round.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(report, []byte("Sections touched after · not listed (outline limit)")) ||
+		!bytes.Contains(report, []byte("<bdi>Original</bdi>")) {
+		t.Error("HTML needs both the available outline and the affected side's warning")
+	}
+}
+
 func TestRoundArguments(t *testing.T) {
 	isolatePresentation(t)
 	const path = "plan.md"

@@ -7,12 +7,14 @@
 `plan` needs only the document, your handle and your private state file: the
 IDs you delivered earlier and any write whose result you never saw. It reads
 `doct summary --json` for `work`, inspects each listed thread afresh with
-`doct thread --json` and prints one JSON line per thread. It confirms your
-earlier evidence by message ID and target, never by display name or recency,
-and reports a missing, conflicting or inconclusive result instead of retrying.
+`doct thread --json` and prints one JSON line per thread only if the work
+still matches. It confirms earlier evidence by message ID and target, never
+by display name or recency. It reports missing, conflicting or inconclusive
+results instead of retrying.
 
 `address` checks the thread against the revision and guard saved by `plan`.
-It stops if the evidence changed or the placement is uncertain. It records
+It stops if the evidence changed, the placement is uncertain or a protected
+session's authenticated name doesn't match your handle. It records
 the attempt, feedback guard and prior message IDs first so `plan` can
 reconcile a lost confirmation. A lost protected-session result requires
 manual inspection. It never resolves, approves, decides proposals or
@@ -28,6 +30,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 
 def require(condition, message):
@@ -57,13 +60,24 @@ def load(path):
 
 def save(path, state):
     # Replace atomically: a torn file must never lose an uncertain write.
-    temp = path.with_name(path.name + ".tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(state, f)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(temp, path)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as f:
+            temp = Path(f.name)
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+        temp = None
+    finally:
+        if temp is not None:
+            temp.unlink()
+    directory = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def digest(text):
@@ -97,8 +111,7 @@ def outcome(thread, attempt, state, *, receipt=False):
         return {"attempt": "inconclusive", "reason": "cannot verify pre-attempt message IDs"}
     if not attempt.get("feedback_guard") or feedback_guard(thread, attempt["message"]) != attempt["feedback_guard"]:
         return {"attempt": "inconclusive", "reason": "cannot verify the inspected feedback"}
-    # A protected write uses the authenticated actor, not --author. The
-    # CLI thread view can't identify that original actor after a lost result.
+    # Today's authenticated identity doesn't prove who sent a past report.
     if not receipt and attempt["protected"]:
         return {"attempt": "inconclusive", "reason": "cannot verify the original authenticated actor"}
     found = []
@@ -113,23 +126,20 @@ def outcome(thread, attempt, state, *, receipt=False):
     candidate = messages[len(before)]
     if (len(found) == 1 and candidate["id"] == found[0] and found[0] not in state["delivered"]
             and not candidate.get("deleted") and candidate["author"] == state["handle"]
-            and (attempt["protected"] or not candidate.get("agent"))
+            and candidate.get("agent", False) == attempt.get("agent", False)
             and thread.get("address_state", {}).get(found[0]) == "current"):
         return {"attempt": "posted", "id": found[0]}
     return {"attempt": "conflicting", "ids": found}
 
 
-def reconcile(state, threads, path):
+def reconcile(state, threads):
     """Settle each uncertain write against a fresh inspection."""
     settled = []
     for attempt in state["pending"]:
         thread = threads.get(attempt["thread"])
         if thread is None:
-            detail, error = doct("thread", path, attempt["thread"])
-            if error or detail["document_id"] != state["document_id"]:
-                settled.append({"thread": attempt["thread"], "attempt": "inconclusive", "reason": "thread not visible"})
-                continue
-            threads[attempt["thread"]] = thread = detail["thread"]
+            settled.append({"thread": attempt["thread"], "attempt": "inconclusive", "reason": "thread not visible"})
+            continue
         result = outcome(thread, attempt, state)
         if result["attempt"] == "posted":
             state["delivered"].append(result["id"])
@@ -147,15 +157,30 @@ def plan(args, state_path):
             (not state.get("document_id") or state["document_id"] == summary["document_id"]),
             "use a separate state file for each review and handle")
     state.update(handle=args.handle, document_id=summary["document_id"], inspected={})
+    # A discussion can change without changing the Markdown revision.
+    # Match each guard to the work observed with it, including a pending
+    # attempt on a thread that has since left the queue.
+    expected = {group["thread_id"]: [group] for group in summary["work"]}
+    for attempt in state["pending"]:
+        expected.setdefault(attempt["thread"], [])
+    changed = "document or discussion changed during inspection; run plan again"
     threads = {}
-    for group in summary["work"]:
-        detail, error = doct("thread", args.path, group["thread_id"])
+    for thread_id, work in expected.items():
+        detail, error = doct("thread", args.path, thread_id)
+        if error is not None and not work:
+            continue  # An invisible thread leaves the attempt inconclusive.
         require(error is None, error)
-        require(detail["document_id"] == summary["document_id"] and detail["revision"] == summary["revision"],
-                "document changed during inspection; run plan again")
-        threads[group["thread_id"]] = detail["thread"]
-        state["inspected"][group["thread_id"]] = inspection(detail)
-    for record in reconcile(state, threads, args.path):
+        require(detail["document_id"] == summary["document_id"] and detail["revision"] == summary["revision"]
+                and detail["thread"]["id"] == thread_id and detail["work"] == work, changed)
+        threads[thread_id] = detail["thread"]
+        if work:
+            state["inspected"][thread_id] = inspection(detail)
+    # Recheck the entire queue before settling any uncertain writes.
+    if expected:
+        current, error = doct("summary", args.path)
+        require(error is None, error)
+        require(current == summary, changed)
+    for record in reconcile(state, threads):
         emit(record)
     mine = set(state["delivered"])
     for group in summary["work"]:
@@ -185,7 +210,8 @@ def address(args, state_path):
     body = sys.stdin.read()
     require(body.strip(), "address requires nonblank evidence on stdin")
     require((args.start is None) == (args.end is None), "a range needs both --start and --end")
-    require(not (args.suggestion and args.start is not None), "choose a suggestion or a range, not both")
+    require(args.suggestion != "", "--suggestion needs a nonempty ID")
+    require(args.suggestion is None or args.start is None, "choose a suggestion or a range, not both")
     inspected, error = doct("thread", args.path, args.thread)
     require(error is None, error)
     require(inspected["document_id"] == state["document_id"] and inspection(inspected) == planned,
@@ -198,20 +224,24 @@ def address(args, state_path):
             "the addressed message is not visible feedback; inspect the thread again")
     guard = feedback_guard(thread, args.message)
     require(guard, "missing feedback guard; inspect the thread again")
-    protected = args.path.lower().startswith("https://") and bool(os.environ.get("DOCT_ORIGIN"))
+    actor = inspected.get("actor")
+    if actor is not None or (args.path.lower().startswith("https://") and os.environ.get("DOCT_ORIGIN")):
+        require(actor and actor["name"] == args.handle and isinstance(actor["agent"], bool),
+                "authenticated actor must match --as before addressing feedback")
     attempt = {"thread": args.thread, "message": args.message, **planned,
-               "feedback_guard": guard, "protected": protected, "before": [m["id"] for m in thread["messages"]],
+               "feedback_guard": guard, "protected": actor is not None, "agent": actor["agent"] if actor else False,
+               "before": [m["id"] for m in thread["messages"]],
                "suggestion_id": args.suggestion, "start": args.start, "end": args.end, "body_sha256": digest(body)}
     state["pending"].append(attempt)
     save(state_path, state)
     command = ["address", args.path, args.thread, "--message", args.message, "--revision", planned["revision"],
                "--guard", planned["guard"], "--body-stdin", "--author", args.handle]
-    if args.suggestion:
+    if args.suggestion is not None:
         command += ["--suggestion", args.suggestion]
     if args.start is not None:
         command += ["--start", str(args.start), "--end", str(args.end)]
     result, error = doct(*command, body=body)
-    if error:
+    if error is not None:
         # Leave the attempt for plan: never retry a write with an old guard.
         raise SystemExit(error + "; run plan to reconcile before acting again")
     require(result["document_id"] == state["document_id"] and result["revision"] == planned["revision"],

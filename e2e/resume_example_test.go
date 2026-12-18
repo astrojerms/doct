@@ -64,6 +64,132 @@ exit 1
 	return records
 }
 
+// A local refusal must not print a partial plan or save a new guard, intent,
+// or delivery ID.
+func refuseResume(t *testing.T, state, reason string, args ...string) {
+	t.Helper()
+	read := func() string {
+		t.Helper()
+		data, err := os.ReadFile(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	before := read()
+	args = append(args, "--state", state)
+	cmd := exec.CommandContext(t.Context(), "python3", append([]string{"../examples/resume.py"}, args...)...)
+	cmd.Stdin = strings.NewReader("Checked.")
+	out, err := cmd.Output()
+	if exit, ok := err.(*exec.ExitError); !ok || len(out) != 0 || !strings.Contains(string(exit.Stderr), reason) {
+		t.Errorf("expected %q refusal and no stdout, got %v, %s", reason, err, out)
+	}
+	if read() != before {
+		t.Error("refused operation changed saved progress")
+	}
+}
+
+func TestResumeExamplePrivateState(t *testing.T) {
+	dir := setupResume(t)
+	d := newDraft(t, "Ship now.\n")
+	file := filepath.Join(d.dir, path)
+	for _, name := range []string{"file", "link"} {
+		t.Run(name, func(t *testing.T) {
+			state := filepath.Join(dir, name+".json")
+			other := state + ".tmp"
+			if name == "link" {
+				other = filepath.Join(dir, "unrelated")
+				if err := os.Symlink(other, state+".tmp"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(other, []byte("keep me"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), "sh", "-c", `umask 277; exec python3 ../examples/resume.py "$@"`,
+				"resume", "plan", file, "--as", "jo", "--state", state)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("plan: %v %s", err, out)
+			}
+			if b, err := os.ReadFile(other); err != nil || string(b) != "keep me" {
+				t.Errorf("plan replaced unrelated contents: %v", err)
+			}
+			if info, err := os.Lstat(state); err != nil || info.Mode() != 0600 {
+				t.Errorf("expected private regular state file, got %v, %v", info, err)
+			}
+		})
+	}
+}
+
+func TestResumeExampleInconsistentWork(t *testing.T) {
+	for _, stage := range []string{"before", "after"} {
+		t.Run(stage, func(t *testing.T) {
+			dir := setupResume(t)
+			d := newDraft(t, "Ship now.\n")
+			r := d.json(t, "comment", path, "--quote", "Ship", "--body", "When?", "--json")
+			th := r.Thread
+			file, state := filepath.Join(d.dir, path), filepath.Join(dir, "jo.json")
+			runResume(t, "", "", "plan", file, "--as", "jo", "--state", state)
+			runResume(t, "before", "Checked.", "address", file, "--as", "jo", "--state", state,
+				"--thread", th.ID, "--message", th.Messages[0].ID)
+
+			// Post a matching report just before or after the thread read.
+			// Neither an apparent confirmation nor an absence is safe to save.
+			const interpose = `#!/bin/sh
+set -e
+if [ "$1" != thread ]; then exec "$TEST_DOCT" "$@"; fi
+post() {
+  "$TEST_DOCT" address "$2" "$3" --author jo --message "$TEST_MESSAGE" --body 'Checked.' \
+    --revision "$TEST_REVISION" --guard "$TEST_GUARD" >/dev/null
+}
+if [ "$TEST_STAGE" = before ]; then post "$@"; fi
+"$TEST_DOCT" "$@"
+if [ "$TEST_STAGE" = after ]; then post "$@"; fi
+`
+			wrapper := t.TempDir()
+			if err := os.WriteFile(filepath.Join(wrapper, "doct"), []byte(interpose), 0700); err != nil {
+				t.Fatal(err)
+			}
+			originalPath := os.Getenv("PATH")
+			t.Setenv("PATH", wrapper+":"+originalPath)
+			t.Setenv("TEST_DOCT", binary)
+			t.Setenv("TEST_STAGE", stage)
+			t.Setenv("TEST_MESSAGE", th.Messages[0].ID)
+			t.Setenv("TEST_REVISION", r.Revision)
+			t.Setenv("TEST_GUARD", th.control(t, th.ID).Guard)
+			refuseResume(t, state, "changed during inspection", "plan", file, "--as", "jo")
+			t.Setenv("PATH", originalPath)
+			messages := d.detail(t, path, th.ID).Messages
+			if len(messages) != 2 {
+				t.Fatal("expected just one concurrent report")
+			}
+			// The next consistent inspection can still find that report
+			// even if the reviewer has since removed the thread from work.
+			d.ok(t, "resolve", path, th.ID)
+			got := runResume(t, "", "", "plan", file, "--as", "jo", "--state", state)
+			if len(got) != 1 || got[0]["attempt"] != "posted" || got[0]["id"] != messages[1].ID {
+				t.Fatalf("lost the pending receipt after resolution: %v", got)
+			}
+		})
+	}
+}
+
+func TestResumeExampleEmptySuggestion(t *testing.T) {
+	dir := setupResume(t)
+	d := newDraft(t, "Ship now.\n")
+	th := d.json(t, "comment", path, "--quote", "Ship", "--body", "When?", "--json").Thread
+	file, state := filepath.Join(d.dir, path), filepath.Join(dir, "jo.json")
+	runResume(t, "", "", "plan", file, "--as", "jo", "--state", state)
+	before := d.contents(t, path+".doct.json")
+	args := []string{"address", file, "--as", "jo", "--thread", th.ID, "--message", th.Messages[0].ID, "--suggestion", ""}
+	for _, extra := range [][]string{nil, {"--start", "0", "--end", "4"}} {
+		refuseResume(t, state, "--suggestion", append(args, extra...)...)
+		if d.contents(t, path+".doct.json") != before {
+			t.Error("posted without the requested suggestion")
+		}
+	}
+}
+
 // The resume example picks up another agent's work from summary work, fresh
 // thread inspections and its own saved IDs, and confirms a lost address.
 func TestResumeExampleFromWork(t *testing.T) {
@@ -250,8 +376,20 @@ func TestResumeExampleAttribution(t *testing.T) {
 		runResume(t, stage, "Checked.", "address", target, "--as", "checker", "--state", filepath.Join(dir, state),
 			"--thread", th.ID, "--message", th.Messages[0].ID)
 	}
-	// Two intents with the same handle. Only the authenticated agent
-	// published, but the CLI inspection cannot prove its original identity.
+	// Switch credentials between planning and sending. Checking only the
+	// receipt would let Sam publish before detecting the mismatch.
+	plan(s.base, "switched")
+	before := s.contents(t, path+".doct.json")
+	t.Setenv("DOCT_TOKEN", s.editor)
+	refuseResume(t, filepath.Join(dir, "switched"), "authenticated", "address", s.base,
+		"--as", "checker", "--thread", th.ID, "--message", th.Messages[0].ID)
+	if s.contents(t, path+".doct.json") != before {
+		t.Fatal("posted with another actor's credentials")
+	}
+	t.Setenv("DOCT_TOKEN", s.checker)
+
+	// Two intents with the same handle. A fresh authentication can't
+	// establish which account made a write whose receipt was lost.
 	local := filepath.Join(s.dir, path)
 	post(local, "local", "before")
 	post(s.base, "protected", "after")
@@ -260,11 +398,22 @@ func TestResumeExampleAttribution(t *testing.T) {
 			t.Errorf("claimed ambiguous attribution: %v", got)
 		}
 	}
+	refuseResume(t, filepath.Join(dir, "protected"), "reconcile", "address", s.base,
+		"--as", "checker", "--thread", th.ID, "--message", th.Messages[0].ID)
 	post(s.base, "confirmed", "")
 	messages := s.detail(t, path, th.ID).Messages
 	got := plan(s.base, "confirmed")
 	if len(messages) != 3 || !messages[1].Agent || !messages[2].Agent || len(got) != 1 ||
 		got[0]["delivered"].([]any)[0].(map[string]any)["id"] != messages[2].ID {
 		t.Fatalf("lost a confirmed protected receipt: %v", got)
+	}
+	t.Setenv("DOCT_TOKEN", s.editor)
+	human := filepath.Join(dir, "human")
+	runResume(t, "", "", "plan", s.base, "--as", "Sam", "--state", human)
+	receipt := runResume(t, "", "Also checked.", "address", s.base, "--as", "Sam", "--state", human,
+		"--thread", th.ID, "--message", th.Messages[0].ID)
+	messages = s.detail(t, path, th.ID).Messages
+	if len(messages) != 4 || messages[3].Agent || messages[3].Author != "Sam" || receipt[0]["address"] != messages[3].ID {
+		t.Fatal("lost a confirmed human receipt")
 	}
 }

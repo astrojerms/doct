@@ -155,8 +155,9 @@ RELATIVE` for each independently approved image on `serve`, `follow`, and
 
 With doct v0.20.0 or later, [examples/resume.py](../../examples/resume.py)
 rebuilds an agent's queue from [`work`](../reference/review-commands.md#remaining-work)
-without any review pass or private history. Use a separate private state
-file for each review and handle. Run `plan` before preparing evidence:
+without any review pass or private history. Keep a separate state file in
+a private directory for each review and handle. Run `plan` before preparing
+evidence:
 
 ```sh
 python3 examples/resume.py plan design.md --as jo --state "$work/jo.json"
@@ -164,20 +165,27 @@ python3 examples/resume.py address design.md --as jo --state "$work/jo.json" \
     --thread THREAD_ID --message MESSAGE_ID --suggestion SUGGESTION_ID < evidence.md
 ```
 
-`plan` inspects each listed thread and prints one JSON line per thread,
-including the revision and guard it saves. Check the feedback and the
-proposed evidence against that inspection. `address` uses those exact
-values to [report the message addressed](../reference/review-commands.md#report-addressed-feedback).
+`plan` checks that the work on each thread matches the summary and that
+the queue still matches after inspection. If the checks pass, it prints
+one JSON line per thread, including the revision and guard it saves.
+Check the feedback and the proposed evidence against that inspection.
 If the source or discussion changed, run `plan` again and reconsider the
 evidence. If the placement is uncertain, ask the reviewer to check it.
+
+`address` uses the saved revision and guard to
+[report the message addressed](../reference/review-commands.md#report-addressed-feedback).
+Supply a nonempty suggestion ID, specify a range with `--start` and
+`--end`, or omit both kinds of link. On a protected session, `--as` must
+match the authenticated name. The example checks this before recording
+an attempt or posting evidence.
 
 Before posting, `address` saves the attempt, the guard for the exact
 feedback, and the IDs already on the thread. If you lose the result, run
 `plan`. It checks for a unique new report matching the inspected feedback,
 evidence, and author. If the feedback changed or the result is ambiguous,
 inspect the thread manually instead of posting again. On a protected
-session, `plan` reports a lost result as inconclusive because `thread`
-can't verify which authenticated account made the attempt.
+session, `plan` reports a lost result as inconclusive. Your current
+credentials don't prove which account posted an earlier report.
 
 Neither command resolves feedback, decides proposals, or requests another
 round. Reporting an address writes review format 7, so

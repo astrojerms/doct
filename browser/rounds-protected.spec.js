@@ -1,6 +1,6 @@
 const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
-const { writeFileSync } = require('node:fs');
+const { renameSync, writeFileSync } = require('node:fs');
 const { gotoReview, painted } = require('./open');
 const { test: presentTest, join, queue, inspect, items } = require('./present');
 const { test, user, signIn, expectSignedOut, agentClient } = require('./sharing');
@@ -10,9 +10,7 @@ test.use({ fileName: 'plan.md' });
 
 const short = revision => revision.replace(/^sha256:/, '').slice(0, 12);
 
-presentTest('a reused presentation address ends comparison but preserves the private queue', async ({ page, presentation }) => {
-  const { present, stop, resume } = presentation;
-  const ready = await present('Old plan for **workers**.\n');
+async function compareWithPrivateQueue(page, ready) {
   await join(page, ready);
   await button(page, 'Mark reviewed').click();
   const baseline = page.locator('#round-baseline');
@@ -23,11 +21,10 @@ presentTest('a reused presentation address ends comparison but preserves the pri
   await button(page, 'Compare').click();
   await button(page, 'Source of change 1').click();
   await expect(page.locator('#source-before')).toContainText('Old plan');
+}
 
-  await stop();
-  await resume(ready.review_id, new URL(ready.url).host);
-  await expect(page.locator('#connection')).toHaveText('Session changed', { timeout: 10000 });
-  await expect(baseline).toContainText('Baseline: missing');
+async function expectPassLost(page) {
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: missing');
   await expect(page.locator('#change-source')).toBeHidden();
   await expect(page.locator('#source-before')).toBeEmpty();
   await expect(page.locator('#source-after')).toBeEmpty();
@@ -39,6 +36,42 @@ presentTest('a reused presentation address ends comparison but preserves the pri
   await inspect(page);
   await expect(items(page).locator('.review-body')).toHaveText('Private question about workers');
   await expect(button(page, 'Send review')).toBeDisabled();
+}
+
+presentTest('a reused presentation address ends comparison but preserves the private queue', async ({ page, presentation }) => {
+  const { present, stop, resume } = presentation;
+  const ready = await present('Old plan for **workers**.\n');
+  await compareWithPrivateQueue(page, ready);
+  await stop();
+  await resume(ready.review_id, new URL(ready.url).host);
+  await expect(page.locator('#connection')).toHaveText('Session changed', { timeout: 10000 });
+  await expectPassLost(page);
+});
+
+presentTest('a presentation 404 ends the pass but keeps the private queue through recovery', async ({ page, presentation }, info) => {
+  const { present, cli } = presentation;
+  const ready = await present('Old plan for **workers**.\n');
+  const sidecar = `${ready.path}.doct.json`;
+  const other = info.outputPath('other.md');
+  writeFileSync(other, 'A different review.');
+  cli('init', other);
+  await compareWithPrivateQueue(page, ready);
+
+  const denied = page.waitForResponse(response =>
+    response.url().endsWith('/api/document') && response.status() === 404);
+  renameSync(sidecar, `${sidecar}.saved`);
+  renameSync(`${other}.doct.json`, sidecar);
+  await denied;
+  await expectPassLost(page);
+
+  renameSync(`${sidecar}.saved`, sidecar);
+  await expect(page.locator('#connection')).toHaveText('Live', { timeout: 10000 });
+  await expect(items(page).locator('.review-body')).toHaveText('Private question about workers');
+  await button(page, 'Close').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: missing');
+  await expect(button(page, 'Compare')).toBeDisabled();
+  await expect(button(page, 'Mark reviewed')).toBeEnabled();
+  await expect(button(page, 'Restore pass…')).toBeEnabled();
 });
 
 test('signing out erases inspected change source and comparison metadata', async ({ page, session }) => {
@@ -154,7 +187,8 @@ test('a source-writing HTTPS editor follows evidence, decides separately and ask
   await button(panel, 'Compare').click();
   await expect(page.locator('#document [data-ghost="added"]')).toHaveText('Added');
   expect(await painted(page, 'change')).toEqual(['durable ']);
-  await expect(page.locator('#round-records')).toContainText(`Changed proposal · thread #1 · ${durable.id}`);
+  await expect(page.locator('#round-records')).toContainText(`Changed proposal · thread #1 · ${durable.id} · Applied at revision ${applied.revision}`);
+  await expect(page.locator('#round-records')).toContainText(`Changed proposal · thread #1 · ${fast.id} · Rejected`);
 
   // Losing the login ends the pass. Signing in again starts without one.
   await button(page, 'Sign out').click();

@@ -104,7 +104,7 @@ function diffText(container, label, text, style) {
 
 // Accepted proposals report the revision their acceptance produced. Without
 // one, the acceptance predates that record and its result is unknown.
-function outcome({status, applied_revision}) {
+export function outcome({status, applied_revision}) {
   if (status === 'pending') return 'Pending decision';
   if (status === 'rejected') return 'Rejected';
   return applied_revision ? `Applied at revision ${applied_revision}` : 'Accepted · result unknown';
@@ -301,7 +301,7 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
   };
 }
 
-export function createCollaboration({shared, room, button, getView, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, notify}) {
+export function createCollaboration({shared, room, button, getView, getSource, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, notify}) {
   const identity = () => shared ? getView().actor.name : author.value;
   const lists = activityList({shared, room, getView, identity, refresh, navigate});
   const modal = room.modal(dialog);
@@ -461,13 +461,21 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     const actions = element('div', '', 'suggestion-actions');
     if (!stale && mapped) button(actions, 'Show passage', () => showPassage(thread.id));
     if (suggestion.status === 'accepted' && suggestion.applied_revision) {
-      const start = suggestion.anchor.start;
-      const end = start + encoder.encode(suggestion.replacement).length;
       if (suggestion.applied_revision !== view.revision) {
         row.append(element('p', 'The source changed after this acceptance, so the applied text is not shown. It may no longer be current.', 'handoff'));
-      } else if (start === end) {
-        row.append(element('p', `Applied as a deletion at UTF-8 byte ${start} of the current revision.`, 'handoff'));
-      } else button(actions, 'Show applied change', () => showRange(start, end));
+      } else {
+        const source = getSource();
+        const start = suggestion.anchor.start;
+        const replacement = encoder.encode(suggestion.replacement);
+        const end = start + replacement.length;
+        // Even an empty replacement needs a valid UTF-8 insertion point.
+        if (end > source.length || (source[start] & 0xc0) === 0x80 ||
+            !replacement.every((byte, i) => source[start + i] === byte)) {
+          row.append(element('p', 'The recorded replacement does not match the current source at this position, so it is not shown.', 'handoff'));
+        } else if (start === end) {
+          row.append(element('p', `Applied as a deletion at UTF-8 byte ${start} of the current revision.`, 'handoff'));
+        } else button(actions, 'Show applied change', () => showRange(start, end));
+      }
     }
     addressedBy(row, actions, thread, suggestion.id, {thread: thread.id, suggestion: suggestion.id});
     if (suggestion.status === 'pending') {
@@ -528,18 +536,20 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
         if (report.start !== undefined) {
           info.append(element('p', `Reported range · UTF-8 bytes ${report.start}–${report.end} (end exclusive) · revision ${report.revision}`, 'review-target'));
         }
-        if (state !== 'current') {
-          info.append(element('p', state === 'stale' ? 'Stale · the feedback or linked range changed since this report.' :
-            'Unavailable · the feedback was withdrawn.', 'stale'));
+        const oldRange = report.start !== undefined && report.revision !== view.revision;
+        if (state === 'unavailable') {
+          info.append(element('p', 'Unavailable · the feedback was withdrawn.', 'stale'));
+        } else if (state === 'stale' && !oldRange) {
+          info.append(element('p', 'Stale · the feedback changed since this report.', 'stale'));
         }
         info.append(element('p', 'Reported by its author, not verified as applied. It does not resolve the discussion.', 'handoff'));
         row.querySelector('.message-body')?.before(info);
         if (state !== 'unavailable') button(tools, 'Go to feedback', () => follow(from, thread.id, report.message_id));
         if (report.suggestion_id) button(tools, 'Go to linked proposal', () => follow(from, thread.id, null, report.suggestion_id));
-        if (report.start !== undefined && state === 'current' && report.revision === view.revision) {
-          button(tools, 'Show reported range', () => showRange(report.start, report.end));
-        } else if (report.start !== undefined) {
+        if (oldRange) {
           info.append(element('p', 'The reported range is not on the current revision, so it is not shown.', 'handoff'));
+        } else if (report.start !== undefined) {
+          button(tools, 'Show reported range', () => showRange(report.start, report.end));
         }
       }
       addressedBy(row, tools, thread, message.id, from);

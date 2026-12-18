@@ -159,7 +159,14 @@ function runAfter(offset) {
 }
 
 function project({start, end}) {
-  const first = runs[runAfter(start)];
+  const index = runAfter(start);
+  const first = runs[index];
+  // A deletion leaves a caret, possibly at the very end of a run.
+  if (start === end) {
+    const run = first?.start <= start ? first : runs[index - 1];
+    if (run && start <= run.end) return mappedRange(run, run, start, end);
+    return;
+  }
   if (!first || first.start >= end) return;
   let i = runAfter(end - 1);
   if (!runs[i] || runs[i].start >= end) i--;
@@ -570,7 +577,7 @@ const drafts = createDrafts({
   detachedCleared() { workspace.clearCopyNotice(); }
 });
 const collaboration = createCollaboration({
-  shared, room, button, getView: () => view, canEdit, canComment, save, refresh, notify,
+  shared, room, button, getView: () => view, getSource: () => source, canEdit, canComment, save, refresh, notify,
   ready: instance => synced && !saving && !!instance && instance === view.instance,
   navigate(id, message, suggestion) {
     selectTarget(id, message, {viaLink: true, acknowledge: true});
@@ -589,7 +596,7 @@ const collaboration = createCollaboration({
 });
 const rounds = createRounds({
   shared, workspace: document.documentElement.hasAttribute('data-workspace'), room, notify, article,
-  getView: () => view, getSource: () => source, getRuns: () => runs, collectRuns, project, mark, remark,
+  getView: () => view, getSource: () => source, getRuns: () => runs, collectRuns, project, passage, mark, remark,
   identity: () => shared ? view.actor.name : author.value,
   navigate(id, message, suggestion) {
     selectTarget(id, message, {viaLink: true, acknowledge: true});
@@ -1258,17 +1265,30 @@ async function request(path, signal, data, reviewer) {
     }
   }
   const response = await fetch(path, options);
+  // Both refresh and a presentation's pre-send probe read this binding.
+  // A missing presentation can also be discovered by the submission itself.
+  const {status} = response;
+  const refused = path === '/api/document' && (status === 401 || status === 403 || status === 404);
+  if (!signal?.aborted && view && (refused || (presentation && path === '/api/review' && status === 404))) {
+    rounds.accessLost();
+    if (presentation) {
+      updates.refused = true;
+      if (synced) setConnection('Retrying', 'Review unavailable.', status);
+    }
+  }
   // Submission and presence handle status directly, without trusting an error body.
   if (response.ok || path === '/api/review' || participation) return response;
   // Credential and binding loss invalidate the view even if the body is lost.
-  const error = new Error(response.status === 401 ? 'Sign in required.' :
-    response.status === 404 && workspace ? 'Document unavailable.' : (await response.json()).error);
-  error.status = response.status;
+  const error = new Error(status === 401 ? 'Sign in required.' :
+    status === 404 && workspace ? 'Document unavailable.' :
+    refused ? 'Review unavailable.' : (await response.json()).error);
+  error.status = status;
   throw error;
 }
 
 function setConnection(status, detail = '', readStatus) {
   synced = status === 'Live';
+  if (synced) rounds.accessRestored();
   if (presentation) presentation.readStatus = readStatus;
   const connection = $('#connection');
   connection.textContent = status;
@@ -1353,10 +1373,11 @@ async function readUpdates(current) {
   const streaming = () => !current.events || current.events.readyState === EventSource.OPEN;
   // A revoked stream looks like a network failure to EventSource. Probe the
   // authenticated endpoint even while waiting for the stream to reconnect.
-  const connected = () => !signal.aborted && (workspace || shared || streaming());
+  const connected = () => !signal.aborted && (workspace || shared || presentation || streaming());
   let delay = 500;
   while (current.pending && connected()) {
     current.pending = false;
+    current.refused = false;
     let snapshot, text, articleKey;
     const reviewer = collaboration.requestedHandle();
     const read = workspace ? new AbortController() : null;
@@ -1367,7 +1388,9 @@ async function readUpdates(current) {
       const response = await request(`${current.prefix || ''}/api/document`, deadline, undefined, reviewer);
       text = await response.text();
       if (!connected()) break;
-      if (read?.signal.aborted) continue;
+      // A presentation refusal in a concurrent probe or send supersedes
+      // even a successful read that started before that refusal.
+      if (read?.signal.aborted || current.refused) continue;
       // Both polling and stream resyncs can return the same snapshot.
       // Leave the margin, scroll positions and draft controls untouched.
       if (text !== current.displayed || reviewer !== current.displayedReviewer) {
@@ -1381,9 +1404,6 @@ async function readUpdates(current) {
         return signInRequired(current.actor ? 'Sign-in failed. Allow cookies for this site and try again.' : '');
       }
       if (workspace && !signal.aborted && error.status === 404) return workspace.fail();
-      // A refused snapshot read is lost access, not a failed write. Keep
-      // retrying, but never keep a comparison pass across it.
-      if (!signal.aborted && error.status === 403) rounds.accessLost();
       // Retry missed reads even without another edit. A disconnected
       // stream will send a new initial event on reconnect.
       if (connected()) {
@@ -1740,7 +1760,7 @@ async function subscribe(current) {
             setConnection('Reconnecting');
             if (events.readyState === EventSource.CLOSED) release(true);
             if (workspace) recheck();
-            else if (shared && events.readyState !== EventSource.CLOSED) refresh();
+            else if ((shared || presentation) && events.readyState !== EventSource.CLOSED) refresh();
           };
         });
       });

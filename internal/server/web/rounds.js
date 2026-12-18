@@ -1,4 +1,5 @@
 import {inlineEdits, sourceLocations} from './inline.js';
+import {outcome as proposalOutcome} from './collaboration.js';
 import {protectPass, unlockPass} from './recovery.js';
 
 // A live review pass is one reviewer's deliberate observation of this open
@@ -58,7 +59,7 @@ function visibleRecords(view) {
         state: [m.author, !!m.agent, m.body, m.edited_at ?? '', m.request ?? null, m.response ?? null, m.address ?? null]});
     }
     for (const s of thread.suggestions ?? []) {
-      out.push({key: `suggestion:${s.id}`, thread: thread.id, suggestion: s.id,
+      out.push({key: `suggestion:${s.id}`, thread: thread.id, suggestion: s,
         state: [s.author, s.status, s.replacement, s.applied_revision ?? '', s.anchor]});
     }
   }
@@ -83,7 +84,7 @@ function topLevel(article, node) {
   return node.parentElement === article ? node : null;
 }
 
-export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, mark, remark, navigate, article}) {
+export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, passage, mark, remark, navigate, article}) {
   const saveModal = room.modal(saveDialog);
   const restoreModal = room.modal(restoreDialog);
   const sourceModal = room.modal(sourceDialog);
@@ -185,13 +186,14 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       for (const [index, record] of items.entries()) {
         if (index < 50) {
           const what = record.message ? 'message' : record.suggestion ? 'proposal' : 'thread';
-          const id = record.message ?? record.suggestion ?? record.thread;
-          const item = element('button', `${kind} ${what} · thread #${positions.get(record.thread)} · ${id}`);
-          item.onclick = () => navigate(record.thread, record.message, record.suggestion);
+          const id = record.message ?? record.suggestion?.id ?? record.thread;
+          const decision = record.suggestion ? ` · ${proposalOutcome(record.suggestion)}` : '';
+          const item = element('button', `${kind} ${what} · thread #${positions.get(record.thread)} · ${id}${decision}`);
+          item.onclick = () => navigate(record.thread, record.message, record.suggestion?.id);
           records.append(item);
         }
         const target = record.message ? document.getElementById(`message-${record.message}`) :
-          record.suggestion ? document.getElementById(`suggestion-${record.suggestion}`) :
+          record.suggestion ? document.getElementById(`suggestion-${record.suggestion.id}`) :
           document.getElementById(`thread-${record.thread}`)?.querySelector('header');
         target?.append(element('span', `${kind} since your pass`, 'since'));
       }
@@ -534,15 +536,25 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   }
 
   function full() {
-    const position = anchor();
+    const item = mode === 'compare' && comparison.items[active];
+    const position = !item?.placement && anchor();
     undecorate();
     mode = pass ? 'full' : mode;
     if (mode === 'outdated') mode = 'full';
     status.textContent = pass ? 'Showing the full current document.' : '';
     render();
-    const item = comparison?.items[active];
-    if (item?.range) item.range.startContainer.parentElement?.scrollIntoView({block: 'center'});
-    else restorePosition(position);
+    // Rejoining the split runs collapses their live DOM ranges. Project
+    // the selected bytes again, not the paragraph containing the old range.
+    if (!item?.placement) return restorePosition(position);
+    const {edit, placement} = item;
+    let target = edit.after;
+    if (edit.kind === 'removed') {
+      const point = placement.append ? getRuns().at(-1)?.end : placement.point;
+      if (point === undefined) return; // No current text remains.
+      target = {start: point, end: point};
+    }
+    const range = project(target);
+    if (range) passage(range);
   }
 
   function focusChange(index) {
@@ -758,7 +770,6 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     // Called after every displayed snapshot, once the article reflects it.
     update(redrawn) {
       if (workspace) return;
-      detached = false;
       const view = getView();
       const now = currentScope();
       if (scope && !sameScope(now)) {
@@ -804,15 +815,19 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       status.textContent = 'Your pass ended because the listener changed.';
       render();
     },
-    // The listener refused to show this review to this client (401 or 403
-    // on a snapshot read). A pass never outlives the authority it came from.
     accessLost() {
-      if (!pass && baseline === 'missing' && !restoreDialog.open) {
-        generation++; // Invalidate a mark whose fingerprints are still being computed.
-        return;
-      }
+      if (workspace || detached) return;
+      detached = true;
+      const held = !!pass;
       discard();
-      status.textContent = 'Your pass ended because this review is no longer available to you.';
+      if (held) status.textContent = 'Your pass ended because this review is no longer available to you.';
+      render();
+    },
+    // A retry may authorize exactly the same snapshot without redrawing.
+    accessRestored() {
+      if (!detached) return;
+      detached = false;
+      status.textContent = '';
       render();
     },
     clear() {

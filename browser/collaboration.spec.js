@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
-const { gotoReview } = require('./open');
+const { gotoReview, painted } = require('./open');
 const { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, message, change } = require('./discussion');
 
@@ -85,6 +85,75 @@ test('reverse links distinguish stale reports from fresh evidence after a correc
   change(session, 'delete', thread.id, id);
   await expect(row).toContainText('Evidence · 2 unavailable');
   await expect(row).not.toContainText('Reported addressed by');
+});
+
+test('a corrected comment leaves its reported range reachable only on the reported revision', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a queue.');
+  const { thread, revision } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
+  const id = thread.messages[0].id;
+  const { thread: current } = cli('thread', file, thread.id);
+  const report = cli('address', file, thread.id, '--message', id, '--revision', revision,
+    '--guard', current.controls[0].guard, '--body', 'See this passage.', '--start', '6', '--end', '11').thread.messages.at(-1);
+  await gotoReview(page, await start());
+  const row = message(card(page, thread.id), report.id);
+  await expect(row).toContainText('Reported addressed · current');
+  change(session, 'edit', thread.id, id, 'Should it be durable?');
+  await expect(row).toContainText('Reported addressed · stale');
+  await expect(row).not.toContainText('not on the current revision');
+  await button(row, 'Show reported range').click();
+  expect(await painted(page, 'match')).toEqual(['queue']);
+
+  writeFileSync(file, 'Use a queue for each worker.');
+  await expect(row).toContainText('not on the current revision');
+  await expect(button(row, 'Show reported range')).toHaveCount(0);
+});
+
+test('an applied revision alone cannot authorize highlighting different replacement bytes', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Un café: cat.');
+  const { thread } = cli('comment', file, '--quote', 'cat', '--body', 'Change the animal.');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'dog');
+  cli('accept', file, suggestion.id);
+  const review = `${file}.doct.json`;
+  const saved = JSON.parse(readFileSync(review, 'utf8'));
+  const accepted = saved.threads[0].suggestions[0];
+  accepted.replacement = 'fox';
+  writeFileSync(review, JSON.stringify(saved));
+  await gotoReview(page, await start());
+  const row = proposal(card(page, thread.id), suggestion.id);
+  await expect(row.locator('.outcome')).toHaveText(`Applied at revision ${accepted.applied_revision}`);
+  await expect(row.locator('.added-text')).toHaveText('fox');
+  await expect(page.locator('#document')).toContainText('dog');
+  await expect(button(row, 'Show applied change')).toHaveCount(0);
+  await expect(row).toContainText('replacement does not match');
+});
+
+test('a resolved thread still lists changed and new proposal decisions since the pass', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a queue.');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
+  const changed = cli('suggest', file, thread.id, '--with', 'durable queue').suggestion;
+  await gotoReview(page, await start());
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  const added = cli('suggest', file, thread.id, '--with', 'fast queue').suggestion;
+  cli('reject', file, added.id);
+  cli('accept', file, changed.id);
+  cli('resolve', file, thread.id);
+  const { revision } = cli('read', file);
+  await expect(card(page, thread.id).locator('.status')).toHaveText('resolved');
+  const records = page.locator('#round-records');
+  await expect(records).toContainText(`Changed proposal · thread #1 · ${changed.id} · Applied at revision ${revision}`);
+  await expect(records).toContainText(`New proposal · thread #1 · ${added.id} · Rejected`);
+
+  // An older acceptance has no recorded result. Equal current text is not proof.
+  const review = `${file}.doct.json`;
+  const legacy = JSON.parse(readFileSync(review, 'utf8'));
+  delete legacy.threads[0].suggestions[0].applied_revision;
+  writeFileSync(review, JSON.stringify(legacy));
+  await expect(records).toContainText(`Changed proposal · thread #1 · ${changed.id} · Accepted · result unknown`);
+  await expect(records).not.toContainText(revision);
 });
 
 test.describe('narrow open review', () => {

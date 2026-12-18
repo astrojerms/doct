@@ -84,7 +84,7 @@ function topLevel(article, node) {
   return node.parentElement === article ? node : null;
 }
 
-export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, passage, mark, remark, navigate, article}) {
+export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, passage, mark, remark, clearMatch, navigate, article}) {
   const saveModal = room.modal(saveDialog);
   const restoreModal = room.modal(restoreDialog);
   const sourceModal = room.modal(sourceDialog);
@@ -559,6 +559,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
 
   function focusChange(index) {
     if (!comparison?.items.length) return;
+    clearMatch();
     active = (index + comparison.items.length) % comparison.items.length;
     const item = comparison.items[active];
     highlight();
@@ -577,6 +578,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   }
 
   function showSource(index) {
+    clearMatch();
     const item = comparison.items[index];
     const {edit} = item;
     active = index;

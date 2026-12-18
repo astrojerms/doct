@@ -561,6 +561,8 @@ function filterMarks() {
 // Runs were split or rejoined. Project the same discussions onto them again.
 function remark() {
   if (!view) return;
+  // A search hit holds a live Range into the runs that just changed.
+  reader.clearMatch();
   allRanges.clear();
   for (const thread of view.threads) {
     if (thread.target || thread.location.state !== 'attached' || thread.unhighlighted) continue;
@@ -587,6 +589,7 @@ const collaboration = createCollaboration({
   // Highlight exact current bytes only. Evidence on another revision or in
   // syntax with no rendered text is explained instead of guessed.
   showRange(start, end) {
+    reader.clearMatch();
     const range = project({start, end});
     if (!range) return notify('This range is visible only in source.');
     revealSource(range);
@@ -597,7 +600,7 @@ const collaboration = createCollaboration({
 const rounds = createRounds({
   shared, workspace: document.documentElement.hasAttribute('data-workspace'), room, notify, article,
   getView: () => view, getSource: () => source, getRuns: () => runs, collectRuns, project, passage, mark, remark,
-  identity: () => shared ? view.actor.name : author.value,
+  clearMatch: reader.clearMatch, identity: () => shared ? view.actor.name : author.value,
   navigate(id, message, suggestion) {
     selectTarget(id, message, {viaLink: true, acknowledge: true});
     focusThread('card', suggestion);

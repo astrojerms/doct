@@ -1,7 +1,76 @@
 const { expect } = require('@playwright/test');
-const { writeFileSync } = require('node:fs');
-const { test, painted } = require('./open');
+const { renameSync, writeFileSync } = require('node:fs');
+const { painted } = require('./open');
+const { test, join } = require('./present');
 const { button } = require('./discussion');
+
+async function search(page, query) {
+  await button(page, 'Search').click();
+  await page.locator('#query').fill(query);
+  await page.locator('#query').press('Enter');
+  await expect(page.locator('#comment-match')).toBeFocused();
+}
+
+test('evidence replaces the search hit without retargeting a private comment', async ({ page, presentation }) => {
+  const { present, cli } = presentation;
+  const ready = await present('Use a cache and queue **now**.\n');
+  const file = ready.path;
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Should the queue be **shared**?');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'shared queue');
+  cli('accept', file, suggestion.id);
+  const { thread: current, revision } = cli('thread', file, thread.id);
+  cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+    '--guard', current.controls[0].guard, '--body', 'See the cache.', '--start', '6', '--end', '11');
+  await join(page, ready);
+
+  await search(page, 'queue');
+  expect(await painted(page, 'match')).toEqual(['queue']);
+  await button(page, 'Show reported range').click();
+  expect(await painted(page, 'match')).toEqual(['cache']);
+  await expect(page.locator('#comment-match')).toBeHidden();
+
+  await search(page, 'queue');
+  await button(page, 'Comment on match').click();
+  await page.locator('#message').fill('Keep this question.');
+  await search(page, '**');
+  await expect(page.locator('#source-match')).toBeVisible();
+  await expect(button(page, 'Use match')).toBeFocused();
+  await button(page, 'Show applied change').click();
+  expect(await painted(page, 'match')).toEqual(['shared queue']);
+  await expect(page.locator('#comment-match')).toBeHidden();
+  await expect(page.locator('#source-match')).toBeHidden();
+  await expect(page.locator('#composer blockquote')).toHaveText('queue');
+  await expect(page.locator('#message')).toHaveValue('Keep this question.');
+});
+
+test('the open outline contains only current headings before and after presentation loss', async ({ page, presentation }) => {
+  const ready = await presentation.present('# Team Secret\n');
+  await join(page, ready);
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(ready.path, '# Team Public\n');
+  await expect(page.locator('#document h1')).toHaveText('Team Public');
+  await button(page, 'Compare').click();
+  await expect(page.locator('#document h1 [data-ghost] del')).toHaveText('Secret');
+  await search(page, 'Team Public');
+  await expect(page.locator('#source-match')).toBeHidden();
+  await button(page, 'Next change').click();
+  await expect(page.locator('#comment-match')).toBeHidden();
+  expect(await painted(page, 'match')).toEqual([]);
+  await button(page, 'Outline').click();
+  const heading = page.locator('#results [data-heading] span');
+  await expect(heading).toBeVisible();
+  await expect(heading).toHaveText('Team Public');
+
+  const denied = page.waitForResponse(response => response.url().endsWith('/api/document') && response.status() === 404);
+  const sidecar = `${ready.path}.doct.json`;
+  renameSync(sidecar, `${sidecar}.saved`);
+  await denied;
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: missing');
+  await expect(page.locator('#document h1')).toHaveText('Team Public');
+  await expect(heading).toBeVisible();
+  await expect(heading).toHaveText('Team Public');
+});
 
 test('Full view keeps a selected mid-paragraph change in sight after rejoining runs', async ({ page, session }) => {
   const paragraph = word => 'Préface '.repeat(410) + word + ' after'.repeat(1900) + '.\n';

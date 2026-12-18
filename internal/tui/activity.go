@@ -256,6 +256,16 @@ func (m *model) activityKey(key string) tea.Cmd {
 		if item.proposal != "" {
 			m.openProposal(proposalIndex(m.current(), item.proposal))
 		}
+	case ">":
+		if proposal {
+			s := &m.current().Suggestions[p.index]
+			if m.appliedHere(s) {
+				start := s.Anchor.Start
+				end := start + len(s.Replacement)
+				m.followEvidence(start, end)
+				m.notice = fmt.Sprintf("Applied change · bytes [%d,%d)", start, end)
+			}
+		}
 	case "a", "r":
 		if proposal {
 			m.decideProposal(key)
@@ -359,6 +369,8 @@ func (m *model) activityFooter() (string, string) {
 			hint = "Esc close"
 		} else if p.items[p.index].proposal != "" {
 			hint = "Enter proposal · Space next page"
+		} else if p.items[p.index].ranged {
+			hint = "Enter linked range · Space next page"
 		}
 		return status, hint
 	}
@@ -391,6 +403,9 @@ func (m *model) activityFooter() (string, string) {
 		return status, "Space next page · Enter thread"
 	}
 	s := &m.current().Suggestions[p.index]
+	if m.appliedHere(s) {
+		return status, "> applied change · Enter thread"
+	}
 	if s.Status != "pending" || !m.allowed("reject") || p.guard == "" {
 		return status, "Enter thread"
 	}

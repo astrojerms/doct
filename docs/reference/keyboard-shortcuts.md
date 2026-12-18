@@ -128,7 +128,7 @@ artifact. Actions also depend on your role. See
 | `u` | Recompute an **Outdated** comparison, or inspect again after a refused mark. |
 | `M` | On a local file, mark your pass. Confirm with `y`. |
 | `K` / `S` / `R` / `X` | In a connected session, keep the pass / save it encrypted / restore it with its code / discard it. |
-| `>` / `<` | Follow a thread's evidence / return to the original quote. |
+| `>` / `<` | Follow a thread's evidence or show an accepted proposal's applied change on the current revision / return to the original quote. |
 
 ## Presentation keys
 

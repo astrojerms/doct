@@ -667,6 +667,41 @@ def comparison_view():
         see("\r", "Change 2/2 · changed", "O back to comparison")
 
 
+def evidence_ranges():
+    DOC.write_text("[Read](old.pdf).\n\nSee the plan.")
+    change = cli("comment", DOC, "--quote", "old.pdf", "--body", "Fix destination")["thread"]
+    cli("suggest", DOC, change["id"], "--with", "new.pdf")
+    with terminal(DOC, credentials={"NO_COLOR": "1"}) as (see, _):
+        see("", "Read.", "Fix destination")
+        see("p", "a Accept")
+        see("a", "Accept proposal?", "y confirm", barrier=True)
+        see("y", "Saved accept", barrier=True)
+        see("p", "> applied change", "applied at")
+        frame = see(">", "local · raw", "[Read](new.pdf).", "Applied change · bytes [7,14)")
+        assert b"\x1b[7;3mnew.pdf\x1b[0m" in frame
+        see("<", "local · rendered", "Threads focus 1/1", "Thread is detached")
+
+    question = cli("comment", DOC, "--quote", "See", "--body", "Check the link")["thread"]
+    tid = question["id"]
+    for start, end in [(7, 16), (9, 9)]:
+        current = cli("thread", DOC, tid)
+        guard = next(c["guard"] for c in current["thread"]["controls"] if c["id"] == tid)
+        cli("address", DOC, tid, "--message", question["messages"][0]["id"], "--body", "Checked",
+            "--start", str(start), "--end", str(end), "--revision", current["revision"], "--guard", guard)
+    before = REVIEW.read_bytes()
+    with terminal(DOC, credentials={"NO_COLOR": "1"}) as (see, _):
+        see("", "Read.", "Fix destination")
+        see("]", "Check the link")
+        see(">n", "Evidence 2/3", "Links bytes [7,16)")
+        frame = see("\r", "local · raw", "[Read](new.pdf).", "Linked range · bytes [7,16)")
+        assert b"\x1b[7;3mnew.pdf).\x1b[0m" in frame
+        see("<", "local · rendered", "Threads focus 2/2")
+        see(">p", "Evidence 3/3", "Links bytes [9,9)")
+        see("\r", "local · raw", "bytes [9,9)", 'ne"▏"w.pdf)')
+        see("<", "local · rendered", "Threads focus 2/2")
+    assert REVIEW.read_bytes() == before and DOC.read_text() == "[Read](new.pdf).\n\nSee the plan."
+
+
 def live_pass():
     DOC.write_text("Keep this version.")
     cli("init", DOC)
@@ -2061,6 +2096,7 @@ if __name__ == "__main__":
      "proposals": proposals, "proposal_frames": proposal_frames, "comparison_draft": comparison_draft,
      "comparison_view": comparison_view, "live_pass": live_pass,
      "decision_races": decision_races,
+     "evidence_ranges": evidence_ranges,
      "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
      "denied_suggestion": denied_suggestion, "denied_request": denied_request,
      "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,

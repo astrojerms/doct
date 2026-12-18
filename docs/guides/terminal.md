@@ -184,6 +184,7 @@ all remaining work.
 | Recompute after **Outdated** | `u` |
 | Close the panel | Esc, `O`, or F6 |
 | Follow a thread's evidence | `>` on a thread card or message details; `n` / `p` to choose, Enter to go, `<` to return to the original quote |
+| Show an applied change | `>` in an accepted proposal if the revision and replacement still match. Hidden ranges open in raw source. `▏` marks an insertion point. Press `<` to return to the original quote. |
 | Decide a proposal | `p`, then `a` or `r`, then `y` |
 | Request another round | `Q` on an open thread attached to a text passage |
 

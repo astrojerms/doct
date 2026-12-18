@@ -203,6 +203,20 @@ func (m *model) reflow() {
 	cursor := cell(old, m.cursor)
 	offset := m.readingOffset()
 	caption := m.layout(offset)
+	if hit := m.find.jump; hit != nil {
+		// A wider layout can replace literal source with a drawing. Check
+		// the whole range again, not just the old cursor's first cell.
+		p, ok := m.sourcePoint(hit.start, hit.end, false)
+		if !ok {
+			m.raw = true
+			m.layout(hit.start)
+			p, _ = m.sourcePoint(hit.start, hit.end, false)
+		}
+		m.project()
+		m.goTo(p)
+		m.rangeHint(hit.start, hit.end)
+		return
+	}
 	// A narrow fallback can expose statements which a wider drawing would
 	// hide. Preserve the passage under the cursor, not a discussion the
 	// reader has left. Raw rows have no media, so an explicit t still wins.

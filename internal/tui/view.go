@@ -946,7 +946,12 @@ func (m *model) documentLine(i int) string {
 }
 
 func (m *model) style(p point, ch Cell) string {
-	if !m.threads && p == m.cursor {
+	if hit := m.find.jump; hit != nil {
+		// Never paint an adjacent byte as a deletion or insertion point.
+		if ch.Start >= hit.start && ch.End <= hit.end {
+			return matchStyle
+		}
+	} else if !m.threads && p == m.cursor {
 		if m.mark != nil {
 			return selectCursor
 		}

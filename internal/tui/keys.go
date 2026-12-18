@@ -490,7 +490,7 @@ func (m *model) command(key string) tea.Cmd {
 	if len(m.rows) == 0 {
 		return nil
 	}
-	m.notice, m.noticeHint = "", ""
+	m.notice, m.noticeHint, m.find.jump = "", "", nil
 	switch key {
 	case ":":
 		m.openCommands()

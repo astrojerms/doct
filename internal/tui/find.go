@@ -22,6 +22,8 @@ type findState struct {
 	location              string
 	lost, showMatch       bool
 	dialog                *findDialog
+	jump                  *span // transient read-only range, never a selection
+	evidence              *evidenceOrigin
 }
 
 // Only search hits depend on the matcher. Activity and answer actions
@@ -90,6 +92,17 @@ func (m *model) findSource() {
 // when the selected target disappears, including on later refreshes.
 func (m *model) refreshFind(id string, switched, changed bool) {
 	f := &m.find
+	if f.jump != nil && (changed || switched) {
+		f.jump, m.noticeHint = nil, ""
+		m.notice = "Source changed · range no longer shown"
+	}
+	if f.evidence != nil {
+		if f.evidence.thread != id {
+			f.evidence = nil
+		} else if changed {
+			f.evidence.offset = -1
+		}
+	}
 	if switched {
 		open := f.dialog != nil
 		// Unlike first load, a switch must resolve the exact retained ID
@@ -234,6 +247,7 @@ func (m *model) visitCurrent() {
 
 func (m *model) selectThread(index int, message messageFocus) {
 	f := &m.find
+	f.evidence = nil
 	f.lost, f.atSource, f.message = false, 0, message
 	m.active = index
 	f.location = m.current().Location.State
@@ -419,23 +433,64 @@ func (m *model) rawLine(offset int) point {
 	return point{row: sort.Search(len(m.rows), func(i int) bool { return m.rows[i].origin > offset }) - 1}
 }
 
+// A jump is not a selection. Show an insertion between the adjacent source
+// bytes in the footer, including at EOF where there is no cell to paint.
+func (m *model) showRange(start, end int) {
+	m.find.jump = nil
+	m.seekSource(start, end, false)
+	m.find.jump = &span{start, end}
+	m.rangeHint(start, end)
+}
+
+func (m *model) rangeHint(start, end int) {
+	m.noticeHint = ""
+	source := m.view.Markdown
+	if start == end {
+		m.noticeHint = fmt.Sprintf("%+q▏%+q", source[max(0, start-8):start], source[start:min(len(source), start+8)])
+	} else if m.raw && !m.visibleSource(m.cursor, start, end) {
+		// Controls, newlines and part of a grapheme have no exact cell
+		// even in raw mode. Quote a bounded prefix without terminal escapes.
+		m.noticeHint = fmt.Sprintf("%+q", source[start:min(end, start+32)])
+		if end-start > 32 {
+			m.noticeHint += "…"
+		}
+	}
+	if m.find.evidence != nil {
+		if m.noticeHint != "" {
+			m.noticeHint += " · "
+		}
+		m.noticeHint += "< back to original quote"
+	}
+}
+
 // A rendered heading may begin after its ATX marker. A literal search,
 // however, must never skip hidden source syntax to the next visible word.
 func (m *model) seekSource(start, end int, heading bool) {
-	p, ok := m.atByte(start)
-	if !m.raw && (!ok || cell(m.rows, p).Start >= end || !heading && !m.visibleSource(p, start, end)) {
+	p, ok := m.sourcePoint(start, end, heading)
+	if !ok {
 		m.raw = true
 		m.reflow()
 		m.wrapDiscussion()
-		p, ok = m.atByte(start)
-	}
-	if !ok || m.raw && cell(m.rows, p).Start > start {
-		// A newline or a control may have no cursor stop. Show its raw
-		// source row without manufacturing a mapped selection endpoint.
-		p = m.rawLine(start)
+		p, _ = m.sourcePoint(start, end, heading)
 	}
 	m.threads = false
 	m.goTo(p)
+}
+
+func (m *model) sourcePoint(start, end int, heading bool) (point, bool) {
+	p, ok := m.atByte(start)
+	if !m.raw {
+		return p, ok && cell(m.rows, p).Start < end && (heading || m.visibleSource(p, start, end))
+	}
+	if !ok || cell(m.rows, p).Start > start {
+		// A newline or a control may have no cursor stop. Show its raw
+		// source row without manufacturing a mapped selection endpoint.
+		p = m.rawLine(start)
+		if start == len(m.view.Markdown) {
+			p.col = max(0, len(m.rows[p.row].Cells)-1)
+		}
+	}
+	return p, true
 }
 
 // A visible start alone does not guarantee that the rest of a literal hit
@@ -446,10 +501,10 @@ func (m *model) visibleSource(p point, start, end int) bool {
 			if ch.Start == generatedPrefix {
 				continue
 			}
-			if ch.Start < 0 || ch.Start > start {
+			if ch.Start != start || ch.End > end {
 				return false
 			}
-			if ch.End >= end {
+			if ch.End == end {
 				return true
 			}
 			start = ch.End

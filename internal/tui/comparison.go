@@ -723,14 +723,7 @@ func (m *model) goToChange() {
 	}
 	e := c.edits[c.index]
 	c.shown = false
-	n := len(m.view.Markdown)
-	if n == 0 {
-		m.threads = false
-		m.goTo(point{})
-		return
-	}
-	start := min(e.After.Start, n-1)
-	m.seekSource(start, max(e.After.End, start+1), true)
+	m.showRange(e.After.Start, e.After.End)
 	m.notice = fmt.Sprintf("Change %d/%d · %s · bytes [%d,%d) · O back to comparison", c.index+1, len(c.edits), e.Kind, e.After.Start, e.After.End)
 }
 

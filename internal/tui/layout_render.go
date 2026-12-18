@@ -60,6 +60,7 @@ type pageLayout struct {
 	line              strings.Builder
 	runs              []layoutRun
 	start             int
+	transformEnd      int
 	styles            []string
 	quotes            int
 	lists             []listLevel
@@ -111,6 +112,10 @@ func (p *pageLayout) open(tag html.Token) {
 	case "span":
 		p.start = numericAttr(tag, "data-start", -1)
 		if p.start < 0 {
+			if from := numericAttr(tag, "data-transform", -1); from >= 0 {
+				p.start, p.transformEnd = from, numericAttr(tag, "data-end", 0)
+				break
+			}
 			class := attribute(tag, "class")
 			if class == "document-image" {
 				p.image(tag)
@@ -179,7 +184,7 @@ func (p *pageLayout) close(tag string) {
 				}
 			}
 		}
-		p.start = -1
+		p.start, p.transformEnd = -1, 0
 	case "h1", "h2", "h3", "h4", "h5", "h6":
 		if tag == "h1" && p.doc != nil && p.line.Len() > 0 {
 			p.title()
@@ -282,7 +287,7 @@ func (p *pageLayout) attribution() {
 }
 
 func (p *pageLayout) write(text string, start int, style string) {
-	p.runs = append(p.runs, layoutRun{at: p.line.Len(), source: start, style: style})
+	p.runs = append(p.runs, layoutRun{at: p.line.Len(), source: start, style: style, transformEnd: p.transformEnd})
 	p.line.WriteString(text)
 }
 

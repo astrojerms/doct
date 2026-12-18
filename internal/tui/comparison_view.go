@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/revision"
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
@@ -81,6 +82,45 @@ type editCoverage struct {
 	text   string // mapped text without whitespace, for comparing replacements
 }
 
+// Only the read-only panel can use whole transformed cells. Request them
+// from the same renderer that decoded the page, never by parsing gaps in
+// isolation (which could include link destinations or literal code).
+type comparisonPage struct {
+	Rows
+	transforms []int // expected whole transforms per edit, nil if none
+}
+
+func layoutComparison(source string, width int, edits []revision.InlineEdit, before bool) comparisonPage {
+	var page comparisonPage
+	i := 0
+	doc := markdown.TerminalComparison([]byte(source), func(start, end int) bool {
+		for ; i < len(edits); i++ {
+			r := edits[i].After
+			if before {
+				r = edits[i].Before
+			}
+			if r.End <= start {
+				continue
+			}
+			if r.Start >= end || edits[i].Coarse {
+				return false
+			}
+			if page.transforms == nil {
+				page.transforms = make([]int, len(edits))
+			}
+			page.transforms[i]++
+			return true
+		}
+		return false
+	})
+	p := pageLayout{width: max(1, width), compact: true, doc: &doc}
+	page.Rows = p.renderFragment(doc.HTML)
+	if len(page.Rows) == 0 {
+		page.Rows = Rows{{origin: -1}}
+	}
+	return page
+}
+
 func editedCell(ch Cell, r revision.Range) bool {
 	return ch.Start >= r.Start && ch.End <= r.End
 }
@@ -89,8 +129,14 @@ func editedCell(ch Cell, r revision.Range) bool {
 // don't have cells, and whitespace alone doesn't give us a visible change.
 // Compare the mapped text of replacements: narrowing a syntax-only edit
 // can leave unchanged words between the two changed delimiters.
-func coverage(rows Rows, source string, r revision.Range, replacement bool) editCoverage {
+func (page comparisonPage) coverage(source string, r revision.Range, edit int, replacement bool) editCoverage {
+	rows := page.Rows
 	c := editCoverage{first: -1}
+	remaining := 0
+	if page.transforms != nil {
+		remaining = page.transforms[edit]
+	}
+	mapped := false
 	// Most word edits fit in a single source slice. Only join separated
 	// runs when comparing text across whitespace or hidden markup.
 	var text strings.Builder
@@ -106,13 +152,25 @@ func coverage(rows Rows, source string, r revision.Range, replacement bool) edit
 				c.hidden = true
 			}
 			next = ch.End
+			transformed := remaining > 0 && source[ch.Start:ch.End] != ch.Text && source[ch.Start:ch.End] != "\t"
+			if transformed {
+				remaining--
+				c.hidden = true
+			}
 			if strings.TrimSpace(ch.Text) == "" {
 				continue
 			}
 			if c.first < 0 {
 				c.first = i
 			}
+			mapped = mapped || !transformed
 			if replacement {
+				if transformed {
+					text.WriteString(source[from:to])
+					text.WriteString(ch.Text)
+					from, to = ch.End, ch.End
+					continue
+				}
 				if ch.Start != to {
 					text.WriteString(source[from:to])
 					from = ch.Start
@@ -123,6 +181,11 @@ func coverage(rows Rows, source string, r revision.Range, replacement bool) edit
 		if rows[i].through >= r.End {
 			break
 		}
+	}
+	// Splitting an entity or a grapheme loses its whole cell. Don't
+	// paint its neighbors or use transformed text alone as an anchor.
+	if remaining != 0 || !mapped {
+		return editCoverage{first: -1}
 	}
 	c.hidden = c.hidden || strings.Trim(source[next:r.End], "\r\n") != ""
 	c.text = source[from:to]
@@ -149,25 +212,26 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 	// Parse the complete old page once: a removed line may be inside a
 	// fence, or its markup may depend on a definition elsewhere on the page.
 	// Keep only the painted deletions before laying out the current page.
-	var old Rows
+	var old comparisonPage
 	removed := make([][]string, n)
 	prior := make([]editCoverage, n)
 	for i, e := range edits {
 		body.source[i] = e.Coarse
 		if e.Before.Start < e.Before.End && !e.Coarse {
-			if old == nil {
-				old = Layout(before, w, false)
+			if old.Rows == nil {
+				old = layoutComparison(before, w, edits, true)
 			}
-			prior[i] = coverage(old, before, e.Before, e.Kind == "changed")
+			prior[i] = old.coverage(before, e.Before, i, e.Kind == "changed")
 			if prior[i].first < 0 {
 				body.source[i] = true
 				continue
 			}
-			removed[i] = removedRows(old, e.Before, gutter)
+			removed[i] = removedRows(old.Rows, e.Before, gutter)
 		}
 	}
 
-	rows := Layout(after, w, false)
+	page := layoutComparison(after, w, edits, false)
+	rows := page.Rows
 	// Edits are ordered and disjoint on the after side, as on the before side.
 	cellEdit := func(ch Cell) int {
 		if ch.Start < 0 {
@@ -183,7 +247,7 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 	var tail []int
 	for i, e := range edits {
 		if !body.source[i] && e.After.Start < e.After.End {
-			current := coverage(rows, after, e.After, e.Kind == "changed")
+			current := page.coverage(after, e.After, i, e.Kind == "changed")
 			if current.first >= 0 && (e.Kind != "changed" || current.text != prior[i].text) {
 				prior[i].hidden = prior[i].hidden || current.hidden
 				inserts[current.first] = append(inserts[current.first], compareInsert{edit: i})

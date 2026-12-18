@@ -34,6 +34,15 @@ func TestComparisonUnmappedEdits(t *testing.T) {
 		{"Some **text** here\n", "Some *text* here\n"},
 		{"[Read](old) now", "[Read](new) now"},
 		{"Use &amp; here", "Use &#38; here"},
+		{"1&#46;2&#46;3", "1.2.3"},
+		{"1.2.3", "1&#x2E;2&period;3"},
+		{"1&#46;&#46;2&#46;&#46;3", "1..2..3"},
+		{"1\\.2\\.3", "1.2.3"},
+		{"a&eacute;b&eacute;c", "aébéc"},
+		{"a &amp; b &amp; c", "a & b & c"},
+		{"[1&#46;2&#46;3](old)", "[1.2.3](new)"},
+		{"a &amp; old &amp; b", "a & new & b"},
+		{"a e&#x301;b&#x301;c", "a éb́c"},
 		{"A B", "A  B"},
 		{"A\r\nB", "A\nB"},
 	} {
@@ -60,6 +69,24 @@ func TestComparisonPartiallyMappedEdits(t *testing.T) {
 			!strings.Contains(view, removedStyle+"old"+reset) || !strings.Contains(view, addedStyle+"new"+reset) ||
 			strings.Contains(view, "secret") || strings.Contains(view, "other") {
 			t.Errorf("%q → %q: missing mapped runs or hidden source warning: %q", tc.before, tc.after, view)
+		}
+	}
+}
+
+func TestComparisonWholeTransforms(t *testing.T) {
+	for _, tc := range []struct{ before, after, removed, added string }{
+		{"1&#46;2&#46;3", "1.9.3", ".2.", ".9."},
+		{"1.9.3", "1&#46;2&#46;3", ".9.", ".2."},
+		{"1\\.2&#46;3", "1.9.3", ".2.", ".9."},
+		{"[R&amp;D](hidden&#46;path)", "", "R&D", ""},
+	} {
+		_, edits := revision.Changes([]byte(tc.before), []byte(tc.after))
+		body := renderComparison(tc.before, tc.after, edits, 100)
+		view := strings.Join(body.lines, "\n")
+		if !strings.Contains(view, "source change") || strings.Contains(view, "hidden&#46;path") ||
+			!strings.Contains(view, removedStyle+tc.removed+reset) ||
+			tc.added != "" && !strings.Contains(view, addedStyle+tc.added+reset) {
+			t.Errorf("%q → %q: missing whole rendered runs or source warning: %q", tc.before, tc.after, view)
 		}
 	}
 }

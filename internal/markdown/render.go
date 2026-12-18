@@ -324,7 +324,18 @@ func writeRuns(writer util.BufWriter, start int, b []byte, raw bool) {
 		}
 		span(w, start+from, b[from:i])
 		at := w.offset()
+		annotate := w.terminal != nil && w.terminal.transform != nil && w.terminal.transform(start+i, start+i+n)
+		if annotate {
+			w.WriteString(`<span data-transform="`)
+			w.Write(strconv.AppendInt(w.AvailableBuffer(), int64(start+i), 10))
+			w.WriteString(`" data-end="`)
+			w.Write(strconv.AppendInt(w.AvailableBuffer(), int64(start+i+n), 10))
+			w.WriteString(`">`)
+		}
 		html.DefaultWriter.Write(w, b[i:i+n])
+		if annotate {
+			w.WriteString("</span>")
+		}
 		if at >= 0 {
 			w.preview.runs(RichRun{start + i, start + i + n, at, w.offset(), w.preview.figure, true})
 		}

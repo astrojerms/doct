@@ -125,8 +125,9 @@ func layoutPage(source string, width int, raw, compact bool, previews *pagePrevi
 // A run starts at byte 'at' of a visible line and extends to the next run.
 // Only a mapped run is byte-for-byte identical to Markdown at 'source'.
 type layoutRun struct {
-	at, source int
-	style      string
+	at, source   int
+	style        string
+	transformEnd int // nonzero only in inert comparison rows
 }
 
 // Segment the whole visible line, not individual style spans. Hidden syntax
@@ -141,7 +142,13 @@ func lineCells(text string, runs []layoutRun) iter.Seq2[int, Cell] {
 			}
 			cell := Cell{Text: cluster, Style: runs[0].style, Start: -1, End: -1}
 			if len(runs) == 1 || end <= runs[1].at {
-				if runs[0].source >= 0 {
+				if runs[0].transformEnd > 0 {
+					// Never divide a transform between cells or map only
+					// part of a grapheme. The comparison checks coverage.
+					if at == runs[0].at && (end == len(text) || len(runs) > 1 && end == runs[1].at) {
+						cell.Start, cell.End = runs[0].source, runs[0].transformEnd
+					}
+				} else if runs[0].source >= 0 {
 					cell.Start = runs[0].source + at - runs[0].at
 					cell.End = cell.Start + len(cluster)
 				} else if runs[0].source == generatedPrefix {

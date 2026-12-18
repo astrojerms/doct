@@ -631,6 +631,21 @@ def comparison_view():
         see("t", "Some *text* here.", "Some **text** here.")
         see("\r", "Change 2/2 · changed", "O back to comparison")
 
+    # Match the offline comparison: equivalent link text, real prose change.
+    DOC.write_text("[1&#46;2&#46;3](hidden)\n\n# Heading\n\n1&#46;2&#46;3\n")
+    guard = cli("round", DOC, "--as", "Jo")["guard"]
+    cli("round", DOC, "--as", "Jo", "--mark-reviewed", guard)
+    DOC.write_text("[1.2.3](hidden)\n\n# Heading\n\n1.9.3\n")
+    with terminal(DOC, credentials={"NO_COLOR": "1"}) as (see, _):
+        see("", "1.9.3", "Document focus")
+        frame = see("O", "Change 1/2 · source change", "rendered position not shown",
+                    "1.2.3", "Heading", "Change 2/2 · changed", "- 1.2.3", "~ 1.9.3")
+        assert b"\x1b[9m.2.\x1b[0m" in frame and frame.count(b"\x1b[9m") == 1
+        see("t", '- bytes 2–13 "&#46;2&#46;"', '+ bytes 2–5 ".2."')
+        see("t", "rendered position not shown")
+        see("n", "Comparison · Change 2/2")
+        see("\r", "Change 2/2 · changed", "O back to comparison")
+
 
 def live_pass():
     DOC.write_text("Keep this version.")

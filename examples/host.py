@@ -146,6 +146,11 @@ def inspect_thread(state, event, comment, view):
     return check_thread(state, event, comment, view)
 
 
+def ordinary_message(message):
+    return (not message.get("deleted") and not message.get("agent")
+            and not message.get("request") and not message.get("response") and not message.get("address"))
+
+
 def check_thread(state, event, comment, view):
     # Common to a bound thread inspection and the guarded write's receipt.
     check_view(state, view)
@@ -153,8 +158,7 @@ def check_thread(state, event, comment, view):
     location, anchor = thread["location"], thread["anchor"]
     message, = [m for m in thread["messages"] if m["id"] == comment["message_id"]]
     require(thread["id"] == comment["thread_id"] and thread["status"] == "open"
-            and not message.get("deleted") and not message.get("agent")
-            and not message.get("request") and not message.get("response")
+            and ordinary_message(message)
             and message["author"] == event["author"] and message["body"] == comment["body"]
             and comment["stale"] is False and location["state"] == "attached"
             and anchor["revision"] == event["revision"] and anchor["start"] == location["start"]
@@ -236,8 +240,7 @@ def matches(item, op, text, event, comment):
     if item["author"] != AUTHOR:
         return False
     if op == "reply":
-        return (item["body"] == text and not item.get("deleted") and not item.get("edited_at")
-                and not item.get("request") and not item.get("response") and not item.get("agent"))
+        return ordinary_message(item) and not item.get("edited_at") and item["body"] == text
     # A decision is not a reason to propose the same change again.
     return (item["replacement"] == text and same_anchor(item["anchor"], event, comment)
             and item["status"] in ("pending", "rejected", "accepted"))

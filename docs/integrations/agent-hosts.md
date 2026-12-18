@@ -171,12 +171,17 @@ values to [report the message addressed](../reference/review-commands.md#report-
 If the source or discussion changed, run `plan` again and reconsider the
 evidence. If the placement is uncertain, ask the reviewer to check it.
 
-Before posting, `address` saves the attempt and the IDs already on the
-thread. If you lose the result, run `plan`. It checks for new evidence
-that matches the attempt and reports missing, conflicting, or inconclusive
-results instead of retrying. Neither command resolves feedback, decides
-proposals, or requests another round. Reporting an address writes review
-format 7, so [upgrade everyone sharing the review](../getting-started/installation.md#upgrade-a-shared-review)
+Before posting, `address` saves the attempt, the guard for the exact
+feedback, and the IDs already on the thread. If you lose the result, run
+`plan`. It checks for a unique new report matching the inspected feedback,
+evidence, and author. If the feedback changed or the result is ambiguous,
+inspect the thread manually instead of posting again. On a protected
+session, `plan` reports a lost result as inconclusive because `thread`
+can't verify which authenticated account made the attempt.
+
+Neither command resolves feedback, decides proposals, or requests another
+round. Reporting an address writes review format 7, so
+[upgrade everyone sharing the review](../getting-started/installation.md#upgrade-a-shared-review)
 first.
 
 ### Supply your own answer logic
@@ -691,8 +696,9 @@ even on the first run so you can recover after an interruption:
    proposals, and decisions. Recheck **all** discussions used to prepare
    the answers before posting any of them. An answer on one thread might
    quote a message withdrawn from another. Match confirmed IDs or a
-   unique, exact new result absent from the pre-write IDs. Exclude replies
-   listed in `submitted_message_ids` in the bound `thread` result: a
+   unique, exact new result absent from the pre-write IDs. For an ordinary
+   reply, exclude requests, responses, and address reports. Also exclude
+   replies listed in `submitted_message_ids` in the bound `thread` result: a
    reviewer can submit identical text under the host's name. Skip completed
    work. If uncertain, report it instead of posting again. For separately
    authorized source changes, see

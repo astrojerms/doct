@@ -431,7 +431,7 @@ func TestExportAddressEvidenceAndAppliedResults(t *testing.T) {
 			"Reported addressed · unverified report", "For message #1 · linked suggestion #1, pending", "Proposed two workers",
 			"Reported addressed · Stale · unverified report", "For message #3 · linked suggestion #4, pending", "Proposed three workers",
 			"Reported addressed · Unavailable · unverified report", "For message #2 · reported bytes [4, 14) of the current revision", "Edited by hand",
-			"Suggestion #2 · accepted · result unknown", "Suggestion #3 · accepted · applied at an earlier revision",
+			"Suggestion #2 · accepted · result unknown", "Suggestion #3 · accepted · applied at an earlier revision", "Proposed by Jo",
 		} {
 			if include && !strings.Contains(discussion, value) || !include && bytes.Contains(page, []byte(value)) {
 				t.Errorf("unexpected inclusion or omission of %q in %s", value, discussion)

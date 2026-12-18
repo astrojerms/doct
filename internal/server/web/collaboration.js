@@ -112,8 +112,8 @@ export function outcome({status, applied_revision}) {
 
 function proposal(container, suggestion, stale) {
   const {id, author, agent, status, anchor, replacement} = suggestion;
-  const heading = element('p', `Proposal · ${status} · `, 'suggestion-heading');
-  if (agent) heading.append(element('span', 'Agent', 'agent'));
+  const heading = element('p', `Proposal · ${status} · Proposed by `, 'suggestion-heading');
+  if (agent) heading.append(element('span', 'Agent', 'agent'), ' ');
   heading.append(element('bdi', author));
   container.append(heading, identifier('Suggestion', id), element('p', outcome(suggestion), 'outcome'));
   target(container, anchor, stale);
@@ -212,7 +212,7 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
           for (const d of g.decided) {
             const result = d.result === 'applied' ? `accepted, applied at revision ${d.applied_revision}` :
               d.result === 'unknown' ? 'accepted, result unknown' : 'rejected';
-            row('decided', `Decided · ${result}`, `Proposal ${d.suggestion_id} · ${d.agent ? 'Agent ' : ''}${d.author}`, null, d.suggestion_id);
+            row('decided', `Decided · ${result}`, `Proposal ${d.suggestion_id} · Proposed by ${d.agent ? 'Agent ' : ''}${d.author}`, null, d.suggestion_id);
           }
         }
         note.textContent = work.length ? `${work.length} thread${work.length === 1 ? '' : 's'} with remaining work. Following an item changes nothing.` :
@@ -252,7 +252,8 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
     }
   }
   function workItem(row, item, thread) {
-    const by = item.author ? ` · ${item.agent ? 'Agent ' : ''}${item.author}` : '';
+    const role = item.kind === 'pending_decision' ? 'Proposed by ' : '';
+    const by = item.author ? ` · ${role}${item.agent ? 'Agent ' : ''}${item.author}` : '';
     const link = item.suggestion_id ? ` · proposal ${item.suggestion_id}` :
       item.start !== undefined ? ` · bytes ${item.start}–${item.end} on revision ${item.revision}` : '';
     switch (item.kind) {

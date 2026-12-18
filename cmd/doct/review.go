@@ -253,7 +253,7 @@ func printWork(w io.Writer, work []session.WorkGroup, states map[string]map[stri
 			}
 		}
 		for _, d := range g.Decided {
-			fmt.Fprintf(w, "  decided: suggestion %q %s by %s%q", d.SuggestionID, printable(d.Status), agentLabel(d.Agent), d.Author)
+			fmt.Fprintf(w, "  decided: suggestion %q proposed by %s%q: %s", d.SuggestionID, agentLabel(d.Agent), d.Author, printable(d.Status))
 			switch d.Result {
 			case "applied":
 				fmt.Fprintf(w, ", applied revision %s", printable(d.AppliedRevision))
@@ -481,7 +481,7 @@ func printAddressedBy(w io.Writer, ids []string, states map[string]string) {
 }
 
 func printSuggestion(w io.Writer, s *review.Suggestion, diff string) {
-	fmt.Fprintf(w, "  Suggestion %q: %s by %s%q at %s\n", s.ID, printable(s.Status), agentLabel(s.Agent), s.Author, s.CreatedAt.Format(time.RFC3339Nano))
+	fmt.Fprintf(w, "  Suggestion %q: %s; proposed by %s%q at %s\n", s.ID, printable(s.Status), agentLabel(s.Agent), s.Author, s.CreatedAt.Format(time.RFC3339Nano))
 	switch {
 	case s.AppliedRevision != "":
 		fmt.Fprintf(w, "    Applied revision %s\n", printable(s.AppliedRevision))

@@ -458,7 +458,10 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   await page.keyboard.press('Escape');
   await openForm(page, row, 'Reject');
   await button(form, 'Confirm reject').press('Enter');
-  await expect(row).toContainText(/rejected/i);
+  await expect(row.locator('.suggestion-heading')).toContainText(`Proposal · rejected · Proposed by Agent ${agent.name}`);
+  await activity(page, 'Remaining work');
+  await expect(list.getByRole('button', { name: /Decided · rejected/ })).toContainText(`Proposal ${first.id} · Proposed by Agent ${agent.name}`);
+  await expect(list.getByRole('button', { name: /Decided · accepted/ })).toContainText(`Proposal ${accepted.id} · Proposed by ${publisher.name}`);
   expect(cli('thread', file, thread.id).thread.suggestions).toEqual([{ ...first, status: 'rejected' }, accepted]);
   expect(cli('read', file).markdown).toBe(prefix + '!');
 });

@@ -106,7 +106,7 @@ func (m *model) drawActivity(add func(string)) {
 		s := &t.Suggestions[proposalIndex(t, item.proposal)]
 		add(fmt.Sprintf("Proposal %q · %s", s.ID, m.targetState(t, s.Anchor.Revision, s.Anchor.Start, s.Anchor.Quote)))
 		reverseReports(t, s.ID, add)
-		add("by " + contributor(s.Author, s.Agent))
+		add("Proposed by " + contributor(s.Author, s.Agent))
 		add("Revision " + s.Anchor.Revision)
 	}
 	if item.message != "" {
@@ -160,7 +160,7 @@ func (m *model) drawProposal(add func(string)) {
 	add(outcomeLabel(s.Status, s.AppliedRevision) + " · " + m.targetState(t, a.Revision, a.Start, a.Quote))
 	add(fmt.Sprintf("Proposal %q", s.ID))
 	reverseReports(t, s.ID, add)
-	add("by " + contributor(s.Author, s.Agent))
+	add("Proposed by " + contributor(s.Author, s.Agent))
 	add(fmt.Sprintf("Thread %q · %s", t.ID, t.Status))
 	add(fmt.Sprintf("bytes [%d,%d)", a.Start, a.Start+len(a.Quote)))
 	add("Revision " + a.Revision)

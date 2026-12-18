@@ -216,7 +216,9 @@ the question and recipient.
 Accepted and rejected proposals appear in `decided`, not as work. Each has
 `suggestion_id`, `status`, `author`, and `result`: `applied` with its
 `applied_revision`, `unknown` for an acceptance recorded before v0.20.0,
-or `rejected`.
+or `rejected`. The `author` and optional `agent` fields identify who
+proposed the edit. The review doesn't record who accepted or rejected it.
+
 Fetch message bodies with `thread`; `work` doesn't repeat them. Address
 evidence never removes a thread from work. Only a permitted resolution,
 withdrawal, or hiding does, and only once no proposal on it is pending.
@@ -273,7 +275,9 @@ deletion. Omitting `--with` or repeating the original bytes is an error.
 
 `suggest`, `accept`, and `reject` return `{suggestion, diff}`. The suggestion
 contains `id`, `author`, `created_at`, `anchor`, `replacement`, and `status`
-(`pending`, `accepted`, or `rejected`). The anchor holds the exact `revision`,
+(`pending`, `accepted`, or `rejected`). The author and timestamp describe
+the proposal, not the decision. For a remote agent's proposal, `agent` is
+`true` even after a person decides it. The anchor holds the exact `revision`,
 byte `start`, and `quote`. Starting with doct v0.20.0, an accepted suggestion
 also has `applied_revision`, the source revision its acceptance produced.
 An acceptance without it was recorded by an earlier release, and its

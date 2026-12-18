@@ -112,7 +112,7 @@
         {{range $j, $s := .Suggestions}}
         <div class="suggestion">
           <strong>Suggestion{{if $t.AddressState}} #{{number $j}}{{end}} · {{.Status}}{{if eq .Status "accepted"}} · {{if not .AppliedRevision}}result unknown{{else if eq .AppliedRevision $.Discussions.Revision}}applied at the current revision{{else}}applied at an earlier revision{{end}}{{end}}</strong>
-          <div class="byline">{{template "contributor" .}}</div>
+          <div class="byline">Proposed by {{template "contributor" .}}</div>
           <del dir="auto">{{.Anchor.Quote}}</del>
           {{if .Replacement}}<ins dir="auto">{{.Replacement}}</ins>{{else}}Delete the selection{{end}}
         </div>

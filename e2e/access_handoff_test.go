@@ -209,6 +209,8 @@ func TestAccessAgentHandoff(t *testing.T) {
 	if accepted.Suggestion != suggestion || accepted.Diff != p.Diff || s.contents(t, path) != want {
 		t.Fatal("wrong acceptance or source bytes")
 	}
+	contains(t, s.cli(t, s.reader, true, "summary", s.base),
+		`decided: suggestion "`+suggestion.ID+`" proposed by agent "bot": accepted, applied revision `+suggestion.AppliedRevision)
 	read := decode[struct{ Markdown, Revision string }](t, bot.call(t, "read", params{}))
 	final := decode[struct{ Thread agentThread }](t, bot.call(t, "thread", params{"id": id})).Thread
 	if read.Markdown != want || read.Revision == rev || final.Status != "open" || final.ID != id ||

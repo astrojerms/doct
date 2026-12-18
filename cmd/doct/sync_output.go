@@ -90,7 +90,11 @@ func printSyncChange(w io.Writer, c offline.Change) {
 		fmt.Fprintf(w, "id=%q ", c.ID)
 	}
 	if c.Author != "" {
-		fmt.Fprintf(w, "author=%q ", c.Author)
+		role := "author"
+		if c.Kind == "suggestion" || c.Kind == "suggestion-status" {
+			role = "proposer"
+		}
+		fmt.Fprintf(w, "%s=%q ", role, c.Author)
 	}
 	if c.Agent {
 		fmt.Fprint(w, "agent=true ")

@@ -181,7 +181,10 @@ func TestSessionAgentAttribution(t *testing.T) {
 		io.WriteString(w, `{"revision":"now","threads":[{"id":"th","location":{"state":"detached"},"messages":[
 			{"id":"q","author":"Jo","body":"Why?","request":{"quote":"a","start":0,"to":"sam","revision":"old\u001b[2J"}},
 			{"id":"m","agent":true,"author":"sam","body":"Proof","response":{"request_id":"q","outcome":"complete"}}],
-			"suggestions":[{"id":"s","agent":true,"author":"sam","status":"pending","anchor":{"revision":"old","quote":"a"},"replacement":"b"}]}]}`)
+			"suggestions":[
+				{"id":"s","agent":true,"author":"sam","status":"pending","anchor":{"revision":"old","quote":"a"},"replacement":"b"},
+				{"id":"legacy","agent":true,"author":"bot","status":"accepted","anchor":{"revision":"old","quote":"a"},"replacement":"c"},
+				{"id":"other","author":"Lee","status":"rejected","anchor":{"revision":"old","quote":"a"},"replacement":"d"}]}]}`)
 	}))
 	defer server.Close()
 	for _, args := range [][]string{{"thread", server.URL, "th"}, {"summary", server.URL}, {"notifications", server.URL, "--as=Jo"}, {"search", server.URL, "--query=Proof"}} {
@@ -193,6 +196,14 @@ func TestSessionAgentAttribution(t *testing.T) {
 		if args[0] == "summary" && (!strings.Contains(requests, "Stale") || !strings.Contains(requests, "Pending suggestion") ||
 			strings.Count(requests, `by agent "sam"`) != 2 || strings.Count(work, `suggestion "s" by agent "sam"`) != 2) {
 			t.Errorf("stale completion or pending proposal missing attribution: %q", out)
+		}
+		if args[0] == "summary" && (!strings.Contains(work, `suggestion "legacy" proposed by agent "bot": accepted, result unknown`) ||
+			!strings.Contains(work, `suggestion "other" proposed by "Lee": rejected`)) {
+			t.Errorf("missing proposer or decision in remaining work: %s", work)
+		}
+		if args[0] == "thread" && (!strings.Contains(out, `Suggestion "legacy": accepted; proposed by agent "bot" at `) ||
+			!strings.Contains(out, `Suggestion "other": rejected; proposed by "Lee" at `)) {
+			t.Errorf("proposal authorship confused with decision: %s", out)
 		}
 	}
 }

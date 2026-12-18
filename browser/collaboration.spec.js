@@ -522,6 +522,52 @@ for (const [description, replacement, escaped] of [
   });
 }
 
+for (const early of ['the decision', 'an unrelated comment']) {
+  test(`decide another proposal when ${early} arrives before the first receipt`, async ({ page, session }) => {
+    const { file, cli, start } = session;
+    const { thread } = discussSecond(session);
+    const { suggestion: first } = cli('suggest', file, thread.id, '--with', 'station');
+    const { suggestion: second } = cli('suggest', file, thread.id, '--with', 'platform');
+    await gotoReview(page, await start());
+    await expect(page.locator('#connection')).toHaveText('Live');
+    const note = card(page, thread.id);
+    const form = await openForm(page, proposal(note, first.id), 'Reject');
+    const next = proposal(note, second.id);
+    const pending = Promise.withResolvers();
+    await page.route('**/api/threads', route => pending.resolve(route), { times: 1 });
+    await button(form, 'Confirm reject').click();
+    const post = await pending.promise;
+
+    // A refresh before the receipt only counts if it reflects this decision.
+    let refresh;
+    if (early === 'an unrelated comment') {
+      const { thread: other } = cli('comment', file, '--quote', 'First', '--body', 'Independent note');
+      await expect(card(page, other.id)).toContainText('Independent note');
+      refresh = Promise.withResolvers();
+      await page.route('**/api/document', route => refresh.resolve(route), { times: 1 });
+    }
+    const receipt = await post.fetch();
+    expect(receipt.status()).toBe(200);
+    if (!refresh) await expect(proposal(note, first.id)).toContainText(/rejected/i);
+    await post.fulfill({ response: receipt });
+    await expect(form).toBeHidden();
+    if (refresh) {
+      await expect(button(next, 'Reject')).toBeDisabled();
+      await (await refresh.promise).continue();
+      await expect(proposal(note, first.id)).toContainText(/rejected/i);
+    }
+
+    await expect(button(next, 'Reject')).toBeEnabled();
+    await openForm(page, next, 'Reject');
+    await expectDiff(form, second);
+    await button(form, 'Confirm reject').click();
+    await expect(next).toContainText(/rejected/i);
+    expect(cli('thread', file, thread.id).thread.suggestions).toEqual([
+      { ...first, status: 'rejected' }, { ...second, status: 'rejected' },
+    ]);
+  });
+}
+
 test('invalidate a confirmation when the same quote moves on unchanged source', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
   const { thread, revision } = discussSecond(session);

@@ -742,6 +742,8 @@ for (const destination of ['Workspace', 'an unavailable message']) {
 
 test('keep open corrections and evidence only for the original author in this tab', async ({ page, session, workspace }) => {
   const { plan, design, thread, start, read } = workspace;
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
   session.cli('request', design.file, thread.id, '--to', 'Jo', '--body', 'Enough space?');
   await page.goto(await start());
   const before = read(design).messages;
@@ -749,7 +751,9 @@ test('keep open corrections and evidence only for the original author in this ta
   const copy = page.locator('#workspace-drafts textarea');
   const correction = 'Sam’s unfinished correction';
   const evidence = 'Jo’s capacity estimate';
+  await expect(row(page, plan)).toBeVisible();
   await author.fill('Sam');
+  expect(errors).toEqual([]);
   await row(page, plan).click();
   await active(page, plan);
   await button(card(page, thread.id), 'Edit').click();
@@ -775,6 +779,7 @@ test('keep open corrections and evidence only for the original author in this ta
 
   await author.fill('Sa');
   await expect(copy).toHaveCount(0);
+  expect(errors).toEqual([]);
   await author.press('m');
   await expect(copy).toHaveValue(correction);
   await expect(copy).not.toBeEditable();

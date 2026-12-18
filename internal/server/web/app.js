@@ -608,7 +608,7 @@ article.addEventListener('copy', event => {
 author.oninput = () => {
   if (presentation && !presentation.allowRename()) return;
   presence.authorChanged();
-  rounds.authorChanged();
+  if (view && !workspace) rounds.authorChanged();
   workspace?.authorChanged();
   collaboration.authorChanged();
   drafts.update();

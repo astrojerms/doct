@@ -284,9 +284,20 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
   const identity = () => shared ? getView().actor.name : author.value;
   const lists = activityList({shared, room, getView, identity, refresh, navigate});
   const modal = room.modal(dialog);
-  // After one decision, the next waits for the refreshed comparison, work
-  // and guards. No decision is ever made against the earlier snapshot.
   let intent, decidedOn, origin;
+
+  // The stream may show the decision before its receipt, or refresh only
+  // unrelated discussions. Lock decisions while the submitted proposal is
+  // still pending in the displayed snapshot, not until just any refresh.
+  function syncDecisions() {
+    if (!decidedOn) return;
+    const thread = getView().threads.find(t => t.id === decidedOn.thread);
+    if (!thread?.suggestions?.some(s => s.id === decidedOn.id && s.status === 'pending')) {
+      decidedOn = null;
+      return;
+    }
+    for (const item of document.querySelectorAll('.suggestion-actions button[aria-haspopup]')) item.disabled = true;
+  }
 
   // Following evidence only moves focus. Return to where it started.
   function follow(from, thread, message, suggestion) {
@@ -323,7 +334,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     const {instance, revision, document_id} = getView();
     if (!ready(instance)) return notify('Wait for the review to be live and finish saving first.');
     const decision = op === 'accept' || op === 'reject';
-    if (decision && decidedOn === getView()) return notify('Wait for the refreshed review before the next decision.');
+    if (decision && decidedOn) return notify('Wait for the refreshed review before the next decision.');
     const fields = {suggest: 'Replacement', request: 'Question', complete: 'Evidence', approve: 'Evidence'};
     if (fields[op] && !identity().trim()) {
       notify('Enter an author name.');
@@ -400,8 +411,8 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     if (current !== intent) return;
     reviewer.readOnly = contribution.readOnly = deletion.disabled = cancel.disabled = false;
     if (saved && (action.op === 'accept' || action.op === 'reject')) {
-      decidedOn = getView();
-      for (const item of document.querySelectorAll('.suggestion-actions button[aria-haspopup]')) item.disabled = true;
+      decidedOn = {thread: current.thread, id: action.id};
+      syncDecisions();
     }
     if (saved) return close();
     invalidate(`${$('#notice span').textContent} Copy any draft before cancelling.`);
@@ -572,6 +583,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
       for (const choices of document.querySelectorAll('.response-actions')) choices.hidden = identity() !== choices.dataset.recipient;
     },
     update(handle) {
+      syncDecisions();
       lists.update(handle);
       if (!intent) return;
       const {action} = intent;
@@ -590,6 +602,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     detach(reason) {
       lists.clear();
       forgetOrigin();
+      decidedOn = null;
       if (!dialog.open || (!reviewer.value && !contribution.value)) return close();
       // Detach even an in-flight action. A late response must not close this
       // draft or revive it if the same review and thread IDs reappear.

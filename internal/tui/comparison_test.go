@@ -146,6 +146,71 @@ func TestLocalMarkReviewedOnlyOnConfirmation(t *testing.T) {
 	}
 }
 
+func TestLocalComparisonReopen(t *testing.T) {
+	for _, change := range []string{"history removed", "another mark", "source replaced", "identical save"} {
+		t.Run(change, func(t *testing.T) {
+			m := reviewedModel(t, "Old plan.\n\nKeep.\n\nOld wording.\n")
+			markPass(t, m.target, m.author)
+			saveExternally(t, m, "New plan.\n\nKeep.\n\nNew wording.\n")
+			deliver(t, m, runes("O"))
+			deliver(t, m, runes("n"))
+			requireScreen(t, m, "Baseline: available", "Comparison · Change 2/2")
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+
+			// Change the files without delivering a watcher event. The parent
+			// directory and the terminal's last snapshot remain the same.
+			switch change {
+			case "history removed":
+				dir := roundOf(t, m.target, m.author).HistoryDirectory
+				if err := os.Rename(dir, dir+".aside"); err != nil {
+					t.Fatal(err)
+				}
+			case "another mark":
+				markPass(t, m.target, m.author)
+			default:
+				text := m.view.Markdown
+				if change == "source replaced" {
+					text = "Latest plan.\n\nKeep.\n\nLatest wording.\n"
+				}
+				if err := os.WriteFile(m.target+".new", []byte(text), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(m.target+".new", m.target); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			deliver(t, m, runes("O"))
+			switch change {
+			case "history removed":
+				requireScreen(t, m, "Baseline: unavailable", "Full current document", "New plan.", "Remaining work", m.current().ID)
+				if strings.Contains(screenText(m), "Old plan.") {
+					t.Fatal("unavailable comparison exposed the previous baseline")
+				}
+			case "another mark":
+				requireScreen(t, m, "Baseline: available", "No source changes since the pass")
+			case "source replaced":
+				requireScreen(t, m, "Comparison · Change 1/2", "Latest plan.")
+			case "identical save":
+				requireScreen(t, m, "Comparison · Change 1/2", "New plan.")
+			}
+		})
+	}
+}
+
+func TestLocalComparisonReopenAtScrollPosition(t *testing.T) {
+	passHome(t)
+	m := localModel(t, "Old title.\n")
+	markPass(t, m.target, m.author)
+	saveExternally(t, m, "New title.\n\n"+strings.Repeat("Another paragraph.\n\n", 30)+"Last paragraph.\n")
+	deliver(t, m, runes("O"))
+	deliver(t, m, runes("FG"))
+	requireScreen(t, m, "Last paragraph.", "No remaining work")
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, runes("O"))
+	requireScreen(t, m, "Last paragraph.", "No remaining work")
+}
+
 func TestLocalComparisonParentReplacement(t *testing.T) {
 	for _, when := range []string{"reopen", "refresh", "inspecting"} {
 		t.Run(when, func(t *testing.T) {
@@ -330,9 +395,9 @@ func TestLocalComparisonShowsReplacementAndDeletionInline(t *testing.T) {
 		m.view.Markdown[th.Anchor.Start:th.Anchor.Start+len(th.Anchor.Quote)] != th.Anchor.Quote {
 		t.Fatalf("selection near the removal did not target current bytes: %+v", th)
 	}
-	// The posted comment refreshed the document; the panel says so.
+	// Reopening inspects the new discussion, not the old change position.
 	deliver(t, m, runes("O"))
-	requireScreen(t, m, "Outdated", "Change 2/2")
+	requireScreen(t, m, "Comparison · Change 1/2", "Discussion since the pass", `new thread "`+th.ID+`"`)
 }
 
 func TestComparisonOverDraftAtNarrowWidths(t *testing.T) {

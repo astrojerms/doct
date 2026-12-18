@@ -187,12 +187,16 @@ all remaining work.
 | Decide a proposal | `p`, then `a` or `r`, then `y` |
 | Request another round | `Q` on an open thread attached to a text passage |
 
-Reopening the panel returns to the same change. Rows start with `- ` for
-old text (inert, not in current source), `~ ` for changed text, and `+ `
-for added text. **source change · rendered position not shown** marks
-edits that can't be placed in the rendered view, and **coarse** marks a
-large rewrite. When the file or discussion changes, the panel shows
-**Outdated** and waits for `u`. Proposals show `pending`, `applied at REV`,
+For a local file, reopening the panel checks your pass and its history
+entry again. If nothing changed, you return to the same position.
+
+Rows start with `- ` for old text (inert, not in current source), `~ ` for
+changed text, and `+ ` for added text. **source change · rendered position
+not shown** marks edits that can't be placed in the rendered view, and
+**coarse** marks a large rewrite. If the file or discussion changes while
+the panel is open, it shows **Outdated** and waits for `u`.
+
+Proposals show `pending`, `applied at REV`,
 `accepted · result unknown`, or `rejected`. Address evidence shows
 `reported addressed · not verified`.
 

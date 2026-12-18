@@ -17,26 +17,26 @@ import (
 // document rows, cursor, selection, focus, draft or discussion. A local path
 // compares the reviewer's durable pass; a connected session only its live pass.
 type comparisonState struct {
-	gen                    uint64
-	shown, loading, local  bool
-	outdated, raw, full    bool
-	index, top             int
-	pinned                 []string
-	body                   comparisonBody
-	anchors                []int
-	err, problem           string
-	before, after, current string // after is the inspected current side
-	afterRevision          string
-	edits                  []revision.InlineEdit
-	touched                revision.Touched
-	images                 []revision.ImageChange
-	imagesLimited          bool
-	baseline               revision.Baseline
-	origin                 []string
-	added, changed         []revision.RecordChange
-	work                   []session.WorkGroup
-	round                  *revision.Round // local only: the mark guard's observation
-	scope                  passBinding     // the reviewer and review this panel belongs to
+	gen                   uint64
+	shown, loading, local bool
+	outdated, raw, full   bool
+	index, top            int
+	pinned                []string
+	body                  comparisonBody
+	anchors               []int
+	err, problem          string
+	before, after         string // after is the inspected current side
+	afterRevision         string
+	edits                 []revision.InlineEdit
+	touched               revision.Touched
+	images                []revision.ImageChange
+	imagesLimited         bool
+	baseline              revision.Baseline
+	origin                []string
+	added, changed        []revision.RecordChange
+	work                  []session.WorkGroup
+	round                 *revision.Round // local only: the mark guard's observation
+	scope                 passBinding     // the reviewer and review this panel belongs to
 
 	confirm     string // mark, save or restore
 	dialogTop   int
@@ -50,9 +50,11 @@ type comparisonState struct {
 }
 
 type roundMsg struct {
-	gen   uint64
-	round revision.Round
-	err   error
+	gen    uint64
+	round  revision.Round
+	err    error
+	resume bool
+	top    int
 }
 
 type markedMsg struct {
@@ -78,13 +80,14 @@ func (m *model) openCompare(mark bool) tea.Cmd {
 		m.notice = "Mark reviewed is local only · O compare with a pass kept for this session"
 		return nil
 	}
-	m.checkComparisonLocation()
 	if c := m.compare; c != nil {
 		c.shown = true
-		m.layoutCompare()
-		if mark {
-			return m.startMark()
+		if c.local {
+			// The document watcher doesn't cover the private pass or history.
+			c.markAfter = mark
+			return m.inspect()
 		}
+		m.layoutCompare()
 		return nil
 	}
 	if m.localPath() && !revision.ValidRoundHandle(m.author) {
@@ -100,8 +103,13 @@ func (m *model) inspect() tea.Cmd {
 	c := m.compare
 	m.compareGen++
 	c.gen = m.compareGen
+	var guard string
+	if c.round != nil {
+		guard = c.round.Guard
+	}
+	baseline, top := c.baseline, c.top
 	c.loading, c.outdated, c.err, c.problem, c.confirm, c.round = true, false, "", "", "", nil
-	c.before, c.after, c.current, c.afterRevision = "", "", "", ""
+	c.before, c.after, c.afterRevision = "", "", ""
 	c.edits, c.touched, c.images, c.imagesLimited = nil, revision.Touched{}, nil, false
 	c.added, c.changed, c.work = nil, nil, nil
 	if !c.local {
@@ -113,7 +121,10 @@ func (m *model) inspect() tea.Cmd {
 	opts := revision.RoundOptions{Options: revision.Options{Path: m.target}, Handle: m.author, Images: m.images}
 	return func() tea.Msg {
 		r, err := revision.InspectRound(opts)
-		return roundMsg{gen, r, err}
+		// A ledger can still list the same entry IDs when the selected
+		// payload fails verification. Check the baseline as well as the guard.
+		resume := r.Guard == guard && r.Baseline == baseline
+		return roundMsg{gen, r, err, resume, top}
 	}
 }
 
@@ -135,16 +146,20 @@ func (m *model) installRound(msg roundMsg) tea.Cmd {
 	}
 	c.round, c.baseline = &r, r.Baseline
 	c.origin = []string{"Pass: durable · doct round --as " + r.Handle}
-	c.current, c.afterRevision = string(r.Current.Markdown), r.Revision
-	c.after = c.current
+	c.after, c.afterRevision = string(r.Current.Markdown), r.Revision
 	c.work, c.added, c.changed = r.Work, r.New, r.Changed
 	if cmp := r.Comparison; cmp != nil && r.Baseline.State == "available" {
-		c.before, c.after = string(cmp.Before.Markdown), string(cmp.After.Markdown)
+		c.before = string(cmp.Before.Markdown)
 		c.edits, c.touched = cmp.Inline, cmp.Touched
 		c.images, c.imagesLimited = cmp.ImageChanges, cmp.ImageChangesLimited
 	}
-	c.index = min(c.index, max(0, len(c.edits)-1))
+	if !msg.resume {
+		c.index, c.full = 0, false
+	}
 	m.layoutCompare()
+	if msg.resume {
+		c.top = min(msg.top, m.lastComparePage())
+	}
 	if c.markAfter {
 		c.markAfter = false
 		return m.startMark()
@@ -183,16 +198,16 @@ func (m *model) connectedComparison() {
 		c.before, c.edits, c.touched = "", nil, revision.Touched{}
 		c.added, c.changed = nil, nil
 	}
-	c.current, c.after, c.afterRevision = m.view.Markdown, m.view.Markdown, m.view.Revision
+	c.after, c.afterRevision = m.view.Markdown, m.view.Revision
 	c.work = session.Work(m.view)
 	c.index = min(c.index, max(0, len(c.edits)-1))
 	m.layoutCompare()
 }
 
-// An identical view can belong to a copy of the directory. Check both
-// before reusing a closed panel and before skipping an idle refresh.
+// An identical view can belong to a copy of the directory. Drop the open
+// panel even on an idle refresh. A closed local panel always reinspects.
 func (m *model) checkComparisonLocation() {
-	if c := m.compare; c != nil && c.round != nil && !c.round.SameLocation() {
+	if c := m.compare; c != nil && c.shown && c.round != nil && !c.round.SameLocation() {
 		m.dropComparison()
 	}
 }
@@ -205,7 +220,7 @@ func (m *model) refreshComparison(changed bool) {
 		m.dropComparison()
 		return
 	}
-	if c := m.compare; c != nil && changed && !c.outdated {
+	if c := m.compare; c != nil && (c.shown || !c.local) && changed && !c.outdated {
 		c.outdated = true
 		m.layoutCompare()
 	}
@@ -362,7 +377,7 @@ func (m *model) layoutCompare() {
 	case c.baseline.State == "available" && !c.full:
 		body = renderComparison(c.before, c.after, c.edits, m.width)
 	default:
-		for _, row := range Layout(c.current, m.width, c.raw) {
+		for _, row := range Layout(c.after, m.width, c.raw) {
 			body.lines = append(body.lines, paintCells(row.Cells, cellStyle))
 		}
 	}

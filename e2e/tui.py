@@ -630,6 +630,26 @@ def comparison_view():
         see("F", "Comparison · Change 2/2")
         see("t", "Some *text* here.", "Some **text** here.")
         see("\r", "Change 2/2 · changed", "O back to comparison")
+        see("O", "Comparison · Change 2/2", "Some *text* here.")
+        see("\x1b", "Document focus")
+
+        # History and passes are private: neither change invalidates the document view.
+        previous = cli("round", DOC, "--as", "Jo")
+        history = Path(previous["history_directory"])
+        aside = history.rename(history.with_suffix(".aside"))
+        see("O", "Baseline: unavailable", "Full current document", "Ship the plan.", "Remaining work")
+        see("\x1b", "Document focus")
+        aside.rename(history)
+        see("O", "Baseline: available", "Comparison · Change 1/2")
+        see("\x1b", "Document focus")
+        guard = cli("round", DOC, "--as", "Jo")["guard"]
+        cli("round", DOC, "--as", "Jo", "--mark-reviewed", guard)
+        see("O", "Baseline: available", "No source changes since the pass")
+        see("\x1b", "Document focus")
+        replacement = DOC.with_suffix(".new")
+        replacement.write_text("Publish the plan.\n\nKeep this.\n\nSome **text** here.\n")
+        replacement.replace(DOC)
+        see("O", "Comparison · Change 1/1", "Publish the plan.")
 
     # Match the offline comparison: equivalent link text, real prose change.
     DOC.write_text("[1&#46;2&#46;3](hidden)\n\n# Heading\n\n1&#46;2&#46;3\n")

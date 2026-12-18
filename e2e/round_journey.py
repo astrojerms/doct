@@ -173,10 +173,8 @@ def browser_decisions(request):
         see("\x1b", "Threads")
         # Meanwhile the agent proposes two edits on B, then the writer saves C.
         proposals = checkpoint("marked")
-        # The panel keeps the comparison it inspected at the mark until the
-        # reviewer continues; u recomputes against the newest revision.
-        see("O", "Comparison", "Baseline: available")
-        rendered, _ = changes(see, "u")
+        # Reopening compares Jo's durable pass directly with C.
+        rendered, _ = changes(see, "O", "Baseline: available")
         for marker in request["rendered"]:
             assert marker in rendered, f"comparison lacks {marker!r}: {rendered!r}"
         see("\x1b", "Threads")

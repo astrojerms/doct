@@ -239,6 +239,86 @@ test('save, fail to restore and restore a pass apart from drafts', async ({ page
   await expect(page.locator('#compare-status')).toHaveText('Forgot the pass in this page and removed its saved copy.');
 });
 
+test('cancel an in-flight pass replacement without losing the previous code', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Private plan.\n');
+  cli('highlight', file, '--quote', 'plan');
+  await openLive(page, await start());
+  await page.locator('#author').fill('Jo');
+  await mark(page);
+  const save = page.locator('#pass-save');
+  await button(panel(page), 'Save pass…').click();
+  await button(save, 'Save encrypted pass').click();
+  await expect(button(save, 'Done')).toBeVisible();
+  const code = await save.getByLabel('Recovery code').inputValue();
+  await button(save, 'Done').click();
+
+  await button(panel(page), 'Save pass…').click();
+  // Cancel after the real add request succeeded, before the transaction commits.
+  await page.evaluate(() => {
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function(...args) {
+      const result = add.apply(this, args);
+      if (this.name === 'passes') {
+        IDBObjectStore.prototype.add = add;
+        result.addEventListener('success', () => document.querySelector('#pass-save-cancel').click());
+      }
+      return result;
+    };
+  });
+  await button(save, 'Save encrypted pass').click();
+  await expect(save).toBeHidden();
+  await page.locator('#author').fill('Lee');
+  await page.locator('#author').fill('Jo');
+  await button(panel(page), 'Restore pass…').click();
+  const restore = page.locator('#pass-restore');
+  await restore.getByLabel('Recovery code').fill(code);
+  await button(restore, 'Unlock').click();
+  await button(restore, 'Use this pass').click();
+  await expect(baseline(page)).toHaveText(/^Baseline: available/);
+  await button(panel(page), 'Forget pass').click();
+  await expect(page.locator('#compare-status')).toContainText('removed its saved copy');
+  const remaining = await page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('doct-passes');
+    request.onerror = reject;
+    request.onsuccess = () => {
+      const count = request.result.transaction('passes').objectStore('passes').count();
+      count.onsuccess = () => resolve(count.result);
+      request.result.close();
+    };
+  }));
+  expect(remaining).toBe(0);
+});
+
+test('reattaching to the same words at another occurrence changes just the thread', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'one and one\n');
+  const { thread } = cli('comment', file, '--quote', 'one', '--start', '0', '--body', 'This one?');
+  await openLive(page, await start());
+  await mark(page);
+  cli('reattach', file, thread.id, '--quote', 'one', '--start', '8');
+  const records = page.locator('#round-records');
+  await expect(records).toContainText('0 new, 1 changed discussion records');
+  await expect(card(page, thread.id).locator('.since')).toHaveText('Changed since your pass');
+  await button(records, `Changed thread · thread #1 · ${thread.id}`).click();
+  await expect(card(page, thread.id)).toBeFocused();
+});
+
+test('mark every new discussion record beyond the first fifty shortcuts', async ({ page, session }) => {
+  const { file, cli } = session;
+  await session.open('Review the plan.\n');
+  await mark(page);
+  let last;
+  for (let i = 1; i <= 26; i++) {
+    last = cli('comment', file, '--quote', 'plan', '--body', `Question ${i}`).thread;
+  }
+  await expect(page.locator('#round-records')).toContainText('52 new, 0 changed discussion records');
+  await expect(page.locator('#cards .since')).toHaveCount(52);
+  const note = card(page, last.id);
+  await expect(note.locator('header .since')).toHaveText('New since your pass');
+  await expect(message(note, last.messages[0].id).locator('.since')).toHaveText('New since your pass');
+});
+
 test('follow evidence both ways and read remaining work', async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, '# Plan\n\nUse a queue here.\n');
@@ -313,14 +393,23 @@ test('label image evidence unavailable, even when only the image file changed', 
 
 test('a refused snapshot read ends the pass', async ({ page, session }) => {
   const { file } = session;
-  await session.open('Alpha one gamma.\n');
+  await session.open('Alpha old gamma.\n');
   await mark(page);
+  writeFileSync(file, 'Alpha one gamma.\n');
+  await expect(page.locator('#document')).toContainText('one');
+  await button(panel(page), 'Compare').click();
+  await button(page, 'Source of change 1').click();
+  await expect(page.locator('#source-before')).toContainText('old');
   await page.route('**/api/document', route => route.fulfill({
     status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'not permitted to access this review' })
   }));
   writeFileSync(file, 'Alpha two gamma.\n');
   await expect(baseline(page)).toHaveText(/^Baseline: missing/);
   await expect(page.locator('#compare-status')).toHaveText('Your pass ended because this review is no longer available to you.');
+  await expect(page.locator('#change-source')).toBeHidden();
+  await expect(page.locator('#source-before')).toBeEmpty();
+  await expect(page.locator('#source-after')).toBeEmpty();
+  await expect(page.locator('#changes')).toBeEmpty();
   await page.unroute('**/api/document');
   await expect(page.locator('#document')).toContainText('two');
   await expect(baseline(page)).toHaveText(/^Baseline: missing/);

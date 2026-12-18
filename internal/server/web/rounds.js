@@ -51,7 +51,7 @@ function visibleRecords(view) {
   const out = [];
   for (const thread of view.threads) {
     out.push({key: `thread:${thread.id}`, thread: thread.id,
-      state: [thread.status, thread.assignee ?? '', !!thread.unhighlighted]});
+      state: [thread.status, thread.assignee ?? '', !!thread.unhighlighted, thread.anchor]});
     for (const m of thread.messages) {
       if (m.deleted) continue;
       out.push({key: `message:${m.id}`, thread: thread.id, message: m.id,
@@ -140,8 +140,8 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   const savable = !shared && !workspace;
   let scope = null, pass = null, baseline = 'missing', reason = '';
   let mode = 'full', comparison = null, decoration = null, active = -1;
-  let classified = null, generation = 0, controller = new AbortController();
-  let restored = null;
+  let classified = null, generation = 0;
+  let restored = null, pending = null;
   if (workspace) panel.remove();
 
   function currentScope() {
@@ -157,12 +157,22 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       scope.review_id === next.review_id && (scope.document_id === next.document_id || !scope.document_id);
   }
 
+  function clearSource() {
+    for (const field of sourceDialog.querySelectorAll('h2, p, pre')) field.replaceChildren();
+  }
+
+  // A modal owns only its in-flight attempt. Once adopted, the vault belongs
+  // to the pass and must survive cancellation of a later replacement.
+  function cancelPending() {
+    pending?.abort();
+    pending = null;
+  }
+
   function discard(nextBaseline = 'missing', why = '') {
     undecorate();
+    cancelPending();
     pass?.vault?.close();
     restored?.vault.close();
-    controller.abort();
-    controller = new AbortController();
     pass = comparison = classified = restored = null;
     mode = 'full';
     active = -1;
@@ -170,6 +180,14 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     reason = why;
     generation++;
     for (const dialog of [saveDialog, restoreDialog, sourceDialog]) if (dialog.open) dialog.close();
+    clearSource();
+    list.replaceChildren();
+    records.replaceChildren();
+    imageNote.replaceChildren();
+    imageNote.hidden = true;
+    baselineLabel.textContent = lifetimeLabel.textContent = status.textContent = '';
+    $('#pass-code').value = $('#pass-restore-code').value = '';
+    $('#pass-save-origin').textContent = $('#pass-restore-found').textContent = '';
   }
 
   function render() {
@@ -213,12 +231,14 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const view = getView();
     const positions = new Map(view.threads.map((t, i) => [t.id, i + 1]));
     for (const [kind, items] of [['New', fresh], ['Changed', changed]]) {
-      for (const record of items.slice(0, 50)) {
-        const what = record.message ? 'message' : record.suggestion ? 'proposal' : 'thread';
-        const id = record.message ?? record.suggestion ?? record.thread;
-        const item = element('button', `${kind} ${what} · thread #${positions.get(record.thread)} · ${id}`);
-        item.onclick = () => navigate(record.thread, record.message, record.suggestion);
-        records.append(item);
+      for (const [index, record] of items.entries()) {
+        if (index < 50) {
+          const what = record.message ? 'message' : record.suggestion ? 'proposal' : 'thread';
+          const id = record.message ?? record.suggestion ?? record.thread;
+          const item = element('button', `${kind} ${what} · thread #${positions.get(record.thread)} · ${id}`);
+          item.onclick = () => navigate(record.thread, record.message, record.suggestion);
+          records.append(item);
+        }
         const target = record.message ? document.getElementById(`message-${record.message}`) :
           record.suggestion ? document.getElementById(`suggestion-${record.suggestion}`) :
           document.getElementById(`thread-${record.thread}`)?.querySelector('header');
@@ -247,6 +267,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const view = getView();
     if (!view || !crypto.subtle) return;
     const inspected = currentScope();
+    const current = ++generation;
     const bytes = getSource().slice();
     // Keep the rendered geometry of the inspected revision (offsets only),
     // so removed text can later be shown as its own rendered runs.
@@ -257,20 +278,17 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       return {start: run.start, end: run.end, block: blocks.get(block)};
     });
     const listed = await fingerprints(view);
+    if (current !== generation) return;
     if (getView()?.revision !== view.revision || !sameScopeOrNew(inspected)) {
       return notify('The review changed while marking. Inspect it and mark again.');
     }
-    pass?.vault?.close();
-    undecorate();
+    discard();
     pass = {
       markdown: bytes, revision: view.revision, origin: location.origin, lifetime: 'page', runs: geometry,
       ids: new Set(listed.map(r => r.id)), states: new Set(listed.map(r => r.fingerprint))
     };
     scope = inspected;
     baseline = 'available';
-    reason = '';
-    mode = 'full';
-    comparison = null;
     status.textContent = 'Marked reviewed in this page. Nothing was sent or recorded in the review.';
     await classify();
     render();
@@ -578,6 +596,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
 
   $('#back-to-change').onclick = () => {
     sourceModal.close();
+    clearSource();
     if (mode === 'compare' && active >= 0) focusChange(active);
   };
   sourceDialog.oncancel = event => {
@@ -625,6 +644,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     saveModal.show();
   };
   $('#pass-save-cancel').onclick = () => {
+    cancelPending();
     $('#pass-code').value = '';
     saveModal.close();
   };
@@ -642,9 +662,11 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       saved_at: new Date().toISOString(), revision: held.revision, markdown: decoder.decode(held.markdown),
       ids: [...held.ids].sort(), states: [...held.states].sort()
     };
+    const attempt = pending = new AbortController();
     try {
-      const {code, vault} = await protectPass(subject(), record, controller.signal);
-      if (pass !== held) return vault.close();
+      const {code, vault} = await protectPass(subject(), record, attempt.signal);
+      if (attempt.signal.aborted || pass !== held) return vault.close();
+      pending = null;
       const previous = held.vault;
       held.vault = vault;
       held.lifetime = 'saved';
@@ -659,7 +681,8 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       // Only after the new copy is complete, retire the earlier one.
       if (previous) await previous.discard().catch(() => {});
     } catch (error) {
-      if (pass !== held) return;
+      if (attempt.signal.aborted || pass !== held) return;
+      pending = null;
       $('#pass-save-confirm').disabled = false;
       $('#pass-save-error').textContent = error.message;
     }
@@ -675,6 +698,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     $('#pass-restore-code').focus();
   };
   $('#pass-restore-cancel').onclick = () => {
+    cancelPending();
     restored?.vault.close();
     restored = null;
     $('#pass-restore-code').value = '';
@@ -691,10 +715,12 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const code = $('#pass-restore-code').value;
     $('#pass-unlock').disabled = true;
     $('#pass-restore-error').textContent = '';
+    const attempt = pending = new AbortController();
     try {
       const saved = await unlockPass({review_id: wanted.review_id, document_id: view.document_id, author: wanted.reviewer},
-        code, controller.signal);
-      if (!sameScopeOrNew(wanted)) return saved.vault.close();
+        code, attempt.signal);
+      if (attempt.signal.aborted || !sameScopeOrNew(wanted)) return saved.vault.close();
+      pending = null;
       restored = {...saved, scope: wanted};
       const {snapshot} = saved;
       $('#pass-restore-found').textContent = `Saved pass from ${snapshot.origin}, saved ${time.format(new Date(snapshot.saved_at))}, ` +
@@ -704,7 +730,8 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       $('#pass-restore-code').readOnly = true;
       $('#pass-use').focus();
     } catch (error) {
-      if (!sameScopeOrNew(wanted)) return;
+      if (attempt.signal.aborted || !sameScopeOrNew(wanted)) return;
+      pending = null;
       // Report the failure without revealing whether any pass exists.
       baseline = 'unavailable';
       reason = 'The saved pass could not be restored.';
@@ -775,7 +802,10 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     // The listener refused to show this review to this client (401 or 403
     // on a snapshot read). A pass never outlives the authority it came from.
     accessLost() {
-      if (!pass && baseline === 'missing') return;
+      if (!pass && baseline === 'missing' && !restoreDialog.open) {
+        generation++; // Invalidate a mark whose fingerprints are still being computed.
+        return;
+      }
       discard();
       status.textContent = 'Your pass ended because this review is no longer available to you.';
       render();
@@ -783,9 +813,6 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     clear() {
       discard();
       scope = null;
-      status.textContent = '';
-      records.replaceChildren();
-      list.replaceChildren();
       panel.hidden = true;
     },
     // A selection touching removed text cannot target the current source.

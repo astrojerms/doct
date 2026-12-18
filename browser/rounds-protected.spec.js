@@ -9,6 +9,29 @@ test.use({ fileName: 'plan.md' });
 
 const short = revision => revision.replace(/^sha256:/, '').slice(0, 12);
 
+test('signing out erases inspected change source and comparison metadata', async ({ page, session }) => {
+  const { file, start } = session;
+  const jo = user('Jo', 'reader');
+  writeFileSync(file, 'Private initial plan.\n');
+  await gotoReview(page, await start([jo]));
+  await signIn(page, jo);
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(file, 'Private revised plan.\n');
+  await expect(page.locator('#document')).toContainText('revised');
+  await button(page, 'Compare').click();
+  await button(page, 'Source of change 1').click();
+  await expect(page.locator('#source-before')).toContainText('Private initial plan.');
+  await expect(page.locator('#source-after')).toContainText('Private revised plan.');
+  await button(page, 'Back to change').click();
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  for (const id of ['source-before', 'source-after', 'source-before-meta', 'source-after-meta',
+    'change-source-note', 'change-source-title', 'changes', 'round-baseline', 'round-lifetime']) {
+    await expect(page.locator(`#${id}`)).toBeEmpty();
+  }
+});
+
 test('a source-writing HTTPS editor follows evidence, decides separately and asks again without saving a pass', async ({ page, session, tools }) => {
   const { file, cli, start } = session;
   writeFileSync(file, '# Plan\n\nUse a queue here.\n\nKeep a cache there.\n');

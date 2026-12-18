@@ -8,7 +8,12 @@ Let people and agents discuss exact passages without modifying Markdown or HTML.
 
 ### Requirement: Keep a separate local review
 
-Only acceptance, local save, confirmed restore or explicit sync SHALL edit source. `doct init PATH` or first highlight/comment SHALL create missing readable `PATH.doct.json` with stable opaque `document_id` and `threads` in creation order. Start v1; upgrade atomically as needed: v2+ for history or verified ownership, v3+ for requests, responses or agent attribution, v4+ for deliveries, v5 for artifact targets. Read v1–5 without migration. Never downgrade.
+Only acceptance, local save, confirmed restore or explicit sync SHALL edit source. `doct init PATH` or first highlight/comment SHALL create missing readable `PATH.doct.json` with stable opaque `document_id` and `threads` in creation order. Start at v1 and upgrade atomically only when a write first needs a later version, up to v7. Read v1–7 without migration. Never downgrade.
+
+#### Scenario: Require each version only for its evidence
+
+- **WHEN** a write first stores a given kind of evidence
+- **THEN** history or verified ownership requires v2 or later, requests, responses or agent attribution v3 or later, deliveries v4 or later, artifact targets v5 or later, submitted replies v6 or later, and address evidence or a recorded applied revision v7
 
 #### Scenario: Inspect before initializing
 
@@ -75,6 +80,15 @@ Only acceptance, local save, confirmed restore or explicit sync SHALL edit sourc
 - **WHEN** two reviewers synchronize Markdown corrections and replies on a v1 review
 - **THEN** each source remains plain Markdown and each adjacent review still uses v1 with the original document ID
 - **AND** neither file needs sync metadata for ordinary local review
+
+#### Scenario: Upgrade only on the first round evidence
+
+- **GIVEN** valid v1 through v6 reviews with pending suggestions and legacy accepted decisions
+- **WHEN** reviewers inspect, compare, mark a private pass, reply, reject a proposal or attempt an invalid address
+- **THEN** each sidecar keeps its version and bytes except for the ordinary changes requested
+- **WHEN** the first address commits or an acceptance records its applied revision
+- **THEN** that write upgrades to v7, preserving IDs, order, history, ownership, deliveries, decisions and artifact targets; readers supporting at most v6 refuse the review without rewriting it and later changes and purge retain v7
+- **AND** neither a private pass nor a comparison adds data to the sidecar
 
 ### Requirement: Start a thread on exact source
 
@@ -650,3 +664,30 @@ After interruption, doct SHALL distinguish pending work from success. Keep priva
 
 - **WHEN** the chosen review is missing, unreadable, invalid or unsupported, or the reference no longer matches it
 - **THEN** the command fails without printing a reference or discussion, opening another review or changing either file
+
+### Requirement: Validate address evidence and applied results
+
+Address metadata and `applied_revision` SHALL occur only in v7. An address SHALL be immutable typed evidence naming an earlier comment, ordinary reply or request in its own thread, with a valid digest, revision and at most one link. `applied_revision` SHALL occur only on accepted suggestions. Validate visible, saved and retired records within existing limits before using or publishing a review.
+
+#### Scenario: Accept only well-formed evidence
+
+- **WHEN** doct validates an address message
+- **THEN** it requires a nonblank body without request or response fields, a valid `feedback_digest` and SHA-256 `revision`, and either no link, a `suggestion_id` of a suggestion in the same thread, or both `start` and `end` with `0 <= start <= end`, never both link kinds
+- **AND** an `applied_revision` must be a SHA-256 revision on an `accepted` suggestion
+
+#### Scenario: Reject forged or ambiguous evidence
+
+- **WHEN** a review contains address or applied evidence below v7, an address targeting itself, a later message, a response, another address or a message in another thread, a missing digest, a suggestion from another thread, a single or reversed range endpoint, combined link kinds, or an applied revision on a pending or rejected suggestion
+- **THEN** review reads and writes fail without repairing, truncating or replacing the file, and the Markdown remains independently readable
+
+#### Scenario: Moderate around immutable evidence
+
+- **WHEN** a moderator corrects or withdraws the addressed message and then tries to correct or withdraw the address by ID
+- **THEN** the addressed message changes normally and its evidence becomes stale or unavailable, while individual actions on the address are unavailable and direct calls fail
+- **AND** hiding and restoring the whole thread preserves the address and decisions; purging it removes evidence bodies and retained content while keeping message identities, decision status and applied revisions needed for finality and merge
+
+#### Scenario: Address an artifact discussion without editing it
+
+- **WHEN** a contributor addresses a comment on a diagram discussion in a v5 review
+- **THEN** the review upgrades to v7, the address is valid without a range or suggestion and the discussion still cannot carry a text request or proposal
+- **AND** the original target remains unchanged and no image grant is implied

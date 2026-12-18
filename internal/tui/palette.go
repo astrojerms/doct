@@ -92,6 +92,10 @@ func (m *model) openCommands() {
 		add("i", "Inbox and mentions")
 		add("I", "Notifications")
 		add("S", "Review summary")
+		add("O", "Compare since your pass")
+		if m.localPath() {
+			add("M", "Mark reviewed")
+		}
 		add("f", "Filter by author")
 		add("s", "Cycle status: "+orAny(m.findStatus()))
 		add("w", "Toggle unread filter")
@@ -118,6 +122,7 @@ func (m *model) openCommands() {
 				}
 			}
 			add("m", "Thread details and messages")
+			add(">", "Evidence for this thread")
 			if !m.readOnly() && t.Status == "open" {
 				if m.batch != nil && !m.view.Presentation.Finished {
 					add("r", "Queue a private reply")

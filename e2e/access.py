@@ -123,7 +123,11 @@ def review(master, child):
             see(b"n", b"response", b"complete", b"Tests passed")
             see(b"n", b"approve", b"Timing checked")
             see(b"\x1b", b"Cancelled")
-        view = see(b"p", b"Proposal 1/2", b"[agent] bot", b"local editor", b'+ "**this**"', b"Enter thread")
+        # Following evidence is read-only for every role and returns to the card.
+        see(b">", b"Evidence 1/", b"original comment")
+        see(b"n", b"pending")
+        see(b"<", b"Threads focus", b"Timing checked")
+        view = see(b"p", b"Proposal 1/2", "pending · ".encode(), b"[agent] bot", b"local editor", b'+ "**this**"', b"Enter thread")
         assert b"a Accept" not in view
         assert (b"r Reject" in view) == (not reader)
         see(b"a", b"Not permitted")

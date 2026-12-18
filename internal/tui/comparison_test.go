@@ -1,0 +1,430 @@
+//go:build darwin || linux
+
+package tui
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/revision"
+	"github.com/astrojerms/doct/internal/session"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/rivo/uniseg"
+)
+
+// Private storage needs owner-only, symlink-free configuration parents.
+func passHome(t *testing.T) string {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, "config")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", config)
+	return config
+}
+
+// A round needs an initialized review; a highlight starts one.
+func reviewedModel(t *testing.T, text string) *model {
+	t.Helper()
+	passHome(t)
+	m := localModel(t, text)
+	deliver(t, m, runes("vH"))
+	return m
+}
+
+func screenText(m *model) string { return plainView(m.View()) }
+
+func requireScreen(t *testing.T, m *model, want ...string) {
+	t.Helper()
+	screen := screenText(m)
+	for _, w := range want {
+		if !strings.Contains(screen, w) {
+			t.Fatalf("screen lacks %q:\n%s", w, screen)
+		}
+	}
+}
+
+func requireFits(t *testing.T, m *model) {
+	t.Helper()
+	lines := strings.Split(screenText(m), "\n")
+	if len(lines) != m.height {
+		t.Fatalf("screen has %d lines, want %d", len(lines), m.height)
+	}
+	for _, l := range lines {
+		if w := uniseg.StringWidth(l); w > m.width {
+			t.Fatalf("line %q is %d cells wide, terminal %d", l, w, m.width)
+		}
+	}
+}
+
+func roundOf(t *testing.T, path, handle string) revision.Round {
+	t.Helper()
+	r, err := revision.InspectRound(revision.RoundOptions{Options: revision.Options{Path: path}, Handle: handle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func markPass(t *testing.T, path, handle string) {
+	t.Helper()
+	r := roundOf(t, path, handle)
+	if _, err := revision.MarkReviewed(revision.RoundOptions{Options: revision.Options{Path: path}, Handle: handle}, r.Guard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func saveExternally(t *testing.T, m *model, text string) {
+	t.Helper()
+	if err := os.WriteFile(m.target, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, connectionMsg{true})
+}
+
+func TestLocalMarkReviewedOnlyOnConfirmation(t *testing.T) {
+	// A plain file without a review compares and marks without creating one.
+	passHome(t)
+	m := localModel(t, "First draft.\n")
+	deliver(t, m, runes("O"))
+	requireScreen(t, m, "Comparison", "Baseline: missing", "Pass: durable · doct round --as Ada", "Full current document", "First draft.", "Remaining work")
+
+	deliver(t, m, runes("M"))
+	requireScreen(t, m, "Mark reviewed?", "As Ada", "Revision "+m.view.Revision, "visible discussion records", "y confirm · Esc cancel")
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	requireScreen(t, m, "Cancelled · nothing recorded")
+	if r := roundOf(t, m.target, "Ada"); r.Baseline.State != "missing" {
+		t.Fatal("cancelling recorded a pass")
+	}
+
+	deliver(t, m, runes("My"))
+	requireScreen(t, m, "Marked reviewed", "Baseline: available", "No source changes since the pass")
+	if r := roundOf(t, m.target, "Ada"); r.Baseline.State != "available" || len(r.Comparison.Inline) != 0 || len(r.New)+len(r.Changed) != 0 {
+		t.Fatalf("confirmed mark did not record the displayed state: %+v", r.Baseline)
+	}
+	if r := roundOf(t, m.target, "ada"); r.Baseline.State != "missing" {
+		t.Fatal("another reviewer's pass moved")
+	}
+	if _, err := os.Stat(m.target + ".doct.json"); !os.IsNotExist(err) {
+		t.Fatal("comparing or marking created a review")
+	}
+
+	// Opening, refreshing and quitting never mark.
+	before := roundOf(t, m.target, "Ada").Baseline
+	saveExternally(t, m, "Second draft.\n")
+	requireScreen(t, m, "Outdated")
+	deliver(t, m, runes("M"))
+	requireScreen(t, m, "Outdated · u to inspect the new state before marking")
+	deliver(t, m, runes("u"))
+	deliver(t, m, runes("M"))
+	requireScreen(t, m, "Mark reviewed?")
+	if err := os.WriteFile(m.target, []byte("Third draft.\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, runes("y"))
+	requireScreen(t, m, "Mark refused", "u to inspect the new state")
+	if after := roundOf(t, m.target, "Ada").Baseline; after != before {
+		t.Fatalf("stale mark changed the pass: %+v -> %+v", before, after)
+	}
+	requireQuit(t, m.command("q"))
+	if after := roundOf(t, m.target, "Ada").Baseline; after.Entry != before.Entry {
+		t.Fatal("quit marked a pass")
+	}
+}
+
+func TestLocalComparisonShowsReplacementAndDeletionInline(t *testing.T) {
+	m := reviewedModel(t, "Café 世界 says hi.\r\n\r\nMiddle stays.\r\n\r\nLast paragraph goes.\r\n")
+	markPass(t, m.target, "Ada")
+	saveExternally(t, m, "Café 世界 says hello.\r\n\r\nMiddle stays.\r\n")
+	cursor, threads := m.cursor, m.threads
+
+	deliver(t, m, runes("O"))
+	requireScreen(t, m, "Baseline: available", "Change 1/2", "› Change 1/2 · changed", "› Change 2/2 · removed · not in current source",
+		"- Last paragraph goes.", "Sections before:", "Sections after:")
+	if m.cursor != cursor || m.threads != threads || m.mark != nil {
+		t.Fatal("opening the comparison moved the document view")
+	}
+	deliver(t, m, runes("n"))
+	// The baseline and pass stay pinned while changes scroll beneath them.
+	requireScreen(t, m, "Comparison · Change 2/2", "Baseline: available", "Pass: durable · doct round --as Ada")
+	deliver(t, m, runes("t"))
+	requireScreen(t, m, "Baseline: available")
+	requireScreen(t, m, "Change 2/2", `Last paragraph goes.\r\n"`)
+	deliver(t, m, runes("p"))
+	requireScreen(t, m, `says hi.\r\n"`, `says hello.\r\n"`, `"\r\nLast paragraph goes.\r\n"`)
+	deliver(t, m, runes("tn"))
+
+	// Removed text never reaches the document rows or a selection.
+	for _, row := range m.rows {
+		if strings.Contains(layoutText(row), "Last") {
+			t.Fatal("removed text entered the current view")
+		}
+		for _, c := range row.Cells {
+			if c.End > len(m.view.Markdown) {
+				t.Fatal("a cell maps outside the current source")
+			}
+		}
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.compare.shown || !strings.Contains(m.notice, "Change 2/2 · removed") {
+		t.Fatalf("Enter did not go to the change: %q", m.notice)
+	}
+	deliver(t, m, runes("vhhhhcNear the removal"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	th := m.current()
+	if th == nil || th.Anchor.Quote == "" || strings.Contains(th.Anchor.Quote, "Last") ||
+		m.view.Markdown[th.Anchor.Start:th.Anchor.Start+len(th.Anchor.Quote)] != th.Anchor.Quote {
+		t.Fatalf("selection near the removal did not target current bytes: %+v", th)
+	}
+	// The posted comment refreshed the document; the panel says so.
+	deliver(t, m, runes("O"))
+	requireScreen(t, m, "Outdated", "Change 2/2")
+}
+
+func TestComparisonOverDraftAtNarrowWidths(t *testing.T) {
+	passHome(t)
+	m := localModel(t, "Alpha one.\n\nKeep.\n\nOmega two.\n")
+	deliver(t, m, runes("v$cQuestion"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	markPass(t, m.target, "Ada")
+	saveExternally(t, m, "Alpha 1.\n\nKeep.\n\nOmega 2.\n")
+	deliver(t, m, runes("rUnsent"))
+	threads, active := m.threads, m.active
+
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyF6})
+	deliver(t, m, runes("n"))
+	requireScreen(t, m, "Change 2/2")
+	for _, size := range [][2]int{{20, 10}, {6, 5}, {1, 4}} {
+		deliver(t, m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		requireFits(t, m)
+	}
+	deliver(t, m, tea.WindowSizeMsg{Width: 20, Height: 12})
+	deliver(t, m, runes("t"))
+	requireFits(t, m)
+	deliver(t, m, tea.WindowSizeMsg{Width: 128, Height: 24})
+	requireScreen(t, m, "Change 2/2")
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.draft == nil || m.draft.Body != "Unsent" || m.threads != threads || m.active != active {
+		t.Fatal("comparison lost the draft or focus")
+	}
+	deliver(t, m, runes("n!"))
+	if m.draft.Body != "Unsentn!" || m.compare.shown {
+		t.Fatalf("typing navigated the comparison instead of the draft: %q", m.draft.Body)
+	}
+	// F6 reopens over the draft at the same change.
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyF6})
+	requireScreen(t, m, "Change 2/2")
+}
+
+func sha(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func connectedView(instance, markdown string) session.View {
+	return session.View{Path: "plan.md", Instance: instance, DocumentID: "doc", Revision: sha(markdown), Markdown: markdown}
+}
+
+func connectedModel(t *testing.T, v session.View) *model {
+	t.Helper()
+	m := newModel(t.Context(), "http://127.0.0.1:7331", "Jo")
+	m.streaming = true
+	deliver(t, m, snapshotMsg{view: v})
+	return m
+}
+
+func passFiles(t *testing.T, home, kind string) int {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(home, "doct", kind))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(entries)
+}
+
+func TestConnectedLivePassKeepSaveRestore(t *testing.T) {
+	home := passHome(t)
+	m := connectedModel(t, connectedView("one", "Alpha one.\n"))
+	deliver(t, m, runes(":"))
+	if strings.Contains(screenText(m), "Mark reviewed") {
+		t.Fatal("connected session offered Mark reviewed")
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, runes("M"))
+	if m.compare != nil || !strings.Contains(m.notice, "local only") {
+		t.Fatal("connected session offered marking")
+	}
+
+	deliver(t, m, runes("O"))
+	requireScreen(t, m, "Baseline: missing", "Pass: none · K keeps one for this session only", "Alpha one.")
+	deliver(t, m, runes("S"))
+	requireScreen(t, m, "Keep a pass first with K")
+	deliver(t, m, runes("K"))
+	requireScreen(t, m, "Baseline: available", "Pass: kept for this session only", "No source changes")
+
+	deliver(t, m, snapshotMsg{view: connectedView("one", "Alpha 1.\n")})
+	requireScreen(t, m, "Outdated", "No source changes")
+	deliver(t, m, runes("u"))
+	requireScreen(t, m, "Change 1/1 · changed")
+
+	deliver(t, m, runes("S"))
+	code := m.compare.saving.code
+	requireScreen(t, m, "Save comparison pass?", "Pass code: "+code)
+	deliver(t, m, runes("y"))
+	requireScreen(t, m, "Pass saved encrypted")
+	if strings.Contains(screenText(m), code) || passFiles(t, home, "passes") != 1 || passFiles(t, home, "recovery") != 0 {
+		t.Fatal("save echoed its code or wrote outside its own namespace")
+	}
+
+	// A listener restart discards the pass and substitutes nothing.
+	deliver(t, m, snapshotMsg{view: connectedView("two", "Alpha 1.\n")})
+	requireScreen(t, m, "Baseline: missing")
+	deliver(t, m, runes("R"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(strings.Repeat("A", 43)), Paste: true})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	requireScreen(t, m, "Baseline: unavailable", "Cannot restore")
+
+	deliver(t, m, runes("R"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(code), Paste: true})
+	if strings.Contains(screenText(m), code) {
+		t.Fatal("echoed the pass code")
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	requireScreen(t, m, "Restore comparison pass?", "origin http://127.0.0.1:7331", "another listener", "not verified")
+	deliver(t, m, runes("y"))
+	requireScreen(t, m, "Baseline: available", "Pass: restored", "Current images not verified", "Change 1/1")
+
+	// A different reviewer, even by case, never sees the restored pass.
+	m.author = "jo"
+	deliver(t, m, runes("u"))
+	requireScreen(t, m, "Baseline: missing")
+	m.author = "Jo"
+	deliver(t, m, runes("R"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(code), Paste: true})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	deliver(t, m, runes("y"))
+	deliver(t, m, runes("X"))
+	requireScreen(t, m, "Pass discarded", "Baseline: missing")
+	if passFiles(t, home, "passes") != 0 {
+		t.Fatal("discard left the saved pass")
+	}
+}
+
+func TestProtectedReviewKeepsPassInMemoryOnly(t *testing.T) {
+	home := passHome(t)
+	m := actorModel(t, "commenter")
+	deliver(t, m, runes("OK"))
+	requireScreen(t, m, "Pass: kept for this session only")
+	deliver(t, m, runes("SR"))
+	if m.compare.confirm != "" || m.compare.entry != nil || passFiles(t, home, "passes") != 0 {
+		t.Fatal("offered storage for a protected review")
+	}
+	deliver(t, m, runes("?"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+}
+
+func TestEvidenceOutcomesAndReturn(t *testing.T) {
+	rev := sha("Passage\n")
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	var th session.Thread
+	th.ID, th.Status, th.Author, th.CreatedAt = "t", "open", "Ada", created
+	th.Anchor.Quote, th.OriginalQuote, th.Location.State = "Passage", "Passage", "detached"
+	th.Messages = []review.Message{
+		{ID: "m1", Author: "Ada", CreatedAt: created, Body: "Fix this"},
+		{ID: "m2", Author: "bot", Agent: true, CreatedAt: created, Body: "Done", Address: &review.Address{MessageID: "m1", Revision: rev, SuggestionID: "s1"}},
+	}
+	th.Suggestions = []review.Suggestion{
+		{ID: "s1", Status: "pending", Author: "bot"},
+		{ID: "s2", Status: "accepted", AppliedRevision: rev, Author: "bot"},
+		{ID: "s3", Status: "accepted", Author: "bot"},
+		{ID: "s4", Status: "rejected", Author: "bot"},
+	}
+	th.AddressState = map[string]string{"m2": review.AddressCurrent}
+	th.AddressedBy = map[string][]string{"m1": {"m2"}, "s1": {"m2"}}
+	v := connectedView("one", "Passage\n")
+	v.Threads = []session.Thread{th}
+	m := connectedModel(t, v)
+	deliver(t, m, tea.WindowSizeMsg{Width: 60, Height: 40})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	requireScreen(t, m, `Proposal "s2" · applied at`, `Proposal "s3" · accepted · result unknown`, "reported addressed · not verified")
+	if strings.Contains(screenText(m), `Proposal "s1"`) {
+		t.Fatal("the card lists pending proposals; they belong behind p")
+	}
+
+	deliver(t, m, runes(">"))
+	requireScreen(t, m, "Evidence 1/6", "original comment")
+	for _, want := range []string{"reported addressed · not verified", "pending · reported addressed by", "applied at sha256:", "accepted · result unknown", "rejected"} {
+		deliver(t, m, runes("n"))
+		requireScreen(t, m, want)
+	}
+	deliver(t, m, runes("n"))  // back to the original comment
+	deliver(t, m, runes("nn")) // the pending proposal
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	requireScreen(t, m, `Proposal "s1"`, "pending · stale", `Reported addressed by "m2" · not verified`)
+	deliver(t, m, runes("<"))
+	if m.panel != nil || !m.threads || m.current().ID != "t" || m.current().Status != "open" || m.task != "" {
+		t.Fatal("did not return to the same open card without acting")
+	}
+	deliver(t, m, runes("O"))
+	requireScreen(t, m, "Remaining work", `Thread "t"`, "pending_decision")
+	deliver(t, m, runes("w"))
+	if m.panel == nil || m.panel.activity != "Work" {
+		t.Fatal("w did not list remaining work")
+	}
+}
+
+func TestComparisonEndsWithReviewerOrReviewScope(t *testing.T) {
+	m := presentView(t, connectedView("", "Alpha one.\n"))
+	deliver(t, m, runes("OK"))
+	requireScreen(t, m, "Baseline: available", "Images not compared")
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	// Changing the reviewer and back still ends the pass and its panel.
+	m.changeReviewer("Kai")
+	m.changeReviewer("Jo")
+	if m.compare != nil || m.live != (liveState{}) {
+		t.Fatal("kept a comparison across a reviewer change")
+	}
+	deliver(t, m, runes("O"))
+	requireScreen(t, m, "Baseline: missing")
+
+	// A document change discards the shown pass and its rendered sides at once.
+	m = connectedModel(t, connectedView("one", "Alpha one.\n"))
+	deliver(t, m, runes("OK"))
+	v := m.view
+	v.DocumentID, v.Markdown, v.Revision = "other", "Beta.\n", sha("Beta.\n")
+	deliver(t, m, snapshotMsg{view: v})
+	if c := m.compare; c == nil || !c.shown || c.before != "" || m.live.pass != nil {
+		t.Fatal("kept the previous document's pass")
+	}
+	requireScreen(t, m, "Baseline: missing", "Beta.")
+}
+
+func TestLivePassSaveFailureKeepsMemoryOnly(t *testing.T) {
+	config := passHome(t)
+	locked := filepath.Join(config, "doct")
+	if err := os.MkdirAll(locked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0700) })
+	m := connectedModel(t, connectedView("one", "Alpha one.\n"))
+	deliver(t, m, runes("OKS"))
+	deliver(t, m, runes("y"))
+	requireScreen(t, m, "Not saved · pass kept only in memory", "Baseline: available")
+	if m.live.store != nil || passFiles(t, config, "passes") != 0 {
+		t.Fatal("claimed or wrote a save")
+	}
+}

@@ -150,6 +150,9 @@ func (m *model) resize(w, h int) {
 		m.panel.top = 0
 		m.drawPanel()
 	}
+	if m.compare != nil {
+		m.layoutCompare()
+	}
 }
 
 func (m *model) arrange(w, h int, recolor bool) {

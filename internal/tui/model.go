@@ -201,6 +201,10 @@ type model struct {
 	batch    *privateReview
 	replies  replyAlerts
 	presence presenceState
+
+	compare    *comparisonState
+	compareGen uint64
+	live       liveState
 }
 
 func newModel(ctx context.Context, target, author string) *model {
@@ -266,6 +270,7 @@ func (m *model) fail(err error) tea.Cmd {
 		m.nav, m.share, m.launch = nil, nil, catalog.Target{}
 	}
 	m.draft, m.panel, m.targets = nil, nil, nil
+	m.clearComparison()
 	m.continuity, m.find = continuity{}, findState{}
 	m.view, m.rows, m.discussion, m.mark = session.View{}, nil, nil, nil
 	m.discussionScroll = discussionScroll{}
@@ -414,6 +419,10 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		}
 	case deliveryMsg:
 		return m, m.delivered(msg)
+	case roundMsg:
+		return m, m.installRound(msg)
+	case markedMsg:
+		return m, m.finishMark(msg)
 	case appliedMsg:
 		if m.bound != nil && (errors.Is(msg.err, session.ErrAccess) || errors.Is(msg.err, catalog.ErrUnavailable)) {
 			return m, m.unavailable(msg.err)
@@ -606,6 +615,7 @@ func (m *model) install(v session.View) {
 			(m.threads || m.cursor == m.highlights.targets[m.active])
 	}
 	m.view = v
+	m.refreshComparison(!reflect.DeepEqual(old, v))
 	if v.Presentation != nil {
 		m.trackReplies()
 		if m.batch == nil {

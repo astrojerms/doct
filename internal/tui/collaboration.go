@@ -198,4 +198,5 @@ func (m *model) messageDetails(t *session.Thread, msg *review.Message, add func(
 	} else if r := msg.Response; r != nil {
 		add(fmt.Sprintf("%s · request %q", r.Outcome, r.RequestID))
 	}
+	m.addressDetails(t, msg, add)
 }

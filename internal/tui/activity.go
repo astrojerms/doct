@@ -17,6 +17,7 @@ import (
 type activityItem struct {
 	thread, message, proposal string
 	reason, request, outcome  string
+	ranged                    bool // an address report linking an exact range
 }
 
 func (m *model) activityItems(kind string) []activityItem {
@@ -54,12 +55,18 @@ func (m *model) activityItems(kind string) []activityItem {
 				items = append(items, activityItem{thread: group.ThreadID, proposal: s.SuggestionID, reason: "pending"})
 			}
 		}
+	case "Work":
+		items = workItems(m.view)
+	case "Evidence":
+		if t := m.current(); t != nil {
+			items = evidenceItems(t)
+		}
 	}
 	return items
 }
 
 func (m *model) openActivity(kind string) {
-	if kind != "Summary" && !review.ValidHandle(m.reviewer()) {
+	if (kind == "Inbox" || kind == "Notifications") && !review.ValidHandle(m.reviewer()) {
 		m.notice = "Use a valid reviewer handle for " + kind
 		return
 	}
@@ -149,8 +156,11 @@ func (m *model) drawProposal(add func(string)) {
 	if p.pending.Op == "" {
 		p.title = fmt.Sprintf("Proposal %d/%d", p.index+1, len(t.Suggestions))
 	}
-	add(s.Status + " · " + m.targetState(t, a.Revision, a.Start, a.Quote))
+	add(outcomeLabel(s) + " · " + m.targetState(t, a.Revision, a.Start, a.Quote))
 	add(fmt.Sprintf("Proposal %q", s.ID))
+	if ids := t.AddressedBy[s.ID]; len(ids) != 0 {
+		add("Reported addressed by " + quotedIDs(ids) + " · not verified")
+	}
 	add("by " + contributor(s.Author, s.Agent))
 	add(fmt.Sprintf("Thread %q · %s", t.ID, t.Status))
 	add(fmt.Sprintf("bytes [%d,%d)", a.Start, a.Start+len(a.Quote)))
@@ -205,6 +215,10 @@ func (m *model) activityKey(key string) tea.Cmd {
 		return nil
 	}
 	proposal := p.activity == "Proposal"
+	if key == "<" && (proposal || p.activity == "Evidence") {
+		m.backToQuote()
+		return nil
+	}
 	n := len(p.items)
 	if proposal {
 		n = len(m.current().Suggestions)
@@ -229,6 +243,10 @@ func (m *model) activityKey(key string) tea.Cmd {
 			return nil
 		}
 		item := p.items[p.index]
+		if item.ranged {
+			m.followRange(item)
+			return nil
+		}
 		m.find = findState{message: messageFocus{id: item.message}, anyStatus: true}
 		m.findThreads()
 		m.active, m.threads = m.threadIndex(item.thread), true
@@ -309,7 +327,7 @@ func (m *model) refreshActivity(switched bool) {
 	if len(p.items) > 0 {
 		item := p.items[p.index]
 		p.index = slices.IndexFunc(items, func(other activityItem) bool {
-			if p.activity == "Summary" {
+			if p.activity == "Summary" || p.activity == "Work" || p.activity == "Evidence" {
 				return other.thread == item.thread && other.message == item.message && other.proposal == item.proposal
 			}
 			return other.thread == item.thread && other.message == item.message && other.reason == item.reason

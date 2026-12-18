@@ -106,6 +106,11 @@ func TestLocalMarkReviewedOnlyOnConfirmation(t *testing.T) {
 	}
 
 	deliver(t, m, runes("My"))
+	requireScreen(t, m, "Mark reviewed?")
+	if roundOf(t, m.target, "Ada").Baseline.State != "missing" {
+		t.Fatal("grouped keys marked an unseen pass")
+	}
+	deliver(t, m, runes("y"))
 	requireScreen(t, m, "Marked reviewed", "Baseline: available", "No source changes since the pass")
 	if r := roundOf(t, m.target, "Ada"); r.Baseline.State != "available" || len(r.Comparison.Inline) != 0 || len(r.New)+len(r.Changed) != 0 {
 		t.Fatalf("confirmed mark did not record the displayed state: %+v", r.Baseline)
@@ -138,6 +143,99 @@ func TestLocalMarkReviewedOnlyOnConfirmation(t *testing.T) {
 	if after := roundOf(t, m.target, "Ada").Baseline; after.Entry != before.Entry {
 		t.Fatal("quit marked a pass")
 	}
+}
+
+func TestMarkRequiresCurrentDisplayReceipt(t *testing.T) {
+	passHome(t)
+	m := localModel(t, "Passage")
+	deliver(t, m, runes("O"))
+	deliver(t, m, runes("M"))
+	old := &inputRead{frame: m.display.Load()}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	m.Update(runes("M"))
+	requireScreen(t, m, "Mark reviewed?")
+	if _, cmd := m.Update(runes("y")); cmd != nil {
+		t.Fatal("a buffered frame credited the cancelled confirmation")
+	}
+	flushProposal(t, m)
+	deliver(t, m, inputKey{runes("y"), old, old})
+	deliver(t, m, tea.WindowSizeMsg{Width: 14, Height: 1})
+	m.Update(tea.WindowSizeMsg{Width: 128, Height: 24})
+	if _, cmd := m.Update(runes("y")); cmd != nil {
+		t.Fatal("confirmed before the reflow reached the terminal")
+	}
+	if roundOf(t, m.target, "Ada").Baseline.State != "missing" {
+		t.Fatal("input read before the new confirmation marked a pass")
+	}
+	flushProposal(t, m)
+	deliver(t, m, runes("y"))
+	requireScreen(t, m, "Marked reviewed")
+}
+
+func TestConsoleCompareConfirmation(t *testing.T) {
+	home := passHome(t)
+	m := connectedModel(t, connectedView("one", "Alpha"))
+	m.console = &inputRead{}
+	deliver(t, m, runes("OKS"))
+	code := consoleCode(t, screenText(m))
+	deliver(t, m, runes("y"))
+	if passFiles(t, home, "passes") != 0 {
+		t.Fatal("queued console input saved a pass without a code")
+	}
+	typeConsole(t, m, code)
+	requireScreen(t, m, "Pass saved encrypted")
+}
+
+func TestMarkCountsOnlyInspectedRecords(t *testing.T) {
+	passHome(t)
+	m := discussion(t, "Question")
+	reply := func(text string) {
+		t.Helper()
+		if _, err := session.LocalApply(m.target, session.Action{Op: "reply", ID: m.current().ID, Author: "Sam", Body: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The first reply reaches disk before the watcher sees it.
+	reply("First reply")
+	deliver(t, m, runes("M"))
+	requireScreen(t, m, "3 visible discussion records")
+	reply("Later reply")
+	deliver(t, m, connectionMsg{true})
+	requireScreen(t, m, "Outdated")
+	if strings.Contains(screenText(m), "4 visible discussion records") {
+		t.Fatal("the current count replaced the guarded count")
+	}
+	deliver(t, m, runes("y"))
+	if roundOf(t, m.target, "Ada").Baseline.State != "missing" {
+		t.Fatal("a stale confirmation marked the new state")
+	}
+}
+
+func TestComparisonOutdatedWhenClipped(t *testing.T) {
+	m := connectedModel(t, connectedView("listener", "Earlier"))
+	deliver(t, m, runes("OK"))
+	deliver(t, m, snapshotMsg{view: connectedView("listener", "Later")})
+	for _, rows := range []int{8, 4, 1} {
+		deliver(t, m, tea.WindowSizeMsg{Width: 24, Height: rows})
+		requireFits(t, m)
+		if !strings.Contains(screenText(m), "Outdated") {
+			t.Errorf("%d rows: no outdated warning", rows)
+		}
+	}
+}
+
+func TestComparisonCannotSubmitHiddenDraft(t *testing.T) {
+	passHome(t)
+	m := discussion(t, "Question")
+	deliver(t, m, runes("rUnsent"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyF6})
+	deliver(t, m, runes("w"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.draft == nil || m.draft.Body != "Unsent" || len(m.current().Messages) != 1 || m.panel != nil || !m.compare.shown {
+		t.Fatalf("work hid or submitted the reply: %s", screenText(m))
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyF6})
+	requireScreen(t, m, "Reply: Unsent")
 }
 
 func TestLocalComparisonShowsReplacementAndDeletionInline(t *testing.T) {
@@ -318,6 +416,74 @@ func TestConnectedLivePassKeepSaveRestore(t *testing.T) {
 	requireScreen(t, m, "Pass discarded", "Baseline: missing")
 	if passFiles(t, home, "passes") != 0 {
 		t.Fatal("discard left the saved pass")
+	}
+}
+
+func TestLivePassRequiresDisplayedConfirmation(t *testing.T) {
+	home := passHome(t)
+	m := connectedModel(t, connectedView("one", "Alpha"))
+	deliver(t, m, runes("OK"))
+	read := &inputRead{frame: m.display.Load()}
+	deliver(t, m, inputKey{runes("Sy"), read, read})
+	if passFiles(t, home, "passes") != 0 || m.compare.saving == nil {
+		t.Fatal("saved without showing the recovery code")
+	}
+	code := m.compare.saving.code
+	requireScreen(t, m, "Pass code: "+code)
+	deliver(t, m, inputKey{runes("y"), read, read})
+	if passFiles(t, home, "passes") != 0 {
+		t.Fatal("credited a key read before the save confirmation was displayed")
+	}
+	deliver(t, m, tea.WindowSizeMsg{Width: 30, Height: 6})
+	deliver(t, m, runes("G"))
+	deliver(t, m, runes("y"))
+	if passFiles(t, home, "passes") != 0 {
+		t.Fatal("confirmed a clipped code and warning")
+	}
+	for range 12 {
+		if strings.Contains(screenText(m), "y confirm") {
+			break
+		}
+		deliver(t, m, tea.KeyMsg{Type: tea.KeySpace})
+	}
+	requireScreen(t, m, "y confirm")
+	deliver(t, m, runes("y"))
+	requireScreen(t, m, "Pass saved encrypted")
+
+	other := connectedModel(t, connectedView("one", "Beta"))
+	deliver(t, other, runes("OR"))
+	deliver(t, other, runes(code))
+	read = &inputRead{frame: other.display.Load()}
+	deliver(t, other, inputKey{tea.KeyMsg{Type: tea.KeyEnter}, read, read})
+	deliver(t, other, inputKey{runes("y"), read, read})
+	if other.live.pass != nil {
+		t.Fatal("restored before the origin and time were displayed")
+	}
+	deliver(t, other, runes("y"))
+	requireScreen(t, other, "Pass: restored")
+}
+
+func TestLivePassDiscardConflict(t *testing.T) {
+	passHome(t)
+	m := connectedModel(t, connectedView("one", "Alpha"))
+	deliver(t, m, runes("OKS"))
+	code := m.compare.saving.code
+	deliver(t, m, runes("y"))
+	other := connectedModel(t, connectedView("one", "Beta"))
+	deliver(t, other, runes("OR"))
+	deliver(t, other, runes(code))
+	deliver(t, other, tea.KeyMsg{Type: tea.KeyEnter})
+	deliver(t, other, runes("y"))
+	deliver(t, other, runes("KS"))
+	requireScreen(t, other, "Pass saved encrypted")
+	deliver(t, m, runes("X"))
+	requireScreen(t, m, "not discarded", "changed")
+	deliver(t, m, runes("R"))
+	deliver(t, m, runes(code))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	deliver(t, m, runes("y"))
+	if m.live.pass == nil || !m.live.pass.restored || m.live.pass.markdown != "Beta" {
+		t.Fatal("discard did not preserve the other terminal's newer save")
 	}
 }
 

@@ -1,6 +1,7 @@
 """Linux PTY scenarios for the doct binary built by TestMain."""
 
 import fcntl
+import hashlib
 import json
 import os
 import pty
@@ -613,6 +614,25 @@ def discussion():
     assert DOC.read_bytes() == source
 
 
+def comparison_draft():
+    DOC.write_text("Review this.")
+    tid = cli("comment", DOC, "--quote", "this", "--body", "Question")["thread"]["id"]
+    before = REVIEW.read_bytes()
+    f6 = "\x1b[17~"
+    with terminal(DOC) as (see, _):
+        see("", "Question")
+        see("rUnsent", "Reply: Unsent")
+        see(f6, "Comparison", "Baseline: missing", "Remaining work", split_at=3)
+        see("w\r", "draft")
+        see("My", "Mark reviewed?", "y confirm", "visible discussion records")
+        assert cli("round", DOC, "--as", "Jo")["baseline"]["state"] == "missing"
+        see("y", "Marked reviewed", barrier=True)
+        see(f6, "Reply: Unsent")
+        assert REVIEW.read_bytes() == before
+        see(" reply\r", "Saved reply")
+    assert [m["body"] for m in cli("thread", DOC, tid)["thread"]["messages"]] == ["Question", "Unsent reply"]
+
+
 def proposals():
     settings = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/settings.json"
     settings.parent.mkdir(parents=True)
@@ -662,7 +682,8 @@ def proposals():
     expected = (prefix + suffix).encode()
     assert read_source(DOC) == DOC.read_bytes() == expected
     saved = cli("thread", DOC, tid)["thread"]
-    assert saved["suggestions"] == [other, dict(deletion, status="accepted")]
+    revision = "sha256:" + hashlib.sha256(expected).hexdigest()
+    assert saved["suggestions"] == [other, dict(deletion, status="accepted", applied_revision=revision)]
     assert saved["messages"] == thread["messages"] and saved["status"] == "open"
 
 
@@ -693,8 +714,11 @@ def proposal_frames():
         see("a", "Accept proposal?", "y confirm")
         assert DOC.read_bytes() == source and REVIEW.read_bytes() == before
         see("y", "Saved accept")
-    assert DOC.read_bytes() == b"Review hidden replacement."
-    assert cli("thread", DOC, tid)["thread"]["suggestions"] == [dict(proposal, status="accepted")]
+    expected = b"Review hidden replacement."
+    assert DOC.read_bytes() == expected
+    revision = "sha256:" + hashlib.sha256(expected).hexdigest()
+    assert cli("thread", DOC, tid)["thread"]["suggestions"] == [
+        dict(proposal, status="accepted", applied_revision=revision)]
 
 
 def decision_races():
@@ -1955,7 +1979,8 @@ if __name__ == "__main__":
      "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
      "restored_reply": interrupted_post, "lost_response": interrupted_post,
      "replace_reject": interrupted_post, "lost_reject": interrupted_post,
-     "proposals": proposals, "proposal_frames": proposal_frames, "decision_races": decision_races,
+     "proposals": proposals, "proposal_frames": proposal_frames, "comparison_draft": comparison_draft,
+     "decision_races": decision_races,
      "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
      "denied_suggestion": denied_suggestion, "denied_request": denied_request,
      "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,

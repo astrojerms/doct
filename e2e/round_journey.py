@@ -109,17 +109,16 @@ def first_pass(request):
         # The driver changes the inspected state: the guard shown is stale.
         checkpoint("confirming")
         before = files()
-        # Let the terminal notice the change first (the open confirmation
-        # recounts its records), so no later event can outdate the state
-        # recomputed below.
-        see("", "visible discussion records")
+        # The watcher invalidates the inspected count rather than replacing
+        # it with a count from a different observation.
+        see("", "Outdated")
         see("y", "u to inspect the new state")
         assert files() == before, "refused mark wrote the source or review"
         # The header keeps "Baseline: missing"; the revision line repaints.
         see("u", "Full current document")
         see("M", "Mark reviewed?", "As " + name, CONFIRM)
         checkpoint("ready")
-        see("y", "Marked reviewed")
+        see("y", "Marked reviewed", barrier=True)
         see("\x1b", "Threads")
 
 
@@ -170,7 +169,7 @@ def browser_decisions(request):
         see("", "Queue design", "Threads")
         see("O", "Comparison", "Baseline: missing", "Full current document", "Remaining work")
         see("M", "Mark reviewed?", "As Jo", CONFIRM)
-        see("y", "Marked reviewed")
+        see("y", "Marked reviewed", barrier=True)
         see("\x1b", "Threads")
         # Meanwhile the agent proposes two edits on B, then the writer saves C.
         proposals = checkpoint("marked")

@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/insight"
@@ -19,7 +21,8 @@ type comparisonState struct {
 	shown, loading, local  bool
 	outdated, raw, full    bool
 	index, top             int
-	pinned, lines          []string
+	pinned                 []string
+	body                   comparisonBody
 	anchors                []int
 	err, problem           string
 	before, after, current string // after is the inspected current side
@@ -35,12 +38,15 @@ type comparisonState struct {
 	round                  *revision.Round // local only: the mark guard's observation
 	scope                  passBinding     // the reviewer and review this panel belongs to
 
-	confirm   string // mark, save or restore
-	markAfter bool
-	marking   bool
-	entry     *string // a pass code being typed, never echoed
-	saving    *pendingSave
-	candidate *livePass
+	confirm     string // mark, save or restore
+	dialogTop   int
+	consoleCode string
+	typed       int
+	markAfter   bool
+	marking     bool
+	entry       *string // a pass code being typed, never echoed
+	saving      *pendingSave
+	candidate   *livePass
 }
 
 type roundMsg struct {
@@ -62,7 +68,7 @@ func (m *model) localPath() bool {
 // The panel can open over an unsent draft: its state stays in place and
 // typing resumes in the editor once the panel closes.
 func (m *model) canCompare() bool {
-	return m.view.Revision != "" && len(m.rows) > 0 && m.panel == nil && m.picker == nil &&
+	return !m.inputBusy() && m.view.Revision != "" && len(m.rows) > 0 && m.panel == nil && m.picker == nil &&
 		m.find.dialog == nil && m.targets == nil && !m.presence.open && !m.help && m.nav == nil &&
 		m.savedOp == "" && (m.batch == nil || !m.batch.preview && m.batch.prompt == "" && m.batch.locked == "")
 }
@@ -124,7 +130,8 @@ func (m *model) installRound(msg roundMsg) tea.Cmd {
 	r := msg.round
 	c.round, c.baseline = &r, r.Baseline
 	c.origin = []string{"Pass: durable · doct round --as " + r.Handle}
-	c.current, c.after, c.afterRevision = string(r.Current.Markdown), string(r.Current.Markdown), r.Revision
+	c.current, c.afterRevision = string(r.Current.Markdown), r.Revision
+	c.after = c.current
 	c.work, c.added, c.changed = r.Work, r.New, r.Changed
 	if cmp := r.Comparison; cmp != nil && r.Baseline.State == "available" {
 		c.before, c.after = string(cmp.Before.Markdown), string(cmp.After.Markdown)
@@ -238,6 +245,9 @@ func (m *model) compareHeader() (pinned, rest []string) {
 		add("u try again · Esc back")
 		return lines, nil
 	}
+	if c.outdated {
+		lines = wrapStyled(lines, accentStyle, "Outdated · u to recompute · the file or discussion changed", m.width)
+	}
 	b := "Baseline: " + c.baseline.State
 	if c.baseline.Reason != "" {
 		b += " · " + c.baseline.Reason
@@ -245,9 +255,6 @@ func (m *model) compareHeader() (pinned, rest []string) {
 	add(b)
 	for _, o := range c.origin {
 		add(o)
-	}
-	if c.outdated {
-		lines = wrapStyled(lines, accentStyle, "Outdated · the file or discussion changed · u to recompute", m.width)
 	}
 	pinned, lines = lines, nil
 	if c.baseline.State != "available" {
@@ -281,13 +288,21 @@ func (m *model) layoutCompare() {
 	if c == nil {
 		return
 	}
+	if c.confirm != "" {
+		m.beginCompareDialog(c.confirm)
+	}
 	var head []string
 	c.pinned, head = m.compareHeader()
-	c.lines, c.anchors = append(head, ""), nil
+	if n := m.pinnedRows(); n < len(c.pinned) {
+		head = append(c.pinned[n:], head...)
+	}
+	c.anchors = nil
 	if c.loading || c.err != "" {
+		c.body = comparisonBody{lines: head}
 		c.top = 0
 		return
 	}
+	head = append(head, "")
 	var body comparisonBody
 	switch {
 	case c.baseline.State == "available" && !c.full && len(c.edits) == 0:
@@ -301,27 +316,28 @@ func (m *model) layoutCompare() {
 			body.lines = append(body.lines, paintCells(row.Cells, cellStyle))
 		}
 	}
-	for _, a := range body.anchors {
-		c.anchors = append(c.anchors, a+len(c.lines))
+	c.anchors = body.anchors
+	for i := range c.anchors {
+		c.anchors[i] += len(head)
 	}
-	c.lines = append(c.lines, body.lines...)
+	var tail []string
 	if c.baseline.State == "available" && len(c.added)+len(c.changed) != 0 {
-		c.lines = append(c.lines, "")
-		c.lines = wrapStyled(c.lines, title, "Discussion since the pass", m.width)
+		tail = append(tail, "")
+		tail = wrapStyled(tail, title, "Discussion since the pass", m.width)
 		for _, r := range c.added {
-			c.lines = wrap(c.lines, fmt.Sprintf("new %s %q · thread %q", r.Kind, r.ID, r.ThreadID), m.width)
+			tail = wrap(tail, fmt.Sprintf("new %s %q · thread %q", r.Kind, r.ID, r.ThreadID), m.width)
 		}
 		for _, r := range c.changed {
-			c.lines = wrap(c.lines, fmt.Sprintf("changed %s %q · thread %q", r.Kind, r.ID, r.ThreadID), m.width)
+			tail = wrap(tail, fmt.Sprintf("changed %s %q · thread %q", r.Kind, r.ID, r.ThreadID), m.width)
 		}
 	}
-	c.lines = append(c.lines, "")
-	c.lines = wrapStyled(c.lines, title, "Remaining work · w to open", m.width)
+	tail = append(tail, "")
+	tail = wrapStyled(tail, title, "Remaining work · w to open", m.width)
 	if len(c.work) == 0 {
-		c.lines = wrap(c.lines, "No remaining work", m.width)
+		tail = wrap(tail, "No remaining work", m.width)
 	}
 	for _, g := range c.work {
-		c.lines = wrap(c.lines, fmt.Sprintf("Thread %q · %s · %s", g.ThreadID, g.Status, g.Placement), m.width)
+		tail = wrap(tail, fmt.Sprintf("Thread %q · %s · %s", g.ThreadID, g.Status, g.Placement), m.width)
 		for _, w := range g.Items {
 			text := "  " + w.Kind
 			for _, part := range []struct{ name, id string }{{"message", w.MessageID}, {"report", w.AddressID}, {"proposal", w.SuggestionID}} {
@@ -332,7 +348,7 @@ func (m *model) layoutCompare() {
 			if w.Reason != "" {
 				text += " · " + w.Reason
 			}
-			c.lines = wrap(c.lines, text, m.width)
+			tail = wrap(tail, text, m.width)
 		}
 		for _, d := range g.Decided {
 			text := fmt.Sprintf("  decided · proposal %q · ", d.SuggestionID)
@@ -344,9 +360,10 @@ func (m *model) layoutCompare() {
 			default:
 				text += d.Status
 			}
-			c.lines = wrap(c.lines, text, m.width)
+			tail = wrap(tail, text, m.width)
 		}
 	}
+	c.body = body.withMargins(head, tail)
 	c.index = min(c.index, max(0, len(c.anchors)-1))
 	if len(c.anchors) != 0 && !c.full {
 		c.top = c.anchors[c.index]
@@ -356,13 +373,13 @@ func (m *model) layoutCompare() {
 
 // At most half of a short panel is pinned; the rest always scrolls.
 func (m *model) pinnedRows() int {
-	return min(len(m.compare.pinned), (m.height-4+1)/2)
+	return min(len(m.compare.pinned), max(0, m.height-4)/2)
 }
 
 func (m *model) compareHeight() int { return max(0, m.height-4-m.pinnedRows()) }
 
 func (m *model) lastComparePage() int {
-	return max(0, len(m.compare.lines)-m.compareHeight())
+	return max(0, m.compare.body.len()-m.compareHeight())
 }
 
 func (m *model) compareTitle() string {
@@ -387,16 +404,24 @@ func (m *model) compareTitle() string {
 func (m *model) compareScreen() string {
 	c := m.compare
 	lines := []string{m.banner(), heading(m.compareTitle(), m.width, true, false)}
-	body := c.lines
-	top, height := c.top, m.compareHeight()
+	var status, hint string
 	if c.confirm != "" || c.entry != nil {
-		body, top, height = m.compareDialog(), 0, max(0, m.height-4)
+		body := m.compareDialog()
+		top := 0
+		if c.confirm != "" {
+			top = c.dialogTop
+		}
+		end := min(len(body), top+max(0, m.height-4))
+		lines = append(lines, body[top:end]...)
+		lines[0], status, hint = m.comparePrompt(lines[0], top, end, len(body))
 	} else {
 		lines = append(lines, c.pinned[:m.pinnedRows()]...)
+		lines = c.body.appendRows(lines, c.top, min(c.body.len(), c.top+m.compareHeight()))
+		status, hint = m.compareFooter()
 	}
-	end := min(len(body), top+height)
-	lines = append(lines, body[min(top, end):end]...)
-	status, hint := m.compareFooter()
+	if c.outdated && m.pinnedRows() == 0 {
+		hint = "Outdated · Esc back"
+	}
 	for len(lines) < m.height-2 {
 		lines = append(lines, "")
 	}
@@ -409,10 +434,12 @@ func (m *model) compareDialog() []string {
 	var lines []string
 	add := func(s string) { lines = wrap(lines, s, m.width) }
 	switch {
+	case c.confirm == "mark" && c.outdated:
+		add("Outdated · the file or discussion changed")
 	case c.confirm == "mark":
-		add("As " + m.author)
+		add("As " + c.round.Handle)
 		add("Revision " + c.afterRevision)
-		add(fmt.Sprintf("%d visible discussion records · %d threads with remaining work", m.visibleRecords(), len(c.work)))
+		add(fmt.Sprintf("%d visible discussion records · %d threads with remaining work", c.round.VisibleRecords, len(c.work)))
 		add("Records this source, its images and discussion state as your personal pass. Nothing is resolved, approved or shared.")
 	case c.confirm == "save":
 		add("Pass code: " + c.saving.code)
@@ -436,37 +463,73 @@ func (m *model) compareDialog() []string {
 	return lines
 }
 
+func (m *model) comparePrompt(banner string, top, end, total int) (string, string, string) {
+	c := m.compare
+	switch {
+	case c.marking:
+		return banner, "Marking…", ""
+	case c.entry != nil:
+		return banner, c.problem, "Enter restore · Ctrl+U clear · Esc cancel"
+	case c.confirm == "mark" && c.outdated:
+		return banner, "Outdated · inspect again before marking", "Esc back"
+	case m.display.failed.Load():
+		return banner, "Display failed · reopen review", "Esc cancel"
+	case m.width < 25 || m.height < 6:
+		return banner, "", "Need 25×6 · Esc cancel"
+	case m.console != nil && c.consoleCode == "":
+		return banner, "Confirmation expired", "Esc cancel"
+	}
+	// Only a completed, contiguous inspection can confirm. The reader
+	// captures this receipt before dispatching any keys.
+	confirm, hint := 0, "Space next · Esc cancel"
+	if end == total && top <= m.display.Load().prefix(m.inspection) {
+		confirm, hint = 1, "y confirm · Esc cancel"
+		if m.console != nil {
+			hint = "Type " + c.consoleCode + " · Esc cancel"
+		}
+	}
+	return fmt.Sprintf(frameFormat, m.inspection, m.width, m.height, top, end, confirm) + banner, "", hint
+}
+
 func (m *model) compareFooter() (string, string) {
 	c := m.compare
 	status := m.notice
-	switch {
-	case c.marking:
-		return "Marking…", ""
-	case c.confirm != "":
-		if status == "" {
-			status = c.problem
-		}
-		return status, "y confirm · Esc cancel"
-	case c.entry != nil:
-		return status, "Enter restore · Ctrl+U clear · Esc cancel"
-	}
 	if status == "" {
 		status = c.problem
 	}
-	if status == "" {
+	hint := "u recompute · w work · j/k scroll"
+	if m.draft != nil || m.mark != nil {
+		hint = "u recompute · j/k scroll"
+		if status == "" {
+			status = "n/p change · t raw · F full · Esc back to draft or selection"
+		}
+	} else if status == "" {
 		status = "n/p change · t raw · F full · Enter go to · Esc back"
 	}
-	hint := "u recompute · w work · j/k scroll"
-	if c.local {
+	switch {
+	case c.local:
 		hint = "M mark reviewed · " + hint
-	} else {
+	case m.canSavePass():
 		hint = "K keep · S save · R restore · X discard · " + hint
+	default:
+		hint = "K keep · X discard · " + hint
 	}
 	return status, hint
 }
 
-func (m *model) visibleRecords() int {
-	return revision.RecordFingerprints(reviewThreads(m.view)).Len()
+// Opening or reflowing a prompt invalidates all earlier display receipts.
+func (m *model) beginCompareDialog(kind string) {
+	c := m.compare
+	m.inspection++
+	c.confirm, c.dialogTop = kind, 0
+	if m.console != nil {
+		// Native keys don't carry read boundaries. As for proposal
+		// decisions, require the answer printed for this prompt.
+		c.consoleCode, c.typed = "", 0
+		if n, err := rand.Int(rand.Reader, big.NewInt(1_000_000)); err == nil {
+			c.consoleCode = fmt.Sprintf("%06d", n)
+		}
+	}
 }
 
 func (m *model) compareKey(k tea.KeyMsg) tea.Cmd {
@@ -480,9 +543,12 @@ func (m *model) compareKey(k tea.KeyMsg) tea.Cmd {
 	if k.Paste {
 		return nil
 	}
+	if c.confirm != "" {
+		return m.compareDialogKey(k.String())
+	}
 	if k.Type == tea.KeyRunes {
 		for _, r := range k.Runes {
-			if cmd := m.compareCommand(string(r)); cmd != nil || m.compare == nil || !c.shown || c.entry != nil {
+			if cmd := m.compareCommand(string(r)); cmd != nil || m.compare == nil || !c.shown || c.entry != nil || c.confirm != "" {
 				return cmd
 			}
 		}
@@ -491,25 +557,52 @@ func (m *model) compareKey(k tea.KeyMsg) tea.Cmd {
 	return m.compareCommand(k.String())
 }
 
-func (m *model) compareCommand(key string) tea.Cmd {
+func (m *model) compareDialogKey(key string) tea.Cmd {
 	c := m.compare
 	m.notice = ""
-	if c.confirm != "" {
-		switch key {
-		case "esc":
-			if c.confirm == "mark" {
-				m.notice = "Cancelled · nothing recorded"
-			}
-			c.confirm, c.saving, c.candidate, c.problem = "", nil, nil, ""
-		case "y":
+	switch {
+	case key == "esc":
+		if c.confirm == "mark" {
+			m.notice = "Cancelled · nothing recorded"
+		}
+		c.confirm, c.saving, c.candidate, c.problem = "", nil, nil, ""
+	case key == "y":
+		if c.confirm == "mark" && c.outdated {
+			c.confirm = ""
+			m.notice = "Outdated · u to inspect the new state before marking"
+		} else if m.console == nil && m.decisionDisplayed() {
 			return m.confirmCompare()
 		}
+	case m.console != nil && len(key) == 1 && key[0] >= '0' && key[0] <= '9':
+		if !m.decisionDisplayed() || c.consoleCode == "" || key[0] != c.consoleCode[c.typed] {
+			c.consoleCode = ""
+			return nil
+		}
+		c.typed++
+		if c.typed == len(c.consoleCode) {
+			return m.confirmCompare()
+		}
+	default:
+		last := max(0, len(m.compareDialog())-max(0, m.height-4))
+		if key == " " || key == "space" || key == "pgdown" {
+			c.dialogTop = min(last, m.keyFrame.prefix(m.inspection))
+		} else {
+			c.dialogTop = scroll(key, c.dialogTop, last)
+		}
+	}
+	return nil
+}
+
+func (m *model) compareCommand(key string) tea.Cmd {
+	c := m.compare
+	m.notice, c.problem = "", ""
+	if (key == "enter" || key == "w") && (m.draft != nil || m.mark != nil) {
+		m.notice = "Esc back · finish the draft or selection before navigating"
 		return nil
 	}
-	c.problem = ""
 	switch key {
 	case "esc", "O", "f6":
-		c.shown = false
+		c.shown, c.markAfter = false, false
 	case "q":
 		return m.leaveReview()
 	case "n", "right", "p", "left":
@@ -584,7 +677,7 @@ func (m *model) startMark() tea.Cmd {
 	case c.outdated || c.afterRevision != m.view.Revision:
 		m.notice = "Outdated · u to inspect the new state before marking"
 	default:
-		c.confirm = "mark"
+		m.beginCompareDialog("mark")
 	}
 	return nil
 }
@@ -593,11 +686,6 @@ func (m *model) confirmCompare() tea.Cmd {
 	c := m.compare
 	switch c.confirm {
 	case "mark":
-		if c.outdated || c.round == nil {
-			c.confirm = ""
-			m.notice = "Outdated · u to inspect the new state before marking"
-			return nil
-		}
 		c.marking = true
 		gen, guard := c.gen, c.round.Guard
 		opts := revision.RoundOptions{Options: revision.Options{Path: m.target}, Handle: m.author, Images: m.images}
@@ -626,6 +714,9 @@ func (m *model) finishMark(msg markedMsg) tea.Cmd {
 	case errors.Is(msg.err, revision.ErrStaleGuard):
 		c.outdated = true
 		c.problem = "Mark refused · the file, images or discussion changed · u to inspect the new state"
+	case errors.Is(msg.err, revision.ErrMarkUncertain):
+		c.outdated = true
+		c.problem = "Mark durability uncertain · u to inspect again"
 	case errors.Is(msg.err, revision.ErrMarkInterrupted):
 		c.outdated = true
 		c.problem = "Mark did not complete · previous pass still applies · u to inspect again"

@@ -180,7 +180,8 @@ func (m *model) startSave() {
 		c.problem = "Not saved · encryption unavailable · pass kept only in memory"
 		return
 	}
-	c.confirm, c.saving = "save", &pendingSave{store, code, p.binding}
+	c.saving = &pendingSave{store, code, p.binding}
+	m.beginCompareDialog("save")
 }
 
 func (m *model) savePass() {
@@ -214,8 +215,11 @@ func (m *model) writePass(store *preferences.Recovery) {
 func (m *model) discardPass() {
 	m.livePass()
 	if s := m.live.store; s != nil {
-		if err := s.Discard(); err != nil && !errors.Is(err, preferences.ErrDraftChanged) {
+		if err := s.Discard(); err != nil {
 			m.compare.problem = "Saved pass not discarded · " + err.Error()
+			if errors.Is(err, preferences.ErrDraftChanged) {
+				m.compare.problem = "Saved pass changed or removed · not discarded · R to restore"
+			}
 			return
 		}
 	} else if m.live.pass == nil {
@@ -290,7 +294,7 @@ func (m *model) restorePass(code string) {
 		m.notice = "Cannot restore · check code, reviewer and review"
 		return
 	}
-	c.confirm = "restore"
+	m.beginCompareDialog("restore")
 	c.candidate = &livePass{revision: s.Revision, markdown: s.Markdown, records: s.Records, restored: true,
 		savedAt: s.SavedAt, savedOrigin: s.Origin, otherListener: s.Instance != m.view.Instance || s.Origin != m.origin()}
 	c.saving = &pendingSave{store: store, bound: b}

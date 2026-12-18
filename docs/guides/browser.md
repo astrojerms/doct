@@ -158,8 +158,9 @@ to the server, and nobody else sees it. For a durable pass, use
    from**. It can't be selected, copied, or commented on.
 3. Step through **Changes since your pass** with **Previous change** and
    **Next change** (`,` and `.` when keyboard shortcuts are on). Each entry
-   names its kind, line, and section on both sides. **Source only** marks
-   syntax and diagram edits, and **Coarse** marks a large rewrite. Open the
+   names its kind, line, and affected sections on both sides. **Source only**
+   marks edits that can't be placed in the preview, such as changes to link
+   destinations. **Coarse** marks a large rewrite. Open the
    source of a change to see the exact bytes of both sides, or choose
    **Full view** for the whole current document. Images aren't compared.
 4. Check the cards badged as new or changed. On a **Reported addressed**
@@ -179,8 +180,12 @@ group lists [`work`](../reference/review-commands.md#remaining-work) by
 thread and kind.
 
 A browser pass ends when you reload or close the page, change reviewer
-name, sign out or lose access, or the listener or review changes. The
-baseline is then **missing**. To keep it, choose **Save pass…** and store
+name, sign out or lose access, or the listener or review changes. If the
+file had no review when you marked it, the first comment or highlight
+creates one and ends that pass. The baseline is then **missing**. Mark it
+again in the new review.
+
+To keep a pass when you close the page, choose **Save pass…** and store
 the one-time code separately. Saving is offered only in open loopback
 reviews and local presentations, never on HTTPS or in workspaces. The
 saved pass is encrypted in this browser profile, separate from drafts, and
@@ -190,6 +195,11 @@ images, guards, or keys. To bring it back, choose **Restore pass…**, enter
 the code, check the origin, save time, and revision, and choose **Use this
 pass**. A wrong code makes the baseline **unavailable**. **Forget pass**
 also removes the saved copy.
+
+A saved pass doesn't include the old preview. After you restore a pass,
+replacements and removals appear as **Source only**. Choose **Source of
+change** for the entry to compare the original and current Markdown.
+Additions still appear inline where the browser can place them.
 
 ## Edit, withdraw or restore a message
 

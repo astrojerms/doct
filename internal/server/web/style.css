@@ -622,7 +622,6 @@ html[data-workspace] #workspace-open { flex: none; }
 .ghost-tag { color: var(--on-green); background: var(--green); }
 .ghost-block { display: block; margin-block: .6em; padding: 4px 10px; border-left: 3px solid var(--red); background: var(--desk); }
 .ghost-block del p { margin-block: .3em; }
-.ghost-source del { font-family: ui-monospace, monospace; font-size: .85em; }
 #document [data-start]::highlight(change) { background: #c9efd9; color: #0b2a1e; text-decoration: underline var(--green); }
 #document [data-start]::highlight(change-active) { background: #8fdcb4; color: #08251a; text-decoration: underline double var(--green); }
 .since { font-size: 12px; font-weight: 650; color: var(--green); background: var(--tint); border-radius: 4px; padding: 0 5px; margin-left: 4px; }

@@ -1,5 +1,5 @@
 const { expect } = require('@playwright/test');
-const { readFileSync, writeFileSync } = require('node:fs');
+const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test, openLive, painted } = require('./open');
 const { button, card, message } = require('./discussion');
@@ -61,6 +61,12 @@ test('compare a replacement and a final deletion without making removed text sel
   await expect(baseline(page)).toHaveText(/^Baseline: missing/);
   await expect(page.locator('#round-hint')).toContainText('doct round PATH --as HANDLE');
   await expect(button(panel(page), 'Compare')).toBeDisabled();
+  await mark(page);
+  // A first write gives the file its review ID. The original page-only
+  // pass cannot be saved under that ID even when no source bytes changed.
+  cli('init', file);
+  await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+  await expect(button(panel(page), 'Save pass…')).toBeDisabled();
   await mark(page);
   await expect(page.locator('#round-lifetime')).toHaveText(`Kept for this page only · from ${origin}`);
 
@@ -131,27 +137,116 @@ test('an external save outdates the comparison until the reviewer continues', as
   await expect(page.locator('#document')).toContainText('two');
   await button(panel(page), 'Compare').click();
   await expect(page.locator('#document [data-ghost="changed"]')).toHaveText('Changed fromone');
+  await button(changes(page), 'Source of change 1').click();
+  await expect(page.locator('#source-after ins')).toHaveText('two');
   writeFileSync(file, 'Alpha six gamma.\n');
   await expect(page.locator('#document')).toContainText('six');
   await expect(page.locator('#compare-status')).toContainText('Comparison outdated');
+  await expect(page.locator('#change-source')).toBeHidden();
+  await expect(page.locator('#source-before')).toBeEmpty();
+  await expect(page.locator('#source-after')).toBeEmpty();
   await expect(page.locator('#document [data-ghost]')).toHaveCount(0);
   await expect(changes(page)).toBeHidden();
   await button(panel(page), 'Update comparison').click();
   await expect(page.locator('#document [data-ghost="changed"]')).toHaveText('Changed fromone');
   expect(await painted(page, 'change')).toEqual(['six']);
+  await button(changes(page), 'Source of change 1').click();
+  await expect(page.locator('#source-after ins')).toHaveText('six');
+});
+
+test('keep multiline code deletions at their exact line and prose deletions out of the next heading', async ({ page, session }) => {
+  await session.open('A old\n\n# Next\n\n```\nfirst\nsecond\nthird\nfourth\n```\n');
+  await mark(page);
+  writeFileSync(session.file, 'A\n\n# Next\n\n```\nfirst\nfourth\n```\n');
+  const code = page.locator('#document pre code');
+  await expect(code).toHaveText('first fourth');
+  await button(panel(page), 'Compare').click();
+  await expect(page.locator('#document p [data-ghost="removed"] del')).toHaveText('old');
+  expect(await code.textContent()).toBe('first\nRemovedsecond\nthird\nfourth\n');
+  await button(changes(page), 'Source of change 2').click();
+  expect(await page.locator('#source-before del').textContent()).toBe('second\nthird\n');
+  await button(page, 'Back to change').click();
+  await button(panel(page), 'Full view').click();
+  expect(await code.textContent()).toBe('first\nfourth\n');
+
+  // Without a surviving line after the deletion, the closing fence is
+  // not a mapped insertion point. Don't borrow the enclosing block.
+  await mark(page);
+  writeFileSync(session.file, 'A\n\n# Next\n\n```\nfirst\n```\n');
+  await expect(code).toHaveText('first');
+  await button(panel(page), 'Compare').click();
+  await expect(changes(page).locator('.change-item')).toHaveText(/^Change 1: Source only/);
+  await expect(page.locator('#document [data-ghost]')).toHaveCount(0);
+  await button(changes(page), 'Source of change 1').click();
+  expect(await page.locator('#source-before del').textContent()).toBe('fourth\n');
+});
+
+test('place an entire single-line deletion at the end of the empty document', async ({ page, session }) => {
+  await session.open('Only words.');
+  await mark(page);
+  writeFileSync(session.file, '');
+  const article = page.locator('#document');
+  await expect(article).toBeEmpty();
+  await button(panel(page), 'Compare').click();
+  await expect(changes(page).locator('.change-item')).toContainText('current line 1 (empty document)');
+  await expect(article.locator(':scope > [data-ghost="removed"] del')).toHaveText('Only words.');
+  await button(panel(page), 'Full view').click();
+  await expect(article).toBeEmpty();
+});
+
+test('name all overlapping sections on both sides, including repeated setext headings', async ({ page, session }) => {
+  const before = '# Root\n\nIntro.\n\nPart\n----\nOld text\n## Part\nOld end\n\n# Stable\n';
+  const after = '# Root\n\nIntro.\n\n### New\nNew text\nLast\n====\nFinal words\n\n# Stable\n';
+  await session.open(before);
+  await mark(page);
+  writeFileSync(session.file, after);
+  await expect(page.locator('#document')).toContainText('Final words');
+  await button(panel(page), 'Compare').click();
+  const item = changes(page).locator('.change-item');
+  await expect(item).toHaveCount(1);
+  expect(await item.innerText()).toMatch(/before line 5 \(§ Root, § Part \(1 of 2\), § Part \(2 of 2\)\) · current line 5 \(§ Root, § New, § New text Last\)/);
+});
+
+test('list the whole outline for coarse replacements, not heading lookalikes in code', async ({ page, session }) => {
+  const sections = name => `# ${name}\n\n${(name + ' line\n').repeat(260)}\n~~~\n# Fake\n~~~\n\n${name} end\n===\n`;
+  await session.open(sections('Old'));
+  await mark(page);
+  writeFileSync(session.file, sections('New'));
+  await expect(page.locator('#document h1').last()).toHaveText('New end');
+  await button(panel(page), 'Compare').click();
+  const item = changes(page).locator('.change-item');
+  await expect(item).toHaveCount(1);
+  expect(await item.innerText()).toMatch(/Coarse · before line 1 \(§ Old, § Old end\) · current line 1 \(§ New, § New end\)/);
+});
+
+test('end the pass when an existing review replaces an uninitialized document', async ({ page, session, workDir }) => {
+  const source = 'Same source.\n';
+  const other = join(workDir, 'other.md');
+  writeFileSync(other, source);
+  session.cli('comment', other, '--quote', 'Same', '--body', 'Another review');
+  await session.open(source);
+  await mark(page);
+  renameSync(`${other}.doct.json`, `${session.file}.doct.json`);
+  await expect(page.locator('#cards')).toContainText('Another review');
+  await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+  await expect(button(panel(page), 'Compare')).toBeDisabled();
+  await expect(button(panel(page), 'Save pass…')).toBeDisabled();
 });
 
 test('label syntax-only changes as source and keep navigation by keyboard', async ({ page, session }) => {
   const { file } = session;
-  await session.open('# Plan\n\nRead [the guide](a.md) now.\n\nKeep this.\n');
+  await session.open('# Plan\n\nRead [the guide](a.md) now.\n\nKeep this.\n\nSome *text* here.\n\n[Old](secret) next.\n');
   await mark(page);
-  writeFileSync(file, '# Plan\n\nRead [the guide](b.md) now.\n\nKeep that.\n');
+  writeFileSync(file, '# Plan\n\nRead [the guide](b.md) now.\n\nKeep that.\n\nSome **text** here.\n\n[New]() next.\n');
   await expect(page.locator('#document')).toContainText('Keep that');
   await button(panel(page), 'Compare').click();
   const items = changes(page).locator('.change-item');
-  await expect(items).toHaveCount(2);
+  await expect(items).toHaveCount(4);
   await expect(items.nth(0)).toHaveText(/^Change 1: Source only · before line 3 \(§ Plan\) · current line 3 \(§ Plan\)/);
   await expect(items.nth(1)).toHaveText(/^Change 2: Changed/);
+  await expect(items.nth(2)).toHaveText(/^Change 3: Source only/);
+  await expect(items.nth(3)).toHaveText(/^Change 4: Source only/);
+  expect(await painted(page, 'change')).toEqual(['at']);
   await expect(page.locator('#document [data-ghost]')).toHaveCount(1);
   await button(panel(page), 'Next change').press('Enter');
   await expect(items.nth(0)).toBeFocused();
@@ -163,13 +258,14 @@ test('label syntax-only changes as source and keep navigation by keyboard', asyn
 
 test('save, fail to restore and restore a pass apart from drafts', async ({ page, session }) => {
   const { file } = session;
-  const url = await session.open('Alpha one gamma.\n\nTail.\n');
+  const url = await session.open('Alpha one gamma.\n\n[Read](old) next.\n\nTail.\n');
   const origin = new URL(url).origin;
   await page.locator('#author').fill('Jo');
   // A review gets its ID on its first write.
   await select(page, { text: 'Tail.', offset: 0 }, { text: 'Tail.', offset: 4 });
   await button(page, 'Highlight').click();
   await expect(page.locator('#cards .card')).toHaveCount(1);
+  await expect(baseline(page)).toHaveText(/^Baseline: missing/);
   await expect(button(panel(page), 'Save pass…')).toBeDisabled();
   await mark(page);
 
@@ -195,7 +291,7 @@ test('save, fail to restore and restore a pass apart from drafts', async ({ page
   expect(stored[0]).not.toContain('Alpha');
   expect((await page.evaluate(() => indexedDB.databases())).map(db => db.name)).not.toContain('doct-recovery');
 
-  writeFileSync(file, 'Alpha two gamma.\n\nTail.\n');
+  writeFileSync(file, 'Alpha two gamma.\n\n[Read]() next.\n\nTail.\n\nExtra.\n');
   await expect(page.locator('#document')).toContainText('two');
   await page.reload();
   await expect(page.locator('#connection')).toHaveText('Live');
@@ -224,7 +320,18 @@ test('save, fail to restore and restore a pass apart from drafts', async ({ page
   await expect(baseline(page)).toHaveText(/^Baseline: available/);
   await expect(page.locator('#round-lifetime')).toContainText('Saved in this browser');
   await button(panel(page), 'Compare').click();
-  await expect(page.locator('#document [data-ghost="changed"]')).toHaveText('Changed from (source)one');
+  const items = changes(page).locator('.change-item');
+  await expect(items).toHaveText([/^Change 1: Source only/, /^Change 2: Source only/, /^Change 3: Added/]);
+  await expect(page.locator('#document [data-ghost]')).toHaveText('Added');
+  await expect(page.locator('#document')).not.toContainText('old');
+  await button(changes(page), 'Source of change 1').click();
+  await expect(page.locator('#source-before del')).toHaveText('one');
+  await expect(page.locator('#source-after ins')).toHaveText('two');
+  await button(page, 'Back to change').click();
+  await button(changes(page), 'Source of change 2').click();
+  await expect(page.locator('#source-before del')).toHaveText('old');
+  await expect(page.locator('#source-after-meta')).toContainText('insertion point');
+  await button(page, 'Back to change').click();
 
   // Changing the reviewer ends the pass in this page, not the saved copy.
   await page.locator('#author').fill('Lee');
@@ -306,7 +413,9 @@ test('reattaching to the same words at another occurrence changes just the threa
 
 test('mark every new discussion record beyond the first fifty shortcuts', async ({ page, session }) => {
   const { file, cli } = session;
-  await session.open('Review the plan.\n');
+  writeFileSync(file, 'Review the plan.\n');
+  cli('init', file);
+  await openLive(page, await session.start());
   await mark(page);
   let last;
   for (let i = 1; i <= 26; i++) {

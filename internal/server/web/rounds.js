@@ -89,38 +89,67 @@ function lineOf(starts, offset) {
   return lo;
 }
 
-// ATX headings outside fenced code. Repeated titles are told apart by their
-// position, never by claiming that a section moved.
+// Keep both sides' outlines independent, including for saved passes where
+// only the Markdown is available. A heading owns its subheadings as well.
 function headings(bytes) {
+  const out = [], parents = [], seen = new Map();
+  function add(start, level, text) {
+    const title = text.trim().replace(/\s+/g, ' ') || 'Untitled';
+    const ordinal = (seen.get(title) ?? 0) + 1;
+    seen.set(title, ordinal);
+    while (parents.at(-1)?.level >= level) parents.pop();
+    const heading = {start, level, title, ordinal, parent: parents.at(-1)};
+    out.push(heading);
+    parents.push(heading);
+  }
+
   const text = decoder.decode(bytes);
-  const out = [], seen = new Map();
-  let offset = 0, fence = '';
-  for (const line of text.split('\n')) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if (marker && (!fence || marker[0] === fence[0] && marker.length >= fence.length)) fence = fence ? '' : marker;
-    else if (!fence) {
-      const match = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*#*[ \t]*\r?$/.exec(line);
-      if (match) {
-        const title = (match[1] ?? '').trim() || 'Untitled';
-        const ordinal = (seen.get(title) ?? 0) + 1;
-        seen.set(title, ordinal);
-        out.push({start: offset, title, ordinal});
-      }
+  const containers = /^(?: {0,3}(?:>[ \t]?|(?:[-+*]|\d{1,9}[.)])[ \t]+))+/gm;
+  let offset = 0, fence = '', paragraph;
+  for (const match of text.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+    const start = offset;
+    offset += utf8Length(match[0]);
+    const line = match[0].replace(/[\r\n]+$/, '').replace(containers, '');
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
+      continue;
     }
-    offset += utf8Length(line) + 1;
+    const atx = /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/.exec(line);
+    const setext = paragraph && /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
+    if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) fence = marker[1];
+    else if (atx) add(start, atx[1].length, atx[2].trimEnd().replace(/[ \t]#+$/, ''));
+    else if (setext) {
+      const title = text.slice(paragraph.index, match.index).replace(containers, '');
+      add(paragraph.start, setext[1][0] === '=' ? 1 : 2, title);
+    } else if (line.trim() && !/^ {0,3}(?:[-*_][ \t]*){3,}$/.test(line) && (paragraph || !/^(?: {4}|\t)/.test(line))) {
+      paragraph ??= {start, index: match.index};
+      continue;
+    }
+    paragraph = null;
   }
   for (const heading of out) heading.total = seen.get(heading.title);
   return out;
 }
 
-function section(list, offset) {
-  let found;
-  for (const heading of list) {
-    if (heading.start > offset) break;
-    found = heading;
+function sections(list, {start, end}) {
+  // Include the containing section and its ancestors at the insertion
+  // point, then each new section up to (but not including) the end.
+  let lo = 0, hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid].start <= start) lo = mid + 1;
+    else hi = mid;
   }
-  if (!found) return 'preamble';
-  return found.total > 1 ? `§ ${found.title} (${found.ordinal} of ${found.total})` : `§ ${found.title}`;
+  const touched = [];
+  for (let h = list[lo - 1]; h; h = h.parent) touched.unshift(h);
+  for (let i = lo; i < list.length && list[i].start < end; i++) touched.push(list[i]);
+  const labels = touched.map(h => {
+    const title = h.title.length > 120 ? h.title.slice(0, 119) + '…' : h.title;
+    return h.total > 1 ? `§ ${title} (${h.ordinal} of ${h.total})` : `§ ${title}`;
+  });
+  if (!lo) labels.unshift('preamble');
+  return labels.join(', ');
 }
 
 function excerpt(bytes, {start, end}) {
@@ -142,6 +171,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   let mode = 'full', comparison = null, decoration = null, active = -1;
   let classified = null, generation = 0;
   let restored = null, pending = null;
+  let detached = false;
   if (workspace) panel.remove();
 
   function currentScope() {
@@ -150,11 +180,11 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       review_id: view.presentation?.review_id ?? ''};
   }
 
-  // Any change of reviewer, listener, review or presentation ends the pass.
-  // The first ID given to a new review is its initialization, not a change.
-  function sameScope(next) {
-    return scope && scope.reviewer === next.reviewer && scope.instance === next.instance &&
-      scope.review_id === next.review_id && (scope.document_id === next.document_id || !scope.document_id);
+  // Initializing a review also changes its binding: a pass without a
+  // document ID must never be adopted or saved under the new ID.
+  function sameScope(next, previous = scope) {
+    return previous.reviewer === next.reviewer && previous.instance === next.instance &&
+      previous.review_id === next.review_id && previous.document_id === next.document_id;
   }
 
   function clearSource() {
@@ -207,15 +237,15 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     hint.textContent = held ? '' : 'For a served file, its local owner can compare durable passes with doct round PATH --as HANDLE ' +
       'or write a private report with --html -o NEW.';
     hint.hidden = held;
-    markButton.disabled = !crypto.subtle || !view.revision;
+    markButton.disabled = detached || !crypto.subtle || !view.revision;
     compareButton.disabled = !held;
     compareButton.setAttribute('aria-pressed', String(mode !== 'full'));
     fullButton.setAttribute('aria-pressed', String(mode === 'full'));
     const changes = mode === 'compare' && comparison ? comparison.items.length : 0;
     prevButton.disabled = nextButton.disabled = !changes;
     saveButton.hidden = restoreButton.hidden = !savable;
-    saveButton.disabled = !held || !view.document_id;
-    restoreButton.disabled = held || !view.document_id;
+    saveButton.disabled = !held || !scope.document_id;
+    restoreButton.disabled = detached || held || !scope.document_id;
     forgetButton.disabled = !held;
     update.hidden = mode !== 'outdated';
     list.hidden = mode !== 'compare' || !changes;
@@ -275,11 +305,13 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const geometry = getRuns().filter(run => !run.span.closest('[data-ghost]')).map(run => {
       const block = topLevel(article, run.span);
       if (!blocks.has(block)) blocks.set(block, blocks.size);
-      return {start: run.start, end: run.end, block: blocks.get(block)};
+      return {start: run.start, end: run.end, block: blocks.get(block),
+        code: !!run.span.closest('pre'), diagram: !!run.span.closest('.document-diagram'),
+        heading: !!run.span.closest('h1,h2,h3,h4,h5,h6')};
     });
     const listed = await fingerprints(view);
     if (current !== generation) return;
-    if (getView()?.revision !== view.revision || !sameScopeOrNew(inspected)) {
+    if (getView()?.revision !== view.revision || !sameScope(currentScope(), inspected)) {
       return notify('The review changed while marking. Inspect it and mark again.');
     }
     discard();
@@ -294,36 +326,27 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     render();
   };
 
-  function sameScopeOrNew(inspected) {
-    const now = currentScope();
-    return now.reviewer === inspected.reviewer && now.instance === inspected.instance &&
-      now.document_id === inspected.document_id && now.review_id === inspected.review_id;
-  }
-
   // Ordered, classified changes between the pass and the displayed source.
   function compute() {
     const view = getView();
     const current = getSource();
     const edits = inlineEdits(pass.markdown, current);
+    const images = compareImages(view, current);
+    if (!edits.length) return {revision: view.revision, items: [], images};
     const before = {starts: lineStarts(pass.markdown), headings: headings(pass.markdown)};
     const after = {starts: lineStarts(current), headings: headings(current)};
     const runs = getRuns();
     const items = edits.map((edit, index) => {
-      let type = edit.coarse ? 'coarse' : edit.kind;
-      if (!edit.coarse) {
-        const shown = intersecting(runs, edit.after);
-        const diagram = shown.some(run => run.span.closest('.document-diagram'));
-        const old = pass.runs ? intersecting(pass.runs, edit.before) : null;
-        const afterOK = edit.kind === 'removed' || (shown.length && !diagram);
-        const beforeOK = edit.kind === 'added' || !old || old.length;
-        if (!afterOK || !beforeOK) type = 'source';
-      }
-      const where = `before line ${lineOf(before.starts, edit.before.start)} (${section(before.headings, edit.before.start)}) · ` +
-        `current line ${lineOf(after.starts, edit.after.start)} (${section(after.headings, edit.after.start)})`;
+      const placement = !edit.coarse && locate(edit, runs, current);
+      const type = edit.coarse ? 'coarse' : placement ? edit.kind : 'source';
+      const prior = pass.markdown.length ? sections(before.headings, edit.before) : 'empty document';
+      const now = current.length ? sections(after.headings, edit.after) : 'empty document';
+      const where = `before line ${lineOf(before.starts, edit.before.start)} (${prior}) · ` +
+        `current line ${lineOf(after.starts, edit.after.start)} (${now})`;
       const text = edit.kind === 'removed' ? excerpt(pass.markdown, edit.before) : excerpt(current, edit.after);
-      return {edit, type, index, label: `Change ${index + 1}: ${labels[type]} · ${where}${text ? ` · “${text}”` : ''}`};
+      return {edit, type, index, placement, label: `Change ${index + 1}: ${labels[type]} · ${where}${text ? ` · “${text}”` : ''}`};
     });
-    return {revision: view.revision, items, images: compareImages(view, current)};
+    return {revision: view.revision, items, images};
   }
 
   // A live pass holds no image evidence, and launch grants cannot reveal an
@@ -336,36 +359,99 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       'Only Markdown changes to image references appear as source changes.'] : null;
   }
 
-  function intersecting(runs, {start, end}) {
-    if (start === end) return [];
-    return runs.filter(run => run.start < end && run.end > start);
+  function runAfter(runs, point) {
+    let lo = 0, hi = runs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (runs[mid].end <= point) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
   }
 
-  // Removed text, from the pass's own rendered runs where the page kept them,
-  // otherwise its exact source labelled as such. Never selectable.
-  function ghostText(edit, block) {
-    const {start, end} = edit.before;
-    const old = pass.markdown;
-    const parts = [];
-    if (!pass.runs) {
-      parts.push(decoder.decode(old.subarray(start, end)));
-      return {parts, source: true};
+  // Line breaks and the marker before a rendered heading aren't text
+  // runs. Other gaps may hide destinations, entities or generated content.
+  function layoutGap(bytes, from, to, next) {
+    if (from === to) return true;
+    const gap = decoder.decode(bytes.subarray(from, to));
+    if (/^[ \t\r\n]*$/.test(gap)) return true;
+    return (next?.heading || next?.span?.closest('h1,h2,h3,h4,h5,h6')) && /^[ \t\r\n]*#{1,6}[ \t]+$/.test(gap);
+  }
+
+  function mapped(runs, bytes, {start, end}) {
+    if (!runs) return;
+    const first = runAfter(runs, start);
+    let i = first, from = start;
+    for (; i < runs.length && runs[i].start < end; i++) {
+      const run = runs[i];
+      if (run.diagram || run.span?.closest('.document-diagram')) return;
+      if (from < run.start && !layoutGap(bytes, from, run.start, run)) return;
+      from = run.end;
     }
+    if (i === first || (from < end && !layoutGap(bytes, from, end))) return;
+    return {first, limit: i};
+  }
+
+  // Locate the edit before splitting any runs. Saved passes have no old
+  // preview geometry: never use raw Markdown as if it were rendered text.
+  function locate(edit, runs, source) {
+    const old = edit.kind !== 'added' && mapped(pass.runs, pass.markdown, edit.before);
+    if (edit.kind !== 'added' && !old) return;
+    const p = edit.after.start;
+    if (edit.kind !== 'removed') {
+      const shown = mapped(runs, source, edit.after);
+      if (shown) return {old, point: Math.max(p, runs[shown.first].start)};
+      return;
+    }
+
+    const i = runAfter(runs, p);
+    const next = runs[i], previous = runs[i - 1];
+    const multiline = pass.markdown.subarray(edit.before.start, edit.before.end).includes(10);
+    // A removed paragraph or section goes between blocks, never before
+    // the containing block of an interior line (notably in fenced code).
+    const wholeLine = !p || source[p - 1] === 10;
+    const code = pass.runs[old.first].code;
+    if (!source.length || (p === source.length && !code && (multiline || wholeLine))) {
+      return {old, append: true, block: true};
+    }
+    if (multiline && wholeLine && !code) {
+      if (next && p <= next.start && layoutGap(source, p, next.start, next)) {
+        const block = topLevel(article, next.span);
+        if (block && (!previous || topLevel(article, previous.span) !== block) &&
+            !next.span.closest('pre, .document-diagram')) {
+          return {old, point: next.start, block: true};
+        }
+      }
+    }
+    if (next && next.start <= p && !next.span.closest('.document-diagram')) return {old, point: p};
+    if (previous?.end === p && !previous.span.closest('.document-diagram')) return {old, point: p, after: true};
+  }
+
+  // Only mapped old runs supply removed text. Keep literal code lines,
+  // including the line break before the next surviving line.
+  function ghostText(edit, {old, block}) {
+    const {start, end} = edit.before;
+    const bytes = pass.markdown;
+    const parts = [];
     let previous;
-    for (const run of intersecting(pass.runs, edit.before)) {
+    for (let i = old.first; i < old.limit; i++) {
+      const run = pass.runs[i];
       const from = Math.max(start, run.start), to = Math.min(end, run.end);
-      const text = decoder.decode(old.subarray(from, to));
-      if (previous && old.subarray(previous.end, run.start).includes(10)) {
+      if (run.code && (!previous || previous.block === run.block)) {
+        const gap = bytes.subarray(previous?.end ?? start, from);
+        if (gap.length) parts.push(decoder.decode(gap).replace(/[^\n]/g, ''));
+      } else if (previous && bytes.subarray(previous.end, run.start).includes(10)) {
         if (block && previous.block !== run.block) parts.push(null);
         else parts.push(' ');
       }
-      parts.push(text);
+      parts.push(decoder.decode(bytes.subarray(from, to)));
       previous = run;
     }
-    return {parts, source: false};
+    if (previous.code && previous.end < end) parts.push(decoder.decode(bytes.subarray(previous.end, end)).replace(/[^\n]/g, ''));
+    return parts;
   }
 
-  function ghost(item, block) {
+  function ghost(item) {
     const {edit, index} = item;
     const label = edit.kind === 'changed' ? 'Changed from' : edit.kind === 'removed' ? 'Removed' : 'Added';
     if (edit.kind === 'added') {
@@ -375,12 +461,13 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       tag.inert = true;
       return tag;
     }
-    const {parts, source} = ghostText(edit, block);
-    const container = element(block ? 'div' : 'span', '', `ghost ghost-${edit.kind}${block ? ' ghost-block' : ''}${source ? ' ghost-source' : ''}`);
+    const {block} = item.placement;
+    const parts = ghostText(edit, item.placement);
+    const container = element(block ? 'div' : 'span', '', `ghost ghost-${edit.kind}${block ? ' ghost-block' : ''}`);
     container.dataset.ghost = edit.kind;
     container.dataset.change = index;
     container.inert = true;
-    container.append(element('span', source ? `${label} (source)` : label, 'ghost-label'));
+    container.append(element('span', label, 'ghost-label'));
     const removed = element('del');
     if (block) {
       let paragraph = element('p');
@@ -402,12 +489,13 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     if (!comparison) return;
     const runs = getRuns();
     const source = getSource();
-    const rendered = comparison.items.filter(item => item.type !== 'source' && item.type !== 'coarse');
+    const rendered = comparison.items.filter(item => item.placement);
     const cuts = new Map();
-    for (const {edit} of rendered) {
-      const p = edit.after.start;
-      const run = runs.find(r => r.start < p && p < r.end);
-      if (run) {
+    for (const {placement} of rendered) {
+      if (placement.append || placement.after) continue;
+      const p = placement.point;
+      const run = runs[runAfter(runs, p)];
+      if (run.start < p) {
         if (!cuts.has(run)) cuts.set(run, new Set());
         cuts.get(run).add(p);
       }
@@ -428,25 +516,15 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     collectRuns();
     const split = getRuns();
     const ghosts = [];
-    const lineBreak = (from, to) => source.subarray(from, to).includes(10);
     for (const item of rendered) {
-      const {edit} = item;
-      const p = edit.after.start;
-      const next = split.find(r => r.start >= p);
-      const previous = split.findLast(r => r.end <= p);
-      // Removed lines between blocks become a removed block. Anything else
-      // stays inline at its exact insertion point, including inside code.
-      const inside = cuts.size && [...cuts.values()].some(points => points.has(p));
-      const inline = inside || edit.kind !== 'removed' ||
-        !pass.markdown.subarray(edit.before.start, edit.before.end).includes(10);
-      let node = ghost(item, !inline);
-      if (inline && next && (next.start === p || !lineBreak(p, next.start))) next.span.before(node);
-      else if (inline && previous && !lineBreak(previous.end, p)) previous.span.after(node);
+      const {point, append, block, after} = item.placement;
+      const node = ghost(item);
+      if (append) article.append(node);
       else {
-        if (inline) node = ghost(item, edit.kind !== 'added');
-        const block = next && topLevel(article, next.span);
-        if (block) block.before(node);
-        else article.append(node);
+        const i = runAfter(split, point);
+        if (after) split[i - 1].span.after(node);
+        else if (block) topLevel(article, split[i].span).before(node);
+        else split[i].span.before(node);
       }
       item.node = node;
       ghosts.push(node);
@@ -474,7 +552,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   function highlight() {
     const ranges = [];
     for (const item of comparison?.items ?? []) {
-      if (item.type === 'source' || item.type === 'coarse' || item.edit.kind === 'removed') continue;
+      if (!item.placement || item.edit.kind === 'removed') continue;
       item.range = project(item.edit.after);
       if (item.range) ranges.push(item.range);
     }
@@ -532,7 +610,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     status.textContent = !count ? (pass.revision === view.revision ?
       'No source changes since your pass. Discussion changes are listed above.' :
       'No source changes since your pass.') :
-      `Comparing revision ${shortRevision(pass.revision)} with current ${shortRevision(view.revision)}: ${count} change${count === 1 ? '' : 's'}. Removed text is shown but cannot be selected.`;
+      `Comparing revision ${shortRevision(pass.revision)} with current ${shortRevision(view.revision)}: ${count} change${count === 1 ? '' : 's'}. Removed text in the preview cannot be selected.`;
     render();
     if (active >= 0) focusChange(active);
     else restorePosition(position);
@@ -576,7 +654,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const view = getView();
     $('#change-source-title').textContent = `Source of change ${index + 1}`;
     $('#change-source-note').textContent = `${labels[item.type]} · exact UTF-8 bytes on each side.` +
-      (item.type === 'source' ? ' This change is visible only in source.' : item.type === 'coarse' ? ' Alignment exceeded its bound, so this is one coarse replacement.' : '');
+      (item.type === 'source' ? ' This change cannot be reliably placed in the preview.' : item.type === 'coarse' ? ' Alignment exceeded its bound, so this is one coarse replacement.' : '');
     fill($('#source-before'), $('#source-before-meta'), pass.markdown, edit.before, `Your pass · revision ${pass.revision}`, 'del');
     fill($('#source-after'), $('#source-after-meta'), getSource(), edit.after, `Current · revision ${view.revision}`, 'ins');
     sourceModal.show();
@@ -630,7 +708,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   };
 
   function subject() {
-    return {review_id: scope.review_id, document_id: getView().document_id, author: scope.reviewer};
+    return {review_id: scope.review_id, document_id: scope.document_id, author: scope.reviewer};
   }
 
   saveButton.onclick = () => {
@@ -654,11 +732,11 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   };
   $('#pass-save-confirm').onclick = async () => {
     const held = pass;
-    if (!held || !getView().document_id) return;
+    if (!held || !scope.document_id || !sameScope(currentScope())) return;
     $('#pass-save-confirm').disabled = true;
     $('#pass-save-error').textContent = '';
     const record = {
-      reviewer: scope.reviewer, document_id: getView().document_id, review_id: scope.review_id, origin: location.origin,
+      reviewer: scope.reviewer, document_id: scope.document_id, review_id: scope.review_id, origin: location.origin,
       saved_at: new Date().toISOString(), revision: held.revision, markdown: decoder.decode(held.markdown),
       ids: [...held.ids].sort(), states: [...held.states].sort()
     };
@@ -719,7 +797,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     try {
       const saved = await unlockPass({review_id: wanted.review_id, document_id: view.document_id, author: wanted.reviewer},
         code, attempt.signal);
-      if (attempt.signal.aborted || !sameScopeOrNew(wanted)) return saved.vault.close();
+      if (attempt.signal.aborted || !sameScope(currentScope(), wanted)) return saved.vault.close();
       pending = null;
       restored = {...saved, scope: wanted};
       const {snapshot} = saved;
@@ -730,7 +808,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       $('#pass-restore-code').readOnly = true;
       $('#pass-use').focus();
     } catch (error) {
-      if (attempt.signal.aborted || !sameScopeOrNew(wanted)) return;
+      if (attempt.signal.aborted || !sameScope(currentScope(), wanted)) return;
       pending = null;
       // Report the failure without revealing whether any pass exists.
       baseline = 'unavailable';
@@ -741,7 +819,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     }
   };
   $('#pass-use').onclick = async () => {
-    if (!restored || pass || !sameScopeOrNew(restored.scope)) return $('#pass-restore-cancel').click();
+    if (!restored || pass || !sameScope(currentScope(), restored.scope)) return $('#pass-restore-cancel').click();
     const {snapshot, vault} = restored;
     restored = null;
     pass = {
@@ -763,6 +841,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     // Called after every displayed snapshot, once the article reflects it.
     update(redrawn) {
       if (workspace) return;
+      detached = false;
       const view = getView();
       const now = currentScope();
       if (scope && !sameScope(now)) {
@@ -778,6 +857,8 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
           decoration = null;
           if (view.revision !== comparison?.revision) {
             mode = 'outdated';
+            sourceModal.close();
+            clearSource();
             status.textContent = 'Comparison outdated: the document changed. Update comparison to compare with the newest revision.';
             CSS.highlights?.delete('change');
             CSS.highlights?.delete('change-active');
@@ -798,6 +879,13 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
         render();
       }
       scope = now;
+    },
+    listenerChanged() {
+      if (workspace) return;
+      detached = true;
+      discard();
+      status.textContent = 'Your pass ended because the listener changed.';
+      render();
     },
     // The listener refused to show this review to this client (401 or 403
     // on a snapshot read). A pass never outlives the authority it came from.

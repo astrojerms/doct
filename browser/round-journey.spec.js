@@ -332,7 +332,15 @@ test('return to a revised design with two reviewers across the browser, terminal
     await button(restore, 'Use this pass').click();
     await expect(baseline(page)).toHaveText(/^Baseline: available/);
     await button(panel(page), 'Compare').click();
-    await expect(page.locator('#document [data-ghost="removed"]').filter({ hasText: recovery })).toHaveCount(1);
+    // Saved passes don't retain the old preview. Inspect the removal in
+    // source instead of treating the old Markdown as rendered prose.
+    const removal = changes(page).getByRole('listitem').filter({ hasText: recovery });
+    await expect(removal.locator('.change-item')).toContainText('Source only');
+    await expect(page.locator('#document')).not.toContainText(recovery);
+    await removal.getByRole('button', { name: /^Source of change / }).click();
+    await expect(page.locator('#source-before del')).toContainText(recovery);
+    await expect(page.locator('#source-after-meta')).toContainText('insertion point');
+    await button(page, 'Back to change').click();
     executed.push('Lee: saved pass, reload missing, wrong code unavailable, restored available A→current');
 
     // No live pass or earlier source reached the listener, and no client

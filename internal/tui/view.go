@@ -240,7 +240,7 @@ func (m *model) wrapDiscussion() {
 			// only decisions stay here as context for the passage.
 			for i := range t.Suggestions {
 				if s := &t.Suggestions[i]; s.Status != "pending" {
-					add(fmt.Sprintf("Proposal %q · %s", s.ID, outcomeLabel(s)))
+					add(fmt.Sprintf("Proposal %q · %s", s.ID, outcomeLabel(s.Status, s.AppliedRevision)))
 				}
 			}
 		}

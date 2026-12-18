@@ -632,6 +632,32 @@ def comparison_view():
         see("\r", "Change 2/2 · changed", "O back to comparison")
 
 
+def live_pass():
+    DOC.write_text("Keep this version.")
+    cli("init", DOC)
+    with ExitStack() as sessions:
+        server, url = serve(sessions)
+        with terminal(url) as (see, _):
+            see("", "connected", "Keep this version.")
+            raw = see("OKS", "Pass code:", "y confirm")
+            code = re.search(rb"Pass code: ([A-Za-z0-9_-]{43})", CSI.sub(b"", raw))[1]
+            raw = see("y", "Pass saved encrypted", barrier=True)
+            saved = re.search(rb"saved encrypted locally .*?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", CSI.sub(b"", raw))[1]
+            see("uF", "Full current document")
+            server.terminate()
+            assert server.wait(timeout=LIMIT) == 0
+            see("", "reconnecting")
+            see("RX", "Reconnect before restoring")
+        DOC.write_text("Newer version.")
+        _, url = serve(sessions)
+        with terminal(url, forbidden=(code.decode(),)) as (see, _):
+            see("", "connected", "Newer version.")
+            see(b"OR" + code + b"\r", "Restore comparison pass?", saved.decode(), "another listener", "y confirm")
+            see("y", "Pass: restored", "Change 1/1", barrier=True)
+            see("X", "Pass discarded", "Baseline: missing")
+    assert not any((Path.home() / ".config/doct/passes").iterdir())
+
+
 def comparison_draft():
     DOC.write_text("Review this.")
     tid = cli("comment", DOC, "--quote", "this", "--body", "Question")["thread"]["id"]
@@ -1998,7 +2024,7 @@ if __name__ == "__main__":
      "restored_reply": interrupted_post, "lost_response": interrupted_post,
      "replace_reject": interrupted_post, "lost_reject": interrupted_post,
      "proposals": proposals, "proposal_frames": proposal_frames, "comparison_draft": comparison_draft,
-     "comparison_view": comparison_view,
+     "comparison_view": comparison_view, "live_pass": live_pass,
      "decision_races": decision_races,
      "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
      "denied_suggestion": denied_suggestion, "denied_request": denied_request,

@@ -105,6 +105,7 @@ func (m *model) drawActivity(add func(string)) {
 	if item.proposal != "" {
 		s := &t.Suggestions[proposalIndex(t, item.proposal)]
 		add(fmt.Sprintf("Proposal %q · %s", s.ID, m.targetState(t, s.Anchor.Revision, s.Anchor.Start, s.Anchor.Quote)))
+		reverseReports(t, s.ID, add)
 		add("by " + contributor(s.Author, s.Agent))
 		add("Revision " + s.Anchor.Revision)
 	}
@@ -156,11 +157,9 @@ func (m *model) drawProposal(add func(string)) {
 	if p.pending.Op == "" {
 		p.title = fmt.Sprintf("Proposal %d/%d", p.index+1, len(t.Suggestions))
 	}
-	add(outcomeLabel(s) + " · " + m.targetState(t, a.Revision, a.Start, a.Quote))
+	add(outcomeLabel(s.Status, s.AppliedRevision) + " · " + m.targetState(t, a.Revision, a.Start, a.Quote))
 	add(fmt.Sprintf("Proposal %q", s.ID))
-	if ids := t.AddressedBy[s.ID]; len(ids) != 0 {
-		add("Reported addressed by " + quotedIDs(ids) + " · not verified")
-	}
+	reverseReports(t, s.ID, add)
 	add("by " + contributor(s.Author, s.Agent))
 	add(fmt.Sprintf("Thread %q · %s", t.ID, t.Status))
 	add(fmt.Sprintf("bytes [%d,%d)", a.Start, a.Start+len(a.Quote)))

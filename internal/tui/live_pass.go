@@ -33,20 +33,29 @@ type livePass struct {
 	records       revision.Fingerprints
 	kept          time.Time
 	restored      bool
-	savedAt       time.Time
-	savedOrigin   string
 	otherListener bool
 }
 
+// A new in-memory pass does not replace the encrypted copy until S.
+type passStorage struct {
+	store    *preferences.Recovery
+	at       time.Time
+	origin   string
+	issue    string
+	previous bool
+}
+
+func (s passStorage) timestamp() string { return s.at.UTC().Format(time.RFC3339) }
+
 type liveState struct {
+	passStorage
 	pass   *livePass
-	failed bool                  // a deliberate restore failed
-	store  *preferences.Recovery // the saved record this session may replace or discard
+	failed bool // a deliberate restore failed
 	bound  passBinding
 }
 
 type pendingSave struct {
-	store *preferences.Recovery
+	passStorage
 	code  string
 	bound passBinding
 }
@@ -92,14 +101,30 @@ func (m *model) livePass() *livePass {
 	return l.pass
 }
 
-func (p *livePass) labels() []string {
-	at := func(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
-	if !p.restored {
-		return []string{"Pass: kept for this session only · kept " + at(p.kept), "Images not compared · a live pass holds no images"}
+func (l *liveState) labels() []string {
+	var lines []string
+	prefix, images := "Pass: ", "Images not compared · a live pass holds no images"
+	if l.store == nil || l.previous {
+		lines = append(lines, prefix+"kept for this session only · kept "+l.pass.kept.UTC().Format(time.RFC3339))
+		prefix = "Earlier pass: "
+	} else if l.pass.restored {
+		prefix, images = "Pass: restored · ", "Current images not verified against the pass"
 	}
-	return []string{
-		"Pass: restored · saved " + at(p.savedAt) + " · origin " + Safe(p.savedOrigin) + " · kept for this session only",
-		"Current images not verified against the pass",
+	if l.store != nil {
+		status := l.issue
+		if status == "" {
+			status = "saved encrypted locally"
+		}
+		lines = append(lines, prefix+status+" · "+l.timestamp(), "Saved origin "+Safe(l.origin))
+	}
+	return append(lines, images)
+}
+
+func (m *model) refreshPassLabel() {
+	c := m.compare
+	c.origin = m.live.labels()
+	if delta := m.layoutCompareHeader(); c.top > 0 {
+		c.top = min(max(0, c.top+delta), m.lastComparePage())
 	}
 }
 
@@ -139,6 +164,7 @@ func (m *model) livePassKey(key string) {
 		}
 		m.livePass()
 		m.live.failed = false
+		m.live.previous = m.live.store != nil
 		m.live.pass = &livePass{binding: m.passBinding(), revision: m.view.Revision, markdown: m.view.Markdown,
 			records: revision.RecordFingerprints(reviewThreads(m.view)), kept: time.Now()}
 		m.live.bound = m.live.pass.binding
@@ -180,7 +206,7 @@ func (m *model) startSave() {
 		c.problem = "Not saved · encryption unavailable · pass kept only in memory"
 		return
 	}
-	c.saving = &pendingSave{store, code, p.binding}
+	c.saving = &pendingSave{passStorage: passStorage{store: store}, code: code, bound: p.binding}
 	m.beginCompareDialog("save")
 }
 
@@ -205,38 +231,52 @@ func (m *model) writePass(store *preferences.Recovery) {
 	p := m.live.pass
 	s := savedPass{Version: 1, Origin: m.origin(), Instance: m.view.Instance,
 		SavedAt: time.Now().UTC().Truncate(time.Second), Revision: p.revision, Markdown: p.markdown, Records: p.records}
-	if !s.valid() {
-		m.passSaveResult(store, preferences.ErrUnlockPass)
-		return
+	err := preferences.ErrUnlockPass
+	if s.valid() {
+		var data []byte
+		data, err = json.Marshal(s)
+		if err == nil {
+			err = store.Save(data)
+		}
 	}
-	data, err := json.Marshal(s)
-	if err == nil {
-		err = store.Save(data)
-	}
-	m.passSaveResult(store, err)
+	m.passSaveResult(passStorage{store: store, at: s.SavedAt, origin: s.Origin}, err)
 }
 
-func (m *model) passSaveResult(store *preferences.Recovery, err error) {
+func (m *model) passSaveResult(saved passStorage, err error) {
 	switch {
 	case err == nil:
-		m.live.store = store
 		m.notice = "Pass saved encrypted · R and the code restore it"
 	case errors.Is(err, preferences.ErrRecoveryUncertain):
-		m.live.store = store
+		saved.issue = "durability uncertain · keep the code"
 		m.compare.problem = "Pass durability uncertain · keep the code · R to restore or X to discard"
 	default:
 		m.compare.problem = "Not saved · pass kept only in memory"
+		if m.live.store != nil && !m.live.previous {
+			m.compare.problem = "Not saved · previous save not replaced"
+		}
+		if m.live.store != nil && errors.Is(err, preferences.ErrDraftChanged) {
+			m.live.issue = "saved copy changed or removed"
+			m.compare.problem = "Not saved · saved copy changed or removed · R to restore"
+			m.refreshPassLabel()
+		}
+		return
 	}
+	m.live.passStorage = saved
+	m.live.pass.restored = false
+	m.refreshPassLabel()
 }
 
 func (m *model) discardPass() {
 	m.livePass()
 	if s := m.live.store; s != nil {
 		if err := s.Discard(); err != nil {
-			m.compare.problem = "Saved pass not discarded · " + err.Error()
+			m.live.issue = "discard unconfirmed · keep the code"
+			m.compare.problem = "Cannot confirm discard · " + err.Error()
 			if errors.Is(err, preferences.ErrDraftChanged) {
+				m.live.issue = "saved copy changed or removed"
 				m.compare.problem = "Saved pass changed or removed · not discarded · R to restore"
 			}
+			m.refreshPassLabel()
 			return
 		}
 	} else if m.live.pass == nil {
@@ -271,6 +311,10 @@ func (m *model) passCodeKey(k tea.KeyMsg) tea.Cmd {
 		}
 		*code += string(k.Runes)
 	case tea.KeyEnter:
+		if !m.streaming || m.syncing {
+			c.problem = "Reconnect before restoring"
+			return nil
+		}
 		m.restorePass(*code)
 	}
 	return nil
@@ -298,7 +342,7 @@ func validRevision(r string) bool {
 // the baseline unavailable, with no other pass substituted.
 func (m *model) restorePass(code string) {
 	c := m.compare
-	c.entry = nil
+	c.entry, c.problem = nil, ""
 	b := m.passBinding()
 	store, data, err := preferences.UnlockPass(b.document, b.review, b.reviewer, code)
 	var s savedPass
@@ -313,20 +357,24 @@ func (m *model) restorePass(code string) {
 	}
 	m.beginCompareDialog("restore")
 	c.candidate = &livePass{revision: s.Revision, markdown: s.Markdown, records: s.Records, restored: true,
-		savedAt: s.SavedAt, savedOrigin: s.Origin, otherListener: s.Instance != m.view.Instance || s.Origin != m.origin()}
-	c.saving = &pendingSave{store: store, bound: b}
+		otherListener: s.Instance != m.view.Instance || s.Origin != m.origin()}
+	c.saving = &pendingSave{passStorage: passStorage{store: store, at: s.SavedAt, origin: s.Origin}, bound: b}
 }
 
 func (m *model) adoptPass() {
 	c := m.compare
 	p, s := c.candidate, c.saving
-	c.confirm, c.candidate, c.saving = "", nil, nil
+	if !m.streaming || m.syncing {
+		c.problem = "Reconnect before restoring"
+		return
+	}
+	c.confirm, c.candidate, c.saving, c.problem = "", nil, nil, ""
 	if s.bound != m.passBinding() {
 		m.notice = "Review changed · restore again"
 		return
 	}
 	p.binding, p.kept = s.bound, time.Now()
-	m.live = liveState{pass: p, store: s.store, bound: p.binding}
+	m.live = liveState{pass: p, passStorage: s.passStorage, bound: p.binding}
 	m.connectedComparison()
-	m.notice = "Pass restored for this session"
+	m.notice = "Pass restored · encrypted copy kept locally"
 }

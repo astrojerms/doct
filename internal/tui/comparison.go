@@ -166,13 +166,17 @@ func (m *model) connectedComparison() {
 		c.before = p.markdown
 		_, c.edits = revision.Changes([]byte(p.markdown), []byte(m.view.Markdown))
 		c.touched = revision.TouchedSections([]byte(p.markdown), []byte(m.view.Markdown), c.edits)
-		c.origin = p.labels()
+		c.origin = m.live.labels()
 	case m.live.failed:
 		c.baseline = revision.Baseline{State: "unavailable", Reason: "restore failed · check code, reviewer and review"}
 		c.origin = []string{"Pass: none for this session · nothing substituted"}
 	default:
 		c.baseline = revision.Baseline{State: "missing"}
 		c.origin = []string{"Pass: none · K keeps one for this session only"}
+	}
+	if c.baseline.State != "available" {
+		c.before, c.edits, c.touched = "", nil, revision.Touched{}
+		c.added, c.changed = nil, nil
 	}
 	c.current, c.after, c.afterRevision = m.view.Markdown, m.view.Markdown, m.view.Revision
 	c.work = session.Work(m.view)
@@ -270,10 +274,14 @@ func (m *model) compareHeader() (pinned, rest []string) {
 	}
 	add(fmt.Sprintf("Before: pass %s · After: current %s", shortRevision(c.baseline.Revision), shortRevision(c.afterRevision)))
 	add(fmt.Sprintf("%d source changes · %d new · %d changed discussion records", len(c.edits), len(c.added), len(c.changed)))
-	if len(c.touched.Before) != 0 {
+	if c.touched.BeforeLimited {
+		add("Sections before: not listed (outline limit)")
+	} else if len(c.touched.Before) != 0 {
 		add("Sections before: " + sectionNames(c.touched.Before))
 	}
-	if len(c.touched.After) != 0 {
+	if c.touched.AfterLimited {
+		add("Sections after: not listed (outline limit)")
+	} else if len(c.touched.After) != 0 {
 		add("Sections after: " + sectionNames(c.touched.After))
 	}
 	for _, img := range c.images {
@@ -290,6 +298,34 @@ func (m *model) compareHeader() (pinned, rest []string) {
 	return pinned, lines
 }
 
+// A save changes only the pinned pass label. Reflow the header without
+// rendering the document again or jumping away from the inspected text.
+func (m *model) layoutCompareHeader() int {
+	c := m.compare
+	var head []string
+	c.pinned, head = m.compareHeader()
+	if n := m.pinnedRows(); n < len(c.pinned) {
+		head = append(c.pinned[n:], head...)
+	}
+	if !c.loading && c.err == "" {
+		head = append(head, "")
+	}
+	delta := len(head) - len(c.body.head)
+	c.body.head = head
+	for i := range c.anchors {
+		c.anchors[i] += delta
+	}
+	return delta
+}
+
+func discussionChange(kind string, r revision.RecordChange) string {
+	outcome := ""
+	if r.Kind == "suggestion" {
+		outcome = " · " + outcomeLabel(r.Status, r.AppliedRevision)
+	}
+	return fmt.Sprintf("%s %s %q%s · thread %q", kind, r.Kind, r.ID, outcome, r.ThreadID)
+}
+
 func (m *model) layoutCompare() {
 	c := m.compare
 	if c == nil {
@@ -298,18 +334,12 @@ func (m *model) layoutCompare() {
 	if c.confirm != "" {
 		m.beginCompareDialog(c.confirm)
 	}
-	var head []string
-	c.pinned, head = m.compareHeader()
-	if n := m.pinnedRows(); n < len(c.pinned) {
-		head = append(c.pinned[n:], head...)
-	}
 	c.anchors = nil
 	if c.loading || c.err != "" {
-		c.body = comparisonBody{lines: head}
-		c.top = 0
+		c.body, c.top = comparisonBody{}, 0
+		m.layoutCompareHeader()
 		return
 	}
-	head = append(head, "")
 	var body comparisonBody
 	switch {
 	case c.baseline.State == "available" && !c.full && len(c.edits) == 0:
@@ -323,19 +353,15 @@ func (m *model) layoutCompare() {
 			body.lines = append(body.lines, paintCells(row.Cells, cellStyle))
 		}
 	}
-	c.anchors = body.anchors
-	for i := range c.anchors {
-		c.anchors[i] += len(head)
-	}
 	var tail []string
 	if c.baseline.State == "available" && len(c.added)+len(c.changed) != 0 {
 		tail = append(tail, "")
 		tail = wrapStyled(tail, title, "Discussion since the pass", m.width)
 		for _, r := range c.added {
-			tail = wrap(tail, fmt.Sprintf("new %s %q · thread %q", r.Kind, r.ID, r.ThreadID), m.width)
+			tail = wrap(tail, discussionChange("new", r), m.width)
 		}
 		for _, r := range c.changed {
-			tail = wrap(tail, fmt.Sprintf("changed %s %q · thread %q", r.Kind, r.ID, r.ThreadID), m.width)
+			tail = wrap(tail, discussionChange("changed", r), m.width)
 		}
 	}
 	tail = append(tail, "")
@@ -358,19 +384,12 @@ func (m *model) layoutCompare() {
 			tail = wrap(tail, text, m.width)
 		}
 		for _, d := range g.Decided {
-			text := fmt.Sprintf("  decided · proposal %q · ", d.SuggestionID)
-			switch d.Result {
-			case "applied":
-				text += "applied at " + d.AppliedRevision
-			case "unknown":
-				text += "accepted · result unknown"
-			default:
-				text += d.Status
-			}
+			text := fmt.Sprintf("  decided · proposal %q · %s", d.SuggestionID, outcomeLabel(d.Status, d.AppliedRevision))
 			tail = wrap(tail, text, m.width)
 		}
 	}
-	c.body = body.withMargins(head, tail)
+	c.body, c.anchors = body.withMargins(nil, tail), body.anchors
+	m.layoutCompareHeader()
 	// Inspection bounds the selected edit. Full view has no change anchors.
 	if len(c.anchors) != 0 {
 		c.top = c.anchors[c.index]
@@ -454,7 +473,7 @@ func (m *model) compareDialog() []string {
 		add("Saves the pass Markdown, revision and discussion fingerprints, encrypted. No images, guards, messages or drafts.")
 	case c.confirm == "restore":
 		p := c.candidate
-		add("Saved " + p.savedAt.UTC().Format("2006-01-02T15:04:05Z") + " on origin " + p.savedOrigin)
+		add("Saved " + c.saving.timestamp() + " on origin " + c.saving.origin)
 		if p.otherListener {
 			add("Saved on another listener · confirm before use")
 		}
@@ -500,6 +519,9 @@ func (m *model) comparePrompt(banner string, top, end, total int) (string, strin
 
 func (m *model) compareFooter() (string, string) {
 	c := m.compare
+	if m.console != nil && m.console.stopped {
+		return m.notice, "Esc to resume · Text entry blocked · Ctrl+C quit"
+	}
 	status := m.notice
 	if status == "" {
 		status = c.problem
@@ -539,8 +561,8 @@ func (m *model) beginCompareDialog(kind string) {
 	}
 }
 
-func (m *model) compareKey(k tea.KeyMsg) tea.Cmd {
-	c := m.compare
+func (m *model) compareKey(event inputKey) tea.Cmd {
+	c, k := m.compare, event.KeyMsg
 	if c.marking {
 		return nil
 	}
@@ -554,8 +576,20 @@ func (m *model) compareKey(k tea.KeyMsg) tea.Cmd {
 		return m.compareDialogKey(k.String())
 	}
 	if k.Type == tea.KeyRunes {
-		for _, r := range k.Runes {
-			if cmd := m.compareCommand(string(r)); cmd != nil || m.compare == nil || !c.shown || c.entry != nil || c.confirm != "" {
+		for i, r := range k.Runes {
+			cmd := m.compareCommand(string(r))
+			if r == 'R' {
+				// Restore claims the rest of this read as code, not
+				// commands, even when the code field couldn't open.
+				if c.entry == nil {
+					event.last.stopped = true
+				} else if i+1 < len(k.Runes) {
+					k.Runes = k.Runes[i+1:]
+					return m.passCodeKey(k)
+				}
+				return nil
+			}
+			if cmd != nil || m.compare == nil || !c.shown || c.confirm != "" {
 				return cmd
 			}
 		}

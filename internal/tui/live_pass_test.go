@@ -14,6 +14,45 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
+func TestLivePassRestoreRead(t *testing.T) {
+	passHome(t)
+	m := connectedModel(t, connectedView("one", "Original"))
+	deliver(t, m, runes("OKS"))
+	code := m.compare.saving.code
+	deliver(t, m, runes("y"))
+	deliver(t, m, connectionMsg{false})
+	for _, grouped := range []bool{true, false} {
+		read := &inputRead{}
+		if grouped {
+			deliver(t, m, inputKey{runes("RX"), read, read})
+		} else {
+			deliver(t, m, inputKey{runes("R"), read, read})
+			deliver(t, m, inputKey{tea.KeyMsg{Type: tea.KeyEnter}, read, read})
+			deliver(t, m, inputKey{runes("X"), read, read})
+		}
+		requireScreen(t, m, "Reconnect before restoring", "Baseline: available")
+		if _, _, err := preferences.UnlockPass("doc", "", "Jo", code); err != nil {
+			t.Fatal("refused restore deleted the encrypted pass")
+		}
+	}
+	deliver(t, m, runes("F"))
+	requireScreen(t, m, "Full current document")
+}
+
+func TestLivePassGroupedCodeOpensRestore(t *testing.T) {
+	passHome(t)
+	m := connectedModel(t, connectedView("one", "Original"))
+	deliver(t, m, runes("OKS"))
+	code := m.compare.saving.code
+	deliver(t, m, runes("y"))
+	other := connectedModel(t, connectedView("two", "Later"))
+	deliver(t, other, runes("OR"+code))
+	deliver(t, other, tea.KeyMsg{Type: tea.KeyEnter})
+	requireScreen(t, other, "Restore comparison pass?", "Saved on another listener")
+	deliver(t, other, runes("y"))
+	requireScreen(t, other, "Pass: restored", "Change 1/1")
+}
+
 func TestLivePassDiscardAfterUncertainSave(t *testing.T) {
 	home := passHome(t)
 	v := connectedView("one", "Original")
@@ -27,7 +66,9 @@ func TestLivePassDiscardAfterUncertainSave(t *testing.T) {
 	// session without a previous save. X must remove the encrypted record.
 	m := connectedModel(t, v)
 	deliver(t, m, runes("OKu"))
-	m.passSaveResult(writer.live.store, errors.Join(preferences.ErrRecoveryUncertain, syscall.EIO))
+	m.passSaveResult(writer.live.passStorage, errors.Join(preferences.ErrRecoveryUncertain, syscall.EIO))
+	requireScreen(t, m, "durability uncertain", "keep the code")
+	deliver(t, m, runes("u"))
 	requireScreen(t, m, "durability uncertain", "keep the code")
 	deliver(t, m, runes("X"))
 	requireScreen(t, m, "Pass discarded", "Baseline: missing")

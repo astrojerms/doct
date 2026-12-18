@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -10,23 +9,21 @@ import (
 
 // Outcomes are labeled in text. Acceptance is "applied" only with the
 // revision it produced; a legacy acceptance never claims a result.
-func outcomeLabel(s *review.Suggestion) string {
-	switch {
-	case s.Status == "accepted" && s.AppliedRevision != "":
-		return "applied at " + s.AppliedRevision
-	case s.Status == "accepted":
-		return "accepted · result unknown"
-	case s.Status == "rejected":
-		return "rejected"
+func outcomeLabel(status, applied string) string {
+	if status != "accepted" {
+		return status
 	}
-	return s.Status
+	if applied == "" {
+		return "accepted · result unknown"
+	}
+	return "applied at " + applied
 }
 
 // An address reply reports that feedback was addressed. It is never
 // verified here, and never applies, resolves or approves anything.
 func addressLabel(t *session.Thread, msg *review.Message) string {
 	label := "reported addressed · not verified"
-	if state := t.AddressState[msg.ID]; state != "" && state != review.AddressCurrent {
+	if state := t.AddressState[msg.ID]; state != "" {
 		label += " · " + state
 	}
 	return label
@@ -53,10 +50,7 @@ func evidenceItems(t *session.Thread) []activityItem {
 	}
 	for i := range t.Suggestions {
 		s := &t.Suggestions[i]
-		reason := outcomeLabel(s)
-		if ids := t.AddressedBy[s.ID]; len(ids) != 0 {
-			reason += " · reported addressed by " + quotedIDs(ids)
-		}
+		reason := outcomeLabel(s.Status, s.AppliedRevision)
 		items = append(items, activityItem{thread: t.ID, proposal: s.ID, reason: reason})
 	}
 	return items
@@ -83,25 +77,24 @@ func workItems(v session.View) []activityItem {
 			items = append(items, activityItem{thread: g.ThreadID, message: message, proposal: w.SuggestionID, reason: reason, request: w.RequestID})
 		}
 		for _, d := range g.Decided {
-			reason := "decided · " + d.Status
-			switch d.Result {
-			case "applied":
-				reason = "decided · applied at " + d.AppliedRevision
-			case "unknown":
-				reason = "decided · accepted · result unknown"
-			}
+			reason := "decided · " + outcomeLabel(d.Status, d.AppliedRevision)
 			items = append(items, activityItem{thread: g.ThreadID, proposal: d.SuggestionID, reason: reason})
 		}
 	}
 	return items
 }
 
-func quotedIDs(ids []string) string {
-	quoted := make([]string, len(ids))
-	for i, id := range ids {
-		quoted[i] = fmt.Sprintf("%q", id)
+// AddressedBy also includes historical reports. Only a current report
+// concerns the feedback as it appears today.
+func reverseReports(t *session.Thread, id string, add func(string)) {
+	for _, report := range t.AddressedBy[id] {
+		state := t.AddressState[report]
+		label := "Earlier report"
+		if state == review.AddressCurrent {
+			label = "Reported addressed by"
+		}
+		add(fmt.Sprintf("%s %q · %s · not verified", label, report, state))
 	}
-	return strings.Join(quoted, ", ")
 }
 
 // addressDetails describes a report and its link without inferring one.
@@ -120,9 +113,7 @@ func (m *model) addressDetails(t *session.Thread, msg *review.Message, add func(
 			add(fmt.Sprintf("Links bytes [%d,%d) · %s", *a.Start, *a.End, state))
 		}
 	}
-	if ids := t.AddressedBy[msg.ID]; len(ids) != 0 {
-		add("Reported addressed by " + quotedIDs(ids))
-	}
+	reverseReports(t, msg.ID, add)
 }
 
 // Show a linked range only on the exact revision it names.

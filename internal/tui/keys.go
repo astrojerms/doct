@@ -90,7 +90,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	// The comparison takes every key while shown. F6 also opens it over an
 	// unsent draft, whose text and target stay exactly as they were.
 	if c := m.compare; c != nil && c.shown {
-		return m.compareKey(k)
+		return m.compareKey(event)
 	}
 	if k.Type == tea.KeyF6 {
 		if !m.canCompare() {
@@ -127,7 +127,8 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 		// by the start of a message. Pasted text is never a command sequence.
 		for i, r := range k.Runes {
 			if c := m.compare; c != nil && c.shown {
-				return m.compareKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: k.Runes[i:]})
+				event.Runes = k.Runes[i:]
+				return m.compareKey(event)
 			}
 			if m.draft != nil {
 				m.insertText(string(k.Runes[i:]))

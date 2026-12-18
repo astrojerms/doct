@@ -407,6 +407,13 @@ func TestConnectedLivePassKeepSaveRestore(t *testing.T) {
 	if strings.Contains(screenText(m), code) || passFiles(t, home, "passes") != 1 || passFiles(t, home, "recovery") != 0 {
 		t.Fatal("save echoed its code or wrote outside its own namespace")
 	}
+	deliver(t, m, runes("u"))
+	requireScreen(t, m, "Pass: saved encrypted locally", "origin http://127.0.0.1:7331")
+	if strings.Contains(screenText(m), "session only") {
+		t.Fatal("saved pass presented as memory only")
+	}
+	deliver(t, m, runes("K"))
+	requireScreen(t, m, "Pass: kept for this session only", "Earlier pass: saved encrypted locally")
 
 	// A listener restart discards the pass and substitutes nothing.
 	deliver(t, m, snapshotMsg{view: connectedView("two", "Alpha 1.\n")})
@@ -425,6 +432,9 @@ func TestConnectedLivePassKeepSaveRestore(t *testing.T) {
 	requireScreen(t, m, "Restore comparison pass?", "origin http://127.0.0.1:7331", "another listener", "not verified")
 	deliver(t, m, runes("y"))
 	requireScreen(t, m, "Baseline: available", "Pass: restored", "Current images not verified", "Change 1/1")
+	if strings.Contains(screenText(m), "session only") {
+		t.Fatal("restored pass presented as memory only")
+	}
 
 	// A different reviewer, even by case, never sees the restored pass.
 	m.author = "jo"
@@ -501,6 +511,8 @@ func TestLivePassDiscardConflict(t *testing.T) {
 	requireScreen(t, other, "Pass saved encrypted")
 	deliver(t, m, runes("X"))
 	requireScreen(t, m, "not discarded", "changed")
+	deliver(t, m, runes("u"))
+	requireScreen(t, m, "saved copy changed or removed")
 	deliver(t, m, runes("R"))
 	deliver(t, m, runes(code))
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
@@ -521,6 +533,90 @@ func TestProtectedReviewKeepsPassInMemoryOnly(t *testing.T) {
 	}
 	deliver(t, m, runes("?"))
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+}
+
+func TestComparisonLabelsLimitedSectionSide(t *testing.T) {
+	long := "# Old\n" + strings.Repeat("\n", 4097)
+	m := connectedModel(t, connectedView("one", long))
+	deliver(t, m, runes("OK"))
+	deliver(t, m, snapshotMsg{view: connectedView("one", "# New\n")})
+	deliver(t, m, runes("ug"))
+	requireScreen(t, m, "Sections before: not listed (outline limit)", "Sections after: # New")
+	deliver(t, m, runes("K"))
+	deliver(t, m, snapshotMsg{view: connectedView("one", long)})
+	deliver(t, m, runes("ug"))
+	requireScreen(t, m, "Sections before: # New", "Sections after: not listed (outline limit)")
+}
+
+func TestComparisonResolvedProposalOutcomes(t *testing.T) {
+	passHome(t)
+	m := discussion(t, "Question")
+	enterField(t, m, "+Replacement")
+	markPass(t, m.target, m.author)
+	v := m.view
+	v.Instance = "one"
+	other := connectedModel(t, v)
+	deliver(t, other, runes("OK"))
+
+	enterField(t, m, "+Alternative")
+	deliver(t, m, runes("pn"))
+	deliver(t, m, runes("r"))
+	deliver(t, m, runes("y"))
+	deliver(t, m, runes("p"))
+	deliver(t, m, runes("a"))
+	deliver(t, m, runes("y"))
+	deliver(t, m, runes("x"))
+	th := m.current()
+	if th.Status != "resolved" || m.view.Markdown != "Replacement" {
+		t.Fatalf("did not decide and resolve: %s", screenText(m))
+	}
+	v = m.view
+	v.Instance = "one"
+	deliver(t, other, snapshotMsg{view: v})
+	deliver(t, other, runes("u"))
+	deliver(t, m, runes("O"))
+	for _, client := range []*model{m, other} {
+		deliver(t, client, tea.WindowSizeMsg{Width: 220, Height: 36})
+		deliver(t, client, runes("G"))
+		requireScreen(t, client, "No remaining work",
+			`changed suggestion "`+th.Suggestions[0].ID+`" · applied at `+m.view.Revision,
+			`new suggestion "`+th.Suggestions[1].ID+`" · rejected`)
+	}
+}
+
+func TestReverseEvidenceStates(t *testing.T) {
+	m := discussion(t, "Question")
+	enterField(t, m, "+Correction")
+	id := m.current().Messages[0].ID
+	report := func() string {
+		t.Helper()
+		th := m.current()
+		r, err := session.LocalApply(m.target, session.Action{
+			Op: "address", ID: th.ID, MessageID: id, SuggestionID: th.Suggestions[0].ID, Author: "Sam",
+			Revision: m.view.Revision, Guard: threadGuard(th), Body: "See proposal",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		deliver(t, m, connectionMsg{true})
+		return `"` + r.Thread.Messages[len(r.Thread.Messages)-1].ID + `"`
+	}
+	old := report()
+	peerChange(t, m, "edit", id, "Corrected question")
+	deliver(t, m, connectionMsg{true})
+	fresh := report()
+	check := func(first, second string) {
+		t.Helper()
+		for _, keys := range []string{"m", ">", ">p", "p", "S"} {
+			deliver(t, m, runes(keys))
+			requireScreen(t, m, old+" · "+first, fresh+" · "+second)
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+		}
+	}
+	check("stale", "current")
+	peerChange(t, m, "delete", id, "")
+	deliver(t, m, connectionMsg{true})
+	check("unavailable", "unavailable")
 }
 
 func TestEvidenceOutcomesAndReturn(t *testing.T) {
@@ -553,14 +649,20 @@ func TestEvidenceOutcomesAndReturn(t *testing.T) {
 
 	deliver(t, m, runes(">"))
 	requireScreen(t, m, "Evidence 1/6", "original comment")
-	for _, want := range []string{"reported addressed · not verified", "pending · reported addressed by", "applied at sha256:", "accepted · result unknown", "rejected"} {
+	for _, want := range [][]string{
+		{"reported addressed · not verified"},
+		{"pending", `Reported addressed by "m2" · current`},
+		{"applied at sha256:"},
+		{"accepted · result unknown"},
+		{"rejected"},
+	} {
 		deliver(t, m, runes("n"))
-		requireScreen(t, m, want)
+		requireScreen(t, m, want...)
 	}
 	deliver(t, m, runes("n"))  // back to the original comment
 	deliver(t, m, runes("nn")) // the pending proposal
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
-	requireScreen(t, m, `Proposal "s1"`, "pending · stale", `Reported addressed by "m2" · not verified`)
+	requireScreen(t, m, `Proposal "s1"`, "pending · stale", `Reported addressed by "m2" · current · not verified`)
 	deliver(t, m, runes("<"))
 	if m.panel != nil || !m.threads || m.current().ID != "t" || m.current().Status != "open" || m.task != "" {
 		t.Fatal("did not return to the same open card without acting")

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+
+	"github.com/astrojerms/doct/internal/boundfs"
 )
 
 func refusePass(t *testing.T, document, review, author, code string) {
@@ -48,6 +51,37 @@ func TestComparisonPassesStayApartFromReviewDrafts(t *testing.T) {
 	unlockRecovery(t, draftCode, testDraft)
 	refusePass(t, testDocument, testReview, testAuthor, passCode)
 	recoveryMust(t, draft.Discard())
+}
+
+func TestComparisonPassUncertainPublication(t *testing.T) {
+	recoveryProfile(t)
+	pass, code, err := ProtectPass(testDocument, "", testAuthor)
+	recoveryMust(t, err)
+	recoveryMust(t, pass.Save([]byte("first")))
+	old, _, err := UnlockPass(testDocument, "", testAuthor, code)
+	recoveryMust(t, err)
+	recoveryMust(t, pass.Save([]byte("second")))
+
+	// A failed sync after rename returns the new file AND an error. Feed
+	// this result to a handle still comparing against the old generation.
+	err = old.locked(false, func(root *boundfs.Root) error {
+		file, err := old.read(root)
+		if err != nil {
+			return err
+		}
+		return old.saveResult(2, file, syscall.EIO)
+	})
+	if !errors.Is(err, ErrRecoveryUncertain) || !errors.Is(err, syscall.EIO) {
+		t.Fatalf("lost post-rename failure: %v", err)
+	}
+	recoveryMust(t, old.Save([]byte("third")))
+	_, data, err := UnlockPass(testDocument, "", testAuthor, code)
+	recoveryMust(t, err)
+	if string(data) != "third" {
+		t.Fatal("save after uncertain publication lost the checkpoint")
+	}
+	recoveryMust(t, old.Discard())
+	refusePass(t, testDocument, "", testAuthor, code)
 }
 
 func TestComparisonPassExactBinding(t *testing.T) {

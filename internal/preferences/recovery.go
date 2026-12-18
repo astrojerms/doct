@@ -30,6 +30,10 @@ var ErrUnlock = errors.New("cannot unlock review draft")
 // ErrUnlockPass is the comparison pass equivalent of ErrUnlock.
 var ErrUnlockPass = errors.New("cannot restore comparison pass")
 
+// ErrRecoveryUncertain means the checkpoint may already be visible, but
+// publication or durability could not be confirmed. Keep the recovery handle.
+var ErrRecoveryUncertain = errors.New("recovery checkpoint durability uncertain")
+
 const (
 	codeBytes       = 32
 	generationBytes = 4
@@ -225,16 +229,23 @@ func (r *Recovery) Save(data []byte) error {
 		}
 		defer stage.Discard()
 		file, err := stage.PublishChecked(old, func() error { return r.checkDir(root, false) })
-		if file.Info != nil {
-			// Even a failed directory sync can follow a committed rename.
-			// Keep our new comparison point but report the durability error.
-			r.generation, r.fingerprint = next, file.Fingerprint()
-		}
-		if errors.Is(err, os.ErrExist) {
-			return ErrDraftChanged
-		}
-		return err
+		return r.saveResult(next, file, err)
 	})
+}
+
+func (r *Recovery) saveResult(next uint32, file boundfs.File, err error) error {
+	if file.Info != nil {
+		// Rename committed, even if the directory sync or recheck failed.
+		// Future saves and discard must compare against the new generation.
+		r.generation, r.fingerprint = next, file.Fingerprint()
+	}
+	if err != nil && (file.Info != nil || errors.Is(err, boundfs.ErrRenameUncertain)) {
+		return errors.Join(ErrRecoveryUncertain, err)
+	}
+	if errors.Is(err, os.ErrExist) {
+		return ErrDraftChanged
+	}
+	return err
 }
 
 // Discard removes only the matching generation, including on receipt cleanup.

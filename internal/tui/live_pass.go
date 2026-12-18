@@ -195,21 +195,38 @@ func (m *model) savePass() {
 	m.writePass(s.store)
 }
 
-// A failed save never falls back to plaintext and leaves any earlier complete
-// save intact; the pass stays in memory.
+// Fingerprints enforces its own restore constraints when marshaled. Check
+// the rest of the record before giving storage a chance to replace a pass.
+func (s *savedPass) valid() bool {
+	return s.Version == 1 && s.Origin != "" && s.Instance != "" && !s.SavedAt.IsZero() && validRevision(s.Revision)
+}
+
 func (m *model) writePass(store *preferences.Recovery) {
 	p := m.live.pass
-	data, err := json.Marshal(savedPass{Version: 1, Origin: m.origin(), Instance: m.view.Instance,
-		SavedAt: time.Now().UTC().Truncate(time.Second), Revision: p.revision, Markdown: p.markdown, Records: p.records})
+	s := savedPass{Version: 1, Origin: m.origin(), Instance: m.view.Instance,
+		SavedAt: time.Now().UTC().Truncate(time.Second), Revision: p.revision, Markdown: p.markdown, Records: p.records}
+	if !s.valid() {
+		m.passSaveResult(store, preferences.ErrUnlockPass)
+		return
+	}
+	data, err := json.Marshal(s)
 	if err == nil {
 		err = store.Save(data)
 	}
-	if err != nil {
+	m.passSaveResult(store, err)
+}
+
+func (m *model) passSaveResult(store *preferences.Recovery, err error) {
+	switch {
+	case err == nil:
+		m.live.store = store
+		m.notice = "Pass saved encrypted · R and the code restore it"
+	case errors.Is(err, preferences.ErrRecoveryUncertain):
+		m.live.store = store
+		m.compare.problem = "Pass durability uncertain · keep the code · R to restore or X to discard"
+	default:
 		m.compare.problem = "Not saved · pass kept only in memory"
-		return
 	}
-	m.live.store = store
-	m.notice = "Pass saved encrypted · R and the code restore it"
 }
 
 func (m *model) discardPass() {
@@ -288,7 +305,7 @@ func (m *model) restorePass(code string) {
 	if err == nil {
 		err = strictjson.Decode(data, &s, requiredPassFields)
 	}
-	if err != nil || s.Version != 1 || s.Origin == "" || s.Instance == "" || s.SavedAt.IsZero() || !validRevision(s.Revision) {
+	if err != nil || !s.valid() {
 		m.live = liveState{failed: true, bound: b}
 		m.connectedComparison()
 		m.notice = "Cannot restore · check code, reviewer and review"

@@ -304,15 +304,36 @@ test('follow source-only changes and outstanding work from an offline report', a
       await expect(mark).toHaveText(removed ? 'old' : '⁁ change 1');
     }
   }
-  const work = page.locator('#work p');
-  await expect(work).toHaveCount(2);
-  for (const [row, item] of [[work.first(), thread.messages[0].id], [work.last(), suggestion.id]]) {
-    await expect(row).toContainText(item);
-    const id = await row.locator('code').first().innerText();
-    expect(cli('thread', file, id).thread.id).toBe(thread.id);
-  }
+  await page.getByRole('link', { name: 'Work', exact: true }).click();
+  const group = page.locator('#work section');
+  await expect(group).toHaveCount(1);
+  const id = await group.locator('h3 code').innerText();
+  expect(cli('thread', file, id).thread.id).toBe(thread.id);
+  await expect(group.locator('li code')).toHaveText([thread.messages[0].id, suggestion.id]);
   expect(await page.content()).not.toMatch(/Private question|private proposal/);
   expect(errors).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test('place only rendered removals at the old paragraph boundary offline', async ({ binary, page, session }) => {
+  const { file, cli } = session;
+  const old = '**bold** [guide](destination)';
+  const tail = '\n\n# Heading\n';
+  writeFileSync(file, `A ${old}${tail}`);
+  cli('init', file);
+  const { guard } = cli('round', file, '--as', 'Jo');
+  cli('round', file, '--as', 'Jo', '--mark-reviewed', guard);
+  writeFileSync(file, `A${tail}`);
+  const report = roundReport(binary, session, 'paragraph', '--as', 'Jo');
+  const requests = await offline(page, report);
+  await page.goto(report.href);
+  await page.locator('#c1').getByRole('link', { name: 'In the document' }).click();
+  const preview = page.getByRole('region', { name: 'Inline changes preview' });
+  await expect(preview.locator('p del')).toHaveText('Removed bold guide');
+  await expect(preview.locator('h1')).toHaveText('Heading');
+  await expect(preview.locator('del [data-start], del a')).toHaveCount(0);
+  await page.locator('#c1').getByRole('link', { name: /Before source/ }).click();
+  await expect(page.locator('#b1')).toHaveText(old);
   expect(requests).toEqual([]);
 });
 
@@ -334,11 +355,12 @@ test('read inline changes in a narrow offline comparison and round report', asyn
   for (const url of [report, round]) {
     await page.goto(url.href);
     const inline = page.getByRole('region', { name: 'Inline changes preview' });
-    await expect(inline.locator('ins')).toHaveText(['new', 'text']);
-    await expect(inline.locator('.change-tag[id]')).toHaveText(
-      ['Change 1 · changed', 'Change 2 · changed · see source', 'Change 3 · removed']);
+    await expect(inline.locator('ins')).toHaveText('new');
+    await expect(inline.locator('.change-tag[id]')).toHaveText(['Change 1 · changed', 'Change 3 · removed']);
+    await expect(page.locator('#v2')).toContainText('Visible only in source');
+    await expect(page.locator('#c1 pre')).toHaveText(['old', 'new']);
     const removed = inline.locator('del');
-    await expect(removed).toHaveText([/Removed source\s+old/, /Removed source\s+text/, /Removed source\s+Final paragraph\./]);
+    await expect(removed).toHaveText(['Removed old', 'Removed Final paragraph.']);
     // Removed copies stay out of selections; mapped runs hold current bytes only.
     expect(await removed.first().evaluate(node => getComputedStyle(node).userSelect)).toBe('none');
     expect(await inline.locator('del span[data-start]').count()).toBe(0);

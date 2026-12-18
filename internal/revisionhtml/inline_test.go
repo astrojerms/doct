@@ -41,10 +41,16 @@ func TestInlineView(t *testing.T) {
 			[]string{"Change 1 · added"}, nil, "hello"},
 		{"unicode and crlf", "Café olé\r\nnext\r\n", "Café olé!\r\nnext\r\n",
 			[]string{"Change 1 · added"}, nil, "!"},
-		{"syntax only", "Some *text* here\n", "Some **text** here\n",
-			[]string{"Change 1 · changed · see source"}, []string{"text"}, "text"},
+		{"replace styled text", "Some *old* here\n", "Some **new** here\n",
+			[]string{"Change 1 · changed · see source"}, []string{"old"}, "new"},
+		{"remove fenced line", "```\na\nb\nc\n```\n", "```\na\nc\n```\n",
+			[]string{"Change 1 · removed"}, []string{"b\n"}, ""},
+		{"remove formatted document", "**bold** [guide](destination)", "",
+			[]string{"Change 1 · removed · see source"}, []string{"bold guide"}, ""},
+		{"remove before heading", "Done\n\n# Heading\n", "# Heading\n",
+			[]string{"Change 1 · removed"}, []string{"Done\n"}, ""},
 		{"diagram source", "a\n\n" + diagram, "a\n\n" + strings.Replace(diagram, "B", "C", 1),
-			[]string{"Change 1 · changed · see source"}, []string{"B"}, "C"},
+			[]string{"Change 1 · changed · see source"}, nil, "C"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -77,7 +83,7 @@ func TestInlineView(t *testing.T) {
 				case n.Data == "span" && attr(n, "id") != "":
 					labels = append(labels, text(n))
 				case n.Data == "del":
-					removed = append(removed, strings.TrimPrefix(text(n), "Removed source "))
+					removed = append(removed, strings.TrimPrefix(text(n), "Removed "))
 				case n.Data == "ins":
 					added.WriteString(text(n))
 				}
@@ -90,18 +96,76 @@ func TestInlineView(t *testing.T) {
 	}
 }
 
+func TestRemovalAtMappedEndpoint(t *testing.T) {
+	for _, tc := range []struct{ old, want string }{
+		{"old", "old"},
+		{"**bold** [guide](destination)", "bold guide"},
+		{"**bold** [guide][ref]", "bold guide"},
+	} {
+		const tail = "\n\n# Heading\n\n[ref]: hidden\n"
+		var c revision.Comparison
+		c.Before.Markdown = []byte("A " + tc.old + tail)
+		c.After.Markdown = []byte("A" + tail)
+		c.Hunks, c.Inline = revision.Changes(c.Before.Markdown, c.After.Markdown)
+		doc, err := html.Parse(strings.NewReader(string(inlineComparison(c).View)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var removed, parent string
+		for n := range doc.Descendants() {
+			if n.Type == html.ElementNode && n.Data == "del" {
+				removed = strings.TrimSpace(strings.TrimPrefix(text(n), "Removed "))
+				parent = n.Parent.Data
+			}
+		}
+		if parent != "p" || removed != tc.want {
+			t.Errorf("deleting %q: got %q in <%s>, want %q in paragraph", tc.old, removed, parent, tc.want)
+		}
+	}
+}
+
+func TestInlineNewlineLabel(t *testing.T) {
+	for _, tc := range []struct{ before, after, want string }{
+		{"the old plan\n", "the new plan\n", "old|new"},
+		{"the old plan", "the new plan", "old|new"},
+		{"the old", "the new\n", "old [no final newline]|new\\n\n"},
+		{"the old\n", "the new", "old\\n\n|new [no final newline]"},
+	} {
+		var c revision.Comparison
+		c.Before.Markdown, c.After.Markdown = []byte(tc.before), []byte(tc.after)
+		c.Hunks, c.Inline = revision.Changes(c.Before.Markdown, c.After.Markdown)
+		var blocks []string
+		for n := range document(t, c).Descendants() {
+			if id(n) == "c1" {
+				for sub := range n.Descendants() {
+					if sub.Type == html.ElementNode && sub.Data == "pre" {
+						blocks = append(blocks, text(sub))
+					}
+				}
+			}
+		}
+		if got := strings.Join(blocks, "|"); got != tc.want {
+			t.Errorf("%q → %q: got %q, want %q", tc.before, tc.after, got, tc.want)
+		}
+	}
+}
+
 func TestSourceOnlyChange(t *testing.T) {
 	for _, c := range []struct{ before, after string }{
 		{"[Read](old) next.\n", "[Read]() next.\n"},
 		{"[Read]() next.\n", "[Read](old) next.\n"},
 		{"a &amp; b\n", "a & b\n"},
+		{"a &eacute; b\n", "a é b\n"},
+		{"a é b\n", "a &eacute; b\n"},
+		{"Some *text* here\n", "Some **text** here\n"},
 		{"one  \ntwo\n", "one\ntwo\n"},
+		{"[Read](destination) old\n\n# Heading\n", "[Read](destination)\n\n# Heading\n"},
 	} {
 		var cmp revision.Comparison
 		cmp.Before.Markdown, cmp.After.Markdown = []byte(c.before), []byte(c.after)
 		cmp.Hunks, cmp.Inline = revision.Changes(cmp.Before.Markdown, cmp.After.Markdown)
 		v := inlineComparison(cmp)
-		if len(v.Changes) != 1 || !v.Changes[0].Hidden || strings.Contains(string(v.View), "change-tag") {
+		if len(v.Changes) != 1 || !v.Changes[0].SourceOnly || v.View != v.AfterView {
 			t.Errorf("%q → %q: expected source fallback, not a position in prose: %+v, %s", c.before, c.after, v.Changes, v.View)
 		}
 	}

@@ -56,7 +56,7 @@
         {{if eq .Kind "remove"}}<div class="removed"><b>− Removed</b>
         {{else if eq .Kind "add"}}<div class="added"><b>+ Added</b>
         {{else}}<div class="context"><b>Context</b>{{end}}
-          <pre><code>{{changes .Text}}</code></pre>
+          <pre><code>{{changes .Text true}}</code></pre>
         </div>
         {{end}}
       </section>

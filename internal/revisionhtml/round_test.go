@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,9 +40,10 @@ func TestRoundReportPrivacyAndNavigation(t *testing.T) {
 	c.Touched = revision.TouchedSections(before, after, c.Inline)
 	out, doc := roundPageFor(t, Round{
 		Handle: "jo", Baseline: "available", GeneratedAt: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC),
-		Comparison: &c, Work: []WorkItem{{
-			ThreadID: "thread-9", Kind: "awaiting_verification", Status: "open",
-			MessageID: "message-1", AddressID: "evidence-2", SuggestionID: "proposal-3",
+		Comparison: &c, Work: []WorkGroup{{
+			ThreadID: "thread-9", Status: "open", Items: []WorkItem{{
+				Kind: "awaiting_verification", MessageID: "message-1", AddressID: "evidence-2", SuggestionID: "proposal-3",
+			}},
 		}},
 	})
 	for _, secret := range []string{"/private/author", "HIDDEN QUOTE", "doc-1"} {
@@ -81,6 +83,32 @@ func TestRoundReportPrivacyAndNavigation(t *testing.T) {
 	}
 	if !ids["b1"] || !ids["a1"] || scripts != 1 || external != 0 {
 		t.Fatalf("anchors %v, %d scripts, %d external", ids, scripts, external)
+	}
+}
+
+func TestRoundWorkGroups(t *testing.T) {
+	// A thread ID can dwarf all the messages it owns. Its contribution to
+	// the report must not scale with the number of messages.
+	threadID := strings.Repeat("long-id", 1024)
+	items := make([]WorkItem, 128)
+	for i := range items {
+		items[i] = WorkItem{Kind: "needs_response", MessageID: "reply-" + strconv.Itoa(i)}
+	}
+	r := Round{Baseline: "missing", Work: []WorkGroup{{ThreadID: threadID, Status: "open", Items: items}}}
+	var page bytes.Buffer
+	if err := renderRound(&page, r); err != nil {
+		t.Fatal(err)
+	}
+	if count := bytes.Count(page.Bytes(), []byte(threadID)); count != 1 {
+		t.Errorf("thread ID repeated %d times (%d-byte page)", count, page.Len())
+	}
+	remaining := page.Bytes()
+	for _, item := range items {
+		_, tail, found := bytes.Cut(remaining, []byte("<code>"+item.MessageID+"</code>"))
+		if !found {
+			t.Fatalf("missing or misordered %s", item.MessageID)
+		}
+		remaining = tail
 	}
 }
 

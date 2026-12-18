@@ -112,7 +112,13 @@ func parse(name, body string) (*template.Template, error) {
 	t, err := template.New(name).Funcs(template.FuncMap{
 		"preview": preview,
 		"marked":  marked,
-		"changes": func(text string) string { return visible(text, true) },
+		"changes": func(text string, eof bool) string {
+			shown := visible(text, true)
+			if eof && !strings.HasSuffix(text, "\n") {
+				shown += " [no final newline]"
+			}
+			return shown
+		},
 	}).Parse(body)
 	if err != nil {
 		return nil, err
@@ -180,8 +186,5 @@ func visible(text string, diff bool) string {
 		return text
 	}
 	flush(len(text), true)
-	if diff && !strings.HasSuffix(text, "\n") {
-		out.WriteString(" [no final newline]")
-	}
 	return out.String()
 }

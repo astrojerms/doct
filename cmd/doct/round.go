@@ -182,16 +182,17 @@ func roundReport(r revision.Round, now time.Time) revisionhtml.Round {
 	report := revisionhtml.Round{
 		Handle: r.Handle, Baseline: r.Baseline.State, BaselineReason: reportReason(r.Baseline),
 		GeneratedAt: now, Current: r.Current, Comparison: r.Comparison,
-		Work: []revisionhtml.WorkItem{},
+		Work: make([]revisionhtml.WorkGroup, len(r.Work)),
 	}
-	for _, g := range r.Work {
-		for _, item := range g.Items {
-			report.Work = append(report.Work, revisionhtml.WorkItem{
-				ThreadID: g.ThreadID, Status: g.Status, Kind: item.Kind,
-				MessageID: item.MessageID, RequestID: item.RequestID,
+	for i, g := range r.Work {
+		items := make([]revisionhtml.WorkItem, len(g.Items))
+		for j, item := range g.Items {
+			items[j] = revisionhtml.WorkItem{
+				Kind: item.Kind, MessageID: item.MessageID, RequestID: item.RequestID,
 				AddressID: item.AddressID, SuggestionID: item.SuggestionID,
-			})
+			}
 		}
+		report.Work[i] = revisionhtml.WorkGroup{ThreadID: g.ThreadID, Status: g.Status, Items: items}
 	}
 	return report
 }

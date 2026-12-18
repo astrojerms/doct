@@ -22,13 +22,18 @@ type Round struct {
 	Current revision.Side
 	// Comparison selects the pass side and current side; only when available.
 	Comparison *revision.Comparison
-	Work       []WorkItem
+	Work       []WorkGroup
 }
 
-// WorkItem keeps the thread lookup separate from the records it contains.
+// WorkGroup names the owning thread once, regardless of its ID length.
+type WorkGroup struct {
+	ThreadID string
+	Status   string
+	Items    []WorkItem
+}
+
+// WorkItem includes only the IDs needed to find this work in its thread.
 type WorkItem struct {
-	ThreadID     string
-	Status       string
 	Kind         string
 	MessageID    string
 	RequestID    string

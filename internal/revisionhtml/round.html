@@ -49,11 +49,16 @@
     </article>
     <section class="panel" id="work" aria-labelledby="work-title" tabindex="-1">
       <h2 id="work-title">Outstanding work</h2>
-      {{range .Work}}<p>Thread <code>{{.ThreadID}}</code> ({{.Status}}) · {{.Kind}}
-        {{if .RequestID}} · Request <code>{{.RequestID}}</code>{{else if .MessageID}} · Message <code>{{.MessageID}}</code>{{end}}
-        {{with .AddressID}} · Reported addressed <code>{{.}}</code> (not verified){{end}}
-        {{if .SuggestionID}} · Proposal <code>{{.SuggestionID}}</code>{{if eq .Kind "pending_decision"}} (pending){{end}}{{end}}
-      </p>
+      {{range .Work}}<section>
+        <h3>Thread <code>{{.ThreadID}}</code> ({{.Status}})</h3>
+        <ul>{{range .Items}}
+          <li>{{.Kind}}
+            {{if .RequestID}} · Request <code>{{.RequestID}}</code>{{else if .MessageID}} · Message <code>{{.MessageID}}</code>{{end}}
+            {{with .AddressID}} · Reported addressed <code>{{.}}</code> (not verified){{end}}
+            {{if .SuggestionID}} · Proposal <code>{{.SuggestionID}}</code>{{if eq .Kind "pending_decision"}} (pending){{end}}{{end}}
+          </li>
+        {{end}}</ul>
+      </section>
       {{else}}<p>No outstanding work.</p>{{end}}
     </section>
     <footer class="hint">Read a discussion locally with <code>doct thread PATH ID</code>. Use the thread ID, not a message or proposal ID. This report cannot mark a pass, decide a proposal or restore a version.</footer>

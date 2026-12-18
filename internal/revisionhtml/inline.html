@@ -12,8 +12,8 @@
     <li id="c{{.N}}">
       <h3>{{.Label}}</h3>
       <p>{{if .SourceOnly}}Visible only in source{{else}}<a href="#v{{.N}}">In the document</a>{{end}} · <a href="#b{{.N}}">Before source, bytes [{{.Before.Start}}, {{.Before.End}})</a> · <a href="#a{{.N}}">After source, bytes [{{.After.Start}}, {{.After.End}})</a></p>
-      {{if .Removed}}<div class="removed"><b>− Removed</b><pre><code>{{changes .Removed}}</code></pre></div>{{end}}
-      {{if .Added}}<div class="added"><b>+ Added</b><pre><code>{{changes .Added}}</code></pre></div>{{end}}
+      {{if .Removed}}<div class="removed"><b>− Removed</b><pre><code>{{changes .Removed (eq .Before.End (len $.Before.Markdown))}}</code></pre></div>{{end}}
+      {{if .Added}}<div class="added"><b>+ Added</b><pre><code>{{changes .Added (eq .After.End (len $.After.Markdown))}}</code></pre></div>{{end}}
     </li>
     {{end}}
   </ol>
@@ -24,7 +24,7 @@
 <article id="inline" aria-label="Inline changes" tabindex="-1">
   <header>
     <h2>Inline changes</h2>
-    <p class="hint">The {{.After.Selector}} side, rendered, with added text marked “Change N” and underlined, and removed source shown struck through where it was. Removed text is a copy for reading, not part of the document.</p>
+    <p class="hint">The {{.After.Selector}} side, rendered, with added text underlined and removed text struck through. Removed text is a copy for reading, not part of the document. Check the source for syntax and changes without an exact position.</p>
     {{range .Changes}}{{if .SourceOnly}}
     <p id="v{{.N}}"><span class="change-tag">{{.Label}}</span> Visible only in source: <a href="#b{{.N}}">Before</a> · <a href="#a{{.N}}">After</a></p>
     {{end}}{{end}}

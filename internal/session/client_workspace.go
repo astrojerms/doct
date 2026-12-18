@@ -105,13 +105,17 @@ func (d *RemoteDocument) Watch(ctx context.Context, changed func(string) error, 
 // Strict decoding also rejects conflicting duplicate identity fields.
 type workspaceResponse struct {
 	out     any
-	records int
+	catalog bool
 }
 
 func (r workspaceResponse) UnmarshalJSON(data []byte) error {
-	// Even the smallest array needs at least two bytes per element.
-	if len(data) >= 2*r.records {
-		if err := review.CheckRecordLimit(data, r.records); err != nil {
+	if !r.catalog {
+		return projectionSchema(true).Decode(data, r.out, checkProjectionField)
+	}
+	// 200 inbox rows with up to three reasons each.
+	const records = 1024
+	if len(data) >= 2*records {
+		if err := review.CheckRecordLimit(data, records); err != nil {
 			return err
 		}
 	}

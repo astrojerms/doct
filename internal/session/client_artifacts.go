@@ -11,9 +11,51 @@ import (
 	"github.com/astrojerms/doct/internal/strictjson"
 )
 
-// A projected review can add a control for every thread and message. The
-// source inventory is independently bounded even on a full review.
-const projectionRecords = 2*review.MaxSharedRecords + artifact.MaxArtifacts + artifact.MaxElements
+// Keep the stored record budget separate from each derived projection.
+// Extra work on a full review must fit without also allowing larger arrays
+// of untrusted threads, messages or suggestions.
+func projectionSchema(shared bool) strictjson.Preflight {
+	schema := strictjson.Preflight{IDMaps: []string{"address_state", "addressed_by"}, MaxDepth: 7, MaxFields: 32}
+	if !shared {
+		return schema
+	}
+	const n = review.MaxSharedRecords
+	base, controls, groups := n, n, n
+	inventory := artifact.MaxArtifacts + artifact.MaxElements
+	// Each record contributes at most two items (including placement)
+	// or one decided entry. Each group lists each kind at most once.
+	items, kinds := 2*n, len(workKinds)*n
+	// At most one map key per record, and up to three reverse links per
+	// report: feedback, suggestion and the pending suggestion's work item.
+	evidence := 4 * n
+	schema.Record = func(field string) error {
+		var remaining *int
+		switch field {
+		case "threads", "messages", "suggestions", "trash":
+			remaining = &base
+		case "controls":
+			remaining = &controls
+		case "artifacts", "elements":
+			remaining = &inventory
+		case "work":
+			remaining = &groups
+		case "items", "decided":
+			remaining = &items
+		case "kinds":
+			remaining = &kinds
+		case "address_state", "addressed_by":
+			remaining = &evidence
+		default:
+			return ErrAccess
+		}
+		if *remaining == 0 {
+			return ErrAccess
+		}
+		*remaining--
+		return nil
+	}
+	return schema
+}
 
 // Detect a field (including null) without copying its contents.
 type fieldPresent bool
@@ -71,10 +113,18 @@ func checkProjectionField(field string, value any) error {
 type actionResponse struct{ out *Result }
 
 func (r actionResponse) UnmarshalJSON(data []byte) error {
-	if err := json.Unmarshal(data, r.out); err != nil || r.out.Thread == nil || r.out.Thread.Target.IsZero() {
+	var mode struct {
+		Thread struct {
+			Target fieldPresent `json:"target"`
+		} `json:"thread"`
+	}
+	if err := json.Unmarshal(data, &mode); err != nil {
 		return err
 	}
-	return strictjson.Decode(data, r.out, checkProjectionField)
+	if !mode.Thread.Target {
+		return json.Unmarshal(data, r.out)
+	}
+	return projectionSchema(false).Decode(data, r.out, checkProjectionField)
 }
 
 func (v *View) hasTargets() bool {
@@ -118,7 +168,9 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 		if err := s.checkLocation(t); err != nil {
 			return nil, err
 		}
-		t.deriveEvidence(v.Revision)
+		if err := t.checkEvidence(v.Revision); err != nil {
+			return nil, err
+		}
 		if t.Target.IsZero() {
 			continue
 		}
@@ -134,6 +186,32 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 		}
 	}
 	return index, nil
+}
+
+// A report can appear once under its feedback and once under a proposal.
+// Reject duplicate IDs before work can expand the same list at every copy.
+func (t *Thread) checkEvidence(revision string) error {
+	t.deriveEvidence(revision)
+	if t.AddressState == nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(t.Messages)+len(t.Suggestions))
+	seen[t.ID] = true
+	for i := range t.Messages {
+		id := t.Messages[i].ID
+		if seen[id] || strings.TrimSpace(id) == "" {
+			return ErrAccess
+		}
+		seen[id] = true
+	}
+	for i := range t.Suggestions {
+		id := t.Suggestions[i].ID
+		if seen[id] || strings.TrimSpace(id) == "" {
+			return ErrAccess
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 func sameLocation(got, want anchor.Location) bool {
@@ -160,6 +238,10 @@ func (t *Thread) validTarget() bool {
 	return true
 }
 
+func sameOffset(a, b *int) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
 // Unlike snapshots, mutation responses have no source. Check the returned
 // binding, original selection, location shape and same-revision evidence.
 func (s remoteSession) checkTargetResult(a *Action, r *Result) error {
@@ -179,10 +261,20 @@ func (s remoteSession) checkTargetResult(a *Action, r *Result) error {
 			len(t.Messages) != 1 || t.Messages[0].Body != a.Body || a.Author != "" && t.Author != a.Author {
 			return ErrAccess
 		}
-	case "reply":
+	case "reply", "address":
 		last := &t.Messages[len(t.Messages)-1]
 		if t.ID != a.ID || len(t.Messages) < 2 || last.Body != a.Body || a.Author != "" && last.Author != a.Author {
 			return ErrAccess
+		}
+		if a.Op == "address" {
+			// Artifacts cannot have proposals. Match the exact report and
+			// check its digest against the returned feedback, not wire maps.
+			e := last.Address
+			if t.Status != "open" || r.Instance != a.Instance || last.Author == "" || e == nil ||
+				e.MessageID != a.MessageID || e.Revision != a.Revision || e.SuggestionID != "" || a.SuggestionID != "" ||
+				!sameOffset(e.Start, a.Start) || !sameOffset(e.End, a.End) || t.AddressState[last.ID] != review.AddressCurrent {
+				return ErrAccess
+			}
 		}
 	case "resolve", "reopen", "assign", "unassign", "unhighlight":
 		if t.ID != a.ID {

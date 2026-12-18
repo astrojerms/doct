@@ -104,11 +104,11 @@ func TestAddressEvidenceIsExplicitAndInert(t *testing.T) {
 	if got := th.AddressedBy(); !reflect.DeepEqual(got, map[string][]string{"first": {fixID}, "one": {fixID}, "ask": {editID}}) {
 		t.Fatalf("addressed_by: %v", got)
 	}
-	if th.AddressState(fix, rev) != AddressCurrent || th.AddressState(edit, rev) != AddressCurrent || th.AddressState(&th.Messages[0], rev) != "" {
+	if states := th.AddressStates(rev); states[fixID] != AddressCurrent || states[editID] != AddressCurrent || states[th.Messages[0].ID] != "" {
 		t.Fatal("fresh evidence is not current")
 	}
 	later := digest([]byte("Review tea here."))
-	if th.AddressState(fix, later) != AddressCurrent || th.AddressState(edit, later) != AddressStale {
+	if states := th.AddressStates(later); states[fixID] != AddressCurrent || states[editID] != AddressStale {
 		t.Fatal("a range on an earlier revision must be stale; a proposal link is not")
 	}
 
@@ -124,11 +124,18 @@ func TestAddressEvidenceIsExplicitAndInert(t *testing.T) {
 		}
 	}
 	mergeAction(t, &f, "edit", "first", "corrected")
-	if th.AddressState(&th.Messages[3], rev) != AddressStale {
+	if th.AddressStates(rev)[fixID] != AddressStale {
 		t.Fatal("evidence survived a corrected target")
 	}
+	correction, err := f.Address(th, "Lee", false, "Checked again", "first", rev, AddressLink{}, evidenceSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if states := th.AddressStates(rev); states[fixID] != AddressStale || states[correction.ID] != AddressCurrent {
+		t.Fatalf("reports before and after a correction shared a state: %v", states)
+	}
 	mergeAction(t, &f, "delete", "first", "")
-	if th.AddressState(&th.Messages[3], rev) != AddressUnavailable {
+	if states := th.AddressStates(rev); states[fixID] != AddressUnavailable || states[correction.ID] != AddressUnavailable {
 		t.Fatal("evidence for a withdrawn target is available")
 	}
 	if _, err := f.Address(th, "Ada", false, "again", "first", rev, AddressLink{}, evidenceSource); !errors.Is(err, ErrStale) {

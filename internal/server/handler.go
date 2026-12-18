@@ -691,7 +691,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		access.Observe = b.site.observeReview
 		result, err = session.LocalApplyWithAssets(b.site.path, a.Action, access, b.site.images)
 	}
-	if b.store != nil || !a.Target.IsZero() {
+	if b.store != nil || !a.Target.IsZero() || a.Op == "address" {
 		result.Instance = p.instance
 	}
 	switch {

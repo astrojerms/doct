@@ -127,17 +127,8 @@ func ProjectThread(p review.Projection, t *review.Thread, source []byte, revisio
 // deriveEvidence recomputes address states and links from the thread alone,
 // so a client never relies on a listener's copy of either.
 func (t *Thread) deriveEvidence(revision string) {
-	t.AddressState, t.AddressedBy = nil, t.Thread.AddressedBy()
-	for i := range t.Messages {
-		m := &t.Messages[i]
-		if m.Address == nil {
-			continue
-		}
-		if t.AddressState == nil {
-			t.AddressState = make(map[string]string)
-		}
-		t.AddressState[m.ID] = t.Thread.AddressState(m, revision)
-	}
+	t.AddressState = t.Thread.AddressStates(revision)
+	t.AddressedBy = t.Thread.AddressedBy()
 }
 
 func (t *Thread) locateTarget(source []byte, index *artifact.Index) {

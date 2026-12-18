@@ -56,11 +56,17 @@ func TestWorkspaceCredentialsNeverBecomeRoutingOrDiscussionData(t *testing.T) {
 		if r.RequestURI != "/d/A_1.2-3/api/document" || r.Header.Get("Doct-View") != "source" || r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("unexpected routing or credential")
 		}
-		markdown := "passage"
-		if calls.Add(1) == 2 {
-			markdown = fmt.Sprintf(`\u%04x%s`, token[0], token[1:])
+		markdown, threads := "passage", "[]"
+		escaped := fmt.Sprintf(`\u%04x%s`, token[0], token[1:])
+		switch calls.Add(1) {
+		case 2:
+			markdown = escaped
+		case 3:
+			threads = `[{"address_state":{"` + escaped + `":"current"}}]`
+		case 4:
+			threads = `[{"addressed_by":{"A":["` + escaped + `"]}}]`
 		}
-		fmt.Fprintf(w, `{"path":"doc.md","document_id":"A_1.2-3","instance":"live","revision":"r","actor":{"name":"bot","agent":true,"role":"commenter"},"threads":[],"markdown":"%s"}`, markdown)
+		fmt.Fprintf(w, `{"path":"doc.md","document_id":"A_1.2-3","instance":"live","revision":"r","actor":{"name":"bot","agent":true,"role":"commenter"},"threads":%s,"markdown":"%s"}`, threads, markdown)
 	}))
 	t.Setenv("DOCT_ORIGIN", s.URL)
 	t.Setenv("DOCT_TOKEN", token)
@@ -87,13 +93,18 @@ func TestWorkspaceCredentialsNeverBecomeRoutingOrDiscussionData(t *testing.T) {
 	_, postErr := d.Apply(t.Context(), v, Action{Op: "comment", Body: token, Quote: "passage"})
 	query := struct{ Allow []string }{[]string{token}}
 	queryErr := c.Query(t.Context(), query, &struct{}{})
-	leak, readErr := d.Read(t.Context())
+	for range 3 {
+		leak, err := d.Read(t.Context())
+		if !errors.Is(err, ErrAccess) || leak.Markdown != "" || leak.Threads != nil || strings.Contains(err.Error(), token) {
+			t.Fatal("reflected a credential in a snapshot")
+		}
+	}
 	t.Setenv("DOCT_TOKEN", rand.Text()+rand.Text())
 	_, changeErr := d.Read(t.Context())
-	if calls.Load() != 2 || leak.Markdown != "" {
-		t.Fatal("credential sent outside the configured header, changed mid-session or reflected")
+	if calls.Load() != 4 {
+		t.Fatal("credential sent outside the configured header or changed mid-session")
 	}
-	for _, err := range []error{postErr, queryErr, readErr, changeErr} {
+	for _, err := range []error{postErr, queryErr, changeErr} {
 		if err == nil || strings.Contains(err.Error(), token) {
 			t.Fatal("unsafe request or credential diagnostic")
 		}

@@ -5,6 +5,7 @@ package server
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -93,6 +94,50 @@ func TestAddressWireGuardsAndEvidence(t *testing.T) {
 	submit(200)
 	if got := getView(t, s); got.Markdown != source || got.Threads[0].Status != "open" {
 		t.Fatal("range evidence changed source or resolved the thread")
+	}
+}
+
+func TestRemoteArtifactAddress(t *testing.T) {
+	t.Setenv("DOCT_TOKEN", "")
+	t.Setenv("DOCT_ORIGIN", "")
+	s := newSite(t)
+	if err := os.WriteFile(s.path, []byte(source+"\n\n```mermaid\nflowchart LR\nA --> B\n```\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(s)
+	s.host = server.Listener.Addr().String()
+	s.origin = "http://" + s.host
+	server.Start()
+	defer server.Close()
+
+	v, err := session.Read(t.Context(), server.URL)
+	if err != nil || len(v.Artifacts) != 1 {
+		t.Fatalf("missing artifact: %v", err)
+	}
+	comment, err := session.Apply(t.Context(), server.URL, session.Action{
+		Op: "comment", Target: v.Artifacts[0].Target, Author: "Lee", Body: "Check",
+		Instance: v.Instance, Revision: v.Revision, ExpectedDocumentID: &v.DocumentID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := comment.Thread.Messages[0].ID
+	start, end := 0, 1
+	result, err := session.Apply(t.Context(), server.URL, session.Action{
+		Op: "address", ID: comment.Thread.ID, MessageID: message, Author: "Jo", Body: "Checked", Start: &start, End: &end,
+		Guard: comment.Thread.Controls[0].Guard, Instance: v.Instance, Revision: v.Revision, ExpectedDocumentID: &comment.DocumentID,
+	})
+	if err != nil {
+		t.Errorf("address receipt: %v", err)
+	}
+	after, err := session.Read(t.Context(), server.URL)
+	if err != nil || len(after.Threads) != 1 || len(after.Threads[0].Messages) != 2 {
+		t.Fatalf("snapshot after address: %v", err)
+	}
+	id := after.Threads[0].Messages[1].ID
+	if result.Thread == nil || result.Thread.AddressState[id] != "current" || after.Threads[0].AddressState[id] != "current" ||
+		!containsString(after.Threads[0].AddressedBy[message], id) || after.Threads[0].Target != comment.Thread.Target {
+		t.Fatal("receipt and refreshed discussion disagree on the addressed artifact")
 	}
 }
 

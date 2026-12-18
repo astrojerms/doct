@@ -295,7 +295,9 @@ func (s remoteSession) submit(ctx context.Context, a *Action) (Result, error) {
 		if err := s.checkLocation(t); err != nil {
 			return Result{}, err
 		}
-		t.deriveEvidence(result.Revision)
+		if err := t.checkEvidence(result.Revision); err != nil {
+			return Result{}, err
+		}
 		if err := s.checkTargetResult(a, &result); err != nil {
 			return Result{}, err
 		}
@@ -409,17 +411,16 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 		// Leave room for worst-case JSON escaping of both 16 MiB inputs
 		// and IDs repeated in controls, plus guards and locations.
 		limit := int64(320 << 20)
-		records := projectionRecords
-		if path == "/api/workspace" {
+		catalog := path == "/api/workspace"
+		if catalog {
 			limit = 16 << 20
-			records = 1024 // 200 inbox rows with up to three reasons each
 		}
 		if resp.ContentLength > limit {
 			return errors.New("workspace response too large")
 		}
 		limited = io.LimitedReader{R: reader, N: limit + 1}
 		reader = &limited
-		dst = &workspaceResponse{out, records}
+		dst = &workspaceResponse{out, catalog}
 	}
 	dec := json.NewDecoder(reader)
 	if err := dec.Decode(dst); err != nil {
@@ -452,7 +453,7 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 
 // Inspect the decoded strings, not the wire bytes: the peer can JSON-escape
 // any part of a reflected bearer token. Session records are typed trees of
-// structs, slices and pointers; skip private state such as time.Location.
+// structs, slices, evidence maps and pointers; skip private time.Location state.
 func containsCredential(v reflect.Value, token string) bool {
 	switch v.Kind() {
 	case reflect.String:
@@ -462,6 +463,12 @@ func containsCredential(v reflect.Value, token string) bool {
 	case reflect.Struct:
 		for i := range v.NumField() {
 			if f := v.Field(i); f.CanInterface() && containsCredential(f, token) {
+				return true
+			}
+		}
+	case reflect.Map:
+		for iter := v.MapRange(); iter.Next(); {
+			if containsCredential(iter.Key(), token) || containsCredential(iter.Value(), token) {
 				return true
 			}
 		}

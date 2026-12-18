@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -17,6 +18,32 @@ import (
 // An optional check sees each primitive value and each object's set of keys
 // (map[string]bool) under the corresponding field name.
 func Decode(data []byte, dst any, check func(field string, value any) error) error {
+	if err := decode(data, dst); err != nil {
+		return err
+	}
+	return Preflight{}.checkFields(json.NewDecoder(bytes.NewReader(data)), "", check, 0)
+}
+
+// Preflight checks projected records before decoding can grow typed slices
+// and maps. Only the named map fields use opaque, nonblank IDs as keys.
+// Record sees each array entry and ID map entry under its schema field name.
+type Preflight struct {
+	IDMaps    []string
+	Record    func(field string) error
+	MaxDepth  int
+	MaxFields int // per object, excluding ID maps
+}
+
+// Decode applies the same rules as Decode, but check runs before type
+// checking. It must handle unexpected types and cannot consult dst.
+func (p Preflight) Decode(data []byte, dst any, check func(field string, value any) error) error {
+	if err := p.checkFields(json.NewDecoder(bytes.NewReader(data)), "", check, 0); err != nil {
+		return err
+	}
+	return decode(data, dst)
+}
+
+func decode(data []byte, dst any) error {
 	if !utf8.Valid(data) {
 		return errors.New("invalid UTF-8")
 	}
@@ -31,22 +58,30 @@ func Decode(data []byte, dst any, check func(field string, value any) error) err
 	if !validSurrogates(data) {
 		return errors.New("invalid Unicode surrogate escape")
 	}
-	return checkFields(json.NewDecoder(bytes.NewReader(data)), "", check)
+	return nil
 }
 
 // encoding/json accepts duplicate and case-folded keys and converts null to
 // zero values. Check these before an update can silently erase information.
-func checkFields(dec *json.Decoder, field string, check func(string, any) error) error {
+func (p Preflight) checkFields(dec *json.Decoder, field string, check func(string, any) error, depth int) error {
 	token, err := dec.Token()
 	if err != nil {
 		return err
+	}
+	if p.MaxDepth != 0 && depth >= p.MaxDepth && (token == json.Delim('[') || token == json.Delim('{')) {
+		return errors.New("JSON nested too deeply")
 	}
 	switch token {
 	case nil:
 		return fmt.Errorf("unexpected null in %q", field)
 	case json.Delim('['):
 		for dec.More() {
-			if err := checkFields(dec, field, check); err != nil {
+			if p.Record != nil {
+				if err := p.Record(field); err != nil {
+					return err
+				}
+			}
+			if err := p.checkFields(dec, field, check, depth+1); err != nil {
 				return err
 			}
 		}
@@ -54,20 +89,37 @@ func checkFields(dec *json.Decoder, field string, check func(string, any) error)
 		return err
 	case json.Delim('{'):
 		seen := make(map[string]bool)
+		ids := slices.Contains(p.IDMaps, field)
 		for dec.More() {
 			key, err := dec.Token()
 			if err != nil {
 				return err
 			}
 			name := key.(string)
-			if name == "" || name[0] >= '0' && name[0] <= '9' || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz_0123456789") != "" {
-				return fmt.Errorf("unsupported field %q", name)
-			}
 			if seen[name] {
 				return fmt.Errorf("duplicate field %q", name)
 			}
+			// Don't grow the duplicate-key table without bound on unknown
+			// fields before the typed decoder can reject them.
+			if !ids && p.MaxFields != 0 && len(seen) >= p.MaxFields {
+				return errors.New("too many object fields")
+			}
 			seen[name] = true
-			if err := checkFields(dec, name, check); err != nil {
+			if ids {
+				if strings.TrimSpace(name) == "" {
+					return errors.New("blank ID")
+				}
+				if p.Record != nil {
+					if err := p.Record(field); err != nil {
+						return err
+					}
+				}
+				// IDs (including "host" or "sha256") aren't schema fields.
+				name = field
+			} else if name == "" || name[0] >= '0' && name[0] <= '9' || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz_0123456789") != "" {
+				return fmt.Errorf("unsupported field %q", name)
+			}
+			if err := p.checkFields(dec, name, check, depth+1); err != nil {
 				return err
 			}
 		}

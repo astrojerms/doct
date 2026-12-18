@@ -198,29 +198,42 @@ func byteAt(source []byte, i int) byte {
 	return source[i]
 }
 
-// AddressState derives the state of address evidence m in its own visible
-// discussion against the current source revision. It returns "" for any
-// other message. A withdrawn or missing target is unavailable; a changed
-// target, or a range on an earlier revision, is stale.
-func (t *Thread) AddressState(m *Message, currentRevision string) string {
-	a := m.Address
-	if a == nil {
-		return ""
-	}
+// AddressStates maps each report ID to its state in this visible discussion.
+// Index only referenced feedback and hash it once, even if many reports name
+// the same long message. Only earlier, visible feedback can establish a match.
+func (t *Thread) AddressStates(currentRevision string) map[string]string {
+	var targets map[string]string
 	for i := range t.Messages {
-		target := &t.Messages[i]
-		if target.ID != a.MessageID {
+		if a := t.Messages[i].Address; a != nil {
+			if targets == nil {
+				targets = make(map[string]string)
+			}
+			targets[a.MessageID] = ""
+		}
+	}
+	if targets == nil {
+		return nil
+	}
+	states := make(map[string]string, len(targets))
+	for i := range t.Messages {
+		m := &t.Messages[i]
+		a := m.Address
+		if a == nil {
+			if _, needed := targets[m.ID]; needed && !m.Deleted && m.feedback() {
+				targets[m.ID] = msgDigest(*m)
+			}
 			continue
 		}
-		switch {
-		case target.Deleted:
-			return AddressUnavailable
-		case msgDigest(*target) != a.FeedbackDigest, a.Start != nil && a.Revision != currentRevision:
-			return AddressStale
+		switch digest := targets[a.MessageID]; {
+		case digest == "":
+			states[m.ID] = AddressUnavailable
+		case digest != a.FeedbackDigest, a.Start != nil && a.Revision != currentRevision:
+			states[m.ID] = AddressStale
+		default:
+			states[m.ID] = AddressCurrent
 		}
-		return AddressCurrent
 	}
-	return AddressUnavailable
+	return states
 }
 
 // AddressedBy maps each addressed message ID and each linked suggestion ID

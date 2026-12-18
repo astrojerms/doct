@@ -10,7 +10,6 @@ import (
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
-	"github.com/astrojerms/doct/internal/strictjson"
 )
 
 // Presentation identifies the live conversation. Author is the presenter,
@@ -140,30 +139,23 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 				return err
 			}
 		}
-		return strictjson.Decode(data, v, checkProjectionField)
-	}
-	if err := review.CheckRecordLimit(data, projectionRecords); err != nil {
-		return err
+		return projectionSchema(false).Decode(data, v, checkProjectionField)
 	}
 	var v View
-	if err := strictjson.Decode(data, &v, func(field string, value any) error {
+	var hostCursor bool
+	if err := projectionSchema(true).Decode(data, &v, func(field string, value any) error {
+		keys, _ := value.(map[string]bool)
 		switch field {
 		case "":
-			if !value.(map[string]bool)["markdown"] {
+			if !keys["markdown"] {
 				return ErrAccess
 			}
 		case "presentation":
-			keys := value.(map[string]bool)
 			if !keys["finished"] || !keys["cursor"] {
 				return ErrAccess
 			}
 		case "host":
-			keys := value.(map[string]bool)
-			// A later duplicate key can already have replaced this object
-			// with null by the time strict decoding visits the first one.
-			if v.Presentation == nil || v.Presentation.Host == nil || keys["cursor"] == (v.Presentation.Host.Phase == "disconnected") {
-				return ErrAccess
-			}
+			hostCursor = keys["cursor"]
 		}
 		return checkProjectionField(field, value)
 	}); err != nil {
@@ -172,6 +164,9 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 	if v.Presentation == nil || !v.Presentation.valid() || !validDisplay(v.DocumentID, 256) || !validDisplay(v.Instance, 256) ||
 		v.Actor != nil || v.Threads == nil || v.Path == "" || filepath.Base(v.Path) != v.Path || len(v.Markdown) > review.MaxSharedBytes ||
 		v.Revision != (document.Snapshot{Markdown: []byte(v.Markdown)}).Revision() {
+		return ErrAccess
+	}
+	if h := v.Presentation.Host; h != nil && hostCursor == (h.Phase == "disconnected") {
 		return ErrAccess
 	}
 	if g, ok := r.out.(*documentGuard); ok {

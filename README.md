@@ -37,6 +37,12 @@ Both post comments immediately. Run `doct threads plan.md` to see them.
 If your [workspace](docs/guides/workspaces.md) stores reviews separately,
 use its workspace commands instead.
 
+With v0.20.0 or later, run `doct round plan.md --as Jo` on a local review
+to [compare changes since your last pass](docs/guides/revision-history.md#review-since-your-last-pass).
+Use your own name. Only marking a pass sets your starting point.
+[Upgrade everyone sharing the review](docs/getting-started/installation.md#upgrade-a-shared-review)
+before reporting feedback addressed or accepting a proposal with v0.20.0.
+
 ## Iterate with an agent
 
 Run `doct doctor --host codex` or `doct doctor --host claude` in the

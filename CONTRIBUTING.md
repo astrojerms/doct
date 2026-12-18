@@ -247,10 +247,13 @@ The temporary local tag supplies Go's module version. Never push a rehearsal
 tag or publish this build. Leave native installation tests to disposable
 Ubuntu 24.04 and macOS 15 runners. They verify the same six candidate files
 before testing local archives. The Macs also install and upgrade through a
-real Homebrew tap. For v0.19.0, test upgrades from the public v0.18.0
-archives on both platforms and from the public v0.18.0 `doct.rb` on macOS.
-Check the verified baseline commit `9330851f099f693c13769f7d1484fc11326b01f9`.
-Don't substitute a source rebuild.
+real Homebrew tap. For v0.20.0, test upgrades from the public v0.19.0
+archives on both platforms and from the public v0.19.0 `doct.rb` on macOS.
+Check the verified baseline commit `ec4ae669cd208e52705750d04ea8affee8fcd90d`.
+Don't substitute a source rebuild. Refresh the skill installed by v0.19.0.
+On a copy of an existing discussion, check that marking a private pass
+leaves the review unchanged. Reporting feedback addressed must upgrade it
+to format 7. The old installation must refuse to read or change that copy.
 
 ### Identify the staged bytes
 
@@ -281,7 +284,7 @@ artifacts, or mixed runs. If necessary, rerun the entire workflow and start
 verification over.
 
 From **Stage macOS release** in that successful attempt, record the run URL,
-attempt, artifact name `doct-v0.19.0-<full main SHA>`, numeric artifact ID
+attempt, artifact name `doct-v0.20.0-<full main SHA>`, numeric artifact ID
 (`id`), ZIP SHA-256 (`zipsha`) and **separate** `SHA256SUMS` SHA-256
 (`digest`). Set those variables from the summary, using 64 lowercase hex
 digits without `sha256:` for each digest. Fetch by ID, not by name:
@@ -375,6 +378,6 @@ installation and real Homebrew fetches, installs, and upgrades.
 
 Record the tag, SHA, release URL, CI and dispatch links, artifact ID, all
 digests, and results on the release issue
-([#91](https://github.com/astrojerms/doct/issues/91) for v0.19.0). Rehearsal
+([#92](https://github.com/astrojerms/doct/issues/92) for v0.20.0). Rehearsal
 isn't proof of publication. Report any failure without claiming verification.
 If the published bytes need fixing, use a new version and repeat the gates.

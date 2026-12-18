@@ -126,6 +126,7 @@ applied revision, requires version 7. Upgrade all clients before writing
 these formats.
 
 ` + revisionHelp + `
+` + roundHelp + `
 ` + syncHelp + `
 ` + demoHelp + `
 ` + presentationHelp + `
@@ -308,6 +309,8 @@ func run(args []string, stdout io.Writer) error {
 		}
 	case "checkpoint", "history", "show", "compare", "restore":
 		return revisionCommand(args, stdout)
+	case "round":
+		return roundCommand(args, stdout)
 	case "present", "resume":
 		return present(args, os.Stdin, stdout)
 	case "feedback":

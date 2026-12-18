@@ -53,7 +53,7 @@ func TestSafeDoesNotConfuseLiteralEscapesWithControls(t *testing.T) {
 func TestCompareLongStatementAndWhitespaceInContext(t *testing.T) {
 	statement := `queue["` + strings.Repeat("x", 70000) + `"] --> `
 	c := revision.Comparison{
-		Meta:   revision.Meta{Revision: "unselected"},
+		Meta:   revision.Meta{DocumentID: "doc", Revision: "unselected"},
 		Before: revision.Side{Selector: "second", Revision: "sha256:2"},
 		After:  revision.Side{Selector: "first", Revision: "sha256:1"},
 		Hunks: []revision.Hunk{{Before: 41, After: 39, Blocks: []revision.Block{
@@ -100,6 +100,24 @@ func TestCompareCurrentPlacementsAndImageOnlyChanges(t *testing.T) {
 		"Current discussions", `Thread "reference": unchanged (artifact, resolved, unhighlighted)`, `Selection: "![a](a.png)"`,
 		`Thread "pixels": lost`, "image id:panel region x=2 y=0 width=100 height=200", `Before: attached at bytes [0, 11) "![a](a.png)"`,
 		`After: detached — image mismatch\r\x1b[K`, `Thread "uncertain\nname": ambiguous`, "After: ambiguous — competing matches\n", "doct thread PATH ID")
+}
+
+// A round can compare a file before it has a review, where doct show fails.
+func TestCompareWithoutReviewOffersNoShowCommand(t *testing.T) {
+	c := revision.Comparison{
+		Before: revision.Side{Selector: "entry", Revision: "sha256:1", Markdown: []byte("queue")},
+		After:  revision.Side{Selector: "current", Revision: "sha256:2", Markdown: []byte("next")},
+		Hunks: []revision.Hunk{{Before: 1, After: 1, Blocks: []revision.Block{
+			{Kind: "remove", Text: "queue"}, {Kind: "add", Text: "next"},
+		}}},
+	}
+	got := revisiontext.Compare(c)
+	checkReport(t, got, "Before (-): entry", "- queue [no final newline]", "+ next [no final newline]")
+	if strings.Contains(got, "doct show") || strings.Contains(got, "restore") {
+		t.Fatalf("comparison without a review offers a command that needs one:\n%s", got)
+	}
+	c.DocumentID = "doc"
+	checkReport(t, revisiontext.Compare(c), "Inspect either source: doct show PATH VERSION")
 }
 
 func TestCompareDiskAndDraftDoesNotSuggestSelectingDraftOnDisk(t *testing.T) {

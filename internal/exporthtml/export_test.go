@@ -349,6 +349,10 @@ func TestExportAddressEvidenceAndAppliedResults(t *testing.T) {
 	if err := th.Reply("Jo", "Private reply to correct"); err != nil {
 		t.Fatal(err)
 	}
+	if err := th.Reply("Lee", "How many can write?"); err != nil {
+		t.Fatal(err)
+	}
+	th.Messages[2].CreatedAt = th.Messages[0].CreatedAt
 	pending, err := th.Suggest(a, "bot", "two workers")
 	if err != nil {
 		t.Fatal(err)
@@ -362,18 +366,29 @@ func TestExportAddressEvidenceAndAppliedResults(t *testing.T) {
 		s.Status = "accepted"
 	}
 	th.Suggestions[2].AppliedRevision = document.Snapshot{Markdown: []byte("older")}.Revision()
+	other, err := th.Suggest(a, "bot", "three workers")
+	if err != nil {
+		t.Fatal(err)
+	}
 	fix, err := file.Address(th, "bot", true, "Proposed two workers", th.Messages[0].ID, rev, review.AddressLink{SuggestionID: pendingID}, doc.Markdown)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fixDigest := fix.Address.FeedbackDigest
+	if _, err := file.Address(th, "bot", true, "Proposed three workers", th.Messages[2].ID, rev, review.AddressLink{SuggestionID: other.ID}, doc.Markdown); err != nil {
+		t.Fatal(err)
+	}
 	start, end := 4, 14
 	edit, err := file.Address(th, "Jo", false, "Edited by hand", th.Messages[1].ID, rev, review.AddressLink{Start: &start, End: &end}, doc.Markdown)
 	if err != nil {
 		t.Fatal(err)
 	}
 	editID := edit.ID
-	c := file.Controls(th, review.Access{})[2]
+	c := file.Controls(th, review.Access{})[3]
+	if _, err := file.Manage("edit", c.ID, c.Guard, "", "How many can read?", review.Access{}); err != nil {
+		t.Fatal(err)
+	}
+	c = file.Controls(th, review.Access{})[2]
 	if _, err := file.Manage("delete", c.ID, c.Guard, "", "", review.Access{}); err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +412,10 @@ func TestExportAddressEvidenceAndAppliedResults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, forbidden := range []string{fixDigest, editID, pendingID, guard, rev, th.Suggestions[2].AppliedRevision, "Private reply to correct"} {
+		for _, forbidden := range []string{
+			fixDigest, editID, pendingID, other.ID, th.Messages[0].ID, th.Messages[2].ID,
+			guard, rev, th.Suggestions[2].AppliedRevision, "Private reply to correct", "How many can write?",
+		} {
 			if bytes.Contains(page, []byte(forbidden)) {
 				t.Fatalf("export leaked %q", forbidden)
 			}
@@ -409,9 +427,11 @@ func TestExportAddressEvidenceAndAppliedResults(t *testing.T) {
 			}
 		}
 		for _, value := range []string{
-			"Reported addressed · unverified report", "For the message by Lee", "linked suggestion by bot, pending", "Proposed two workers",
-			"Reported addressed · Unavailable · unverified report", "reported bytes [4, 14) of the current revision", "Edited by hand",
-			"Suggestion · accepted · result unknown", "Suggestion · accepted · applied at an earlier revision",
+			"Message #1 · Lee", "Message #3 · Lee", "Suggestion #1 · pending", "Suggestion #4 · pending",
+			"Reported addressed · unverified report", "For message #1 by Lee", "linked suggestion #1 by bot, pending", "Proposed two workers",
+			"Reported addressed · Stale · unverified report", "For message #3 by Lee", "linked suggestion #4 by bot, pending", "Proposed three workers",
+			"Reported addressed · Unavailable · unverified report", "For message #2 by Jo", "reported bytes [4, 14) of the current revision", "Edited by hand",
+			"Suggestion #2 · accepted · result unknown", "Suggestion #3 · accepted · applied at an earlier revision",
 		} {
 			if include && !strings.Contains(discussion, value) || !include && bytes.Contains(page, []byte(value)) {
 				t.Errorf("unexpected inclusion or omission of %q in %s", value, discussion)

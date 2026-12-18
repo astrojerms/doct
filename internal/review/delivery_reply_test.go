@@ -103,12 +103,67 @@ func TestPresentationStorageReplyUpgrade(t *testing.T) {
 	}
 }
 
+func TestSubmittedRepliesWithRoundEvidence(t *testing.T) {
+	base := mergeExample(t)
+	req, receipt := submitFollowups(t, &base, storageReview)
+	report, decision := reloadDiscussion(t, base), reloadDiscussion(t, base)
+	address, err := report.Address(&report.Threads[0], "Lee", false, "Fixed", receipt.ReplyIDs[0],
+		req.Revision, AddressLink{SuggestionID: "one"}, evidenceSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := digest([]byte("Review cafe here."))
+	s := &decision.Threads[0].Suggestions[0]
+	decision.Version, s.Status, s.AppliedRevision = 7, "accepted", applied
+	merged, _ := mergeBothWays(t, base, report, decision, false)
+	offline := base.SharingCopy()
+	if err := offline.Threads[0].Reply("Jo", "One more question"); err != nil {
+		t.Fatal(err)
+	}
+	f := syncOK(t, base, offline, merged, false).Shared
+	th := &f.Threads[0]
+	if f.Version != 7 || !reflect.DeepEqual(f.Deliveries, base.Deliveries) || len(th.Messages) != 5 ||
+		!reflect.DeepEqual(th.AddressedBy()[receipt.ReplyIDs[0]], []string{address.ID}) ||
+		th.Suggestions[0].AppliedRevision != applied {
+		t.Fatal("merge or sync lost the submitted reply, address or decision")
+	}
+	if err := th.Suggestions[1].Reject(); err != nil {
+		t.Fatal(err)
+	}
+	mergeAction(t, &f, "delete", receipt.ReplyIDs[0], "")
+	mergeAction(t, &f, "delete-thread", "topic", "")
+	f = reloadDiscussion(t, f)
+	mergeAction(t, &f, "purge", "topic", "")
+	f = reloadDiscussion(t, f)
+	got, write, err := f.Submit(document.Snapshot{}, req, nil)
+	if err != nil || write || !reflect.DeepEqual(got, receipt) || f.Version != 7 {
+		t.Fatalf("lost v6 receipt after v7 purge: %+v, write=%t, err=%v", got, write, err)
+	}
+}
+
+func TestSubmittedRepliesAfterAddress(t *testing.T) {
+	f := mergeExample(t)
+	if _, err := f.Address(&f.Threads[0], "Lee", false, "Fixed", "first", digest(evidenceSource), AddressLink{}, evidenceSource); err != nil {
+		t.Fatal(err)
+	}
+	req, receipt := submitFollowups(t, &f, storageReview)
+	f = reloadDiscussion(t, f)
+	got, write, err := f.Submit(document.Snapshot{}, req, nil)
+	if err != nil || write || !reflect.DeepEqual(got, receipt) || f.Version != 7 || f.Threads[0].Messages[1].Address == nil {
+		t.Fatalf("lost v7 evidence or reply: %+v, write=%t, err=%v", got, write, err)
+	}
+	f.Deliveries[0].Replies[0].Index = 1
+	if f.Validate() == nil {
+		t.Fatal("accepted a submitted reply moved to another slot in v7")
+	}
+}
+
 func TestPresentationStorageInvalidReplies(t *testing.T) {
 	f := mergeExample(t)
 	submitFollowups(t, &f, storageReview)
 	for name, change := range map[string]func(*File, *Delivery){
 		"below v6":             func(f *File, d *Delivery) { f.Version = 5 },
-		"unsupported version":  func(f *File, d *Delivery) { f.Version = 7 },
+		"unsupported version":  func(f *File, d *Delivery) { f.Version = 8 },
 		"no history":           func(f *File, d *Delivery) { f.Deliveries = nil },
 		"no submitted replies": func(f *File, d *Delivery) { d.Replies = nil },
 		"empty replies":        func(f *File, d *Delivery) { d.Replies = []DeliveryReply{}; f.Version = 5 },

@@ -468,6 +468,56 @@ func TestAcceptRecoversExactPublication(t *testing.T) {
 	}
 }
 
+func TestAcceptSubmittedReplyReview(t *testing.T) {
+	for _, mode := range []string{"accept", "recover", "recover legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			doc := storeDocument(t)
+			s := propose(t, doc, 0, "café", "tea")
+			req := Submission{
+				ReviewID: storageReview, SubmissionID: storageSend, Author: "Ada",
+				Revision: doc.Revision(), Instance: "listener",
+			}
+			var receipt Receipt
+			if err := Update(doc, func(f *File) error {
+				req.DocumentID = f.DocumentID
+				req.Replies = []DraftReply{inspectedReply(f, 0, 0, "Why tea?")}
+				var err error
+				receipt, _, err = f.Submit(doc, req, nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			const edited = "tea\r\n"
+			wantVersion, wantRevision := 7, digest([]byte(edited))
+			if mode != "accept" {
+				legacy := mode == "recover legacy"
+				if legacy {
+					wantVersion, wantRevision = 6, ""
+				}
+				tx, source, _ := stageAcceptance(t, doc, s, edited, legacy)
+				if err := tx.publish(source, &tx.source); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := Accept(doc.Path, s.ID, ""); err != nil {
+				t.Fatal(err)
+			}
+			f, err := Load(doc.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := f.Threads[0].Suggestions[0]
+			if f.Version != wantVersion || got.Status != "accepted" || got.AppliedRevision != wantRevision || string(storeBytes(t, doc.Path)) != edited {
+				t.Fatalf("wrong decision after publication: v%d %+v", f.Version, got)
+			}
+			replay, write, err := f.Submit(document.Snapshot{}, req, nil)
+			if err != nil || write || !reflect.DeepEqual(replay, receipt) {
+				t.Fatalf("lost reply after publication: %+v, write=%t, err=%v", replay, write, err)
+			}
+		})
+	}
+}
+
 func TestInterruptedAcceptanceBlocksRecoveryChanges(t *testing.T) {
 	doc := storeDocument(t)
 	s := propose(t, doc, 0, "café", "tea")

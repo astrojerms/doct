@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/markdown"
@@ -99,53 +98,46 @@ type readingReview struct {
 	Sites     map[int]*targetSite
 }
 
-// addressLabel describes a report passively, by visible author and time
-// rather than by ID, and never prints its feedback digest or revision.
+// Number targets within their visible thread, including withdrawn slots.
+// Neither a shared ID nor a feedback digest belongs in the reading copy.
 type addressLabel struct {
-	State        string // empty while current, else Stale or Unavailable
-	TargetAuthor string
-	TargetTime   time.Time
-	Suggestion   *review.Suggestion
-	Range        bool
-	Start, End   int
-	CurrentRange bool
+	State            string // empty while current, else Stale or Unavailable
+	TargetNumber     int
+	Target           *review.Message
+	SuggestionNumber int
+	Suggestion       *review.Suggestion
 }
 
-// Derive each address state from the exported revision. A report is never
-// shown as a verified change, and a stale target is never re-identified.
 func addressLabels(view session.View) map[string]addressLabel {
 	var labels map[string]addressLabel
 	for i := range view.Threads {
-		t := &view.Threads[i].Thread
+		t := &view.Threads[i]
+		if len(t.AddressState) == 0 {
+			continue
+		}
+		if labels == nil {
+			labels = make(map[string]addressLabel, len(t.AddressState))
+		}
 		for j := range t.Messages {
-			a := t.Messages[j].Address
-			if a == nil {
-				continue
-			}
-			if labels == nil {
-				labels = make(map[string]addressLabel)
-			}
-			var label addressLabel
-			switch t.AddressState(&t.Messages[j], view.Revision) {
-			case review.AddressStale:
-				label.State = "Stale"
-			case review.AddressUnavailable:
-				label.State = "Unavailable"
-			}
-			for k := range t.Messages[:j] {
-				if m := &t.Messages[k]; m.ID == a.MessageID {
-					label.TargetAuthor, label.TargetTime = m.Author, m.CreatedAt
+			m := &t.Messages[j]
+			for _, id := range t.AddressedBy[m.ID] {
+				label := addressLabel{TargetNumber: j + 1, Target: m}
+				switch t.AddressState[id] {
+				case review.AddressStale:
+					label.State = "Stale"
+				case review.AddressUnavailable:
+					label.State = "Unavailable"
 				}
+				labels[id] = label
 			}
-			for k := range t.Suggestions {
-				if s := &t.Suggestions[k]; s.ID == a.SuggestionID {
-					label.Suggestion = s
-				}
+		}
+		for j := range t.Suggestions {
+			s := &t.Suggestions[j]
+			for _, id := range t.AddressedBy[s.ID] {
+				label := labels[id]
+				label.SuggestionNumber, label.Suggestion = j+1, s
+				labels[id] = label
 			}
-			if a.Start != nil {
-				label.Range, label.Start, label.End, label.CurrentRange = true, *a.Start, *a.End, a.Revision == view.Revision
-			}
-			labels[t.Messages[j].ID] = label
 		}
 	}
 	return labels

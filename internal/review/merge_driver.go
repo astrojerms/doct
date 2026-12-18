@@ -7,12 +7,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/astrojerms/doct/internal/boundfs"
 )
 
 // Merge implements Git's low-level three-way driver protocol. The arguments
 // are sidecars themselves, often temporary files with no document alongside.
 // Only a clean merge can replace OURS. No source edits are applied here.
 func Merge(base, ours, theirs string) error {
+	for _, name := range [...]string{base, theirs} {
+		if _, err := boundfs.LocalReviewPath(name, false); err != nil {
+			return err
+		}
+	}
 	lock, managed, err := lockReview(ours)
 	if err != nil {
 		return err

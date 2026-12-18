@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/portable/pathcheck"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -38,7 +39,7 @@ type manifest struct {
 	Discussions bool     `json:"discussions"`
 }
 
-func (m manifest) paths() ([]string, error) {
+func (m manifest) paths(root string) ([]string, error) {
 	if m.Version != 1 {
 		return nil, fmt.Errorf("unsupported manifest version %d", m.Version)
 	}
@@ -60,6 +61,9 @@ func (m manifest) paths() ([]string, error) {
 			return nil, errors.New("cannot package private checkout files")
 		}
 		if err := seen.Check(name, pathcheck.Fold, m.Discussions && i == 1); err != nil {
+			return nil, err
+		}
+		if err := boundfs.OutsideHistory(filepath.Join(root, name)); err != nil {
 			return nil, err
 		}
 	}
@@ -85,22 +89,18 @@ func split(name string) (dir, base string, err error) {
 // A bare basename from inside the private directory or a parent alias
 // must not bypass the archive inventory's reserved component checks.
 func archivePath(name string) (dir, base string, err error) {
-	dir, base, err = split(name)
+	_, base, err = split(name)
 	if err != nil {
 		return "", "", err
 	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", "", err
-	}
-	abs, err := filepath.Abs(filepath.Join(real, base))
+	abs, err := boundfs.LocalReviewPath(name, false)
 	if err != nil {
 		return "", "", err
 	}
 	if pathcheck.CheckoutPath(filepath.ToSlash(abs)) {
 		return "", "", errors.New("cannot package private checkout files")
 	}
-	return dir, base, nil
+	return filepath.Dir(abs), base, nil
 }
 
 func destination(name string) (string, error) {

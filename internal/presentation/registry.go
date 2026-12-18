@@ -53,6 +53,9 @@ func registryPath() (string, error) {
 	if !filepath.IsAbs(config) || filepath.Clean(config) != config || !utf8.ValidString(config) {
 		return "", errors.New("expected an absolute user configuration directory without dot components")
 	}
+	if err := boundfs.OutsideHistory(config); err != nil {
+		return "", err
+	}
 	return filepath.Join(config, "doct", "sessions"), nil
 }
 
@@ -68,7 +71,7 @@ func outsideRegistry(path string) error {
 	if managed || path == base || strings.HasPrefix(path, base+"/") {
 		return errors.New("cannot save a persistent presentation inside the session registry")
 	}
-	return nil
+	return boundfs.OutsideHistory(path)
 }
 
 // registry pins the path from /, including config directories that may have

@@ -48,6 +48,36 @@ func wantAbsent(t *testing.T, path string) {
 
 const validReview = " {\"version\": 1,\"document_id\":\"private\",\"threads\":[]}\r\n"
 
+func TestArchiveRejectsPrivateHistoryPaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("old/Doct/Passes", 0700); err != nil {
+		t.Fatal(err)
+	}
+	put(t, "notes.md", "ordinary source")
+	put(t, "old/Doct/notes.md", "ordinary source")
+	put(t, "old/Doct/Passes/map.svg", wire)
+	for _, tc := range []struct {
+		source string
+		assets []string
+	}{
+		{"old/Doct/Passes/map.svg", nil},
+		{"notes.md", []string{"old/Doct/Passes/map.svg"}},
+		{"old/Doct/notes.md", []string{"Passes/map.svg"}},
+	} {
+		if err := Pack(tc.source, "private.doct", tc.assets, false); err == nil {
+			t.Fatalf("packed private source or asset: %+v", tc)
+		}
+		wantAbsent(t, "private.doct")
+	}
+	if err := Pack("notes.md", "ordinary.doct", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unpack("ordinary.doct", "old/Doct/rounds"); err == nil {
+		t.Fatal("unpacked source into private storage")
+	}
+	wantAbsent(t, "old/Doct/rounds")
+}
+
 func TestPortableRoundTrip(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.MkdirAll("source/images/sub", 0700); err != nil {

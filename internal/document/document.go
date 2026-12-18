@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"unicode/utf8"
+
+	"github.com/astrojerms/doct/internal/boundfs"
 )
 
 type Snapshot struct {
@@ -13,6 +15,9 @@ type Snapshot struct {
 }
 
 func Read(path string) (Snapshot, error) {
+	if _, err := boundfs.LocalReviewPath(path, true); err != nil {
+		return Snapshot{}, err
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return Snapshot{}, err

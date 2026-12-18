@@ -108,12 +108,22 @@ func TestImagesRejectWholeInventory(t *testing.T) {
 		rejectImages(t, path, []string{"SECRET.svg"})
 	}
 	rejectImages(t, doc, []string{"doct/sessions/other/SECRET.svg"})
-	name := "Doct/Revisions/prior/SECRET.svg"
-	if err := os.MkdirAll("notes/Doct/Revisions/prior", 0700); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"Doct/Revisions/prior/SECRET.svg", "old/doct/passes/map.svg", "Doct/Rounds/SECRET.svg"} {
+		if err := os.MkdirAll(filepath.Dir("notes/"+name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		put(t, "notes/"+name, wire)
+		rejectImages(t, doc, []string{name})
+		// A stored target is evidence, not a grant to open that file.
+		target := artifact.Target{
+			Kind: "region", Artifact: artifact.Ref{Kind: "image", Key: "id:panel"},
+			Image: artifact.Image{Path: name, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(wire)))},
+			Rect:  artifact.Rect{Width: 100, Height: 100},
+		}
+		if err := target.Validate(); err != nil {
+			t.Fatalf("invalidated an existing target for %s: %v", name, err)
+		}
 	}
-	put(t, "notes/"+name, wire)
-	rejectImages(t, doc, []string{name})
 }
 
 func TestCheckoutEvidenceIsNotAnImageGrant(t *testing.T) {

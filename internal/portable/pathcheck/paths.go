@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/astrojerms/doct/internal/boundfs"
 )
 
 const (
@@ -58,14 +60,14 @@ func PrivateImage(name string) bool {
 }
 
 func privateImage(name string, grant bool) bool {
-	if grant && CheckoutPath(name) {
+	if grant && (CheckoutPath(name) || boundfs.OutsideHistory(name) != nil) {
 		return true
 	}
 	var previous string
 	for part := range strings.SplitSeq(name, "/") {
 		if strings.EqualFold(part, ".doct") || strings.HasPrefix(part, ".doct-") ||
 			strings.EqualFold(part, Workspace) || Reserved(part) ||
-			strings.EqualFold(previous, "doct") && (strings.EqualFold(part, "sessions") || grant && strings.EqualFold(part, "revisions")) {
+			strings.EqualFold(previous, "doct") && strings.EqualFold(part, "sessions") {
 			return true
 		}
 		previous = part

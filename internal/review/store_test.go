@@ -53,6 +53,56 @@ func storeBytes(t *testing.T, path string) []byte {
 	return data
 }
 
+func TestPrivateHistoryCannotHoldLocalReview(t *testing.T) {
+	for _, tree := range []string{"rounds", "PaSSeS", "revisions"} {
+		t.Run(tree, func(t *testing.T) {
+			doc := storeDocument(t)
+			root := filepath.Dir(doc.Path)
+			dir := filepath.Join(root, "old", "Doct", tree, "key")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(dir, "plan.md")
+			if err := os.WriteFile(target, doc.Markdown, 0600); err != nil {
+				t.Fatal(err)
+			}
+			private := document.Snapshot{Path: target, Markdown: doc.Markdown}
+			if err := Update(private, func(*File) error { return nil }); err == nil {
+				t.Error("initialized a review in private storage")
+			}
+			storeFiles(t, dir, "plan.md")
+			proposal := propose(t, doc, 0, "café", "tea")
+			original := storeBytes(t, doc.Path+sidecarSuffix)
+			if err := os.WriteFile(target+sidecarSuffix, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			alias := filepath.Join(root, "alias")
+			if err := os.Symlink(dir, alias); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(dir)
+			for _, name := range []string{target, "plan.md", filepath.Join(alias, "plan.md")} {
+				if _, err := document.Read(name); err == nil {
+					t.Errorf("read private source %s", name)
+				}
+				if _, err := Load(name); err == nil {
+					t.Errorf("loaded private review %s", name)
+				}
+				private.Path = name
+				if err := Update(private, func(*File) error { return nil }); err == nil {
+					t.Errorf("updated private review %s", name)
+				}
+				if _, err := Accept(name, proposal.ID, ""); err == nil {
+					t.Errorf("edited private source %s", name)
+				}
+			}
+			if !bytes.Equal(storeBytes(t, target), doc.Markdown) || !bytes.Equal(storeBytes(t, target+sidecarSuffix), original) {
+				t.Fatal("refusal changed the private pair")
+			}
+		})
+	}
+}
+
 func TestStoreInitialization(t *testing.T) {
 	doc := storeDocument(t)
 	dir := filepath.Dir(doc.Path)

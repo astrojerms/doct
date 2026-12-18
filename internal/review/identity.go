@@ -95,6 +95,9 @@ func openPresenceFile(path string) (*os.File, os.FileInfo, error) {
 // PresenceID verifies both readable files without reading Markdown or
 // creating a sidecar. The empty ID is valid only before initialization.
 func (p *PresenceIdentity) PresenceID(path string) (string, error) {
+	if _, err := boundfs.LocalReviewPath(path, false); err != nil {
+		return "", err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	source, _, err := openPresenceFile(path)

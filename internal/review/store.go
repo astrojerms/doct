@@ -60,7 +60,11 @@ func LoadWithAssets(doc document.Snapshot, images asset.Set) (Source, File, erro
 }
 
 func load(name string, managed bool) (File, diskFile, error) {
-	original, err := readRegular(name, managed)
+	var original diskFile
+	_, err := boundfs.LocalReviewPath(name, false)
+	if err == nil {
+		original, err = readRegular(name, managed)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return File{Version: 1, Threads: []Thread{}}, diskFile{name: name}, nil
 	}
@@ -173,6 +177,9 @@ func (original diskFile) checkIdentity() error {
 }
 
 func lockReview(name string) (*os.File, bool, error) {
+	if _, err := boundfs.LocalReviewPath(name, false); err != nil {
+		return nil, false, err
+	}
 	// Unlike filepath.Dir, Split preserves symlink/.. path components.
 	dir, _ := filepath.Split(name)
 	if dir == "" {

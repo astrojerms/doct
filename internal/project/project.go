@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 
@@ -24,6 +25,21 @@ type Project struct {
 	byID      map[string]int
 }
 
+// The workspace root may itself be inside a private tree, or supply the
+// "doct" component of a reserved document path. Open checks links first.
+func checkStorage(root string, docs []Document) error {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	for _, doc := range docs {
+		if err := boundfs.OutsideHistory(filepath.Join(abs, doc.Path)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Open registers any private credential files before reading the project.
 // It never requires a selected review to already exist at its destination.
 func Open(root string, privatePaths ...string) (*Project, error) {
@@ -37,6 +53,9 @@ func Open(root string, privatePaths ...string) (*Project, error) {
 		return nil, fmt.Errorf("cannot open %s (maximum 1 MiB): %w", Filename, err)
 	}
 	c, err := decode(policy.Data)
+	if err == nil {
+		err = checkStorage(root, c.Documents)
+	}
 	if err != nil {
 		r.Close()
 		return nil, err
@@ -119,6 +138,9 @@ func Init(root string, paths []string) error {
 		return err
 	}
 	defer r.Close()
+	if err := checkStorage(root, c.Documents); err != nil {
+		return err
+	}
 	if err := r.Absent(Filename); err != nil {
 		return fmt.Errorf("cannot create %s: %w", Filename, err)
 	}

@@ -251,6 +251,39 @@ test('a table before a thematic break stays in its parent section', async ({ pag
     'before line 9 (§ Pricing, § Costs) · current line 9 (§ Pricing, § Costs)');
 });
 
+test('ignore comment headings on both sides of an in-memory or restored pass', async ({ page, session }) => {
+  const { before, after } = fixtures.find(f => f.name === 'heading in a Markdown HTML comment');
+  writeFileSync(session.file, before);
+  session.cli('highlight', session.file, '--quote', 'Costs');
+  await openLive(page, await session.start());
+  await page.locator('#author').fill('Jo');
+  await mark(page);
+  await button(panel(page), 'Save pass…').click();
+  const save = page.getByRole('dialog', { name: 'Save pass' });
+  await button(save, 'Save encrypted pass').click();
+  const code = await save.getByRole('textbox', { name: 'Recovery code' }).inputValue();
+  await button(save, 'Done').click();
+
+  const compare = async () => {
+    await expect(page.locator('#document h1')).toHaveText('Costs');
+    await expect(page.locator('#document p')).toHaveText('new');
+    await button(panel(page), 'Compare').click();
+    await expect(changes(page).locator('.change-item')).toContainText(
+      'before line 7 (§ Costs) · current line 7 (§ Costs)');
+  };
+  writeFileSync(session.file, after);
+  await compare();
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await page.locator('#author').fill('Jo');
+  await button(panel(page), 'Restore pass…').click();
+  const restore = page.getByRole('dialog', { name: 'Restore pass' });
+  await restore.getByLabel('Recovery code').fill(code);
+  await button(restore, 'Unlock').click();
+  await button(restore, 'Use this pass').click();
+  await compare();
+});
+
 test('limit dense outlines independently without losing source or line numbers', async ({ page, session }) => {
   const dense = '# A\n'.repeat(4097);
   await session.open('Intro.\n\n' + dense);

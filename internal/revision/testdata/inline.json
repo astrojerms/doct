@@ -317,6 +317,114 @@
     "sections": ["Top", "Prices:\nItem | Price | Tax\n--- | ---"]
   },
   {
+    "name": "heading in a Markdown HTML comment",
+    "before": "# Costs\n\n<!--\n# Hidden\n-->\n\nold",
+    "after": "# Costs\n\n<!--\n# Hidden\n-->\n\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 28, "end": 31}, "after": {"start": 28, "end": 31}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "raw HTML across a blank line",
+    "before": "# Costs\n\n<Pre>\n# Hidden\n\nFake\n===\n</pRE>\n## Real\nold",
+    "after": "# Costs\n\n<Pre>\n# Hidden\n\nFake\n===\n</pRE>\n## Real\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 49, "end": 52}, "after": {"start": 49, "end": 52}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "block tag ends at a blank line, not the closing tag",
+    "before": "# Costs\n\n<div>\n# Hidden\n</div>\nAlso hidden\n===\n\nold",
+    "after": "# Costs\n\n<div>\n# Hidden\n</div>\nAlso hidden\n===\n\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 48, "end": 51}, "after": {"start": 48, "end": 51}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "a sibling list item ends a quoted comment",
+    "before": "# Costs\n\n> - <!--\n>   # Hidden\n> - ## Real\n>   old",
+    "after": "# Costs\n\n> - <!--\n>   # Hidden\n> - ## Real\n>   new",
+    "inline": [
+      {"kind": "changed", "before": {"start": 47, "end": 50}, "after": {"start": 47, "end": 50}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "a fence ends with its quote",
+    "before": "# Costs\n\n> ~~~\n> # Hidden\n## Real\nold",
+    "after": "# Costs\n\n> ~~~\n> # Hidden\n## Real\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 34, "end": 37}, "after": {"start": 34, "end": 37}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "a quote inside a fence cannot close it",
+    "before": "# Costs\n\n```\n> ```\n# Hidden\n```\nold",
+    "after": "# Costs\n\n```\n> ```\n# Hidden\n```\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 32, "end": 35}, "after": {"start": 32, "end": 35}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "complete HTML tag before a table",
+    "before": "# Costs\n\n<widget data-x=\"a>b\">\n# Hidden\n\nDetails:\nItem | Price\n--- | ---\nPlan | 5\n---\nNext\n---\nold",
+    "after": "# Costs\n\n<widget data-x=\"a>b\">\n# Hidden\n\nDetails:\nItem | Price\n--- | ---\nPlan | 5\n---\nNext\n---\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 95, "end": 98}, "after": {"start": 95, "end": 98}}
+    ],
+    "sections": ["Costs", "Next"]
+  },
+  {
+    "name": "processing instruction, declaration and CDATA",
+    "before": "# Costs\n\n<?xml\n# Hidden\n?>\n<!DOCTYPE\n# Hidden\n>\n<![CDATA[\n# Hidden\n]]>\n## Real\nold",
+    "after": "# Costs\n\n<?xml\n# Hidden\n?>\n<!DOCTYPE\n# Hidden\n>\n<![CDATA[\n# Hidden\n]]>\n## Real\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 79, "end": 82}, "after": {"start": 79, "end": 82}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "inline tag in a paragraph and a single-line comment",
+    "before": "# Costs\n\nText\n<span>\n## Real\n<!-- note -->\n### Next\nold",
+    "after": "# Costs\n\nText\n<span>\n## Real\n<!-- note -->\n### Next\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 52, "end": 55}, "after": {"start": 52, "end": 55}}
+    ],
+    "sections": ["Costs", "Real", "Next"]
+  },
+  {
+    "name": "comment indented inside a list item",
+    "before": "# Costs\n\n-\n    <!--\n  # Hidden\n  -->\n  ## Real\n  old",
+    "after": "# Costs\n\n-\n    <!--\n  # Hidden\n  -->\n  ## Real\n  new",
+    "inline": [
+      {"kind": "changed", "before": {"start": 49, "end": 52}, "after": {"start": 49, "end": 52}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "ordered marker cannot interrupt a paragraph at two",
+    "before": "# Costs\n\nText\n2. <!--\n   ## Real\nold",
+    "after": "# Costs\n\nText\n2. <!--\n   ## Real\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 33, "end": 36}, "after": {"start": 33, "end": 36}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "indented code after a spaced thematic break",
+    "before": "# Costs\n\n- - -\n    # Code\nold",
+    "after": "# Costs\n\n- - -\n    # Code\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 26, "end": 29}, "after": {"start": 26, "end": 29}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
     "name": "suffix starts within a grapheme",
     "before": "a\u0301Z",
     "after": "b\u0301Z",

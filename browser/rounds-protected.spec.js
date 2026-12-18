@@ -2,12 +2,44 @@ const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
 const { writeFileSync } = require('node:fs');
 const { gotoReview, painted } = require('./open');
+const { test: presentTest, join, queue, inspect, items } = require('./present');
 const { test, user, signIn, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, message } = require('./discussion');
 
 test.use({ fileName: 'plan.md' });
 
 const short = revision => revision.replace(/^sha256:/, '').slice(0, 12);
+
+presentTest('a reused presentation address ends comparison but preserves the private queue', async ({ page, presentation }) => {
+  const { present, stop, resume } = presentation;
+  const ready = await present('Old plan for **workers**.\n');
+  await join(page, ready);
+  await button(page, 'Mark reviewed').click();
+  const baseline = page.locator('#round-baseline');
+  await expect(baseline).toContainText('Baseline: available');
+  writeFileSync(ready.path, 'New plan for **workers**.\n');
+  await expect(page.locator('#document')).toContainText('New plan');
+  await queue(page, page.locator('#document strong'), 'Private question about workers');
+  await button(page, 'Compare').click();
+  await button(page, 'Source of change 1').click();
+  await expect(page.locator('#source-before')).toContainText('Old plan');
+
+  await stop();
+  await resume(ready.review_id, new URL(ready.url).host);
+  await expect(page.locator('#connection')).toHaveText('Session changed', { timeout: 10000 });
+  await expect(baseline).toContainText('Baseline: missing');
+  await expect(page.locator('#change-source')).toBeHidden();
+  await expect(page.locator('#source-before')).toBeEmpty();
+  await expect(page.locator('#source-after')).toBeEmpty();
+  await expect(page.locator('#changes')).toBeEmpty();
+  await expect(page.locator('#document')).not.toContainText('Old');
+  for (const action of ['Compare', 'Mark reviewed', 'Restore pass…']) {
+    await expect(button(page, action)).toBeDisabled();
+  }
+  await inspect(page);
+  await expect(items(page).locator('.review-body')).toHaveText('Private question about workers');
+  await expect(button(page, 'Send review')).toBeDisabled();
+});
 
 test('signing out erases inspected change source and comparison metadata', async ({ page, session }) => {
   const { file, start } = session;

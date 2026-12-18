@@ -49,6 +49,26 @@ function identifier(label, id) {
   return line;
 }
 
+function addressState(thread, id) {
+  return thread.address_state?.[id] ?? 'unavailable';
+}
+
+function reportsFor(thread, id) {
+  // Opaque feedback IDs can also name properties of Object.prototype.
+  const links = thread.addressed_by;
+  if (links && Object.hasOwn(links, id)) return links[id];
+}
+
+function evidenceDetail(thread, id) {
+  const evidence = reportsFor(thread, id);
+  if (!evidence) return '';
+  let detail = '';
+  for (const report of evidence) {
+    detail += ` · evidence ${report} (${addressState(thread, report)})`;
+  }
+  return detail;
+}
+
 function staleReason(thread, anchor, revision) {
   const {location} = thread;
   if (location.state !== 'attached') return `Stale · unplaced (${location.state})`;
@@ -185,9 +205,10 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
         const work = (view.work ?? []).filter(g => positions.has(g.thread_id));
         for (const g of work) {
           const index = positions.get(g.thread_id);
-          const row = group(view.threads[index], index);
+          const thread = view.threads[index];
+          const row = group(thread, index);
           items.lastElementChild.append(element('p', `${g.kinds.map(kind => kinds[kind]).join(' · ') || 'Decided context'} · placement ${g.placement}`, 'review-target'));
-          for (const item of g.items) workItem(row, item);
+          for (const item of g.items) workItem(row, item, thread);
           for (const d of g.decided) {
             const result = d.result === 'applied' ? `accepted, applied at revision ${d.applied_revision}` :
               d.result === 'unknown' ? 'accepted, result unknown' : 'rejected';
@@ -230,25 +251,25 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
       (next || close).focus();
     }
   }
-  function workItem(row, item) {
+  function workItem(row, item, thread) {
     const by = item.author ? ` · ${item.agent ? 'Agent ' : ''}${item.author}` : '';
     const link = item.suggestion_id ? ` · proposal ${item.suggestion_id}` :
       item.start !== undefined ? ` · bytes ${item.start}–${item.end} on revision ${item.revision}` : '';
     switch (item.kind) {
     case 'needs_response':
       return row(item.kind, `${kinds[item.kind]}${item.request_id ? ` · request to ${item.to}` : ''}${by}`,
-        item.message_id ? `Message ${item.message_id}` : 'Thread without a message', item.message_id);
+        item.message_id ? `Message ${item.message_id}${evidenceDetail(thread, item.message_id)}` : 'Thread without a message', item.message_id);
     case 'awaiting_verification':
       return row(item.kind, `${kinds[item.kind]} · reported addressed${by}`,
         `Feedback ${item.message_id} · evidence ${item.address_id}${link}`, item.address_id);
     case 'placement_check':
       return row(item.kind, `${kinds[item.kind]} · ${item.reason}${item.detail ? ` · ${item.detail}` : ''}`,
-        item.suggestion_id ? `Proposal ${item.suggestion_id}` : item.request_id ? `Request ${item.request_id}` : 'Original quote or target',
+        item.suggestion_id ? `Proposal ${item.suggestion_id}` :
+          item.request_id ? `Request ${item.request_id}${evidenceDetail(thread, item.request_id)}` : 'Original quote or target',
         item.suggestion_id ? null : item.request_id, item.suggestion_id);
     default:
       return row(item.kind, `${kinds[item.kind]}${item.stale ? ' · Stale' : ''}${by}`,
-        `Proposal ${item.suggestion_id} · revision ${item.revision}` +
-        (item.addressed_by?.length ? ` · reported addressed by ${item.addressed_by.join(', ')}` : ''), null, item.suggestion_id);
+        `Proposal ${item.suggestion_id} · revision ${item.revision}${evidenceDetail(thread, item.suggestion_id)}`, null, item.suggestion_id);
     }
   }
   for (const button of $('#activity-nav').children) {
@@ -467,12 +488,22 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
   // Reports name an earlier message and optionally a proposal or range.
   // Each side links to the other by ID; nothing is inferred from text.
   function addressedBy(row, actions, thread, id, from) {
-    const evidence = thread.addressed_by?.[id];
+    const evidence = reportsFor(thread, id);
     if (!evidence?.length) return;
-    row.append(element('p', `Reported addressed by ${evidence.length} evidence ${evidence.length === 1 ? 'reply' : 'replies'}`, 'review-label'));
+    let current = 0, stale = 0, unavailable = 0;
     evidence.forEach((address, i) => {
-      button(actions, evidence.length === 1 ? 'Go to evidence' : `Go to evidence ${i + 1}`, () => follow(from, thread.id, address));
+      const state = addressState(thread, address);
+      if (state === 'current') current++;
+      else if (state === 'stale') stale++;
+      else unavailable++;
+      const label = evidence.length === 1 ? 'Go to evidence' : `Go to evidence ${i + 1} · ${state}`;
+      button(actions, label, () => follow(from, thread.id, address));
     });
+    const summary = current === evidence.length ?
+      `Reported addressed by ${current} evidence ${current === 1 ? 'reply' : 'replies'}` :
+      'Evidence' + (current ? ` · ${current} current` : '') + (stale ? ` · ${stale} stale` : '') +
+        (unavailable ? ` · ${unavailable} unavailable` : '');
+    row.append(element('p', summary, 'review-label'));
   }
 
   function evidence(card, thread) {
@@ -489,8 +520,8 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
       const from = {thread: thread.id, message: message.id};
       const report = message.address;
       if (report) {
-        const state = thread.address_state?.[message.id] ?? 'unavailable';
-        row.setAttribute('aria-label', 'Reported addressed');
+        const state = addressState(thread, message.id);
+        row.setAttribute('aria-label', `Reported addressed · ${state}`);
         const info = element('div', '', 'review-record evidence');
         info.append(element('p', `Reported addressed · ${state}`, 'review-label'), identifier('Feedback', report.message_id));
         if (report.suggestion_id) info.append(identifier('Linked proposal', report.suggestion_id));

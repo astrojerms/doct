@@ -1340,6 +1340,9 @@ async function refresh() {
 }
 
 function presentationChanged() {
+  // A mismatched snapshot never reaches render. End the pass here without
+  // clearing the private presentation queue the reviewer may need to copy.
+  rounds.listenerChanged();
   disconnect();
   setConnection('Session changed');
   notify('Review session changed. Copy any private work before reloading to open the new session.');

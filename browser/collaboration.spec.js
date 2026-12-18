@@ -46,6 +46,47 @@ async function expectHandoff(row, suggestion) {
   await expect(row).toContainText(/local editor/i);
 }
 
+test('reverse links distinguish stale reports from fresh evidence after a correction', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a queue.');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
+  const id = thread.messages[0].id;
+  const suggestion = cli('suggest', file, thread.id, '--with', 'durable queue').suggestion.id;
+  function address(body) {
+    const current = cli('thread', file, thread.id);
+    return cli('address', file, thread.id, '--message', id, '--revision', current.revision,
+      '--guard', current.thread.controls[0].guard, '--body', body, '--suggestion', suggestion).thread.messages.at(-1).id;
+  }
+  const first = address('Proposed a durable queue.');
+  await gotoReview(page, await start());
+  const note = card(page, thread.id);
+  const feedback = message(note, id);
+  const row = proposal(note, suggestion);
+  await expect(feedback).toContainText('Reported addressed by 1 evidence reply');
+  change(session, 'edit', thread.id, id, 'Should it be durable?');
+  await expect(message(note, first)).toContainText('Reported addressed · stale');
+  for (const target of [feedback, row]) {
+    await expect(target).toContainText('Evidence · 1 stale');
+    await expect(target).not.toContainText('Reported addressed by');
+  }
+  const work = await activity(page, 'Remaining work');
+  for (const name of [/Needs response/, /Pending decision/]) {
+    await expect(work.getByRole('button', { name })).toContainText(`evidence ${first} (stale)`);
+  }
+  await expect(work).not.toContainText(`reported addressed by ${first}`);
+  await button(work, 'Close').click();
+
+  const second = address('Yes, the proposal keeps the queue durable.');
+  await expect(feedback).toContainText('Evidence · 1 current · 1 stale');
+  await button(feedback, 'Go to evidence 1 · stale').click();
+  await expect(message(note, first)).toBeFocused();
+  await button(row, 'Go to evidence 2 · current').click();
+  await expect(message(note, second)).toBeFocused();
+  change(session, 'delete', thread.id, id);
+  await expect(row).toContainText('Evidence · 2 unavailable');
+  await expect(row).not.toContainText('Reported addressed by');
+});
+
 test.describe('narrow open review', () => {
   test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
 

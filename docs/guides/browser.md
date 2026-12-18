@@ -160,7 +160,9 @@ to the server, and nobody else sees it. For a durable pass, use
    **Next change** (`,` and `.` when keyboard shortcuts are on). Each entry
    names its kind, line, and affected sections on both sides. **Sections
    not listed: outline limit** means that side exceeded 256 KiB or 4,096
-   lines. You can still inspect the exact changes. **Source only** marks
+   lines. If the source has none of `#`, `=`, or `-`, the whole document
+   is the preamble even above those limits. You can still inspect the
+   exact changes. **Source only** marks
    edits that can't be placed in the preview, such as changes to link
    destinations. **Coarse** marks a large rewrite. Open the
    source of a change to see the exact bytes of both sides, or choose
@@ -192,8 +194,10 @@ the one-time code separately. Saving is offered only in open loopback
 reviews and local presentations, never on HTTPS or in workspaces. The
 saved pass is encrypted in this browser profile, separate from drafts, and
 bound to the origin, reviewer, and document. It contains the inspected
-Markdown, its revision, and discussion fingerprints, never message bodies,
-images, guards, or keys. To bring it back, choose **Restore pass…**, enter
+Markdown, its revision, discussion fingerprints, and a bounded index of
+heading levels and byte positions. The index uses the same limits as the
+change list. The pass doesn't include message bodies, images, guards, or
+keys. To bring it back, choose **Restore pass…**, enter
 the code, check the origin, save time, and revision, and choose **Use this
 pass**. A wrong code makes the baseline **unavailable**. **Forget pass**
 also removes the saved copy.
@@ -202,6 +206,9 @@ A saved pass doesn't include the old preview. After you restore a pass,
 replacements and removals appear as **Source only**. Choose **Source of
 change** for the entry to compare the original and current Markdown.
 Additions still appear inline where the browser can place them.
+If you restore an older pass without a heading index, **Sections not
+listed: no saved outline** replaces the section names on the earlier
+side. You can still compare the source and see current section names.
 
 ## Edit, withdraw or restore a message
 

@@ -99,13 +99,12 @@ func TouchedSections(before, after []byte, edits []InlineEdit) Touched {
 		if len(edits) == 0 || len(source) == 0 {
 			return touched, false
 		}
-		// A heading needs an ATX marker or setext underline. Without
-		// either, even a long document has just the preamble.
-		if bytes.IndexAny(source, "#=-") < 0 {
-			return []insight.Section{{ID: "preamble", End: len(source)}}, false
-		}
-		if outlineLimited(source) {
+		possible, limited := outlineBounds(source)
+		if limited {
 			return touched, true
+		}
+		if !possible {
+			return []insight.Section{{ID: "preamble", End: len(source)}}, false
 		}
 		for _, s := range sections(string(source)) {
 			for _, e := range edits {
@@ -130,23 +129,39 @@ func TouchedSections(before, after []byte, edits []InlineEdit) Touched {
 	return result
 }
 
-// Check both parser input and potential section count before building
-// the Markdown tree or allocating labels and IDs. Keep in sync with inline.js.
-func outlineLimited(source []byte) bool {
+// HeadingIndex is the offsets-only outline for a rendered browser snapshot.
+// A nil index means limited, an empty one means no headings.
+func HeadingIndex(source string) []insight.Heading {
+	possible, limited := outlineBounds([]byte(source))
+	if limited {
+		return nil
+	}
+	if !possible {
+		return []insight.Heading{}
+	}
+	return insight.HeadingRanges(source)
+}
+
+// Bound parser input and potential section count before building the tree.
+// Without an ATX marker or setext underline only the preamble can be touched.
+func outlineBounds(source []byte) (possible, limited bool) {
 	const maxBytes, maxLines = 256 << 10, 4096
+	if bytes.IndexAny(source, "#=-") < 0 {
+		return false, false
+	}
 	if len(source) > maxBytes {
-		return true
+		return true, true
 	}
 	lines := 0
 	for i, c := range source {
 		if i == 0 || source[i-1] == '\n' || source[i-1] == '\r' && c != '\n' {
 			lines++
 			if lines > maxLines {
-				return true
+				return true, true
 			}
 		}
 	}
-	return false
+	return true, false
 }
 
 // sections is the outline plus any leading passage before the first heading.

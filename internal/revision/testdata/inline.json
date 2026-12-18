@@ -425,6 +425,24 @@
     "sections": ["Costs"]
   },
   {
+    "name": "reference definition before a thematic break",
+    "before": "# Costs\n\n[id]: /a\n---\n\nold",
+    "after": "# Costs\n\n[id]: /a\n---\n\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 23, "end": 26}, "after": {"start": 23, "end": 26}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "quoted multiline setext after a reference definition",
+    "before": "# Costs\n\n>\t[id]: /a\r\n>\tTitle\r\n>\tTwo\r\n>\t---\r\n>\told",
+    "after": "# Costs\n\n>\t[id]: /a\r\n>\tTitle\r\n>\tTwo\r\n>\t---\r\n>\tnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 46, "end": 49}, "after": {"start": 46, "end": 49}}
+    ],
+    "sections": ["Costs", "Title\r\nTwo"]
+  },
+  {
     "name": "suffix starts within a grapheme",
     "before": "a\u0301Z",
     "after": "b\u0301Z",

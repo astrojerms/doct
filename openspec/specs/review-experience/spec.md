@@ -418,7 +418,7 @@ The browser and connected terminal SHALL let a reviewer deliberately keep a comp
 #### Scenario: Hold only what the comparison needs
 
 - **WHEN** a reviewer keeps a live pass
-- **THEN** it holds only the inspected Markdown, its revision and the visible-record fingerprints described in "Keep personal pass records private and bounded"
+- **THEN** it holds only the inspected Markdown, its revision, the visible-record fingerprints described in "Keep personal pass records private and bounded" and, in the browser, the bounded heading index of that Markdown
 - **AND** with no image evidence in the pass, image changes since it are reported as unavailable, never inferred equal from matching Markdown
 - **AND** alignment with the current source uses the same inline edit contract and shared fixtures as the CLI within the existing comparison bounds, falling back to a labeled coarse replacement beyond them
 
@@ -443,6 +443,13 @@ Both interactive clients SHALL offer keyboard-accessible controls to save, resto
 - **WHEN** they reopen the same review in the same browser profile and origin, enter the code and confirm the displayed origin and save time
 - **THEN** the browser authenticates the record bound to the exact reviewer, `document_id` and presentation `review_id` where one applies, and compares that pass with the current revision and outstanding work
 - **AND** the restored pass is labeled with its lifetime, origin and save time
+
+#### Scenario: Restore the inspected outline without a preview
+
+- **WHEN** the browser saves or restores a pass
+- **THEN** it validates the heading index against the inspected Markdown's byte and line limits, ordered line starts, heading levels and UTF-8 label ranges, rejecting invalid data without replacing a previous save
+- **AND** it keeps only offsets and levels or a limit indication in the same encrypted record, with no additional text, rendered markup, grants, storage or lifetime
+- **AND** an older pass without an index remains readable and labels the earlier outline unavailable instead of guessing sections or sending earlier bytes to the listener
 
 #### Scenario: Fail to restore without disclosure
 

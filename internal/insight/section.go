@@ -118,9 +118,9 @@ func expandTabs(data []byte) ([]byte, []tabExpansion) {
 	return append(out, data[copied:]...), tabs
 }
 
-// split partitions the source without overlap. A leading passage without a
-// heading is a separate chunk, so edits there are visible even with no outline.
-func split(source string) []Section {
+// walkHeadings supplies both Outline and its offsets-only projection. Positions
+// and text segments refer to the original bytes, even inside containers.
+func walkHeadings(source string, visit func(int, *ast.Heading, []byte)) {
 	data := []byte(source)
 	// Goldmark splits lines at LF. Replace only lone CR in its private
 	// buffer so every parser offset still indexes the original source.
@@ -146,11 +146,6 @@ func split(source string) []Section {
 		}
 		return pos - extra
 	}
-	parts := []Section{}
-	if source != "" {
-		parts = append(parts, Section{ID: "preamble", End: len(source)})
-	}
-	counts := make(map[string]int)
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		h, ok := node.(*ast.Heading)
 		if !entering || !ok {
@@ -168,6 +163,47 @@ func split(source string) []Section {
 				lines.Set(i, line)
 			}
 		}
+		visit(start, h, data)
+		return ast.WalkSkipChildren, nil
+	})
+}
+
+// Heading locates a heading and each line of its label without copying text.
+// Label spans are half-open UTF-8 byte ranges, excluding container markers.
+type Heading struct {
+	Start int      `json:"start"`
+	Level int      `json:"level"`
+	Label [][2]int `json:"label"`
+}
+
+// HeadingRanges returns the source positions behind Outline in document order.
+func HeadingRanges(source string) []Heading {
+	out := []Heading{}
+	walkHeadings(source, func(start int, h *ast.Heading, data []byte) {
+		lines := h.Lines()
+		label := make([][2]int, lines.Len())
+		for i := range label {
+			line := lines.At(i)
+			end := line.Stop
+			for end > line.Start && (data[end-1] == '\n' || data[end-1] == '\r') {
+				end--
+			}
+			label[i] = [2]int{line.Start, end}
+		}
+		out = append(out, Heading{Start: start, Level: h.Level, Label: label})
+	})
+	return out
+}
+
+// split partitions the source without overlap. A leading passage without a
+// heading is a separate chunk, so edits there are visible even with no outline.
+func split(source string) []Section {
+	parts := []Section{}
+	if source != "" {
+		parts = append(parts, Section{ID: "preamble", End: len(source)})
+	}
+	counts := make(map[string]int)
+	walkHeadings(source, func(start int, h *ast.Heading, data []byte) {
 		if start == 0 {
 			parts = parts[:0]
 		} else {
@@ -181,7 +217,6 @@ func split(source string) []Section {
 			ID:      "s" + key + "-" + strconv.Itoa(counts[key]),
 			Heading: label, Level: h.Level, Start: start, End: len(source),
 		})
-		return ast.WalkSkipChildren, nil
 	})
 	return parts
 }

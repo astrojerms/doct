@@ -186,7 +186,7 @@ func TestSnapshotsCarryWorkWithoutPasses(t *testing.T) {
 		if err := json.Unmarshal(request(t, s, r, 200).Body.Bytes(), &doc); err != nil {
 			t.Fatal(err)
 		}
-		if doc["work"] != nil {
+		if doc["work"] != nil || doc["headings"] != nil {
 			t.Errorf("source schema expanded without opt-in: Doct-Work %q", work)
 		}
 	}
@@ -203,6 +203,9 @@ func TestSnapshotsCarryWorkWithoutPasses(t *testing.T) {
 		var doc map[string]json.RawMessage
 		if err := json.Unmarshal(request(t, s, r, 200).Body.Bytes(), &doc); err != nil {
 			t.Fatal(err)
+		}
+		if (header == "") != (doc["headings"] != nil) {
+			t.Fatalf("%q view: unexpected headings %s", header, doc["headings"])
 		}
 		if string(doc["work"]) != "[]" {
 			t.Fatalf("%q view of an empty review: work = %s", header, doc["work"])

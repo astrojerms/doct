@@ -166,8 +166,14 @@ func TestWorkspaceHTTPRoutesAndSchema(t *testing.T) {
 	cross := browserPost(s.site, "/api/workspace", `{"op":"list"}`, nil)
 	cross.Header.Set("Origin", "https://attacker.invalid")
 	request(t, s.site, cross, 403)
-	var view session.View
+	var view struct {
+		session.View
+		Headings json.RawMessage `json:"headings"`
+	}
 	s.call(t, "/d/A/api/document", "", "", 200, &view)
+	if string(view.Headings) != `[{"start":0,"level":1,"label":[[2,6]]}]` {
+		t.Fatalf("workspace lost the Plan heading offsets: %s", view.Headings)
+	}
 	if view.Path != "a/notes.md" || view.DocumentID != "A" || view.Instance == "" || !strings.Contains(view.HTML, "data-start=") {
 		t.Fatalf("incorrect workspace document: %+v", view)
 	}
@@ -178,13 +184,14 @@ func TestWorkspaceHTTPRoutesAndSchema(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &plain); err != nil || plain.HTML != "" || plain.Markdown != source || plain.Instance != view.Instance || plain.DocumentID != "A" {
 		t.Fatalf("incorrect source-only response: %v", err)
 	}
-	if plain.Work != nil || len(view.Work) != 1 {
-		t.Fatal("legacy source view gained work or browser lost it")
+	if plain.Work != nil || len(view.Work) != 1 || strings.Contains(w.Body.String(), `"headings"`) {
+		t.Fatal("legacy source view gained rendered fields or browser lost work")
 	}
 	r.Header.Set("Doct-Work", "1")
 	w = request(t, s.site, r, 200)
 	var current session.View
-	if err := json.Unmarshal(w.Body.Bytes(), &current); err != nil || len(current.Work) != 1 || current.Work[0].ThreadID != view.Work[0].ThreadID {
+	if err := json.Unmarshal(w.Body.Bytes(), &current); err != nil || len(current.Work) != 1 ||
+		current.Work[0].ThreadID != view.Work[0].ThreadID || strings.Contains(w.Body.String(), `"headings"`) {
 		t.Fatalf("negotiated source view missing work: %v", err)
 	}
 }

@@ -35,17 +35,31 @@ async function mark(page) {
 }
 
 test('inline edits match the shared CLI fixtures', async ({ page, session }) => {
-  await session.open('# Plan\n\nShip it.\n');
+  const url = await session.open('# Plan\n\nShip it.\n');
+  // Use actual rendered snapshots, not fixture-provided headings. Exercise
+  // the canonical parser on each side, including container and table cases.
+  const read = async source => {
+    writeFileSync(session.file, source);
+    const response = await page.request.get(new URL('/api/document', url).href);
+    const snapshot = await response.json();
+    expect(snapshot.markdown).toBe(source);
+    return snapshot.headings;
+  };
+  const cases = [];
+  for (const fixture of fixtures) {
+    const { before, after, sections } = fixture;
+    cases.push(sections ? { before, after, left: await read(before), right: await read(after) } : { before, after });
+  }
   const results = await page.evaluate(async fixtures => {
     const { inlineEdits, sourceLocations } = await import('/inline.js');
     const encoder = new TextEncoder();
-    return fixtures.map(({ before, after, sections }) => {
+    return fixtures.map(({ before, after, left, right }) => {
       const a = encoder.encode(before), b = encoder.encode(after);
       const forward = inlineEdits(a, b), reverse = inlineEdits(b, a);
-      const locations = sections && [sourceLocations(a)(forward[0].before), sourceLocations(b)(forward[0].after)];
+      const locations = left && [sourceLocations(a, left)(forward[0].before), sourceLocations(b, right)(forward[0].after)];
       return { forward, reverse, locations };
     });
-  }, fixtures);
+  }, cases);
   const swap = { added: 'removed', removed: 'added', changed: 'changed' };
   fixtures.forEach(({ name, inline, sections }, i) => {
     if (sections) {
@@ -251,10 +265,22 @@ test('a table before a thematic break stays in its parent section', async ({ pag
     'before line 9 (§ Pricing, § Costs) · current line 9 (§ Pricing, § Costs)');
 });
 
-test('ignore comment headings on both sides of an in-memory or restored pass', async ({ page, session }) => {
-  const { before, after } = fixtures.find(f => f.name === 'heading in a Markdown HTML comment');
+for (const [name, line] of [
+  ['heading in a Markdown HTML comment', 7],
+  ['reference definition before a thematic break', 6],
+  ['quoted multiline setext after a reference definition', 7],
+  ['nested list continuation', 6],
+]) {
+  test(`in-memory and restored sections: ${name}`, async ({ page, session }) => {
+    const { before, after, sections } = fixtures.find(f => f.name === name);
+    const titles = sections.map(s => `§ ${s.replace(/\s+/g, ' ')}`).join(', ');
+    await compareSaved(page, session, before, after, 'new', `before line ${line} (${titles}) · current line ${line} (${titles})`);
+  });
+}
+
+async function compareSaved(page, session, before, after, currentText, expected) {
   writeFileSync(session.file, before);
-  session.cli('highlight', session.file, '--quote', 'Costs');
+  session.cli('init', session.file);
   await openLive(page, await session.start());
   await page.locator('#author').fill('Jo');
   await mark(page);
@@ -265,11 +291,9 @@ test('ignore comment headings on both sides of an in-memory or restored pass', a
   await button(save, 'Done').click();
 
   const compare = async () => {
-    await expect(page.locator('#document h1')).toHaveText('Costs');
-    await expect(page.locator('#document p')).toHaveText('new');
+    await expect(page.locator('#document')).toContainText(currentText);
     await button(panel(page), 'Compare').click();
-    await expect(changes(page).locator('.change-item')).toContainText(
-      'before line 7 (§ Costs) · current line 7 (§ Costs)');
+    await expect(changes(page).locator('.change-item')).toContainText(expected);
   };
   writeFileSync(session.file, after);
   await compare();
@@ -282,17 +306,12 @@ test('ignore comment headings on both sides of an in-memory or restored pass', a
   await button(restore, 'Unlock').click();
   await button(restore, 'Use this pass').click();
   await compare();
-});
+}
 
 test('limit dense outlines independently without losing source or line numbers', async ({ page, session }) => {
   const dense = '# A\n'.repeat(4097);
-  await session.open('Intro.\n\n' + dense);
-  await mark(page);
-  writeFileSync(session.file, 'Intro.\n\n# End\n');
-  await expect(page.locator('#document h1').first()).toHaveText('End');
-  await button(panel(page), 'Compare').click();
-  const label = await changes(page).locator('.change-item').innerText();
-  expect(label.slice(0, 110)).toContain('Coarse · before line 3 (sections not listed: outline limit) · current line 3 (§ End)');
+  await compareSaved(page, session, 'Intro.\n\n' + dense, 'Intro.\n\n# End\n', 'End',
+    'Coarse · before line 3 (sections not listed: outline limit) · current line 3 (§ End)');
   await button(changes(page), 'Source of change 1').click();
   expect(await page.locator('#source-before del').textContent()).toBe(dense);
   expect(await page.locator('#source-after ins').textContent()).toBe('# End\n');
@@ -423,6 +442,67 @@ test('save, fail to restore and restore a pass apart from drafts', async ({ page
   await button(restore, 'Use this pass').click();
   await button(panel(page), 'Forget pass').click();
   await expect(page.locator('#compare-status')).toHaveText('Forgot the pass in this page and removed its saved copy.');
+});
+
+test('save only heading offsets, reject invalid replacements and still read older encrypted passes', async ({ page, session }) => {
+  const { file, cli } = session;
+  writeFileSync(file, '## Café\r\n\r\n[id]: /a\r\n---\r\n\r\nold');
+  cli('comment', file, '--quote', 'old', '--body', 'Discussion stays out of the pass');
+  await openLive(page, await session.start());
+  await page.locator('#author').fill('Jo');
+  await mark(page);
+  await button(panel(page), 'Save pass…').click();
+  const save = page.getByRole('dialog', { name: 'Save pass' });
+  await button(save, 'Save encrypted pass').click();
+  await expect(button(save, 'Done')).toBeVisible();
+
+  const result = await page.evaluate(async () => {
+    const { protectPass, unlockPass } = await import('/recovery.js');
+    const { sourceLocations } = await import('/inline.js');
+    const { document_id } = await (await fetch('/api/document')).json();
+    const subject = { review_id: '', document_id, author: 'Jo' };
+    const { signal } = new AbortController();
+    const code = document.querySelector('#pass-code').value;
+    const { snapshot, vault } = await unlockPass(subject, code, signal);
+    const [h] = snapshot.headings;
+    const invalid = [
+      null, 'Café', [h, h], [{ ...h, level: 7 }], [{ ...h, start: 9 }], [{ ...h, label: [[3, 7]] }],
+      [{ ...h, label: [[3, 11]] }], [{ ...h, label: [[3, 8], [3, 8]] }], [{ ...h, label: [[8, 3]] }],
+      [{ ...h, title: '<span>private</span>' }], [{ ...h, label: Array(4097).fill([3, 8]) }],
+    ];
+    const errors = [];
+    for (const headings of invalid) {
+      errors.push(await vault.save({ ...snapshot, headings }).then(() => '', error => error.message));
+    }
+    vault.close();
+    const { headings, ...legacy } = snapshot;
+    const previous = await protectPass(subject, legacy, signal);
+    const old = await unlockPass(subject, previous.code, signal);
+    const location = sourceLocations(new TextEncoder().encode(old.snapshot.markdown), old.snapshot.headings);
+    old.vault.close();
+    await previous.vault.discard();
+    return { headings, rejected: errors.every(error => error.startsWith('Could not save the pass')),
+      disclosed: JSON.stringify(snapshot).includes('Discussion stays out'), legacy: location({ start: 0, end: 2 }) };
+  });
+  expect(result).toEqual({ headings: [{ start: 0, level: 2, label: [[3, 8]] }], rejected: true, disclosed: false,
+    legacy: 'line 1 (sections not listed: no saved outline)' });
+
+  const code = await save.getByLabel('Recovery code').inputValue();
+  await button(save, 'Done').click();
+  writeFileSync(file, '# Revised\n\nnew');
+  const requests = [];
+  page.on('request', request => requests.push([request.url(), request.headers(), request.postData()]));
+  await page.reload();
+  await expect(page.locator('#document h1')).toHaveText('Revised');
+  await page.locator('#author').fill('Jo');
+  await button(panel(page), 'Restore pass…').click();
+  const restore = page.getByRole('dialog', { name: 'Restore pass' });
+  await restore.getByLabel('Recovery code').fill(code);
+  await button(restore, 'Unlock').click();
+  await button(restore, 'Use this pass').click();
+  await button(panel(page), 'Compare').click();
+  await expect(changes(page).locator('.change-item')).toContainText('before line 1 (§ Café) · current line 1 (§ Revised)');
+  expect(JSON.stringify(requests)).not.toMatch(/Café|Caf%C3%A9|\[id\]:|headings/);
 });
 
 test('cancel an in-flight pass replacement without losing the previous code', async ({ page, session }) => {

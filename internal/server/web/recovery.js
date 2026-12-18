@@ -198,7 +198,7 @@ function draftKind({review_id, document_id, author}) {
 }
 
 // A saved comparison pass binds the exact reviewer, review and presentation
-// (if any). It holds only the inspected Markdown, its revision and opaque
+// (if any). It holds the inspected Markdown, revision, heading offsets and
 // record fingerprints, never images, messages, guards, keys or drafts.
 const maxPassBytes = 64 << 20;
 const maxPassRecords = 100000;
@@ -206,14 +206,54 @@ const fingerprint = value => string(value) && /^[0-9a-f]{64}$/.test(value);
 const sorted = list => Array.isArray(list) && list.length <= maxPassRecords &&
   list.every((value, i) => fingerprint(value) && (i === 0 || list[i - 1] < value));
 
+// Validate the offsets, not Markdown syntax. The limits and marker-free
+// exception match revision.HeadingIndex. Each heading occupies distinct
+// physical lines, with at most one UTF-8 label span per line.
+function validHeadings(bytes, headings) {
+  if (headings === undefined) return true; // Older encrypted passes had no outline.
+  if (!bytes.includes(35) && !bytes.includes(61) && !bytes.includes(45)) {
+    return Array.isArray(headings) && !headings.length;
+  }
+  if (bytes.length > (256 << 10)) return headings === null;
+  let lines = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    if (!i || bytes[i - 1] === 10 || (bytes[i - 1] === 13 && bytes[i] !== 10)) {
+      if (++lines > 4096) return headings === null;
+    }
+  }
+  if (!Array.isArray(headings) || headings.length > lines) return false;
+  const boundary = i => (bytes[i] & 0xc0) !== 0x80;
+  let next = 0;
+  for (const heading of headings) {
+    if (!only(heading, 'start', 'level', 'label')) return false;
+    const {start, level, label} = heading;
+    if (!index(start) || start < next || start >= bytes.length ||
+        (start && bytes[start - 1] !== 10 && !(bytes[start - 1] === 13 && bytes[start] !== 10)) ||
+        !index(level) || level < 1 || level > 6 || !Array.isArray(label) || label.length > lines) return false;
+    next = start;
+    for (const span of label) {
+      if (!Array.isArray(span) || span.length !== 2 || next >= bytes.length) return false;
+      const [a, b] = span;
+      let end = next;
+      while (end < bytes.length && bytes[end] !== 10 && bytes[end] !== 13) end++;
+      if (!index(a) || !index(b) || a < next || b < a || b > end || !boundary(a) || !boundary(b)) return false;
+      next = end + (bytes[end] === 13 && bytes[end + 1] === 10 ? 2 : 1);
+    }
+    if (!label.length) next++;
+  }
+  return true;
+}
+
 function checkPass(record, {review_id, document_id, author}) {
-  if (!only(record, 'reviewer', 'document_id', 'review_id', 'origin', 'saved_at', 'revision', 'markdown', 'ids', 'states') ||
+  if (!only(record, 'reviewer', 'document_id', 'review_id', 'origin', 'saved_at', 'revision', 'markdown', 'headings', 'ids', 'states') ||
       record.reviewer !== author || record.document_id !== document_id || record.review_id !== review_id ||
       record.origin !== location.origin || !string(record.saved_at) || !Number.isFinite(Date.parse(record.saved_at)) ||
-      !revision(record.revision) || !string(record.markdown) || encoder.encode(record.markdown).length > maxPassBytes ||
+      !revision(record.revision) || !string(record.markdown) || record.markdown.length > maxPassBytes ||
       !sorted(record.ids) || !sorted(record.states) || record.ids.length !== record.states.length) {
     throw new Error('Invalid pass');
   }
+  const bytes = encoder.encode(record.markdown);
+  if (bytes.length > maxPassBytes || !validHeadings(bytes, record.headings)) throw new Error('Invalid pass');
 }
 
 function passKind({review_id, document_id, author}) {

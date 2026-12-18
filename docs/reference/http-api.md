@@ -57,8 +57,13 @@ Choose the view by request header:
 - **Default:** Includes rendered `html` when present and `comment_html`
   keyed by visible, non-withdrawn message ID. The server renders each current
   Markdown `body` for display. Edit `body`, not the markup. You can't select
-  source from a rendered reply.
-- **`Doct-View: source`:** Omits `html`, `comment_html`, `summary`, `inbox`,
+  source from a rendered reply. `headings` indexes the current source,
+  including on article refreshes and in workspaces. Each heading has a
+  `start` byte offset, a `level` from 1 to 6, and a `label` array of
+  `[start, end)` UTF-8 byte ranges, one per label line. `[]` means no
+  headings. `null` means the source exceeds 256 KiB or 4,096 lines and
+  contains a possible heading marker (`#`, `=`, or `-`).
+- **`Doct-View: source`:** Omits `html`, `headings`, `comment_html`, `summary`, `inbox`,
   `notifications`, and the presentation's `submission_key`. This applies even
   with `Doct-Reviewer`. Missing groups **don't mean there's no open work**.
   The source, visible discussion, and artifact evidence remain available

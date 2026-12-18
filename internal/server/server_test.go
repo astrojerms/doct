@@ -123,6 +123,7 @@ func TestArticleRefreshKeepsCurrentDiscussion(t *testing.T) {
 		Revision      string
 		Threads       []session.Thread
 		Work          []session.WorkGroup
+		Headings      json.RawMessage               `json:"headings"`
 		HTML          json.RawMessage               `json:"html"`
 		CommentHTML   map[string]string             `json:"comment_html"`
 		Notifications []session.ThreadNotifications `json:"notifications"`
@@ -130,6 +131,9 @@ func TestArticleRefreshKeepsCurrentDiscussion(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &current); err != nil {
 		t.Fatal(err)
+	}
+	if string(current.Headings) != `[{"start":0,"level":1,"label":[[2,6]]}]` {
+		t.Fatalf("conditional snapshot lost the Plan heading offsets: %s", current.Headings)
 	}
 	if echoed != key || current.HTML != nil || current.Markdown != source || current.Revision != v.Revision ||
 		len(current.Threads) != 1 || len(current.Threads[0].Messages) != 2 || len(current.Threads[0].Controls) == 0 ||

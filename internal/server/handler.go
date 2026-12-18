@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"github.com/astrojerms/doct/internal/asset"
+	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/markup"
 	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/reading"
 	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/revision"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
@@ -391,11 +393,12 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 		}
 		doc := struct {
 			session.View
+			Headings      []insight.Heading             `json:"headings"`
 			CommentHTML   map[string]string             `json:"comment_html"`
 			Summary       []session.ReviewSummary       `json:"summary"`
 			Notifications []session.ThreadNotifications `json:"notifications"`
 			Inbox         []string                      `json:"inbox"`
-		}{v, comments, session.Summary(v), session.Notifications(v, name), ids}
+		}{v, revision.HeadingIndex(v.Markdown), comments, session.Summary(v), session.Notifications(v, name), ids}
 		if v.Presentation != nil {
 			b.site.presentation.activity.Project(v.Presentation)
 		}

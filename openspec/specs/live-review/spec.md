@@ -763,6 +763,13 @@ Protected human readers, commenters and editors SHALL be able to participate wit
 
 When the reviewer's live pass differs from the current revision, the browser SHALL offer a rendered comparison beside the full document without replacing it. Provide a change index, keyboard next and previous change, a full-view toggle that keeps the position and a jump from each change to its exact source on either side. Keep the current side selectable exactly as in the full view; old content is inert.
 
+#### Scenario: Identify sections from the inspected source
+
+- **WHEN** a browser requests a rendered snapshot, including an unchanged article refresh or a workspace document
+- **THEN** `headings` indexes only the authorized current Markdown using the same outline and per-side limits as revision-history "Describe source changes as inline edits", with an empty list for no headings and `null` for a limited outline
+- **AND** `Doct-View: source` omits this index even when the client requests `work`
+- **AND** a comparison with a live or restored browser pass labels each side from its own index, so a reference definition before a thematic break never becomes a heading
+
 #### Scenario: Inspect a replacement and a pure deletion
 
 - **GIVEN** a reviewer holds a pass under review-experience "Keep a live comparison pass in the open client" and the author replaces a sentence in one paragraph and deletes the final paragraph without a trailing newline

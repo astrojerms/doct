@@ -27,6 +27,8 @@ The pass stores only the entry ID and the sorted SHA-256 fingerprints of the rec
 
 Live passes follow the same meaning in the client. They clear on any change of access or scope, including a listener switch. They hold no image evidence, so image changes since a live pass are reported as unavailable, never inferred from matching Markdown. Live passes can be saved only on explicit request, through the existing encrypted recovery primitives in a namespace separate from drafts (review-experience "Save a live comparison pass only on request"). The terminal keeps saved passes in a reserved private profile tree. Saving is limited to ordinary open local or loopback reviews and trusted presentations. Protected or remote source grants are never persisted. Every view labels its lifetime, origin and whether a baseline is missing.
 
+Each rendered snapshot includes the current document's heading levels, start offsets and label ranges from the same outline as the CLI. Apply the 256 KiB and 4,096-line limits per side before parsing. A browser keeps this numeric index or a limit indication with the inspected Markdown in the same encrypted pass. It never saves a preview or a second copy of heading text. Older passes still support source comparison without earlier section names. Source snapshots omit the index.
+
 ## One coherent observation
 
 Build a round inside one locked observation. Read the source, granted images, review and pass together. Then compute the comparison, current placements, record classification and work from that state. Running `Compare`, `LocalView` and `Summary` one after another could pair source from one save with discussion from another. The mark guard is derived from the same observation, so a stale summary can't be marked.

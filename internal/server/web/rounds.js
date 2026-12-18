@@ -3,8 +3,8 @@ import {outcome as proposalOutcome} from './collaboration.js';
 import {protectPass, unlockPass} from './recovery.js';
 
 // A live review pass is one reviewer's deliberate observation of this open
-// client: the inspected Markdown, its revision and opaque fingerprints of the
-// discussion records then visible. It never leaves the page unless the
+// client: the inspected Markdown, revision, heading offsets and fingerprints
+// of the discussion records then visible. It never leaves the page unless the
 // reviewer saves it encrypted, and nothing about it is ever sent to the server.
 
 const $ = selector => document.querySelector(selector);
@@ -240,6 +240,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     discard();
     pass = {
       markdown: bytes, revision: view.revision, origin: location.origin, lifetime: 'page', runs: geometry,
+      headings: view.headings,
       ids: new Set(listed.map(r => r.id)), states: new Set(listed.map(r => r.fingerprint))
     };
     scope = inspected;
@@ -256,7 +257,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const edits = inlineEdits(pass.markdown, current);
     const images = compareImages(view, current);
     if (!edits.length) return {revision: view.revision, items: [], images};
-    const before = sourceLocations(pass.markdown), after = sourceLocations(current);
+    const before = sourceLocations(pass.markdown, pass.headings), after = sourceLocations(current, view.headings);
     const runs = getRuns();
     const items = edits.map((edit, index) => {
       const placement = !edit.coarse && locate(edit, runs, current);
@@ -669,6 +670,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const record = {
       reviewer: scope.reviewer, document_id: scope.document_id, review_id: scope.review_id, origin: location.origin,
       saved_at: new Date().toISOString(), revision: held.revision, markdown: decoder.decode(held.markdown),
+      headings: held.headings,
       ids: [...held.ids].sort(), states: [...held.states].sort()
     };
     const attempt = pending = new AbortController();
@@ -755,6 +757,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     restored = null;
     pass = {
       markdown: encoder.encode(snapshot.markdown), revision: snapshot.revision, origin: snapshot.origin, lifetime: 'saved',
+      headings: snapshot.headings,
       savedAt: snapshot.saved_at, runs: null, vault, ids: new Set(snapshot.ids), states: new Set(snapshot.states)
     };
     scope = currentScope();

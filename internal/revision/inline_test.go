@@ -140,6 +140,9 @@ func TestOutlineLimitsPerSide(t *testing.T) {
 		{"# " + strings.Repeat("a", (256<<10)-2), "# " + strings.Repeat("b", (256<<10)-1)},
 		{strings.Repeat("# A\r\n", 4096), strings.Repeat("# B\r", 4097)},
 	} {
+		if len(HeadingIndex(tc.before)) == 0 || HeadingIndex(tc.after) != nil {
+			t.Fatal("browser index did not apply the same per-side limits")
+		}
 		before, after := []byte(tc.before), []byte(tc.after)
 		_, edits := Changes(before, after)
 		got := TouchedSections(before, after, edits)
@@ -148,6 +151,30 @@ func TestOutlineLimitsPerSide(t *testing.T) {
 		}
 		if replay(t, tc.before, tc.after, edits) != tc.after {
 			t.Fatal("section limit lost source")
+		}
+	}
+}
+
+func TestHeadingIndex(t *testing.T) {
+	for _, source := range []string{"", strings.Repeat("plain\r", 4097), strings.Repeat("a", (256<<10)+1)} {
+		if headings := HeadingIndex(source); headings == nil || len(headings) != 0 {
+			t.Fatalf("marker-free source: want an unlimited empty index, got %v", headings)
+		}
+	}
+	const source = "# Costs\r\n\r\n[id]: /a\r\n---\r\n\r\n> 123\tA\r> B\tC\r> \t===\r\n\r\n- A\n  - B\n    ### Child\n\n>\t#"
+	want := insight.Outline(source)
+	got := HeadingIndex(source)
+	if len(got) != len(want) {
+		t.Fatalf("unexpected index %+v for outline %+v", got, want)
+	}
+	for i, h := range got {
+		var label []string
+		for _, span := range h.Label {
+			label = append(label, source[span[0]:span[1]])
+		}
+		s := want[i]
+		if h.Start != s.Start || h.Level != s.Level || strings.Join(label, "\n") != s.Heading {
+			t.Errorf("heading %d: %+v (%q), want %+v", i, h, label, s)
 		}
 	}
 }

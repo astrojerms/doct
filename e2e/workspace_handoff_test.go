@@ -219,8 +219,8 @@ func TestWorkspaceRemoteHandoff(t *testing.T) {
 		t.Fatal("unauthorized or stale decision committed")
 	}
 	accepted := decode[proposal](t, w.doc(t, w.writer, "charlie", "accept", pid, "--revision", w.revision, "--guard", guard))
-	p.Suggestion.Status = "accepted"
 	want := w.source[:start] + "queue manager" + w.source[end:]
+	p.Suggestion.Status, p.Suggestion.AppliedRevision = "accepted", appliedRevision(want)
 	if accepted.Suggestion != p.Suggestion || w.contents(t, remotePaths["charlie"]) != want {
 		t.Fatal("wrong acceptance or changed unrelated source bytes")
 	}

@@ -50,6 +50,7 @@ type Message struct {
 	EditedBy  string          `json:"edited_by,omitempty"`
 	Request   *ReviewRequest  `json:"request,omitempty"`
 	Response  *ReviewResponse `json:"response,omitempty"`
+	Address   *Address        `json:"address,omitempty"`
 	Agent     bool            `json:"agent,omitempty"`
 }
 
@@ -97,8 +98,9 @@ func (t *Thread) ValidateTarget() error {
 	if len(t.Suggestions) != 0 {
 		return errors.New("artifact discussions cannot contain text suggestions")
 	}
+	// Address evidence is allowed; it never targets text by itself.
 	for i := range t.Messages {
-		if t.Messages[i].typed() {
+		if m := &t.Messages[i]; m.Request != nil || m.Response != nil {
 			return errors.New("artifact discussions cannot contain review requests or responses")
 		}
 	}
@@ -107,7 +109,7 @@ func (t *Thread) ValidateTarget() error {
 
 // Validate checks stored data without requiring the original Markdown.
 func (f *File) Validate() error {
-	if f.Version < 1 || f.Version > 6 || f.Version == 2 && len(f.History) == 0 {
+	if f.Version < 1 || f.Version > 7 || f.Version == 2 && len(f.History) == 0 {
 		return fmt.Errorf("unsupported review version %d or missing history", f.Version)
 	}
 	if f.Version == 1 && f.History != nil {
@@ -162,6 +164,9 @@ func (f *File) Validate() error {
 					if err := checkID(r.ID, r.CreatedAt); err != nil {
 						return fmt.Errorf("thread %d retired record: %w", i, err)
 					}
+					if r.AppliedRevision != "" && f.Version < 7 {
+						return fmt.Errorf("thread %d: applied revision requires version 7", i)
+					}
 					if r.Decision == "" {
 						child := lookup(r.ID)
 						// An immutable message's origin commits to its entire
@@ -204,12 +209,16 @@ func (f *File) Validate() error {
 			return fmt.Errorf("thread %d: expected a messages array", i)
 		}
 		var pending pendingRequests
+		addresses := addressIndex{thread: t}
 		for j := range t.Messages {
 			m := &t.Messages[j]
 			if err := checkID(m.ID, m.CreatedAt); err != nil {
 				return fmt.Errorf("thread %d message %d: %w", i, j, err)
 			}
 			if err := pending.observe(f.Version, m); err != nil {
+				return fmt.Errorf("thread %d message %d: %w", i, j, err)
+			}
+			if err := addresses.observe(f.Version, j); err != nil {
 				return fmt.Errorf("thread %d message %d: %w", i, j, err)
 			}
 			if err := lookup(m.ID).validateMessage(m, ""); err != nil {
@@ -232,6 +241,9 @@ func (f *File) Validate() error {
 			}
 			if s.Status != "pending" && s.Status != "accepted" && s.Status != "rejected" {
 				return fmt.Errorf("thread %d suggestion %d: invalid status", i, j)
+			}
+			if s.AppliedRevision != "" && (f.Version < 7 || s.Status != "accepted" || !validDigest(s.AppliedRevision)) {
+				return fmt.Errorf("thread %d suggestion %d: applied revision requires an acceptance in version 7", i, j)
 			}
 		}
 	}

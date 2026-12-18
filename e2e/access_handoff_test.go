@@ -204,8 +204,8 @@ func TestAccessAgentHandoff(t *testing.T) {
 	}
 	s.check(t, true)
 	accepted := decode[proposal](t, s.cli(t, s.writer, true, "accept", s.base, suggestion.ID, "--revision", rev, "--guard", guard, "--json"))
-	suggestion.Status = "accepted"
 	want := prefix + replacement + suffix
+	suggestion.Status, suggestion.AppliedRevision = "accepted", appliedRevision(want)
 	if accepted.Suggestion != suggestion || accepted.Diff != p.Diff || s.contents(t, path) != want {
 		t.Fatal("wrong acceptance or source bytes")
 	}

@@ -22,7 +22,8 @@ type ReviewResponse struct {
 	Outcome   string `json:"outcome"`
 }
 
-func (m *Message) typed() bool { return m.Request != nil || m.Response != nil }
+// Typed messages are immutable evidence: requests, responses and addresses.
+func (m *Message) typed() bool { return m.Request != nil || m.Response != nil || m.Address != nil }
 
 func validOutcome(outcome string) bool { return outcome == "complete" || outcome == "approve" }
 

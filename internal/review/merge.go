@@ -200,7 +200,7 @@ func sameAnnotation[T comparable](a, b *T) bool {
 
 func sameMessage(a, b Message) bool {
 	return a.ID == b.ID && a.Author == b.Author && a.CreatedAt.Equal(b.CreatedAt) && a.Body == b.Body &&
-		a.Agent == b.Agent && sameAnnotation(a.Request, b.Request) && sameAnnotation(a.Response, b.Response) &&
+		a.Agent == b.Agent && sameAnnotation(a.Request, b.Request) && sameAnnotation(a.Response, b.Response) && sameAddress(a.Address, b.Address) &&
 		a.Deleted == b.Deleted && a.EditedBy == b.EditedBy &&
 		(a.EditedAt == b.EditedAt || a.EditedAt != nil && b.EditedAt != nil && a.EditedAt.Equal(*b.EditedAt))
 }
@@ -244,14 +244,25 @@ func sameProposal(a, b Suggestion) bool {
 		a.Agent == b.Agent && a.Anchor == b.Anchor && a.Replacement == b.Replacement
 }
 
+// A decision is its status together with the revision an acceptance produced.
+// Never combine, add or drop either half independently.
+type decision struct{ status, applied string }
+
+func (s *Suggestion) decision() decision { return decision{s.Status, s.AppliedRevision} }
+
 func mergeSuggestion(base, ours, theirs *Suggestion) error {
 	if !sameProposal(*ours, *theirs) || base != nil && !sameProposal(*ours, *base) {
 		return errors.New("different proposals with the same ID")
 	}
+	result := ours.decision()
 	if base != nil && base.Status == "pending" {
-		return mergeField("decision", base.Status, &ours.Status, theirs.Status)
+		if err := mergeField("decision", base.decision(), &result, theirs.decision()); err != nil {
+			return err
+		}
+		ours.Status, ours.AppliedRevision = result.status, result.applied
+		return nil
 	}
-	if ours.Status != theirs.Status || base != nil && ours.Status != base.Status {
+	if result != theirs.decision() || base != nil && result != base.decision() {
 		return errors.New("incompatible suggestion decisions")
 	}
 	return nil

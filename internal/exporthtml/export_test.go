@@ -327,6 +327,99 @@ func TestExportReviewEvidence(t *testing.T) {
 	}
 }
 
+// Reports and decisions read as passive claims, without IDs, digests,
+// guards or withdrawn text, and only when discussions are included.
+func TestExportAddressEvidenceAndAppliedResults(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const path = "plan.md"
+	doc := document.Snapshot{Markdown: []byte("Use one worker.\n")}
+	if err := os.WriteFile(path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rev := doc.Revision()
+	a, err := anchor.Select(doc.Markdown, rev, "one worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := review.NewFile()
+	th, err := file.Add(a, "Lee", "Why only one?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := th.Reply("Jo", "Private reply to correct"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := th.Suggest(a, "bot", "two workers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingID := pending.ID
+	for _, replacement := range []string{"a worker", "some workers"} {
+		s, err := th.Suggest(a, "Jo", replacement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Status = "accepted"
+	}
+	th.Suggestions[2].AppliedRevision = document.Snapshot{Markdown: []byte("older")}.Revision()
+	fix, err := file.Address(th, "bot", true, "Proposed two workers", th.Messages[0].ID, rev, review.AddressLink{SuggestionID: pendingID}, doc.Markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixDigest := fix.Address.FeedbackDigest
+	start, end := 4, 14
+	edit, err := file.Address(th, "Jo", false, "Edited by hand", th.Messages[1].ID, rev, review.AddressLink{Start: &start, End: &end}, doc.Markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editID := edit.ID
+	c := file.Controls(th, review.Access{})[2]
+	if _, err := file.Manage("delete", c.ID, c.Guard, "", "", review.Access{}); err != nil {
+		t.Fatal(err)
+	}
+	guard := file.Project(review.Access{}).ThreadGuard(th)
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".doct.json", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, include := range []bool{true, false} {
+		out := "plain.html"
+		if include {
+			out = "review.html"
+		}
+		if err := Export(path, out, include, nil); err != nil {
+			t.Fatal(err)
+		}
+		page, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{fixDigest, editID, pendingID, guard, rev, th.Suggestions[2].AppliedRevision, "Private reply to correct"} {
+			if bytes.Contains(page, []byte(forbidden)) {
+				t.Fatalf("export leaked %q", forbidden)
+			}
+		}
+		var discussion string
+		for n := range parse(t, page).Descendants() {
+			if n.Type == html.ElementNode && n.Data == "aside" {
+				discussion = text(n)
+			}
+		}
+		for _, value := range []string{
+			"Reported addressed · unverified report", "For the message by Lee", "linked suggestion by bot, pending", "Proposed two workers",
+			"Reported addressed · Unavailable · unverified report", "reported bytes [4, 14) of the current revision", "Edited by hand",
+			"Suggestion · accepted · result unknown", "Suggestion · accepted · applied at an earlier revision",
+		} {
+			if include && !strings.Contains(discussion, value) || !include && bytes.Contains(page, []byte(value)) {
+				t.Errorf("unexpected inclusion or omission of %q in %s", value, discussion)
+			}
+		}
+	}
+}
+
 func TestExportIsolation(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const path = "<image onerror=evil>.html"

@@ -144,7 +144,8 @@ func (d discussion) same(other discussion) bool {
 	}
 	for i, a := range d.records {
 		b := other.records[i]
-		if a.ID != b.ID || !a.CreatedAt.Equal(b.CreatedAt) || a.Origin != b.Origin || a.Current != b.Current || a.Decision != b.Decision ||
+		if a.ID != b.ID || !a.CreatedAt.Equal(b.CreatedAt) || a.Origin != b.Origin || a.Current != b.Current ||
+			a.Decision != b.Decision || a.AppliedRevision != b.AppliedRevision ||
 			a.Decision == "" && !sameEvidence(d.file.history(a.ID), other.file.history(a.ID)) {
 			return false
 		}
@@ -187,7 +188,7 @@ func (d discussion) checkAncestry(base discussion, recoverable bool) error {
 			return errors.New("rewritten child origin")
 		}
 		if prev.Decision != "" {
-			if prev.Decision != "pending" && next.Decision != prev.Decision {
+			if prev.Decision != "pending" && (next.Decision != prev.Decision || next.AppliedRevision != prev.AppliedRevision) {
 				return errors.New("rewritten final suggestion decision")
 			}
 			continue

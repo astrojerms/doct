@@ -132,6 +132,32 @@ func TestDiscussionPlanSharedAdvance(t *testing.T) {
 	}
 }
 
+// Hub address evidence reaches the preview as a report, not an ordinary reply.
+func TestDiscussionPlanHubAddress(t *testing.T) {
+	source := []byte(discussionMarkdown)
+	base, lineage := discussionBase(t, discussionFixture(t))
+	hub := discussionFile(t, base)
+	revision := document.Snapshot{Markdown: source}.Revision()
+	if _, err := hub.Address(&hub.Threads[0], "bot", true, "Fixed the worker", "first-opener", revision, review.AddressLink{}, source); err != nil {
+		t.Fatal(err)
+	}
+	p, err := planDiscussion(base, base, discussionBytes(t, hub), source, source, source, lineage, "plan.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.conflicts) != 0 || len(p.changes) != 1 {
+		t.Fatalf("hub address preview: %+v %+v", p.changes, p.conflicts)
+	}
+	c := p.changes[0]
+	if c.Kind != "address" || c.Direction != "hub-to-work" || c.ThreadID != "first" || c.ID != hub.Threads[0].Messages[1].ID || c.Author != "bot" || !c.Agent || c.Value != "Fixed the worker" {
+		t.Fatalf("hub address described as %+v", c)
+	}
+	w, h, err := p.resolve(nil, source)
+	if err != nil || discussionFile(t, w).Version != 7 || discussionFile(t, h).Threads[0].Messages[1].Address == nil {
+		t.Fatalf("reconnect dropped or downgraded hub evidence: %v", err)
+	}
+}
+
 func TestDiscussionPlanVisibleChangesOnly(t *testing.T) {
 	source := []byte(discussionMarkdown)
 	hub := discussionFixture(t)

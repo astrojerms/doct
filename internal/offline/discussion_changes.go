@@ -94,6 +94,9 @@ func (p *discussionPlan) describe(r review.SyncResult) {
 				kind = "restore"
 			case old != nil:
 				kind = "edit"
+			case m.Address != nil:
+				// Reported addressed, never a verified change or an answer.
+				kind = "address"
 			case m.Request != nil:
 				kind = "request"
 			case m.Response != nil:

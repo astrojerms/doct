@@ -99,6 +99,10 @@
           {{else if .Response}}
           {{$label := index $.Discussions.Requests .Response.RequestID}}
           <p><strong>{{if eq .Response.Outcome "approve"}}Approval{{else}}Completion{{end}} for request #{{$label.Number}}</strong>{{if $label.Stale}} · Stale{{end}}</p>
+          {{else if .Address}}
+          {{$label := index $.Discussions.Addresses .ID}}
+          <p><strong>Reported addressed</strong>{{with $label.State}} · {{.}}{{end}} · unverified report</p>
+          <small>For the message by <bdi>{{$label.TargetAuthor}}</bdi> <time datetime="{{$label.TargetTime.Format "2006-01-02T15:04:05Z07:00"}}">{{$label.TargetTime.Format "2 Jan 2006 · 15:04 UTC"}}</time>{{with $label.Suggestion}} · linked suggestion by <bdi>{{.Author}}</bdi>, {{.Status}}{{end}}{{if $label.Range}} · reported bytes [{{$label.Start}}, {{$label.End}}) of {{if $label.CurrentRange}}the current{{else}}an earlier{{end}} revision{{end}}</small>
           {{end}}
           {{if .EditedAt}}<small class="edit">Edited by <bdi>{{.EditedBy}}</bdi> <time datetime="{{.EditedAt.Format "2006-01-02T15:04:05.999999999Z07:00"}}">{{.EditedAt.Format "2 Jan 2006 · 15:04:05 UTC"}}</time></small>{{end}}
           <div class="comment" dir="auto">{{comment .Body}}</div>
@@ -107,7 +111,7 @@
         </div>
         {{range .Suggestions}}
         <div class="suggestion">
-          <strong>Suggestion · {{.Status}}</strong>
+          <strong>Suggestion · {{.Status}}{{if eq .Status "accepted"}} · {{if not .AppliedRevision}}result unknown{{else if eq .AppliedRevision $.Discussions.Revision}}applied at the current revision{{else}}applied at an earlier revision{{end}}{{end}}</strong>
           {{template "contributor" .}}
           <del dir="auto">{{.Anchor.Quote}}</del>
           {{if .Replacement}}<ins dir="auto">{{.Replacement}}</ins>{{else}}Delete the selection{{end}}

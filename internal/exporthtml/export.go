@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/markdown"
@@ -46,7 +47,7 @@ func Export(path, output string, discussions bool, assets []string) error {
 		}
 		cuts, split := boundaries(view.Markdown, view.Threads)
 		discussion = &readingReview{
-			Threads: view.Threads, Split: split, Requests: requestLabels(view),
+			Threads: view.Threads, Split: split, Requests: requestLabels(view), Addresses: addressLabels(view),
 			Revision: view.Revision, Sites: targetSites(view),
 		}
 		fragment = project(markup.Rich(path, []byte(view.Markdown), images), view.Markdown, cuts)
@@ -90,11 +91,64 @@ func hash(asset string) string {
 }
 
 type readingReview struct {
-	Threads  []session.Thread
-	Split    map[int]bool
-	Requests map[string]requestLabel
-	Revision string
-	Sites    map[int]*targetSite
+	Threads   []session.Thread
+	Split     map[int]bool
+	Requests  map[string]requestLabel
+	Addresses map[string]addressLabel
+	Revision  string
+	Sites     map[int]*targetSite
+}
+
+// addressLabel describes a report passively, by visible author and time
+// rather than by ID, and never prints its feedback digest or revision.
+type addressLabel struct {
+	State        string // empty while current, else Stale or Unavailable
+	TargetAuthor string
+	TargetTime   time.Time
+	Suggestion   *review.Suggestion
+	Range        bool
+	Start, End   int
+	CurrentRange bool
+}
+
+// Derive each address state from the exported revision. A report is never
+// shown as a verified change, and a stale target is never re-identified.
+func addressLabels(view session.View) map[string]addressLabel {
+	var labels map[string]addressLabel
+	for i := range view.Threads {
+		t := &view.Threads[i].Thread
+		for j := range t.Messages {
+			a := t.Messages[j].Address
+			if a == nil {
+				continue
+			}
+			if labels == nil {
+				labels = make(map[string]addressLabel)
+			}
+			var label addressLabel
+			switch t.AddressState(&t.Messages[j], view.Revision) {
+			case review.AddressStale:
+				label.State = "Stale"
+			case review.AddressUnavailable:
+				label.State = "Unavailable"
+			}
+			for k := range t.Messages[:j] {
+				if m := &t.Messages[k]; m.ID == a.MessageID {
+					label.TargetAuthor, label.TargetTime = m.Author, m.CreatedAt
+				}
+			}
+			for k := range t.Suggestions {
+				if s := &t.Suggestions[k]; s.ID == a.SuggestionID {
+					label.Suggestion = s
+				}
+			}
+			if a.Start != nil {
+				label.Range, label.Start, label.End, label.CurrentRange = true, *a.Start, *a.End, a.Revision == view.Revision
+			}
+			labels[t.Messages[j].ID] = label
+		}
+	}
+	return labels
 }
 
 type requestLabel struct {

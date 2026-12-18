@@ -299,7 +299,7 @@ func TestFeedbackConversation(t *testing.T) {
 	checkHostJSON(t, waitFeedback(t, p, 4, "2s").result(t, 0), end)
 	hostPoll(t, d, p, resumed, 0, true, first, second, third, finish)
 	final := d.detail(t, path, id)
-	s.Status = "accepted"
+	s.Status, s.AppliedRevision = "accepted", view.Revision
 	if !slices.Equal(final.Messages, live.Messages) || !slices.Equal(final.Suggestions, []suggestion{s}) {
 		t.Fatalf("lost or repeated a response on replay: %+v", final)
 	}

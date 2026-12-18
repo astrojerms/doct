@@ -34,11 +34,12 @@ type step struct {
 // Retired children reserve their original IDs and positions. A final proposal
 // decision remains checkable without keeping the proposal text or selection.
 type retired struct {
-	ID        string    `json:"id"`
-	CreatedAt time.Time `json:"created_at"`
-	Origin    string    `json:"origin"`
-	Current   string    `json:"current,omitempty"`
-	Decision  string    `json:"decision,omitempty"`
+	ID              string    `json:"id"`
+	CreatedAt       time.Time `json:"created_at"`
+	Origin          string    `json:"origin"`
+	Current         string    `json:"current,omitempty"`
+	Decision        string    `json:"decision,omitempty"`
+	AppliedRevision string    `json:"applied_revision,omitempty"`
 }
 
 func stateDigest(v any) string {
@@ -80,9 +81,11 @@ func retiredMessage(m Message) retired {
 	return r
 }
 
+// The proposal's origin excludes its decision, so a legacy proposal keeps the
+// same origin whether or not it was later accepted with an applied revision.
 func retiredSuggestion(s Suggestion) retired {
-	r := retired{ID: s.ID, CreatedAt: s.CreatedAt, Decision: s.Status}
-	s.Status = ""
+	r := retired{ID: s.ID, CreatedAt: s.CreatedAt, Decision: s.Status, AppliedRevision: s.AppliedRevision}
+	s.Status, s.AppliedRevision = "", ""
 	r.Origin = stateDigest(s)
 	return r
 }

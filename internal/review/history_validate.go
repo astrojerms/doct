@@ -225,11 +225,12 @@ func (h history) validateRetired(snapshot string) error {
 			return errors.New("invalid retired origin")
 		}
 		if r.Decision == "" {
-			if proposals || !validDigest(r.Current) {
+			if proposals || !validDigest(r.Current) || r.AppliedRevision != "" {
 				return errors.New("invalid retired message")
 			}
 		} else {
-			if r.Current != "" || r.Decision != "accepted" && r.Decision != "rejected" {
+			if r.Current != "" || r.Decision != "accepted" && r.Decision != "rejected" ||
+				r.AppliedRevision != "" && (r.Decision != "accepted" || !validDigest(r.AppliedRevision)) {
 				return errors.New("invalid retired proposal")
 			}
 			proposals = true

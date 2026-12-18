@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,7 +12,7 @@ import (
 // when ID identifies a request or a proposal rather than the thread itself.
 func (a Action) Collaboration() bool {
 	switch a.Op {
-	case "assign", "unassign", "request", "complete", "approve", "suggest", "accept", "reject":
+	case "assign", "unassign", "request", "complete", "approve", "suggest", "accept", "reject", "address":
 		return true
 	}
 	return false
@@ -19,7 +20,7 @@ func (a Action) Collaboration() bool {
 
 func (a Action) authored() bool {
 	switch a.Op {
-	case "highlight", "comment", "reply", "request", "complete", "approve", "suggest":
+	case "highlight", "comment", "reply", "request", "complete", "approve", "suggest", "address":
 		return true
 	}
 	return false
@@ -28,10 +29,15 @@ func (a Action) authored() bool {
 // A local CLI operation need not supply a thread guard, but a response
 // always identifies the source revision its author reviewed.
 func (a Action) checkCollaboration() error {
+	if a.Op == "address" {
+		return a.checkAddress()
+	}
 	response := a.Op == "complete" || a.Op == "approve"
 	switch {
 	case strings.TrimSpace(a.ID) == "":
 		return fmt.Errorf("%s requires a target ID", a.Op)
+	case a.MessageID != "" || a.SuggestionID != "" || a.End != nil:
+		return fmt.Errorf("%s does not take address evidence", a.Op)
 	case a.Undo != "" || a.Start != nil || a.Quote != "":
 		return fmt.Errorf("%s does not take an undo action or selection", a.Op)
 	case a.Author != "" && !a.authored():
@@ -52,6 +58,33 @@ func (a Action) checkCollaboration() error {
 		}
 	case a.Assignee != "":
 		return fmt.Errorf("%s does not take an assignee", a.Op)
+	}
+	return nil
+}
+
+// Address evidence is never implied: every caller, local or remote, names
+// the inspected revision and whole-thread guard. Only one link is allowed,
+// and an omitted range endpoint is never read as zero.
+func (a Action) checkAddress() error {
+	switch {
+	case strings.TrimSpace(a.ID) == "":
+		return errors.New("address requires a thread ID")
+	case strings.TrimSpace(a.MessageID) == "":
+		return errors.New("address requires the addressed message ID")
+	case strings.TrimSpace(a.Revision) == "":
+		return errors.New("address requires the reviewed revision")
+	case strings.TrimSpace(a.Guard) == "":
+		return errors.New("address requires the whole-thread guard")
+	case strings.TrimSpace(a.Body) == "":
+		return errors.New("address requires nonblank evidence")
+	case a.Undo != "" || a.Quote != "" || a.Assignee != "" || a.Replacement != nil:
+		return errors.New("address does not take an undo action, quote, assignee or replacement")
+	case (a.Start == nil) != (a.End == nil):
+		return errors.New("address range requires both start and end")
+	case a.Start != nil && a.SuggestionID != "":
+		return errors.New("address takes either a suggestion or a range, not both")
+	case a.Start != nil && (*a.Start < 0 || *a.End < *a.Start):
+		return errors.New("invalid address range")
 	}
 	return nil
 }
@@ -79,6 +112,11 @@ func (a Action) collaborate(file *review.File, source []byte, revision string, a
 	}
 
 	switch a.Op {
+	case "address":
+		// applyAs already required Revision to equal the locked source.
+		link := review.AddressLink{SuggestionID: a.SuggestionID, Start: a.Start, End: a.End}
+		_, err = file.Address(t, a.Author, access.Agent, a.Body, a.MessageID, revision, link, source)
+		return t, true, err
 	case "assign", "unassign":
 		err = t.Assign(a.Assignee)
 	case "reject":

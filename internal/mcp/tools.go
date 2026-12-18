@@ -81,11 +81,12 @@ var documentTools = []tool{
 	define(reader, "thread", "Inspect a thread by ID, including the original selection, current placement, replies, suggested edits and per-target controls.", []string{"id"}),
 	define(reader, "inbox", "List open threads assigned to or mentioning this reviewer.", nil),
 	define(reader, "notifications", "List current assignments, mentions, review requests, responses and replies for this reviewer.", nil),
-	define(reader, "summary", "List outstanding requests, completions, approvals, stale reviews and pending proposals.", nil),
+	define(reader, "summary", "List outstanding requests, completions, approvals, stale reviews and pending proposals, plus remaining work by thread: needs_response, awaiting_verification, placement_check and pending_decision, with decided proposals as context. Read bodies with thread.", nil),
 	define(reader, "changes", "Read section and discussion changes since a cursor, or get an initial snapshot.", nil, "since"),
 	define(reader, "link", "Get a portable reference to a visible message by message ID.", []string{"id"}),
 	commentTool(false),
 	define(commenter, "reply", "Append a message to an open thread by ID, even if its original target is unplaced.", []string{"id", "body"}),
+	addressTool(),
 	define(commenter, "complete", "Record evidence of completion for a request addressed to you. Use its request message ID and reviewed revision.", []string{"id", "body", "revision"}, "guard"),
 	define(commenter, "approve", "Endorse the reviewed revision with evidence by request message ID. Does not apply a proposal or resolve the thread.", []string{"id", "body", "revision"}, "guard"),
 	define(commenter, "suggest", "Propose replacing the attached passage of a text thread by ID, without editing Markdown.", []string{"id", "replacement"}, "guard"),
@@ -102,6 +103,22 @@ var documentTools = []tool{
 	define(editor, "delete_thread", "Hide the whole thread by thread ID, including all messages and its highlight. Inspect the discussion first. Retained privately for undo via trash; pending suggestions block deletion.", []string{"id", "guard"}),
 	define(editor, "trash", "List recovery controls for deleted threads without their contents.", nil),
 	define(editor, "undo", "Undo the specified latest action on one message or thread. Use the target's guard and undo action ID.", []string{"id", "guard", "undo"}),
+}
+
+// addressTool reports, never verifies, that earlier feedback was addressed.
+// Range endpoints may be equal, so they get their own minimums.
+func addressTool() tool {
+	t := define(commenter, "address", "Report that an earlier comment, ordinary reply or request question in a visible open thread was addressed, with evidence. Inspect the thread first and pass its id, the addressed message ID, the inspected revision and whole-thread guard. Optionally link one same-thread suggestion, or start and end bytes on that revision. Labeled reported addressed; it never answers, resolves, approves, decides or edits. Inspect again after a conflict; do not retry.", []string{"id", "message", "body", "revision", "guard"}, "suggestion")
+	t.Input.Properties["message"] = object{"type": "string", "minLength": 1, "description": "Exact ID of the earlier message being addressed, from thread."}
+	t.Input.Properties["suggestion"] = object{"type": "string", "minLength": 1, "description": "Pending or decided suggestion ID in the same thread. Do not combine with start and end."}
+	t.Input.Properties["start"] = object{"type": "integer", "minimum": 0, "description": "Zero-based UTF-8 byte start of the revised source on revision. Requires end; 0 must be explicit."}
+	t.Input.Properties["end"] = object{"type": "integer", "minimum": 0, "description": "Exclusive UTF-8 byte end on revision, at least start. Requires start."}
+	t.Input.OneOf = []object{
+		{"properties": object{"suggestion": false, "start": false, "end": false}},
+		{"required": []string{"suggestion"}, "properties": object{"start": false, "end": false}},
+		{"required": []string{"start", "end"}, "properties": object{"suggestion": false}},
+	}
+	return t
 }
 
 // Return only callable tools. Discovery and dispatch share this exact list.

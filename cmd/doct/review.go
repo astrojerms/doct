@@ -203,6 +203,65 @@ func printSummary(w io.Writer, r agentops.SummaryResult) {
 			fmt.Fprintln(w)
 		}
 	}
+	printWork(w, r.Work)
+}
+
+// printWork names records by ID only; bodies are read with doct thread.
+func printWork(w io.Writer, work []session.WorkGroup) {
+	if len(work) == 0 {
+		fmt.Fprintln(w, "No remaining work.")
+		return
+	}
+	fmt.Fprintln(w, "Remaining work:")
+	for i := range work {
+		g := &work[i]
+		fmt.Fprintf(w, "Thread %q: %s, %s\n", g.ThreadID, printable(g.Status), printable(g.Placement))
+		for j := range g.Items {
+			item := &g.Items[j]
+			fmt.Fprintf(w, "  %s", printable(item.Kind))
+			switch {
+			case item.AddressID != "":
+				fmt.Fprintf(w, ": message %q reported addressed by %s%q in %q at revision %s", item.MessageID, agentLabel(item.Agent), item.Author, item.AddressID, printable(item.Revision))
+				if item.SuggestionID != "" {
+					fmt.Fprintf(w, ", proposal %q", item.SuggestionID)
+				} else if item.Start != nil {
+					fmt.Fprintf(w, ", bytes [%d, %d)", *item.Start, *item.End)
+				}
+			case item.SuggestionID != "":
+				fmt.Fprintf(w, ": suggestion %q by %s%q at revision %s", item.SuggestionID, agentLabel(item.Agent), item.Author, printable(item.Revision))
+			case item.RequestID != "":
+				fmt.Fprintf(w, ": request %q from %q to %q at revision %s", item.RequestID, item.Author, item.To, printable(item.Revision))
+			case item.MessageID != "":
+				fmt.Fprintf(w, ": message %q by %s%q", item.MessageID, agentLabel(item.Agent), item.Author)
+			default:
+				fmt.Fprint(w, ": thread")
+			}
+			if item.Reason != "" {
+				fmt.Fprintf(w, " (%s", printable(item.Reason))
+				if item.Detail != "" {
+					fmt.Fprintf(w, ": %s", printable(item.Detail))
+				}
+				fmt.Fprint(w, ")")
+			}
+			if item.Stale {
+				fmt.Fprint(w, " (stale)")
+			}
+			if len(item.AddressedBy) != 0 {
+				fmt.Fprintf(w, "; reported addressed by %q", item.AddressedBy)
+			}
+			fmt.Fprintln(w)
+		}
+		for _, d := range g.Decided {
+			fmt.Fprintf(w, "  decided: suggestion %q %s by %s%q", d.SuggestionID, printable(d.Status), agentLabel(d.Agent), d.Author)
+			switch d.Result {
+			case "applied":
+				fmt.Fprintf(w, ", applied revision %s", printable(d.AppliedRevision))
+			case "unknown":
+				fmt.Fprint(w, ", result unknown")
+			}
+			fmt.Fprintln(w)
+		}
+	}
 }
 
 func printReviews(w io.Writer, label string, items []session.ReviewItem) {
@@ -357,7 +416,18 @@ func printDetail(w io.Writer, t *session.Thread, revision string, diffs map[stri
 		if a := m.Response; a != nil {
 			fmt.Fprintf(w, " (%s for request %q)", printable(a.Outcome), a.RequestID)
 		}
+		if a := m.Address; a != nil {
+			// A contributor's claim, never a verified change.
+			fmt.Fprintf(w, " (reported addressed: message %q, %s, reviewed revision %s", a.MessageID, printable(t.AddressState[m.ID]), printable(a.Revision))
+			if a.SuggestionID != "" {
+				fmt.Fprintf(w, ", proposal %q", a.SuggestionID)
+			} else if a.Start != nil && a.End != nil {
+				fmt.Fprintf(w, ", bytes [%d, %d)", *a.Start, *a.End)
+			}
+			fmt.Fprint(w, ")")
+		}
 		fmt.Fprintf(w, ": %q\n", m.Body)
+		printAddressedBy(w, t.AddressedBy[m.ID])
 	}
 	for i := range t.Suggestions {
 		s := &t.Suggestions[i]
@@ -366,6 +436,7 @@ func printDetail(w io.Writer, t *session.Thread, revision string, diffs map[stri
 			diff = s.Diff()
 		}
 		printSuggestion(w, s, diff)
+		printAddressedBy(w, t.AddressedBy[s.ID])
 	}
 	for _, control := range t.Controls {
 		fmt.Fprintf(w, "  Target %q", control.ID)
@@ -394,8 +465,20 @@ func printControl(w io.Writer, c review.Control, t *session.Thread) {
 	fmt.Fprintln(w)
 }
 
+func printAddressedBy(w io.Writer, ids []string) {
+	if len(ids) != 0 {
+		fmt.Fprintf(w, "    Reported addressed by %q\n", ids)
+	}
+}
+
 func printSuggestion(w io.Writer, s *review.Suggestion, diff string) {
 	fmt.Fprintf(w, "  Suggestion %q: %s by %s%q at %s\n", s.ID, printable(s.Status), agentLabel(s.Agent), s.Author, s.CreatedAt.Format(time.RFC3339Nano))
+	switch {
+	case s.AppliedRevision != "":
+		fmt.Fprintf(w, "    Applied revision %s\n", printable(s.AppliedRevision))
+	case s.Status == "accepted":
+		fmt.Fprintln(w, "    Applied result unknown (accepted before doct recorded it)")
+	}
 	fmt.Fprintf(w, "    Saved target: bytes [%d, %d) at revision %s\n", s.Anchor.Start, s.Anchor.Start+len(s.Anchor.Quote), printable(s.Anchor.Revision))
 	for line := range strings.SplitSeq(strings.TrimSuffix(diff, "\n"), "\n") {
 		fmt.Fprintf(w, "    %s\n", printable(line))

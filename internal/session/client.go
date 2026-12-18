@@ -295,6 +295,7 @@ func (s remoteSession) submit(ctx context.Context, a *Action) (Result, error) {
 		if err := s.checkLocation(t); err != nil {
 			return Result{}, err
 		}
+		t.deriveEvidence(result.Revision)
 		if err := s.checkTargetResult(a, &result); err != nil {
 			return Result{}, err
 		}

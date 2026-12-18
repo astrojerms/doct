@@ -11,7 +11,7 @@ import (
 func Allowed(access review.Access, op string) bool {
 	if access.Agent {
 		switch op {
-		case "comment", "reply", "complete", "approve":
+		case "comment", "reply", "address", "complete", "approve":
 			return access.Role == "commenter" || access.Role == "proposer"
 		case "suggest":
 			return access.Role == "proposer"
@@ -22,7 +22,7 @@ func Allowed(access review.Access, op string) bool {
 	local := access.Role == ""
 	editor := local || access.Role == "open" || access.Role == "editor"
 	switch op {
-	case "highlight", "comment", "reply", "complete", "approve", "suggest", "edit", "delete", "undo":
+	case "highlight", "comment", "reply", "address", "complete", "approve", "suggest", "edit", "delete", "undo":
 		return editor || access.Role == "commenter"
 	case "init", "resolve", "reopen", "reattach", "unhighlight", "delete-thread", "assign", "unassign", "request", "reject":
 		return editor

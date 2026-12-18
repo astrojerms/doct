@@ -1,0 +1,110 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/astrojerms/doct/internal/agentops"
+	"github.com/astrojerms/doct/internal/session"
+)
+
+func TestAddressCommand(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("DOCT_AUTHOR", "lee")
+	const path = "draft.md"
+	if err := os.WriteFile(path, []byte("alpha beta\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var r agentops.ReviewResult
+	if err := json.Unmarshal([]byte(invoke(t, "comment", path, "--quote", "beta", "--body", "Why beta?", "--json")), &r); err != nil {
+		t.Fatal(err)
+	}
+	id, comment := r.Thread.ID, r.Thread.Messages[0].ID
+	invoke(t, "suggest", path, id, "--with", "gamma", "--author", "jo")
+	if err := json.Unmarshal([]byte(invoke(t, "thread", path, id, "--json")), &r); err != nil {
+		t.Fatal(err)
+	}
+	proposal, guard, revision := r.Thread.Suggestions[0].ID, r.Thread.Controls[0].Guard, r.Revision
+	base := []string{"address", path, id, "--message", comment, "--revision", revision, "--guard", guard}
+	with := func(extra ...string) []string { return append(append([]string{}, base...), extra...) }
+	before, err := os.ReadFile(path + ".doct.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"address", path, id, "--message", comment, "--revision", revision, "--body", "x"},
+		{"address", path, id, "--message", comment, "--guard", guard, "--body", "x"},
+		{"address", path, id, "--revision", revision, "--guard", guard, "--body", "x"},
+		{"address", path, "--message", comment, "--revision", revision, "--guard", guard, "--body", "x"},
+		with(), with("--body", " "), with("--body", "x", "--body-stdin"),
+		with("--body", "x", "--start", "0"), with("--body", "x", "--end", "3"),
+		with("--body", "x", "--start", "0", "--end", "3", "--suggestion", proposal),
+		with("--body", "x", "--start", "-1", "--end", "3"), with("--body", "x", "--to", "sam"),
+		with("--body", "x", "--quote", "beta"), with("--body", "x", "--suggestion", "elsewhere"),
+		with("--body", "x", "--start", "4", "--end", "3"), with("--body", "x", "--start", "0", "--end", "99"),
+		{"address", path, id, "--message", proposal, "--revision", revision, "--guard", guard, "--body", "x"},
+		{"address", path, id, "--message", comment, "--revision", "sha256:" + strings.Repeat("0", 64), "--guard", guard, "--body", "x"},
+	} {
+		var out bytes.Buffer
+		if err := run(args, &out); err == nil || out.Len() != 0 {
+			t.Errorf("%q: expected failure without output, got %v and %q", args, err, out.String())
+		}
+	}
+	if after, _ := os.ReadFile(path + ".doct.json"); !bytes.Equal(after, before) {
+		t.Fatal("a rejected address changed the review")
+	}
+
+	if err := json.Unmarshal([]byte(invoke(t, append(with("--body", "Proposed gamma.", "--suggestion", proposal, "--author", "jo"), "--json")...)), &r); err != nil {
+		t.Fatal(err)
+	}
+	m := r.Thread.Messages[len(r.Thread.Messages)-1]
+	if m.Author != "jo" || m.Address == nil || m.Address.SuggestionID != proposal || r.Thread.AddressState[m.ID] != "current" {
+		t.Fatalf("address: %+v", r.Thread)
+	}
+
+	// The reused guard is stale: the thread changed. Inspect again.
+	var out bytes.Buffer
+	if err := run(with("--body", "again"), &out); err == nil || out.Len() != 0 {
+		t.Fatalf("stale guard accepted: %v %q", err, out.String())
+	}
+	if err := json.Unmarshal([]byte(invoke(t, "thread", path, id, "--json")), &r); err != nil {
+		t.Fatal(err)
+	}
+	stdin, err := os.CreateTemp(t.TempDir(), "body")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdin.WriteString("Edited alpha by hand.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdin.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stdin
+	os.Stdin = stdin
+	text := invoke(t, "address", path, id, "--message", comment, "--revision", r.Revision, "--guard", r.Thread.Controls[0].Guard,
+		"--body-stdin", "--start", "0", "--end", "5")
+	os.Stdin = saved
+	if !strings.Contains(text, "reported addressed: message "+`"`+comment+`"`+", current") || !strings.Contains(text, "bytes [0, 5)") ||
+		!strings.Contains(text, "Reported addressed by") {
+		t.Fatalf("human address output:\n%s", text)
+	}
+
+	var summary agentops.SummaryResult
+	if err := json.Unmarshal([]byte(invoke(t, "summary", path, "--json")), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Work) != 1 || summary.Work[0].Kinds[0] != session.WorkAwaitingVerification || len(summary.Summary) != 1 {
+		t.Fatalf("summary work: %+v", summary)
+	}
+	if text := invoke(t, "summary", path); !strings.Contains(text, "Remaining work:") || !strings.Contains(text, "awaiting_verification") ||
+		!strings.Contains(text, "pending_decision: suggestion") {
+		t.Fatalf("human summary:\n%s", text)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "alpha beta\n" {
+		t.Fatalf("address edited the source: %q", got)
+	}
+}

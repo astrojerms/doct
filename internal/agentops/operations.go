@@ -42,6 +42,11 @@ type Request struct {
 	Guard       string `json:"guard"`
 	Undo        string `json:"undo"`
 
+	// Address evidence names the addressed message and at most one link:
+	// a same-thread suggestion, or Start with End on Revision.
+	Message    string `json:"message"`
+	Suggestion string `json:"suggestion"`
+
 	// Typed comments carry the caller's original inspection. An explicit
 	// empty expected ID means the single-file review must not yet exist.
 	Target             artifact.Target `json:"target,omitzero"`
@@ -289,7 +294,7 @@ func (q *operation) run(ctx context.Context) (any, error) {
 		return purge(ctx, q.path, *q.Request)
 	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach",
 		"edit", "delete", "unhighlight", "delete-thread", "undo",
-		"assign", "unassign", "suggest", "accept", "reject", "request", "complete", "approve":
+		"assign", "unassign", "suggest", "accept", "reject", "request", "complete", "approve", "address":
 		return q.apply(ctx)
 	default:
 		return nil, fmt.Errorf("unknown operation %q", q.Op)

@@ -189,7 +189,9 @@ func TestSessionAgentAttribution(t *testing.T) {
 		if !strings.Contains(out, `by agent "sam"`) || strings.ContainsAny(out, "\x1b\r\a") {
 			t.Errorf("%s: missing agent label or unsafe output: %q", args[0], out)
 		}
-		if args[0] == "summary" && (!strings.Contains(out, "Stale") || !strings.Contains(out, "Pending suggestion") || strings.Count(out, `by agent "sam"`) != 2) {
+		requests, work, _ := strings.Cut(out, "Remaining work:")
+		if args[0] == "summary" && (!strings.Contains(requests, "Stale") || !strings.Contains(requests, "Pending suggestion") ||
+			strings.Count(requests, `by agent "sam"`) != 2 || strings.Count(work, `suggestion "s" by agent "sam"`) != 2) {
 			t.Errorf("stale completion or pending proposal missing attribution: %q", out)
 		}
 	}

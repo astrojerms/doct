@@ -41,7 +41,7 @@ func hostMCP(t *testing.T, d draft, p *livePresentation, role string, private ..
 	}
 	want := "artifacts changes feedback inbox link notifications outline read search section summary thread threads"
 	if role == "commenter" || role == "editor" {
-		want += " approve comment complete reply suggest"
+		want += " address approve comment complete reply suggest"
 	}
 	if role == "editor" {
 		want += " accept assign delete delete_thread edit reject reopen request resolve trash unassign undo unhighlight"

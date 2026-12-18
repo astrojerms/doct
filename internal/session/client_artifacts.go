@@ -111,11 +111,14 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 			return nil, ErrAccess
 		}
 	}
+	// Derived evidence and work are recomputed from the validated threads.
+	v.Work = nil
 	for i := range v.Threads {
 		t := &v.Threads[i]
 		if err := s.checkLocation(t); err != nil {
 			return nil, err
 		}
+		t.deriveEvidence(v.Revision)
 		if t.Target.IsZero() {
 			continue
 		}

@@ -28,6 +28,12 @@ type Thread struct {
 	Location     anchor.Location  `json:"location"`
 	CurrentQuote string           `json:"current_quote,omitempty"`
 	Controls     []review.Control `json:"controls"`
+
+	// Derived from the visible thread and current revision, never stored:
+	// the state of each address message and the addresses naming each
+	// message or suggestion ID, in thread order.
+	AddressState map[string]string   `json:"address_state,omitempty"`
+	AddressedBy  map[string][]string `json:"addressed_by,omitempty"`
 }
 
 // ThreadFilter matches all threads when all fields are empty. SourceOnly
@@ -63,6 +69,10 @@ type View struct {
 	Artifacts    []artifact.Entry `json:"artifacts,omitempty"`
 	Threads      []Thread         `json:"threads"`
 	Trash        []review.Control `json:"trash,omitempty"`
+
+	// Work is set only on a listener's wire snapshot. Every reader derives
+	// it from the threads it validated with Work(v) instead of trusting it.
+	Work []WorkGroup `json:"work,omitzero"`
 }
 
 type Action struct {
@@ -79,6 +89,12 @@ type Action struct {
 	Undo        string          `json:"undo,omitempty"`
 	Assignee    string          `json:"assignee,omitempty"`
 	Replacement *string         `json:"replacement,omitempty"`
+
+	// Address evidence names the addressed message in thread ID and links
+	// at most one same-thread suggestion or a Start/End range on Revision.
+	MessageID    string `json:"message_id,omitempty"`
+	SuggestionID string `json:"suggestion_id,omitempty"`
+	End          *int   `json:"end,omitempty"`
 
 	// A non-nil empty ID requires the review to be uninitialized.
 	ExpectedDocumentID *string `json:"expected_document_id,omitempty"`
@@ -104,7 +120,24 @@ func ProjectThread(p review.Projection, t *review.Thread, source []byte, revisio
 	} else {
 		out.locateTarget(source, index)
 	}
+	out.deriveEvidence(revision)
 	return out
+}
+
+// deriveEvidence recomputes address states and links from the thread alone,
+// so a client never relies on a listener's copy of either.
+func (t *Thread) deriveEvidence(revision string) {
+	t.AddressState, t.AddressedBy = nil, t.Thread.AddressedBy()
+	for i := range t.Messages {
+		m := &t.Messages[i]
+		if m.Address == nil {
+			continue
+		}
+		if t.AddressState == nil {
+			t.AddressState = make(map[string]string)
+		}
+		t.AddressState[m.ID] = t.Thread.AddressState(m, revision)
+	}
 }
 
 func (t *Thread) locateTarget(source []byte, index *artifact.Index) {
@@ -380,6 +413,9 @@ func (a Action) checkGuards() error {
 	}
 	if a.Collaboration() {
 		return a.checkCollaboration()
+	}
+	if a.MessageID != "" || a.SuggestionID != "" || a.End != nil {
+		return fmt.Errorf("%s does not take address evidence", a.Op)
 	}
 	if a.Assignee != "" || a.Replacement != nil {
 		return fmt.Errorf("%s does not take an assignee or replacement", a.Op)

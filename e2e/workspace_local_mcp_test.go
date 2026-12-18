@@ -30,7 +30,7 @@ func TestWorkspaceLocalScopedTools(t *testing.T) {
 	}
 	reader := p.tools(t, p.design, "", localPlan, "SecretPlan")
 	tools := workspaceToolIDs(t, reader)
-	if !slices.Equal(tools["read"], []string{p.design}) || tools["reply"] != nil || tools["accept"] != nil {
+	if !slices.Equal(tools["read"], []string{p.design}) || tools["reply"] != nil || tools["address"] != nil || tools["accept"] != nil {
 		t.Fatalf("default reader exposed additional powers: %v", tools)
 	}
 	for _, out := range []string{reader.call(t, "tree", params{}), reader.call(t, "workspace_search", params{"query": "one"})} {

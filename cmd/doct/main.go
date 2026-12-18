@@ -121,7 +121,9 @@ discussion history or verified message ownership upgrades the sidecar to
 version 2. Review requests, responses and agent contributions require version
 3. Sending or finishing a presented review requires version 4. Saving an
 artifact discussion requires version 5. Sending a queued reply requires
-version 6. Upgrade all clients before writing these formats.
+version 6. The first address evidence, or an acceptance that records its
+applied revision, requires version 7. Upgrade all clients before writing
+these formats.
 
 ` + revisionHelp + `
 ` + syncHelp + `
@@ -156,11 +158,12 @@ DOCT_ORIGIN to the exact trusted HTTPS origin of the session:
   doct tui "$DOCT_ORIGIN"
 
 Credentials determine your name and role, not --author. Human readers can
-inspect; commenters can also highlight, comment, reply, answer requests,
-suggest and manage their own verified messages. Editors can also assign,
-request, reject and moderate. Remote acceptance requires a named HTTPS human
-editor with source_write: true. Changing the access file revokes access until
-restart. Agents use separate HTTPS bearer grants, never browser login.
+inspect; commenters can also highlight, comment, reply, report addressed
+feedback, answer requests, suggest and manage their own verified messages.
+Editors can also assign, request, reject and moderate. Remote acceptance
+requires a named HTTPS human editor with source_write: true. Changing the
+access file revokes access until restart. Agents use separate HTTPS bearer
+grants, never browser login.
 
 Review work (local file or session URL):
   doct outline PATH
@@ -176,6 +179,8 @@ Review work (local file or session URL):
   doct request PATH THREAD_ID --to NAME --body QUESTION [--author NAME]
   doct complete PATH REQUEST_ID --body EVIDENCE --revision REV [--author NAME]
   doct approve PATH REQUEST_ID --body EVIDENCE --revision REV [--author NAME]
+  doct address PATH THREAD_ID --message MESSAGE_ID --revision REV --guard TOKEN
+      (--body EVIDENCE | --body-stdin) [--suggestion SUGGESTION_ID | --start N --end N] [--author NAME]
   doct summary PATH
   doct notifications PATH --as NAME
 
@@ -185,6 +190,18 @@ Inbox lists open assignments and @mentions. Notifications also show requests,
 answers and replies. Supply handles without @. Only the named reviewer can
 answer a request, using its message ID and reviewed revision. Neither outcome
 resolves a thread or applies an edit. Summary separates current and stale work.
+
+Address reports that an earlier comment, reply or request question on an
+open thread was addressed. Inspect the thread first and pass its revision and
+guard. Optionally link one same-thread --suggestion, or the revised bytes as
+--start and --end on that revision (--start 0 must be explicit). It is shown
+as reported addressed: it never answers, resolves, approves, decides or edits.
+Summary also lists remaining work per thread: needs_response,
+awaiting_verification, placement_check and pending_decision, with decided
+proposals as context. Read bodies with thread. To ask for another round,
+post a new guarded request on the current passage (or reply on a detached
+or artifact discussion); never retry a write after a lost confirmation
+until the thread shows whether it landed.
 
 Suggest proposes a replacement (--with '' for deletion); only accept applies
 it. Inspect the exact proposal with thread. A changed source revision
@@ -205,8 +222,8 @@ Use one local file or a protected session with matching agent credentials.
 For a local presentation, --review adds read-only feedback polling for the
 matching file and review ID. It grants no additional write permission.
 The launch role cannot expand an agent's grant. Remote agents may read;
-commenters may also comment, reply and answer addressed requests; proposers
-may also suggest. No remote agent can accept.
+commenters may also comment, reply, report addressed feedback and answer
+addressed requests; proposers may also suggest. No remote agent can accept.
 
 Local files only:
   doct reference PATH THREAD_ID

@@ -12,6 +12,8 @@ Omit FILE to read stdin. Restart the listener with `resume design "$work/task"`
 separately on every command. Keep the entire directory and both outputs private;
 share only the ready URL and tui command. Anyone with port access can post as
 any name. Don't copy, roll back or edit the checkpoint to retry a write.
+This host only replies. To resume remaining work from `doct summary` work and
+report addressed feedback outside a presentation, see resume.py.
 """
 
 import argparse

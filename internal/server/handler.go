@@ -345,11 +345,12 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			return
 		}
 		v.Instance, v.Actor = b.user.instance, b.user.actor
-		// Remaining work derives from this authorized view alone. No pass,
-		// history or prior source exists on the wire to influence it.
-		v.Work = session.Work(v)
 		if r.Header.Get("Doct-View") == "source" {
-			// Preserve the strict source schema used by CLI and terminal clients.
+			// Older source readers reject unknown fields, even on an empty
+			// review. Only a single supported version opts into the new field.
+			if versions := r.Header.Values("Doct-Work"); len(versions) == 1 && versions[0] == "1" {
+				v.Work = session.Work(v)
+			}
 			if v.Presentation != nil {
 				v.Presentation.SubmissionKey = ""
 				b.site.presentation.activity.Project(v.Presentation)
@@ -357,6 +358,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			b.respond(w, v)
 			return
 		}
+		v.Work = session.Work(v)
 		var article string
 		if b.site.project == nil {
 			article = articleKey(&v)
@@ -517,7 +519,13 @@ func (b binding) respondWithArticle(w http.ResponseWriter, value any, article st
 	if article != "" {
 		w.Header().Set("Doct-Article", article)
 	}
-	writeJSON(w, http.StatusOK, value)
+	// These snapshots and receipts are standalone JSON, never embedded
+	// in HTML. Escaping &, < and > would multiply every copy of opaque
+	// IDs in controls, evidence links and work by up to six.
+	w.Header().Set("Content-Type", "application/json")
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.Encode(value)
 }
 
 // A missing or unsafe source is not evidence that the browser's login

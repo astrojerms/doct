@@ -156,7 +156,7 @@ A round SHALL complete within the existing comparison, history, image and review
 
 ### Requirement: Show all remaining work by kind
 
-The CLI and MCP summary, `doct round` and both client snapshots SHALL return the same `work` beside the unchanged `summary`, grouped by visible thread in review order. Include every open thread and every pending proposal. Identify feedback, request, address evidence and proposal IDs and the kinds `needs_response`, `awaiting_verification`, `placement_check` and `pending_decision`, with decided proposals as context. Address evidence never removes a thread from work.
+The CLI and MCP summary, `doct round`, rendered snapshots and `Doct-Work: 1` source snapshots SHALL return the same `work` without changing `summary`. Group every open thread and pending proposal by visible thread in review order. Identify feedback, request, address evidence and proposal IDs and the kinds `needs_response`, `awaiting_verification`, `placement_check` and `pending_decision`. Include decided proposals as context. Address evidence never removes a thread from work.
 
 #### Scenario: Include work regardless of state
 

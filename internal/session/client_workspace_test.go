@@ -53,7 +53,8 @@ func TestWorkspaceCredentialsNeverBecomeRoutingOrDiscussionData(t *testing.T) {
 	token := rand.Text() + rand.Text()
 	var calls atomic.Int32
 	s := trustedServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.RequestURI != "/d/A_1.2-3/api/document" || r.Header.Get("Doct-View") != "source" || r.Header.Get("Authorization") != "Bearer "+token {
+		if r.RequestURI != "/d/A_1.2-3/api/document" || r.Header.Get("Doct-View") != "source" ||
+			r.Header.Get("Doct-Work") != "1" || r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("unexpected routing or credential")
 		}
 		markdown, threads := "passage", "[]"
@@ -127,6 +128,9 @@ func TestWorkspaceTransportRejectsOversizeAndSubstitution(t *testing.T) {
 			fmt.Fprint(w, `{"document_id":"B","document_id":"A","instance":"live","path":"private.md","revision":"r","threads":[],"actor":{"name":"sam","role":"reader"}}`)
 		case 5:
 			fmt.Fprint(w, `{"documents":[`+strings.Repeat(`{},`, 1024)+`{}]}`)
+		case 6:
+			w.Header().Set("Content-Length", fmt.Sprint(workspaceDocumentLimit+1))
+			fmt.Fprint(w, `{}`)
 		default:
 			t.Error("redirect followed")
 		}
@@ -157,5 +161,8 @@ func TestWorkspaceTransportRejectsOversizeAndSubstitution(t *testing.T) {
 	}
 	if err := c.Query(t.Context(), nil, &page); err == nil || len(page.Documents) != 0 {
 		t.Fatal("amplified an oversized record array into a typed result")
+	}
+	if _, err := d.Read(t.Context()); err == nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("oversized document treated as a transport interruption: %v", err)
 	}
 }

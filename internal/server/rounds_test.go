@@ -175,10 +175,30 @@ func TestAddressOnlyForCommenters(t *testing.T) {
 
 func TestSnapshotsCarryWorkWithoutPasses(t *testing.T) {
 	s := newSite(t)
+	checkLegacy := func(work ...string) {
+		t.Helper()
+		r := httptest.NewRequest("GET", s.origin+"/api/document", nil)
+		r.Header.Set("Doct-View", "source")
+		for _, value := range work {
+			r.Header.Add("Doct-Work", value)
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(request(t, s, r, 200).Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["work"] != nil {
+			t.Errorf("source schema expanded without opt-in: Doct-Work %q", work)
+		}
+	}
+	checkLegacy()
+	checkLegacy("0")
+	checkLegacy("1", "1")
+	checkLegacy("1, 2")
 	for _, header := range []string{"", "source"} {
 		r := httptest.NewRequest("GET", s.origin+"/api/document", nil)
 		if header != "" {
 			r.Header.Set("Doct-View", header)
+			r.Header.Set("Doct-Work", "1")
 		}
 		var doc map[string]json.RawMessage
 		if err := json.Unmarshal(request(t, s, r, 200).Body.Bytes(), &doc); err != nil {
@@ -189,10 +209,12 @@ func TestSnapshotsCarryWorkWithoutPasses(t *testing.T) {
 		}
 	}
 	thread := applyAs(t, s, "", getView(t, s), session.Action{Op: "comment", Quote: "Plan", Author: "Lee", Body: "Clarify"}, 200)
+	checkLegacy()
 	for _, header := range []string{"", "source"} {
 		r := httptest.NewRequest("GET", s.origin+"/api/document", nil)
 		if header != "" {
 			r.Header.Set("Doct-View", header)
+			r.Header.Set("Doct-Work", "1")
 		}
 		body := request(t, s, r, 200).Body.Bytes()
 		var doc struct {

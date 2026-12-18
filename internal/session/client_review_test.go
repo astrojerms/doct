@@ -57,8 +57,8 @@ func TestPresentationReadAndOrdinaryReply(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/document":
-			if r.Header.Get("Doct-View") != "source" {
-				t.Error("requested a rendered presentation")
+			if r.Header.Get("Doct-View") != "source" || r.Header.Get("Doct-Work") != "1" {
+				t.Error("did not request presentation source with work")
 			}
 			json.NewEncoder(w).Encode(v)
 		case "/api/threads":

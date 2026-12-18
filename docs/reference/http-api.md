@@ -28,7 +28,7 @@ With the [sample browser review](../guides/browser.md#live-browser-review)
 running on the default port, run this in a second terminal:
 
 ```sh
-curl -sS -H 'Doct-View: source' http://127.0.0.1:7331/api/document
+curl -sS -H 'Doct-View: source' -H 'Doct-Work: 1' http://127.0.0.1:7331/api/document
 ```
 
 Replace the origin if doct printed a different one. A file without a review
@@ -47,7 +47,7 @@ returns `document_id: ""` and `threads: []`. Reading doesn't initialize it.
 | `artifacts` | When available, the [artifact inventory](../integrations/agents.md#ask-about-an-artifact), including source ranges and evidence for referenced, granted images. |
 | `actor` | On HTTPS, authenticated `name` and `role`, plus `agent` or `source_write` when applicable. |
 | `presentation` | Only on a [presentation listener](#presentation-api). |
-| `work` | [Remaining work](review-commands.md#remaining-work), in both views. The default view also keeps the unchanged `summary`. |
+| `work` | [Remaining work](review-commands.md#remaining-work). Included by default in the rendered view and on request in the source view. |
 
 No response includes a [review pass](../guides/revision-history.md#review-since-your-last-pass),
 private history, or earlier source. Browser passes stay in the page.
@@ -63,6 +63,11 @@ Choose the view by request header:
   with `Doct-Reviewer`. Missing groups **don't mean there's no open work**.
   The source, visible discussion, and artifact evidence remain available
   without inline image bytes.
+  To include `work`, send exactly one `Doct-Work: 1` header. This also
+  applies to presentations and `GET /d/ID/api/document` in a workspace.
+  Without that opt-in, the source view omits `work` so that v0.19 clients
+  can still read v1–v6 reviews. Older listeners can ignore the header.
+  Only `work: []` indicates an empty work list.
 
 The default view includes [summary and notification groups](review-commands.md#summary-and-notifications)
 and an `inbox` of open thread IDs matching assignments or mentions. To select

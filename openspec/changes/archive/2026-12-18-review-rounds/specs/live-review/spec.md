@@ -145,8 +145,21 @@ From any visible thread, the browser SHALL navigate by stable ID to its proposal
 
 #### Scenario: Read remaining work in a snapshot
 
-- **WHEN** an authorized client requests `GET /api/document` in either view or with an unchanged `Doct-Article` value
-- **THEN** it receives `work` as defined in review-rounds "Show all remaining work by kind" beside the unchanged `summary`, limited to visible discussions and the caller's authority, without bodies of hidden or deleted messages
+- **WHEN** an authorized client requests a rendered document snapshot, including with an unchanged `Doct-Article` value, or requests `Doct-View: source` with a single `Doct-Work: 1` header
+- **THEN** it receives `work` as defined in review-rounds "Show all remaining work by kind", limited to visible discussions and the caller's authority, without bodies of hidden or deleted messages
+- **AND** only the rendered view includes `summary`, unchanged
+
+#### Scenario: Keep older source readers working
+
+- **WHEN** a source reader requests `GET /api/document` on a single-file or presentation listener or `GET /d/ID/api/document` in a workspace without a single supported `Doct-Work: 1` header
+- **THEN** the response omits `work` and a v0.19 reader can still read a v1–v6 review
+- **AND** current clients request work and derive it from the visible discussion even when an older listener omits it
+
+#### Scenario: Read work with long opaque identifiers
+
+- **GIVEN** a valid workspace review within the shared byte and record limits, including a request with a 14 MiB ID of ampersands
+- **WHEN** a client requests a source snapshot with work
+- **THEN** the bounded response preserves the exact ID in the message, control and both work references, without truncating the source or discussion
 
 ### Requirement: Decide proposals and request another round in the browser
 

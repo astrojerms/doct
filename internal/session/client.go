@@ -352,6 +352,21 @@ func (b snapshotBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Bound the negotiated workspace snapshot before decoding. Raw source can
+// expand sixfold (C0 controls). In the sidecar those controls are already
+// escaped; without HTML escaping only U+2028 and U+2029 can double in size.
+// An address ID appears at most seven times: message, control, state key,
+// two reverse links, verification item and pending proposal's reverse link.
+// Other IDs, including each stored reference to a target, occur less often.
+//
+// Allow 1 KiB per record for guards, locations and work structure, plus
+// one escaped 512-byte preview per artifact thread (requires a message).
+// Inventory entries have bounded keys and captions or 128-rune labels.
+// The envelope covers the path, actor, instance and document metadata.
+const workspaceDocumentLimit int64 = (6+7*2)*review.MaxSharedBytes +
+	(1024+6*512/2)*review.MaxSharedRecords +
+	2048*(artifact.MaxArtifacts+artifact.MaxElements) + 32<<10
+
 func (s remoteSession) requestJSON(ctx context.Context, path string, input, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
@@ -408,11 +423,12 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 		dst = &actionResponse{out.(*Result)}
 	}
 	if s.workspace {
-		// Leave room for worst-case JSON escaping of both 16 MiB inputs
-		// and IDs repeated in controls, plus guards and locations.
-		limit := int64(320 << 20)
+		limit := int64(320 << 20) // Mutation receipts have neither source nor work.
 		catalog := path == "/api/workspace"
-		if catalog {
+		switch path {
+		case "/api/document":
+			limit = workspaceDocumentLimit
+		case "/api/workspace":
 			limit = 16 << 20
 		}
 		if resp.ContentLength > limit {

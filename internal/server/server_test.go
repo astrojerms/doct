@@ -122,6 +122,7 @@ func TestArticleRefreshKeepsCurrentDiscussion(t *testing.T) {
 		Markdown      string
 		Revision      string
 		Threads       []session.Thread
+		Work          []session.WorkGroup
 		HTML          json.RawMessage               `json:"html"`
 		CommentHTML   map[string]string             `json:"comment_html"`
 		Notifications []session.ThreadNotifications `json:"notifications"`
@@ -132,6 +133,7 @@ func TestArticleRefreshKeepsCurrentDiscussion(t *testing.T) {
 	}
 	if echoed != key || current.HTML != nil || current.Markdown != source || current.Revision != v.Revision ||
 		len(current.Threads) != 1 || len(current.Threads[0].Messages) != 2 || len(current.Threads[0].Controls) == 0 ||
+		len(current.Work) != 1 || len(current.Work[0].Items) != 2 || current.Work[0].Items[1].MessageID != reply.Messages[1].ID ||
 		!strings.Contains(current.CommentHTML[reply.Messages[1].ID], "<strong>look</strong>") ||
 		len(current.Inbox) != 1 || current.Inbox[0] != thread.ID || len(current.Notifications) != 1 || current.Notifications[0].ThreadID != thread.ID {
 		t.Fatalf("conditional snapshot lost current discussion or repeated article: %s", w.Body)

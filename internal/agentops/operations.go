@@ -131,6 +131,19 @@ func Detail(result session.Result) ReviewResult {
 	return r
 }
 
+// ThreadDetail projects a view filtered to one visible discussion. CLI JSON
+// includes only that discussion's work and the authenticated actor, if any.
+func ThreadDetail(v session.View, withContext bool) ReviewResult {
+	detail := Detail(session.Result{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]})
+	if withContext {
+		detail.Work = session.Work(v)
+		if v.Actor != nil {
+			detail.Actor = &threadActor{Name: v.Actor.Name, Agent: v.Actor.Agent}
+		}
+	}
+	return detail
+}
+
 // A workspace document has no path target. Its relative label is only
 // available in the authorized view or receipt, never as an input to I/O.
 type operation struct {
@@ -281,14 +294,7 @@ func (q *operation) run(ctx context.Context) (any, error) {
 			if len(v.Threads) == 0 {
 				return nil, fmt.Errorf("thread %q not found", q.ID)
 			}
-			detail := Detail(session.Result{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]})
-			if q.ThreadContext {
-				detail.Work = session.Work(v)
-				if v.Actor != nil {
-					detail.Actor = &threadActor{Name: v.Actor.Name, Agent: v.Actor.Agent}
-				}
-			}
-			return detail, nil
+			return ThreadDetail(v, q.ThreadContext), nil
 		}
 		return list(v), nil
 	case "link", "follow", "trash":

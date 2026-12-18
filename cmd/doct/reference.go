@@ -87,8 +87,10 @@ func referenceCommand(args []string, out io.Writer) error {
 	if !t.Target.IsZero() {
 		index = doc.Artifacts()
 	}
-	thread := session.ProjectThread(file.Project(review.Access{}), t, doc.Markdown, revision, index)
-	result := agentops.Detail(session.Result{Path: path, DocumentID: file.DocumentID, Revision: revision, Thread: &thread})
+	result := agentops.ThreadDetail(session.View{
+		Path: path, DocumentID: file.DocumentID, Revision: revision,
+		Threads: []session.Thread{session.ProjectThread(file.Project(review.Access{}), t, doc.Markdown, revision, index)},
+	}, asJSON)
 	if asJSON {
 		return json.NewEncoder(out).Encode(result)
 	}

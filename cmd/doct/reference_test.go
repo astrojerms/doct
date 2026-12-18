@@ -23,6 +23,7 @@ func referencePair(t *testing.T, path string) (id, token string) {
 func TestReferenceFollowCurrentDetail(t *testing.T) {
 	const path = "./-our plan.MARKDOWN"
 	id, token := referencePair(t, path)
+	invoke(t, "comment", path, "--quote", "plan", "--body", "Unrelated question")
 	const replacement = "new\nwording\x1b[2J"
 	invoke(t, "suggest", path, id, "--with", replacement)
 	invoke(t, "reply", path, id, "--body", "Why?\r\a")
@@ -34,6 +35,10 @@ func TestReferenceFollowCurrentDetail(t *testing.T) {
 	if r.Path != path || r.Thread == nil || r.Thread.ID != id || len(r.Thread.Controls) != 2 ||
 		len(r.Thread.Suggestions) != 1 || r.Diffs[r.Thread.Suggestions[0].ID] != "- plan\n+ new\n+ wording\x1b[2J" {
 		t.Fatalf("missing local identity, current controls or exact diff: %+v", r)
+	}
+	if r.Actor != nil || len(r.Work) != 1 || r.Work[0].ThreadID != id || len(r.Work[0].Items) != 2 ||
+		r.Work[0].Items[0].MessageID != r.Thread.Messages[0].ID || r.Work[0].Items[1].SuggestionID != r.Thread.Suggestions[0].ID {
+		t.Fatalf("expected only the referenced reply and pending proposal, without an authenticated actor: %+v", r)
 	}
 }
 

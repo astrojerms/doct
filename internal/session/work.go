@@ -96,7 +96,10 @@ func threadWork(t *Thread, revision string) (WorkGroup, bool) {
 	if open {
 		g.Items = append(g.Items, feedbackWork(t, revision)...)
 	}
-	addressedBy := t.Thread.AddressedBy()
+	addressedBy := t.AddressedBy
+	if pending && addressedBy == nil {
+		addressedBy = t.Thread.AddressedBy()
+	}
 	for i := range t.Suggestions {
 		s := &t.Suggestions[i]
 		if s.Status != "pending" {
@@ -137,14 +140,20 @@ func threadWork(t *Thread, revision string) (WorkGroup, bool) {
 func feedbackWork(t *Thread, revision string) []WorkItem {
 	answered := make(map[string]bool)
 	current := make(map[string][]*review.Message)
+	states := t.AddressState
 	for i := range t.Messages {
 		m := &t.Messages[i]
 		switch {
 		case m.Deleted:
 		case m.Response != nil:
 			answered[m.Response.RequestID] = true
-		case m.Address != nil && t.Thread.AddressState(m, revision) == review.AddressCurrent:
-			current[m.Address.MessageID] = append(current[m.Address.MessageID], m)
+		case m.Address != nil:
+			if states == nil {
+				states = t.Thread.AddressStates(revision)
+			}
+			if states[m.ID] == review.AddressCurrent {
+				current[m.Address.MessageID] = append(current[m.Address.MessageID], m)
+			}
 		}
 	}
 	var items []WorkItem
@@ -153,31 +162,28 @@ func feedbackWork(t *Thread, revision string) []WorkItem {
 		if m.Deleted || m.Response != nil || m.Address != nil {
 			continue
 		}
-		item := WorkItem{MessageID: m.ID, Author: m.Author, Agent: m.Agent}
-		q := m.Request
-		if q != nil {
+		item := WorkItem{Kind: WorkNeedsResponse, MessageID: m.ID, Author: m.Author, Agent: m.Agent}
+		if q := m.Request; q != nil {
 			item.RequestID, item.To, item.Revision = m.ID, q.To, q.Revision
+			// A report isn't a response and can't confirm a saved placement.
+			if !answered[m.ID] {
+				item.Reason = targetReason(t, revision, q.Revision, q.Start, q.Quote)
+				if item.Reason != "" {
+					item.Kind = WorkPlacementCheck
+				}
+			}
 		}
-		switch {
-		case len(current[m.ID]) != 0:
-			for _, a := range current[m.ID] {
-				e := a.Address
-				items = append(items, WorkItem{
-					Kind: WorkAwaitingVerification, MessageID: m.ID, RequestID: item.RequestID, To: item.To,
-					AddressID: a.ID, SuggestionID: e.SuggestionID, Author: a.Author, Agent: a.Agent,
-					Revision: e.Revision, Start: e.Start, End: e.End,
-				})
-			}
-		case q != nil && answered[m.ID]:
-		case q != nil:
-			item.Kind = WorkNeedsResponse
-			if item.Reason = targetReason(t, revision, q.Revision, q.Start, q.Quote); item.Reason != "" {
-				item.Kind = WorkPlacementCheck
-			}
+		reports := current[m.ID]
+		if item.Kind == WorkPlacementCheck || len(reports) == 0 && !answered[m.ID] {
 			items = append(items, item)
-		default:
-			item.Kind = WorkNeedsResponse
-			items = append(items, item)
+		}
+		for _, a := range reports {
+			e := a.Address
+			items = append(items, WorkItem{
+				Kind: WorkAwaitingVerification, MessageID: m.ID, RequestID: item.RequestID,
+				AddressID: a.ID, SuggestionID: e.SuggestionID, Author: a.Author, Agent: a.Agent,
+				Revision: e.Revision, Start: e.Start, End: e.End,
+			})
 		}
 	}
 	return items

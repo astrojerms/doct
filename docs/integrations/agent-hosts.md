@@ -155,8 +155,8 @@ RELATIVE` for each independently approved image on `serve`, `follow`, and
 
 With doct v0.20.0 or later, [examples/resume.py](../../examples/resume.py)
 rebuilds an agent's queue from [`work`](../reference/review-commands.md#remaining-work)
-without any review pass or private history. Keep a private state file
-with the IDs you delivered and any write whose result you never saw:
+without any review pass or private history. Use a separate private state
+file for each review and handle. Run `plan` before preparing evidence:
 
 ```sh
 python3 examples/resume.py plan design.md --as jo --state "$work/jo.json"
@@ -164,11 +164,17 @@ python3 examples/resume.py address design.md --as jo --state "$work/jo.json" \
     --thread THREAD_ID --message MESSAGE_ID --suggestion SUGGESTION_ID < evidence.md
 ```
 
-`plan` inspects each listed thread again and prints one JSON line per
-thread. It confirms earlier evidence by message ID and target and reports
-a missing or conflicting result instead of retrying. `address` records
-the attempt first, then [reports the message addressed](../reference/review-commands.md#report-addressed-feedback)
-with a fresh revision and guard. Neither resolves feedback, decides
+`plan` inspects each listed thread and prints one JSON line per thread,
+including the revision and guard it saves. Check the feedback and the
+proposed evidence against that inspection. `address` uses those exact
+values to [report the message addressed](../reference/review-commands.md#report-addressed-feedback).
+If the source or discussion changed, run `plan` again and reconsider the
+evidence. If the placement is uncertain, ask the reviewer to check it.
+
+Before posting, `address` saves the attempt and the IDs already on the
+thread. If you lose the result, run `plan`. It checks for new evidence
+that matches the attempt and reports missing, conflicting, or inconclusive
+results instead of retrying. Neither command resolves feedback, decides
 proposals, or requests another round. Reporting an address writes review
 format 7, so [upgrade everyone sharing the review](../getting-started/installation.md#upgrade-a-shared-review)
 first.

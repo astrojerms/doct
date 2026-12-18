@@ -71,6 +71,7 @@ func TestResumeExampleFromWork(t *testing.T) {
 		}
 		return records
 	}
+	script("", "plan", path, "--as", "jo", "--state", state)
 	posted := script("Proposed BETA instead.\n", "address", path, "--as", "jo", "--state", state,
 		"--thread", firstID, "--message", question, "--suggestion", proposal)[0]["address"].(string)
 
@@ -83,10 +84,22 @@ func TestResumeExampleFromWork(t *testing.T) {
 	revision := cli("thread", path, firstID)["revision"].(string)
 	saved["delivered"] = []any{}
 	saved["pending"] = []any{map[string]any{"thread": firstID, "message": question, "revision": revision,
-		"suggestion_id": proposal, "start": nil, "end": nil, "body_sha256": sha256Hex("Proposed BETA instead.\n")}}
+		"before": []string{question}, "suggestion_id": proposal, "start": nil, "end": nil, "body_sha256": sha256Hex("Proposed BETA instead.\n")}}
 	data, _ = json.Marshal(saved)
 	if err := os.WriteFile(state, data, 0600); err != nil {
 		t.Fatal(err)
+	}
+
+	// Another agent using the same handle stopped before writing the same
+	// report. Its inspection already included the first agent's message.
+	otherState := filepath.Join(dir, "other.json")
+	saved["pending"].([]any)[0].(map[string]any)["before"] = []string{question, posted}
+	data, _ = json.Marshal(saved)
+	if err := os.WriteFile(otherState, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := script("", "plan", path, "--as", "jo", "--state", otherState); got[0]["attempt"] != "absent" {
+		t.Errorf("claimed a report that predates the attempt: %v", got[0])
 	}
 
 	// The reviewer accepts the edit, and another save detaches a discussion.
@@ -122,5 +135,46 @@ func TestResumeExampleFromWork(t *testing.T) {
 	// A second plan has nothing left to reconcile and never posts again.
 	if again := script("", "plan", path, "--as", "jo", "--state", state); len(again) != 3 {
 		t.Fatalf("second plan: %v", again)
+	}
+
+	// Do not silently refresh the guard or revision for an old plan.
+	refuse := func(target map[string]any, reason string) {
+		t.Helper()
+		id := target["id"].(string)
+		message := target["messages"].([]any)[0].(map[string]any)["id"].(string)
+		cmd := exec.Command("python3", "../examples/resume.py", "address", path, "--as", "jo", "--state", state,
+			"--thread", id, "--message", message, "--start", "0", "--end", "3")
+		cmd.Stdin = strings.NewReader("Checked the wording.")
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), reason) {
+			t.Errorf("expected refusal for %s: %v %s", reason, err, out)
+		}
+		if messages := thread(cli("thread", path, id))["messages"].([]any); len(messages) != 1 {
+			t.Errorf("posted evidence despite %s: %v", reason, messages)
+		}
+	}
+	refuse(third, "placement")
+	secondID := second["id"].(string)
+	control := thread(cli("thread", path, secondID))["controls"].([]any)[1].(map[string]any)
+	cli("edit", path, control["id"].(string), "--guard", control["guard"].(string), "--body", "Should gamma change?")
+	refuse(second, "changed")
+	script("", "plan", path, "--as", "jo", "--state", state)
+	if err := os.WriteFile(path, []byte("New text.\nUse BETA.\nKeep gamma.\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	refuse(second, "changed")
+
+	// An identical report may legitimately predate a new attempt. A fresh
+	// state has no delivered IDs, so only the pre-write inspection can tell
+	// the two receipts apart.
+	report := func(file string) string {
+		t.Helper()
+		script("", "plan", path, "--as", "jo", "--state", file)
+		return script("Rechecked gamma.", "address", path, "--as", "jo", "--state", file,
+			"--thread", secondID, "--message", control["id"].(string))[0]["address"].(string)
+	}
+	oldID, newID := report(state), report(otherState)
+	messages := thread(cli("thread", path, secondID))["messages"].([]any)
+	if len(messages) != 3 || messages[1].(map[string]any)["id"] != oldID || messages[2].(map[string]any)["id"] != newID {
+		t.Fatalf("matched the wrong report: %s, %s, %v", oldID, newID, messages)
 	}
 }

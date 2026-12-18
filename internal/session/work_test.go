@@ -3,11 +3,45 @@ package session
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/review"
 )
+
+func TestWorkAddressDoesNotClearRequestPlacement(t *testing.T) {
+	const id = "check-alpha"
+	saved := "sha256:" + strings.Repeat("a", 64)
+	th := Thread{Thread: review.Thread{
+		ID: "alpha", Status: "open", Anchor: anchor.Anchor{Revision: saved, Quote: "alpha"},
+		Messages: []review.Message{{
+			ID: id, Author: "lee", Body: "Check alpha?",
+			Request: &review.ReviewRequest{To: "sam", Revision: saved, Quote: "alpha"},
+		}},
+	}}
+	var f review.File
+	report, err := f.Address(&th.Thread, "jo", true, "Checked.", id, saved, review.AddressLink{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	another, err := f.Address(&th.Thread, "sam", false, "Confirmed.", id, saved, review.AddressLink{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := 5, 10
+	th.Location = anchor.Location{State: "attached", Start: &start, End: &end}
+	work := Work(View{Revision: "new", Threads: []Thread{th}})
+	want := []WorkItem{
+		{Kind: WorkPlacementCheck, MessageID: id, RequestID: id, To: "sam", Author: "lee", Revision: saved, Reason: "moved"},
+		{Kind: WorkAwaitingVerification, MessageID: id, RequestID: id, AddressID: report.ID, Author: "jo", Agent: true, Revision: saved},
+		{Kind: WorkAwaitingVerification, MessageID: id, RequestID: id, AddressID: another.ID, Author: "sam", Revision: saved},
+	}
+	if len(work) != 1 || !reflect.DeepEqual(work[0].Items, want) ||
+		!reflect.DeepEqual(work[0].Kinds, []string{WorkAwaitingVerification, WorkPlacementCheck}) {
+		t.Fatalf("work for a moved request with an unlinked report: %+v", work)
+	}
+}
 
 func TestWorkKindsRegardlessOfPlacementOrState(t *testing.T) {
 	const source = "alpha beta beta\n"

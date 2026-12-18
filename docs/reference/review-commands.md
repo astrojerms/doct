@@ -199,6 +199,13 @@ explains it, for example `unverified image`. For a request or proposal
 target, `reason` is `moved`, `stale`, or `unplaced`. Pending decisions
 also report `stale` and `addressed_by`.
 
+An outstanding request can need both a placement check and verification.
+Reporting it addressed doesn't answer the request or confirm its placement.
+For a request, `needs_response` and `placement_check` include `to`.
+`awaiting_verification` identifies the request by `request_id` without
+repeating the recipient on each report. Look up that ID in `thread` for
+the question and recipient.
+
 Accepted and rejected proposals appear in `decided`, not as work. Each has
 `suggestion_id`, `status`, `author`, and `result`: `applied` with its
 `applied_revision`, `unknown` for an acceptance recorded before v0.20.0,

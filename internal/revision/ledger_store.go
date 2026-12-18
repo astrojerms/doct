@@ -52,18 +52,81 @@ func accessLedger(path string, create bool) (*ledgerDir, error) {
 	return d, nil
 }
 
+// Open existing directories unchanged. Only a writer may create missing
+// config parents, and only a successful mkdir permits setting their mode.
+func openStorageDir(root *boundfs.Root, name string, create bool) (*os.File, string, error) {
+	file, home, err := root.OpenDir(name)
+	if !create || !errors.Is(err, os.ErrNotExist) {
+		return file, home, err
+	}
+	parent, _, err := openStorageDir(root, filepath.Dir(name), true)
+	if err != nil {
+		return nil, "", err
+	}
+	defer parent.Close()
+	file, home, err = newStorageDir(root, parent, name)
+	if err == unix.EEXIST {
+		// A concurrent writer may have created a shared parent.
+		return root.OpenDir(name)
+	}
+	return file, home, err
+}
+
+func newStorageDir(root *boundfs.Root, parent *os.File, name string) (*os.File, string, error) {
+	fd, base := int(parent.Fd()), filepath.Base(name)
+	if err := unix.Mkdirat(fd, base, 0700); err != nil {
+		return nil, "", err
+	}
+	var created unix.Stat_t
+	if err := unix.Fstatat(fd, base, &created, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return nil, "", err
+	}
+	if created.Mode&unix.S_IFMT != unix.S_IFDIR || int(created.Uid) != os.Geteuid() {
+		return nil, "", errLedger
+	}
+	file, home, err := root.OpenDir(name)
+	if err == nil {
+		var opened unix.Stat_t
+		err = unix.Fstat(int(file.Fd()), &opened)
+		if err == nil && (opened.Dev != created.Dev || opened.Ino != created.Ino || opened.Mode != created.Mode ||
+			opened.Uid != created.Uid || opened.Mode&^0700 != unix.S_IFDIR) {
+			err = errLedger
+		}
+		if err == nil && opened.Mode != unix.S_IFDIR|0700 {
+			// Repair only umask-stripped owner bits via the pinned descriptor.
+			if err = file.Chmod(0700); err == nil {
+				err = unix.Fstat(int(file.Fd()), &opened)
+			}
+			if err == nil && opened.Mode != unix.S_IFDIR|0700 {
+				err = errLedger
+			}
+			if err == nil {
+				err = file.Sync()
+			}
+		}
+		if err == nil {
+			err = parent.Sync()
+		}
+		if err == nil {
+			return file, home, nil
+		}
+		file.Close()
+	}
+	var current unix.Stat_t
+	if unix.Fstatat(fd, base, &current, unix.AT_SYMLINK_NOFOLLOW) == nil &&
+		current.Dev == created.Dev && current.Ino == created.Ino && current.Uid == created.Uid {
+		err = errors.Join(err, unix.Unlinkat(fd, base, unix.AT_REMOVEDIR))
+	}
+	return nil, "", err
+}
+
 // Match the presentation registry trust boundary for shared config parents.
 // Neither a missing directory on a read nor a link permits initialization.
 func (d *ledgerDir) checkDir(create bool) error {
 	revisions := filepath.Dir(d.rel)
 	doct := filepath.Dir(revisions)
 	for _, name := range []string{filepath.Dir(doct), doct, revisions, d.rel} {
-		if create && name != d.rel {
-			if err := d.root.Dir(name, true); err != nil {
-				return err
-			}
-		}
-		file, home, err := d.root.OpenDir(name)
+		file, home, err := openStorageDir(d.root, name, create)
 		if err != nil {
 			return err
 		}
@@ -87,12 +150,11 @@ func (d *ledgerDir) checkDir(create bool) error {
 			return nil
 		}
 		if create && name == revisions {
-			err = unix.Mkdirat(int(file.Fd()), filepath.Base(d.rel), 0700)
-		}
-		file.Close()
-		if err != nil {
+			d.file, d.home, err = newStorageDir(d.root, file, d.rel)
+			file.Close()
 			return err
 		}
+		file.Close()
 	}
 	return nil
 }

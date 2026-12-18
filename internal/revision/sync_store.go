@@ -280,7 +280,8 @@ func (h SyncHistory) Finish(replaced bool) error {
 		return errLedger
 	}
 	if replaced {
-		return d.move("pending", "index")
+		_, err = d.move("pending", "index")
+		return err
 	}
 	last := len(idx.Records) - 1
 	if err := d.abort("pending", pending, idx.Records[last:]); err != nil {
@@ -300,7 +301,8 @@ func (h SyncHistory) Finish(replaced bool) error {
 	if _, err := d.pin("preparing", data); err != nil || d.inventory(idx, "preparing") != nil || check() != nil {
 		return errLedger
 	}
-	return d.move("preparing", "index")
+	_, err = d.move("preparing", "index")
+	return err
 }
 
 // Death while writing a reserved payload or the preparing index can leave

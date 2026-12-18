@@ -65,13 +65,7 @@ func openPassDir(create bool) (*passDir, error) {
 	d := &passDir{root: root, rel: path[1:]}
 	doct := filepath.Dir(d.rel)
 	for _, name := range []string{filepath.Dir(doct), doct, d.rel} {
-		if create {
-			if err := root.Dir(name, true); err != nil {
-				d.close()
-				return nil, err
-			}
-		}
-		file, _, err := root.OpenDir(name)
+		file, _, err := openStorageDir(root, name, create)
 		if err != nil {
 			d.close()
 			return nil, err
@@ -200,42 +194,27 @@ func writePass(b binding, handle string, prior passState, r passRecord, check fu
 			return err
 		}
 	}
-	fd, err := unix.Openat(d.fd(), temp, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_WRONLY, 0600)
+	st, err = writePrivate(d.fd(), temp, data)
 	if err != nil {
 		return err
 	}
 	removeTemp := true
+	var staged unix.Stat_t
 	defer func() {
-		if removeTemp {
+		if removeTemp && unix.Fstatat(d.fd(), temp, &staged, unix.AT_SYMLINK_NOFOLLOW) == nil && sameStagedFile(&staged, &st) {
 			err = errors.Join(err, unix.Unlinkat(d.fd(), temp, 0))
 		}
 	}()
-	file := os.NewFile(uintptr(fd), temp)
-	_, err = file.Write(data)
-	if err == nil {
-		// A restrictive umask can strip owner permissions from Openat.
-		err = file.Chmod(0600)
-	}
-	if err == nil {
-		err = file.Sync()
-	}
-	if err == nil {
-		err = unix.Fstat(fd, &st)
-	}
-	if err = errors.Join(err, file.Close()); err != nil {
-		return err
-	}
 	if d.read(b, key).identity != prior.identity {
 		return ErrStaleGuard
 	}
 	if err := check(); err != nil {
 		return err
 	}
-	var staged unix.Stat_t
 	if err := unix.Fstatat(d.fd(), temp, &staged, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return err
 	}
-	if !privatePassFile(&staged) || staged.Dev != st.Dev || staged.Ino != st.Ino || staged.Size != int64(len(data)) {
+	if !sameStagedFile(&staged, &st) || staged.Ctim != st.Ctim || staged.Mode != unix.S_IFREG|0600 || staged.Size != int64(len(data)) {
 		return errors.New("cannot publish an unsafe or changed review pass")
 	}
 	if err := unix.Renameat(d.fd(), temp, d.fd(), key); err != nil {

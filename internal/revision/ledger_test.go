@@ -17,6 +17,50 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestLedgerMarkWithRestrictiveUmask(t *testing.T) {
+	for _, setup := range []string{"initial", "changed source"} {
+		t.Run(setup, func(t *testing.T) {
+			opts := actionFile(t, "first")
+			var first Entry
+			if setup == "changed source" {
+				first = mark(t, opts, "Jo").Entry
+				actionReplace(t, opts.Path, []byte("second"))
+			}
+			before := inspect(t, opts, "Jo")
+			mask := unix.Umask(0277)
+			defer unix.Umask(mask)
+			m, err := MarkReviewed(RoundOptions{Options: opts, Handle: "Jo"}, before.Guard)
+			if err != nil || !m.Checkpointed {
+				t.Errorf("mark with new checkpoint: %+v, %v", m, err)
+			}
+			if first.ID != "" {
+				shown, err := Show(opts, first.ID)
+				if err != nil || shown.Version.Markdown != "first" {
+					t.Fatalf("lost earlier checkpoint: %+v, %v", shown, err)
+				}
+			}
+			after := inspect(t, opts, "Jo")
+			if after.Baseline.State != "available" || after.Baseline.Entry != m.Entry.ID || m.Entry.ID == first.ID {
+				t.Fatalf("replacement pass: %+v", after.Baseline)
+			}
+			h, err := History(opts)
+			if err != nil || h.IncompleteStaging || h.Interrupted {
+				t.Fatalf("history: %+v, %v", h, err)
+			}
+			for _, path := range []string{filepath.Dir(h.Directory), h.Directory, filepath.Dir(after.PassFile)} {
+				if info, err := os.Lstat(path); err != nil || info.Mode() != os.ModeDir|0700 {
+					t.Fatalf("private directory %s: %v, %v", path, info, err)
+				}
+			}
+			for _, path := range []string{filepath.Join(h.Directory, "index"), filepath.Join(h.Directory, m.Entry.ID), after.PassFile} {
+				if info, err := os.Lstat(path); err != nil || info.Mode() != 0600 {
+					t.Fatalf("private file %s: %v, %v", path, info, err)
+				}
+			}
+		})
+	}
+}
+
 func TestLedgerInitialShortWrite(t *testing.T) {
 	// Limit only a child process, after its source and review exist. The first
 	// index cannot fit, just as on a filesystem with a few bytes remaining.
@@ -34,21 +78,53 @@ func TestLedgerInitialShortWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	signal.Ignore(unix.SIGXFSZ)
-	limit := original
-	limit.Cur = 8
-	if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); err != nil {
-		t.Fatal(err)
+	shortWrite := func(write func() error) {
+		t.Helper()
+		limit := original
+		limit.Cur = 8
+		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &limit); err != nil {
+			t.Fatal(err)
+		}
+		writeErr := write()
+		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &original); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(writeErr, unix.EFBIG) && !errors.Is(writeErr, io.ErrShortWrite) {
+			t.Fatalf("expected short write, got %v", writeErr)
+		}
 	}
-	_, writeErr := Checkpoint(opts)
-	if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &original); err != nil {
-		t.Fatal(err)
+	shortWrite(func() error {
+		_, err := Checkpoint(opts)
+		return err
+	})
+	dir := actionHistory(t, opts).Directory
+	if entries, err := os.ReadDir(filepath.Dir(dir)); err != nil || len(entries) != 0 {
+		t.Fatalf("initial staging left behind: %v, %v", entries, err)
 	}
-	if !errors.Is(writeErr, unix.EFBIG) && !errors.Is(writeErr, io.ErrShortWrite) {
-		t.Fatalf("expected short index write, got %v", writeErr)
+	first := mark(t, opts, "Jo")
+	// An unchanged source writes just the pass. The next two failures
+	// truncate the new payload, then the inventory after a complete payload.
+	for _, source := range []string{"original", "longer than eight", "short"} {
+		actionReplace(t, opts.Path, []byte(source))
+		before := inspect(t, opts, "Jo")
+		shortWrite(func() error {
+			mask := unix.Umask(0277)
+			defer unix.Umask(mask)
+			_, err := MarkReviewed(RoundOptions{Options: opts, Handle: "Jo"}, before.Guard)
+			return err
+		})
+		if h := actionHistory(t, opts, "checkpoint"); h.IncompleteStaging || h.Interrupted || h.Entries[0].ID != first.Entry.ID {
+			t.Fatalf("unpublished staging changed history: %+v", h)
+		}
+		if after := inspect(t, opts, "Jo"); after.Guard != before.Guard || after.Baseline.Entry != first.Entry.ID {
+			t.Fatalf("short write changed prior pass: %+v", after.Baseline)
+		}
+		if _, err := os.Lstat(before.PassFile + ".new"); !os.IsNotExist(err) {
+			t.Fatalf("unpublished pass left behind: %v", err)
+		}
 	}
-	actionHistory(t, opts)
-	actionCheckpoint(t, opts)
-	actionHistory(t, opts, "checkpoint")
+	mark(t, opts, "Jo")
+	actionHistory(t, opts, "checkpoint", "checkpoint")
 }
 
 func TestLedgerInitialInterruption(t *testing.T) {
@@ -160,7 +236,7 @@ func TestLedgerIsolation(t *testing.T) {
 }
 
 func TestLedgerRefusesDamage(t *testing.T) {
-	for _, damage := range []string{"index", "missing index", "missing payload", "hard link", "symbolic link", "payload", "unexpected file", "public payload", "public directory", "writable parent"} {
+	for _, damage := range []string{"index", "missing index", "missing payload", "hard link", "symbolic link", "payload", "unexpected file", "public payload", "public directory", "read-only directory", "writable parent"} {
 		t.Run(damage, func(t *testing.T) {
 			opts := actionFile(t, "original")
 			e := actionCheckpoint(t, opts)
@@ -194,6 +270,9 @@ func TestLedgerRefusesDamage(t *testing.T) {
 				check(os.Chmod(path, 0644))
 			case "public directory":
 				check(os.Chmod(dir, 0755))
+			case "read-only directory":
+				check(os.Chmod(dir, 0500))
+				t.Cleanup(func() { check(os.Chmod(dir, 0700)) })
 			case "writable parent":
 				check(os.Chmod(filepath.Dir(filepath.Dir(dir)), 0777))
 			}
@@ -315,6 +394,46 @@ func TestLedgerPublication(t *testing.T) {
 				t.Fatalf("pending history not protected: %v", err)
 			}
 		})
+	}
+}
+
+func TestLedgerCheckpointInterruptedBeforeRename(t *testing.T) {
+	opts := actionFile(t, "previous")
+	first := mark(t, opts, "Jo")
+	actionReplace(t, opts.Path, []byte("new source"))
+	before := inspect(t, opts, "Jo")
+	h := actionHistory(t, opts, "checkpoint")
+	other := filepath.Join(h.Directory, "unexpected")
+	err := withLive(opts, func(l *live) error {
+		store, err := openLedger(l.binding)
+		if err != nil {
+			return err
+		}
+		_, err = store.commit(nil, snapshot{Markdown: l.Source}, "", func(check func() error) (bool, error) {
+			if err := check(); err != nil {
+				return false, err
+			}
+			// A checkpoint validates its source but never replaces it.
+			// Invalidate the inventory before the final index rename.
+			actionWrite(t, other, []byte("unrelated"))
+			return true, nil
+		})
+		return err
+	})
+	if !errors.Is(err, errLedger) {
+		t.Fatalf("published despite changed inventory: %v", err)
+	}
+	if data, err := os.ReadFile(other); err != nil || string(data) != "unrelated" {
+		t.Fatalf("touched unrelated file: %q, %v", data, err)
+	}
+	if err := os.Remove(other); err != nil {
+		t.Fatal(err)
+	}
+	if h := actionHistory(t, opts, "checkpoint"); h.IncompleteStaging || h.Interrupted {
+		t.Fatalf("unpublished checkpoint left behind: %+v", h)
+	}
+	if after := inspect(t, opts, "Jo"); after.Guard != before.Guard || after.Baseline.Entry != first.Entry.ID {
+		t.Fatalf("prior pass changed: %+v", after.Baseline)
 	}
 }
 

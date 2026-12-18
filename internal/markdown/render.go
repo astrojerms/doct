@@ -78,6 +78,9 @@ func (p pipeline) markdown(source []byte) goldmark.Markdown {
 
 func (p pipeline) render(source []byte, rich *preview) string {
 	var out strings.Builder
+	if rich != nil && rich.runs != nil {
+		rich.output = &out
+	}
 	// The in-memory writer and node renderers cannot return an error.
 	_ = p.markdown(source).Convert(source, &documentWriter{Writer: bufio.NewWriter(&out), preview: rich})
 	return out.String()
@@ -302,7 +305,8 @@ var reference = regexp.MustCompile(`^&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA
 // Split at CommonMark escapes and references, and characters the HTML parser
 // replaces. Goldmark handles decoding and escaping; raw means literal code or
 // autolink text, not permission to emit HTML.
-func writeRuns(w util.BufWriter, start int, b []byte, raw bool) {
+func writeRuns(writer util.BufWriter, start int, b []byte, raw bool) {
+	w := writer.(*documentWriter)
 	from := 0
 	for i := 0; i < len(b); {
 		n := 0
@@ -319,20 +323,28 @@ func writeRuns(w util.BufWriter, start int, b []byte, raw bool) {
 			continue
 		}
 		span(w, start+from, b[from:i])
+		at := w.offset()
 		html.DefaultWriter.Write(w, b[i:i+n])
+		if at >= 0 {
+			w.preview.runs(RichRun{start + i, start + i + n, at, w.offset(), w.preview.figure, true})
+		}
 		i += n
 		from = i
 	}
 	span(w, start+from, b[from:])
 }
 
-func span(w util.BufWriter, start int, b []byte) {
+func span(w *documentWriter, start int, b []byte) {
 	if len(b) == 0 {
 		return
 	}
+	at := w.offset()
 	w.WriteString(`<span data-start="`)
 	w.WriteString(strconv.Itoa(start))
 	w.WriteString(`">`)
 	html.DefaultWriter.RawWrite(w, b)
 	w.WriteString("</span>")
+	if at >= 0 {
+		w.preview.runs(RichRun{start, start + len(b), at, w.offset(), w.preview.figure, false})
+	}
 }

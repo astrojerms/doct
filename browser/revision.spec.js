@@ -315,6 +315,30 @@ test('follow source-only changes and outstanding work from an offline report', a
   expect(requests).toEqual([]);
 });
 
+test('keep equivalent entity spellings in source while marking a real change offline', async ({ binary, page, session }) => {
+  const { file, cli } = session;
+  writeFileSync(file, '[1&#46;2&#46;3](hidden)\n\n# Heading\n\n1&#46;2&#46;3\n');
+  cli('init', file);
+  const first = cli('checkpoint', file).entry.id;
+  writeFileSync(file, '[1.2.3](hidden)\n\n# Heading\n\n1.9.3\n');
+  const report = compare(binary, session, 'entities', first, 'current');
+  const requests = await offline(page, report);
+  await page.goto(report.href);
+  const preview = page.getByRole('region', { name: 'Inline changes preview' });
+  await expect(preview.locator('a')).toHaveText('1.2.3');
+  await expect(preview.locator('h1')).toHaveText('Heading');
+  await expect(page.locator('#v1')).toContainText('Visible only in source');
+  for (const [name, id, text] of [['Before', 'b1', '&#46;2&#46;'], ['After', 'a1', '.2.']]) {
+    await page.locator('#v1').getByRole('link', { name }).click();
+    await expect(page.locator(`#${id}`)).toBeVisible();
+    await expect(page.locator(`#${id}`)).toHaveText(text);
+  }
+  await page.locator('#c2').getByRole('link', { name: 'In the document' }).click();
+  await expect(preview.locator('del')).toHaveText('Removed .2.');
+  await expect(preview.locator('ins')).toHaveText('.9.');
+  expect(requests).toEqual([]);
+});
+
 test('place only rendered removals at the old paragraph boundary offline', async ({ binary, page, session }) => {
   const { file, cli } = session;
   const old = '**bold** [guide](destination)';

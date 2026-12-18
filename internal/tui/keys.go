@@ -77,7 +77,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 		if b.prompt != "" {
 			return m.confirmReview(k)
 		}
-		if b.locked != "" {
+		if b.locked != "" || b.unavailable {
 			if !k.Alt && !k.Paste && k.String() == "q" {
 				return m.leaveReview()
 			}

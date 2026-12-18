@@ -442,6 +442,27 @@ def restart(see, before):
     private(before, "Never transfer")
 
 
+def binding_loss(see, before):
+    see(SECOND, "Selection")
+    queue(see, "Preserve this draft")
+    see("OK", "Baseline: available", "S save")
+    see("S", "Save comparison pass?", CONFIRM, sensitive=True)
+    other = DOC.with_name("other.md")
+    other.write_bytes(DOC.read_bytes())
+    cli("init", other)
+    Path(str(other) + ".doct.json").replace(REVIEW)
+    see("", "Presentation unavailable", "Baseline: missing", sensitive=True)
+    see("q", "Discard unsent", CONFIRM)
+    see(ESC, "Presentation unavailable")
+    REVIEW.write_bytes(before)
+    see("", "connected", "1 unsent")
+    see("O", "Baseline: missing", "Full current document")
+    see(ESC, "Document focus")
+    see("V", "Review preview", "Preserve this draft")
+    private(before, "Preserve this draft")
+    see("q", "Discard unsent", CONFIRM)
+
+
 def interrupted(see, before):
     finishing = SCENARIO == "lost_finish"
     if not finishing:
@@ -737,9 +758,9 @@ if __name__ == "__main__":
         recovery[SCENARIO]()
     else:
         scenario = {"file": reconsider, "stdin": from_pipe, "stale": stale, "finish": finish_elsewhere,
-                    "restart": restart, "denied": interrupted, "lost_send": interrupted,
+                    "restart": restart, "binding": binding_loss, "denied": interrupted, "lost_send": interrupted,
                     "lost_finish": interrupted, "status": activity}[SCENARIO]
-        with session(quit_keys=b"y" if SCENARIO in ("finish", "restart") else b"q") as see:
+        with session(quit_keys=b"y" if SCENARIO in ("finish", "restart", "binding") else b"q") as see:
             scenario(see, REVIEW.read_bytes())
     if SCENARIO != "stale":
         assert DOC.read_bytes() == source

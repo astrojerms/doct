@@ -510,6 +510,13 @@ func containsCredential(v reflect.Value, token string) bool {
 	return false
 }
 
+// Keep the listener's diagnostic for ordinary URL clients while letting a
+// client with a known presentation distinguish a lost binding from a gap.
+type unavailableDocument string
+
+func (e unavailableDocument) Error() string { return string(e) }
+func (unavailableDocument) Unwrap() error   { return ErrDocumentUnavailable }
+
 func (s remoteSession) responseError(resp *http.Response) error {
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
@@ -529,6 +536,10 @@ func (s remoteSession) responseError(resp *http.Response) error {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&problem); err != nil ||
 		problem.Error == "" || s.token != "" && strings.Contains(problem.Error, s.token) {
 		problem.Error = fmt.Sprintf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	}
+	// A forbidden write alone doesn't imply loss of read access.
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden && resp.Request.Method == http.MethodGet {
+		return unavailableDocument(problem.Error)
 	}
 	if resp.StatusCode == http.StatusConflict {
 		if problem.Error == ErrStale.Error() {

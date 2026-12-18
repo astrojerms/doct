@@ -755,7 +755,7 @@ func (m *model) View() string {
 }
 
 func (m *model) screen() string {
-	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.preview && !m.help) {
+	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.unavailable || b.preview && !m.help) {
 		return m.reviewScreen()
 	}
 	if c := m.compare; c != nil && c.shown {

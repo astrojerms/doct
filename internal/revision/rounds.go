@@ -13,6 +13,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
+	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -83,6 +84,27 @@ type Round struct {
 	// when they exist. Never send them to another client or a report.
 	HistoryDirectory string `json:"history_directory,omitempty"`
 	PassFile         string `json:"pass_file,omitempty"`
+	location         binding
+}
+
+// SameLocation checks the history location of a cached observation without
+// requiring the same source or sidecar inode after an editor save.
+func (r *Round) SameLocation() bool {
+	dir, _, abs, err := MarkdownPath(r.Path)
+	if err != nil || abs != r.location.Path {
+		return false
+	}
+	root, err := boundfs.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	parent, id, err := root.OpenDir(".")
+	if err != nil {
+		return false
+	}
+	parent.Close()
+	return id == r.location.ParentID
 }
 
 type Marked struct {
@@ -287,7 +309,7 @@ func (o *roundObservation) round(path string) (Round, error) {
 	r := Round{
 		Meta: meta, Handle: o.handle, Current: o.current.side("current", meta.Revision),
 		New: []RecordChange{}, Changed: []RecordChange{}, Guard: o.guard,
-		VisibleRecords: o.prints.Len(),
+		VisibleRecords: o.prints.Len(), location: l.binding,
 	}
 	switch o.pass.state {
 	case passMissing:

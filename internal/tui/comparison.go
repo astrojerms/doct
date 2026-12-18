@@ -70,7 +70,7 @@ func (m *model) localPath() bool {
 func (m *model) canCompare() bool {
 	return !m.inputBusy() && m.view.Revision != "" && len(m.rows) > 0 && m.panel == nil && m.picker == nil &&
 		m.find.dialog == nil && m.targets == nil && !m.presence.open && !m.help && m.nav == nil &&
-		m.savedOp == "" && (m.batch == nil || !m.batch.preview && m.batch.prompt == "" && m.batch.locked == "")
+		m.savedOp == "" && (m.batch == nil || !m.batch.preview && m.batch.prompt == "" && m.batch.locked == "" && !m.batch.unavailable)
 }
 
 func (m *model) openCompare(mark bool) tea.Cmd {
@@ -78,6 +78,7 @@ func (m *model) openCompare(mark bool) tea.Cmd {
 		m.notice = "Mark reviewed is local only · O compare with a pass kept for this session"
 		return nil
 	}
+	m.checkComparisonLocation()
 	if c := m.compare; c != nil {
 		c.shown = true
 		m.layoutCompare()
@@ -128,6 +129,10 @@ func (m *model) installRound(msg roundMsg) tea.Cmd {
 		return nil
 	}
 	r := msg.round
+	if !r.SameLocation() {
+		m.dropComparison()
+		return nil
+	}
 	c.round, c.baseline = &r, r.Baseline
 	c.origin = []string{"Pass: durable · doct round --as " + r.Handle}
 	c.current, c.afterRevision = string(r.Current.Markdown), r.Revision
@@ -182,6 +187,14 @@ func (m *model) connectedComparison() {
 	c.work = session.Work(m.view)
 	c.index = min(c.index, max(0, len(c.edits)-1))
 	m.layoutCompare()
+}
+
+// An identical view can belong to a copy of the directory. Check both
+// before reusing a closed panel and before skipping an idle refresh.
+func (m *model) checkComparisonLocation() {
+	if c := m.compare; c != nil && c.round != nil && !c.round.SameLocation() {
+		m.dropComparison()
+	}
 }
 
 // A refresh never recomputes an open comparison. It only says the shown
@@ -745,6 +758,10 @@ func (m *model) confirmCompare() tea.Cmd {
 func (m *model) finishMark(msg markedMsg) tea.Cmd {
 	c := m.compare
 	if c == nil || c.gen != msg.gen {
+		return nil
+	}
+	if !c.round.SameLocation() {
+		m.dropComparison()
 		return nil
 	}
 	c.marking, c.confirm = false, ""

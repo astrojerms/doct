@@ -177,6 +177,10 @@ func (m *model) receivePresence(msg presenceMsg) tea.Cmd {
 			msg.status = p.status
 		}
 		*p = presenceState{open: p.open, status: msg.status}
+		if m.suspendReview(msg.err) {
+			m.obsolete = m.loading
+			return m.refresh()
+		}
 		if !p.open && m.notice == "" && m.draft == nil {
 			m.notice = p.status
 		}

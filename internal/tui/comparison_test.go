@@ -146,6 +146,53 @@ func TestLocalMarkReviewedOnlyOnConfirmation(t *testing.T) {
 	}
 }
 
+func TestLocalComparisonParentReplacement(t *testing.T) {
+	for _, when := range []string{"reopen", "refresh", "inspecting"} {
+		t.Run(when, func(t *testing.T) {
+			m := reviewedModel(t, "Private baseline\n")
+			markPass(t, m.target, m.author)
+			dir := filepath.Dir(m.target)
+			save := filepath.Join(dir, "new.md")
+			if err := os.WriteFile(save, []byte("Revised document\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(save, m.target); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, m, connectionMsg{true})
+			_, inspect := m.Update(runes("O"))
+			result := inspect()
+			if when != "inspecting" {
+				deliver(t, m, result)
+				requireScreen(t, m, "Baseline: available", "Private baseline")
+				if when == "reopen" {
+					deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				}
+			}
+
+			// The source, review and projected view are byte-for-byte identical.
+			original := filepath.Join(t.TempDir(), "original")
+			if err := os.Rename(dir, original); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.CopyFS(dir, os.DirFS(original)); err != nil {
+				t.Fatal(err)
+			}
+			switch when {
+			case "refresh":
+				deliver(t, m, connectionMsg{true})
+			case "inspecting":
+				deliver(t, m, result)
+			}
+			if strings.Contains(screenText(m), "Private baseline") {
+				t.Fatal("the copied directory inherited an inspected comparison")
+			}
+			deliver(t, m, runes("O"))
+			requireScreen(t, m, "Baseline: missing", "Revised document")
+		})
+	}
+}
+
 func TestMarkRequiresCurrentDisplayReceipt(t *testing.T) {
 	passHome(t)
 	m := localModel(t, "Passage")

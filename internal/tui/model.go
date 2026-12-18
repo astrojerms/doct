@@ -360,6 +360,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.refresh()
 	case stoppedMsg:
 		m.streaming, m.obsolete = false, m.loading
+		m.suspendReview(msg.err)
 		return m, m.retry(msg.err)
 	case retryMsg:
 		if msg.watch {
@@ -382,6 +383,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			return m, m.lockReview(errors.New("session identity or role changed; reconnect to continue"))
 		}
+		m.suspendReview(msg.err)
 		obsolete := m.obsolete
 		m.loading, m.obsolete = false, false
 		if !m.streaming || m.task != "" {
@@ -391,6 +393,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, m.refresh() // this read predates the write, edit or reconnect
 		}
 		if msg.err != nil {
+			m.checkComparisonLocation()
 			return m, m.retry(msg.err)
 		}
 		if m.view.Revision == "" && msg.view.Actor == nil && !m.fixedAuthor {
@@ -403,6 +406,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		// A newer invalidation during reconnect still needs a fresh read.
 		m.refreshErr = nil
 		m.syncing = m.bound != nil && m.syncing && m.dirty
+		if m.batch != nil {
+			m.batch.unavailable = false
+		}
 		m.install(msg.view)
 		if m.dirty {
 			return m, m.refresh()
@@ -431,6 +437,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			return m, m.lockReview(msg.err)
 		}
 		if msg.err != nil {
+			m.suspendReview(msg.err)
 			if errors.Is(msg.err, session.ErrStale) || errors.Is(msg.err, session.ErrDenied) || m.panel != nil {
 				m.invalidate()
 			} else if m.draft != nil {
@@ -573,6 +580,7 @@ func (m *model) install(v session.View) {
 		m.helpTop = 0 // The available commands depend on the authenticated role.
 	}
 	replaced := m.fileChanged()
+	m.checkComparisonLocation()
 	if m.savedOp == "" && !replaced && reflect.DeepEqual(old, v) {
 		return // An idle heartbeat need not rebuild projections or discussion rows.
 	}

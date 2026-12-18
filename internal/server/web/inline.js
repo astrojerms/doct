@@ -9,10 +9,10 @@ const searchBudget = 64 << 20;
 const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 
-function equal(a, b) {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
+function compare(a, b) {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
 }
 
 function firstLine(s) {
@@ -29,7 +29,7 @@ function commonPrefix(a, b) {
   while (same < a.length && same < b.length) {
     const n = firstLine(a.subarray(same)), m = firstLine(b.subarray(same));
     scanned += n + m;
-    if (n !== m || !equal(a.subarray(same, same + n), b.subarray(same, same + m))) break;
+    if (n !== m || compare(a.subarray(same, same + n), b.subarray(same, same + m)) !== 0) break;
     same += n;
   }
   return [same, scanned];
@@ -87,19 +87,26 @@ function trace(p) {
 }
 
 function lineChanges(before, after) {
-  if (equal(before, after)) return [[], false];
+  // Use the same byte order as the CLI for ties and budget exhaustion.
+  const order = compare(before, after);
+  if (!order) return [[], false];
+  if (order > 0) [before, after] = [after, before];
   // Always keep common outer lines, even if detailed alignment fails.
   const [start] = commonPrefix(before, after);
   let a = before.length, b = after.length;
   while (a > start && b > start) {
     const x = start + lastLine(before.subarray(start, a));
     const y = start + lastLine(after.subarray(start, b));
-    if (!equal(before.subarray(x, a), after.subarray(y, b))) break;
+    if (a - x !== b - y || compare(before.subarray(x, a), after.subarray(y, b)) !== 0) break;
     a = x;
     b = y;
   }
   const [changes, coarse] = align(before.subarray(start, a), after.subarray(start, b));
   for (const change of changes) {
+    if (order > 0) {
+      [change.a, change.b] = [change.b, change.a];
+      [change.n, change.m] = [change.m, change.n];
+    }
     change.a += start;
     change.b += start;
   }

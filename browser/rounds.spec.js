@@ -39,9 +39,17 @@ test('inline edits match the shared CLI fixtures', async ({ page, session }) => 
   const results = await page.evaluate(async fixtures => {
     const { inlineEdits } = await import('/inline.js');
     const encoder = new TextEncoder();
-    return fixtures.map(({ before, after }) => inlineEdits(encoder.encode(before), encoder.encode(after)));
+    return fixtures.map(({ before, after }) => {
+      const a = encoder.encode(before), b = encoder.encode(after);
+      return { forward: inlineEdits(a, b), reverse: inlineEdits(b, a) };
+    });
   }, fixtures);
-  fixtures.forEach((fixture, i) => expect(results[i], fixture.name).toEqual(fixture.inline));
+  const swap = { added: 'removed', removed: 'added', changed: 'changed' };
+  fixtures.forEach(({ name, inline }, i) => {
+    expect(results[i].forward, name).toEqual(inline);
+    expect(results[i].reverse, `reverse: ${name}`).toEqual(inline.map(edit =>
+      ({ ...edit, kind: swap[edit.kind], before: edit.after, after: edit.before })));
+  });
 });
 
 test('compare a replacement and a final deletion without making removed text selectable', async ({ page, session }) => {

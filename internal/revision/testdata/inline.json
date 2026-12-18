@@ -126,6 +126,71 @@
     ]
   },
   {
+    "name": "Indic conjunct with shared prefix",
+    "before": "क्त\n",
+    "after": "क्न\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 0,
+          "end": 9
+        },
+        "after": {
+          "start": 0,
+          "end": 9
+        }
+      }
+    ]
+  },
+  {
+    "name": "Indic conjunct with shared suffix",
+    "before": "क्त!",
+    "after": "त!",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 0,
+          "end": 9
+        },
+        "after": {
+          "start": 0,
+          "end": 3
+        }
+      }
+    ]
+  },
+  {
+    "name": "swap two lines",
+    "before": "A\nB\n",
+    "after": "B\nA\n",
+    "inline": [
+      {
+        "kind": "added",
+        "before": {
+          "start": 0,
+          "end": 0
+        },
+        "after": {
+          "start": 0,
+          "end": 2
+        }
+      },
+      {
+        "kind": "removed",
+        "before": {
+          "start": 2,
+          "end": 4
+        },
+        "after": {
+          "start": 4,
+          "end": 4
+        }
+      }
+    ]
+  },
+  {
     "name": "emoji family",
     "before": "hi 👨‍👩‍👧 there\n",
     "after": "hi 👨‍👩‍👦 there\n",

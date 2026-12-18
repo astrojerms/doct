@@ -1,8 +1,10 @@
 package revision
 
 import (
+	"bytes"
+
 	"github.com/astrojerms/doct/internal/insight"
-	"github.com/rivo/uniseg"
+	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
 // Range is a half-open UTF-8 byte range. An empty range is an insertion point.
@@ -61,56 +63,29 @@ func inline(before, after []byte, changes []change, coarse bool) []InlineEdit {
 func narrow(before, after []byte, x, y Range) (Range, Range) {
 	a, b := before[x.Start:x.End], after[y.Start:y.End]
 	prefix := 0
-	ra, rb := a, b
-	sa, sb := -1, -1
-	for len(ra) > 0 && len(rb) > 0 {
-		var ca, cb []byte
-		ca, ra, _, sa = uniseg.Step(ra, sa)
-		cb, rb, _, sb = uniseg.Step(rb, sb)
-		if string(ca) != string(cb) {
-			break
-		}
-		prefix += len(ca)
+	ga, gb := graphemes.FromBytes(a), graphemes.FromBytes(b)
+	for ga.Next() && gb.Next() && bytes.Equal(ga.Value(), gb.Value()) {
+		prefix = ga.End()
 	}
-	a, b = a[prefix:], b[prefix:]
+	sa, sb := len(a)-prefix, len(b)-prefix
 	common := 0
-	for common < len(a) && common < len(b) && a[len(a)-1-common] == b[len(b)-1-common] {
+	for common < sa && common < sb && a[len(a)-1-common] == b[len(b)-1-common] {
 		common++
 	}
-	// The suffix starts at the latest offset that is a grapheme boundary on
-	// both sides. Boundaries depend on what precedes, so scan from the prefix.
-	suffix := 0
-	if common > 0 {
-		ba := tailBoundaries(a, common)
-		bb := tailBoundaries(b, common)
-		for k := common; k > 0; k-- {
-			if ba[common-k] && bb[common-k] {
-				suffix = k
-				break
-			}
+	// Resume at the differing clusters. Advance the longer remaining tail
+	// until both start on a boundary with the same number of common bytes.
+	for common > 0 && (sa > common || sb > common) {
+		if sa > common {
+			sa = len(a) - ga.End()
+			ga.Next()
 		}
-	}
-	return Range{x.Start + prefix, x.End - suffix}, Range{y.Start + prefix, y.End - suffix}
-}
-
-// tailBoundaries marks, for k in (0, n], whether len(s)-k is a grapheme
-// boundary, at index n-k.
-func tailBoundaries(s []byte, n int) []bool {
-	marks := make([]bool, n)
-	if n == len(s) {
-		marks[0] = true // the start of s is always a boundary
-	}
-	pos, state := 0, -1
-	rest := s
-	for len(rest) > 0 {
-		var cluster []byte
-		cluster, rest, _, state = uniseg.Step(rest, state)
-		pos += len(cluster)
-		if k := len(s) - pos; k > 0 && k <= n {
-			marks[n-k] = true
+		if sb > common {
+			sb = len(b) - gb.End()
+			gb.Next()
 		}
+		common = min(common, sa, sb)
 	}
-	return marks
+	return Range{x.Start + prefix, x.End - common}, Range{y.Start + prefix, y.End - common}
 }
 
 // TouchedSections lists the outline sections, and the preamble, that the

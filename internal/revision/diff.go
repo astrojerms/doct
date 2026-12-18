@@ -9,18 +9,24 @@ import (
 // records, keep a large replacement (even millions of blank lines) compact.
 // A bounded search can coarsen a change, never omit it.
 func Diff(before, after []byte) []Hunk {
-	if bytes.Equal(before, after) {
+	changes, _ := lineChanges(before, after)
+	if changes == nil {
 		return []Hunk{}
 	}
-	changes, _ := lineChanges(before, after)
 	return hunks(before, after, changes)
 }
 
 // lineChanges aligns whole lines. Coarse reports that the search budget ran
 // out and the single remaining change is an unaligned replacement.
 func lineChanges(before, after []byte) ([]change, bool) {
-	if bytes.Equal(before, after) {
+	// Search in byte order so ties and budget exhaustion take the same
+	// path in both directions. Put each change back in the requested order.
+	order := bytes.Compare(before, after)
+	if order == 0 {
 		return nil, false
+	}
+	if order > 0 {
+		before, after = after, before
 	}
 	// Always retain common outer lines, even if detailed alignment fails.
 	start, _ := commonPrefix(before, after)
@@ -35,8 +41,13 @@ func lineChanges(before, after []byte) ([]change, bool) {
 	}
 	changes, coarse := align(before[start:a], after[start:b])
 	for i := range changes {
-		changes[i].a += start
-		changes[i].b += start
+		c := &changes[i]
+		if order > 0 {
+			c.a, c.b = c.b, c.a
+			c.n, c.m = c.m, c.n
+		}
+		c.a += start
+		c.b += start
 	}
 	return changes, coarse
 }

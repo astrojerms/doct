@@ -305,13 +305,19 @@ Store each pass in owner-only private storage under `doct/rounds/`, separate fro
 
 ### Requirement: Write a private round report
 
-`doct round PATH --as HANDLE --html -o NEW` and `doct compare PATH FROM TO --html -o NEW` SHALL create a new private standalone file without replacing anything. Render both selected sides passively under review-experience "Read a comparison before choosing what to do", with a change index, source links and a full-document view. Work offline and include only the selected sides, the handle, baseline state, generation time and outstanding work by safe ID and status.
+`doct round PATH --as HANDLE --html -o NEW` and `doct compare PATH FROM TO --html -o NEW` SHALL create a private standalone file without overwriting anything. Render both sides passively offline under review-experience "Read a comparison before choosing what to do", with a change index, source links and a full-document view. Include only the selected sides, handle, baseline state, generation time, outstanding work by safe ID and status, and the round decisions below.
 
 #### Scenario: Read a round report offline
 
 - **WHEN** a reviewer writes a round report and opens it in a narrow offline browser
 - **THEN** they can step through each change, jump to its source on either side, switch to the full current document and see which proposals and threads remain open by ID
 - **AND** the file uses the existing passive Markdown, diagram and image rendering under the hashed content policy, with no scripts from the inputs, external resources, write controls or network requests
+
+#### Scenario: Read decisions after resolution
+
+- **WHEN** a reviewer accepts or rejects a proposal after the pass and resolves the thread
+- **THEN** the round report lists decisions only on new or changed visible proposals, even on resolved threads, separately from outstanding work
+- **AND** each decision identifies the proposal and thread by ID and gives the applied revision or unknown legacy result for an acceptance
 
 #### Scenario: Leave private material out
 

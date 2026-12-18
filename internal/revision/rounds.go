@@ -54,11 +54,15 @@ type Baseline struct {
 	Revision string `json:"revision,omitempty"`
 }
 
-// RecordChange identifies one visible discussion record by ID only.
+// RecordChange identifies a visible record without its body. A suggestion's
+// current decision belongs here even when its thread has no remaining work.
 type RecordChange struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"` // thread, message, request, response, address, suggestion
-	ThreadID string `json:"thread_id"`
+	ID              string `json:"id"`
+	Kind            string `json:"kind"` // thread, message, request, response, address, suggestion
+	ThreadID        string `json:"thread_id"`
+	Status          string `json:"status,omitempty"`
+	Result          string `json:"result,omitempty"`
+	AppliedRevision string `json:"applied_revision,omitempty"`
 }
 
 // Round describes one locked observation of the source, admitted images,
@@ -494,7 +498,10 @@ func eachVisible(threads []review.Thread, fn func(RecordChange, any)) {
 		}
 		for j := range t.Suggestions {
 			s := &t.Suggestions[j]
-			fn(RecordChange{ID: s.ID, Kind: "suggestion", ThreadID: t.ID}, s)
+			fn(RecordChange{
+				ID: s.ID, Kind: "suggestion", ThreadID: t.ID,
+				Status: s.Status, Result: s.DecisionResult(), AppliedRevision: s.AppliedRevision,
+			}, s)
 		}
 	}
 }

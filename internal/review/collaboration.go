@@ -28,6 +28,21 @@ type Suggestion struct {
 	Agent           bool          `json:"agent,omitempty"`
 }
 
+// DecisionResult distinguishes a recorded application from a legacy
+// acceptance. Pending proposals have no result.
+func (s *Suggestion) DecisionResult() string {
+	switch s.Status {
+	case "accepted":
+		if s.AppliedRevision == "" {
+			return "unknown"
+		}
+		return "applied"
+	case "rejected":
+		return "rejected"
+	}
+	return ""
+}
+
 func validateEdit(a anchor.Anchor, replacement string) error {
 	if err := validateAnchor(a); err != nil {
 		return err

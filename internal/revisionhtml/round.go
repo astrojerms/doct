@@ -22,7 +22,21 @@ type Round struct {
 	Current revision.Side
 	// Comparison selects the pass side and current side; only when available.
 	Comparison *revision.Comparison
+	Decisions  []DecisionGroup
 	Work       []WorkGroup
+}
+
+// DecisionGroup lists new or changed decisions independently of work.
+type DecisionGroup struct {
+	ThreadID string
+	Items    []Decision
+}
+
+type Decision struct {
+	New             bool
+	SuggestionID    string
+	Status          string
+	AppliedRevision string
 }
 
 // WorkGroup names the owning thread once, regardless of its ID length.

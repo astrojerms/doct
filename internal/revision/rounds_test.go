@@ -716,6 +716,24 @@ func TestRoundThreadIDBudget(t *testing.T) {
 	}
 }
 
+func TestRoundProposalStates(t *testing.T) {
+	th := roundThread("A", "a1")
+	th.Suggestions = []review.Suggestion{{ID: "legacy", Status: "pending"}}
+	pass := RecordFingerprints([]review.Thread{th})
+	th.Suggestions[0].Status = "accepted"
+	th.Suggestions = append(th.Suggestions, review.Suggestion{ID: "later", Status: "pending"})
+	added, changed, err := pass.Classify([]review.Thread{th})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 1 || added[0].ID != "later" || added[0].Status != "pending" || added[0].Result != "" || added[0].AppliedRevision != "" {
+		t.Errorf("new proposal: %+v", added)
+	}
+	if len(changed) != 1 || changed[0].ID != "legacy" || changed[0].Status != "accepted" || changed[0].Result != "unknown" || changed[0].AppliedRevision != "" {
+		t.Errorf("legacy acceptance: %+v", changed)
+	}
+}
+
 func TestRoundClassifyRecords(t *testing.T) {
 	a := roundThread("A", "a1")
 	a.Suggestions = []review.Suggestion{

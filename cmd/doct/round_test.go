@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/revision"
 )
 
@@ -156,6 +157,110 @@ func TestRoundMarkAndInspect(t *testing.T) {
 	}
 	if after := invoke(t, "history", path, "--json"); after != history {
 		t.Errorf("reusing a checkpoint added history: %s", after)
+	}
+}
+
+func TestRoundResolvedDecisions(t *testing.T) {
+	isolatePresentation(t)
+	const path = "plan.md"
+	if err := os.WriteFile(path, []byte("Alpha\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := discussionResult(t, "comment", path, "--quote", "Alpha", "--body", "Private question").Thread.ID
+	invoke(t, "suggest", path, id, "--with", "Beta")
+	invoke(t, "round", path, "--as", "Jo", "--mark-reviewed", roundJSON(t, path, "Jo").Guard)
+
+	invoke(t, "suggest", path, id, "--with", "Private alternative")
+	suggestions := discussionResult(t, "thread", path, id).Thread.Suggestions
+	accepted, rejected := suggestions[0].ID, suggestions[1].ID
+	invoke(t, "accept", path, accepted)
+	applied := discussionResult(t, "thread", path, id).Revision
+	invoke(t, "reject", path, rejected)
+	invoke(t, "resolve", path, id)
+	// Neither selected side is the revision produced by acceptance.
+	if err := os.WriteFile(path, []byte("Gamma\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var result struct {
+		New, Changed []map[string]string
+		Work         []json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(invoke(t, "round", path, "--as", "Jo", "--json")), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Work == nil || len(result.Work) != 0 {
+		t.Errorf("resolved discussion in work: %s", result.Work)
+	}
+	if len(result.Changed) != 2 || result.Changed[1]["id"] != accepted || result.Changed[1]["status"] != "accepted" ||
+		result.Changed[1]["result"] != "applied" || result.Changed[1]["applied_revision"] != applied {
+		t.Errorf("changed: %v", result.Changed)
+	}
+	if len(result.New) != 1 || result.New[0]["id"] != rejected || result.New[0]["status"] != "rejected" ||
+		result.New[0]["result"] != "rejected" || result.New[0]["applied_revision"] != "" {
+		t.Errorf("new: %v", result.New)
+	}
+	text := invoke(t, "round", path, "--as", "Jo")
+	for _, want := range []string{accepted + " in thread " + id + ": accepted, produced revision " + applied,
+		rejected + " in thread " + id + ": rejected", "Outstanding work: none"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q:\n%s", want, text)
+		}
+	}
+
+	thread := discussionResult(t, "thread", path, id).Thread
+	invoke(t, "delete-thread", path, id, "--guard", thread.Controls[0].Guard)
+	hidden := roundJSON(t, path, "Jo")
+	if len(hidden.New)+len(hidden.Changed)+len(hidden.Work) != 0 {
+		t.Fatalf("hidden decisions: %+v", hidden)
+	}
+}
+
+func TestRoundLegacyAcceptance(t *testing.T) {
+	isolatePresentation(t)
+	const path = "draft.md"
+	if err := os.WriteFile(path, []byte("Alpha"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id := discussionResult(t, "comment", path, "--quote", "Alpha", "--body", "Question").Thread.ID
+	invoke(t, "round", path, "--as", "Jo", "--mark-reviewed", roundJSON(t, path, "Jo").Guard)
+	invoke(t, "suggest", path, id, "--with", "Beta")
+
+	// A pre-v7 writer accepted the proposal. Matching source bytes aren't
+	// proof of which revision that acceptance actually produced.
+	data, err := os.ReadFile(path + ".doct.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := review.Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Threads[0].Suggestions[0].Status = "accepted"
+	data, err = json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".doct.json", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("Beta"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke(t, "resolve", path, id)
+	r := roundJSON(t, path, "Jo")
+	if len(r.New) != 1 || r.New[0].Status != "accepted" || r.New[0].Result != "unknown" || r.New[0].AppliedRevision != "" || len(r.Work) != 0 {
+		t.Fatalf("legacy acceptance: %+v, work %+v", r.New, r.Work)
+	}
+	invoke(t, "round", path, "--as", "Jo", "--html", "-o", "legacy.html")
+	report, err := os.ReadFile("legacy.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{invoke(t, "round", path, "--as", "Jo"), string(report)} {
+		if !strings.Contains(out, "accepted, applied result unknown") || strings.Contains(out, "produced revision") {
+			t.Error("missing or incorrect applied result for legacy acceptance")
+		}
 	}
 }
 

@@ -233,8 +233,10 @@ grants to check your baseline before deciding whether to mark again.
 - **Source changes** compare exact bytes, whatever caused them. Each
   change is `added`, `removed`, or `changed`. A change too large for the
   bounded comparison appears as one **coarse** replacement, labeled as such.
-- **Proposals** stay pending until someone decides them. An acceptance
-  recorded by v0.20.0 or later names the `applied_revision` it produced.
+- **Proposals** stay pending until someone decides them. The round and its
+  HTML report show decisions on new or changed proposals even after someone
+  resolves the thread. An acceptance recorded by v0.20.0 or later names
+  the `applied_revision` it produced.
   Older acceptances report an unknown result. Later edits can remove
   accepted text, so a round never claims it's still there.
 - **Reported addressed** marks [address evidence](../reference/review-commands.md#report-addressed-feedback)
@@ -325,6 +327,11 @@ Errors exit nonzero with diagnostics on stderr. Don't retry a write blindly.
 | `restore` | `state` (`preview`, `unchanged` or `restored`), `selected`, preview `guard` for a change or new `entry` with `restored_from` on success |
 | `round` | `handle`; `baseline.state` with `reason` when unavailable and the pass `entry` and `revision` when available; `current`; `comparison` (pass entry to current, with `inline` edits and `touched.before` and `touched.after` sections) only when available; `new` and `changed` records by `id`, `kind`, and `thread_id`; `work`; and the mark `guard` |
 | `round --mark-reviewed` | `handle`, the pass `entry` (with `id`, `kind`, and `revision`), and `checkpointed` (`true` if doct recorded a new checkpoint, `false` if it reused a matching one) |
+
+In `round` output, `new` and `changed` records of `kind` `suggestion`
+include `status` (`pending`, `accepted`, or `rejected`). A decided proposal
+also has a `result`: `applied` with its `applied_revision`, `unknown` for a
+legacy acceptance, or `rejected`. Check these lists even if `work` is empty.
 
 `round` also reports two local paths when they exist:
 `history_directory`, the private history for this file's current identity,

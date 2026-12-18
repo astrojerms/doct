@@ -194,6 +194,26 @@ func roundReport(r revision.Round, now time.Time) revisionhtml.Round {
 		}
 		report.Work[i] = revisionhtml.WorkGroup{ThreadID: g.ThreadID, Status: g.Status, Items: items}
 	}
+	// New and changed records can name the same thread. Include only
+	// visible decisions, with the thread ID once even for long IDs.
+	groups := make(map[string]int)
+	for i, records := range [][]revision.RecordChange{r.New, r.Changed} {
+		for _, c := range records {
+			if c.Result == "" {
+				continue
+			}
+			index, ok := groups[c.ThreadID]
+			if !ok {
+				index = len(report.Decisions)
+				groups[c.ThreadID] = index
+				report.Decisions = append(report.Decisions, revisionhtml.DecisionGroup{ThreadID: c.ThreadID})
+			}
+			g := &report.Decisions[index]
+			g.Items = append(g.Items, revisionhtml.Decision{
+				New: i == 0, SuggestionID: c.ID, Status: c.Status, AppliedRevision: c.AppliedRevision,
+			})
+		}
+	}
 	return report
 }
 
@@ -261,7 +281,7 @@ func roundText(r revision.Round, a roundArgs) string {
 	if r.Comparison != nil {
 		fmt.Fprintf(&b, "Both sides in full: %s --html -o NEW.html\n", inspectCommand(a))
 	}
-	if len(r.Work) != 0 {
+	if len(r.Work)+len(r.New)+len(r.Changed) != 0 {
 		b.WriteString("Read a discussion: doct thread PATH ID\n")
 	}
 	b.WriteString("\nNothing was marked.")
@@ -300,7 +320,21 @@ func records(b *strings.Builder, label string, list []revision.RecordChange) {
 	}
 	b.WriteString("\n")
 	for _, c := range list {
-		fmt.Fprintf(b, "  %s %s in thread %s\n", revisiontext.Safe(c.Kind), revisiontext.Safe(c.ID), revisiontext.Safe(c.ThreadID))
+		fmt.Fprintf(b, "  %s %s in thread %s", revisiontext.Safe(c.Kind), revisiontext.Safe(c.ID), revisiontext.Safe(c.ThreadID))
+		if c.Kind == "suggestion" {
+			proposalStatus(b, c.Status, c.Result, c.AppliedRevision)
+		}
+		b.WriteString("\n")
+	}
+}
+
+func proposalStatus(b *strings.Builder, status, result, applied string) {
+	fmt.Fprintf(b, ": %s", revisiontext.Safe(status))
+	switch result {
+	case "applied":
+		fmt.Fprintf(b, ", produced revision %s", revisiontext.Safe(applied))
+	case "unknown":
+		b.WriteString(", applied result unknown (recorded before upgrade)")
 	}
 }
 
@@ -332,13 +366,8 @@ func work(b *strings.Builder, groups []session.WorkGroup) {
 			b.WriteString("\n")
 		}
 		for _, d := range g.Decided {
-			fmt.Fprintf(b, "    decided proposal %s: %s", revisiontext.Safe(d.SuggestionID), revisiontext.Safe(d.Status))
-			switch d.Result {
-			case "applied":
-				fmt.Fprintf(b, ", produced revision %s", revisiontext.Safe(d.AppliedRevision))
-			case "unknown":
-				b.WriteString(", applied result unknown (recorded before upgrade)")
-			}
+			fmt.Fprintf(b, "    decided proposal %s", revisiontext.Safe(d.SuggestionID))
+			proposalStatus(b, d.Status, d.Result, d.AppliedRevision)
 			b.WriteString("\n")
 		}
 	}

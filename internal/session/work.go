@@ -103,14 +103,10 @@ func threadWork(t *Thread, revision string) (WorkGroup, bool) {
 	for i := range t.Suggestions {
 		s := &t.Suggestions[i]
 		if s.Status != "pending" {
-			d := DecidedItem{SuggestionID: s.ID, Status: s.Status, Result: s.Status, AppliedRevision: s.AppliedRevision, Author: s.Author, Agent: s.Agent}
-			if s.Status == "accepted" {
-				d.Result = "unknown"
-				if s.AppliedRevision != "" {
-					d.Result = "applied"
-				}
-			}
-			g.Decided = append(g.Decided, d)
+			g.Decided = append(g.Decided, DecidedItem{
+				SuggestionID: s.ID, Status: s.Status, Result: s.DecisionResult(),
+				AppliedRevision: s.AppliedRevision, Author: s.Author, Agent: s.Agent,
+			})
 			continue
 		}
 		a := &s.Anchor

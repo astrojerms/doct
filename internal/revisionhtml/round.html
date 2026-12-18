@@ -16,6 +16,7 @@
       <a href="#inline">Inline</a>
       <a href="#before">Pass</a>{{end}}
       <a href="#after">Current</a>
+      {{if .Decisions}}<a href="#decisions">Decisions</a>{{end}}
       <a href="#work">Work</a>
     </nav>
   </header>
@@ -47,6 +48,17 @@
       </header>
       <div class="preview" tabindex="0" role="region" aria-label="Current preview">{{if .Inline}}{{.Inline.AfterView}}{{else}}{{preview .Current}}{{end}}</div>
     </article>
+    {{with .Decisions}}
+    <section class="panel" id="decisions" aria-labelledby="decisions-title" tabindex="-1">
+      <h2 id="decisions-title">Proposal decisions since your pass</h2>
+      {{range .}}<section>
+        <h3>Thread <code>{{.ThreadID}}</code></h3>
+        <ul>{{range .Items}}
+          <li>{{if .New}}New{{else}}Changed{{end}} proposal <code>{{.SuggestionID}}</code>: {{.Status}}{{if eq .Status "accepted"}}{{with .AppliedRevision}}, produced revision <code>{{.}}</code>{{else}}, applied result unknown (recorded before upgrade){{end}}{{end}}</li>
+        {{end}}</ul>
+      </section>{{end}}
+    </section>
+    {{end}}
     <section class="panel" id="work" aria-labelledby="work-title" tabindex="-1">
       <h2 id="work-title">Outstanding work</h2>
       {{range .Work}}<section>

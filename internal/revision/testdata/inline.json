@@ -1,0 +1,218 @@
+[
+  {
+    "name": "replace one word",
+    "before": "# Plan\n\nShip the old plan today.\n",
+    "after": "# Plan\n\nShip the new plan today.\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 17,
+          "end": 20
+        },
+        "after": {
+          "start": 17,
+          "end": 20
+        }
+      }
+    ]
+  },
+  {
+    "name": "insert paragraph",
+    "before": "one\n\nthree\n",
+    "after": "one\n\ntwo\n\nthree\n",
+    "inline": [
+      {
+        "kind": "added",
+        "before": {
+          "start": 5,
+          "end": 5
+        },
+        "after": {
+          "start": 5,
+          "end": 10
+        }
+      }
+    ]
+  },
+  {
+    "name": "delete final paragraph",
+    "before": "one\n\ntwo\n",
+    "after": "one\n",
+    "inline": [
+      {
+        "kind": "removed",
+        "before": {
+          "start": 4,
+          "end": 9
+        },
+        "after": {
+          "start": 4,
+          "end": 4
+        }
+      }
+    ]
+  },
+  {
+    "name": "add to empty file",
+    "before": "",
+    "after": "hello\n",
+    "inline": [
+      {
+        "kind": "added",
+        "before": {
+          "start": 0,
+          "end": 0
+        },
+        "after": {
+          "start": 0,
+          "end": 6
+        }
+      }
+    ]
+  },
+  {
+    "name": "remove every line",
+    "before": "a\nb\n",
+    "after": "",
+    "inline": [
+      {
+        "kind": "removed",
+        "before": {
+          "start": 0,
+          "end": 4
+        },
+        "after": {
+          "start": 0,
+          "end": 0
+        }
+      }
+    ]
+  },
+  {
+    "name": "remove final newline",
+    "before": "end\n",
+    "after": "end",
+    "inline": [
+      {
+        "kind": "removed",
+        "before": {
+          "start": 3,
+          "end": 4
+        },
+        "after": {
+          "start": 3,
+          "end": 3
+        }
+      }
+    ]
+  },
+  {
+    "name": "unicode combining",
+    "before": "Café été\n",
+    "after": "Cafe été\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 3,
+          "end": 12
+        },
+        "after": {
+          "start": 3,
+          "end": 12
+        }
+      }
+    ]
+  },
+  {
+    "name": "emoji family",
+    "before": "hi 👨‍👩‍👧 there\n",
+    "after": "hi 👨‍👩‍👦 there\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 3,
+          "end": 21
+        },
+        "after": {
+          "start": 3,
+          "end": 21
+        }
+      }
+    ]
+  },
+  {
+    "name": "crlf to lf",
+    "before": "a\r\nb\r\n",
+    "after": "a\nb\r\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 1,
+          "end": 3
+        },
+        "after": {
+          "start": 1,
+          "end": 2
+        }
+      }
+    ]
+  },
+  {
+    "name": "crlf word",
+    "before": "x old\r\ny\r\n",
+    "after": "x new\r\ny\r\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 2,
+          "end": 5
+        },
+        "after": {
+          "start": 2,
+          "end": 5
+        }
+      }
+    ]
+  },
+  {
+    "name": "syntax only",
+    "before": "Some *text* here\n",
+    "after": "Some **text** here\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 6,
+          "end": 10
+        },
+        "after": {
+          "start": 6,
+          "end": 12
+        }
+      }
+    ]
+  },
+  {
+    "name": "insert before crlf",
+    "before": "Café olé\r\nnext\r\n",
+    "after": "Café olé!\r\nnext\r\n",
+    "inline": [
+      {
+        "kind": "added",
+        "before": {
+          "start": 10,
+          "end": 10
+        },
+        "after": {
+          "start": 10,
+          "end": 11
+        }
+      }
+    ]
+  }
+]

@@ -37,6 +37,15 @@ func text(n *html.Node) string {
 	return out.String()
 }
 
+func id(n *html.Node) string {
+	for _, attr := range n.Attr {
+		if attr.Key == "id" {
+			return attr.Val
+		}
+	}
+	return ""
+}
+
 func TestSourceAndPlacement(t *testing.T) {
 	before := []byte("old\tplan  \r\n\\n\n")
 	after := []byte("new plan\n\x00\u202eend")
@@ -115,16 +124,16 @@ func TestOnlySelectedPicturesAndInertSource(t *testing.T) {
 					}
 				}
 			}
-			if side != "after" || src != picture.DataURL() {
+			if side != "after" && side != "inline" || src != picture.DataURL() {
 				t.Errorf("unverified image on side %q", side)
 			}
 		case "article":
-			if !strings.Contains(text(n), injection) {
+			if id(n) != "inline" && !strings.Contains(text(n), injection) {
 				t.Error("escaped source inaccessible")
 			}
 		}
 	}
-	if images != 1 || scripts > 1 {
+	if images != 2 || scripts > 1 {
 		t.Fatalf("unexpected resources: %d images, %d scripts", images, scripts)
 	}
 }

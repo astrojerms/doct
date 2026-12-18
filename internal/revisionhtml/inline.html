@@ -1,0 +1,31 @@
+{{define "changes"}}
+<section class="panel" id="changes" aria-labelledby="changes-title" tabindex="-1">
+  <h2 id="changes-title">Changes</h2>
+  <p class="hint">Exact source changes from <code>{{.Before.Selector}}</code> to <code>{{.After.Selector}}</code>, in source order. Byte ranges start at zero and exclude the end. Coarse means the changed source is shown whole, not aligned precisely. “See source” means part of the change is Markdown syntax or diagram source the preview doesn't show.</p>
+  <div class="pair">
+    <div>Sections touched before · {{range .Touched.Before}}<span class="section"><bdi>{{if .Heading}}{{.Heading}}{{else}}Preamble{{end}}</bdi> <small>({{.ID}}, byte {{.Start}})</small></span> {{else}}none{{end}}</div>
+    <div>Sections touched after · {{range .Touched.After}}<span class="section"><bdi>{{if .Heading}}{{.Heading}}{{else}}Preamble{{end}}</bdi> <small>({{.ID}}, byte {{.Start}})</small></span> {{else}}none{{end}}</div>
+  </div>
+  {{if .Changes}}
+  <ol class="change-index">
+    {{range .Changes}}
+    <li id="c{{.N}}">
+      <h3>{{.Label}}</h3>
+      <p><a href="#v{{.N}}">In the document</a> · <a href="#b{{.N}}">Before source, bytes [{{.Before.Start}}, {{.Before.End}})</a> · <a href="#a{{.N}}">After source, bytes [{{.After.Start}}, {{.After.End}})</a></p>
+      {{if .Removed}}<div class="removed"><b>− Removed</b><pre><code>{{changes .Removed}}</code></pre></div>{{end}}
+      {{if .Added}}<div class="added"><b>+ Added</b><pre><code>{{changes .Added}}</code></pre></div>{{end}}
+    </li>
+    {{end}}
+  </ol>
+  {{else}}<p class="hint">No Markdown changes.</p>{{end}}
+</section>
+{{end}}
+{{define "inline"}}
+<article id="inline" aria-label="Inline changes" tabindex="-1">
+  <header>
+    <h2>Inline changes</h2>
+    <p class="hint">The {{.After.Selector}} side, rendered, with added text marked “Change N” and underlined, and removed source shown struck through where it was. Removed text is a copy for reading, not part of the document.</p>
+  </header>
+  <div class="preview inline-view" tabindex="0" role="region" aria-label="Inline changes preview">{{.View}}</div>
+</article>
+{{end}}

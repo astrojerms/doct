@@ -261,3 +261,66 @@ test('refresh a live discussion after local saves and a confirmed restore, witho
     expect(body).not.toContain(privateValue);
   }
 });
+
+function roundReport(binary, { file }, name, ...args) {
+  const output = join(dirname(file), name + '.html');
+  execFileSync(binary, ['round', file, ...args, '--html', '-o', output], { env: profile(file), timeout: 10000 });
+  return pathToFileURL(output);
+}
+
+// Watch for policy violations: every script and style must match its hash.
+function violations(page) {
+  const errors = [];
+  page.on('console', message => { if (/Content.Security.Policy/i.test(message.text())) errors.push(message.text()); });
+  page.on('pageerror', error => errors.push(error.message));
+  return errors;
+}
+
+test('read inline changes in a narrow offline comparison and round report', async ({ binary, page, session }) => {
+  const { file, cli } = session;
+  writeFileSync(file, '# Plan\n\nShip the old plan.\n\nSome *text* here.\n\nKeep this.\n\nFinal paragraph.\n');
+  cli('init', file);
+  const first = cli('checkpoint', file).entry.id;
+  const missing = roundReport(binary, session, 'first-round', '--as', 'jo');
+  const guard = cli('round', file, '--as', 'jo').guard;
+  cli('round', file, '--as', 'jo', '--mark-reviewed', guard);
+  writeFileSync(file, '# Plan\n\nShip the new plan.\n\nSome **text** here.\n\nKeep this.\n');
+  const report = compare(binary, session, 'inline', first, 'current');
+  const round = roundReport(binary, session, 'second-round', '--as', 'jo');
+  await page.setViewportSize({ width: 360, height: 740 });
+  const requests = await offline(page, report, round, missing);
+  const errors = violations(page);
+
+  for (const url of [report, round]) {
+    await page.goto(url.href);
+    const inline = page.getByRole('region', { name: 'Inline changes preview' });
+    await expect(inline.locator('ins')).toHaveText(['new', 'text']);
+    await expect(inline.locator('.change-tag[id]')).toHaveText(
+      ['Change 1 · changed', 'Change 2 · changed · see source', 'Change 3 · removed']);
+    const removed = inline.locator('del');
+    await expect(removed).toHaveText([/Removed source\s+old/, /Removed source\s+text/, /Removed source\s+Final paragraph\./]);
+    // Removed copies stay out of selections; mapped runs hold current bytes only.
+    expect(await removed.first().evaluate(node => getComputedStyle(node).userSelect)).toBe('none');
+    expect(await inline.locator('del span[data-start]').count()).toBe(0);
+    // Step from the change index to the exact source on each side.
+    await page.locator('#c1').getByRole('link', { name: /Before source/ }).click();
+    await expect(page.locator('#b1')).toBeVisible();
+    await expect(page.locator('#b1')).toHaveText('old');
+    await page.locator('#c3').getByRole('link', { name: /After source/ }).click();
+    await expect(page.locator('#a3')).toBeVisible();
+    await page.locator('#c1').getByRole('link', { name: 'In the document' }).click();
+    await expect(page.locator('#v1')).toBeInViewport();
+    expect(await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  await expect(page.locator('#baseline')).toHaveText('available');
+  await expect(page.getByRole('article', { name: 'Current', exact: true })).toContainText('Ship the new plan.');
+  const text = await page.content();
+  for (const secret of [file, dirname(file), guard]) expect(text).not.toContain(secret);
+
+  await page.goto(missing.href);
+  await expect(page.locator('#baseline')).toHaveText('missing');
+  await expect(page.locator('#inline')).toHaveCount(0);
+  await expect(page.getByText('Nothing to compare against yet')).toBeVisible();
+  expect(errors).toEqual([]);
+  expect(requests).toEqual([]);
+});

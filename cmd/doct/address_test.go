@@ -13,6 +13,45 @@ import (
 	"github.com/astrojerms/doct/internal/session"
 )
 
+func TestThreadJSONWorkTracksSelectedDiscussion(t *testing.T) {
+	r := workspaceReview(t, "one two")
+	a := discussionResult(t, "comment", "notes.md", "--quote=one", "--body=Why?")
+	b := discussionResult(t, "comment", "notes.md", "--quote=two", "--body=When?")
+	check := func(args []string, want string) {
+		t.Helper()
+		var got struct {
+			Actor json.RawMessage     `json:"actor"`
+			Work  []session.WorkGroup `json:"work"`
+		}
+		if err := json.Unmarshal([]byte(invoke(t, args...)), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Actor != nil || got.Work == nil || want == "" && len(got.Work) != 0 ||
+			want != "" && (len(got.Work) != 1 || got.Work[0].ThreadID != b.Thread.ID ||
+				len(got.Work[0].Items) != 1 || got.Work[0].Items[0].MessageID != want) {
+			t.Errorf("wrong thread evidence: %+v", got)
+		}
+	}
+	check([]string{"thread", "notes.md", b.Thread.ID, "--json"}, b.Thread.Messages[0].ID)
+	invoke(t, "resolve", "notes.md", a.Thread.ID)
+	check([]string{"workspace", ".", "doc", r.DocumentID, "thread", a.Thread.ID, "--json"}, "")
+}
+
+func TestThreadRefusesRejectedAppliedRevision(t *testing.T) {
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"revision":"now","threads":[{"id":"t","suggestions":[{"id":"s","status":"rejected","applied_revision":"sha256:` + strings.Repeat("a", 64) + `"}]}]}`))
+	}))
+	defer server.Close()
+	for _, args := range [][]string{{"thread", server.URL, "t"}, {"thread", server.URL, "t", "--json"}} {
+		var out bytes.Buffer
+		if err := run(args, &out); err == nil || out.Len() != 0 {
+			t.Errorf("exposed impossible decision: %v, %q", err, out.String())
+		}
+	}
+}
+
 func TestAddressCommand(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("DOCT_AUTHOR", "lee")

@@ -21,7 +21,7 @@ func Decode(data []byte, dst any, check func(field string, value any) error) err
 	if err := decode(data, dst); err != nil {
 		return err
 	}
-	return Preflight{}.checkFields(json.NewDecoder(bytes.NewReader(data)), "", check, 0)
+	return Preflight{}.Check(data, check)
 }
 
 // Preflight checks projected records before decoding can grow typed slices
@@ -37,10 +37,16 @@ type Preflight struct {
 // Decode applies the same rules as Decode, but check runs before type
 // checking. It must handle unexpected types and cannot consult dst.
 func (p Preflight) Decode(data []byte, dst any, check func(field string, value any) error) error {
-	if err := p.checkFields(json.NewDecoder(bytes.NewReader(data)), "", check, 0); err != nil {
+	if err := p.Check(data, check); err != nil {
 		return err
 	}
 	return decode(data, dst)
+}
+
+// Check walks the fields without decoding into a destination. Use it after
+// json.Unmarshal when older responses can include additional fields.
+func (p Preflight) Check(data []byte, check func(field string, value any) error) error {
+	return p.checkFields(json.NewDecoder(bytes.NewReader(data)), "", check, 0)
 }
 
 func decode(data []byte, dst any) error {

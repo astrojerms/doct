@@ -66,6 +66,7 @@ func (c command) execute(ctx context.Context, out io.Writer) error {
 		}
 		return insight.Watch(ctx, c.path, c.Since, send)
 	}
+	c.ThreadContext = c.asJSON && c.Op == "thread"
 	var result any
 	var err error
 	switch {

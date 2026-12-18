@@ -146,6 +146,41 @@ func addressArgs(t *testing.T, c *mcpClient, doc, id string) params {
 	}
 }
 
+func TestWorkspaceAddressIdentity(t *testing.T) {
+	w := newRemoteProject(t)
+	w.startWorkspace(t, w.dir)
+	t.Setenv("DOCT_AUTHOR", "display-only")
+	for _, tc := range []struct {
+		token, name string
+		agent       bool
+	}{
+		{w.writer, "Jo", false},
+		{w.bot, "bot", true},
+	} {
+		current := decode[struct {
+			response
+			Actor map[string]any
+		}](t, w.doc(t, tc.token, "charlie", "thread", w.topic))
+		if len(current.Actor) != 2 || current.Actor["name"] != tc.name || current.Actor["agent"] != tc.agent {
+			t.Fatalf("incorrect authenticated thread identity for %s", tc.name)
+		}
+		report := []string{"address", w.topic, "--message", current.Thread.Messages[0].ID, "--body", "Checked.",
+			"--revision", current.Revision, "--guard", current.Thread.control(t, w.topic).Guard}
+		before := w.contents(t, remoteReview("charlie"))
+		w.refuse(t, tc.token, append(append([]string{"doc", "charlie"}, report...), "--author", "other", "--json")...)
+		if before != w.contents(t, remoteReview("charlie")) {
+			t.Fatal("mismatched address author changed the review")
+		}
+		if tc.agent {
+			report = append(report, "--author", tc.name)
+		}
+		got := decode[response](t, w.doc(t, tc.token, "charlie", report...)).Thread.Messages
+		if len(got) != len(current.Thread.Messages)+1 || got[len(got)-1].Author != tc.name || got[len(got)-1].Agent != tc.agent {
+			t.Fatalf("wrong authenticated address attribution for %s", tc.name)
+		}
+	}
+}
+
 func TestWorkspaceRemoteHandoff(t *testing.T) {
 	w := newRemoteProject(t)
 	w.startWorkspace(t, w.dir)

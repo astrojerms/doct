@@ -72,8 +72,8 @@ func (d *RemoteDocument) Apply(ctx context.Context, v View, a Action) (Result, e
 	if a.Op == "init" || a.Op == "purge" || !v.Actor.Allowed(a.Op) || v.Actor == nil && a.Op == "accept" {
 		return Result{}, ErrDenied
 	}
-	if s.token != "" {
-		a.Author = ""
+	if err := a.checkAddressAuthor(v.Actor); err != nil {
+		return Result{}, err
 	}
 	if !a.Target.IsZero() {
 		if a.Target.Kind == "region" {

@@ -49,6 +49,51 @@ func TestRemoteDecisionRequiresExplicitIntent(t *testing.T) {
 	}
 }
 
+func TestRemoteDecisionEvidence(t *testing.T) {
+	req := reviewRequest()
+	var proposal atomic.Value
+	url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		thread := `{"id":"t","suggestions":[{"id":"s",` + proposal.Load().(string) + `}]}`
+		fmt.Fprintf(w, `{"revision":%q,"instance":"i","document_id":"A","path":"x.md",`, req.Revision)
+		if r.Method == "GET" {
+			// Older text-only listeners can include browser fields and
+			// opaque message IDs even in a source response.
+			fmt.Fprintf(w, `"markdown":"é\r\né","comment_html":{"A/β":"ok"},"threads":[%s]}`, thread)
+		} else {
+			fmt.Fprintf(w, `"thread":%s}`, thread)
+		}
+	})
+	a := Action{Op: "reply", ID: "t", Body: "hello", Revision: req.Revision, Instance: "i"}
+	applied := `,"applied_revision":"` + req.Revision + `"`
+	for _, tc := range []struct {
+		fields string
+		valid  bool
+	}{
+		{`"status":"pending"`, true},
+		{`"status":"rejected"`, true},
+		{`"status":"accepted"`, true},
+		{`"status":"accepted"` + applied, true},
+		{`"status":"pending"` + applied, false},
+		{`"status":"rejected"` + applied, false},
+		{`"status":"approved"`, false},
+		{`"status":"accepted","applied_revision":"sha256:bad"`, false},
+		{`"status":"accepted","applied_revision":"sha256:` + strings.Repeat("A", 64) + `"`, false},
+		{`"status":"accepted","applied_revision":""`, false},
+		{`"status":"accepted","applied_revision":null`, false},
+		{`"status":"rejected","status":"accepted"` + applied, false},
+	} {
+		proposal.Store(tc.fields)
+		v, err := Read(t.Context(), url)
+		if (err == nil) != tc.valid || (v.Threads != nil) != tc.valid {
+			t.Errorf("snapshot %s: %v", tc.fields, err)
+		}
+		r, err := Apply(t.Context(), url, a)
+		if (err == nil) != tc.valid || (r.Thread != nil) != tc.valid {
+			t.Errorf("receipt %s: %v", tc.fields, err)
+		}
+	}
+}
+
 func TestSessionDoesNotReflectCredentialInSuccessOrParseError(t *testing.T) {
 	token := rand.Text() + rand.Text()
 	escaped := fmt.Sprintf(`\u%04x%s`, token[0], token[1:])

@@ -44,9 +44,14 @@ make a stale write succeed.
 
 On a local path or open session, `--author` supplies a display label. The
 default is `DOCT_AUTHOR`, then the saved `doct author` preference, then
-`local`. Protected contributions use the authenticated name. For people
-using the CLI, `--as` filters reads, not authorship. HTTPS agents and all
-MCP clients can query inboxes and notifications only as themselves.
+`local`. Protected contributions use the authenticated name. On protected
+HTTPS, `address --author NAME` checks that `NAME` matches the authenticated
+name exactly before posting. Check `actor.name` and `actor.agent` in
+[`thread --json`](cli.md#json-for-scripts) before resuming work.
+
+For people using the CLI, `--as` filters reads, not authorship. HTTPS
+agents and all MCP clients can query inboxes and notifications only as
+themselves.
 
 ### Assignment and mentions
 

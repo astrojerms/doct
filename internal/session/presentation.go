@@ -135,8 +135,16 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 		// Older listeners may include additional browser fields. Artifact
 		// targets and address evidence always require strict decoding.
 		if !mode.Artifacts {
-			if err := json.Unmarshal(data, v); err != nil || !v.hasTargets() && !v.hasAddresses() {
+			if err := json.Unmarshal(data, v); err != nil {
 				return err
+			}
+			if !v.hasTargets() && !v.hasAddresses() {
+				for i := range v.Threads {
+					if len(v.Threads[i].Suggestions) != 0 {
+						return checkTextDecisions(data)
+					}
+				}
+				return nil
 			}
 		}
 		return projectionSchema(false).Decode(data, v, checkProjectionField)

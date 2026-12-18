@@ -78,6 +78,23 @@ func (p *inventoryPresent) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Only an absent applied revision denotes a legacy acceptance. The typed
+// decoder alone cannot distinguish absence from an empty string or null.
+func checkDecisionField(field string, value any) error {
+	if field == "applied_revision" && value == "" {
+		return ErrAccess
+	}
+	return nil
+}
+
+// Older text-only listeners can include browser fields outside today's
+// source schema. Check for ambiguous decisions without rejecting those fields.
+func checkTextDecisions(data []byte) error {
+	schema := projectionSchema(false)
+	schema.IDMaps = append(schema.IDMaps, "comment_html")
+	return schema.Check(data, checkDecisionField)
+}
+
 // A missing start cannot be distinguished from byte zero after decoding.
 func checkProjectionField(field string, value any) error {
 	if (field == "sha256" || field == "suggestion_id") && value == "" {
@@ -85,7 +102,7 @@ func checkProjectionField(field string, value any) error {
 	}
 	keys, ok := value.(map[string]bool)
 	if !ok {
-		return nil
+		return checkDecisionField(field, value)
 	}
 	switch field {
 	case "":
@@ -122,8 +139,14 @@ func (r actionResponse) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if !mode.Thread.Target {
-		if err := json.Unmarshal(data, r.out); err != nil || r.out.Thread == nil || !r.out.Thread.hasAddress() {
+		if err := json.Unmarshal(data, r.out); err != nil || r.out.Thread == nil {
 			return err
+		}
+		if !r.out.Thread.hasAddress() {
+			if len(r.out.Thread.Suggestions) != 0 {
+				return checkTextDecisions(data)
+			}
+			return nil
 		}
 	}
 	return projectionSchema(false).Decode(data, r.out, checkProjectionField)
@@ -213,9 +236,12 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 	return index, nil
 }
 
-// A report can appear once under its feedback and once under a proposal.
-// Reject duplicate IDs before work can expand the same list at every copy.
 func (t *Thread) checkEvidence(revision string, source []byte) error {
+	for i := range t.Suggestions {
+		if t.Suggestions[i].ValidateDecision() != nil {
+			return ErrAccess
+		}
+	}
 	if !t.hasAddress() {
 		t.AddressState, t.AddressedBy = nil, nil
 		return nil
@@ -229,6 +255,8 @@ func (t *Thread) checkEvidence(revision string, source []byte) error {
 	if t.ValidateAddresses(sourceRevision, source) != nil || strings.TrimSpace(t.ID) == "" {
 		return ErrAccess
 	}
+	// A report can appear once under its feedback and once under a proposal.
+	// Reject duplicate IDs before work can expand the same list at every copy.
 	seen := make(map[string]bool, len(t.Messages)+len(t.Suggestions))
 	seen[t.ID] = true
 	for i := range t.Messages {

@@ -107,6 +107,18 @@ func (t *Thread) ValidateTarget() error {
 	return nil
 }
 
+// ValidateDecision checks the proposal state shared by files and live
+// results. An older acceptance may have no recorded source revision.
+func (s *Suggestion) ValidateDecision() error {
+	if s.Status != "pending" && s.Status != "accepted" && s.Status != "rejected" {
+		return errors.New("invalid status")
+	}
+	if s.AppliedRevision != "" && (s.Status != "accepted" || !validDigest(s.AppliedRevision)) {
+		return errors.New("applied revision requires an acceptance and a SHA-256 revision")
+	}
+	return nil
+}
+
 // Validate checks stored data without requiring the original Markdown.
 func (f *File) Validate() error {
 	if f.Version < 1 || f.Version > 7 || f.Version == 2 && len(f.History) == 0 {
@@ -239,11 +251,11 @@ func (f *File) Validate() error {
 			if err := validateEdit(s.Anchor, s.Replacement); err != nil {
 				return fmt.Errorf("thread %d suggestion %d: %w", i, j, err)
 			}
-			if s.Status != "pending" && s.Status != "accepted" && s.Status != "rejected" {
-				return fmt.Errorf("thread %d suggestion %d: invalid status", i, j)
+			if err := s.ValidateDecision(); err != nil {
+				return fmt.Errorf("thread %d suggestion %d: %w", i, j, err)
 			}
-			if s.AppliedRevision != "" && (f.Version < 7 || s.Status != "accepted" || !validDigest(s.AppliedRevision)) {
-				return fmt.Errorf("thread %d suggestion %d: applied revision requires an acceptance in version 7", i, j)
+			if s.AppliedRevision != "" && f.Version < 7 {
+				return fmt.Errorf("thread %d suggestion %d: applied revision requires version 7", i, j)
 			}
 		}
 	}

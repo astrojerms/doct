@@ -369,6 +369,12 @@ to check source bytes. [Source reads](#read-a-document) have a different shape.
 | `trash` | `trash` controls without discussion text |
 | `purge` | `id`, `scope` (`message` or `thread`), and for a message, `thread_id`. Preview adds `warning` and `guard`; confirmation reports `purged: true`. |
 
+`thread --json` also returns `work` from the same snapshot as the thread
+guard. It's an array with that discussion's [remaining work](review-commands.md#summary-and-notifications)
+or `[]` if none remains. On protected HTTPS only, `actor` identifies the
+authenticated caller: `name` and `agent` (`true` for an agent, `false` for
+a person). Use each message's `author` field to identify who posted it.
+
 The separate preference command `doct author --json` returns `author`,
 empty when unset.
 

@@ -71,6 +71,9 @@ type Request struct {
 	// Remote MCP supplies the freshly authorized, pinned snapshot for this
 	// call only. Reads consume it; writes bind to it without a second read.
 	Session *session.View `json:"-"`
+
+	// CLI thread --json includes the work and identity observed with the guard.
+	ThreadContext bool `json:"-"`
 }
 
 type Source struct {
@@ -96,14 +99,21 @@ type ArtifactsResult struct {
 	Artifacts  []artifact.Entry `json:"artifacts"`
 }
 
+type threadActor struct {
+	Name  string `json:"name"`
+	Agent bool   `json:"agent"`
+}
+
 type ReviewResult struct {
-	Path       string            `json:"path"`
-	Revision   string            `json:"revision"`
-	DocumentID string            `json:"document_id"`
-	Instance   string            `json:"instance,omitempty"`
-	Thread     *session.Thread   `json:"thread,omitempty"`
-	Threads    []session.Thread  `json:"threads,omitzero"` // [] for an empty list
-	Diffs      map[string]string `json:"diffs,omitempty"`
+	Path       string              `json:"path"`
+	Revision   string              `json:"revision"`
+	DocumentID string              `json:"document_id"`
+	Instance   string              `json:"instance,omitempty"`
+	Thread     *session.Thread     `json:"thread,omitempty"`
+	Threads    []session.Thread    `json:"threads,omitzero"` // [] for an empty list
+	Diffs      map[string]string   `json:"diffs,omitempty"`
+	Work       []session.WorkGroup `json:"work,omitzero"`
+	Actor      *threadActor        `json:"actor,omitempty"`
 }
 
 // Detail includes proposal diffs from the same snapshot as the thread.
@@ -271,7 +281,14 @@ func (q *operation) run(ctx context.Context) (any, error) {
 			if len(v.Threads) == 0 {
 				return nil, fmt.Errorf("thread %q not found", q.ID)
 			}
-			return Detail(session.Result{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]}), nil
+			detail := Detail(session.Result{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]})
+			if q.ThreadContext {
+				detail.Work = session.Work(v)
+				if v.Actor != nil {
+					detail.Actor = &threadActor{Name: v.Actor.Name, Agent: v.Actor.Agent}
+				}
+			}
+			return detail, nil
 		}
 		return list(v), nil
 	case "link", "follow", "trash":

@@ -257,6 +257,11 @@ func (c *command) parse(args []string) error {
 		return errors.New("--body requires nonblank text")
 	}
 	if authored {
+		// A protected address treats an explicit --author as a precondition,
+		// never a saved or environment display preference.
+		if address && remote && os.Getenv("DOCT_TOKEN") != "" {
+			return nil
+		}
 		if c.DocumentID != "" {
 			return c.resolveWorkspaceAuthor()
 		}

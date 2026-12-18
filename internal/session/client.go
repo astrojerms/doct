@@ -214,9 +214,7 @@ func ApplyWithAssets(ctx context.Context, target string, a Action, images asset.
 	if err != nil {
 		return Result{}, err
 	}
-	if s.token != "" {
-		a.Author = "" // Only the server can attribute an authenticated action.
-	} else if a.Op == "accept" {
+	if s.token == "" && a.Op == "accept" {
 		return Result{}, ErrDenied
 	}
 	needInstance := a.Instance == "" && (s.token != "" || a.Managed() || a.Collaboration())
@@ -231,13 +229,17 @@ func ApplyWithAssets(ctx context.Context, target string, a Action, images asset.
 		if err := a.Bind(view); err != nil {
 			return Result{}, err
 		}
-	} else if a.Revision == "" || needInstance || checkPresentation || a.Collaboration() && a.ExpectedDocumentID == nil {
+	} else if a.Revision == "" || needInstance || checkPresentation || a.Collaboration() && a.ExpectedDocumentID == nil ||
+		s.token != "" && a.Op == "address" && a.Author != "" {
 		// Skip decoding rendered HTML and discussions just to obtain guards.
 		var guard documentGuard
 		if err := s.requestJSON(ctx, "/api/document", nil, &guard); err != nil {
 			return Result{}, err
 		}
 		if err := s.checkActor(guard.Actor); err != nil {
+			return Result{}, err
+		}
+		if err := a.checkAddressAuthor(guard.Actor); err != nil {
 			return Result{}, err
 		}
 		if guard.Presentation != nil {
@@ -268,7 +270,17 @@ func ApplyWithAssets(ctx context.Context, target string, a Action, images asset.
 	return s.submit(ctx, &a)
 }
 
+func (a *Action) checkAddressAuthor(actor *Actor) error {
+	if a.Op == "address" && actor != nil && a.Author != "" && a.Author != actor.Name {
+		return fmt.Errorf("%w: address --author does not match the authenticated name", ErrDenied)
+	}
+	return nil
+}
+
 func (s remoteSession) submit(ctx context.Context, a *Action) (Result, error) {
+	if s.token != "" {
+		a.Author = "" // Only the server can attribute an authenticated action.
+	}
 	var body any = a
 	if s.workspace {
 		body = &struct {

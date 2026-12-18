@@ -1,0 +1,329 @@
+const { expect } = require('@playwright/test');
+const { readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { test, openLive, painted } = require('./open');
+const { button, card, message } = require('./discussion');
+
+const fixtures = JSON.parse(readFileSync(join(__dirname, '..', 'internal', 'revision', 'testdata', 'inline.json'), 'utf8'));
+const panel = page => page.getByRole('region', { name: 'Review pass' });
+const baseline = page => page.locator('#round-baseline');
+const changes = page => page.getByRole('list', { name: 'Changes since your pass' });
+
+// Select exact characters of one rendered text node (or across two nodes).
+async function select(page, from, to) {
+  await page.evaluate(([from, to]) => {
+    const find = ({ text, occurrence = 0 }) => {
+      const walker = document.createTreeWalker(document.querySelector('#document'), NodeFilter.SHOW_TEXT);
+      let seen = 0;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.data.includes(text) && seen++ === occurrence) return node;
+      }
+      throw new Error(`no text node with ${text}`);
+    };
+    const range = new Range();
+    range.setStart(find(from), from.offset);
+    range.setEnd(find(to), to.offset);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, [from, to]);
+}
+
+async function mark(page) {
+  await button(panel(page), 'Mark reviewed').click();
+  await expect(baseline(page)).toHaveText(/^Baseline: available/);
+}
+
+test('inline edits match the shared CLI fixtures', async ({ page, session }) => {
+  await session.open('# Plan\n\nShip it.\n');
+  const results = await page.evaluate(async fixtures => {
+    const { inlineEdits } = await import('/inline.js');
+    const encoder = new TextEncoder();
+    return fixtures.map(({ before, after }) => inlineEdits(encoder.encode(before), encoder.encode(after)));
+  }, fixtures);
+  fixtures.forEach((fixture, i) => expect(results[i], fixture.name).toEqual(fixture.inline));
+});
+
+test('compare a replacement and a final deletion without making removed text selectable', async ({ page, session }) => {
+  const { file, cli } = session;
+  const requests = [];
+  page.on('request', request => requests.push({ url: request.url(), headers: request.headers(), body: request.postData() ?? '' }));
+  const url = await session.open('# Plan\n\nShip the old plan today.\n\nMiddle stays.\n\nFinal words stay.');
+  const origin = new URL(url).origin;
+  await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+  await expect(page.locator('#round-hint')).toContainText('doct round PATH --as HANDLE');
+  await expect(button(panel(page), 'Compare')).toBeDisabled();
+  await mark(page);
+  await expect(page.locator('#round-lifetime')).toHaveText(`Kept for this page only · from ${origin}`);
+
+  writeFileSync(file, '# Plan\n\nShip the new plan today.\n\nMiddle stays.\n');
+  await expect(page.locator('#document')).toContainText('new plan');
+  await button(panel(page), 'Compare').click();
+  await expect(changes(page).getByRole('listitem')).toHaveCount(2);
+  const changed = page.locator('#document [data-ghost="changed"]');
+  const removed = page.locator('#document [data-ghost="removed"]');
+  await expect(changed).toHaveText('Changed fromold');
+  await expect(removed).toContainText('Removed');
+  await expect(removed).toContainText('Final words stay.');
+  // The removed paragraph sits at the end-of-document insertion point.
+  expect(await page.locator('#document').evaluate(article => article.lastElementChild.dataset.ghost)).toBe('removed');
+  expect(await changed.evaluate(node => node.inert && getComputedStyle(node).userSelect)).toBe('none');
+  expect(await painted(page, 'change')).toEqual(['new']);
+
+  // Jump to the exact source of each side, then return to the same change.
+  await button(changes(page), 'Source of change 1').click();
+  const source = page.getByRole('dialog', { name: 'Source of change 1' });
+  await expect(source.locator('#source-before del')).toHaveText('old');
+  await expect(source.locator('#source-after ins')).toHaveText('new');
+  await expect(source.locator('#source-before-meta')).toContainText('bytes 17–20');
+  await button(source, 'Back to change').click();
+  await expect(changes(page).locator('[aria-current] ')).toHaveCount(1);
+  await expect(page.locator('#changes li[data-change="0"] .change-item')).toBeFocused();
+  await button(changes(page), 'Source of change 2').click();
+  await expect(page.locator('#source-before del')).toHaveText(/Final words stay\.$/);
+  expect(await page.locator('#source-before del').textContent()).toBe('\nFinal words stay.');
+  await expect(page.locator('#source-after-meta')).toContainText('insertion point');
+  await button(page.getByRole('dialog'), 'Back to change').click();
+
+  // A drag across removed text and current words cannot become a comment.
+  await select(page, { text: 'Ship the ', offset: 5 }, { text: 'new plan', offset: 3 });
+  await expect(page.locator('#guidance')).toHaveText('Cannot use this selection. Start and end in mapped text.');
+  await expect(button(page, 'Comment')).toBeHidden();
+  await expect(button(page, 'Highlight')).toBeHidden();
+
+  // Current words select exactly as in the full view.
+  await select(page, { text: 'new plan', offset: 0 }, { text: 'new plan', offset: 8 });
+  await button(page, 'Comment').click();
+  await page.locator('#message').fill('Why new?');
+  await button(page, 'Post comment').click();
+  await expect(page.locator('#cards .card')).toHaveCount(1);
+  const [thread] = cli('threads', file).threads;
+  expect(thread.anchor.start).toBe(17);
+  expect(thread.anchor.quote).toBe('new plan');
+
+  // The full view shows only current content, with marks on the same bytes.
+  await button(panel(page), 'Full view').click();
+  await expect(page.locator('#document [data-ghost]')).toHaveCount(0);
+  expect(await painted(page)).toEqual(['new plan']);
+  expect(await page.locator('#document').innerText()).not.toContain('old');
+
+  // Nothing about the pass or the earlier source reached the listener.
+  for (const { headers, body } of requests) {
+    expect(body).not.toContain('Final words');
+    expect(body).not.toContain('old plan');
+    expect(Object.keys(headers).some(name => /pass|round|baseline/i.test(name))).toBe(false);
+  }
+});
+
+test('an external save outdates the comparison until the reviewer continues', async ({ page, session }) => {
+  const { file } = session;
+  await session.open('Alpha one gamma.\n');
+  await mark(page);
+  writeFileSync(file, 'Alpha two gamma.\n');
+  await expect(page.locator('#document')).toContainText('two');
+  await button(panel(page), 'Compare').click();
+  await expect(page.locator('#document [data-ghost="changed"]')).toHaveText('Changed fromone');
+  writeFileSync(file, 'Alpha six gamma.\n');
+  await expect(page.locator('#document')).toContainText('six');
+  await expect(page.locator('#compare-status')).toContainText('Comparison outdated');
+  await expect(page.locator('#document [data-ghost]')).toHaveCount(0);
+  await expect(changes(page)).toBeHidden();
+  await button(panel(page), 'Update comparison').click();
+  await expect(page.locator('#document [data-ghost="changed"]')).toHaveText('Changed fromone');
+  expect(await painted(page, 'change')).toEqual(['six']);
+});
+
+test('label syntax-only changes as source and keep navigation by keyboard', async ({ page, session }) => {
+  const { file } = session;
+  await session.open('# Plan\n\nRead [the guide](a.md) now.\n\nKeep this.\n');
+  await mark(page);
+  writeFileSync(file, '# Plan\n\nRead [the guide](b.md) now.\n\nKeep that.\n');
+  await expect(page.locator('#document')).toContainText('Keep that');
+  await button(panel(page), 'Compare').click();
+  const items = changes(page).locator('.change-item');
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toHaveText(/^Change 1: Source only · before line 3 \(§ Plan\) · current line 3 \(§ Plan\)/);
+  await expect(items.nth(1)).toHaveText(/^Change 2: Changed/);
+  await expect(page.locator('#document [data-ghost]')).toHaveCount(1);
+  await button(panel(page), 'Next change').press('Enter');
+  await expect(items.nth(0)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await button(panel(page), 'Next change').press('Enter');
+  await expect(items.nth(1)).toBeFocused();
+  await expect(items.nth(1)).toHaveAttribute('aria-current', 'true');
+});
+
+test('save, fail to restore and restore a pass apart from drafts', async ({ page, session }) => {
+  const { file } = session;
+  const url = await session.open('Alpha one gamma.\n\nTail.\n');
+  const origin = new URL(url).origin;
+  await page.locator('#author').fill('Jo');
+  // A review gets its ID on its first write.
+  await select(page, { text: 'Tail.', offset: 0 }, { text: 'Tail.', offset: 4 });
+  await button(page, 'Highlight').click();
+  await expect(page.locator('#cards .card')).toHaveCount(1);
+  await expect(button(panel(page), 'Save pass…')).toBeDisabled();
+  await mark(page);
+
+  await button(panel(page), 'Save pass…').click();
+  const save = page.getByRole('dialog', { name: 'Save pass' });
+  await expect(save).toContainText(`Address ${origin} · reviewer Jo`);
+  await button(save, 'Save encrypted pass').click();
+  const code = await save.getByRole('textbox', { name: 'Recovery code' }).inputValue();
+  expect(code).toMatch(/^[\w-]{43}$/);
+  await button(save, 'Done').click();
+  await expect(page.locator('#round-lifetime')).toHaveText(new RegExp(`^Saved in this browser · from ${origin.replace(/[.]/g, '\\.')} · saved `));
+
+  // Only ciphertext reaches storage, in its own database.
+  const stored = await page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('doct-passes');
+    request.onerror = reject;
+    request.onsuccess = () => {
+      const read = request.result.transaction('passes').objectStore('passes').getAll();
+      read.onsuccess = () => resolve(read.result.map(r => new TextDecoder('latin1').decode(r.ciphertext)));
+    };
+  }));
+  expect(stored).toHaveLength(1);
+  expect(stored[0]).not.toContain('Alpha');
+  expect((await page.evaluate(() => indexedDB.databases())).map(db => db.name)).not.toContain('doct-recovery');
+
+  writeFileSync(file, 'Alpha two gamma.\n\nTail.\n');
+  await expect(page.locator('#document')).toContainText('two');
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await page.locator('#author').fill('Jo');
+  await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+
+  // A wrong code and another reviewer, even by case, reveal nothing.
+  for (const [name, secret] of [['Jo', 'A'.repeat(43)], ['jo', code]]) {
+    await page.locator('#author').fill(name);
+    await button(panel(page), 'Restore pass…').click();
+    const restore = page.getByRole('dialog', { name: 'Restore pass' });
+    await restore.getByLabel('Recovery code').fill(secret);
+    await button(restore, 'Unlock').click();
+    await expect(restore.getByRole('alert')).toHaveText('Could not restore a pass with this code for this reviewer and review at this address.');
+    await button(restore, 'Cancel').click();
+    await expect(baseline(page)).toHaveText(/^Baseline: unavailable · The saved pass could not be restored\./);
+  }
+  await page.locator('#author').fill('Jo');
+  await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+  await button(panel(page), 'Restore pass…').click();
+  const restore = page.getByRole('dialog', { name: 'Restore pass' });
+  await restore.getByLabel('Recovery code').fill(code);
+  await button(restore, 'Unlock').click();
+  await expect(restore.locator('#pass-restore-found')).toContainText(`Saved pass from ${origin}`);
+  await button(restore, 'Use this pass').click();
+  await expect(baseline(page)).toHaveText(/^Baseline: available/);
+  await expect(page.locator('#round-lifetime')).toContainText('Saved in this browser');
+  await button(panel(page), 'Compare').click();
+  await expect(page.locator('#document [data-ghost="changed"]')).toHaveText('Changed from (source)one');
+
+  // Changing the reviewer ends the pass in this page, not the saved copy.
+  await page.locator('#author').fill('Lee');
+  await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+  await expect(page.locator('#document [data-ghost]')).toHaveCount(0);
+  await page.locator('#author').fill('Jo');
+  await button(panel(page), 'Restore pass…').click();
+  await restore.getByLabel('Recovery code').fill(code);
+  await button(restore, 'Unlock').click();
+  await button(restore, 'Use this pass').click();
+  await button(panel(page), 'Forget pass').click();
+  await expect(page.locator('#compare-status')).toHaveText('Forgot the pass in this page and removed its saved copy.');
+});
+
+test('follow evidence both ways and read remaining work', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, '# Plan\n\nUse a queue here.\n');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?', '--author', 'Lee');
+  const feedback = thread.messages[0].id;
+  const suggestion = cli('suggest', file, thread.id, '--with', 'durable queue', '--author', 'Bot').suggestion.id;
+  const current = cli('thread', file, thread.id);
+  const reported = cli('address', file, thread.id, '--message', feedback, '--revision', current.revision,
+    '--guard', current.thread.controls[0].guard, '--body', 'Proposed a durable queue.', '--suggestion', suggestion, '--author', 'Bot').thread;
+  const evidence = reported.messages.at(-1).id;
+  await openLive(page, await start());
+
+  const note = card(page, thread.id);
+  const report = message(note, evidence);
+  await expect(report).toContainText('Reported addressed · current');
+  await expect(report).toContainText('not verified as applied');
+  await expect(note.locator(`.suggestion[data-suggestion-id="${suggestion}"] .outcome`)).toHaveText('Pending decision');
+  await expect(message(note, feedback)).toContainText('Reported addressed by 1 evidence reply');
+
+  await button(report, 'Go to feedback').click();
+  await expect(message(note, feedback)).toBeFocused();
+  await button(page, 'Return to feedback').click();
+  await expect(report).toBeFocused();
+  await button(report, 'Go to linked proposal').click();
+  const row = note.locator(`.suggestion[data-suggestion-id="${suggestion}"]`);
+  await expect(row).toBeFocused();
+  await button(row, 'Go to evidence').click();
+  await expect(report).toBeFocused();
+  // An open loopback session hands acceptance to a local editor.
+  await expect(button(row, 'Accept')).toHaveCount(0);
+
+  await button(page, 'Remaining work').click();
+  const work = page.getByRole('dialog', { name: 'Remaining work' });
+  await expect(work).toContainText('Awaiting verification · reported addressed');
+  await expect(work).toContainText(`Feedback ${feedback} · evidence ${evidence} · proposal ${suggestion}`);
+  await expect(work).toContainText('Pending decision');
+  await button(work, 'Close').click();
+
+  cli('accept', file, suggestion);
+  await expect(page.locator('#document')).toContainText('durable queue');
+  const accepted = cli('thread', file, thread.id).thread.suggestions[0];
+  await expect(row.locator('.outcome')).toHaveText(`Applied at revision ${accepted.applied_revision}`);
+  await button(card(page, thread.id).locator(`.suggestion[data-suggestion-id="${suggestion}"]`), 'Show applied change').click();
+  expect(await painted(page, 'match')).toEqual(['durable queue']);
+  await expect(note).toHaveCount(1);
+  await expect(note.locator('.status')).toHaveText('open');
+});
+
+test('label image evidence unavailable, even when only the image file changed', async ({ page, session, workDir }) => {
+  const { file, start } = session;
+  const svg = label => '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20">' +
+    `<rect width="40" height="20" fill="#cdeaff"/><text x="4" y="14">${label}</text></svg>`;
+  const unavailable = 'Image evidence unavailable: images are not verified against this pass. ' +
+    'Only Markdown changes to image references appear as source changes.';
+  writeFileSync(join(workDir, 'wire.svg'), svg('Wire'));
+  writeFileSync(file, '# Plan\n\n![Wire](wire.svg)\n\nText.\n');
+  await openLive(page, await start('127.0.0.1:0', file, ['wire.svg']));
+  await expect(page.locator('#document img')).toHaveCount(1);
+  await mark(page);
+
+  // The listener granted the image at launch and cannot see this change.
+  // The comparison must not claim the image is unchanged.
+  writeFileSync(join(workDir, 'wire.svg'), svg('Changed'));
+  writeFileSync(file, '# Plan\n\n![Wire](wire.svg)\n\nText!\n');
+  await expect(page.locator('#document')).toContainText('Text!');
+  await button(panel(page), 'Compare').click();
+  const images = page.getByRole('group', { name: 'Image evidence' });
+  await expect(images).toHaveText(unavailable);
+  await expect(changes(page).locator('.change-item')).toHaveCount(1);
+  await expect(changes(page).locator('.change-item')).toHaveText(/^Change 1: Changed/);
+});
+
+test('a refused snapshot read ends the pass', async ({ page, session }) => {
+  const { file } = session;
+  await session.open('Alpha one gamma.\n');
+  await mark(page);
+  await page.route('**/api/document', route => route.fulfill({
+    status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'not permitted to access this review' })
+  }));
+  writeFileSync(file, 'Alpha two gamma.\n');
+  await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+  await expect(page.locator('#compare-status')).toHaveText('Your pass ended because this review is no longer available to you.');
+  await page.unroute('**/api/document');
+  await expect(page.locator('#document')).toContainText('two');
+  await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+  await expect(button(panel(page), 'Compare')).toBeDisabled();
+});
+
+test('a reloaded page starts without a baseline and never compares', async ({ page, session }) => {
+  await session.open('One.\n');
+  await mark(page);
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+  await expect(button(panel(page), 'Compare')).toBeDisabled();
+});

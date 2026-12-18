@@ -71,6 +71,12 @@ var recoveryScript string
 //go:embed web/conversation.js
 var conversationScript string
 
+//go:embed web/rounds.js
+var roundsScript string
+
+//go:embed web/inline.js
+var inlineScript string
+
 var workspaceIndex = strings.Replace(index, "<html ", "<html data-workspace ", 1)
 
 var scripts = map[string]string{
@@ -86,6 +92,8 @@ var scripts = map[string]string{
 	"/presentation.js":  presentationScript,
 	"/recovery.js":      recoveryScript,
 	"/conversation.js":  conversationScript,
+	"/rounds.js":        roundsScript,
+	"/inline.js":        inlineScript,
 }
 
 type site struct {
@@ -337,6 +345,9 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			return
 		}
 		v.Instance, v.Actor = b.user.instance, b.user.actor
+		// Remaining work derives from this authorized view alone. No pass,
+		// history or prior source exists on the wire to influence it.
+		v.Work = session.Work(v)
 		if r.Header.Get("Doct-View") == "source" {
 			// Preserve the strict source schema used by CLI and terminal clients.
 			if v.Presentation != nil {
@@ -600,13 +611,17 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		case "replacement":
 			valid = a.Op == "suggest"
 		case "author", "body":
-			valid = a.PostsMessage() || a.Op == "request" || a.Op == "complete" || a.Op == "approve" ||
+			valid = a.PostsMessage() || a.Op == "request" || a.Op == "complete" || a.Op == "approve" || a.Op == "address" ||
 				field == "author" && (a.Op == "highlight" || a.Op == "suggest") || field == "body" && a.Op == "edit"
 		case "target":
 			valid = a.Op == "comment"
 		case "id":
 			valid = a.Target.IsZero()
-		case "quote", "start":
+		case "message_id", "suggestion_id", "end":
+			valid = a.Op == "address"
+		case "start":
+			valid = a.Target.IsZero() && (a.Op == "comment" || a.Op == "highlight" || a.Op == "reattach" || a.Op == "address")
+		case "quote":
 			valid = a.Target.IsZero() && (a.Op == "comment" || a.Op == "highlight" || a.Op == "reattach")
 		default:
 			return nil

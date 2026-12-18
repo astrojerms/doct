@@ -6,6 +6,7 @@ import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
+import {createRounds} from './rounds.js';
 import {createWorkspace} from './workspace.js';
 
 const $ = selector => document.querySelector(selector);
@@ -94,6 +95,12 @@ function renderDocument(markdown, html, bytes) {
   // Only the server's passive document renderer supplies coordinate runs.
   article.innerHTML = html || '';
   prepareDiagrams(article);
+  collectRuns();
+}
+
+// Comparison splits exact runs around inert removed text. Each piece keeps
+// its own byte start, so every selection still maps to current bytes.
+function collectRuns() {
   runs = [];
   for (const span of article.querySelectorAll('span[data-start]')) {
     // HTML parsers can split a long run into adjacent text nodes. Join them
@@ -129,6 +136,8 @@ function byteOffset(node, offset) {
 }
 
 function selection(range) {
+  // Removed text is never current source, even beside current words.
+  if (rounds.ghostIn(range)) return;
   const start = byteOffset(range.startContainer, range.startOffset);
   const end = byteOffset(range.endContainer, range.endOffset);
   if (start < end && range.toString()) {
@@ -493,7 +502,7 @@ const messageFor = id => document.getElementById(`message-${id}`);
 const messageFragment = (thread, id) => `#message?${new URLSearchParams({document: view.document_id, id, thread})}`;
 
 const room = createRoom({
-  ranges, navigate: visit, active, notify, canEdit, canComment,
+  ranges, navigate: visit, active, notify, canEdit, canComment, nextChange: delta => rounds.step(delta),
   onResolved: () => reader.filtersChanged(),
   search: () => reader.search(), outline: () => reader.outline(),
   nextUnread: () => reader.nextUnread(), nextMatch: delta => reader.nextMatch(delta)
@@ -523,22 +532,36 @@ const reader = createReader({
     showTools();
     $('#comment-match').focus({preventScroll: true});
   },
-  onFilter() {
-    ranges.clear();
-    for (const [id, range] of allRanges) {
-      if (!cardFor(id).hidden) ranges.set(id, range);
-    }
-    mark('threads', ranges.values());
-    markedTargets.length = 0;
-    for (const thread of view.threads) {
-      if (thread.target && thread.location.state === 'attached' && !thread.unhighlighted &&
-          !cardFor(thread.id).hidden) markedTargets.push(thread);
-    }
-    markTargets();
-    focusThread();
-    room.layout();
-  }
+  onFilter: filterMarks
 });
+
+function filterMarks() {
+  ranges.clear();
+  for (const [id, range] of allRanges) {
+    if (!cardFor(id).hidden) ranges.set(id, range);
+  }
+  mark('threads', ranges.values());
+  markedTargets.length = 0;
+  for (const thread of view.threads) {
+    if (thread.target && thread.location.state === 'attached' && !thread.unhighlighted &&
+        !cardFor(thread.id).hidden) markedTargets.push(thread);
+  }
+  markTargets();
+  focusThread();
+  room.layout();
+}
+
+// Runs were split or rejoined. Project the same discussions onto them again.
+function remark() {
+  if (!view) return;
+  allRanges.clear();
+  for (const thread of view.threads) {
+    if (thread.target || thread.location.state !== 'attached' || thread.unhighlighted) continue;
+    const range = project(thread.location);
+    if (range) allRanges.set(thread.id, range);
+  }
+  filterMarks();
+}
 const drafts = createDrafts({
   shared, restoreSelection, restoreTarget, refresh, canComment, preserveMargin,
   getView: () => view, getDraft: () => draft, synced: () => synced,
@@ -553,11 +576,39 @@ const collaboration = createCollaboration({
     selectTarget(id, message, {viaLink: true, acknowledge: true});
     focusThread('card', suggestion);
   },
-  showPassage: id => visit(id, 'passage')
+  showPassage: id => visit(id, 'passage'),
+  // Highlight exact current bytes only. Evidence on another revision or in
+  // syntax with no rendered text is explained instead of guessed.
+  showRange(start, end) {
+    const range = project({start, end});
+    if (!range) return notify('This range is visible only in source.');
+    revealSource(range);
+    mark('match', [range]);
+    passage(range);
+  }
+});
+const rounds = createRounds({
+  shared, workspace: document.documentElement.hasAttribute('data-workspace'), room, notify, article,
+  getView: () => view, getSource: () => source, getRuns: () => runs, collectRuns, project, mark, remark,
+  identity: () => shared ? view.actor.name : author.value,
+  navigate(id, message, suggestion) {
+    selectTarget(id, message, {viaLink: true, acknowledge: true});
+    focusThread('card', suggestion);
+  }
+});
+// Copy only current text. Removed runs are shown, not part of the source.
+article.addEventListener('copy', event => {
+  const native = getSelection();
+  if (!native.rangeCount || !rounds.ghostIn(native.getRangeAt(0))) return;
+  const contents = native.getRangeAt(0).cloneContents();
+  for (const ghost of contents.querySelectorAll('[data-ghost]')) ghost.remove();
+  event.clipboardData.setData('text/plain', contents.textContent);
+  event.preventDefault();
 });
 author.oninput = () => {
   if (presentation && !presentation.allowRename()) return;
   presence.authorChanged();
+  rounds.authorChanged();
   workspace?.authorChanged();
   collaboration.authorChanged();
   drafts.update();
@@ -1148,6 +1199,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   drafts.update();
   reader.update(view, markdown);
   collaboration.update(reviewer);
+  rounds.update(redraw);
   // Invalidate a copied link or prompt if its target disappears. A concurrent
   // change to a still-visible target will be rejected by its original guard.
   if (pending) {
@@ -1326,6 +1378,9 @@ async function readUpdates(current) {
         return signInRequired(current.actor ? 'Sign-in failed. Allow cookies for this site and try again.' : '');
       }
       if (workspace && !signal.aborted && error.status === 404) return workspace.fail();
+      // A refused snapshot read is lost access, not a failed write. Keep
+      // retrying, but never keep a comparison pass across it.
+      if (!signal.aborted && error.status === 403) rounds.accessLost();
       // Retry missed reads even without another edit. A disconnected
       // stream will send a new initial event on reconnect.
       if (connected()) {
@@ -1515,6 +1570,7 @@ function clearReview(endSession = false) {
   presentation?.clear();
   presentation = null;
   collaboration.clear();
+  rounds.clear();
   reader.clear(endSession);
   drafts.reset(endSession);
   room.clear();

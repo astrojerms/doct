@@ -1,0 +1,798 @@
+import {inlineEdits, utf8Length} from './inline.js';
+import {protectPass, unlockPass} from './recovery.js';
+
+// A live review pass is one reviewer's deliberate observation of this open
+// client: the inspected Markdown, its revision and opaque fingerprints of the
+// discussion records then visible. It never leaves the page unless the
+// reviewer saves it encrypted, and nothing about it is ever sent to the server.
+
+const $ = selector => document.querySelector(selector);
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
+const panel = $('#round');
+const baselineLabel = $('#round-baseline');
+const lifetimeLabel = $('#round-lifetime');
+const hint = $('#round-hint');
+const records = $('#round-records');
+const markButton = $('#mark-reviewed');
+const compareButton = $('#compare');
+const fullButton = $('#full-view');
+const prevButton = $('#prev-change');
+const nextButton = $('#next-change');
+const saveButton = $('#save-pass');
+const restoreButton = $('#restore-pass');
+const forgetButton = $('#forget-pass');
+const status = $('#compare-status');
+const update = $('#update-comparison');
+const list = $('#changes');
+const imageNote = $('#image-note');
+const sourceDialog = $('#change-source');
+const saveDialog = $('#pass-save');
+const restoreDialog = $('#pass-restore');
+const time = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
+const labels = {added: 'Added', changed: 'Changed', removed: 'Removed', source: 'Source only', coarse: 'Coarse'};
+const shortRevision = revision => revision.replace(/^sha256:/, '').slice(0, 12);
+
+function element(tag, text, style) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (style) node.className = style;
+  return node;
+}
+
+async function sha256(text) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// Each visible record's identity and current state, including decisions and
+// applied revisions. Withdrawn messages are absent, never fingerprinted.
+function visibleRecords(view) {
+  const out = [];
+  for (const thread of view.threads) {
+    out.push({key: `thread:${thread.id}`, thread: thread.id,
+      state: [thread.status, thread.assignee ?? '', !!thread.unhighlighted]});
+    for (const m of thread.messages) {
+      if (m.deleted) continue;
+      out.push({key: `message:${m.id}`, thread: thread.id, message: m.id,
+        state: [m.author, !!m.agent, m.body, m.edited_at ?? '', m.request ?? null, m.response ?? null, m.address ?? null]});
+    }
+    for (const s of thread.suggestions ?? []) {
+      out.push({key: `suggestion:${s.id}`, thread: thread.id, suggestion: s.id,
+        state: [s.author, s.status, s.replacement, s.applied_revision ?? '', s.anchor]});
+    }
+  }
+  return out;
+}
+
+async function fingerprints(view) {
+  return Promise.all(visibleRecords(view).map(async record => ({
+    ...record,
+    id: await sha256(`doct-pass-id\0${record.key}`),
+    fingerprint: await sha256(`doct-pass-state\0${record.key}\0${JSON.stringify(record.state)}`)
+  })));
+}
+
+function lineStarts(bytes) {
+  const starts = [0];
+  for (let i = bytes.indexOf(10); i >= 0; i = bytes.indexOf(10, i + 1)) starts.push(i + 1);
+  return starts;
+}
+
+function lineOf(starts, offset) {
+  let lo = 0, hi = starts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (starts[mid] <= offset) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// ATX headings outside fenced code. Repeated titles are told apart by their
+// position, never by claiming that a section moved.
+function headings(bytes) {
+  const text = decoder.decode(bytes);
+  const out = [], seen = new Map();
+  let offset = 0, fence = '';
+  for (const line of text.split('\n')) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker && (!fence || marker[0] === fence[0] && marker.length >= fence.length)) fence = fence ? '' : marker;
+    else if (!fence) {
+      const match = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*#*[ \t]*\r?$/.exec(line);
+      if (match) {
+        const title = (match[1] ?? '').trim() || 'Untitled';
+        const ordinal = (seen.get(title) ?? 0) + 1;
+        seen.set(title, ordinal);
+        out.push({start: offset, title, ordinal});
+      }
+    }
+    offset += utf8Length(line) + 1;
+  }
+  for (const heading of out) heading.total = seen.get(heading.title);
+  return out;
+}
+
+function section(list, offset) {
+  let found;
+  for (const heading of list) {
+    if (heading.start > offset) break;
+    found = heading;
+  }
+  if (!found) return 'preamble';
+  return found.total > 1 ? `§ ${found.title} (${found.ordinal} of ${found.total})` : `§ ${found.title}`;
+}
+
+function excerpt(bytes, {start, end}) {
+  const text = decoder.decode(bytes.subarray(start, Math.min(end, start + 240))).replace(/\s+/g, ' ').trim();
+  return text.length > 60 ? `${text.slice(0, 59)}…` : text;
+}
+
+function topLevel(article, node) {
+  while (node.parentElement && node.parentElement !== article) node = node.parentElement;
+  return node.parentElement === article ? node : null;
+}
+
+export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, mark, remark, navigate, article}) {
+  const saveModal = room.modal(saveDialog);
+  const restoreModal = room.modal(restoreDialog);
+  const sourceModal = room.modal(sourceDialog);
+  const savable = !shared && !workspace;
+  let scope = null, pass = null, baseline = 'missing', reason = '';
+  let mode = 'full', comparison = null, decoration = null, active = -1;
+  let classified = null, generation = 0, controller = new AbortController();
+  let restored = null;
+  if (workspace) panel.remove();
+
+  function currentScope() {
+    const view = getView();
+    return {reviewer: identity(), instance: view.instance, document_id: view.document_id,
+      review_id: view.presentation?.review_id ?? ''};
+  }
+
+  // Any change of reviewer, listener, review or presentation ends the pass.
+  // The first ID given to a new review is its initialization, not a change.
+  function sameScope(next) {
+    return scope && scope.reviewer === next.reviewer && scope.instance === next.instance &&
+      scope.review_id === next.review_id && (scope.document_id === next.document_id || !scope.document_id);
+  }
+
+  function discard(nextBaseline = 'missing', why = '') {
+    undecorate();
+    pass?.vault?.close();
+    restored?.vault.close();
+    controller.abort();
+    controller = new AbortController();
+    pass = comparison = classified = restored = null;
+    mode = 'full';
+    active = -1;
+    baseline = nextBaseline;
+    reason = why;
+    generation++;
+    for (const dialog of [saveDialog, restoreDialog, sourceDialog]) if (dialog.open) dialog.close();
+  }
+
+  function render() {
+    if (workspace) return;
+    const view = getView();
+    panel.hidden = !view;
+    if (!view) return;
+    const held = !!pass;
+    baselineLabel.textContent = baseline === 'available' ?
+      `Baseline: available · your pass at revision ${shortRevision(pass.revision)}` :
+      baseline === 'unavailable' ? `Baseline: unavailable · ${reason} Showing the full current document and all remaining work.` :
+      'Baseline: missing · no pass for this reviewer in this page. Showing the full current document and all remaining work.';
+    lifetimeLabel.textContent = !held ? '' : pass.lifetime === 'saved' ?
+      `Saved in this browser · from ${pass.origin} · saved ${time.format(new Date(pass.savedAt))}` :
+      `Kept for this page only · from ${pass.origin}`;
+    lifetimeLabel.hidden = !held;
+    hint.textContent = held ? '' : 'For a served file, its local owner can compare durable passes with doct round PATH --as HANDLE ' +
+      'or write a private report with --html -o NEW.';
+    hint.hidden = held;
+    markButton.disabled = !crypto.subtle || !view.revision;
+    compareButton.disabled = !held;
+    compareButton.setAttribute('aria-pressed', String(mode !== 'full'));
+    fullButton.setAttribute('aria-pressed', String(mode === 'full'));
+    const changes = mode === 'compare' && comparison ? comparison.items.length : 0;
+    prevButton.disabled = nextButton.disabled = !changes;
+    saveButton.hidden = restoreButton.hidden = !savable;
+    saveButton.disabled = !held || !view.document_id;
+    restoreButton.disabled = held || !view.document_id;
+    forgetButton.disabled = !held;
+    update.hidden = mode !== 'outdated';
+    list.hidden = mode !== 'compare' || !changes;
+    renderRecords();
+  }
+
+  function renderRecords() {
+    records.replaceChildren();
+    for (const card of document.querySelectorAll('#cards .since')) card.remove();
+    if (!classified || !pass) return;
+    const {fresh, changed} = classified;
+    records.append(element('p', `Since your pass: ${fresh.length} new, ${changed.length} changed discussion records.`));
+    const view = getView();
+    const positions = new Map(view.threads.map((t, i) => [t.id, i + 1]));
+    for (const [kind, items] of [['New', fresh], ['Changed', changed]]) {
+      for (const record of items.slice(0, 50)) {
+        const what = record.message ? 'message' : record.suggestion ? 'proposal' : 'thread';
+        const id = record.message ?? record.suggestion ?? record.thread;
+        const item = element('button', `${kind} ${what} · thread #${positions.get(record.thread)} · ${id}`);
+        item.onclick = () => navigate(record.thread, record.message, record.suggestion);
+        records.append(item);
+        const target = record.message ? document.getElementById(`message-${record.message}`) :
+          record.suggestion ? document.getElementById(`suggestion-${record.suggestion}`) :
+          document.getElementById(`thread-${record.thread}`)?.querySelector('header');
+        target?.append(element('span', `${kind} since your pass`, 'since'));
+      }
+      if (items.length > 50) records.append(element('p', `${items.length - 50} more ${kind.toLowerCase()} records are marked on their threads.`));
+    }
+  }
+
+  async function classify() {
+    if (!pass || !crypto.subtle) return;
+    const current = ++generation;
+    const view = getView();
+    const listed = await fingerprints(view);
+    if (current !== generation || !pass) return;
+    const fresh = [], changed = [];
+    for (const record of listed) {
+      if (pass.states.has(record.fingerprint)) continue;
+      (pass.ids.has(record.id) ? changed : fresh).push(record);
+    }
+    classified = {fresh, changed};
+    renderRecords();
+  }
+
+  markButton.onclick = async () => {
+    const view = getView();
+    if (!view || !crypto.subtle) return;
+    const inspected = currentScope();
+    const bytes = getSource().slice();
+    // Keep the rendered geometry of the inspected revision (offsets only),
+    // so removed text can later be shown as its own rendered runs.
+    const blocks = new Map();
+    const geometry = getRuns().filter(run => !run.span.closest('[data-ghost]')).map(run => {
+      const block = topLevel(article, run.span);
+      if (!blocks.has(block)) blocks.set(block, blocks.size);
+      return {start: run.start, end: run.end, block: blocks.get(block)};
+    });
+    const listed = await fingerprints(view);
+    if (getView()?.revision !== view.revision || !sameScopeOrNew(inspected)) {
+      return notify('The review changed while marking. Inspect it and mark again.');
+    }
+    pass?.vault?.close();
+    undecorate();
+    pass = {
+      markdown: bytes, revision: view.revision, origin: location.origin, lifetime: 'page', runs: geometry,
+      ids: new Set(listed.map(r => r.id)), states: new Set(listed.map(r => r.fingerprint))
+    };
+    scope = inspected;
+    baseline = 'available';
+    reason = '';
+    mode = 'full';
+    comparison = null;
+    status.textContent = 'Marked reviewed in this page. Nothing was sent or recorded in the review.';
+    await classify();
+    render();
+  };
+
+  function sameScopeOrNew(inspected) {
+    const now = currentScope();
+    return now.reviewer === inspected.reviewer && now.instance === inspected.instance &&
+      now.document_id === inspected.document_id && now.review_id === inspected.review_id;
+  }
+
+  // Ordered, classified changes between the pass and the displayed source.
+  function compute() {
+    const view = getView();
+    const current = getSource();
+    const edits = inlineEdits(pass.markdown, current);
+    const before = {starts: lineStarts(pass.markdown), headings: headings(pass.markdown)};
+    const after = {starts: lineStarts(current), headings: headings(current)};
+    const runs = getRuns();
+    const items = edits.map((edit, index) => {
+      let type = edit.coarse ? 'coarse' : edit.kind;
+      if (!edit.coarse) {
+        const shown = intersecting(runs, edit.after);
+        const diagram = shown.some(run => run.span.closest('.document-diagram'));
+        const old = pass.runs ? intersecting(pass.runs, edit.before) : null;
+        const afterOK = edit.kind === 'removed' || (shown.length && !diagram);
+        const beforeOK = edit.kind === 'added' || !old || old.length;
+        if (!afterOK || !beforeOK) type = 'source';
+      }
+      const where = `before line ${lineOf(before.starts, edit.before.start)} (${section(before.headings, edit.before.start)}) · ` +
+        `current line ${lineOf(after.starts, edit.after.start)} (${section(after.headings, edit.after.start)})`;
+      const text = edit.kind === 'removed' ? excerpt(pass.markdown, edit.before) : excerpt(current, edit.after);
+      return {edit, type, index, label: `Change ${index + 1}: ${labels[type]} · ${where}${text ? ` · “${text}”` : ''}`};
+    });
+    return {revision: view.revision, items, images: compareImages(view, current)};
+  }
+
+  // A live pass holds no image evidence, and launch grants cannot reveal an
+  // image changed on disk. Say so instead of claiming images are unchanged.
+  function compareImages(view, current) {
+    const referenced = /!\[|<img\b/i;
+    const any = (view.artifacts ?? []).some(entry => entry.kind === 'image') ||
+      referenced.test(decoder.decode(current)) || referenced.test(decoder.decode(pass.markdown));
+    return any ? ['Image evidence unavailable: images are not verified against this pass. ' +
+      'Only Markdown changes to image references appear as source changes.'] : null;
+  }
+
+  function intersecting(runs, {start, end}) {
+    if (start === end) return [];
+    return runs.filter(run => run.start < end && run.end > start);
+  }
+
+  // Removed text, from the pass's own rendered runs where the page kept them,
+  // otherwise its exact source labelled as such. Never selectable.
+  function ghostText(edit, block) {
+    const {start, end} = edit.before;
+    const old = pass.markdown;
+    const parts = [];
+    if (!pass.runs) {
+      parts.push(decoder.decode(old.subarray(start, end)));
+      return {parts, source: true};
+    }
+    let previous;
+    for (const run of intersecting(pass.runs, edit.before)) {
+      const from = Math.max(start, run.start), to = Math.min(end, run.end);
+      const text = decoder.decode(old.subarray(from, to));
+      if (previous && old.subarray(previous.end, run.start).includes(10)) {
+        if (block && previous.block !== run.block) parts.push(null);
+        else parts.push(' ');
+      }
+      parts.push(text);
+      previous = run;
+    }
+    return {parts, source: false};
+  }
+
+  function ghost(item, block) {
+    const {edit, index} = item;
+    const label = edit.kind === 'changed' ? 'Changed from' : edit.kind === 'removed' ? 'Removed' : 'Added';
+    if (edit.kind === 'added') {
+      const tag = element('span', 'Added', 'ghost ghost-tag');
+      tag.dataset.ghost = 'added';
+      tag.dataset.change = index;
+      tag.inert = true;
+      return tag;
+    }
+    const {parts, source} = ghostText(edit, block);
+    const container = element(block ? 'div' : 'span', '', `ghost ghost-${edit.kind}${block ? ' ghost-block' : ''}${source ? ' ghost-source' : ''}`);
+    container.dataset.ghost = edit.kind;
+    container.dataset.change = index;
+    container.inert = true;
+    container.append(element('span', source ? `${label} (source)` : label, 'ghost-label'));
+    const removed = element('del');
+    if (block) {
+      let paragraph = element('p');
+      for (const part of parts) {
+        if (part === null) {
+          removed.append(paragraph);
+          paragraph = element('p');
+        } else paragraph.append(part);
+      }
+      removed.append(paragraph);
+    } else removed.append(parts.join(''));
+    container.append(removed);
+    return container;
+  }
+
+  // Split exact runs at insertion points so ghosts sit between them. Each
+  // piece keeps its exact byte start, so selections map to the same bytes.
+  function decorate() {
+    if (!comparison) return;
+    const runs = getRuns();
+    const source = getSource();
+    const rendered = comparison.items.filter(item => item.type !== 'source' && item.type !== 'coarse');
+    const cuts = new Map();
+    for (const {edit} of rendered) {
+      const p = edit.after.start;
+      const run = runs.find(r => r.start < p && p < r.end);
+      if (run) {
+        if (!cuts.has(run)) cuts.set(run, new Set());
+        cuts.get(run).add(p);
+      }
+    }
+    const splits = [];
+    for (const [run, points] of cuts) {
+      const offsets = [run.start, ...[...points].sort((a, b) => a - b), run.end];
+      const pieces = [];
+      for (let i = 0; i + 1 < offsets.length; i++) {
+        const piece = run.span.cloneNode(false);
+        piece.dataset.start = offsets[i];
+        piece.textContent = decoder.decode(source.subarray(offsets[i], offsets[i + 1]));
+        pieces.push(piece);
+      }
+      run.span.replaceWith(...pieces);
+      splits.push({original: run.span, pieces});
+    }
+    collectRuns();
+    const split = getRuns();
+    const ghosts = [];
+    const lineBreak = (from, to) => source.subarray(from, to).includes(10);
+    for (const item of rendered) {
+      const {edit} = item;
+      const p = edit.after.start;
+      const next = split.find(r => r.start >= p);
+      const previous = split.findLast(r => r.end <= p);
+      // Removed lines between blocks become a removed block. Anything else
+      // stays inline at its exact insertion point, including inside code.
+      const inside = cuts.size && [...cuts.values()].some(points => points.has(p));
+      const inline = inside || edit.kind !== 'removed' ||
+        !pass.markdown.subarray(edit.before.start, edit.before.end).includes(10);
+      let node = ghost(item, !inline);
+      if (inline && next && (next.start === p || !lineBreak(p, next.start))) next.span.before(node);
+      else if (inline && previous && !lineBreak(previous.end, p)) previous.span.after(node);
+      else {
+        if (inline) node = ghost(item, edit.kind !== 'added');
+        const block = next && topLevel(article, next.span);
+        if (block) block.before(node);
+        else article.append(node);
+      }
+      item.node = node;
+      ghosts.push(node);
+    }
+    decoration = {splits, ghosts};
+    highlight();
+    remark();
+  }
+
+  function undecorate() {
+    if (!decoration) return;
+    for (const node of decoration.ghosts) node.remove();
+    for (const {original, pieces} of decoration.splits) {
+      if (!pieces[0].isConnected) continue;
+      pieces[0].replaceWith(original);
+      for (const piece of pieces.slice(1)) piece.remove();
+    }
+    decoration = null;
+    CSS.highlights?.delete('change');
+    CSS.highlights?.delete('change-active');
+    collectRuns();
+    remark();
+  }
+
+  function highlight() {
+    const ranges = [];
+    for (const item of comparison?.items ?? []) {
+      if (item.type === 'source' || item.type === 'coarse' || item.edit.kind === 'removed') continue;
+      item.range = project(item.edit.after);
+      if (item.range) ranges.push(item.range);
+    }
+    mark('change', ranges);
+    const current = comparison?.items[active];
+    mark('change-active', current?.range ? [current.range] : []);
+  }
+
+  // Keep the reading position across views: the first visible exact run.
+  function anchor() {
+    const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
+    for (const run of getRuns() ?? []) {
+      const rect = run.span.getBoundingClientRect();
+      if (rect.height && rect.bottom > top) return {start: run.start, top: rect.top};
+    }
+  }
+
+  function restorePosition(position) {
+    if (!position) return;
+    const run = getRuns().find(r => r.end > position.start);
+    if (!run) return;
+    window.scrollBy(0, run.span.getBoundingClientRect().top - position.top);
+  }
+
+  function showIndex() {
+    list.replaceChildren();
+    for (const item of comparison.items) {
+      const row = element('li');
+      row.dataset.change = item.index;
+      const go = element('button', item.label, 'change-item');
+      go.onclick = () => focusChange(item.index);
+      if (item.index === active) go.setAttribute('aria-current', 'true');
+      const source = element('button', `Source of change ${item.index + 1}`);
+      source.setAttribute('aria-haspopup', 'dialog');
+      source.onclick = () => showSource(item.index);
+      row.append(go, source);
+      list.append(row);
+    }
+    imageNote.replaceChildren();
+    imageNote.hidden = !comparison.images;
+    for (const line of comparison.images ?? []) imageNote.append(element('p', line));
+  }
+
+  function compare() {
+    if (!pass) return;
+    const position = anchor();
+    undecorate();
+    comparison = compute();
+    mode = 'compare';
+    if (active >= comparison.items.length) active = -1;
+    decorate();
+    showIndex();
+    const count = comparison.items.length;
+    const view = getView();
+    status.textContent = !count ? (pass.revision === view.revision ?
+      'No source changes since your pass. Discussion changes are listed above.' :
+      'No source changes since your pass.') :
+      `Comparing revision ${shortRevision(pass.revision)} with current ${shortRevision(view.revision)}: ${count} change${count === 1 ? '' : 's'}. Removed text is shown but cannot be selected.`;
+    render();
+    if (active >= 0) focusChange(active);
+    else restorePosition(position);
+  }
+
+  function full() {
+    const position = anchor();
+    undecorate();
+    mode = pass ? 'full' : mode;
+    if (mode === 'outdated') mode = 'full';
+    status.textContent = pass ? 'Showing the full current document.' : '';
+    render();
+    const item = comparison?.items[active];
+    if (item?.range) item.range.startContainer.parentElement?.scrollIntoView({block: 'center'});
+    else restorePosition(position);
+  }
+
+  function focusChange(index) {
+    if (!comparison?.items.length) return;
+    active = (index + comparison.items.length) % comparison.items.length;
+    const item = comparison.items[active];
+    highlight();
+    for (const row of list.querySelectorAll('[aria-current]')) row.removeAttribute('aria-current');
+    const button = list.querySelector(`li[data-change="${active}"] .change-item`);
+    button?.setAttribute('aria-current', 'true');
+    const target = item.node || item.range?.startContainer.parentElement;
+    target?.scrollIntoView({block: 'center'});
+    button?.focus({preventScroll: true});
+    status.textContent = item.label;
+  }
+
+  function step(delta) {
+    if (mode !== 'compare' || !comparison?.items.length) return notify('Compare with your pass to move between changes.');
+    focusChange(active < 0 ? (delta > 0 ? 0 : -1) : active + delta);
+  }
+
+  function showSource(index) {
+    const item = comparison.items[index];
+    const {edit} = item;
+    active = index;
+    const view = getView();
+    $('#change-source-title').textContent = `Source of change ${index + 1}`;
+    $('#change-source-note').textContent = `${labels[item.type]} · exact UTF-8 bytes on each side.` +
+      (item.type === 'source' ? ' This change is visible only in source.' : item.type === 'coarse' ? ' Alignment exceeded its bound, so this is one coarse replacement.' : '');
+    fill($('#source-before'), $('#source-before-meta'), pass.markdown, edit.before, `Your pass · revision ${pass.revision}`, 'del');
+    fill($('#source-after'), $('#source-after-meta'), getSource(), edit.after, `Current · revision ${view.revision}`, 'ins');
+    sourceModal.show();
+    $('#back-to-change').focus();
+  }
+
+  function fill(pre, meta, bytes, {start, end}, title, tag) {
+    let from = start, to = end;
+    from = bytes.subarray(0, from).lastIndexOf(10) + 1;
+    const close = bytes.indexOf(10, to);
+    to = close < 0 ? bytes.length : close;
+    meta.textContent = `${title} · bytes ${start}–${end} (end exclusive)${start === end ? ' · insertion point' : ''}`;
+    const marked = element(tag, decoder.decode(bytes.subarray(start, end)));
+    if (start === end) marked.textContent = '⁁';
+    pre.replaceChildren(decoder.decode(bytes.subarray(from, start)), marked, decoder.decode(bytes.subarray(end, to)));
+  }
+
+  $('#back-to-change').onclick = () => {
+    sourceModal.close();
+    if (mode === 'compare' && active >= 0) focusChange(active);
+  };
+  sourceDialog.oncancel = event => {
+    event.preventDefault();
+    $('#back-to-change').click();
+  };
+
+  compareButton.onclick = () => compare();
+  fullButton.onclick = () => full();
+  update.onclick = () => compare();
+  prevButton.onclick = () => step(-1);
+  nextButton.onclick = () => step(1);
+  forgetButton.onclick = async () => {
+    const held = pass;
+    if (!held) return;
+    forgetButton.disabled = true;
+    let note = 'Forgot the pass in this page.';
+    // Remove a saved copy while its handle is still open.
+    if (held.vault) {
+      try {
+        await held.vault.discard();
+        note = 'Forgot the pass in this page and removed its saved copy.';
+      } catch (error) {
+        note = `Forgot the pass in this page. ${error.message}`;
+      }
+    }
+    if (pass !== held) return;
+    discard();
+    status.textContent = note;
+    render();
+  };
+
+  function subject() {
+    return {review_id: scope.review_id, document_id: getView().document_id, author: scope.reviewer};
+  }
+
+  saveButton.onclick = () => {
+    if (!pass) return;
+    $('#pass-save-origin').textContent = `Address ${location.origin} · reviewer ${scope.reviewer}`;
+    $('#pass-code-field').hidden = true;
+    $('#pass-code').value = $('#pass-save-error').textContent = '';
+    $('#pass-save-confirm').hidden = false;
+    $('#pass-save-confirm').disabled = false;
+    $('#pass-save-cancel').textContent = 'Cancel';
+    saveModal.show();
+  };
+  $('#pass-save-cancel').onclick = () => {
+    $('#pass-code').value = '';
+    saveModal.close();
+  };
+  saveDialog.oncancel = event => {
+    event.preventDefault();
+    $('#pass-save-cancel').click();
+  };
+  $('#pass-save-confirm').onclick = async () => {
+    const held = pass;
+    if (!held || !getView().document_id) return;
+    $('#pass-save-confirm').disabled = true;
+    $('#pass-save-error').textContent = '';
+    const record = {
+      reviewer: scope.reviewer, document_id: getView().document_id, review_id: scope.review_id, origin: location.origin,
+      saved_at: new Date().toISOString(), revision: held.revision, markdown: decoder.decode(held.markdown),
+      ids: [...held.ids].sort(), states: [...held.states].sort()
+    };
+    try {
+      const {code, vault} = await protectPass(subject(), record, controller.signal);
+      if (pass !== held) return vault.close();
+      const previous = held.vault;
+      held.vault = vault;
+      held.lifetime = 'saved';
+      held.savedAt = record.saved_at;
+      $('#pass-code').value = code;
+      $('#pass-code-field').hidden = false;
+      $('#pass-save-confirm').hidden = true;
+      $('#pass-save-cancel').textContent = 'Done';
+      $('#pass-code').focus();
+      $('#pass-code').select();
+      render();
+      // Only after the new copy is complete, retire the earlier one.
+      if (previous) await previous.discard().catch(() => {});
+    } catch (error) {
+      if (pass !== held) return;
+      $('#pass-save-confirm').disabled = false;
+      $('#pass-save-error').textContent = error.message;
+    }
+  };
+
+  restoreButton.onclick = () => {
+    restored = null;
+    $('#pass-restore-code').value = $('#pass-restore-error').textContent = '';
+    $('#pass-restore-found').hidden = $('#pass-use').hidden = true;
+    $('#pass-unlock').hidden = $('#pass-unlock').disabled = false;
+    $('#pass-restore-code').readOnly = false;
+    restoreModal.show();
+    $('#pass-restore-code').focus();
+  };
+  $('#pass-restore-cancel').onclick = () => {
+    restored?.vault.close();
+    restored = null;
+    $('#pass-restore-code').value = '';
+    restoreModal.close();
+  };
+  restoreDialog.oncancel = event => {
+    event.preventDefault();
+    $('#pass-restore-cancel').click();
+  };
+  $('#pass-unlock').onclick = async () => {
+    const view = getView();
+    if (pass || !view?.document_id) return;
+    const wanted = currentScope();
+    const code = $('#pass-restore-code').value;
+    $('#pass-unlock').disabled = true;
+    $('#pass-restore-error').textContent = '';
+    try {
+      const saved = await unlockPass({review_id: wanted.review_id, document_id: view.document_id, author: wanted.reviewer},
+        code, controller.signal);
+      if (!sameScopeOrNew(wanted)) return saved.vault.close();
+      restored = {...saved, scope: wanted};
+      const {snapshot} = saved;
+      $('#pass-restore-found').textContent = `Saved pass from ${snapshot.origin}, saved ${time.format(new Date(snapshot.saved_at))}, ` +
+        `at revision ${shortRevision(snapshot.revision)} for ${snapshot.reviewer}. Use it only if you recognize this address and time.`;
+      $('#pass-restore-found').hidden = $('#pass-use').hidden = false;
+      $('#pass-unlock').hidden = true;
+      $('#pass-restore-code').readOnly = true;
+      $('#pass-use').focus();
+    } catch (error) {
+      if (!sameScopeOrNew(wanted)) return;
+      // Report the failure without revealing whether any pass exists.
+      baseline = 'unavailable';
+      reason = 'The saved pass could not be restored.';
+      $('#pass-restore-error').textContent = 'Could not restore a pass with this code for this reviewer and review at this address.';
+      $('#pass-unlock').disabled = false;
+      render();
+    }
+  };
+  $('#pass-use').onclick = async () => {
+    if (!restored || pass || !sameScopeOrNew(restored.scope)) return $('#pass-restore-cancel').click();
+    const {snapshot, vault} = restored;
+    restored = null;
+    pass = {
+      markdown: encoder.encode(snapshot.markdown), revision: snapshot.revision, origin: snapshot.origin, lifetime: 'saved',
+      savedAt: snapshot.saved_at, runs: null, vault, ids: new Set(snapshot.ids), states: new Set(snapshot.states)
+    };
+    scope = currentScope();
+    baseline = 'available';
+    reason = '';
+    mode = 'full';
+    $('#pass-restore-code').value = '';
+    restoreModal.close();
+    status.textContent = 'Restored your saved pass. Nothing was sent or recorded in the review.';
+    await classify();
+    render();
+  };
+
+  return {
+    // Called after every displayed snapshot, once the article reflects it.
+    update(redrawn) {
+      if (workspace) return;
+      const view = getView();
+      const now = currentScope();
+      if (scope && !sameScope(now)) {
+        const held = pass;
+        discard();
+        status.textContent = held ? 'Your pass ended because the reviewer, listener or review changed.' : '';
+      }
+      scope = now;
+      if (pass) {
+        if (mode === 'compare' && (redrawn || view.revision !== comparison?.revision)) {
+          // The article now shows only the newest revision. Never present the
+          // earlier current side as today's source; recompute on request.
+          decoration = null;
+          if (view.revision !== comparison?.revision) {
+            mode = 'outdated';
+            status.textContent = 'Comparison outdated: the document changed. Update comparison to compare with the newest revision.';
+            CSS.highlights?.delete('change');
+            CSS.highlights?.delete('change-active');
+          } else {
+            decorate();
+          }
+        }
+        classify();
+      }
+      render();
+    },
+    authorChanged() {
+      const now = currentScope();
+      if (scope && !sameScope(now)) {
+        const held = pass;
+        discard();
+        status.textContent = held ? 'Your pass ended because the reviewer changed.' : '';
+        render();
+      }
+      scope = now;
+    },
+    // The listener refused to show this review to this client (401 or 403
+    // on a snapshot read). A pass never outlives the authority it came from.
+    accessLost() {
+      if (!pass && baseline === 'missing') return;
+      discard();
+      status.textContent = 'Your pass ended because this review is no longer available to you.';
+      render();
+    },
+    clear() {
+      discard();
+      scope = null;
+      status.textContent = '';
+      records.replaceChildren();
+      list.replaceChildren();
+      panel.hidden = true;
+    },
+    // A selection touching removed text cannot target the current source.
+    ghostIn(range) {
+      return !!decoration && decoration.ghosts.some(node => range.intersectsNode(node));
+    },
+    ghosts: () => decoration?.ghosts ?? [],
+    step
+  };
+}

@@ -16,6 +16,11 @@ const error = $('#collaboration-error');
 const validHandle = name => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(name);
 const encoder = new TextEncoder();
 const outcomes = {complete: 'Completion', approve: 'Approval'};
+const kinds = {
+  needs_response: 'Needs response', awaiting_verification: 'Awaiting verification',
+  placement_check: 'Placement check', pending_decision: 'Pending decision'
+};
+const back = $('#evidence-return');
 const names = {
   assign: 'Assign', unassign: 'Unassign', request: 'Request review', suggest: 'Suggest edit',
   complete: 'Complete', approve: 'Approve', accept: 'Accept', reject: 'Reject'
@@ -77,12 +82,20 @@ function diffText(container, label, text, style) {
   container.append(element('code', `Escaped: ${literal}`, 'escaped'));
 }
 
+// Accepted proposals report the revision their acceptance produced. Without
+// one, the acceptance predates that record and its result is unknown.
+function outcome({status, applied_revision}) {
+  if (status === 'pending') return 'Pending decision';
+  if (status === 'rejected') return 'Rejected';
+  return applied_revision ? `Applied at revision ${applied_revision}` : 'Accepted · result unknown';
+}
+
 function proposal(container, suggestion, stale) {
   const {id, author, agent, status, anchor, replacement} = suggestion;
   const heading = element('p', `Proposal · ${status} · `, 'suggestion-heading');
   if (agent) heading.append(element('span', 'Agent', 'agent'));
   heading.append(element('bdi', author));
-  container.append(heading, identifier('Suggestion', id));
+  container.append(heading, identifier('Suggestion', id), element('p', outcome(suggestion), 'outcome'));
   target(container, anchor, stale);
   const diff = element('div', '', 'diff');
   diffText(diff, '− Removed', anchor.quote, 'removed-text');
@@ -98,7 +111,8 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
   let mode, loadedFor;
   // A display preference is not an authenticated identity. Send it only for
   // an explicit open-session inbox or notifications query, never on HTTPS.
-  const requestedHandle = () => !shared && mode && mode !== 'summary' && validHandle(identity()) ? identity() : '';
+  const personal = () => mode === 'inbox' || mode === 'notifications';
+  const requestedHandle = () => !shared && personal() && validHandle(identity()) ? identity() : '';
   function dismiss() {
     modal.close();
     mode = null;
@@ -135,7 +149,7 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
     const old = items.contains(focused) && focused;
     items.replaceChildren();
     const name = identity();
-    if (mode !== 'summary' && !validHandle(name)) {
+    if (personal() && !validHandle(name)) {
       note.textContent = shared ? 'Your account name is not a routing handle.' : 'Set Author to a reviewer handle without @ or spaces.';
     } else if (requestedHandle() && name !== loadedFor) {
       note.textContent = `Loading for ${name}…`;
@@ -165,6 +179,23 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
           }
         }
         note.textContent = `Outstanding: ${counts.outstanding} · Completions: ${counts.completions} · Approvals: ${counts.approvals} · Stale reviews: ${counts.stale} · Pending proposals: ${counts.pending}`;
+      } else if (mode === 'work') {
+        // The same remaining work the CLI and MCP report, in review order.
+        // Following an item never resolves, decides or assigns anything.
+        const work = (view.work ?? []).filter(g => positions.has(g.thread_id));
+        for (const g of work) {
+          const index = positions.get(g.thread_id);
+          const row = group(view.threads[index], index);
+          items.lastElementChild.append(element('p', `${g.kinds.map(kind => kinds[kind]).join(' · ') || 'Decided context'} · placement ${g.placement}`, 'review-target'));
+          for (const item of g.items) workItem(row, item);
+          for (const d of g.decided) {
+            const result = d.result === 'applied' ? `accepted, applied at revision ${d.applied_revision}` :
+              d.result === 'unknown' ? 'accepted, result unknown' : 'rejected';
+            row('decided', `Decided · ${result}`, `Proposal ${d.suggestion_id} · ${d.agent ? 'Agent ' : ''}${d.author}`, null, d.suggestion_id);
+          }
+        }
+        note.textContent = work.length ? `${work.length} thread${work.length === 1 ? '' : 's'} with remaining work. Following an item changes nothing.` :
+          'No remaining work.';
       } else if (mode === 'inbox') {
         note.textContent = `${name} · ${view.inbox.length} open discussions assigned to you or mentioning you.`;
         const mentions = new Set(view.notifications.filter(g => g.items.some(n => n.reason === 'mention')).map(g => g.thread_id));
@@ -199,6 +230,27 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
       (next || close).focus();
     }
   }
+  function workItem(row, item) {
+    const by = item.author ? ` · ${item.agent ? 'Agent ' : ''}${item.author}` : '';
+    const link = item.suggestion_id ? ` · proposal ${item.suggestion_id}` :
+      item.start !== undefined ? ` · bytes ${item.start}–${item.end} on revision ${item.revision}` : '';
+    switch (item.kind) {
+    case 'needs_response':
+      return row(item.kind, `${kinds[item.kind]}${item.request_id ? ` · request to ${item.to}` : ''}${by}`,
+        item.message_id ? `Message ${item.message_id}` : 'Thread without a message', item.message_id);
+    case 'awaiting_verification':
+      return row(item.kind, `${kinds[item.kind]} · reported addressed${by}`,
+        `Feedback ${item.message_id} · evidence ${item.address_id}${link}`, item.address_id);
+    case 'placement_check':
+      return row(item.kind, `${kinds[item.kind]} · ${item.reason}${item.detail ? ` · ${item.detail}` : ''}`,
+        item.suggestion_id ? `Proposal ${item.suggestion_id}` : item.request_id ? `Request ${item.request_id}` : 'Original quote or target',
+        item.suggestion_id ? null : item.request_id, item.suggestion_id);
+    default:
+      return row(item.kind, `${kinds[item.kind]}${item.stale ? ' · Stale' : ''}${by}`,
+        `Proposal ${item.suggestion_id} · revision ${item.revision}` +
+        (item.addressed_by?.length ? ` · reported addressed by ${item.addressed_by.join(', ')}` : ''), null, item.suggestion_id);
+    }
+  }
   for (const button of $('#activity-nav').children) {
     button.onclick = () => {
       if (!getView()) return;
@@ -228,11 +280,30 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
   };
 }
 
-export function createCollaboration({shared, room, button, getView, canEdit, canComment, ready, save, refresh, navigate, showPassage, notify}) {
+export function createCollaboration({shared, room, button, getView, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, notify}) {
   const identity = () => shared ? getView().actor.name : author.value;
   const lists = activityList({shared, room, getView, identity, refresh, navigate});
   const modal = room.modal(dialog);
-  let intent;
+  // After one decision, the next waits for the refreshed comparison, work
+  // and guards. No decision is ever made against the earlier snapshot.
+  let intent, decidedOn, origin;
+
+  // Following evidence only moves focus. Return to where it started.
+  function follow(from, thread, message, suggestion) {
+    origin = from;
+    back.hidden = false;
+    navigate(thread, message, suggestion);
+  }
+  back.onclick = () => {
+    const from = origin;
+    origin = null;
+    back.hidden = true;
+    if (from) navigate(from.thread, from.message, from.suggestion);
+  };
+  function forgetOrigin() {
+    origin = null;
+    back.hidden = true;
+  }
   function close() {
     modal.close();
     intent = null;
@@ -252,6 +323,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     const {instance, revision, document_id} = getView();
     if (!ready(instance)) return notify('Wait for the review to be live and finish saving first.');
     const decision = op === 'accept' || op === 'reject';
+    if (decision && decidedOn === getView()) return notify('Wait for the refreshed review before the next decision.');
     const fields = {suggest: 'Replacement', request: 'Question', complete: 'Evidence', approve: 'Evidence'};
     if (fields[op] && !identity().trim()) {
       notify('Enter an author name.');
@@ -327,6 +399,10 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     const saved = await save(action);
     if (current !== intent) return;
     reviewer.readOnly = contribution.readOnly = deletion.disabled = cancel.disabled = false;
+    if (saved && (action.op === 'accept' || action.op === 'reject')) {
+      decidedOn = getView();
+      for (const item of document.querySelectorAll('.suggestion-actions button[aria-haspopup]')) item.disabled = true;
+    }
     if (saved) return close();
     invalidate(`${$('#notice span').textContent} Copy any draft before cancelling.`);
     cancel.focus();
@@ -352,6 +428,16 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     proposal(row, suggestion, stale);
     const actions = element('div', '', 'suggestion-actions');
     if (!stale && mapped) button(actions, 'Show passage', () => showPassage(thread.id));
+    if (suggestion.status === 'accepted' && suggestion.applied_revision) {
+      const start = suggestion.anchor.start;
+      const end = start + encoder.encode(suggestion.replacement).length;
+      if (suggestion.applied_revision !== view.revision) {
+        row.append(element('p', 'The source changed after this acceptance, so the applied text is not shown. It may no longer be current.', 'handoff'));
+      } else if (start === end) {
+        row.append(element('p', `Applied as a deletion at UTF-8 byte ${start} of the current revision.`, 'handoff'));
+      } else button(actions, 'Show applied change', () => showRange(start, end));
+    }
+    addressedBy(row, actions, thread, suggestion.id, {thread: thread.id, suggestion: suggestion.id});
     if (suggestion.status === 'pending') {
       const sourceWrite = shared && canEdit() && view.actor.source_write === true;
       if (sourceWrite && !stale) control(actions, thread, 'accept', suggestion);
@@ -365,6 +451,57 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     }
     row.append(actions);
     container.append(row);
+  }
+
+  // Reports name an earlier message and optionally a proposal or range.
+  // Each side links to the other by ID; nothing is inferred from text.
+  function addressedBy(row, actions, thread, id, from) {
+    const evidence = thread.addressed_by?.[id];
+    if (!evidence?.length) return;
+    row.append(element('p', `Reported addressed by ${evidence.length} evidence ${evidence.length === 1 ? 'reply' : 'replies'}`, 'review-label'));
+    evidence.forEach((address, i) => {
+      button(actions, evidence.length === 1 ? 'Go to evidence' : `Go to evidence ${i + 1}`, () => follow(from, thread.id, address));
+    });
+  }
+
+  function evidence(card, thread) {
+    const view = getView();
+    const rows = card.querySelectorAll('.message');
+    for (const [index, message] of thread.messages.entries()) {
+      const row = rows[index];
+      if (!row || message.deleted) continue;
+      let tools = row.querySelector('.message-actions');
+      if (!tools) {
+        tools = element('div', '', 'message-actions');
+        row.append(tools);
+      }
+      const from = {thread: thread.id, message: message.id};
+      const report = message.address;
+      if (report) {
+        const state = thread.address_state?.[message.id] ?? 'unavailable';
+        row.setAttribute('aria-label', 'Reported addressed');
+        const info = element('div', '', 'review-record evidence');
+        info.append(element('p', `Reported addressed · ${state}`, 'review-label'), identifier('Feedback', report.message_id));
+        if (report.suggestion_id) info.append(identifier('Linked proposal', report.suggestion_id));
+        if (report.start !== undefined) {
+          info.append(element('p', `Reported range · UTF-8 bytes ${report.start}–${report.end} (end exclusive) · revision ${report.revision}`, 'review-target'));
+        }
+        if (state !== 'current') {
+          info.append(element('p', state === 'stale' ? 'Stale · the feedback or linked range changed since this report.' :
+            'Unavailable · the feedback was withdrawn.', 'stale'));
+        }
+        info.append(element('p', 'Reported by its author, not verified as applied. It does not resolve the discussion.', 'handoff'));
+        row.querySelector('.message-body')?.before(info);
+        if (state !== 'unavailable') button(tools, 'Go to feedback', () => follow(from, thread.id, report.message_id));
+        if (report.suggestion_id) button(tools, 'Go to linked proposal', () => follow(from, thread.id, null, report.suggestion_id));
+        if (report.start !== undefined && state === 'current' && report.revision === view.revision) {
+          button(tools, 'Show reported range', () => showRange(report.start, report.end));
+        } else if (report.start !== undefined) {
+          info.append(element('p', 'The reported range is not on the current revision, so it is not shown.', 'handoff'));
+        }
+      }
+      addressedBy(row, tools, thread, message.id, from);
+    }
   }
 
   function discussion(card, thread, mapped) {
@@ -381,6 +518,7 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
       suggestions.append(identifier('Thread', thread.id));
       for (const suggestion of thread.suggestions) addProposal(suggestions, thread, suggestion, mapped);
     }
+    evidence(card, thread);
     if (!thread.messages.some(m => m.request)) return;
     const requests = new Map();
     const responses = new Map();
@@ -445,10 +583,13 @@ export function createCollaboration({shared, room, button, getView, canEdit, can
     },
     clear() {
       lists.clear();
+      forgetOrigin();
+      decidedOn = null;
       close();
     },
     detach(reason) {
       lists.clear();
+      forgetOrigin();
       if (!dialog.open || (!reviewer.value && !contribution.value)) return close();
       // Detach even an in-flight action. A late response must not close this
       // draft or revive it if the same review and thread IDs reappear.

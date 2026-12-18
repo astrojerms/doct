@@ -335,8 +335,11 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   await expect(selected.locator('.suggestion-heading')).toContainText('Proposal · accepted ·');
   await expect(row).toContainText(/stale/i);
   await expect(button(row, 'Accept')).toHaveCount(0);
-  const accepted = { ...deletion, status: 'accepted' };
-  expect(cli('read', file).markdown).toBe(prefix + '!');
+  // Acceptance records the revision it produced; rejection records none.
+  const result = cli('read', file);
+  const accepted = { ...deletion, status: 'accepted', applied_revision: result.revision };
+  expect(result.markdown).toBe(prefix + '!');
+  await expect(selected.locator('.outcome')).toHaveText(`Applied at revision ${result.revision}`);
   expect(cli('thread', file, thread.id).thread).toMatchObject({ id: thread.id, status: 'open',
     messages: reviewed.messages, suggestions: [first, accepted] });
   await activity(page, 'Summary');

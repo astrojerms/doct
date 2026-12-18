@@ -1,8 +1,14 @@
-"""Resume an agent's remaining review work (Python 3.8+, doct on PATH).
+"""Resume an ordinary review, not a presentation (Python 3.8+, doct on PATH).
 
     python3 examples/resume.py plan design.md --as jo --state "$work/jo.json"
     python3 examples/resume.py address design.md --as jo --state "$work/jo.json" \\
         --thread THREAD_ID --message MESSAGE_ID [--suggestion ID | --start N --end N] < evidence.md
+
+Use an ordinary local file or a protected HTTPS session. A local file and
+document ID can't identify a presentation or its submissions. To continue a
+presentation, use the original host state and `doct mcp PATH --as NAME
+--role commenter --review REVIEW_ID`. Match `feedback` to the saved submission
+IDs before reconciling pending actions and sending guarded replies.
 
 `plan` needs only the document, your handle and your private state file: the
 IDs you delivered earlier and any write whose result you never saw. It reads
@@ -54,6 +60,8 @@ def load(path):
     if not path.exists():
         return {"delivered": [], "pending": []}
     state = json.loads(path.read_text(encoding="utf-8"))
+    require("review_id" not in state and "submission_id" not in state,
+            "use the original host and bound MCP to continue a presentation")
     require(isinstance(state.get("delivered"), list) and isinstance(state.get("pending"), list), "state file is not a resume record")
     return state
 
@@ -225,7 +233,7 @@ def address(args, state_path):
     guard = feedback_guard(thread, args.message)
     require(guard, "missing feedback guard; inspect the thread again")
     actor = inspected.get("actor")
-    if actor is not None or (args.path.lower().startswith("https://") and os.environ.get("DOCT_ORIGIN")):
+    if actor is not None or args.path.lower().startswith("https://"):
         require(actor and actor["name"] == args.handle and isinstance(actor["agent"], bool),
                 "authenticated actor must match --as before addressing feedback")
     attempt = {"thread": args.thread, "message": args.message, **planned,
@@ -269,6 +277,14 @@ def main():
             sub.add_argument("--start", type=int)
             sub.add_argument("--end", type=int)
     args = parser.parse_args()
+    # Presentation listeners use HTTP. An ordinary CLI inspection can't
+    # bind a later write to the same listener, let alone a submission.
+    target = args.path.lower()
+    require(not target.startswith("http://"),
+            "HTTP is unsupported; for a presentation use the original host and MCP --review REVIEW_ID")
+    if target.startswith("https://"):
+        require(os.environ.get("DOCT_ORIGIN") and os.environ.get("DOCT_TOKEN"),
+                "use a protected HTTPS session with DOCT_ORIGIN and DOCT_TOKEN")
     state_path = Path(args.state)
     (plan if args.command == "plan" else address)(args, state_path)
 

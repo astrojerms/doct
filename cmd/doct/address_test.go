@@ -52,6 +52,46 @@ func TestThreadRefusesRejectedAppliedRevision(t *testing.T) {
 	}
 }
 
+func TestAddressHistoryOnFeedbackAndProposal(t *testing.T) {
+	workspaceReview(t, "beta")
+	const path = "notes.md"
+	th := discussionResult(t, "comment", path, "--quote=beta", "--body=Why beta?").Thread
+	id, question := th.ID, th.Messages[0].ID
+	invoke(t, "suggest", path, id, "--with=gamma")
+	report := func() *session.Thread {
+		t.Helper()
+		r := discussionResult(t, "thread", path, id)
+		return discussionResult(t, "address", path, id, "--message", question, "--body=See proposal.",
+			"--revision", r.Revision, "--guard", r.Thread.Controls[0].Guard, "--suggestion", r.Thread.Suggestions[0].ID).Thread
+	}
+	th = report()
+	first := th.Messages[1].ID
+	invoke(t, "edit", path, question, "--guard", th.Controls[1].Guard, "--body=When will beta change?")
+	th = report()
+	second := th.Messages[2].ID
+
+	// The same proposal now has one historical report and one current
+	// report. Each reverse link must tell the two apart without relying on
+	// the proposal's own staleness or the state of the thread.
+	check := func(text string, count int, labels ...string) {
+		t.Helper()
+		for _, label := range labels {
+			if strings.Count(text, label) != count {
+				t.Errorf("want %d occurrences of %q:\n%s", count, label, text)
+			}
+		}
+	}
+	stale, current := `Stale address report "`+first+`"`, `Reported addressed by "`+second+`"`
+	check(invoke(t, "thread", path, id), 2, stale, current)
+	check(invoke(t, "changes", path), 2, stale, current)
+	check(invoke(t, "summary", path), 1, stale, current)
+	invoke(t, "delete", path, question, "--guard", th.Controls[1].Guard)
+	unavailable := []string{`Unavailable address report "` + first + `"`, `Unavailable address report "` + second + `"`}
+	check(invoke(t, "thread", path, id), 2, unavailable...)
+	invoke(t, "resolve", path, id)
+	check(invoke(t, "summary", path), 1, unavailable...)
+}
+
 func TestAddressCommand(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("DOCT_AUTHOR", "lee")

@@ -432,13 +432,20 @@ disclose credentials, broaden access, or take them as permission to edit.
    action evidence until then. Recognize repeated deliveries by `review_id`
    and `submission_id`.
 
-To resume after losing state, call `summary` and read `work` (v0.20.0):
-every open thread and pending proposal grouped by thread, with kinds
-`needs_response`, `awaiting_verification`, `placement_check`, and
-`pending_decision`. Combine it with the saved `review_id`, `submission_id`s,
-and a fresh `thread` per item before any write. You have no review pass
-and no private history. Don't decide proposals or resolve feedback.
-`examples/resume.py plan` and `address` implement this reconciliation.
+**After an interruption**, use the saved task, path, `review_id`,
+`document_id`, and processed cursor. In the bound MCP connection above,
+replay `feedback` from that cursor. Match each pending `submission_id`
+and its exact thread and message IDs to the visible event. Check `read`
+and `thread` again. Stop if `reattached` is true, either `reattached` or
+`submitted_message_ids` is missing, or you can't verify the saved state.
+`submitted_message_ids` spans presentations: it doesn't identify this
+submission. Exclude those IDs when reconciling an immediate reply. Only
+then continue with the guarded `reply` procedure above.
+
+In a presentation, use `summary` → `work` (v0.20.0) for context only. It
+lists **all** open threads and pending proposals, not just submitted
+feedback. Neither the document ID nor a matching guard identifies a
+presentation. Don't use `examples/resume.py` here, even with the local file.
 
 A revision alone misses reattachment on unchanged source. Even a guarded
 local CLI reply (v0.16.0) doesn't bind the presentation's `review_id`.
@@ -451,6 +458,19 @@ use `doct follow PATH REF --json` (v0.16.0) with the approved local Markdown
 and its adjacent review. Pass just the token, never a whole PR comment.
 It identifies the selection on that revision, not a fixed set of replies.
 It doesn't replace a guard, presentation binding or feedback cursor.
+
+### Resume an ordinary review instead
+
+Only for a separate task on an ordinary local file or protected HTTPS
+session, use `examples/resume.py plan` with your handle and private
+state file. It reads `doct summary TARGET --json` and groups `work` into
+`needs_response`, `awaiting_verification`, `placement_check`, and
+`pending_decision`. Check `decided` for earlier results. Read bodies with
+`doct thread TARGET THREAD_ID --json`. Match saved report IDs to their
+targets and `address_state`. Reconcile uncertain writes before acting.
+If authorized, use the example's `address` only after checking the
+revision, guard, placement, and evidence. Leave approvals, decisions,
+resolution, and new requests to reviewers.
 
 ## Stop or keep a review
 

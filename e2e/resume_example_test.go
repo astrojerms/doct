@@ -174,6 +174,35 @@ if [ "$TEST_STAGE" = after ]; then post "$@"; fi
 	}
 }
 
+func TestResumeExampleRefusesPresentation(t *testing.T) {
+	isolatePresentation(t)
+	setupResume(t)
+	d := newDraft(t, "Ship now.\n")
+	state := filepath.Join(d.dir, "jo.json")
+	th := d.json(t, "comment", path, "--quote", "Ship", "--body", "When?", "--json").Thread
+	runResume(t, "", "", "plan", filepath.Join(d.dir, path), "--as", "jo", "--state", state)
+
+	// Both presentations share the document and guard. Neither received
+	// the ordinary comment as a submission.
+	first := startPresentation(t, d, "", "present", path)
+	second := startPresentation(t, d, "", "present", path)
+	before := d.contents(t, path+".doct.json")
+	refuseResume(t, state, "presentation", "plan", first.URL, "--as", "jo")
+	refuseResume(t, state, "presentation", "address", second.URL, "--as", "jo",
+		"--thread", th.ID, "--message", th.Messages[0].ID)
+
+	// Adding a presentation ID to an ordinary plan doesn't bind a local
+	// CLI write to that presentation either.
+	plan := decode[map[string]any](t, d.contents(t, "jo.json"))
+	plan["review_id"] = first.ReviewID
+	d.writeFixture(t, "jo.json", remoteJSON(t, plan))
+	refuseResume(t, state, "presentation", "address", first.Path, "--as", "jo",
+		"--thread", th.ID, "--message", th.Messages[0].ID)
+	if d.contents(t, path+".doct.json") != before {
+		t.Fatal("posted an ordinary report through a presentation")
+	}
+}
+
 func TestResumeExampleEmptySuggestion(t *testing.T) {
 	dir := setupResume(t)
 	d := newDraft(t, "Ship now.\n")

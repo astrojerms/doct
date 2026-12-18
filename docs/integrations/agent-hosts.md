@@ -153,11 +153,22 @@ RELATIVE` for each independently approved image on `serve`, `follow`, and
 
 ### Resume from remaining work
 
-With doct v0.20.0 or later, [examples/resume.py](../../examples/resume.py)
-rebuilds an agent's queue from [`work`](../reference/review-commands.md#remaining-work)
-without any review pass or private history. Keep a separate state file in
-a private directory for each review and handle. Run `plan` before preparing
-evidence:
+**For a presentation**, [continue the original task](#continue-the-task)
+instead. Two presentations can share the same document and discussion.
+Use the saved `review_id` with [bound MCP](../reference/presentations.md#poll-with-mcp)
+and replay `feedback` from the processed cursor. Match pending
+`submission_id`s and visible thread and message IDs before
+[reconciling actions and sending guarded replies](#recover-without-acting-twice).
+Don't substitute the local file or a queue of all open threads for
+submitted feedback.
+
+**For an ordinary review**, [examples/resume.py](../../examples/resume.py)
+uses doct v0.20.0 or later to rebuild an agent's queue from
+[`work`](../reference/review-commands.md#remaining-work) without a review
+pass or private history. Use a local file or a protected HTTPS session.
+The example refuses all HTTP URLs, including presentation listeners.
+Keep a separate state file in a private directory for each review and
+handle. Run `plan` before preparing evidence:
 
 ```sh
 python3 examples/resume.py plan design.md --as jo --state "$work/jo.json"

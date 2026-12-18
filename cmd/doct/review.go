@@ -204,11 +204,11 @@ func printSummary(w io.Writer, r agentops.SummaryResult) {
 			fmt.Fprintln(w)
 		}
 	}
-	printWork(w, r.Work)
+	printWork(w, r.Work, r.AddressStates)
 }
 
 // printWork names records by ID only; bodies are read with doct thread.
-func printWork(w io.Writer, work []session.WorkGroup) {
+func printWork(w io.Writer, work []session.WorkGroup, states map[string]map[string]string) {
 	if len(work) == 0 {
 		fmt.Fprintln(w, "No remaining work.")
 		return
@@ -247,10 +247,10 @@ func printWork(w io.Writer, work []session.WorkGroup) {
 			if item.Stale {
 				fmt.Fprint(w, " (stale)")
 			}
-			if len(item.AddressedBy) != 0 {
-				fmt.Fprintf(w, "; reported addressed by %q", item.AddressedBy)
-			}
 			fmt.Fprintln(w)
+			if len(item.AddressedBy) != 0 {
+				printAddressedBy(w, item.AddressedBy, states[g.ThreadID])
+			}
 		}
 		for _, d := range g.Decided {
 			fmt.Fprintf(w, "  decided: suggestion %q %s by %s%q", d.SuggestionID, printable(d.Status), agentLabel(d.Agent), d.Author)
@@ -406,6 +406,7 @@ func printDetail(w io.Writer, t *session.Thread, revision string, diffs map[stri
 		fmt.Fprintf(w, "  Message %q by %s%q at %s", m.ID, agentLabel(m.Agent), m.Author, m.CreatedAt.Format(time.RFC3339Nano))
 		if m.Deleted {
 			fmt.Fprintln(w, ": [deleted]")
+			printAddressedBy(w, t.AddressedBy[m.ID], t.AddressState)
 			continue
 		}
 		if m.EditedAt != nil {
@@ -428,7 +429,7 @@ func printDetail(w io.Writer, t *session.Thread, revision string, diffs map[stri
 			fmt.Fprint(w, ")")
 		}
 		fmt.Fprintf(w, ": %q\n", m.Body)
-		printAddressedBy(w, t.AddressedBy[m.ID])
+		printAddressedBy(w, t.AddressedBy[m.ID], t.AddressState)
 	}
 	for i := range t.Suggestions {
 		s := &t.Suggestions[i]
@@ -437,7 +438,7 @@ func printDetail(w io.Writer, t *session.Thread, revision string, diffs map[stri
 			diff = s.Diff()
 		}
 		printSuggestion(w, s, diff)
-		printAddressedBy(w, t.AddressedBy[s.ID])
+		printAddressedBy(w, t.AddressedBy[s.ID], t.AddressState)
 	}
 	for _, control := range t.Controls {
 		fmt.Fprintf(w, "  Target %q", control.ID)
@@ -466,9 +467,16 @@ func printControl(w io.Writer, c review.Control, t *session.Thread) {
 	fmt.Fprintln(w)
 }
 
-func printAddressedBy(w io.Writer, ids []string) {
-	if len(ids) != 0 {
-		fmt.Fprintf(w, "    Reported addressed by %q\n", ids)
+func printAddressedBy(w io.Writer, ids []string, states map[string]string) {
+	for _, id := range ids {
+		switch states[id] {
+		case review.AddressCurrent:
+			fmt.Fprintf(w, "    Reported addressed by %q\n", id)
+		case review.AddressStale:
+			fmt.Fprintf(w, "    Stale address report %q\n", id)
+		case review.AddressUnavailable:
+			fmt.Fprintf(w, "    Unavailable address report %q\n", id)
+		}
 	}
 }
 

@@ -202,7 +202,9 @@ the distinct `kinds` in the order above, `items`, and `decided`. Items name
 the thread itself, `reason` is `ambiguous` or `detached`, and `detail`
 explains it, for example `unverified image`. For a request or proposal
 target, `reason` is `moved`, `stale`, or `unplaced`. Pending decisions
-also report `stale` and `addressed_by`.
+also report `stale` and `addressed_by`. Here `stale` describes the
+proposal's target, not the linked reports. Check each report ID in
+[`thread.address_state`](#report-addressed-feedback) for its own state.
 
 An outstanding request can need both a placement check and verification.
 Reporting it addressed doesn't answer the request or confirm its placement.
@@ -252,9 +254,11 @@ The output matches `reply`. In a workspace, use
 - `unavailable`: the target message was withdrawn.
 
 `addressed_by` maps each addressed message or suggestion ID to its address
-message IDs in thread order, so you can
-follow evidence in either direction. An address never transfers to a
-corrected message. You can't edit, withdraw, or undo an address message.
+message IDs in thread order, including historical reports. In human
+output, `thread` and `summary` distinguish **Stale address report** and
+**Unavailable address report** from **Reported addressed by**. An address
+never transfers to a corrected message. You can't edit, withdraw, or undo
+an address message.
 
 **The first address writes review format 7.** [Upgrade every reader and
 writer](../getting-started/installation.md#upgrade-a-shared-review) to

@@ -25,6 +25,10 @@ type SummaryResult struct {
 	DocumentID string                  `json:"document_id"`
 	Summary    []session.ReviewSummary `json:"summary"`
 	Work       []session.WorkGroup     `json:"work"`
+
+	// Pending proposals retain historical report IDs even on resolved
+	// threads. Human output needs their states from this same snapshot.
+	AddressStates map[string]map[string]string `json:"-"`
 }
 
 type NotificationsResult struct {
@@ -52,10 +56,20 @@ func (q *operation) activity(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	if q.Op == "summary" {
-		return SummaryResult{
+		r := SummaryResult{
 			Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID,
 			Summary: session.Summary(v), Work: session.Work(v),
-		}, nil
+		}
+		for i := range v.Threads {
+			t := &v.Threads[i]
+			if len(t.AddressState) != 0 && len(t.Suggestions) != 0 {
+				if r.AddressStates == nil {
+					r.AddressStates = make(map[string]map[string]string)
+				}
+				r.AddressStates[t.ID] = t.AddressState
+			}
+		}
+		return r, nil
 	}
 	// Only a human in a single-review session may select another handle.
 	if v.Actor != nil && (q.doc != nil || v.Actor.Agent) && q.Author != v.Actor.Name {

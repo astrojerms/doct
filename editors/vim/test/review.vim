@@ -182,6 +182,71 @@ function! s:Evidence() abort
   normal q
 endfunction
 
+function! s:Answers() abort
+  let path = 'answers.md'
+  let view = DoctJSON(['threads', path])
+  let [approval, checks, limit, details] = view.threads
+  let id = approval.id
+  let opener = approval.messages[0].id
+  let question = DoctJSON(['questions', path]).questions[0]
+  let reviewed = printf('Reviewed bytes [%d, %d)', question.start, question.end)
+  call Doct(['edit', path, opener, '--guard', approval.controls[1].guard, '--body', 'Yes'])
+  edit answers.md
+  execute 'DoctThread ' . id
+  call s:Displayed('Message "' . opener . '" by "Jo"', 'Edited by "local"',
+        \ 'Design answer (current): approve = false (rejected)', "Explanation:\n  Yes",
+        \ 'Question: "cutover"', question.digest, 'prompt: Ship?', reviewed,
+        \ 'Reviewed revision: ' . view.revision)
+  call assert_notmatch('Original explanation', join(getline(1, '$')))
+  normal q
+
+  for [thread, choice] in [[checks, 'checklist = []'], [limit, 'parameter = 0'], [details, 'clarify = "false"']]
+    execute 'DoctThread ' . thread.id
+    call s:Displayed('Design answer (current): ' . choice)
+    normal q
+  endfor
+
+  " Even an unrelated save makes the unchanged fence stale.
+  call append('$', 'New paragraph')
+  write
+  execute 'DoctThread ' . id
+  call s:Displayed('Design answer (stale): approve = false (rejected)', reviewed,
+        \ 'Reviewed revision: ' . view.revision)
+  normal q
+  undo
+  write
+
+  " Reattaching changes placement, never the choice or the original evidence.
+  call Doct(['reattach', path, id, '--quote', 'Café'])
+  DoctThreads
+  execute "normal \<CR>"
+  call s:Displayed('attached at bytes [0, 5)', 'Design answer (stale): approve = false (rejected)',
+        \ 'prompt: Ship?', reviewed, "Explanation:\n  Yes")
+  DoctReply
+  stopinsert
+  call setline(1, 'Answer to `cutover` (approve): `true`')
+  DoctSend
+  call s:Displayed('Design answer (stale): approve = false (rejected)', reviewed,
+        \ 'by "Sam"', '  Answer to `cutover` (approve): `true`')
+  normal q
+
+  let posted = DoctJSON(['thread', path, id]).thread
+  call assert_equal(approval.messages[0].answer, posted.messages[0].answer)
+  call assert_false(has_key(posted.messages[1], 'answer'))
+  call Doct(['delete', path, opener, '--guard', posted.controls[1].guard])
+  execute 'DoctThread ' . id
+  call s:Displayed('[withdrawn]', '  Answer to `cutover` (approve): `true`')
+  call assert_notmatch('Design answer\|Reviewed bytes\|rejected\|Yes', join(getline(1, '$')))
+  normal q
+
+  call Doct(['delete-thread', path, details.id, '--guard', details.controls[0].guard])
+  DoctThreads
+  call assert_notmatch(details.id, join(getline(1, '$')))
+  call assert_match('missing or hidden', execute('DoctThread ' . details.id))
+  call assert_notmatch('clarify = "false"\|Original explanation', join(getline(1, '$')))
+  normal q
+endfunction
+
 function! s:ImageVersions() abort
   let path = 'versions.md'
   call writefile(['<!-- id: panel -->', '![Queue](panel.svg)'], path)
@@ -239,5 +304,6 @@ call s:Review()
 call s:Relocation()
 call s:Boundaries()
 call s:Evidence()
+call s:Answers()
 call s:ImageVersions()
 call s:Edges()

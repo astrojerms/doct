@@ -1,4 +1,4 @@
-import {artifactStatement, targetLabel} from './artifacts.js';
+import {artifactStatement, originalSourceRange, targetLabel} from './artifacts.js';
 import {answerPlacement, answerSummary, answerText, answerWarning} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
@@ -77,9 +77,51 @@ export function reviewAuthor({agent, author}) {
 
 // A withdrawal retains the opener's attribution. A highlight's first
 // message can instead be a later reply, even from a namesake.
-export function threadAuthor({author, created_at, messages: [first]}) {
+function threadAuthor({author, created_at, messages: [first]}) {
   return first && first.author === author && first.created_at === created_at &&
     !first.request && !first.response && !first.address ? reviewAuthor(first) : author;
+}
+
+function threadPlacement(location, position) {
+  if (location.state === 'attached') return position(location.start);
+  const reason = location.reason || (location.state === 'ambiguous' ? 'multiple matches' : 'no verified match');
+  return `Unplaced · ${reason}`;
+}
+
+function previewExcerpt(quote) {
+  return quote.length > 512 ? quote.slice(0, 512) + '…' : quote;
+}
+
+// Describe only the visible snapshot. The composer and preview reread it
+// on refresh; an assignment instead expires when its guarded target changes.
+export function appendThreadTarget(target, thread, position, revision, evidence, action = 'preview') {
+  const {messages: [opener], answer_selection: selected, anchor, original_quote, location} = thread;
+  const attached = location.state === 'attached';
+  const answer = answerText(thread);
+  const prefix = action === 'reply' || action === 'preview' ? 'Reply to ' : answer ? 'Answer by ' : 'Discussion by ';
+  target.append(prefix, element('bdi', threadAuthor(thread)), ` · ${thread.status}`);
+  if (thread.target) {
+    target.append(' · ', element('bdi', targetLabel(thread.target, true)));
+    evidence.push(targetLabel(thread.target), originalSourceRange(anchor));
+  }
+  const range = attached ? `UTF-8 bytes ${location.start}–${location.end} (end exclusive)` : location.state;
+  evidence.push(`Current revision ${revision} · ${range}`);
+  if (!answer) {
+    target.append(` · ${threadPlacement(location, position)}`);
+    const display = action === 'preview' ? previewExcerpt : text => text;
+    return answerWarning(thread) || (thread.target ? artifactStatement(thread, display) : display(anchor.quote));
+  }
+
+  // Only a verified answer can supply an original choice. The discussion
+  // may now point to another passage, even at the same byte offsets.
+  target.append(` · ${answerPlacement(thread, position)}`);
+  evidence.push(`Message ${opener.id}`, `Question ${opener.answer.question_id} · ${opener.answer.digest}`,
+    `Answered on ${selected.revision} · UTF-8 bytes ${selected.start}–${selected.end}`, original_quote);
+  if (anchor.quote !== original_quote) {
+    target.append(element('br'), attached ? 'Current passage: ' : 'Last selected passage: ', element('bdi', previewExcerpt(anchor.quote)));
+    evidence.push(anchor.quote);
+  }
+  return answer;
 }
 
 function responseLabel(message) {
@@ -350,7 +392,8 @@ function activityList({shared, room, getView, position, identity, refresh, navig
     const number = `#${index + 1}`;
     const details = reviewDetails('Thread details', identifier('Thread', thread.id));
     const description = recordLabel(thread, null, null, getView().revision, position);
-    section.append(element('p', `Thread ${number} · ${thread.status} · ${description}`, 'review-label'), details);
+    const where = personal() && !thread.answer_selection ? ` · ${threadPlacement(thread.location, position)}` : '';
+    section.append(element('p', `Thread ${number} · ${thread.status} · ${description}${where}`, 'review-label'), details);
     if (thread.target) {
       section.append(element('p', targetLabel(thread.target, true), 'target-label'));
       details.append(element('p', targetLabel(thread.target)));
@@ -589,11 +632,11 @@ export function createCollaboration({shared, room, button, getView, getSource, p
     if (decision) proposal(context, record, staleReason(thread, record.anchor, revision), revision, position);
     else if (op === 'assign' || op === 'unassign') {
       if (thread.assignee) context.append(element('p', `Assigned to ${thread.assignee}`));
-      if (thread.target) {
-        context.append(element('p', targetLabel(thread.target, true), 'target-label'));
-        details.append(element('p', targetLabel(thread.target)));
-      }
-      context.append(element('pre', thread.anchor.quote, 'review-quote'));
+      const heading = element('p', '', 'review-label');
+      const evidence = [];
+      const description = appendThreadTarget(heading, thread, position, revision, evidence, op);
+      details.append(element('pre', evidence.join('\n'), 'review-quote'));
+      context.append(heading, element('pre', description, 'review-quote'));
     } else {
       if (record) {
         details.append(identifier('Request', record.id));

@@ -238,6 +238,52 @@ test('a resolved thread still lists changed and new proposal decisions since the
   await expect(records).not.toContainText(revision);
 });
 
+test('routing distinguishes the same passage on different lines and follows its current placement', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'First worker.\nSecond worker.\n');
+  const editor = user('Lee', 'editor');
+  const discuss = start => cli('comment', file, '--quote', 'worker', '--start', String(start),
+    '--author', 'Sam', '--body', 'Check ownership.').thread;
+  const first = discuss(6);
+  const second = discuss(21);
+  await gotoReview(page, await start([editor]));
+  await signIn(page, editor);
+  const context = page.locator('#collaboration-context');
+  const visible = { useInnerText: true };
+  for (const [thread, where] of [[first, 'Line 1, column 7'], [second, 'Line 2, column 8']]) {
+    const form = await openForm(page, card(page, thread.id), 'Assign');
+    for (const label of ['Sam', 'worker', where]) await expect(context).toContainText(label, visible);
+    await expect(context).not.toContainText(thread.id, visible);
+    await expect(context).not.toContainText(/UTF-8 bytes|sha256:/, visible);
+    await context.getByText('Thread details').press('Enter');
+    await expect(context).toContainText(thread.id, visible);
+    await expect(context).toContainText(`UTF-8 bytes ${thread.anchor.start}–${thread.anchor.start + 6}`, visible);
+    await form.getByLabel('Reviewer').fill(editor.name);
+    await button(form, 'Assign').press('Enter');
+    await expect(card(page, thread.id).locator('.assignee')).toContainText(editor.name);
+  }
+  for (const list of ['Inbox', 'Notifications']) {
+    const dialog = await activity(page, list);
+    await expect(dialog.locator(`[data-group="${first.id}"]`)).toContainText('Line 1, column 7', visible);
+    await expect(dialog.locator(`[data-group="${second.id}"]`)).toContainText('Line 2, column 8', visible);
+    await page.keyboard.press('Escape');
+  }
+  const note = card(page, second.id);
+  const form = await openForm(page, note, 'Unassign');
+  await expect(context).toContainText('Assigned to Lee', visible);
+  await expect(context).toContainText('Line 2, column 8', visible);
+  writeFileSync(file, 'No matching passage.\n');
+  await expect(context).toBeEmpty();
+  await expect(button(form, 'Unassign')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await openForm(page, note, 'Unassign');
+  await expect(context).toContainText(/Unplaced|Not placed/, visible);
+  await expect(context).not.toContainText('Line 2', visible);
+  await button(form, 'Unassign').press('Enter');
+  await expect(note.locator('.assignee')).toBeHidden();
+  expect(cli('thread', file, first.id).thread.assignee).toBe(editor.name);
+});
+
 test.describe('narrow open review', () => {
   test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
 

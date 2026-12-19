@@ -29,6 +29,14 @@ async function select(page, from, to) {
   }, [from, to]);
 }
 
+async function reloadAndOpenPass(page) {
+  await page.reload();
+  // The first live snapshot reveals the review controls. Enter needs a focusable summary.
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await page.locator('#round > summary').press('Enter');
+  await expect(panel(page)).toBeVisible();
+}
+
 async function mark(page) {
   if (!await page.locator('#round').evaluate(node => node.open)) await page.locator('#round > summary').press('Enter');
   await button(panel(page), 'Mark reviewed').click();
@@ -425,9 +433,7 @@ async function compareSaved(page, session, before, after, currentText, expected)
   };
   writeFileSync(session.file, after);
   await compare();
-  await page.reload();
-  await page.locator('#round > summary').press('Enter');
-  await expect(page.locator('#connection')).toHaveText('Live');
+  await reloadAndOpenPass(page);
   await page.locator('#author').fill('Jo');
   await button(panel(page), 'Restore pass…').click();
   const restore = page.getByRole('dialog', { name: 'Restore pass' });
@@ -542,9 +548,7 @@ test('save, fail to restore and restore a pass apart from drafts', async ({ page
 
   writeFileSync(file, 'Alpha two gamma.\n\n[Read]() next.\n\nTail.\n\nExtra.\n');
   await expect(page.locator('#document')).toContainText('two');
-  await page.reload();
-  await page.locator('#round > summary').press('Enter');
-  await expect(page.locator('#connection')).toHaveText('Live');
+  await reloadAndOpenPass(page);
   await page.locator('#author').fill('Jo');
   await expect(baseline(page)).toHaveText(/^Baseline: missing/);
 
@@ -645,8 +649,7 @@ test('save only heading offsets, reject invalid replacements and still read olde
   writeFileSync(file, '# Revised\n\nnew');
   const requests = [];
   page.on('request', request => requests.push([request.url(), request.headers(), request.postData()]));
-  await page.reload();
-  await page.locator('#round > summary').press('Enter');
+  await reloadAndOpenPass(page);
   await expect(page.locator('#document h1')).toHaveText('Revised');
   await page.locator('#author').fill('Jo');
   await button(panel(page), 'Restore pass…').click();
@@ -921,9 +924,7 @@ test('a refused snapshot read ends the pass', async ({ page, session }) => {
 test('a reloaded page starts without a baseline and never compares', async ({ page, session }) => {
   await session.open('One.\n');
   await mark(page);
-  await page.reload();
-  await page.locator('#round > summary').press('Enter');
-  await expect(page.locator('#connection')).toHaveText('Live');
+  await reloadAndOpenPass(page);
   await expect(baseline(page)).toHaveText(/^Baseline: missing/);
   await expect(button(panel(page), 'Compare')).toBeDisabled();
 });

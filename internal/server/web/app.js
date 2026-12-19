@@ -1,9 +1,9 @@
 import {createArtifacts, originalSourceRange, targetLabel} from './artifacts.js';
-import {createCollaboration} from './collaboration.js';
+import {appendThreadTarget, createCollaboration} from './collaboration.js';
 import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
-import {appendThreadTarget, createPresentation} from './presentation.js';
+import {createPresentation} from './presentation.js';
 import {answerDetails, answerSummary, answerText, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';

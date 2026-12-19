@@ -1,8 +1,8 @@
-import {artifactStatement, originalSourceRange, targetLabel} from './artifacts.js';
-import {reviewAuthor, threadAuthor} from './collaboration.js';
+import {targetLabel} from './artifacts.js';
+import {appendThreadTarget, reviewAuthor} from './collaboration.js';
 import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
 import {protect, unlock} from './recovery.js';
-import {answerPlacement, answerSummary, answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
+import {answerSummary, answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
@@ -59,52 +59,6 @@ function contribution({id, guard, revision, stale, start, quote, target}, body) 
 function eligible(thread) {
   return thread?.status === 'open' && thread.location.state === 'attached' &&
     thread.controls[0].id === thread.id && !!thread.controls[0].guard;
-}
-
-function excerpt(quote) {
-  return quote.length > 512 ? quote.slice(0, 512) + '…' : quote;
-}
-
-// Both the composer and preview read the visible thread again on refresh
-// or recovery. A saved reply contains neither a quote nor a placement.
-export function appendThreadTarget(target, thread, position, revision, evidence, action = 'preview') {
-  const {messages: [opener], answer_selection: selected, anchor, original_quote, location} = thread;
-  const attached = location.state === 'attached';
-  const answer = answerText(thread);
-  const name = document.createElement('bdi');
-  name.textContent = threadAuthor(thread);
-  const prefix = action !== 'edit' ? 'Reply to ' : answer ? 'Answer by ' : 'Discussion by ';
-  target.append(prefix, name, ` · ${thread.status}`);
-  if (thread.target) {
-    const label = document.createElement('bdi');
-    label.textContent = targetLabel(thread.target, true);
-    target.append(' · ', label);
-    evidence.push(targetLabel(thread.target), originalSourceRange(anchor));
-  }
-  const range = attached ? `UTF-8 bytes ${location.start}–${location.end} (end exclusive)` : location.state;
-  evidence.push(`Current revision ${revision} · ${range}`);
-  if (!answer) {
-    if (attached) target.append(` · ${position(location.start)}`);
-    else {
-      const reason = location.reason || (location.state === 'ambiguous' ? 'multiple matches' : 'no verified match');
-      target.append(` · Unplaced · ${reason}`);
-    }
-    const display = action === 'preview' ? excerpt : text => text;
-    return answerWarning(thread) || (thread.target ? artifactStatement(thread, display) : display(anchor.quote));
-  }
-
-  // Only a verified answer can supply an original choice. The discussion
-  // may now point to another passage, even at the same byte offsets.
-  target.append(` · ${answerPlacement(thread, position)}`);
-  evidence.push(`Message ${opener.id}`, `Question ${opener.answer.question_id} · ${opener.answer.digest}`,
-    `Answered on ${selected.revision} · UTF-8 bytes ${selected.start}–${selected.end}`, original_quote);
-  if (anchor.quote !== original_quote) {
-    const passage = document.createElement('bdi');
-    passage.textContent = excerpt(anchor.quote);
-    target.append(document.createElement('br'), attached ? 'Current passage: ' : 'Last selected passage: ', passage);
-    evidence.push(anchor.quote);
-  }
-  return answer;
 }
 
 // The queue belongs to one live binding. Local recovery is deliberately

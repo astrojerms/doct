@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
 const { renameSync, writeFileSync } = require('node:fs');
 const { gotoReview, painted } = require('./open');
-const { test: presentTest, join, queue, inspect, items } = require('./present');
+const { test: presentTest, join, queue, inspect, items, submit } = require('./present');
 const { test, user, signIn, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, message, change } = require('./discussion');
 
@@ -71,6 +71,52 @@ presentTest('a presentation 404 ends the pass but keeps the private queue throug
   await expect(button(page, 'Compare')).toBeDisabled();
   await expect(button(page, 'Mark reviewed')).toBeEnabled();
   await expect(button(page, 'Restore pass…')).toBeEnabled();
+});
+
+presentTest('assignment shows the verified decision, follows reattachment and clears a withdrawn answer', async ({ page, presentation }) => {
+  const { cli, present } = presentation;
+  const fence = '~~~doct-question\nversion: 1\nid: rollout\nkind: approve\nprompt: Ship now?\n~~~';
+  const ready = await present(`${fence}\n\nOther passage.`);
+  await join(page, ready, 'Sam');
+  await button(page, 'Question · Ship now?').press('Enter');
+  await page.getByRole('radio', { name: 'No' }).press('Space');
+  await button(page, 'Queue answer').press('Enter');
+  await button(page, 'Close questions').press('Enter');
+  await inspect(page);
+  const { thread_ids: [id] } = await submit(page);
+  const { messages: [opener] } = cli('thread', ready.path, id).thread;
+  const note = card(page, id);
+  const form = page.locator('#collaborate');
+  const context = form.locator('#collaboration-context');
+  const visible = { useInnerText: true };
+  await button(note, 'Assign').press('Enter');
+  await expect(context).not.toContainText(/doct-question|sha256:|UTF-8 bytes/, visible);
+  for (const label of ['Sam', 'Ship now?', 'Current answer: No', 'Approval', 'Line 1, column 1']) {
+    await expect(context).toContainText(label, visible);
+  }
+  await context.getByText('Thread details').press('Enter');
+  for (const detail of [id, opener.id, opener.answer.digest, ready.revision, fence]) {
+    await expect(context).toContainText(detail, visible);
+  }
+  await form.getByLabel('Reviewer').fill('Lee');
+  await button(form, 'Assign').press('Enter');
+  await expect(note.locator('.assignee')).toContainText('Lee');
+  cli('reattach', ready.path, id, '--quote', 'Other passage');
+  await expect(note).toContainText('Discussion moved');
+  await button(note, 'Unassign').press('Enter');
+  for (const label of ['Stale answer: No', 'Ship now?', 'Discussion moved · Line 8', 'Other passage']) {
+    await expect(context).toContainText(label, visible);
+  }
+  await expect(context).not.toContainText('doct-question', visible);
+  await context.getByText('Thread details').press('Enter');
+  change({ cli, file: ready.path }, 'delete', id, opener.id);
+  await expect(context).toBeEmpty();
+  await expect(button(form, 'Unassign')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await button(note, 'Unassign').press('Enter');
+  await expect(context).toContainText('Other passage', visible);
+  await expect(context).not.toContainText(/Ship now|answer: No|doct-question/);
+  await expect(context).not.toContainText(opener.answer.digest);
 });
 
 test('signing out erases inspected change source and comparison metadata', async ({ page, session }) => {

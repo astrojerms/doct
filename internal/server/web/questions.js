@@ -492,13 +492,16 @@ export function previewAnswer({quote, answer, body}) {
 }
 
 // Equal decoded threads have the same quotes and choices, but JSON.parse
-// can hide contradictory wire evidence. Compare each verification outcome,
-// distinguishing ordinary discussion (undefined) from unavailable (null).
+// can hide contradictory wire evidence even when the guard hasn't changed.
+export function answerState(thread) {
+  const original = originals.get(thread);
+  if (original === undefined) return 'ordinary';
+  if (original === null) return 'unavailable';
+  return original.stale ? 'stale' : 'current';
+}
+
 export function sameAnswerEvidence(threads, previous) {
-  return threads.every((thread, i) => {
-    const next = originals.get(thread), prior = originals.get(previous[i]);
-    return next && prior ? next.stale === prior.stale : next === prior;
-  });
+  return threads.every((thread, i) => answerState(thread) === answerState(previous[i]));
 }
 
 export function answerWarning(thread, message) {

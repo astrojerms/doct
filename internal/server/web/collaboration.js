@@ -1,5 +1,5 @@
 import {artifactStatement, originalSourceRange, targetLabel} from './artifacts.js';
-import {answerPlacement, answerSummary, answerText, answerWarning} from './questions.js';
+import {answerPlacement, answerState, answerSummary, answerText, answerWarning} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
@@ -392,7 +392,7 @@ function activityList({shared, room, getView, position, identity, refresh, navig
     const number = `#${index + 1}`;
     const details = reviewDetails('Thread details', identifier('Thread', thread.id));
     const description = recordLabel(thread, null, null, getView().revision, position);
-    const where = personal() && !thread.answer_selection ? ` · ${threadPlacement(thread.location, position)}` : '';
+    const where = thread.answer_selection ? '' : ` · ${threadPlacement(thread.location, position)}`;
     section.append(element('p', `Thread ${number} · ${thread.status} · ${description}${where}`, 'review-label'), details);
     if (thread.target) {
       section.append(element('p', targetLabel(thread.target, true), 'target-label'));
@@ -631,6 +631,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
     context.append(details);
     if (decision) proposal(context, record, staleReason(thread, record.anchor, revision), revision, position);
     else if (op === 'assign' || op === 'unassign') {
+      intent.answerState = answerState(thread);
       if (thread.assignee) context.append(element('p', `Assigned to ${thread.assignee}`));
       const heading = element('p', '', 'review-label');
       const evidence = [];
@@ -909,7 +910,8 @@ export function createCollaboration({shared, room, button, getView, getSource, p
       const {action} = intent;
       const view = getView();
       const thread = view.threads.find(t => t.id === intent.thread);
-      if (action.revision !== view.revision || action.guard !== thread?.controls[0].guard) {
+      if (action.revision !== view.revision || action.guard !== thread?.controls[0].guard ||
+          (intent.answerState && intent.answerState !== answerState(thread))) {
         invalidate('The source or discussion changed. Copy any draft, cancel and review the latest version before trying again.');
       }
     },

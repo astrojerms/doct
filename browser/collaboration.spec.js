@@ -246,6 +246,7 @@ test('routing distinguishes the same passage on different lines and follows its 
     '--author', 'Sam', '--body', 'Check ownership.').thread;
   const first = discuss(6);
   const second = discuss(21);
+  for (const { id } of [first, second]) cli('request', file, id, '--to', editor.name, '--body', 'Who owns this?');
   await gotoReview(page, await start([editor]));
   await signIn(page, editor);
   const context = page.locator('#collaboration-context');
@@ -262,10 +263,11 @@ test('routing distinguishes the same passage on different lines and follows its 
     await button(form, 'Assign').press('Enter');
     await expect(card(page, thread.id).locator('.assignee')).toContainText(editor.name);
   }
-  for (const list of ['Inbox', 'Notifications']) {
-    const dialog = await activity(page, list);
-    await expect(dialog.locator(`[data-group="${first.id}"]`)).toContainText('Line 1, column 7', visible);
-    await expect(dialog.locator(`[data-group="${second.id}"]`)).toContainText('Line 2, column 8', visible);
+  const heading = thread => page.locator(`#activity [data-group="${thread.id}"] > .review-label`);
+  for (const list of ['Inbox', 'Notifications', 'Remaining work', 'Summary']) {
+    await activity(page, list);
+    await expect(heading(first)).toContainText('Line 1, column 7', visible);
+    await expect(heading(second)).toContainText('Line 2, column 8', visible);
     await page.keyboard.press('Escape');
   }
   const note = card(page, second.id);
@@ -276,6 +278,12 @@ test('routing distinguishes the same passage on different lines and follows its 
   await expect(context).toBeEmpty();
   await expect(button(form, 'Unassign')).toBeDisabled();
   await page.keyboard.press('Escape');
+  for (const list of ['Remaining work', 'Summary']) {
+    await activity(page, list);
+    await expect(heading(second)).toContainText(/Unplaced|Not placed/, visible);
+    await expect(heading(second)).not.toContainText('Line 2', visible);
+    await page.keyboard.press('Escape');
+  }
   await openForm(page, note, 'Unassign');
   await expect(context).toContainText(/Unplaced|Not placed/, visible);
   await expect(context).not.toContainText('Line 2', visible);

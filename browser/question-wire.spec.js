@@ -88,6 +88,93 @@ test('only unambiguous answers count, even beside escaped keys, array values and
     await expect(page.locator('#question-results button')).toHaveAttribute('data-thread-id', valid);
   });
 
+// The decoded value stays the same, but the wire evidence contradicts it.
+function contradict(body, value) {
+  return value === null ? body : body.replace(`"value":${value}`, `"value":${!value},"value":${value}`);
+}
+
+// Drive conditional reads without a discussion edit.
+async function pausePolling(page) {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 10000);
+}
+
+async function conditionalRead(page, ready) {
+  const next = page.waitForResponse(`${ready.url}/api/document`);
+  await page.clock.fastForward(5000);
+  const response = await next;
+  expect(response.request().headers()['doct-article']).toBeTruthy();
+  const snapshot = await response.json();
+  expect(snapshot).not.toHaveProperty('html');
+  return snapshot;
+}
+
+for (const action of ['Assign', 'Unassign']) {
+  test(`${action} expires when a conditional read withdraws the inspected decision without changing the guard`,
+    async ({ page, presentation, request }) => {
+      const { ready, answer } = await start(presentation, request);
+      const id = await answer('go', false);
+      const other = await answer('go', true);
+      const assign = action === 'Assign';
+      const { cli } = presentation;
+      if (!assign) cli('assign', ready.path, id, '--to', 'Kai');
+      const original = cli('thread', ready.path, id).thread;
+      await pausePolling(page);
+      let ambiguous = null;
+      await intercept(page, body => contradict(body, ambiguous));
+      await join(page, ready);
+      const note = card(page, id);
+      const form = page.locator('#collaborate');
+      const context = form.locator('#collaboration-context');
+      const reviewer = form.getByLabel('Reviewer');
+      const submit = button(form, action);
+      const posts = [];
+      page.on('request', req => { if (req.url().endsWith('/api/threads')) posts.push(req.postDataJSON()); });
+      await activate(note, action);
+      await context.getByText('Thread details').press('Enter');
+      await expect(context).toContainText(original.messages[0].answer.digest, { useInnerText: true });
+      if (assign) await reviewer.fill('Kai');
+      else await submit.focus();
+
+      // Only a change to this discussion's evidence expires the confirmation.
+      ambiguous = true;
+      await conditionalRead(page, ready);
+      await expect(card(page, other)).toContainText(unavailable);
+      await expect(context).toContainText('Current answer: No', { useInnerText: true });
+      await expect(submit).toBeEnabled();
+      ambiguous = false;
+      const snapshot = await conditionalRead(page, ready);
+      expect(snapshot.revision).toBe(ready.revision);
+      expect(snapshot.threads.find(t => t.id === id).controls[0].guard).toBe(original.controls[0].guard);
+      await expect(note).toContainText(unavailable);
+      await expect(context).toBeEmpty();
+      await expect(submit).toBeDisabled();
+      await expect(form.locator('#collaboration-error')).toContainText(/changed/i);
+      if (assign) {
+        await expect(reviewer).toHaveValue('Kai');
+        await reviewer.press('Enter');
+      } else await expect(button(form, 'Cancel')).toBeFocused();
+
+      ambiguous = null;
+      await conditionalRead(page, ready);
+      await expect(note.locator('.answer-result')).toContainText('Current answer: No');
+      await expect(context).toBeEmpty();
+      await expect(submit).toBeDisabled();
+      expect(posts).toEqual([]);
+      expect(cli('thread', ready.path, id).thread).toEqual(original);
+      await activate(form, 'Cancel');
+      await activate(note, action);
+      await expect(context).toContainText('Current answer: No', { useInnerText: true });
+      if (assign) await reviewer.fill('Kai');
+      await submit.press('Enter');
+      await expect(form).toBeHidden();
+      expect(posts).toMatchObject([{ op: action.toLowerCase(), id, guard: original.controls[0].guard }]);
+      expect(cli('thread', ready.path, id).thread.assignee).toBe(assign ? 'Kai' : undefined);
+    });
+}
+
 for (const [change, initial, refreshed] of [
   ['retire an approval', null, true],
   ['restore an approval', true, null],
@@ -98,14 +185,9 @@ for (const [change, initial, refreshed] of [
     const { ready, answer } = await start(presentation, request);
     const yes = await answer('go', true);
     const no = await answer('go', false);
-    // Drive the first conditional read and its repeat without a discussion edit.
-    await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
-    const now = Date.now();
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 10000);
+    await pausePolling(page);
     let ambiguous = initial;
-    await intercept(page, body => ambiguous === null ? body :
-      body.replace(`"value":${ambiguous}`, `"value":${!ambiguous},"value":${ambiguous}`));
+    await intercept(page, body => contradict(body, ambiguous));
     await join(page, ready);
     const article = await page.locator('#document strong').elementHandle();
     await activate(card(page, no), 'Reply');
@@ -133,11 +215,7 @@ for (const [change, initial, refreshed] of [
     }
 
     async function poll() {
-      const next = page.waitForResponse(`${ready.url}/api/document`);
-      await page.clock.fastForward(5000);
-      const response = await next;
-      expect(response.request().headers()['doct-article']).toBeTruthy();
-      expect(await response.json()).not.toHaveProperty('html');
+      await conditionalRead(page, ready);
       await check();
     }
 

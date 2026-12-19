@@ -97,6 +97,68 @@ test('signing out erases inspected change source and comparison metadata', async
   }
 });
 
+test('reported ranges identify their own passage and revision, not the parent discussion', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const source = 'Use a cache and queue.\n';
+  writeFileSync(file, source);
+  const jo = user('Jo', 'reader');
+  const { thread, revision } = cli('comment', file, '--quote', 'queue', '--body', 'Check this.', '--author', jo.name);
+  await gotoReview(page, await start([jo]));
+  await signIn(page, jo);
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+
+  function report(from, to) {
+    const { guard } = cli('thread', file, thread.id).thread.controls[0];
+    return cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+      '--guard', guard, '--author', 'Sam', '--body', 'Check here. @Jo', '--start', `${from}`, '--end', `${to}`).thread.messages.at(-1).id;
+  }
+  const cache = report(6, 11);
+  const queue = report(16, 21);
+  const both = report(6, 21);
+  const point = report(source.length, source.length);
+  const records = page.locator('#round-records');
+  const row = id => records.locator(`[data-target="message-${id}"]`);
+  const label = 'Reported range · Line 1, column 7 to Line 1, column 12';
+  await expect(row(cache)).toContainText(label);
+  await expect(row(cache)).not.toContainText(/column 17|sha256:|UTF-8 bytes/);
+  await expect(row(queue)).toContainText('Reported range · Line 1, column 17 to Line 1, column 22');
+  await expect(row(both)).toContainText('Reported range · Line 1, column 7 to Line 1, column 22');
+  await expect(row(point)).toContainText('Insertion point · Line 2, column 1');
+  const details = row(cache).locator('+ details');
+  await details.locator('summary').press('Enter');
+  await expect(details).toContainText('UTF-8 bytes 6–11');
+  await expect(details).toContainText(revision);
+  await row(cache).press('Enter');
+  const evidence = message(card(page, thread.id), cache);
+  await expect(evidence).toBeFocused();
+  await expect(evidence).toContainText(label, { useInnerText: true });
+  const activity = page.locator('#activity');
+  const reportItem = activity.locator(`[data-target="${cache}"]`).first();
+  await button(page, 'Remaining work').press('Enter');
+  await expect(reportItem).toContainText(label);
+  await button(activity, 'Close').press('Enter');
+  await button(page, 'Notifications').press('Enter');
+  await expect(reportItem).toContainText(label);
+  await reportItem.locator('+ details summary').press('Enter');
+  await expect(activity.locator('details[open]')).toContainText('UTF-8 bytes 6–11');
+
+  writeFileSync(file, source + 'Revised.\n');
+  for (const target of [reportItem, evidence, row(cache), row(queue), row(both), row(point)]) {
+    await expect(target).toContainText('Reported range · different revision', { useInnerText: true });
+    await expect(target).not.toContainText(/Line \d+, column/, { useInnerText: true });
+  }
+  await expect(details).toContainText(revision);
+  await expect(button(evidence, 'Show reported range')).toHaveCount(0);
+  change(session, 'delete-thread', thread.id);
+  for (const root of [records, activity]) {
+    await expect(root).not.toContainText(cache);
+    await expect(root).not.toContainText('Check here.');
+  }
+  await expect(evidence).toHaveCount(0);
+});
+
 test('requests and responses identify the reviewed occurrence and question', async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, 'Café worker and worker.\r\n');

@@ -1,5 +1,5 @@
 const { expect } = require('@playwright/test');
-const { renameSync, writeFileSync } = require('node:fs');
+const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { openLive, painted } = require('./open');
 const { test, join, inspect, submit } = require('./present');
 const { button, card, change, message } = require('./discussion');
@@ -110,6 +110,39 @@ test('live record details stay open on their own record and retire to a visible 
   await expect(records.getByText(/^Since your pass:/)).toBeInViewport();
   await page.keyboard.press('Tab');
   await expect(record(later.id)).toBeFocused();
+});
+
+test('a request under a different thread retires its comparison focus, details and link', async ({ page, session }) => {
+  const { earlier, later, record } = await livePass(page, session);
+  const { file, cli } = session;
+  const request = cli('request', file, later.id, '--to', 'Sam', '--body', 'Check this.').thread.messages.at(-1);
+  const records = page.getByRole('group', { name: 'Since your pass' });
+  const link = record(request.id);
+  const details = link.locator('+ details');
+  await details.locator('summary').press('Enter');
+  await expect(details.locator('p')).toContainText(later.id);
+  await pauseClassification(page);
+
+  const review = `${file}.doct.json`;
+  const saved = JSON.parse(readFileSync(review, 'utf8'));
+  [saved.threads[0].id, saved.threads[1].id] = [later.id, earlier.id];
+  writeFileSync(`${review}.new`, JSON.stringify(saved));
+  renameSync(`${review}.new`, review);
+  const entry = message(card(page, earlier.id), request.id);
+  await expect(entry).toBeVisible();
+  await expect(link).toHaveCount(0);
+  await expect(records).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(records).toBeFocused();
+
+  await page.evaluate(() => window.resumeDigests());
+  await expect(link).toContainText('Check this.');
+  await expect(details.locator('p')).toBeHidden();
+  await details.locator('summary').press('Enter');
+  await expect(details.locator('p')).toContainText(earlier.id);
+  await link.press('Enter');
+  await expect(entry).toBeFocused();
+  await expect(entry).toHaveAttribute('aria-current', 'true');
 });
 
 test('live pass updates keep focused evidence and a typing reviewer in place', { tag: '@journey' },
@@ -261,6 +294,54 @@ test('an outdated comparison keeps focused records in sight and offers an update
     await page.keyboard.press('Enter');
     await expect(source).toBeVisible();
     await expect(button(page, 'Compare')).toBeFocused();
+  });
+
+test('changed threads alone attribute identical current and moved answers to their original reviewers',
+  async ({ page, presentation }) => {
+    const { cli, present } = presentation;
+    const ready = await present('~~~doct-question\nversion: 1\nid: go\nkind: approve\nprompt: Proceed?\n~~~\n\nContext');
+    const file = ready.path;
+    async function answer(author) {
+      await join(page, ready, author);
+      await button(page, 'Question · Proceed?').press('Enter');
+      await page.getByRole('radio', { name: 'No' }).press('Space');
+      await button(page, 'Queue answer').press('Enter');
+      await button(page, 'Close questions').press('Enter');
+      await inspect(page);
+      const { thread_ids: [id] } = await submit(page);
+      await expect(card(page, id)).toContainText('Current answer: No');
+      return id;
+    }
+    const jo = await answer('Jo');
+    const sam = await answer('Sam');
+    await page.locator('#round > summary').press('Enter');
+    await button(page, 'Mark reviewed').press('Enter');
+    await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+    cli('reattach', file, jo, '--quote', 'Context');
+    await expect(card(page, jo)).toContainText('Stale answer: No');
+    await button(page, 'Remaining work').press('Enter');
+    const group = id => page.locator(`#activity-items [data-group="${id}"] > .review-label`);
+    await expect(group(jo)).toContainText('Jo · Proceed? Stale answer: No');
+    await expect(group(jo)).toContainText('Context');
+    await expect(group(sam)).toContainText('Sam · Proceed? Current answer: No');
+    await button(page.locator('#activity'), 'Close').press('Enter');
+
+    for (const id of [jo, sam]) cli('resolve', file, id);
+    const records = page.locator('#round-records');
+    const row = id => records.locator(`[data-target="thread-${id}"]`);
+    await expect(records).toContainText('0 new, 2 changed discussion records');
+    await expect(row(jo)).toContainText('Jo · Proceed? Stale answer: No');
+    await expect(row(jo)).toContainText('Discussion moved · Line 8');
+    await expect(row(jo)).toContainText('Context');
+    await expect(row(jo)).not.toContainText('Sam');
+    await expect(row(sam)).toContainText('Sam · Proceed? Current answer: No');
+    await expect(row(sam)).not.toContainText('Jo');
+    await row(jo).press('Enter');
+    await expect(card(page, jo)).toBeFocused();
+    change({ cli, file }, 'delete-thread', jo);
+    await expect(row(jo)).toHaveCount(0);
+    await expect(records).not.toContainText('Jo');
+    await expect(row(sam)).toContainText('Sam · Proceed? Current answer: No');
   });
 
 test('pass records retire obsolete choices before classification completes', async ({ page, presentation }) => {

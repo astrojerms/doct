@@ -1,5 +1,6 @@
 import {inlineEdits, sourceLocations} from './inline.js';
-import {outcome as proposalOutcome, recordLabel, reviewDetails} from './collaboration.js';
+import {outcome as proposalOutcome, recordLabel, reportedRangeDetails, reviewDetails} from './collaboration.js';
+import {targetLabel} from './artifacts.js';
 import {protectPass, unlockPass} from './recovery.js';
 import {answerWarning} from './questions.js';
 
@@ -217,16 +218,21 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const view = getView();
     const {index, message, suggestion, warning} = record;
     const current = view.threads[index];
-    const {location} = current;
-    const where = suggestion || message?.request || message?.response ? '' :
-      location.state === 'attached' ? ` · ${position(location.start)}` : ` · Not placed · ${location.state}`;
+    const {location, target} = current;
+    const ownPlacement = suggestion || message?.request || message?.response || message?.address?.start !== undefined ||
+      (message ? message.answer : current.answer_selection);
+    const where = ownPlacement ? '' : location.state === 'attached' ?
+      ` · ${message?.address ? 'Discussion · ' : ''}${position(location.start)}` : ` · Not placed · ${location.state}`;
+    const artifact = target ? ` · ${targetLabel(target, true)}` : '';
     const what = suggestion ? 'proposal' : warning ? 'message (answer evidence unavailable)' :
       message?.answer ? 'answer' : message ? 'message' : 'thread';
     const description = recordLabel(current, message, suggestion, view.revision, position);
-    const label = `${row.dataset.kind} ${what} · thread #${index + 1} · ${current.status}${where} · ${description}`;
+    const label = `${row.dataset.kind} ${what} · thread #${index + 1} · ${current.status}${where}${artifact} · ${description}`;
     if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
     const decision = suggestion ? ` · ${proposalOutcome(suggestion)}` : '';
-    const detail = `Thread ${current.id} · ${record.key.replace(':', ' ')}${decision}`;
+    let detail = `Thread ${current.id} · ${record.key.replace(':', ' ')}${decision}`;
+    if (message?.address?.start !== undefined) detail += ` · ${reportedRangeDetails(message.address)}`;
+    if (target) detail += ` · ${targetLabel(target)}`;
     const evidence = row.lastChild.lastChild;
     if (evidence.textContent !== detail) evidence.textContent = detail;
   }
@@ -235,6 +241,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   // opening answer. Refresh it from verified evidence before awaiting any
   // fingerprint, and retire links that no longer have a visible target.
   function refreshRows(visible) {
+    const {threads} = getView();
     const remaining = new Map();
     for (const row of records.children) {
       if (row.id) remaining.set(row.id.slice('round-'.length), row);
@@ -242,7 +249,9 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     for (const record of visible) {
       if (!remaining.size) break;
       const row = remaining.get(record.key);
-      if (!row) continue;
+      // The disclosure and navigation callback belong to the pair, not
+      // just the message or proposal ID. Retire a reparented row now.
+      if (!row || row.dataset.thread !== threads[record.index].id) continue;
       describeRow(row, record);
       remaining.delete(record.key);
     }
@@ -272,6 +281,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
           if (!row) {
             row = element('div');
             row.id = key;
+            row.dataset.thread = thread;
             row.dataset.kind = kind;
             const item = element('button');
             item.dataset.target = target;

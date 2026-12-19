@@ -71,11 +71,6 @@ func (b comparisonBody) appendRows(dst []string, start, end int) []string {
 	return dst
 }
 
-type compareInsert struct {
-	edit  int
-	after bool // after the anchor row, at an insertion point inside it
-}
-
 type editCoverage struct {
 	first  int    // first row with visible text, or -1
 	hidden bool   // part of the source isn't represented by whole cells
@@ -196,6 +191,66 @@ func (page comparisonPage) coverage(source string, r revision.Range, edit int, r
 	return c
 }
 
+// insertionRow returns the gap before a row (len(rows) for EOF). A caption
+// has a source origin but no text cells, so searching by through alone can
+// skip an entire block. A line boundary between known rows belongs in their
+// gap; within a line require an exact cell edge, never part of a transform.
+func insertionRow(rows Rows, source string, from, p int) (int, bool) {
+	if p == len(source) {
+		return len(rows), true
+	}
+	if p == 0 {
+		return 0, true
+	}
+	line := source[p-1] == '\n'
+	knownGap := line
+	for i := from; i < len(rows); i++ {
+		row := rows[i]
+		if !rows.hasText(i) {
+			start, ok := row.constructOffset()
+			if !ok {
+				// A generated row such as a rule may be on either side.
+				knownGap = false
+				continue
+			}
+			if p <= start {
+				return i, p == start || knownGap
+			}
+			if row.drawing && p < row.media.end {
+				return i, false
+			}
+			knownGap = line
+			continue
+		}
+		if row.through < p {
+			// Literal panels preserve line breaks, even before blank rows
+			// or a closing fence with no mapped cell of its own.
+			if row.panel && line {
+				if gap := source[row.through:p]; gap == "\n" || gap == "\r\n" {
+					return i + 1, true
+				}
+			}
+			knownGap = line
+			continue
+		}
+		first := true
+		for _, ch := range row.Cells {
+			if ch.Start < 0 {
+				continue
+			}
+			if first && p <= ch.Start {
+				return i, p == ch.Start || knownGap
+			}
+			if p <= ch.End {
+				// Put a deletion within a rendered row just after that row.
+				return i + 1, p == ch.Start || p == ch.End
+			}
+			first = false
+		}
+	}
+	return len(rows), knownGap
+}
+
 // renderComparison lays out the current side as an ordinary rendered page and
 // inserts each removed run as inert rows of the old side at its insertion
 // point. A change without a mapped rendered position is labeled a source
@@ -243,33 +298,27 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 		}
 		return -1
 	}
-	inserts := make(map[int][]compareInsert)
-	var tail []int
+	inserts := make(map[int][]int)
+	from := 0
 	for i, e := range edits {
 		if !body.source[i] && e.After.Start < e.After.End {
 			current := page.coverage(after, e.After, i, e.Kind == "changed")
 			if current.first >= 0 && (e.Kind != "changed" || current.text != prior[i].text) {
 				prior[i].hidden = prior[i].hidden || current.hidden
-				inserts[current.first] = append(inserts[current.first], compareInsert{edit: i})
+				inserts[current.first] = append(inserts[current.first], i)
 				continue
 			}
 			body.source[i] = true
 			removed[i] = nil
 		}
-		p := e.After.Start
-		r := sort.Search(len(rows), func(r int) bool { return rows[r].through > p })
-		if r == len(rows) {
-			tail = append(tail, i)
-			continue
+		r, exact := insertionRow(rows, after, from, e.After.Start)
+		if !exact {
+			body.source[i] = true
+			removed[i] = nil
 		}
-		start := -1
-		for _, ch := range rows[r].Cells {
-			if ch.Start >= 0 {
-				start = ch.Start
-				break
-			}
-		}
-		inserts[r] = append(inserts[r], compareInsert{edit: i, after: start >= 0 && start < p})
+		inserts[r] = append(inserts[r], i)
+		// The next edit may share the row just before this insertion.
+		from = max(0, r-1)
 	}
 
 	emit := func(i int) {
@@ -282,10 +331,8 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 		body.lines = append(body.lines, removed[i]...)
 	}
 	for r, row := range rows {
-		for _, in := range inserts[r] {
-			if !in.after {
-				emit(in.edit)
-			}
+		for _, i := range inserts[r] {
+			emit(i)
 		}
 		mark := "  "
 		text := paintCells(row.Cells, func(ch Cell) string {
@@ -300,13 +347,8 @@ func renderComparison(before, after string, edits []revision.InlineEdit, width i
 			return cellStyle(ch)
 		})
 		body.lines = append(body.lines, prefixed(gutter, mark, text))
-		for _, in := range inserts[r] {
-			if in.after {
-				emit(in.edit)
-			}
-		}
 	}
-	for _, i := range tail {
+	for _, i := range inserts[len(rows)] {
 		emit(i)
 	}
 	return body

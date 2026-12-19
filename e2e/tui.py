@@ -666,6 +666,19 @@ def comparison_view():
         see("n", "Comparison · Change 2/2")
         see("\r", "Change 2/2 · changed", "O back to comparison")
 
+    # A closing fence has no text cell; the removal still belongs to Go.
+    DOC.write_text("```go\nkeep\nold\n```\n```python\nnext\n```\n")
+    guard = cli("round", DOC, "--as", "Jo")["guard"]
+    cli("round", DOC, "--as", "Jo", "--mark-reviewed", guard)
+    DOC.write_text("```go\nkeep\n```\n```python\nnext\n```\n")
+    with terminal(DOC) as (see, _):
+        see("", "│ next", "Document focus")
+        frame = see("O", "Comparison · Change 1/1", "removed · not in current source",
+                    "│ keep", "- │ old", "╭─ python", "│ next")
+        shown = CSI.sub(b"", frame).decode(errors="replace")
+        assert shown.index("│ keep") < shown.index("- │ old") < shown.index("╭─ python"), shown
+        see("t", r'- bytes 11–15 "old\n"', '+ bytes 11–11 ""', r'+ line 3 "```\n"')
+
 
 def evidence_ranges():
     DOC.write_text("[Read](old.pdf).\n\nSee the plan.")

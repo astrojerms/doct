@@ -45,6 +45,7 @@ func TestComparisonUnmappedEdits(t *testing.T) {
 		{"a e&#x301;b&#x301;c", "a éb́c"},
 		{"A B", "A  B"},
 		{"A\r\nB", "A\nB"},
+		{"Keep.\n\nOld.\n\n---\n\nNext.\n", "Keep.\n\n---\n\nNext.\n"},
 	} {
 		_, edits := revision.Changes([]byte(tc.before), []byte(tc.after))
 		body := renderComparison(tc.before, tc.after, edits, 90)
@@ -131,6 +132,59 @@ func TestRemovedRowsKeepFencedCodeContext(t *testing.T) {
 	shown := plainView(strings.Join(body.lines, "\n"))
 	if !strings.Contains(shown, "- │ **literal** [link](destination)") {
 		t.Fatalf("removed code must keep literal Markdown:\n%s", shown)
+	}
+}
+
+func TestComparisonDeletionBoundaries(t *testing.T) {
+	const goBlock = "```go\nkeep\n```\n"
+	const pythonBlock = "```python\nnext\n```\n"
+	for _, tc := range []struct {
+		name, left, deleted, right string
+		want                       []string
+	}{
+		{"last code line", "```go\nkeep\n", "old\n", "```\n" + pythonBlock,
+			[]string{"╭─ go", "│ keep", "- │ old", "╭─ python", "│ next"}},
+		{"before generated rule", "```go\nkeep\n", "old\n", "```\n---\n" + pythonBlock,
+			[]string{"│ keep", "- │ old", "──", "╭─ python", "│ next"}},
+		{"first code line", goBlock + "```python\n", "old\n", "next\n```\n",
+			[]string{"│ keep", "╭─ python", "- │ old", "│ next"}},
+		{"only code line", "```go\r\n", "old\r\n", "```\r\n" + pythonBlock,
+			[]string{"╭─ go", "- │ old", "╭─ python", "│ next"}},
+		{"before first block", "", "Old prose.\n\n", goBlock,
+			[]string{"- Old prose.", "╭─ go", "│ keep"}},
+		{"between blocks", goBlock, "Old prose.\n", pythonBlock,
+			[]string{"│ keep", "- Old prose.", "╭─ python", "│ next"}},
+		{"after last caption", goBlock + "```python\n```\n", "Old prose.\n", "",
+			[]string{"│ keep", "╭─ python", "- Old prose."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, after := tc.left+tc.deleted+tc.right, tc.left+tc.right
+			_, edits := revision.Changes([]byte(before), []byte(after))
+			body := renderComparison(before, after, edits, 90)
+			shown := plainView(strings.Join(body.lines, "\n"))
+			rest := shown
+			for _, part := range tc.want {
+				var ok bool
+				if _, rest, ok = strings.Cut(rest, part); !ok {
+					t.Fatalf("expected %q in order:\n%s", tc.want, shown)
+				}
+			}
+		})
+	}
+}
+
+func TestComparisonDeletionInsideEntity(t *testing.T) {
+	before, after := "a&am!Xp;b", "a&amp;b"
+	_, edits := revision.Changes([]byte(before), []byte(after))
+	body := renderComparison(before, after, edits, 90)
+	view := strings.Join(body.lines, "\n")
+	if !strings.Contains(view, "source change · rendered position not shown · t raw") || strings.Contains(view, removedStyle) {
+		t.Fatalf("painted a removal inside a decoded entity: %s", view)
+	}
+	raw := rawComparison(before, after, edits, 90)
+	shown := plainView(strings.Join(raw.appendRows(nil, 0, raw.len()), "\n"))
+	if !strings.Contains(shown, `- bytes 4–6 "!X"`) || !strings.Contains(shown, `+ bytes 4–4 ""`) {
+		t.Fatalf("missing exact removal and insertion point: %s", shown)
 	}
 }
 

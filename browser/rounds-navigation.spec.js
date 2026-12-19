@@ -4,6 +4,11 @@ const { openLive, painted } = require('./open');
 const { test, join, inspect, submit } = require('./present');
 const { button, card, change, message } = require('./discussion');
 
+async function command(page, name) {
+  await page.keyboard.press('Control+k');
+  await button(page.locator('#palette'), name).press('Enter');
+}
+
 async function search(page, query) {
   await button(page, 'Search').click();
   await page.locator('#query').fill(query);
@@ -698,6 +703,108 @@ test('keyboard steps reveal the source-only change index on a narrow screen', as
   await expect(inline).toBeInViewport();
 });
 
+test('view commands retain a visible discussion or toolbar control below the document', async ({ page, session }) => {
+  await page.setViewportSize({ width: 390, height: 560 });
+  const { file, cli, start } = session;
+  const words = ['cache', 'queue', 'worker', 'timer'];
+  writeFileSync(file, `Use a ${words.join(', ')}.\n`);
+  const threads = words.map(word => cli('comment', file, '--quote', word, '--body', `Which ${word}?`).thread);
+  await openLive(page, await start());
+  await command(page, 'Mark reviewed');
+  await expect(page.locator('#round-baseline')).toContainText('available');
+  const reply = button(card(page, threads.at(-1).id), 'Reply');
+  await reply.focus();
+  await expect(reply).toBeInViewport();
+  await expect(page.locator('#document')).not.toBeInViewport();
+  for (const [action, origin] of [['Compare', reply], ['Full view', button(page, 'Search')]]) {
+    await origin.focus();
+    const top = (await reply.boundingBox()).y;
+    await command(page, action);
+    await expect(button(page, action)).toHaveAttribute('aria-pressed', 'true');
+    await expect(origin).toBeFocused();
+    await expect(origin).toBeInViewport();
+    expect(Math.abs((await reply.boundingBox()).y - top)).toBeLessThanOrEqual(1);
+  }
+});
+
+test('replacing an inspected pass keeps Mark reviewed visible in a short panel', async ({ page, session }) => {
+  await page.setViewportSize({ width: 320, height: 360 });
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a cache.\n');
+  cli('comment', file, '--quote', 'cache', '--body', 'Which cache?');
+  await openLive(page, await start());
+  await command(page, 'Mark reviewed');
+  const mark = button(page, 'Mark reviewed');
+  await expect(page.locator('#round-baseline')).toContainText('available');
+  await expect(mark).toBeInViewport({ ratio: 0.99 });
+  const details = page.locator('#round-revisions');
+  await details.locator('summary').press('Enter');
+  await expect(details.locator('p')).toBeVisible();
+  await pauseClassification(page);
+  await command(page, 'Mark reviewed');
+  await expect(mark).toBeFocused();
+  await expect(mark).toBeInViewport({ ratio: 0.99 });
+  const top = (await mark.boundingBox()).y;
+  await page.evaluate(() => window.resumeDigests());
+  await expect(details.locator('p')).toBeHidden();
+  await expect(page.locator('#round-records')).toContainText('0 new, 0 changed');
+  await expect(mark).toBeFocused();
+  await expect(mark).toBeInViewport({ ratio: 0.99 });
+  expect(Math.abs((await mark.boundingBox()).y - top)).toBeLessThanOrEqual(1);
+});
+
+test('updating from the short pass panel leaves its replacement control visible', async ({ page, session }) => {
+  await page.setViewportSize({ width: 320, height: 360 });
+  await session.open('Old plan.');
+  await command(page, 'Mark reviewed');
+  await expect(page.locator('#round-baseline')).toContainText('available');
+  await command(page, 'Compare');
+  writeFileSync(session.file, 'New plan.');
+  const update = button(page, 'Update comparison');
+  await update.focus();
+  await expect(update).toBeInViewport({ ratio: 0.99 });
+  await command(page, 'Update comparison');
+  const compare = button(page, 'Compare');
+  await expect(compare).toBeFocused();
+  await expect(compare).toBeInViewport({ ratio: 0.99 });
+  await expect(page.locator('#document [data-ghost]')).toHaveCount(1);
+});
+
+test('view commands keep the current passage after moving away from a selected change', async ({ page, session }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const plan = word => `${'Start.\n\n'.repeat(25)}${word} plan.\n\n${'More.\n\n'.repeat(30)}Read here.\n\n${'End.\n\n'.repeat(20)}`;
+  await session.open(plan('Old'));
+  await command(page, 'Mark reviewed');
+  await expect(page.locator('#round-baseline')).toContainText('available');
+  writeFileSync(session.file, plan('New'));
+  const article = page.locator('#document');
+  await expect(article).toContainText('New plan.');
+  await command(page, 'Compare');
+  await page.keyboard.press('.');
+  const inline = article.locator('[data-ghost]');
+  await expect(inline).toBeInViewport();
+  await expect(page.locator('#changes [aria-current]')).toBeFocused();
+  await command(page, 'Full view');
+  await expect(article.getByText('New plan.')).toBeInViewport();
+  await expect(article).toBeFocused();
+  await command(page, 'Compare');
+  await expect(inline).toBeInViewport();
+  await page.keyboard.press('.');
+  writeFileSync(session.file, plan('Next'));
+  const update = button(page, 'Update comparison');
+  await expect(update).toBeFocused();
+  await expect(update).not.toBeInViewport();
+  const passage = article.getByText('Read here.');
+  await passage.evaluate(node => node.scrollIntoView({ block: 'center' }));
+  const top = (await passage.boundingBox()).y;
+  for (const action of ['Update comparison', 'Full view', 'Compare']) {
+    await command(page, action);
+    await expect(inline).toHaveCount(action === 'Full view' ? 0 : 1);
+    await expect(article).toBeFocused();
+    expect(Math.abs((await passage.boundingBox()).y - top), action).toBeLessThanOrEqual(1);
+  }
+});
+
 for (const [width, height] of [[1280, 900], [390, 740]]) {
   test(`comparison stays outside discussions and works from Commands at ${width}px`, async ({ page, session }) => {
     await page.setViewportSize({ width, height });
@@ -749,8 +856,7 @@ for (const [width, height] of [[1280, 900], [390, 740]]) {
       await article.focus();
       await passage.evaluate(node => node.scrollIntoView({ block: 'center' }));
       const top = (await passage.boundingBox()).y;
-      await page.keyboard.press('Control+k');
-      await button(page.locator('#palette'), action).press('Enter');
+      await command(page, action);
       await expect(article.locator('[data-ghost]')).toHaveCount(action === 'Compare' ? 1 : 0);
       expect(Math.abs((await passage.boundingBox()).y - top), action).toBeLessThanOrEqual(1);
     }

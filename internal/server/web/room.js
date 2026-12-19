@@ -242,6 +242,7 @@ function picker(dialog, list) {
 
 export function createRoom({ranges, navigate, active, onResolved, notify, search, outline, nextUnread, nextMatch, nextChange, canComment, canEdit}) {
   const folded = new Set();
+  const passViews = new Map();
   const space = () => spaceCards(ranges);
   let ready = false, lastFocus;
   settings(onResolved);
@@ -425,14 +426,11 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
       command('Comparison pass', () => showPass(round.querySelector('summary')));
       for (const item of round.querySelectorAll('.round-actions button:enabled:not([hidden])')) {
         if (item.id === 'prev-change' || item.id === 'next-change') continue;
-        command(item.textContent, () => {
-          // View switches capture the visible passage before changing it.
-          // Revealing the controls first would make that the top of the page.
-          if (item.id === 'compare' || item.id === 'full-view' || item.id === 'update-comparison') {
-            article.focus({preventScroll: true});
-          } else showPass(item);
+        // Switch views at the dialog opener, without visiting the pass panel.
+        command(item.textContent, passViews.get(item) || (() => {
+          showPass(item);
           item.click();
-        });
+        }));
       }
     }
     for (const item of document.querySelectorAll('#presentation:not([hidden]) button:enabled:not([hidden])')) {
@@ -500,7 +498,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     rail.style.removeProperty('--tail');
     disclosure(toggle, true, 'Hide threads');
   }
-  return {prepare, layout, reveal, discuss, align: (card, target) => align(ranges, card, target), clear, marginFocus, modal,
+  return {prepare, layout, reveal, discuss, align: (card, target) => align(ranges, card, target), clear, marginFocus, modal, passViews,
     get showResolved() { return $('#show-resolved').checked; },
     get confirmChanges() { return $('#confirm-changes').checked; }
   };

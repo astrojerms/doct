@@ -189,7 +189,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     list.hidden = mode !== 'compare' || !changes;
     if (mode === 'outdated' && (list.contains(focused) || focused === prevButton || focused === nextButton)) {
       update.focus({preventScroll: true});
-    } else if (focused === update && update.hidden) compareButton.focus();
+    } else if (focused === update && update.hidden) compareButton.focus({preventScroll: true});
   }
 
   function preserveFocus(change) {
@@ -207,9 +207,14 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       const shift = scroller.getBoundingClientRect().bottom - box.bottom;
       if (shift) window.scrollBy(0, shift);
     } else if (visible) {
-      const current = document.activeElement;
+      // A view switch can remove the focused row or disable its controls.
+      let current = document.activeElement;
+      if (current === document.body || current.disabled || !current.getClientRects().length) {
+        current = compareButton;
+        current.focus({preventScroll: true});
+      }
       if (current === focused) scroller.scrollTop += focused.getBoundingClientRect().top - top;
-      else if (current === update) update.scrollIntoView({block: 'nearest'});
+      else if (current === update || current === compareButton) current.scrollIntoView({block: 'nearest'});
       else if (current === records) records.firstElementChild.scrollIntoView({block: 'nearest'});
     }
   }
@@ -348,17 +353,21 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     if (getView()?.revision !== view.revision || !sameScope(currentScope(), inspected)) {
       return notify('The review changed while marking. Inspect it and mark again.');
     }
-    discard();
-    pass = {
-      markdown: bytes, revision: view.revision, origin: location.origin, lifetime: 'page', runs: geometry,
-      headings: view.headings,
-      ids: new Set(listed.map(r => r.id)), states: new Set(listed.map(r => r.fingerprint))
-    };
-    scope = inspected;
-    baseline = 'available';
-    status.textContent = 'Marked reviewed in this page. Nothing was sent or recorded in the review.';
+    // Replacing a pass collapses its revision details above Mark reviewed.
+    // Anchor that layout change now, separately from the later record update.
+    preserveFocus(() => {
+      discard();
+      pass = {
+        markdown: bytes, revision: view.revision, origin: location.origin, lifetime: 'page', runs: geometry,
+        headings: view.headings,
+        ids: new Set(listed.map(r => r.id)), states: new Set(listed.map(r => r.fingerprint))
+      };
+      scope = inspected;
+      baseline = 'available';
+      status.textContent = 'Marked reviewed in this page. Nothing was sent or recorded in the review.';
+      render();
+    });
     await classify();
-    render();
   };
 
   // Ordered, classified changes between the pass and the displayed source.
@@ -603,17 +612,22 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   // Keep the reading position across views: the first visible exact run.
   function anchor() {
     const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
-    for (const run of getRuns() ?? []) {
-      const rect = run.span.getBoundingClientRect();
-      if (rect.height && rect.bottom > top) return {start: run.start, top: rect.top};
+    const bounds = article.getBoundingClientRect();
+    if (bounds.bottom <= top || bounds.top >= innerHeight) return;
+    for (const {span, start} of getRuns() ?? []) {
+      const rect = span.getBoundingClientRect();
+      if (rect.top >= innerHeight) return;
+      if (rect.height && rect.bottom > top) return {span, start, top: rect.top};
     }
   }
 
   function restorePosition(position) {
     if (!position) return;
-    const run = getRuns().find(r => r.end > position.start);
-    if (!run) return;
-    window.scrollBy(0, run.span.getBoundingClientRect().top - position.top);
+    // A run that began at a change may now be mid-paragraph.
+    const {span, start, top} = position;
+    const target = span.isConnected ? span : project({start, end: start});
+    const rect = target?.getBoundingClientRect();
+    if (rect?.height) window.scrollBy(0, rect.top - top);
   }
 
   function showIndex() {
@@ -636,8 +650,6 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   }
 
   function compare() {
-    if (!pass) return;
-    const position = anchor();
     undecorate();
     comparison = compute();
     mode = 'compare';
@@ -648,21 +660,37 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     status.textContent = !count ? 'No source changes since your pass. Discussion changes are listed below.' :
       `${count} source change${count === 1 ? '' : 's'} since your pass. Removed text in the preview cannot be selected.`;
     render();
-    if (active >= 0) focusChange(active);
-    else restorePosition(position);
   }
 
   function full() {
-    const item = mode === 'compare' && comparison.items[active];
-    const position = !item?.placement && anchor();
     undecorate();
     mode = pass ? 'full' : mode;
     if (mode === 'outdated') mode = 'full';
     status.textContent = pass ? 'Showing the full current document.' : '';
     render();
+  }
+
+  function switchView(show, fromCommand) {
+    if (show === compare && !pass) return;
+    const item = mode === 'compare' && comparison.items[active];
+    const position = (fromCommand || show === compare || !item?.placement) && anchor();
+    preserveFocus(show);
+    // Commands toggle the view where the reader is, even after scrolling
+    // away from a selected change. The panel buttons return to the selection.
+    if (fromCommand) {
+      restorePosition(position);
+      const focused = document.activeElement;
+      const {top, bottom} = focused.getBoundingClientRect();
+      const edge = focused.closest('.bar') ? 0 : Math.max(0, $('.bar').getBoundingClientRect().bottom);
+      if (focused === document.body || focused.disabled || bottom <= edge || top >= innerHeight) {
+        (position ? article : $('#commands')).focus({preventScroll: true});
+      }
+      return;
+    }
+    if (show === compare && active >= 0) return focusChange(active);
+    if (show !== full || !item?.placement) return restorePosition(position);
     // Rejoining the split runs collapses their live DOM ranges. Project
     // the selected bytes again, not the paragraph containing the old range.
-    if (!item?.placement) return restorePosition(position);
     const {edit, placement} = item;
     let target = edit.after;
     if (edit.kind === 'removed') {
@@ -741,9 +769,10 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     $('#back-to-change').click();
   };
 
-  compareButton.onclick = () => compare();
-  fullButton.onclick = () => full();
-  update.onclick = () => compare();
+  for (const [button, show] of [[compareButton, compare], [fullButton, full], [update, compare]]) {
+    button.onclick = () => switchView(show, false);
+    room.passViews.set(button, () => switchView(show, true));
+  }
   prevButton.onclick = () => step(-1);
   nextButton.onclick = () => step(1);
   forgetButton.onclick = async () => {

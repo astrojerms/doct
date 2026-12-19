@@ -1,6 +1,7 @@
 import {inlineEdits, sourceLocations} from './inline.js';
 import {outcome as proposalOutcome} from './collaboration.js';
 import {protectPass, unlockPass} from './recovery.js';
+import {answerWarning} from './questions.js';
 
 // A live review pass is one reviewer's deliberate observation of this open
 // client: the inspected Markdown, revision, heading offsets and fingerprints
@@ -56,8 +57,9 @@ function visibleRecords(view) {
     for (const m of thread.messages) {
       if (m.deleted) continue;
       const state = [m.author, !!m.agent, m.body, m.edited_at ?? '', m.request ?? null, m.response ?? null, m.address ?? null];
-      if (m.answer) state.push(m.answer);
-      out.push({key: `message:${m.id}`, thread: thread.id, message: m.id, answer: !!m.answer, state});
+      const warning = answerWarning(thread, m);
+      if (warning || m.answer) state.push(warning || m.answer);
+      out.push({key: `message:${m.id}`, thread: thread.id, message: m.id, answer: !!m.answer, warning, state});
     }
     for (const s of thread.suggestions ?? []) {
       out.push({key: `suggestion:${s.id}`, thread: thread.id, suggestion: s,
@@ -202,7 +204,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
         const id = message ?? suggestion ?? thread;
         const target = `${type}-${id}`;
         if (index < 50) {
-          const what = suggestion ? 'proposal' : record.answer ? 'answer' : type;
+          const what = suggestion ? 'proposal' : record.warning ? 'message (answer evidence unavailable)' : record.answer ? 'answer' : type;
           const decision = suggestion ? ` · ${proposalOutcome(record.suggestion)}` : '';
           const key = `round-${record.key}`;
           let item = document.getElementById(key);

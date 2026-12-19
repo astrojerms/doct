@@ -4,7 +4,7 @@ import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
-import {answerDetails, answerSummary, checkQuestions, createQuestions} from './questions.js';
+import {answerDetails, answerSummary, answerWarning, checkQuestions, createQuestions} from './questions.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
 import {createRounds} from './rounds.js';
@@ -752,11 +752,12 @@ async function copyLink(target, link) {
 function timeLabel(value) {
   const time = document.createElement('time');
   time.dateTime = time.title = value;
-  time.textContent = timestamp.format(new Date(value));
+  const date = new Date(value);
+  time.textContent = Number.isFinite(date.getTime()) ? timestamp.format(date) : 'Time unavailable';
   return time;
 }
 
-function appendMessage(container, record, parent, control, kind) {
+function appendMessage(container, record, parent, control, kind, warning) {
   const row = document.createElement('div');
   const by = document.createElement('strong');
   by.textContent = record.author;
@@ -808,7 +809,7 @@ function appendMessage(container, record, parent, control, kind) {
       else copyLink(target, `${location.origin}/${messageFragment(parent, id)}`);
     });
     // A generated summary quotes the literal value, not an authored link.
-    if (workspace && record.body.includes('#') && (!record.answer || record.body !== answerSummary(record.answer))) {
+    if (workspace && !warning && record.body.includes('#') && (!record.answer || record.body !== answerSummary(record.answer))) {
       workspace.references(actions, record.body);
     }
     if (control.manage && !record.request && !record.response) {
@@ -954,12 +955,15 @@ function threadCard(thread, i, expanded) {
   const content = find('.messages');
   const opener = messages[0]?.created_at === thread.created_at;
   if (!opener) appendMessage(content, thread);
+  const details = answerDetails(thread, view.revision);
   messages.forEach((item, index) => {
-    appendMessage(content, item, id, thread.controls[index + 1], opener && !index ? 'comment' : 'reply');
-    if (!index && item.answer && !item.deleted) {
-      content.lastElementChild.querySelector('.message-body').before(answerDetails(thread, view.revision));
-    }
+    appendMessage(content, item, id, thread.controls[index + 1], opener && !index ? 'comment' : 'reply', answerWarning(thread, item));
   });
+  if (details) {
+    const body = content.querySelector('.message:first-child .message-body');
+    if (body) body.before(details);
+    else content.prepend(details);
+  }
   find('.reply').hidden = !canComment() || status === 'resolved';
   find('.resolve').hidden = !canEdit();
   find('.reattach').hidden = !canEdit() || !!thread.target;

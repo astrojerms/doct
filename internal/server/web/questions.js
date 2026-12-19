@@ -99,7 +99,114 @@ export function matchesQuestion(view, item, editing = false) {
 }
 
 const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
+// Only verified openers get a definition. A null entry means the snapshot
+// supplied contradictory or unverifiable evidence, not an ordinary comment.
 const originals = new WeakMap();
+const unavailable = 'Could not verify the original answer.';
+const revisionID = value => typeof value === 'string' && /^sha256:[a-f0-9]{64}$/.test(value);
+const validText = value => nonblank(value) && !/\p{Cs}/u.test(value);
+
+function validTime(value) {
+  // Go projects UTC timestamps with up to nine fractional digits. Date
+  // alone accepts impossible dates and loses sub-millisecond differences.
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value) ||
+      /^0001-01-01T00:00:00(?:\.0+)?Z$/.test(value)) return false;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === value.slice(0, 19);
+}
+
+// As in review.isAnswerID, the first half identifies the parent even if
+// both annotations disappear. Length alone doesn't reserve legacy IDs.
+async function answerID(parent, id) {
+  if (typeof parent !== 'string' || parent.length !== 26 || typeof id !== 'string' || id.length !== 52 || !crypto.subtle) return false;
+  const data = encoder.encode(`doct-answer-parent-v1\0${parent}\0${id.slice(26)}`);
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let text = '', bits = 0, buffer = 0;
+  for (let i = 0; i < 16; i++) {
+    buffer = (buffer << 8) | hash[i];
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      text += alphabet[(buffer >>> bits) & 31];
+    }
+  }
+  return id.startsWith(text + alphabet[(buffer << (5 - bits)) & 31]);
+}
+
+function validOpener(thread, opener) {
+  const {controls, messages} = thread;
+  return !thread.deleted && !thread.target && (thread.status === 'open' || thread.status === 'resolved') &&
+    !opener.deleted && !opener.agent && !opener.request && !opener.response && !opener.address &&
+    validText(opener.author) && opener.author === thread.author && validText(opener.body) &&
+    validTime(opener.created_at) && opener.created_at === thread.created_at &&
+    (opener.edited_at === undefined ? opener.edited_by === undefined :
+      validTime(opener.edited_at) && validText(opener.edited_by)) &&
+    controls?.length === messages.length + 1 && controls[0]?.id === thread.id && nonblank(controls[0].guard) &&
+    messages.every((m, i) => controls[i + 1]?.id === m.id && nonblank(controls[i + 1].guard) &&
+      !!m.deleted === (m.body === ''));
+}
+
+// Verify the current mark separately. A reattachment can be a valid stale
+// discussion, but a made-up mark must not turn a contradiction into one.
+async function validPlacement({anchor, location, current_quote}, view, source) {
+  const {before = 0, after = 0, context = '', start, quote} = anchor;
+  if (!revisionID(anchor.revision) || !quote || typeof quote !== 'string' || /\p{Cs}/u.test(quote) ||
+      !Number.isSafeInteger(start) || !Number.isInteger(before) || before < 0 || before > 32 || start < before ||
+      !Number.isInteger(after) || after < 0 || after > 32 || current_quote || location.reason ||
+      (before + after ? !/^[a-f0-9]{64}$/.test(context) : context !== '')) return false;
+  const unplaced = state => location.state === state && location.start === undefined && location.end === undefined;
+  const length = encoder.encode(quote).length;
+  let offset = start;
+  if (anchor.revision !== view.revision) {
+    const first = view.markdown.indexOf(quote);
+    if (first < 0) return unplaced('detached');
+    if (view.markdown.indexOf(quote, first + 1) >= 0) return unplaced('ambiguous');
+    if (!context) return unplaced('detached');
+    // A unique occurrence on a later revision also needs the original
+    // context window, exactly as in anchor.Locate.
+    offset = location.start ?? encoder.encode(view.markdown.slice(0, first)).length;
+    const bytes = source();
+    if (offset < before || offset + length + after > bytes.length ||
+        await digest(bytes.subarray(offset - before, offset + length + after)) !== `sha256:${context}`) {
+      return unplaced('detached');
+    }
+  }
+  return location.state === 'attached' && Number.isSafeInteger(offset) && offset >= 0 &&
+    location.start === offset && location.end === offset + length &&
+    decoder.decode(source().subarray(offset, offset + length)) === quote;
+}
+
+async function checkOriginal(view, thread, hash, source) {
+  const {messages, original_quote: quote, answer_selection: selected, location, anchor} = thread;
+  const opener = messages[0];
+  const answer = opener?.answer;
+  let submitted = false, displaced = false;
+  for (const [i, m] of messages.entries()) {
+    const bound = m.id?.length === 52 && await answerID(thread.id, m.id);
+    if (!i) submitted = bound;
+    else if (bound || Object.hasOwn(m, 'answer')) displaced = true;
+  }
+  if (!displaced && !Object.hasOwn(thread, 'answer_selection') && (!opener || !Object.hasOwn(opener, 'answer')) &&
+      (!submitted || opener.deleted)) return;
+  originals.set(thread, null);
+  if (displaced || !submitted || !answer || !selected || !validOpener(thread, opener) ||
+      !nonblank(view.document_id) || !revisionID(view.revision) || !view.question_scan) return;
+  const q = parseQuestion(quote);
+  if (!q || Object.keys(selected).length !== 4 || !Number.isSafeInteger(selected.start) || selected.start < 0 ||
+      selected.end !== selected.start + encoder.encode(quote).length || selected.end > 16 << 20 ||
+      !revisionID(selected.revision) || typeof selected.stale !== 'boolean' ||
+      answer.question_id !== q.id || answer.kind !== q.kind || Object.keys(answer).length !== 4 ||
+      !validAnswer(q, answer.value) || answer.digest !== await hash(quote)) return;
+
+  const complete = view.question_scan === 'complete';
+  if (complete && selected.revision === view.revision && !matchesQuestion(view, {...selected, quote, answer})) return;
+  const stale = !complete || view.revision !== selected.revision || anchor.revision !== selected.revision ||
+    anchor.start !== selected.start || anchor.quote !== quote || location.state !== 'attached' ||
+    location.start !== selected.start || location.end !== selected.end;
+  if (selected.stale !== stale || !await validPlacement(thread, view, source)) return;
+  originals.set(thread, {q, stale});
+}
 
 function matchesFields(q, parsed) {
   if (!parsed || Object.keys(q).length !== Object.keys(parsed).length + 4) return false;
@@ -245,28 +352,30 @@ export async function checkQuestions(view, bytes, preflight = false) {
     view.questions = [];
   }
   if (preflight) return;
+  const source = () => bytes ??= encoder.encode(view.markdown);
   const checks = [];
   for (const thread of view.threads) {
-    const answer = thread.messages[0]?.answer;
-    const selected = thread.answer_selection;
-    if (!answer || thread.messages[0].deleted || !selected || !crypto.subtle) continue;
-    const quote = thread.original_quote;
-    const q = parseQuestion(quote);
-    if (!q || !Number.isSafeInteger(selected.start) || selected.start < 0 ||
-        selected.end !== selected.start + encoder.encode(quote).length ||
-        !/^sha256:[a-f0-9]{64}$/.test(selected.revision) || typeof selected.stale !== 'boolean' ||
-        answer.question_id !== q.id || answer.kind !== q.kind || Object.keys(answer).length !== 4 ||
-        !validAnswer(q, answer.value)) continue;
-    checks.push(hash(quote).then(digest => {
-      if (digest !== answer.digest) return;
-      const {location, anchor} = thread;
-      const stale = selected.stale || !matchesQuestion(view, {...selected, quote, answer}) ||
-        anchor.revision !== selected.revision || anchor.start !== selected.start || anchor.quote !== quote ||
-        location.state !== 'attached' || location.start !== selected.start || location.end !== selected.end;
-      originals.set(thread, {q, stale});
-    }));
+    if (Object.hasOwn(thread, 'answer_selection') ||
+        thread.messages.some(m => Object.hasOwn(m, 'answer') || m.id?.length === 52)) {
+      checks.push(checkOriginal(view, thread, hash, source));
+    }
   }
+  if (!checks.length) return;
   await Promise.all(checks);
+  // A duplicate could make a link or an inspection land on another record.
+  const owners = new Map();
+  function checkID(id, thread) {
+    if (!nonblank(id) || owners.has(id)) {
+      for (const owner of [thread, owners.get(id)]) if (originals.has(owner)) originals.set(owner, null);
+    } else owners.set(id, thread);
+  }
+  checkID(view.document_id);
+  for (const thread of view.threads) {
+    checkID(thread.id, thread);
+    for (const message of thread.messages) checkID(message.id, thread);
+    for (const suggestion of thread.suggestions || []) checkID(suggestion.id, thread);
+  }
+  for (const item of view.trash || []) checkID(item.id);
 }
 
 function describe(q, value) {
@@ -291,6 +400,11 @@ export function previewAnswer({quote, answer, body}) {
   };
 }
 
+export function answerWarning(thread, message) {
+  return originals.get(thread) === null && (!message || message === thread.messages[0] ||
+    Object.hasOwn(message, 'answer') || message.id?.length === 52) ? unavailable : '';
+}
+
 export function answerText(thread) {
   const original = originals.get(thread);
   if (!original) return '';
@@ -307,7 +421,8 @@ function node(tag, text, style) {
 
 export function answerDetails(thread, revision) {
   const original = originals.get(thread);
-  if (!original) return node('p', 'Could not verify the original answer.', 'stale');
+  if (original === undefined) return null;
+  if (!original) return node('p', unavailable, 'stale');
   const {start, end, revision: reviewed} = thread.answer_selection;
   const {location} = thread;
   const placement = location.state === 'attached' ? `bytes ${location.start}–${location.end}` : location.state;
@@ -386,7 +501,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   const modal = room.modal(dialog);
   const links = new Map();
   let selected, edit, editing, inspected, article;
-  let answers = new Map();
+  let answers = new Map(), unverified = false;
   const find = id => getView().questions.find(q => q.id === id);
 
   function close() {
@@ -422,7 +537,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   // resizes. Only a deliberate edit or a fresh choice builds an editor.
   function sync() {
     const review = getReview();
-    trigger.hidden = !getView().questions.length && !answers.size && !edit && getView().question_scan !== 'unverified' &&
+    trigger.hidden = !getView().questions.length && !answers.size && !unverified && !edit && getView().question_scan !== 'unverified' &&
       getView().question_scan !== 'incomplete';
     if (!dialog.open) return;
     const id = editor.hidden ? selected : edit.answer.question_id;
@@ -463,9 +578,10 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     detail.hidden = !current;
     editor.hidden = true;
     list.hidden = false;
-    $('#question-status').textContent = question_scan === 'complete' ?
+    const status = question_scan === 'complete' ?
       'Visible answers are separate discussions. Only current answers count.' :
       'The current questions could not be verified. You can still read and discuss the source.';
+    $('#question-status').textContent = status + (unverified ? ' Some answers could not be verified.' : '');
     results.replaceChildren();
     if (!current) {
       prompt.textContent = '';
@@ -482,7 +598,8 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     if (!refresh) list.replaceChildren();
     for (const [index, q] of questions.entries()) {
       const count = answers.get(q.id)?.filter(t => !originals.get(t).stale).length;
-      const status = count ? `${count} current ${count === 1 ? 'answer' : 'answers'}` : 'Unanswered';
+      const status = count ? `${count} current ${count === 1 ? 'answer' : 'answers'}` :
+        unverified ? 'Answer evidence unavailable' : 'Unanswered';
       const queued = getReview()?.answerFor(q.id);
       const label = `${q.id} · ${q.kind} · ${status}` + (queued ? ' · Queued privately' : '');
       if (refresh) {
@@ -563,8 +680,11 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       }
     }
     answers = new Map();
+    unverified = false;
     for (const thread of threads) {
-      const id = originals.get(thread)?.q.id;
+      const original = originals.get(thread);
+      if (original === null) unverified = true;
+      const id = original?.q.id;
       if (!id) continue;
       if (!answers.has(id)) answers.set(id, []);
       answers.get(id).push(thread);
@@ -790,6 +910,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     for (const control of links.values()) control.remove();
     links.clear();
     answers.clear();
+    unverified = false;
     trigger.hidden = true;
   }
   return {render, sync, clear, reset, revise, resume,

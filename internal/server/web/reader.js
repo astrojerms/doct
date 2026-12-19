@@ -1,5 +1,5 @@
 import {targetLabel} from './artifacts.js';
-import {answerText} from './questions.js';
+import {answerText, answerWarning} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const article = $('#document');
@@ -175,7 +175,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
           for (const [position, m] of messages.entries()) {
             if (m.deleted) continue;
             let index = m.body.search(re);
-            const answer = index < 0 && m.answer && answerText(thread);
+            const answer = index < 0 && !position && answerText(thread);
             if (answer) index = answer.search(re);
             if (index < 0) continue;
             matched = true;
@@ -291,6 +291,8 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       title.textContent = `#${i + 1} · ${label} · ${thread.status} · ${place}` +
         (read.unread(thread) ? ' · unread' : '');
       detail.textContent = snippet(answer || message?.body || (original ? thread.original_quote : thread.anchor.quote), at);
+      const warning = message && answerWarning(thread, message);
+      if (warning) detail.prepend(`${warning} `);
       if (thread.target) detail.prepend(`${targetLabel(thread.target)} · `);
     }
     item.append(title, detail);

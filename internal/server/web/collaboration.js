@@ -1,4 +1,5 @@
 import {targetLabel} from './artifacts.js';
+import {answerWarning} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
@@ -299,7 +300,9 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
             const by = message ? ` · ${message.agent ? 'Agent ' : ''}${message.author}` : '';
             const outcome = n.outcome ? ` · ${outcomes[n.outcome]}` : '';
             const body = (message?.body ?? thread.anchor.quote).slice(0, 160);
-            row(n.reason, `${reasons[n.reason]}${outcome}${by}`, message ? `${message.id} · ${body}` : body, message?.id);
+            const warning = message && answerWarning(thread, message);
+            row(n.reason, `${reasons[n.reason]}${outcome}${by}`,
+              message ? `${message.id} · ${warning ? warning + ' ' : ''}${body}` : body, message?.id);
           }
         }
       }

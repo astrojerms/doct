@@ -1,6 +1,6 @@
 import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
 import {protect, unlock} from './recovery.js';
-import {answerText, checkQuestions, matchesQuestion, previewAnswer} from './questions.js';
+import {answerText, answerWarning, checkQuestions, matchesQuestion, previewAnswer} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
@@ -165,19 +165,27 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     inspection = null;
   }
 
+  function showInspection(box, thread) {
+    const {start, end} = thread.location;
+    const context = [`Thread ${thread.id} · UTF-8 bytes ${start}–${end}`, sourceText(start, end)];
+    if (thread.target) context.push(targetLabel(thread.target));
+    const answer = answerText(thread);
+    const warning = answerWarning(thread);
+    if (answer) context.push(answer, thread.original_quote);
+    else if (warning) context.push(warning);
+    for (const message of thread.messages) {
+      if (!message.deleted) context.push(`${message.author}: ${message.body}`);
+    }
+    const text = context.join('\n\n');
+    if (box.textContent !== text) box.textContent = text;
+  }
+
   function inspect(item) {
     const thread = threadFor(item.thread_id || item.id);
     if (!eligible(thread) || !synced() || !accepting()) return;
     stopInspecting();
     const box = item.row ? item.row.querySelector('.thread-inspection') : $('#reply-inspection');
-    const {start, end} = thread.location;
-    const context = [`Thread ${thread.id} · UTF-8 bytes ${start}–${end}`, sourceText(start, end)];
-    if (thread.target) context.push(targetLabel(thread.target));
-    if (thread.messages[0]?.answer) context.push(answerText(thread), thread.original_quote);
-    for (const message of thread.messages) {
-      if (!message.deleted) context.push(`${message.author}: ${message.body}`);
-    }
-    box.textContent = context.join('\n\n');
+    showInspection(box, thread);
     box.hidden = false;
     inspection = {item, box, revision, guard: thread.controls[0].guard};
     if (item.row) item.row.querySelector('.renew-item').hidden = false;
@@ -359,6 +367,14 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       const {item, guard} = inspection;
       const thread = threadFor(item.thread_id || item.id);
       if (finished || inspection.revision !== revision || !eligible(thread) || thread.controls[0].guard !== guard) stopInspecting();
+      else {
+        // Projection evidence can change without changing the guard. Do
+        // not leave a previously verified choice in an open inspection.
+        const before = previous?.get(thread.id);
+        if (thread.answer_selection || before?.answer_selection || answerWarning(thread) || answerWarning(before)) {
+          showInspection(inspection.box, thread);
+        }
+      }
     }
     return altered;
   }

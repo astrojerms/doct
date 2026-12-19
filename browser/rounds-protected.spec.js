@@ -97,6 +97,70 @@ test('signing out erases inspected change source and comparison metadata', async
   }
 });
 
+test('requests and responses identify the reviewed occurrence and question', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Café worker and worker.\r\n');
+  const jo = user('Jo', 'reader');
+  const discuss = start => cli('comment', file, '--quote', 'worker', '--start', String(start), '--body', 'Check ownership.');
+  const { thread, revision } = discuss(6);
+  const other = discuss(17).thread;
+  const ask = (note, body) => cli('request', file, note.id, '--to', 'Sam', '--author', jo.name, '--body', body).thread.messages.at(-1);
+  const first = ask(thread, 'Which queue?');
+  const second = ask(other, first.body);
+  const size = ask(other, 'Enough space?');
+  await gotoReview(page, await start([jo]));
+  await signIn(page, jo);
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+
+  const records = page.locator('#round-records');
+  const repeat = ask(other, size.body);
+  const repeated = records.locator(`[data-target="message-${repeat.id}"]`);
+  await expect(repeated).toContainText('Line 1, column 17');
+  await expect(repeated).toContainText(size.body);
+  // Answer in a different order with the same author, outcome and evidence.
+  const answers = [];
+  for (const [note, request, column] of [[other, size, 17], [thread, first, 6], [other, second, 17], [other, repeat, 17]]) {
+    const response = cli('approve', file, request.id, '--author', 'Sam', '--revision', revision, '--body', 'Checked.').thread.messages.at(-1);
+    const where = `Line 1, column ${column}`;
+    const target = records.locator(`[data-target="message-${response.id}"]`);
+    await expect(target).toContainText('Approval · Checked.');
+    for (const entry of [message(card(page, note.id), request.id), message(card(page, note.id), response.id), target]) {
+      await expect(entry).toContainText(where, { useInnerText: true });
+      await expect(entry).toContainText(request.body, { useInnerText: true });
+      await expect(entry).not.toContainText(/UTF-8 bytes|sha256:/, { useInnerText: true });
+    }
+    answers.push({ response, request, where, target });
+  }
+  const original = answers[0];
+  const duplicate = answers.at(-1);
+  expect(await duplicate.target.innerText()).not.toBe(await original.target.innerText());
+  await button(page, 'Summary').press('Enter');
+  const summary = page.locator('#activity');
+  for (const { response, request, where } of answers) {
+    const entry = summary.locator(`button[data-target="${response.id}"]`);
+    await expect(entry).toContainText(where);
+    await expect(entry).toContainText(request.body);
+    await expect(entry).toContainText('Checked.');
+  }
+  const similar = summary.getByRole('button', { name: /Enough space\?/ });
+  await expect(similar).toHaveCount(2);
+  expect(new Set(await similar.allInnerTexts()).size).toBe(2);
+  await summary.locator(`button[data-target="${duplicate.response.id}"]`).press('Enter');
+  const selected = message(card(page, other.id), duplicate.response.id);
+  await expect(selected).toBeFocused();
+  await button(selected, 'View request').press('Enter');
+  await expect(message(card(page, other.id), repeat.id)).toBeFocused();
+  await button(page, 'Summary').press('Enter');
+  change(session, 'delete-thread', other.id);
+  for (const root of [summary, records]) {
+    await expect(root).not.toContainText(size.body);
+    await expect(root).not.toContainText('Line 1, column 17');
+    await expect(root).toContainText(first.body);
+  }
+});
+
 test('comparison and notifications judge each response against its own request', async ({ page, session }) => {
   const { file, cli, start } = session;
   const source = 'First queue.\n\nSecond queue.\n';
@@ -118,9 +182,13 @@ test('comparison and notifications judge each response against its own request',
   await expect(approved).toContainText('Approval · Checked.');
   cli('reattach', file, thread.id, '--quote', 'queue', '--start', String(source.indexOf('queue')));
   await expect(approved).toContainText('Approval · Stale · passage moved');
+  await expect(approved).toContainText('Line 3, column 8');
+  await expect(approved).not.toContainText('Line 1, column 7');
   const completion = respond('complete', ask());
   const completed = records.locator(`[data-target="message-${completion.id}"]`);
   await expect(completed).toContainText('Completion · Checked.');
+  await expect(completed).toContainText('Line 1, column 7');
+  await expect(completed).toContainText(original.body);
   await expect(approved).toContainText('Approval · Stale · passage moved');
 
   writeFileSync(file, source + '\nUnrelated paragraph.\n');
@@ -129,10 +197,12 @@ test('comparison and notifications judge each response against its own request',
   cli('reattach', file, thread.id, '--quote', 'queue', '--start', String(source.indexOf('queue')));
   await expect(completed).toContainText('Completion · Stale · source changed');
   await expect(approved).toContainText('Approval · Stale · passage moved');
+  await expect(approved).not.toContainText('Line 1, column 7');
   await button(page, 'Notifications').press('Enter');
   const notifications = page.locator('#activity');
   await expect(notifications.getByRole('button', { name: /Response · Approval/ })).toContainText('Stale · passage moved');
   await expect(notifications.getByRole('button', { name: /Response · Completion/ })).toContainText('Stale · source changed');
+  await expect(notifications.getByRole('button', { name: /Response · Completion/ })).toContainText(original.body);
   change(session, 'delete-thread', thread.id);
   await expect(notifications).toContainText('No notifications.');
   await expect(records).not.toContainText('Checked.');

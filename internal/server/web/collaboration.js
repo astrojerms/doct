@@ -63,7 +63,7 @@ function reviewMessages(thread) {
     index = {requests: new Map(), responses: new Map()};
     for (const message of thread.messages) {
       if (message.deleted) continue;
-      if (message.request) index.requests.set(message.id, message);
+      if (message.request) index.requests.set(message.id, {message, number: index.requests.size + 1});
       if (message.response) index.responses.set(message.response.request_id, message);
     }
     reviews.set(thread, index);
@@ -71,15 +71,34 @@ function reviewMessages(thread) {
   return index;
 }
 
+function questionHeading({message, number}) {
+  return `Question ${number} · ${message.agent ? 'Agent ' : ''}${message.author} asked:`;
+}
+
+function questionLabel(question) {
+  return `${questionHeading(question)} ${excerpt(question.message.body)}`;
+}
+
+// Only the reviewed revision can translate the saved byte offset into a
+// line and column. The discussion may now point to a different occurrence.
+function reviewedAt(anchor, revision, position) {
+  return anchor.revision === revision ? `Original passage · ${position(anchor.start)}` : 'Original passage · different revision';
+}
+
+function reviewedPassage(anchor, revision, position) {
+  return `${reviewedAt(anchor, revision, position)} · “${excerpt(anchor.quote)}”`;
+}
+
 // Use the original validated choice, never a generated message or the
 // current question's options, to describe an answer.
-export function recordLabel(thread, message, suggestion, revision, notification = false) {
+export function recordLabel(thread, message, suggestion, revision, position, notification = false) {
   const record = message ?? suggestion;
   const author = record ? `${record.agent ? 'Agent ' : ''}${record.author} · ` : '';
   if (suggestion) {
     const decision = suggestion.applied_revision ? 'Applied' : outcome(suggestion);
-    const stale = suggestion.status === 'pending' && staleReason(thread, suggestion.anchor, revision);
-    return `${author}${decision}${stale ? ` · ${stale}` : ''} · ${excerpt(suggestion.replacement) || 'Deletion'}`;
+    const stale = staleReason(thread, suggestion.anchor, revision);
+    const passage = reviewedPassage(suggestion.anchor, revision, position);
+    return `${author}${decision} · ${excerpt(suggestion.replacement) || 'Deletion'}${stale ? ` · ${stale}` : ''} · ${passage}`;
   }
   if (message) {
     const warning = answerWarning(thread, message);
@@ -91,15 +110,18 @@ export function recordLabel(thread, message, suggestion, revision, notification 
     // A notification already names the event and outcome. One request
     // can also trigger a separate mention for the same reviewer.
     if (message.response) {
-      const request = reviewMessages(thread).requests.get(message.response.request_id)?.request;
-      const stale = request ? staleReason(thread, request, revision) : 'Request unavailable';
+      const question = reviewMessages(thread).requests.get(message.response.request_id);
       const outcome = notification ? '' : `${outcomes[message.response.outcome]} · `;
-      return `${author}${outcome}${stale ? `${stale} · ` : ''}${body}`;
+      if (!question) return `${author}${outcome}Request unavailable · ${body}`;
+      const {request} = question.message;
+      const stale = staleReason(thread, request, revision);
+      return `${author}${outcome}${stale ? `${stale} · ` : ''}${body} · ${questionLabel(question)} · ${reviewedPassage(request, revision, position)}`;
     }
     if (message.request) {
       const stale = staleReason(thread, message.request, revision);
       const recipient = notification ? `To ${message.request.to}` : `Request to ${message.request.to}`;
-      return `${author}${recipient}${stale ? ` · ${stale}` : ''} · ${body}`;
+      const {number} = reviewMessages(thread).requests.get(message.id);
+      return `${author}${recipient}${stale ? ` · ${stale}` : ''} · Question ${number}: ${body} · ${reviewedPassage(message.request, revision, position)}`;
     }
     return author + body;
   }
@@ -245,13 +267,14 @@ export function outcome({status, applied_revision}) {
   return applied_revision ? `Applied at revision ${applied_revision}` : 'Accepted · result unknown';
 }
 
-function proposal(container, suggestion, stale) {
+function proposal(container, suggestion, stale, revision, position) {
   const {id, author, agent, status, anchor, replacement} = suggestion;
   const heading = element('p', `Proposal · ${status} · Proposed by `, 'suggestion-heading');
   if (agent) heading.append(element('span', 'Agent', 'agent'), ' ');
   heading.append(element('bdi', author));
   const details = reviewDetails('Proposal details', identifier('Suggestion', id), target(anchor));
-  container.append(heading, details);
+  details.dataset.evidenceKey = `proposal:${id}`;
+  container.append(heading, element('p', reviewedAt(anchor, revision, position), 'review-label'), details);
   if (suggestion.applied_revision) container.append(element('p', 'Applied', 'review-label'));
   (suggestion.applied_revision ? details : container).append(element('p', outcome(suggestion), 'outcome'));
   if (stale) container.append(element('p', stale, 'stale'));
@@ -262,7 +285,7 @@ function proposal(container, suggestion, stale) {
   container.append(diff);
 }
 
-function activityList({shared, room, getView, identity, refresh, navigate}) {
+function activityList({shared, room, getView, position, identity, refresh, navigate}) {
   const modal = room.modal(activity);
   const close = activity.querySelector('button');
   const note = $('#activity-note');
@@ -301,7 +324,7 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
       if (message || suggestion) {
         if (message) messages ??= new Map(thread.messages.map(m => [m.id, m]));
         if (suggestion) suggestions ??= new Map(thread.suggestions.map(s => [s.id, s]));
-        const description = recordLabel(thread, messages?.get(message), suggestions?.get(suggestion), getView().revision, mode === 'notifications');
+        const description = recordLabel(thread, messages?.get(message), suggestions?.get(suggestion), getView().revision, position, mode === 'notifications');
         item.append(element('span', description));
         const evidence = reportsFor(thread, message || suggestion);
         if (evidence?.length) item.append(element('span', evidenceSummary(thread, evidence)));
@@ -461,9 +484,9 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
   };
 }
 
-export function createCollaboration({shared, room, button, getView, getSource, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, notify}) {
+export function createCollaboration({shared, room, button, getView, getSource, position, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, notify}) {
   const identity = () => shared ? getView().actor.name : author.value;
-  const lists = activityList({shared, room, getView, identity, refresh, navigate});
+  const lists = activityList({shared, room, getView, position, identity, refresh, navigate});
   const modal = room.modal(dialog);
   let intent, decidedOn, origin;
 
@@ -522,7 +545,7 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     $('#collaboration-note').textContent = notes[op];
     const details = reviewDetails('Thread details', identifier('Thread', thread.id));
     context.append(details);
-    if (decision) proposal(context, record, staleReason(thread, record.anchor, revision));
+    if (decision) proposal(context, record, staleReason(thread, record.anchor, revision), revision, position);
     else if (op === 'assign' || op === 'unassign') {
       if (thread.assignee) context.append(element('p', `Assigned to ${thread.assignee}`));
       if (thread.target) {
@@ -533,11 +556,13 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     } else {
       if (record) {
         details.append(identifier('Request', record.id));
-        context.append(element('pre', record.body, 'review-quote'));
+        const question = reviewMessages(thread).requests.get(record.id);
+        context.append(element('p', questionHeading(question), 'review-label'),
+          element('pre', record.body, 'review-quote'));
       }
       const selection = record?.request ?? {start: thread.location.start, quote: thread.anchor.quote, revision};
       details.append(target(selection));
-      context.append(element('pre', selection.quote, 'review-quote'));
+      context.append(element('p', position(selection.start), 'review-label'), element('pre', selection.quote, 'review-quote'));
     }
     reviewer.required = op === 'assign' || op === 'request';
     $('#routing').hidden = !reviewer.required;
@@ -615,7 +640,7 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     row.dataset.suggestionId = suggestion.id;
     row.tabIndex = -1;
     row.setAttribute('aria-label', `Proposal by ${suggestion.author} · ${suggestion.status}`);
-    proposal(row, suggestion, stale);
+    proposal(row, suggestion, stale, view.revision, position);
     const actions = element('div', '', 'suggestion-actions');
     const from = {thread: thread.id, suggestion: suggestion.id};
     if (!stale && mapped) button(actions, 'Show passage', () => showPassage(thread.id, from));
@@ -683,6 +708,7 @@ export function createCollaboration({shared, room, button, getView, getSource, c
         row.setAttribute('aria-label', `Reported addressed · ${state}`);
         const info = element('div', '', 'review-record evidence');
         const details = reviewDetails('Report details', identifier('Feedback', report.message_id));
+        details.dataset.evidenceKey = `report:${message.id}`;
         info.append(element('p', `Reported addressed · ${state}`, 'review-label'), details);
         if (report.suggestion_id) details.append(identifier('Linked proposal', report.suggestion_id));
         if (report.start !== undefined) {
@@ -719,17 +745,20 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     if (open && canComment()) control(actions, thread, 'suggest');
     if (thread.suggestions?.length) {
       const suggestions = card.querySelector('.suggestions');
-      suggestions.append(reviewDetails('Thread details', identifier('Thread', thread.id)));
+      const details = reviewDetails('Thread details', identifier('Thread', thread.id));
+      details.dataset.evidenceKey = 'thread';
+      suggestions.append(details);
       for (const suggestion of thread.suggestions) addProposal(suggestions, thread, suggestion, mapped);
     }
     evidence(card, thread);
     if (!thread.messages.some(m => m.request || m.response)) return;
     const {requests, responses} = reviewMessages(thread);
+    const {revision} = getView();
     const rows = card.querySelectorAll('.message');
     for (const [index, message] of thread.messages.entries()) {
       if (message.deleted || (!message.request && !message.response)) continue;
       const row = rows[index];
-      const question = message.request ? message : requests.get(message.response.request_id);
+      const question = requests.get(message.response?.request_id ?? message.id);
       const label = message.request ? `Review request to ${message.request.to}` : outcomes[message.response.outcome];
       row.setAttribute('aria-label', label);
       const info = element('div', '', 'review-record');
@@ -739,27 +768,30 @@ export function createCollaboration({shared, room, button, getView, getSource, c
         info.append(element('p', 'Request unavailable', 'stale'));
         continue;
       }
-      const answer = responses.get(question.id);
-      const request = question.request;
-      const stale = staleReason(thread, request, getView().revision);
-      const details = reviewDetails('Request details', identifier('Request', question.id), target(request));
+      const {id, request} = question.message;
+      const answer = responses.get(id);
+      const stale = staleReason(thread, request, revision);
+      const details = reviewDetails('Request details', identifier('Request', id), target(request));
+      details.dataset.evidenceKey = `${message.request ? 'request' : 'response'}:${message.id}`;
+      if (message.request) info.append(element('p', `Question ${question.number}`));
       if (answer) {
         details.append(identifier(outcomes[answer.response.outcome], answer.id));
         info.append(element('p', message.request ? `${outcomes[answer.response.outcome]} by ${answer.author}` :
-          `${question.author} asked: ${excerpt(question.body)}`));
+          questionLabel(question)));
       } else info.append(element('p', 'Outstanding'));
       if (stale) info.append(element('p', stale, 'stale'));
-      info.append(element('pre', request.quote, 'review-quote'), details);
+      info.append(element('p', reviewedAt(request, revision, position), 'review-label'),
+        element('pre', request.quote, 'review-quote'), details);
       const tools = row.querySelector('.message-actions');
       if (answer) {
         const from = {thread: thread.id, message: message.id};
-        button(tools, message.request ? 'View response' : 'View request', () => navigate(thread.id, message.request ? answer.id : question.id, null, from));
+        button(tools, message.request ? 'View response' : 'View request', () => navigate(thread.id, message.request ? answer.id : id, null, from));
       } else if (canComment() && open && !stale && (!shared || identity() === request.to)) {
         const choices = element('div', '', 'response-actions');
         choices.dataset.recipient = request.to;
         choices.hidden = identity() !== request.to;
-        control(choices, thread, 'complete', question);
-        control(choices, thread, 'approve', question);
+        control(choices, thread, 'complete', question.message);
+        control(choices, thread, 'approve', question.message);
         tools.append(choices);
       }
     }

@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
-const { gotoReview, painted } = require('./open');
+const { gotoReview, openLive, painted } = require('./open');
 const { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, message, change } = require('./discussion');
 
@@ -174,7 +174,7 @@ test('a resolved thread still lists changed and new proposal decisions since the
   writeFileSync(file, 'Use a queue.');
   const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
   const changed = cli('suggest', file, thread.id, '--with', 'durable queue').suggestion;
-  await gotoReview(page, await start());
+  await openLive(page, await start());
   await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').click();
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
@@ -187,7 +187,10 @@ test('a resolved thread still lists changed and new proposal decisions since the
   const records = page.locator('#round-records');
   const applied = records.locator(`[data-target="suggestion-${changed.id}"]`);
   await expect(applied).toContainText('Applied · durable queue');
-  await expect(records.locator(`[data-target="suggestion-${added.id}"]`)).toContainText('Rejected · fast queue');
+  await expect(applied).toContainText('Stale · unplaced (detached)');
+  const rejected = records.locator(`[data-target="suggestion-${added.id}"]`);
+  await expect(rejected).toContainText('Rejected · fast queue');
+  await expect(rejected).toContainText('Stale · unplaced (detached)');
   for (const technical of [changed.id, added.id, revision]) {
     await expect(records).not.toContainText(technical, { useInnerText: true });
   }
@@ -746,14 +749,25 @@ for (const early of ['the decision', 'an unrelated comment']) {
 test('invalidate a confirmation when the same quote moves on unchanged source', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
   const { thread, revision } = discussSecond(session);
-  const { suggestion } = cli('suggest', file, thread.id, '--with', 'station');
+  const { thread: first } = cli('comment', file, '--quote', quote, '--start', String(Buffer.byteLength('First ')), '--body', 'Check here too.');
+  const propose = id => cli('suggest', file, id, '--author', 'Sam', '--with', 'station').suggestion;
+  const suggestion = propose(thread.id);
+  const other = propose(first.id);
   const editor = writer();
   await gotoReview(page, await start([editor]));
   await signIn(page, editor);
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   const note = card(page, thread.id);
   const row = proposal(note, suggestion.id);
-  const form = await openForm(page, row, 'Accept');
+  const form = await openForm(page, proposal(card(page, first.id), other.id), 'Accept');
+  await expect(form).toContainText('Line 1, column 7', { useInnerText: true });
+  await button(form, 'Cancel').press('Enter');
+  await openForm(page, row, 'Accept');
   await expectDiff(form, suggestion);
+  await expect(form).toContainText('Line 3, column 9', { useInnerText: true });
+  await expect(form).not.toContainText(/UTF-8 bytes|sha256:/, { useInnerText: true });
   cli('reattach', file, thread.id, '--quote', quote, '--start', String(Buffer.byteLength('First ')));
   await expect(row).toContainText(/stale.*moved/i);
   await expect(button(form, 'Confirm accept')).toBeDisabled();
@@ -764,8 +778,16 @@ test('invalidate a confirmation when the same quote moves on unchanged source', 
     location: { start: Buffer.byteLength('First ') }, suggestions: [suggestion],
   } });
   await openForm(page, row, 'Reject');
+  await expect(form).toContainText('Stale · passage moved', { useInnerText: true });
+  await expect(form).toContainText('Line 3, column 9', { useInnerText: true });
   await button(form, 'Confirm reject').press('Enter');
-  await expect(row).toContainText(/rejected/i);
+  const record = page.locator(`#round-records [data-target="suggestion-${suggestion.id}"]`);
+  for (const target of [row, record]) {
+    await expect(target).toContainText(/rejected/i, { useInnerText: true });
+    await expect(target).toContainText('Stale · passage moved', { useInnerText: true });
+    await expect(target).toContainText('Line 3, column 9', { useInnerText: true });
+    await expect(target).not.toContainText(/Line 1, column 7|sha256:/, { useInnerText: true });
+  }
   expect(cli('thread', file, thread.id).thread.suggestions).toEqual([{ ...suggestion, status: 'rejected' }]);
   expect(cli('read', file).markdown).toBe(repeated);
 });

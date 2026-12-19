@@ -666,7 +666,7 @@ const questions = createQuestions({
   }
 });
 const collaboration = createCollaboration({
-  shared, room, button, getView: () => view, getSource: () => source, canEdit, canComment, save, refresh, notify,
+  shared, room, button, getView: () => view, getSource: () => source, canEdit, canComment, save, refresh, notify, position,
   ready: instance => synced && !saving && !!instance && instance === view.instance,
   navigate: navigateRecord,
   showPassage: (id, origin) => visit(id, 'passage', null, origin),
@@ -947,13 +947,25 @@ function targetContext(card, {target, anchor, location, id}) {
   };
 }
 
+// Carry only disclosure state across snapshots. The new card supplies
+// both the surviving record parts and their currently visible evidence.
+function restoreEvidence(card, previous) {
+  const open = previous.querySelectorAll('details[open][data-evidence-key]');
+  if (!open.length) return;
+  const expanded = new Set();
+  for (const item of open) expanded.add(item.dataset.evidenceKey);
+  for (const item of card.querySelectorAll('details[data-evidence-key]')) {
+    if (expanded.has(item.dataset.evidenceKey)) item.open = true;
+  }
+}
+
 function threadCard(thread, i, previous) {
   const {id, status, location, anchor, messages} = thread;
   const card = $('#thread').content.firstElementChild.cloneNode(true);
   const find = selector => card.querySelector(selector);
   card.id = `thread-${id}`;
   card.dataset.threadId = id;
-  if (previous?.querySelector(':scope > details[open]')) find('details').open = true;
+  const sourceDetails = find('details');
   const link = find('a');
   const hash = fragment(id);
   if (hash) link.href = hash;
@@ -968,7 +980,7 @@ function threadCard(thread, i, previous) {
   if (range && !thread.unhighlighted) allRanges.set(id, range);
   if (thread.target) {
     find('.placement').textContent = targetPlacement(location);
-    targetContext(card, thread);
+    sourceDetails.dataset.evidenceKey = 'target';
   } else {
     find('.placement').textContent = location.state === 'attached' && !range ? 'Attached · source only' : location.state;
   }
@@ -986,8 +998,9 @@ function threadCard(thread, i, previous) {
   card.classList.toggle('unplaced', location.state !== 'attached');
   find('blockquote').textContent = anchor.quote;
   if (!thread.target && thread.original_quote !== anchor.quote) {
-    find('details').hidden = false;
-    find('details blockquote').textContent = thread.original_quote;
+    sourceDetails.dataset.evidenceKey = 'quote';
+    sourceDetails.hidden = false;
+    sourceDetails.querySelector('blockquote').textContent = thread.original_quote;
   }
   const content = find('.messages');
   const opener = messages[0]?.created_at === thread.created_at;
@@ -1001,20 +1014,21 @@ function threadCard(thread, i, previous) {
     if (body) body.before(details);
     else content.prepend(details);
     if (details.classList.contains('answer-result')) {
-      if (previous?.querySelector('.answer-evidence[open]')) details.querySelector('details').open = true;
+      const first = messages[0];
+      details.querySelector('details').dataset.evidenceKey = `answer:${first.id}`;
       if (thread.original_quote === anchor.quote) {
         find('blockquote').hidden = true;
-        find('details').hidden = false;
-        find('details summary').textContent = 'Question source';
-        find('details blockquote').textContent = thread.original_quote;
+        sourceDetails.dataset.evidenceKey = `question:${first.id}`;
+        sourceDetails.hidden = false;
+        sourceDetails.querySelector('summary').textContent = 'Question source';
+        sourceDetails.querySelector('blockquote').textContent = thread.original_quote;
       }
-      const first = messages[0];
       if (first.body === answerSummary(first.answer)) {
         const original = document.createElement('details');
         const summary = document.createElement('summary');
         summary.textContent = 'Original message';
         original.className = 'answer-message';
-        original.open = !!previous?.querySelector('.answer-message[open]');
+        original.dataset.evidenceKey = `original:${first.id}`;
         body.before(original);
         original.append(summary, body);
       }
@@ -1071,6 +1085,8 @@ function threadCard(thread, i, previous) {
     }
   }
   collaboration.discussion(card, thread, range && !thread.unhighlighted);
+  if (previous) restoreEvidence(card, previous);
+  if (thread.target) targetContext(card, thread);
   room.prepare(card);
   return card;
 }
@@ -1252,6 +1268,26 @@ function preserveMargin(change) {
   if (document.activeElement === focused) keepMarginTop(focused, top);
 }
 
+// A summary's label can repeat on both sides of a request. Don't follow
+// a reused message ID into another discussion when restoring focus.
+function marginFocus(control) {
+  if (!control.matches('#cards details[data-evidence-key] > summary')) return room.marginFocus(control);
+  const {threadId} = control.closest('.card').dataset;
+  const {evidenceKey} = control.parentElement.dataset;
+  const rowId = control.closest('.message, .suggestion')?.id;
+  return () => {
+    const card = cardFor(threadId);
+    if (!card) return;
+    const row = rowId && document.getElementById(rowId);
+    if (rowId && !card.contains(row)) return card.querySelector('.toggle-card');
+    const container = row || card;
+    for (const item of container.querySelectorAll('details[data-evidence-key]')) {
+      if (item.dataset.evidenceKey === evidenceKey) return item.querySelector('summary');
+    }
+    return row || card.querySelector('.toggle-card');
+  };
+}
+
 function focusLost() {
   const current = document.activeElement;
   return current === document.body || current.disabled || current.closest('[hidden]');
@@ -1316,7 +1352,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     if (selected || moving) notify('Document changed. Please select the passage again.');
     if (selected || switched) clearSelection();
   }
-  const replacement = !switched && room.marginFocus(focused);
+  const replacement = !switched && marginFocus(focused);
   const focusTop = replacement && visibleMarginTop(focused);
   if (redraw) renderDocument(markdown, html, changed ? bytes : source);
   if (moving && !snapshot.threads.some(t => t.id === moving && !t.target)) clearSelection();

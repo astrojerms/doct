@@ -43,6 +43,44 @@ test('evidence replaces the search hit without retargeting a private comment', a
   await expect(page.locator('#message')).toHaveValue('Keep this question.');
 });
 
+test('range jumps from Remaining work return to the exact report or proposal, not earlier feedback', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a cache and queue.\n');
+  const other = cli('comment', file, '--quote', 'cache', '--body', 'Which cache?').thread;
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Should we share it?');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'shared queue');
+  cli('accept', file, suggestion.id);
+  function report(note) {
+    const { thread: current, revision } = cli('thread', file, note.id);
+    return cli('address', file, note.id, '--message', note.messages[0].id, '--revision', revision,
+      '--guard', current.controls[0].guard, '--body', 'See the cache.', '--start', '6', '--end', '11').thread.messages.at(-1);
+  }
+  const earlier = report(other);
+  const evidence = report(thread);
+  await openLive(page, await start());
+  const back = button(page, 'Return to feedback');
+  const proposal = page.locator(`[data-suggestion-id="${suggestion.id}"]`);
+  for (const [id, origin, action, text] of [
+    [evidence.id, message(page, evidence.id), 'Show reported range', 'cache'],
+    [suggestion.id, proposal, 'Show applied change', 'shared queue'],
+  ]) {
+    await button(message(page, other.messages[0].id), 'Go to evidence').press('Enter');
+    await expect(message(page, earlier.id)).toBeFocused();
+    await button(page, 'Remaining work').press('Enter');
+    await page.locator(`#activity-items [data-target="${id}"]`).press('Enter');
+    await expect(origin).toBeFocused();
+    await expect(back).toBeHidden();
+    await button(origin, action).press('Enter');
+    expect(await painted(page, 'match')).toEqual([text]);
+    await expect(page.locator('#document')).toBeFocused();
+    await back.press('Enter');
+    await expect(origin).toBeFocused();
+    await expect(origin).toBeInViewport();
+    await expect(back).toBeHidden();
+    expect(await painted(page, 'match')).toEqual([]);
+  }
+});
+
 test('hidden, partially rendered and empty evidence shows the exact current source', async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, '[Read](oldnew). Café <img src="never">');
@@ -53,7 +91,7 @@ test('hidden, partially rendered and empty evidence shows the exact current sour
     const { thread: current, revision } = cli('thread', file, thread.id);
     const result = cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
       '--guard', current.controls[0].guard, '--body', 'Check this range.', '--start', `${from}`, '--end', `${to}`);
-    return button(message(page, result.thread.messages.at(-1).id), 'Show reported range');
+    return message(page, result.thread.messages.at(-1).id);
   }
   const hidden = report(7, 10);
   const clipped = report(7, 12);
@@ -61,26 +99,35 @@ test('hidden, partially rendered and empty evidence shows the exact current sour
   const point = report(18, 18);
   await openLive(page, await start());
   const source = page.getByRole('region', { name: 'Source match' });
-  await hidden.click();
+  await button(hidden, 'Show reported range').click();
   await expect(source).toBeFocused();
   await expect(source).toContainText('UTF-8 bytes 7–10');
   await expect(source.locator('mark')).toHaveText('new');
   await expect(source).toContainText('[Read](new). Café <img src="never">');
   await expect(source.locator('img')).toHaveCount(0);
-  for (const [action, quote] of [[clipped, 'new).'], [gap, 'Read](new).']]) {
-    await action.click();
+  const back = button(page, 'Return to feedback');
+  await back.press('Enter');
+  await expect(hidden).toBeFocused();
+  await expect(source).toBeHidden();
+  for (const [row, quote] of [[clipped, 'new).'], [gap, 'Read](new).']]) {
+    await button(row, 'Show reported range').click();
     await expect(source.locator('mark')).toHaveText(quote);
     expect(await painted(page, 'match')).toEqual([]);
   }
-  await point.click();
+  await button(point, 'Show reported range').click();
   await expect(source).toContainText('Insertion point at UTF-8 byte 18');
   await expect(source.getByRole('img', { name: 'Insertion point' })).toBeInViewport();
   await expect(source).toContainText('Café⁁ ');
   await button(page, 'Show applied change').click();
   await expect(source).toContainText('Insertion point at UTF-8 byte 7');
   await expect(source).toContainText('[Read](⁁new).');
+  await back.press('Enter');
+  await expect(page.locator(`[data-suggestion-id="${suggestion.id}"]`)).toBeFocused();
+  await expect(source).toBeHidden();
+  await button(page, 'Show applied change').press('Enter');
+  await expect(source).toBeFocused();
   writeFileSync(file, '[Read](later).');
-  await expect(hidden).toHaveCount(0);
+  await expect(button(hidden, 'Show reported range')).toHaveCount(0);
   await expect(button(page, 'Show applied change')).toHaveCount(0);
   await expect(page.locator('#source-match')).toBeEmpty();
 });
@@ -151,12 +198,16 @@ test('a private draft spans current runs only and source evidence ends with acce
   await show.click();
   const context = page.locator('#source-match');
   await expect(context).toContainText('queue ⁁new queue.');
+  const back = button(page, 'Return to feedback');
+  await expect(back).toBeVisible();
   const sidecar = `${file}.doct.json`;
   renameSync(sidecar, `${sidecar}.saved`);
   await expect(page.locator('#connection')).toHaveText('Retrying');
   await expect(context).toBeEmpty();
+  await expect(back).toBeHidden();
   await show.click();
   await expect(context).toBeHidden();
+  await expect(back).toBeHidden();
   await expect(page.locator('#message')).toHaveValue('Keep these words.');
 });
 
@@ -187,6 +238,33 @@ test('the open outline contains only current headings before and after presentat
   await expect(page.locator('#document h1')).toHaveText('Team Public');
   await expect(heading).toBeVisible();
   await expect(heading).toHaveText('Team Public');
+});
+
+test('keyboard steps reveal the source-only change index on a narrow screen', async ({ page, session }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const document = (word, link) => `${word} plan.\n\n${'Context.\n\n'.repeat(40)}[Guide](${link}.md)\n`;
+  await session.open(document('Old', 'a'));
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(session.file, document('New', 'b'));
+  await expect(page.locator('#document')).toContainText('New plan.');
+  await button(page, 'Compare').click();
+  const change = page.locator('#changes .change-item').nth(1);
+  await expect(change).toContainText('Source only');
+  await page.keyboard.press('.');
+  const inline = page.locator('#document [data-ghost]');
+  await expect(inline).toBeInViewport();
+  await page.keyboard.press('.');
+  await expect(change).toBeFocused();
+  await expect(change).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#source-after ins')).toHaveText('b');
+  await page.keyboard.press('Escape');
+  await expect(change).toBeFocused();
+  await expect(change).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press(',');
+  await expect(inline).toBeInViewport();
 });
 
 test('Full view keeps a selected mid-paragraph change in sight after rejoining runs', async ({ page, session }) => {

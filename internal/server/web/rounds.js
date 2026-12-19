@@ -575,10 +575,10 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     for (const row of list.querySelectorAll('[aria-current]')) row.removeAttribute('aria-current');
     const button = list.querySelector(`li[data-change="${active}"] .change-item`);
     button?.setAttribute('aria-current', 'true');
-    const target = item.node || item.range?.startContainer.parentElement;
+    status.textContent = item.label;
+    const target = item.node || item.range?.startContainer.parentElement || button;
     target?.scrollIntoView({block: 'center'});
     button?.focus({preventScroll: true});
-    status.textContent = item.label;
   }
 
   function step(delta) {

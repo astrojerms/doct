@@ -321,22 +321,15 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     for (const item of document.querySelectorAll('.suggestion-actions button[aria-haspopup]')) item.disabled = true;
   }
 
-  // Following evidence only moves focus. Return to where it started.
-  function follow(from, thread, message, suggestion) {
+  // Keep only stable IDs across card redraws. An unrelated visit or
+  // returning to the origin consumes the previous return destination.
+  function setOrigin(from) {
     origin = from;
-    back.hidden = false;
-    navigate(thread, message, suggestion);
+    back.hidden = !from;
   }
   back.onclick = () => {
-    const from = origin;
-    origin = null;
-    back.hidden = true;
-    if (from) navigate(from.thread, from.message, from.suggestion);
+    if (origin) navigate(origin.thread, origin.message, origin.suggestion);
   };
-  function forgetOrigin() {
-    origin = null;
-    back.hidden = true;
-  }
   function close() {
     modal.close();
     intent = null;
@@ -460,7 +453,8 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     row.setAttribute('aria-label', `Proposal ${suggestion.id}`);
     proposal(row, suggestion, stale);
     const actions = element('div', '', 'suggestion-actions');
-    if (!stale && mapped) button(actions, 'Show passage', () => showPassage(thread.id));
+    const from = {thread: thread.id, suggestion: suggestion.id};
+    if (!stale && mapped) button(actions, 'Show passage', () => showPassage(thread.id, from));
     if (suggestion.status === 'accepted' && suggestion.applied_revision) {
       if (suggestion.applied_revision !== view.revision) {
         row.append(element('p', 'The source changed after this acceptance, so the applied text is not shown. It may no longer be current.', 'handoff'));
@@ -475,11 +469,11 @@ export function createCollaboration({shared, room, button, getView, getSource, c
           row.append(element('p', 'The recorded replacement does not match the current source at this position, so it is not shown.', 'handoff'));
         } else {
           if (start === end) row.append(element('p', `Applied as a deletion at UTF-8 byte ${start} of the current revision.`, 'handoff'));
-          button(actions, 'Show applied change', () => showRange(start, end));
+          button(actions, 'Show applied change', () => showRange(start, end, from));
         }
       }
     }
-    addressedBy(row, actions, thread, suggestion.id, {thread: thread.id, suggestion: suggestion.id});
+    addressedBy(row, actions, thread, suggestion.id, from);
     if (suggestion.status === 'pending') {
       const sourceWrite = shared && canEdit() && view.actor.source_write === true;
       if (sourceWrite && !stale) control(actions, thread, 'accept', suggestion);
@@ -507,7 +501,7 @@ export function createCollaboration({shared, room, button, getView, getSource, c
       else if (state === 'stale') stale++;
       else unavailable++;
       const label = evidence.length === 1 ? 'Go to evidence' : `Go to evidence ${i + 1} · ${state}`;
-      button(actions, label, () => follow(from, thread.id, address));
+      button(actions, label, () => navigate(thread.id, address, null, from));
     });
     const summary = current === evidence.length ?
       `Reported addressed by ${current} evidence ${current === 1 ? 'reply' : 'replies'}` :
@@ -546,12 +540,12 @@ export function createCollaboration({shared, room, button, getView, getSource, c
         }
         info.append(element('p', 'Reported by its author, not verified as applied. It does not resolve the discussion.', 'handoff'));
         row.querySelector('.message-body')?.before(info);
-        if (state !== 'unavailable') button(tools, 'Go to feedback', () => follow(from, thread.id, report.message_id));
-        if (report.suggestion_id) button(tools, 'Go to linked proposal', () => follow(from, thread.id, null, report.suggestion_id));
+        if (state !== 'unavailable') button(tools, 'Go to feedback', () => navigate(thread.id, report.message_id, null, from));
+        if (report.suggestion_id) button(tools, 'Go to linked proposal', () => navigate(thread.id, null, report.suggestion_id, from));
         if (oldRange) {
           info.append(element('p', 'The reported range is not on the current revision, so it is not shown.', 'handoff'));
         } else if (report.start !== undefined) {
-          button(tools, 'Show reported range', () => showRange(report.start, report.end));
+          button(tools, 'Show reported range', () => showRange(report.start, report.end, from));
         }
       }
       addressedBy(row, tools, thread, message.id, from);
@@ -599,7 +593,8 @@ export function createCollaboration({shared, room, button, getView, getSource, c
       row.querySelector('.message-body').before(info);
       const tools = row.querySelector('.message-actions');
       if (answer) {
-        button(tools, message.request ? 'View response' : 'View request', () => navigate(thread.id, message.request ? answer.id : question.id));
+        const from = {thread: thread.id, message: message.id};
+        button(tools, message.request ? 'View response' : 'View request', () => navigate(thread.id, message.request ? answer.id : question.id, null, from));
       } else if (canComment() && open && !stale && (!shared || identity() === request.to)) {
         const choices = element('div', '', 'response-actions');
         choices.dataset.recipient = request.to;
@@ -612,7 +607,7 @@ export function createCollaboration({shared, room, button, getView, getSource, c
   }
 
   return {
-    discussion, requestedHandle: lists.requestedHandle,
+    discussion, setOrigin, requestedHandle: lists.requestedHandle,
     unsent() {
       return dialog.open ? [contribution.value, reviewer.value].filter(Boolean) : [];
     },
@@ -628,6 +623,12 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     update(handle) {
       syncDecisions();
       lists.update(handle);
+      if (origin) {
+        const thread = getView().threads.find(t => t.id === origin.thread);
+        const visible = origin.message ? thread?.messages.some(m => m.id === origin.message && !m.deleted) :
+          thread?.suggestions?.some(s => s.id === origin.suggestion);
+        if (!visible) setOrigin();
+      }
       if (!intent) return;
       const {action} = intent;
       const view = getView();
@@ -638,13 +639,13 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     },
     clear() {
       lists.clear();
-      forgetOrigin();
+      setOrigin();
       decidedOn = null;
       close();
     },
     detach(reason) {
       lists.clear();
-      forgetOrigin();
+      setOrigin();
       decidedOn = null;
       if (!dialog.open || (!reviewer.value && !contribution.value)) return close();
       // Detach even an in-flight action. A late response must not close this

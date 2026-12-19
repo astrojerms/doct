@@ -609,23 +609,26 @@ const drafts = createDrafts({
   authorChanged() { if (draft) closeComposer(); },
   detachedCleared() { workspace.clearCopyNotice(); }
 });
+function navigateRecord(id, message, suggestion, origin) {
+  selectTarget(id, message, {viaLink: true, acknowledge: true, origin});
+  focusThread('card', suggestion);
+}
 const collaboration = createCollaboration({
   shared, room, button, getView: () => view, getSource: () => source, canEdit, canComment, save, refresh, notify,
   ready: instance => synced && !saving && !!instance && instance === view.instance,
-  navigate(id, message, suggestion) {
-    selectTarget(id, message, {viaLink: true, acknowledge: true});
-    focusThread('card', suggestion);
-  },
-  showPassage: id => visit(id, 'passage'),
-  showRange(start, end) {
+  navigate: navigateRecord,
+  showPassage: (id, origin) => visit(id, 'passage', null, origin),
+  showRange(start, end, origin) {
     if (!synced) return notify('Wait for the review to reconnect before following evidence.');
+    collaboration.setOrigin(origin);
     reader.clearMatch();
     const range = start < end && CSS.highlights && project({start, end}, true);
     if (!range) return showSourceRange(start, end);
-    revealSource(range);
+    const sourceBlock = revealSource(range);
     const rect = firstFragment(range);
     if (!rect?.width) return showSourceRange(start, end);
     mark('match', [range]);
+    (sourceBlock || article).focus({preventScroll: true});
     passage(range, rect);
   }
 });
@@ -633,10 +636,7 @@ const rounds = createRounds({
   shared, workspace: document.documentElement.hasAttribute('data-workspace'), room, notify, article,
   getView: () => view, getSource: () => source, getRuns: () => runs, collectRuns, project, passage, mark, remark,
   clearMatch: reader.clearMatch, identity: () => shared ? view.actor.name : author.value,
-  navigate(id, message, suggestion) {
-    selectTarget(id, message, {viaLink: true, acknowledge: true});
-    focusThread('card', suggestion);
-  }
+  navigate: navigateRecord
 });
 // Selection, unlike a fragment's textContent, preserves rendered line breaks
 // and skips unselectable runs. Keep comparison markup off the clipboard.
@@ -1111,6 +1111,7 @@ function showPassage(target) {
 
 // Composing and following a write select a target without visiting it.
 function selectTarget(id, messageID, options) {
+  collaboration.setOrigin(options?.origin);
   if (workspace) {
     workspace.select(messageID ? {kind: 'message', document: view.document_id, thread: id, id: messageID} : threadTarget(id));
   } else {
@@ -1121,8 +1122,8 @@ function selectTarget(id, messageID, options) {
   reader.select(active(), options);
 }
 
-function visit(id, destination, messageID) {
-  selectTarget(id, messageID, {acknowledge: true});
+function visit(id, destination, messageID, origin) {
+  selectTarget(id, messageID, {acknowledge: true, origin});
   focusThread(destination);
 }
 
@@ -1130,6 +1131,7 @@ $('#prev').onclick = () => reader.step(-1);
 $('#next').onclick = () => reader.step(1);
 window.onhashchange = () => {
   if (workspace || !view) return;
+  collaboration.setOrigin();
   linkedReview = view.document_id;
   reader.select(active(), {viaLink: true, acknowledge: true});
   focusThread('card');
@@ -1334,6 +1336,7 @@ async function request(path, signal, data, reviewer) {
   const refused = path === '/api/document' && (status === 401 || status === 403 || status === 404);
   if (!signal?.aborted && view && (refused || (presentation && path === '/api/review' && status === 404))) {
     rounds.accessLost();
+    collaboration.setOrigin();
     reader.clearMatch();
     if (presentation) {
       updates.refused = true;

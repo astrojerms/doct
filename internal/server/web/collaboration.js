@@ -54,6 +54,23 @@ function excerpt(text) {
   return text.length > 160 ? text.slice(0, 159) + '…' : text;
 }
 
+// Cards, activity and comparison read the same snapshot. Never join a
+// response to a request from another thread or a previous snapshot.
+const reviews = new WeakMap();
+function reviewMessages(thread) {
+  let index = reviews.get(thread);
+  if (!index) {
+    index = {requests: new Map(), responses: new Map()};
+    for (const message of thread.messages) {
+      if (message.deleted) continue;
+      if (message.request) index.requests.set(message.id, message);
+      if (message.response) index.responses.set(message.response.request_id, message);
+    }
+    reviews.set(thread, index);
+  }
+  return index;
+}
+
 // Use the original validated choice, never a generated message or the
 // current question's options, to describe an answer.
 export function recordLabel(thread, message, suggestion, revision, notification = false) {
@@ -73,7 +90,12 @@ export function recordLabel(thread, message, suggestion, revision, notification 
     if (message.address) return `${author}Reported addressed · ${addressState(thread, message.id)} · ${body}`;
     // A notification already names the event and outcome. One request
     // can also trigger a separate mention for the same reviewer.
-    if (message.response && !notification) return `${author}${outcomes[message.response.outcome]} · ${body}`;
+    if (message.response) {
+      const request = reviewMessages(thread).requests.get(message.response.request_id)?.request;
+      const stale = request ? staleReason(thread, request, revision) : 'Request unavailable';
+      const outcome = notification ? '' : `${outcomes[message.response.outcome]} · `;
+      return `${author}${outcome}${stale ? `${stale} · ` : ''}${body}`;
+    }
     if (message.request) {
       const stale = staleReason(thread, message.request, revision);
       const recipient = notification ? `To ${message.request.to}` : `Request to ${message.request.to}`;
@@ -292,10 +314,17 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
       if (message || suggestion) section.append(reviewDetails('Record details', element('p', detail)));
     };
   }
+  // A single message can appear for several reasons (e.g. mention and
+  // request). Thread details have no preceding record button.
+  function activityKey(control) {
+    const row = control.matches('summary') ? control.parentElement.previousElementSibling : control;
+    return JSON.stringify([row.parentElement.dataset.group, row.dataset.reason, row.dataset.target, control.tagName]);
+  }
   function list() {
     const view = getView();
     const focused = document.activeElement;
-    const old = items.contains(focused) && focused;
+    const old = items.contains(focused) && activityKey(focused);
+    const expanded = new Set(Array.from(items.querySelectorAll('details[open] > summary'), activityKey));
     items.replaceChildren();
     const name = identity();
     if (personal() && !validHandle(name)) {
@@ -371,10 +400,14 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
         }
       }
     }
-    if (old) {
-      const next = [...items.querySelectorAll('button')].find(item => item.parentElement.dataset.group === old.parentElement.dataset.group &&
-        item.dataset.reason === old.dataset.reason && item.dataset.target === old.dataset.target);
-      (next || close).focus();
+    if (old || expanded.size) {
+      let next = close;
+      for (const control of items.querySelectorAll('button, summary')) {
+        const key = activityKey(control);
+        if (expanded.has(key)) control.parentElement.open = true;
+        if (key === old) next = control;
+      }
+      if (old) next.focus();
     }
   }
   function workItem(row, item, thread) {
@@ -690,26 +723,26 @@ export function createCollaboration({shared, room, button, getView, getSource, c
       for (const suggestion of thread.suggestions) addProposal(suggestions, thread, suggestion, mapped);
     }
     evidence(card, thread);
-    if (!thread.messages.some(m => m.request)) return;
-    const requests = new Map();
-    const responses = new Map();
-    for (const message of thread.messages) {
-      if (message.request) requests.set(message.id, message);
-      if (message.response) responses.set(message.response.request_id, message);
-    }
+    if (!thread.messages.some(m => m.request || m.response)) return;
+    const {requests, responses} = reviewMessages(thread);
     const rows = card.querySelectorAll('.message');
     for (const [index, message] of thread.messages.entries()) {
-      if (!message.request && !message.response) continue;
+      if (message.deleted || (!message.request && !message.response)) continue;
       const row = rows[index];
       const question = message.request ? message : requests.get(message.response.request_id);
+      const label = message.request ? `Review request to ${message.request.to}` : outcomes[message.response.outcome];
+      row.setAttribute('aria-label', label);
+      const info = element('div', '', 'review-record');
+      info.append(element('p', label, 'review-label'));
+      row.querySelector('.message-body').before(info);
+      if (!question) {
+        info.append(element('p', 'Request unavailable', 'stale'));
+        continue;
+      }
       const answer = responses.get(question.id);
       const request = question.request;
       const stale = staleReason(thread, request, getView().revision);
-      const label = message.request ? `Review request to ${request.to}` : outcomes[message.response.outcome];
-      row.setAttribute('aria-label', label);
-      const info = element('div', '', 'review-record');
       const details = reviewDetails('Request details', identifier('Request', question.id), target(request));
-      info.append(element('p', label, 'review-label'));
       if (answer) {
         details.append(identifier(outcomes[answer.response.outcome], answer.id));
         info.append(element('p', message.request ? `${outcomes[answer.response.outcome]} by ${answer.author}` :
@@ -717,7 +750,6 @@ export function createCollaboration({shared, room, button, getView, getSource, c
       } else info.append(element('p', 'Outstanding'));
       if (stale) info.append(element('p', stale, 'stale'));
       info.append(element('pre', request.quote, 'review-quote'), details);
-      row.querySelector('.message-body').before(info);
       const tools = row.querySelector('.message-actions');
       if (answer) {
         const from = {thread: thread.id, message: message.id};

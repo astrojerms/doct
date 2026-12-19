@@ -4,7 +4,7 @@ const { renameSync, writeFileSync } = require('node:fs');
 const { gotoReview, painted } = require('./open');
 const { test: presentTest, join, queue, inspect, items } = require('./present');
 const { test, user, signIn, expectSignedOut, agentClient } = require('./sharing');
-const { button, card, message } = require('./discussion');
+const { button, card, message, change } = require('./discussion');
 
 test.use({ fileName: 'plan.md' });
 
@@ -95,6 +95,47 @@ test('signing out erases inspected change source and comparison metadata', async
     'change-source-note', 'change-source-title', 'changes', 'round-baseline', 'round-lifetime']) {
     await expect(page.locator(`#${id}`)).toBeEmpty();
   }
+});
+
+test('comparison and notifications judge each response against its own request', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const source = 'First queue.\n\nSecond queue.\n';
+  writeFileSync(file, source);
+  const { thread, revision } = cli('comment', file, '--quote', 'queue', '--start', String(source.lastIndexOf('queue')), '--body', 'Check capacity.');
+  const jo = user('Jo', 'reader');
+  const ask = () => cli('request', file, thread.id, '--to', 'Sam', '--author', jo.name, '--body', 'Enough space?').thread.messages.at(-1);
+  const respond = (op, request) => cli(op, file, request.id, '--author', 'Sam', '--revision', revision, '--body', 'Checked.').thread.messages.at(-1);
+  const original = ask();
+  await gotoReview(page, await start([jo]));
+  await signIn(page, jo);
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+
+  const approval = respond('approve', original);
+  const records = page.locator('#round-records');
+  const approved = records.locator(`[data-target="message-${approval.id}"]`);
+  await expect(approved).toContainText('Approval · Checked.');
+  cli('reattach', file, thread.id, '--quote', 'queue', '--start', String(source.indexOf('queue')));
+  await expect(approved).toContainText('Approval · Stale · passage moved');
+  const completion = respond('complete', ask());
+  const completed = records.locator(`[data-target="message-${completion.id}"]`);
+  await expect(completed).toContainText('Completion · Checked.');
+  await expect(approved).toContainText('Approval · Stale · passage moved');
+
+  writeFileSync(file, source + '\nUnrelated paragraph.\n');
+  await expect(completed).toContainText('Completion · Stale · unplaced (ambiguous)');
+  // Restoring the exact placement does not restore the reviewed revision.
+  cli('reattach', file, thread.id, '--quote', 'queue', '--start', String(source.indexOf('queue')));
+  await expect(completed).toContainText('Completion · Stale · source changed');
+  await expect(approved).toContainText('Approval · Stale · passage moved');
+  await button(page, 'Notifications').press('Enter');
+  const notifications = page.locator('#activity');
+  await expect(notifications.getByRole('button', { name: /Response · Approval/ })).toContainText('Stale · passage moved');
+  await expect(notifications.getByRole('button', { name: /Response · Completion/ })).toContainText('Stale · source changed');
+  change(session, 'delete-thread', thread.id);
+  await expect(notifications).toContainText('No notifications.');
+  await expect(records).not.toContainText('Checked.');
 });
 
 test('a source-writing HTTPS editor follows evidence, decides separately and asks again without saving a pass', async ({ page, session, tools }) => {

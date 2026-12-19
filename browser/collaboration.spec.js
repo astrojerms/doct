@@ -90,6 +90,43 @@ test('reverse links distinguish stale reports from fresh evidence after a correc
   await expect(row).not.toContainText('Reported addressed by');
 });
 
+test('remaining work keeps keyboard focus and open details only for surviving records', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'First queue.\n\nSecond cache.');
+  const earlier = cli('comment', file, '--quote', 'queue', '--body', 'Check this.').thread;
+  const later = cli('comment', file, '--quote', 'cache', '--body', 'Check this.').thread;
+  const reply = cli('reply', file, later.id, '--body', 'Check this.').thread.messages.at(-1);
+  await gotoReview(page, await start());
+  await expect(page.locator('#connection')).toHaveText('Live');
+  const work = await activity(page, 'Remaining work');
+  const group = work.locator(`[data-group="${later.id}"]`);
+  const thread = group.getByText('Thread details', { exact: true });
+  const record = group.locator(`[data-target="${reply.id}"] + details`);
+  await thread.press('Enter');
+  await record.locator('summary').press('Enter');
+  await expect(record.locator('p')).toBeVisible();
+
+  // A new row shifts the identical-looking records down the list.
+  cli('reply', file, earlier.id, '--body', 'One more thing.');
+  await expect(work).toContainText('One more thing.');
+  await expect(record.locator('summary')).toBeFocused();
+  await expect(record.locator('p')).toBeVisible();
+  await expect(group.getByText(`Thread ${later.id}`, { exact: true })).toBeVisible();
+  await expect(work.locator('details[open]')).toHaveCount(2);
+
+  change(session, 'delete', later.id, reply.id);
+  await expect(work).not.toContainText(reply.id);
+  await expect(button(work, 'Close')).toBeFocused();
+  await expect(group.locator('details[open]')).toHaveCount(1);
+  await thread.focus();
+  cli('reply', file, earlier.id, '--body', 'Last check.');
+  await expect(work).toContainText('Last check.');
+  await expect(thread).toBeFocused();
+  change(session, 'delete-thread', later.id);
+  await expect(work).not.toContainText(later.id);
+  await expect(button(work, 'Close')).toBeFocused();
+});
+
 test('a corrected comment leaves its reported range reachable only on the reported revision', async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, 'Use a queue.');

@@ -182,6 +182,7 @@ func (s remoteSession) send(ctx context.Context, method, path, accept string, bo
 	if path == "/api/document" {
 		req.Header.Set("Doct-View", "source")
 		req.Header.Set("Doct-Work", "1")
+		req.Header.Set("Doct-Questions", "1")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

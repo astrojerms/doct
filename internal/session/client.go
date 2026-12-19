@@ -16,6 +16,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
+	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 )
 
@@ -175,6 +176,15 @@ func (a Action) targets(t *Thread) bool {
 				return true
 			}
 		}
+	case "edit", "delete", "undo":
+		if a.Op == "undo" && a.ID == t.ID {
+			return true
+		}
+		for i := range t.Messages {
+			if t.Messages[i].ID == a.ID {
+				return true
+			}
+		}
 	case "accept", "reject":
 		for i := range t.Suggestions {
 			if t.Suggestions[i].ID == a.ID {
@@ -304,6 +314,12 @@ func (s remoteSession) submit(ctx context.Context, a *Action) (Result, error) {
 		return Result{}, fmt.Errorf("%w: unexpected session document", ErrAccess)
 	}
 	if t := result.Thread; t != nil {
+		if err := t.checkAnswer(result.Revision, nil, question.Inventory{}); err != nil {
+			return Result{}, err
+		}
+		if t.AnswerSelection != nil && !a.matchesAnswerThread(&result) {
+			return Result{}, ErrAccess
+		}
 		if err := s.checkLocation(t); err != nil {
 			return Result{}, err
 		}
@@ -374,10 +390,12 @@ func (b snapshotBody) Read(p []byte) (int, error) {
 // Allow 1 KiB per record for guards, locations and work structure, plus
 // one escaped 512-byte preview per artifact thread (requires a message).
 // Inventory entries have bounded keys and captions or 128-rune labels.
+// Allow 2 MiB for 128 KiB of question quotes and their parsed fields,
+// including JSON escaping, option structures and inventory metadata.
 // The envelope covers the path, actor, instance and document metadata.
 const workspaceDocumentLimit int64 = (6+7*2)*review.MaxSharedBytes +
 	(1024+6*512/2)*review.MaxSharedRecords +
-	2048*(artifact.MaxArtifacts+artifact.MaxElements) + 32<<10
+	2048*(artifact.MaxArtifacts+artifact.MaxElements) + 2<<20 + 32<<10
 
 func (s remoteSession) requestJSON(ctx context.Context, path string, input, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -486,7 +504,7 @@ func containsCredential(v reflect.Value, token string) bool {
 	switch v.Kind() {
 	case reflect.String:
 		return strings.Contains(v.String(), token)
-	case reflect.Pointer:
+	case reflect.Pointer, reflect.Interface:
 		return containsCredential(v.Elem(), token)
 	case reflect.Struct:
 		for i := range v.NumField() {

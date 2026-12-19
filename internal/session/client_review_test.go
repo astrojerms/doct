@@ -57,8 +57,8 @@ func TestPresentationReadAndOrdinaryReply(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/document":
-			if r.Header.Get("Doct-View") != "source" || r.Header.Get("Doct-Work") != "1" {
-				t.Error("did not request presentation source with work")
+			if r.Header.Get("Doct-View") != "source" || r.Header.Get("Doct-Work") != "1" || r.Header.Get("Doct-Questions") != "1" {
+				t.Error("did not request presentation source with work and questions")
 			}
 			json.NewEncoder(w).Encode(v)
 		case "/api/threads":
@@ -140,6 +140,9 @@ func submissionServerFor(t *testing.T, v View, post http.HandlerFunc) string {
 	var checked sync.Map
 	return presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/document" {
+			if !reflect.DeepEqual(r.Header.Values("Doct-Questions"), []string{"1"}) || !reflect.DeepEqual(r.Header.Values("Doct-Work"), []string{"1"}) || r.Header.Get("Doct-View") != "source" {
+				t.Error("preflight did not request source, work and questions once")
+			}
 			checked.Store(r.RemoteAddr, true)
 			json.NewEncoder(w).Encode(v)
 			return

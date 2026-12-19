@@ -137,6 +137,9 @@ func submitReview(ctx context.Context, target string, req review.Submission, dat
 			if item.Start > len(v.Markdown) || !strings.HasPrefix(v.Markdown[item.Start:], item.Quote) {
 				return review.Receipt{}, fmt.Errorf("%w: passage changed", ErrStale)
 			}
+			if item.Answer != nil && v.QuestionInventory().ValidateAnswer(item.Start, item.Quote, item.Answer) != nil {
+				return review.Receipt{}, fmt.Errorf("%w: question changed or unavailable", ErrStale)
+			}
 			if item.Target.IsZero() {
 				continue
 			}

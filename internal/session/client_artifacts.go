@@ -2,11 +2,13 @@ package session
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
@@ -16,10 +18,9 @@ import (
 // of untrusted threads, messages or suggestions.
 func projectionSchema(shared bool) strictjson.Preflight {
 	schema := strictjson.Preflight{IDMaps: []string{"address_state", "addressed_by"}, MaxDepth: 7, MaxFields: 32}
-	if !shared {
-		return schema
-	}
 	const n = review.MaxSharedRecords
+	questions := question.MaxQuestions
+	options, recommendations := questions*question.MaxOptions, questions*question.MaxOptions
 	base, controls, groups := n, n, n
 	inventory := artifact.MaxArtifacts + artifact.MaxElements
 	// Each record contributes at most two items (including placement)
@@ -29,9 +30,18 @@ func projectionSchema(shared bool) strictjson.Preflight {
 	// report: feedback, suggestion and the pending suggestion's work item.
 	evidence := 4 * n
 	schema.Record = func(field string) error {
+		if !shared && field != "questions" && field != "options" && field != "recommend" {
+			return nil
+		}
 		var remaining *int
 		switch field {
-		case "threads", "messages", "suggestions", "trash":
+		case "questions":
+			remaining = &questions
+		case "options":
+			remaining = &options
+		case "recommend":
+			remaining = &recommendations
+		case "threads", "messages", "suggestions", "trash", "value":
 			remaining = &base
 		case "controls":
 			remaining = &controls
@@ -89,15 +99,25 @@ func checkDecisionField(field string, value any) error {
 
 // Older text-only listeners can include browser fields outside today's
 // source schema. Check for ambiguous decisions without rejecting those fields.
-func checkTextDecisions(data []byte) error {
+func checkTextEvidence(data []byte) error {
 	schema := projectionSchema(false)
 	schema.IDMaps = append(schema.IDMaps, "comment_html")
-	return schema.Check(data, checkDecisionField)
+	return schema.Check(data, func(field string, value any) error {
+		// A listener without question support cannot have answer evidence.
+		if field == "answer" || field == "answer_selection" {
+			return ErrAccess
+		}
+		return checkDecisionField(field, value)
+	})
 }
 
 // A missing start cannot be distinguished from byte zero after decoding.
 func checkProjectionField(field string, value any) error {
-	if (field == "sha256" || field == "suggestion_id") && value == "" {
+	if (field == "sha256" || field == "suggestion_id" || field == "type" || field == "question_scan") && value == "" {
+		return ErrAccess
+	}
+	// JSON decoding into an int would normalize negative zero.
+	if n, ok := value.(float64); ok && n == 0 && math.Signbit(n) && (field == "min" || field == "max") {
 		return ErrAccess
 	}
 	keys, ok := value.(map[string]bool)
@@ -106,7 +126,19 @@ func checkProjectionField(field string, value any) error {
 	}
 	switch field {
 	case "":
-		if keys["artifacts"] && (!keys["document_id"] || !keys["markdown"]) {
+		if keys["questions"] != keys["question_scan"] || (keys["artifacts"] || keys["questions"]) && (!keys["document_id"] || !keys["markdown"]) {
+			return ErrAccess
+		}
+	case "questions":
+		if !keys["start"] {
+			return ErrAccess
+		}
+	case "answer_selection":
+		if !keys["start"] || !keys["end"] || !keys["revision"] || !keys["stale"] {
+			return ErrAccess
+		}
+	case "presentation":
+		if keys["submission_key"] {
 			return ErrAccess
 		}
 	case "artifacts", "elements":
@@ -132,19 +164,20 @@ type actionResponse struct{ out *Result }
 func (r actionResponse) UnmarshalJSON(data []byte) error {
 	var mode struct {
 		Thread struct {
-			Target fieldPresent `json:"target"`
+			Target          fieldPresent `json:"target"`
+			AnswerSelection fieldPresent `json:"answer_selection"`
 		} `json:"thread"`
 	}
 	if err := json.Unmarshal(data, &mode); err != nil {
 		return err
 	}
-	if !mode.Thread.Target {
+	if !mode.Thread.Target && !mode.Thread.AnswerSelection {
 		if err := json.Unmarshal(data, r.out); err != nil || r.out.Thread == nil {
 			return err
 		}
 		if !r.out.Thread.hasAddress() {
-			if len(r.out.Thread.Suggestions) != 0 {
-				return checkTextDecisions(data)
+			if len(r.out.Thread.Suggestions) != 0 || len(r.out.Thread.Messages) != 0 {
+				return checkTextEvidence(data)
 			}
 			return nil
 		}
@@ -185,12 +218,15 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 	var index *artifact.Index
 	var source []byte
 	needIndex := v.Artifacts != nil || v.hasTargets()
-	if needIndex || v.hasAddresses() {
+	if needIndex || v.Questions != nil || v.QuestionScan != "" || v.hasAddresses() {
 		source = []byte(v.Markdown)
 		// openDocument already checked the revision for presentations.
 		if v.Presentation == nil && v.Revision != (document.Snapshot{Markdown: source}).Revision() {
 			return nil, ErrAccess
 		}
+	}
+	if err := v.checkQuestions(source); err != nil {
+		return nil, err
 	}
 	if needIndex {
 		if v.Path == "" || strings.TrimSpace(v.Instance) == "" || v.HTML != "" {
@@ -211,8 +247,18 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 	}
 	// Derived evidence and work are recomputed from the validated threads.
 	v.Work = nil
+	hasAnswers := false
 	for i := range v.Threads {
 		t := &v.Threads[i]
+		if t.AnswerSelection != nil {
+			if v.QuestionScan == "" {
+				return nil, ErrAccess
+			}
+			hasAnswers = true
+		}
+		if err := t.checkAnswer(v.Revision, source, v.QuestionInventory()); err != nil {
+			return nil, err
+		}
 		if err := s.checkLocation(t); err != nil {
 			return nil, err
 		}
@@ -231,6 +277,11 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 		}
 		if t.Anchor.Revision == v.Revision && index.ValidateOriginal(t.Target, t.Anchor) != nil {
 			return nil, ErrAccess
+		}
+	}
+	if hasAnswers {
+		if err := v.checkAnswerIDs(); err != nil {
+			return nil, err
 		}
 	}
 	return index, nil
@@ -288,7 +339,11 @@ func sameLocation(got, want anchor.Location) bool {
 }
 
 func (t *Thread) validTarget() bool {
-	if t.ValidateTarget() != nil || t.ID == "" || t.Author == "" || t.CreatedAt.IsZero() || t.Status != "open" && t.Status != "resolved" ||
+	return t.ValidateTarget() == nil && t.validControls()
+}
+
+func (t *Thread) validControls() bool {
+	if t.ID == "" || t.Author == "" || t.CreatedAt.IsZero() || t.Status != "open" && t.Status != "resolved" ||
 		len(t.Controls) != len(t.Messages)+1 || t.Controls[0].ID != t.ID || t.Controls[0].Guard == "" {
 		return false
 	}
@@ -351,14 +406,7 @@ func (s remoteSession) checkTargetResult(a *Action, r *Result) error {
 			return ErrAccess
 		}
 	case "edit", "delete", "undo":
-		found := a.Op == "undo" && a.ID == t.ID
-		for i := range t.Messages {
-			if t.Messages[i].ID == a.ID {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !a.targets(t) {
 			return ErrAccess
 		}
 	default:

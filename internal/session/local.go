@@ -12,6 +12,7 @@ import (
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 )
 
@@ -25,9 +26,10 @@ var (
 
 type Thread struct {
 	review.Thread
-	Location     anchor.Location  `json:"location"`
-	CurrentQuote string           `json:"current_quote,omitempty"`
-	Controls     []review.Control `json:"controls"`
+	Location        anchor.Location  `json:"location"`
+	CurrentQuote    string           `json:"current_quote,omitempty"`
+	Controls        []review.Control `json:"controls"`
+	AnswerSelection *AnswerSelection `json:"answer_selection,omitempty"`
 
 	// Derived from the visible thread and current revision, never stored:
 	// the state of each address message and the addresses naming each
@@ -58,17 +60,19 @@ type Actor struct {
 }
 
 type View struct {
-	Path         string           `json:"path"`
-	Instance     string           `json:"instance,omitempty"`
-	Actor        *Actor           `json:"actor,omitempty"`
-	Presentation *Presentation    `json:"presentation,omitempty"`
-	Revision     string           `json:"revision"`
-	DocumentID   string           `json:"document_id"`
-	Markdown     string           `json:"markdown"`
-	HTML         string           `json:"html,omitempty"`
-	Artifacts    []artifact.Entry `json:"artifacts,omitempty"`
-	Threads      []Thread         `json:"threads"`
-	Trash        []review.Control `json:"trash,omitempty"`
+	Path         string              `json:"path"`
+	Instance     string              `json:"instance,omitempty"`
+	Actor        *Actor              `json:"actor,omitempty"`
+	Presentation *Presentation       `json:"presentation,omitempty"`
+	Revision     string              `json:"revision"`
+	DocumentID   string              `json:"document_id"`
+	Markdown     string              `json:"markdown"`
+	HTML         string              `json:"html,omitempty"`
+	Artifacts    []artifact.Entry    `json:"artifacts,omitempty"`
+	QuestionScan string              `json:"question_scan,omitempty"`
+	Questions    []question.Question `json:"questions,omitzero"`
+	Threads      []Thread            `json:"threads"`
+	Trash        []review.Control    `json:"trash,omitempty"`
 
 	// Work is set only on a listener's wire snapshot. Every reader derives
 	// it from the threads it validated with Work(v) instead of trusting it.
@@ -112,15 +116,19 @@ type Result struct {
 }
 
 // ProjectThread locates a visible thread independently of mark suppression.
-// Typed discussions require the snapshot's artifact index, never quote fallback.
-func ProjectThread(p review.Projection, t *review.Thread, source []byte, revision string, index *artifact.Index) Thread {
+// Share the validated file's answer slots and source across the projection.
+func ProjectThread(p review.Projection, t *review.Thread, doc *review.Source, slots map[string]review.AnswerSlot) Thread {
 	out := Thread{Thread: *t, Controls: p.Controls(t)}
 	if t.Target.IsZero() {
-		out.Location = t.Anchor.Locate(source, revision)
+		out.Location = t.Anchor.Locate(doc.Markdown, doc.Revision())
+		if len(t.Messages) != 0 && t.Messages[0].Answer != nil {
+			slot := slots[t.ID]
+			out.AnswerSelection = SelectAnswer(doc, t, slot.Revision, slot.Start, out.Location)
+		}
 	} else {
-		out.locateTarget(source, index)
+		out.locateTarget(doc.Markdown, doc.Artifacts())
 	}
-	out.deriveEvidence(revision)
+	out.deriveEvidence(doc.Revision())
 	return out
 }
 
@@ -203,14 +211,16 @@ func (s *localSnapshot) header() View {
 func (s *localSnapshot) view(filter ThreadFilter, access review.Access) View {
 	v := s.header()
 	v.Markdown = string(s.doc.Markdown)
-	index := s.doc.Artifacts()
-	v.Artifacts = index.Entries()
+	v.Artifacts = s.doc.Artifacts().Entries()
+	inventory := s.doc.Questions()
+	v.QuestionScan, v.Questions = inventory.QuestionScan, inventory.Questions
 	if filter.SourceOnly {
 		return v
 	}
 	p := s.file.Project(access)
+	slots := s.file.AnswerSlots()
 	v.Threads = s.project(filter, func(t *review.Thread) Thread {
-		return ProjectThread(p, t, s.doc.Markdown, s.revision, index)
+		return ProjectThread(p, t, &s.doc, slots)
 	})
 	v.Trash = p.Trash()
 	return v
@@ -267,7 +277,7 @@ func LocalApplyAs(path string, a Action, access review.Access) (Result, error) {
 // LocalApplyWithAssets takes the viewing authority separately from the action.
 func LocalApplyWithAssets(path string, a Action, access review.Access, images asset.Set) (Result, error) {
 	a.attribute(access)
-	return applyAs(review.LocalWriter{Path: path, Observe: access.Observe}, a, access, images)
+	return applyAs(review.LocalWriter{Path: path, Observe: access.Observe}, path, a, access, images)
 }
 
 func (a *Action) attribute(access review.Access) {
@@ -283,7 +293,7 @@ type localWriter interface {
 	AcceptChecked(id, revision, guard string, check func(string) error) (review.AcceptedEdit, error)
 }
 
-func applyAs(writer localWriter, a Action, access review.Access, images asset.Set) (Result, error) {
+func applyAs(writer localWriter, path string, a Action, access review.Access, images asset.Set) (Result, error) {
 	if !Allowed(access, a.Op) {
 		if !access.Agent && access.Role == "" {
 			return Result{}, fmt.Errorf("%w: unknown operation %q", ErrInvalid, a.Op)
@@ -308,20 +318,20 @@ func applyAs(writer localWriter, a Action, access review.Access, images asset.Se
 		if err != nil {
 			return Result{}, updateError(err)
 		}
-		return result(edit.File, edit.Thread, access, edit.Markdown, edit.Revision, nil), nil
+		doc := review.NewSource(document.Snapshot{Path: path, Markdown: edit.Markdown}, images)
+		return result(edit.File, edit.Thread, access, &doc), nil
 	}
 	var snapshot *review.Source
-	var index *artifact.Index
-	var revision string
 	var updated *review.File
 	var changed *review.Thread
 	err := writer.UpdateWithAssets(check, images, func(doc *review.Source, file *review.File) (bool, error) {
-		revision = doc.Revision()
+		revision := doc.Revision()
 		// Do not disclose even revision or selection errors before checking
 		// the actual locked review against a remote agent's document grant.
 		if a.Revision != "" && a.Revision != revision {
 			return false, fmt.Errorf("%w: current Markdown revision is %s", ErrStale, revision)
 		}
+		var index *artifact.Index
 		if !a.Target.IsZero() {
 			index = doc.Artifacts()
 		}
@@ -341,11 +351,7 @@ func applyAs(writer localWriter, a Action, access review.Access, images asset.Se
 	if err != nil {
 		return Result{}, updateError(err)
 	}
-	// Ordinary replies and management need placement only for the result.
-	if index == nil && changed != nil && !changed.Target.IsZero() {
-		index = snapshot.Artifacts()
-	}
-	return result(updated, changed, access, snapshot.Markdown, revision, index), nil
+	return result(updated, changed, access, snapshot), nil
 }
 
 func updateError(err error) error {
@@ -363,10 +369,14 @@ func updateError(err error) error {
 	return err
 }
 
-func result(file *review.File, changed *review.Thread, access review.Access, source []byte, revision string, index *artifact.Index) Result {
-	r := Result{DocumentID: file.DocumentID, Revision: revision}
+func result(file *review.File, changed *review.Thread, access review.Access, doc *review.Source) Result {
+	r := Result{DocumentID: file.DocumentID, Revision: doc.Revision()}
 	if changed != nil {
-		t := ProjectThread(file.Project(access), changed, source, revision, index)
+		var slots map[string]review.AnswerSlot
+		if len(changed.Messages) != 0 && changed.Messages[0].Answer != nil {
+			slots = file.AnswerSlots()
+		}
+		t := ProjectThread(file.Project(access), changed, doc, slots)
 		r.Thread = &t
 	}
 	return r

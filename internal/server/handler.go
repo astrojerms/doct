@@ -67,6 +67,9 @@ var workspaceScript string
 //go:embed web/presentation.js
 var presentationScript string
 
+//go:embed web/questions.js
+var questionScript string
+
 //go:embed web/recovery.js
 var recoveryScript string
 
@@ -92,6 +95,7 @@ var scripts = map[string]string{
 	"/collaboration.js": collaborationScript,
 	"/workspace.js":     workspaceScript,
 	"/presentation.js":  presentationScript,
+	"/questions.js":     questionScript,
 	"/recovery.js":      recoveryScript,
 	"/conversation.js":  conversationScript,
 	"/rounds.js":        roundsScript,
@@ -352,6 +356,9 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			// review. Only a single supported version opts into the new field.
 			if versions := r.Header.Values("Doct-Work"); len(versions) == 1 && versions[0] == "1" {
 				v.Work = session.Work(v)
+			}
+			if versions := r.Header.Values("Doct-Questions"); len(versions) != 1 || versions[0] != "1" {
+				v.QuestionScan, v.Questions = "", nil
 			}
 			if v.Presentation != nil {
 				v.Presentation.SubmissionKey = ""
@@ -704,7 +711,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		access.Observe = b.site.observeReview
 		result, err = session.LocalApplyWithAssets(b.site.path, a.Action, access, b.site.images)
 	}
-	if b.store != nil || !a.Target.IsZero() || a.Op == "address" {
+	if b.store != nil || !a.Target.IsZero() || a.Op == "address" || result.Thread != nil && result.Thread.AnswerSelection != nil {
 		result.Instance = p.instance
 	}
 	switch {

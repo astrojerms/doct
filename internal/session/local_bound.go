@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -81,11 +80,7 @@ func BoundPresentationThread(store *review.Store, id string, access review.Acces
 	if err != nil {
 		return Result{}, ThreadEvidence{}, err
 	}
-	var index *artifact.Index
-	if !t.Target.IsZero() {
-		index = s.doc.Artifacts()
-	}
-	r := result(&s.file, t, access, s.doc.Markdown, s.revision, index)
+	r := result(&s.file, t, access, &s.doc)
 	evidence := ThreadEvidence{
 		Reattached:          s.file.Reattached(id),
 		SubmittedMessageIDs: submittedMessageIDs(t, s.file.Deliveries),
@@ -212,7 +207,7 @@ func BoundApplyWithAssets(store *review.Store, a Action, access review.Access, i
 	if a.Target.IsZero() {
 		a.ExpectedDocumentID = nil
 	}
-	r, err := applyAs(store, a, access, images)
+	r, err := applyAs(store, store.Path(), a, access, images)
 	// Once source is published, acceptance must finish recording the decision
 	// even if the caller's login expires. Don't return the result in that case.
 	if denied := checkAccess(access, id); denied != nil {

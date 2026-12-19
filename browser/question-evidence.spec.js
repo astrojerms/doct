@@ -56,7 +56,7 @@ test('conflicting answers keep their own discussion, source and generated messag
     await inspect(page);
     const item = items(page);
     const raw = /sha256:|UTF-8 bytes|~~~doct-question|Answer to `go`/;
-    await expect(item).toContainText('Proceed? Answer: Yes', { useInnerText: true });
+    await expect(item).toContainText('Proceed? Answer: Yes · Approval', { useInnerText: true });
     await expect(item).not.toContainText(raw, { useInnerText: true });
     await item.locator('summary').press('Enter');
     await expect(item).toContainText(digest, { useInnerText: true });
@@ -64,7 +64,7 @@ test('conflicting answers keep their own discussion, source and generated messag
     const { thread_ids: [yes] } = await submit(page);
     const { messages: [second] } = cli('thread', ready.path, yes).thread;
     const entry = message(page, second.id);
-    await expect(entry).toContainText('Current answer: Yes', { useInnerText: true });
+    await expect(entry).toContainText('Current answer: Yes · Approval', { useInnerText: true });
     await expect(card(page, yes)).not.toContainText(raw, { useInnerText: true });
     await expect(entry.locator('.message-body')).toBeHidden();
     await entry.getByText('Original message', { exact: true }).press('Enter');
@@ -97,6 +97,32 @@ test('conflicting answers keep their own discussion, source and generated messag
     change({ cli, file: ready.path }, 'delete', no, first.id);
     await expect(decision).toHaveCount(0);
     await expect(card(page, no)).not.toContainText(digest);
+  });
+
+test('a clarification saying Yes stays distinct from approval after the same prompt and ID are reused',
+  async ({ page, presentation, request }) => {
+    const ready = await start(presentation.present, { markdown: source.replace('kind: approve', 'kind: clarify') });
+    const text = await answer(request, ready, 0, 'Yes');
+    writeFileSync(ready.path, source);
+    await join(page, ready, 'Lee');
+    await activate(page, 'Question · Proceed?');
+    await page.getByRole('radio', { name: 'Yes' }).press('Space');
+    await page.locator('#answer-explanation').fill('Reason 0');
+    await activate(page, 'Queue answer');
+    await activate(page, 'Close questions');
+    await inspect(page);
+    const { thread_ids: [approval] } = await submit(page);
+    const visible = { useInnerText: true };
+    await expect(card(page, approval)).toContainText('Current answer: Yes', visible);
+    writeFileSync(ready.path, `${source}\n\nNew context.`);
+    await expect(card(page, approval)).toContainText('Stale answer: Yes', visible);
+
+    await activate(page, 'Question · Proceed?');
+    for (const [id, kind] of [[text, 'Clarification'], [approval, 'Approval']]) {
+      const decision = `Proceed? Stale answer: Yes · ${kind}`;
+      await expect(page.locator(`#question-results [data-thread-id="${id}"]`)).toContainText(decision, visible);
+      await expect(card(page, id).locator('.answer-result')).toContainText(decision, visible);
+    }
   });
 
 test('a long question keeps keyboard focus visible when earlier and focused answers are withdrawn',

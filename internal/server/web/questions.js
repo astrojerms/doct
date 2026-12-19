@@ -472,6 +472,12 @@ function describe(q, value) {
     optionLabel(q.options.find(option => option.id === id))).join('\n');
 }
 
+function describeAnswer(q, value) {
+  const kind = q.kind === 'parameter' ?
+    (q.type === 'integer' ? 'Integer parameter' : 'Text parameter') : kinds[q.kind];
+  return `${describe(q, value)} · ${kind}`;
+}
+
 export function answerSummary(answer) {
   const value = JSON.stringify(answer.value).replaceAll('`', '\\u0060').replaceAll('@', '\\u0040');
   return `Answer to \`${answer.question_id}\` (${answer.kind}): \`${value}\``;
@@ -480,7 +486,7 @@ export function answerSummary(answer) {
 export function previewAnswer({quote, answer, body}) {
   const q = parseQuestion(quote);
   return {
-    label: `${q.prompt}\nAnswer: ${describe(q, answer.value)}`,
+    label: `${q.prompt}\nAnswer: ${describeAnswer(q, answer.value)}`,
     message: body || answerSummary(answer)
   };
 }
@@ -504,7 +510,7 @@ export function answerText(thread) {
   const original = originals.get(thread);
   if (!original) return '';
   const {q, stale} = original;
-  return `${q.prompt}\n${stale ? 'Stale' : 'Current'} answer: ${describe(q, thread.messages[0].answer.value)}`;
+  return `${q.prompt}\n${stale ? 'Stale' : 'Current'} answer: ${describeAnswer(q, thread.messages[0].answer.value)}`;
 }
 
 function node(tag, text, style) {

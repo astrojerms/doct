@@ -148,10 +148,12 @@ requires sidecar format 8. v0.20.0 can't reopen it, even after purge.
 
 2. Copy the `work=...` assignment into a second terminal. In the browser,
    open the ready URL, enter your reviewer name, and choose **Questions**.
-   Leave `storage` unanswered. Choose `cutover`, **Answer privately**, and
-   **No**. Explain `The writer could still accept claims during the copy.`
-   Choose **Queue answer** and close the questions. Queue a separate
-   comment on the sentence about copying: `When do we stop the old writer?`
+   Skip the storage question. Select “Is the proposed migration sequence
+   acceptable?” (`cutover`) and choose **No**. Explain
+   `The writer could still accept claims during the copy.` Choose **Queue
+   answer**. Leave the question about retries unanswered and choose
+   **Close questions**. Queue a separate comment on the sentence about
+   copying: `When do we stop the old writer?`
    Check both items in **Preview review**, then choose **Send review**.
 3. Before running the worker, compare the document and the submission:
 

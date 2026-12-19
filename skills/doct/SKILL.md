@@ -283,9 +283,11 @@ After `doct unpack plan.doct -o copy`, the recipient can choose
 
 ### Help the reviewer continue
 
-- For a design question, choose **Questions**, the question ID, and
-  **Answer privately**. Choose a value, optionally explain it, and choose
-  **Queue answer**. In the terminal, press `P`, `n` or `p` to navigate,
+- Select a prompt in **Questions** or beside its code block. Choose a
+  value, optionally explain it, and choose **Queue answer**. The browser
+  opens the next question if there is one. Browsing doesn't accept a
+  recommendation or start an edit. Nothing is sent automatically.
+  In the terminal, press `P`, `n` or `p` to navigate,
   and `a` to answer. Press Enter to queue. To skip, don't queue an answer.
   Inspect the mixed preview before sending. After a save, recheck each
   stale question on the new revision. Choose again if its definition changed.

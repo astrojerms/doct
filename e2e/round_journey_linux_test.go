@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -133,6 +135,39 @@ func (r *roundTerminal) step(t *testing.T, request params, at map[string]func() 
 		}
 	}
 	t.Fatalf("terminal step %v failed: %v\n%s", request["step"], r.out.Err(), r.stderr.String())
+}
+
+func TestRoundTerminalLaunchImages(t *testing.T) {
+	d := sessionProject(t)
+	d.edit(t, "# Map review\n\n![Map](map.svg)\n")
+	d.ok(t, "init", path)
+	d.ok(t, "comment", path, "--quote", "Map review", "--author", "Jo", "--body", "Check the route.")
+	const original = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="40" height="20"/></svg>`
+	d.writeFixture(t, "map.svg", original)
+	tty := startRoundTerminal(t, d)
+	tty.step(t, params{"step": "image_pass"}, nil)
+	before := d.cliRound(t, "Jo")
+	history := d.revisions(t)
+	if len(history.Entries) != 1 || len(history.Entries[0].Images) != 1 || history.Entries[0].Images[0].Path != "map.svg" {
+		t.Fatalf("missing terminal mark evidence: %+v", history)
+	}
+	before.available(t, history.Entries[0])
+	for _, change := range []string{"replace", "remove"} {
+		d.writeFixture(t, "map.svg", strings.Replace(original, `width="40"`, `width="45"`, 1))
+		tty.step(t, params{"step": "image_pass", "stale": true}, map[string]func() params{
+			"launched": func() params {
+				if change == "replace" {
+					d.writeFixture(t, "map.svg", original)
+				} else if err := os.Remove(filepath.Join(d.dir, "map.svg")); err != nil {
+					t.Fatal(err)
+				}
+				return nil
+			},
+		})
+		if after := d.cliRound(t, "Jo"); after.Guard != before.Guard || after.Baseline != before.Baseline {
+			t.Fatalf("%s: refused mark changed history or pass: %+v", change, after.Baseline)
+		}
+	}
 }
 
 // Replaying inline edits in order onto the pass's side must give today's

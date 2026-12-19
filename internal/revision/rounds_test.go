@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/astrojerms/doct/internal/anchor"
+	"github.com/astrojerms/doct/internal/portable"
 	"github.com/astrojerms/doct/internal/review"
 	"golang.org/x/sys/unix"
 )
@@ -507,16 +508,68 @@ func TestRoundImages(t *testing.T) {
 	if c := inspect(t, opts, "Jo").Comparison; c == nil || c.ImageChanges[0].Change != "unavailable" {
 		t.Fatalf("ungranted image round = %+v", c)
 	}
-	// A terminal's launch snapshots: the guard refuses images reopened later.
-	o := RoundOptions{Options: Options{Path: opts.Path}, Handle: "Jo", Images: launch.Current.Assets}
-	if _, err := InspectRound(o); !errors.Is(err, ErrImagesChanged) {
-		t.Fatalf("launch snapshot mismatch: %v", err)
-	}
-	if _, err := MarkReviewed(o, launch.Guard); !errors.Is(err, ErrStaleGuard) {
-		t.Fatalf("marked images replaced after launch: %v", err)
-	}
 	if _, err := InspectRound(RoundOptions{Options: granted, Handle: "Jo", Images: launch.Current.Assets}); err == nil {
 		t.Fatal("accepted both grant names and launch snapshots")
+	}
+}
+
+func TestRoundLaunchImages(t *testing.T) {
+	opts := roundFile(t)
+	actionReplace(t, opts.Path, []byte(roundSource+"\n![Map](map.svg) ![Other](other.svg)\n"))
+	dir := filepath.Dir(opts.Path)
+	for _, name := range []string{"map.svg", "other.svg", "unused.svg"} {
+		mediaFile(t, filepath.Join(dir, name), mediaDrawing)
+	}
+	// The pass has evidence for other.svg, but the terminal does not.
+	before := mark(t, Options{Path: opts.Path, Assets: []string{"map.svg", "other.svg"}}, "Jo")
+	drawing := strings.Replace(mediaDrawing, `width="20"`, `width="25"`, 1)
+	image := filepath.Join(dir, "map.svg")
+	actionReplace(t, image, []byte(drawing))
+	names := []string{"unused.svg", "map.svg"}
+	images, err := portable.Images(opts.Path, names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal := RoundOptions{Options: opts, Handle: "Jo", Images: images}
+	disk := Options{Path: opts.Path, Assets: names}
+	launch := inspect(t, disk, "Jo")
+	want := []Image{mediaEvidence("map.svg", drawing)}
+	stale := func(t *testing.T) {
+		t.Helper()
+		r, err := InspectRound(terminal)
+		if err != nil || r.Guard != launch.Guard || r.Baseline.Entry != before.Entry.ID || len(r.Work) != 1 {
+			t.Fatalf("lost launch observation: baseline %+v, work %+v, error %v", r.Baseline, r.Work, err)
+		}
+		if !slices.Equal(r.Current.Images, want) || len(r.Current.Assets) != 1 || r.Current.Assets["map.svg"] != images["map.svg"] {
+			t.Fatalf("expected only launch map evidence, got %+v", r.Current.Images)
+		}
+		if c := r.Comparison; c == nil || len(c.ImageChanges) != 2 || c.ImageChanges[0].Change != "changed" || c.ImageChanges[1].Change != "unavailable" {
+			t.Fatalf("wrong launch image comparison: %+v", c)
+		}
+		if _, err := MarkReviewed(terminal, r.Guard); !errors.Is(err, ErrStaleGuard) {
+			t.Fatalf("stale mark: %v", err)
+		}
+		actionHistory(t, opts, "checkpoint")
+	}
+	actionReplace(t, image, []byte(mediaDrawing))
+	t.Run("replaced", stale)
+	if err := os.Remove(image); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("removed", stale)
+	actionWrite(t, image, []byte(drawing))
+	unused := filepath.Join(dir, "unused.svg")
+	actionReplace(t, unused, []byte(drawing))
+	t.Run("unreferenced grant changed", stale)
+	actionReplace(t, unused, []byte(mediaDrawing))
+	// A refused mark didn't move the pass. All grants match again, so the
+	// same guard can mark, retaining only images the source references.
+	m, err := MarkReviewed(terminal, launch.Guard)
+	if err != nil || !m.Checkpointed || !slices.Equal(m.Entry.Images, want) {
+		t.Fatalf("mark with matching images: %+v, %v", m, err)
+	}
+	if r := inspect(t, disk, "Jo"); r.Baseline.Entry != m.Entry.ID {
+		t.Fatalf("wrong baseline after mark: %+v", r.Baseline)
 	}
 }
 
@@ -527,7 +580,7 @@ func TestRoundRechecksImageGrants(t *testing.T) {
 		mediaFile(t, filepath.Join(filepath.Dir(opts.Path), name), mediaDrawing)
 	}
 	_, err := observe(opts, func(l *live) (Round, error) {
-		obs, err := observeRound(l, RoundOptions{Options: opts, Handle: "Jo"}, ErrImagesChanged)
+		obs, err := observeRound(l, RoundOptions{Options: opts, Handle: "Jo"}, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -687,7 +740,7 @@ func TestRoundThreadIDBudget(t *testing.T) {
 	// A guard issued before the output limit was enforced is still bound
 	// to this exact observation. Even that guard must not replace the pass.
 	obs, err := observe(opts, func(l *live) (*roundObservation, error) {
-		return observeRound(l, o, ErrStaleGuard)
+		return observeRound(l, o, true)
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -122,6 +122,25 @@ def first_pass(request):
         see("\x1b", "Threads")
 
 
+def image_pass(request):
+    """Compare with launch evidence, but only mark if the file still matches."""
+    before = files()
+    with terminal(DOC, "--author", "Jo", "--asset", "map.svg", columns=COLUMNS, rows=ROWS) as (see, _):
+        see("", "Map review", "Threads")
+        if request.get("stale"):
+            checkpoint("launched")
+            see("O", "Baseline: available", "Image map.svg · changed", "Remaining work", "needs_response")
+        else:
+            see("O", "Baseline: missing", "Remaining work")
+        see("M", "Mark reviewed?", CONFIRM)
+        if request.get("stale"):
+            see("y", "Mark refused", "reopen", barrier=True)
+        else:
+            see("y", "Marked reviewed", barrier=True)
+        see("\x1b", "Threads")
+        assert files() == before, "image mark wrote the source or review"
+
+
 def inspect_round(request):
     """Compare since the pass in rendered and raw form, then follow evidence both ways."""
     before = files()
@@ -204,7 +223,7 @@ def browser_decisions(request):
 
 
 STEPS = dict(first_pass=first_pass, inspect_round=inspect_round, race_decision=race_decision,
-             browser_decisions=browser_decisions)
+             browser_decisions=browser_decisions, image_pass=image_pass)
 
 for line in sys.stdin:
     request = json.loads(line)

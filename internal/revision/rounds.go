@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,8 @@ import (
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/markdown"
+	"github.com/astrojerms/doct/internal/portable"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -23,7 +26,7 @@ var (
 	ErrHistoryFull     = errCapacity
 	ErrMarkInterrupted = errors.New("mark did not complete: a new checkpoint was recorded but the pass was not replaced, so the previous pass still applies; run doct round again and mark with a fresh guard")
 	ErrMarkUncertain   = errors.New("review pass durability is uncertain: the new pass may already be visible; run doct round again to inspect the pass before continuing")
-	ErrImagesChanged   = errors.New("an image granted at launch changed on disk; reopen to inspect the current images")
+	ErrImagesChanged   = errors.New("a launch image changed or is unavailable; reopen to inspect the current images")
 	ErrPassUnusable    = errors.New("cannot replace an unusable review pass")
 	ErrHistoryBlocked  = errors.New("mark not recorded: an interrupted revision history write blocks new checkpoints, and the previous pass still applies")
 )
@@ -39,9 +42,9 @@ func ValidRoundHandle(h string) bool {
 	return len(h) <= maxHandle && review.ValidHandle(h)
 }
 
-// RoundOptions selects one reviewer's pass. Images, when set, holds the
-// display snapshots a local terminal took at launch: the grants are its
-// names, and the files must still match them exactly.
+// RoundOptions selects one reviewer's pass. Images holds a local terminal's
+// immutable launch snapshots. Inspection uses them without opening paths;
+// marking requires every explicit grant to still match on disk.
 type RoundOptions struct {
 	Options
 	Handle string
@@ -170,8 +173,8 @@ func passKey(b binding, handle string) string {
 type roundObservation struct {
 	live     *live
 	handle   string
-	grants   grants
-	current  snapshot
+	grants   grants // disk grants for CLI inspection and all marks
+	launch   asset.Set
 	prints   Fingerprints
 	added    []RecordChange
 	changed  []RecordChange
@@ -183,26 +186,30 @@ type roundObservation struct {
 	revision string
 }
 
-func observeRound(l *live, o RoundOptions, mismatch error) (*roundObservation, error) {
+func observeRound(l *live, o RoundOptions, marking bool) (*roundObservation, error) {
+	obs := &roundObservation{live: l, handle: o.Handle, revision: sourceRevision(l.Source)}
 	names := o.Assets
 	if o.Images != nil {
-		names = make([]string, 0, len(o.Images))
-		for name := range o.Images {
-			names = append(names, name)
+		names = slices.Sorted(maps.Keys(o.Images))
+	}
+	var images []Image
+	var err error
+	if o.Images != nil && !marking {
+		if !portable.ValidImageNames(l.Path, names) {
+			return nil, errors.New("invalid launch image grants")
 		}
-	}
-	g, err := loadGrants(l, names)
-	if err != nil {
-		return nil, err
-	}
-	for _, img := range g.Images {
-		if o.Images != nil && o.Images[img.Path].SHA256() != img.SHA256 {
-			return nil, mismatch
+		obs.launch = o.Images
+		images = imageEvidence(names, o.Images)
+	} else {
+		obs.grants, err = loadGrants(l, names)
+		if o.Images != nil {
+			if err != nil || !slices.Equal(obs.grants.Images, imageEvidence(names, o.Images)) {
+				return nil, errors.Join(ErrStaleGuard, ErrImagesChanged)
+			}
+		} else if err != nil {
+			return nil, err
 		}
-	}
-	obs := &roundObservation{
-		live: l, handle: o.Handle, grants: g, current: g.snapshot(l.Source),
-		revision: sourceRevision(l.Source),
+		images = obs.grants.Images
 	}
 	obs.pass, err = readPass(l.binding, o.Handle)
 	if err != nil {
@@ -214,7 +221,7 @@ func observeRound(l *live, o RoundOptions, mismatch error) (*roundObservation, e
 		previous = &obs.pass.record.Records
 	}
 	obs.added, obs.changed, obs.deltaErr = scanRecords(l.Review.Threads, &obs.prints, previous)
-	obs.guard = obs.markGuard()
+	obs.guard = obs.markGuard(images)
 	return obs, nil
 }
 
@@ -255,7 +262,7 @@ func (o *roundObservation) history() string {
 // handle, exact source file, every sidecar write, all admitted image digests,
 // visible record states, committed history and the prior pass file. It is a
 // precondition, not a secret or a credential.
-func (o *roundObservation) markGuard() string {
+func (o *roundObservation) markGuard(images []Image) string {
 	h := sha256.New()
 	h.Write([]byte("doct:round:v1\x00"))
 	_ = json.NewEncoder(h).Encode(struct {
@@ -268,7 +275,7 @@ func (o *roundObservation) markGuard() string {
 		Records  string
 		History  string
 		Pass     string
-	}{o.live.binding, o.handle, o.live.Identity, o.revision, o.reviewIdentity(), o.grants.Images, o.prints.digest(), o.history(), o.pass.identity})
+	}{o.live.binding, o.handle, o.live.Identity, o.revision, o.reviewIdentity(), images, o.prints.digest(), o.history(), o.pass.identity})
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
@@ -281,7 +288,7 @@ func (o *roundObservation) reviewIdentity() string {
 }
 
 // InspectRound reads one reviewer's round without writing anything. Retry
-// a source or review replacement once; reject a change to the image grants.
+// a source or review replacement once; recheck any grants read from disk.
 func InspectRound(o RoundOptions) (Round, error) {
 	if err := o.validate(); err != nil {
 		return Round{}, err
@@ -289,7 +296,7 @@ func InspectRound(o RoundOptions) (Round, error) {
 	for attempt := 0; ; attempt++ {
 		computed := false
 		r, err := observeSource(o.Options, true, func(l *live) (Round, error) {
-			obs, err := observeRound(l, o, ErrImagesChanged)
+			obs, err := observeRound(l, o, false)
 			if err != nil {
 				return Round{}, err
 			}
@@ -307,9 +314,18 @@ func (o *roundObservation) round(path string) (Round, error) {
 	l := o.live
 	meta := l.meta(path)
 	r := Round{
-		Meta: meta, Handle: o.handle, Current: o.current.side("current", meta.Revision),
+		Meta: meta, Handle: o.handle,
 		New: []RecordChange{}, Changed: []RecordChange{}, Guard: o.guard,
 		VisibleRecords: o.prints.Len(), location: l.binding,
+	}
+	if o.launch != nil {
+		assets := markdown.ReferencedImages(l.Source, o.launch)
+		r.Current = Side{
+			Selector: "current", Revision: meta.Revision, Markdown: l.Source,
+			Assets: assets, Images: imageEvidence(slices.Sorted(maps.Keys(assets)), assets),
+		}
+	} else {
+		r.Current = o.grants.snapshot(l.Source).side("current", meta.Revision)
 	}
 	switch o.pass.state {
 	case passMissing:
@@ -333,7 +349,7 @@ func (o *roundObservation) round(path string) (Round, error) {
 		r.Baseline.State, r.Baseline.Revision, r.Comparison = "available", entry.Revision, &c
 		r.New, r.Changed = o.added, o.changed
 	}
-	r.Work = session.Work(o.view(path))
+	r.Work = session.Work(o.view(path, r.Current.Assets))
 	r.PassFile, r.HistoryDirectory = o.pass.file, o.historyDirectory()
 	// The grants were read one at a time. Recheck all of them before
 	// returning, even those not referenced by the current Markdown.
@@ -364,7 +380,7 @@ func (o *roundObservation) baseline() (snapshot, Entry, string, error) {
 }
 
 // view projects the observed review exactly as a direct local read would.
-func (o *roundObservation) view(path string) session.View {
+func (o *roundObservation) view(path string, assets asset.Set) session.View {
 	l := o.live
 	v := session.View{Path: filepath.Base(path), Revision: o.revision, DocumentID: l.DocumentID, Markdown: string(l.Source)}
 	p := l.Review.Project(review.Access{})
@@ -376,7 +392,7 @@ func (o *roundObservation) view(path string) session.View {
 			continue
 		}
 		if !t.Target.IsZero() && index == nil {
-			index = artifact.Build(l.Path, l.Source, o.current.Media.Assets)
+			index = artifact.Build(l.Path, l.Source, assets)
 		}
 		v.Threads = append(v.Threads, session.ProjectThread(p, t, l.Source, o.revision, index))
 	}
@@ -397,7 +413,7 @@ func MarkReviewed(o RoundOptions, guard string) (Marked, error) {
 		return Marked{}, ErrStaleGuard
 	}
 	return observeSource(o.Options, true, func(l *live) (Marked, error) {
-		obs, err := observeRound(l, o, ErrStaleGuard)
+		obs, err := observeRound(l, o, true)
 		if err != nil {
 			return Marked{}, err
 		}
@@ -424,7 +440,8 @@ func MarkReviewed(o RoundOptions, guard string) (Marked, error) {
 			return Marked{}, obs.storeErr
 		}
 		store := obs.store
-		entry, found, err := store.match(obs.current)
+		current := obs.grants.snapshot(l.Source)
+		entry, found, err := store.match(current)
 		if err != nil {
 			return Marked{}, err
 		}
@@ -437,7 +454,7 @@ func MarkReviewed(o RoundOptions, guard string) (Marked, error) {
 				}
 				return Marked{}, fmt.Errorf("%w; follow the recovery steps from doct history PATH for the private history directory %s, then run doct round again", ErrHistoryBlocked, store.directory)
 			}
-			entry, err = store.commit(nil, obs.current, "", func(checkHistory func() error) (bool, error) {
+			entry, err = store.commit(nil, current, "", func(checkHistory func() error) (bool, error) {
 				if err := checkHistory(); err != nil {
 					return false, err
 				}

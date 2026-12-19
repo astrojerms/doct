@@ -777,6 +777,8 @@ func (m *model) finishMark(msg markedMsg) tea.Cmd {
 	case msg.err == nil:
 		m.notice = "Marked reviewed · entry " + msg.marked.Entry.ID
 		return m.inspect()
+	case errors.Is(msg.err, revision.ErrImagesChanged):
+		c.problem = "Mark refused · " + revision.ErrImagesChanged.Error()
 	case errors.Is(msg.err, revision.ErrStaleGuard):
 		c.outdated = true
 		c.problem = "Mark refused · the file, images or discussion changed · u to inspect the new state"

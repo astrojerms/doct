@@ -283,6 +283,12 @@ func (f *File) Manage(op, id, guard, undo, body string, a Access) (*Thread, erro
 	return nil, ErrStale
 }
 
+// Keep only the slot and attribution. In particular an answer belongs in
+// the undo payload, never alongside the withdrawn message's empty body.
+func (m Message) withdrawn() Message {
+	return Message{ID: m.ID, Author: m.Author, CreatedAt: m.CreatedAt, Deleted: true, Agent: m.Agent}
+}
+
 func (f *File) manageMessage(m *Message, op, undo, body string, a Access, own bool) error {
 	previous := *m
 	s := step{Op: op}
@@ -299,7 +305,7 @@ func (f *File) manageMessage(m *Message, op, undo, body string, a Access, own bo
 			now := time.Now().UTC()
 			m.Body, m.EditedAt, m.EditedBy = body, &now, a.editor()
 		} else {
-			m.Body, m.EditedAt, m.EditedBy, m.Deleted = "", nil, "", true
+			*m = previous.withdrawn()
 		}
 	case "undo":
 		last := f.history(m.ID).last()

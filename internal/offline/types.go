@@ -3,7 +3,11 @@
 // decisions can start an exchange; an interrupted exchange needs Recover.
 package offline
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/astrojerms/doct/internal/question"
+)
 
 var (
 	ErrPending     = errors.New("interrupted sync; recover the original checkout and hub with doct sync recover WORK HUB")
@@ -45,16 +49,20 @@ type Conflict struct {
 
 // Change describes compatible work that survives every resolution. Direction
 // is work-to-hub, hub-to-work, or both for an independently shared change.
+// For a visible answer, Quote is the original fence and Value the current
+// explanation. A discussion can move without changing either the question
+// answered or the typed choice.
 type Change struct {
-	Direction string `json:"direction"`
-	Kind      string `json:"kind"`
-	Base      string `json:"base"`
-	Value     string `json:"value"`
-	StartLine int    `json:"start_line"`
-	LineCount int    `json:"line_count"`
-	ThreadID  string `json:"thread_id"`
-	Quote     string `json:"quote"`
-	ID        string `json:"id"`
-	Author    string `json:"author"`
-	Agent     bool   `json:"agent"`
+	Direction string           `json:"direction"`
+	Kind      string           `json:"kind"`
+	Base      string           `json:"base"`
+	Value     string           `json:"value"`
+	StartLine int              `json:"start_line"`
+	LineCount int              `json:"line_count"`
+	ThreadID  string           `json:"thread_id"`
+	Quote     string           `json:"quote"`
+	ID        string           `json:"id"`
+	Author    string           `json:"author"`
+	Agent     bool             `json:"agent"`
+	Answer    *question.Answer `json:"answer,omitempty"`
 }

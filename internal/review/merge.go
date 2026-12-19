@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 )
@@ -201,6 +202,7 @@ func sameAnnotation[T comparable](a, b *T) bool {
 func sameMessage(a, b Message) bool {
 	return a.ID == b.ID && a.Author == b.Author && a.CreatedAt.Equal(b.CreatedAt) && a.Body == b.Body &&
 		a.Agent == b.Agent && sameAnnotation(a.Request, b.Request) && sameAnnotation(a.Response, b.Response) && sameAddress(a.Address, b.Address) &&
+		(a.Answer == b.Answer || reflect.DeepEqual(a.Answer, b.Answer)) &&
 		a.Deleted == b.Deleted && a.EditedBy == b.EditedBy &&
 		(a.EditedAt == b.EditedAt || a.EditedAt != nil && b.EditedAt != nil && a.EditedAt.Equal(*b.EditedAt))
 }

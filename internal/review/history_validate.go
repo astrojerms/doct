@@ -48,7 +48,7 @@ func (m Message) validState(deleted, edited bool) bool {
 		return false
 	}
 	if deleted {
-		return m.Body == "" && m.EditedAt == nil && m.EditedBy == ""
+		return m == m.withdrawn()
 	}
 	if !validText(m.Body) {
 		return false
@@ -110,7 +110,7 @@ func (h history) validateMessage(m *Message, current string) error {
 			priorEdited, edited, deleted, retained = edited, s.Op == "edit", s.Op == "delete", true
 			if deleted && m != nil {
 				if withdrawal == "" {
-					withdrawal = msgDigest(Message{ID: m.ID, Author: m.Author, CreatedAt: m.CreatedAt, Deleted: true, Agent: m.Agent})
+					withdrawal = msgDigest(m.withdrawn())
 				}
 				if s.After != withdrawal {
 					return errors.New("invalid withdrawal state")

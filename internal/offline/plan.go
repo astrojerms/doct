@@ -85,6 +85,17 @@ func checkPreviewSize(r Result) error {
 	for i := range r.Changes {
 		c := &r.Changes[i]
 		remaining -= int64(256 + len(c.Base) + len(c.Value) + len(c.ID) + len(c.ThreadID) + len(c.Quote) + len(c.Author))
+		if a := c.Answer; a != nil {
+			remaining -= int64(len(a.QuestionID) + len(a.Kind) + len(a.Digest))
+			switch v := a.Value.Data.(type) {
+			case string:
+				remaining -= int64(len(v))
+			case []string:
+				for _, id := range v {
+					remaining -= int64(len(id))
+				}
+			}
+		}
 	}
 	for i := range r.Conflicts {
 		c := &r.Conflicts[i]

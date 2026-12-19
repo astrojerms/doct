@@ -333,7 +333,7 @@ func stageAcceptance(t *testing.T, doc document.Snapshot, s Suggestion, edited s
 	file.Threads[0].Suggestions[0].Status = "accepted"
 	if !legacy {
 		file.Threads[0].Suggestions[0].AppliedRevision = digest([]byte(edited))
-		file.Version = 7
+		file.Version = max(file.Version, 7)
 	}
 	accepted, err := encodeReview(&file)
 	if err != nil {
@@ -513,6 +513,61 @@ func TestAcceptSubmittedReplyReview(t *testing.T) {
 			replay, write, err := f.Submit(document.Snapshot{}, req, nil)
 			if err != nil || write || !reflect.DeepEqual(replay, receipt) {
 				t.Fatalf("lost reply after publication: %+v, write=%t, err=%v", replay, write, err)
+			}
+		})
+	}
+}
+
+func TestAcceptInterruptedWithDesignAnswer(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy journal %t", legacy), func(t *testing.T) {
+			doc := document.Snapshot{Path: filepath.Join(t.TempDir(), "plan.md"), Markdown: []byte(historyFence)}
+			if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+				t.Fatal(err)
+			}
+			const edited = "Revised design\n"
+			var req Submission
+			var receipt Receipt
+			var proposal *Suggestion
+			if err := Update(doc, func(f *File) error {
+				req, receipt = submitHistoryChoice(t, f, doc, mergePresentationA, "Private decision")
+				th := &f.Threads[0]
+				var err error
+				proposal, err = th.Suggest(th.Anchor, "Bo", edited)
+				if err != nil {
+					return err
+				}
+				mergeAction(t, f, "delete", th.Messages[0].ID, "")
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			tx, source, _ := stageAcceptance(t, doc, *proposal, edited, legacy)
+			if err := tx.publish(source, &tx.source); err != nil {
+				t.Fatal(err)
+			}
+			got, err := Accept(doc.Path, proposal.ID, "")
+			if legacy {
+				// Only releases predating applied revisions could have
+				// written a legacy journal. None could read this review.
+				if err == nil || !bytes.Equal(storeBytes(t, tx.review.name), tx.review.data) ||
+					!bytes.Equal(storeBytes(t, tx.marker.name), tx.marker.data) {
+					t.Fatal("accepted an impossible legacy decision on a v8 review")
+				}
+				return
+			}
+			if err != nil || got.Status != "accepted" || got.AppliedRevision != digest([]byte(edited)) {
+				t.Fatalf("lost applied revision on recovery: %v", err)
+			}
+			f, err := Load(doc.Path)
+			if err != nil || f.Version != 8 || !f.Threads[0].Messages[0].Deleted || f.Threads[0].Messages[0].Answer != nil {
+				t.Fatalf("recovery changed the answer's visibility or version: %v", err)
+			}
+			checkHistoryReceipt(t, &f, req, receipt)
+			mergeAction(t, &f, "undo", f.Threads[0].Messages[0].ID, "")
+			if !reflect.DeepEqual(f.Threads[0].Messages[0].Answer, req.Comments[0].Answer) ||
+				f.Threads[0].Suggestions[0] != got || string(storeBytes(t, doc.Path)) != edited {
+				t.Fatal("undo lost the original answer or rolled back the accepted edit")
 			}
 		})
 	}

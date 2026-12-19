@@ -99,7 +99,7 @@ func (p discussionPlan) resolve(choices []string, source []byte) (work, hub []by
 	return work, hub, nil
 }
 
-// Share one lazy artifact index across the discussions. As in review's
+// Share lazy artifact and question indexes across the discussions. As in review's
 // ValidateSource, a mismatch on any *other* revision is just a placement
 // outcome. Never request an image, relocate a mark or quote private evidence.
 func validateDiscussionSource(path string, data []byte, files ...review.File) error {
@@ -114,15 +114,9 @@ func validateDiscussionSource(path string, data []byte, files ...review.File) er
 		}
 		return a.Context == "" || fmt.Sprintf("%x", sha256.Sum256(data[a.Start-a.Before:end+a.After])) == a.Context
 	}
-	valid := func(t *review.Thread, version int) bool {
-		if t.Hidden() {
+	valid := func(t *review.Thread) bool {
+		if t.Hidden() || !t.Target.IsZero() {
 			return true
-		}
-		if version >= 7 && s.ValidateAddressRanges(t) != nil {
-			return false
-		}
-		if !t.Target.IsZero() {
-			return t.Anchor.Revision != s.Revision() || s.Artifacts().ValidateOriginal(t.Target, t.Anchor) == nil
 		}
 		if !validText(t.Anchor) {
 			return false
@@ -142,14 +136,18 @@ func validateDiscussionSource(path string, data []byte, files ...review.File) er
 	invalid := func() error {
 		return fmt.Errorf("%w: discussion selection does not match the original Markdown", ErrUnsupported)
 	}
-	for _, f := range files {
+	for i := range files {
+		f := &files[i]
+		if err := s.Validate(f); err != nil {
+			return invalid()
+		}
 		for i := range f.Threads {
-			if !valid(&f.Threads[i], f.Version) {
+			if !valid(&f.Threads[i]) {
 				return invalid()
 			}
 		}
 		for i := range f.History {
-			if t := f.History[i].Saved; t != nil && !valid(t, f.Version) {
+			if t := f.History[i].Saved; t != nil && !valid(t) {
 				return invalid()
 			}
 		}

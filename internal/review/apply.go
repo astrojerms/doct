@@ -110,7 +110,7 @@ func (tx *acceptance) accept(file File, id, revision, guard string, check func(s
 		}
 	}
 	source := Source{Snapshot: tx.snapshot()}
-	if err := source.validate(&file); err != nil {
+	if err := source.Validate(&file); err != nil {
 		return AcceptedEdit{}, err
 	}
 	current := source.Revision()
@@ -174,7 +174,7 @@ func (tx *acceptance) apply(current string, file *File, t *Thread, s *Suggestion
 		}
 		// The edit may restore a different thread's reviewed revision.
 		next := Source{Snapshot: document.Snapshot{Path: tx.source.name, Markdown: edited}}
-		if err := next.validate(file); err != nil {
+		if err := next.Validate(file); err != nil {
 			return err
 		}
 		tx.after = next.Revision()
@@ -191,7 +191,7 @@ func (tx *acceptance) apply(current string, file *File, t *Thread, s *Suggestion
 	s.Status = "accepted"
 	if pending {
 		version := file.Version
-		if tx.marker.info != nil {
+		if tx.marker.info != nil && version < 7 {
 			// A journal from an earlier release commits to the exact legacy
 			// acceptance. Finish that decision as it was, with an unknown
 			// result and without upgrading the review.
@@ -351,7 +351,7 @@ func (tx *acceptance) verify(saved, want acceptIntent, file *File, s *Suggestion
 		return conflict
 	}
 	prior := Source{Snapshot: document.Snapshot{Path: tx.source.name, Markdown: before}, revision: s.Anchor.Revision}
-	return prior.validate(file)
+	return prior.Validate(file)
 }
 
 func (tx *acceptance) checkFiles(dest *diskFile) error {

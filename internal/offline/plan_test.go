@@ -3,6 +3,8 @@ package offline
 import (
 	"strings"
 	"testing"
+
+	"github.com/astrojerms/doct/internal/question"
 )
 
 func TestPlanCompleteChoiceBudget(t *testing.T) {
@@ -33,5 +35,17 @@ func TestPlanBudgetIncludesRepeatedContext(t *testing.T) {
 	r.Conflicts[0].Work = "x"
 	if err := checkPreviewSize(r); err == nil {
 		t.Fatal("accepted a preview over budget by one byte")
+	}
+
+	// A custom explanation does not account for the answer's ID,
+	// fingerprint or array entries. Make the final option the excess byte.
+	r.Conflicts[0].Work = ""
+	a := &question.Answer{QuestionID: "plan", Digest: "sha256:" + strings.Repeat("0", 64), Kind: "rank",
+		Value: question.Value{Data: []string{"first", "b"}}}
+	c := &r.Changes[0]
+	c.Kind, c.Answer, c.Quote = "answer", a, "original fence"
+	c.Value = quote[:len(quote)-len(c.Quote)-len(a.QuestionID)-len(a.Digest)-len(a.Kind)-len("first")]
+	if err := checkPreviewSize(r); err == nil {
+		t.Fatal("a ranked answer exceeded the preview budget")
 	}
 }

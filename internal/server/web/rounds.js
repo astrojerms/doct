@@ -610,19 +610,31 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   }
 
   // Keep the reading position across views: the first visible exact run.
-  function anchor() {
+  function anchor(leavingComparison) {
     const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
     const bounds = article.getBoundingClientRect();
     if (bounds.bottom <= top || bounds.top >= innerHeight) return;
     for (const {span, start} of getRuns() ?? []) {
       const rect = span.getBoundingClientRect();
-      if (rect.top >= innerHeight) return;
+      if (rect.top >= innerHeight) break;
       if (rect.height && rect.bottom > top) return {span, start, top: rect.top};
+    }
+    // A long deletion or replacement can fill the screen with old text.
+    // Use the visible change, not an index selection left behind by scrolling.
+    if (leavingComparison && decoration) {
+      for (const node of decoration.ghosts) {
+        if (node.dataset.ghost === 'added') continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.height && rect.bottom > top && rect.top < innerHeight) {
+          return {change: comparison.items[node.dataset.change]};
+        }
+      }
     }
   }
 
   function restorePosition(position) {
     if (!position) return;
+    if (position.change) return revealCurrent(position.change);
     // A run that began at a change may now be mid-paragraph.
     const {span, start, top} = position;
     const target = span.isConnected ? span : project({start, end: start});
@@ -673,25 +685,25 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   function switchView(show, fromCommand) {
     if (show === compare && !pass) return;
     const item = mode === 'compare' && comparison.items[active];
-    const position = (fromCommand || show === compare || !item?.placement) && anchor();
-    preserveFocus(show);
     // Commands toggle the view where the reader is, even after scrolling
     // away from a selected change. The panel buttons return to the selection.
-    if (fromCommand) {
-      restorePosition(position);
-      const focused = document.activeElement;
-      const {top, bottom} = focused.getBoundingClientRect();
-      const edge = focused.closest('.bar') ? 0 : Math.max(0, $('.bar').getBoundingClientRect().bottom);
-      if (focused === document.body || focused.disabled || bottom <= edge || top >= innerHeight) {
-        (position ? article : $('#commands')).focus({preventScroll: true});
-      }
-      return;
+    const position = !fromCommand && show === full && item?.placement ?
+      {change: item} : anchor(fromCommand && show === full);
+    preserveFocus(show);
+    if (!fromCommand && show === compare && active >= 0) return focusChange(active);
+    restorePosition(position);
+    if (!fromCommand) return;
+    const focused = document.activeElement;
+    const {top, bottom} = focused.getBoundingClientRect();
+    const edge = focused.closest('.bar') ? 0 : Math.max(0, $('.bar').getBoundingClientRect().bottom);
+    if (focused === document.body || focused.disabled || bottom <= edge || top >= innerHeight) {
+      (position ? article : $('#commands')).focus({preventScroll: true});
     }
-    if (show === compare && active >= 0) return focusChange(active);
-    if (show !== full || !item?.placement) return restorePosition(position);
+  }
+
+  function revealCurrent({edit, placement}) {
     // Rejoining the split runs collapses their live DOM ranges. Project
     // the selected bytes again, not the paragraph containing the old range.
-    const {edit, placement} = item;
     let target = edit.after;
     if (edit.kind === 'removed') {
       const point = placement.append ? getRuns().at(-1)?.end : placement.point;

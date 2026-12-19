@@ -770,6 +770,56 @@ test('updating from the short pass panel leaves its replacement control visible'
   await expect(page.locator('#document [data-ghost]')).toHaveCount(1);
 });
 
+for (const [kind, before, after] of [
+  ['removed', 'Retired paragraph.\n\n'.repeat(80), ''],
+  ['changed', 'Retired words '.repeat(450) + 'end.\n\n', 'Updated plan.\n\n']
+]) {
+  test(`Full view from Commands keeps the reading position around a long ${kind} passage`, async ({ page, session }) => {
+    const plan = section => `${'Start.\n\n'.repeat(25)}${section}Surviving text.\n\n` +
+      `${'More.\n\n'.repeat(45)}Read here.\n\n${'End.\n\n'.repeat(30)}`;
+    await session.open(plan(before));
+    await command(page, 'Mark reviewed');
+    await expect(page.locator('#round-baseline')).toContainText('available');
+    writeFileSync(session.file, plan(after));
+    const article = page.locator('#document');
+    await expect(article).not.toContainText('Retired');
+    const old = article.locator(`[data-ghost="${kind}"]`);
+    const selected = page.locator('#changes [aria-current]');
+    const current = article.getByText(after.trim() || 'Surviving text.', { exact: true });
+    const passage = article.getByText('Read here.', { exact: true });
+    async function readChange() {
+      await command(page, 'Compare');
+      await page.keyboard.press('.');
+      await expect(selected).toBeFocused();
+      await expect(selected).not.toBeInViewport();
+      expect(await old.evaluate(node => {
+        const { top, bottom } = node.getBoundingClientRect();
+        return top < document.querySelector('.bar').getBoundingClientRect().bottom && bottom > innerHeight;
+      })).toBe(true);
+    }
+
+    await readChange();
+    await button(page, 'Full view').click();
+    await expect(current).toBeInViewport({ ratio: 1 });
+
+    // The change index still has focus even after scrolling away.
+    await readChange();
+    await passage.evaluate(node => node.scrollIntoView({ block: 'center' }));
+    await expect(selected).toBeFocused();
+    const top = (await passage.boundingBox()).y;
+    await command(page, 'Full view');
+    await expect(old).toHaveCount(0);
+    await expect(article).toBeFocused();
+    expect(Math.abs((await passage.boundingBox()).y - top)).toBeLessThanOrEqual(1);
+
+    await readChange();
+    await command(page, 'Full view');
+    await expect(old).toHaveCount(0);
+    await expect(current).toBeInViewport({ ratio: 1 });
+    await expect(article).toBeFocused();
+  });
+}
+
 test('view commands keep the current passage after moving away from a selected change', async ({ page, session }) => {
   await page.setViewportSize({ width: 390, height: 740 });
   const plan = word => `${'Start.\n\n'.repeat(25)}${word} plan.\n\n${'More.\n\n'.repeat(30)}Read here.\n\n${'End.\n\n'.repeat(20)}`;

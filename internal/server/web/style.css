@@ -401,7 +401,10 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #answer-choices button { margin: 6px 6px 0 0; }
 .answer-result { padding: 10px; border-left: 3px solid var(--green); background: var(--desk); overflow-wrap: anywhere; }
 .answer-result p { margin: 0 0 6px; }
-.answer-result .review-target { font-size: 12px; }
+.answer-evidence, .selection-details { margin-block: 6px; font-size: 13px; overflow-wrap: anywhere; }
+.answer-evidence p, .selection-details > p { white-space: pre-wrap; unicode-bidi: plaintext; }
+.answer-evidence summary, .answer-message summary, .selection-details summary { margin: 0; padding-block: 5px; }
+.selection-details > p:first-of-type { color: var(--muted); }
 @media (min-width: 851px) and (max-width: 1440px), (max-width: 795px) {
   #questions span { display: none; }
 }

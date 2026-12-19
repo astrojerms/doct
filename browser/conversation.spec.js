@@ -107,6 +107,11 @@ test('recover a private composition and an unfinished edit without sharing eithe
     await page.keyboard.press('Escape');
     await expect(message(page)).toHaveValue(first);
     await expect(page.locator('#composer blockquote')).toHaveText('writer');
+    const composer = page.locator('#composer');
+    await expect(composer).toContainText('Reply to Ada', { useInnerText: true });
+    await expect(composer).not.toContainText(id, { useInnerText: true });
+    await composer.locator('summary').press('Enter');
+    await expect(composer).toContainText(id, { useInnerText: true });
     await button(page, 'Queue reply').press('Enter');
     const question = 'PRIVATE how many readers?';
     await queue(page, page.locator('#document strong'), question);
@@ -158,6 +163,14 @@ test('recover a private composition and an unfinished edit without sharing eithe
     await expect(rows.locator('.review-body')).toHaveText([first, question, second, image]);
     await expect(rows.locator('blockquote')).toHaveText(['writer', 'queue', 'writer', '![Panel](panel.svg)']);
     await expect(rows.nth(3).locator('.review-target')).toContainText('x=5000');
+    await expect(rows.first()).toContainText('Reply to Ada · open · Line 1, column 5', { useInnerText: true });
+    await expect(rows.first()).not.toContainText(id, { useInnerText: true });
+    await expect(preview(page)).not.toContainText(/UTF-8 byte|sha256:|SHA-256/, { useInnerText: true });
+    await rows.first().locator('summary').press('Enter');
+    await expect(rows.first()).toContainText(id, { useInnerText: true });
+    await expect(rows.first()).toContainText('UTF-8 bytes 4–10', { useInnerText: true });
+    await rows.nth(3).locator('summary').press('Enter');
+    await expect(rows.nth(3)).toContainText('SHA-256', { useInnerText: true });
     await expect(note(page)).toHaveValue(cover);
     await button(rows.nth(2), 'Edit').press('Enter');
     await edit.fill(revision);

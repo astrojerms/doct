@@ -236,6 +236,10 @@
         <blockquote></blockquote>
         <p id="edit-note" hidden>Earlier text is retained in the review. Only the latest change can be undone.</p>
         <p id="post-mode" hidden></p>
+        <details class="selection-details" hidden>
+          <summary>Selection details</summary>
+          <p></p>
+        </details>
         <textarea id="message" rows="4" required autocomplete="off" aria-describedby="warning" placeholder="Mention a reviewer with @name"></textarea>
         <div id="warning" role="status"></div>
         <div class="thread-inspection" id="reply-inspection" tabindex="0" hidden></div>
@@ -557,6 +561,10 @@
       <blockquote class="review-quote"></blockquote>
       <p class="answer-result" hidden></p>
       <p class="review-body"></p>
+      <details class="selection-details">
+        <summary>Selection details</summary>
+        <p></p>
+      </details>
       <div class="item-actions">
         <button class="edit-item">Edit</button>
         <button class="reselect-item">Reselect</button>

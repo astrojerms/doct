@@ -1,6 +1,6 @@
 import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
 import {protect, unlock} from './recovery.js';
-import {answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
+import {answerSummary, answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
@@ -62,7 +62,7 @@ function eligible(thread) {
 // The queue belongs to one live binding. Local recovery is deliberately
 // separate from ordinary immediate drafts, even when a thread ID matches.
 export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, getDraft, synced,
-  presentationChanged, targetLabel, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, questions, sourceText, navigate}) {
+  presentationChanged, targetLabel, position, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, questions, sourceText, navigate}) {
   const {document_id, instance, path, presentation} = getView();
   const {review_id, title, author: presenter, submission_key} = presentation;
   const modal = room.modal(dialog);
@@ -125,34 +125,53 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     const {row, start, quote, stale, thread_id} = item;
     const target = row.querySelector('.review-target');
     const block = row.querySelector('blockquote');
+    const details = row.querySelector('.selection-details');
+    const evidence = [`Reviewed revision ${item.revision}`];
     target.classList.toggle('stale', stale);
     target.textContent = stale ? 'Stale · ' : '';
     if (thread_id) {
       const thread = threadFor(thread_id);
       row.dataset.threadId = thread_id;
-      target.append(`Reply to ${thread_id}`);
-      if (!thread) target.append(' · Thread unavailable');
-      else {
-        if (thread.target) target.append(` · ${targetLabel(thread.target)}`);
-        if (thread.status !== 'open') target.append(' · Resolved');
-        if (thread.location.state !== 'attached') target.append(' · Unplaced');
-      }
-      // Do not store discussion excerpts. Redaction and reattachment take
-      // effect here even when the private reply is frozen for reconciliation.
-      const context = thread?.anchor.quote || '';
-      block.textContent = context.length > 512 ? context.slice(0, 512) + '…' : context;
+      evidence.push(`Thread ${thread_id}`);
       block.hidden = !thread;
+      block.textContent = '';
+      if (!thread) target.append('Reply · Thread unavailable');
+      else {
+        const {location, author} = thread;
+        const name = document.createElement('bdi');
+        name.textContent = author;
+        target.append('Reply to ', name, ` · ${thread.status}`);
+        if (thread.target) {
+          target.append(` · ${targetLabel(thread.target, true)}`);
+          evidence.push(targetLabel(thread.target));
+        }
+        if (location.state === 'attached') {
+          target.append(` · ${position(location.start)}`);
+          evidence.push(`Current revision ${getView().revision} · UTF-8 bytes ${location.start}–${location.end}`);
+        } else target.append(location.state === 'ambiguous' ? ' · Unplaced · multiple matches' : ' · Unplaced');
+        // Derive context from the visible thread, never a saved excerpt.
+        const answer = answerText(thread);
+        const context = thread.anchor.quote;
+        block.textContent = answer || answerWarning(thread) || (context.length > 512 ? context.slice(0, 512) + '…' : context);
+        if (answer) evidence.push(`Message ${thread.messages[0].id}`, context);
+      }
     } else {
       row.dataset.start = start;
       if (item.target) {
         const identity = document.createElement('bdi');
-        identity.textContent = targetLabel(item.target);
+        identity.textContent = targetLabel(item.target, true);
         target.append(identity, ' · ');
+        evidence.push(targetLabel(item.target));
       }
-      target.append(`UTF-8 bytes ${start}–${start + encoder.encode(quote).length} (end exclusive)`);
+      target.append(stale || item.revision !== getView().revision ? 'Previous selection' : position(start));
+      evidence.push(`UTF-8 bytes ${start}–${start + encoder.encode(quote).length} (end exclusive)`);
       block.textContent = quote;
+      if (item.answer) {
+        evidence.push(`Question ${item.answer.question_id} · ${item.answer.digest}`);
+        details.append(block);
+      }
     }
-    if (stale) target.append(` · ${item.revision}`);
+    details.querySelector('p').textContent = evidence.join('\n');
   }
 
   function stopInspecting() {
@@ -171,10 +190,15 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     if (thread.target) context.push(targetLabel(thread.target));
     const answer = answerText(thread);
     const warning = answerWarning(thread);
-    if (answer) context.push(answer, thread.original_quote);
-    else if (warning) context.push(warning);
+    if (answer && thread.original_quote !== thread.anchor.quote) context.push(thread.original_quote);
+    if (warning) context.push(warning);
     for (const message of thread.messages) {
-      if (!message.deleted) context.push(`${message.author}: ${message.body}`);
+      if (message.deleted) continue;
+      if (answer && message === thread.messages[0]) {
+        context.push(`${message.author}: ${answer}`);
+        if (message.body === answerSummary(message.answer)) continue;
+      }
+      context.push(`${message.author}: ${message.body}`);
     }
     const text = context.join('\n\n');
     if (box.textContent !== text) box.textContent = text;
@@ -224,7 +248,10 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     const choice = item.row.querySelector('.answer-result');
     choice.hidden = false;
     choice.textContent = label;
-    item.row.querySelector('.review-body').textContent = message;
+    const body = item.row.querySelector('.review-body');
+    body.textContent = message;
+    if (item.body) choice.after(body);
+    else item.row.querySelector('.selection-details').append(body);
   }
 
   function queueAnswer(item) {
@@ -359,8 +386,9 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       } else if (id) {
         const before = previous?.get(id);
         const now = threadFor(id);
-        if (before?.controls[0].guard !== now?.controls[0].guard ||
-            before?.location.state !== now?.location.state) showTarget(item);
+        if (checkSelections || before?.controls[0].guard !== now?.controls[0].guard ||
+            before?.location.state !== now?.location.state || before?.answer_selection || now?.answer_selection ||
+            answerWarning(before) || answerWarning(now)) showTarget(item);
       }
     }
     if (inspection) {

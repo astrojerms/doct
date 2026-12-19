@@ -8,12 +8,12 @@ const form = $('#region-form');
 const preview = $('#region-preview');
 const dimensions = ['x', 'y', 'width', 'height'];
 
-export function targetLabel({kind, artifact, element, image, rect}) {
-  const parent = `${artifact.kind} ${artifact.key}`;
+export function targetLabel({kind, artifact, element, image, rect}, compact = false) {
+  const parent = compact && artifact.key.startsWith('sha256:') ? artifact.kind : `${artifact.kind} ${artifact.key}`;
   if (kind === 'artifact') return `Whole ${parent}`;
   if (kind !== 'region') return `${parent} · ${kind} ${element}`;
   const bounds = dimensions.map(key => `${key}=${rect[key]}`).join(' ');
-  return `${parent} · region ${bounds} · ${image.path} · SHA-256 ${image.sha256}`;
+  return `${parent} · region ${bounds} · ${image.path}` + (compact ? '' : ` · SHA-256 ${image.sha256}`);
 }
 
 function validRect({x, y, width, height}) {

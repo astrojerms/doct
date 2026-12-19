@@ -80,6 +80,10 @@ test('privately reconsider three passages by keyboard, then send two in preview 
   await expect(preview(page)).toContainText('Jo');
   await expect(preview(page)).toContainText(/permanent/i);
   await expect(rows.locator('blockquote')).toHaveText(['worker', 'worker']);
+  await expect(rows.locator('.review-target')).toHaveText(['Line 3, column 18', 'Line 3, column 7']);
+  await expect(rows.first()).not.toContainText(/UTF-8 bytes|sha256:/, { useInnerText: true });
+  await rows.first().locator('summary').press('Enter');
+  await expect(rows.first()).toContainText('UTF-8 bytes 25–31', { useInnerText: true });
   await expect(rows.locator('.review-body')).toHaveText([second, first]);
   await expect(rows.first()).toHaveAttribute('data-start', '25');
   await expect(rows.last()).toHaveAttribute('data-start', '14');

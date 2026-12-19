@@ -41,6 +41,63 @@ test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: 'wait' });
 });
 
+test('conflicting answers keep their own discussion, source and generated message behind readable labels',
+  async ({ page, presentation, request }) => {
+    const { cli, present } = presentation;
+    const ready = await start(present);
+    const no = await answer(request, ready);
+    const { messages: [first] } = cli('thread', ready.path, no).thread;
+    await join(page, ready, 'Lee');
+    await activate(page, 'Question · Proceed?');
+    await page.getByRole('radio', { name: 'Yes' }).press('Space');
+    await activate(page, 'Queue answer');
+    await activate(page, 'Close questions');
+    await inspect(page);
+    const item = items(page);
+    const raw = /sha256:|UTF-8 bytes|~~~doct-question|Answer to `go`/;
+    await expect(item).toContainText('Proceed? Answer: Yes', { useInnerText: true });
+    await expect(item).not.toContainText(raw, { useInnerText: true });
+    await item.locator('summary').press('Enter');
+    await expect(item).toContainText(digest, { useInnerText: true });
+    await expect(item).toContainText('Answer to `go` (approve): `true`', { useInnerText: true });
+    const { thread_ids: [yes] } = await submit(page);
+    const { messages: [second] } = cli('thread', ready.path, yes).thread;
+    const entry = message(page, second.id);
+    await expect(entry).toContainText('Current answer: Yes', { useInnerText: true });
+    await expect(card(page, yes)).not.toContainText(raw, { useInnerText: true });
+    await expect(entry.locator('.message-body')).toBeHidden();
+    await entry.getByText('Original message', { exact: true }).press('Enter');
+    await expect(entry.locator('.message-body')).toContainText('Answer to go (approve): true');
+    await activate(page, 'Question · Proceed?');
+    const results = page.locator('#question-results');
+    const links = results.locator('button');
+    await expect(links).toHaveText([/Proceed\?.*answer: No.*Lee.*open.*Line 1/s, /Proceed\?.*answer: Yes.*Lee.*open.*Line 1/s]);
+    for (const secret of [first.id, second.id, no, yes, raw]) {
+      await expect(results).not.toContainText(secret, { useInnerText: true });
+    }
+    const details = results.locator('details').first();
+    await details.locator('summary').press('Enter');
+    for (const value of [first.id, no, digest, ready.revision, `UTF-8 bytes 0–${Buffer.byteLength(quote)}`]) {
+      await expect(details).toContainText(value, { useInnerText: true });
+    }
+    await links.first().press('Enter');
+    await expect(message(page, first.id)).toBeFocused();
+    cli('reattach', ready.path, no, '--quote', 'Context');
+    const decision = message(page, first.id).locator('.answer-result');
+    await expect(decision).toContainText('Discussion moved · Line 8', { useInnerText: true });
+    await expect(decision).toContainText('Stale answer: No', { useInnerText: true });
+    await expect(decision).not.toContainText(raw, { useInnerText: true });
+    await decision.locator('summary').press('Enter');
+    await expect(decision).toContainText(first.id, { useInnerText: true });
+    await expect(decision).toContainText(ready.revision, { useInnerText: true });
+    writeFileSync(ready.path, 'No matching source.');
+    await expect(decision).toContainText('Not placed', { useInnerText: true });
+    await expect(decision).toContainText('Stale answer: No', { useInnerText: true });
+    change({ cli, file: ready.path }, 'delete', no, first.id);
+    await expect(decision).toHaveCount(0);
+    await expect(card(page, no)).not.toContainText(digest);
+  });
+
 test('a tab without answer support must reload after an upgrade at the same address',
   async ({ page, session, presentation, request }) => {
     const url = await session.open(source);
@@ -72,7 +129,7 @@ test('a tab without answer support must reload after an upgrade at the same addr
     await openLive(page, url);
     const entry = message(page, opener);
     await expect(entry.locator('.message-body')).toHaveText('Approved');
-    await expect(entry.locator('.answer-result')).toContainText('No (false)');
+    await expect(entry.locator('.answer-result')).toContainText('answer: No');
     await expect(entry.locator('.answer-result')).toContainText('Stale');
   });
 
@@ -83,10 +140,11 @@ test('a missing choice on refresh does not turn an edited rejection into ordinar
     const id = await answer(request, ready);
     const opener = cli('thread', ready.path, id).thread.messages[0].id;
     await join(page, ready);
+    await page.locator('#round > summary').press('Enter');
     await activate(page, 'Mark reviewed');
     await expect(page.locator('#round-baseline')).toContainText('available');
-    await activate(page, 'Question · go');
-    await expect(page.locator('#question-results')).toContainText('No (false)');
+    await activate(page, 'Question · Proceed?');
+    await expect(page.locator('#question-results')).toContainText('Current answer: No');
     await row(page).focus();
     await intercept(page, snapshot => {
       if (!snapshot.html) delete snapshot.threads[0].messages[0].answer;
@@ -107,8 +165,8 @@ test('a missing choice on refresh does not turn an edited rejection into ordinar
     await page.keyboard.press('Escape');
     await page.unrouteAll({ behavior: 'wait' });
     cli('reply', ready.path, id, '--body', 'Please explain');
-    await expect(message(page, opener).locator('.answer-result')).toContainText('No (false)');
-    await activate(page, 'Question · go');
+    await expect(message(page, opener).locator('.answer-result')).toContainText('Current answer: No');
+    await activate(page, 'Question · Proceed?');
     await expect(row(page)).toContainText('1 current answer');
     change({ cli, file: ready.path }, 'delete', id, opener);
     await expect(row(page)).toContainText('Unanswered');
@@ -163,7 +221,7 @@ test('search matches authored text, not answer labels, and refreshes warnings on
     await page.keyboard.press('Enter');
     const entry = message(card(page, id), opener.id);
     await expect(entry).toHaveAttribute('aria-current', 'true');
-    await expect(entry.locator('.answer-result')).toContainText('No (false)');
+    await expect(entry.locator('.answer-result')).toContainText('answer: No');
   });
 
 test('contradictory openers cannot supply choices, authors or counts alongside valid and ordinary discussions',
@@ -202,10 +260,10 @@ test('contradictory openers cannot supply choices, authors or counts alongside v
     await join(page, ready);
     for (const [id, { name }] of altered) {
       await expect(card(page, id), name).toContainText(unavailable);
-      await expect(card(page, id), name).not.toContainText('No (false)');
+      await expect(card(page, id), name).not.toContainText('answer: No');
     }
     await expect(card(page, ordinary)).not.toContainText(unavailable);
-    await activate(page, 'Question · go');
+    await activate(page, 'Question · Proceed?');
     await expect(row(page)).toContainText('1 current answer');
     await expect(page.locator('#question-status')).toContainText('could not be verified');
     await expect(page.locator('#question-results button')).toHaveAttribute('data-thread-id', valid);
@@ -225,18 +283,19 @@ test('a mixed queue inspects current evidence, not a previously verified answer 
     cli('reply', ready.path, id, '--body', 'A follow-up');
     await expect(reply.locator('.review-target')).toContainText('Stale');
     await activate(reply, 'Inspect thread');
-    await expect(inspection).toContainText('No (false)');
+    await expect(inspection).toContainText('Current answer: No');
     await intercept(page, snapshot => { snapshot.threads[0].messages[0].author = 'Not Lee'; });
     cli('comment', ready.path, '--quote', 'Context', '--body', 'Refresh');
     await expect(card(page, id)).toContainText(unavailable);
     await expect(inspection).toContainText(unavailable);
-    await expect(inspection).not.toContainText('No (false)');
+    await expect(inspection).not.toContainText('answer: No');
+    await expect(reply).not.toContainText('answer: No');
     await expect(inspection).toContainText('A follow-up');
     await expect(inspection).toBeFocused();
     await expect(reply.locator('.review-body')).toHaveText('Private reply');
     await page.unrouteAll({ behavior: 'wait' });
     cli('comment', ready.path, '--quote', 'Context', '--body', 'Restore');
-    await expect(inspection).toContainText('No (false)');
+    await expect(inspection).toContainText('Current answer: No');
     await activate(reply, 'Use current thread');
     await submit(page);
     expect(cli('feedback', ready.review_id).events.at(-1)).toMatchObject({

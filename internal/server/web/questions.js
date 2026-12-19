@@ -454,13 +454,22 @@ export async function checkQuestions(view, bytes, text) {
   for (const item of view.trash || []) checkID(item.id);
 }
 
+const kinds = {
+  single: 'Single choice', multiple: 'Multiple choice', rank: 'Ranking', approve: 'Approval',
+  checklist: 'Checklist', parameter: 'Parameter', clarify: 'Clarification'
+};
+
+function optionLabel({label, id}) {
+  return `${label} (${id})`;
+}
+
 function describe(q, value) {
-  if (q.kind === 'approve') return value ? 'Yes (true)' : 'No (false)';
-  if (q.kind === 'checklist' && !value.length) return 'Reviewed · no items checked ([])';
-  if (!q.options) return JSON.stringify(value);
+  if (q.kind === 'approve') return value ? 'Yes' : 'No';
+  if (q.kind === 'checklist' && !value.length) return 'Reviewed · no items checked';
+  if (!q.options) return String(value);
   const choices = Array.isArray(value) ? value : [value];
   return choices.map((id, i) => (q.kind === 'rank' ? `${i + 1}. ` : '') +
-    `${id} · ${q.options.find(option => option.id === id).label}`).join('\n');
+    optionLabel(q.options.find(option => option.id === id))).join('\n');
 }
 
 export function answerSummary(answer) {
@@ -471,7 +480,7 @@ export function answerSummary(answer) {
 export function previewAnswer({quote, answer, body}) {
   const q = parseQuestion(quote);
   return {
-    label: `Answer to ${q.id} (${q.kind}) · ${describe(q, answer.value)}`,
+    label: `${q.prompt}\nAnswer: ${describe(q, answer.value)}`,
     message: body || answerSummary(answer)
   };
 }
@@ -495,7 +504,7 @@ export function answerText(thread) {
   const original = originals.get(thread);
   if (!original) return '';
   const {q, stale} = original;
-  return `${stale ? 'Stale' : 'Current'} answer · ${q.id} (${q.kind})\n${describe(q, thread.messages[0].answer.value)}`;
+  return `${q.prompt}\n${stale ? 'Stale' : 'Current'} answer: ${describe(q, thread.messages[0].answer.value)}`;
 }
 
 function node(tag, text, style) {
@@ -505,17 +514,32 @@ function node(tag, text, style) {
   return element;
 }
 
-export function answerDetails(thread, revision) {
+function placement({location, answer_selection: selected}, position) {
+  if (location.state !== 'attached') return location.state === 'ambiguous' ?
+    'Not placed · multiple matches' : 'Not placed · no verified match';
+  const moved = location.start !== selected.start || location.end !== selected.end;
+  return `${moved ? 'Discussion moved · ' : ''}${position(location.start)}`;
+}
+
+function evidence(thread, revision) {
+  const {start, end, revision: reviewed} = thread.answer_selection;
+  const {location, messages: [opener]} = thread;
+  const range = location.state === 'attached' ? `UTF-8 bytes ${location.start}–${location.end}` : location.state;
+  const details = node('details', '', 'answer-evidence');
+  details.append(node('summary', 'Answer details'),
+    node('p', `Question ${opener.answer.question_id} (${opener.answer.kind}) · ${opener.answer.digest}`),
+    node('p', `Thread ${thread.id}\nMessage ${opener.id}`),
+    node('p', `Reviewed ${reviewed} · UTF-8 bytes ${start}–${end}\nDiscussion now: ${range} on ${revision}`));
+  return details;
+}
+
+export function answerDetails(thread, revision, position) {
   const original = originals.get(thread);
   if (original === undefined) return null;
   if (!original) return node('p', unavailable, 'stale');
-  const {start, end, revision: reviewed} = thread.answer_selection;
-  const {location} = thread;
-  const placement = location.state === 'attached' ? `bytes ${location.start}–${location.end}` : location.state;
   const result = node('div', '', 'answer-result');
   result.append(node('p', answerText(thread), original.stale ? 'stale' : 'review-label'),
-    node('p', original.q.prompt),
-    node('p', `Reviewed ${reviewed} · UTF-8 bytes ${start}–${end}\nDiscussion now: ${placement} on ${revision}`, 'review-target'));
+    node('p', placement(thread, position), 'review-target'), evidence(thread, revision));
   return result;
 }
 
@@ -554,20 +578,20 @@ function instruction(q) {
 }
 
 function showReviewedTarget(source, {start, quote, revision}) {
-  source.querySelector('summary').textContent = `Reviewed source · UTF-8 bytes ${start}–${start + encoder.encode(quote).length}`;
-  source.querySelector('.review-target').textContent = revision;
+  source.querySelector('.review-target').textContent =
+    `Revision ${revision} · UTF-8 bytes ${start}–${start + encoder.encode(quote).length}`;
 }
 
 function describeQuestion(container, q, selection, editing) {
   const source = node('details', '');
-  source.append(node('summary', ''), node('p', '', 'review-target'), node('pre', selection.quote, 'review-quote'));
+  source.append(node('summary', 'Reviewed source'), node('p', '', 'review-target'), node('pre', selection.quote, 'review-quote'));
   showReviewedTarget(source, selection);
-  container.replaceChildren(node('p', `${q.id} · ${q.kind}`, 'review-label'));
+  container.replaceChildren(node('p', kinds[q.kind], 'review-label'));
   if (!editing) {
     container.append(node('p', instruction(q)));
     if (q.options) {
       const options = node('ul', '');
-      for (const {id, label} of q.options) options.append(node('li', `${id} · ${label}`));
+      for (const option of q.options) options.append(node('li', optionLabel(option)));
       container.append(options);
     }
   }
@@ -583,7 +607,7 @@ function newEdit(q, revision) {
   return {revision, start: q.start, quote: q.quote, stale: false, answer, body: ''};
 }
 
-export function createQuestions({room, button, project, navigate, getView, getSource, getReview, visit}) {
+export function createQuestions({room, button, project, navigate, getView, getSource, getReview, visit, position}) {
   const modal = room.modal(dialog);
   const links = new Map();
   let selected, edit, editing, inspected, article;
@@ -606,7 +630,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   };
 
   function answerLinks(container, threads) {
-    for (const thread of threads) {
+    for (const [index, thread] of threads.entries()) {
       const opener = thread.messages[0];
       const item = button(container, answerText(thread), () => {
         close();
@@ -614,8 +638,9 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       });
       item.className = 'answer-link';
       item.dataset.threadId = thread.id;
-      item.append(node('bdi', `${opener.author} · ${thread.status} · ${thread.location.state}`),
-        node('bdi', `Open thread ${thread.id} · message ${opener.id}`));
+      item.append(node('bdi', `${opener.author} · ${thread.status} · ${placement(thread, position)}`),
+        node('bdi', threads.length > 1 ? `Open discussion ${index + 1}` : 'Open discussion'));
+      container.append(evidence(thread, getView().revision));
     }
   }
 
@@ -687,14 +712,13 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       const status = count ? `${count} current ${count === 1 ? 'answer' : 'answers'}` :
         unverified ? 'Answer evidence unavailable' : 'Unanswered';
       const queued = getReview()?.answerFor(q.id);
-      const label = `${q.id} · ${q.kind} · ${status}` + (queued ? ' · Queued privately' : '');
       if (refresh) {
-        const title = list.children[index].firstChild;
+        const title = list.children[index].lastChild.firstChild;
         if (title.data !== label) title.data = label;
       } else {
-        const item = button(list, label, () => select(q.id));
+        const item = button(list, questionTitle(q, questions), () => select(q.id));
         item.dataset.questionId = q.id;
-        item.append(node('bdi', q.prompt));
+        item.append(node('bdi', label));
         if (q.id === selected) item.setAttribute('aria-current', 'true');
       }
     }
@@ -734,6 +758,10 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   $('#next-question').onclick = () => step(1);
   $('#previous-question').onclick = () => step(-1);
 
+  function questionTitle(q, questions) {
+    return questions.some(other => other !== q && other.prompt === q.prompt) ? `${q.prompt} (${q.id})` : q.prompt;
+  }
+
   function render(redraw) {
     const view = getView();
     const {questions, threads} = view;
@@ -755,7 +783,8 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       links.clear();
       for (const [index, q] of questions.entries()) {
         const block = article[index].block;
-        const control = node('button', `Question · ${q.id}`, 'question-link');
+        const control = node('button', `Question · ${questionTitle(q, questions)}`, 'question-link');
+        control.dataset.questionId = q.id;
         control.setAttribute('aria-haspopup', 'dialog');
         control.onclick = () => {
           control.focus({preventScroll: true});
@@ -810,7 +839,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       row.dataset.optionId = id;
       const label = node('p', '');
       label.id = `rank-${id}`;
-      label.append(node('span', ''), `${id} · ${option.label}`);
+      label.append(node('span', ''), optionLabel(option));
       row.append(label);
       for (const [direction, delta] of [['up', -1], ['down', 1]]) {
         const move = button(row, `Move ${id} ${direction}`, () => {
@@ -851,7 +880,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
         changed();
       };
       const row = node('label', '');
-      row.append(control, node('bdi', q.options ? `${id} · ${label}` : label));
+      row.append(control, node('bdi', q.options ? optionLabel({id, label}) : label));
       choices.append(row);
     }
   }

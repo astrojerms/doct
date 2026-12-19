@@ -4,7 +4,7 @@ import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
-import {answerDetails, answerSummary, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
+import {answerDetails, answerSummary, answerText, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
 import {createRounds} from './rounds.js';
@@ -15,6 +15,7 @@ const article = $('#document');
 const tools = $('#tools');
 const composer = $('#composer');
 const composerTarget = $('#composer-target');
+const composerDetails = composer.querySelector('.selection-details');
 const message = $('#message');
 const author = $('#author');
 const dialog = $('#action');
@@ -90,9 +91,27 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
 let source, sourceRuns, runs;
+// Count Unicode characters, not UTF-8 bytes. Cache sparse checkpoints so
+// repeated selections in a long document don't each scan from the start.
+const positions = [];
+function position(start) {
+  if (!Number.isSafeInteger(start) || start < 0 || start >= source.length) return 'Location unavailable';
+  const stride = 4096;
+  const block = Math.min(Math.floor(start / stride), positions.length);
+  let {line, column} = positions[block - 1] || {line: 1, column: 1};
+  for (let i = block * stride; i < start; i++) {
+    if (source[i] === 10) {
+      line++;
+      column = 1;
+    } else if ((source[i] & 0xc0) !== 0x80) column++;
+    if ((i + 1) % stride === 0) positions.push({line, column});
+  }
+  return `Line ${line}, column ${column}`;
+}
 
 function renderDocument(markdown, html, bytes) {
   source = bytes ?? encoder.encode(markdown);
+  positions.length = 0;
   // Only the server's passive document renderer supplies coordinate runs.
   article.innerHTML = html || '';
   prepareDiagrams(article);
@@ -346,6 +365,7 @@ function compose(action, replace = false, restored) {
     notify(draft.private ? 'Queue or cancel your current draft first.' : 'Post or cancel your current draft first.');
   } else {
     draft = action;
+    composerDetails.open = false;
     if (presentation && draft.op === 'comment') draft.private = true;
     submitted = false;
     if (restored) message.value = restored.record.body;
@@ -430,7 +450,8 @@ function updateComposer() {
   $('#empty').hidden = !!draft || view.threads.length > 0;
   const quote = composer.querySelector('blockquote');
   if (!draft) {
-    quote.textContent = composerTarget.textContent = $('#warning').textContent = '';
+    composerDetails.open = false;
+    quote.textContent = composerTarget.textContent = composerDetails.querySelector('p').textContent = $('#warning').textContent = '';
     return;
   }
   const reply = draft.op === 'reply';
@@ -439,15 +460,30 @@ function updateComposer() {
   const stale = staleDraft();
   const target = draft.target || thread?.target;
   composerTarget.hidden = !target;
-  composerTarget.textContent = target ? targetLabel(target) : '';
+  composerTarget.textContent = target ? targetLabel(target, true) : '';
   if (thread?.target) composerTarget.append(` · ${targetPlacement(thread.location)} · Original source`);
   message.setAttribute('aria-describedby', target ? 'composer-target warning' : 'warning');
   composer.querySelector('label').textContent = edit ? `Edit ${draft.kind}` : reply ? 'Reply' : 'Comment';
   $('#edit-note').hidden = !edit;
   $('#post-mode').hidden = !presentation;
-  if (presentation) $('#post-mode').textContent = !draft.private ? 'Shared immediately, outside your review.' :
-    `Private · ${reply ? `Reply to ${draft.id}` : `UTF-8 byte ${draft.start}`}. Cancel discards this draft.`;
-  quote.textContent = draft.quote ?? thread?.anchor.quote ?? '';
+  if (presentation) {
+    let label = 'Shared immediately, outside your review.';
+    if (draft.private) {
+      const selection = reply ? (thread ? `Reply to ${thread.author}` : 'Reply') :
+        stale ? 'Previous selection' : position(draft.start);
+      label = `Private · ${selection}. Cancel discards this draft.`;
+    }
+    $('#post-mode').textContent = label;
+  }
+  composerDetails.hidden = !draft.private && !target;
+  if (!composerDetails.hidden) {
+    const evidence = [`Reviewed revision ${draft.revision}`];
+    if (draft.id) evidence.push(`Thread ${edit ? draft.parent : draft.id}`);
+    else evidence.push(`UTF-8 byte ${draft.start}`);
+    if (target) evidence.push(targetLabel(target));
+    composerDetails.querySelector('p').textContent = evidence.join('\n');
+  }
+  quote.textContent = draft.quote ?? (thread && (answerText(thread) || thread.anchor.quote)) ?? '';
   quote.hidden = !quote.textContent;
   let warning = '';
   if (edit && (stale || !currentEdit(view))) {
@@ -616,7 +652,7 @@ function navigateRecord(id, message, suggestion, origin) {
 }
 const questions = createQuestions({
   room, button, project, navigate: navigateRecord, getView: () => view, getSource: () => source,
-  getReview: () => presentation,
+  getReview: () => presentation, position,
   visit({start, end}) {
     reader.clearMatch();
     clearSelection();
@@ -652,7 +688,7 @@ const rounds = createRounds({
   shared, workspace: document.documentElement.hasAttribute('data-workspace'), room, notify, article,
   getView: () => view, getSource: () => source, getRuns: () => runs, collectRuns, project, passage, mark, remark,
   clearMatch: reader.clearMatch, identity: () => shared ? view.actor.name : author.value,
-  navigate: navigateRecord, preserveMargin
+  navigate: navigateRecord, preserveMargin, position
 });
 // Selection, unlike a fragment's textContent, preserves rendered line breaks
 // and skips unselectable runs. Keep comparison markup off the clipboard.
@@ -861,7 +897,7 @@ function renderTrash() {
 function targetContext(card, {target, anchor, location, id}) {
   const label = document.createElement('p');
   label.className = 'target-label';
-  label.textContent = targetLabel(target);
+  label.textContent = targetLabel(target, true);
   const original = card.querySelector('blockquote');
   const caption = document.createElement('p');
   caption.className = 'review-target';
@@ -883,6 +919,7 @@ function targetContext(card, {target, anchor, location, id}) {
       details.append(info);
     };
     add(`Thread ${id}`);
+    add(targetLabel(target));
     add(`Original revision ${anchor.revision} · UTF-8 bytes ${anchor.start}–${originalEnd} (end exclusive)`);
     add(`Current revision ${view.revision}`);
     if (location.state !== 'attached') return;
@@ -910,13 +947,13 @@ function targetContext(card, {target, anchor, location, id}) {
   };
 }
 
-function threadCard(thread, i, expanded) {
+function threadCard(thread, i, previous) {
   const {id, status, location, anchor, messages} = thread;
   const card = $('#thread').content.firstElementChild.cloneNode(true);
   const find = selector => card.querySelector(selector);
   card.id = `thread-${id}`;
   card.dataset.threadId = id;
-  if (expanded) find('details').open = true;
+  if (previous?.querySelector(':scope > details[open]')) find('details').open = true;
   const link = find('a');
   const hash = fragment(id);
   if (hash) link.href = hash;
@@ -955,7 +992,7 @@ function threadCard(thread, i, expanded) {
   const content = find('.messages');
   const opener = messages[0]?.created_at === thread.created_at;
   if (!opener) appendMessage(content, thread);
-  const details = answerDetails(thread, view.revision);
+  const details = answerDetails(thread, view.revision, position);
   messages.forEach((item, index) => {
     appendMessage(content, item, id, thread.controls[index + 1], opener && !index ? 'comment' : 'reply', answerWarning(thread, item));
   });
@@ -963,6 +1000,25 @@ function threadCard(thread, i, expanded) {
     const body = content.querySelector('.message:first-child .message-body');
     if (body) body.before(details);
     else content.prepend(details);
+    if (details.classList.contains('answer-result')) {
+      if (previous?.querySelector('.answer-evidence[open]')) details.querySelector('details').open = true;
+      if (thread.original_quote === anchor.quote) {
+        find('blockquote').hidden = true;
+        find('details').hidden = false;
+        find('details summary').textContent = 'Question source';
+        find('details blockquote').textContent = thread.original_quote;
+      }
+      const first = messages[0];
+      if (first.body === answerSummary(first.answer)) {
+        const original = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = 'Original message';
+        original.className = 'answer-message';
+        original.open = !!previous?.querySelector('.answer-message[open]');
+        body.before(original);
+        original.append(summary, body);
+      }
+    }
   }
   find('.reply').hidden = !canComment() || status === 'resolved';
   find('.resolve').hidden = !canEdit();
@@ -1270,7 +1326,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   if (initial && view.presentation) {
     presentation = createPresentation({
       signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, presentationChanged,
-      getView: () => view, getDraft: () => draft, synced: () => synced, targetLabel, syncTargets: () => artifacts.sync(),
+      getView: () => view, getDraft: () => draft, synced: () => synced, targetLabel, position, syncTargets: () => artifacts.sync(),
       restoreTarget, restoreComposition, closeComposer, updateComposer, questions,
       sourceText: (start, end) => decoder.decode(source.subarray(start, end)),
       navigate(id, messageID) {
@@ -1286,8 +1342,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   renderTrash();
   allRanges.clear();
   const ordered = view.threads.map((thread, index) => {
-    const expanded = !switched && cardFor(thread.id)?.querySelector('details[open]');
-    const card = threadCard(thread, index, expanded);
+    const card = threadCard(thread, index, switched ? null : cardFor(thread.id));
     const marked = thread.target ? !thread.unhighlighted && thread.location.state === 'attached' : allRanges.has(thread.id);
     const start = marked ? thread.location.start : Infinity;
     return {card, start};
@@ -1713,6 +1768,9 @@ function clearReview(endSession = false) {
   allRanges.clear();
   CSS.highlights?.clear();
   source = sourceRuns = runs = view = draft = follow = linkedReview = null;
+  positions.length = 0;
+  composerDetails.open = false;
+  composerDetails.querySelector('p').textContent = '';
   saving = submitted = synced = message.readOnly = $('#cancel').disabled = false;
   composer.hidden = $('main').hidden = $('nav').hidden = $('#filename').hidden = true;
   $('#account').hidden = $('#permissions').hidden = true;

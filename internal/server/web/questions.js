@@ -551,7 +551,7 @@ const prompt = $('#question-prompt');
 const list = $('#question-list');
 const results = $('#question-results');
 const earlier = $('#earlier-answers');
-const start = $('#start-answer');
+const editStale = $('#edit-stale-answer');
 const editor = $('#answer-editor');
 const fields = $('#answer-fields');
 const choices = $('#answer-choices');
@@ -610,12 +610,16 @@ function newEdit(q, revision) {
 export function createQuestions({room, button, project, navigate, getView, getSource, getReview, visit, position}) {
   const modal = room.modal(dialog);
   const links = new Map();
+  // An untouched form belongs to the view, not the private review. Only
+  // promote it to a recoverable, send-blocking edit on actual input.
   let selected, edit, editing, inspected, article;
+  let dirty = false;
   let answers = new Map(), unverified = false;
   const find = id => getView().questions.find(q => q.id === id);
 
   function close() {
     modal.close();
+    if (!dirty) reset();
     inspected = null;
     results.replaceChildren();
     earlier.querySelector('div').replaceChildren();
@@ -644,18 +648,42 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     }
   }
 
-  // Keep the input nodes alive across live replies, drawer visits and
-  // resizes. Only a deliberate edit or a fresh choice builds an editor.
-  function sync() {
+  function sync(opening = false) {
     const review = getReview();
-    trigger.hidden = !getView().questions.length && !answers.size && !unverified && !edit && getView().question_scan !== 'unverified' &&
-      getView().question_scan !== 'incomplete';
-    if (!dialog.open) return;
-    const id = editor.hidden ? selected : edit.answer.question_id;
-    const prior = id && review?.answerFor(id);
+    const {questions, revision, question_scan} = getView();
+    trigger.hidden = !questions.length && !answers.size && !unverified && !dirty &&
+      question_scan !== 'unverified' && question_scan !== 'incomplete';
+    if (!dialog.open && !opening) return;
+    const q = find(selected);
+    const prior = selected && review?.answerFor(selected);
     const limit = !prior && review?.full ? '100-item limit reached. Remove an item in Preview review to make space.' : '';
+    const eligible = review?.canAnswer && !limit;
+    // A live refresh can retire a clean form, never an unfinished answer.
+    if (edit && !dirty && (!eligible || (!edit.stale && (!q || edit.revision !== revision || prior?.stale)))) reset();
+    if (!edit && q && eligible && !prior?.stale) {
+      edit = prior ? copyAnswer(prior) : newEdit(q, revision);
+    }
+    editor.hidden = !edit || edit.answer.question_id !== selected;
+    $('#resume-question').hidden = !dirty || !editor.hidden;
+    if (!editor.hidden && !editing) buildEditor();
+    const readOnly = q && editor.hidden;
+    if (readOnly && detail.hidden) {
+      prompt.textContent = q.prompt;
+      describeQuestion($('#question-info'), q, {start: q.start, quote: q.quote, revision}, false);
+    }
+    detail.hidden = !readOnly;
+    editStale.hidden = !readOnly || !eligible || !!edit || !prior?.stale;
+    const privateChoice = $('#private-choice');
+    let status = q && review?.canAnswer ? limit : '';
+    if (prior && readOnly) {
+      status = `Private · ${prior.stale ? 'Stale · ' : ''}${previewAnswer(prior).label}`;
+    } else if (prior && !editor.hidden) {
+      status = dirty ? 'Changes not queued. Cancel to keep the queued answer.' :
+        'Answer queued privately.' + (q && q === questions.at(-1) ? ' Last question. Open Preview review to send.' : '');
+    }
+    privateChoice.hidden = !status;
+    if (privateChoice.textContent !== status) privateChoice.textContent = status;
     if (!editor.hidden) {
-      const q = find(id);
       if (inspected && (inspected.revision !== getView().revision || !q ||
           inspected.digest !== q.digest || inspected.start !== q.start || !review.ready)) inspected = null;
       // A disabled fieldset would also take the text value out of the tab
@@ -671,24 +699,15 @@ export function createQuestions({room, button, project, navigate, getView, getSo
           'Stale answer. No unique current question is available. Copy your work before leaving.') :
         !review.ready ? 'Wait for the review to reconnect before queuing.' : limit;
       if ($('#answer-status').textContent !== status) $('#answer-status').textContent = status;
-    } else {
-      start.hidden = !!edit || !review?.canAnswer;
-      start.disabled = !review?.ready || !!limit;
-      start.textContent = prior ? 'Edit answer' : 'Answer privately';
-      const privateChoice = $('#private-choice');
-      privateChoice.hidden = !prior && (start.hidden || !limit);
-      privateChoice.textContent = prior ? `Private · ${prior.stale ? 'Stale · ' : ''}${previewAnswer(prior).label}` : limit;
-      $('#resume-question').hidden = !edit;
     }
   }
 
   function showList(refresh = false) {
-    const {questions, revision, question_scan} = getView();
+    const {questions, question_scan} = getView();
     const current = find(selected);
-    if (!current) selected = undefined;
-    detail.hidden = !current;
-    editor.hidden = true;
-    list.hidden = false;
+    if (!current && edit?.answer.question_id !== selected) selected = undefined;
+    $('#question-navigation').hidden = !current;
+    if (!refresh) detail.hidden = true;
     const status = question_scan === 'complete' ?
       'Visible answers are separate discussions. Only current answers count.' :
       'The current questions could not be verified. You can still read and discuss the source.';
@@ -698,10 +717,6 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       prompt.textContent = '';
       $('#question-info').replaceChildren();
     } else {
-      if (!refresh) {
-        prompt.textContent = current.prompt;
-        describeQuestion($('#question-info'), current, {start: current.start, quote: current.quote, revision}, false);
-      }
       $('#previous-question').disabled = current === questions[0];
       $('#next-question').disabled = current === questions.at(-1);
       answerLinks(results, answers.get(selected) || []);
@@ -709,9 +724,12 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     if (!refresh) list.replaceChildren();
     for (const [index, q] of questions.entries()) {
       const count = answers.get(q.id)?.filter(t => !originals.get(t).stale).length;
-      const status = count ? `${count} current ${count === 1 ? 'answer' : 'answers'}` :
-        unverified ? 'Answer evidence unavailable' : 'Unanswered';
       const queued = getReview()?.answerFor(q.id);
+      let label = kinds[q.kind];
+      if (count) label += ` · ${count} current ${count === 1 ? 'answer' : 'answers'}`;
+      else if (unverified) label += ' · Answer evidence unavailable';
+      else if (!queued) label += ' · Unanswered';
+      if (queued) label += ' · Queued privately';
       if (refresh) {
         const title = list.children[index].lastChild.firstChild;
         if (title.data !== label) title.data = label;
@@ -726,17 +744,22 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     old.replaceChildren();
     for (const [id, threads] of answers) if (!find(id)) answerLinks(old, threads);
     earlier.hidden = !old.childElementCount;
-    sync();
+    sync(true);
   }
 
   function select(id) {
+    if (edit && !dirty && id !== edit.answer.question_id) reset();
     selected = id;
     showList();
+    const heading = !editor.hidden ? $('#answer-prompt') : !detail.hidden ? prompt :
+      list.firstElementChild || $('#question-title');
     if (!dialog.open) {
+      // WebKit needs the initial focus target before switching dialogs.
+      heading.autofocus = true;
       modal.show();
-      sync();
+      heading.autofocus = false;
     }
-    (selected ? prompt : list.firstElementChild || $('#question-title')).focus();
+    heading.focus();
     dialog.scrollTop = 0;
   }
 
@@ -804,30 +827,32 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       if (!answers.has(id)) answers.set(id, []);
       answers.get(id).push(thread);
     }
-    if (dialog.open && !editor.hidden) {
-      // Live redactions retire even hidden result links while an answer is
-      // in progress. Finishing the edit rebuilds them from the latest view.
-      results.replaceChildren();
-      earlier.querySelector('div').replaceChildren();
+    if (!dialog.open) return sync();
+    const prior = document.activeElement;
+    const {questionId, threadId} = prior.dataset;
+    const disclosure = prior.closest('details')?.previousElementSibling?.dataset.threadId;
+    const expanded = new Set(Array.from(dialog.querySelectorAll('[data-thread-id] + details[open]'),
+      el => el.previousElementSibling.dataset.threadId));
+    showList(same);
+    for (const link of dialog.querySelectorAll('[data-thread-id]')) {
+      if (expanded.has(link.dataset.threadId)) link.nextElementSibling.open = true;
     }
-    if (dialog.open && editor.hidden) {
-      const prior = document.activeElement;
-      const {questionId, threadId} = prior.dataset;
-      showList(same);
-      if ((!same && questionId) || threadId) {
-        const controls = dialog.querySelectorAll('button[data-question-id], button[data-thread-id]');
-        const next = Array.from(controls).find(el => questionId ? el.dataset.questionId === questionId : el.dataset.threadId === threadId);
-        (next || $('#question-title')).focus({preventScroll: true});
-      } else if (prior.closest('[hidden]') || !prior.isConnected || prior.disabled) $('#question-title').focus();
-    }
-    sync();
+    if ((!same && questionId) || threadId || disclosure) {
+      const controls = dialog.querySelectorAll('button[data-question-id], button[data-thread-id]');
+      const next = Array.from(controls).find(el => questionId ? el.dataset.questionId === questionId :
+        el.dataset.threadId === (threadId || disclosure));
+      ((disclosure ? next?.nextElementSibling.querySelector('summary') : next) || $('#question-title')).focus({preventScroll: true});
+    } else if (prior.closest('[hidden]') || !prior.isConnected || prior.disabled) $('#question-title').focus();
   }
 
   function changed() {
     error.textContent = explainError.textContent = '';
     fields.removeAttribute('aria-invalid');
     explanation.removeAttribute('aria-invalid');
+    const first = !dirty;
+    dirty = true;
     getReview().changed();
+    if (first) getReview().update();
   }
 
   function rank(q, order) {
@@ -907,41 +932,20 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   }
 
   function resume() {
-    if (!editing) buildEditor();
-    detail.hidden = list.hidden = earlier.hidden = $('#resume-question').hidden = true;
-    $('#question-status').textContent = '';
-    editor.hidden = false;
-    const heading = $('#answer-prompt');
-    if (!dialog.open) {
-      // When switching dialogs, WebKit can keep focus on the first heading
-      // despite a focus() after showModal(). Give it the right initial target.
-      heading.autofocus = true;
-      modal.show();
-      heading.autofocus = false;
-    } else heading.focus();
-    sync();
-    dialog.scrollTop = 0;
+    select(edit.answer.question_id);
   }
 
-  function begin(next) {
-    edit = next;
-    selected = edit.answer.question_id;
-    buildEditor();
-    changed();
-    resume();
-    getReview().update();
-  }
-
-  function revise({revision, stale, start, quote, body, answer}) {
+  function copyAnswer({revision, stale, start, quote, body, answer}) {
     const copy = structuredClone(answer);
     if (typeof copy.value === 'number') copy.value = String(copy.value);
-    begin({revision, stale, start, quote, body, answer: copy});
+    return {revision, stale, start, quote, body, answer: copy};
   }
-  start.onclick = () => {
-    const prior = getReview().answerFor(selected);
-    if (prior) return revise(prior);
-    begin(newEdit(find(selected), getView().revision));
-  };
+
+  function revise(item) {
+    edit = copyAnswer(item);
+    resume();
+  }
+  editStale.onclick = () => revise(getReview().answerFor(selected));
 
   input.oninput = () => {
     edit.answer.value = input.value;
@@ -967,7 +971,13 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   renew.onclick = () => {
     if (!inspected || !getReview().ready) return;
     const q = find(edit.answer.question_id);
-    if (!sameDefinition(q, edit)) return begin(newEdit(q, inspected.revision));
+    if (!sameDefinition(q, edit)) {
+      edit = newEdit(q, inspected.revision);
+      buildEditor();
+      changed();
+      resume();
+      return;
+    }
     edit.start = inspected.start;
     edit.revision = inspected.revision;
     edit.stale = false;
@@ -979,6 +989,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   };
 
   function reset() {
+    dirty = false;
     edit = editing = inspected = null;
     choices.replaceChildren();
     $('#answer-info').replaceChildren();
@@ -987,14 +998,18 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     editor.hidden = true;
   }
 
-  function done() {
-    const id = edit.answer.question_id;
+  function done(queued) {
+    const {questions} = getView();
+    const next = queued && questions[questions.findIndex(q => q.id === selected) + 1];
+    const updateReview = dirty || queued;
     reset();
-    getReview().changed();
-    getReview().update();
-    select(id);
+    select(next ? next.id : selected);
+    if (updateReview) {
+      getReview().changed();
+      getReview().update();
+    }
   }
-  $('#cancel-answer').onclick = done;
+  $('#cancel-answer').onclick = () => done(false);
   queue.onclick = () => {
     const q = editing;
     const answer = {...edit.answer};
@@ -1015,7 +1030,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       error.textContent = 'Check the target and the 100-item limit in Preview review.';
       return;
     }
-    done();
+    done(true);
   };
 
   function clear() {
@@ -1029,7 +1044,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     trigger.hidden = true;
   }
   return {render, sync, clear, reset, revise, resume,
-    get edit() { return edit; },
-    restore(saved) { edit = saved; }
+    get edit() { return dirty ? edit : null; },
+    restore(saved) { edit = saved; dirty = true; }
   };
 }

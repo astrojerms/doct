@@ -322,24 +322,21 @@
     <span id="question-alert" role="status"></span>
     <p id="question-status" role="status"></p>
     <button id="resume-question" hidden>Resume answer</button>
+    <div id="question-navigation" class="question-actions" hidden>
+      <button id="previous-question">Previous question</button>
+      <button id="next-question">Next question</button>
+      <button id="visit-question">Visit source</button>
+    </div>
     <section id="question-detail" aria-labelledby="question-prompt" hidden>
       <h3 id="question-prompt" tabindex="-1"></h3>
       <div id="question-info"></div>
-      <div class="question-actions">
-        <button id="visit-question">Visit source</button>
-        <button id="start-answer" class="primary" hidden></button>
-      </div>
-      <p id="private-choice" class="answer-result" hidden></p>
-      <div id="question-results"></div>
-      <div class="question-actions">
-        <button id="previous-question">Previous question</button>
-        <button id="next-question">Next question</button>
-      </div>
+      <button id="edit-stale-answer" hidden>Edit stale answer</button>
     </section>
+    <p id="private-choice" class="answer-result" role="status" hidden></p>
     <section id="answer-editor" aria-labelledby="answer-prompt" hidden>
       <h3 id="answer-prompt" tabindex="-1"></h3>
       <div id="answer-info"></div>
-      <p id="answer-privacy">Private until you send from Preview review. Closing keeps this edit in this tab. Cancel discards it.</p>
+      <p id="answer-privacy">Private until you send from Preview review. Closing keeps changes in this tab. Cancel discards changes.</p>
       <p id="answer-status" role="status"></p>
       <button id="inspect-question" hidden>Inspect question</button>
       <div id="question-inspection" hidden>
@@ -355,13 +352,14 @@
       </fieldset>
       <p id="answer-error" role="alert"></p>
       <label for="answer-explanation">Explanation (optional)</label>
-      <textarea id="answer-explanation" rows="4" autocomplete="off" spellcheck="false" aria-describedby="explanation-error"></textarea>
+      <textarea id="answer-explanation" rows="2" autocomplete="off" spellcheck="false" aria-describedby="explanation-error"></textarea>
       <p id="explanation-error" role="alert"></p>
       <footer>
         <button id="cancel-answer">Cancel answer</button>
         <button id="queue-answer" class="primary">Queue answer</button>
       </footer>
     </section>
+    <div id="question-results"></div>
     <div id="question-list" role="group" aria-label="All questions"></div>
     <section id="earlier-answers" hidden>
       <h3>Earlier answers to questions no longer available</h3>

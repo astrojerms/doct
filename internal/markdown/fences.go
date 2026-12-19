@@ -18,14 +18,25 @@ type Fence struct {
 	Closed     bool
 }
 
+func parseWithBounds(source []byte, p parser.Parser) (ast.Node, sourceEnds) {
+	pc := parser.NewContext()
+	ends := make(sourceEnds)
+	pc.Set(endsKey, ends)
+	doc := p.Parse(text.NewReader(source), parser.WithContext(pc))
+	return doc, ends
+}
+
 // TopLevelFences uses the same parse and closing evidence as code artifacts.
 // It doesn't interpret the language, render a preview or resolve any assets.
 func TopLevelFences(source []byte) iter.Seq[Fence] {
 	return func(yield func(Fence) bool) {
-		pc := parser.NewContext()
-		ends := make(sourceEnds)
-		pc.Set(endsKey, ends)
-		doc := review.markdown(source).Parser().Parse(text.NewReader(source), parser.WithContext(pc))
+		doc, ends := parseWithBounds(source, review.markdown(source).Parser())
+		topLevelFences(source, doc, ends)(yield)
+	}
+}
+
+func topLevelFences(source []byte, doc ast.Node, ends sourceEnds) iter.Seq[Fence] {
+	return func(yield func(Fence) bool) {
 		for node := doc.FirstChild(); node != nil; node = node.NextSibling() {
 			n, ok := node.(*ast.FencedCodeBlock)
 			if !ok {
@@ -62,4 +73,36 @@ func TopLevelFences(source []byte) iter.Seq[Fence] {
 			}
 		}
 	}
+}
+
+const (
+	QuestionInfo          = "doct-question"
+	MaxQuestionSource     = 16 << 20
+	MaxQuestionCandidates = 64
+	MaxQuestionBytes      = 8192
+)
+
+// QuestionCandidates bounds the complete set, not just eligible questions.
+// The rendered article and the source scan must include even malformed,
+// future and unclosed fences that could claim another question's ID.
+func QuestionCandidates(fences iter.Seq[Fence]) ([]Fence, bool) {
+	var candidates []Fence
+	total := 0
+	for f := range fences {
+		word := f.Info
+		if i := bytes.IndexAny(word, " \t"); i >= 0 {
+			word = word[:i]
+		}
+		// EqualFold alone would also match non-ASCII equivalents.
+		if len(word) != len(QuestionInfo) || !bytes.EqualFold(word, []byte(QuestionInfo)) {
+			continue
+		}
+		size := f.End - f.Start
+		total += size
+		if f.End < 0 || len(candidates) == MaxQuestionCandidates || size > MaxQuestionBytes || total > 128<<10 {
+			return nil, false
+		}
+		candidates = append(candidates, f)
+	}
+	return candidates, true
 }

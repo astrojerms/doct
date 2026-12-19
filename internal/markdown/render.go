@@ -59,6 +59,9 @@ type documentWriter struct {
 	terminal *terminalProjection
 	image    ast.Node // an image nested in a description contributes only text
 	hooks    int
+
+	candidates []Fence
+	nextFence  int
 }
 
 func (p pipeline) markdown(source []byte) goldmark.Markdown {
@@ -82,7 +85,15 @@ func (p pipeline) render(source []byte, rich *preview) string {
 		rich.output = &out
 	}
 	// The in-memory writer and node renderers cannot return an error.
-	_ = p.markdown(source).Convert(source, &documentWriter{Writer: bufio.NewWriter(&out), preview: rich})
+	w := &documentWriter{Writer: bufio.NewWriter(&out), preview: rich}
+	md := p.markdown(source)
+	if rich == nil || len(source) > MaxQuestionSource {
+		_ = md.Convert(source, w)
+	} else {
+		doc, ends := parseWithBounds(source, md.Parser())
+		w.candidates, _ = QuestionCandidates(topLevelFences(source, doc, ends))
+		_ = md.Renderer().Render(w, source, doc)
+	}
 	return out.String()
 }
 
@@ -234,12 +245,32 @@ func (w *documentWriter) artifactStart(start int) {
 	w.WriteByte('"')
 }
 
+// Independent of the artifact limit. Repeat the count so that a missing
+// block cannot turn a partial set into a complete one.
+func (w *documentWriter) questionBounds(start int) {
+	if w.nextFence == len(w.candidates) || w.candidates[w.nextFence].Start != start {
+		return
+	}
+	f := w.candidates[w.nextFence]
+	w.nextFence++
+	w.WriteString(` data-question-start="`)
+	w.WriteString(strconv.Itoa(f.Start))
+	w.WriteString(`" data-question-end="`)
+	w.WriteString(strconv.Itoa(f.End))
+	w.WriteString(`" data-question-closed="`)
+	w.WriteString(strconv.FormatBool(f.Closed))
+	w.WriteString(`" data-question-count="`)
+	w.WriteString(strconv.Itoa(len(w.candidates)))
+	w.WriteByte('"')
+}
+
 func (w *documentWriter) pre(source []byte, lines *text.Segments, tokens []syntaxToken, kind string, fence *ast.FencedCodeBlock) {
 	switch {
 	case w.preview != nil:
 		w.WriteString(`<pre tabindex="0"`)
 		if fence != nil {
 			w.hook(fence.Pos())
+			w.questionBounds(fence.Pos())
 		}
 		w.WriteString(`><code>`)
 	case kind != "":

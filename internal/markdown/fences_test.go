@@ -2,6 +2,7 @@ package markdown
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,30 @@ func TestQuestionFenceRetainsCodeAndMappedText(t *testing.T) {
 	if !slices.Contains(runs, run{0, "Ordinary prose."}) || !slices.Contains(runs, run{strings.Index(before+quote, prompt), prompt}) ||
 		strings.Contains(fragment, "<script") || strings.Contains(fragment, "<img") {
 		t.Fatalf("lost passive source mapping: %s", fragment)
+	}
+}
+
+func TestQuestionEvidenceBeyondArtifactLimit(t *testing.T) {
+	before := strings.Repeat("~~~\n~~~\n", MaxArtifacts) + "~~~example~~~doct-question\n~~~\n  "
+	const closed = "~~~doct-question\r\nversion: 1\r\nid: keep\r\nkind: approve\r\nprompt: Café?\r\n  ~~~~ \t"
+	const rival = "```DOCT-QUESTION\tfuture\nID: Keep"
+	source := before + closed + "\r\n" + rival + "\n"
+	root := previewDOM(t, source, Rich([]byte(source), nil))
+	var quotes []string
+	for _, block := range elements(root, "pre") {
+		if attr(block, "data-question-start") == "" {
+			continue
+		}
+		start, err := strconv.Atoi(attr(block, "data-question-start"))
+		end, endErr := strconv.Atoi(attr(block, "data-question-end"))
+		if err != nil || endErr != nil || start < 0 || end <= start || end > len(source) ||
+			attr(block, "data-question-count") != "2" || attr(block, "data-question-closed") != strconv.FormatBool(len(quotes) == 0) {
+			t.Fatalf("incorrect question bounds: %v", block.Attr)
+		}
+		quotes = append(quotes, source[start:end])
+	}
+	if !slices.Equal(quotes, []string{closed, rival}) {
+		t.Fatalf("lost exact question or competing claim after many examples: %q", quotes)
 	}
 }
 

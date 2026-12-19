@@ -3,7 +3,6 @@
 package question
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -18,13 +17,10 @@ const (
 	Incomplete  = "incomplete"
 	Unsupported = "unsupported"
 
-	MaxSourceBytes = 16 << 20
-	MaxQuestions   = 64
-	MaxQuoteBytes  = 8192
+	MaxSourceBytes = markdown.MaxQuestionSource
+	MaxQuestions   = markdown.MaxQuestionCandidates
+	MaxQuoteBytes  = markdown.MaxQuestionBytes
 	MaxOptions     = 32
-	maxTotalBytes  = 128 << 10
-
-	info = "doct-question"
 )
 
 type Inventory struct {
@@ -63,31 +59,20 @@ func Scan(path string, source []byte) Inventory {
 	if len(source) > MaxSourceBytes {
 		return incomplete
 	}
+	candidates, complete := markdown.QuestionCandidates(markdown.TopLevelFences(source))
+	if !complete {
+		return incomplete
+	}
 	questions := []Question{}
 	claims := make(map[string]int)
-	count, total := 0, 0
-	for f := range markdown.TopLevelFences(source) {
-		word := f.Info
-		if i := bytes.IndexAny(word, " \t"); i >= 0 {
-			word = word[:i]
-		}
-		// EqualFold alone would also match non-ASCII equivalents.
-		if len(word) != len(info) || !bytes.EqualFold(word, []byte(info)) {
-			continue
-		}
-		count++
-		size := f.End - f.Start
-		total += size
-		if f.End < 0 || count > MaxQuestions || size > MaxQuoteBytes || total > maxTotalBytes {
-			return incomplete
-		}
+	for _, f := range candidates {
 		quote := string(source[f.Start:f.End])
 		for line := range strings.Lines(quote) {
 			if id := claim(line); id != "" {
 				claims[id]++
 			}
 		}
-		if f.Closed && string(f.Info) == info {
+		if f.Closed && string(f.Info) == markdown.QuestionInfo {
 			if q, ok := definition(quote, f.Start); ok {
 				questions = append(questions, q)
 			}
@@ -126,7 +111,7 @@ func claim(line string) string {
 func Parse(quote string) (Question, error) {
 	if len(quote) <= MaxQuoteBytes && (strings.HasPrefix(quote, "```") || strings.HasPrefix(quote, "~~~")) {
 		for f := range markdown.TopLevelFences([]byte(quote)) {
-			if f.Closed && f.Start == 0 && f.End == len(quote) && string(f.Info) == info {
+			if f.Closed && f.Start == 0 && f.End == len(quote) && string(f.Info) == markdown.QuestionInfo {
 				if q, ok := definition(quote, 0); ok {
 					return q, nil
 				}

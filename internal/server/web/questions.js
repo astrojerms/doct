@@ -115,6 +115,59 @@ function matchesFields(q, parsed) {
   return true;
 }
 
+function startsLine(bytes, start) {
+  let i = start;
+  while (i > 0 && start - i < 3 && bytes[i - 1] === 32) i--;
+  return i === 0 || bytes[i - 1] === 10;
+}
+
+function wholeFence(bytes, start, end) {
+  return Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) &&
+    end > start && end <= bytes.length && end - start <= 8192 && startsLine(bytes, start) &&
+    (end === bytes.length || bytes[end] === 10 || (bytes[end] === 13 && bytes[end + 1] === 10));
+}
+
+// Read only the renderer's top-level candidates, never delimiter-looking
+// text inside another block. Count relaxed claims even in malformed fences.
+function articleQuestions(bytes, project) {
+  const blocks = document.querySelectorAll('#document [data-question-start]');
+  if (blocks.length > 64) return null;
+  const definitions = [], claims = new Map();
+  let previous = 0, total = 0;
+  for (const block of blocks) {
+    const {questionStart, questionEnd, questionCount, questionClosed} = block.dataset;
+    const start = Number(questionStart), end = Number(questionEnd);
+    if (block.tagName !== 'PRE' || block.parentElement.id !== 'document' ||
+        questionCount !== String(blocks.length) || (questionClosed !== 'true' && questionClosed !== 'false') ||
+        String(start) !== questionStart || String(end) !== questionEnd || start < previous ||
+        !wholeFence(bytes, start, end) || (total += end - start) > 131072) return null;
+    previous = end;
+    const quote = decoder.decode(bytes.subarray(start, end));
+    const lines = quote.split(/\r?\n/);
+    const opener = /^(`{3,}|~{3,})[ \t]*doct-question(?:[ \t]|$)/i.exec(lines[0]);
+    if (!opener) return null;
+    const closed = questionClosed === 'true';
+    if (closed) {
+      const closer = /^ {0,3}(`{3,}|~{3,})[ \t\r\v\f]*$/.exec(lines.at(-1));
+      if (!closer || closer[1][0] !== opener[1][0] || closer[1].length < opener[1].length) return null;
+    } else if (end < bytes.length && bytes.length !== end + (bytes[end] === 13 ? 2 : 1)) return null;
+    for (const line of lines) {
+      const claim = /^[ \t]*id[ \t]*:[ \t]*([a-z][a-z0-9-]{0,47})(?=[ \t]|$)/i.exec(line);
+      if (!claim) continue;
+      const id = claim[1].toLowerCase();
+      claims.set(id, (claims.get(id) || 0) + 1);
+    }
+    const q = parseQuestion(quote);
+    if (!q) continue;
+    const body = quote.indexOf('\n') + 1;
+    if (!closed || project({start, end})?.startContainer.parentElement.closest('pre') !== block ||
+        block.querySelector('span[data-start]')?.dataset.start !== String(start + body) ||
+        block.querySelector('code')?.textContent !== quote.slice(body, quote.lastIndexOf('\n') + 1).replaceAll('\r\n', '\n')) return null;
+    definitions.push({id: q.id, start, quote, block});
+  }
+  return definitions.filter(q => claims.get(q.id) === 1);
+}
+
 async function validInventory(view, bytes, hash) {
   const {questions} = view;
   if (!Array.isArray(questions) || questions.length > 64) return false;
@@ -123,9 +176,7 @@ async function validInventory(view, bytes, hash) {
   let end = 0, total = 0;
   const ids = new Set();
   for (const q of questions) {
-    if (!Number.isSafeInteger(q?.start) || q.start < end || !Number.isSafeInteger(q.end) ||
-        q.end <= q.start || q.end > bytes.length || q.end - q.start > 8192 ||
-        (q.end !== bytes.length && bytes[q.end] !== 10 && !(bytes[q.end] === 13 && bytes[q.end + 1] === 10)) ||
+    if (!q || !wholeFence(bytes, q.start, q.end) || q.start < end ||
         (total += q.end - q.start) > 131072 || ids.has(q.id) ||
         decoder.decode(bytes.subarray(q.start, q.end)) !== q.quote ||
         !matchesFields(q, parseQuestion(q.quote))) return false;
@@ -277,10 +328,10 @@ function newEdit(q, revision) {
   return {revision, start: q.start, quote: q.quote, stale: false, answer, body: ''};
 }
 
-export function createQuestions({room, button, project, navigate, getView, getReview, visit}) {
+export function createQuestions({room, button, project, navigate, getView, getSource, getReview, visit}) {
   const modal = room.modal(dialog);
   const links = new Map();
-  let selected, edit, editing, inspected, activeRevision;
+  let selected, edit, editing, inspected, article;
   let answers = new Map();
   const find = id => getView().questions.find(q => q.id === id);
 
@@ -423,27 +474,25 @@ export function createQuestions({room, button, project, navigate, getView, getRe
 
   function render(redraw) {
     const view = getView();
-    const {questions, revision, threads} = view;
-    const same = !redraw && revision === activeRevision && links.size === questions.length &&
-      questions.every(q => links.get(q.id)?.start === q.start);
-    if (!same) {
-      for (const link of links.values()) link.control.remove();
-      links.clear();
-      activeRevision = revision;
-      // A valid standalone quote inside a larger example is not a question.
-      // Verify the first mapped body byte in the actual top-level block.
-      const blocks = questions.map(q => project(q)?.startContainer.parentElement.closest('pre'));
-      if (questions.some((q, i) => blocks[i]?.parentElement.id !== 'document' ||
-          Number(blocks[i].querySelector('span[data-start]')?.dataset.start) !== q.start + q.quote.indexOf('\n') + 1)) {
-        view.question_scan = 'unverified';
-        questions.length = 0;
-        for (const thread of threads) {
-          const original = originals.get(thread);
-          if (original) original.stale = true;
-        }
+    const {questions, threads} = view;
+    // Conditional reads can omit HTML. Keep the original mapped evidence,
+    // never an inventory supplied by an earlier (possibly partial) read.
+    if (redraw || !article) article = articleQuestions(getSource(), project);
+    if (view.question_scan === 'complete' && (article?.length !== questions.length ||
+        questions.some((q, i) => article[i].start !== q.start || article[i].quote !== q.quote))) {
+      view.question_scan = 'unverified';
+      questions.length = 0;
+      for (const thread of threads) {
+        const original = originals.get(thread);
+        if (original) original.stale = true;
       }
+    }
+    const same = !redraw && links.size === questions.length && questions.every(q => links.has(q.id));
+    if (!same) {
+      for (const control of links.values()) control.remove();
+      links.clear();
       for (const [index, q] of questions.entries()) {
-        const block = blocks[index];
+        const block = article[index].block;
         const control = node('button', `Question · ${q.id}`, 'question-link');
         control.setAttribute('aria-haspopup', 'dialog');
         control.onclick = () => {
@@ -451,7 +500,7 @@ export function createQuestions({room, button, project, navigate, getView, getRe
           select(q.id);
         };
         block.after(control);
-        links.set(q.id, {start: q.start, control});
+        links.set(q.id, control);
       }
     }
     answers = new Map();
@@ -671,8 +720,8 @@ export function createQuestions({room, button, project, navigate, getView, getRe
   function clear() {
     close();
     reset();
-    activeRevision = selected = null;
-    for (const link of links.values()) link.control.remove();
+    article = selected = null;
+    for (const control of links.values()) control.remove();
     links.clear();
     answers.clear();
     trigger.hidden = true;

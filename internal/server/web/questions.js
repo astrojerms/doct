@@ -352,11 +352,15 @@ function instruction(q) {
   }
 }
 
+function showReviewedTarget(source, {start, quote, revision}) {
+  source.querySelector('summary').textContent = `Reviewed source · UTF-8 bytes ${start}–${start + encoder.encode(quote).length}`;
+  source.querySelector('.review-target').textContent = revision;
+}
+
 function describeQuestion(container, q, selection, editing) {
-  const {start, quote, revision} = selection;
   const source = node('details', '');
-  source.append(node('summary', `Reviewed source · UTF-8 bytes ${start}–${start + encoder.encode(quote).length}`),
-    node('p', revision, 'review-target'), node('pre', quote, 'review-quote'));
+  source.append(node('summary', ''), node('p', '', 'review-target'), node('pre', selection.quote, 'review-quote'));
+  showReviewedTarget(source, selection);
   container.replaceChildren(node('p', `${q.id} · ${q.kind}`, 'review-label'));
   if (!editing) {
     container.append(node('p', instruction(q)));
@@ -672,9 +676,15 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     detail.hidden = list.hidden = earlier.hidden = $('#resume-question').hidden = true;
     $('#question-status').textContent = '';
     editor.hidden = false;
-    if (!dialog.open) modal.show();
+    const heading = $('#answer-prompt');
+    if (!dialog.open) {
+      // When switching dialogs, WebKit can keep focus on the first heading
+      // despite a focus() after showModal(). Give it the right initial target.
+      heading.autofocus = true;
+      modal.show();
+      heading.autofocus = false;
+    } else heading.focus();
     sync();
-    $('#answer-prompt').focus();
     dialog.scrollTop = 0;
   }
 
@@ -726,6 +736,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     edit.start = inspected.start;
     edit.revision = inspected.revision;
     edit.stale = false;
+    showReviewedTarget($('#answer-info details'), edit);
     inspected = null;
     changed();
     getReview().update();

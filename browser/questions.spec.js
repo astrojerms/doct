@@ -1,4 +1,5 @@
 const { expect } = require('@playwright/test');
+const { createHash } = require('node:crypto');
 const { readFileSync, writeFileSync } = require('node:fs');
 const { test, inspect, items, join, note, preview, queue, queueReply, submit } = require('./present');
 const { button, card, change, message } = require('./discussion');
@@ -18,6 +19,11 @@ const row = (page, id) => page.locator(`#question-list [data-question-id="${id}"
 const send = page => button(preview(page), 'Send review');
 const activate = (page, label) => button(page, label).press('Enter');
 const close = page => activate(page, 'Close questions');
+
+// A post-submission refresh may still be reading the listener at teardown.
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: 'wait' });
+});
 
 async function open(page, id) {
   await activate(page, 'Questions');
@@ -171,6 +177,77 @@ test('correct noncanonical values and blank explanations without losing private 
     expect(event).toMatchObject({ note: 'Check the numbers.', comments: [{ body: 'First comment' }, { answer: { value: 0 } },
       { answer: { value: ['a', 'c'] } }, { answer: { value }, body: summary }], replies: [{ index: 2, thread_id: id }] });
     expect(readFileSync(review.path, 'utf8')).toBe(source);
+  });
+
+test('reselecting a moved question updates the reviewed bytes and revision without restarting an answer', { tag: '@journey' },
+  async ({ page, presentation }) => {
+    const { present, cli } = presentation;
+    let source = `${first}\r\n\r\n${rank}`;
+    const review = await present(source);
+    await join(page, review);
+    await begin(page, 'order');
+    const info = page.locator('#answer-info details');
+    const summary = info.locator('summary');
+    const choices = editor(page).getByRole('listitem');
+    const reason = explanation(page);
+    const body = 'Revise the ordering.';
+    let revision = review.revision;
+    let start = Buffer.from(source).indexOf(rank);
+    async function reviewed() {
+      await expect(info.locator('pre')).toBeVisible();
+      await expect(summary).toHaveText(`Reviewed source · UTF-8 bytes ${start}–${start + Buffer.byteLength(rank)}`);
+      await expect(info.locator('.review-target')).toHaveText(revision);
+      expect(await info.locator('pre').textContent()).toBe(rank);
+    }
+
+    for (const queued of [false, true]) {
+      if (queued) await button(items(page), 'Edit answer').press('Enter');
+      await summary.press('Enter');
+      await reviewed();
+      await activate(page, queued ? 'Move a down' : 'Move c up');
+      const order = queued ? ['c', 'a', 'b'] : ['a', 'c', 'b'];
+      const text = queued ? body : 'Keep this ordering.';
+      await reason.fill(text);
+      await reason.press('Shift+ArrowLeft');
+      source = `Préface\r\n\r\n${source}`;
+      writeFileSync(review.path, source);
+      await expect(page.locator('#answer-status')).toContainText('Stale');
+      await expect(reason).toBeFocused();
+      await expect(button(page, 'Queue answer')).toBeDisabled();
+      await activate(page, 'Inspect question');
+      // Inspection alone cannot adopt the new coordinates.
+      await reviewed();
+      revision = 'sha256:' + createHash('sha256').update(source).digest('hex');
+      start = Buffer.from(source).indexOf(rank);
+      await expect(page.locator('#inspection-text')).toContainText(
+        `Current revision ${revision} · UTF-8 bytes ${start}–${start + Buffer.byteLength(rank)}`);
+      await activate(page, 'Reselect question');
+      async function checkEditor() {
+        await expect(page.locator('#answer-prompt')).toBeFocused();
+        await reviewed();
+        await expect(reason).toHaveValue(text);
+        expect(await reason.evaluate(el => [el.selectionStart, el.selectionEnd])).toEqual([text.length - 1, text.length]);
+        expect(await choices.evaluateAll(rows => rows.map(row => row.dataset.optionId))).toEqual(order);
+        await expect(button(page, 'Queue answer')).toBeEnabled();
+      }
+      await checkEditor();
+      await close(page);
+      await inspect(page);
+      await expect(send(page)).toBeDisabled();
+      await activate(page, 'Resume answer');
+      await checkEditor();
+      await accept(page);
+      await inspect(page);
+      await expect(items(page)).toHaveCount(1);
+      await expect(items(page)).toHaveAttribute('data-start', String(start));
+      await expect(page.locator('#review-revision')).toHaveText(revision);
+    }
+    const receipt = await submit(page);
+    expect(receipt.revision).toBe(revision);
+    expect(cli('feedback', review.review_id).events).toMatchObject([{ revision, comments: [{
+      thread_id: receipt.thread_ids[0], body, start, end: start + Buffer.byteLength(rank), quote: rank, stale: false,
+      answer: { question_id: 'order', kind: 'rank', value: ['c', 'a', 'b'] },
+    }] }]);
   });
 
 test('renew stale targets individually, restart changed choices and refuse ambiguous or unverified evidence',

@@ -80,7 +80,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   const scope = () => ({review_id, document_id, author: reviewer});
   const current = () => !signal.aborted && reviewer === author.value;
   const answerFor = id => items.find(item => item.answer?.question_id === id);
-  const canAnswer = () => accepting() && current() && !editing && !selecting && !discarding &&
+  const full = () => items.length >= 100;
+  const canAnswer = () => accepting() && current() && !unavailable && !editing && !selecting && !discarding &&
     nonblank(reviewer) && encoder.encode(reviewer).length <= 4096;
 
   $('#presentation').hidden = $('#review-help').hidden = false;
@@ -226,7 +227,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       showTarget(prior);
       showAnswer(prior);
     } else {
-      if (items.length >= 100) return false;
+      if (full()) return false;
       add(item);
     }
     return true;
@@ -280,7 +281,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       row.remove();
       changed();
       update();
-      (next?.querySelector('.edit-item') || note).focus();
+      if (questions.edit) resumeAnswer.focus();
+      else (next?.querySelector(finished ? '.remove-item' : '.edit-item') || note).focus();
     };
     find('.renew-item').onclick = () => renew(item);
     find('.reselect-item').onclick = () => {
@@ -293,7 +295,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
 
   function queue(draft, body) {
     if (!accepting() || !valid(draft)) return false;
-    if (items.length >= 100) {
+    if (full()) {
       notify('A review can have up to 100 comments and replies. Remove one in Preview review first.');
       return false;
     }
@@ -626,10 +628,13 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     $('#submission-id').textContent = intent ? `Submission ${intent.submission_id}` : '';
     $('#queue-help').hidden = !!items.length || finished || locked || !!questions.edit;
     resumeAnswer.hidden = !questions.edit || locked;
+    // A comment or reply can fill the last slot while the answer editor is
+    // closed. Let the reviewer make space without discarding that edit.
+    const makeSpace = questions.edit && full() && !answerFor(questions.edit.answer.question_id);
     for (const {row, thread_id} of items) {
-      row.querySelector('.item-actions').hidden = locked || !!editing || !!questions.edit;
-      row.querySelector('.edit-item').disabled = finished;
-      row.querySelector('.reselect-item').disabled = finished || (thread_id ? !synced() || !eligible(threadFor(thread_id)) : !!getDraft());
+      row.querySelector('.item-actions').hidden = locked || !!editing || (!!questions.edit && !makeSpace);
+      row.querySelector('.edit-item').disabled = finished || makeSpace;
+      row.querySelector('.reselect-item').disabled = finished || makeSpace || (thread_id ? !synced() || !eligible(threadFor(thread_id)) : !!getDraft());
       row.querySelector('.renew-item').disabled = locked || finished || !synced();
       if (editing?.row === row) {
         const field = row.querySelector('textarea');
@@ -858,6 +863,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
 
   return {
     update, queue, retarget, changed, matches, answerFor, queueAnswer,
+    get full() { return full(); },
     get canAnswer() { return canAnswer(); },
     get ready() { return synced() && canAnswer(); },
     inspectDraft() {

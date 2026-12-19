@@ -371,28 +371,33 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     trigger.hidden = !getView().questions.length && !answers.size && !edit && getView().question_scan !== 'unverified' &&
       getView().question_scan !== 'incomplete';
     if (!dialog.open) return;
+    const id = editor.hidden ? selected : edit.answer.question_id;
+    const prior = id && review?.answerFor(id);
+    const limit = !prior && review?.full ? '100-item limit reached. Remove an item in Preview review to make space.' : '';
     if (!editor.hidden) {
-      const q = find(edit.answer.question_id);
+      const q = find(id);
       if (inspected && (inspected.revision !== getView().revision || !q ||
           inspected.digest !== q.digest || inspected.start !== q.start || !review.ready)) inspected = null;
-      fields.disabled = explanation.readOnly = !review.canAnswer;
-      queue.disabled = !review.ready || edit.stale;
+      // A disabled fieldset would also take the text value out of the tab
+      // order. Keep both textareas selectable even when choices are locked.
+      input.readOnly = explanation.readOnly = !review.canAnswer || !q;
+      fields.disabled = input.hidden && input.readOnly;
+      queue.disabled = !review.ready || edit.stale || !!limit;
       inspect.hidden = !edit.stale || !q || !!inspected || !review.canAnswer;
       inspect.disabled = !review.ready;
       inspection.hidden = !inspected;
       const status = !review.canAnswer ? 'Closed to new answers. Copy your work before leaving.' :
         edit.stale ? (q ? 'Stale answer. Inspect this question on the current revision before queuing.' :
-          'Stale answer. No unique current question is available. You cannot reselect it.') :
-        !review.ready ? 'Wait for the review to reconnect before queuing.' : '';
+          'Stale answer. No unique current question is available. Copy your work before leaving.') :
+        !review.ready ? 'Wait for the review to reconnect before queuing.' : limit;
       if ($('#answer-status').textContent !== status) $('#answer-status').textContent = status;
     } else {
-      const prior = selected && review?.answerFor(selected);
       start.hidden = !!edit || !review?.canAnswer;
-      start.disabled = !review?.ready;
+      start.disabled = !review?.ready || !!limit;
       start.textContent = prior ? 'Edit answer' : 'Answer privately';
       const privateChoice = $('#private-choice');
-      privateChoice.hidden = !prior;
-      privateChoice.textContent = prior ? `Private · ${prior.stale ? 'Stale · ' : ''}${previewAnswer(prior).label}` : '';
+      privateChoice.hidden = !prior && (start.hidden || !limit);
+      privateChoice.textContent = prior ? `Private · ${prior.stale ? 'Stale · ' : ''}${previewAnswer(prior).label}` : limit;
       $('#resume-question').hidden = !edit;
     }
   }

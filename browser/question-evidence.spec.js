@@ -12,17 +12,18 @@ const unavailable = 'Could not verify the original answer.';
 const row = page => page.locator('#question-list [data-question-id="go"]');
 const activate = (root, name) => button(root, name).press('Enter');
 
-async function start(present, file) {
-  const ready = await present(source, { file });
-  const { instance } = await (await fetch(`${ready.url}/api/document`)).json();
-  return { ...ready, instance };
+async function start(present, { file, markdown = source } = {}) {
+  const ready = await present(markdown, { file });
+  const { instance, questions: [question] } = await (await fetch(`${ready.url}/api/document`)).json();
+  return { ...ready, instance, question };
 }
 
-async function answer(request, ready, index = 0) {
+async function answer(request, ready, index = 0, value = false) {
   const { url, document_id, review_id, revision, instance } = ready;
+  const { start, quote, id: question_id, kind, digest } = ready.question;
   const response = await request.post(`${url}/api/review`, { data: {
     document_id, review_id, revision, instance, author: 'Lee', submission_id: `browser-answer-evidence-${index}`,
-    comments: [{ start: 0, quote, body: `Reason ${index}`, answer: { question_id: 'go', kind: 'approve', digest, value: false } }],
+    comments: [{ start, quote, body: `Reason ${index}`, answer: { question_id, kind, digest, value } }],
   } });
   expect(response.status()).toBe(200);
   return (await response.json()).thread_ids[0];
@@ -98,6 +99,103 @@ test('conflicting answers keep their own discussion, source and generated messag
     await expect(card(page, no)).not.toContainText(digest);
   });
 
+test('a long question keeps keyboard focus visible when earlier and focused answers are withdrawn',
+  async ({ page, presentation, request }) => {
+    const { cli, present } = presentation;
+    const ids = Array.from({ length: 12 }, (_, i) => `policy-${i}`);
+    const rank = ['~~~doct-question', 'version: 1', 'id: go', 'kind: rank', 'prompt: Rank policies',
+      ...ids.map(id => `option: ${id} Recovery policy for interrupted reviews`), '~~~'].join('\n');
+    const ready = await start(present, { markdown: rank });
+    const withdraw = thread => {
+      const opener = cli('thread', ready.path, thread).thread.messages[0];
+      change({ cli, file: ready.path }, 'delete', thread, opener.id);
+    };
+    const link = id => page.locator(`#question-results [data-thread-id="${id}"]`);
+    const details = id => page.locator(`#question-results [data-thread-id="${id}"] + details`);
+    const tab = () => page.keyboard.press('Tab');
+    await page.setViewportSize({ width: 320, height: 480 });
+    await join(page, ready);
+    await activate(page, 'Question · Rank policies');
+    const explanation = page.locator('#answer-explanation');
+    const draft = 'My private ranking';
+    await explanation.fill(draft);
+    await page.keyboard.press('Shift+ArrowLeft');
+    const first = await answer(request, ready, 0, ids);
+    await expect(link(first)).toBeVisible();
+    await expect(explanation).toBeFocused();
+    expect(await explanation.evaluate(el => [el.selectionStart, el.selectionEnd])).toEqual([draft.length - 1, draft.length]);
+    await tab(); // Cancel
+    await tab(); // Queue
+    await tab();
+    await expect(link(first)).toBeFocused();
+    await tab();
+    await page.keyboard.press('Enter');
+    await expect(details(first)).toContainText(first, { useInnerText: true });
+
+    const second = await answer(request, ready, 1, ids);
+    const last = await answer(request, ready, 2, ids);
+    await expect(link(last)).toBeVisible();
+    await tab();
+    await expect(link(second)).toBeFocused();
+    await tab();
+    const summary = details(second).locator('summary');
+    await expect(summary).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(summary).toBeInViewport();
+    withdraw(first);
+    await expect(link(first)).toHaveCount(0);
+    await expect(summary).toBeFocused();
+    await expect(details(second)).toContainText(second, { useInnerText: true });
+    await expect(summary).toBeInViewport({ ratio: 0.95 });
+    await page.keyboard.press('Shift+Tab');
+    await expect(link(second)).toBeFocused();
+    await expect(link(second)).toBeInViewport();
+    await tab();
+    await expect(summary).toBeFocused();
+    withdraw(second);
+    await expect(details(second)).toHaveCount(0);
+    const title = page.getByRole('heading', { name: 'Questions', exact: true });
+    await expect(title).toBeFocused();
+    await expect(title).toBeInViewport({ ratio: 0.95 });
+    await tab();
+    await expect(button(page, 'Close questions')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await inspect(page);
+    await activate(page, 'Resume answer');
+    await expect(explanation).toHaveValue(draft);
+    await expect(page.locator('#question-results button')).toHaveAttribute('data-thread-id', last);
+  });
+
+test('incoming answers keep a focused question row visible without pulling the reviewer back to a draft',
+  async ({ page, presentation, request }) => {
+    const ready = await start(presentation.present);
+    await page.setViewportSize({ width: 320, height: 480 });
+    await join(page, ready);
+    await activate(page, 'Question · Proceed?');
+    const explanation = page.locator('#answer-explanation');
+    await explanation.fill('Private reasoning');
+    const dialog = page.locator('#question-dialog');
+    await dialog.hover();
+    await page.mouse.wheel(0, -1000);
+    await expect.poll(() => dialog.evaluate(el => el.scrollTop)).toBe(0);
+    await expect(explanation).not.toBeInViewport();
+    await answer(request, ready);
+    await expect(row(page)).toContainText('1 current answer');
+    await expect(explanation).toBeFocused();
+    await expect(explanation).not.toBeInViewport();
+    await page.keyboard.press('Tab'); // Cancel
+    await page.keyboard.press('Tab'); // Queue
+    await page.keyboard.press('Tab'); // Discussion
+    await page.keyboard.press('Tab'); // Answer details
+    await page.keyboard.press('Tab');
+    await expect(row(page)).toBeFocused();
+    await expect(row(page)).toBeInViewport();
+    await answer(request, ready, 1);
+    await expect(row(page)).toContainText('2 current answers');
+    await expect(row(page)).toBeFocused();
+    await expect(row(page)).toBeInViewport({ ratio: 0.95 });
+  });
+
 test('a tab without answer support must reload after an upgrade at the same address',
   async ({ page, session, presentation, request }) => {
     const url = await session.open(source);
@@ -105,7 +203,7 @@ test('a tab without answer support must reload after an upgrade at the same addr
     const connection = page.locator('#connection');
     await expect(connection).toHaveText('Reconnecting');
 
-    const ready = await start(presentation.present, session.file);
+    const ready = await start(presentation.present, { file: session.file });
     const id = await answer(request, ready);
     await presentation.stop();
     const opener = session.cli('thread', session.file, id).thread.messages[0].id;

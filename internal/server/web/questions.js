@@ -840,20 +840,31 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     }
     if (!dialog.open) return sync();
     const prior = document.activeElement;
+    const inside = dialog.contains(prior);
     const {questionId, threadId} = prior.dataset;
     const disclosure = prior.closest('details')?.previousElementSibling?.dataset.threadId;
+    // Only follow a list control the reviewer was looking at. They may have
+    // scrolled past an open summary to read its evidence.
+    const tracking = inside && (questionId || threadId || disclosure);
+    const rect = tracking && prior.getBoundingClientRect();
+    const bounds = tracking && dialog.getBoundingClientRect();
     const expanded = new Set(Array.from(dialog.querySelectorAll('[data-thread-id] + details[open]'),
       el => el.previousElementSibling.dataset.threadId));
     showList(same);
     for (const link of dialog.querySelectorAll('[data-thread-id]')) {
       if (expanded.has(link.dataset.threadId)) link.nextElementSibling.open = true;
     }
+    if (!inside) return;
+    let target = prior;
     if ((!same && questionId) || threadId || disclosure) {
       const controls = dialog.querySelectorAll('button[data-question-id], button[data-thread-id]');
       const next = Array.from(controls).find(el => questionId ? el.dataset.questionId === questionId :
         el.dataset.threadId === (threadId || disclosure));
-      ((disclosure ? next?.nextElementSibling.querySelector('summary') : next) || $('#question-title')).focus({preventScroll: true});
-    } else if (prior.closest('[hidden]') || !prior.isConnected || prior.disabled) $('#question-title').focus();
+      target = disclosure ? next?.nextElementSibling.querySelector('summary') : next;
+    }
+    if (!target?.isConnected || target.closest('[hidden]') || target.disabled) return $('#question-title').focus();
+    if (target !== prior) target.focus({preventScroll: true});
+    if (tracking && rect.bottom > bounds.top && rect.top < bounds.bottom) target.scrollIntoView({block: 'nearest'});
   }
 
   function changed() {

@@ -7,10 +7,19 @@ const list = $('#artifact-list');
 const form = $('#region-form');
 const preview = $('#region-preview');
 const dimensions = ['x', 'y', 'width', 'height'];
+const items = new Map();
 
-export function targetLabel({kind, artifact, element, image, rect}, compact = false) {
+export function targetLabel(target, compact = false) {
+  const {kind, artifact, element, image, rect} = target;
   const parent = compact && artifact.key.startsWith('sha256:') ? artifact.kind : `${artifact.kind} ${artifact.key}`;
   if (kind === 'artifact') return `Whole ${parent}`;
+  if (compact && kind === 'edge' && !element.startsWith('id:')) {
+    // Different segments can share a statement and both endpoints. Use
+    // the exact connection's description, never another edge's label.
+    const connection = items.get(identity(target))?.description ??
+      element.replace(/@sha256:[0-9a-f]{64}$/, '').replace('->', ' to ');
+    return `${parent} · edge ${connection}`;
+  }
   if (kind !== 'region') return `${parent} · ${kind} ${element}`;
   const bounds = dimensions.map(key => `${key}=${rect[key]}`).join(' ');
   return `${parent} · region ${bounds} · ${image.path}` + (compact ? '' : ` · SHA-256 ${image.sha256}`);
@@ -39,7 +48,7 @@ function regionOverlay() {
 
 export function createArtifacts({room, canSelect, choose, visit, notify}) {
   const modal = room.modal(dialog);
-  const items = new Map(), hosts = new Map(), hits = new Map();
+  const hosts = new Map(), hits = new Map();
   let binding, entries, mode, drag, image, overlapping;
   let marked = new Map();
 

@@ -9,6 +9,7 @@ Every step ends by printing {"done": STEP}.
 import json
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -17,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # revision history and pass store.
 PROFILE = ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME")
 inherited = {key: os.environ.get(key) for key in PROFILE}
-from tui import CSI, terminal  # noqa: E402
+from tui import CSI, terminal as pty_terminal  # noqa: E402
 
 for key, value in inherited.items():
     if value is None:
@@ -28,6 +29,7 @@ for key, value in inherited.items():
 DOC = Path(sys.argv[4])
 REVIEW = Path(f"{DOC}.doct.json")
 COLUMNS, ROWS = 160, 44
+FRAME_END = f"\x1b[{ROWS};H".encode()
 CONFIRM = "y confirm · Esc cancel"
 REMOVED = "removed · not in current source"
 
@@ -43,6 +45,23 @@ def text(raw):
 
 def files():
     return DOC.read_bytes(), REVIEW.read_bytes()
+
+
+@contextmanager
+def terminal(*args):
+    with pty_terminal(*args, columns=COLUMNS, rows=ROWS) as (read, _):
+        def see(keys, *markers):
+            # A proposal ID can arrive before the diff. Drain the matching
+            # paint through Bubble Tea's final cursor move, even when the
+            # next proposal has the same footer and it isn't repainted.
+            # The input barrier synchronizes the display receipt with
+            # the next guarded decision or confirmation.
+            raw = read(keys, *markers, barrier=keys in ("a", "r", "y", "y\x1b"))
+            while not raw.endswith(FRAME_END):
+                raw.extend(read(""))
+            return raw
+
+        yield see
 
 
 def changes(see, keys, *markers, at=None):
@@ -72,13 +91,9 @@ def open_proposal(see, proposal, threads):
         # this thread"; a card's "Proposals: N" can arrive first.
         shown = text(see("p", "roposal"))
         if "Proposal 1/" not in shown and "No proposals" not in shown:
-            try:
-                shown += text(see("", "Proposal 1/"))
-            except AssertionError as error:
-                if "No proposals" not in str(error):
-                    raise
-                shown += "No proposals"
+            shown = text(see("", "roposal"))
         if "No proposals" not in shown:
+            assert "Proposal 1/" in shown, shown
             count = int(shown.split("Proposal 1/", 1)[1].split()[0])
             for i in range(2, count + 2):
                 if proposal in shown:
@@ -102,7 +117,7 @@ def follow(see, proposal, feedback):
 def first_pass(request):
     """A reviewer without a pass marks one, after a refused stale mark."""
     name = request["author"]
-    with terminal(DOC, "--author", name, columns=COLUMNS, rows=ROWS) as (see, _):
+    with terminal(DOC, "--author", name) as see:
         see("", "Queue design", "Threads")
         see("O", "Comparison", "Baseline: missing", "Full current document", "Remaining work")
         see("M", "Mark reviewed?", "As " + name, "visible discussion records", CONFIRM)
@@ -118,14 +133,14 @@ def first_pass(request):
         see("u", "Full current document")
         see("M", "Mark reviewed?", "As " + name, CONFIRM)
         checkpoint("ready")
-        see("y", "Marked reviewed", barrier=True)
+        see("y", "Marked reviewed")
         see("\x1b", "Threads")
 
 
 def image_pass(request):
     """Compare with launch evidence, but only mark if the file still matches."""
     before = files()
-    with terminal(DOC, "--author", "Jo", "--asset", "map.svg", columns=COLUMNS, rows=ROWS) as (see, _):
+    with terminal(DOC, "--author", "Jo", "--asset", "map.svg") as see:
         see("", "Map review", "Threads")
         if request.get("stale"):
             checkpoint("launched")
@@ -134,9 +149,9 @@ def image_pass(request):
             see("O", "Baseline: missing", "Remaining work")
         see("M", "Mark reviewed?", CONFIRM)
         if request.get("stale"):
-            see("y", "Mark refused", "reopen", barrier=True)
+            see("y", "Mark refused", "reopen")
         else:
-            see("y", "Marked reviewed", barrier=True)
+            see("y", "Marked reviewed")
         see("\x1b", "Threads")
         assert files() == before, "image mark wrote the source or review"
 
@@ -144,7 +159,7 @@ def image_pass(request):
 def inspect_round(request):
     """Compare since the pass in rendered and raw form, then follow evidence both ways."""
     before = files()
-    with terminal(DOC, "--author", request["author"], columns=COLUMNS, rows=ROWS) as (see, _):
+    with terminal(DOC, "--author", request["author"]) as see:
         see("", "Queue design", "Threads")
         rendered, total = changes(see, "O", "Baseline: available", "Pass: durable · doct round")
         for marker in [REMOVED, "· changed", *request["rendered"]]:
@@ -168,9 +183,9 @@ def inspect_round(request):
 def race_decision(request):
     """Lose an acceptance to an external save, then inspect and decide again."""
     proposal = request["suggestion"]
-    with terminal(DOC, "--author", request["author"], columns=COLUMNS, rows=ROWS) as (see, _):
+    with terminal(DOC, "--author", request["author"]) as see:
         see("", "Queue design", "Threads 1/")
-        open_proposal(see, proposal, request["threads"])
+        assert "a Accept" in open_proposal(see, proposal, request["threads"])
         see("a", "Accept proposal?", CONFIRM)
         checkpoint("confirming")
         before = files()
@@ -184,11 +199,11 @@ def race_decision(request):
 
 def browser_decisions(request):
     """Jo marks locally, follows evidence and decides two proposals in one session."""
-    with terminal(DOC, "--author", "Jo", columns=COLUMNS, rows=ROWS) as (see, _):
+    with terminal(DOC, "--author", "Jo") as see:
         see("", "Queue design", "Threads")
         see("O", "Comparison", "Baseline: missing", "Full current document", "Remaining work")
         see("M", "Mark reviewed?", "As Jo", CONFIRM)
-        see("y", "Marked reviewed", barrier=True)
+        see("y", "Marked reviewed")
         see("\x1b", "Threads")
         # Meanwhile the agent proposes two edits on B, then the writer saves C.
         proposals = checkpoint("marked")
@@ -211,13 +226,14 @@ def browser_decisions(request):
         # The focused card counts it once the terminal reloads; the panel
         # below proves its ID.
         see("", "Proposals: 2")
-        assert "pending" in open_proposal(see, accept, request["threads"])
+        shown = open_proposal(see, accept, request["threads"])
+        assert "pending" in shown and "a Accept" in shown, shown
         see("a", "Accept proposal?", CONFIRM, "Accept · write source")
         see("y", "Saved accept")
         checkpoint("accepted")
         assert "applied at " in open_proposal(see, accept, request["threads"])
         see("\x1b", "Cancelled")
-        open_proposal(see, reject, request["threads"])
+        assert "r Reject" in open_proposal(see, reject, request["threads"])
         see("r", "Reject proposal?", CONFIRM, "Reject · source unchanged")
         see("y", "Saved reject")
 

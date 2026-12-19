@@ -333,16 +333,16 @@ func TestQuestionReselectOnlyUnchangedEvidence(t *testing.T) {
 	}
 }
 
-func TestQuestionDiscussionFollowsOriginalAnswer(t *testing.T) {
-	text := "Intro\n\n" + designQuestion("storage", "single", "option: a Old label\noption: b Other\n")
+func submittedQuestion(t *testing.T, text, body string, values ...any) *model {
+	t.Helper()
 	m := localModel(t, text)
 	q := m.view.Questions[0]
 	doc := document.Snapshot{Path: m.target, Markdown: []byte(text)}
 	err := review.Update(doc, func(f *review.File) error {
-		for _, id := range []string{"a", "b"} {
-			a := &question.Answer{QuestionID: q.ID, Kind: q.Kind, Digest: q.Digest, Value: question.Value{Data: id}}
+		for _, value := range values {
+			a := &question.Answer{QuestionID: q.ID, Kind: q.Kind, Digest: q.Digest, Value: question.Value{Data: value}}
 			r := review.Submission{ReviewID: rand.Text(), DocumentID: f.DocumentID, Revision: m.view.Revision, Instance: "instance", SubmissionID: rand.Text(), Author: "Jo",
-				Comments: []review.DraftComment{{Start: q.Start, Quote: q.Quote, Answer: a, Body: "Original"}}}
+				Comments: []review.DraftComment{{Start: q.Start, Quote: q.Quote, Answer: a, Body: body}}}
 			if _, _, err := f.Submit(doc, r, func(int) (string, int) { return "preamble", 0 }); err != nil {
 				return err
 			}
@@ -352,8 +352,14 @@ func TestQuestionDiscussionFollowsOriginalAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	deliver(t, m, connectionMsg{true})
+	return m
+}
+
+func TestQuestionDiscussionFollowsOriginalAnswer(t *testing.T) {
+	text := "Intro\n\n" + designQuestion("storage", "single", "option: a Old label\noption: b Other\n")
+	m := submittedQuestion(t, text, "Original", "a", "b")
 	refresh := func() { deliver(t, m, connectionMsg{true}) }
-	refresh()
 	first, second := m.view.Threads[0], m.view.Threads[1]
 	apply := func(a session.Action) {
 		t.Helper()
@@ -400,5 +406,117 @@ func TestQuestionDiscussionFollowsOriginalAnswer(t *testing.T) {
 	deliver(t, m, runes("r"))
 	if m.questions == nil || !slices.Equal(m.questions.results, []int{1}) || strings.Contains(m.View(), "Old label") || strings.Contains(m.View(), "Follow-up on a") {
 		t.Fatal("withdrawn answer remained visible, moved to a reply or jumped to a neighbor")
+	}
+}
+
+func TestQuestionReplyInspection(t *testing.T) {
+	fence := designQuestion("release", "approve", "recommend: yes\n")
+	fence = strings.Replace(fence, "Which plan?", strings.Repeat("Plan ", 160)+"ready?", 1)
+	host := submittedQuestion(t, "Intro notes\n\n"+strings.ReplaceAll(fence, "\n", "\r\n"), "Not yet", false)
+	enterField(t, host, "rStill reviewing")
+	q, rev := host.view.Questions[0], host.view.Revision
+	thread := host.current()
+	opener := thread.Messages[0].ID
+	m := presentView(t, host.view)
+	enterField(t, m, "rWhy?")
+	deliver(t, m, runes("V"))
+	peerChange(t, host, "edit", opener, "Approved")
+	refreshDiscussion(t, m, host)
+	deliver(t, m, runes("r"))
+	if screen := flushProposal(t, m); !strings.Contains(screen, "No (false)") {
+		t.Errorf("missing rejection after body edit:\n%s", screen)
+	}
+
+	// A reattachment changes the guard without changing the document.
+	if _, err := session.LocalApply(host.target, session.Action{Op: "reattach", ID: thread.ID, Quote: "Intro"}); err != nil {
+		t.Fatal(err)
+	}
+	refreshDiscussion(t, m, host)
+	deliver(t, m, runes("y"))
+	if !m.batch.comments[0].Stale || m.batch.prompt != "" {
+		t.Fatal("renewed a reply after the discussion moved during inspection")
+	}
+	deliver(t, m, runes("r"))
+	flushProposal(t, m)
+	if err := os.WriteFile(host.target, []byte("New Intro notes\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	refreshDiscussion(t, m, host)
+	deliver(t, m, runes("y"))
+	if !m.batch.comments[0].Stale || m.batch.prompt != "" {
+		t.Fatal("renewed a reply after the source changed during inspection")
+	}
+
+	deliver(t, m, runes("r"))
+	m.resize(40, 8)
+	flushProposal(t, m)
+	deliver(t, m, runes("G"))
+	flushProposal(t, m)
+	deliver(t, m, runes("y"))
+	if !m.batch.comments[0].Stale || m.batch.prompt != "inspect" {
+		t.Fatalf("expected inspection to stay open with unseen evidence:\n%s", m.View())
+	}
+	deliver(t, m, runes("g"))
+	var seen strings.Builder
+	for shown := 0; ; {
+		rows := strings.Split(flushProposal(t, m), "\n")
+		top := m.batch.dialog.top
+		for _, row := range rows[1+shown-top : m.height-1] {
+			seen.WriteString(row)
+		}
+		if strings.Contains(rows[m.height-1], "y confirm") {
+			break
+		}
+		shown = top + m.height - 2
+		composeKeys(t, m, tea.KeySpace)
+		if m.batch.dialog.top <= top {
+			t.Fatal("inspection could not advance")
+		}
+	}
+	for _, want := range []string{
+		`Current bytes [4,9) · "Intro"`, "Answer · release · approve · STALE", "No (false)",
+		fmt.Sprintf("Reviewed bytes [%d,%d) · %s", q.Start, q.End, rev),
+		fmt.Sprintf("Original question: %q", q.Quote), `"Jo": "Approved"`, `"Why?"`, "Current revision " + m.view.Revision,
+	} {
+		if !strings.Contains(seen.String(), want) {
+			t.Errorf("inspection missing %q", want)
+		}
+	}
+	deliver(t, m, runes("y"))
+	if c := m.batch.comments[0]; c.Stale || c.Guard != threadGuard(m.current()) || c.Revision != m.view.Revision {
+		t.Fatal("did not renew against the inspected placement")
+	}
+
+	m.resize(128, 28)
+	deliver(t, m, runes("r"))
+	flushProposal(t, m)
+	peerChange(t, host, "delete", opener, "")
+	refreshDiscussion(t, m, host)
+	deliver(t, m, runes("y"))
+	if !m.batch.comments[0].Stale || m.batch.prompt != "" {
+		t.Fatal("withdrawal left an inspected reply ready to send")
+	}
+	deliver(t, m, runes("r"))
+	if screen := flushProposal(t, m); !strings.Contains(screen, `"Why?"`) || !strings.Contains(screen, "Still reviewing") ||
+		strings.Contains(screen, "No (false)") || strings.Contains(screen, "Approved") || strings.Contains(screen, "release") {
+		t.Fatalf("inspection retained withdrawn evidence or lost the private reply:\n%s", screen)
+	}
+}
+
+func TestQuestionSummaryDoesNotOfferWorkspaceLink(t *testing.T) {
+	const ref = "#document?document=B"
+	host := submittedQuestion(t, designQuestion("plan", "clarify", ""), "", "Read "+ref+" now")
+	enterField(t, host, "rSee "+ref+" instead")
+	v := host.view
+	v.Instance = "live"
+	m := openWorkspaceView(t, testWorkspace(t, "http://localhost"), v)
+	deliver(t, m, runes("mF"))
+	if d := m.find.dialog; d == nil || d.text != "" {
+		t.Fatalf("literal answer text offered as a workspace link:\n%s", m.View())
+	}
+	composeKeys(t, m, tea.KeyEsc)
+	deliver(t, m, runes("nF"))
+	if d := m.find.dialog; d == nil || d.text != ref {
+		t.Fatalf("authored reply lost its workspace link:\n%s", m.View())
 	}
 }

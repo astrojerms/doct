@@ -18,7 +18,7 @@ import (
 func TestPresentationTUI(t *testing.T) {
 	for _, scenario := range []string{
 		"file", "stdin", "stale", "finish", "restart", "binding", "denied", "lost_send", "lost_finish",
-		"edit", "guard", "region", "conflict", "recover_send", "recover_finish", "other_finish", "status",
+		"edit", "guard", "answer_reply", "region", "conflict", "recover_send", "recover_finish", "other_finish", "status",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			isolatePresentation(t)
@@ -26,6 +26,8 @@ func TestPresentationTUI(t *testing.T) {
 			d := draft{dir: t.TempDir()}
 			args := []string{"present"}
 			switch scenario {
+			case "answer_reply":
+				source += "\r\n\r\n" + hostCutover
 			case "region":
 				source += "\r\n\r\n![View](panel.png)"
 				d.writeFixture(t, "panel.png", planPNG(t, 2))

@@ -569,6 +569,35 @@ def interrupted_edit():
     reject_unlock(code, drafts[2])
 
 
+def answer_reply(see, before):
+    see("Pa", "Private answer · cutover")
+    see(ESC + "[B \r", "1 unsent")
+    send(see)
+    first, = events("submitted")
+    comment, = first["comments"]
+    tid = comment["thread_id"]
+    assert comment["answer"]["value"] is False
+    see("P", "Current answers: 1")
+    see("r", "Threads focus")
+    queue_reply(see, "Which requirement?")
+    see("V", "Reply to #" + tid, SEND)
+    thread = cli("thread", DOC, tid)["thread"]
+    opener = thread["messages"][0]
+    guard = next(c["guard"] for c in thread["controls"] if c["id"] == opener["id"])
+    cli("edit", DOC, opener["id"], "--guard", guard, "--body", "Approved")
+    see("", "STALE #1")
+    evidence = ("Inspect reply target", "No (false)", '"Jo": "Approved"', CONFIRM,
+                "Original question: " + json.dumps(comment["quote"]), REVISION)
+    see("r", "Answer · cutover · approve · current", *evidence)
+    cli("reattach", DOC, tid, "--quote", "worker", "--start", "14")
+    see("", "Thread changed · inspect again", "STALE #1")
+    see("r", "Answer · cutover · approve · STALE", "Current bytes [14,20)", *evidence)
+    see("y", "Review preview", SEND)
+    see("s", "Review sent · cursor 2")
+    _, second = events("submitted", "submitted")
+    check_replies(second, tid, (0, "Which requirement?"))
+
+
 def interrupted_guard():
     tid = seed_thread()
     with session(quit_keys=b"y") as see:
@@ -750,14 +779,15 @@ if __name__ == "__main__":
     DOC, REVIEW = Path(path), Path(path + ".doct.json")
     source = DOC.read_bytes()
     image = "\r\n\r\n![View](panel.png)" if SCENARIO == "region" else ""
-    assert source == ("# A\r\n\r\nCafé: worker and worker." + image).encode()
+    if SCENARIO != "answer_reply":
+        assert source == ("# A\r\n\r\nCafé: worker and worker." + image).encode()
     recovery = {"edit": interrupted_edit, "guard": interrupted_guard, "region": interrupted_region,
                 "conflict": competing_clients, "recover_send": interrupted_delivery,
                 "recover_finish": interrupted_delivery, "other_finish": interrupted_delivery}
     if SCENARIO in recovery:
         recovery[SCENARIO]()
     else:
-        scenario = {"file": reconsider, "stdin": from_pipe, "stale": stale, "finish": finish_elsewhere,
+        scenario = {"file": reconsider, "stdin": from_pipe, "answer_reply": answer_reply, "stale": stale, "finish": finish_elsewhere,
                     "restart": restart, "binding": binding_loss, "denied": interrupted, "lost_send": interrupted,
                     "lost_finish": interrupted, "status": activity}[SCENARIO]
         with session(quit_keys=b"y" if SCENARIO in ("finish", "restart", "binding") else b"q") as see:

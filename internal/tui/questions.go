@@ -246,7 +246,7 @@ func previewAnswer(c *privateComment, add func(string)) {
 	}
 }
 
-func (m *model) answerDetails(t *session.Thread, add func(string)) {
+func answerEvidence(t *session.Thread, add func(string)) {
 	a, s := t.Messages[0].Answer, t.AnswerSelection
 	state := "current"
 	if s.Stale {
@@ -255,13 +255,17 @@ func (m *model) answerDetails(t *session.Thread, add func(string)) {
 	add(answerLabel(a) + " · " + state)
 	answerValue(a, t.OriginalQuote, add)
 	add(fmt.Sprintf("Reviewed bytes [%d,%d) · %s", s.Start, s.End, s.Revision))
+}
+
+func (m *model) answerDetails(t *session.Thread, add func(string)) {
+	answerEvidence(t, add)
 	l := t.Location
 	if l.State == "attached" {
 		add(fmt.Sprintf("Discussion now: bytes [%d,%d)", *l.Start, *l.End))
 	} else {
 		add("Discussion now: " + l.State)
 	}
-	if s.Stale {
+	if t.AnswerSelection.Stale {
 		add("Current revision " + m.view.Revision)
 	}
 }

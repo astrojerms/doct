@@ -63,9 +63,15 @@ func (m *model) drawReviewDialog() {
 		}
 		for i := range t.Messages {
 			msg := &t.Messages[i]
-			if !msg.Deleted {
-				add(fmt.Sprintf("%q: %q", msg.Author, msg.Body))
+			if msg.Deleted {
+				continue
 			}
+			if msg.Answer != nil {
+				answerEvidence(t, add)
+				add(fmt.Sprintf("Original question: %q", t.OriginalQuote))
+				add("Editable message:")
+			}
+			add(fmt.Sprintf("%q: %q", msg.Author, msg.Body))
 		}
 		add(fmt.Sprintf("Renew only #%d on this thread: %q", b.index+1, c.Body))
 		add("Current revision " + m.view.Revision)

@@ -240,6 +240,52 @@ test('the open outline contains only current headings before and after presentat
   await expect(heading).toHaveText('Team Public');
 });
 
+test('keyboard navigation reopens hidden threads only for a source-only change', async ({ page, session }) => {
+  const plan = (link, word, tail) => `[Guide](${link}.md)\n\n${'Context.\n\n'.repeat(40)}${word} plan.\n\nKeep ${tail}.\n`;
+  await session.open(plan('a', 'Old', 'cats'));
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(session.file, plan('b', 'New', 'dogs'));
+  await expect(page.locator('#document')).toContainText('New plan.');
+  await button(page, 'Compare').press('Enter');
+  const change = page.locator('#changes .change-item').first();
+  await expect(change).toContainText('Source only');
+  const rail = page.locator('#threads');
+  const hide = button(page, 'Hide threads');
+  async function expectChangeInView() {
+    await expect(change).toBeFocused();
+    // Include clipping by both scroll containers. WebKit rounds the
+    // intersection and button bounds differently at fractional pixels.
+    await expect.poll(() => change.evaluate(node => new Promise(resolve => {
+      const observer = new IntersectionObserver(([{ boundingClientRect: box, intersectionRect: visible }]) => {
+        observer.disconnect();
+        resolve(Math.max(visible.left - box.left, visible.top - box.top,
+          box.right - visible.right, box.bottom - visible.bottom));
+      });
+      observer.observe(node);
+    }))).toBeLessThanOrEqual(1);
+  }
+  await hide.press('Enter');
+  // From the first change the two shortcuts lead to different mapped edits.
+  for (const [key, mapped] of [['.', 'New'], [',', 'dog']]) {
+    await page.keyboard.press(key);
+    await expectChangeInView();
+    await expect(change).toHaveAttribute('aria-current', 'true');
+    await expect(hide).toHaveAttribute('aria-expanded', 'true');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#source-before del')).toHaveText('a');
+    await expect(page.locator('#source-after ins')).toHaveText('b');
+    await page.keyboard.press('Escape');
+    await expectChangeInView();
+    await hide.press('Enter');
+    await page.keyboard.press(key);
+    await expect(rail).toBeHidden();
+    expect(await painted(page, 'change-active')).toEqual([mapped]);
+    await expect(page.locator('#document [data-ghost]').filter({ hasText: key === '.' ? 'Old' : 'cat' })).toBeInViewport();
+  }
+});
+
 test('keyboard steps reveal the source-only change index on a narrow screen', async ({ page, session }) => {
   await page.setViewportSize({ width: 390, height: 740 });
   const document = (word, link) => `${word} plan.\n\n${'Context.\n\n'.repeat(40)}[Guide](${link}.md)\n`;

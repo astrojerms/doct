@@ -577,6 +577,9 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     button?.setAttribute('aria-current', 'true');
     status.textContent = item.label;
     const target = item.node || item.range?.startContainer.parentElement || button;
+    // Only the index can show an unmapped change. Leave the rail closed
+    // when the document itself has a destination.
+    if (target === button) room.reveal();
     target?.scrollIntoView({block: 'center'});
     button?.focus({preventScroll: true});
   }

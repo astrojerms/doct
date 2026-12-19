@@ -110,6 +110,58 @@ test('browsing, automatic advancement and queued revisits never create an unfini
     ]);
   });
 
+for (const kind of ['checklist', 'rank']) {
+  test(`double-clicking Queue answer leaves the next ${kind} unanswered`, { tag: '@journey' },
+    async ({ page, presentation }) => {
+      const { present, cli } = presentation;
+      const questions = ['first', 'second'].map(id => question(id, kind, 'option: a One', 'option: b Two'));
+      const review = await present(questions.join('\n\n'));
+      await page.setViewportSize({ width: 1440, height: 1200 });
+      await join(page, review);
+      await begin(page, 'first');
+      if (kind === 'checklist') await editor(page).getByRole('checkbox').first().check();
+      else await activate(page, 'Move a down');
+      const queueAnswer = button(page, 'Queue answer');
+      await queueAnswer.dblclick();
+      await expect(row(page, 'second')).toHaveAttribute('aria-current', 'true');
+      expect(await row(page, 'second').textContent()).toContain('Unanswered');
+      await expect(page.locator('#answer-prompt')).toBeFocused();
+      await close(page);
+      await inspect(page);
+      await expect(items(page)).toHaveCount(1);
+      await expect(send(page)).toBeEnabled();
+      await button(preview(page), 'Close').press('Enter');
+
+      // A fresh click still accepts a reviewed empty checklist or the initial order.
+      await begin(page, 'second');
+      await queueAnswer.click();
+      await close(page);
+      await inspect(page);
+      await submit(page);
+      expect(cli('feedback', review.review_id).events[0].comments.map(item => item.answer)).toMatchObject([
+        { question_id: 'first', value: kind === 'checklist' ? ['a'] : ['b', 'a'] },
+        { question_id: 'second', value: kind === 'checklist' ? [] : ['a', 'b'] },
+      ]);
+    });
+}
+
+test('holding Enter cannot queue the next checklist even if Queue answer regains focus', async ({ page, presentation }) => {
+  const questions = ['first', 'second'].map(id => question(id, 'checklist', 'option: done Done'));
+  await join(page, await presentation.present(questions.join('\n\n')));
+  await begin(page, 'first');
+  const queueAnswer = button(page, 'Queue answer');
+  await queueAnswer.focus();
+  await page.keyboard.down('Enter');
+  await expect(page.locator('#answer-prompt')).toBeFocused();
+  await expect(row(page, 'first')).toContainText('Queued privately');
+  await queueAnswer.focus();
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  expect(await row(page, 'second').textContent()).toContain('Unanswered');
+  await page.keyboard.press('Space');
+  await expect(row(page, 'second')).toContainText('Queued privately');
+});
+
 test('visiting another source while typing preserves one private answer without displaying it on another question',
   async ({ page, presentation }) => {
     const review = await presentation.present([ready, choose].join('\n\n'));

@@ -1052,7 +1052,16 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     }
   }
   $('#cancel-answer').onclick = () => done(false);
-  queue.onclick = () => {
+  // The same button can be under the pointer after advancing. Keep focus on
+  // the new prompt and accept only the first click of a multi-click gesture.
+  queue.onmousedown = event => {
+    if (event.detail > 1) event.preventDefault();
+  };
+  queue.onkeydown = event => {
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+  };
+  queue.onclick = event => {
+    if (event.detail > 1) return;
     const q = editing;
     const answer = {...edit.answer};
     if (q.type === 'integer') answer.value = decimal.test(answer.value) ? Number(answer.value) : NaN;

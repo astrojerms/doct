@@ -53,6 +53,10 @@
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h2m3 0h9m-14 5h2m3 0h9"/></svg>
           <span>Outline</span>
         </button>
+        <button id="questions" aria-label="Questions" title="Questions" aria-haspopup="dialog" hidden>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M7 8a3 3 0 1 1 4 3q-1 .3-1 2m0 1v1"/></svg>
+          <span>Questions</span>
+        </button>
         <button id="artifacts" aria-label="Artifacts" title="Artifacts" aria-haspopup="dialog" hidden>
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h6v5H3zM11 12h6v5h-6zM9 5.5h5V12M11 14.5H6V8"/></svg>
           <span>Artifacts</span>
@@ -299,6 +303,60 @@
     <button id="more-results" hidden>More results</button>
   </dialog>
 
+  <dialog id="question-dialog" aria-labelledby="question-title">
+    <header>
+      <h2 id="question-title" tabindex="-1">Questions</h2>
+      <button id="close-questions">Close questions</button>
+    </header>
+    <p id="question-status" role="status"></p>
+    <button id="resume-question" hidden>Resume answer</button>
+    <section id="question-detail" aria-labelledby="question-prompt" hidden>
+      <h3 id="question-prompt" tabindex="-1"></h3>
+      <div id="question-info"></div>
+      <div class="question-actions">
+        <button id="visit-question">Visit source</button>
+        <button id="start-answer" class="primary" hidden></button>
+      </div>
+      <p id="private-choice" class="answer-result" hidden></p>
+      <div id="question-results"></div>
+      <div class="question-actions">
+        <button id="previous-question">Previous question</button>
+        <button id="next-question">Next question</button>
+      </div>
+    </section>
+    <section id="answer-editor" aria-labelledby="answer-prompt" hidden>
+      <h3 id="answer-prompt" tabindex="-1"></h3>
+      <div id="answer-info"></div>
+      <p id="answer-privacy">Private until you send from Preview review. Closing keeps this edit in this tab. Cancel discards it.</p>
+      <p id="answer-status" role="status"></p>
+      <button id="inspect-question" hidden>Inspect question</button>
+      <div id="question-inspection" hidden>
+        <p id="inspection-text" tabindex="-1"></p>
+        <pre class="review-quote"></pre>
+        <button id="renew-question"></button>
+      </div>
+      <fieldset id="answer-fields" aria-describedby="answer-error">
+        <legend></legend>
+        <div id="answer-choices"></div>
+        <label for="answer-value" hidden></label>
+        <textarea id="answer-value" rows="2" autocomplete="off" spellcheck="false" aria-describedby="answer-error" hidden></textarea>
+      </fieldset>
+      <p id="answer-error" role="alert"></p>
+      <label for="answer-explanation">Explanation (optional)</label>
+      <textarea id="answer-explanation" rows="4" autocomplete="off" spellcheck="false" aria-describedby="explanation-error"></textarea>
+      <p id="explanation-error" role="alert"></p>
+      <footer>
+        <button id="cancel-answer">Cancel answer</button>
+        <button id="queue-answer" class="primary">Queue answer</button>
+      </footer>
+    </section>
+    <div id="question-list" role="group" aria-label="All questions"></div>
+    <section id="earlier-answers" hidden>
+      <h3>Earlier answers to questions no longer available</h3>
+      <div></div>
+    </section>
+  </dialog>
+
   <dialog id="artifact-picker" aria-labelledby="artifact-title">
     <header>
       <h2 id="artifact-title">Artifacts</h2>
@@ -440,6 +498,7 @@
     </details>
     <div id="review-batch">
       <p id="queue-help">Select a passage, choose a source result in Search, pick a target in Artifacts, or reply to a thread. You can also send a note on its own.</p>
+      <button id="resume-answer" hidden>Resume answer</button>
       <ol id="review-items"></ol>
       <label for="cover-note">Cover note (optional)</label>
       <textarea id="cover-note" rows="3" autocomplete="off" aria-describedby="note-disclosure"></textarea>
@@ -488,6 +547,7 @@
     <li>
       <div class="review-target"></div>
       <blockquote class="review-quote"></blockquote>
+      <p class="answer-result" hidden></p>
       <p class="review-body"></p>
       <div class="item-actions">
         <button class="edit-item">Edit</button>

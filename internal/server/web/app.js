@@ -4,6 +4,7 @@ import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
+import {answerDetails, checkQuestions, createQuestions} from './questions.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
 import {createRounds} from './rounds.js';
@@ -613,6 +614,20 @@ function navigateRecord(id, message, suggestion, origin) {
   selectTarget(id, message, {viaLink: true, acknowledge: true, origin});
   focusThread('card', suggestion);
 }
+const questions = createQuestions({
+  room, button, project, navigate: navigateRecord, getView: () => view, getReview: () => presentation,
+  visit({start, end}) {
+    reader.clearMatch();
+    clearSelection();
+    const range = project({start, end});
+    if (!range) return showSourceRange(start, end);
+    const block = revealSource(range) || range.startContainer.parentElement.closest('pre') || article;
+    if (!block.hasAttribute('tabindex')) block.tabIndex = -1;
+    mark('match', [range]);
+    block.focus({preventScroll: true});
+    passage(range);
+  }
+});
 const collaboration = createCollaboration({
   shared, room, button, getView: () => view, getSource: () => source, canEdit, canComment, save, refresh, notify,
   ready: instance => synced && !saving && !!instance && instance === view.instance,
@@ -937,6 +952,9 @@ function threadCard(thread, i, expanded) {
   if (!opener) appendMessage(content, thread);
   messages.forEach((item, index) => {
     appendMessage(content, item, id, thread.controls[index + 1], opener && !index ? 'comment' : 'reply');
+    if (!index && item.answer && !item.deleted) {
+      content.lastElementChild.querySelector('.message-body').before(answerDetails(thread, view.revision));
+    }
   });
   find('.reply').hidden = !canComment() || status === 'resolved';
   find('.resolve').hidden = !canEdit();
@@ -1216,6 +1234,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     // readUpdates rejects a changed login before render. Losing the review
     // invalidates the target, not the signed-in reviewer's unsent text.
     collaboration.detach(replaced ? 'The review changed.' : 'The review session changed.');
+    questions.clear();
     reader.clear();
     room.clear();
     follow = null;
@@ -1244,7 +1263,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     presentation = createPresentation({
       signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, presentationChanged,
       getView: () => view, getDraft: () => draft, synced: () => synced, targetLabel, syncTargets: () => artifacts.sync(),
-      restoreTarget, restoreComposition, closeComposer, updateComposer,
+      restoreTarget, restoreComposition, closeComposer, updateComposer, questions,
       sourceText: (start, end) => decoder.decode(source.subarray(start, end)),
       navigate(id, messageID) {
         selectTarget(id, messageID, {viaLink: true, acknowledge: true});
@@ -1253,6 +1272,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     });
   }
   linkedReview ||= view.document_id;
+  questions.render(redraw);
   updateComposer();
   if (presentation && !presentation.accepting && (searchHit || selected)) clearSelection();
   renderTrash();
@@ -1520,6 +1540,10 @@ async function readUpdates(current) {
            (view && !presentation?.matches(snapshot)))) {
         return presentationChanged();
       }
+      if (snapshot.question_scan === 'complete' && snapshot.questions?.length) bytes ??= encoder.encode(snapshot.markdown);
+      await checkQuestions(snapshot, bytes);
+      if (!connected()) break;
+      if (read?.signal.aborted || current.refused) continue;
       render(snapshot, reviewer, bytes);
       // Only a rendered article can satisfy a later conditional read. A
       // submission probe, superseded GET or previous login cannot supply it.
@@ -1660,6 +1684,7 @@ function disconnect(leavePresence = false) {
 function clearReview(endSession = false) {
   presentation?.clear();
   presentation = null;
+  questions.clear();
   collaboration.clear();
   rounds.clear();
   reader.clear(endSession);

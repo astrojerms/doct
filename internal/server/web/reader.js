@@ -1,4 +1,5 @@
 import {targetLabel} from './artifacts.js';
+import {answerText} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const article = $('#document');
@@ -36,14 +37,14 @@ function sourceMatches(text, pattern) {
 // Comparison labels and deleted words aren't part of the current heading
 // or a search hit. Projected hits always start and end in mapped text nodes.
 function currentText(root, range) {
-  if (root.nodeType === Node.TEXT_NODE || !root.querySelector('[data-ghost]')) {
+  if (root.nodeType === Node.TEXT_NODE || !root.querySelector('[data-ghost], .question-link')) {
     return range ? range.toString() : root.textContent;
   }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   if (range) walker.currentNode = range.startContainer;
   let text = '';
   for (let node = range?.startContainer ?? walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.parentElement.closest('[data-ghost]')) continue;
+    if (node.parentElement.closest('[data-ghost], .question-link')) continue;
     if (node === range?.endContainer) return text + node.data.slice(0, range.endOffset);
     text += node === range?.startContainer ? node.data.slice(range.startOffset) : node.data;
   }
@@ -173,10 +174,12 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
         if (re) {
           for (const [position, m] of messages.entries()) {
             if (m.deleted) continue;
-            const index = m.body.search(re);
+            let index = m.body.search(re);
+            const answer = index < 0 && m.answer && answerText(thread);
+            if (answer) index = answer.search(re);
             if (index < 0) continue;
             matched = true;
-            if (!unread.checked || fresh) discussions.push({thread, i, message: m, position, index});
+            if (!unread.checked || fresh) discussions.push({thread, i, message: m, position, index, answer});
           }
         }
         if (!matched) {
@@ -280,14 +283,14 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       title.textContent = `Source · bytes ${start}–${end}`;
       detail.textContent = snippet(text, from);
     } else {
-      const {thread, i, message, position, original, index: at} = discussions[index - sources.length];
+      const {thread, i, message, position, original, answer, index: at} = discussions[index - sources.length];
       item.dataset.threadId = thread.id;
       if (message) item.dataset.messageId = message.id;
       const place = thread.unhighlighted ? `${thread.location.state} · highlight removed` : thread.location.state;
       const label = message ? `Message ${position + 1} · ${message.author}` : thread.author;
       title.textContent = `#${i + 1} · ${label} · ${thread.status} · ${place}` +
         (read.unread(thread) ? ' · unread' : '');
-      detail.textContent = snippet(message?.body ?? (original ? thread.original_quote : thread.anchor.quote), at);
+      detail.textContent = snippet(answer || message?.body || (original ? thread.original_quote : thread.anchor.quote), at);
       if (thread.target) detail.prepend(`${targetLabel(thread.target)} · `);
     }
     item.append(title, detail);

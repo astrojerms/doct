@@ -1,5 +1,6 @@
 import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
 import {protect, unlock} from './recovery.js';
+import {answerText, checkQuestions, matchesQuestion, previewAnswer} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
@@ -13,6 +14,7 @@ const close = $('#close-review');
 const list = $('#review-items');
 const note = $('#cover-note');
 const latest = $('#review-latest');
+const resumeAnswer = $('#resume-answer');
 const error = $('#review-error');
 const protectButton = $('#protect-review');
 const restore = $('#restore-review');
@@ -60,7 +62,7 @@ function eligible(thread) {
 // The queue belongs to one live binding. Local recovery is deliberately
 // separate from ordinary immediate drafts, even when a thread ID matches.
 export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, getDraft, synced,
-  presentationChanged, targetLabel, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, sourceText, navigate}) {
+  presentationChanged, targetLabel, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, questions, sourceText, navigate}) {
   const {document_id, instance, path, presentation} = getView();
   const {review_id, title, author: presenter, submission_key} = presentation;
   const modal = room.modal(dialog);
@@ -73,10 +75,13 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   let finishing = false, sending = false, failure = '', result = '', unavailable = '';
   let vault, candidate, operation, discarding = false, saveTimer, change = 0, saveState = '';
   let checkedView, threads;
-  const dirty = () => items.length || note.value || getDraft() || intent;
+  const dirty = () => items.length || note.value || getDraft() || questions.edit || intent;
   const accepting = () => !finished && !signal.aborted && !intent && !operation && !candidate;
   const scope = () => ({review_id, document_id, author: reviewer});
   const current = () => !signal.aborted && reviewer === author.value;
+  const answerFor = id => items.find(item => item.answer?.question_id === id);
+  const canAnswer = () => accepting() && current() && !editing && !selecting && !discarding &&
+    nonblank(reviewer) && encoder.encode(reviewer).length <= 4096;
 
   $('#presentation').hidden = $('#review-help').hidden = false;
   $('.identity label').textContent = 'Reviewer';
@@ -103,8 +108,9 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     return (threads ??= byID(getView())).get(id);
   }
 
-  function valid(item, index) {
+  function valid(item, index, inventory = getView()) {
     if (item.stale || item.revision !== revision) return false;
+    if (item.answer) return matchesQuestion(inventory, item);
     const id = item.thread_id || item.id;
     if (id) {
       const thread = index ? index.get(id) : threadFor(id);
@@ -166,6 +172,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     const {start, end} = thread.location;
     const context = [`Thread ${thread.id} · UTF-8 bytes ${start}–${end}`, sourceText(start, end)];
     if (thread.target) context.push(targetLabel(thread.target));
+    if (thread.messages[0]?.answer) context.push(answerText(thread), thread.original_quote);
     for (const message of thread.messages) {
       if (!message.deleted) context.push(`${message.author}: ${message.body}`);
     }
@@ -203,6 +210,28 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     row.querySelector('.save-item').disabled = !nonblank(field.value);
   }
 
+  function showAnswer(item) {
+    const {label, message} = previewAnswer(item);
+    const choice = item.row.querySelector('.answer-result');
+    choice.hidden = false;
+    choice.textContent = label;
+    item.row.querySelector('.review-body').textContent = message;
+  }
+
+  function queueAnswer(item) {
+    if (!canAnswer() || !synced() || !valid(item)) return false;
+    const prior = answerFor(item.answer.question_id);
+    if (prior) {
+      Object.assign(prior, item);
+      showTarget(prior);
+      showAnswer(prior);
+    } else {
+      if (items.length >= 100) return false;
+      add(item);
+    }
+    return true;
+  }
+
   function add(item) {
     const row = item.row = $('#review-item').content.firstElementChild.cloneNode(true);
     const find = selector => row.querySelector(selector);
@@ -226,7 +255,15 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       update();
       (open ? field : edit).focus();
     }
-    edit.onclick = () => editMode(true);
+    if (item.answer) {
+      showAnswer(item);
+      edit.textContent = 'Edit answer';
+      edit.onclick = () => {
+        dismiss();
+        questions.revise(item);
+      };
+      find('.reselect-item').hidden = true;
+    } else edit.onclick = () => editMode(true);
     field.oninput = () => {
       save.disabled = !nonblank(field.value);
       changed();
@@ -297,9 +334,14 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       draft.stale = true;
       altered = true;
     }
+    const edit = questions.edit;
+    if (edit && !edit.stale && !matchesQuestion(view, edit, true)) {
+      edit.stale = true;
+      altered = true;
+    }
     for (const item of items) {
       const id = item.thread_id;
-      if (!id && !checkSelections) continue;
+      if (!id && !item.answer && !checkSelections) continue;
       if (!item.stale && !valid(item)) {
         item.stale = true;
         altered = true;
@@ -324,6 +366,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     return {
       instance, submission_key, revision, note: note.value, noteStale,
       items: items.map(({row, ...item}) => item),
+      ...(questions.edit && {answerEdit: structuredClone(questions.edit)}),
       composition: draft?.private ? contribution(draft, $('#message').value) : null,
       editing: editing ? {index: items.indexOf(editing), body: editing.row.querySelector('textarea').value} : null,
       pending: intent ? {intent, after, payload: base64(payload)} : null
@@ -394,6 +437,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     release();
     stopInspecting();
     editing = selecting = intent = payload = null;
+    questions.reset();
     items.length = 0;
     list.replaceChildren();
     note.value = '';
@@ -420,6 +464,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
         else if (code.textContent) code.focus();
         else if (candidate) rebind.focus();
         else if (editing) editing.row.querySelector('textarea').focus();
+        else if (questions.edit) resumeAnswer.focus();
         else if (intent) retry.focus();
         else close.focus();
       }
@@ -448,6 +493,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     note.value = state.note;
     noteStale = state.noteStale;
     for (const item of state.items) add(item);
+    if (state.answerEdit) questions.restore(state.answerEdit);
     if (state.editing) editItem(items[state.editing.index], state.editing.body);
     if (state.pending) {
       intent = {...state.pending.intent, instance};
@@ -521,10 +567,12 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     if (sending) return finishing ? 'Finishing review…' : 'Sending review…';
     if (intent) return `${failure} Submission not confirmed. Inspect the review before retrying this exact submission.`.trim();
     if (finished) return 'Review finished. No new submissions are possible. Copy any private work before leaving.';
+    if (questions.edit) return (questions.edit.stale ? 'Stale answer. ' : '') +
+      'Queue or cancel your unfinished answer before sending.';
     if (getDraft()) return 'Complete or cancel your current draft before sending.';
     if (editing) return 'Save or cancel your edit before sending.';
     if (stale || noteStale) return 'Document changed or target stale. ' +
-      (stale ? 'Reselect each stale comment, inspect each stale reply, or remove it. ' : '') +
+      (stale ? 'Reselect each stale comment, edit each stale answer, inspect each stale reply, or remove it. ' : '') +
       (noteStale ? 'Review your note against the latest revision.' : '');
     if (finishing && finishRevision !== revision) return 'Document changed. Cancel and review the latest revision before finishing.';
     if (note.value && !nonblank(note.value)) return 'Enter a nonblank note or clear it.';
@@ -542,6 +590,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     if (inspection && (!synced() || (!inspection.item.row && inspection.item !== getDraft()))) stopInspecting();
     alerts(reviewer);
     syncTargets();
+    questions.sync();
     const stale = items.some(item => item.stale);
     const locked = !!intent || !current() || !!operation || !!candidate || discarding;
     const pending = !!dirty();
@@ -550,7 +599,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     $('#review-state').textContent = finished ? 'Review finished' : 'Review open';
     $('#review-status').textContent = signal.aborted ? 'Session changed' : sending ? 'Sending…' : intent ? 'Not confirmed' :
       unavailable || (selecting ? (selecting.target ? 'Reselect artifact target' : 'Reselect passage') :
-      stale || noteStale ? 'Review stale targets' : getDraft() ? 'Draft in progress' :
+      stale || noteStale || questions.edit?.stale ? 'Review stale targets' :
+      questions.edit ? 'Answer in progress' : getDraft() ? 'Draft in progress' :
       note.value ? 'Unsent note' : items.length ? 'Private to this tab' : result || (cursor ? `Latest event #${cursor}` : ''));
     const count = $('#unsent-count');
     count.textContent = `${items.length} unsent`;
@@ -574,9 +624,10 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     $('#review-author').textContent = reviewer;
     $('#review-revision').textContent = intent?.revision ?? (finishing ? finishRevision : revision);
     $('#submission-id').textContent = intent ? `Submission ${intent.submission_id}` : '';
-    $('#queue-help').hidden = !!items.length || finished || locked;
+    $('#queue-help').hidden = !!items.length || finished || locked || !!questions.edit;
+    resumeAnswer.hidden = !questions.edit || locked;
     for (const {row, thread_id} of items) {
-      row.querySelector('.item-actions').hidden = locked || !!editing;
+      row.querySelector('.item-actions').hidden = locked || !!editing || !!questions.edit;
       row.querySelector('.edit-item').disabled = finished;
       row.querySelector('.reselect-item').disabled = finished || (thread_id ? !synced() || !eligible(threadFor(thread_id)) : !!getDraft());
       row.querySelector('.renew-item').disabled = locked || finished || !synced();
@@ -592,7 +643,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     send.hidden = finishing || !!intent;
     confirm.hidden = !finishing || !!intent;
     retry.hidden = !intent;
-    const blocked = !synced() || locked || finished || !!getDraft();
+    const blocked = !synced() || locked || finished || !!getDraft() || !!questions.edit;
     send.disabled = blocked || stale || noteStale || !!editing || (note.value ? !nonblank(note.value) : !items.length);
     confirm.disabled = blocked || finishRevision !== revision;
     retry.disabled = sending || !current() || !synced() || !!operation;
@@ -640,6 +691,10 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     if (!intent) finishing = false;
     update();
   }
+  resumeAnswer.onclick = () => {
+    dismiss();
+    questions.resume();
+  };
   preview.onclick = () => open(false);
   finish.onclick = () => open(true);
   close.onclick = dismiss;
@@ -664,9 +719,9 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     if (finishing) return {...request, finish: true};
     if (note.value) request.note = note.value;
     request.comments = [];
-    for (const [index, {thread_id, guard, start, quote, target, body}] of items.entries()) {
+    for (const [index, {thread_id, guard, start, quote, target, body, answer}] of items.entries()) {
       if (thread_id) (request.replies ??= []).push({index, thread_id, guard, body});
-      else request.comments.push({start, quote, body, target});
+      else request.comments.push({start, quote, body: body || undefined, target, answer});
     }
     return request;
   }
@@ -723,11 +778,18 @@ export function createPresentation({signal, request, room, notify, refresh, clea
         return;
       }
       if (!replay) {
+        if (items.some(item => item.answer)) {
+          await checkQuestions(snapshot, encoder.encode(snapshot.markdown), true);
+          if (!current() || !synced()) return;
+          const displayed = getView().questions;
+          if (snapshot.questions.length !== displayed.length || snapshot.questions.some((q, i) =>
+              q.start !== displayed[i].start || q.digest !== displayed[i].digest)) snapshot.question_scan = 'unverified';
+        }
         if (finished || snapshot.presentation.finished || revision !== intent.revision) return;
         const changed = snapshot.revision !== intent.revision;
         const index = intent.replies && byID(snapshot);
         for (const item of items) {
-          if (changed || !valid(item, index)) {
+          if (changed || !valid(item, index, snapshot)) {
             item.stale = true;
             showTarget(item);
           }
@@ -795,7 +857,9 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   }, {once: true});
 
   return {
-    update, queue, retarget, changed, matches,
+    update, queue, retarget, changed, matches, answerFor, queueAnswer,
+    get canAnswer() { return canAnswer(); },
+    get ready() { return synced() && canAnswer(); },
     inspectDraft() {
       const draft = getDraft();
       if (inspection?.item === draft) renew(draft);
@@ -833,7 +897,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       $('.identity label').textContent = 'Author';
       $('#highlight').textContent = 'Highlight';
       $('#hint').textContent = 'Select text in the document to leave a comment or highlight a passage.';
-      for (const item of [preview, finish, close, latest, send, confirm, retry, protectButton, restore, rebind, discard, remove, keep]) item.onclick = null;
+      for (const item of [preview, finish, close, latest, send, confirm, retry, protectButton, restore, rebind, discard, remove, keep, resumeAnswer]) item.onclick = null;
       dialog.oncancel = note.oninput = null;
     }
   };

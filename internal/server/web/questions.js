@@ -1,0 +1,684 @@
+import {nonblank} from './conversation.js';
+
+// Question discovery belongs to the Markdown renderer. Independently check
+// each supplied definition against its exact fence, including in saved work
+// where the original inventory is no longer available.
+const encoder = new TextEncoder();
+const identifier = /^[a-z][a-z0-9-]{0,47}$/;
+const decimal = /^(?:0|-?[1-9][0-9]*)$/;
+const optionKinds = ['single', 'multiple', 'rank', 'checklist'];
+
+function freeText(text, limit) {
+  return typeof text === 'string' && text.length > 0 && text.length <= limit &&
+    !/^[\p{White_Space}]|[\p{White_Space}]$|[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(text) &&
+    encoder.encode(text).length <= limit;
+}
+
+export function validAnswer(q, value, editing = false) {
+  switch (q.kind) {
+    case 'approve': return typeof value === 'boolean' || (editing && value === undefined);
+    case 'parameter':
+      if (q.type === 'integer') return editing ? typeof value === 'string' :
+        Number.isInteger(value) && !Object.is(value, -0) && value >= q.min && value <= q.max;
+      return editing ? typeof value === 'string' : freeText(value, 1024);
+    case 'clarify': return editing ? typeof value === 'string' : freeText(value, 4096);
+    case 'single': return (editing && value === undefined) || q.options.some(o => o.id === value);
+    case 'rank': return Array.isArray(value) && value.length === q.options.length &&
+      new Set(value).size === value.length && value.every(id => q.options.some(o => o.id === id));
+    case 'multiple': case 'checklist': {
+      if (!Array.isArray(value) || value.length > q.options.length ||
+          (!editing && !value.length && q.kind === 'multiple')) return false;
+      let i = 0;
+      for (const option of q.options) if (value[i] === option.id) i++;
+      return i === value.length;
+    }
+    default: return false;
+  }
+}
+
+export function parseQuestion(quote) {
+  if (typeof quote !== 'string' || quote.length > 8192 || encoder.encode(quote).length > 8192) return null;
+  const lines = quote.split(/\r?\n/);
+  const open = /^(`{3,}|~{3,})[ \t]*doct-question[ \t]*$/.exec(lines[0]);
+  const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines.pop());
+  if (!open || !close || close[1][0] !== open[1][0] || close[1].length < open[1].length || lines[1] !== 'version: 1') return null;
+  let i = 2;
+  function take(key) {
+    const prefix = key + ': ';
+    if (lines[i]?.startsWith(prefix)) return lines[i++].slice(prefix.length);
+  }
+  const q = {version: 1, id: take('id'), kind: take('kind'), prompt: take('prompt')};
+  if (!q.id || !identifier.test(q.id) || !freeText(q.prompt, 1024)) return null;
+  if (optionKinds.includes(q.kind)) {
+    q.options = [];
+    let line;
+    while ((line = take('option')) !== undefined) {
+      const at = line.indexOf(' '), id = line.slice(0, at), label = line.slice(at + 1);
+      if (at < 1 || !identifier.test(id) || !freeText(label, 256) || q.options.length === 32 ||
+          q.options.some(option => option.id === id)) return null;
+      q.options.push({id, label});
+    }
+    if (q.options.length < (q.kind === 'checklist' ? 1 : 2)) return null;
+  } else if (q.kind === 'parameter') {
+    q.type = take('type');
+    if (q.type === 'integer') {
+      const min = take('min'), max = take('max');
+      if (!decimal.test(min) || !decimal.test(max)) return null;
+      q.min = Number(min);
+      q.max = Number(max);
+      if (q.min < -2147483648 || q.max > 2147483647 || q.min > q.max) return null;
+    } else if (q.type !== 'text') return null;
+  } else if (!['approve', 'clarify'].includes(q.kind)) return null;
+  const advice = take('recommend');
+  if (advice !== undefined) {
+    let value = advice;
+    if (q.kind === 'approve') value = advice === 'yes' ? true : advice === 'no' ? false : null;
+    else if (q.type === 'integer') value = decimal.test(advice) ? Number(advice) : null;
+    else if (q.options && q.kind !== 'single') value = advice === '[]' ? [] : advice.split(', ');
+    if (!validAnswer(q, value)) return null;
+    q.recommend = value;
+  }
+  return i === lines.length ? q : null;
+}
+
+async function digest(bytes) {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return 'sha256:' + Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export const questionDigest = quote => digest(encoder.encode(quote));
+
+function sameDefinition(q, {answer, quote}) {
+  return q && q.id === answer.question_id && q.kind === answer.kind && q.digest === answer.digest && q.quote === quote;
+}
+
+export function matchesQuestion(view, item, editing = false) {
+  const q = view.questions?.find(q => q.id === item.answer.question_id);
+  return view.question_scan === 'complete' && view.revision === item.revision && sameDefinition(q, item) &&
+    q.start === item.start && validAnswer(q, item.answer.value, editing);
+}
+
+const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
+const originals = new WeakMap();
+
+function matchesFields(q, parsed) {
+  if (!parsed || Object.keys(q).length !== Object.keys(parsed).length + 4) return false;
+  for (const [key, value] of Object.entries(parsed)) {
+    if (key === 'options') {
+      if (!Array.isArray(q.options) || value.length !== q.options.length ||
+          value.some(({id, label}, i) => id !== q.options[i]?.id || label !== q.options[i].label ||
+            Object.keys(q.options[i]).length !== 2)) return false;
+    } else if (Array.isArray(value)) {
+      if (!Array.isArray(q[key]) || value.length !== q[key].length || value.some((id, i) => id !== q[key][i])) return false;
+    } else if (!Object.is(q[key], value)) return false;
+  }
+  return true;
+}
+
+async function validInventory(view, bytes, hash) {
+  const {questions} = view;
+  if (!Array.isArray(questions) || questions.length > 64) return false;
+  if (!questions.length) return true;
+  if (!crypto.subtle || bytes.length > 16 << 20 || await digest(bytes) !== view.revision) return false;
+  let end = 0, total = 0;
+  const ids = new Set();
+  for (const q of questions) {
+    if (!Number.isSafeInteger(q?.start) || q.start < end || !Number.isSafeInteger(q.end) ||
+        q.end <= q.start || q.end > bytes.length || q.end - q.start > 8192 ||
+        (q.end !== bytes.length && bytes[q.end] !== 10 && !(bytes[q.end] === 13 && bytes[q.end + 1] === 10)) ||
+        (total += q.end - q.start) > 131072 || ids.has(q.id) ||
+        decoder.decode(bytes.subarray(q.start, q.end)) !== q.quote ||
+        !matchesFields(q, parseQuestion(q.quote))) return false;
+    end = q.end;
+    ids.add(q.id);
+  }
+  return (await Promise.all(questions.map(async q => q.digest === await hash(q.quote)))).every(Boolean);
+}
+
+// Apply the same checks on conditional reads and preflight. An unusable
+// inventory blocks answers, not passage comments or a frozen retry.
+export async function checkQuestions(view, bytes, preflight = false) {
+  const hashes = new Map();
+  function hash(quote) {
+    if (!hashes.has(quote)) hashes.set(quote, questionDigest(quote));
+    return hashes.get(quote);
+  }
+  if (view.question_scan !== 'complete' || !await validInventory(view, bytes, hash)) {
+    if (view.question_scan === 'complete') view.question_scan = 'unverified';
+    view.questions = [];
+  }
+  if (preflight) return;
+  const checks = [];
+  for (const thread of view.threads) {
+    const answer = thread.messages[0]?.answer;
+    const selected = thread.answer_selection;
+    if (!answer || thread.messages[0].deleted || !selected || !crypto.subtle) continue;
+    const quote = thread.original_quote;
+    const q = parseQuestion(quote);
+    if (!q || !Number.isSafeInteger(selected.start) || selected.start < 0 ||
+        selected.end !== selected.start + encoder.encode(quote).length ||
+        !/^sha256:[a-f0-9]{64}$/.test(selected.revision) || typeof selected.stale !== 'boolean' ||
+        answer.question_id !== q.id || answer.kind !== q.kind || Object.keys(answer).length !== 4 ||
+        !validAnswer(q, answer.value)) continue;
+    checks.push(hash(quote).then(digest => {
+      if (digest !== answer.digest) return;
+      const {location, anchor} = thread;
+      const stale = selected.stale || !matchesQuestion(view, {...selected, quote, answer}) ||
+        anchor.revision !== selected.revision || anchor.start !== selected.start || anchor.quote !== quote ||
+        location.state !== 'attached' || location.start !== selected.start || location.end !== selected.end;
+      originals.set(thread, {q, stale});
+    }));
+  }
+  await Promise.all(checks);
+}
+
+function describe(q, value) {
+  if (q.kind === 'approve') return value ? 'Yes (true)' : 'No (false)';
+  if (q.kind === 'checklist' && !value.length) return 'Reviewed · no items checked ([])';
+  if (!q.options) return JSON.stringify(value);
+  const choices = Array.isArray(value) ? value : [value];
+  return choices.map((id, i) => (q.kind === 'rank' ? `${i + 1}. ` : '') +
+    `${id} · ${q.options.find(option => option.id === id).label}`).join('\n');
+}
+
+export function previewAnswer({quote, answer, body}) {
+  const q = parseQuestion(quote);
+  const value = JSON.stringify(answer.value).replaceAll('`', '\\u0060').replaceAll('@', '\\u0040');
+  return {
+    label: `Answer to ${q.id} (${q.kind}) · ${describe(q, answer.value)}`,
+    message: body || `Answer to \`${q.id}\` (${q.kind}): \`${value}\``
+  };
+}
+
+export function answerText(thread) {
+  const original = originals.get(thread);
+  if (!original) return '';
+  const {q, stale} = original;
+  return `${stale ? 'Stale' : 'Current'} answer · ${q.id} (${q.kind})\n${describe(q, thread.messages[0].answer.value)}`;
+}
+
+function node(tag, text, style) {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  if (style) element.className = style;
+  return element;
+}
+
+export function answerDetails(thread, revision) {
+  const original = originals.get(thread);
+  if (!original) return node('p', 'Could not verify the original answer.', 'stale');
+  const {start, end, revision: reviewed} = thread.answer_selection;
+  const {location} = thread;
+  const placement = location.state === 'attached' ? `bytes ${location.start}–${location.end}` : location.state;
+  const result = node('div', '', 'answer-result');
+  result.append(node('p', answerText(thread), original.stale ? 'stale' : 'review-label'),
+    node('p', original.q.prompt),
+    node('p', `Reviewed ${reviewed} · UTF-8 bytes ${start}–${end}\nDiscussion now: ${placement} on ${revision}`, 'review-target'));
+  return result;
+}
+
+const $ = selector => document.querySelector(selector);
+const trigger = $('#questions');
+const dialog = $('#question-dialog');
+const detail = $('#question-detail');
+const prompt = $('#question-prompt');
+const list = $('#question-list');
+const results = $('#question-results');
+const earlier = $('#earlier-answers');
+const start = $('#start-answer');
+const editor = $('#answer-editor');
+const fields = $('#answer-fields');
+const choices = $('#answer-choices');
+const input = $('#answer-value');
+const explanation = $('#answer-explanation');
+const error = $('#answer-error');
+const explainError = $('#explanation-error');
+const queue = $('#queue-answer');
+const inspect = $('#inspect-question');
+const inspection = $('#question-inspection');
+const renew = $('#renew-question');
+
+function instruction(q) {
+  switch (q.kind) {
+    case 'approve': return 'Feedback only. Yes does not grant permission to act.';
+    case 'single': return 'Choose one option.';
+    case 'multiple': return 'Choose one or more options.';
+    case 'checklist': return 'Check any verified items. Queue with none checked to record an empty checklist.';
+    case 'rank': return 'Rank all options, highest priority first.';
+    case 'parameter': return q.type === 'integer' ? `Enter an integer from ${q.min} to ${q.max}.` :
+      'Enter text on one line, up to 1,024 UTF-8 bytes.';
+    case 'clarify': return 'Clarify on one line, up to 4,096 UTF-8 bytes.';
+  }
+}
+
+function describeQuestion(container, q, selection, editing) {
+  const {start, quote, revision} = selection;
+  const source = node('details', '');
+  source.append(node('summary', `Reviewed source · UTF-8 bytes ${start}–${start + encoder.encode(quote).length}`),
+    node('p', revision, 'review-target'), node('pre', quote, 'review-quote'));
+  container.replaceChildren(node('p', `${q.id} · ${q.kind}`, 'review-label'));
+  if (!editing) {
+    container.append(node('p', instruction(q)));
+    if (q.options) {
+      const options = node('ul', '');
+      for (const {id, label} of q.options) options.append(node('li', `${id} · ${label}`));
+      container.append(options);
+    }
+  }
+  if (q.recommend !== undefined) container.append(node('p', `Recommendation: ${describe(q, q.recommend)}`, 'review-target'));
+  container.append(source);
+}
+
+function newEdit(q, revision) {
+  const answer = {question_id: q.id, digest: q.digest, kind: q.kind};
+  if (q.kind === 'rank') answer.value = q.options.map(o => o.id);
+  else if (q.kind === 'multiple' || q.kind === 'checklist') answer.value = [];
+  else if (q.kind === 'clarify' || q.kind === 'parameter') answer.value = '';
+  return {revision, start: q.start, quote: q.quote, stale: false, answer, body: ''};
+}
+
+export function createQuestions({room, button, project, navigate, getView, getReview, visit}) {
+  const modal = room.modal(dialog);
+  const links = new Map();
+  let selected, edit, editing, inspected, activeRevision;
+  let answers = new Map();
+  const find = id => getView().questions.find(q => q.id === id);
+
+  function close() {
+    modal.close();
+    inspected = null;
+    results.replaceChildren();
+    earlier.querySelector('div').replaceChildren();
+    $('#private-choice').textContent = prompt.textContent = '';
+    $('#question-info').replaceChildren();
+    list.replaceChildren();
+  }
+  $('#close-questions').onclick = close;
+  dialog.oncancel = event => {
+    event.preventDefault();
+    close();
+  };
+
+  function answerLinks(container, threads) {
+    for (const thread of threads) {
+      const opener = thread.messages[0];
+      const item = button(container, answerText(thread), () => {
+        close();
+        navigate(thread.id, opener.id);
+      });
+      item.className = 'answer-link';
+      item.dataset.threadId = thread.id;
+      item.append(node('bdi', `${opener.author} · ${thread.status} · ${thread.location.state}`),
+        node('bdi', `Open thread ${thread.id} · message ${opener.id}`));
+    }
+  }
+
+  // Keep the input nodes alive across live replies, drawer visits and
+  // resizes. Only a deliberate edit or a fresh choice builds an editor.
+  function sync() {
+    const review = getReview();
+    trigger.hidden = !getView().questions.length && !answers.size && !edit && getView().question_scan !== 'unverified' &&
+      getView().question_scan !== 'incomplete';
+    if (!dialog.open) return;
+    if (!editor.hidden) {
+      const q = find(edit.answer.question_id);
+      if (inspected && (inspected.revision !== getView().revision || !q ||
+          inspected.digest !== q.digest || inspected.start !== q.start || !review.ready)) inspected = null;
+      fields.disabled = explanation.readOnly = !review.canAnswer;
+      queue.disabled = !review.ready || edit.stale;
+      inspect.hidden = !edit.stale || !q || !!inspected || !review.canAnswer;
+      inspect.disabled = !review.ready;
+      inspection.hidden = !inspected;
+      const status = !review.canAnswer ? 'Closed to new answers. Copy your work before leaving.' :
+        edit.stale ? (q ? 'Stale answer. Inspect this question on the current revision before queuing.' :
+          'Stale answer. No unique current question is available. You cannot reselect it.') :
+        !review.ready ? 'Wait for the review to reconnect before queuing.' : '';
+      if ($('#answer-status').textContent !== status) $('#answer-status').textContent = status;
+    } else {
+      const prior = selected && review?.answerFor(selected);
+      start.hidden = !!edit || !review?.canAnswer;
+      start.disabled = !review?.ready;
+      start.textContent = prior ? 'Edit answer' : 'Answer privately';
+      const privateChoice = $('#private-choice');
+      privateChoice.hidden = !prior;
+      privateChoice.textContent = prior ? `Private · ${prior.stale ? 'Stale · ' : ''}${previewAnswer(prior).label}` : '';
+      $('#resume-question').hidden = !edit;
+    }
+  }
+
+  function showList(refresh = false) {
+    const {questions, revision, question_scan} = getView();
+    const current = find(selected);
+    if (!current) selected = undefined;
+    detail.hidden = !current;
+    editor.hidden = true;
+    list.hidden = false;
+    $('#question-status').textContent = question_scan === 'complete' ?
+      'Visible answers are separate discussions. Only current answers count.' :
+      'The current questions could not be verified. You can still read and discuss the source.';
+    results.replaceChildren();
+    if (!current) {
+      prompt.textContent = '';
+      $('#question-info').replaceChildren();
+    } else {
+      if (!refresh) {
+        prompt.textContent = current.prompt;
+        describeQuestion($('#question-info'), current, {start: current.start, quote: current.quote, revision}, false);
+      }
+      $('#previous-question').disabled = current === questions[0];
+      $('#next-question').disabled = current === questions.at(-1);
+      answerLinks(results, answers.get(selected) || []);
+    }
+    if (!refresh) list.replaceChildren();
+    for (const [index, q] of questions.entries()) {
+      const count = answers.get(q.id)?.filter(t => !originals.get(t).stale).length;
+      const status = count ? `${count} current ${count === 1 ? 'answer' : 'answers'}` : 'Unanswered';
+      const queued = getReview()?.answerFor(q.id);
+      const label = `${q.id} · ${q.kind} · ${status}` + (queued ? ' · Queued privately' : '');
+      if (refresh) {
+        const title = list.children[index].firstChild;
+        if (title.data !== label) title.data = label;
+      } else {
+        const item = button(list, label, () => select(q.id));
+        item.dataset.questionId = q.id;
+        item.append(node('bdi', q.prompt));
+        if (q.id === selected) item.setAttribute('aria-current', 'true');
+      }
+    }
+    const old = earlier.querySelector('div');
+    old.replaceChildren();
+    for (const [id, threads] of answers) if (!find(id)) answerLinks(old, threads);
+    earlier.hidden = !old.childElementCount;
+    sync();
+  }
+
+  function select(id) {
+    selected = id;
+    showList();
+    if (!dialog.open) {
+      modal.show();
+      sync();
+    }
+    (selected ? prompt : list.firstElementChild || $('#question-title')).focus();
+    dialog.scrollTop = 0;
+  }
+
+  trigger.onclick = event => {
+    if (event.isTrusted) trigger.focus();
+    if (edit) resume();
+    else select(selected);
+  };
+  $('#resume-question').onclick = resume;
+  $('#visit-question').onclick = () => {
+    const q = find(selected);
+    close();
+    visit(q);
+  };
+  function step(delta) {
+    const questions = getView().questions;
+    select(questions[questions.findIndex(q => q.id === selected) + delta].id);
+  }
+  $('#next-question').onclick = () => step(1);
+  $('#previous-question').onclick = () => step(-1);
+
+  function render(redraw) {
+    const view = getView();
+    const {questions, revision, threads} = view;
+    const same = !redraw && revision === activeRevision && links.size === questions.length &&
+      questions.every(q => links.get(q.id)?.start === q.start);
+    if (!same) {
+      for (const link of links.values()) link.control.remove();
+      links.clear();
+      activeRevision = revision;
+      // A valid standalone quote inside a larger example is not a question.
+      // Verify the first mapped body byte in the actual top-level block.
+      const blocks = questions.map(q => project(q)?.startContainer.parentElement.closest('pre'));
+      if (questions.some((q, i) => blocks[i]?.parentElement.id !== 'document' ||
+          Number(blocks[i].querySelector('span[data-start]')?.dataset.start) !== q.start + q.quote.indexOf('\n') + 1)) {
+        view.question_scan = 'unverified';
+        questions.length = 0;
+        for (const thread of threads) {
+          const original = originals.get(thread);
+          if (original) original.stale = true;
+        }
+      }
+      for (const [index, q] of questions.entries()) {
+        const block = blocks[index];
+        const control = node('button', `Question · ${q.id}`, 'question-link');
+        control.setAttribute('aria-haspopup', 'dialog');
+        control.onclick = () => {
+          control.focus({preventScroll: true});
+          select(q.id);
+        };
+        block.after(control);
+        links.set(q.id, {start: q.start, control});
+      }
+    }
+    answers = new Map();
+    for (const thread of threads) {
+      const id = originals.get(thread)?.q.id;
+      if (!id) continue;
+      if (!answers.has(id)) answers.set(id, []);
+      answers.get(id).push(thread);
+    }
+    if (dialog.open && !editor.hidden) {
+      // Live redactions retire even hidden result links while an answer is
+      // in progress. Finishing the edit rebuilds them from the latest view.
+      results.replaceChildren();
+      earlier.querySelector('div').replaceChildren();
+    }
+    if (dialog.open && editor.hidden) {
+      const prior = document.activeElement;
+      const {questionId, threadId} = prior.dataset;
+      showList(same);
+      if ((!same && questionId) || threadId) {
+        const controls = dialog.querySelectorAll('button[data-question-id], button[data-thread-id]');
+        const next = Array.from(controls).find(el => questionId ? el.dataset.questionId === questionId : el.dataset.threadId === threadId);
+        (next || $('#question-title')).focus({preventScroll: true});
+      } else if (prior.closest('[hidden]') || !prior.isConnected || prior.disabled) $('#question-title').focus();
+    }
+    sync();
+  }
+
+  function changed() {
+    error.textContent = explainError.textContent = '';
+    fields.removeAttribute('aria-invalid');
+    explanation.removeAttribute('aria-invalid');
+    getReview().changed();
+  }
+
+  function rank(q, order) {
+    const rows = node('ol', '');
+    choices.append(rows);
+    for (const id of order) {
+      const option = q.options.find(o => o.id === id);
+      const row = node('li', '');
+      row.dataset.optionId = id;
+      const label = node('p', '');
+      label.id = `rank-${id}`;
+      label.append(node('span', ''), `${id} · ${option.label}`);
+      row.append(label);
+      for (const [direction, delta] of [['up', -1], ['down', 1]]) {
+        const move = button(row, `Move ${id} ${direction}`, () => {
+          const from = order.indexOf(id), to = from + delta;
+          [order[from], order[to]] = [order[to], order[from]];
+          if (delta === -1) row.previousElementSibling.before(row);
+          else row.nextElementSibling.after(row);
+          position();
+          (move.disabled ? row.querySelector('button:enabled') : move).focus();
+          changed();
+        });
+        move.setAttribute('aria-describedby', `rank-${id}`);
+      }
+      rows.append(row);
+    }
+    function position() {
+      for (const [i, row] of Array.from(rows.children).entries()) {
+        row.querySelector('span').textContent = `${i + 1} of ${order.length} · `;
+        row.querySelector('button').disabled = !i;
+        row.lastChild.disabled = i === order.length - 1;
+      }
+    }
+    position();
+  }
+
+  function choose(q, answer) {
+    const radio = q.kind === 'single' || q.kind === 'approve';
+    const options = q.options || [{id: true, label: 'Yes'}, {id: false, label: 'No'}];
+    for (const {id, label} of options) {
+      const control = document.createElement('input');
+      control.autocomplete = 'off';
+      control.type = radio ? 'radio' : 'checkbox';
+      if (radio) control.name = 'design-answer';
+      control.checked = radio ? answer.value === id : answer.value.includes(id);
+      control.onchange = () => {
+        if (radio) answer.value = id;
+        else answer.value = options.filter((_, i) => choices.children[i].firstChild.checked).map(o => o.id);
+        changed();
+      };
+      const row = node('label', '');
+      row.append(control, node('bdi', q.options ? `${id} · ${label}` : label));
+      choices.append(row);
+    }
+  }
+
+  function buildEditor() {
+    const q = editing = parseQuestion(edit.quote);
+    $('#answer-prompt').textContent = q.prompt;
+    describeQuestion($('#answer-info'), q, edit, true);
+    error.textContent = explainError.textContent = '';
+    fields.removeAttribute('aria-invalid');
+    explanation.removeAttribute('aria-invalid');
+    fields.querySelector('legend').textContent = instruction(q);
+    const text = q.kind === 'clarify' || q.kind === 'parameter';
+    const label = fields.querySelector('label[for]');
+    label.hidden = input.hidden = !text;
+    label.textContent = q.kind === 'clarify' ? 'Clarification' : 'Value';
+    choices.replaceChildren();
+    input.value = '';
+    if (text) input.value = edit.answer.value;
+    else if (q.kind === 'rank') rank(q, edit.answer.value);
+    else choose(q, edit.answer);
+    explanation.value = edit.body;
+    inspected = null;
+  }
+
+  function resume() {
+    if (!editing) buildEditor();
+    detail.hidden = list.hidden = earlier.hidden = $('#resume-question').hidden = true;
+    $('#question-status').textContent = '';
+    editor.hidden = false;
+    if (!dialog.open) modal.show();
+    sync();
+    $('#answer-prompt').focus();
+    dialog.scrollTop = 0;
+  }
+
+  function begin(next) {
+    edit = next;
+    selected = edit.answer.question_id;
+    buildEditor();
+    changed();
+    resume();
+    getReview().update();
+  }
+
+  function revise({revision, stale, start, quote, body, answer}) {
+    const copy = structuredClone(answer);
+    if (typeof copy.value === 'number') copy.value = String(copy.value);
+    begin({revision, stale, start, quote, body, answer: copy});
+  }
+  start.onclick = () => {
+    const prior = getReview().answerFor(selected);
+    if (prior) return revise(prior);
+    begin(newEdit(find(selected), getView().revision));
+  };
+
+  input.oninput = () => {
+    edit.answer.value = input.value;
+    changed();
+  };
+  explanation.oninput = () => {
+    edit.body = explanation.value;
+    changed();
+  };
+  inspect.onclick = () => {
+    const q = find(edit.answer.question_id);
+    const revision = getView().revision;
+    inspected = {revision, digest: q.digest, start: q.start};
+    const unchanged = sameDefinition(q, edit);
+    $('#inspection-text').textContent = `Current revision ${revision} · UTF-8 bytes ${q.start}–${q.end}. ` +
+      (unchanged ? 'Same definition. Check its context before reselecting.' :
+        'Question changed. Starting fresh clears this edit, including its explanation. A queued item remains until replaced.');
+    inspection.querySelector('pre').textContent = q.quote;
+    renew.textContent = unchanged ? 'Reselect question' : 'Start fresh';
+    sync();
+    $('#inspection-text').focus();
+  };
+  renew.onclick = () => {
+    if (!inspected || !getReview().ready) return;
+    const q = find(edit.answer.question_id);
+    if (!sameDefinition(q, edit)) return begin(newEdit(q, inspected.revision));
+    edit.start = inspected.start;
+    edit.revision = inspected.revision;
+    edit.stale = false;
+    inspected = null;
+    changed();
+    getReview().update();
+    $('#answer-prompt').focus();
+  };
+
+  function reset() {
+    edit = editing = inspected = null;
+    choices.replaceChildren();
+    $('#answer-info').replaceChildren();
+    $('#answer-prompt').textContent = inspection.querySelector('pre').textContent = $('#inspection-text').textContent = '';
+    input.value = explanation.value = error.textContent = explainError.textContent = '';
+    editor.hidden = true;
+  }
+
+  function done() {
+    const id = edit.answer.question_id;
+    reset();
+    getReview().changed();
+    getReview().update();
+    select(id);
+  }
+  $('#cancel-answer').onclick = done;
+  queue.onclick = () => {
+    const q = editing;
+    const answer = {...edit.answer};
+    if (q.type === 'integer') answer.value = decimal.test(answer.value) ? Number(answer.value) : NaN;
+    if (!validAnswer(q, answer.value)) {
+      error.textContent = instruction(q) + (q.type === 'integer' ? ' Use decimal digits without a plus sign, leading zeros or negative zero.' :
+        input.hidden ? '' : ' Do not use surrounding whitespace, controls or line breaks.');
+      fields.setAttribute('aria-invalid', 'true');
+      fields.querySelector('input, textarea:not([hidden]), button:enabled').focus();
+      return;
+    }
+    if (edit.body && (!nonblank(edit.body) || /\p{Cs}/u.test(edit.body))) {
+      explainError.textContent = 'Enter a nonblank explanation or clear it.';
+      explanation.setAttribute('aria-invalid', 'true');
+      return explanation.focus();
+    }
+    if (!getReview().queueAnswer({...edit, answer})) {
+      error.textContent = 'Check the target and the 100-item limit in Preview review.';
+      return;
+    }
+    done();
+  };
+
+  function clear() {
+    close();
+    reset();
+    activeRevision = selected = null;
+    for (const link of links.values()) link.control.remove();
+    links.clear();
+    answers.clear();
+    trigger.hidden = true;
+  }
+  return {render, sync, clear, reset, revise, resume,
+    get edit() { return edit; },
+    restore(saved) { edit = saved; }
+  };
+}

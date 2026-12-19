@@ -678,8 +678,15 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     if (prior && readOnly) {
       status = `Private · ${prior.stale ? 'Stale · ' : ''}${previewAnswer(prior).label}`;
     } else if (prior && !editor.hidden) {
-      status = dirty ? 'Changes not queued. Cancel to keep the queued answer.' :
-        'Answer queued privately.' + (q && q === questions.at(-1) ? ' Last question. Open Preview review to send.' : '');
+      if (dirty) status = 'Changes not queued. Cancel to keep the queued answer.';
+      else if (prior.stale) status = 'Stale private answer.';
+      else {
+        status = 'Answer queued privately.';
+        if (q === questions.at(-1)) {
+          status += ' Last question.';
+          if (!review.needsAttention) status += ' Open Preview review to send.';
+        }
+      }
     }
     privateChoice.hidden = !status;
     if (privateChoice.textContent !== status) privateChoice.textContent = status;
@@ -728,8 +735,8 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       let label = kinds[q.kind];
       if (count) label += ` · ${count} current ${count === 1 ? 'answer' : 'answers'}`;
       else if (unverified) label += ' · Answer evidence unavailable';
-      else if (!queued) label += ' · Unanswered';
-      if (queued) label += ' · Queued privately';
+      else if (!queued || queued.stale) label += ' · Unanswered';
+      if (queued) label += queued.stale ? ' · Stale private answer' : ' · Queued privately';
       if (refresh) {
         const title = list.children[index].lastChild.firstChild;
         if (title.data !== label) title.data = label;
@@ -785,7 +792,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     return questions.some(other => other !== q && other.prompt === q.prompt) ? `${q.prompt} (${q.id})` : q.prompt;
   }
 
-  function render(redraw) {
+  function verify(redraw) {
     const view = getView();
     const {questions, threads} = view;
     // Conditional reads can omit HTML. Keep the original mapped evidence,
@@ -800,6 +807,10 @@ export function createQuestions({room, button, project, navigate, getView, getSo
         if (original) original.stale = true;
       }
     }
+  }
+
+  function render(redraw) {
+    const {questions, threads} = getView();
     const same = !redraw && links.size === questions.length && questions.every(q => links.has(q.id));
     if (!same) {
       for (const control of links.values()) control.remove();
@@ -1043,7 +1054,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     unverified = false;
     trigger.hidden = true;
   }
-  return {render, sync, clear, reset, revise, resume,
+  return {verify, render, sync, clear, reset, revise, resume,
     get edit() { return dirty ? edit : null; },
     restore(saved) { edit = saved; dirty = true; }
   };

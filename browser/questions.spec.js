@@ -340,6 +340,49 @@ test('reselecting a moved question updates the reviewed bytes and revision witho
     }] }]);
   });
 
+test('a replacement prompt never inherits a queued approval or offers to send a stale batch',
+  async ({ page, presentation }) => {
+    const source = [choose, ready].join('\n\n');
+    const review = await presentation.present(source);
+    await join(page, review);
+    await begin(page, 'keep');
+    await editor(page).getByRole('radio').first().press('Space');
+    await activate(page, 'Queue answer');
+    await editor(page).getByRole('radio', { name: 'Yes' }).press('Space');
+    await activate(page, 'Queue answer');
+    const status = page.locator('#private-choice');
+    await expect(status).toContainText('Open Preview review to send');
+
+    writeFileSync(review.path, source.replace(ready, ready.replace('Choose a policy', 'Skip backups?')));
+    await expect(page.locator('#question-prompt')).toHaveText('Skip backups?');
+    await expect(editor(page)).toBeHidden();
+    for (const id of ['ready', 'keep']) {
+      await expect(row(page, id)).toContainText('Unanswered');
+      await expect(row(page, id)).toContainText('Stale');
+      await expect(row(page, id)).not.toContainText('Queued privately');
+    }
+    await expect(status).toContainText(/Stale.*Choose a policy.*Yes/s);
+    await activate(page, 'Edit stale answer');
+    await expect(page.locator('#answer-prompt')).toHaveText('Choose a policy');
+    await expect(page.locator('#answer-status')).toContainText('Stale');
+    await expect(status).not.toContainText('Preview review');
+    await activate(page, 'Inspect question');
+    await activate(page, 'Start fresh');
+    await expect(page.locator('#answer-prompt')).toHaveText('Skip backups?');
+    await expect(editor(page).getByRole('radio', { checked: true })).toHaveCount(0);
+    await editor(page).getByRole('radio', { name: 'No' }).press('Space');
+    await activate(page, 'Queue answer');
+    await expect(row(page, 'ready')).toContainText('Queued privately');
+    await expect(row(page, 'ready')).not.toContainText(/Unanswered|Stale/);
+    await expect(status).toContainText('Answer queued privately');
+    await expect(status).not.toContainText('Preview review');
+    await close(page);
+    await inspect(page);
+    await expect(send(page)).toBeDisabled();
+    await expect(items(page).first()).toContainText('Stale');
+    await expect(items(page).last()).toContainText(/Skip backups\?.*No/s);
+  });
+
 test('renew stale targets individually, restart changed choices and refuse ambiguous or unverified evidence',
   async ({ page, presentation }) => {
     const { present, cli } = presentation;
@@ -363,6 +406,8 @@ test('renew stale targets individually, restart changed choices and refuse ambig
     await expect(page.locator('#answer-status')).toContainText('Stale');
     await expect(explanation(page)).toBeFocused();
     await expect(explanation(page)).toHaveValue('Unfinished');
+    await expect(row(page, 'keep')).toContainText('Stale');
+    await expect(row(page, 'ready')).toContainText('Stale');
     await expect(button(page, 'Inspect question')).toBeHidden();
     await expect(button(page, 'Queue answer')).toBeDisabled();
     await activate(page, 'Cancel answer');

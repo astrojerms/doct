@@ -1336,8 +1336,11 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     });
   }
   linkedReview ||= view.document_id;
-  questions.render(redraw);
+  // Recheck private work against the verified inventory before showing
+  // queued answers beside the current prompts.
+  questions.verify(redraw);
   updateComposer();
+  questions.render(redraw);
   if (presentation && !presentation.accepting && (searchHit || selected)) clearSelection();
   renderTrash();
   allRanges.clear();

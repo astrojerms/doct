@@ -632,11 +632,13 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     cursor = Math.max(cursor, view.presentation.cursor);
     finished ||= view.presentation.finished;
     if (finished || signal.aborted) selecting = null;
-    if (view !== checkedView && checkEvidence(view)) checkpoint();
+    const newSnapshot = view !== checkedView;
+    if (newSnapshot && checkEvidence(view)) checkpoint();
     if (inspection && (!synced() || (!inspection.item.row && inspection.item !== getDraft()))) stopInspecting();
     alerts(reviewer);
     syncTargets();
-    questions.sync();
+    // A new snapshot renders the whole question list after this update.
+    if (!newSnapshot) questions.sync();
     const stale = items.some(item => item.stale);
     const locked = !!intent || !current() || !!operation || !!candidate || discarding;
     const pending = !!dirty();
@@ -915,6 +917,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     get full() { return full(); },
     get canAnswer() { return canAnswer(); },
     get ready() { return synced() && canAnswer(); },
+    get needsAttention() { return !!problem(items.some(item => item.stale)); },
     inspectDraft() {
       const draft = getDraft();
       if (inspection?.item === draft) renew(draft);

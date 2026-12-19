@@ -1,6 +1,6 @@
 import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
 import {protect, unlock} from './recovery.js';
-import {answerText, answerWarning, checkQuestions, matchesQuestion, previewAnswer} from './questions.js';
+import {answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
@@ -785,7 +785,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       }
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
       const probe = await request('/api/document', deadline);
-      const snapshot = await probe.json();
+      const text = await documentText(probe);
+      const snapshot = JSON.parse(text);
       if (!current()) return;
       if (!matches(snapshot)) {
         if (!replay) intent = payload = null;
@@ -800,8 +801,12 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       }
       if (!replay) {
         if (items.some(item => item.answer)) {
-          await checkQuestions(snapshot, encoder.encode(snapshot.markdown), true);
+          await checkQuestions(snapshot, encoder.encode(snapshot.markdown), text);
           if (!current() || !synced()) return;
+          if (snapshot.question_scan === 'complete' && snapshot.threads.some(thread => answerWarning(thread))) {
+            failure = 'Could not verify existing answer evidence. Check the discussions before trying again. Nothing sent.';
+            return;
+          }
           const displayed = getView().questions;
           if (snapshot.questions.length !== displayed.length || snapshot.questions.some((q, i) =>
               q.start !== displayed[i].start || q.digest !== displayed[i].digest)) snapshot.question_scan = 'unverified';

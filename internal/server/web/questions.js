@@ -99,6 +99,79 @@ export function matchesQuestion(view, item, editing = false) {
 }
 
 const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
+const utf8 = new TextDecoder('utf-8', {fatal: true});
+
+// Response.text() silently turns malformed bytes into valid answer text.
+// On a bad response keep genuine U+FFFDs distinct, and leave an unpaired
+// surrogate in each damaged string for the existing Unicode checks. Two
+// low surrogates cannot form a pair even after an escaped high surrogate.
+export async function documentText(response) {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    let start = 0, text = '';
+    const part = end => decoder.decode(bytes.subarray(start, end)).replaceAll('\ufffd', '\udc00\udc00');
+    for (let i = bytes.indexOf(0xef); i >= 0; i = bytes.indexOf(0xef, i + 1)) {
+      if (bytes[i + 1] !== 0xbf || bytes[i + 2] !== 0xbd) continue;
+      text += part(i) + '\ufffd';
+      start = i + 3;
+    }
+    return text + part(bytes.length);
+  }
+}
+
+// JSON.parse has already checked syntax. Check only what it discards:
+// repeated names (including escaped spellings) and number spellings.
+// Follow the outer threads array so a bad choice doesn't hide its peers.
+function ambiguousEvidence(view, text, candidates) {
+  const invalid = new Set();
+  if (!view.questions?.length && !candidates.size) return invalid;
+  const keys = [];
+  const tokens = /["{}\[\],]|-?\d[\d.eE+-]*/g;
+  const stringEnd = /["\\]/g;
+  const colon = /\s*:/y;
+  let field, index, match;
+  while ((match = tokens.exec(text))) {
+    const token = match[0];
+    const depth = keys.length;
+    if (token === '{' || token === '[') {
+      const relevant = depth === 0 || field === 'questions' ||
+        (field === 'threads' && candidates.has(view.threads[index]));
+      keys.push(relevant && token === '{' ? new Set() : null);
+      continue;
+    }
+    if (token === '}' || token === ']') {
+      keys.pop();
+      continue;
+    }
+    if (token === ',') {
+      if (depth === 2 && field === 'threads') index++;
+      continue;
+    }
+    if (token === '"') {
+      stringEnd.lastIndex = tokens.lastIndex;
+      while (stringEnd.exec(text)[0] === '\\') stringEnd.lastIndex++;
+      tokens.lastIndex = colon.lastIndex = stringEnd.lastIndex;
+      const names = keys.at(-1);
+      if (!names || !colon.test(text)) continue;
+      const raw = text.slice(match.index + 1, tokens.lastIndex - 1);
+      const key = raw.includes('\\') ? JSON.parse(text.slice(match.index, tokens.lastIndex)) : raw;
+      if (depth === 1) {
+        field = key;
+        index = 0;
+      }
+      if (!names.has(key)) {
+        names.add(key);
+        continue;
+      }
+    } else if (decimal.test(token)) continue;
+    if (field === 'threads' && depth > 2) invalid.add(view.threads[index]);
+    else if (depth === 1 || field === 'questions') invalid.add(view);
+  }
+  return invalid;
+}
+
 // Only verified openers get a definition. A null entry means the snapshot
 // supplied contradictory or unverifiable evidence, not an ordinary comment.
 const originals = new WeakMap();
@@ -341,24 +414,27 @@ async function validInventory(view, bytes, hash) {
 
 // Apply the same checks on conditional reads and preflight. An unusable
 // inventory blocks answers, not passage comments or a frozen retry.
-export async function checkQuestions(view, bytes, preflight = false) {
+export async function checkQuestions(view, bytes, text) {
   const hashes = new Map();
   function hash(quote) {
     if (!hashes.has(quote)) hashes.set(quote, questionDigest(quote));
     return hashes.get(quote);
   }
-  if (view.question_scan !== 'complete' || !await validInventory(view, bytes, hash)) {
+  const candidates = new Set();
+  for (const thread of view.threads) {
+    if (Object.hasOwn(thread, 'answer_selection') ||
+        thread.messages.some(m => Object.hasOwn(m, 'answer') || m.id?.length === 52)) candidates.add(thread);
+  }
+  const invalid = ambiguousEvidence(view, text, candidates);
+  if (invalid.has(view) || view.question_scan !== 'complete' || !await validInventory(view, bytes, hash)) {
     if (view.question_scan === 'complete') view.question_scan = 'unverified';
     view.questions = [];
   }
-  if (preflight) return;
   const source = () => bytes ??= encoder.encode(view.markdown);
   const checks = [];
-  for (const thread of view.threads) {
-    if (Object.hasOwn(thread, 'answer_selection') ||
-        thread.messages.some(m => Object.hasOwn(m, 'answer') || m.id?.length === 52)) {
-      checks.push(checkOriginal(view, thread, hash, source));
-    }
+  for (const thread of candidates) {
+    if (invalid.has(view) || invalid.has(thread)) originals.set(thread, null);
+    else checks.push(checkOriginal(view, thread, hash, source));
   }
   if (!checks.length) return;
   await Promise.all(checks);

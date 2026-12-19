@@ -4,7 +4,7 @@ import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
-import {answerDetails, answerSummary, answerWarning, checkQuestions, createQuestions} from './questions.js';
+import {answerDetails, answerSummary, answerWarning, checkQuestions, createQuestions, documentText} from './questions.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
 import {createRounds} from './rounds.js';
@@ -1485,7 +1485,7 @@ async function readUpdates(current) {
       const deadline = read ? AbortSignal.any([signal, read.signal, AbortSignal.timeout(15000)]) :
         presentation ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : signal;
       const response = await request(`${current.prefix || ''}/api/document`, deadline, undefined, reviewer);
-      text = await response.text();
+      text = await documentText(response);
       if (!connected()) break;
       // A presentation refusal in a concurrent probe or send supersedes
       // even a successful read that started before that refusal.
@@ -1552,7 +1552,7 @@ async function readUpdates(current) {
         return presentationChanged();
       }
       if (snapshot.question_scan === 'complete' && snapshot.questions?.length) bytes ??= encoder.encode(snapshot.markdown);
-      await checkQuestions(snapshot, bytes);
+      await checkQuestions(snapshot, bytes, text);
       if (!connected()) break;
       if (read?.signal.aborted || current.refused) continue;
       render(snapshot, reviewer, bytes);

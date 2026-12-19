@@ -514,10 +514,10 @@ function node(tag, text, style) {
   return element;
 }
 
-function placement({location, answer_selection: selected}, position) {
+export function answerPlacement({location, answer_selection: selected, anchor, original_quote}, position) {
   if (location.state !== 'attached') return location.state === 'ambiguous' ?
     'Not placed · multiple matches' : 'Not placed · no verified match';
-  const moved = location.start !== selected.start || location.end !== selected.end;
+  const moved = location.start !== selected.start || location.end !== selected.end || anchor.quote !== original_quote;
   return `${moved ? 'Discussion moved · ' : ''}${position(location.start)}`;
 }
 
@@ -539,7 +539,7 @@ export function answerDetails(thread, revision, position) {
   if (!original) return node('p', unavailable, 'stale');
   const result = node('div', '', 'answer-result');
   result.append(node('p', answerText(thread), original.stale ? 'stale' : 'review-label'),
-    node('p', placement(thread, position), 'review-target'), evidence(thread, revision));
+    node('p', answerPlacement(thread, position), 'review-target'), evidence(thread, revision));
   return result;
 }
 
@@ -642,18 +642,35 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       });
       item.className = 'answer-link';
       item.dataset.threadId = thread.id;
-      item.append(node('bdi', `${opener.author} · ${thread.status} · ${placement(thread, position)}`),
+      item.append(node('bdi', `${opener.author} · ${thread.status} · ${answerPlacement(thread, position)}`),
         node('bdi', threads.length > 1 ? `Open discussion ${index + 1}` : 'Open discussion'));
       container.append(evidence(thread, getView().revision));
     }
   }
 
-  function sync(opening = false) {
+  // A preflight or receipt can change the queue without changing the
+  // displayed document. Update the labels in place alongside the form.
+  function syncLabels(questions, review) {
+    for (const [index, q] of questions.entries()) {
+      const count = answers.get(q.id)?.current;
+      const queued = review?.answerFor(q.id);
+      let label = kinds[q.kind];
+      if (count) label += ` · ${count} current ${count === 1 ? 'answer' : 'answers'}`;
+      else if (unverified) label += ' · Answer evidence unavailable';
+      else if (!queued || queued.stale) label += ' · Unanswered';
+      if (queued) label += queued.stale ? ' · Stale private answer' : ' · Queued privately';
+      const status = list.children[index].lastChild;
+      if (status.textContent !== label) status.textContent = label;
+    }
+  }
+
+  function update(opening = false) {
     const review = getReview();
     const {questions, revision, question_scan} = getView();
     trigger.hidden = !questions.length && !answers.size && !unverified && !dirty &&
       question_scan !== 'unverified' && question_scan !== 'incomplete';
     if (!dialog.open && !opening) return;
+    syncLabels(questions, review);
     const q = find(selected);
     const prior = selected && review?.answerFor(selected);
     const limit = !prior && review?.full ? '100-item limit reached. Remove an item in Preview review to make space.' : '';
@@ -726,32 +743,22 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     } else {
       $('#previous-question').disabled = current === questions[0];
       $('#next-question').disabled = current === questions.at(-1);
-      answerLinks(results, answers.get(selected) || []);
+      answerLinks(results, answers.get(selected)?.threads || []);
     }
-    if (!refresh) list.replaceChildren();
-    for (const [index, q] of questions.entries()) {
-      const count = answers.get(q.id)?.filter(t => !originals.get(t).stale).length;
-      const queued = getReview()?.answerFor(q.id);
-      let label = kinds[q.kind];
-      if (count) label += ` · ${count} current ${count === 1 ? 'answer' : 'answers'}`;
-      else if (unverified) label += ' · Answer evidence unavailable';
-      else if (!queued || queued.stale) label += ' · Unanswered';
-      if (queued) label += queued.stale ? ' · Stale private answer' : ' · Queued privately';
-      if (refresh) {
-        const title = list.children[index].lastChild.firstChild;
-        if (title.data !== label) title.data = label;
-      } else {
+    if (!refresh) {
+      list.replaceChildren();
+      for (const q of questions) {
         const item = button(list, questionTitle(q, questions), () => select(q.id));
         item.dataset.questionId = q.id;
-        item.append(node('bdi', label));
+        item.append(node('bdi', ''));
         if (q.id === selected) item.setAttribute('aria-current', 'true');
       }
     }
     const old = earlier.querySelector('div');
     old.replaceChildren();
-    for (const [id, threads] of answers) if (!find(id)) answerLinks(old, threads);
+    for (const [id, {threads}] of answers) if (!find(id)) answerLinks(old, threads);
     earlier.hidden = !old.childElementCount;
-    sync(true);
+    update(true);
   }
 
   function select(id) {
@@ -835,28 +842,41 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       if (original === null) unverified = true;
       const id = original?.q.id;
       if (!id) continue;
-      if (!answers.has(id)) answers.set(id, []);
-      answers.get(id).push(thread);
+      if (!answers.has(id)) answers.set(id, {threads: [], current: 0});
+      const group = answers.get(id);
+      group.threads.push(thread);
+      if (!original.stale) group.current++;
     }
-    if (!dialog.open) return sync();
+    if (!dialog.open) return update();
+    preserveFocus(() => {
+      const expanded = new Set(Array.from(dialog.querySelectorAll('[data-thread-id] + details[open]'),
+        el => el.previousElementSibling.dataset.threadId));
+      showList(same);
+      for (const link of dialog.querySelectorAll('[data-thread-id]')) {
+        if (expanded.has(link.dataset.threadId)) link.nextElementSibling.open = true;
+      }
+    });
+  }
+
+  function sync() {
+    preserveFocus(update);
+  }
+
+  function preserveFocus(refresh) {
     const prior = document.activeElement;
-    const inside = dialog.contains(prior);
+    if (!dialog.open || !dialog.contains(prior)) return refresh();
     const {questionId, threadId} = prior.dataset;
     const disclosure = prior.closest('details')?.previousElementSibling?.dataset.threadId;
     // Only follow a list control the reviewer was looking at. They may have
     // scrolled past an open summary to read its evidence.
-    const tracking = inside && (questionId || threadId || disclosure);
+    const tracking = questionId || threadId || disclosure;
     const rect = tracking && prior.getBoundingClientRect();
     const bounds = tracking && dialog.getBoundingClientRect();
-    const expanded = new Set(Array.from(dialog.querySelectorAll('[data-thread-id] + details[open]'),
-      el => el.previousElementSibling.dataset.threadId));
-    showList(same);
-    for (const link of dialog.querySelectorAll('[data-thread-id]')) {
-      if (expanded.has(link.dataset.threadId)) link.nextElementSibling.open = true;
-    }
-    if (!inside) return;
+    refresh();
+    // A pending submission can unlock the question being read.
+    if (detail.contains(prior) && !editor.hidden) return $('#answer-prompt').focus();
     let target = prior;
-    if ((!same && questionId) || threadId || disclosure) {
+    if (tracking && !prior.isConnected) {
       const controls = dialog.querySelectorAll('button[data-question-id], button[data-thread-id]');
       const next = Array.from(controls).find(el => questionId ? el.dataset.questionId === questionId :
         el.dataset.threadId === (threadId || disclosure));
@@ -987,7 +1007,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
         'Question changed. Starting fresh clears this edit, including its explanation. A queued item remains until replaced.');
     inspection.querySelector('pre').textContent = q.quote;
     renew.textContent = unchanged ? 'Reselect question' : 'Start fresh';
-    sync();
+    update();
     $('#inspection-text').focus();
   };
   renew.onclick = () => {

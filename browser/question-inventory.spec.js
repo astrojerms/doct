@@ -138,6 +138,69 @@ test('a partial conditional inventory invalidates the whole open list without ch
   await expect(page.locator('#answer-editor')).toBeHidden();
 });
 
+async function sendWhileBrowsing(page, review, endpoint) {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await join(page, review);
+  await activate(page, 'Question · Proceed? (ready)');
+  await page.getByRole('radio', { name: 'No' }).press('Space');
+  await page.locator('#answer-explanation').fill('Not yet');
+  await activate(page, 'Queue answer');
+  await activate(page, 'Close questions');
+  await inspect(page);
+  const held = Promise.withResolvers();
+  await page.route(`**/api/${endpoint}`, route => held.resolve(route), { times: 1 });
+  await button(preview(page), 'Send review').press('Enter');
+  const route = await held.promise;
+  await button(preview(page), 'Close').press('Enter');
+  await activate(page, 'Questions');
+  await expect(page.locator('#question-prompt')).toBeFocused();
+  const row = page.locator('#question-list [data-question-id="ready"]');
+  await expect(row).toContainText('Queued privately');
+  return { route, row };
+}
+
+test('a failed preflight updates the open list even when the next snapshot is unchanged', async ({ page, presentation }) => {
+  const review = await presentation.present([ready, other].join('\n\n'));
+  const { route, row } = await sendWhileBrowsing(page, review, 'document');
+  await page.locator('#question-info summary').press('Tab');
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport();
+  const response = await route.fetch();
+  const snapshot = await response.json();
+  const refresh = page.waitForResponse(r => r.url().endsWith('/api/document') && r.request() !== route.request());
+  await route.fulfill({ response, json: { ...snapshot, question_scan: 'incomplete', questions: [] } });
+  expect(await (await refresh).json()).toEqual(snapshot);
+  await expect(row).toContainText('Unanswered · Stale private answer');
+  await expect(row).not.toContainText('Queued privately');
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#private-choice')).toContainText('Stale');
+  await activate(page, 'Close questions');
+  await inspect(page);
+  await expect(items(page).locator('.stale')).toBeVisible();
+  await expect(button(preview(page), 'Send review')).toBeDisabled();
+  await button(items(page), 'Edit answer').press('Enter');
+  await expect(page.getByRole('radio', { name: 'No' })).toBeChecked();
+  await expect(page.locator('#answer-explanation')).toHaveValue('Not yet');
+  await expect(button(page, 'Queue answer')).toBeDisabled();
+  expect(presentation.cli('feedback', review.review_id).events).toEqual([]);
+});
+
+test('a receipt clears private labels after the live answer already reached Questions', async ({ page, presentation }) => {
+  const review = await presentation.present([ready, other].join('\n\n'));
+  const { route, row } = await sendWhileBrowsing(page, review, 'review');
+  const response = await route.fetch();
+  await expect(row).toContainText('1 current answer · Queued privately');
+  await route.fulfill({ response });
+  await expect(page.locator('#unsent-count')).toContainText('0 unsent');
+  await expect(row).toContainText('1 current answer');
+  await expect(row).not.toContainText('Queued privately');
+  await expect(page.locator('#answer-prompt')).toBeFocused();
+  await expect(page.getByRole('radio', { checked: true })).toHaveCount(0);
+  await expect(page.locator('#answer-explanation')).toHaveValue('');
+});
+
 test('an unrelated omission at preflight stops the mixed send, not ordinary comments', async ({ page, presentation }) => {
   const review = await presentation.present(['Context', ready, other].join('\n\n'));
   await join(page, review);

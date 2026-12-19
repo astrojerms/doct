@@ -285,6 +285,111 @@ func TestQuestionLongRankAndPrivateCaret(t *testing.T) {
 	}
 }
 
+func TestQuestionLiveActivityDuringPrivateAnswer(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	var options strings.Builder
+	for i := range 24 {
+		fmt.Fprintf(&options, "option: o%d Plan %d\n", i, i)
+	}
+	host := localModel(t, "Passage\n\n"+designQuestion("order", "rank", options.String()))
+	enterField(t, host, "gv$cEarlier question")
+	m := presentView(t, host.view)
+	enterField(t, m, "AAda")
+	thread := m.current().ID
+	post := func(body string) string {
+		t.Helper()
+		res, err := session.LocalApply(host.target, session.Action{Op: "reply", ID: thread, Author: "Kai", Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages := res.Thread.Messages
+		return messages[len(messages)-1].ID
+	}
+	refresh := func(phase string) {
+		t.Helper()
+		fresh, err := session.LocalView(host.target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := *m.view.Presentation
+		p.Host = &session.HostActivity{Phase: phase}
+		fresh.Instance, fresh.Presentation = m.view.Instance, &p
+		deliver(t, m, snapshotMsg{view: fresh})
+	}
+	check := func(want ...string) {
+		t.Helper()
+		screen := plainView(m.View())
+		for _, text := range want {
+			if !strings.Contains(screen, text) {
+				t.Errorf("missing %q:\n%s", text, screen)
+			}
+		}
+		if strings.Count(screen, "\n") != m.height-1 {
+			t.Fatalf("wrong screen height:\n%s", screen)
+		}
+		for row := range strings.SplitSeq(screen, "\n") {
+			if uniseg.StringWidth(row) > m.width {
+				t.Fatalf("overflow at %d columns: %q", m.width, row)
+			}
+		}
+	}
+
+	deliver(t, m, tea.WindowSizeMsg{Width: 40, Height: 14})
+	deliver(t, m, runes("Pa---"))
+	check("> 4. o0 · Plan 0")
+	composeKeys(t, m, tea.KeyTab)
+	deliver(t, m, runes("Why?"))
+	composeKeys(t, m, tea.KeyLeft, tea.KeyPgDown)
+	top, at := m.questions.top, m.cursor
+	first := post("First reply")
+	refresh("reviewing")
+	check("1 new reply", "J after editing", "Host reviewing", "Why▏?", "Private answer", "Memory only")
+	if top == 0 || m.questions.top != top || m.cursor != at || m.threads || !m.unread(m.current()) {
+		t.Fatal("reply moved the question viewport or visited the thread")
+	}
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	second := post("Second reply")
+	refresh("responding")
+	check("2 new replies", "J after editing", "Host responding", "4. o0 · Plan 0", "Why▏?")
+	deliver(t, m, tea.WindowSizeMsg{Width: 19, Height: 9})
+	check("2 replies J later", "Host responding", "Memory only", "Why▏?")
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	deliver(t, m, runes("J"))
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("JVs"), Paste: true})
+	check("WhyJJVs▏?")
+	composeKeys(t, m, tea.KeyEnter)
+	check("2 new replies", "J jump", "Host responding", "Queued privately")
+	if _, cmd := m.Update(runes("J")); cmd == nil || m.questions == nil || !m.unread(m.current()) {
+		t.Fatal("jump did not wait for a fresh snapshot")
+	}
+	// Editing again before the check completes cancels this jump.
+	deliver(t, m, runes("a"))
+	refresh("responding")
+	if !m.editingAnswer() || !m.unread(m.current()) {
+		t.Fatal("late jump interrupted a revision or marked the reply read")
+	}
+	deliver(t, m, runes("J"))
+	composeKeys(t, m, tea.KeyTab)
+	check("2 new replies", "J after editing", "WhyJJVs?▏")
+	composeKeys(t, m, tea.KeyEsc)
+	if _, cmd := m.Update(runes("J")); cmd == nil {
+		t.Fatal("could not retry the cancelled jump")
+	}
+	peerChange(t, host, "delete", first, "")
+	refresh("waiting")
+	check("Reply no longer visible", "1 new reply", "J jump", "Host waiting")
+	if _, cmd := m.Update(runes("J")); cmd == nil {
+		t.Fatal("could not follow the remaining alert")
+	}
+	refresh("waiting")
+	if m.questions != nil || !m.threads || m.find.message.id != second || !strings.Contains(m.View(), "Second reply") {
+		t.Fatalf("jump did not reveal the intended message:\n%s", m.View())
+	}
+	if len(m.batch.comments) != 1 || m.batch.comments[0].Body != "WhyJJVs?" || m.batch.comments[0].Answer.Value.Data.([]string)[3] != "o0" || m.batch.pending != nil {
+		t.Fatal("jump altered or sent the private answer")
+	}
+}
+
 func TestQuestionReselectOnlyUnchangedEvidence(t *testing.T) {
 	one := designQuestion("one", "checklist", planOptions)
 	two := designQuestion("two", "parameter", "type: text\n")

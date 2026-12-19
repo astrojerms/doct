@@ -766,8 +766,21 @@ def activity(see, before):
     see("V", "Review preview", SEND)
     see("s", "Review sent · cursor 1", "Awaiting pickup")
     event, = events("submitted")
+    see("Pa", "Private answer · cutover")
+    see(ESC + "[B \tWait!" + ESC + "[D", "Wait▏!", "[x] No")
+    see("", "Wait▏!", "Memory only", size=(24, 80))
     beat(2, "reviewing", 1, "Host reviewing")
+    tid = event["comments"][0]["thread_id"]
+    cli("reply", DOC, tid, "--author", "Ada", "--body", "Next week")
+    see("", "1 new reply", "J after editing", "Host reviewing")
     beat(3, "responding", 1, "Host responding")
+    see("J" + ESC + "[200~VsJ" + ESC + "[201~", "WaitJVsJ▏!")
+    see("\r", "Queued privately", "J jump")
+    see("J", "Reply 2/2", "Next week")
+    see("V", "1 unsent", "No (false)", "WaitJVsJ!")
+    see("d", "Remove answer?", CONFIRM)
+    see("y", "0 unsent")
+    see(ESC, "focus")
     beat(4, "waiting", 1, "Host waiting")
     path.unlink()
     see("", "Host disconnected", REMINDER)
@@ -780,7 +793,8 @@ if __name__ == "__main__":
     source = DOC.read_bytes()
     image = "\r\n\r\n![View](panel.png)" if SCENARIO == "region" else ""
     if SCENARIO != "answer_reply":
-        assert source == ("# A\r\n\r\nCafé: worker and worker." + image).encode()
+        article = source.split(b"\r\n\r\n", 1)[1] if SCENARIO == "status" else source
+        assert article == ("# A\r\n\r\nCafé: worker and worker." + image).encode()
     recovery = {"edit": interrupted_edit, "guard": interrupted_guard, "region": interrupted_region,
                 "conflict": competing_clients, "recover_send": interrupted_delivery,
                 "recover_finish": interrupted_delivery, "other_finish": interrupted_delivery}

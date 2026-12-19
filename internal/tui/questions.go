@@ -130,6 +130,11 @@ func (m *model) questionKey(key string) tea.Cmd {
 			m.questions = nil
 			return m.command("V")
 		}
+	case "J":
+		if m.batch != nil {
+			p.problem = ""
+			return m.jumpReply()
+		}
 	}
 	if p.index < 0 {
 		return nil

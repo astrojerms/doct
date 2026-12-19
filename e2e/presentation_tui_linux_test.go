@@ -33,6 +33,7 @@ func TestPresentationTUI(t *testing.T) {
 				d.writeFixture(t, "panel.png", planPNG(t, 2))
 				args = append(args, "--asset", "panel.png")
 			case "status":
+				source = hostCutover + "\r\n\r\n" + source
 				dir := filepath.Join(d.dir, "activity")
 				if err := os.Mkdir(dir, 0700); err != nil {
 					t.Fatal(err)

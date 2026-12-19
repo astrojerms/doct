@@ -138,8 +138,21 @@ func (m *model) wrapQuestion() ([]string, int) {
 	return rows, focus
 }
 
+// Reserve the same space before and after a reply arrives so the alert
+// never displaces a choice or moves the editor. Narrow panes split the
+// host and reply rows when there is room for at least one choice below.
+func (m *model) questionStart() int {
+	if !m.reviewBar() {
+		return 2 // banner and heading
+	}
+	if m.width < 56 && m.height >= 9 {
+		return 4
+	}
+	return 3
+}
+
 func (m *model) questionHeight() int {
-	n := m.height - 4 // banner, pane heading, status, actions
+	n := m.height - m.questionStart() - 2 // status and actions
 	if m.editingAnswer() {
 		n-- // private state and inspection keys
 		// Reflow the editor even while the reviewer is looking at source.
@@ -150,7 +163,9 @@ func (m *model) questionHeight() int {
 	return max(0, n)
 }
 
-func (m *model) answerInputRows() int { return min(composerRows, max(1, m.height-7)) }
+func (m *model) answerInputRows() int {
+	return min(composerRows, max(1, m.height-m.questionStart()-4))
+}
 
 func (m *model) scrollQuestion(key string) {
 	p := m.questions
@@ -190,14 +205,23 @@ func (m *model) questionScreen() string {
 		rows[m.height-1] = line("Enlarge · Esc back", m.width)
 		return strings.Join(rows, "\n")
 	}
+	start := m.questionStart()
+	switch start {
+	case 3:
+		rows[2] = m.reviewActivityRow()
+	case 4:
+		rows[2] = surface(statusStyle, line(m.hostStatus(m.width), m.width), m.width)
+		rows[3] = surface(statusStyle, line(m.replyStatus(), m.width), m.width)
+	}
 	if !m.editingAnswer() && p.index < 0 {
 		rows[1] = line("Questions changed · Esc back, P inspect again", m.width)
+		rows[m.height-2] = line(p.problem, m.width)
 		return strings.Join(rows, "\n")
 	}
 	body, _ := m.questionLines()
 	height := m.questionHeight()
 	top := min(p.top, max(0, len(body)-height))
-	copy(rows[2:2+height], body[top:])
+	copy(rows[start:start+height], body[top:])
 	name := fmt.Sprintf("Question %d/%d", p.index+1, len(m.view.Questions))
 	status := "n/p question · Enter visit source · j/k scroll · Esc back"
 	hint := ""
@@ -206,7 +230,7 @@ func (m *model) questionScreen() string {
 		b := m.batch
 		e := b.answer
 		help := b.recovery.status() + " · PgUp/PgDn scroll · Ctrl+L document · Ctrl+K protect"
-		rows[2+height] = line(help, m.width)
+		rows[start+height] = line(help, m.width)
 		status = "↑/↓ focus · Space choose · Tab explanation"
 		if p.q.Kind == "rank" {
 			status = "↑/↓ focus · + move up · - move down · Tab explanation"

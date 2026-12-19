@@ -145,6 +145,97 @@ for (const kind of ['checklist', 'rank']) {
     });
 }
 
+async function queuePoint(page) {
+  const { x, y, width, height } = await button(page, 'Queue answer').boundingBox();
+  return [Math.floor(x + width / 2), Math.floor(y + height / 2)];
+}
+
+test('double-clicking Queue answer over a newly exposed choice leaves the next answer untouched', { tag: '@journey' },
+  async ({ page, presentation }) => {
+    const short = question('first', 'checklist', 'option: done Done');
+    const options = Array.from({ length: 24 }, (_, i) => `option: item-${i} Check ${i}`);
+    const tall = question('second', 'checklist', ...options);
+    const review = await presentation.present([short, tall].join('\n\n'));
+    await page.setViewportSize({ width: 1440, height: 1200 });
+    await join(page, review);
+    await begin(page, 'first');
+    const point = await queuePoint(page);
+    await page.mouse.dblclick(...point);
+    await expect(row(page, 'second')).toHaveAttribute('aria-current', 'true');
+    const label = await page.evaluate(([x, y]) => document.elementFromPoint(x, y).closest('label')?.textContent, point);
+    expect(label).toMatch(/^Check \d+ \(item-\d+\)$/);
+    const checked = editor(page).getByRole('checkbox', { checked: true });
+    await expect(checked).toHaveCount(0);
+    await expect(page.locator('#answer-prompt')).toBeFocused();
+    await close(page);
+    await inspect(page);
+    await expect(items(page)).toHaveCount(1);
+    await expect(send(page)).toBeEnabled();
+    await button(preview(page), 'Close').press('Enter');
+
+    await begin(page, 'second');
+    await page.mouse.click(...point);
+    await expect(checked).toHaveAccessibleName(label);
+    await button(page, 'Queue answer').click();
+    await close(page);
+    await inspect(page);
+    await submit(page);
+    expect(presentation.cli('feedback', review.review_id).events[0].comments.map(item => item.answer)).toMatchObject([
+      { question_id: 'first', value: [] },
+      { question_id: 'second', value: [label.match(/item-\d+/)[0]] },
+    ]);
+  });
+
+test('a press on Queue answer cannot accept a ranking replaced before release', { tag: '@journey' },
+  async ({ page, presentation }) => {
+    const options = ['option: a One', 'option: b Two'];
+    const review = await presentation.present(question('order', 'rank', ...options));
+    await page.setViewportSize({ width: 1440, height: 1200 });
+    await join(page, review);
+    await begin(page, 'order');
+    const point = await queuePoint(page);
+    const reversed = question('order', 'rank', ...options.reverse());
+    for (const source of [reversed, `${reversed}\n`]) {
+      await page.mouse.move(...point);
+      await page.mouse.down();
+      writeFileSync(review.path, source);
+      const revision = createHash('sha256').update(source).digest('hex');
+      await expect(page.locator('#answer-info .review-target')).toContainText(revision);
+      await expect(editor(page).getByRole('listitem').first()).toContainText('Two (b)');
+      expect(await queuePoint(page)).toEqual(point);
+      await page.mouse.up();
+      await expect(row(page, 'order')).toContainText('Unanswered');
+    }
+    await page.mouse.click(...point);
+    await expect(row(page, 'order')).toContainText('Queued privately');
+    await close(page);
+    await inspect(page);
+    await submit(page);
+    expect(presentation.cli('feedback', review.review_id).events[0].comments[0].answer).toMatchObject({
+      question_id: 'order', value: ['b', 'a'],
+    });
+  });
+
+test.describe('keyboard and touch activation', () => {
+  test.use({ hasTouch: true });
+
+  test('Space held through a prompt change does not queue it, but a fresh tap does', async ({ page, presentation }) => {
+    const source = question('checks', 'checklist', 'option: a Previous');
+    const review = await presentation.present(source);
+    await join(page, review);
+    await begin(page, 'checks');
+    const queueAnswer = button(page, 'Queue answer');
+    await queueAnswer.focus();
+    await page.keyboard.down('Space');
+    writeFileSync(review.path, source.replace('Previous', 'Replacement'));
+    await expect(editor(page).getByRole('checkbox')).toHaveAccessibleName('Replacement (a)');
+    await page.keyboard.up('Space');
+    await expect(row(page, 'checks')).toContainText('Unanswered');
+    await queueAnswer.tap();
+    await expect(row(page, 'checks')).toContainText('Queued privately');
+  });
+});
+
 test('holding Enter cannot queue the next checklist even if Queue answer regains focus', async ({ page, presentation }) => {
   const questions = ['first', 'second'].map(id => question(id, 'checklist', 'option: done Done'));
   await join(page, await presentation.present(questions.join('\n\n')));

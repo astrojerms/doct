@@ -1052,16 +1052,37 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     }
   }
   $('#cancel-answer').onclick = () => done(false);
-  // The same button can be under the pointer after advancing. Keep focus on
-  // the new prompt and accept only the first click of a multi-click gesture.
-  queue.onmousedown = event => {
-    if (event.detail > 1) event.preventDefault();
+  // buildEditor parses a fresh definition even when only the revision
+  // changes. Bind a press to that form, not to a button reused across forms.
+  let pointerForm, spaceForm, blockRepeat = false;
+  editor.onpointerdown = event => {
+    if (event.isPrimary && event.button === 0) pointerForm = editing;
   };
+  editor.onpointercancel = () => { pointerForm = null; };
+  // After queueing, the same point can now be a label, move button or
+  // textarea. Keep focus on the prompt and cancel before native activation.
+  editor.onmousedown = event => {
+    if (blockRepeat && event.button === 0 && event.detail > 1) event.preventDefault();
+  };
+  dialog.addEventListener('click', event => {
+    if (!event.detail) return; // Keyboard and assistive activation.
+    const stale = pointerForm && pointerForm !== editing;
+    pointerForm = null;
+    blockRepeat = editor.contains(event.target) && (stale || (blockRepeat && event.detail > 1));
+    if (!blockRepeat) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
   queue.onkeydown = event => {
     if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    else if (event.key === ' ') spaceForm = editing;
+  };
+  queue.onkeyup = event => {
+    if (event.key !== ' ') return;
+    if (spaceForm && spaceForm !== editing) event.preventDefault();
+    spaceForm = null;
   };
   queue.onclick = event => {
-    if (event.detail > 1) return;
     const q = editing;
     const answer = {...edit.answer};
     if (q.type === 'integer') answer.value = decimal.test(answer.value) ? Number(answer.value) : NaN;
@@ -1081,6 +1102,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       error.textContent = 'Check the target and the 100-item limit in Preview review.';
       return;
     }
+    blockRepeat = event.detail > 0;
     done(true);
   };
 

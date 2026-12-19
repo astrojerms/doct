@@ -84,14 +84,14 @@ function topLevel(article, node) {
   return node.parentElement === article ? node : null;
 }
 
-export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, passage, mark, remark, clearMatch, navigate, article}) {
+export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, passage, mark, remark, clearMatch, navigate, article, preserveMargin}) {
   const saveModal = room.modal(saveDialog);
   const restoreModal = room.modal(restoreDialog);
   const sourceModal = room.modal(sourceDialog);
   const savable = !shared && !workspace;
   let scope = null, pass = null, baseline = 'missing', reason = '';
   let mode = 'full', comparison = null, decoration = null, active = -1;
-  let classified = null, generation = 0;
+  let generation = 0;
   let restored = null, pending = null;
   let detached = false;
   if (workspace) panel.remove();
@@ -125,7 +125,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     cancelPending();
     pass?.vault?.close();
     restored?.vault.close();
-    pass = comparison = classified = restored = null;
+    pass = comparison = restored = null;
     mode = 'full';
     active = -1;
     baseline = nextBaseline;
@@ -135,6 +135,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     clearSource();
     list.replaceChildren();
     records.replaceChildren();
+    for (const badge of document.querySelectorAll('#cards .since')) badge.remove();
     imageNote.replaceChildren();
     imageNote.hidden = true;
     baselineLabel.textContent = lifetimeLabel.textContent = status.textContent = '';
@@ -171,34 +172,68 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     forgetButton.disabled = !held;
     update.hidden = mode !== 'outdated';
     list.hidden = mode !== 'compare' || !changes;
-    renderRecords();
   }
 
-  function renderRecords() {
-    records.replaceChildren();
-    for (const card of document.querySelectorAll('#cards .since')) card.remove();
-    if (!classified || !pass) return;
-    const {fresh, changed} = classified;
-    records.append(element('p', `Since your pass: ${fresh.length} new, ${changed.length} changed discussion records.`));
+  // Every snapshot has fresh cards. While fingerprints are pending, retire
+  // links to records that are no longer visible, never following a reused
+  // position. A withdrawn keyboard target leaves focus on the group itself.
+  function retireMissing() {
+    for (const item of records.querySelectorAll('button')) {
+      const target = document.getElementById(item.dataset.target);
+      if (target && !target.classList.contains('deleted')) continue;
+      if (document.activeElement === item) records.focus({preventScroll: true});
+      item.remove();
+    }
+  }
+
+  function renderRecords(fresh, changed) {
+    const summary = records.firstElementChild ?? element('p');
+    const counts = `Since your pass: ${fresh.length} new, ${changed.length} changed discussion records.`;
+    if (summary.textContent !== counts) summary.textContent = counts;
+    const rows = [summary];
     const view = getView();
     const positions = new Map(view.threads.map((t, i) => [t.id, i + 1]));
     for (const [kind, items] of [['New', fresh], ['Changed', changed]]) {
       for (const [index, record] of items.entries()) {
+        const {thread, message} = record;
+        const suggestion = record.suggestion?.id;
+        const type = message ? 'message' : suggestion ? 'suggestion' : 'thread';
+        const id = message ?? suggestion ?? thread;
+        const target = `${type}-${id}`;
         if (index < 50) {
-          const what = record.message ? 'message' : record.suggestion ? 'proposal' : 'thread';
-          const id = record.message ?? record.suggestion?.id ?? record.thread;
-          const decision = record.suggestion ? ` · ${proposalOutcome(record.suggestion)}` : '';
-          const item = element('button', `${kind} ${what} · thread #${positions.get(record.thread)} · ${id}${decision}`);
-          item.onclick = () => navigate(record.thread, record.message, record.suggestion?.id);
-          records.append(item);
+          const what = suggestion ? 'proposal' : type;
+          const decision = suggestion ? ` · ${proposalOutcome(record.suggestion)}` : '';
+          const key = `round-${record.key}`;
+          let item = document.getElementById(key);
+          if (!item) {
+            item = element('button');
+            item.id = key;
+            item.dataset.target = target;
+            item.onclick = () => navigate(thread, message, suggestion);
+          }
+          const label = `${kind} ${what} · thread #${positions.get(thread)} · ${id}${decision}`;
+          if (item.textContent !== label) item.textContent = label;
+          rows.push(item);
         }
-        const target = record.message ? document.getElementById(`message-${record.message}`) :
-          record.suggestion ? document.getElementById(`suggestion-${record.suggestion.id}`) :
-          document.getElementById(`thread-${record.thread}`)?.querySelector('header');
-        target?.append(element('span', `${kind} since your pass`, 'since'));
+        const card = document.getElementById(target);
+        const host = type === 'thread' ? card?.querySelector('header') : card;
+        host?.append(element('span', `${kind} since your pass`, 'since'));
       }
-      if (items.length > 50) records.append(element('p', `${items.length - 50} more ${kind.toLowerCase()} records are marked on their threads.`));
+      if (items.length > 50) rows.push(element('p', `${items.length - 50} more ${kind.toLowerCase()} records are marked on their threads.`));
     }
+
+    // Never detach a surviving focused button. Reconcile around that node
+    // even if another thread's new messages changed its place in the list.
+    const focused = document.activeElement;
+    if (focused.parentNode === records && !rows.includes(focused)) records.focus({preventScroll: true});
+    for (const [index, row] of rows.entries()) {
+      const current = records.children[index];
+      if (row === current) continue;
+      if (row === focused) {
+        while (records.children[index] !== row) records.children[index].remove();
+      } else records.insertBefore(row, current ?? null);
+    }
+    while (records.childElementCount > rows.length) records.lastElementChild.remove();
   }
 
   async function classify() {
@@ -212,8 +247,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       if (pass.states.has(record.fingerprint)) continue;
       (pass.ids.has(record.id) ? changed : fresh).push(record);
     }
-    classified = {fresh, changed};
-    renderRecords();
+    preserveMargin(() => renderRecords(fresh, changed));
   }
 
   markButton.onclick = async () => {
@@ -818,6 +852,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
             decorate();
           }
         }
+        preserveMargin(retireMissing);
         classify();
       }
       render();

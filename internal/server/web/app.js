@@ -636,7 +636,7 @@ const rounds = createRounds({
   shared, workspace: document.documentElement.hasAttribute('data-workspace'), room, notify, article,
   getView: () => view, getSource: () => source, getRuns: () => runs, collectRuns, project, passage, mark, remark,
   clearMatch: reader.clearMatch, identity: () => shared ? view.actor.name : author.value,
-  navigate: navigateRecord
+  navigate: navigateRecord, preserveMargin
 });
 // Selection, unlike a fragment's textContent, preserves rendered line breaks
 // and skips unselectable runs. Keep comparison markup off the clipboard.
@@ -1160,11 +1160,11 @@ function keepMarginTop(target, top) {
   if (shift) (compact.matches ? window : $('#threads')).scrollBy(0, shift);
 }
 
-// Saved rows can change independently of a snapshot. Compensate only for
-// their immediate displacement, never by revisiting or refocusing a target.
+// Saved drafts and pass records can change independently of a snapshot.
+// Anchor the focus at the time of the change, not when the read started.
 function preserveMargin(change) {
   const focused = document.activeElement;
-  if (!focused.closest('#cards, #drafts')) return change();
+  if (!focused.closest('#threads')) return change();
   const top = visibleMarginTop(focused);
   change();
   if (document.activeElement === focused) keepMarginTop(focused, top);

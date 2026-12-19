@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { renameSync, writeFileSync } = require('node:fs');
 const { openLive, painted } = require('./open');
 const { test, join } = require('./present');
-const { button, message } = require('./discussion');
+const { button, card, change, message } = require('./discussion');
 
 async function search(page, query) {
   await button(page, 'Search').click();
@@ -10,6 +10,130 @@ async function search(page, query) {
   await page.locator('#query').press('Enter');
   await expect(page.locator('#comment-match')).toBeFocused();
 }
+
+async function livePass(page, session) {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a cache and queue.\n');
+  const earlier = cli('comment', file, '--quote', 'cache', '--body', 'Which cache?').thread;
+  await openLive(page, await start());
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  const later = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?').thread;
+  const records = page.locator('#round-records');
+  const record = id => records.getByRole('button').filter({ hasText: id });
+  await expect(record(later.messages[0].id)).toContainText('New message');
+  function reply(thread) {
+    return cli('reply', file, thread.id, '--author', 'Lee', '--body', 'Check the design.').thread.messages.at(-1);
+  }
+  return { earlier, later, record, reply };
+}
+
+test('Enter follows the focused pass record after replies arrive above and below it', { tag: '@journey' },
+  async ({ page, session }) => {
+    const { earlier, later, record, reply } = await livePass(page, session);
+    const id = later.messages[0].id;
+    await record(later.id).focus();
+    await page.keyboard.press('Tab');
+    await expect(record(id)).toBeFocused();
+    const first = reply(earlier);
+    const last = reply(later);
+    await expect(record(first.id)).toBeVisible();
+    await expect(record(last.id)).toBeVisible();
+    // Use the real active element: locator.press would refocus a replacement.
+    await page.keyboard.press('Enter');
+    await expect(message(page, id)).toBeFocused();
+    await expect(message(page, id)).toHaveAttribute('aria-current', 'true');
+    await expect(message(page, id)).toBeInViewport();
+
+    await record(id).focus();
+    const top = (await record(id).boundingBox()).y;
+    await expect(record(id)).toBeInViewport();
+    await expect(record(id)).toContainText('thread #2');
+    change(session, 'delete-thread', earlier.id);
+    await expect(record(id)).toContainText('thread #1');
+    await expect(record(id)).toBeFocused();
+    await expect(record(id)).toBeInViewport();
+    expect(Math.abs((await record(id).boundingBox()).y - top)).toBeLessThanOrEqual(1);
+
+    await record(last.id).focus();
+    change(session, 'delete', later.id, last.id);
+    await expect(record(last.id)).toHaveCount(0);
+    const records = page.getByRole('group', { name: 'Since your pass' });
+    await expect(records).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(records).toBeFocused();
+    await expect(record(id)).toBeVisible();
+  });
+
+test('live pass updates keep focused evidence and a typing reviewer in place', { tag: '@journey' },
+  async ({ page, session }) => {
+    const { earlier, later, record, reply } = await livePass(page, session);
+    const { file, cli } = session;
+    const { thread, revision } = cli('thread', file, later.id);
+    const result = cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+      '--guard', thread.controls[0].guard, '--body', 'See the cache.', '--start', '6', '--end', '11');
+    const evidence = result.thread.messages.at(-1).id;
+    await record(evidence).press('Enter');
+    const report = message(page, evidence);
+    await expect(report).toBeFocused();
+    await expect(report).toBeInViewport();
+    async function stayOn(target) {
+      const top = (await target.boundingBox()).y;
+      reply(later);
+      reply(earlier);
+      const newest = reply(earlier);
+      await expect(record(newest.id)).toBeVisible();
+      await expect(target).toBeFocused();
+      await expect(target).toBeInViewport();
+      expect(Math.abs((await target.boundingBox()).y - top)).toBeLessThanOrEqual(1);
+    }
+    await stayOn(report);
+    await button(card(page, later.id), 'Reply').press('Enter');
+    const field = page.locator('#message');
+    await field.fill('Keep writing');
+    await field.press('Home');
+    await stayOn(field);
+    await page.keyboard.type('Please ');
+    await expect(field).toHaveValue('Please Keep writing');
+    await expect(page.locator('#composer blockquote')).toHaveText('queue');
+  });
+
+test('live pass updates leave comparison controls and newly chosen focus alone', async ({ page, session }) => {
+  const { earlier, later, record, reply } = await livePass(page, session);
+  writeFileSync(session.file, 'Use a cache and queue.\n\nNew section.\n');
+  await expect(page.locator('#document')).toContainText('New section.');
+  const compare = button(page, 'Compare');
+  await compare.focus();
+  const top = (await compare.boundingBox()).y;
+  await expect(record(reply(earlier).id)).toBeVisible();
+  await expect(compare).toBeFocused();
+  expect(Math.abs((await compare.boundingBox()).y - top)).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Enter');
+  const source = button(page, 'Source of change 1');
+  await source.focus();
+  await expect(record(reply(later).id)).toBeVisible();
+  await expect(source).toBeFocused();
+  await expect(source).toBeInViewport();
+
+  // Hold the real digest result so focus can change between the incoming
+  // snapshot and its async classification, independent of browser speed.
+  await page.evaluate(() => {
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const gate = new Promise(resolve => { window.resumeDigests = resolve; });
+    crypto.subtle.digest = async (...args) => {
+      const result = await digest(...args);
+      await gate;
+      return result;
+    };
+  });
+  await record(later.messages[0].id).focus();
+  const newest = reply(earlier);
+  await expect(message(page, newest.id)).toBeVisible();
+  await button(page, 'Search').focus();
+  await page.evaluate(() => window.resumeDigests());
+  await expect(record(newest.id)).toBeVisible();
+  await expect(button(page, 'Search')).toBeFocused();
+});
 
 test('evidence replaces the search hit without retargeting a private comment', async ({ page, presentation }) => {
   const { present, cli } = presentation;

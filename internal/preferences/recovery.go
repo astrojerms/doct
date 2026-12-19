@@ -27,9 +27,29 @@ import (
 // or even whether the profile contains a draft for this reviewer.
 var ErrUnlock = errors.New("cannot unlock review draft")
 
+// ErrUnlockPass is the comparison pass equivalent of ErrUnlock.
+var ErrUnlockPass = errors.New("cannot restore comparison pass")
+
+// ErrRecoveryUncertain means the checkpoint may already be visible, but
+// publication or durability could not be confirmed. Keep the recovery handle.
+var ErrRecoveryUncertain = errors.New("recovery checkpoint durability uncertain")
+
 const (
 	codeBytes       = 32
 	generationBytes = 4
+)
+
+// A namespace keys, names and locks its records apart from every other
+// kind. A code derives a different key and file in each, so no code opens
+// more than one kind of record.
+type recoveryKind struct {
+	format, dir, noun string
+	unlock            error
+}
+
+var (
+	reviewDrafts     = recoveryKind{"doct terminal recovery v1", "recovery", "review draft", ErrUnlock}
+	comparisonPasses = recoveryKind{"doct comparison pass v1", "passes", "comparison pass", ErrUnlockPass}
 )
 
 // Recovery is one terminal's handle to one private presentation draft.
@@ -37,6 +57,7 @@ const (
 // including the listener binding and any frozen operation. Unlike an ordinary
 // Draft, a conflict must never fork or revive the saved work.
 type Recovery struct {
+	kind              *recoveryKind
 	box               cipher.AEAD
 	name              string
 	scope             [sha256.Size]byte
@@ -47,21 +68,42 @@ type Recovery struct {
 // ProtectReview generates the code before writing anything. The reviewer can
 // keep it separately or cancel enrollment before the first explicit Save.
 func ProtectReview(reviewID, documentID, author string) (*Recovery, string, error) {
+	if validate(reviewID) != nil {
+		return nil, "", unsupportedOr(ErrUnlock)
+	}
+	return protect(&reviewDrafts, reviewID, documentID, author)
+}
+
+// ProtectPass enrolls one live comparison pass, bound to the exact reviewer
+// and document and to the presentation review ID, which is empty outside a
+// presentation. It shares no key, file or directory with review drafts.
+func ProtectPass(documentID, reviewID, author string) (*Recovery, string, error) {
+	return protect(&comparisonPasses, reviewID, documentID, author)
+}
+
+func unsupportedOr(err error) error {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		return errors.ErrUnsupported
+	}
+	return err
+}
+
+func protect(kind *recoveryKind, reviewID, documentID, author string) (*Recovery, string, error) {
 	var seed [codeBytes]byte
 	rand.Read(seed[:])
-	r, err := newRecovery(reviewID, documentID, author, seed[:])
+	r, err := newRecovery(kind, reviewID, documentID, author, seed[:])
 	if err != nil {
 		return nil, "", err
 	}
 	return r, base64.RawURLEncoding.EncodeToString(seed[:]), nil
 }
 
-func newRecovery(reviewID, documentID, author string, seed []byte) (*Recovery, error) {
+func newRecovery(kind *recoveryKind, reviewID, documentID, author string, seed []byte) (*Recovery, error) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return nil, errors.ErrUnsupported
 	}
-	if validate(reviewID) != nil || validate(documentID) != nil || validate(author) != nil || len(author) > 4096 {
-		return nil, ErrUnlock
+	if !utf8.ValidString(reviewID) || validate(documentID) != nil || validate(author) != nil || len(author) > 4096 {
+		return nil, kind.unlock
 	}
 	config, err := os.UserConfigDir()
 	if err != nil {
@@ -78,7 +120,7 @@ func newRecovery(reviewID, documentID, author string, seed []byte) (*Recovery, e
 
 	// Derive independent key and opaque draft ID from the reviewer-held
 	// secret. Locating a draft needs no index of names or review identities.
-	const format = "doct terminal recovery v1"
+	format := kind.format
 	material, err := hkdf.Key(sha256.New, seed, nil, format, 64)
 	if err != nil {
 		return nil, err
@@ -91,7 +133,7 @@ func newRecovery(reviewID, documentID, author string, seed []byte) (*Recovery, e
 	if err != nil {
 		return nil, err
 	}
-	r := &Recovery{box: box, name: filepath.Join(config[1:], "doct", "recovery", hex.EncodeToString(material[32:]))}
+	r := &Recovery{kind: kind, box: box, name: filepath.Join(config[1:], "doct", kind.dir, hex.EncodeToString(material[32:]))}
 	h := sha256.New()
 	for _, field := range []string{format, r.name, reviewID, documentID, author} {
 		fmt.Fprintf(h, "%d:%s", len(field), field)
@@ -109,14 +151,27 @@ func (r *Recovery) aad(generation uint32) []byte {
 // UnlockReview authenticates one complete checkpoint without creating or
 // changing storage. It does not authorize adopting the saved live listener.
 func UnlockReview(reviewID, documentID, author, code string) (*Recovery, []byte, error) {
+	if validate(reviewID) != nil {
+		return nil, nil, unsupportedOr(ErrUnlock)
+	}
+	return unlock(&reviewDrafts, reviewID, documentID, author, code)
+}
+
+// UnlockPass authenticates one saved comparison pass under the exact binding
+// it was saved with. It never reads or changes review drafts.
+func UnlockPass(documentID, reviewID, author, code string) (*Recovery, []byte, error) {
+	return unlock(&comparisonPasses, reviewID, documentID, author, code)
+}
+
+func unlock(kind *recoveryKind, reviewID, documentID, author, code string) (*Recovery, []byte, error) {
 	if len(code) != base64.RawURLEncoding.EncodedLen(codeBytes) {
-		return nil, nil, ErrUnlock
+		return nil, nil, kind.unlock
 	}
 	seed, err := base64.RawURLEncoding.Strict().DecodeString(code)
 	if err != nil || len(seed) != codeBytes {
-		return nil, nil, ErrUnlock
+		return nil, nil, kind.unlock
 	}
-	r, err := newRecovery(reviewID, documentID, author, seed)
+	r, err := newRecovery(kind, reviewID, documentID, author, seed)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -127,18 +182,18 @@ func UnlockReview(reviewID, documentID, author, code string) (*Recovery, []byte,
 			return err
 		}
 		if len(file.Data) < generationBytes || binary.BigEndian.Uint32(file.Data) == 0 {
-			return ErrUnlock
+			return kind.unlock
 		}
 		r.generation = binary.BigEndian.Uint32(file.Data)
 		data, err = r.box.Open(nil, nil, file.Data[generationBytes:], r.aad(r.generation))
 		if err != nil {
-			return ErrUnlock
+			return kind.unlock
 		}
 		r.fingerprint = file.Fingerprint()
 		return nil
 	})
 	if errors.Is(err, os.ErrNotExist) {
-		err = ErrUnlock
+		err = kind.unlock
 	}
 	if err != nil {
 		return nil, nil, err
@@ -150,10 +205,10 @@ func UnlockReview(reviewID, documentID, author, code string) (*Recovery, []byte,
 // A generation fits the per-key message limit for random-nonce GCM.
 func (r *Recovery) Save(data []byte) error {
 	if len(data) > maxRecord {
-		return errors.New("review draft exceeds 8 MiB")
+		return errors.New(r.kind.noun + " exceeds 8 MiB")
 	}
 	if r.generation == math.MaxUint32 {
-		return errors.New("review draft save limit reached")
+		return errors.New(r.kind.noun + " save limit reached")
 	}
 	return r.locked(r.generation == 0, func(root *boundfs.Root) error {
 		var old *boundfs.File
@@ -174,16 +229,23 @@ func (r *Recovery) Save(data []byte) error {
 		}
 		defer stage.Discard()
 		file, err := stage.PublishChecked(old, func() error { return r.checkDir(root, false) })
-		if file.Info != nil {
-			// Even a failed directory sync can follow a committed rename.
-			// Keep our new comparison point but report the durability error.
-			r.generation, r.fingerprint = next, file.Fingerprint()
-		}
-		if errors.Is(err, os.ErrExist) {
-			return ErrDraftChanged
-		}
-		return err
+		return r.saveResult(next, file, err)
 	})
+}
+
+func (r *Recovery) saveResult(next uint32, file boundfs.File, err error) error {
+	if file.Info != nil {
+		// Rename committed, even if the directory sync or recheck failed.
+		// Future saves and discard must compare against the new generation.
+		r.generation, r.fingerprint = next, file.Fingerprint()
+	}
+	if err != nil && (file.Info != nil || errors.Is(err, boundfs.ErrRenameUncertain)) {
+		return errors.Join(ErrRecoveryUncertain, err)
+	}
+	if errors.Is(err, os.ErrExist) {
+		return ErrDraftChanged
+	}
+	return err
 }
 
 // Discard removes only the matching generation, including on receipt cleanup.
@@ -209,7 +271,7 @@ func (r *Recovery) read(root *boundfs.Root) (boundfs.File, error) {
 		return boundfs.File{}, errors.New("review recovery requires a private file owned by this user (chmod 600)")
 	}
 	if file.Info == nil {
-		return boundfs.File{}, ErrUnlock
+		return boundfs.File{}, r.kind.unlock
 	}
 	return file, nil
 }

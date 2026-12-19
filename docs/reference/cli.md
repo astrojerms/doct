@@ -316,8 +316,10 @@ assignment, review requests, responses, notifications and proposal decisions.
 are separate. `doct comment` and `doct reply` always post immediately,
 including on a presentation URL. To submit them in one round, use the
 live browser or `doct tui URL`.
+[`doct address`](review-commands.md#report-addressed-feedback) reports
+feedback addressed with explicit evidence.
 For `edit PATH` without a message ID, `checkpoint`, `history`, `show`,
-`compare` and `restore`, see [local Markdown commands](../guides/revision-history.md#command-reference).
+`compare`, `restore` and `round`, see [local Markdown commands](../guides/revision-history.md#command-reference).
 [Sync commands](../guides/offline-sync.md#command-reference) are local only and
 guard both file pairs with a plan rather than `--revision`.
 
@@ -366,6 +368,12 @@ to check source bytes. [Source reads](#read-a-document) have a different shape.
 | `link` | `link` |
 | `trash` | `trash` controls without discussion text |
 | `purge` | `id`, `scope` (`message` or `thread`), and for a message, `thread_id`. Preview adds `warning` and `guard`; confirmation reports `purged: true`. |
+
+`thread --json` also returns `work` from the same snapshot as the thread
+guard. It's an array with that discussion's [remaining work](review-commands.md#summary-and-notifications)
+or `[]` if none remains. On protected HTTPS only, `actor` identifies the
+authenticated caller: `name` and `agent` (`true` for an agent, `false` for
+a person). Use each message's `author` field to identify who posted it.
 
 The separate preference command `doct author --json` returns `author`,
 empty when unset.

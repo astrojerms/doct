@@ -151,6 +151,58 @@ the state file on `serve` instead of redirecting stdin. Repeat `--asset
 RELATIVE` for each independently approved image on `serve`, `follow`, and
 `resume`. Recheck the files first. Restart `follow` to renew its own grants.
 
+### Resume from remaining work
+
+**For a presentation**, [continue the original task](#continue-the-task)
+instead. Two presentations can share the same document and discussion.
+Use the saved `review_id` with [bound MCP](../reference/presentations.md#poll-with-mcp)
+and replay `feedback` from the processed cursor. Match pending
+`submission_id`s and visible thread and message IDs before
+[reconciling actions and sending guarded replies](#recover-without-acting-twice).
+Don't substitute the local file or a queue of all open threads for
+submitted feedback.
+
+**For an ordinary review**, [examples/resume.py](../../examples/resume.py)
+uses doct v0.20.0 or later to rebuild an agent's queue from
+[`work`](../reference/review-commands.md#remaining-work) without a review
+pass or private history. Use a local file or a protected HTTPS session.
+The example refuses all HTTP URLs, including presentation listeners.
+Keep a separate state file in a private directory for each review and
+handle. Run `plan` before preparing evidence:
+
+```sh
+python3 examples/resume.py plan design.md --as jo --state "$work/jo.json"
+python3 examples/resume.py address design.md --as jo --state "$work/jo.json" \
+    --thread THREAD_ID --message MESSAGE_ID --suggestion SUGGESTION_ID < evidence.md
+```
+
+`plan` checks that the work on each thread matches the summary and that
+the queue still matches after inspection. If the checks pass, it prints
+one JSON line per thread, including the revision and guard it saves.
+Check the feedback and the proposed evidence against that inspection.
+If the source or discussion changed, run `plan` again and reconsider the
+evidence. If the placement is uncertain, ask the reviewer to check it.
+
+`address` uses the saved revision and guard to
+[report the message addressed](../reference/review-commands.md#report-addressed-feedback).
+Supply a nonempty suggestion ID, specify a range with `--start` and
+`--end`, or omit both kinds of link. On a protected session, `--as` must
+match the authenticated name. The example checks this before recording
+an attempt or posting evidence.
+
+Before posting, `address` saves the attempt, the guard for the exact
+feedback, and the IDs already on the thread. If you lose the result, run
+`plan`. It checks for a unique new report matching the inspected feedback,
+evidence, and author. If the feedback changed or the result is ambiguous,
+inspect the thread manually instead of posting again. On a protected
+session, `plan` reports a lost result as inconclusive. Your current
+credentials don't prove which account posted an earlier report.
+
+Neither command resolves feedback, decides proposals, or requests another
+round. Reporting an address writes review format 7, so
+[upgrade everyone sharing the review](../getting-started/installation.md#upgrade-a-shared-review)
+first.
+
 ### Supply your own answer logic
 
 In a trusted copy of `examples/agent.py`, pass your Python function to
@@ -663,8 +715,9 @@ even on the first run so you can recover after an interruption:
    proposals, and decisions. Recheck **all** discussions used to prepare
    the answers before posting any of them. An answer on one thread might
    quote a message withdrawn from another. Match confirmed IDs or a
-   unique, exact new result absent from the pre-write IDs. Exclude replies
-   listed in `submitted_message_ids` in the bound `thread` result: a
+   unique, exact new result absent from the pre-write IDs. For an ordinary
+   reply, exclude requests, responses, and address reports. Also exclude
+   replies listed in `submitted_message_ids` in the bound `thread` result: a
    reviewer can submit identical text under the host's name. Skip completed
    work. If uncertain, report it instead of posting again. For separately
    authorized source changes, see

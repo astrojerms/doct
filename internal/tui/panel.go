@@ -143,6 +143,9 @@ func (m *model) messageKind() string {
 	if t.Messages[i].Response != nil {
 		return "response"
 	}
+	if t.Messages[i].Address != nil {
+		return "report"
+	}
 	// A highlight has no opener. Its first message is a later reply.
 	if i == 0 && t.HasOpener() {
 		return "comment"

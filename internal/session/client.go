@@ -214,9 +214,7 @@ func ApplyWithAssets(ctx context.Context, target string, a Action, images asset.
 	if err != nil {
 		return Result{}, err
 	}
-	if s.token != "" {
-		a.Author = "" // Only the server can attribute an authenticated action.
-	} else if a.Op == "accept" {
+	if s.token == "" && a.Op == "accept" {
 		return Result{}, ErrDenied
 	}
 	needInstance := a.Instance == "" && (s.token != "" || a.Managed() || a.Collaboration())
@@ -231,13 +229,17 @@ func ApplyWithAssets(ctx context.Context, target string, a Action, images asset.
 		if err := a.Bind(view); err != nil {
 			return Result{}, err
 		}
-	} else if a.Revision == "" || needInstance || checkPresentation || a.Collaboration() && a.ExpectedDocumentID == nil {
+	} else if a.Revision == "" || needInstance || checkPresentation || a.Collaboration() && a.ExpectedDocumentID == nil ||
+		s.token != "" && a.Op == "address" && a.Author != "" {
 		// Skip decoding rendered HTML and discussions just to obtain guards.
 		var guard documentGuard
 		if err := s.requestJSON(ctx, "/api/document", nil, &guard); err != nil {
 			return Result{}, err
 		}
 		if err := s.checkActor(guard.Actor); err != nil {
+			return Result{}, err
+		}
+		if err := a.checkAddressAuthor(guard.Actor); err != nil {
 			return Result{}, err
 		}
 		if guard.Presentation != nil {
@@ -268,7 +270,17 @@ func ApplyWithAssets(ctx context.Context, target string, a Action, images asset.
 	return s.submit(ctx, &a)
 }
 
+func (a *Action) checkAddressAuthor(actor *Actor) error {
+	if a.Op == "address" && actor != nil && a.Author != "" && a.Author != actor.Name {
+		return fmt.Errorf("%w: address --author does not match the authenticated name", ErrDenied)
+	}
+	return nil
+}
+
 func (s remoteSession) submit(ctx context.Context, a *Action) (Result, error) {
+	if s.token != "" {
+		a.Author = "" // Only the server can attribute an authenticated action.
+	}
 	var body any = a
 	if s.workspace {
 		body = &struct {
@@ -293,6 +305,9 @@ func (s remoteSession) submit(ctx context.Context, a *Action) (Result, error) {
 	}
 	if t := result.Thread; t != nil {
 		if err := s.checkLocation(t); err != nil {
+			return Result{}, err
+		}
+		if err := t.checkEvidence(result.Revision, nil); err != nil {
 			return Result{}, err
 		}
 		if err := s.checkTargetResult(a, &result); err != nil {
@@ -348,6 +363,21 @@ func (b snapshotBody) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// Bound the negotiated workspace snapshot before decoding. Raw source can
+// expand sixfold (C0 controls). In the sidecar those controls are already
+// escaped; without HTML escaping only U+2028 and U+2029 can double in size.
+// An address ID appears at most seven times: message, control, state key,
+// two reverse links, verification item and pending proposal's reverse link.
+// Other IDs, including each stored reference to a target, occur less often.
+//
+// Allow 1 KiB per record for guards, locations and work structure, plus
+// one escaped 512-byte preview per artifact thread (requires a message).
+// Inventory entries have bounded keys and captions or 128-rune labels.
+// The envelope covers the path, actor, instance and document metadata.
+const workspaceDocumentLimit int64 = (6+7*2)*review.MaxSharedBytes +
+	(1024+6*512/2)*review.MaxSharedRecords +
+	2048*(artifact.MaxArtifacts+artifact.MaxElements) + 32<<10
 
 func (s remoteSession) requestJSON(ctx context.Context, path string, input, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -405,20 +435,20 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 		dst = &actionResponse{out.(*Result)}
 	}
 	if s.workspace {
-		// Leave room for worst-case JSON escaping of both 16 MiB inputs
-		// and IDs repeated in controls, plus guards and locations.
-		limit := int64(320 << 20)
-		records := projectionRecords
-		if path == "/api/workspace" {
+		limit := int64(320 << 20) // Mutation receipts have neither source nor work.
+		catalog := path == "/api/workspace"
+		switch path {
+		case "/api/document":
+			limit = workspaceDocumentLimit
+		case "/api/workspace":
 			limit = 16 << 20
-			records = 1024 // 200 inbox rows with up to three reasons each
 		}
 		if resp.ContentLength > limit {
 			return errors.New("workspace response too large")
 		}
 		limited = io.LimitedReader{R: reader, N: limit + 1}
 		reader = &limited
-		dst = &workspaceResponse{out, records}
+		dst = &workspaceResponse{out, catalog}
 	}
 	dec := json.NewDecoder(reader)
 	if err := dec.Decode(dst); err != nil {
@@ -451,7 +481,7 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 
 // Inspect the decoded strings, not the wire bytes: the peer can JSON-escape
 // any part of a reflected bearer token. Session records are typed trees of
-// structs, slices and pointers; skip private state such as time.Location.
+// structs, slices, evidence maps and pointers; skip private time.Location state.
 func containsCredential(v reflect.Value, token string) bool {
 	switch v.Kind() {
 	case reflect.String:
@@ -464,6 +494,12 @@ func containsCredential(v reflect.Value, token string) bool {
 				return true
 			}
 		}
+	case reflect.Map:
+		for iter := v.MapRange(); iter.Next(); {
+			if containsCredential(iter.Key(), token) || containsCredential(iter.Value(), token) {
+				return true
+			}
+		}
 	case reflect.Slice:
 		for i := range v.Len() {
 			if containsCredential(v.Index(i), token) {
@@ -473,6 +509,13 @@ func containsCredential(v reflect.Value, token string) bool {
 	}
 	return false
 }
+
+// Keep the listener's diagnostic for ordinary URL clients while letting a
+// client with a known presentation distinguish a lost binding from a gap.
+type unavailableDocument string
+
+func (e unavailableDocument) Error() string { return string(e) }
+func (unavailableDocument) Unwrap() error   { return ErrDocumentUnavailable }
 
 func (s remoteSession) responseError(resp *http.Response) error {
 	switch {
@@ -493,6 +536,10 @@ func (s remoteSession) responseError(resp *http.Response) error {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&problem); err != nil ||
 		problem.Error == "" || s.token != "" && strings.Contains(problem.Error, s.token) {
 		problem.Error = fmt.Sprintf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	}
+	// A forbidden write alone doesn't imply loss of read access.
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden && resp.Request.Method == http.MethodGet {
+		return unavailableDocument(problem.Error)
 	}
 	if resp.StatusCode == http.StatusConflict {
 		if problem.Error == ErrStale.Error() {

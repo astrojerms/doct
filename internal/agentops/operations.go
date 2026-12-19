@@ -42,6 +42,11 @@ type Request struct {
 	Guard       string `json:"guard"`
 	Undo        string `json:"undo"`
 
+	// Address evidence names the addressed message and at most one link:
+	// a same-thread suggestion, or Start with End on Revision.
+	Message    string `json:"message"`
+	Suggestion string `json:"suggestion"`
+
 	// Typed comments carry the caller's original inspection. An explicit
 	// empty expected ID means the single-file review must not yet exist.
 	Target             artifact.Target `json:"target,omitzero"`
@@ -66,6 +71,9 @@ type Request struct {
 	// Remote MCP supplies the freshly authorized, pinned snapshot for this
 	// call only. Reads consume it; writes bind to it without a second read.
 	Session *session.View `json:"-"`
+
+	// CLI thread --json includes the work and identity observed with the guard.
+	ThreadContext bool `json:"-"`
 }
 
 type Source struct {
@@ -91,14 +99,21 @@ type ArtifactsResult struct {
 	Artifacts  []artifact.Entry `json:"artifacts"`
 }
 
+type threadActor struct {
+	Name  string `json:"name"`
+	Agent bool   `json:"agent"`
+}
+
 type ReviewResult struct {
-	Path       string            `json:"path"`
-	Revision   string            `json:"revision"`
-	DocumentID string            `json:"document_id"`
-	Instance   string            `json:"instance,omitempty"`
-	Thread     *session.Thread   `json:"thread,omitempty"`
-	Threads    []session.Thread  `json:"threads,omitzero"` // [] for an empty list
-	Diffs      map[string]string `json:"diffs,omitempty"`
+	Path       string              `json:"path"`
+	Revision   string              `json:"revision"`
+	DocumentID string              `json:"document_id"`
+	Instance   string              `json:"instance,omitempty"`
+	Thread     *session.Thread     `json:"thread,omitempty"`
+	Threads    []session.Thread    `json:"threads,omitzero"` // [] for an empty list
+	Diffs      map[string]string   `json:"diffs,omitempty"`
+	Work       []session.WorkGroup `json:"work,omitzero"`
+	Actor      *threadActor        `json:"actor,omitempty"`
 }
 
 // Detail includes proposal diffs from the same snapshot as the thread.
@@ -114,6 +129,19 @@ func Detail(result session.Result) ReviewResult {
 		}
 	}
 	return r
+}
+
+// ThreadDetail projects a view filtered to one visible discussion. CLI JSON
+// includes only that discussion's work and the authenticated actor, if any.
+func ThreadDetail(v session.View, withContext bool) ReviewResult {
+	detail := Detail(session.Result{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]})
+	if withContext {
+		detail.Work = session.Work(v)
+		if v.Actor != nil {
+			detail.Actor = &threadActor{Name: v.Actor.Name, Agent: v.Actor.Agent}
+		}
+	}
+	return detail
 }
 
 // A workspace document has no path target. Its relative label is only
@@ -266,7 +294,7 @@ func (q *operation) run(ctx context.Context) (any, error) {
 			if len(v.Threads) == 0 {
 				return nil, fmt.Errorf("thread %q not found", q.ID)
 			}
-			return Detail(session.Result{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Thread: &v.Threads[0]}), nil
+			return ThreadDetail(v, q.ThreadContext), nil
 		}
 		return list(v), nil
 	case "link", "follow", "trash":
@@ -289,7 +317,7 @@ func (q *operation) run(ctx context.Context) (any, error) {
 		return purge(ctx, q.path, *q.Request)
 	case "init", "highlight", "comment", "reply", "resolve", "reopen", "reattach",
 		"edit", "delete", "unhighlight", "delete-thread", "undo",
-		"assign", "unassign", "suggest", "accept", "reject", "request", "complete", "approve":
+		"assign", "unassign", "suggest", "accept", "reject", "request", "complete", "approve", "address":
 		return q.apply(ctx)
 	default:
 		return nil, fmt.Errorf("unknown operation %q", q.Op)

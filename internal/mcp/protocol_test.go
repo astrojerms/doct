@@ -140,7 +140,7 @@ func invoke(id int, name, arguments string) string {
 
 func TestRoleCatalogAndDirectCalls(t *testing.T) {
 	const reads = "read artifacts search outline section threads thread inbox changes link summary notifications"
-	const comments = reads + " comment reply suggest complete approve"
+	const comments = reads + " comment reply address suggest complete approve"
 	const edits = comments + " request assign unassign resolve reopen accept reject edit delete unhighlight delete_thread trash undo"
 	for role, allowed := range map[string]string{"": reads, "reader": reads, "commenter": comments, "editor": edits} {
 		t.Run(role, func(t *testing.T) {
@@ -185,6 +185,11 @@ func TestRoleCatalogAndDirectCalls(t *testing.T) {
 						slices.Contains(s.Required, "assignee") != (tool.Name == "request") || slices.Contains(s.Required, "revision") != (tool.Name != "request") {
 						t.Fatalf("incomplete review schema: %+v", s)
 					}
+				case "address":
+					if !slices.Equal(s.Required, []string{"id", "message", "body", "revision", "guard"}) ||
+						s.Properties["suggestion"] == nil || s.Properties["start"] == nil || s.Properties["end"] == nil {
+						t.Fatalf("incomplete address schema: %+v", s)
+					}
 				case "edit", "delete", "unhighlight", "delete_thread", "undo":
 					if s.Properties["revision"] == nil || !slices.Contains(s.Required, "guard") || !slices.Contains(s.Required, "id") ||
 						slices.Contains(s.Required, "undo") != (tool.Name == "undo") || slices.Contains(s.Required, "body") != (tool.Name == "edit") {
@@ -221,7 +226,7 @@ func TestPinAuthenticatedAgent(t *testing.T) {
 
 func TestAgentToolsIntersectLaunchAndCurrentRole(t *testing.T) {
 	const reads = "read artifacts search outline section threads thread inbox changes link summary notifications"
-	const comments = reads + " comment reply complete approve"
+	const comments = reads + " comment reply address complete approve"
 	const proposals = comments + " suggest"
 	for launch, expected := range map[string]map[string]string{
 		"reader":    {"reader": reads, "commenter": reads, "proposer": reads},

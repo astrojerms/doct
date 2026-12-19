@@ -261,3 +261,176 @@ test('refresh a live discussion after local saves and a confirmed restore, witho
     expect(body).not.toContain(privateValue);
   }
 });
+
+function roundReport(binary, { file }, name, ...args) {
+  const output = join(dirname(file), name + '.html');
+  execFileSync(binary, ['round', file, ...args, '--html', '-o', output], { env: profile(file), timeout: 10000 });
+  return pathToFileURL(output);
+}
+
+// Watch for policy violations: every script and style must match its hash.
+function violations(page) {
+  const errors = [];
+  page.on('console', message => { if (/Content.Security.Policy/i.test(message.text())) errors.push(message.text()); });
+  page.on('pageerror', error => errors.push(error.message));
+  return errors;
+}
+
+test('follow source-only changes and outstanding work from an offline report', async ({ binary, page, session }) => {
+  const { file, cli } = session;
+  writeFileSync(file, 'é [Read](old) next.\n');
+  cli('init', file);
+  const { guard } = cli('round', file, '--as', 'Jo');
+  const { entry } = cli('round', file, '--as', 'Jo', '--mark-reviewed', guard);
+  writeFileSync(file, 'é [Read]() next.\n');
+  const { thread } = cli('comment', file, '--quote', 'next', '--body', 'Private question');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'private proposal');
+  const report = roundReport(binary, session, 'removed', '--as', 'Jo');
+  const reverse = compare(binary, session, 'added', 'current', entry.id);
+  const requests = await offline(page, report, reverse);
+  const errors = violations(page);
+  for (const url of [reverse, report]) {
+    await page.goto(url.href);
+    const preview = page.getByRole('region', { name: 'Inline changes preview' });
+    await expect(preview).toHaveText('é Read next.');
+    await expect(preview.locator('del,ins')).toHaveCount(0);
+    await expect(page.locator('#v1')).toContainText('Visible only in source');
+    for (const [name, prefix] of [['Before', 'b'], ['After', 'a']]) {
+      const removed = (url === report) === (name === 'Before');
+      const link = page.locator('#c1').getByRole('link', { name: `${name} source, bytes [10, ${removed ? 13 : 10})` });
+      await link.click();
+      const mark = page.locator(`#${prefix}1`);
+      await expect(mark).toBeVisible();
+      await expect(mark).toHaveText(removed ? 'old' : '⁁ change 1');
+    }
+  }
+  await page.getByRole('link', { name: 'Work', exact: true }).click();
+  const group = page.locator('#work section');
+  await expect(group).toHaveCount(1);
+  const id = await group.locator('h3 code').innerText();
+  expect(cli('thread', file, id).thread.id).toBe(thread.id);
+  await expect(group.locator('li code')).toHaveText([thread.messages[0].id, suggestion.id]);
+  expect(await page.content()).not.toMatch(/Private question|private proposal/);
+  expect(errors).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test('keep equivalent entity spellings in source while marking a real change offline', async ({ binary, page, session }) => {
+  const { file, cli } = session;
+  writeFileSync(file, '[1&#46;2&#46;3](hidden)\n\n# Heading\n\n1&#46;2&#46;3\n');
+  cli('init', file);
+  const first = cli('checkpoint', file).entry.id;
+  writeFileSync(file, '[1.2.3](hidden)\n\n# Heading\n\n1.9.3\n');
+  const report = compare(binary, session, 'entities', first, 'current');
+  const requests = await offline(page, report);
+  await page.goto(report.href);
+  const preview = page.getByRole('region', { name: 'Inline changes preview' });
+  await expect(preview.locator('a')).toHaveText('1.2.3');
+  await expect(preview.locator('h1')).toHaveText('Heading');
+  await expect(page.locator('#v1')).toContainText('Visible only in source');
+  for (const [name, id, text] of [['Before', 'b1', '&#46;2&#46;'], ['After', 'a1', '.2.']]) {
+    await page.locator('#v1').getByRole('link', { name }).click();
+    await expect(page.locator(`#${id}`)).toBeVisible();
+    await expect(page.locator(`#${id}`)).toHaveText(text);
+  }
+  await page.locator('#c2').getByRole('link', { name: 'In the document' }).click();
+  await expect(preview.locator('del')).toHaveText('Removed .2.');
+  await expect(preview.locator('ins')).toHaveText('.9.');
+  expect(requests).toEqual([]);
+});
+
+test('keep multiline trailing whitespace in source without striking unchanged code offline', async ({ binary, page, session }) => {
+  const { file, cli } = session;
+  writeFileSync(file, '```\nfoo\nbar\nbaz\n```\n\nUse old.\n');
+  cli('init', file);
+  const first = cli('checkpoint', file).entry.id;
+  writeFileSync(file, '```\nfoo  \nbar\t\nbaz  \n```\n\nUse new.\n');
+  const report = compare(binary, session, 'spacing', first, 'current');
+  const requests = await offline(page, report);
+  await page.goto(report.href);
+  const preview = page.getByRole('region', { name: 'Inline changes preview' });
+  await expect(preview.locator('pre')).toHaveText('foo bar baz');
+  await expect(preview.locator('del')).toHaveText('Removed old');
+  await expect(preview.locator('ins')).toHaveText('new');
+  const change = page.locator('#v1');
+  await expect(change).toContainText('Visible only in source');
+  for (const [name, id, text] of [['Before', 'b1', '\nbar\nbaz'], ['After', 'a1', '  \nbar\t\nbaz  ']]) {
+    await change.getByRole('link', { name }).click();
+    const mark = page.locator(`#${id}`);
+    await expect(mark).toBeInViewport();
+    expect(await mark.textContent()).toBe(text);
+  }
+  expect(requests).toEqual([]);
+});
+
+test('place only rendered removals at the old paragraph boundary offline', async ({ binary, page, session }) => {
+  const { file, cli } = session;
+  const old = '**bold** [guide](destination)';
+  const tail = '\n\n# Heading\n';
+  writeFileSync(file, `A ${old}${tail}`);
+  cli('init', file);
+  const { guard } = cli('round', file, '--as', 'Jo');
+  cli('round', file, '--as', 'Jo', '--mark-reviewed', guard);
+  writeFileSync(file, `A${tail}`);
+  const report = roundReport(binary, session, 'paragraph', '--as', 'Jo');
+  const requests = await offline(page, report);
+  await page.goto(report.href);
+  await page.locator('#c1').getByRole('link', { name: 'In the document' }).click();
+  const preview = page.getByRole('region', { name: 'Inline changes preview' });
+  await expect(preview.locator('p del')).toHaveText('Removed bold guide');
+  await expect(preview.locator('h1')).toHaveText('Heading');
+  await expect(preview.locator('del [data-start], del a')).toHaveCount(0);
+  await page.locator('#c1').getByRole('link', { name: /Before source/ }).click();
+  await expect(page.locator('#b1')).toHaveText(old);
+  expect(requests).toEqual([]);
+});
+
+test('read inline changes in a narrow offline comparison and round report', async ({ binary, page, session }) => {
+  const { file, cli } = session;
+  writeFileSync(file, '# Plan\n\nShip the old plan.\n\nSome *text* here.\n\nKeep this.\n\nFinal paragraph.\n');
+  cli('init', file);
+  const first = cli('checkpoint', file).entry.id;
+  const missing = roundReport(binary, session, 'first-round', '--as', 'jo');
+  const guard = cli('round', file, '--as', 'jo').guard;
+  cli('round', file, '--as', 'jo', '--mark-reviewed', guard);
+  writeFileSync(file, '# Plan\n\nShip the new plan.\n\nSome **text** here.\n\nKeep this.\n');
+  const report = compare(binary, session, 'inline', first, 'current');
+  const round = roundReport(binary, session, 'second-round', '--as', 'jo');
+  await page.setViewportSize({ width: 360, height: 740 });
+  const requests = await offline(page, report, round, missing);
+  const errors = violations(page);
+
+  for (const url of [report, round]) {
+    await page.goto(url.href);
+    const inline = page.getByRole('region', { name: 'Inline changes preview' });
+    await expect(inline.locator('ins')).toHaveText('new');
+    await expect(inline.locator('.change-tag[id]')).toHaveText(['Change 1 · changed', 'Change 3 · removed']);
+    await expect(page.locator('#v2')).toContainText('Visible only in source');
+    await expect(page.locator('#c1 pre')).toHaveText(['old', 'new']);
+    const removed = inline.locator('del');
+    await expect(removed).toHaveText(['Removed old', 'Removed Final paragraph.']);
+    // Removed copies stay out of selections; mapped runs hold current bytes only.
+    expect(await removed.first().evaluate(node => getComputedStyle(node).userSelect)).toBe('none');
+    expect(await inline.locator('del span[data-start]').count()).toBe(0);
+    // Step from the change index to the exact source on each side.
+    await page.locator('#c1').getByRole('link', { name: /Before source/ }).click();
+    await expect(page.locator('#b1')).toBeVisible();
+    await expect(page.locator('#b1')).toHaveText('old');
+    await page.locator('#c3').getByRole('link', { name: /After source/ }).click();
+    await expect(page.locator('#a3')).toBeVisible();
+    await page.locator('#c1').getByRole('link', { name: 'In the document' }).click();
+    await expect(page.locator('#v1')).toBeInViewport();
+    expect(await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+  await expect(page.locator('#baseline')).toHaveText('available');
+  await expect(page.getByRole('article', { name: 'Current', exact: true })).toContainText('Ship the new plan.');
+  const text = await page.content();
+  for (const secret of [file, dirname(file), guard]) expect(text).not.toContain(secret);
+
+  await page.goto(missing.href);
+  await expect(page.locator('#baseline')).toHaveText('missing');
+  await expect(page.locator('#inline')).toHaveCount(0);
+  await expect(page.getByText('Nothing to compare against yet')).toBeVisible();
+  expect(errors).toEqual([]);
+  expect(requests).toEqual([]);
+});

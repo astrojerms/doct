@@ -89,8 +89,8 @@
           {{if or (not .Messages) (ne (index .Messages 0).CreatedAt .CreatedAt) (ne (index .Messages 0).Author .Author)}}
           <div class="byline">{{template "byline" .}}</div><p>{{if or $typed .Unhighlighted}}Started this thread{{else}}Highlighted this passage{{end}}</p>
           {{end}}
-          {{range .Messages}}
-          {{template "contributor" .}}
+          {{range $j, $m := .Messages}}
+          <div class="byline">{{if $t.AddressState}}Message #{{number $j}} · {{end}}{{template "contributor" .}}</div>
           {{if .Deleted}}<p><em>Message deleted</em></p>{{else}}
           {{if .Request}}
           {{$label := index $.Discussions.Requests .ID}}
@@ -99,16 +99,20 @@
           {{else if .Response}}
           {{$label := index $.Discussions.Requests .Response.RequestID}}
           <p><strong>{{if eq .Response.Outcome "approve"}}Approval{{else}}Completion{{end}} for request #{{$label.Number}}</strong>{{if $label.Stale}} · Stale{{end}}</p>
+          {{else if .Address}}
+          {{$label := index $.Discussions.Addresses .ID}}
+          <p><strong>Reported addressed</strong>{{with $label.State}} · {{.}}{{end}} · unverified report</p>
+          <small>For message #{{$label.TargetNumber}}{{with $label.SuggestionStatus}} · linked suggestion #{{$label.SuggestionNumber}}, {{.}}{{end}}{{if .Address.Start}} · reported bytes [{{.Address.Start}}, {{.Address.End}}) of {{if eq .Address.Revision $.Discussions.Revision}}the current{{else}}an earlier{{end}} revision{{end}}</small>
           {{end}}
           {{if .EditedAt}}<small class="edit">Edited by <bdi>{{.EditedBy}}</bdi> <time datetime="{{.EditedAt.Format "2006-01-02T15:04:05.999999999Z07:00"}}">{{.EditedAt.Format "2 Jan 2006 · 15:04:05 UTC"}}</time></small>{{end}}
           <div class="comment" dir="auto">{{comment .Body}}</div>
           {{end}}
           {{end}}
         </div>
-        {{range .Suggestions}}
+        {{range $j, $s := .Suggestions}}
         <div class="suggestion">
-          <strong>Suggestion · {{.Status}}</strong>
-          {{template "contributor" .}}
+          <strong>Suggestion{{if $t.AddressState}} #{{number $j}}{{end}} · {{.Status}}{{if eq .Status "accepted"}} · {{if not .AppliedRevision}}result unknown{{else if eq .AppliedRevision $.Discussions.Revision}}applied at the current revision{{else}}applied at an earlier revision{{end}}{{end}}</strong>
+          <div class="byline">Proposed by {{template "contributor" .}}</div>
           <del dir="auto">{{.Anchor.Quote}}</del>
           {{if .Replacement}}<ins dir="auto">{{.Replacement}}</ins>{{else}}Delete the selection{{end}}
         </div>
@@ -123,4 +127,4 @@
 </body>
 </html>
 {{define "byline"}}<strong><bdi>{{.Author}}</bdi></strong> <time datetime="{{.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.CreatedAt.Format "2 Jan 2006 · 15:04 UTC"}}</time>{{end}}
-{{define "contributor"}}<div class="byline">{{if .Agent}}<strong>Agent</strong> · {{end}}{{template "byline" .}}</div>{{end}}
+{{define "contributor"}}{{if .Agent}}<strong>Agent</strong> · {{end}}{{template "byline" .}}{{end}}

@@ -297,6 +297,56 @@ func TestPresentationMCPGuardedReply(t *testing.T) {
 	}
 }
 
+func TestPresentationMCPAddressFollowsReply(t *testing.T) {
+	l, batch := publishedReview(t)
+	defer l.Close()
+	v, err := session.LocalView(l.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	th := &v.Threads[0]
+	call := invoke(3, "address", fmt.Sprintf(`{"id":%q,"message":%q,"body":"Clarified which word.","revision":%q,"guard":%q}`,
+		th.ID, th.Messages[0].ID, v.Revision, th.Controls[0].Guard))
+	for _, role := range []string{"", "reader", "commenter", "editor"} {
+		before, err := os.ReadFile(l.Path + ".doct.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := presentationConversation(t, l.Record, role, workspaceInput(initialize, ready, list, call))
+		var catalog struct{ Tools []tool }
+		if err := json.Unmarshal(r[1].Result, &catalog); err != nil {
+			t.Fatal(err)
+		}
+		offered := map[string]bool{}
+		for _, tool := range catalog.Tools {
+			offered[tool.Name] = true
+		}
+		if offered["address"] != offered["reply"] || offered["address"] != (role == "commenter" || role == "editor") {
+			t.Fatalf("%q: address offered %t, reply offered %t", role, offered["address"], offered["reply"])
+		}
+		if !offered["address"] {
+			r[2].wantError(t, -32602)
+			if after, _ := os.ReadFile(l.Path + ".doct.json"); !bytes.Equal(after, before) {
+				t.Fatalf("%q: denied address changed the review", role)
+			}
+			continue
+		}
+		// Only the first permitted call can succeed: its guard is then stale.
+		if role == "commenter" {
+			got := toolThread(t, r[2])
+			m := got.Messages[len(got.Messages)-1]
+			if m.Author != "bot" || m.Address == nil || m.Address.MessageID != th.Messages[0].ID || got.Status != "open" {
+				t.Fatalf("presentation address: %+v", got)
+			}
+		} else {
+			r[2].content(t, true)
+		}
+	}
+	if page, err := l.Feedback(t.Context(), 1, false); err != nil || len(page.Events) != 0 || batch.ThreadIDs[0] != th.ID {
+		t.Fatalf("address generated presentation feedback: %+v, %v", page, err)
+	}
+}
+
 func TestPresentationMCPRejectWrongLaunch(t *testing.T) {
 	l, _ := publishedReview(t)
 	defer l.Close()

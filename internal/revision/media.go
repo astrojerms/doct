@@ -34,11 +34,15 @@ func loadGrants(l *live, names []string) (grants, error) {
 	if err != nil {
 		return grants{}, err
 	}
+	return grants{media{Images: imageEvidence(names, assets), Originals: originals, Assets: assets}}, nil
+}
+
+func imageEvidence(names []string, assets asset.Set) []Image {
 	images := make([]Image, len(names))
 	for i, name := range names {
 		images[i] = Image{Path: name, SHA256: assets[name].SHA256()}
 	}
-	return grants{media{Images: images, Originals: originals, Assets: assets}}, nil
+	return images
 }
 
 // Reopen every explicit grant under the checked parent at publication, even
@@ -82,7 +86,7 @@ func imageNames(images []Image) ([]string, bool) {
 
 func validImages(document string, images []Image) bool {
 	names, ok := imageNames(images)
-	return ok && portable.ValidImageNames(document, names)
+	return ok && portable.ValidCheckpointImageNames(document, names)
 }
 
 var errStoredImage = errors.New("invalid checkpoint image evidence")

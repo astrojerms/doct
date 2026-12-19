@@ -25,6 +25,8 @@ type Comparison struct {
 	Before              Side          `json:"before"`
 	After               Side          `json:"after"`
 	Hunks               []Hunk        `json:"hunks"`
+	Inline              []InlineEdit  `json:"inline"`
+	Touched             Touched       `json:"touched"`
 	ImageChanges        []ImageChange `json:"image_changes"`
 	ImageChangesLimited bool          `json:"image_changes_limited,omitempty"`
 	Placements          []Placement   `json:"placements"`
@@ -70,9 +72,10 @@ func comparison(meta Meta, before, after Side, file *review.File) (Comparison, e
 		return Comparison{}, err
 	}
 	images, limited := compareImages(before, after)
+	hunks, edits := Changes(before.Markdown, after.Markdown)
 	return Comparison{
 		Meta: meta, Before: before, After: after,
-		Hunks:        Diff(before.Markdown, after.Markdown),
+		Hunks: hunks, Inline: edits, Touched: TouchedSections(before.Markdown, after.Markdown, edits),
 		ImageChanges: images, ImageChangesLimited: limited, Placements: placements,
 	}, nil
 }

@@ -114,9 +114,12 @@ func validateDiscussionSource(path string, data []byte, files ...review.File) er
 		}
 		return a.Context == "" || fmt.Sprintf("%x", sha256.Sum256(data[a.Start-a.Before:end+a.After])) == a.Context
 	}
-	valid := func(t *review.Thread) bool {
+	valid := func(t *review.Thread, version int) bool {
 		if t.Hidden() {
 			return true
+		}
+		if version >= 7 && s.ValidateAddressRanges(t) != nil {
+			return false
 		}
 		if !t.Target.IsZero() {
 			return t.Anchor.Revision != s.Revision() || s.Artifacts().ValidateOriginal(t.Target, t.Anchor) == nil
@@ -141,12 +144,12 @@ func validateDiscussionSource(path string, data []byte, files ...review.File) er
 	}
 	for _, f := range files {
 		for i := range f.Threads {
-			if !valid(&f.Threads[i]) {
+			if !valid(&f.Threads[i], f.Version) {
 				return invalid()
 			}
 		}
 		for i := range f.History {
-			if t := f.History[i].Saved; t != nil && !valid(t) {
+			if t := f.History[i].Saved; t != nil && !valid(t, f.Version) {
 				return invalid()
 			}
 		}

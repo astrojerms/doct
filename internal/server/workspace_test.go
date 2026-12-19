@@ -166,8 +166,14 @@ func TestWorkspaceHTTPRoutesAndSchema(t *testing.T) {
 	cross := browserPost(s.site, "/api/workspace", `{"op":"list"}`, nil)
 	cross.Header.Set("Origin", "https://attacker.invalid")
 	request(t, s.site, cross, 403)
-	var view session.View
+	var view struct {
+		session.View
+		Headings json.RawMessage `json:"headings"`
+	}
 	s.call(t, "/d/A/api/document", "", "", 200, &view)
+	if string(view.Headings) != `[{"start":0,"level":1,"label":[[2,6]]}]` {
+		t.Fatalf("workspace lost the Plan heading offsets: %s", view.Headings)
+	}
 	if view.Path != "a/notes.md" || view.DocumentID != "A" || view.Instance == "" || !strings.Contains(view.HTML, "data-start=") {
 		t.Fatalf("incorrect workspace document: %+v", view)
 	}
@@ -177,6 +183,96 @@ func TestWorkspaceHTTPRoutesAndSchema(t *testing.T) {
 	var plain session.View
 	if err := json.Unmarshal(w.Body.Bytes(), &plain); err != nil || plain.HTML != "" || plain.Markdown != source || plain.Instance != view.Instance || plain.DocumentID != "A" {
 		t.Fatalf("incorrect source-only response: %v", err)
+	}
+	if plain.Work != nil || len(view.Work) != 1 || strings.Contains(w.Body.String(), `"headings"`) {
+		t.Fatal("legacy source view gained rendered fields or browser lost work")
+	}
+	r.Header.Set("Doct-Work", "1")
+	w = request(t, s.site, r, 200)
+	var current session.View
+	if err := json.Unmarshal(w.Body.Bytes(), &current); err != nil || len(current.Work) != 1 ||
+		current.Work[0].ThreadID != view.Work[0].ThreadID || strings.Contains(w.Body.String(), `"headings"`) {
+		t.Fatalf("negotiated source view missing work: %v", err)
+	}
+}
+
+func TestWorkspaceOpaqueWorkIDs(t *testing.T) {
+	s := serveReviews(t, false)
+	path := filepath.Join(s.root, "a/notes.md")
+	file, err := review.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	th := &file.Threads[0]
+	q, err := file.Request(th, th.Anchor, "Jo", "Lee", "Check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Scale the 14 MiB request ID down by 1024. In the original projection
+	// the four escaped copies alone occupied 336 MiB.
+	id := strings.Repeat("&", 14<<10)
+	q.ID = id
+	save := func() {
+		t.Helper()
+		var data strings.Builder
+		enc := json.NewEncoder(&data)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(file); err != nil {
+			t.Fatal(err)
+		}
+		// Literal line separators are valid UTF-8 JSON on disk.
+		raw := strings.ReplaceAll(data.String(), `\u2028`, "\u2028")
+		if len(raw) > 16<<10 {
+			t.Fatalf("scaled review exceeds 16 KiB: %d", len(raw))
+		}
+		if err := os.WriteFile(path+".doct.json", []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func() (session.View, int) {
+		t.Helper()
+		r := httptest.NewRequest("GET", s.origin+"/d/A/api/document", nil)
+		r.Header.Set("Doct-View", "source")
+		r.Header.Set("Doct-Work", "1")
+		w := request(t, s.site, r, 200)
+		var v session.View
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Work) != 1 || len(v.Threads) != 1 {
+			t.Fatalf("invalid negotiated snapshot: %v", err)
+		}
+		return v, w.Body.Len()
+	}
+	save()
+	v, size := get()
+	item := v.Work[0].Items[1]
+	if v.Threads[0].Messages[1].ID != id || v.Threads[0].Controls[2].ID != id || item.RequestID != id || item.MessageID != id {
+		t.Fatal("request ID changed in projection")
+	}
+	if size > 4*len(id)+4<<10 {
+		t.Errorf("14 KiB opaque request ID inflated response to %d bytes", size)
+	}
+
+	// An address linked to a pending suggestion contributes seven copies
+	// including the control, two reverse links and two work references.
+	q.ID = "request"
+	suggestion := review.Suggestion{ID: "suggestion", Author: "Lee", CreatedAt: q.CreatedAt, Status: "pending", Anchor: th.Anchor, Replacement: "Next"}
+	th.Suggestions = []review.Suggestion{suggestion}
+	report, err := file.Address(th, "Jo", false, "Reported", q.ID, th.Anchor.Revision, review.AddressLink{SuggestionID: suggestion.ID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report.ID = "a" + strings.Repeat("\u2028", 4600)
+	save()
+	if err := os.WriteFile(path, []byte(source+strings.Repeat("\x01", (16<<10)-len(source))), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, size = get()
+	if v.Threads[0].AddressState[report.ID] != review.AddressCurrent || v.Threads[0].Controls[3].ID != report.ID ||
+		v.Threads[0].AddressedBy["request"][0] != report.ID || v.Threads[0].AddressedBy[suggestion.ID][0] != report.ID ||
+		v.Work[0].Items[2].AddressID != report.ID || v.Work[0].Items[4].AddressedBy[0] != report.ID {
+		t.Fatal("lost evidence ID in projection")
+	}
+	if size > 6*(16<<10)+7*2*len(report.ID)+8<<10 {
+		t.Errorf("unexpected address or source expansion: %d bytes", size)
 	}
 }
 

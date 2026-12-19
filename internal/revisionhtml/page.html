@@ -12,6 +12,8 @@
   <header class="bar">
     <nav aria-label="Compare revisions">
       <strong>doct</strong>
+      <a href="#changes">Changes</a>
+      <a href="#inline">Inline</a>
       <a href="#before">Before</a>
       <a href="#after">After</a>
       <a href="#source">Source</a>
@@ -23,22 +25,24 @@
     <small>Offline · Read only · Keep this copy private</small>
     <h1>Revision comparison</h1>
     <p class="hint">{{if .Hunks}}Markdown changed.{{else}}Markdown unchanged.{{end}} Compare images separately. “current” means the file on disk when this copy was made.</p>
+    {{template "changes" .Inline}}
+    {{template "inline" .Inline}}
     <div class="pair" id="document">
       <article id="before" aria-label="Before" tabindex="-1">
         <header>
           <h2>Before</h2>
           {{template "identity" .Before}}
-          <details><summary>Before Markdown</summary>{{template "source" .Before}}</details>
+          <details><summary>Before Markdown</summary>{{template "source" .Before}}{{if not .Before.Markdown}}<p>Empty file</p>{{end}}<pre class="full" tabindex="0"><code>{{marked .Before.Markdown .Comparison.Inline true}}</code></pre></details>
         </header>
-        <div class="preview" tabindex="0" role="region" aria-label="Before preview">{{preview .Before}}</div>
+        <div class="preview" tabindex="0" role="region" aria-label="Before preview">{{.Inline.BeforeView}}</div>
       </article>
       <article id="after" aria-label="After" tabindex="-1">
         <header>
           <h2>After</h2>
           {{template "identity" .After}}
-          <details><summary>After Markdown</summary>{{template "source" .After}}</details>
+          <details><summary>After Markdown</summary>{{template "source" .After}}{{if not .After.Markdown}}<p>Empty file</p>{{end}}<pre class="full" tabindex="0"><code>{{marked .After.Markdown .Comparison.Inline false}}</code></pre></details>
         </header>
-        <div class="preview" tabindex="0" role="region" aria-label="After preview">{{preview .After}}</div>
+        <div class="preview" tabindex="0" role="region" aria-label="After preview">{{.Inline.AfterView}}</div>
       </article>
     </div>
     <section class="panel" id="source" aria-labelledby="source-title" tabindex="-1">
@@ -52,7 +56,7 @@
         {{if eq .Kind "remove"}}<div class="removed"><b>− Removed</b>
         {{else if eq .Kind "add"}}<div class="added"><b>+ Added</b>
         {{else}}<div class="context"><b>Context</b>{{end}}
-          <pre><code>{{changes .Text}}</code></pre>
+          <pre><code>{{changes .Text true}}</code></pre>
         </div>
         {{end}}
       </section>
@@ -99,7 +103,6 @@
 <p class="identity">Revision <code>{{.Revision}}</code></p>
 {{end}}
 {{define "source"}}
-<p class="hint">Control characters other than tabs and line feeds are escaped. A literal backslash appears as <code>\\</code>.</p>
-{{if .Markdown}}<pre class="full" tabindex="0"><code>{{source .Markdown}}</code></pre>{{else}}<p>Empty file</p>{{end}}
+<p class="hint">Control characters other than tabs and line feeds are escaped. A literal backslash appears as <code>\\</code>. Each change is highlighted.</p>
 {{end}}
 {{define "placement"}}<b>{{.State}}</b>{{if .Start}} · bytes [{{.Start}}, {{.End}}){{end}}{{with .Reason}} · {{.}}{{end}}{{end}}

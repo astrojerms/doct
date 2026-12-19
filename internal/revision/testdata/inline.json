@@ -1,0 +1,453 @@
+[
+  {
+    "name": "replace one word",
+    "before": "# Plan\n\nShip the old plan today.\n",
+    "after": "# Plan\n\nShip the new plan today.\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 17,
+          "end": 20
+        },
+        "after": {
+          "start": 17,
+          "end": 20
+        }
+      }
+    ]
+  },
+  {
+    "name": "insert paragraph",
+    "before": "one\n\nthree\n",
+    "after": "one\n\ntwo\n\nthree\n",
+    "inline": [
+      {
+        "kind": "added",
+        "before": {
+          "start": 5,
+          "end": 5
+        },
+        "after": {
+          "start": 5,
+          "end": 10
+        }
+      }
+    ]
+  },
+  {
+    "name": "delete final paragraph",
+    "before": "one\n\ntwo\n",
+    "after": "one\n",
+    "inline": [
+      {
+        "kind": "removed",
+        "before": {
+          "start": 4,
+          "end": 9
+        },
+        "after": {
+          "start": 4,
+          "end": 4
+        }
+      }
+    ]
+  },
+  {
+    "name": "add to empty file",
+    "before": "",
+    "after": "hello\n",
+    "inline": [
+      {
+        "kind": "added",
+        "before": {
+          "start": 0,
+          "end": 0
+        },
+        "after": {
+          "start": 0,
+          "end": 6
+        }
+      }
+    ]
+  },
+  {
+    "name": "remove every line",
+    "before": "a\nb\n",
+    "after": "",
+    "inline": [
+      {
+        "kind": "removed",
+        "before": {
+          "start": 0,
+          "end": 4
+        },
+        "after": {
+          "start": 0,
+          "end": 0
+        }
+      }
+    ]
+  },
+  {
+    "name": "remove final newline",
+    "before": "end\n",
+    "after": "end",
+    "inline": [
+      {
+        "kind": "removed",
+        "before": {
+          "start": 3,
+          "end": 4
+        },
+        "after": {
+          "start": 3,
+          "end": 3
+        }
+      }
+    ]
+  },
+  {
+    "name": "unicode combining",
+    "before": "Café été\n",
+    "after": "Cafe été\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 3,
+          "end": 12
+        },
+        "after": {
+          "start": 3,
+          "end": 12
+        }
+      }
+    ]
+  },
+  {
+    "name": "Indic conjunct with shared prefix",
+    "before": "क्त\n",
+    "after": "क्न\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 0,
+          "end": 9
+        },
+        "after": {
+          "start": 0,
+          "end": 9
+        }
+      }
+    ]
+  },
+  {
+    "name": "Indic conjunct with shared suffix",
+    "before": "क्त!",
+    "after": "त!",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 0,
+          "end": 9
+        },
+        "after": {
+          "start": 0,
+          "end": 3
+        }
+      }
+    ]
+  },
+  {
+    "name": "swap two lines",
+    "before": "A\nB\n",
+    "after": "B\nA\n",
+    "inline": [
+      {
+        "kind": "added",
+        "before": {
+          "start": 0,
+          "end": 0
+        },
+        "after": {
+          "start": 0,
+          "end": 2
+        }
+      },
+      {
+        "kind": "removed",
+        "before": {
+          "start": 2,
+          "end": 4
+        },
+        "after": {
+          "start": 4,
+          "end": 4
+        }
+      }
+    ]
+  },
+  {
+    "name": "emoji family",
+    "before": "hi 👨‍👩‍👧 there\n",
+    "after": "hi 👨‍👩‍👦 there\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 3,
+          "end": 21
+        },
+        "after": {
+          "start": 3,
+          "end": 21
+        }
+      }
+    ]
+  },
+  {
+    "name": "crlf to lf",
+    "before": "a\r\nb\r\n",
+    "after": "a\nb\r\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 1,
+          "end": 3
+        },
+        "after": {
+          "start": 1,
+          "end": 2
+        }
+      }
+    ]
+  },
+  {
+    "name": "crlf word",
+    "before": "x old\r\ny\r\n",
+    "after": "x new\r\ny\r\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 2,
+          "end": 5
+        },
+        "after": {
+          "start": 2,
+          "end": 5
+        }
+      }
+    ]
+  },
+  {
+    "name": "syntax only",
+    "before": "Some *text* here\n",
+    "after": "Some **text** here\n",
+    "inline": [
+      {
+        "kind": "changed",
+        "before": {
+          "start": 6,
+          "end": 10
+        },
+        "after": {
+          "start": 6,
+          "end": 12
+        }
+      }
+    ]
+  },
+  {
+    "name": "insert before crlf",
+    "before": "Café olé\r\nnext\r\n",
+    "after": "Café olé!\r\nnext\r\n",
+    "inline": [
+      {
+        "kind": "added",
+        "before": {
+          "start": 10,
+          "end": 10
+        },
+        "after": {
+          "start": 10,
+          "end": 11
+        }
+      }
+    ]
+  },
+  {
+    "name": "table before thematic break",
+    "before": "# Pricing\n\nDetails.\n\n## Costs\n\n| Item | Price |\n| --- | --- |\n| Plan | 5 |\n---\n## Next\n",
+    "after": "# Pricing\n\nDetails.\n\n## Costs\n\n| Item | Price |\n| --- | --- |\n| Plan | 12 |\n---\n## Next\n",
+    "inline": [
+      {"kind": "changed", "before": {"start": 71, "end": 72}, "after": {"start": 71, "end": 73}}
+    ],
+    "sections": ["Pricing", "Costs"]
+  },
+  {
+    "name": "quoted caption and table before setext heading",
+    "before": ">\t## Costs\r\n>\tCoût:\r\n>\tItem | Price\r\n>\t--- | ---\r\n>\tPlan | 5\r\n>\t---\r\n>\tNext\r\n>\t---",
+    "after": ">\t## Costs\r\n>\tCoût:\r\n>\tItem | Price\r\n>\t--- | ---\r\n>\tPlan | 12\r\n>\t---\r\n>\tNext\r\n>\t---",
+    "inline": [
+      {"kind": "changed", "before": {"start": 60, "end": 61}, "after": {"start": 60, "end": 62}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "nested list continuation",
+    "before": "# Top\n\n- Outer\n  - Inner\n    ## Child\n    old\n",
+    "after": "# Top\n\n- Outer\n  - Inner\n    ## Child\n    new\n",
+    "inline": [
+      {"kind": "changed", "before": {"start": 42, "end": 45}, "after": {"start": 42, "end": 45}}
+    ],
+    "sections": ["Top", "Child"]
+  },
+  {
+    "name": "setext rather than table with extra header column",
+    "before": "# Top\n\nPrices:\nItem | Price | Tax\n--- | ---\n---\nold\n",
+    "after": "# Top\n\nPrices:\nItem | Price | Tax\n--- | ---\n---\nnew\n",
+    "inline": [
+      {"kind": "changed", "before": {"start": 48, "end": 51}, "after": {"start": 48, "end": 51}}
+    ],
+    "sections": ["Top", "Prices:\nItem | Price | Tax\n--- | ---"]
+  },
+  {
+    "name": "heading in a Markdown HTML comment",
+    "before": "# Costs\n\n<!--\n# Hidden\n-->\n\nold",
+    "after": "# Costs\n\n<!--\n# Hidden\n-->\n\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 28, "end": 31}, "after": {"start": 28, "end": 31}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "raw HTML across a blank line",
+    "before": "# Costs\n\n<Pre>\n# Hidden\n\nFake\n===\n</pRE>\n## Real\nold",
+    "after": "# Costs\n\n<Pre>\n# Hidden\n\nFake\n===\n</pRE>\n## Real\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 49, "end": 52}, "after": {"start": 49, "end": 52}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "block tag ends at a blank line, not the closing tag",
+    "before": "# Costs\n\n<div>\n# Hidden\n</div>\nAlso hidden\n===\n\nold",
+    "after": "# Costs\n\n<div>\n# Hidden\n</div>\nAlso hidden\n===\n\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 48, "end": 51}, "after": {"start": 48, "end": 51}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "a sibling list item ends a quoted comment",
+    "before": "# Costs\n\n> - <!--\n>   # Hidden\n> - ## Real\n>   old",
+    "after": "# Costs\n\n> - <!--\n>   # Hidden\n> - ## Real\n>   new",
+    "inline": [
+      {"kind": "changed", "before": {"start": 47, "end": 50}, "after": {"start": 47, "end": 50}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "a fence ends with its quote",
+    "before": "# Costs\n\n> ~~~\n> # Hidden\n## Real\nold",
+    "after": "# Costs\n\n> ~~~\n> # Hidden\n## Real\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 34, "end": 37}, "after": {"start": 34, "end": 37}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "a quote inside a fence cannot close it",
+    "before": "# Costs\n\n```\n> ```\n# Hidden\n```\nold",
+    "after": "# Costs\n\n```\n> ```\n# Hidden\n```\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 32, "end": 35}, "after": {"start": 32, "end": 35}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "complete HTML tag before a table",
+    "before": "# Costs\n\n<widget data-x=\"a>b\">\n# Hidden\n\nDetails:\nItem | Price\n--- | ---\nPlan | 5\n---\nNext\n---\nold",
+    "after": "# Costs\n\n<widget data-x=\"a>b\">\n# Hidden\n\nDetails:\nItem | Price\n--- | ---\nPlan | 5\n---\nNext\n---\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 95, "end": 98}, "after": {"start": 95, "end": 98}}
+    ],
+    "sections": ["Costs", "Next"]
+  },
+  {
+    "name": "processing instruction, declaration and CDATA",
+    "before": "# Costs\n\n<?xml\n# Hidden\n?>\n<!DOCTYPE\n# Hidden\n>\n<![CDATA[\n# Hidden\n]]>\n## Real\nold",
+    "after": "# Costs\n\n<?xml\n# Hidden\n?>\n<!DOCTYPE\n# Hidden\n>\n<![CDATA[\n# Hidden\n]]>\n## Real\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 79, "end": 82}, "after": {"start": 79, "end": 82}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "inline tag in a paragraph and a single-line comment",
+    "before": "# Costs\n\nText\n<span>\n## Real\n<!-- note -->\n### Next\nold",
+    "after": "# Costs\n\nText\n<span>\n## Real\n<!-- note -->\n### Next\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 52, "end": 55}, "after": {"start": 52, "end": 55}}
+    ],
+    "sections": ["Costs", "Real", "Next"]
+  },
+  {
+    "name": "comment indented inside a list item",
+    "before": "# Costs\n\n-\n    <!--\n  # Hidden\n  -->\n  ## Real\n  old",
+    "after": "# Costs\n\n-\n    <!--\n  # Hidden\n  -->\n  ## Real\n  new",
+    "inline": [
+      {"kind": "changed", "before": {"start": 49, "end": 52}, "after": {"start": 49, "end": 52}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "ordered marker cannot interrupt a paragraph at two",
+    "before": "# Costs\n\nText\n2. <!--\n   ## Real\nold",
+    "after": "# Costs\n\nText\n2. <!--\n   ## Real\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 33, "end": 36}, "after": {"start": 33, "end": 36}}
+    ],
+    "sections": ["Costs", "Real"]
+  },
+  {
+    "name": "indented code after a spaced thematic break",
+    "before": "# Costs\n\n- - -\n    # Code\nold",
+    "after": "# Costs\n\n- - -\n    # Code\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 26, "end": 29}, "after": {"start": 26, "end": 29}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "reference definition before a thematic break",
+    "before": "# Costs\n\n[id]: /a\n---\n\nold",
+    "after": "# Costs\n\n[id]: /a\n---\n\nnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 23, "end": 26}, "after": {"start": 23, "end": 26}}
+    ],
+    "sections": ["Costs"]
+  },
+  {
+    "name": "quoted multiline setext after a reference definition",
+    "before": "# Costs\n\n>\t[id]: /a\r\n>\tTitle\r\n>\tTwo\r\n>\t---\r\n>\told",
+    "after": "# Costs\n\n>\t[id]: /a\r\n>\tTitle\r\n>\tTwo\r\n>\t---\r\n>\tnew",
+    "inline": [
+      {"kind": "changed", "before": {"start": 46, "end": 49}, "after": {"start": 46, "end": 49}}
+    ],
+    "sections": ["Costs", "Title\r\nTwo"]
+  },
+  {
+    "name": "suffix starts within a grapheme",
+    "before": "a\u0301Z",
+    "after": "b\u0301Z",
+    "inline": [
+      {"kind": "changed", "before": {"start": 0, "end": 3}, "after": {"start": 0, "end": 3}}
+    ]
+  }
+]

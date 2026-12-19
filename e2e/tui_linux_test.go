@@ -25,9 +25,10 @@ func TestTUI(t *testing.T) {
 	for _, scenario := range []string{
 		"offline", "utf8", "paste", "editor", "reader_failure", "shutdown", "connected",
 		"author", "discussion", "live_discussion", "stale", "purge",
+		"evidence_ranges",
 		"navigate", "filters", "detached", "narrow", "reading", "structure", "settings", "formatting",
 		"recovery", "live_recovery", "initialized", "draft_scope", "unavailable",
-		"proposals", "proposal_frames", "decision_races", "collaboration",
+		"proposals", "proposal_frames", "comparison_draft", "comparison_view", "live_pass", "decision_races", "collaboration",
 		"reopen_approval", "filter_approval", "denied_suggestion", "denied_request",
 	} {
 		t.Run(scenario, func(t *testing.T) {

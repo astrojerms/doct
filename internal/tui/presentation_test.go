@@ -427,6 +427,86 @@ func TestPresentationIdentityLossQuarantinesWork(t *testing.T) {
 	}
 }
 
+func TestPresentationComparisonUnavailable(t *testing.T) {
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	for _, cause := range []string{"stream", "snapshot", "obsolete snapshot", "denied read", "write", "presence"} {
+		t.Run(cause, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if cause == "denied read" {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer s.Close()
+			m := presentationModel(t)
+			m.target = s.URL
+			deliver(t, m, runes("$vhcUnsent"))
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyF6})
+			deliver(t, m, runes("K"))
+			deliver(t, m, connectionMsg{false})
+			if !strings.Contains(m.View(), "Baseline: available") {
+				t.Fatal("transient interruption discarded the pass")
+			}
+			m.Update(connectionMsg{true})
+			deliver(t, m, snapshotMsg{view: m.view})
+			if !strings.Contains(m.View(), "Baseline: available") {
+				t.Fatal("unchanged reconnect discarded the pass")
+			}
+			var msg tea.Msg
+			switch cause {
+			case "stream":
+				msg = stoppedMsg{err: session.Watch(t.Context(), s.URL, func() { t.Error("unexpected event") })}
+			case "presence":
+				msg = presenceMsg{finished: true, err: session.ErrDocumentUnavailable}
+			case "write":
+				_, err := session.Apply(t.Context(), s.URL, session.Action{
+					Op: "highlight", Author: m.author, Quote: "go", Revision: m.view.Revision, Instance: m.view.Instance,
+				})
+				msg = appliedMsg{err: err}
+			default:
+				_, err := session.Read(t.Context(), s.URL)
+				m.obsolete = cause == "obsolete snapshot"
+				msg = snapshotMsg{err: err}
+			}
+			m.Update(msg)
+			m.Update(runes("y"))
+			m.Update(tea.KeyMsg{Type: tea.KeyF6})
+			m.Update(runes("OKS"))
+			if m.live != (liveState{}) || m.compare != nil || !strings.Contains(m.View(), "Presentation unavailable") {
+				t.Fatalf("pass still accessible after %s failed", cause)
+			}
+			if !m.streaming {
+				m.Update(connectionMsg{true})
+			}
+			deliver(t, m, snapshotMsg{view: m.view})
+			if m.draft == nil || m.draft.Body != "Unsent" || !strings.Contains(m.View(), "Unsent") {
+				t.Fatal("lost or edited private draft on reconnect")
+			}
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyF6})
+			if !strings.Contains(m.View(), "Baseline: missing") {
+				t.Fatal("old pass reappeared on reconnect")
+			}
+		})
+	}
+}
+
+func TestReceiptDoesNotRestorePresentationAccess(t *testing.T) {
+	m := presentationModel(t)
+	deliver(t, m, runes("OKO"))
+	enterField(t, m, "VNprivate")
+	flushProposal(t, m)
+	m.Update(runes("s"))
+	attempt := m.batch.pending
+	m.Update(stoppedMsg{err: session.ErrDocumentUnavailable})
+	m.Update(deliveryMsg{attempt: attempt, receipt: review.Receipt{Cursor: 1}})
+	deliver(t, m, runes("OK"))
+	if m.batch.receipt == nil || m.live.pass != nil || !strings.Contains(m.View(), "Presentation unavailable") {
+		t.Fatal("late receipt must confirm delivery without restoring access to the previous source")
+	}
+}
+
 func TestPresentationSubmissionListenerReplacement(t *testing.T) {
 	t.Setenv("DOCT_ORIGIN", "")
 	t.Setenv("DOCT_TOKEN", "")
@@ -542,6 +622,7 @@ func TestPresentationRecoverRejectedSend(t *testing.T) {
 			}))
 			defer s.Close()
 			m.target = s.URL
+			deliver(t, m, runes("OKO"))
 			enterField(t, m, "VNprivate")
 			flushProposal(t, m)
 			if tc.retry {
@@ -552,6 +633,9 @@ func TestPresentationRecoverRejectedSend(t *testing.T) {
 			_, cmd := m.Update(runes("s"))
 			original := m.batch.pending.request
 			deliver(t, m, cmd())
+			if (m.live.pass == nil) != (tc.status == http.StatusNotFound) {
+				t.Fatal("pass must end on binding loss, not on an ordinary submission failure")
+			}
 			if m.batch.locked != "" || m.batch.note != "private" || (m.batch.pending == nil) != tc.editable {
 				t.Fatalf("unexpected state after restored snapshot:\n%s", m.View())
 			}

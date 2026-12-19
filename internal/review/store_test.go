@@ -53,6 +53,118 @@ func storeBytes(t *testing.T, path string) []byte {
 	return data
 }
 
+func TestPrivateHistoryCannotHoldLocalReview(t *testing.T) {
+	for _, tree := range []string{"rounds", "PaSSeS", "revisions"} {
+		t.Run(tree, func(t *testing.T) {
+			doc := storeDocument(t)
+			root := filepath.Dir(doc.Path)
+			dir := filepath.Join(root, "old", "Doct", tree, "key")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(dir, "plan.md")
+			if err := os.WriteFile(target, doc.Markdown, 0600); err != nil {
+				t.Fatal(err)
+			}
+			private := document.Snapshot{Path: target, Markdown: doc.Markdown}
+			if err := Update(private, func(*File) error { return nil }); err == nil {
+				t.Error("initialized a review in private storage")
+			}
+			storeFiles(t, dir, "plan.md")
+			proposal := propose(t, doc, 0, "café", "tea")
+			original := storeBytes(t, doc.Path+sidecarSuffix)
+			if err := os.WriteFile(target+sidecarSuffix, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			alias := filepath.Join(root, "alias")
+			if err := os.Symlink(dir, alias); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(dir)
+			for _, name := range []string{target, "plan.md", filepath.Join(alias, "plan.md")} {
+				if _, err := document.Read(name); err == nil {
+					t.Errorf("read private source %s", name)
+				}
+				if _, err := Load(name); err == nil {
+					t.Errorf("loaded private review %s", name)
+				}
+				private.Path = name
+				if err := Update(private, func(*File) error { return nil }); err == nil {
+					t.Errorf("updated private review %s", name)
+				}
+				if _, err := Accept(name, proposal.ID, ""); err == nil {
+					t.Errorf("edited private source %s", name)
+				}
+			}
+			if !bytes.Equal(storeBytes(t, target), doc.Markdown) || !bytes.Equal(storeBytes(t, target+sidecarSuffix), original) {
+				t.Fatal("refusal changed the private pair")
+			}
+		})
+	}
+}
+
+func TestStoreAddressRanges(t *testing.T) {
+	doc := document.Snapshot{Path: filepath.Join(t.TempDir(), "notes"), Markdown: []byte("café")}
+	if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		start, end int
+	}{
+		{"split start", 4, 5},
+		{"split end", 0, 4},
+		{"past EOF", 0, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := managementFixture(t)
+			th := &f.Threads[0]
+			report, err := f.Address(th, "Bo", false, "Revised", th.Messages[1].ID, doc.Revision(), offsets(3, 5), doc.Markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := doc.Path + sidecarSuffix
+			original := storedDiscussion(t, f)
+			if err := os.WriteFile(name, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(doc.Path); err != nil {
+				t.Fatal(err)
+			}
+			*report.Address.Start, *report.Address.End = tc.start, tc.end
+			if err := Update(doc, func(candidate *File) error {
+				*candidate = f
+				return nil
+			}); err == nil || !bytes.Equal(storeBytes(t, name), original) {
+				t.Error("published invalid evidence")
+			}
+			for _, hidden := range []bool{false, true} {
+				if hidden {
+					mergeAction(t, &f, "delete-thread", th.ID, "")
+				}
+				data := storedDiscussion(t, f)
+				if err := os.WriteFile(name, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Load(doc.Path); err == nil {
+					t.Errorf("read invalid range on matching source (hidden=%t)", hidden)
+				}
+				if _, _, err := LoadWithAssets(doc, nil); err == nil {
+					t.Errorf("projected invalid range on matching source (hidden=%t)", hidden)
+				}
+				later := document.Snapshot{Path: doc.Path, Markdown: []byte("x")}
+				_, history, err := LoadWithAssets(later, nil)
+				if err != nil || !bytes.Equal(storedDiscussion(t, history), data) {
+					t.Fatalf("lost historical evidence (hidden=%t): %v", hidden, err)
+				}
+				if !hidden && history.Threads[0].AddressStates(later.Revision())[report.ID] != AddressStale {
+					t.Fatal("historical range is not stale")
+				}
+			}
+		})
+	}
+}
+
 func TestStoreInitialization(t *testing.T) {
 	doc := storeDocument(t)
 	dir := filepath.Dir(doc.Path)

@@ -17,12 +17,25 @@ import (
 // are staging data only. Write original images directly after the Markdown
 // rather than making another full-sized copy or encoding them in JSON.
 func (d *ledgerDir) write(name string, data []byte, images ...[]byte) (string, error) {
-	fd, err := unix.Openat(d.fd(), name, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_WRONLY, 0600)
+	st, err := writePrivate(d.fd(), name, data, images...)
 	if err != nil {
 		return "", err
 	}
+	return stamp(&st), nil
+}
+
+// The caller owns the staged name only on success. An owner-restricting
+// umask must not strand an unreadable payload or inventory in the ledger.
+func writePrivate(parent int, name string, data []byte, images ...[]byte) (unix.Stat_t, error) {
+	var opened unix.Stat_t
+	fd, err := unix.Openat(parent, name, unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_WRONLY, 0600)
+	if err != nil {
+		return opened, err
+	}
 	file := os.NewFile(uintptr(fd), name)
-	_, err = file.Write(data)
+	if err = file.Chmod(0600); err == nil {
+		_, err = file.Write(data)
+	}
 	for _, image := range images {
 		if err != nil {
 			break
@@ -32,17 +45,27 @@ func (d *ledgerDir) write(name string, data []byte, images ...[]byte) (string, e
 	if err == nil {
 		err = file.Sync()
 	}
-	var opened unix.Stat_t
 	statErr := unix.Fstat(fd, &opened)
 	err = errors.Join(err, statErr, file.Close())
-	st, check := d.stat(name)
-	if check != nil || statErr != nil || stamp(&opened) != stamp(&st) {
-		return "", errors.Join(err, errLedger)
+	// Verify identity separately from permissions: a failed chmod still
+	// leaves our exclusively created file to remove, never a substitute.
+	var named unix.Stat_t
+	if statErr != nil || unix.Fstatat(parent, name, &named, unix.AT_SYMLINK_NOFOLLOW) != nil ||
+		!sameStagedFile(&named, &opened) || named.Ctim != opened.Ctim {
+		return opened, errors.Join(err, errLedger)
+	}
+	if named.Mode != unix.S_IFREG|0600 || named.Size < 0 {
+		err = errors.Join(err, errLedger)
 	}
 	if err != nil {
-		return "", errors.Join(err, unix.Unlinkat(d.fd(), name, 0))
+		err = errors.Join(err, unix.Unlinkat(parent, name, 0))
 	}
-	return stamp(&st), nil
+	return named, err
+}
+
+func sameStagedFile(named, opened *unix.Stat_t) bool {
+	return named.Dev == opened.Dev && named.Ino == opened.Ino && named.Mtim == opened.Mtim && named.Size == opened.Size &&
+		named.Mode&unix.S_IFMT == unix.S_IFREG && named.Nlink == 1 && int(named.Uid) == os.Geteuid()
 }
 
 func (d *ledgerDir) pin(name string, want []byte) (func() error, error) {
@@ -53,11 +76,13 @@ func (d *ledgerDir) pin(name string, want []byte) (func() error, error) {
 	return f.CheckIdentity, nil
 }
 
-func (d *ledgerDir) move(name, to string) error {
+// Report a possible rename separately from its durability. Only a definite
+// refusal permits cleanup; EIO can leave either name visible.
+func (d *ledgerDir) move(name, to string) (bool, error) {
 	if err := unix.Renameat(d.fd(), name, d.fd(), to); err != nil {
-		return err
+		return err == unix.EIO, err
 	}
-	return d.file.Sync()
+	return true, d.file.Sync()
 }
 
 // Forget only our own staging files and only before possible source
@@ -199,9 +224,10 @@ func (l *ledger) stage(added []record, sources []snapshot, nextIDs [2]string, pu
 	if err := d.file.Sync(); err != nil {
 		return Entry{}, err
 	}
-	if added[len(added)-1].Kind != "checkpoint" {
-		if err := d.move(extra, "pending"); err != nil {
-			keep = true
+	checkpoint := added[len(added)-1].Kind == "checkpoint"
+	if !checkpoint {
+		if moved, err := d.move(extra, "pending"); err != nil {
+			keep = moved
 			return Entry{}, fmt.Errorf("could not prepare revision; inspect history before retrying: %w", err)
 		}
 		extra = "pending"
@@ -227,12 +253,16 @@ func (l *ledger) stage(added []record, sources []snapshot, nextIDs [2]string, pu
 	if !published {
 		return Entry{}, err
 	}
-	keep = true
+	// The checkpoint callback only validates live inputs. No source was
+	// replaced, so the staging files remain ours until the index rename.
+	keep = !checkpoint
 	if err != nil {
 		return Entry{}, errors.Join(errInterrupted, err)
 	}
 	if err = check(); err == nil {
-		err = d.move(extra, "index")
+		var moved bool
+		moved, err = d.move(extra, "index")
+		keep = keep || moved
 	}
 	if err != nil {
 		return Entry{}, fmt.Errorf("cannot confirm revision publication; inspect the current file and doct history before continuing: %w", err)

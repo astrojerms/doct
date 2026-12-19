@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -31,8 +30,12 @@ var style string
 // Write publishes a complete private file, never replacing a prior copy or
 // a concurrent writer's destination. Don't reopen the source or its images.
 func Write(dest string, c revision.Comparison) error {
+	return publish(dest, "comparison", func(w io.Writer) error { return render(w, c) })
+}
+
+func publish(dest, what string, render func(io.Writer) error) error {
 	if ext := strings.ToLower(filepath.Ext(dest)); ext != ".html" && ext != ".htm" {
-		return errors.New("comparison output must be a new .html or .htm file")
+		return fmt.Errorf("%s output must be a new .html or .htm file", what)
 	}
 	// Check the supplied components before cleaning, including any before /../.
 	dir, name := filepath.Split(dest)
@@ -52,10 +55,10 @@ func Write(dest string, c revision.Comparison) error {
 		return err
 	}
 	if err := root.Absent(name); err != nil {
-		return fmt.Errorf("choose a new comparison file: %w", err)
+		return fmt.Errorf("choose a new %s file: %w", what, err)
 	}
 	var out bytes.Buffer
-	if err := render(&out, c); err != nil {
+	if err := render(&out); err != nil {
 		return err
 	}
 	stage, err := root.Stage(name, out.Bytes(), 0600)
@@ -72,27 +75,67 @@ func hash(s string) string {
 	return "sha256-" + base64.StdEncoding.EncodeToString(digest[:])
 }
 
-func render(w io.Writer, c revision.Comparison) error {
-	// Rich emits inert fragments with no document IDs or external references.
-	// Each call has its own drawing and image budgets and only that side's grants.
-	t, err := template.New("comparison").Funcs(template.FuncMap{
-		"preview": func(side revision.Side) template.HTML {
-			return template.HTML(markdown.Rich(side.Markdown, side.Assets))
+// Reveal a fragment target inside collapsed source, such as a change mark.
+const reveal = `
+function reveal() {
+  const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+  if (!target) return;
+  for (let d = target.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+  target.scrollIntoView({ block: 'center' });
+}
+addEventListener('hashchange', reveal);
+reveal();`
+
+var (
+	pageStyle  = style + "\n" + reading.Style
+	pageScript = reading.Script + "\nfor (const article of document.querySelectorAll('article')) prepareDiagrams(article);" + reveal
+)
+
+// assets carries the hashed style and script every report embeds.
+type assets struct {
+	Style                 template.CSS
+	Script                template.JS
+	StyleHash, ScriptHash string
+}
+
+func pageAssets() assets {
+	return assets{template.CSS(pageStyle), template.JS(pageScript), hash(pageStyle), hash(pageScript)}
+}
+
+// Rich emits inert fragments with no document IDs or external references;
+// each call has its own drawing and image budgets and only that side's grants.
+func preview(side revision.Side) template.HTML {
+	return template.HTML(markdown.Rich(side.Markdown, side.Assets))
+}
+
+func parse(name, body string) (*template.Template, error) {
+	t, err := template.New(name).Funcs(template.FuncMap{
+		"preview": preview,
+		"marked":  marked,
+		"changes": func(text string, eof bool) string {
+			shown := visible(text, true)
+			if eof && !strings.HasSuffix(text, "\n") {
+				shown += " [no final newline]"
+			}
+			return shown
 		},
-		"source":  func(data []byte) string { return visible(string(data), false) },
-		"changes": func(text string) string { return visible(text, true) },
-	}).Parse(page)
+	}).Parse(body)
+	if err != nil {
+		return nil, err
+	}
+	return t.Parse(inlinePartial)
+}
+
+func render(w io.Writer, c revision.Comparison) error {
+	t, err := parse("comparison", page)
 	if err != nil {
 		return err
 	}
-	css := style + "\n" + reading.Style
-	js := reading.Script + "\nfor (const article of document.querySelectorAll('article')) prepareDiagrams(article);"
 	return t.Execute(w, struct {
 		revision.Comparison
-		Style                 template.CSS
-		Script                template.JS
-		StyleHash, ScriptHash string
-	}{c, template.CSS(css), template.JS(js), hash(css), hash(js)})
+		Inline inline
+		assets
+	}{c, inlineComparison(c), pageAssets()})
 }
 
 // Keep long runs as text, not a DOM element per line or whitespace character.
@@ -143,8 +186,5 @@ func visible(text string, diff bool) string {
 		return text
 	}
 	flush(len(text), true)
-	if diff && !strings.HasSuffix(text, "\n") {
-		out.WriteString(" [no final newline]")
-	}
 	return out.String()
 }

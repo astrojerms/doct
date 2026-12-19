@@ -1,0 +1,35 @@
+{{define "changes"}}
+<section class="panel" id="changes" aria-labelledby="changes-title" tabindex="-1">
+  <h2 id="changes-title">Changes</h2>
+  <p class="hint">Exact source changes from <code>{{.Before.Selector}}</code> to <code>{{.After.Selector}}</code>, in source order. Byte ranges start at zero and exclude the end. Coarse means the changed source is shown whole, not aligned precisely. “See source” means part of the change is Markdown syntax or diagram source the preview doesn't show.</p>
+  <div class="pair">
+    <div>Sections touched before · {{if .Touched.BeforeLimited}}not listed (outline limit){{else}}{{template "sections" .Touched.Before}}{{end}}</div>
+    <div>Sections touched after · {{if .Touched.AfterLimited}}not listed (outline limit){{else}}{{template "sections" .Touched.After}}{{end}}</div>
+  </div>
+  {{if .Changes}}
+  <ol class="change-index">
+    {{range .Changes}}
+    <li id="c{{.N}}">
+      <h3>{{.Label}}</h3>
+      <p>{{if .SourceOnly}}Visible only in source{{else}}<a href="#v{{.N}}">In the document</a>{{end}} · <a href="#b{{.N}}">Before source, bytes [{{.Before.Start}}, {{.Before.End}})</a> · <a href="#a{{.N}}">After source, bytes [{{.After.Start}}, {{.After.End}})</a></p>
+      {{if .Removed}}<div class="removed"><b>− Removed</b><pre><code>{{changes .Removed (eq .Before.End (len $.Before.Markdown))}}</code></pre></div>{{end}}
+      {{if .Added}}<div class="added"><b>+ Added</b><pre><code>{{changes .Added (eq .After.End (len $.After.Markdown))}}</code></pre></div>{{end}}
+    </li>
+    {{end}}
+  </ol>
+  {{else}}<p class="hint">No Markdown changes.</p>{{end}}
+</section>
+{{end}}
+{{define "sections"}}{{range .}}<span class="section"><bdi>{{if .Heading}}{{.Heading}}{{else}}Preamble{{end}}</bdi> <small>({{.ID}}, byte {{.Start}})</small></span> {{else}}none{{end}}{{end}}
+{{define "inline"}}
+<article id="inline" aria-label="Inline changes" tabindex="-1">
+  <header>
+    <h2>Inline changes</h2>
+    <p class="hint">The {{.After.Selector}} side, rendered, with added text underlined and removed text struck through. Removed text is a copy for reading, not part of the document. Check the source for syntax and changes without an exact position.</p>
+    {{range .Changes}}{{if .SourceOnly}}
+    <p id="v{{.N}}"><span class="change-tag">{{.Label}}</span> Visible only in source: <a href="#b{{.N}}">Before</a> · <a href="#a{{.N}}">After</a></p>
+    {{end}}{{end}}
+  </header>
+  <div class="preview inline-view" tabindex="0" role="region" aria-label="Inline changes preview">{{.View}}</div>
+</article>
+{{end}}

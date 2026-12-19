@@ -22,12 +22,39 @@ type preview struct {
 	images                                     asset.Set
 	references, placements, imageBytes, pixels int
 	diagrams, svgBytes, coloredTokens          int
+	runs                                       func(RichRun)
+	output                                     *strings.Builder
+	figure                                     int
 }
 
 // Rich renders the same mapped source as Render with offline visuals. Images
 // must be a snapshot of validated grants for this document only.
 func Rich(source []byte, images asset.Set) string {
 	return review.render(source, &preview{images: images})
+}
+
+// RichRun identifies one piece of document text in a rich preview. Start
+// and End index source bytes; At and Stop index the corresponding HTML.
+// A transformed run (an escape, entity or replacement character) is only
+// meaningful as a whole and never a selectable source span.
+type RichRun struct {
+	Start, End  int
+	At, Stop    int
+	Figure      int // enclosing diagram's HTML start, or -1
+	Transformed bool
+}
+
+// RichWithRuns emits the same HTML as Rich and visits its text runs in
+// source order. Generated labels and artwork aren't document text.
+func RichWithRuns(source []byte, images asset.Set, visit func(RichRun)) string {
+	return review.render(source, &preview{images: images, runs: visit, figure: -1})
+}
+
+func (w *documentWriter) offset() int {
+	if w.preview == nil || w.preview.runs == nil {
+		return -1
+	}
+	return w.preview.output.Len() + w.Buffered()
 }
 
 func (p *preview) syntax(language string, source []byte, lines *text.Segments) []syntaxToken {
@@ -127,6 +154,7 @@ func (w *documentWriter) mermaid(source []byte, fence *ast.FencedCodeBlock) {
 	}
 
 	d, svg, _ := p.drawing(body, complete)
+	p.figure = w.offset()
 	if svg == "" {
 		w.WriteString(`<figure class="document-diagram unavailable"`)
 		w.hook(fence.Pos())
@@ -146,4 +174,5 @@ func (w *documentWriter) mermaid(source []byte, fence *ast.FencedCodeBlock) {
 		w.WriteString("</details>")
 	}
 	w.WriteString("</figure>\n")
+	p.figure = -1
 }

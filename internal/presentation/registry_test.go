@@ -40,6 +40,22 @@ func indexRead(t *testing.T, name string) []byte {
 	return data
 }
 
+func TestPresentationRejectsPrivateHistory(t *testing.T) {
+	dir := filepath.Join(indexEnv(t), "old", "Doct", "Rounds")
+	indexMust(t, os.MkdirAll(dir, 0700))
+	source := filepath.Join(dir, "notes.md")
+	indexMust(t, os.WriteFile(source, []byte("private"), 0600))
+	for _, temporary := range []bool{true, false} {
+		if l, err := Create(source, nil, "", "", temporary); err == nil {
+			l.Close()
+			t.Errorf("presented private source (temporary=%v)", temporary)
+		}
+	}
+	if _, err := os.Stat(source + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected review: %v", err)
+	}
+}
+
 func TestPresentationRegistrationAndStorage(t *testing.T) {
 	base := indexEnv(t)
 	path := filepath.Join(base, "worker notes.MARKDOWN")

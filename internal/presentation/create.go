@@ -117,6 +117,10 @@ func Prepare(path string, input io.Reader, title, author string, temporary bool,
 			return nil, err
 		}
 		if temporary {
+			if err := boundfs.OutsideHistory(path); err != nil {
+				original.Close()
+				return nil, err
+			}
 			source, err := original.Read(filepath.Base(path), review.MaxSharedBytes)
 			original.Close()
 			if err != nil {

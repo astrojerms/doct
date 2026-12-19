@@ -235,7 +235,14 @@ func (m *model) wrapDiscussion() {
 			add("Assigned to " + Safe(t.Assignee))
 		}
 		if len(t.Suggestions) != 0 {
-			add(fmt.Sprintf("p Proposals: %d", len(t.Suggestions)))
+			add(fmt.Sprintf("p Proposals: %d · > evidence", len(t.Suggestions)))
+			// Keep the card short: pending proposals are behind p, and
+			// only decisions stay here as context for the passage.
+			for i := range t.Suggestions {
+				if s := &t.Suggestions[i]; s.Status != "pending" {
+					add(fmt.Sprintf("Proposal %q · %s", s.ID, outcomeLabel(s.Status, s.AppliedRevision)))
+				}
+			}
 		}
 		place = discussionPlace{part: discussionQuote}
 		if !t.Target.IsZero() {
@@ -269,6 +276,8 @@ func (m *model) wrapDiscussion() {
 				add(fmt.Sprintf("Request to %s · %s", r.To, m.targetState(t, r.Revision, r.Start, r.Quote)))
 			} else if r := msg.Response; r != nil {
 				add("Review outcome · " + r.Outcome)
+			} else if a := msg.Address; a != nil {
+				add(fmt.Sprintf("%s · message %q", addressLabel(t, msg), a.MessageID))
 			}
 			place = discussionPlace{message: msg.ID, part: discussionBody}
 			m.discussion = formatMessage(m.discussion, msg, width, record)
@@ -686,6 +695,16 @@ func (m *model) helpLines() []string {
 	add("m                   details and IDs · n/p messages · L copy link")
 	m.findHelp(add)
 	m.collaborationHelp(add)
+	add("O / F6              compare since your pass · F6 also over a draft")
+	add("In comparison       n/p change · t raw · F full · Enter go to · w work · u recompute")
+	if m.localPath() {
+		add("M                   mark reviewed · shows what is recorded · y confirm · Esc cancel")
+	} else if m.canSavePass() {
+		add("In comparison       K keep pass for this session · S save encrypted · R restore · X discard")
+	} else {
+		add("In comparison       K keep pass for this session only · X discard")
+	}
+	add("> / <               evidence for this thread / back to the original quote")
 	if m.view.Actor == nil && m.work == nil && m.batch == nil {
 		add("A                   save display author · empty Enter clears")
 	}
@@ -736,8 +755,11 @@ func (m *model) View() string {
 }
 
 func (m *model) screen() string {
-	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.preview && !m.help) {
+	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.unavailable || b.preview && !m.help) {
 		return m.reviewScreen()
+	}
+	if c := m.compare; c != nil && c.shown {
+		return m.compareScreen()
 	}
 	if m.presence.open {
 		return m.presenceScreen()
@@ -924,7 +946,12 @@ func (m *model) documentLine(i int) string {
 }
 
 func (m *model) style(p point, ch Cell) string {
-	if !m.threads && p == m.cursor {
+	if hit := m.find.jump; hit != nil {
+		// Never paint an adjacent byte as a deletion or insertion point.
+		if ch.Start >= hit.start && ch.End <= hit.end {
+			return matchStyle
+		}
+	} else if !m.threads && p == m.cursor {
 		if m.mark != nil {
 			return selectCursor
 		}

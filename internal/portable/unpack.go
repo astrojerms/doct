@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/strictjson"
@@ -41,7 +42,7 @@ func Unpack(input, output string) error {
 		return err
 	}
 	defer file.Close()
-	files, err := readArchive(file, info.Size())
+	files, err := readArchive(file, info.Size(), filepath.Join(parent, filepath.Base(output)))
 	if err != nil {
 		return fmt.Errorf("invalid package %q: %w", input, err)
 	}
@@ -81,7 +82,7 @@ func zipEntry(z *zip.File) entry {
 	return entry{name: strings.TrimPrefix(z.Name, prefix), size: int64(z.UncompressedSize64), open: z.Open, checkZeroCRC: z.CRC32 == 0 && z.Flags&8 == 0 && z.UncompressedSize64 != 0}
 }
 
-func readArchive(file io.ReaderAt, size int64) ([]entry, error) {
+func readArchive(file io.ReaderAt, size int64, root string) ([]entry, error) {
 	reader := &budgetReader{file, 2 << 20}
 	zr, err := zip.NewReader(reader, size)
 	if err != nil {
@@ -120,7 +121,7 @@ func readArchive(file io.ReaderAt, size int64) ([]entry, error) {
 	}); err != nil {
 		return nil, fmt.Errorf("invalid manifest: %w", err)
 	}
-	names, err := m.paths()
+	names, err := m.paths(root)
 	if err != nil {
 		return nil, err
 	}

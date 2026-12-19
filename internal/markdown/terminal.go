@@ -40,13 +40,25 @@ type terminalProjection struct {
 	preview
 	ends         sourceEnds
 	limitCaption bool
+	transform    func(start, end int) bool
 }
 
 // Terminal renders the same source runs as Render, with syntax spans and
 // language labels. Supply only the current document's admitted snapshots.
 // Neither image data nor generated drawings are serialized into the fragment.
 func Terminal(source []byte, images asset.Set) TerminalDocument {
-	t := terminalProjection{preview: preview{images: images}, ends: make(sourceEnds)}
+	return terminal(source, images, nil)
+}
+
+// TerminalComparison annotates requested whole transformations (escapes,
+// entities and replacements) for inert comparison rows only. These are not
+// data-start spans: their rendered text differs from the source bytes.
+func TerminalComparison(source []byte, transform func(start, end int) bool) TerminalDocument {
+	return terminal(source, nil, transform)
+}
+
+func terminal(source []byte, images asset.Set, transform func(start, end int) bool) TerminalDocument {
+	t := terminalProjection{preview: preview{images: images}, ends: make(sourceEnds), transform: transform}
 	pc := parser.NewContext()
 	pc.Set(endsKey, t.ends)
 	var out strings.Builder

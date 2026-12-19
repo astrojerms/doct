@@ -77,7 +77,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 		if b.prompt != "" {
 			return m.confirmReview(k)
 		}
-		if b.locked != "" {
+		if b.locked != "" || b.unavailable {
 			if !k.Alt && !k.Paste && k.String() == "q" {
 				return m.leaveReview()
 			}
@@ -86,6 +86,18 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	}
 	if event.read.stopped || k.Alt || k.Paste && k.Type != tea.KeyRunes {
 		return nil
+	}
+	// The comparison takes every key while shown. F6 also opens it over an
+	// unsent draft, whose text and target stay exactly as they were.
+	if c := m.compare; c != nil && c.shown {
+		return m.compareKey(event)
+	}
+	if k.Type == tea.KeyF6 {
+		if !m.canCompare() {
+			m.notice = "Close this view first to compare"
+			return nil
+		}
+		return m.openCompare(false)
 	}
 	if m.work != nil && k.Type == tea.KeyCtrlW && !k.Paste {
 		return m.handoff("", "")
@@ -114,6 +126,10 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 		// One terminal read can contain a whole sequence of commands followed
 		// by the start of a message. Pasted text is never a command sequence.
 		for i, r := range k.Runes {
+			if c := m.compare; c != nil && c.shown {
+				event.Runes = k.Runes[i:]
+				return m.compareKey(event)
+			}
 			if m.draft != nil {
 				m.insertText(string(k.Runes[i:]))
 				return nil
@@ -474,7 +490,7 @@ func (m *model) command(key string) tea.Cmd {
 	if len(m.rows) == 0 {
 		return nil
 	}
-	m.notice, m.noticeHint = "", ""
+	m.notice, m.noticeHint, m.find.jump = "", "", nil
 	switch key {
 	case ":":
 		m.openCommands()
@@ -512,6 +528,19 @@ func (m *model) command(key string) tea.Cmd {
 		}
 	}
 	switch key {
+	case "O", "M", ">", "<":
+		if m.mark != nil {
+			m.notice = "Esc to cancel selection first"
+			return nil
+		}
+		switch key {
+		case ">":
+			m.openEvidence()
+		case "<":
+			m.backToQuote()
+		default:
+			return m.openCompare(key == "M")
+		}
 	case "Y":
 		m.openTargets()
 	case "/", "o", "f", "a", "s", "w", "C", "z", "n", "N", "B":

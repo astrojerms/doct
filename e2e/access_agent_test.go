@@ -42,7 +42,7 @@ func remoteTools(t *testing.T, c *mcpClient, role string) {
 	list := c.request(t, "tools/list", params{})
 	want := strings.Fields("artifacts changes inbox link notifications outline read search section summary thread threads")
 	if role == "commenter" || role == "proposer" {
-		want = append(want, "approve", "comment", "complete", "reply")
+		want = append(want, "address", "approve", "comment", "complete", "reply")
 	}
 	if role == "proposer" {
 		want = append(want, "suggest")

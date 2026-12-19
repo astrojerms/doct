@@ -16,8 +16,13 @@ func (l *live) meta(path string) Meta {
 
 // Don't return any selected data if withLive's final binding check fails.
 func observe[T any](opts Options, action func(*live) (T, error)) (T, error) {
+	return observeSource(opts, false, action)
+}
+
+// observeSource accepts a missing adjacent review when optional is set.
+func observeSource[T any](opts Options, optional bool, action func(*live) (T, error)) (T, error) {
 	var result T
-	err := withLive(opts, func(l *live) error {
+	err := withSource(opts, optional, func(l *live) error {
 		var err error
 		result, err = action(l)
 		return err

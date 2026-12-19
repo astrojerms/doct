@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; img-src data:; script-src '{{.ScriptHash}}'; style-src '{{.StyleHash}}'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Review round · doct</title>
+  <style>{{.Style}}</style>
+</head>
+<body>
+  <header class="bar">
+    <nav aria-label="Review round">
+      <strong>doct</strong>
+      {{if .Inline}}<a href="#changes">Changes</a>
+      <a href="#inline">Inline</a>
+      <a href="#before">Pass</a>{{end}}
+      <a href="#after">Current</a>
+      {{if .Decisions}}<a href="#decisions">Decisions</a>{{end}}
+      <a href="#work">Work</a>
+    </nav>
+  </header>
+  <main>
+    <small>Offline · Read only · Keep this copy private</small>
+    <h1>Review round for <bdi>{{.Handle}}</bdi></h1>
+    <p class="hint">Baseline <b id="baseline">{{.Baseline}}</b>{{with .BaselineReason}} · {{.}}{{end}} · Generated <time datetime="{{.Generated}}">{{.Generated}}</time></p>
+    {{if eq .Baseline "missing"}}<p>Nothing to compare against yet. This shows the full current document and all outstanding work.</p>
+    {{else if eq .Baseline "unavailable"}}<p>The saved pass can't be used. This shows the full current document and all outstanding work.</p>{{end}}
+    {{with .Inline}}
+    {{template "changes" .}}
+    {{with $.Comparison}}{{if .ImageChangesLimited}}<p>Additional local image references not listed. Check both Markdown sources.</p>{{end}}
+    {{range .ImageChanges}}{{if ne .Change "unchanged"}}<p>Image <bdi>{{.Path}}</bdi> · {{.Change}}</p>{{end}}{{end}}{{end}}
+    {{template "inline" .}}
+    <article id="before" aria-label="Pass" tabindex="-1">
+      <header>
+        <h2>Your pass</h2>
+        <p class="identity">Version <code>{{.Before.Selector}}</code> · Revision <code>{{.Before.Revision}}</code></p>
+        <details><summary>Pass Markdown</summary>{{if not .Before.Markdown}}<p>Empty file</p>{{end}}<pre class="full" tabindex="0"><code>{{marked .Before.Markdown $.Comparison.Inline true}}</code></pre></details>
+      </header>
+      <div class="preview" tabindex="0" role="region" aria-label="Pass preview">{{.BeforeView}}</div>
+    </article>
+    {{end}}
+    <article id="after" aria-label="Current" tabindex="-1">
+      <header>
+        <h2>Full current document</h2>
+        <p class="identity">Revision <code>{{.Current.Revision}}</code></p>
+        <details><summary>Current Markdown</summary>{{if not .Current.Markdown}}<p>Empty file</p>{{end}}<pre class="full" tabindex="0"><code>{{if .Comparison}}{{marked .Current.Markdown .Comparison.Inline false}}{{else}}{{marked .Current.Markdown nil false}}{{end}}</code></pre></details>
+      </header>
+      <div class="preview" tabindex="0" role="region" aria-label="Current preview">{{if .Inline}}{{.Inline.AfterView}}{{else}}{{preview .Current}}{{end}}</div>
+    </article>
+    {{with .Decisions}}
+    <section class="panel" id="decisions" aria-labelledby="decisions-title" tabindex="-1">
+      <h2 id="decisions-title">Proposal decisions since your pass</h2>
+      {{range .}}<section>
+        <h3>Thread <code>{{.ThreadID}}</code></h3>
+        <ul>{{range .Items}}
+          <li>{{if .New}}New{{else}}Changed{{end}} proposal <code>{{.SuggestionID}}</code>: {{.Status}}{{if eq .Status "accepted"}}{{with .AppliedRevision}}, produced revision <code>{{.}}</code>{{else}}, applied result unknown (recorded before upgrade){{end}}{{end}}</li>
+        {{end}}</ul>
+      </section>{{end}}
+    </section>
+    {{end}}
+    <section class="panel" id="work" aria-labelledby="work-title" tabindex="-1">
+      <h2 id="work-title">Outstanding work</h2>
+      {{range .Work}}<section>
+        <h3>Thread <code>{{.ThreadID}}</code> ({{.Status}})</h3>
+        <ul>{{range .Items}}
+          <li>{{.Kind}}
+            {{if .RequestID}} · Request <code>{{.RequestID}}</code>{{else if .MessageID}} · Message <code>{{.MessageID}}</code>{{end}}
+            {{with .AddressID}} · Reported addressed <code>{{.}}</code> (not verified){{end}}
+            {{if .SuggestionID}} · Proposal <code>{{.SuggestionID}}</code>{{if eq .Kind "pending_decision"}} (pending){{end}}{{end}}
+          </li>
+        {{end}}</ul>
+      </section>
+      {{else}}<p>No outstanding work.</p>{{end}}
+    </section>
+    <footer class="hint">Read a discussion locally with <code>doct thread PATH ID</code>. Use the thread ID, not a message or proposal ID. This report cannot mark a pass, decide a proposal or restore a version.</footer>
+  </main>
+  <script>{{.Script}}</script>
+</body>
+</html>

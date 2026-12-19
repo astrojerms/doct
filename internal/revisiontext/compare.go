@@ -15,6 +15,12 @@ func Compare(c revision.Comparison) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Before (-): %s\n  Revision: %s\n", Safe(c.Before.Selector), Safe(c.Before.Revision))
 	fmt.Fprintf(&b, "After (+): %s\n  Revision: %s\n", Safe(c.After.Selector), Safe(c.After.Revision))
+	if c.Touched.BeforeLimited {
+		b.WriteString("Touched sections before: not listed (outline limit). Inspect the source.\n")
+	}
+	if c.Touched.AfterLimited {
+		b.WriteString("Touched sections after: not listed (outline limit). Inspect the source.\n")
+	}
 	if len(c.Hunks) == 0 {
 		b.WriteString("\nMarkdown unchanged.\n")
 	} else {
@@ -67,9 +73,13 @@ func Compare(c revision.Comparison) string {
 		b.WriteString("Read a current discussion: doct thread PATH ID\n")
 	}
 
-	if c.After.Selector == "draft" {
+	switch {
+	case c.After.Selector == "draft":
 		b.WriteString("\nReturn to the editor for the draft. On disk: doct show PATH current\n")
-	} else {
+	case c.DocumentID == "":
+		// A round can compare a file that has no review yet, where doct show
+		// and doct restore are unavailable; the caller offers other views.
+	default:
 		b.WriteString("\nInspect either source: doct show PATH VERSION (use the ID or current above).\n")
 		b.WriteString("Comparing does not restore or authorize a restore.\n")
 	}

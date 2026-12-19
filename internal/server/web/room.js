@@ -240,7 +240,7 @@ function picker(dialog, list) {
   };
 }
 
-export function createRoom({ranges, navigate, active, onResolved, notify, search, outline, nextUnread, nextMatch, canComment, canEdit}) {
+export function createRoom({ranges, navigate, active, onResolved, notify, search, outline, nextUnread, nextMatch, nextChange, canComment, canEdit}) {
   const folded = new Set();
   const space = () => spaceCards(ranges);
   let ready = false, lastFocus;
@@ -381,7 +381,9 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     ']': ['Next result', () => nextMatch(1)],
     '[': ['Previous result', () => nextMatch(-1)],
     j: ['Next thread', () => $('#next').click()],
-    k: ['Previous thread', () => $('#prev').click()]
+    k: ['Previous thread', () => $('#prev').click()],
+    '.': ['Next change', () => nextChange(1)],
+    ',': ['Previous change', () => nextChange(-1)]
   };
   function currentCard() {
     const {thread} = active();
@@ -411,6 +413,9 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     const presence = $('#presence');
     if (!presence.hidden) command('Presence', () => presence.click());
     for (const item of $('#activity-nav').children) command(item.textContent, () => item.click());
+    for (const item of document.querySelectorAll('#round:not([hidden]) .round-actions button:enabled:not([hidden])')) {
+      if (item.id !== 'prev-change' && item.id !== 'next-change') command(item.textContent, () => item.click());
+    }
     for (const item of document.querySelectorAll('#presentation:not([hidden]) button:enabled:not([hidden])')) {
       command(item.textContent, () => item.click());
     }

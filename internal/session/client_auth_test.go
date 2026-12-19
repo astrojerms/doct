@@ -187,6 +187,51 @@ func TestAuthenticatedOperations(t *testing.T) {
 	}
 }
 
+func TestProtectedAddressChecksAuthorBeforePosting(t *testing.T) {
+	var posts atomic.Int32
+	s := trustedServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			fmt.Fprint(w, `{"instance":"live","document_id":"A","path":"x.md","revision":"r","actor":{"name":"sam","role":"commenter","agent":true},"threads":[]}`)
+			return
+		}
+		posts.Add(1)
+		var a Action
+		if json.NewDecoder(r.Body).Decode(&a) != nil || a.Author != "" || a.Instance != "live" {
+			t.Error("address sent a display author or lost the authenticated instance")
+		}
+		w.WriteHeader(http.StatusConflict)
+	}))
+	t.Setenv("DOCT_ORIGIN", s.URL)
+	t.Setenv("DOCT_TOKEN", rand.Text()+rand.Text())
+	ctx := t.Context()
+	w, err := ConnectWorkspace(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := w.Bind("A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := doc.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, apply := range []func(Action) (Result, error){
+		func(a Action) (Result, error) { return Apply(ctx, s.URL, a) },
+		func(a Action) (Result, error) { return doc.Apply(ctx, v, a) },
+	} {
+		posts.Store(0)
+		a := Action{Op: "address", ID: "t", MessageID: "m", Revision: "r", Guard: "g", Body: "checked", Author: "Sam"}
+		if _, err := apply(a); !errors.Is(err, ErrDenied) || posts.Load() != 0 {
+			t.Errorf("author mismatch: %v, %d posts", err, posts.Load())
+		}
+		a.Author = "sam"
+		if _, err := apply(a); !errors.Is(err, ErrStale) || posts.Load() != 1 {
+			t.Errorf("matched author: %v, %d posts", err, posts.Load())
+		}
+	}
+}
+
 func TestSharedSessionRefusesUntrustedCertificate(t *testing.T) {
 	var requests atomic.Int32
 	s := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))

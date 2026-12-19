@@ -1,0 +1,534 @@
+const { expect } = require('@playwright/test');
+const { renameSync, writeFileSync } = require('node:fs');
+const { openLive, painted } = require('./open');
+const { test, join } = require('./present');
+const { button, card, change, message } = require('./discussion');
+
+async function search(page, query) {
+  await button(page, 'Search').click();
+  await page.locator('#query').fill(query);
+  await page.locator('#query').press('Enter');
+  await expect(page.locator('#comment-match')).toBeFocused();
+}
+
+async function livePass(page, session) {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a cache and queue.\n');
+  const earlier = cli('comment', file, '--quote', 'cache', '--body', 'Which cache?').thread;
+  await openLive(page, await start());
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  const later = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?').thread;
+  const records = page.locator('#round-records');
+  const record = id => records.getByRole('button').filter({ hasText: id });
+  await expect(record(later.messages[0].id)).toContainText('New message');
+  function reply(thread) {
+    return cli('reply', file, thread.id, '--author', 'Lee', '--body', 'Check the design.').thread.messages.at(-1);
+  }
+  return { earlier, later, record, reply };
+}
+
+test('Enter follows the focused pass record after replies arrive above and below it', { tag: '@journey' },
+  async ({ page, session }) => {
+    const { earlier, later, record, reply } = await livePass(page, session);
+    const id = later.messages[0].id;
+    await record(later.id).focus();
+    await page.keyboard.press('Tab');
+    await expect(record(id)).toBeFocused();
+    const first = reply(earlier);
+    const last = reply(later);
+    await expect(record(first.id)).toBeVisible();
+    await expect(record(last.id)).toBeVisible();
+    // Use the real active element: locator.press would refocus a replacement.
+    await page.keyboard.press('Enter');
+    await expect(message(page, id)).toBeFocused();
+    await expect(message(page, id)).toHaveAttribute('aria-current', 'true');
+    await expect(message(page, id)).toBeInViewport();
+
+    await record(id).focus();
+    const top = (await record(id).boundingBox()).y;
+    await expect(record(id)).toBeInViewport();
+    await expect(record(id)).toContainText('thread #2');
+    change(session, 'delete-thread', earlier.id);
+    await expect(record(id)).toContainText('thread #1');
+    await expect(record(id)).toBeFocused();
+    await expect(record(id)).toBeInViewport();
+    expect(Math.abs((await record(id).boundingBox()).y - top)).toBeLessThanOrEqual(1);
+
+    await record(last.id).focus();
+    change(session, 'delete', later.id, last.id);
+    await expect(record(last.id)).toHaveCount(0);
+    const records = page.getByRole('group', { name: 'Since your pass' });
+    await expect(records).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(records).toBeFocused();
+    await expect(record(id)).toBeVisible();
+  });
+
+test('live pass updates keep focused evidence and a typing reviewer in place', { tag: '@journey' },
+  async ({ page, session }) => {
+    const { earlier, later, record, reply } = await livePass(page, session);
+    const { file, cli } = session;
+    const { thread, revision } = cli('thread', file, later.id);
+    const result = cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+      '--guard', thread.controls[0].guard, '--body', 'See the cache.', '--start', '6', '--end', '11');
+    const evidence = result.thread.messages.at(-1).id;
+    await record(evidence).press('Enter');
+    const report = message(page, evidence);
+    await expect(report).toBeFocused();
+    await expect(report).toBeInViewport();
+    async function stayOn(target) {
+      const top = (await target.boundingBox()).y;
+      reply(later);
+      reply(earlier);
+      const newest = reply(earlier);
+      await expect(record(newest.id)).toBeVisible();
+      await expect(target).toBeFocused();
+      await expect(target).toBeInViewport();
+      expect(Math.abs((await target.boundingBox()).y - top)).toBeLessThanOrEqual(1);
+    }
+    await stayOn(report);
+    await button(card(page, later.id), 'Reply').press('Enter');
+    const field = page.locator('#message');
+    await field.fill('Keep writing');
+    await field.press('Home');
+    await stayOn(field);
+    await page.keyboard.type('Please ');
+    await expect(field).toHaveValue('Please Keep writing');
+    await expect(page.locator('#composer blockquote')).toHaveText('queue');
+  });
+
+test('live pass updates leave comparison controls and newly chosen focus alone', async ({ page, session }) => {
+  const { earlier, later, record, reply } = await livePass(page, session);
+  writeFileSync(session.file, 'Use a cache and queue.\n\nNew section.\n');
+  await expect(page.locator('#document')).toContainText('New section.');
+  const compare = button(page, 'Compare');
+  await compare.focus();
+  const top = (await compare.boundingBox()).y;
+  await expect(record(reply(earlier).id)).toBeVisible();
+  await expect(compare).toBeFocused();
+  expect(Math.abs((await compare.boundingBox()).y - top)).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Enter');
+  const source = button(page, 'Source of change 1');
+  await source.focus();
+  await expect(record(reply(later).id)).toBeVisible();
+  await expect(source).toBeFocused();
+  await expect(source).toBeInViewport();
+
+  // Hold the real digest result so focus can change between the incoming
+  // snapshot and its async classification, independent of browser speed.
+  await page.evaluate(() => {
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const gate = new Promise(resolve => { window.resumeDigests = resolve; });
+    crypto.subtle.digest = async (...args) => {
+      const result = await digest(...args);
+      await gate;
+      return result;
+    };
+  });
+  await record(later.messages[0].id).focus();
+  const newest = reply(earlier);
+  await expect(message(page, newest.id)).toBeVisible();
+  await button(page, 'Search').focus();
+  await page.evaluate(() => window.resumeDigests());
+  await expect(record(newest.id)).toBeVisible();
+  await expect(button(page, 'Search')).toBeFocused();
+});
+
+test('evidence replaces the search hit without retargeting a private comment', async ({ page, presentation }) => {
+  const { present, cli } = presentation;
+  const ready = await present('Use a cache and queue **now**.\n');
+  const file = ready.path;
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Should the queue be **shared**?');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'shared queue');
+  cli('accept', file, suggestion.id);
+  const { thread: current, revision } = cli('thread', file, thread.id);
+  cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+    '--guard', current.controls[0].guard, '--body', 'See the cache.', '--start', '6', '--end', '11');
+  await join(page, ready);
+
+  await search(page, 'queue');
+  expect(await painted(page, 'match')).toEqual(['queue']);
+  await button(page, 'Show reported range').click();
+  expect(await painted(page, 'match')).toEqual(['cache']);
+  await expect(page.locator('#comment-match')).toBeHidden();
+
+  await search(page, 'queue');
+  await button(page, 'Comment on match').click();
+  await page.locator('#message').fill('Keep this question.');
+  await search(page, '**');
+  await expect(page.locator('#source-match')).toBeVisible();
+  await expect(button(page, 'Use match')).toBeFocused();
+  await button(page, 'Show applied change').click();
+  expect(await painted(page, 'match')).toEqual(['shared queue']);
+  await expect(page.locator('#comment-match')).toBeHidden();
+  await expect(page.locator('#source-match')).toBeHidden();
+  await expect(page.locator('#composer blockquote')).toHaveText('queue');
+  await expect(page.locator('#message')).toHaveValue('Keep this question.');
+});
+
+test('range jumps from Remaining work return to the exact report or proposal, not earlier feedback', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a cache and queue.\n');
+  const other = cli('comment', file, '--quote', 'cache', '--body', 'Which cache?').thread;
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Should we share it?');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'shared queue');
+  cli('accept', file, suggestion.id);
+  function report(note) {
+    const { thread: current, revision } = cli('thread', file, note.id);
+    return cli('address', file, note.id, '--message', note.messages[0].id, '--revision', revision,
+      '--guard', current.controls[0].guard, '--body', 'See the cache.', '--start', '6', '--end', '11').thread.messages.at(-1);
+  }
+  const earlier = report(other);
+  const evidence = report(thread);
+  await openLive(page, await start());
+  const back = button(page, 'Return to feedback');
+  const proposal = page.locator(`[data-suggestion-id="${suggestion.id}"]`);
+  for (const [id, origin, action, text] of [
+    [evidence.id, message(page, evidence.id), 'Show reported range', 'cache'],
+    [suggestion.id, proposal, 'Show applied change', 'shared queue'],
+  ]) {
+    await button(message(page, other.messages[0].id), 'Go to evidence').press('Enter');
+    await expect(message(page, earlier.id)).toBeFocused();
+    await button(page, 'Remaining work').press('Enter');
+    await page.locator(`#activity-items [data-target="${id}"]`).press('Enter');
+    await expect(origin).toBeFocused();
+    await expect(back).toBeHidden();
+    await button(origin, action).press('Enter');
+    expect(await painted(page, 'match')).toEqual([text]);
+    await expect(page.locator('#document')).toBeFocused();
+    await back.press('Enter');
+    await expect(origin).toBeFocused();
+    await expect(origin).toBeInViewport();
+    await expect(back).toBeHidden();
+    expect(await painted(page, 'match')).toEqual([]);
+  }
+});
+
+test('hidden, partially rendered and empty evidence shows the exact current source', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, '[Read](oldnew). Café <img src="never">');
+  const { thread } = cli('comment', file, '--quote', 'old', '--body', 'Remove the prefix.');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', '');
+  cli('accept', file, suggestion.id);
+  function report(from, to) {
+    const { thread: current, revision } = cli('thread', file, thread.id);
+    const result = cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+      '--guard', current.controls[0].guard, '--body', 'Check this range.', '--start', `${from}`, '--end', `${to}`);
+    return message(page, result.thread.messages.at(-1).id);
+  }
+  const hidden = report(7, 10);
+  const clipped = report(7, 12);
+  const gap = report(1, 12);
+  const point = report(18, 18);
+  await openLive(page, await start());
+  const source = page.getByRole('region', { name: 'Source match' });
+  await button(hidden, 'Show reported range').click();
+  await expect(source).toBeFocused();
+  await expect(source).toContainText('UTF-8 bytes 7–10');
+  await expect(source.locator('mark')).toHaveText('new');
+  await expect(source).toContainText('[Read](new). Café <img src="never">');
+  await expect(source.locator('img')).toHaveCount(0);
+  const back = button(page, 'Return to feedback');
+  await back.press('Enter');
+  await expect(hidden).toBeFocused();
+  await expect(source).toBeHidden();
+  for (const [row, quote] of [[clipped, 'new).'], [gap, 'Read](new).']]) {
+    await button(row, 'Show reported range').click();
+    await expect(source.locator('mark')).toHaveText(quote);
+    expect(await painted(page, 'match')).toEqual([]);
+  }
+  await button(point, 'Show reported range').click();
+  await expect(source).toContainText('Insertion point at UTF-8 byte 18');
+  await expect(source.getByRole('img', { name: 'Insertion point' })).toBeInViewport();
+  await expect(source).toContainText('Café⁁ ');
+  await button(page, 'Show applied change').click();
+  await expect(source).toContainText('Insertion point at UTF-8 byte 7');
+  await expect(source).toContainText('[Read](⁁new).');
+  await back.press('Enter');
+  await expect(page.locator(`[data-suggestion-id="${suggestion.id}"]`)).toBeFocused();
+  await expect(source).toBeHidden();
+  await button(page, 'Show applied change').press('Enter');
+  await expect(source).toBeFocused();
+  writeFileSync(file, '[Read](later).');
+  await expect(button(hidden, 'Show reported range')).toHaveCount(0);
+  await expect(button(page, 'Show applied change')).toHaveCount(0);
+  await expect(page.locator('#source-match')).toBeEmpty();
+});
+
+test('comparison splits and rejoins preserve a draft on the second occurrence only', async ({ page, session }) => {
+  await session.open('Préface queue old queue.');
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(session.file, 'Préface queue new queue.');
+  const run = page.locator('#document p span[data-start]');
+  await expect(run).toHaveText('Préface queue new queue.');
+  const box = await run.boundingBox();
+  await run.dblclick({ position: { x: box.width - 24, y: box.height / 2 } });
+  await button(page, 'Comment').click();
+  await page.locator('#message').fill('Only this queue.');
+  for (const action of ['Compare', 'Full view', 'Compare']) {
+    await button(page, action).click();
+    await expect(page.locator('#document [data-ghost]')).toHaveCount(action === 'Compare' ? 1 : 0);
+    expect(await painted(page, 'draft')).toEqual(['queue']);
+    const byte = await page.evaluate(() => {
+      const [range] = CSS.highlights.get('draft');
+      const before = range.startContainer.data.slice(0, range.startOffset);
+      return Number(range.startContainer.parentElement.dataset.start) + new TextEncoder().encode(before).length;
+    });
+    expect(byte).toBe(Buffer.byteLength('Préface queue new '));
+    await expect(page.locator('#message')).toHaveValue('Only this queue.');
+  }
+  writeFileSync(session.file, 'Préface queue now queue.');
+  await button(page, 'Update comparison').click();
+  await expect(page.locator('#post')).toBeDisabled();
+  await expect(page.locator('#message')).toHaveValue('Only this queue.');
+  expect(await painted(page, 'draft')).toEqual([]);
+});
+
+test('a private draft spans current runs only and source evidence ends with access', async ({ page, presentation }) => {
+  const { present, cli } = presentation;
+  const ready = await present('queue old queue.');
+  const file = ready.path;
+  const { thread } = cli('comment', file, '--quote', 'old', '--body', 'Where does this go?');
+  await join(page, ready);
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(file, 'queue new queue.');
+  function report(start, end) {
+    const { thread: current, revision } = cli('thread', file, thread.id);
+    const result = cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+      '--guard', current.controls[0].guard, '--body', 'Here in queue new queue.', '--start', `${start}`, '--end', `${end}`);
+    return button(message(page, result.thread.messages.at(-1).id), 'Show reported range');
+  }
+  const show = report(6, 6);
+  const phrase = report(0, 15);
+  await expect(show).toBeVisible();
+  await search(page, 'queue new queue');
+  await button(page, 'Comment on match').click();
+  await page.locator('#message').fill('Keep these words.');
+  await button(page, 'Compare').click();
+  await expect(page.locator('#document [data-ghost] del')).toHaveText('old');
+  expect((await painted(page, 'draft')).join('')).toBe('queue new queue');
+  await phrase.click();
+  expect((await painted(page, 'match')).join('')).toBe('queue new queue');
+  await expect(page.locator('#source-match')).toBeHidden();
+  await search(page, 'queue new queue');
+  expect((await painted(page, 'match')).join('')).toBe('queue new queue');
+  await button(page, 'Use match').click();
+  expect((await painted(page, 'draft')).join('')).toBe('queue new queue');
+  await button(page, 'Full view').click();
+  expect(await painted(page, 'draft')).toEqual(['queue new queue']);
+  await show.click();
+  const context = page.locator('#source-match');
+  await expect(context).toContainText('queue ⁁new queue.');
+  const back = button(page, 'Return to feedback');
+  await expect(back).toBeVisible();
+  const sidecar = `${file}.doct.json`;
+  renameSync(sidecar, `${sidecar}.saved`);
+  await expect(page.locator('#connection')).toHaveText('Retrying');
+  await expect(context).toBeEmpty();
+  await expect(back).toBeHidden();
+  await show.click();
+  await expect(context).toBeHidden();
+  await expect(back).toBeHidden();
+  await expect(page.locator('#message')).toHaveValue('Keep these words.');
+});
+
+test('the open outline contains only current headings before and after presentation loss', async ({ page, presentation }) => {
+  const ready = await presentation.present('# Team Secret\n');
+  await join(page, ready);
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(ready.path, '# Team Public\n');
+  await expect(page.locator('#document h1')).toHaveText('Team Public');
+  await button(page, 'Compare').click();
+  await expect(page.locator('#document h1 [data-ghost] del')).toHaveText('Secret');
+  await search(page, 'Team Public');
+  await expect(page.locator('#source-match')).toBeHidden();
+  await button(page, 'Next change').click();
+  await expect(page.locator('#comment-match')).toBeHidden();
+  expect(await painted(page, 'match')).toEqual([]);
+  await button(page, 'Outline').click();
+  const heading = page.locator('#results [data-heading] span');
+  await expect(heading).toBeVisible();
+  await expect(heading).toHaveText('Team Public');
+
+  const denied = page.waitForResponse(response => response.url().endsWith('/api/document') && response.status() === 404);
+  const sidecar = `${ready.path}.doct.json`;
+  renameSync(sidecar, `${sidecar}.saved`);
+  await denied;
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: missing');
+  await expect(page.locator('#document h1')).toHaveText('Team Public');
+  await expect(heading).toBeVisible();
+  await expect(heading).toHaveText('Team Public');
+});
+
+test('keyboard navigation reopens hidden threads only for a source-only change', async ({ page, session }) => {
+  const plan = (link, word, tail) => `[Guide](${link}.md)\n\n${'Context.\n\n'.repeat(40)}${word} plan.\n\nKeep ${tail}.\n`;
+  await session.open(plan('a', 'Old', 'cats'));
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(session.file, plan('b', 'New', 'dogs'));
+  await expect(page.locator('#document')).toContainText('New plan.');
+  await button(page, 'Compare').press('Enter');
+  const change = page.locator('#changes .change-item').first();
+  await expect(change).toContainText('Source only');
+  const rail = page.locator('#threads');
+  const hide = button(page, 'Hide threads');
+  async function expectChangeInView() {
+    await expect(change).toBeFocused();
+    // Include clipping by both scroll containers. WebKit rounds the
+    // intersection and button bounds differently at fractional pixels.
+    await expect.poll(() => change.evaluate(node => new Promise(resolve => {
+      const observer = new IntersectionObserver(([{ boundingClientRect: box, intersectionRect: visible }]) => {
+        observer.disconnect();
+        resolve(Math.max(visible.left - box.left, visible.top - box.top,
+          box.right - visible.right, box.bottom - visible.bottom));
+      });
+      observer.observe(node);
+    }))).toBeLessThanOrEqual(1);
+  }
+  await hide.press('Enter');
+  // From the first change the two shortcuts lead to different mapped edits.
+  for (const [key, mapped] of [['.', 'New'], [',', 'dog']]) {
+    await page.keyboard.press(key);
+    await expectChangeInView();
+    await expect(change).toHaveAttribute('aria-current', 'true');
+    await expect(hide).toHaveAttribute('aria-expanded', 'true');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#source-before del')).toHaveText('a');
+    await expect(page.locator('#source-after ins')).toHaveText('b');
+    await page.keyboard.press('Escape');
+    await expectChangeInView();
+    await hide.press('Enter');
+    await page.keyboard.press(key);
+    await expect(rail).toBeHidden();
+    expect(await painted(page, 'change-active')).toEqual([mapped]);
+    await expect(page.locator('#document [data-ghost]').filter({ hasText: key === '.' ? 'Old' : 'cat' })).toBeInViewport();
+  }
+});
+
+test('keyboard steps reveal the source-only change index on a narrow screen', async ({ page, session }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const document = (word, link) => `${word} plan.\n\n${'Context.\n\n'.repeat(40)}[Guide](${link}.md)\n`;
+  await session.open(document('Old', 'a'));
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(session.file, document('New', 'b'));
+  await expect(page.locator('#document')).toContainText('New plan.');
+  await button(page, 'Compare').click();
+  const change = page.locator('#changes .change-item').nth(1);
+  await expect(change).toContainText('Source only');
+  await page.keyboard.press('.');
+  const inline = page.locator('#document [data-ghost]');
+  await expect(inline).toBeInViewport();
+  await page.keyboard.press('.');
+  await expect(change).toBeFocused();
+  await expect(change).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#source-after ins')).toHaveText('b');
+  await page.keyboard.press('Escape');
+  await expect(change).toBeFocused();
+  await expect(change).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press(',');
+  await expect(inline).toBeInViewport();
+});
+
+for (const [width, height] of [[1280, 900], [390, 740]]) {
+  test(`Source of change reveals both marks on long lines at ${width}px`, async ({ page, session }) => {
+    await page.setViewportSize({ width, height });
+    const context = 'Keep '.repeat(2000);
+    const plan = (link, prefix, block) => `${context}[Guide](${link}.md) ${context}\n\n` +
+      `${'w'.repeat(2000)}[More](${prefix}other.md) ${context}\n\n${context}${block} end.\n`;
+    const tall = 'original\n'.repeat(40) + 'prior';
+    await session.open(plan('a', 'x', tall));
+    await button(page, 'Mark reviewed').click();
+    await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+    writeFileSync(session.file, plan('b', '', 'updated'));
+    await expect(page.locator('#document')).toContainText('updated end.');
+    await button(page, 'Compare').click();
+
+    const position = () => page.evaluate(() => [scrollX, scrollY, document.querySelector('#threads').scrollTop]);
+    async function inspect(index, before, after) {
+      const source = button(page, `Source of change ${index}`);
+      await source.focus();
+      const original = await position();
+      await source.press('Enter');
+      await expect(button(page, 'Back to change')).toBeFocused();
+      for (const [selector, text] of [['#source-before del', before], ['#source-after ins', after]]) {
+        const mark = page.locator(selector);
+        expect(await mark.textContent()).toBe(text);
+        // A tall replacement should open at its first line, not its midpoint.
+        const clipping = await mark.evaluate(node => {
+          const pane = node.parentElement.getBoundingClientRect();
+          const dialog = node.closest('dialog').getBoundingClientRect();
+          const first = node.getClientRects()[0];
+          return Math.max(pane.top - first.top, first.bottom - pane.bottom,
+            pane.left - first.left, first.right - pane.right, first.bottom - dialog.bottom, dialog.top - first.top);
+        });
+        expect(clipping, selector).toBeLessThanOrEqual(1);
+      }
+      expect(await position()).toEqual(original);
+    }
+
+    await page.keyboard.press('.');
+    await inspect(1, 'a', 'b');
+    expect(await page.locator('#source-before').textContent()).toBe(`${context}[Guide](a.md) ${context}`);
+    expect(await page.locator('#source-after').textContent()).toBe(`${context}[Guide](b.md) ${context}`);
+    for (const selector of ['#source-before', '#source-after']) await page.locator(selector).press('End');
+    await page.keyboard.press('Escape');
+    await inspect(1, 'a', 'b');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('.');
+    await inspect(2, 'x', '⁁');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('.');
+    await inspect(3, tall, 'updated');
+  });
+}
+
+test('Full view keeps a selected mid-paragraph change in sight after rejoining runs', async ({ page, session }) => {
+  const paragraph = word => 'Préface '.repeat(410) + word + ' after'.repeat(1900) + '.\n';
+  await session.open(paragraph('cat'));
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(session.file, paragraph('dog'));
+  await expect(page.locator('#document')).toContainText('dog');
+  await button(page, 'Compare').click();
+  await page.locator('#changes .change-item').click();
+  expect(await painted(page, 'change-active')).toEqual(['dog']);
+  await button(page, 'Full view').click();
+  await expect(page.locator('#document [data-ghost]')).toHaveCount(0);
+  const visible = await page.locator('#document p span[data-start]').evaluate(span => {
+    const range = document.createRange();
+    const offset = span.firstChild.data.indexOf('dog');
+    range.setStart(span.firstChild, offset);
+    range.setEnd(span.firstChild, offset + 3);
+    const rect = range.getBoundingClientRect();
+    return rect.top >= document.querySelector('.bar').getBoundingClientRect().bottom && rect.bottom <= innerHeight;
+  });
+  expect(visible).toBe(true);
+  await button(page, 'Compare').click();
+  expect(await painted(page, 'change-active')).toEqual(['dog']);
+});
+
+test('a refused read locks marking and restore even without a pass or an error body', async ({ page, session }) => {
+  const source = 'A plan.\n';
+  await session.open(source);
+  session.cli('init', session.file);
+  await expect(button(page, 'Restore pass…')).toBeEnabled();
+  await page.route('**/api/document', route => route.fulfill({ status: 403 }));
+  writeFileSync(session.file, 'Unavailable.\n');
+  await expect(page.locator('#connection')).toHaveText('Retrying');
+  await expect(button(page, 'Mark reviewed')).toBeDisabled();
+  await expect(button(page, 'Restore pass…')).toBeDisabled();
+  // The next authorized snapshot can be identical to the last good one.
+  writeFileSync(session.file, source);
+  await page.unroute('**/api/document');
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await expect(button(page, 'Mark reviewed')).toBeEnabled();
+  await expect(button(page, 'Restore pass…')).toBeEnabled();
+});

@@ -26,6 +26,7 @@ type privateReview struct {
 	receipt            *review.Receipt
 
 	preview, reselect       bool
+	unavailable             bool // waiting for a snapshot of the original binding
 	index, top              int
 	lines                   []string
 	prompt, problem, locked string
@@ -89,14 +90,34 @@ func (m *model) leaveReview() tea.Cmd {
 	return nil
 }
 
+// The bound pair can disappear and return on this listener. Unlike a
+// network gap, a refusal ends the pass immediately. Keep private work and
+// any uncertain delivery, but hide the old view until a fresh read succeeds.
+func (m *model) suspendReview(err error) bool {
+	b := m.batch
+	if b == nil || !errors.Is(err, session.ErrDocumentUnavailable) && !errors.Is(err, session.ErrPresentationUnavailable) {
+		return false
+	}
+	if !b.unavailable {
+		b.unavailable, m.syncing = true, true
+		m.clearComparison()
+		m.notice = ""
+		if b.prompt != "quit" {
+			m.askReview("")
+		}
+	}
+	return true
+}
+
 // Do not install the replacement, show old work in it or interpret a queued
 // receipt as authority to clear anything. Only an explicit exit remains.
 func (m *model) lockReview(err error) tea.Cmd {
-	if !m.unsent() && (m.batch == nil || m.batch.recovery.store == nil) {
+	if m.batch == nil || !m.unsent() && !m.unsavedReply() && m.batch.recovery.store == nil {
 		return m.fail(err)
 	}
 	m.cancel()
 	m.presence.end()
+	m.clearComparison()
 	m.batch.locked = Safe(err.Error())
 	m.askReview("")
 	return nil
@@ -603,6 +624,7 @@ func (m *model) delivered(msg deliveryMsg) tea.Cmd {
 	if errors.Is(msg.err, session.ErrAccess) {
 		return m.lockReview(msg.err)
 	}
+	m.suspendReview(msg.err)
 	if msg.saveErr != nil {
 		// Another terminal may already have acted on the frozen intent.
 		// Do not thaw it or try to replace the competing checkpoint.
@@ -621,7 +643,9 @@ func (m *model) delivered(msg deliveryMsg) tea.Cmd {
 		p := *m.view.Presentation
 		p.Cursor, p.Finished = max(p.Cursor, r.Cursor), p.Finished || r.Finish
 		m.view.Presentation = &p
-		m.batch = &privateReview{receipt: &r}
+		// A receipt can arrive after the stream reported binding loss.
+		// Only a fresh snapshot can restore access to the presentation.
+		m.batch = &privateReview{receipt: &r, unavailable: b.unavailable}
 		m.noticeHint = ""
 		if store := b.recovery.store; store != nil && store.Discard() != nil {
 			m.noticeHint = "Confirmed · could not clear saved draft"

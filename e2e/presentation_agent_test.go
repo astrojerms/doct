@@ -413,6 +413,23 @@ func TestPresentationAgentSubmittedLookalike(t *testing.T) {
 	}
 }
 
+func TestPresentationAgentAddressLookalike(t *testing.T) {
+	for _, script := range []string{"host.py", "agent.py"} {
+		t.Run(script, func(t *testing.T) {
+			h := startPythonExample(t, script, "serve", exampleSource, interruptReply("before"))
+			id := h.submit(t, "ownership-question", "Jo", "", false,
+				presentationComment{Start: 0, Quote: "one", Body: "Who writes?"}).ThreadIDs[0]
+			h.stoppedWithoutWriting(t, true)
+			th := h.detail(t, h.Path, id)
+			h.ok(t, "address", h.Path, id, "--message", th.Messages[0].ID, "--author", "ada",
+				"--body", h.contents(t, "dropped"), "--guard", th.control(t, id).Guard, "--revision", h.Revision)
+			h.submit(t, "finish-ownership", "Jo", "", true)
+			h.stoppedWithoutWriting(t, true)
+			h.stopServing(t)
+		})
+	}
+}
+
 func TestPresentationAgentUncertainReply(t *testing.T) {
 	for _, change := range []string{"confirmed", "ambiguous", "withdrawn", "corrected"} {
 		t.Run(change, func(t *testing.T) {

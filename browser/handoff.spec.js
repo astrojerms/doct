@@ -412,12 +412,14 @@ test('continue one saved task through a lost send, worker result and listener', 
         await expect(hostStatus).toContainText('Host responding');
         await expect(hostStatus).not.toContainText(reminder);
         await stage('responding');
-        writeFileSync(join(dir, 'release-first'), '');
+        // Read before the worker can replace the sidecar. Compare with
+        // the independent observer after the reply commits.
         const first = cli('feedback', review_id);
         expect(first).toMatchObject({ review_id, document_id, cursor: 1, finished: false, events: [
           { ...identity, cursor: 1, submission_id: receipt.submission_id, event: 'review.submitted', author: reviewer,
             comments: [{ thread_id: id, quote: 'Writer ownership', body: round.question, stale: false }] },
         ] });
+        writeFileSync(join(dir, 'release-first'), '');
         expect(JSON.parse(await worker.next())).toEqual({ ...first.events[0], task });
         const initial = cli('thread', path, id).thread;
         expect(initial.messages).toMatchObject([

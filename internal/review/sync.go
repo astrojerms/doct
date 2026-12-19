@@ -206,7 +206,7 @@ func validateOffline(base, work *File) error {
 			}
 		}
 		if !slices.EqualFunc(t.Suggestions, prior.Suggestions, func(a, b Suggestion) bool {
-			return sameProposal(a, b) && a.Status == b.Status
+			return sameProposal(a, b) && a.decision() == b.decision()
 		}) {
 			return errors.New("offline proposals or suggestion decisions cannot be synchronized")
 		}
@@ -215,7 +215,7 @@ func validateOffline(base, work *File) error {
 		}
 		for _, m := range t.Messages[len(prior.Messages):] {
 			if m.typed() || m.Agent {
-				return errors.New("offline review requests, responses or agent attribution cannot be synchronized")
+				return errors.New("offline review requests, responses, address evidence or agent attribution cannot be synchronized")
 			}
 		}
 	}

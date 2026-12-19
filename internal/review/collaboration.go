@@ -14,14 +14,33 @@ import (
 )
 
 // Suggestion retains its own selection even if the thread is later reattached.
+// Status and AppliedRevision form one decision. AppliedRevision is the source
+// revision an acceptance produced; an acceptance without one has an unknown
+// result and is never backfilled.
 type Suggestion struct {
-	ID          string        `json:"id"`
-	Author      string        `json:"author"`
-	CreatedAt   time.Time     `json:"created_at"`
-	Anchor      anchor.Anchor `json:"anchor"`
-	Replacement string        `json:"replacement"`
-	Status      string        `json:"status"`
-	Agent       bool          `json:"agent,omitempty"`
+	ID              string        `json:"id"`
+	Author          string        `json:"author"`
+	CreatedAt       time.Time     `json:"created_at"`
+	Anchor          anchor.Anchor `json:"anchor"`
+	Replacement     string        `json:"replacement"`
+	Status          string        `json:"status"`
+	AppliedRevision string        `json:"applied_revision,omitempty"`
+	Agent           bool          `json:"agent,omitempty"`
+}
+
+// DecisionResult distinguishes a recorded application from a legacy
+// acceptance. Pending proposals have no result.
+func (s *Suggestion) DecisionResult() string {
+	switch s.Status {
+	case "accepted":
+		if s.AppliedRevision == "" {
+			return "unknown"
+		}
+		return "applied"
+	case "rejected":
+		return "rejected"
+	}
+	return ""
 }
 
 func validateEdit(a anchor.Anchor, replacement string) error {

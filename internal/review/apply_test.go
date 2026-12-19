@@ -71,6 +71,7 @@ func TestAcceptPreservesSelectionAndHistory(t *testing.T) {
 	defer reader.Close()
 	got, err := Accept(doc.Path, s.ID, doc.Revision())
 	s.Status = "accepted"
+	s.AppliedRevision = digest([]byte(prefix + s.Replacement + "**  \r\nEnd"))
 	if err != nil || got != s {
 		t.Fatalf("accepted %+v, %v", got, err)
 	}
@@ -85,6 +86,7 @@ func TestAcceptPreservesSelectionAndHistory(t *testing.T) {
 		t.Fatalf("wrong replacement: %q", got)
 	}
 	want.Threads[0].Suggestions[0] = s
+	want.Version = 7
 	if file, err := Load(doc.Path); err != nil || !reflect.DeepEqual(file, want) {
 		t.Fatalf("changed discussion: %+v, %v", file, err)
 	}
@@ -313,6 +315,13 @@ func TestAcceptConcurrentEdits(t *testing.T) {
 // I/O timing assumptions, process-wide hooks or file permission tricks.
 func stagedAcceptance(t *testing.T, doc document.Snapshot, s Suggestion, edited string) (*acceptance, *stagedFile, *stagedFile) {
 	t.Helper()
+	return stageAcceptance(t, doc, s, edited, false)
+}
+
+// A legacy journal, as written by v0.19.0 and earlier, commits to an
+// acceptance without an applied revision or version upgrade.
+func stageAcceptance(t *testing.T, doc document.Snapshot, s Suggestion, edited string, legacy bool) (*acceptance, *stagedFile, *stagedFile) {
+	t.Helper()
 	source, err := readRegular(doc.Path, false)
 	if err != nil {
 		t.Fatal(err)
@@ -322,6 +331,10 @@ func stagedAcceptance(t *testing.T, doc document.Snapshot, s Suggestion, edited 
 		t.Fatal(err)
 	}
 	file.Threads[0].Suggestions[0].Status = "accepted"
+	if !legacy {
+		file.Threads[0].Suggestions[0].AppliedRevision = digest([]byte(edited))
+		file.Version = 7
+	}
 	accepted, err := encodeReview(&file)
 	if err != nil {
 		t.Fatal(err)
@@ -407,11 +420,13 @@ func TestAcceptStagingPreservesSymlinkParent(t *testing.T) {
 }
 
 func TestAcceptRecoversExactPublication(t *testing.T) {
-	for phase := range 3 {
-		t.Run(fmt.Sprintf("%d renames", phase), func(t *testing.T) {
+	for phase := range 6 {
+		legacy := phase >= 3
+		phase := phase % 3
+		t.Run(fmt.Sprintf("%d renames legacy %t", phase, legacy), func(t *testing.T) {
 			doc := storeDocument(t)
 			s := propose(t, doc, 0, "café", "")
-			tx, markdown, sidecar := stagedAcceptance(t, doc, s, "\r\n")
+			tx, markdown, sidecar := stageAcceptance(t, doc, s, "\r\n", legacy)
 			if phase > 0 {
 				if err := tx.publish(markdown, &tx.source); err != nil {
 					t.Fatal(err)
@@ -437,10 +452,68 @@ func TestAcceptRecoversExactPublication(t *testing.T) {
 			if err != nil || file.Threads[0].Suggestions[0].Status != "accepted" || string(storeBytes(t, doc.Path)) != "\r\n" {
 				t.Fatalf("incomplete recovery: %+v, %v", file, err)
 			}
+			// A pre-upgrade journal finishes only the legacy decision.
+			want, version := digest([]byte("\r\n")), 7
+			if legacy {
+				want, version = "", 1
+			}
+			if got := file.Threads[0].Suggestions[0].AppliedRevision; got != want || file.Version != version {
+				t.Fatalf("recovered applied revision %q in v%d, want %q in v%d", got, file.Version, want, version)
+			}
 			if info, err := os.Stat(doc.Path); err != nil || phase > 0 && !os.SameFile(info, tx.source.info) {
 				t.Fatalf("rewrote published Markdown: %v", err)
 			}
 			storeFiles(t, filepath.Dir(doc.Path), "notes", "notes.doct.json")
+		})
+	}
+}
+
+func TestAcceptSubmittedReplyReview(t *testing.T) {
+	for _, mode := range []string{"accept", "recover", "recover legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			doc := storeDocument(t)
+			s := propose(t, doc, 0, "café", "tea")
+			req := Submission{
+				ReviewID: storageReview, SubmissionID: storageSend, Author: "Ada",
+				Revision: doc.Revision(), Instance: "listener",
+			}
+			var receipt Receipt
+			if err := Update(doc, func(f *File) error {
+				req.DocumentID = f.DocumentID
+				req.Replies = []DraftReply{inspectedReply(f, 0, 0, "Why tea?")}
+				var err error
+				receipt, _, err = f.Submit(doc, req, nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			const edited = "tea\r\n"
+			wantVersion, wantRevision := 7, digest([]byte(edited))
+			if mode != "accept" {
+				legacy := mode == "recover legacy"
+				if legacy {
+					wantVersion, wantRevision = 6, ""
+				}
+				tx, source, _ := stageAcceptance(t, doc, s, edited, legacy)
+				if err := tx.publish(source, &tx.source); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := Accept(doc.Path, s.ID, ""); err != nil {
+				t.Fatal(err)
+			}
+			f, err := Load(doc.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := f.Threads[0].Suggestions[0]
+			if f.Version != wantVersion || got.Status != "accepted" || got.AppliedRevision != wantRevision || string(storeBytes(t, doc.Path)) != edited {
+				t.Fatalf("wrong decision after publication: v%d %+v", f.Version, got)
+			}
+			replay, write, err := f.Submit(document.Snapshot{}, req, nil)
+			if err != nil || write || !reflect.DeepEqual(replay, receipt) {
+				t.Fatalf("lost reply after publication: %+v, write=%t, err=%v", replay, write, err)
+			}
 		})
 	}
 }

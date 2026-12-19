@@ -600,3 +600,40 @@ html[data-workspace] #workspace-open { flex: none; }
   .bar, .rail-heading { position: static; }
   #notice { top: 8px; }
 }
+
+/* Review pass and live comparison. Removed text is inert and labelled. */
+#round { margin-bottom: 14px; padding: 12px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--rule); font-size: 14px; }
+#round-baseline { font-weight: 650; }
+#round-lifetime, #round-hint, #mark-note, #image-note, #compare-status { color: var(--muted); font-size: 13px; margin-top: 4px; }
+#round-records { margin-top: 6px; }
+#round-records button, #changes button { display: block; width: 100%; text-align: start; font-size: 13px; padding: 6px; margin-top: 4px; }
+.round-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.round-actions button { padding: 6px 8px; font-size: 13px; }
+.round-actions button[aria-pressed="true"] { background: var(--tint); border-color: var(--control); }
+#update-comparison { margin-top: 6px; font-size: 13px; }
+#changes { margin: 8px 0 0; padding-left: 0; list-style: none; max-height: 40vh; overflow: auto; }
+#changes li { border-top: 1px solid var(--rule); padding-block: 4px; }
+#changes .change-item[aria-current] { box-shadow: inset 3px 0 var(--green); background: var(--tint); }
+#evidence-return { margin-bottom: 12px; font-size: 13px; }
+#document .document-diagram details:not([open]) > pre,
+.ghost { user-select: none; -webkit-user-select: none; }
+.ghost del { color: var(--red); text-decoration: line-through; white-space: pre-wrap; }
+.ghost-label, .ghost-tag { font: 600 11px/1.6 system-ui, sans-serif; letter-spacing: .02em; text-transform: uppercase; padding: 0 4px; margin-inline: 2px 4px; border-radius: 4px; vertical-align: 1px; }
+.ghost-label { color: var(--on-red); background: var(--red); }
+.ghost-tag { color: var(--on-green); background: var(--green); }
+.ghost-block { display: block; margin-block: .6em; padding: 4px 10px; border-left: 3px solid var(--red); background: var(--desk); }
+.ghost-block del p { margin-block: .3em; }
+#document [data-start]::highlight(change) { background: #c9efd9; color: #0b2a1e; text-decoration: underline var(--green); }
+#document [data-start]::highlight(change-active) { background: #8fdcb4; color: #08251a; text-decoration: underline double var(--green); }
+.since { font-size: 12px; font-weight: 650; color: var(--green); background: var(--tint); border-radius: 4px; padding: 0 5px; margin-left: 4px; }
+.outcome { font-size: 13px; font-weight: 600; color: var(--muted); }
+.evidence .review-label { color: var(--amber); }
+#change-source, #pass-save, #pass-restore { width: 640px; }
+/* Share the space left after the labels wrap between the two scroll panes. */
+#change-source[open] { display: grid; grid-template-rows: auto auto repeat(2, auto auto minmax(3rem, 1fr)); }
+#change-source section { display: grid; grid-row: span 3; grid-template-rows: subgrid; }
+.change-source { white-space: break-spaces; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, monospace; background: var(--desk); margin: 4px 0 0; padding: 8px; border-radius: 6px; max-height: 30vh; overflow: auto; }
+.change-source del { color: var(--red); background: var(--on-red); }
+.change-source ins { color: var(--green); background: var(--tint); text-decoration: none; }
+#change-source h3 { font-size: 15px; margin-top: 12px; }
+#pass-code, #pass-restore-code { width: 100%; font-family: ui-monospace, monospace; }

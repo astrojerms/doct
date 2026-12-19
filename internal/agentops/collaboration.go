@@ -18,11 +18,17 @@ type SuggestionResult struct {
 	Diff       string            `json:"diff"`
 }
 
+// Work is projected from the same snapshot as Summary, which is unchanged.
 type SummaryResult struct {
 	Path       string                  `json:"path"`
 	Revision   string                  `json:"revision"`
 	DocumentID string                  `json:"document_id"`
 	Summary    []session.ReviewSummary `json:"summary"`
+	Work       []session.WorkGroup     `json:"work"`
+
+	// Pending proposals retain historical report IDs even on resolved
+	// threads. Human output needs their states from this same snapshot.
+	AddressStates map[string]map[string]string `json:"-"`
 }
 
 type NotificationsResult struct {
@@ -50,7 +56,20 @@ func (q *operation) activity(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	if q.Op == "summary" {
-		return SummaryResult{Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID, Summary: session.Summary(v)}, nil
+		r := SummaryResult{
+			Path: v.Path, Revision: v.Revision, DocumentID: v.DocumentID,
+			Summary: session.Summary(v), Work: session.Work(v),
+		}
+		for i := range v.Threads {
+			t := &v.Threads[i]
+			if len(t.AddressState) != 0 && len(t.Suggestions) != 0 {
+				if r.AddressStates == nil {
+					r.AddressStates = make(map[string]map[string]string)
+				}
+				r.AddressStates[t.ID] = t.AddressState
+			}
+		}
+		return r, nil
 	}
 	// Only a human in a single-review session may select another handle.
 	if v.Actor != nil && (q.doc != nil || v.Actor.Agent) && q.Author != v.Actor.Name {
@@ -70,6 +89,11 @@ func (q *operation) apply(ctx context.Context) (any, error) {
 		Op: q.Op, ID: q.ID, Revision: q.Revision, Quote: q.Quote, Body: q.Body,
 		Author: q.Author, Start: q.Start, Guard: q.Guard, Undo: q.Undo, Assignee: q.Assignee,
 		Target: q.Target, ExpectedDocumentID: q.ExpectedDocumentID, Instance: q.Instance,
+	}
+	if q.Op == "address" {
+		a.MessageID, a.SuggestionID, a.End = q.Message, q.Suggestion, q.End
+	} else if q.Message != "" || q.Suggestion != "" {
+		return nil, fmt.Errorf("%w: %s does not take address evidence", session.ErrInvalid, q.Op)
 	}
 	if !a.Target.IsZero() && q.doc == nil {
 		if a.ExpectedDocumentID == nil || a.Revision == "" {

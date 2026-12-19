@@ -9,8 +9,24 @@ import (
 // records, keep a large replacement (even millions of blank lines) compact.
 // A bounded search can coarsen a change, never omit it.
 func Diff(before, after []byte) []Hunk {
-	if bytes.Equal(before, after) {
+	changes, _ := lineChanges(before, after)
+	if changes == nil {
 		return []Hunk{}
+	}
+	return hunks(before, after, changes)
+}
+
+// lineChanges aligns whole lines. Coarse reports that the search budget ran
+// out and the single remaining change is an unaligned replacement.
+func lineChanges(before, after []byte) ([]change, bool) {
+	// Search in byte order so ties and budget exhaustion take the same
+	// path in both directions. Put each change back in the requested order.
+	order := bytes.Compare(before, after)
+	if order == 0 {
+		return nil, false
+	}
+	if order > 0 {
+		before, after = after, before
 	}
 	// Always retain common outer lines, even if detailed alignment fails.
 	start, _ := commonPrefix(before, after)
@@ -23,12 +39,17 @@ func Diff(before, after []byte) []Hunk {
 		}
 		a, b = x, y
 	}
-	changes := align(before[start:a], after[start:b])
+	changes, coarse := align(before[start:a], after[start:b])
 	for i := range changes {
-		changes[i].a += start
-		changes[i].b += start
+		c := &changes[i]
+		if order > 0 {
+			c.a, c.b = c.b, c.a
+			c.n, c.m = c.m, c.n
+		}
+		c.a += start
+		c.b += start
 	}
-	return hunks(before, after, changes)
+	return changes, coarse
 }
 
 // A change replaces n bytes at a with m bytes at b, on line boundaries.
@@ -67,12 +88,12 @@ type point struct {
 // reachable point. On a fixed diagonal byte offsets order points just like
 // line numbers, so no full line index is needed. Bound both trace size and
 // bytes searched (including long lines and repetitive input).
-func align(a, b []byte) []change {
+func align(a, b []byte) ([]change, bool) {
 	const maxEdits = 512
 	budget := 64 << 20
 	replacement := []change{{0, 0, len(a), len(b)}}
 	if len(a) == 0 || len(b) == 0 {
-		return replacement
+		return replacement, false
 	}
 	row := []point{{}}
 	for d := 1; d <= maxEdits; d++ {
@@ -95,7 +116,7 @@ func align(a, b []byte) []change {
 				next[i] = point{x: p.x, y: p.y + n, prev: p}
 			}
 			if budget <= 0 {
-				return replacement
+				return replacement, true
 			}
 		}
 		for i := range next {
@@ -108,16 +129,16 @@ func align(a, b []byte) []change {
 			p.y += n
 			p.equal = n
 			if p.x == len(a) && p.y == len(b) {
-				return traceChanges(p)
+				return traceChanges(p), false
 			}
 			budget -= scanned
 			if budget <= 0 {
-				return replacement
+				return replacement, true
 			}
 		}
 		row = next
 	}
-	return replacement
+	return replacement, true
 }
 
 // Coalesce adjacent additions and removals into a single replacement.

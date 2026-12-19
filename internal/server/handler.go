@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"github.com/astrojerms/doct/internal/asset"
+	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/markup"
 	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/reading"
 	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/revision"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
 )
@@ -71,6 +73,12 @@ var recoveryScript string
 //go:embed web/conversation.js
 var conversationScript string
 
+//go:embed web/rounds.js
+var roundsScript string
+
+//go:embed web/inline.js
+var inlineScript string
+
 var workspaceIndex = strings.Replace(index, "<html ", "<html data-workspace ", 1)
 
 var scripts = map[string]string{
@@ -86,6 +94,8 @@ var scripts = map[string]string{
 	"/presentation.js":  presentationScript,
 	"/recovery.js":      recoveryScript,
 	"/conversation.js":  conversationScript,
+	"/rounds.js":        roundsScript,
+	"/inline.js":        inlineScript,
 }
 
 type site struct {
@@ -338,7 +348,11 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 		}
 		v.Instance, v.Actor = b.user.instance, b.user.actor
 		if r.Header.Get("Doct-View") == "source" {
-			// Preserve the strict source schema used by CLI and terminal clients.
+			// Older source readers reject unknown fields, even on an empty
+			// review. Only a single supported version opts into the new field.
+			if versions := r.Header.Values("Doct-Work"); len(versions) == 1 && versions[0] == "1" {
+				v.Work = session.Work(v)
+			}
 			if v.Presentation != nil {
 				v.Presentation.SubmissionKey = ""
 				b.site.presentation.activity.Project(v.Presentation)
@@ -346,6 +360,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			b.respond(w, v)
 			return
 		}
+		v.Work = session.Work(v)
 		var article string
 		if b.site.project == nil {
 			article = articleKey(&v)
@@ -378,11 +393,12 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 		}
 		doc := struct {
 			session.View
+			Headings      []insight.Heading             `json:"headings"`
 			CommentHTML   map[string]string             `json:"comment_html"`
 			Summary       []session.ReviewSummary       `json:"summary"`
 			Notifications []session.ThreadNotifications `json:"notifications"`
 			Inbox         []string                      `json:"inbox"`
-		}{v, comments, session.Summary(v), session.Notifications(v, name), ids}
+		}{v, revision.HeadingIndex(v.Markdown), comments, session.Summary(v), session.Notifications(v, name), ids}
 		if v.Presentation != nil {
 			b.site.presentation.activity.Project(v.Presentation)
 		}
@@ -506,7 +522,13 @@ func (b binding) respondWithArticle(w http.ResponseWriter, value any, article st
 	if article != "" {
 		w.Header().Set("Doct-Article", article)
 	}
-	writeJSON(w, http.StatusOK, value)
+	// These snapshots and receipts are standalone JSON, never embedded
+	// in HTML. Escaping &, < and > would multiply every copy of opaque
+	// IDs in controls, evidence links and work by up to six.
+	w.Header().Set("Content-Type", "application/json")
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.Encode(value)
 }
 
 // A missing or unsafe source is not evidence that the browser's login
@@ -600,13 +622,19 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		case "replacement":
 			valid = a.Op == "suggest"
 		case "author", "body":
-			valid = a.PostsMessage() || a.Op == "request" || a.Op == "complete" || a.Op == "approve" ||
+			valid = a.PostsMessage() || a.Op == "request" || a.Op == "complete" || a.Op == "approve" || a.Op == "address" ||
 				field == "author" && (a.Op == "highlight" || a.Op == "suggest") || field == "body" && a.Op == "edit"
 		case "target":
 			valid = a.Op == "comment"
 		case "id":
 			valid = a.Target.IsZero()
-		case "quote", "start":
+		case "message_id", "end":
+			valid = a.Op == "address"
+		case "suggestion_id":
+			valid = a.Op == "address" && strings.TrimSpace(a.SuggestionID) != ""
+		case "start":
+			valid = a.Target.IsZero() && (a.Op == "comment" || a.Op == "highlight" || a.Op == "reattach" || a.Op == "address")
+		case "quote":
 			valid = a.Target.IsZero() && (a.Op == "comment" || a.Op == "highlight" || a.Op == "reattach")
 		default:
 			return nil
@@ -676,7 +704,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		access.Observe = b.site.observeReview
 		result, err = session.LocalApplyWithAssets(b.site.path, a.Action, access, b.site.images)
 	}
-	if b.store != nil || !a.Target.IsZero() {
+	if b.store != nil || !a.Target.IsZero() || a.Op == "address" {
 		result.Instance = p.instance
 	}
 	switch {

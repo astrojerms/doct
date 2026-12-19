@@ -9,6 +9,9 @@
 - [A presentation won't start or resume](#a-presentation-wont-start-or-resume)
 - [I can read the review but can't post or accept an edit](#i-can-read-the-review-but-cant-post-or-accept-an-edit)
 - [An offline review is empty or won't save](#an-offline-review-is-empty-or-wont-save)
+- [A round says the baseline is unavailable](#a-round-says-the-baseline-is-unavailable)
+- [Mark reviewed fails](#mark-reviewed-fails)
+- [An older doct can't open a review with address evidence](#an-older-doct-cant-open-a-review-with-address-evidence)
 - [The review link won't open or reaches the wrong machine](#the-review-link-wont-open-or-reaches-the-wrong-machine)
 
 ## doct is missing or reports the wrong version
@@ -302,6 +305,105 @@ and the original hub. A Markdown file and sidecar alone aren't a checkout.
 Restore access at the original locations, then run `doct sync preview WORK HUB`
 with your working file and original hub file. Inspect the result before
 applying anything. If preview refuses the work, [preserve the checkout](guides/offline-sync.md#if-preview-refuses-the-work).
+
+## A round says the baseline is unavailable
+
+`doct round` reports why. It still shows the current document and all
+remaining work, and it never falls back to another entry.
+
+- **Entry not in history:** someone removed the history directory or the
+  entry your pass pointed at. Your next mark starts a new pass from the
+  current file.
+- **Pass damaged, unsafe, or too large:** doct refuses to use or replace
+  the record and prints no mark command. Delete only the file that
+  `doct round` reports as **Your pass file** (`pass_file` in JSON), then
+  inspect again.
+  It affects only your passes. History, the review, and the source stay
+  unchanged. The HTML report gives only a generic reason, never the path.
+- **Baseline missing after `doct init` or a first comment:** starting a
+  review gives the file a new identity. Passes and checkpoints you marked
+  before then no longer apply. Mark a new pass. The earlier history and
+  pass stay on disk. If you noted `history_directory` and `pass_file` from
+  `doct round` before starting the review, use them to keep or remove that
+  plaintext.
+- **Baseline missing after moving or copying files:** passes belong to the
+  original location, directory, and review, like [history](guides/revision-history.md#before-moving-or-deleting-files).
+  Return to the original path, or mark a new pass at the new one.
+- **Baseline missing for the right file:** check the handle. `--as Jo` and
+  `--as jo` are different reviewers.
+
+In the browser or connected terminal, a pass also disappears when you
+reload, lose access, or switch listeners, unless you saved it with a code.
+
+## Mark reviewed fails
+
+- **Stale guard:** something changed after your inspection, including your
+  own reply, decision, or request, or another client's save. Run
+  `doct round PATH --as HANDLE` again, review the changes, and mark with the
+  new guard. Never reuse an old guard.
+- **History is full:** marking records a checkpoint of the current source
+  first unless a matching entry already exists. If history is at its limit
+  (256 entries or 256 MiB), the mark is refused, nothing is pruned, and
+  your previous pass still applies. [Make room](guides/revision-history.md#keep-or-remove-history)
+  and inspect again.
+- **Images changed:** a granted image changed on disk after inspection.
+  Inspect again with the same `--asset` grants.
+- **`unexpected file at PATH`:** something other than doct's own temporary
+  file is in the way under `doct/rounds/`. Remove that path, then mark again.
+
+### Recover an interrupted mark
+
+A mark has two steps: record a checkpoint if needed, then replace your
+pass. After an interruption, `doct round` shows either your previous pass
+or the new one, never a mix. Which recovery you need depends on which step
+was interrupted:
+
+- **The checkpoint wasn't completed.** The mark reports `mark not recorded:
+  an interrupted revision history write blocks new checkpoints, and the
+  previous pass still applies`, and `doct history PATH --json` shows
+  `incomplete_staging` or `interrupted`. doct never deletes those staging
+  files. Follow [Interrupted writes](guides/revision-history.md#interrupted-writes),
+  which ends with moving the inactive history directory aside. Passes that
+  pointed into the moved history then report **unavailable**. Run
+  `doct round` again and mark with the fresh guard; doct records a new
+  checkpoint. Until then, a mark whose state matches an entry already in
+  history still succeeds.
+- **The checkpoint was recorded, but the pass wasn't replaced.** The mark
+  reports `mark did not complete: a new checkpoint was recorded but the
+  pass was not replaced`, or prints nothing if it was killed. The new
+  checkpoint stays as an ordinary history entry, and your previous pass
+  still applies. Run `doct round` again. The old guard is refused, so mark
+  with the fresh one. doct reuses that checkpoint (`checkpointed: false`).
+
+For a file without a review, `doct history` isn't available. Use the
+history directory named in the mark error, which `doct round PATH --as
+HANDLE` also reports as `history_directory`. Preserve the copies you want
+from it, move the whole directory aside privately, then run `doct round`
+again. Don't share the path.
+
+## An older doct can't open a review with address evidence
+
+The first address evidence, or the first acceptance that records its
+applied revision, upgrades the review to [format 7](reference/storage.md#review-format-versions).
+doct v0.19.0 and earlier refuse to open it without rewriting it, with
+`malformed review JSON or unsupported field` or `unsupported review version
+7 or missing history`. Upgrade every copy that reads
+or writes the review, including agents, servers, MCP processes, and Git
+merge drivers, to doct v0.20.0 or later. Don't edit the version by hand.
+
+If `doct sync` reports that `offline review requests, responses, address
+evidence or agent attribution cannot be synchronized` or `offline proposals
+or suggestion decisions cannot be synchronized`, nothing was applied. The
+whole reconnect is refused, including source edits and ordinary replies,
+and both file pairs stay unchanged. To recover:
+
+1. Keep the private working copy.
+2. Check out the current hub separately.
+3. Reapply the supported edits there.
+4. Report the address or make the decision again on the hub.
+
+Address evidence and decisions already on the hub still sync to working
+copies. The preview lists a hub address as an `address` change.
 
 ## The review link won't open or reaches the wrong machine
 

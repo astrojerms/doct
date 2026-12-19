@@ -164,6 +164,7 @@ func (m *model) submitDraft(d *draft) tea.Cmd {
 func (m *model) collaborationHelp(add func(string)) {
 	add("i / I / S           inbox / notifications / review summary")
 	add("p                   proposals and exact diff · Enter follows thread")
+	add("In a proposal       > show applied change on the current revision")
 	add("In these views      n/p next/previous · Space next page · Esc close")
 	if m.allowed("reject") {
 		actions := "r Reject"
@@ -198,4 +199,5 @@ func (m *model) messageDetails(t *session.Thread, msg *review.Message, add func(
 	} else if r := msg.Response; r != nil {
 		add(fmt.Sprintf("%s · request %q", r.Outcome, r.RequestID))
 	}
+	m.addressDetails(t, msg, add)
 }

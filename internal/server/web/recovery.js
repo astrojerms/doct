@@ -6,6 +6,9 @@ const encoder = new TextEncoder();
 const saveError = 'Could not save the draft locally. Check Web Crypto and browser storage. Changes may be lost.';
 const unlockError = 'Could not unlock the draft. Check the code, reviewer, review, and browser storage at this address.';
 const removeError = 'Could not remove the local draft. Check browser storage.';
+const passSaveError = 'Could not save the pass. It is kept only in this page. Check Web Crypto and browser storage.';
+const passUnlockError = 'Could not restore a pass with this code for this reviewer and review at this address.';
+const passRemoveError = 'Could not remove the saved pass. Check browser storage.';
 class Conflict extends Error {
   constructor() {
     super('Local recovery conflict. The saved draft changed or was removed. Keep your unsaved work in this tab.');
@@ -93,10 +96,15 @@ function check(snapshot, subject) {
       (pending !== null && (composition || editing || !validPending(snapshot, subject)))) throw new Error('Invalid checkpoint');
 }
 
-function database(signal, create) {
+// Each kind of record has its own database, store and authenticated label.
+// A code for one kind looks up a digest that the other kind never stores.
+const drafts = {database: 'doct-recovery', store: 'drafts', label: 'doct-recovery-v1'};
+const passes = {database: 'doct-passes', store: 'passes', label: 'doct-pass-v1'};
+
+function database(space, signal, create) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const request = indexedDB.open('doct-recovery', 1);
+    const request = indexedDB.open(space.database, 1);
     let cancelled = false;
     const cancel = () => {
       cancelled = true;
@@ -107,7 +115,7 @@ function database(signal, create) {
     request.onerror = request.onblocked = cancel;
     request.onupgradeneeded = () => {
       if (cancelled || !create) request.transaction.abort();
-      else request.result.createObjectStore('drafts');
+      else request.result.createObjectStore(space.store);
     };
     request.onsuccess = () => {
       signal.removeEventListener('abort', cancel);
@@ -133,12 +141,12 @@ function equalBytes(a, b) {
 
 // Compare the authenticated record, not just a generation number that could
 // have survived corruption. No await between the read and the write/delete.
-function transact(db, id, signal, previous, next) {
+function transact(db, space, id, signal, previous, next) {
   const writing = next !== undefined;
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
-    const tx = db.transaction('drafts', writing ? 'readwrite' : 'readonly', {durability: 'strict'});
-    const store = tx.objectStore('drafts');
+    const tx = db.transaction(space.store, writing ? 'readwrite' : 'readonly', {durability: 'strict'});
+    const store = tx.objectStore(space.store);
     let result, conflict = false;
     const cancel = () => {
       // Commit can precede delivery of the completion event.
@@ -178,24 +186,102 @@ function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
-async function open({review_id, document_id, author}, raw, parent, initial) {
+function draftKind({review_id, document_id, author}) {
   const subject = {review_id, document_id, author};
   if (!nonblank(review_id) || !nonblank(document_id) || !nonblank(author) || encoder.encode(author).length > 4096) {
     throw new Error('Invalid reviewer or review');
   }
-  if (initial !== undefined) check(initial, subject);
+  return {
+    space: drafts, bind: [review_id, document_id, author], check: snapshot => check(snapshot, subject),
+    saveError, removeError, invalid: 'Invalid local draft'
+  };
+}
+
+// A saved comparison pass binds the exact reviewer, review and presentation
+// (if any). It holds the inspected Markdown, revision, heading offsets and
+// record fingerprints, never images, messages, guards, keys or drafts.
+const maxPassBytes = 64 << 20;
+const maxPassRecords = 100000;
+const fingerprint = value => string(value) && /^[0-9a-f]{64}$/.test(value);
+const sorted = list => Array.isArray(list) && list.length <= maxPassRecords &&
+  list.every((value, i) => fingerprint(value) && (i === 0 || list[i - 1] < value));
+
+// Validate the offsets, not Markdown syntax. The limits and marker-free
+// exception match revision.HeadingIndex. Each heading occupies distinct
+// physical lines, with at most one UTF-8 label span per line.
+function validHeadings(bytes, headings) {
+  if (headings === undefined) return true; // Older encrypted passes had no outline.
+  if (!bytes.includes(35) && !bytes.includes(61) && !bytes.includes(45)) {
+    return Array.isArray(headings) && !headings.length;
+  }
+  if (bytes.length > (256 << 10)) return headings === null;
+  let lines = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    if (!i || bytes[i - 1] === 10 || (bytes[i - 1] === 13 && bytes[i] !== 10)) {
+      if (++lines > 4096) return headings === null;
+    }
+  }
+  if (!Array.isArray(headings) || headings.length > lines) return false;
+  const boundary = i => (bytes[i] & 0xc0) !== 0x80;
+  let next = 0;
+  for (const heading of headings) {
+    if (!only(heading, 'start', 'level', 'label')) return false;
+    const {start, level, label} = heading;
+    if (!index(start) || start < next || start >= bytes.length ||
+        (start && bytes[start - 1] !== 10 && !(bytes[start - 1] === 13 && bytes[start] !== 10)) ||
+        !index(level) || level < 1 || level > 6 || !Array.isArray(label) || label.length > lines) return false;
+    next = start;
+    for (const span of label) {
+      if (!Array.isArray(span) || span.length !== 2 || next >= bytes.length) return false;
+      const [a, b] = span;
+      let end = next;
+      while (end < bytes.length && bytes[end] !== 10 && bytes[end] !== 13) end++;
+      if (!index(a) || !index(b) || a < next || b < a || b > end || !boundary(a) || !boundary(b)) return false;
+      next = end + (bytes[end] === 13 && bytes[end + 1] === 10 ? 2 : 1);
+    }
+    if (!label.length) next++;
+  }
+  return true;
+}
+
+function checkPass(record, {review_id, document_id, author}) {
+  if (!only(record, 'reviewer', 'document_id', 'review_id', 'origin', 'saved_at', 'revision', 'markdown', 'headings', 'ids', 'states') ||
+      record.reviewer !== author || record.document_id !== document_id || record.review_id !== review_id ||
+      record.origin !== location.origin || !string(record.saved_at) || !Number.isFinite(Date.parse(record.saved_at)) ||
+      !revision(record.revision) || !string(record.markdown) || record.markdown.length > maxPassBytes ||
+      !sorted(record.ids) || !sorted(record.states) || record.ids.length !== record.states.length) {
+    throw new Error('Invalid pass');
+  }
+  const bytes = encoder.encode(record.markdown);
+  if (bytes.length > maxPassBytes || !validHeadings(bytes, record.headings)) throw new Error('Invalid pass');
+}
+
+function passKind({review_id, document_id, author}) {
+  const subject = {review_id, document_id, author};
+  if (!string(review_id) || !nonblank(document_id) || !nonblank(author) || encoder.encode(author).length > 4096) {
+    throw new Error('Invalid reviewer or review');
+  }
+  return {
+    space: passes, bind: [review_id, document_id, author], check: record => checkPass(record, subject),
+    saveError: passSaveError, removeError: passRemoveError, invalid: 'Invalid saved pass'
+  };
+}
+
+async function open(kind, raw, parent, initial) {
+  const {space, bind, check} = kind;
+  if (initial !== undefined) check(initial);
   const text = JSON.stringify(initial);
   const id = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', raw)));
   const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
   const controller = new AbortController();
   const signal = AbortSignal.any([parent, controller.signal]);
-  const db = await database(signal, text !== undefined);
+  const db = await database(space, signal, text !== undefined);
   if (signal.aborted) db.close();
   signal.addEventListener('abort', () => db.close(), {once: true});
   let previous = null, tail = Promise.resolve();
 
   function params({generation, iv}) {
-    const additionalData = encoder.encode(JSON.stringify(['doct-recovery-v1', location.origin, id, generation, review_id, document_id, author]));
+    const additionalData = encoder.encode(JSON.stringify([space.label, location.origin, id, generation, ...bind]));
     return {name: 'AES-GCM', iv, additionalData};
   }
 
@@ -211,7 +297,7 @@ async function open({review_id, document_id, author}, raw, parent, initial) {
         const ciphertext = await crypto.subtle.encrypt(params({generation, iv}), key, encoder.encode(data));
         next = {generation, iv, ciphertext};
       }
-      await transact(db, id, signal, previous, next);
+      await transact(db, space, id, signal, previous, next);
       signal.throwIfAborted();
       previous = next;
       if (!next) controller.abort();
@@ -224,12 +310,12 @@ async function open({review_id, document_id, author}, raw, parent, initial) {
     async save(snapshot) {
       try {
         signal.throwIfAborted();
-        check(snapshot, subject);
+        check(snapshot);
         await change(JSON.stringify(snapshot));
-      } catch (error) { fail(signal, error, saveError); }
+      } catch (error) { fail(signal, error, kind.saveError); }
     },
     async discard() {
-      try { await change(null); } catch (error) { fail(signal, error, removeError); }
+      try { await change(null); } catch (error) { fail(signal, error, kind.removeError); }
     },
     close() { controller.abort(); }
   };
@@ -238,12 +324,12 @@ async function open({review_id, document_id, author}, raw, parent, initial) {
       await change(text);
       return {vault};
     }
-    previous = await transact(db, id, signal);
-    if (!validRecord(previous)) throw new Error('Invalid local draft');
+    previous = await transact(db, space, id, signal);
+    if (!validRecord(previous)) throw new Error(kind.invalid);
     const data = await crypto.subtle.decrypt(params(previous), key, previous.ciphertext);
     signal.throwIfAborted();
     const snapshot = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(data));
-    check(snapshot, subject);
+    check(snapshot);
     return {snapshot, vault};
   } catch (error) {
     controller.abort();
@@ -251,20 +337,32 @@ async function open({review_id, document_id, author}, raw, parent, initial) {
   }
 }
 
+function decodeCode(code) {
+  const encoded = code.trim();
+  if (!/^[\w-]{43}$/.test(encoded)) throw new Error('Invalid code');
+  const raw = Uint8Array.from(atob(encoded.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
+  if (base64url(raw) !== encoded) throw new Error('Invalid code');
+  return raw;
+}
+
+async function seal(kind, snapshot, signal) {
+  const raw = crypto.getRandomValues(new Uint8Array(32));
+  const {vault} = await open(kind, raw, signal, snapshot);
+  return {code: base64url(raw), vault};
+}
+
 export async function protect(subject, snapshot, signal) {
-  try {
-    const raw = crypto.getRandomValues(new Uint8Array(32));
-    const {vault} = await open(subject, raw, signal, snapshot);
-    return {code: base64url(raw), vault};
-  } catch (error) { fail(signal, error, saveError); }
+  try { return await seal(draftKind(subject), snapshot, signal); } catch (error) { fail(signal, error, saveError); }
 }
 
 export async function unlock(subject, code, signal) {
-  try {
-    const encoded = code.trim();
-    if (!/^[\w-]{43}$/.test(encoded)) throw new Error('Invalid code');
-    const raw = Uint8Array.from(atob(encoded.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
-    if (base64url(raw) !== encoded) throw new Error('Invalid code');
-    return await open(subject, raw, signal);
-  } catch (error) { fail(signal, error, unlockError); }
+  try { return await open(draftKind(subject), decodeCode(code), signal); } catch (error) { fail(signal, error, unlockError); }
+}
+
+export async function protectPass(subject, record, signal) {
+  try { return await seal(passKind(subject), record, signal); } catch (error) { fail(signal, error, passSaveError); }
+}
+
+export async function unlockPass(subject, code, signal) {
+  try { return await open(passKind(subject), decodeCode(code), signal); } catch (error) { fail(signal, error, passUnlockError); }
 }

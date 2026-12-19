@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -23,12 +25,19 @@ func decode[T any](t *testing.T, text string) T {
 
 type suggestion struct {
 	ID, Author, Replacement, Status string
+	AppliedRevision                 string `json:"applied_revision"`
 	Agent                           bool
 	CreatedAt                       time.Time `json:"created_at"`
 	Anchor                          struct {
 		Quote, Revision string
 		Start           int
 	}
+}
+
+// appliedRevision is the source revision an acceptance records.
+func appliedRevision(markdown string) string {
+	sum := sha256.Sum256([]byte(markdown))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 type proposal struct {
@@ -94,7 +103,8 @@ func TestAgentSuggestions(t *testing.T) {
 	back := d.json(t, "reattach", path, id, "--quote", quote, "--start", strconv.Itoa(len(prefix)), "--json").Thread
 	d.rejectUpdate(t, "accept", path, s.ID, "--guard", replied.control(t, id).Guard)
 	accepted := decode[proposal](t, d.ok(t, "accept", path, s.ID, "--revision", initial.Revision, "--guard", back.control(t, id).Guard, "--json"))
-	s.Status = "accepted"
+	// Acceptance records the revision its replacement produced.
+	s.Status, s.AppliedRevision = "accepted", appliedRevision(prefix+replacement+suffix)
 	if accepted.Suggestion != s || accepted.Diff != p.Diff {
 		t.Fatalf("unexpected acceptance: %+v", accepted)
 	}
@@ -106,7 +116,8 @@ func TestAgentSuggestions(t *testing.T) {
 		DocumentID string `json:"document_id"`
 		Threads    []agentThread
 	}](t, d.contents(t, path+".doct.json"))
-	if stored.Version != 2 || stored.DocumentID != initial.DocumentID || len(stored.Threads) != 1 {
+	// Only the first recorded applied revision upgrades the review, to v7.
+	if stored.Version != 7 || stored.DocumentID != initial.DocumentID || len(stored.Threads) != 1 {
 		t.Fatalf("changed review identity: %+v", stored)
 	}
 	detail := decode[struct {

@@ -327,6 +327,173 @@ func TestExportReviewEvidence(t *testing.T) {
 	}
 }
 
+// Reports and decisions read as passive claims, without IDs, digests,
+// guards or withdrawn text, and only when discussions are included.
+func TestExportAddressEvidenceAndAppliedResults(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const path = "plan.md"
+	doc := document.Snapshot{Markdown: []byte("Use one worker.\n")}
+	if err := os.WriteFile(path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rev := doc.Revision()
+	a, err := anchor.Select(doc.Markdown, rev, "one worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := review.NewFile()
+	th, err := file.Add(a, "Lee", "Why only one?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := th.Reply("Jo", "Private reply to correct"); err != nil {
+		t.Fatal(err)
+	}
+	if err := th.Reply("Lee", "How many can write?"); err != nil {
+		t.Fatal(err)
+	}
+	th.Messages[2].CreatedAt = th.Messages[0].CreatedAt
+	pending, err := th.Suggest(a, "bot", "two workers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingID := pending.ID
+	for _, replacement := range []string{"a worker", "some workers"} {
+		s, err := th.Suggest(a, "Jo", replacement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Status = "accepted"
+	}
+	th.Suggestions[2].AppliedRevision = document.Snapshot{Markdown: []byte("older")}.Revision()
+	other, err := th.Suggest(a, "bot", "three workers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fix, err := file.Address(th, "bot", true, "Proposed two workers", th.Messages[0].ID, rev, review.AddressLink{SuggestionID: pendingID}, doc.Markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixDigest := fix.Address.FeedbackDigest
+	if _, err := file.Address(th, "bot", true, "Proposed three workers", th.Messages[2].ID, rev, review.AddressLink{SuggestionID: other.ID}, doc.Markdown); err != nil {
+		t.Fatal(err)
+	}
+	start, end := 4, 14
+	edit, err := file.Address(th, "Jo", false, "Edited by hand", th.Messages[1].ID, rev, review.AddressLink{Start: &start, End: &end}, doc.Markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editID := edit.ID
+	c := file.Controls(th, review.Access{})[3]
+	if _, err := file.Manage("edit", c.ID, c.Guard, "", "How many can read?", review.Access{}); err != nil {
+		t.Fatal(err)
+	}
+	c = file.Controls(th, review.Access{})[2]
+	if _, err := file.Manage("delete", c.ID, c.Guard, "", "", review.Access{}); err != nil {
+		t.Fatal(err)
+	}
+	guard := file.Project(review.Access{}).ThreadGuard(th)
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".doct.json", data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, include := range []bool{true, false} {
+		out := "plain.html"
+		if include {
+			out = "review.html"
+		}
+		if err := Export(path, out, include, nil); err != nil {
+			t.Fatal(err)
+		}
+		page, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{
+			fixDigest, editID, pendingID, other.ID, th.Messages[0].ID, th.Messages[2].ID,
+			guard, rev, th.Suggestions[2].AppliedRevision, "Private reply to correct", "How many can write?",
+		} {
+			if bytes.Contains(page, []byte(forbidden)) {
+				t.Fatalf("export leaked %q", forbidden)
+			}
+		}
+		var discussion string
+		for n := range parse(t, page).Descendants() {
+			if n.Type == html.ElementNode && n.Data == "aside" {
+				discussion = text(n)
+			}
+		}
+		for _, value := range []string{
+			"Message #1 · Lee", "Message #3 · Lee", "Suggestion #1 · pending", "Suggestion #4 · pending",
+			"Reported addressed · unverified report", "For message #1 · linked suggestion #1, pending", "Proposed two workers",
+			"Reported addressed · Stale · unverified report", "For message #3 · linked suggestion #4, pending", "Proposed three workers",
+			"Reported addressed · Unavailable · unverified report", "For message #2 · reported bytes [4, 14) of the current revision", "Edited by hand",
+			"Suggestion #2 · accepted · result unknown", "Suggestion #3 · accepted · applied at an earlier revision", "Proposed by Jo",
+		} {
+			if include && !strings.Contains(discussion, value) || !include && bytes.Contains(page, []byte(value)) {
+				t.Errorf("unexpected inclusion or omission of %q in %s", value, discussion)
+			}
+		}
+	}
+}
+
+func TestExportRepeatedAddressBylines(t *testing.T) {
+	t.Chdir(t.TempDir())
+	doc := document.Snapshot{Path: "plan.md", Markdown: []byte("Use one worker.\n")}
+	if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rev := doc.Revision()
+	a, err := anchor.Select(doc.Markdown, rev, "one worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reports = 32
+	replyAuthor, proposalAuthor := strings.Repeat("Lee", 1024), strings.Repeat("Sam", 1024)
+	err = review.Update(doc, func(file *review.File) error {
+		th, err := file.Add(a, "Jo", "Why only one?")
+		if err != nil {
+			return err
+		}
+		if err := th.Reply(replyAuthor, "Add another"); err != nil {
+			return err
+		}
+		s, err := th.Suggest(a, proposalAuthor, "two workers")
+		if err != nil {
+			return err
+		}
+		for range reports {
+			if _, err := file.Address(th, "Bo", false, "Proposed", th.Messages[1].ID, rev, review.AddressLink{SuggestionID: s.ID}, doc.Markdown); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Export(doc.Path, "review.html", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	page, err := os.ReadFile("review.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, author := range []string{replyAuthor, proposalAuthor} {
+		if got := bytes.Count(page, []byte(author)); got != 1 {
+			t.Errorf("printed a referenced byline %d times, want once", got)
+		}
+	}
+	for _, label := range []string{"For message #2", "linked suggestion #1"} {
+		if got := bytes.Count(page, []byte(label)); got != reports {
+			t.Errorf("printed %q %d times, want %d", label, got, reports)
+		}
+	}
+}
+
 func TestExportIsolation(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const path = "<image onerror=evil>.html"

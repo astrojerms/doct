@@ -24,7 +24,7 @@ func Pack(input, output string, assets []string, discussions bool) error {
 		assets = []string{}
 	}
 	m := manifest{1, base, assets, discussions}
-	names, err := m.paths()
+	names, err := m.paths(dir)
 	if err != nil {
 		return err
 	}

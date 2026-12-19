@@ -69,7 +69,7 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 			switch name {
 			case "tree", "workspace_search", "workspace_inbox":
 				continue
-			case "comment", "reply", "approve", "complete":
+			case "comment", "reply", "address", "approve", "complete":
 				want = all[1:]
 			case "suggest":
 				want = all[2:]
@@ -81,7 +81,8 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 				t.Fatalf("%s scope: got %v want %v", name, offered, want)
 			}
 		}
-		if (ids["reply"] != nil) != (role != "") || (ids["suggest"] != nil) != (role == "proposer") {
+		if (ids["reply"] != nil) != (role != "") || (ids["suggest"] != nil) != (role == "proposer") ||
+			!slices.Equal(ids["address"], ids["reply"]) {
 			t.Fatalf("discovery ignored launch ceiling %q", role)
 		}
 		tree := decode[remoteCatalog](t, c.call(t, "tree", params{}))
@@ -105,6 +106,7 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 		}
 		if role == "" {
 			c.denied(t, "reply", params{"document_id": "charlie", "id": w.topic, "body": "Not allowed"})
+			c.denied(t, "address", addressArgs(t, c, "charlie", w.topic))
 		}
 	}
 	c := w.tools(t, "proposer")
@@ -118,6 +120,11 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 	c.denied(t, "tree", params{"allow": []string{"extra_grant"}})
 	c.denied(t, "workspace_inbox", params{"as": "Sam"})
 	c.denied(t, "reply", params{"document_id": "alpha", "id": w.topic, "body": "Not a commenter"})
+	// Address follows reply: refused on a reader grant even with a fresh guard.
+	c.denied(t, "address", addressArgs(t, c, "alpha", w.topic))
+	forged := addressArgs(t, c, "charlie", w.topic)
+	forged["author"] = "Jo"
+	c.denied(t, "address", forged)
 	c.denied(t, "reply", params{"document_id": "charlie", "id": w.topic, "body": "Not Jo", "author": "Jo"})
 	c.denied(t, "suggest", params{"document_id": "bravo", "id": w.topic, "replacement": "speaker"})
 	c.denied(t, "resolve", params{"document_id": "charlie", "id": w.topic})
@@ -125,6 +132,52 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 	c.denied(t, "purge", params{"document_id": "charlie", "id": w.topic})
 	if before != w.contents(t, remoteReview("charlie")) {
 		t.Fatal("denied tool changed the review")
+	}
+}
+
+// addressArgs inspects the thread afresh so a denial is about authority,
+// not a missing or stale guard.
+func addressArgs(t *testing.T, c *mcpClient, doc, id string) params {
+	t.Helper()
+	r := decode[response](t, c.call(t, "thread", params{"document_id": doc, "id": id}))
+	return params{
+		"document_id": doc, "id": id, "message": r.Thread.Messages[0].ID, "body": "Addressed elsewhere.",
+		"revision": r.Revision, "guard": r.Thread.control(t, id).Guard,
+	}
+}
+
+func TestWorkspaceAddressIdentity(t *testing.T) {
+	w := newRemoteProject(t)
+	w.startWorkspace(t, w.dir)
+	t.Setenv("DOCT_AUTHOR", "display-only")
+	for _, tc := range []struct {
+		token, name string
+		agent       bool
+	}{
+		{w.writer, "Jo", false},
+		{w.bot, "bot", true},
+	} {
+		current := decode[struct {
+			response
+			Actor map[string]any
+		}](t, w.doc(t, tc.token, "charlie", "thread", w.topic))
+		if len(current.Actor) != 2 || current.Actor["name"] != tc.name || current.Actor["agent"] != tc.agent {
+			t.Fatalf("incorrect authenticated thread identity for %s", tc.name)
+		}
+		report := []string{"address", w.topic, "--message", current.Thread.Messages[0].ID, "--body", "Checked.",
+			"--revision", current.Revision, "--guard", current.Thread.control(t, w.topic).Guard}
+		before := w.contents(t, remoteReview("charlie"))
+		w.refuse(t, tc.token, append(append([]string{"doc", "charlie"}, report...), "--author", "other", "--json")...)
+		if before != w.contents(t, remoteReview("charlie")) {
+			t.Fatal("mismatched address author changed the review")
+		}
+		if tc.agent {
+			report = append(report, "--author", tc.name)
+		}
+		got := decode[response](t, w.doc(t, tc.token, "charlie", report...)).Thread.Messages
+		if len(got) != len(current.Thread.Messages)+1 || got[len(got)-1].Author != tc.name || got[len(got)-1].Agent != tc.agent {
+			t.Fatalf("wrong authenticated address attribution for %s", tc.name)
+		}
 	}
 }
 
@@ -219,8 +272,8 @@ func TestWorkspaceRemoteHandoff(t *testing.T) {
 		t.Fatal("unauthorized or stale decision committed")
 	}
 	accepted := decode[proposal](t, w.doc(t, w.writer, "charlie", "accept", pid, "--revision", w.revision, "--guard", guard))
-	p.Suggestion.Status = "accepted"
 	want := w.source[:start] + "queue manager" + w.source[end:]
+	p.Suggestion.Status, p.Suggestion.AppliedRevision = "accepted", appliedRevision(want)
 	if accepted.Suggestion != p.Suggestion || w.contents(t, remotePaths["charlie"]) != want {
 		t.Fatal("wrong acceptance or changed unrelated source bytes")
 	}

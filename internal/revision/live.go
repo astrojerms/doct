@@ -28,6 +28,9 @@ type live struct {
 	Source   []byte
 	Review   review.File
 	Identity string
+	// NoReview records that no adjacent review existed. Only rounds accept
+	// that state, and they never create one.
+	NoReview bool
 
 	root    *boundfs.Root
 	source  boundfs.File
@@ -68,6 +71,12 @@ func MarkdownPath(name string) (dir, base, abs string, err error) {
 }
 
 func withLive(opts Options, fn func(*live) error) error {
+	return withSource(opts, false, fn)
+}
+
+// withSource treats a missing adjacent review as one with no visible records
+// when optional is set. Its absence is rechecked like a review's identity.
+func withSource(opts Options, optional bool, fn func(*live) error) error {
 	dir, base, abs, err := MarkdownPath(opts.Path)
 	if err != nil {
 		return err
@@ -94,24 +103,27 @@ func withLive(opts Options, fn func(*live) error) error {
 	if err := validateSource(source.Data); err != nil {
 		return err
 	}
-	sidecar, err := root.Read(review.ReviewPath(base, "", false), review.MaxSharedBytes)
-	if errors.Is(err, os.ErrNotExist) {
-		return errors.New("no adjacent review; run doct init PATH for a new review or move the project review back first")
-	}
-	if err != nil {
-		return fmt.Errorf("open adjacent review; select the trusted real path without links (16 MiB maximum): %w", err)
-	}
-	file, err := review.DecodeShared(sidecar.Data)
-	if err != nil {
-		return fmt.Errorf("invalid adjacent review: %w", err)
-	}
-	if err := file.ValidateSource(base, source.Data); err != nil {
-		return err
-	}
 	l := live{
-		binding: binding{Path: abs, ParentID: id, DocumentID: file.DocumentID},
-		Source:  source.Data, Review: file, Identity: source.Fingerprint(),
-		root: root, source: source, sidecar: sidecar,
+		binding: binding{Path: abs, ParentID: id},
+		Source:  source.Data, Identity: source.Fingerprint(), root: root, source: source,
+	}
+	sidecar, err := root.Read(review.ReviewPath(base, "", false), review.MaxSharedBytes)
+	switch {
+	case optional && errors.Is(err, os.ErrNotExist):
+		l.Review, l.NoReview = review.File{Threads: []review.Thread{}}, true
+	case errors.Is(err, os.ErrNotExist):
+		return errors.New("no adjacent review; run doct init PATH for a new review or move the project review back first")
+	case err != nil:
+		return fmt.Errorf("open adjacent review; select the trusted real path without links (16 MiB maximum): %w", err)
+	default:
+		file, err := review.DecodeShared(sidecar.Data)
+		if err != nil {
+			return fmt.Errorf("invalid adjacent review: %w", err)
+		}
+		if err := file.ValidateSource(base, source.Data); err != nil {
+			return err
+		}
+		l.DocumentID, l.Review, l.sidecar = file.DocumentID, file, sidecar
 	}
 	if err := fn(&l); err != nil {
 		return err
@@ -125,7 +137,11 @@ func withLive(opts Options, fn func(*live) error) error {
 // Checking the exact sidecar within the lock also protects a projection
 // from a concurrent, non-cooperating replacement that removed a discussion.
 func (l *live) check(write bool) error {
-	if err := l.sidecar.Check(); err != nil {
+	if l.NoReview {
+		if err := l.root.Absent(review.ReviewPath(filepath.Base(l.Path), "", false)); err != nil {
+			return fmt.Errorf("adjacent review changed: %w", err)
+		}
+	} else if err := l.sidecar.Check(); err != nil {
 		return fmt.Errorf("adjacent review changed: %w", err)
 	}
 	if err := l.source.Check(); err != nil {

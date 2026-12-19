@@ -154,9 +154,11 @@ func TestPresentationHTTPDiscussionAndEvents(t *testing.T) {
 		r.Header.Set("Doct-View", "source")
 		var raw session.View
 		w := request(t, s, r, 200)
-		if strings.Contains(w.Body.String(), `"submission_key"`) {
-			t.Fatal("source snapshot added a browser field to the strict client schema")
+		if strings.Contains(w.Body.String(), `"submission_key"`) || strings.Contains(w.Body.String(), `"work"`) {
+			t.Fatal("source snapshot added a field to the strict legacy schema")
 		}
+		r.Header.Set("Doct-Work", "1")
+		w = request(t, s, r, 200)
 		v.HTML = ""
 		v.Presentation.SubmissionKey = ""
 		if json.Unmarshal(w.Body.Bytes(), &raw) != nil || !reflect.DeepEqual(v, raw) || sidecar(t, s) != before {

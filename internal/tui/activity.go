@@ -17,6 +17,7 @@ import (
 type activityItem struct {
 	thread, message, proposal string
 	reason, request, outcome  string
+	ranged                    bool // an address report linking an exact range
 }
 
 func (m *model) activityItems(kind string) []activityItem {
@@ -54,12 +55,18 @@ func (m *model) activityItems(kind string) []activityItem {
 				items = append(items, activityItem{thread: group.ThreadID, proposal: s.SuggestionID, reason: "pending"})
 			}
 		}
+	case "Work":
+		items = workItems(m.view)
+	case "Evidence":
+		if t := m.current(); t != nil {
+			items = evidenceItems(t)
+		}
 	}
 	return items
 }
 
 func (m *model) openActivity(kind string) {
-	if kind != "Summary" && !review.ValidHandle(m.reviewer()) {
+	if (kind == "Inbox" || kind == "Notifications") && !review.ValidHandle(m.reviewer()) {
 		m.notice = "Use a valid reviewer handle for " + kind
 		return
 	}
@@ -98,7 +105,8 @@ func (m *model) drawActivity(add func(string)) {
 	if item.proposal != "" {
 		s := &t.Suggestions[proposalIndex(t, item.proposal)]
 		add(fmt.Sprintf("Proposal %q · %s", s.ID, m.targetState(t, s.Anchor.Revision, s.Anchor.Start, s.Anchor.Quote)))
-		add("by " + contributor(s.Author, s.Agent))
+		reverseReports(t, s.ID, add)
+		add("Proposed by " + contributor(s.Author, s.Agent))
 		add("Revision " + s.Anchor.Revision)
 	}
 	if item.message != "" {
@@ -149,9 +157,10 @@ func (m *model) drawProposal(add func(string)) {
 	if p.pending.Op == "" {
 		p.title = fmt.Sprintf("Proposal %d/%d", p.index+1, len(t.Suggestions))
 	}
-	add(s.Status + " · " + m.targetState(t, a.Revision, a.Start, a.Quote))
+	add(outcomeLabel(s.Status, s.AppliedRevision) + " · " + m.targetState(t, a.Revision, a.Start, a.Quote))
 	add(fmt.Sprintf("Proposal %q", s.ID))
-	add("by " + contributor(s.Author, s.Agent))
+	reverseReports(t, s.ID, add)
+	add("Proposed by " + contributor(s.Author, s.Agent))
 	add(fmt.Sprintf("Thread %q · %s", t.ID, t.Status))
 	add(fmt.Sprintf("bytes [%d,%d)", a.Start, a.Start+len(a.Quote)))
 	add("Revision " + a.Revision)
@@ -205,6 +214,10 @@ func (m *model) activityKey(key string) tea.Cmd {
 		return nil
 	}
 	proposal := p.activity == "Proposal"
+	if key == "<" && (proposal || p.activity == "Evidence") {
+		m.backToQuote()
+		return nil
+	}
 	n := len(p.items)
 	if proposal {
 		n = len(m.current().Suggestions)
@@ -229,6 +242,10 @@ func (m *model) activityKey(key string) tea.Cmd {
 			return nil
 		}
 		item := p.items[p.index]
+		if item.ranged {
+			m.followRange(item)
+			return nil
+		}
 		m.find = findState{message: messageFocus{id: item.message}, anyStatus: true}
 		m.findThreads()
 		m.active, m.threads = m.threadIndex(item.thread), true
@@ -238,6 +255,16 @@ func (m *model) activityKey(key string) tea.Cmd {
 		m.visitCurrent()
 		if item.proposal != "" {
 			m.openProposal(proposalIndex(m.current(), item.proposal))
+		}
+	case ">":
+		if proposal {
+			s := &m.current().Suggestions[p.index]
+			if m.appliedHere(s) {
+				start := s.Anchor.Start
+				end := start + len(s.Replacement)
+				m.followEvidence(start, end)
+				m.notice = fmt.Sprintf("Applied change · bytes [%d,%d)", start, end)
+			}
 		}
 	case "a", "r":
 		if proposal {
@@ -309,7 +336,7 @@ func (m *model) refreshActivity(switched bool) {
 	if len(p.items) > 0 {
 		item := p.items[p.index]
 		p.index = slices.IndexFunc(items, func(other activityItem) bool {
-			if p.activity == "Summary" {
+			if p.activity == "Summary" || p.activity == "Work" || p.activity == "Evidence" {
 				return other.thread == item.thread && other.message == item.message && other.proposal == item.proposal
 			}
 			return other.thread == item.thread && other.message == item.message && other.reason == item.reason
@@ -342,6 +369,8 @@ func (m *model) activityFooter() (string, string) {
 			hint = "Esc close"
 		} else if p.items[p.index].proposal != "" {
 			hint = "Enter proposal · Space next page"
+		} else if p.items[p.index].ranged {
+			hint = "Enter linked range · Space next page"
 		}
 		return status, hint
 	}
@@ -374,6 +403,9 @@ func (m *model) activityFooter() (string, string) {
 		return status, "Space next page · Enter thread"
 	}
 	s := &m.current().Suggestions[p.index]
+	if m.appliedHere(s) {
+		return status, "> applied change · Enter thread"
+	}
 	if s.Status != "pending" || !m.allowed("reject") || p.guard == "" {
 		return status, "Enter thread"
 	}

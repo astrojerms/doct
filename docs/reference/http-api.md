@@ -28,7 +28,7 @@ With the [sample browser review](../guides/browser.md#live-browser-review)
 running on the default port, run this in a second terminal:
 
 ```sh
-curl -sS -H 'Doct-View: source' http://127.0.0.1:7331/api/document
+curl -sS -H 'Doct-View: source' -H 'Doct-Work: 1' http://127.0.0.1:7331/api/document
 ```
 
 Replace the origin if doct printed a different one. A file without a review
@@ -47,18 +47,32 @@ returns `document_id: ""` and `threads: []`. Reading doesn't initialize it.
 | `artifacts` | When available, the [artifact inventory](../integrations/agents.md#ask-about-an-artifact), including source ranges and evidence for referenced, granted images. |
 | `actor` | On HTTPS, authenticated `name` and `role`, plus `agent` or `source_write` when applicable. |
 | `presentation` | Only on a [presentation listener](#presentation-api). |
+| `work` | [Remaining work](review-commands.md#remaining-work). Included by default in the rendered view and on request in the source view. |
+
+No response includes a [review pass](../guides/revision-history.md#review-since-your-last-pass),
+private history, or earlier source. Browser passes stay in the page.
 
 Choose the view by request header:
 
 - **Default:** Includes rendered `html` when present and `comment_html`
   keyed by visible, non-withdrawn message ID. The server renders each current
   Markdown `body` for display. Edit `body`, not the markup. You can't select
-  source from a rendered reply.
-- **`Doct-View: source`:** Omits `html`, `comment_html`, `summary`, `inbox`,
+  source from a rendered reply. `headings` indexes the current source,
+  including on article refreshes and in workspaces. Each heading has a
+  `start` byte offset, a `level` from 1 to 6, and a `label` array of
+  `[start, end)` UTF-8 byte ranges, one per label line. `[]` means no
+  headings. `null` means the source exceeds 256 KiB or 4,096 lines and
+  contains a possible heading marker (`#`, `=`, or `-`).
+- **`Doct-View: source`:** Omits `html`, `headings`, `comment_html`, `summary`, `inbox`,
   `notifications`, and the presentation's `submission_key`. This applies even
   with `Doct-Reviewer`. Missing groups **don't mean there's no open work**.
   The source, visible discussion, and artifact evidence remain available
   without inline image bytes.
+  To include `work`, send exactly one `Doct-Work: 1` header. This also
+  applies to presentations and `GET /d/ID/api/document` in a workspace.
+  Without that opt-in, the source view omits `work` so that v0.19 clients
+  can still read v1–v6 reviews. Older listeners can ignore the header.
+  Only `work: []` indicates an empty work list.
 
 The default view includes [summary and notification groups](review-commands.md#summary-and-notifications)
 and an `inbox` of open thread IDs matching assignments or mentions. To select
@@ -168,8 +182,8 @@ content. See [discussion recovery](../guides/discussions.md#manage-a-discussion)
 Send `op`, `revision`, `instance`, `expected_document_id`, the target `id`,
 and the **whole-thread** `guard` from `thread.controls[0].guard`. Use this
 guard even when `id` names a request or suggestion. On open HTTP, include
-`author` for `request`, `complete`, `approve`, and `suggest`. On HTTPS, the
-server supplies the author.
+a nonblank `author` for `request`, `complete`, `approve`, `suggest`, and
+`address`. On HTTPS, the server supplies the author.
 
 | `op` | `id` | Additional fields |
 | --- | --- | --- |
@@ -178,6 +192,17 @@ server supplies the author.
 | `complete`, `approve` | Request message | `body` (evidence). The addressed reviewer must use the requested revision. |
 | `suggest` | Open, attached text thread | `replacement` with the complete new Markdown. `""` proposes deletion. |
 | `accept`, `reject` | Suggestion | None. Don't submit replacement text or a patch. |
+| `address` | Open thread | `message_id` (earlier comment, ordinary reply, or request), nonblank `body` (evidence), and optionally one link: `suggestion_id` or both `start` and `end`. |
+
+`address` [reports feedback addressed](review-commands.md#report-addressed-feedback)
+and writes review format 7 on first use. It doesn't resolve, answer, or
+decide anything. Commenters and agent grants that can reply can also address.
+Use a nonblank `suggestion_id` from the same thread or a range of UTF-8
+byte offsets on the current revision. Both endpoints must fall on character
+boundaries, with `0 ≤ start ≤ end ≤ source length`. Send `start: 0` explicitly
+for a range at the beginning. Omit unused fields. An empty `suggestion_id`,
+conflicting links, or unknown fields return `400`, a stale revision or guard
+returns `409`, and a reader gets `403`.
 
 Approval doesn't apply an edit. Only `accept` can change the source, and
 only a named HTTPS human editor with explicit `source_write: true` can use
@@ -219,9 +244,9 @@ also apply on open HTTP. They don't protect an open port from local programs.
 | Identity | Allowed actions within the selected review |
 | --- | --- |
 | Human reader | Read, follow events, and opt into presence. |
-| Human commenter | Reader actions, plus highlight, comment, reply, answer addressed requests, suggest, and manage verified own ordinary messages and undo own permitted actions. |
+| Human commenter | Reader actions, plus highlight, comment, reply, report feedback addressed (`address`), answer addressed requests, suggest, and manage verified own ordinary messages and undo own permitted actions. |
 | Human editor | Commenter actions, plus initialize where supported, resolve, reopen, reattach, assign, unassign, request, reject, and moderate ordinary messages and threads. Acceptance requires separate source-write permission. |
-| Bearer agent | All grants can read and follow changes. A `commenter` can also comment, reply, and answer addressed requests. A `proposer` can additionally suggest. No browser login, presence, moderation, or source writes. |
+| Bearer agent | All grants can read and follow changes. A `commenter` can also comment, reply, report feedback addressed (`address`), and answer addressed requests. A `proposer` can additionally suggest. No browser login, presence, moderation, or source writes. |
 
 Protected ownership depends on the credential, account, HTTPS authority,
 document, and message, not a matching display name. No ownership proof appears

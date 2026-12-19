@@ -10,9 +10,9 @@ mode=$1
 arch=$2
 bundle=$(cd "$3" && pwd -P)
 version=$(<packaging/macos/version)
-previous=v0.18.0
-previous_commit=9330851f099f693c13769f7d1484fc11326b01f9
-previous_manifest=5c9f425a8c29be9cbad157e7ddd5c8ff23819a2524fb4d69346434caacb9227e
+previous=v0.19.0
+previous_commit=ec4ae669cd208e52705750d04ea8affee8fcd90d
+previous_manifest=85ef20380746a09bbb7981c7832f891925e882c015262d65f65c1ea0ea4f4c61
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
     fail 'native tests require a disposable GitHub-hosted runner'
@@ -68,12 +68,59 @@ inspect_review() {
     cmp original.md plan.md
 }
 
-reject_future() {
-    if run_doct "$@" 2> error; then fail "accepted future review: $1"; fi
-    grep -F 'unsupported review version 999' error
+reject_unsupported() {
+    local snapshot=$1 diagnostic=$2
+    shift 2
+    if run_doct "$@" > output 2> error; then fail "accepted unsupported review: $1"; fi
+    [[ ! -s output ]] || fail "unexpected output from $1"
+    grep -F "$diagnostic" error
     cmp original.md plan.md
-    cmp future.json plan.md.doct.json
+    cmp "$snapshot" plan.md.doct.json
 }
+
+check_refusal() {
+    reject_unsupported "$1" "$2" threads plan.md --json
+    reject_unsupported "$1" "$2" reply plan.md "$id" --author Jo --body 'Must not be saved'
+}
+
+# Keep the original pair readable by the old copy for the uninstall checks.
+# Marking a private pass on a copy must not migrate it; publishing evidence must.
+check_round_upgrade() (
+    local guard revision message
+    mkdir round
+    cd round
+    cp ../original.md original.md
+    cp original.md plan.md
+    cp ../resumed.json plan.md.doct.json
+    guard=$(run_doct round plan.md --as Jo --json |
+        jq -er 'select(.baseline.state == "missing") | .guard')
+    run_doct round plan.md --as Jo --mark-reviewed "$guard"
+    cmp ../resumed.json plan.md.doct.json
+
+    run_doct thread plan.md "$id" --json > thread.json
+    revision=$(jq -er .revision thread.json)
+    guard=$(jq -er '.thread.controls[0].guard' thread.json)
+    message=$(jq -er '.thread.messages[0].id' thread.json)
+    run_doct address plan.md "$id" --author Kai --message "$message" \
+        --revision "$revision" --guard "$guard" --start 7 --end 13 --body 'Ready here.'
+    cp plan.md.doct.json v7.json
+    run_doct round plan.md --as Jo --json |
+        jq -e --slurpfile prior ../resumed.json --slurpfile saved v7.json '
+            $saved[0] as $review | $review.threads[0] as $thread |
+            $thread.messages[3] as $report |
+            $prior[0].version == 1 and $review.version == 7 and
+            $review.document_id == $prior[0].document_id and
+            $thread.id == $prior[0].threads[0].id and $thread.status == "open" and
+            $thread.messages[:3] == $prior[0].threads[0].messages and
+            $report.address.message_id == $thread.messages[0].id and
+            .baseline.state == "available" and .baseline.revision == .revision and
+            (.new | map(.id)) == [$report.id]
+        ' > /dev/null
+
+    # v0.19.0 rejects the new field in strict JSON decoding, before version validation.
+    active=$work/old/doct
+    check_refusal v7.json 'malformed review JSON or unsupported field'
+)
 
 resume_review() {
     inspect_review 2
@@ -83,9 +130,9 @@ resume_review() {
     cp plan.md.doct.json resumed.json
     jq '.version = 999' plan.md.doct.json > future.json
     cp future.json plan.md.doct.json
-    reject_future threads plan.md --json
-    reject_future reply plan.md "$id" --author Jo --body 'Must not be saved'
+    check_refusal future.json 'unsupported review version 999'
     cp resumed.json plan.md.doct.json
+    check_round_upgrade
 }
 
 # Run the guide's entire direct install, supplying only the release pin and

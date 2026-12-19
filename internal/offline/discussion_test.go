@@ -132,6 +132,32 @@ func TestDiscussionPlanSharedAdvance(t *testing.T) {
 	}
 }
 
+// Hub address evidence reaches the preview as a report, not an ordinary reply.
+func TestDiscussionPlanHubAddress(t *testing.T) {
+	source := []byte(discussionMarkdown)
+	base, lineage := discussionBase(t, discussionFixture(t))
+	hub := discussionFile(t, base)
+	revision := document.Snapshot{Markdown: source}.Revision()
+	if _, err := hub.Address(&hub.Threads[0], "bot", true, "Fixed the worker", "first-opener", revision, review.AddressLink{}, source); err != nil {
+		t.Fatal(err)
+	}
+	p, err := planDiscussion(base, base, discussionBytes(t, hub), source, source, source, lineage, "plan.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.conflicts) != 0 || len(p.changes) != 1 {
+		t.Fatalf("hub address preview: %+v %+v", p.changes, p.conflicts)
+	}
+	c := p.changes[0]
+	if c.Kind != "address" || c.Direction != "hub-to-work" || c.ThreadID != "first" || c.ID != hub.Threads[0].Messages[1].ID || c.Author != "bot" || !c.Agent || c.Value != "Fixed the worker" {
+		t.Fatalf("hub address described as %+v", c)
+	}
+	w, h, err := p.resolve(nil, source)
+	if err != nil || discussionFile(t, w).Version != 7 || discussionFile(t, h).Threads[0].Messages[1].Address == nil {
+		t.Fatalf("reconnect dropped or downgraded hub evidence: %v", err)
+	}
+}
+
 func TestDiscussionPlanVisibleChangesOnly(t *testing.T) {
 	source := []byte(discussionMarkdown)
 	hub := discussionFixture(t)
@@ -197,6 +223,31 @@ func TestDiscussionPlanChecksOriginalTextEvidence(t *testing.T) {
 	p, err := planDiscussion(base, discussionBytes(t, f), base, original, after, after, lineage, "plan.md")
 	if !errors.Is(err, ErrUnsupported) || len(p.changes) != 0 {
 		t.Fatalf("previewed inconsistent relocation context: %+v %v", p.changes, err)
+	}
+}
+
+func TestDiscussionPlanChecksAddressRanges(t *testing.T) {
+	base, lineage := discussionBase(t, discussionFixture(t))
+	hub := discussionFile(t, base)
+	doc := document.Snapshot{Markdown: []byte("café")}
+	other := []byte("x")
+	start, end := 0, len(doc.Markdown)
+	th := &hub.Threads[0]
+	report, err := hub.Address(th, "Bo", false, "Revised", th.Messages[0].ID, doc.Revision(), review.AddressLink{Start: &start, End: &end}, doc.Markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*report.Address.End-- // splits é only on the reported revision
+	data := discussionBytes(t, hub)
+	if _, err := planDiscussion(base, base, data, other, doc.Markdown, other, lineage, "plan.md"); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("previewed an invalid hub range on the working Markdown: %v", err)
+	}
+	p, err := planDiscussion(base, base, data, other, other, other, lineage, "plan.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.resolve(nil, doc.Markdown); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("accepted an invalid hub range on the reconciled Markdown: %v", err)
 	}
 }
 

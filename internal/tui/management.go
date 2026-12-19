@@ -159,6 +159,10 @@ func (m *model) panelKey(key string) tea.Cmd {
 	if p.activity != "" {
 		return m.activityKey(key)
 	}
+	if key == ">" && !p.trash && !p.recovery && p.detached == nil && p.link == "" && p.pending.Op == "" {
+		m.openEvidence()
+		return nil
+	}
 	p.top = scroll(key, p.top, m.lastPanelPage())
 	if p.pending.Op != "" {
 		if key == p.confirmKey() && p.top == m.lastPanelPage() && m.height > 4 {
@@ -472,6 +476,7 @@ func (m *model) saveAuthor(name string) {
 // A new reviewer gets a fresh profile, not a different discussion target.
 func (m *model) rebindReviewer() {
 	m.presence.end()
+	m.dropComparison() // Even a change back to the previous name.
 	id := ""
 	if t := m.current(); t != nil {
 		id = t.ID

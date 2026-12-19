@@ -1,0 +1,201 @@
+const { expect } = require('@playwright/test');
+const { randomBytes } = require('node:crypto');
+const { renameSync, writeFileSync } = require('node:fs');
+const { gotoReview, painted } = require('./open');
+const { test: presentTest, join, queue, inspect, items } = require('./present');
+const { test, user, signIn, expectSignedOut, agentClient } = require('./sharing');
+const { button, card, message } = require('./discussion');
+
+test.use({ fileName: 'plan.md' });
+
+const short = revision => revision.replace(/^sha256:/, '').slice(0, 12);
+
+async function compareWithPrivateQueue(page, ready) {
+  await join(page, ready);
+  await button(page, 'Mark reviewed').click();
+  const baseline = page.locator('#round-baseline');
+  await expect(baseline).toContainText('Baseline: available');
+  writeFileSync(ready.path, 'New plan for **workers**.\n');
+  await expect(page.locator('#document')).toContainText('New plan');
+  await queue(page, page.locator('#document strong'), 'Private question about workers');
+  await button(page, 'Compare').click();
+  await button(page, 'Source of change 1').click();
+  await expect(page.locator('#source-before')).toContainText('Old plan');
+}
+
+async function expectPassLost(page) {
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: missing');
+  await expect(page.locator('#change-source')).toBeHidden();
+  await expect(page.locator('#source-before')).toBeEmpty();
+  await expect(page.locator('#source-after')).toBeEmpty();
+  await expect(page.locator('#changes')).toBeEmpty();
+  await expect(page.locator('#document')).not.toContainText('Old');
+  for (const action of ['Compare', 'Mark reviewed', 'Restore pass…']) {
+    await expect(button(page, action)).toBeDisabled();
+  }
+  await inspect(page);
+  await expect(items(page).locator('.review-body')).toHaveText('Private question about workers');
+  await expect(button(page, 'Send review')).toBeDisabled();
+}
+
+presentTest('a reused presentation address ends comparison but preserves the private queue', async ({ page, presentation }) => {
+  const { present, stop, resume } = presentation;
+  const ready = await present('Old plan for **workers**.\n');
+  await compareWithPrivateQueue(page, ready);
+  await stop();
+  await resume(ready.review_id, new URL(ready.url).host);
+  await expect(page.locator('#connection')).toHaveText('Session changed', { timeout: 10000 });
+  await expectPassLost(page);
+});
+
+presentTest('a presentation 404 ends the pass but keeps the private queue through recovery', async ({ page, presentation }, info) => {
+  const { present, cli } = presentation;
+  const ready = await present('Old plan for **workers**.\n');
+  const sidecar = `${ready.path}.doct.json`;
+  const other = info.outputPath('other.md');
+  writeFileSync(other, 'A different review.');
+  cli('init', other);
+  await compareWithPrivateQueue(page, ready);
+
+  const denied = page.waitForResponse(response =>
+    response.url().endsWith('/api/document') && response.status() === 404);
+  renameSync(sidecar, `${sidecar}.saved`);
+  renameSync(`${other}.doct.json`, sidecar);
+  await denied;
+  await expectPassLost(page);
+
+  renameSync(`${sidecar}.saved`, sidecar);
+  await expect(page.locator('#connection')).toHaveText('Live', { timeout: 10000 });
+  await expect(items(page).locator('.review-body')).toHaveText('Private question about workers');
+  await button(page, 'Close').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: missing');
+  await expect(button(page, 'Compare')).toBeDisabled();
+  await expect(button(page, 'Mark reviewed')).toBeEnabled();
+  await expect(button(page, 'Restore pass…')).toBeEnabled();
+});
+
+test('signing out erases inspected change source and comparison metadata', async ({ page, session }) => {
+  const { file, start } = session;
+  const jo = user('Jo', 'reader');
+  writeFileSync(file, 'Private initial plan.\n');
+  await gotoReview(page, await start([jo]));
+  await signIn(page, jo);
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  writeFileSync(file, 'Private revised plan.\n');
+  await expect(page.locator('#document')).toContainText('revised');
+  await button(page, 'Compare').click();
+  await button(page, 'Source of change 1').click();
+  await expect(page.locator('#source-before')).toContainText('Private initial plan.');
+  await expect(page.locator('#source-after')).toContainText('Private revised plan.');
+  await button(page, 'Back to change').click();
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  for (const id of ['source-before', 'source-after', 'source-before-meta', 'source-after-meta',
+    'change-source-note', 'change-source-title', 'changes', 'round-baseline', 'round-lifetime']) {
+    await expect(page.locator(`#${id}`)).toBeEmpty();
+  }
+});
+
+test('a source-writing HTTPS editor follows evidence, decides separately and asks again without saving a pass', async ({ page, session, tools }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, '# Plan\n\nUse a queue here.\n\nKeep a cache there.\n');
+  const first = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?', '--author', 'Lee').thread;
+  const second = cli('comment', file, '--quote', 'cache', '--body', 'How big?', '--author', 'Lee').thread;
+  const { document_id } = cli('thread', file, first.id);
+  const jo = { ...user('Jo', 'editor'), source_write: true };
+  const agent = { name: 'Scout', token: randomBytes(32).toString('hex'), grants: [{ document_id, role: 'proposer' }] };
+  const url = await start([jo], [agent]);
+
+  // A remote agent proposes twice and reports the comment addressed over HTTP.
+  const act = agentClient(url, tools.cert, agent.token);
+  const durable = (await act({ op: 'suggest', id: first.id, replacement: 'durable queue' })).thread.suggestions[0];
+  const fast = (await act({ op: 'suggest', id: first.id, replacement: 'fast queue' })).thread.suggestions[1];
+  const feedback = first.messages[0].id;
+  const reported = await act({ op: 'address', id: first.id, message_id: feedback, body: 'Proposed a durable queue.', suggestion_id: durable.id });
+  const evidence = reported.thread.messages.at(-1);
+  expect(evidence).toMatchObject({ agent: true, author: agent.name, address: { message_id: feedback, suggestion_id: durable.id } });
+  expect(reported.thread.status).toBe('open');
+
+  await gotoReview(page, url);
+  await signIn(page, jo);
+  const panel = page.getByRole('region', { name: 'Review pass' });
+  const baseline = page.locator('#round-baseline');
+  // Protected reviews keep a pass for this page only. Nothing is offered for storage.
+  await expect(button(panel, 'Save pass…')).toBeHidden();
+  await expect(button(panel, 'Restore pass…')).toBeHidden();
+  const inspected = cli('read', file).revision;
+  await button(panel, 'Mark reviewed').click();
+  await expect(baseline).toHaveText(`Baseline: available · your pass at revision ${short(inspected)}`);
+  await expect(page.locator('#round-lifetime')).toHaveText(`Kept for this page only · from ${url}`);
+
+  // Follow evidence by ID in both directions and return.
+  const note = card(page, first.id);
+  const report = message(note, evidence.id);
+  await expect(report).toContainText('Reported addressed · current');
+  await expect(report).toContainText('not verified as applied');
+  const row = note.locator(`.suggestion[data-suggestion-id="${durable.id}"]`);
+  const other = note.locator(`.suggestion[data-suggestion-id="${fast.id}"]`);
+  await button(report, 'Go to linked proposal').click();
+  await expect(row).toBeFocused();
+  await button(row, 'Go to evidence').click();
+  await expect(report).toBeFocused();
+  await button(report, 'Go to feedback').click();
+  await expect(message(note, feedback)).toBeFocused();
+  await button(page, 'Return to feedback').click();
+  await expect(report).toBeFocused();
+
+  const decisions = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/api/threads')) decisions.push(request.postDataJSON());
+  });
+  const form = page.locator('#collaborate');
+  await button(row, 'Accept').click();
+  await expect(form).toContainText('Accept proposal?');
+  await button(form, 'Confirm accept').click();
+  await expect(row.locator('.outcome')).toHaveText(/^Applied at revision sha256:/);
+  const applied = cli('read', file);
+  expect(applied.markdown).toBe('# Plan\n\nUse a durable queue here.\n\nKeep a cache there.\n');
+  await expect(row.locator('.outcome')).toHaveText(`Applied at revision ${applied.revision}`);
+
+  // The other proposal targeted the replaced bytes. It can only be rejected,
+  // with the guard and revision shown after the acceptance.
+  await expect(button(other, 'Accept')).toHaveCount(0);
+  await button(other, 'Reject').click();
+  await button(form, 'Confirm reject').click();
+  await expect(other.locator('.outcome')).toHaveText('Rejected');
+  const [accept, reject] = decisions;
+  expect(accept).toMatchObject({ op: 'accept', id: durable.id, revision: inspected });
+  expect(reject).toMatchObject({ op: 'reject', id: fast.id, revision: applied.revision });
+  expect(reject.guard).not.toBe(accept.guard);
+  expect(cli('read', file).markdown).toBe(applied.markdown);
+
+  // Ask for another round on the passage still in place.
+  const next = card(page, second.id);
+  await button(next, 'Request review').click();
+  await form.getByLabel('Reviewer').fill(agent.name);
+  await form.getByLabel('Question').fill('Please size the cache.');
+  await button(form, 'Request review').click();
+  await expect(next).toContainText('Please size the cache.');
+  const asked = cli('thread', file, second.id).thread.messages.at(-1);
+  expect(asked.request).toMatchObject({ to: agent.name, revision: applied.revision });
+  for (const id of [first.id, second.id]) expect(cli('thread', file, id).thread.status).toBe('open');
+
+  // Deciding and requesting did not move the pass. The comparison shows the
+  // applied bytes and the changed records.
+  await expect(baseline).toHaveText(`Baseline: available · your pass at revision ${short(inspected)}`);
+  await button(panel, 'Compare').click();
+  await expect(page.locator('#document [data-ghost="added"]')).toHaveText('Added');
+  expect(await painted(page, 'change')).toEqual(['durable ']);
+  await expect(page.locator('#round-records')).toContainText(`Changed proposal · thread #1 · ${durable.id} · Applied at revision ${applied.revision}`);
+  await expect(page.locator('#round-records')).toContainText(`Changed proposal · thread #1 · ${fast.id} · Rejected`);
+
+  // Losing the login ends the pass. Signing in again starts without one.
+  await button(page, 'Sign out').click();
+  await expectSignedOut(page);
+  await signIn(page, jo);
+  await expect(baseline).toHaveText(/^Baseline: missing/);
+  await expect(button(panel, 'Compare')).toBeDisabled();
+  await expect(page.locator('#document [data-ghost]')).toHaveCount(0);
+  await expect(button(panel, 'Save pass…')).toBeHidden();
+});

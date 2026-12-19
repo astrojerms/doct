@@ -142,6 +142,74 @@ can propose again on the current passage.
 
 ![Mira's pending suggestion replaces the claim rule with a check for a matching token and an unexpired claim. The card offers Show passage and Reject.](../images/browser-suggestion.png)
 
+## Compare since your last pass
+
+Requires doct v0.20.0 or later. The **Review pass** section of the rail
+shows what changed since you last chose **Mark reviewed** in this page.
+The pass belongs to you, this document, and this listener. Nothing is sent
+to the server, and nobody else sees it. For a durable pass, use
+[`doct round`](revision-history.md#review-since-your-last-pass) on the file.
+
+1. Read the label first: **Baseline: missing**, **available**, or
+   **unavailable**, and whether the pass is **Kept for this page only** or
+   **Saved in this browser**, with its origin and save time.
+2. Choose **Compare**. Additions are labeled **Added**. Removed and replaced
+   text appears where it used to be, labeled **Removed** or **Changed
+   from**. It can't be selected, copied, or commented on.
+3. Step through **Changes since your pass** with **Previous change** and
+   **Next change** (`,` and `.` when keyboard shortcuts are on). Each entry
+   names its kind, line, and affected sections on both sides. **Sections
+   not listed: outline limit** means that side exceeded 256 KiB or 4,096
+   lines. If the source has none of `#`, `=`, or `-`, the whole document
+   is the preamble even above those limits. You can still inspect the
+   exact changes. **Source only** marks
+   edits that can't be placed in the preview, such as changes to link
+   destinations. **Coarse** marks a large rewrite. Open the
+   source of a change to see the exact bytes of both sides, or choose
+   **Full view** for the whole current document. Images aren't compared.
+4. Check the cards badged as new or changed. On a **Reported addressed**
+   reply, use **Go to feedback**, **Go to linked proposal**, or **Show
+   reported range**. On feedback or a proposal, **Go to evidence** leads
+   back. The label states the evidence is **not verified as applied**.
+5. Decide each proposal separately with **Accept** or **Reject**. The next
+   decision waits for the refreshed review. Outcomes read **Pending
+   decision**, **Applied at revision REV**, **Accepted · result unknown**,
+   or **Rejected**. To ask for more changes, use **Request review** on the
+   thread. None of these marks your pass.
+6. When you're done, choose **Mark reviewed**.
+
+If someone saves the file meanwhile, the comparison is marked outdated.
+Choose **Update comparison**. **Remaining work** in the review activity
+group lists [`work`](../reference/review-commands.md#remaining-work) by
+thread and kind.
+
+A browser pass ends when you reload or close the page, change reviewer
+name, sign out or lose access, or the listener or review changes. If the
+file had no review when you marked it, the first comment or highlight
+creates one and ends that pass. The baseline is then **missing**. Mark it
+again in the new review.
+
+To keep a pass when you close the page, choose **Save pass…** and store
+the one-time code separately. Saving is offered only in open loopback
+reviews and local presentations, never on HTTPS or in workspaces. The
+saved pass is encrypted in this browser profile, separate from drafts, and
+bound to the origin, reviewer, and document. It contains the inspected
+Markdown, its revision, discussion fingerprints, and a bounded index of
+heading levels and byte positions. The index uses the same limits as the
+change list. The pass doesn't include message bodies, images, guards, or
+keys. To bring it back, choose **Restore pass…**, enter
+the code, check the origin, save time, and revision, and choose **Use this
+pass**. A wrong code makes the baseline **unavailable**. **Forget pass**
+also removes the saved copy.
+
+A saved pass doesn't include the old preview. After you restore a pass,
+replacements and removals appear as **Source only**. Choose **Source of
+change** for the entry to compare the original and current Markdown.
+Additions still appear inline where the browser can place them.
+If you restore an older pass without a heading index, **Sections not
+listed: no saved outline** replaces the section names on the earlier
+side. You can still compare the source and see current section names.
+
 ## Edit, withdraw or restore a message
 
 Choose the action on the **message** to keep the rest of the conversation.

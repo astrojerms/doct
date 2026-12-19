@@ -8,7 +8,7 @@ Let people and agents find assignments and current mentions, read relevant Markd
 
 ### Requirement: Work locally with explicit revision guards
 
-`outline`, `section`, `changes`, `watch`, `assign`, `unassign`, `inbox`, `suggest`, `accept`, `reject`, `request`, `complete`, `approve`, `summary` and `notifications` SHALL take a path or session URL. Offer `--json` for one-shot commands. Reads never initialize. Serialize writes, preserve unrelated data, support `--revision REV` and reject bad arguments, unknown IDs, corrupt reviews and stale guards. Remote acceptance requires explicit `--revision` and thread `--guard`.
+`outline`, `section`, `changes`, `watch`, `assign`, `unassign`, `inbox`, `suggest`, `accept`, `reject`, `request`, `complete`, `approve`, `address`, `summary` and `notifications` SHALL take a path or session URL. Offer `--json` for one-shot commands. Reads never initialize. Serialize writes, preserve unrelated data, support `--revision REV` and reject bad arguments, unknown IDs, corrupt reviews and stale guards. Remote acceptance requires explicit `--revision` and thread `--guard`.
 
 #### Scenario: Do not turn a URL into editing authority
 
@@ -21,6 +21,11 @@ Let people and agents find assignments and current mentions, read relevant Markd
 - **GIVEN** a reviewer read a thread and the Markdown then changed
 - **WHEN** the reviewer uses `assign` with the old `--revision`
 - **THEN** the command exits nonzero with a diagnostic on stderr, empty stdout and the assignment unchanged
+
+#### Scenario: Refuse an unguarded address
+
+- **WHEN** a caller runs `address`, which requires explicit `--revision` and `--guard` on every target, on a path or session URL without either, or with a guard inspected before another reply
+- **THEN** the command exits nonzero with a diagnostic on stderr and empty stdout before posting, and neither file changes
 
 ### Requirement: Propose and inspect an exact edit
 
@@ -58,13 +63,13 @@ Let people and agents find assignments and current mentions, read relevant Markd
 
 ### Requirement: Decide a suggestion without rebasing it
 
-`doct accept PATH SUGGESTION_ID` SHALL require a pending proposal matching its saved revision, byte range, quote and current attached thread range even without `--revision`. Replace only those bytes and record `accepted`. `doct reject PATH SUGGESTION_ID` SHALL mark a pending proposal `rejected` without source edits, even if stale. Across clients both decisions are final and preserve proposal history, thread identity, status, original quote and messages.
+`doct accept PATH SUGGESTION_ID` SHALL require a pending proposal matching its saved revision, byte range, quote and current attached thread range even without `--revision`. Replace only those bytes and record `accepted` with the resulting `applied_revision`. `doct reject PATH SUGGESTION_ID` SHALL mark a pending proposal `rejected` without source edits, even if stale. Across clients both decisions are final and preserve proposal history, thread identity, status, original quote and messages.
 
 #### Scenario: Apply exactly once
 
 - **GIVEN** two identical passages in a file with multibyte text, CRLF endings and no final newline
 - **WHEN** an editor accepts a deletion proposed for the second occurrence
-- **THEN** only the selected bytes disappear, all other bytes remain identical and inspection reports `accepted`
+- **THEN** only the selected bytes disappear, all other bytes remain identical and inspection reports `accepted` with the revision of the resulting file as `applied_revision`
 - **AND** another acceptance or rejection fails without changing either file
 
 #### Scenario: Preserve a human edit elsewhere
@@ -106,6 +111,14 @@ Acceptance SHALL load the latest review under the cooperating directory lock, ve
 - **WHEN** a reviewer retries the same acceptance with verified recovery evidence and no intervening edits
 - **THEN** doct finishes recording the decision without applying the edit twice
 - **AND** conflicting or corrupt recovery state is not silently overwritten
+
+#### Scenario: Recover an acceptance interrupted before the upgrade
+
+- **GIVEN** an older doct replaced the Markdown and stopped before recording its acceptance on a v3 review
+- **WHEN** a reviewer retries that acceptance with this version and the verified journal
+- **THEN** doct records exactly the legacy `accepted` decision the journal describes, reported as accepted with result unknown, and the review stays v3
+- **AND** a journal or review that matches neither the legacy nor the current recorded decision exactly blocks recovery without writing
+- **AND** recovery finishes only the exact decision its journal recorded, and supporting the legacy decision relaxes none of the file identity, replacement or review verification
 
 ### Requirement: Route open discussions to handles
 
@@ -207,7 +220,7 @@ Acceptance SHALL load the latest review under the cooperating directory lock, ve
 
 ### Requirement: Enforce capabilities on every tool call
 
-Readers SHALL have `read`, `artifacts`, `outline`, `section`, `threads`, `thread`, `search`, `inbox`, `changes`, `summary`, `notifications` and `link`. Local commenters add `comment`, `reply`, `complete`, `approve` and `suggest`. Local editors add `request`, `assign`, `unassign`, `resolve`, `reopen`, `accept`, `reject`, message `edit`, `delete`, `unhighlight`, `delete_thread`, `trash` and `undo`. Reject extra arguments. No preferences, purge, private checkpoints or free-form source edits.
+Readers SHALL have `read`, `artifacts`, `outline`, `section`, `threads`, `thread`, `search`, `inbox`, `changes`, `summary`, `notifications` and `link`. Local commenters add `comment`, `reply`, `address`, `complete`, `approve` and `suggest`. Local editors add `request`, `assign`, `unassign`, `resolve`, `reopen`, `accept`, `reject`, message `edit`, `delete`, `unhighlight`, `delete_thread`, `trash` and `undo`. Reject extra arguments. No preferences, purge, private history or raw source edits.
 
 #### Scenario: Bind the commenter's identity and target
 
@@ -250,17 +263,18 @@ Readers SHALL have `read`, `artifacts`, `outline`, `section`, `threads`, `thread
 - **WHEN** an MCP client inspects tools and then attempts a call beyond the launch role, target or identity
 - **THEN** both modes restrict discovery and direct calls to the launch permissions, pin inbox and notifications to the launch handle and check current authorization, revision and target for writes
 - **AND** `request` accepts thread `id`, `assignee` and `body`, while `complete` and `approve` require request `id`, evidence `body` and reviewed `revision`
+- **AND** `address` requires thread `id`, target `message`, evidence `body`, reviewed `revision` and whole-thread `guard`, and accepts either `suggestion` or both `start` and `end`
 
 #### Scenario: Limit remote tools
 
 - **WHEN** a remote agent lists tools or calls one directly
-- **THEN** remote commenters add only `comment`, `reply`, `complete` and `approve` to reader tools, and proposers additionally get `suggest`
+- **THEN** remote commenters add only `comment`, `reply`, `address`, `complete` and `approve` to reader tools, and proposers additionally get `suggest`
 - **AND** discovery and calls enforce launch target, identity, role and current grants, bind inbox and notifications to the authenticated handle and recheck revision and target on writes
 
 #### Scenario: Intersect launch role and live grant
 
 - **GIVEN** a remote proposer launched as a reader or a remote reader requesting a proposer ceiling
-- **WHEN** a client lists tools and directly invokes `reply`, `suggest`, `request` or `accept`
+- **WHEN** a client lists tools and directly invokes `reply`, `address`, `suggest`, `request` or `accept`
 - **THEN** no write tool is available or executable, even with a valid target and guard
 - **AND** remote commenters can answer a request addressed to them but cannot propose, and even a full proposer cannot assign, request, decide, moderate or purge
 
@@ -282,6 +296,19 @@ Readers SHALL have `read`, `artifacts`, `outline`, `section`, `threads`, `thread
 - **WHEN** a local MCP editor lists tools, asks to read or restore the checkpoint and tries to replace Markdown through `edit`
 - **THEN** neither discovery nor direct calls grant those operations or reveal the removed text, and the file remains unchanged
 - **AND** `changes` still reports the current snapshot or changes since a cursor, not a checkpoint history
+- **AND** no tool reads, compares against or marks a private review pass
+
+#### Scenario: Offer address wherever reply is offered
+
+- **WHEN** a workspace MCP client lists tools across documents with different grants
+- **THEN** `address` is offered for exactly the documents where `reply` is offered, and direct calls for other documents fail
+
+#### Scenario: Report addressed feedback without deciding it
+
+- **GIVEN** a local commenter and a remote proposer agent on reviews with a pending suggestion and an open question
+- **WHEN** each inspects the thread and calls `address` with the inspected revision and guard, linking the suggestion
+- **THEN** the local commenter's address carries its launch name as a display name without the agent marker, the remote agent's carries its authenticated identity with the agent marker, and each leaves the question open and the suggestion pending
+- **AND** neither can resolve the thread, answer a request addressed to someone else or accept the suggestion through `address` or any other tool
 
 ### Requirement: Derive agent results from current discussion only
 

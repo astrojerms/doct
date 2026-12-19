@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
-const { gotoReview } = require('./open');
+const { gotoReview, painted } = require('./open');
 const { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, message, change } = require('./discussion');
 
@@ -45,6 +45,116 @@ async function expectHandoff(row, suggestion) {
   await expect(button(row, 'Accept')).toHaveCount(0);
   await expect(row).toContainText(/local editor/i);
 }
+
+test('reverse links distinguish stale reports from fresh evidence after a correction', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a queue.');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
+  const id = thread.messages[0].id;
+  const suggestion = cli('suggest', file, thread.id, '--with', 'durable queue').suggestion.id;
+  function address(body) {
+    const current = cli('thread', file, thread.id);
+    return cli('address', file, thread.id, '--message', id, '--revision', current.revision,
+      '--guard', current.thread.controls[0].guard, '--body', body, '--suggestion', suggestion).thread.messages.at(-1).id;
+  }
+  const first = address('Proposed a durable queue.');
+  await gotoReview(page, await start());
+  const note = card(page, thread.id);
+  const feedback = message(note, id);
+  const row = proposal(note, suggestion);
+  await expect(feedback).toContainText('Reported addressed by 1 evidence reply');
+  change(session, 'edit', thread.id, id, 'Should it be durable?');
+  await expect(message(note, first)).toContainText('Reported addressed · stale');
+  for (const target of [feedback, row]) {
+    await expect(target).toContainText('Evidence · 1 stale');
+    await expect(target).not.toContainText('Reported addressed by');
+  }
+  const work = await activity(page, 'Remaining work');
+  for (const name of [/Needs response/, /Pending decision/]) {
+    await expect(work.getByRole('button', { name })).toContainText(`evidence ${first} (stale)`);
+  }
+  await expect(work).not.toContainText(`reported addressed by ${first}`);
+  await button(work, 'Close').click();
+
+  const second = address('Yes, the proposal keeps the queue durable.');
+  await expect(feedback).toContainText('Evidence · 1 current · 1 stale');
+  await button(feedback, 'Go to evidence 1 · stale').click();
+  await expect(message(note, first)).toBeFocused();
+  await button(row, 'Go to evidence 2 · current').click();
+  await expect(message(note, second)).toBeFocused();
+  change(session, 'delete', thread.id, id);
+  await expect(row).toContainText('Evidence · 2 unavailable');
+  await expect(row).not.toContainText('Reported addressed by');
+});
+
+test('a corrected comment leaves its reported range reachable only on the reported revision', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a queue.');
+  const { thread, revision } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
+  const id = thread.messages[0].id;
+  const { thread: current } = cli('thread', file, thread.id);
+  const report = cli('address', file, thread.id, '--message', id, '--revision', revision,
+    '--guard', current.controls[0].guard, '--body', 'See this passage.', '--start', '6', '--end', '11').thread.messages.at(-1);
+  await gotoReview(page, await start());
+  const row = message(card(page, thread.id), report.id);
+  await expect(row).toContainText('Reported addressed · current');
+  change(session, 'edit', thread.id, id, 'Should it be durable?');
+  await expect(row).toContainText('Reported addressed · stale');
+  await expect(row).not.toContainText('not on the current revision');
+  await button(row, 'Show reported range').click();
+  expect(await painted(page, 'match')).toEqual(['queue']);
+
+  writeFileSync(file, 'Use a queue for each worker.');
+  await expect(row).toContainText('not on the current revision');
+  await expect(button(row, 'Show reported range')).toHaveCount(0);
+});
+
+test('an applied revision alone cannot authorize highlighting different replacement bytes', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Un café: cat.');
+  const { thread } = cli('comment', file, '--quote', 'cat', '--body', 'Change the animal.');
+  const { suggestion } = cli('suggest', file, thread.id, '--with', 'dog');
+  cli('accept', file, suggestion.id);
+  const review = `${file}.doct.json`;
+  const saved = JSON.parse(readFileSync(review, 'utf8'));
+  const accepted = saved.threads[0].suggestions[0];
+  accepted.replacement = 'fox';
+  writeFileSync(review, JSON.stringify(saved));
+  await gotoReview(page, await start());
+  const row = proposal(card(page, thread.id), suggestion.id);
+  await expect(row.locator('.outcome')).toHaveText(`Applied at revision ${accepted.applied_revision}`);
+  await expect(row.locator('.added-text')).toHaveText('fox');
+  await expect(page.locator('#document')).toContainText('dog');
+  await expect(button(row, 'Show applied change')).toHaveCount(0);
+  await expect(row).toContainText('replacement does not match');
+});
+
+test('a resolved thread still lists changed and new proposal decisions since the pass', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a queue.');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
+  const changed = cli('suggest', file, thread.id, '--with', 'durable queue').suggestion;
+  await gotoReview(page, await start());
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  const added = cli('suggest', file, thread.id, '--with', 'fast queue').suggestion;
+  cli('reject', file, added.id);
+  cli('accept', file, changed.id);
+  cli('resolve', file, thread.id);
+  const { revision } = cli('read', file);
+  await expect(card(page, thread.id).locator('.status')).toHaveText('resolved');
+  const records = page.locator('#round-records');
+  await expect(records).toContainText(`Changed proposal · thread #1 · ${changed.id} · Applied at revision ${revision}`);
+  await expect(records).toContainText(`New proposal · thread #1 · ${added.id} · Rejected`);
+
+  // An older acceptance has no recorded result. Equal current text is not proof.
+  const review = `${file}.doct.json`;
+  const legacy = JSON.parse(readFileSync(review, 'utf8'));
+  delete legacy.threads[0].suggestions[0].applied_revision;
+  writeFileSync(review, JSON.stringify(legacy));
+  await expect(records).toContainText(`Changed proposal · thread #1 · ${changed.id} · Accepted · result unknown`);
+  await expect(records).not.toContainText(revision);
+});
 
 test.describe('narrow open review', () => {
   test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
@@ -335,8 +445,11 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   await expect(selected.locator('.suggestion-heading')).toContainText('Proposal · accepted ·');
   await expect(row).toContainText(/stale/i);
   await expect(button(row, 'Accept')).toHaveCount(0);
-  const accepted = { ...deletion, status: 'accepted' };
-  expect(cli('read', file).markdown).toBe(prefix + '!');
+  // Acceptance records the revision it produced; rejection records none.
+  const result = cli('read', file);
+  const accepted = { ...deletion, status: 'accepted', applied_revision: result.revision };
+  expect(result.markdown).toBe(prefix + '!');
+  await expect(selected.locator('.outcome')).toHaveText(`Applied at revision ${result.revision}`);
   expect(cli('thread', file, thread.id).thread).toMatchObject({ id: thread.id, status: 'open',
     messages: reviewed.messages, suggestions: [first, accepted] });
   await activity(page, 'Summary');
@@ -345,7 +458,10 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   await page.keyboard.press('Escape');
   await openForm(page, row, 'Reject');
   await button(form, 'Confirm reject').press('Enter');
-  await expect(row).toContainText(/rejected/i);
+  await expect(row.locator('.suggestion-heading')).toContainText(`Proposal · rejected · Proposed by Agent ${agent.name}`);
+  await activity(page, 'Remaining work');
+  await expect(list.getByRole('button', { name: /Decided · rejected/ })).toContainText(`Proposal ${first.id} · Proposed by Agent ${agent.name}`);
+  await expect(list.getByRole('button', { name: /Decided · accepted/ })).toContainText(`Proposal ${accepted.id} · Proposed by ${publisher.name}`);
   expect(cli('thread', file, thread.id).thread.suggestions).toEqual([{ ...first, status: 'rejected' }, accepted]);
   expect(cli('read', file).markdown).toBe(prefix + '!');
 });
@@ -516,6 +632,52 @@ for (const [description, replacement, escaped] of [
     await inspect(form);
     await button(form, 'Cancel').click();
     expect(cli('read', file).markdown).toBe('# Heading\n');
+  });
+}
+
+for (const early of ['the decision', 'an unrelated comment']) {
+  test(`decide another proposal when ${early} arrives before the first receipt`, async ({ page, session }) => {
+    const { file, cli, start } = session;
+    const { thread } = discussSecond(session);
+    const { suggestion: first } = cli('suggest', file, thread.id, '--with', 'station');
+    const { suggestion: second } = cli('suggest', file, thread.id, '--with', 'platform');
+    await gotoReview(page, await start());
+    await expect(page.locator('#connection')).toHaveText('Live');
+    const note = card(page, thread.id);
+    const form = await openForm(page, proposal(note, first.id), 'Reject');
+    const next = proposal(note, second.id);
+    const pending = Promise.withResolvers();
+    await page.route('**/api/threads', route => pending.resolve(route), { times: 1 });
+    await button(form, 'Confirm reject').click();
+    const post = await pending.promise;
+
+    // A refresh before the receipt only counts if it reflects this decision.
+    let refresh;
+    if (early === 'an unrelated comment') {
+      const { thread: other } = cli('comment', file, '--quote', 'First', '--body', 'Independent note');
+      await expect(card(page, other.id)).toContainText('Independent note');
+      refresh = Promise.withResolvers();
+      await page.route('**/api/document', route => refresh.resolve(route), { times: 1 });
+    }
+    const receipt = await post.fetch();
+    expect(receipt.status()).toBe(200);
+    if (!refresh) await expect(proposal(note, first.id)).toContainText(/rejected/i);
+    await post.fulfill({ response: receipt });
+    await expect(form).toBeHidden();
+    if (refresh) {
+      await expect(button(next, 'Reject')).toBeDisabled();
+      await (await refresh.promise).continue();
+      await expect(proposal(note, first.id)).toContainText(/rejected/i);
+    }
+
+    await expect(button(next, 'Reject')).toBeEnabled();
+    await openForm(page, next, 'Reject');
+    await expectDiff(form, second);
+    await button(form, 'Confirm reject').click();
+    await expect(next).toContainText(/rejected/i);
+    expect(cli('thread', file, thread.id).thread.suggestions).toEqual([
+      { ...first, status: 'rejected' }, { ...second, status: 'rejected' },
+    ]);
   });
 }
 

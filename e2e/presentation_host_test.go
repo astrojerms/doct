@@ -41,7 +41,7 @@ func hostMCP(t *testing.T, d draft, p *livePresentation, role string, private ..
 	}
 	want := "artifacts changes feedback inbox link notifications outline read search section summary thread threads"
 	if role == "commenter" || role == "editor" {
-		want += " approve comment complete reply suggest"
+		want += " address approve comment complete reply suggest"
 	}
 	if role == "editor" {
 		want += " accept assign delete delete_thread edit reject reopen request resolve trash unassign undo unhighlight"
@@ -299,7 +299,7 @@ func TestFeedbackConversation(t *testing.T) {
 	checkHostJSON(t, waitFeedback(t, p, 4, "2s").result(t, 0), end)
 	hostPoll(t, d, p, resumed, 0, true, first, second, third, finish)
 	final := d.detail(t, path, id)
-	s.Status = "accepted"
+	s.Status, s.AppliedRevision = "accepted", view.Revision
 	if !slices.Equal(final.Messages, live.Messages) || !slices.Equal(final.Suggestions, []suggestion{s}) {
 		t.Fatalf("lost or repeated a response on replay: %+v", final)
 	}

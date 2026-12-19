@@ -46,7 +46,7 @@ func Export(path, output string, discussions bool, assets []string) error {
 		}
 		cuts, split := boundaries(view.Markdown, view.Threads)
 		discussion = &readingReview{
-			Threads: view.Threads, Split: split, Requests: requestLabels(view),
+			Threads: view.Threads, Split: split, Requests: requestLabels(view), Addresses: addressLabels(view),
 			Revision: view.Revision, Sites: targetSites(view),
 		}
 		fragment = project(markup.Rich(path, []byte(view.Markdown), images), view.Markdown, cuts)
@@ -90,11 +90,56 @@ func hash(asset string) string {
 }
 
 type readingReview struct {
-	Threads  []session.Thread
-	Split    map[int]bool
-	Requests map[string]requestLabel
-	Revision string
-	Sites    map[int]*targetSite
+	Threads   []session.Thread
+	Split     map[int]bool
+	Requests  map[string]requestLabel
+	Addresses map[string]addressLabel
+	Revision  string
+	Sites     map[int]*targetSite
+}
+
+// Number targets within their visible thread, including withdrawn slots.
+// Neither a shared ID nor a feedback digest belongs in the reading copy.
+type addressLabel struct {
+	State            string // empty while current, else Stale or Unavailable
+	TargetNumber     int
+	SuggestionNumber int
+	SuggestionStatus string
+}
+
+func addressLabels(view session.View) map[string]addressLabel {
+	var labels map[string]addressLabel
+	for i := range view.Threads {
+		t := &view.Threads[i]
+		if len(t.AddressState) == 0 {
+			continue
+		}
+		if labels == nil {
+			labels = make(map[string]addressLabel, len(t.AddressState))
+		}
+		for j := range t.Messages {
+			m := &t.Messages[j]
+			for _, id := range t.AddressedBy[m.ID] {
+				label := addressLabel{TargetNumber: j + 1}
+				switch t.AddressState[id] {
+				case review.AddressStale:
+					label.State = "Stale"
+				case review.AddressUnavailable:
+					label.State = "Unavailable"
+				}
+				labels[id] = label
+			}
+		}
+		for j := range t.Suggestions {
+			s := &t.Suggestions[j]
+			for _, id := range t.AddressedBy[s.ID] {
+				label := labels[id]
+				label.SuggestionNumber, label.SuggestionStatus = j+1, s.Status
+				labels[id] = label
+			}
+		}
+	}
+	return labels
 }
 
 type requestLabel struct {

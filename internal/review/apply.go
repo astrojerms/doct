@@ -182,17 +182,46 @@ func (tx *acceptance) apply(current string, file *File, t *Thread, s *Suggestion
 		return fmt.Errorf("stale revision for suggestion %q: %w", s.ID, ErrRevisionChanged)
 	}
 
+	var saved acceptIntent
+	if tx.marker.info != nil {
+		if err := strictjson.Decode(tx.marker.data, &saved, nil); err != nil {
+			return fmt.Errorf("invalid acceptance journal %q: %w", tx.marker.name, err)
+		}
+	}
 	s.Status = "accepted"
+	if pending {
+		version := file.Version
+		if tx.marker.info != nil {
+			// A journal from an earlier release commits to the exact legacy
+			// acceptance. Finish that decision as it was, with an unknown
+			// result and without upgrading the review.
+			legacy, err := tx.encode(file)
+			if err != nil {
+				return err
+			}
+			if saved.Accepted == digest(legacy) {
+				return tx.finish(saved, a.Revision, file, s, original, pending, edited, legacy)
+			}
+		}
+		s.AppliedRevision = tx.after
+		file.Version = max(version, 7)
+	}
 	accepted, err := tx.encode(file)
 	if err != nil {
 		return err
 	}
+	return tx.finish(saved, a.Revision, file, s, original, pending, edited, accepted)
+}
+
+// finish verifies any interrupted operation against the exact accepted
+// review, then publishes the edited source and the decision.
+func (tx *acceptance) finish(saved acceptIntent, before string, file *File, s *Suggestion, original, pending bool, edited, accepted []byte) error {
 	intent := acceptIntent{
-		ID: s.ID, Before: a.Revision, After: tx.after,
+		ID: s.ID, Before: before, After: tx.after,
 		Pending: digest(tx.review.data), Accepted: digest(accepted),
 	}
 	if tx.marker.info != nil {
-		if err := tx.verify(intent, file, s, original, pending); err != nil {
+		if err := tx.verify(saved, intent, file, s, original, pending); err != nil {
 			return err
 		}
 		if !pending || original {
@@ -293,11 +322,7 @@ func (tx *acceptance) record(intent acceptIntent, edited os.FileInfo) error {
 // Verify the phase from the current files. The staged inode distinguishes a
 // rename from a manual save of identical text. Even with a forged journal,
 // reversing the exact edit must reproduce the selected Markdown revision.
-func (tx *acceptance) verify(want acceptIntent, file *File, s *Suggestion, original, pending bool) error {
-	var saved acceptIntent
-	if err := strictjson.Decode(tx.marker.data, &saved, nil); err != nil {
-		return fmt.Errorf("invalid acceptance journal %q: %w", tx.marker.name, err)
-	}
+func (tx *acceptance) verify(saved, want acceptIntent, file *File, s *Suggestion, original, pending bool) error {
 	conflict := fmt.Errorf("%w; files do not match the recorded operation", tx.interrupted())
 	if saved.ID != want.ID || saved.Before != want.Before || saved.After != want.After || saved.Accepted != want.Accepted ||
 		!validDigest(saved.Pending) || saved.Pending == saved.Accepted || saved.Checksum != saved.checksum() {

@@ -41,7 +41,7 @@ func deliver(t *testing.T, m *model, msg tea.Msg) {
 			t.Fatal(m.fatal)
 		}
 		if cmd == nil {
-			if m.panel != nil && m.panel.activity == "Proposal" {
+			if m.panel != nil && m.panel.activity == "Proposal" || m.compare != nil && m.compare.confirm != "" {
 				flushProposal(t, m)
 			}
 			return

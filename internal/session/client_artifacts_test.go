@@ -197,6 +197,52 @@ func TestRemoteArtifactIntentCannotBeInferredOrSubstituted(t *testing.T) {
 	}
 }
 
+func TestArtifactAddressChecksExactReceipt(t *testing.T) {
+	path := localDocument(t, drawing)
+	v, err := LocalView(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := contribute(t, path, nodeComment(t, v), review.Access{})
+	a := collaborationAction(r, "address", r.Thread.ID)
+	a.MessageID, a.Author, a.Body, a.Instance = r.Thread.Messages[0].ID, "Jo", "Checked", "live"
+	start, end := 0, 1
+	a.Start, a.End = &start, &end
+	r = contribute(t, path, a, review.Access{})
+	r.Instance = a.Instance
+	data, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*Result){
+		"thread":   func(r *Result) { r.Thread.ID, r.Thread.Controls[0].ID = "other", "other" },
+		"instance": func(r *Result) { r.Instance = "other" },
+		"author":   func(r *Result) { r.Thread.Messages[1].Author = "Lee" },
+		"body":     func(r *Result) { r.Thread.Messages[1].Body += "!" },
+		"feedback": func(r *Result) { r.Thread.Messages[1].Address.MessageID = "other" },
+		"state":    func(r *Result) { r.Thread.Messages[0].Body = "corrected" },
+		"revision": func(r *Result) { r.Thread.Messages[1].Address.Revision = "earlier" },
+		"start":    func(r *Result) { r.Thread.Messages[1].Address.Start = nil },
+		"end":      func(r *Result) { *r.Thread.Messages[1].Address.End = 3 },
+		"proposal": func(r *Result) { r.Thread.Messages[1].Address.SuggestionID = "proposal" },
+		"reply":    func(r *Result) { r.Thread.Messages[1].Address = nil },
+		"resolved": func(r *Result) { r.Thread.Status = "resolved" },
+		"valid":    nil,
+	} {
+		var got Result
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if mutate != nil {
+			mutate(&got)
+		}
+		got.Thread.deriveEvidence(got.Revision)
+		if err := (remoteSession{}).checkTargetResult(&a, &got); (err == nil) != (mutate == nil) {
+			t.Errorf("%s receipt: %v", name, err)
+		}
+	}
+}
+
 func TestArtifactSubmissionChecksExactSelectionExceptOnReconciliation(t *testing.T) {
 	v, a, r := postedRegion(t)
 	req := reviewRequest()

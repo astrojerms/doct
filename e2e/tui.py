@@ -1,6 +1,7 @@
 """Linux PTY scenarios for the doct binary built by TestMain."""
 
 import fcntl
+import hashlib
 import json
 import os
 import pty
@@ -613,6 +614,152 @@ def discussion():
     assert DOC.read_bytes() == source
 
 
+def comparison_view():
+    DOC.write_text("Ship the old plan.\n\nKeep this.\n\nSome *text* here.\n")
+    guard = cli("round", DOC, "--as", "Jo")["guard"]
+    cli("round", DOC, "--as", "Jo", "--mark-reviewed", guard)
+    DOC.write_text("Ship the plan.\n\nKeep this.\n\nSome **text** here.\n")
+    with terminal(DOC, credentials={"NO_COLOR": "1"}) as (see, _):
+        see("", "Ship the plan.", "Document focus")
+        frame = see("O", "Comparison · Change 1/2", "removed · not in current source",
+                    "- Ship the old plan.", "Change 2/2 · source change", "t raw")
+        assert b"\x1b[9mold \x1b[0m" in frame and frame.count(b"\x1b[9m") == 1
+        assert b"38;5;" not in frame and b"48;5;" not in frame
+        see("n", "Comparison · Change 2/2")
+        see("F", "Full current document")
+        see("F", "Comparison · Change 2/2")
+        see("t", "Some *text* here.", "Some **text** here.")
+        see("\r", "Change 2/2 · changed", "O back to comparison")
+        see("O", "Comparison · Change 2/2", "Some *text* here.")
+        see("\x1b", "Document focus")
+
+        # History and passes are private: neither change invalidates the document view.
+        previous = cli("round", DOC, "--as", "Jo")
+        history = Path(previous["history_directory"])
+        aside = history.rename(history.with_suffix(".aside"))
+        see("O", "Baseline: unavailable", "Full current document", "Ship the plan.", "Remaining work")
+        see("\x1b", "Document focus")
+        aside.rename(history)
+        see("O", "Baseline: available", "Comparison · Change 1/2")
+        see("\x1b", "Document focus")
+        guard = cli("round", DOC, "--as", "Jo")["guard"]
+        cli("round", DOC, "--as", "Jo", "--mark-reviewed", guard)
+        see("O", "Baseline: available", "No source changes since the pass")
+        see("\x1b", "Document focus")
+        replacement = DOC.with_suffix(".new")
+        replacement.write_text("Publish the plan.\n\nKeep this.\n\nSome **text** here.\n")
+        replacement.replace(DOC)
+        see("O", "Comparison · Change 1/1", "Publish the plan.")
+
+    # Match the offline comparison: equivalent link text, real prose change.
+    DOC.write_text("[1&#46;2&#46;3](hidden)\n\n# Heading\n\n1&#46;2&#46;3\n")
+    guard = cli("round", DOC, "--as", "Jo")["guard"]
+    cli("round", DOC, "--as", "Jo", "--mark-reviewed", guard)
+    DOC.write_text("[1.2.3](hidden)\n\n# Heading\n\n1.9.3\n")
+    with terminal(DOC, credentials={"NO_COLOR": "1"}) as (see, _):
+        see("", "1.9.3", "Document focus")
+        frame = see("O", "Change 1/2 · source change", "rendered position not shown",
+                    "1.2.3", "Heading", "Change 2/2 · changed", "- 1.2.3", "~ 1.9.3")
+        assert b"\x1b[9m.2.\x1b[0m" in frame and frame.count(b"\x1b[9m") == 1
+        see("t", '- bytes 2–13 "&#46;2&#46;"', '+ bytes 2–5 ".2."')
+        see("t", "rendered position not shown")
+        see("n", "Comparison · Change 2/2")
+        see("\r", "Change 2/2 · changed", "O back to comparison")
+
+    # A closing fence has no text cell; the removal still belongs to Go.
+    DOC.write_text("```go\nkeep\nold\n```\n```python\nnext\n```\n")
+    guard = cli("round", DOC, "--as", "Jo")["guard"]
+    cli("round", DOC, "--as", "Jo", "--mark-reviewed", guard)
+    DOC.write_text("```go\nkeep\n```\n```python\nnext\n```\n")
+    with terminal(DOC) as (see, _):
+        see("", "│ next", "Document focus")
+        frame = see("O", "Comparison · Change 1/1", "removed · not in current source",
+                    "│ keep", "- │ old", "╭─ python", "│ next")
+        shown = CSI.sub(b"", frame).decode(errors="replace")
+        assert shown.index("│ keep") < shown.index("- │ old") < shown.index("╭─ python"), shown
+        see("t", r'- bytes 11–15 "old\n"', '+ bytes 11–11 ""', r'+ line 3 "```\n"')
+
+
+def evidence_ranges():
+    DOC.write_text("[Read](old.pdf).\n\nSee the plan.")
+    change = cli("comment", DOC, "--quote", "old.pdf", "--body", "Fix destination")["thread"]
+    cli("suggest", DOC, change["id"], "--with", "new.pdf")
+    with terminal(DOC, credentials={"NO_COLOR": "1"}) as (see, _):
+        see("", "Read.", "Fix destination")
+        see("p", "a Accept")
+        see("a", "Accept proposal?", "y confirm", barrier=True)
+        see("y", "Saved accept", barrier=True)
+        see("p", "> applied change", "applied at")
+        frame = see(">", "local · raw", "[Read](new.pdf).", "Applied change · bytes [7,14)")
+        assert b"\x1b[7;3mnew.pdf\x1b[0m" in frame
+        see("<", "local · rendered", "Threads focus 1/1", "Thread is detached")
+
+    question = cli("comment", DOC, "--quote", "See", "--body", "Check the link")["thread"]
+    tid = question["id"]
+    for start, end in [(7, 16), (9, 9)]:
+        current = cli("thread", DOC, tid)
+        guard = next(c["guard"] for c in current["thread"]["controls"] if c["id"] == tid)
+        cli("address", DOC, tid, "--message", question["messages"][0]["id"], "--body", "Checked",
+            "--start", str(start), "--end", str(end), "--revision", current["revision"], "--guard", guard)
+    before = REVIEW.read_bytes()
+    with terminal(DOC, credentials={"NO_COLOR": "1"}) as (see, _):
+        see("", "Read.", "Fix destination")
+        see("]", "Check the link")
+        see(">n", "Evidence 2/3", "Links bytes [7,16)")
+        frame = see("\r", "local · raw", "[Read](new.pdf).", "Linked range · bytes [7,16)")
+        assert b"\x1b[7;3mnew.pdf).\x1b[0m" in frame
+        see("<", "local · rendered", "Threads focus 2/2")
+        see(">p", "Evidence 3/3", "Links bytes [9,9)")
+        see("\r", "local · raw", "bytes [9,9)", 'ne"▏"w.pdf)')
+        see("<", "local · rendered", "Threads focus 2/2")
+    assert REVIEW.read_bytes() == before and DOC.read_text() == "[Read](new.pdf).\n\nSee the plan."
+
+
+def live_pass():
+    DOC.write_text("Keep this version.")
+    cli("init", DOC)
+    with ExitStack() as sessions:
+        server, url = serve(sessions)
+        with terminal(url) as (see, _):
+            see("", "connected", "Keep this version.")
+            raw = see("OKS", "Pass code:", "y confirm")
+            code = re.search(rb"Pass code: ([A-Za-z0-9_-]{43})", CSI.sub(b"", raw))[1]
+            raw = see("y", "Pass saved encrypted", barrier=True)
+            saved = re.search(rb"saved encrypted locally .*?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", CSI.sub(b"", raw))[1]
+            see("uF", "Full current document")
+            server.terminate()
+            assert server.wait(timeout=LIMIT) == 0
+            see("", "reconnecting")
+            see("RX", "Reconnect before restoring")
+        DOC.write_text("Newer version.")
+        _, url = serve(sessions)
+        with terminal(url, forbidden=(code.decode(),)) as (see, _):
+            see("", "connected", "Newer version.")
+            see(b"OR" + code + b"\r", "Restore comparison pass?", saved.decode(), "another listener", "y confirm")
+            see("y", "Pass: restored", "Change 1/1", barrier=True)
+            see("X", "Pass discarded", "Baseline: missing")
+    assert not any((Path.home() / ".config/doct/passes").iterdir())
+
+
+def comparison_draft():
+    DOC.write_text("Review this.")
+    tid = cli("comment", DOC, "--quote", "this", "--body", "Question")["thread"]["id"]
+    before = REVIEW.read_bytes()
+    f6 = "\x1b[17~"
+    with terminal(DOC) as (see, _):
+        see("", "Question")
+        see("rUnsent", "Reply: Unsent")
+        see(f6, "Comparison", "Baseline: missing", "Remaining work", split_at=3)
+        see("w\r", "draft")
+        see("My", "Mark reviewed?", "y confirm", "visible discussion records")
+        assert cli("round", DOC, "--as", "Jo")["baseline"]["state"] == "missing"
+        see("y", "Marked reviewed", barrier=True)
+        see(f6, "Reply: Unsent")
+        assert REVIEW.read_bytes() == before
+        see(" reply\r", "Saved reply")
+    assert [m["body"] for m in cli("thread", DOC, tid)["thread"]["messages"]] == ["Question", "Unsent reply"]
+
+
 def proposals():
     settings = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/settings.json"
     settings.parent.mkdir(parents=True)
@@ -662,7 +809,8 @@ def proposals():
     expected = (prefix + suffix).encode()
     assert read_source(DOC) == DOC.read_bytes() == expected
     saved = cli("thread", DOC, tid)["thread"]
-    assert saved["suggestions"] == [other, dict(deletion, status="accepted")]
+    revision = "sha256:" + hashlib.sha256(expected).hexdigest()
+    assert saved["suggestions"] == [other, dict(deletion, status="accepted", applied_revision=revision)]
     assert saved["messages"] == thread["messages"] and saved["status"] == "open"
 
 
@@ -693,8 +841,11 @@ def proposal_frames():
         see("a", "Accept proposal?", "y confirm")
         assert DOC.read_bytes() == source and REVIEW.read_bytes() == before
         see("y", "Saved accept")
-    assert DOC.read_bytes() == b"Review hidden replacement."
-    assert cli("thread", DOC, tid)["thread"]["suggestions"] == [dict(proposal, status="accepted")]
+    expected = b"Review hidden replacement."
+    assert DOC.read_bytes() == expected
+    revision = "sha256:" + hashlib.sha256(expected).hexdigest()
+    assert cli("thread", DOC, tid)["thread"]["suggestions"] == [
+        dict(proposal, status="accepted", applied_revision=revision)]
 
 
 def decision_races():
@@ -1955,7 +2106,10 @@ if __name__ == "__main__":
      "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
      "restored_reply": interrupted_post, "lost_response": interrupted_post,
      "replace_reject": interrupted_post, "lost_reject": interrupted_post,
-     "proposals": proposals, "proposal_frames": proposal_frames, "decision_races": decision_races,
+     "proposals": proposals, "proposal_frames": proposal_frames, "comparison_draft": comparison_draft,
+     "comparison_view": comparison_view, "live_pass": live_pass,
+     "decision_races": decision_races,
+     "evidence_ranges": evidence_ranges,
      "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
      "denied_suggestion": denied_suggestion, "denied_request": denied_request,
      "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,

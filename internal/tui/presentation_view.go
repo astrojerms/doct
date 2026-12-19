@@ -301,6 +301,10 @@ func (m *model) reviewScreen() string {
 		set(1, b.locked)
 		set(2, "Private work locked · no retries under another identity")
 		set(m.height-1, "q quit")
+	case b.unavailable:
+		set(0, "Presentation unavailable · reconnecting")
+		set(1, "Baseline: missing · comparison cleared")
+		set(m.height-1, "q quit")
 	case b.prompt == "discardReview":
 		set(0, "Discard private draft?")
 		set(1, "Deletes this draft and its saved copy only.")

@@ -45,6 +45,26 @@ func openProject(t *testing.T, root string, private ...string) *Project {
 	return p
 }
 
+func TestWorkspaceRejectsPrivateHistory(t *testing.T) {
+	for _, tc := range []struct{ root, source string }{
+		{"old/doct/rounds", "a.md"},
+		{"old/doct", "Passes/a.md"},
+		{"old", "doct/revisions/a.md"},
+	} {
+		root := filepath.Join(projectRoot(t), tc.root)
+		writeProjectFile(t, root, tc.source, "source")
+		writeProjectFile(t, root, tc.source+".doct.json", projectReview("A"))
+		if err := Init(root, []string{tc.source}); err == nil {
+			t.Errorf("initialized workspace with %s/%s", tc.root, tc.source)
+		}
+		writeProjectFile(t, root, Filename, fmt.Sprintf(`{"version":1,"documents":[{"path":%q,"document_id":"A"}]}`, tc.source))
+		if p, err := Open(root); err == nil {
+			p.Close()
+			t.Errorf("opened workspace with %s/%s", tc.root, tc.source)
+		}
+	}
+}
+
 func TestInitOnlyExplicitInitializedReviews(t *testing.T) {
 	root := projectRoot(t)
 	docs := []Document{{"design/notes.md", "B"}, {"plan/notes.md", "b"}, {"unrelated.md", "other"}}

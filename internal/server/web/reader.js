@@ -33,6 +33,23 @@ function sourceMatches(text, pattern) {
   return spans;
 }
 
+// Comparison labels and deleted words aren't part of the current heading
+// or a search hit. Projected hits always start and end in mapped text nodes.
+function currentText(root, range) {
+  if (root.nodeType === Node.TEXT_NODE || !root.querySelector('[data-ghost]')) {
+    return range ? range.toString() : root.textContent;
+  }
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  if (range) walker.currentNode = range.startContainer;
+  let text = '';
+  for (let node = range?.startContainer ?? walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement.closest('[data-ghost]')) continue;
+    if (node === range?.endContainer) return text + node.data.slice(0, range.endOffset);
+    text += node === range?.startContainer ? node.data.slice(range.startOffset) : node.data;
+  }
+  return text;
+}
+
 function snippet(text, index) {
   const start = Math.max(0, index - 36), end = start + 112;
   return (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
@@ -228,7 +245,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       // Syntax and partially mapped hits need the real source, not a nearby
       // occurrence of the rendered text. Keep this outside selection runs.
       let matched = range;
-      if (!range || !CSS.highlights || range.toString() !== text.slice(span.from, span.to)) {
+      if (!range || !CSS.highlights || currentText(range.commonAncestorContainer, range) !== text.slice(span.from, span.to)) {
         matched = document.createElement('mark');
         matched.textContent = text.slice(span.from, span.to);
         context.append(`Source bytes ${span.start}–${span.end}: `, text.slice(Math.max(0, span.from - 52), span.from),
@@ -255,7 +272,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       const heading = headings[index];
       item.dataset.heading = index + 1;
       title.textContent = `${index + 1} · ${heading.tagName}`;
-      detail.textContent = heading.textContent || 'Untitled';
+      detail.textContent = currentText(heading) || 'Untitled';
     } else if (index < sources.length) {
       const {start, end, from} = sources[index];
       item.dataset.start = start;
@@ -405,7 +422,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
   };
 
   return {
-    search, outline, nextUnread, nextMatch, step, filtersChanged, select,
+    search, outline, nextUnread, nextMatch, step, filtersChanged, select, clearMatch,
     update(snapshot, markdown) {
       if (view?.revision !== snapshot.revision) {
         // Preserve the query and discussion identity. A source position or

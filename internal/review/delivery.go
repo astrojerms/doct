@@ -198,9 +198,9 @@ func (f *File) replyIndex(deliveries []Delivery) map[string]replyEvidence {
 // Across presentations a thread can recur, but no submitted message can.
 func (f *File) validateDeliveries(ids map[string]bool) error {
 	var replies map[string]replyEvidence
-	if f.Version == 6 {
+	if f.Version >= 6 {
 		replies = f.replyIndex(f.Deliveries)
-		if len(replies) == 0 {
+		if f.Version == 6 && len(replies) == 0 {
 			return fmt.Errorf("version 6 requires submitted replies")
 		}
 	}

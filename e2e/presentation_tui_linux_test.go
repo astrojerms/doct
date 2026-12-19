@@ -17,7 +17,7 @@ import (
 
 func TestPresentationTUI(t *testing.T) {
 	for _, scenario := range []string{
-		"file", "stdin", "stale", "finish", "restart", "denied", "lost_send", "lost_finish",
+		"file", "stdin", "stale", "finish", "restart", "binding", "denied", "lost_send", "lost_finish",
 		"edit", "guard", "region", "conflict", "recover_send", "recover_finish", "other_finish", "status",
 	} {
 		t.Run(scenario, func(t *testing.T) {

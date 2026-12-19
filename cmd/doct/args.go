@@ -57,7 +57,7 @@ func (c *command) parse(args []string) error {
 	var idKind string
 	switch c.Op {
 	case "init", "highlight", "comment", "threads", "search", "tui", "outline", "artifacts", "changes", "watch", "inbox", "summary", "notifications", "mcp", "trash", "author":
-	case "thread", "reply", "resolve", "reopen", "reattach", "suggest", "assign", "unassign", "request", "unhighlight", "delete-thread":
+	case "thread", "reply", "resolve", "reopen", "reattach", "suggest", "assign", "unassign", "request", "unhighlight", "delete-thread", "address":
 		idKind = "thread"
 	case "complete", "approve":
 		idKind = "request"
@@ -108,13 +108,20 @@ func (c *command) parse(args []string) error {
 
 	selection := c.Op == "highlight" || c.Op == "comment" || c.Op == "reattach"
 	answer := c.Op == "complete" || c.Op == "approve"
-	message := c.Op == "comment" || c.Op == "reply" || c.Op == "request" || answer || c.Op == "edit"
+	address := c.Op == "address"
+	message := c.Op == "comment" || c.Op == "reply" || c.Op == "request" || answer || c.Op == "edit" || address
 	authored := message && c.Op != "edit" || c.Op == "highlight" || c.Op == "tui" || c.Op == "suggest"
 	remoteAccept := c.Op == "accept" && remote
 	requireGuard := remoteAccept
 	values := make(map[string]*string)
-	var start, target, expected string
+	var start, end, target, expected string
 	switch c.Op {
+	case "address":
+		// Never inferred: every target supplies the inspected guard and revision.
+		requireGuard = true
+		values["--message"], values["--suggestion"] = &c.Message, &c.Suggestion
+		values["--start"], values["--end"] = &start, &end
+		values["--guard"], values["--revision"] = &c.Guard, &c.Revision
 	case "edit", "delete", "unhighlight", "delete-thread", "undo":
 		requireGuard = true
 		fallthrough
@@ -204,7 +211,18 @@ func (c *command) parse(args []string) error {
 			return errors.New("--expected-document-id and --instance are only for --target")
 		}
 	}
-	for _, required := range []string{"--quote", "--with", "--to", "--as", "--undo"} {
+	if address {
+		if c.bodyStdin == (c.Body != "") {
+			return errors.New("address requires exactly one of --body and --body-stdin")
+		}
+		if (start == "") != (end == "") {
+			return errors.New("address range requires both --start and --end; an omitted endpoint is not zero")
+		}
+		if start != "" && c.Suggestion != "" {
+			return errors.New("choose only one of --suggestion and --start/--end")
+		}
+	}
+	for _, required := range []string{"--quote", "--with", "--to", "--as", "--undo", "--message"} {
 		if values[required] != nil {
 			return fmt.Errorf("%s is required", required)
 		}
@@ -212,7 +230,7 @@ func (c *command) parse(args []string) error {
 	if requireGuard && c.Guard == "" {
 		return errors.New("--guard is required")
 	}
-	if (answer || remoteAccept) && c.Revision == "" {
+	if (answer || remoteAccept || address) && c.Revision == "" {
 		return errors.New("--revision is required")
 	}
 	if c.clearAuthor && c.Author != "" {
@@ -228,10 +246,22 @@ func (c *command) parse(args []string) error {
 		}
 		c.Start = &offset
 	}
+	if end != "" {
+		offset, err := decimal("--end", end)
+		if err != nil {
+			return err
+		}
+		c.End = &offset
+	}
 	if message && !c.bodyStdin && strings.TrimSpace(c.Body) == "" {
 		return errors.New("--body requires nonblank text")
 	}
 	if authored {
+		// A protected address treats an explicit --author as a precondition,
+		// never a saved or environment display preference.
+		if address && remote && os.Getenv("DOCT_TOKEN") != "" {
+			return nil
+		}
 		if c.DocumentID != "" {
 			return c.resolveWorkspaceAuthor()
 		}
@@ -258,7 +288,7 @@ func (c *command) options(args []string, values map[string]*string) error {
 		switch {
 		case name == "--json" && !inline && !c.asJSON && c.Op != "tui" && c.Op != "mcp" && c.Op != "migrate":
 			c.asJSON = true
-		case name == "--body-stdin" && !inline && !c.bodyStdin && c.Op == "reply":
+		case name == "--body-stdin" && !inline && !c.bodyStdin && (c.Op == "reply" || c.Op == "address"):
 			c.bodyStdin = true
 		case name == "--clear" && !inline && !c.clearAuthor && c.Op == "author":
 			c.clearAuthor = true

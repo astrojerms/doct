@@ -6,6 +6,7 @@ import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
+import {createRounds} from './rounds.js';
 import {createWorkspace} from './workspace.js';
 
 const $ = selector => document.querySelector(selector);
@@ -87,13 +88,20 @@ if (!shared) {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
-let source, runs;
+let source, sourceRuns, runs;
 
 function renderDocument(markdown, html, bytes) {
   source = bytes ?? encoder.encode(markdown);
   // Only the server's passive document renderer supplies coordinate runs.
   article.innerHTML = html || '';
   prepareDiagrams(article);
+  collectRuns();
+  sourceRuns = runs;
+}
+
+// Comparison splits exact runs around inert removed text. Each piece keeps
+// its own byte start, so every selection still maps to current bytes.
+function collectRuns() {
   runs = [];
   for (const span of article.querySelectorAll('span[data-start]')) {
     // HTML parsers can split a long run into adjacent text nodes. Join them
@@ -129,9 +137,11 @@ function byteOffset(node, offset) {
 }
 
 function selection(range) {
+  // A drag across old words is ambiguous. An Added label is not.
+  if (rounds.removedIn(range)) return;
   const start = byteOffset(range.startContainer, range.startOffset);
   const end = byteOffset(range.endContainer, range.endOffset);
-  if (start < end && range.toString()) {
+  if (start < end && runs[runAfter(start)]?.start < end) {
     const quote = decoder.decode(source.subarray(start, end));
     return {start, quote, revision: view.revision};
   }
@@ -139,34 +149,50 @@ function selection(range) {
 
 // Find the first run ending after a byte offset. A CLI quote can start or
 // end in invisible syntax, so clip projection to the runs it intersects.
-function runAfter(offset) {
-  let lo = 0, hi = runs.length;
+function runAfter(offset, mapped = runs) {
+  let lo = 0, hi = mapped.length;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
-    if (runs[mid].end <= offset) lo = mid + 1;
+    if (mapped[mid].end <= offset) lo = mid + 1;
     else hi = mid;
   }
   return lo;
 }
 
-function project({start, end}) {
-  const first = runs[runAfter(start)];
+function project({start, end}, complete = false) {
+  const index = runAfter(start);
+  const first = runs[index];
+  // A deletion leaves a caret, possibly at the very end of a run.
+  if (start === end) {
+    const run = first?.start <= start ? first : runs[index - 1];
+    if (run && start <= run.end) return mappedRange(run, run, start, end);
+    return;
+  }
   if (!first || first.start >= end) return;
   let i = runAfter(end - 1);
   if (!runs[i] || runs[i].start >= end) i--;
   const last = runs[i];
+  // Evidence must include even the hidden syntax between visible endpoints.
+  if (complete) {
+    if (first.start > start || last.end < end) return;
+    for (let j = index; j < i; j++) {
+      if (runs[j].end !== runs[j + 1].start) return;
+    }
+  }
   return mappedRange(first, last, Math.max(start, first.start), Math.min(end, last.end));
 }
 
-// Unlike a highlight, a selection can start at the end of a run or end
-// at the start of one. Both endpoints must exist, even across a syntax gap.
+// Validate saved bytes against the original renderer runs, never a drag
+// through the decorated DOM. Endpoints may include a syntax gap, but the
+// selection must also contain current text. Its live projection can change.
 function restoreSelection(start, end, quote) {
-  const first = runs[runAfter(start - 1)];
-  const last = runs[runAfter(end - 1)];
-  if (!first || start < first.start || !last || end < last.start) return;
-  const range = mappedRange(first, last, start, end);
-  const exact = range && selection(range);
-  if (exact?.start === start && exact.quote === quote) return range;
+  const first = sourceRuns[runAfter(start - 1, sourceRuns)];
+  const last = sourceRuns[runAfter(end - 1, sourceRuns)];
+  if (!first || start < first.start || !last || end < last.start ||
+      !(sourceRuns[runAfter(start, sourceRuns)]?.start < end) ||
+      decoder.decode(source.subarray(start, end)) !== quote ||
+      !boundary(first.text, domOffset(first, start)) || !boundary(last.text, domOffset(last, end))) return;
+  return {range: project({start, end})};
 }
 
 function domOffset(run, byte) {
@@ -189,8 +215,23 @@ function mappedRange(first, last, start, end) {
 function mark(name, ranges) {
   if (!CSS.highlights) return;
   const highlight = new Highlight();
-  if (name === 'match') highlight.priority = 1;
-  for (const range of ranges) highlight.add(range);
+  if (name === 'draft') highlight.priority = 1;
+  if (name === 'match') highlight.priority = 2;
+  // A highlight, unlike a drag, can cross a comparison annotation. Paint
+  // only the current pieces without changing the range used for navigation.
+  const ghosts = rounds.ghosts();
+  for (const range of ranges) {
+    let piece = range;
+    if (range.startContainer !== range.endContainer) for (const node of ghosts) {
+      if (!range.intersectsNode(node)) continue;
+      const before = piece.cloneRange();
+      before.setEndBefore(node);
+      highlight.add(before);
+      if (piece === range) piece = range.cloneRange();
+      piece.setStartAfter(node);
+    }
+    highlight.add(piece);
+  }
   CSS.highlights.set(name, highlight);
 }
 
@@ -346,7 +387,7 @@ function restoreComposition(item) {
   if (draft.target) markTargets();
   else if (!thread_id && !staleDraft()) {
     const {start, quote} = draft;
-    const range = restoreSelection(start, start + encoder.encode(quote).length, quote);
+    const range = restoreSelection(start, start + encoder.encode(quote).length, quote)?.range;
     if (range) mark('draft', [range]);
   }
 }
@@ -493,7 +534,7 @@ const messageFor = id => document.getElementById(`message-${id}`);
 const messageFragment = (thread, id) => `#message?${new URLSearchParams({document: view.document_id, id, thread})}`;
 
 const room = createRoom({
-  ranges, navigate: visit, active, notify, canEdit, canComment,
+  ranges, navigate: visit, active, notify, canEdit, canComment, nextChange: delta => rounds.step(delta),
   onResolved: () => reader.filtersChanged(),
   search: () => reader.search(), outline: () => reader.outline(),
   nextUnread: () => reader.nextUnread(), nextMatch: delta => reader.nextMatch(delta)
@@ -523,22 +564,44 @@ const reader = createReader({
     showTools();
     $('#comment-match').focus({preventScroll: true});
   },
-  onFilter() {
-    ranges.clear();
-    for (const [id, range] of allRanges) {
-      if (!cardFor(id).hidden) ranges.set(id, range);
-    }
-    mark('threads', ranges.values());
-    markedTargets.length = 0;
-    for (const thread of view.threads) {
-      if (thread.target && thread.location.state === 'attached' && !thread.unhighlighted &&
-          !cardFor(thread.id).hidden) markedTargets.push(thread);
-    }
-    markTargets();
-    focusThread();
-    room.layout();
-  }
+  onFilter: filterMarks
 });
+
+function filterMarks() {
+  ranges.clear();
+  for (const [id, range] of allRanges) {
+    if (!cardFor(id).hidden) ranges.set(id, range);
+  }
+  mark('threads', ranges.values());
+  markedTargets.length = 0;
+  for (const thread of view.threads) {
+    if (thread.target && thread.location.state === 'attached' && !thread.unhighlighted &&
+        !cardFor(thread.id).hidden) markedTargets.push(thread);
+  }
+  markTargets();
+  focusThread();
+  room.layout();
+}
+
+// Runs were split or rejoined. Project the same discussions onto them again.
+function remark() {
+  if (!view) return;
+  // A search hit holds a live Range into the runs that just changed.
+  reader.clearMatch();
+  if (draft?.op === 'comment' && !draft.target && !staleDraft()) {
+    const {start, quote} = draft;
+    const range = project({start, end: start + encoder.encode(quote).length});
+    mark('draft', range ? [range] : []);
+  }
+  drafts.update();
+  allRanges.clear();
+  for (const thread of view.threads) {
+    if (thread.target || thread.location.state !== 'attached' || thread.unhighlighted) continue;
+    const range = project(thread.location);
+    if (range) allRanges.set(thread.id, range);
+  }
+  filterMarks();
+}
 const drafts = createDrafts({
   shared, restoreSelection, restoreTarget, refresh, canComment, preserveMargin,
   getView: () => view, getDraft: () => draft, synced: () => synced,
@@ -546,18 +609,53 @@ const drafts = createDrafts({
   authorChanged() { if (draft) closeComposer(); },
   detachedCleared() { workspace.clearCopyNotice(); }
 });
+function navigateRecord(id, message, suggestion, origin) {
+  selectTarget(id, message, {viaLink: true, acknowledge: true, origin});
+  focusThread('card', suggestion);
+}
 const collaboration = createCollaboration({
-  shared, room, button, getView: () => view, canEdit, canComment, save, refresh, notify,
+  shared, room, button, getView: () => view, getSource: () => source, canEdit, canComment, save, refresh, notify,
   ready: instance => synced && !saving && !!instance && instance === view.instance,
-  navigate(id, message, suggestion) {
-    selectTarget(id, message, {viaLink: true, acknowledge: true});
-    focusThread('card', suggestion);
-  },
-  showPassage: id => visit(id, 'passage')
+  navigate: navigateRecord,
+  showPassage: (id, origin) => visit(id, 'passage', null, origin),
+  showRange(start, end, origin) {
+    if (!synced) return notify('Wait for the review to reconnect before following evidence.');
+    collaboration.setOrigin(origin);
+    reader.clearMatch();
+    const range = start < end && CSS.highlights && project({start, end}, true);
+    if (!range) return showSourceRange(start, end);
+    const sourceBlock = revealSource(range);
+    const rect = firstFragment(range);
+    if (!rect?.width) return showSourceRange(start, end);
+    mark('match', [range]);
+    (sourceBlock || article).focus({preventScroll: true});
+    passage(range, rect);
+  }
+});
+const rounds = createRounds({
+  shared, workspace: document.documentElement.hasAttribute('data-workspace'), room, notify, article,
+  getView: () => view, getSource: () => source, getRuns: () => runs, collectRuns, project, passage, mark, remark,
+  clearMatch: reader.clearMatch, identity: () => shared ? view.actor.name : author.value,
+  navigate: navigateRecord, preserveMargin
+});
+// Selection, unlike a fragment's textContent, preserves rendered line breaks
+// and skips unselectable runs. Keep comparison markup off the clipboard.
+article.addEventListener('copy', event => {
+  const ghosts = rounds.ghosts();
+  if (!ghosts.length) return;
+  const native = getSelection();
+  for (let i = 0; i < native.rangeCount; i++) {
+    const range = native.getRangeAt(i);
+    if (!ghosts.some(node => range.intersectsNode(node))) continue;
+    event.clipboardData.setData('text/plain', native.toString());
+    event.preventDefault();
+    return;
+  }
 });
 author.oninput = () => {
   if (presentation && !presentation.allowRename()) return;
   presence.authorChanged();
+  if (view && !workspace) rounds.authorChanged();
   workspace?.authorChanged();
   collaboration.authorChanged();
   drafts.update();
@@ -955,8 +1053,7 @@ function focusThread(destination, suggestion) {
   room.align(card, target);
 }
 
-function passage(range) {
-  const rect = firstFragment(range);
+function passage(range, rect = firstFragment(range)) {
   if (!rect) return;
   revealLine(range, rect);
   const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
@@ -965,6 +1062,30 @@ function passage(range) {
     const space = Math.max(0, bottom - top - rect.height);
     window.scrollBy(0, rect.top - top - space / 3);
   }
+}
+
+// Keep the complete range and a little surrounding source outside the
+// selectable article. Clip only the context, on UTF-8 character boundaries.
+function showSourceRange(start, end) {
+  let from = Math.max(0, start - 52), to = Math.min(source.length, end + 52);
+  while ((source[from] & 0xc0) === 0x80) from++;
+  while ((source[to] & 0xc0) === 0x80) to--;
+  const context = $('#source-match');
+  const marked = document.createElement('mark');
+  const insertion = start === end;
+  marked.textContent = insertion ? '⁁' : decoder.decode(source.subarray(start, end));
+  if (insertion) {
+    marked.setAttribute('role', 'img');
+    marked.setAttribute('aria-label', 'Insertion point');
+  }
+  const label = insertion ? `Insertion point at UTF-8 byte ${start}` : `UTF-8 bytes ${start}–${end} (end exclusive)`;
+  const excerpt = document.createElement('pre');
+  excerpt.append(decoder.decode(source.subarray(from, start)), marked, decoder.decode(source.subarray(end, to)));
+  context.replaceChildren(`Current source · ${label}`, excerpt);
+  context.hidden = false;
+  context.focus();
+  context.scrollIntoView({block: 'start'});
+  passage(marked);
 }
 
 // A workspace passage is a reference to exact source bytes, not a relocated
@@ -979,7 +1100,7 @@ function showPassage(target) {
   workspace.actions(controls, target);
   context.replaceChildren(`Source bytes ${start}–${end}: `, matched, controls);
   context.hidden = false;
-  const range = restoreSelection(start, end, quote);
+  const range = restoreSelection(start, end, quote)?.range;
   if (range) {
     revealSource(range);
     mark('match', [range]);
@@ -990,6 +1111,7 @@ function showPassage(target) {
 
 // Composing and following a write select a target without visiting it.
 function selectTarget(id, messageID, options) {
+  collaboration.setOrigin(options?.origin);
   if (workspace) {
     workspace.select(messageID ? {kind: 'message', document: view.document_id, thread: id, id: messageID} : threadTarget(id));
   } else {
@@ -1000,8 +1122,8 @@ function selectTarget(id, messageID, options) {
   reader.select(active(), options);
 }
 
-function visit(id, destination, messageID) {
-  selectTarget(id, messageID, {acknowledge: true});
+function visit(id, destination, messageID, origin) {
+  selectTarget(id, messageID, {acknowledge: true, origin});
   focusThread(destination);
 }
 
@@ -1009,6 +1131,7 @@ $('#prev').onclick = () => reader.step(-1);
 $('#next').onclick = () => reader.step(1);
 window.onhashchange = () => {
   if (workspace || !view) return;
+  collaboration.setOrigin();
   linkedReview = view.document_id;
   reader.select(active(), {viaLink: true, acknowledge: true});
   focusThread('card');
@@ -1037,11 +1160,11 @@ function keepMarginTop(target, top) {
   if (shift) (compact.matches ? window : $('#threads')).scrollBy(0, shift);
 }
 
-// Saved rows can change independently of a snapshot. Compensate only for
-// their immediate displacement, never by revisiting or refocusing a target.
+// Saved drafts and pass records can change independently of a snapshot.
+// Anchor the focus at the time of the change, not when the read started.
 function preserveMargin(change) {
   const focused = document.activeElement;
-  if (!focused.closest('#cards, #drafts')) return change();
+  if (!focused.closest('#threads')) return change();
   const top = visibleMarginTop(focused);
   change();
   if (document.activeElement === focused) keepMarginTop(focused, top);
@@ -1148,6 +1271,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   drafts.update();
   reader.update(view, markdown);
   collaboration.update(reviewer);
+  rounds.update(redraw);
   // Invalidate a copied link or prompt if its target disappears. A concurrent
   // change to a still-visible target will be rejected by its original guard.
   if (pending) {
@@ -1206,17 +1330,32 @@ async function request(path, signal, data, reviewer) {
     }
   }
   const response = await fetch(path, options);
+  // Both refresh and a presentation's pre-send probe read this binding.
+  // A missing presentation can also be discovered by the submission itself.
+  const {status} = response;
+  const refused = path === '/api/document' && (status === 401 || status === 403 || status === 404);
+  if (!signal?.aborted && view && (refused || (presentation && path === '/api/review' && status === 404))) {
+    rounds.accessLost();
+    collaboration.setOrigin();
+    reader.clearMatch();
+    if (presentation) {
+      updates.refused = true;
+      if (synced) setConnection('Retrying', 'Review unavailable.', status);
+    }
+  }
   // Submission and presence handle status directly, without trusting an error body.
   if (response.ok || path === '/api/review' || participation) return response;
   // Credential and binding loss invalidate the view even if the body is lost.
-  const error = new Error(response.status === 401 ? 'Sign in required.' :
-    response.status === 404 && workspace ? 'Document unavailable.' : (await response.json()).error);
-  error.status = response.status;
+  const error = new Error(status === 401 ? 'Sign in required.' :
+    status === 404 && workspace ? 'Document unavailable.' :
+    refused ? 'Review unavailable.' : (await response.json()).error);
+  error.status = status;
   throw error;
 }
 
 function setConnection(status, detail = '', readStatus) {
   synced = status === 'Live';
+  if (synced) rounds.accessRestored();
   if (presentation) presentation.readStatus = readStatus;
   const connection = $('#connection');
   connection.textContent = status;
@@ -1288,6 +1427,10 @@ async function refresh() {
 }
 
 function presentationChanged() {
+  // A mismatched snapshot never reaches render. End the pass here without
+  // clearing the private presentation queue the reviewer may need to copy.
+  rounds.listenerChanged();
+  reader.clearMatch();
   disconnect();
   setConnection('Session changed');
   notify('Review session changed. Copy any private work before reloading to open the new session.');
@@ -1298,10 +1441,11 @@ async function readUpdates(current) {
   const streaming = () => !current.events || current.events.readyState === EventSource.OPEN;
   // A revoked stream looks like a network failure to EventSource. Probe the
   // authenticated endpoint even while waiting for the stream to reconnect.
-  const connected = () => !signal.aborted && (workspace || shared || streaming());
+  const connected = () => !signal.aborted && (workspace || shared || presentation || streaming());
   let delay = 500;
   while (current.pending && connected()) {
     current.pending = false;
+    current.refused = false;
     let snapshot, text, articleKey;
     const reviewer = collaboration.requestedHandle();
     const read = workspace ? new AbortController() : null;
@@ -1312,7 +1456,9 @@ async function readUpdates(current) {
       const response = await request(`${current.prefix || ''}/api/document`, deadline, undefined, reviewer);
       text = await response.text();
       if (!connected()) break;
-      if (read?.signal.aborted) continue;
+      // A presentation refusal in a concurrent probe or send supersedes
+      // even a successful read that started before that refusal.
+      if (read?.signal.aborted || current.refused) continue;
       // Both polling and stream resyncs can return the same snapshot.
       // Leave the margin, scroll positions and draft controls untouched.
       if (text !== current.displayed || reviewer !== current.displayedReviewer) {
@@ -1515,6 +1661,7 @@ function clearReview(endSession = false) {
   presentation?.clear();
   presentation = null;
   collaboration.clear();
+  rounds.clear();
   reader.clear(endSession);
   drafts.reset(endSession);
   room.clear();
@@ -1529,7 +1676,7 @@ function clearReview(endSession = false) {
   ranges.clear();
   allRanges.clear();
   CSS.highlights?.clear();
-  source = runs = view = draft = follow = linkedReview = null;
+  source = sourceRuns = runs = view = draft = follow = linkedReview = null;
   saving = submitted = synced = message.readOnly = $('#cancel').disabled = false;
   composer.hidden = $('main').hidden = $('nav').hidden = $('#filename').hidden = true;
   $('#account').hidden = $('#permissions').hidden = true;
@@ -1681,7 +1828,7 @@ async function subscribe(current) {
             setConnection('Reconnecting');
             if (events.readyState === EventSource.CLOSED) release(true);
             if (workspace) recheck();
-            else if (shared && events.readyState !== EventSource.CLOSED) refresh();
+            else if ((shared || presentation) && events.readyState !== EventSource.CLOSED) refresh();
           };
         });
       });

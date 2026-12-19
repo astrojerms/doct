@@ -186,7 +186,30 @@
         <button id="inbox" aria-haspopup="dialog">Inbox</button>
         <button id="notifications" aria-haspopup="dialog">Notifications</button>
         <button id="summary" aria-haspopup="dialog">Summary</button>
+        <button id="work" aria-haspopup="dialog">Remaining work</button>
       </div>
+      <section id="round" aria-label="Review pass" hidden>
+        <p id="round-baseline" role="status"></p>
+        <p id="round-lifetime"></p>
+        <p id="round-hint"></p>
+        <div id="round-records" tabindex="-1" role="group" aria-label="Since your pass"></div>
+        <div class="round-actions" role="group" aria-label="Review pass actions">
+          <button id="mark-reviewed" aria-describedby="mark-note">Mark reviewed</button>
+          <button id="compare" aria-pressed="false" disabled>Compare</button>
+          <button id="full-view" aria-pressed="true">Full view</button>
+          <button id="prev-change" aria-keyshortcuts="," disabled>Previous change</button>
+          <button id="next-change" aria-keyshortcuts="." disabled>Next change</button>
+          <button id="save-pass" aria-haspopup="dialog" hidden>Save pass…</button>
+          <button id="restore-pass" aria-haspopup="dialog" hidden>Restore pass…</button>
+          <button id="forget-pass" disabled>Forget pass</button>
+        </div>
+        <p id="mark-note">Marking keeps this revision and the visible discussion in this page only. It approves, sends and records nothing.</p>
+        <p id="compare-status" role="status"></p>
+        <button id="update-comparison" hidden>Update comparison</button>
+        <ol id="changes" aria-label="Changes since your pass" hidden></ol>
+        <div id="image-note" role="group" aria-label="Image evidence" hidden></div>
+      </section>
+      <button id="evidence-return" hidden>Return to feedback</button>
       <p id="link-warning" role="status" hidden></p>
       <p id="filter-note" role="status" hidden></p>
       <section id="trash" aria-label="Deleted threads" hidden>
@@ -480,6 +503,53 @@
       </div>
     </li>
   </template>
+
+  <dialog id="change-source" aria-labelledby="change-source-title">
+    <header>
+      <h2 id="change-source-title" tabindex="-1"></h2>
+      <button id="back-to-change" autofocus>Back to change</button>
+    </header>
+    <p id="change-source-note"></p>
+    <section aria-labelledby="source-before-label">
+      <h3 id="source-before-label">Before</h3>
+      <p id="source-before-meta" class="review-target"></p>
+      <pre id="source-before" class="change-source" tabindex="0"></pre>
+    </section>
+    <section aria-labelledby="source-after-label">
+      <h3 id="source-after-label">Current</h3>
+      <p id="source-after-meta" class="review-target"></p>
+      <pre id="source-after" class="change-source" tabindex="0"></pre>
+    </section>
+  </dialog>
+
+  <dialog id="pass-save" aria-labelledby="pass-save-title" aria-describedby="pass-save-note">
+    <h2 id="pass-save-title">Save pass</h2>
+    <p id="pass-save-note">Trust this page and browser profile before saving. The pass is encrypted in this browser for this address with a fresh random code. Keep the code separately; it won’t be shown again. It is stored apart from drafts and contains no images, messages, proposals, guards or credentials.</p>
+    <p id="pass-save-origin" class="review-target"></p>
+    <div id="pass-code-field" hidden>
+      <label for="pass-code">Recovery code</label>
+      <input id="pass-code" readonly spellcheck="false" autocomplete="off">
+    </div>
+    <p id="pass-save-error" role="alert"></p>
+    <footer>
+      <button id="pass-save-cancel">Cancel</button>
+      <button id="pass-save-confirm" class="primary">Save encrypted pass</button>
+    </footer>
+  </dialog>
+
+  <dialog id="pass-restore" aria-labelledby="pass-restore-title" aria-describedby="pass-restore-note">
+    <h2 id="pass-restore-title">Restore pass</h2>
+    <p id="pass-restore-note">Enter the code shown when you saved a pass for this reviewer and review in this browser. Restoring changes nothing in the review.</p>
+    <label for="pass-restore-code">Recovery code</label>
+    <input id="pass-restore-code" type="password" autocomplete="off" spellcheck="false" autocapitalize="off">
+    <p id="pass-restore-found" role="status" hidden></p>
+    <p id="pass-restore-error" role="alert"></p>
+    <footer>
+      <button id="pass-restore-cancel">Cancel</button>
+      <button id="pass-unlock" class="primary">Unlock</button>
+      <button id="pass-use" class="primary" hidden>Use this pass</button>
+    </footer>
+  </dialog>
 
   <dialog id="action" aria-labelledby="action-title" aria-describedby="action-note action-target">
     <h2 id="action-title"></h2>

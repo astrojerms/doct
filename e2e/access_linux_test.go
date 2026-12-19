@@ -107,7 +107,7 @@ func TestAccessTUICollaboration(t *testing.T) {
 		t.Fatal("wrong edit published")
 	}
 	final := inspect()
-	change.Status = "accepted"
+	change.Status, change.AppliedRevision = "accepted", appliedRevision(want)
 	if final.ID != id || final.Status != "open" || !reflect.DeepEqual(final.Messages, reviewed.Messages) ||
 		!reflect.DeepEqual(final.Suggestions, []suggestion{change, alternate}) {
 		t.Fatal("decision changed the wrong proposal or lost evidence")

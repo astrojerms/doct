@@ -222,6 +222,20 @@ func TestTerminalExtendedSubmit(t *testing.T) {
 	}
 }
 
+func TestTerminalCompareOverReply(t *testing.T) {
+	for _, f6 := range []string{"\x1b[17~", "\x1b[57369u"} {
+		m := discussion(t, "Question")
+		sendTerminalReads(t, m, "rUnsent", f6)
+		if m.compare == nil || !m.compare.shown {
+			t.Fatalf("F6 (%q) did not open comparison", f6)
+		}
+		sendTerminalReads(t, m, f6, " text")
+		if m.draft == nil || m.draft.Body != "Unsent text" {
+			t.Fatal("F6 did not resume the reply")
+		}
+	}
+}
+
 func TestTerminalRefusedInput(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

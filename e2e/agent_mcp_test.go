@@ -80,7 +80,7 @@ func (d draft) mcp(t *testing.T, identity, role string) *mcpClient {
 	}
 	want := "artifacts changes inbox link notifications outline read search section summary thread threads"
 	if role == "commenter" || role == "editor" {
-		want += " approve comment complete reply suggest"
+		want += " address approve comment complete reply suggest"
 	}
 	if role == "editor" {
 		want += " accept assign delete delete_thread edit reject reopen request resolve trash unassign undo unhighlight"

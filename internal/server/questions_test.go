@@ -5,6 +5,7 @@ package server
 import (
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -90,8 +91,9 @@ func TestQuestionSnapshotNegotiation(t *testing.T) {
 	}
 }
 
-func TestLegacySourceAfterLastQuestionRemoved(t *testing.T) {
-	workspace := serveReviews(t, true)
+func answeredWorkspace(t *testing.T, protected bool) (serverWorkspace, *site, session.View, review.Submission, review.Receipt) {
+	t.Helper()
+	workspace := serveReviews(t, protected)
 	path := filepath.Join(workspace.root, "a/notes.md")
 	workspacePrivateFile(t, path, questionMarkdown)
 	store, err := workspace.project.Store("A")
@@ -108,7 +110,13 @@ func TestLegacySourceAfterLastQuestionRemoved(t *testing.T) {
 	answer := &question.Answer{QuestionID: q.ID, Digest: q.Digest, Kind: q.Kind, Value: question.Value{Data: false}}
 	req := batchFor(v)
 	req.Comments = []review.DraftComment{{Start: q.Start, Quote: q.Quote, Answer: answer, Body: "Only after staging."}}
-	receipt := submitBatch(t, presented, req, 200)
+	return workspace, presented, v, req, submitBatch(t, presented, req, 200)
+}
+
+func TestLegacySourceAfterLastQuestionRemoved(t *testing.T) {
+	workspace, presented, v, req, receipt := answeredWorkspace(t, true)
+	path := presented.path
+	q, answer := v.Questions[0], req.Comments[0].Answer
 	workspacePrivateFile(t, path, "Plain prose.")
 
 	for _, tc := range []struct {
@@ -144,6 +152,187 @@ func TestLegacySourceAfterLastQuestionRemoved(t *testing.T) {
 				t.Fatal("lost the original decision or confused it with its explanation")
 			}
 		})
+	}
+}
+
+func TestAnswerReplyNegotiation(t *testing.T) {
+	t.Setenv("DOCT_TOKEN", "")
+	t.Setenv("DOCT_ORIGIN", "")
+	workspace, presented, v, req, receipt := answeredWorkspace(t, false)
+	ordinary := newHandler(presented.path, workspace.host)
+	action := session.Action{Op: "reply", ID: receipt.ThreadIDs[0], Body: "Why?", Author: "Lee"}
+	// Like a guard-only preflight, the old client knows the revision but
+	// hasn't decoded a single thread. Requesting work doesn't opt in.
+	legacy := action
+	legacy.Revision = v.Revision
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, versions := range [][]string{nil, {"1", "1"}, {"1, 1"}, {"2"}} {
+		r := post(ordinary, string(data))
+		r.Header.Set("Doct-Work", "1")
+		for _, version := range versions {
+			r.Header.Add("Doct-Questions", version)
+		}
+		before := sidecar(t, ordinary)
+		w := request(t, ordinary, r, 400)
+		if sidecar(t, ordinary) != before || !strings.Contains(w.Body.String(), "Doct-Questions: 1") {
+			t.Fatal("legacy reply committed or failed without upgrade guidance")
+		}
+	}
+	// The same v8 review still accepts legacy writes on other discussions.
+	plain := action
+	plain.ID = v.Threads[0].ID
+	if th := applyAs(t, ordinary, "", session.View{Revision: v.Revision}, plain, 200); th.ID != plain.ID || th.Messages[1].Body != plain.Body {
+		t.Fatal("unrelated discussion was not updated")
+	}
+	serve := func(s *site) string {
+		t.Helper()
+		server := httptest.NewUnstartedServer(s)
+		s.host = server.Listener.Addr().String()
+		s.origin = "http://" + s.host
+		server.Start()
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	check := func(result session.Result, err error) {
+		t.Helper()
+		th := result.Thread
+		if err != nil || th == nil || th.ID != action.ID || th.AnswerSelection == nil || th.AnswerSelection.Revision != v.Revision ||
+			!reflect.DeepEqual(th.Messages[0].Answer, req.Comments[0].Answer) || th.Messages[len(th.Messages)-1].Body != action.Body {
+			t.Fatalf("current reply lost the reviewed decision: %v", err)
+		}
+	}
+	check(session.Apply(t.Context(), serve(ordinary), action))
+	client, err := session.ConnectWorkspace(serve(workspace.site))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := client.Bind(v.DocumentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := doc.Read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	action.Body = "And when?"
+	if err := action.Bind(view); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(struct {
+		session.Action
+		DocumentID string `json:"document_id"`
+	}{action, view.DocumentID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sidecar(t, ordinary)
+	workspace.call(t, "/d/A/api/threads", "", string(wire), 400, nil)
+	if sidecar(t, ordinary) != before {
+		t.Fatal("unnegotiated workspace reply committed")
+	}
+	check(doc.Apply(t.Context(), view, action))
+}
+
+// Try the same valid action with and without support for structured answers.
+// A refusal must precede publication, not merely suppress the receipt.
+func applyAnswerAction(t *testing.T, s *site, token string, v session.View, a session.Action) *session.Thread {
+	t.Helper()
+	a.Revision, a.Instance = v.Revision, v.Instance
+	data, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sidecar(t, s)
+	legacy, current := post(s, string(data)), post(s, string(data))
+	if token != "" {
+		bearer(legacy, token)
+		bearer(current, token)
+	}
+	w := request(t, s, legacy, 400)
+	source, err := os.ReadFile(s.path)
+	if err != nil || string(source) != v.Markdown || sidecar(t, s) != before || !strings.Contains(w.Body.String(), "Doct-Questions: 1") {
+		t.Fatalf("%s changed the review or failed without upgrade guidance: %v", a.Op, err)
+	}
+	current.Header.Set("Doct-Questions", "1")
+	var result session.Result
+	if err := json.Unmarshal(request(t, s, current, 200).Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result.Thread
+}
+
+func TestAnswerManagementAndCollaborationNegotiation(t *testing.T) {
+	workspace, presented, _, _, receipt := answeredWorkspace(t, false)
+	s := newHandler(presented.path, workspace.host)
+	v := getView(t, s)
+	id := receipt.ThreadIDs[0]
+	th := &v.Threads[1]
+	apply := func(a session.Action) *session.Thread {
+		t.Helper()
+		return applyAnswerAction(t, s, "", v, a)
+	}
+	th = apply(session.Action{Op: "edit", ID: th.Messages[0].ID, Guard: th.Controls[1].Guard, Body: "Yes"})
+	th = apply(session.Action{Op: "delete", ID: th.Messages[0].ID, Guard: th.Controls[1].Guard})
+	th = apply(session.Action{Op: "reply", ID: id, Author: "Lee", Body: "Still needed?"})
+	c := th.Controls[1]
+	th = apply(session.Action{Op: "undo", ID: c.ID, Guard: c.Guard, Undo: c.Undo})
+	if th.AnswerSelection == nil || th.Messages[0].Answer.Value.Data != false || th.Messages[0].Body != "Yes" {
+		t.Fatal("restored the explanation without the rejection")
+	}
+	apply(session.Action{Op: "delete-thread", ID: id, Guard: th.Controls[0].Guard})
+	c = getView(t, s).Trash[0]
+	th = apply(session.Action{Op: "undo", ID: c.ID, Guard: c.Guard, Undo: c.Undo})
+	if th.AnswerSelection == nil || th.Messages[0].Answer.Value.Data != false {
+		t.Fatal("trash restoration lost the rejection")
+	}
+	th = apply(session.Action{Op: "request", ID: id, Author: "Sam", Assignee: "Jo", Body: "Review this?",
+		Guard: th.Controls[0].Guard, ExpectedDocumentID: &v.DocumentID})
+	approve := session.Action{Op: "approve", ID: th.Messages[2].ID, Author: "Jo", Body: "Checked",
+		Guard: th.Controls[0].Guard, ExpectedDocumentID: &v.DocumentID}
+	th = apply(approve)
+	approve.Guard = th.Controls[0].Guard
+	before := sidecar(t, s)
+	if again := apply(approve); again.AnswerSelection == nil || again.Messages[3].ID != th.Messages[3].ID || sidecar(t, s) != before {
+		t.Fatal("response replay lost the decision or published twice")
+	}
+}
+
+func TestAnswerSourceEditNegotiation(t *testing.T) {
+	workspace, presented, _, _, receipt := answeredWorkspace(t, false)
+	s := newHandler(presented.path, workspace.host)
+	writer, editor := rand.Text()+rand.Text(), rand.Text()+rand.Text()
+	startProtected(t, s, fmt.Sprintf(`{"users":[{"name":"Jo","role":"editor","source_write":true,"token":%q},
+		{"name":"Pat","role":"editor","token":%q}]}`, writer, editor))
+	view := func(token string) session.View {
+		t.Helper()
+		var v session.View
+		r := bearer(httptest.NewRequest("GET", s.origin+"/api/document", nil), token)
+		if err := json.Unmarshal(request(t, s, r, 200).Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	v := view(writer)
+	replacement := "Approved?"
+	th := applyAnswerAction(t, s, writer, v, session.Action{Op: "suggest", ID: receipt.ThreadIDs[0], Replacement: &replacement,
+		Guard: v.Threads[1].Controls[0].Guard, ExpectedDocumentID: &v.DocumentID})
+	decision := session.Action{Op: "accept", ID: th.Suggestions[0].ID, Revision: v.Revision, Instance: view(editor).Instance,
+		Guard: th.Controls[0].Guard, ExpectedDocumentID: &v.DocumentID}
+	wire, err := json.Marshal(decision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := bearer(post(s, string(wire)), editor)
+	r.Header.Set("Doct-Questions", "1")
+	request(t, s, r, 403)
+	th = applyAnswerAction(t, s, writer, v, decision)
+	source, err := os.ReadFile(s.path)
+	if err != nil || string(source) != strings.Replace(questionMarkdown, questionFence, replacement, 1) ||
+		th.Suggestions[0].Status != "accepted" || th.AnswerSelection == nil || !th.AnswerSelection.Stale {
+		t.Fatalf("negotiated acceptance lost the decision or edit: %v", err)
 	}
 }
 
@@ -236,16 +425,18 @@ func TestHTTPAnswerPublicationAndRefresh(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		request(t, s, post(s, string(wire)), 400)
+		r := post(s, string(wire))
+		r.Header.Set("Doct-Questions", "1")
+		request(t, s, r, 400)
 	}
 	if sidecar(t, s) != committed {
 		t.Fatal("ordinary operation published a choice")
 	}
-	reply := applyAs(t, s, "", current, session.Action{Op: "reply", ID: th.ID, Author: "Pat", Body: "Why not?"}, 200)
+	reply := applyAnswerAction(t, s, "", current, session.Action{Op: "reply", ID: th.ID, Author: "Pat", Body: "Why not?"})
 	if reply.AnswerSelection == nil || *reply.AnswerSelection != want || reply.Messages[1].Answer != nil {
 		t.Fatal("ordinary reply moved or dropped the choice")
 	}
-	applyAs(t, s, "", current, session.Action{Op: "delete", ID: th.Messages[0].ID, Guard: reply.Controls[1].Guard}, 200)
+	applyAnswerAction(t, s, "", current, session.Action{Op: "delete", ID: th.Messages[0].ID, Guard: reply.Controls[1].Guard})
 	redacted, _ := get(article, false)
 	after := redacted.Threads[0]
 	if after.AnswerSelection != nil || after.Messages[0].Answer != nil || after.Messages[1].Answer != nil || after.Messages[1].Body != "Why not?" {

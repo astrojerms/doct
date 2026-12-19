@@ -103,6 +103,9 @@ type Action struct {
 	// A non-nil empty ID requires the review to be uninitialized.
 	ExpectedDocumentID *string `json:"expected_document_id,omitempty"`
 
+	// The listener sets this precondition for older clients, never from JSON.
+	RequireAnswerFree bool `json:"-"`
+
 	// Only explicit guarded reply entry points set this, never the wire.
 	replyGuard string
 }
@@ -290,7 +293,7 @@ func (a *Action) attribute(access review.Access) {
 // Neither an action nor a projected path can select the storage location.
 type localWriter interface {
 	UpdateWithAssets(check func(string) error, images asset.Set, fn func(*review.Source, *review.File) (bool, error)) error
-	AcceptChecked(id, revision, guard string, check func(string) error) (review.AcceptedEdit, error)
+	AcceptChecked(id, revision string, guard review.AcceptGuard, check func(string) error) (review.AcceptedEdit, error)
 }
 
 func applyAs(writer localWriter, path string, a Action, access review.Access, images asset.Set) (Result, error) {
@@ -314,7 +317,8 @@ func applyAs(writer localWriter, path string, a Action, access review.Access, im
 	}
 
 	if a.Op == "accept" {
-		edit, err := writer.AcceptChecked(a.ID, a.Revision, a.Guard, check)
+		guard := review.AcceptGuard{Thread: a.Guard, RequireAnswerFree: a.RequireAnswerFree}
+		edit, err := writer.AcceptChecked(a.ID, a.Revision, guard, check)
 		if err != nil {
 			return Result{}, updateError(err)
 		}
@@ -341,6 +345,18 @@ func applyAs(writer localWriter, path string, a Action, access review.Access, im
 				return false, err
 			}
 			return false, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		// Check the actual parent after resolving message and proposal IDs,
+		// before publishing or returning even an idempotent response. Deleting
+		// a whole discussion returns no thread, but targets its ID directly.
+		if a.RequireAnswerFree {
+			id := a.ID
+			if t != nil {
+				id = t.ID
+			}
+			if file.IsAnswerThread(id) {
+				return false, review.ErrAnswerThread
+			}
 		}
 		if a.PostsMessage() && (access.Agent || len(access.Key) != 0) {
 			file.Stamp(t, access)

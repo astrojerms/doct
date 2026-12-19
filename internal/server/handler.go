@@ -325,6 +325,11 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 	b.serve(w, r, route)
 }
 
+func supportsQuestions(r *http.Request) bool {
+	versions := r.Header.Values("Doct-Questions")
+	return len(versions) == 1 && versions[0] == "1"
+}
+
 func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	switch route {
 	case "/api/document":
@@ -362,7 +367,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 				v.Presentation.SubmissionKey = ""
 				b.site.presentation.activity.Project(v.Presentation)
 			}
-			if versions := r.Header.Values("Doct-Questions"); len(versions) == 1 && versions[0] == "1" {
+			if supportsQuestions(r) {
 				b.respond(w, &v)
 			} else {
 				b.respond(w, legacySource(&v))
@@ -723,6 +728,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 	}
 	// Session checks the current grant, review ID and target under the
 	// write lock. Recheck revocation before returning a discussion.
+	a.RequireAnswerFree = !supportsQuestions(r)
 	var result session.Result
 	var err error
 	if b.store != nil {
@@ -742,6 +748,8 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		b.denyDocument(w, err)
 	case errors.Is(err, session.ErrDenied):
 		fail(w, http.StatusForbidden, "not permitted to change this discussion")
+	case errors.Is(err, review.ErrAnswerThread):
+		fail(w, http.StatusBadRequest, "Doct-Questions: 1 is required for answer discussions")
 	case errors.Is(err, session.ErrStale):
 		fail(w, http.StatusConflict, "stale revision or discussion: reload the document")
 	case errors.Is(err, session.ErrInvalid):

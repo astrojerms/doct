@@ -365,7 +365,7 @@ func TestWorkspaceBusyAfterConsecutivePublications(t *testing.T) {
 func TestWorkspaceRejectsSubstitutionBeforeRevision(t *testing.T) {
 	b := newBoundCase(t, true)
 	deny := func(string) error { return ErrDenied }
-	if _, err := b.AcceptChecked(b.proposal.ID, "stale", "", deny); !errors.Is(err, ErrDenied) {
+	if _, err := b.AcceptChecked(b.proposal.ID, "stale", AcceptGuard{}, deny); !errors.Is(err, ErrDenied) {
 		t.Fatalf("disclosed a revision error before authorization: %v", err)
 	}
 	_, replacement, err := b.Read(nil)
@@ -383,7 +383,7 @@ func TestWorkspaceRejectsSubstitutionBeforeRevision(t *testing.T) {
 	if err := b.Check(nil); !errors.Is(err, errWrongReview) {
 		t.Fatalf("replacement remained eligible for events: %v", err)
 	}
-	if _, err := b.AcceptChecked(b.proposal.ID, "stale", "", nil); !errors.Is(err, errWrongReview) {
+	if _, err := b.AcceptChecked(b.proposal.ID, "stale", AcceptGuard{}, nil); !errors.Is(err, errWrongReview) {
 		t.Fatalf("checked revision before review identity: %v", err)
 	}
 	err = b.UpdateChecked(nil, func(document.Snapshot, *File) (bool, error) {
@@ -515,7 +515,7 @@ func TestWorkspaceSerializesWithSingleFileWriters(t *testing.T) {
 func TestWorkspaceAcceptanceAuthorityAtSourceCommit(t *testing.T) {
 	b := newBoundCase(t, true)
 	before := storeBytes(t, b.reviewPath)
-	_, err := b.AcceptChecked(b.proposal.ID, b.doc.Revision(), "", func(string) error {
+	_, err := b.AcceptChecked(b.proposal.ID, b.doc.Revision(), AcceptGuard{}, func(string) error {
 		// Revoke after both files are staged but before the first rename.
 		if _, err := os.Lstat(b.journal); err == nil {
 			return ErrDenied
@@ -527,7 +527,7 @@ func TestWorkspaceAcceptanceAuthorityAtSourceCommit(t *testing.T) {
 		t.Fatalf("revoked acceptance changed a destination: %v", err)
 	}
 	storeFiles(t, filepath.Dir(b.reviewPath), filepath.Base(b.reviewPath))
-	edit, err := b.AcceptChecked(b.proposal.ID, b.doc.Revision(), "", func(string) error {
+	edit, err := b.AcceptChecked(b.proposal.ID, b.doc.Revision(), AcceptGuard{}, func(string) error {
 		// Expiration after publication cannot prevent recording the decision.
 		if !bytes.Equal(storeBytes(t, b.doc.Path), b.doc.Markdown) {
 			return ErrDenied
@@ -564,7 +564,7 @@ func TestWorkspaceRecoverAcrossDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := interrupted.AcceptChecked(b.proposal.ID, b.doc.Revision(), "", nil); !errors.Is(err, changed) {
+	if _, err := interrupted.AcceptChecked(b.proposal.ID, b.doc.Revision(), AcceptGuard{}, nil); !errors.Is(err, changed) {
 		t.Fatalf("did not stop after source publication: %v", err)
 	}
 	journal := storeBytes(t, b.journal)
@@ -576,7 +576,7 @@ func TestWorkspaceRecoverAcrossDirectories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	guard := file.Project(Access{}).ThreadGuard(&file.Threads[0])
+	guard := AcceptGuard{Thread: file.Project(Access{}).ThreadGuard(&file.Threads[0])}
 	err = b.UpdateChecked(nil, func(_ document.Snapshot, f *File) (bool, error) {
 		return true, f.Threads[0].Reply("reader", "unrelated")
 	})
@@ -641,7 +641,7 @@ func TestWorkspaceRecoversAdjacentSingleFileJournal(t *testing.T) {
 	if err := tx.publish(source, &tx.source); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.AcceptChecked(b.proposal.ID, "", "", nil); err != nil {
+	if _, err := b.AcceptChecked(b.proposal.ID, "", AcceptGuard{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.source.check(); err != nil {
@@ -692,7 +692,7 @@ func TestWorkspaceOutputBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	before = storeBytes(t, b.reviewPath)
-	if _, err := b.AcceptChecked(id, "", "", nil); err == nil || !strings.Contains(err.Error(), "byte limit") {
+	if _, err := b.AcceptChecked(id, "", AcceptGuard{}, nil); err == nil || !strings.Contains(err.Error(), "byte limit") {
 		t.Fatalf("allowed oversized source after acceptance: %v", err)
 	}
 	info, err := os.Stat(b.doc.Path)

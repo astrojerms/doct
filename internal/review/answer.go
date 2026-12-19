@@ -12,6 +12,24 @@ import (
 	"github.com/astrojerms/doct/internal/question"
 )
 
+var ErrAnswerThread = errors.New("answer discussion requires an answer-aware client")
+
+// IsAnswerThread uses the permanent delivery binding even when the opener
+// is withdrawn or the whole thread is in the trash. No recovery data is read.
+func (f *File) IsAnswerThread(id string) bool {
+	if f.Version < 8 || id == "" {
+		return false
+	}
+	for i := range f.Deliveries {
+		for _, item := range f.Deliveries[i].Items {
+			if item.ThreadID == id {
+				return item.AnswerDigest != ""
+			}
+		}
+	}
+	return false
+}
+
 // AnswerSlot is the immutable occurrence, not the current discussion anchor.
 // Its quote lives only on the original thread.
 type AnswerSlot struct {

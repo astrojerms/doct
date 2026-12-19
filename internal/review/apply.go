@@ -47,7 +47,7 @@ func digest(data []byte) string {
 // Accept applies an exact proposal to a local file, or finishes a verified
 // interrupted publication without writing the Markdown again.
 func Accept(path, id, revision string) (Suggestion, error) {
-	edit, err := LocalWriter{Path: path}.AcceptChecked(id, revision, "", nil)
+	edit, err := LocalWriter{Path: path}.AcceptChecked(id, revision, AcceptGuard{}, nil)
 	if err != nil {
 		return Suggestion{}, err
 	}
@@ -63,10 +63,16 @@ type AcceptedEdit struct {
 	Revision   string
 }
 
+// AcceptGuard restricts the discussion containing the selected suggestion.
+type AcceptGuard struct {
+	Thread            string
+	RequireAnswerFree bool
+}
+
 // AcceptChecked checks authority and the inspected whole-thread guard under
 // the same lock that protects both replacements. As in UpdateChecked, check
 // sees the actual review ID, never a caller-supplied identity.
-func (local LocalWriter) AcceptChecked(id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
+func (local LocalWriter) AcceptChecked(id, revision string, guard AcceptGuard, check func(string) error) (AcceptedEdit, error) {
 	path := local.Path
 	lock, managed, err := lockReview(path)
 	if err != nil {
@@ -102,7 +108,7 @@ type acceptance struct {
 	authorize func() error
 }
 
-func (tx *acceptance) accept(file File, id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
+func (tx *acceptance) accept(file File, id, revision string, guard AcceptGuard, check func(string) error) (AcceptedEdit, error) {
 	if check != nil {
 		tx.authorize = func() error { return check(file.DocumentID) }
 		if err := tx.authorize(); err != nil {
@@ -121,8 +127,11 @@ func (tx *acceptance) accept(file File, id, revision, guard string, check func(s
 	if err != nil {
 		return AcceptedEdit{}, fmt.Errorf("%w: %v", ErrStale, err)
 	}
-	if guard != "" && guard != file.Project(Access{}).ThreadGuard(t) {
+	if guard.Thread != "" && guard.Thread != file.Project(Access{}).ThreadGuard(t) {
 		return AcceptedEdit{}, ErrStale
+	}
+	if guard.RequireAnswerFree && file.IsAnswerThread(t.ID) {
+		return AcceptedEdit{}, ErrAnswerThread
 	}
 	if os.SameFile(tx.source.info, tx.review.info) {
 		return AcceptedEdit{}, errors.New("review and document refer to the same file")

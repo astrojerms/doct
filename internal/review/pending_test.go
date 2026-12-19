@@ -42,7 +42,7 @@ func TestPendingSyncBlocksReviewWriters(t *testing.T) {
 	}))
 	_, err = Accept(b.doc.Path, b.proposal.ID, b.doc.Revision())
 	blocked(err)
-	_, err = b.AcceptChecked(b.proposal.ID, b.doc.Revision(), "", nil)
+	_, err = b.AcceptChecked(b.proposal.ID, b.doc.Revision(), AcceptGuard{}, nil)
 	blocked(err)
 	blocked(Merge(base, b.reviewPath, theirs))
 	_, _, err = PresentationID(b.root, b.Path(), false, func() error { return nil })
@@ -53,7 +53,7 @@ func TestAcceptanceCannotReleaseSubstitutedSyncMarker(t *testing.T) {
 	b := newBoundCase(t, false)
 	before := storeBytes(t, b.reviewPath)
 	marker := SyncMarker("exchange", "directory", b.doc.Path)
-	_, err := LocalWriter{Path: b.doc.Path}.AcceptChecked(b.proposal.ID, b.doc.Revision(), "", func(string) error {
+	_, err := LocalWriter{Path: b.doc.Path}.AcceptChecked(b.proposal.ID, b.doc.Revision(), AcceptGuard{}, func(string) error {
 		if _, err := os.Lstat(b.journal); errors.Is(err, os.ErrNotExist) {
 			return nil // Initial authorization; replace only once staged.
 		} else if err != nil {

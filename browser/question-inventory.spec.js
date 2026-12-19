@@ -19,6 +19,15 @@ function claimReady(snapshot) {
     digest: 'sha256:' + createHash('sha256').update(ready).digest('hex') });
 }
 
+function shiftClaim(snapshot) {
+  claimReady(snapshot);
+  if (!snapshot.html) return;
+  const bytes = Buffer.from(snapshot.markdown);
+  const start = bytes.indexOf('~~~doct-question', bytes.indexOf(ready) + ready.length);
+  snapshot.html = snapshot.html.replace(`data-question-start="${start}"`,
+    `data-question-start="${bytes.lastIndexOf('~~~doct-question')}"`);
+}
+
 // A conditional refresh can still be reading the listener at fixture teardown.
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: 'wait' });
@@ -41,6 +50,18 @@ for (const [scenario, source, change] of [
     if (snapshot.html) snapshot.html = snapshot.html.slice(0, snapshot.html.lastIndexOf('<pre'));
   }],
   ['a malformed competing claim', [ready, other, '~~~DOCT-QUESTION\tfuture\r\ninvalid\r\n \tID \t:  Ready\tmore\r\n'], claimReady],
+  ['a malformed claim shifted to an empty suffix', [ready, '~~~doct-question\nid: ready\n~~~doct-question\n~~~'], shiftClaim],
+  ['an unclosed claim shifted past its ID after the artifact limit',
+    [ready, '~~~\n~~~\n'.repeat(1024), '   ~~~doct-question\r\n\tID: READY\r\n   ~~~doct-question\r\ntext'], shiftClaim],
+  ['a repeated malformed line mapped to the wrong occurrence', [ready, '~~~doct-question\nsame\nsame\n~~~'], snapshot => {
+    const bytes = Buffer.from(snapshot.markdown);
+    if (snapshot.html) snapshot.html = snapshot.html.replace(`data-start="${bytes.lastIndexOf('same')}"`,
+      `data-start="${bytes.indexOf('same')}"`);
+  }],
+  ['a malformed block extended past its closer', [ready, '~~~doct-question\ninvalid\n~~~\n~~~'], snapshot => {
+    const end = Buffer.byteLength(snapshot.markdown);
+    if (snapshot.html) snapshot.html = snapshot.html.replace(`data-question-end="${end - 4}"`, `data-question-end="${end}"`);
+  }],
   ['a suffix of an ordinary opener', ['~~~example' + ready, other], claimReady],
   ['a shortened opening run', ['~' + ready], claimReady],
   ['an indented code example', ['    ' + ready], claimReady],
@@ -58,6 +79,19 @@ for (const [scenario, source, change] of [
     await expect(button(page, 'Answer privately')).toBeHidden();
   });
 }
+
+test('empty, indented and unclosed examples only exclude their own claims', async ({ page, presentation }) => {
+  const source = [ready, other, '~~~doct-question\n~~~', '~~~doct-question\n\n~~~',
+    '   ~~~DOCT-QUESTION extra\r\n  \r\n   Café & <tag>\r\n\tID: OTHER\r\n  ~~~~',
+    '   ~~~doct-question\n  \n   \ntwo\rruns\n~~~',
+    '  ~~~doct-question\n  same\n  same\n\tmore\n  ~~~doct-question'].join('\n\n');
+  const review = await presentation.present(source);
+  await join(page, review);
+  await expect(links(page)).toHaveText(['Question · ready']);
+  writeFileSync(review.path, [ready, '~~~doct-question'].join('\n\n'));
+  await expect(page.locator('#document pre')).toHaveCount(2);
+  await expect(links(page)).toHaveText(['Question · ready']);
+});
 
 test('only eligible, unambiguous fences survive a conditional refresh and a source edit', async ({ page, presentation }) => {
   const nested = ['````example\n' + ready + '\n````', '> ' + ready.replaceAll('\n', '\n> '),

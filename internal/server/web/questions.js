@@ -124,7 +124,53 @@ function startsLine(bytes, start) {
 function wholeFence(bytes, start, end) {
   return Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) &&
     end > start && end <= bytes.length && end - start <= 8192 && startsLine(bytes, start) &&
-    (end === bytes.length || bytes[end] === 10 || (bytes[end] === 13 && bytes[end + 1] === 10));
+    (end === bytes.length || (bytes[end] === 10 && bytes[end - 1] !== 13) || (bytes[end] === 13 && bytes[end + 1] === 10));
+}
+
+function matchesBlock(block, bytes, start, end, closed, project) {
+  const code = block.querySelector(':scope > code');
+  const range = project({start, end});
+  if (!code || (block.dataset.artifactStart !== undefined && block.dataset.artifactStart !== String(start)) ||
+      (range && (!code.contains(range.startContainer) || !code.contains(range.endContainer)))) return false;
+
+  // Check the renderer's literal code runs, not just the text: identical
+  // bodies elsewhere in the source must not supply this block's bounds.
+  // Empty lines, tab padding and normalized characters have no mapped run.
+  let span = code.firstElementChild, text = '';
+  if (span && !range) return false;
+  let indent = 0;
+  while (bytes[start - indent - 1] === 32) indent++;
+  const stop = closed ? bytes.lastIndexOf(10, end - 1) + 1 : bytes.length;
+  for (let line = bytes.indexOf(10, start) + 1; line && line < stop;) {
+    let i = line;
+    while (i - line < indent && bytes[i] === 32) i++;
+    // A full indent alone at EOF leaves no line to render.
+    if (i === stop && i - line === indent) break;
+    if (i - line < indent && bytes[i] === 9) {
+      text += ' '.repeat(4 - indent);
+      i++;
+    } else if (i - line < indent && (bytes[i] === 10 || i === stop)) {
+      // Short, space-only lines retain their spaces.
+      i = line;
+    }
+    while (i < stop && bytes[i] !== 10) {
+      if (bytes[i] === 0 || bytes[i] === 13) {
+        if (bytes[i] === 0) text += '\ufffd';
+        else if (bytes[i + 1] !== 10) text += '\r';
+        i++;
+        continue;
+      }
+      const from = i;
+      while (i < stop && bytes[i] !== 10 && bytes[i] !== 13 && bytes[i] !== 0) i++;
+      const run = decoder.decode(bytes.subarray(from, i));
+      if (span?.dataset.start !== String(from) || span.textContent !== run) return false;
+      text += run;
+      span = span.nextElementSibling;
+    }
+    text += '\n';
+    line = i + 1;
+  }
+  return !span && code.textContent === text.replace(/\r\n?/g, '\n');
 }
 
 // Read only the renderer's top-level candidates, never delimiter-looking
@@ -150,20 +196,20 @@ function articleQuestions(bytes, project) {
     if (closed) {
       const closer = /^ {0,3}(`{3,}|~{3,})[ \t\r\v\f]*$/.exec(lines.at(-1));
       if (!closer || closer[1][0] !== opener[1][0] || closer[1].length < opener[1].length) return null;
-    } else if (end < bytes.length && bytes.length !== end + (bytes[end] === 13 ? 2 : 1)) return null;
+    } else {
+      let eof = bytes.length;
+      if (bytes[eof - 1] === 10) eof -= bytes[eof - 2] === 13 ? 2 : 1;
+      if (end !== eof) return null;
+    }
+    if (!matchesBlock(block, bytes, start, end, closed, project)) return null;
     for (const line of lines) {
       const claim = /^[ \t]*id[ \t]*:[ \t]*([a-z][a-z0-9-]{0,47})(?=[ \t]|$)/i.exec(line);
       if (!claim) continue;
       const id = claim[1].toLowerCase();
       claims.set(id, (claims.get(id) || 0) + 1);
     }
-    const q = parseQuestion(quote);
-    if (!q) continue;
-    const body = quote.indexOf('\n') + 1;
-    if (!closed || project({start, end})?.startContainer.parentElement.closest('pre') !== block ||
-        block.querySelector('span[data-start]')?.dataset.start !== String(start + body) ||
-        block.querySelector('code')?.textContent !== quote.slice(body, quote.lastIndexOf('\n') + 1).replaceAll('\r\n', '\n')) return null;
-    definitions.push({id: q.id, start, quote, block});
+    const q = closed && parseQuestion(quote);
+    if (q) definitions.push({id: q.id, start, quote, block});
   }
   return definitions.filter(q => claims.get(q.id) === 1);
 }

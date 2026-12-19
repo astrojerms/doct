@@ -110,12 +110,7 @@ func (m *model) finishReplyJump() {
 	j := messageIndex(t, a.message)
 	m.replies.pending = m.replies.pending[1:]
 	m.batch.preview, m.batch.lines = false, nil
-	m.find = findState{message: messageFocus{id: a.message}, anyStatus: true, location: t.Location.State}
-	m.findThreads()
-	m.active, m.threads = i, true
-	m.project()
-	m.cycle(0)
-	m.visitCurrent()
+	m.visitMessage(i, a.message)
 	m.notice, m.noticeHint = fmt.Sprintf("Reply %d/%d · m details", j+1, len(t.Messages)), ""
 }
 
@@ -163,7 +158,7 @@ func (m *model) reviewActivityRow() string {
 		switch {
 		case m.replies.follow.message != "":
 			prefix += " · Checking reply… · "
-		case m.draft != nil || m.mark != nil:
+		case m.draft != nil || m.mark != nil || m.editingAnswer():
 			prefix += " · J after editing · "
 		default:
 			prefix += " · J jump · "

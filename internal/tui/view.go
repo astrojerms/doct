@@ -272,7 +272,10 @@ func (m *model) wrapDiscussion() {
 			}
 			byline(marker, title, contributor(msg.Author, msg.Agent), msg.CreatedAt.UTC().Format(messageTime))
 			place = discussionPlace{message: msg.ID, part: discussionDetails}
-			if r := msg.Request; r != nil {
+			if msg.Answer != nil {
+				m.answerDetails(t, add)
+				add("Message:")
+			} else if r := msg.Request; r != nil {
 				add(fmt.Sprintf("Request to %s · %s", r.To, m.targetState(t, r.Revision, r.Start, r.Quote)))
 			} else if r := msg.Response; r != nil {
 				add("Review outcome · " + r.Outcome)
@@ -447,6 +450,9 @@ func (m *model) footer() (string, string) {
 	if m.console != nil && m.console.stopped {
 		return plain("Esc to resume · Text entry blocked · Ctrl+C quit", Safe(m.notice))
 	}
+	if m.questions != nil {
+		return plain("Private answer paused · Ctrl+L return", "Tab panes · t raw/rendered · arrows scroll")
+	}
 	if m.picker != nil {
 		if m.picker.checking {
 			if m.refreshErr != nil {
@@ -499,6 +505,9 @@ func (m *model) footer() (string, string) {
 			hint = "Selection · c private · H immediate highlight · Esc cancel"
 		default:
 			hint = "V review · v select"
+			if len(m.view.Questions) != 0 {
+				hint += " · P Questions"
+			}
 			if len(m.view.Artifacts) != 0 {
 				hint += " · Y Targets"
 			}
@@ -540,6 +549,9 @@ func (m *model) footer() (string, string) {
 		}
 		if len(m.view.Artifacts) != 0 && !m.threads {
 			hint = "Y Targets · " + hint
+		}
+		if len(m.view.Questions) != 0 {
+			hint = "P Questions · " + hint
 		}
 		if m.readOnly() {
 			hint = "Read-only · " + hint
@@ -665,6 +677,8 @@ func (m *model) helpLines() []string {
 		add("In messages         F offers first standalone fragment · Enter follows")
 		add("Current document    " + Safe(m.view.Path) + " · #" + Safe(m.view.DocumentID))
 	}
+	add("P                   Questions · n/p next/previous · Enter visit source · P return")
+	add("In Questions        [ ] choose answer · r visit discussion · j/k scroll · Esc back")
 	if m.batch != nil {
 		m.reviewHelp(add)
 	}
@@ -763,6 +777,9 @@ func (m *model) screen() string {
 	}
 	if m.presence.open {
 		return m.presenceScreen()
+	}
+	if p := m.questions; p != nil && !p.source {
+		return m.questionScreen()
 	}
 	if m.targets != nil {
 		return m.targetScreen()

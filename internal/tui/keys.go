@@ -134,6 +134,10 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 				m.insertText(string(k.Runes[i:]))
 				return nil
 			}
+			if m.answerTyping() {
+				m.editAnswerText(string(k.Runes[i:]))
+				return nil
+			}
 			if p := m.targets; p != nil && p.region {
 				p.typeRegion(string(k.Runes[i:]))
 				return nil
@@ -146,6 +150,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 				return nil
 			}
 			fromPreview := m.batch != nil && m.batch.preview && !m.help
+			fromQuestion := m.questions != nil && !m.editingAnswer()
 			cmd := m.command(string(r))
 			if m.inputBusy() || m.replies.follow.message != "" {
 				// A grouped shortcut can be blocked even when the check
@@ -163,8 +168,8 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 			if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" || m.batch != nil && m.batch.prompt != "" {
 				return nil
 			}
-			if fromPreview && r == 'r' {
-				// Reselect is not the document's reply editor shortcut.
+			if (fromPreview || fromQuestion) && r == 'r' {
+				// Neither reselect nor visiting an answer starts a reply.
 				continue
 			}
 			if m.refusedInput(r) {
@@ -191,6 +196,9 @@ func (m *model) inputBusy() bool {
 func (m *model) refusedInput(key rune) bool {
 	if m.nav != nil || m.draft != nil || m.find.dialog != nil || m.targets != nil || m.help || m.presence.open {
 		return false
+	}
+	if m.questions != nil {
+		return key == 'a' && !m.editingAnswer()
 	}
 	if m.batch != nil && m.batch.preview {
 		return key == 'N' || key == 'e' || key == 'u'
@@ -314,10 +322,6 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		}
 		m.mark, m.draft = nil, nil
 		return nil
-	case tea.KeyCtrlJ:
-		if m.multiline() {
-			m.insertText("\n")
-		}
 	case tea.KeyEnter:
 		if m.privateEditor() {
 			m.queuePrivate()
@@ -349,24 +353,40 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		return m.submit(d.Action)
-	case tea.KeySpace:
-		m.insertText(" ")
-	case tea.KeyCtrlU:
-		d.Body, d.tail, d.prefill = "", 0, nil
-		m.checkpointInput(d)
-	case tea.KeyBackspace, tea.KeyCtrlH:
-		if at := d.caret(); at > 0 {
-			d.replace(d.previous(), at, "")
+	default:
+		before := len(d.Body)
+		if editField(d, k.String(), m.multiline()) && (len(d.Body) != before || k.Type == tea.KeyCtrlU) {
 			m.checkpointInput(d)
 		}
-	case tea.KeyLeft:
-		d.tail = len(d.Body) - d.previous()
-	case tea.KeyRight:
-		d.right()
-	case tea.KeyCtrlP, tea.KeyCtrlN:
-		d.changeLine(k.Type == tea.KeyCtrlN)
 	}
 	return nil
+}
+
+func editField(d *draft, key string, multiline bool) bool {
+	switch key {
+	case " ", "space":
+		d.replace(d.caret(), d.caret(), " ")
+	case "ctrl+j":
+		if !multiline {
+			return false
+		}
+		d.replace(d.caret(), d.caret(), "\n")
+	case "ctrl+u":
+		d.Body, d.tail, d.prefill = "", 0, nil
+	case "backspace", "ctrl+h":
+		if at := d.caret(); at > 0 {
+			d.replace(d.previous(), at, "")
+		}
+	case "left":
+		d.tail = len(d.Body) - d.previous()
+	case "right":
+		d.right()
+	case "ctrl+p", "ctrl+n":
+		d.changeLine(key == "ctrl+n")
+	default:
+		return false
+	}
+	return true
 }
 
 func (m *model) checkpointInput(d *draft) {
@@ -399,6 +419,9 @@ func (m *model) canResolve() bool {
 }
 
 func (m *model) command(key string) tea.Cmd {
+	if m.questions != nil {
+		return m.questionKey(key)
+	}
 	if m.targets != nil {
 		m.targetKey(key)
 		return nil
@@ -448,8 +471,9 @@ func (m *model) command(key string) tea.Cmd {
 				m.notice = "Esc to cancel selection first"
 				return nil
 			}
-			if !b.reselect {
+			if !b.reselect && b.index != 0 {
 				b.index = 0
+				b.recovery.changed()
 			}
 			if b.pending == nil {
 				b.problem = ""
@@ -541,6 +565,8 @@ func (m *model) command(key string) tea.Cmd {
 		default:
 			return m.openCompare(key == "M")
 		}
+	case "P":
+		m.openQuestions()
 	case "Y":
 		m.openTargets()
 	case "/", "o", "f", "a", "s", "w", "C", "z", "n", "N", "B":
@@ -588,20 +614,7 @@ func (m *model) command(key string) tea.Cmd {
 	case "esc":
 		m.mark, m.threads = nil, false
 	case "t":
-		fromDrawing := m.rows[m.cursor.row].drawing
-		m.raw = !m.raw
-		m.reflow()
-		m.wrapDiscussion()
-		if m.threads && m.current() != nil && m.mark == nil && m.highlights.targets[m.active].row >= 0 {
-			m.followThread()
-		} else if m.rows[m.cursor.row].drawing {
-			m.goTo(m.cursor)
-		}
-		if fromDrawing && m.raw {
-			// Don't strand the opening fence at the bottom of the pane.
-			m.top = max(0, m.cursor.row-2)
-			m.follow()
-		}
+		m.toggleRaw()
 	case "v":
 		m.threads = false
 		if cell(m.rows, m.cursor).Start < 0 {
@@ -677,6 +690,23 @@ func (m *model) command(key string) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+func (m *model) toggleRaw() {
+	fromDrawing := m.rows[m.cursor.row].drawing
+	m.raw = !m.raw
+	m.reflow()
+	m.wrapDiscussion()
+	if m.questions == nil && m.threads && m.current() != nil && m.mark == nil && m.highlights.targets[m.active].row >= 0 {
+		m.followThread()
+	} else if m.rows[m.cursor.row].drawing {
+		m.goTo(m.cursor)
+	}
+	if fromDrawing && m.raw {
+		// Don't strand the opening fence at the bottom of the pane.
+		m.top = max(0, m.cursor.row-2)
+		m.follow()
+	}
 }
 
 func (m *model) action(op string) session.Action {

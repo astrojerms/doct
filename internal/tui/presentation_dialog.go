@@ -39,6 +39,20 @@ func (m *model) drawReviewDialog() {
 		add("Document: " + m.view.DocumentID)
 		add(fmt.Sprintf("Reviewer: %q", m.author))
 		add("This restores the draft only. Nothing is sent.")
+	case "renewAnswer":
+		q := &m.view.Questions[m.renewalIndex()]
+		add(fmt.Sprintf("Same question %s · current bytes [%d,%d)", q.ID, q.Start, q.End))
+		add(fmt.Sprintf("%q", q.Quote))
+		if near := m.surrounding(q.Start, q.End); near != "" {
+			add(near)
+		}
+		add("Current revision " + m.view.Revision)
+		if b.answer != nil {
+			add("Reselect for this unfinished edit only. Nothing will be queued.")
+		} else {
+			add(fmt.Sprintf("Reselect for #%d only.", b.index+1))
+			previewAnswer(&b.comments[b.index], add)
+		}
 	case "inspect":
 		c := &b.comments[b.index]
 		t := m.replyTarget(c.Thread)
@@ -100,6 +114,8 @@ func (m *model) reviewDialogScreen() string {
 	}
 	title := "Inspect reply target"
 	switch b.prompt {
+	case "renewAnswer":
+		title = "Inspect question before reselecting"
 	case "protect":
 		title = "Protect this draft?"
 	case "rebind":

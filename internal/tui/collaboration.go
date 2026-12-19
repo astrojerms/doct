@@ -191,7 +191,11 @@ func (m *model) collaborationHelp(add func(string)) {
 }
 
 func (m *model) messageDetails(t *session.Thread, msg *review.Message, add func(string)) {
-	if r := msg.Request; r != nil {
+	if msg.Answer != nil {
+		m.answerDetails(t, add)
+		add(fmt.Sprintf("Original question: %q", t.OriginalQuote))
+		add("Editing this message does not change the choice.")
+	} else if r := msg.Request; r != nil {
 		add(fmt.Sprintf("Request to %s · %s", r.To, m.targetState(t, r.Revision, r.Start, r.Quote)))
 		quote := fmt.Sprintf("bytes [%d,%d) · %q", r.Start, r.Start+len(r.Quote), r.Quote)
 		m.panel.lines = formatQuote(m.panel.lines, quote, m.width, nil)

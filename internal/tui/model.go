@@ -176,6 +176,7 @@ type model struct {
 	hidePreviews        bool
 	thumbnails          thumbnailCache
 	targets             *targetPicker
+	questions           *questionPanel
 	savedID, savedOp    string
 	notice, noticeHint  string
 
@@ -269,7 +270,7 @@ func (m *model) fail(err error) tea.Cmd {
 		m.work.clearPersonal()
 		m.nav, m.share, m.launch = nil, nil, catalog.Target{}
 	}
-	m.draft, m.panel, m.targets = nil, nil, nil
+	m.draft, m.panel, m.targets, m.questions = nil, nil, nil, nil
 	m.clearComparison()
 	m.continuity, m.find = continuity{}, findState{}
 	m.view, m.rows, m.discussion, m.mark = session.View{}, nil, nil, nil
@@ -623,6 +624,9 @@ func (m *model) install(v session.View) {
 			(m.threads || m.cursor == m.highlights.targets[m.active])
 	}
 	m.view = v
+	if m.questions != nil {
+		m.refreshQuestions(changed || switched || initialized)
+	}
 	m.refreshComparison(!reflect.DeepEqual(old, v))
 	if v.Presentation != nil {
 		m.trackReplies()

@@ -248,7 +248,14 @@ func (m *model) composerLines() []string {
 	var controls [6]string // target, context, action, cancellation, newline and notice
 	prompt := m.composerPrompt(controls[:])
 	label, width, limit := m.composerSize(prompt)
-	d := m.draft
+	lines := m.inputLines(m.draft, label, width, limit, prompt)
+	for i, control := range controls[:prompt] {
+		lines[i] = surface(statusStyle, control, m.width)
+	}
+	return lines
+}
+
+func (m *model) inputLines(d *draft, label string, width, limit, prompt int) []string {
 	// A long paste need not allocate a screenful of strings per page.
 	type row struct {
 		start, end int
@@ -273,9 +280,6 @@ func (m *model) composerLines() []string {
 	})
 	count := min(n, limit)
 	lines := make([]string, prompt+count)
-	for i, control := range controls[:prompt] {
-		lines[i] = surface(statusStyle, control, m.width)
-	}
 	indent := strings.Repeat(" ", uniseg.StringWidth(label))
 	if rest, ok := strings.CutPrefix(label, draftBadge); ok {
 		label = focusStyle + draftBadge + reset + rest

@@ -14,7 +14,10 @@ func (m *model) reviewLabel(alerts, state, mode string) string {
 	if b.note != "" {
 		label += " + note"
 	}
-	if b.noteStale || slices.ContainsFunc(b.comments, func(c privateComment) bool { return c.Stale }) {
+	if b.answer != nil {
+		label += " · editing answer"
+	}
+	if b.noteStale || b.answer != nil && b.answer.Stale || slices.ContainsFunc(b.comments, func(c privateComment) bool { return c.Stale }) {
 		label += " · STALE"
 	}
 	if p.Finished {
@@ -108,6 +111,14 @@ func (m *model) reviewHeading(status, presenter, title string) string {
 
 func (m *model) reviewHelp(add func(string)) {
 	add("V   Review preview · unsent work is private; memory only unless protected")
+	if m.canAnswerQuestion() {
+		add("P   Questions · n/p choose · a answer or revise · V preview")
+		add("↑/↓ focus · Space choose · + move rank up, - down · Enter queue")
+		add("Tab value/explanation · Ctrl+J newline in explanation · Ctrl+U clear")
+		add("PgUp/PgDn scroll · Ctrl+L inspect document or return · Ctrl+K protect")
+		add("Esc cancel · Ctrl+R inspect unchanged stale question · y reselect")
+		add("Changed question? Remove the old answer, then choose again.")
+	}
 	add("A   Change reviewer for this run (display name, not a login)")
 	add("Y for a target or v then move, c for text · Enter queues a private comment, never posts")
 	add("r   Queue a reply on an open, attached thread. After finish, r posts immediately.")
@@ -175,6 +186,13 @@ func (m *model) drawReview(focus bool) {
 			marker += "STALE "
 		}
 		prefix := fmt.Sprintf("%s#%d · ", marker, i+1)
+		if c.Answer != nil {
+			add(prefix + answerLabel(c.Answer))
+			previewAnswer(&c, add)
+			add(fmt.Sprintf("  bytes [%d,%d) · %q", c.Start, c.Start+len(c.Quote), c.Quote))
+			add("  Selected revision " + c.Revision)
+			continue
+		}
 		if c.Thread != "" {
 			add(prefix + "Reply to #" + c.Thread)
 			m.replyContext(m.replyTarget(c.Thread), add)
@@ -328,7 +346,12 @@ func (m *model) reviewScreen() string {
 	case b.prompt == "remove":
 		c := b.comments[b.index]
 		row := 1
-		if c.Thread != "" {
+		if c.Answer != nil {
+			set(0, fmt.Sprintf("Remove answer? #%d", b.index+1))
+			set(row, answerLabel(c.Answer))
+			row++
+			set(row, c.Answer.Summary())
+		} else if c.Thread != "" {
 			set(0, fmt.Sprintf("Remove reply? #%d", b.index+1))
 			set(row, "Reply to #"+c.Thread)
 		} else {

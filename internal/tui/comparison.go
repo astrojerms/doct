@@ -555,7 +555,7 @@ func (m *model) compareFooter() (string, string) {
 		status = c.problem
 	}
 	hint := "u recompute · w work · j/k scroll"
-	if m.draft != nil || m.mark != nil {
+	if m.draft != nil || m.mark != nil || m.questions != nil {
 		hint = "u recompute · j/k scroll"
 		if status == "" {
 			status = "n/p change · t raw · F full · Esc back to draft or selection"
@@ -665,7 +665,7 @@ func (m *model) compareDialogKey(key string) tea.Cmd {
 func (m *model) compareCommand(key string) tea.Cmd {
 	c := m.compare
 	m.notice, c.problem = "", ""
-	if (key == "enter" || key == "w") && (m.draft != nil || m.mark != nil) {
+	if (key == "enter" || key == "w") && (m.draft != nil || m.mark != nil || m.questions != nil) {
 		m.notice = "Esc back · finish the draft or selection before navigating"
 		return nil
 	}

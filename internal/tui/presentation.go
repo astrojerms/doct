@@ -22,6 +22,7 @@ type privateReview struct {
 	noteStale          bool
 	recovery           reviewRecovery
 	dialog             reviewDialog
+	answer             *savedAnswerEdit
 	pending            *delivery
 	receipt            *review.Receipt
 
@@ -72,7 +73,7 @@ func (m *model) privateEditor() bool {
 
 func (m *model) unsent() bool {
 	b := m.batch
-	return b != nil && (b.pending != nil || len(b.comments) != 0 || b.note != "" || m.privateEditor() && m.draft.Body != "")
+	return b != nil && (b.pending != nil || b.answer != nil || len(b.comments) != 0 || b.note != "" || m.privateEditor() && m.draft.Body != "")
 }
 
 // After finish an immediate reply uses the ordinary terminal checkpoint,
@@ -146,6 +147,9 @@ func (m *model) currentItem(c *privateComment) bool {
 	if c.Revision != m.view.Revision {
 		return false
 	}
+	if c.Answer != nil {
+		return m.view.QuestionInventory().ValidateAnswer(c.Start, c.Quote, c.Answer) == nil
+	}
 	if c.Thread != "" {
 		t := m.replyTarget(c.Thread)
 		return t != nil && threadGuard(t) == c.Guard
@@ -171,6 +175,12 @@ func (m *model) checkReview() bool {
 			c.Stale, changed = true, true
 		}
 	}
+	if e := b.answer; e != nil && !e.Stale {
+		i := m.matchQuestion(e.Quote)
+		if e.Revision != m.view.Revision || i < 0 || m.view.Questions[i].Start != e.Start {
+			e.Stale, changed = true, true
+		}
+	}
 	if b.note != "" && !b.noteStale && b.noteRevision != m.view.Revision {
 		b.noteStale, changed = true, true
 	}
@@ -194,6 +204,10 @@ func (m *model) refreshReview(old session.View, changed bool) {
 	}
 	if b.prompt == "finish" && (changed || p.Finished) {
 		m.askReview("")
+	}
+	if b.prompt == "renewAnswer" && (changed || p.Finished || m.renewalIndex() < 0) {
+		m.askReview("")
+		b.problem = "Question changed · inspect again"
 	}
 	if b.prompt == "inspect" {
 		t := m.replyTarget(b.comments[b.index].Thread)
@@ -405,7 +419,13 @@ func (m *model) confirmReview(k tea.KeyMsg) tea.Cmd {
 	case "quit":
 		return m.quit()
 	case "discard":
-		m.closePrivate()
+		if b.answer != nil {
+			m.closeAnswer(false)
+		} else {
+			m.closePrivate()
+		}
+	case "renewAnswer":
+		m.renewAnswer()
 	case "protect":
 		b.recovery.store = dialog.store
 		b.recovery.changed()
@@ -464,6 +484,7 @@ func (m *model) reviewKey(key string) tea.Cmd {
 				delta = -1
 			}
 			b.index = (b.index + n + delta) % n
+			b.recovery.changed()
 			m.drawReview(true)
 		}
 	case "s":
@@ -501,6 +522,10 @@ func (m *model) reviewKey(key string) tea.Cmd {
 			b.recovery.changed()
 		case "e":
 			c := b.comments[b.index]
+			if c.Answer != nil {
+				m.reviseAnswer()
+				return nil
+			}
 			m.draft = &draft{Action: session.Action{Op: "revise", Body: c.Body, Target: c.Target}, stale: c.Stale}
 			b.recovery.changed()
 		case "d":
@@ -508,6 +533,10 @@ func (m *model) reviewKey(key string) tea.Cmd {
 		case "r":
 			if !m.canDraftReview() {
 				b.problem = m.notice
+				return nil
+			}
+			if b.comments[b.index].Answer != nil {
+				m.inspectAnswer()
 				return nil
 			}
 			if id := b.comments[b.index].Thread; id != "" {
@@ -543,6 +572,10 @@ func (b *privateReview) fillRequest(req *review.Submission) {
 
 func (m *model) sendReview(finish bool) tea.Cmd {
 	b, p := m.batch, m.view.Presentation
+	if b.answer != nil || m.privateEditor() {
+		b.problem = "Finish or cancel the edit first"
+		return nil
+	}
 	if !m.streaming || m.refreshErr != nil {
 		b.problem = "Waiting for fresh connection · try again"
 		return nil

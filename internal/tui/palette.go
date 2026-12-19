@@ -85,6 +85,9 @@ func (m *model) openCommands() {
 		add("n", "Next match")
 		add("N", "Previous match")
 		add("o", "Heading outline")
+		if len(m.view.Questions) != 0 && (m.batch == nil || !m.batch.reselect) {
+			add("P", "Questions · inspect design questions and discussions")
+		}
 		if len(m.view.Artifacts) != 0 {
 			add("Y", "Targets · artifacts, diagram elements and image regions")
 		}
@@ -204,6 +207,12 @@ func (m *model) openCommands() {
 		}
 	}
 	add("?", "Keyboard help")
+	if m.mark == nil && (m.batch == nil || !m.batch.reselect) {
+		for i := range m.view.Questions {
+			q := &m.view.Questions[i]
+			d.commands = append(d.commands, choice{"question:" + q.ID, "Question " + q.ID + " · " + q.Kind, "P"})
+		}
+	}
 }
 
 func (m *model) findTyping() bool {
@@ -310,7 +319,18 @@ func (m *model) findKey(key string) tea.Cmd {
 			}
 			return nil
 		}
-		return m.command(choices[d.index].key)
+		key := choices[d.index].key
+		if id, ok := strings.CutPrefix(key, "question:"); ok {
+			for i := range m.view.Questions {
+				if m.view.Questions[i].ID == id {
+					m.chooseQuestion(i, "")
+					return nil
+				}
+			}
+			m.notice = "Question no longer available"
+			return nil
+		}
+		return m.command(key)
 	case "o":
 		s := d.outline[d.index]
 		line, _, _ := strings.Cut(m.view.Markdown[s.Start:s.End], "\n")

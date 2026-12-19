@@ -80,10 +80,14 @@
           {{if eq .Target.Kind "region"}}{{with .Target.Rect}}data-x="{{.X}}" data-y="{{.Y}}" data-width="{{.Width}}" data-height="{{.Height}}"{{end}}{{end}}>Show target</button>
         {{end}}
         {{else}}
+        {{if .AnswerSelection}}<small>{{if eq .Anchor.Quote .OriginalQuote}}Original question{{else}}Discussion passage{{end}}</small>{{end}}
         <blockquote dir="auto">{{.Anchor.Quote}}</blockquote>
         {{if .Unhighlighted}}Highlight removed{{else if $split}}Source only · selection splits a character{{else if $projectable}}<button class="jump" hidden>Show passage</button>{{end}}
         {{end}}
-        {{if ne .Anchor.Quote .OriginalQuote}}<details><summary>Original quote</summary><blockquote dir="auto">{{.OriginalQuote}}</blockquote></details>{{end}}
+        {{if ne .Anchor.Quote .OriginalQuote}}
+        {{if .AnswerSelection}}<p>Original question</p><blockquote dir="auto">{{.OriginalQuote}}</blockquote>
+        {{else}}<details><summary>Original quote</summary><blockquote dir="auto">{{.OriginalQuote}}</blockquote></details>{{end}}
+        {{end}}
         {{if .Assignee}}<p>Assigned to <strong>@{{.Assignee}}</strong></p>{{end}}
         <div class="messages">
           {{if or (not .Messages) (ne (index .Messages 0).CreatedAt .CreatedAt) (ne (index .Messages 0).Author .Author)}}
@@ -92,7 +96,18 @@
           {{range $j, $m := .Messages}}
           <div class="byline">{{if $t.AddressState}}Message #{{number $j}} · {{end}}{{template "contributor" .}}</div>
           {{if .Deleted}}<p><em>Message deleted</em></p>{{else}}
-          {{if .Request}}
+          {{if .Answer}}
+          {{with .Answer}}
+          <p><strong>Design answer to <bdi>{{.QuestionID}}</bdi> ({{.Kind}})</strong> · {{if $t.AnswerSelection.Stale}}Stale{{else}}Current{{end}}</p>
+          <p>{{if eq .Kind "approve"}}{{if .Value.Data}}Yes{{else}}No{{end}} · {{else if and (eq .Kind "checklist") (not .Value.Data)}}No items checked · {{else if eq .Kind "rank"}}Highest priority first · {{end}}<code dir="auto">{{printf "%s" .Value.MarshalJSON}}</code></p>
+          {{end}}
+          <small>Feedback only. This doesn't approve a review request or authorize implementation.</small>
+          {{with $t.AnswerSelection}}<details class="evidence">
+            <summary>Reviewed question and revision</summary>
+            <p>Reviewed bytes [{{.Start}}, {{.End}}) · <bdi>{{.Revision}}</bdi></p>
+            <p>Current revision · <bdi>{{$.Discussions.Revision}}</bdi></p>
+          </details>{{end}}
+          {{else if .Request}}
           {{$label := index $.Discussions.Requests .ID}}
           <p><strong>Review request #{{$label.Number}} for @{{.Request.To}}</strong>{{if $label.Stale}} · Stale{{end}}</p>
           {{if $label.Stale}}<small>Requested at byte {{.Request.Start}} of the reviewed revision</small><blockquote dir="auto">{{.Request.Quote}}</blockquote>{{end}}

@@ -46,18 +46,31 @@ If the host can't keep the review running where you can reach it, ask for
 Markdown instead and [review it locally](../guides/terminal.md). Local comments
 won't send a round of feedback to the agent.
 
+### Ask the agent to include decisions
+
+With doct v0.21.0 or later, try this instead:
+
+> Present a migration plan in doct. Use `doct-question` blocks to ask
+> where to store claims and whether the cutover is safe. Include your
+> recommendations. Discuss my answers in their own threads. Don't
+> implement them.
+
+[Inspect the choices](../guides/questions.md) and queue only the answers
+you want to send. A recommendation isn't your answer. Even a Yes is
+feedback, not approval of a named review request or permission to act.
+
 ## Send a review
 
-In an open presentation, queue new comments and replies in any order.
+In an open presentation, queue new comments, design answers, and replies in any order.
 **Only this tab or terminal sees your draft.** By default, reloading or
 quitting loses it. To come back later, [enable recovery](#save-a-private-round)
 before leaving. A **sent** cover note becomes permanent shared history.
 You can't withdraw it.
 
-**Before sending a queued reply**, upgrade everyone sharing the review
-to v0.19.0 or later, including servers, agents, and Git merge drivers.
-That send writes [review format 6](installation.md#upgrade-a-shared-review).
-Older clients can't reopen it.
+[Upgrade everyone sharing the review](installation.md#upgrade-a-shared-review),
+including servers, agents, and Git merge drivers. A queued reply requires
+v0.19.0 or later (format 6). **A design answer requires v0.21.0 or later
+(format 8)**, even without an explanation. Older clients can't reopen it.
 
 Highlights and other independent discussion actions still take effect
 immediately. So do comments and replies in ordinary `doct serve`,
@@ -97,6 +110,10 @@ the note together, or none of them. Try a second round: reply to the first
 answer with `What happens after a crash?` and queue a new question on
 the replay passage. Check both items before sending once.
 
+- **Answer marked stale?** Inspect each question on the new revision,
+  even if the edit was elsewhere. Reselect an unchanged question or
+  start over if it changed. See [browser](../guides/browser.md#answer-a-design-question)
+  and [terminal](../guides/terminal.md#answer-a-design-question) controls.
 - **Text changed?** Reselect each stale passage. In the browser, choose
   **Reselect**, then **Use selection** or **Use match**. In the terminal
   preview, press `r`, then select again with `v`, movement, and `c`.
@@ -146,7 +163,7 @@ save it or send it to the host.
    `V`, then `K`, or press Ctrl-K while composing. Keep the displayed code
    and confirm when prompted (`y` in the terminal).
 2. **Wait for a local save** before leaving. Recovery includes unfinished
-   text and edits, the ordered preview, targets, and note. In the terminal,
+   answers, edits, the ordered preview, targets, and note. In the terminal,
    use `q` outside text entry or Ctrl-C and confirm the exit. A crash can
    lose unsaved changes. If saving fails or another copy changed, keep
    this client open and [check storage](../troubleshooting.md#a-draft-is-stale-or-missing).

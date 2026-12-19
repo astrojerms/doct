@@ -201,8 +201,8 @@ A pass stores only:
 
 - The selected history entry ID.
 - SHA-256 fingerprints of each discussion record that was visible to you,
-  covering its ID and current state, including a proposal's decision and
-  applied revision.
+  covering its ID and current state, including a submitted design answer
+  or a proposal's decision and applied revision.
 
 A pass **doesn't** store message bodies, hidden or withdrawn discussions,
 image bytes, guards, or keys. It isn't an approval, a read receipt, a
@@ -242,6 +242,11 @@ grants to check your baseline before deciding whether to mark again.
 - **Reported addressed** marks [address evidence](../reference/review-commands.md#report-addressed-feedback)
   from an author. It's a claim, not a change or a verification, and it
   never closes the thread.
+- **Design answers** appear as `kind: "answer"` for visible opening messages
+  in `new` or `changed`. The pass and round report don't store their values.
+  Inspect [current answers](../reference/cli.md#design-questions) by thread
+  ID. Earlier source in a comparison can't collect a new answer or restore a
+  withdrawn one. Restoring Markdown leaves all submissions in place.
 - **Work** lists every open thread and pending proposal, whatever your pass.
 
 doct never links a source change to a proposal or a report by matching

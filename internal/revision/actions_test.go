@@ -118,7 +118,7 @@ func TestActionHistoryRecovery(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				before := snapshot{Markdown: l.Source}
+				before := snapshot{Markdown: l.doc.Markdown}
 				_, err = store.commit(&before, snapshot{Markdown: []byte("private draft")}, "", func(check func() error) (bool, error) {
 					if err := check(); err != nil {
 						return false, err

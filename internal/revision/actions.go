@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/review"
 )
 
 func sourceRevision(markdown []byte) string {
@@ -11,7 +12,17 @@ func sourceRevision(markdown []byte) string {
 }
 
 func (l *live) meta(path string) Meta {
-	return Meta{Path: path, DocumentID: l.DocumentID, Revision: sourceRevision(l.Source)}
+	return Meta{Path: path, DocumentID: l.DocumentID, Revision: l.doc.Revision()}
+}
+
+// A selected checkpoint or draft may be the only available copy of the
+// reviewed Markdown. The live observation already checked today's revision.
+func (m Meta) checkAnswers(file *review.File, revision string, markdown []byte) error {
+	if revision == m.Revision {
+		return nil
+	}
+	source := review.NewSource(document.Snapshot{Path: m.Path, Markdown: markdown}, nil)
+	return source.ValidateAnswers(file)
 }
 
 // Don't return any selected data if withLive's final binding check fails.
@@ -76,7 +87,7 @@ func Checkpoint(opts Options) (Recorded, error) {
 		if err != nil {
 			return Recorded{}, err
 		}
-		entry, err := store.commit(nil, g.snapshot(l.Source), "", func(checkHistory func() error) (bool, error) {
+		entry, err := store.commit(nil, g.snapshot(l.doc.Markdown), "", func(checkHistory func() error) (bool, error) {
 			if err := checkHistory(); err != nil {
 				return false, err
 			}
@@ -100,7 +111,7 @@ func Show(opts Options, selector string) (Shown, error) {
 	}
 	return observe(opts, func(l *live) (Shown, error) {
 		meta := l.meta(opts.Path)
-		markdown, rev := l.Source, meta.Revision
+		markdown, rev := l.doc.Markdown, meta.Revision
 		if selector != "current" {
 			store, err := openLedger(l.binding)
 			if err != nil {
@@ -111,6 +122,9 @@ func Show(opts Options, selector string) (Shown, error) {
 				return Shown{}, err
 			}
 			markdown, rev = s.Markdown, entry.Revision
+			if err := meta.checkAnswers(&l.Review, rev, markdown); err != nil {
+				return Shown{}, err
+			}
 		}
 		return Shown{Meta: meta, Version: Version{Selector: selector, Revision: rev, Markdown: string(markdown)}}, nil
 	})
@@ -144,7 +158,7 @@ func Compare(opts Options, from, to string) (Comparison, error) {
 				if err != nil {
 					return Side{}, err
 				}
-				return g.snapshot(l.Source).side(selector, meta.Revision), nil
+				return g.snapshot(l.doc.Markdown).side(selector, meta.Revision), nil
 			}
 			entry, s, err := store.get(selector)
 			return s.side(selector, entry.Revision), err

@@ -6,15 +6,34 @@ import (
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/question"
 )
 
 // Source shares an immutable document and its caller's admitted images across
 // evidence checks, selection and projection within one store operation.
 type Source struct {
 	document.Snapshot
-	images   asset.Set
-	revision string
-	index    *artifact.Index
+	images    asset.Set
+	revision  string
+	index     *artifact.Index
+	questions question.Inventory
+}
+
+func NewSource(snapshot document.Snapshot, images asset.Set) Source {
+	return Source{Snapshot: snapshot, images: images}
+}
+
+// WithImages shares the source-only evidence but not the image-dependent index.
+func (s Source) WithImages(images asset.Set) Source {
+	s.images, s.index = images, nil
+	return s
+}
+
+func (s *Source) Questions() question.Inventory {
+	if s.questions.QuestionScan == "" {
+		s.questions = question.Scan(s.Path, s.Markdown)
+	}
+	return s.questions
 }
 
 func (s *Source) Revision() string {
@@ -34,8 +53,8 @@ func (s *Source) Artifacts() *artifact.Index {
 // ValidateSource supplements structural validation of a decoded review when
 // the source is available. Never open a path from the review or infer a grant.
 func (f *File) ValidateSource(path string, data []byte) error {
-	s := Source{Snapshot: document.Snapshot{Path: path, Markdown: data}}
-	return s.validate(f)
+	s := NewSource(document.Snapshot{Path: path, Markdown: data}, nil)
+	return s.Validate(f)
 }
 
 // ValidateAddressRanges supplements structural validation without rebuilding
@@ -51,9 +70,14 @@ func (s *Source) ValidateAddressRanges(t *Thread) error {
 	return nil
 }
 
-func (s *Source) validate(f *File) error {
+// Validate checks original evidence against this snapshot. The caller
+// separately validates the file structure, including retained history.
+func (s *Source) Validate(f *File) error {
 	if f.Version < 5 {
 		return nil
+	}
+	if err := s.ValidateAnswers(f); err != nil {
+		return err
 	}
 	// Only the reviewed revision can contradict original evidence. On a
 	// later one, even a missing or ambiguous match is just a placement.

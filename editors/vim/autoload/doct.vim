@@ -50,6 +50,23 @@ function! s:reviewed(lines, selection) abort
         \ sel.start, sel.start + strlen(sel.quote), s:text(sel.quote)))
 endfunction
 
+" The CLI checks the submitted question and projects its original range and
+" freshness. Neither the current anchor nor an edited body supplies a choice.
+function! s:answer(lines, answer, selection) abort
+  let sel = a:selection
+  let value = s:quoted(a:answer.value)
+  if a:answer.kind ==# 'approve'
+    let value .= a:answer.value ? ' (approved)' : ' (rejected)'
+  endif
+  call add(a:lines, printf('Design answer (%s): %s = %s',
+        \ sel.stale ? 'stale' : 'current', s:text(a:answer.kind), value))
+  call add(a:lines, 'Question: ' . s:quoted(a:answer.question_id))
+  call add(a:lines, 'Question digest: ' . s:text(a:answer.digest))
+  call add(a:lines, 'Reviewed revision: ' . s:text(sel.revision))
+  call add(a:lines, printf('Reviewed bytes [%d, %d)', sel.start, sel.end))
+  call add(a:lines, 'Explanation:')
+endfunction
+
 " Match doct summary against this inspection, not a second read or the old anchor start.
 function! s:request_states(thread, revision) abort
   let states = {}
@@ -106,6 +123,9 @@ function! s:detail(thread, revision) abort
       let reply = msg.response
       call add(lines, 'Outcome: ' . s:text(reply.outcome) . ' for request '
             \ . s:quoted(reply.request_id) . ' (' . states[reply.request_id] . ')')
+    endif
+    if has_key(msg, 'answer')
+      call s:answer(lines, msg.answer, t.answer_selection)
     endif
     for part in split(msg.body, "\n", 1)
       call add(lines, '  ' . s:text(part))

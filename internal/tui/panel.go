@@ -137,6 +137,9 @@ func editMarker(msg *review.Message) string {
 
 func (m *model) messageKind() string {
 	t, i := m.current(), m.panel.index
+	if t.Messages[i].Answer != nil {
+		return "answer"
+	}
 	if t.Messages[i].Request != nil {
 		return "request"
 	}
@@ -161,7 +164,11 @@ func (m *model) warning(add func(string)) {
 	case "delete":
 		p.title = "Delete " + m.messageKind()
 		add(fmt.Sprintf("Message %q in thread %q", a.ID, t.ID))
-		add("Only this body will be hidden and retained for undo. Other messages, status and highlights will stay.")
+		if t.Messages[p.index].Answer != nil {
+			add("The choice and its message will be hidden and retained for undo. Replies, status and highlights will stay.")
+		} else {
+			add("Only this body will be hidden and retained for undo. Other messages, status and highlights will stay.")
+		}
 	case "delete-thread":
 		p.title = "Delete thread"
 		add(fmt.Sprintf("Thread %q · %s", a.ID, t.Status))

@@ -99,6 +99,9 @@ func printSyncChange(w io.Writer, c offline.Change) {
 	if c.Agent {
 		fmt.Fprint(w, "agent=true ")
 	}
+	if c.Answer != nil {
+		fmt.Fprintf(w, "choice=%q ", answerChoice(c.Answer))
+	}
 	if c.Value != "" {
 		fmt.Fprintf(w, "value=%q", c.Value)
 	} else if c.Kind == "assignment" {

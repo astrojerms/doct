@@ -179,7 +179,7 @@ jobs:
         run: go run ./packaging/macos verify "$SOURCE_SHA" "$RUNNER_TEMP/bundle" "$MANIFEST"
       - name: Run documented Bash examples, demo, doctor and setup on macOS
         run: go test -count=1 -run '^Test(Docs|Demo|Doctor|Setup)' ./e2e
-      - name: Install and upgrade directly and with Homebrew
+      - name: Test direct and Homebrew upgrades, skill refresh and first answer
         env: *pin
         run: bash packaging/macos/native.sh candidate "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"
 
@@ -201,7 +201,7 @@ jobs:
       - *release-go
       - *download
       - *verify
-      - name: Install, upgrade and remove the Linux download
+      - name: Test Linux install, upgrade, skill refresh, first answer and removal
         env: *pin
         run: bash packaging/macos/linux.sh candidate "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"
 

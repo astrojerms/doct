@@ -47,7 +47,7 @@ func Restore(opts Options, id, confirm string) (Restoration, error) {
 			return Restoration{}, err
 		}
 		result := Restoration{Meta: l.meta(opts.Path), Selected: selected}
-		changed := !bytes.Equal(l.Source, target.Markdown)
+		changed := !bytes.Equal(l.doc.Markdown, target.Markdown)
 		guard := restoreGuard(l, result.Revision, selected, g)
 		if confirm != "" {
 			if confirm != guard {
@@ -69,7 +69,7 @@ func Restore(opts Options, id, confirm string) (Restoration, error) {
 		// Historical pixels are evidence for Compare, not a promise that the
 		// corresponding file will exist on disk after restoring the Markdown.
 		result.State = "unchanged"
-		before := g.snapshot(l.Source).side("current", result.Revision)
+		before := g.snapshot(l.doc.Markdown).side("current", result.Revision)
 		after := before
 		after.Selector = id
 		if changed {
@@ -90,7 +90,7 @@ func Restore(opts Options, id, confirm string) (Restoration, error) {
 // the preimage durable before calling replace; the final check runs with the
 // replacement staged and the source directory still locked.
 func publish(l *live, store *ledger, g grants, markdown []byte, restoredFrom string) (Entry, error) {
-	before := g.snapshot(l.Source)
+	before := g.snapshot(l.doc.Markdown)
 	return store.commit(&before, g.snapshot(markdown), restoredFrom, func(checkHistory func() error) (bool, error) {
 		return l.replace(markdown, func() error {
 			if err := checkHistory(); err != nil {

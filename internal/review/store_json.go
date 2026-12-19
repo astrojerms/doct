@@ -38,8 +38,8 @@ func checkSharedLimits(data []byte) error {
 // still validate the complete JSON value and its schema when decoding.
 func CheckRecordLimit(data []byte, limit int) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
-	// Saved message requests and suggestion anchors both reach depth seven.
-	var array [7]bool
+	// An answer value array in a saved thread or a prior message reaches eight.
+	var array [8]bool
 	var depth, records int
 	for {
 		token, err := dec.Token()
@@ -99,7 +99,7 @@ func checkStoredField(field string, value any) error {
 		if value != true {
 			return errors.New("expected a true marker")
 		}
-	case "edited_by", "owner", "origin", "nonce", "snapshot", "decision", "current", "target_digest", "applied_revision", "suggestion_id":
+	case "edited_by", "owner", "origin", "nonce", "snapshot", "decision", "current", "target_digest", "answer_digest", "applied_revision", "suggestion_id":
 		if value == "" {
 			return errors.New("empty history field")
 		}

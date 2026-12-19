@@ -312,8 +312,8 @@ func (s *Store) read(check func(string) error, images asset.Set) (Source, File, 
 			return Source{}, File{}, err
 		}
 	}
-	source := Source{Snapshot: w.snapshot(), images: images}
-	if err := source.validate(&file); err != nil {
+	source := NewSource(w.snapshot(), images)
+	if err := source.Validate(&file); err != nil {
 		return Source{}, File{}, err
 	}
 	if err := w.source.bound.CheckIdentity(); err != nil {
@@ -370,7 +370,7 @@ func (s *Store) UpdateWithAssets(check func(string) error, images asset.Set, fn 
 
 // AcceptChecked holds the same lock set across both replacements, including
 // when the review and its journal live outside the Markdown directory.
-func (s *Store) AcceptChecked(id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
+func (s *Store) AcceptChecked(id, revision string, guard AcceptGuard, check func(string) error) (AcceptedEdit, error) {
 	unlock, err := s.root.LockContext(s.lockContext, path.Dir(s.source), path.Dir(s.stem))
 	if err != nil {
 		return AcceptedEdit{}, err

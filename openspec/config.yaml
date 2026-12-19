@@ -1,6 +1,7 @@
 schema: spec-driven
 context: |
   doct is a local-first Go tool for reviewing Markdown and existing HTML.
-  The source file is authoritative. Do not embed doct markers or IDs.
+  The source file is authoritative. Never insert review markers or review IDs into source.
+  Optional question and option IDs are author-written document content.
   A byte revision identifies content, not a persistent document or anchor.
   Discussions belong in sidecars anchored to the exact source bytes.

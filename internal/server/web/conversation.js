@@ -38,10 +38,10 @@ export function replyAlerts({getView, navigate, synced, signal, refresh}) {
     if (text !== count.textContent) {
       count.textContent = text;
       document.title = n ? `(${n}) ${title}` : title;
+      // A modal makes the page inert. Only its own live region is exposed.
+      $('#preview-alert').textContent = n ? `${text}. Close the preview and choose Go to reply.` : '';
+      $('#question-alert').textContent = n ? `${text}. Close questions and choose Go to reply. Reopen Questions to resume an answer.` : '';
     }
-    const preview = $('#preview-alert');
-    const notice = n ? `${text}. Close the preview and choose Go to reply.` : '';
-    if (preview.textContent !== notice) preview.textContent = notice;
     jump.hidden = !n;
     jump.disabled = !n || !synced();
   }

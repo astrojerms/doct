@@ -118,7 +118,14 @@ func writeFeedbackEvent(out io.Writer, event presentation.Event) error {
 			continue
 		}
 		c := &event.Comments[pos-nextReply]
-		fmt.Fprintf(w, "  Thread %q, message %q: %q\n", c.ThreadID, c.MessageID, c.Body)
+		if c.Answer != nil {
+			fmt.Fprintf(w, "  Thread %q, message %q: %s: %s\n", c.ThreadID, c.MessageID, answerState(c.Stale), answerChoice(c.Answer))
+			fmt.Fprintf(w, "    Body: %q\n    Current revision %s: ", c.Body, printable(c.CurrentRevision))
+			printLocation(w, c.Location)
+			fmt.Fprintln(w)
+		} else {
+			fmt.Fprintf(w, "  Thread %q, message %q: %q\n", c.ThreadID, c.MessageID, c.Body)
+		}
 		fmt.Fprintf(w, "    Section %q at byte %d", c.SectionID, c.SectionStart)
 		if c.Heading != "" {
 			fmt.Fprintf(w, " (%q)", c.Heading)

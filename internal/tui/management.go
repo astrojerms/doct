@@ -177,7 +177,11 @@ func (m *model) panelKey(key string) tea.Cmd {
 		msg := &m.current().Messages[p.index]
 		switch key {
 		case "F":
-			m.promptLink(msg.Body)
+			body := msg.Body
+			if msg.Answer != nil && body == msg.Answer.Summary() {
+				body = "" // A literal answer value isn't an authored link.
+			}
+			m.promptLink(body)
 			return nil
 		case "L", "b":
 			if msg.Deleted {

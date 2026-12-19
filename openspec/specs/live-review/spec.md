@@ -117,6 +117,14 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 
 `POST /api/threads` SHALL accept only JSON `op` values `init`, `highlight`, `comment`, `reply`, `resolve`, `reopen`, `reattach`, `edit`, `delete`, `unhighlight`, `delete-thread`, `undo` and guarded collaboration operations. Require `revision` and operation fields. Apply local `start` rules, validation and serialized writes. Return `document_id`, `revision` and any affected visible `thread`, or JSON `error` (409 for stale revision, instance or target).
 
+#### Scenario: Keep immediate changes compatible with design answers
+
+- **GIVEN** an ordinary review, presentation or workspace document with a thread opened by a design answer
+- **WHEN** a client posts an immediate operation on that thread, a message or proposal in it, or an undo that restores it
+- **THEN** the server SHALL require exactly one `Doct-Questions: 1` header on the POST itself, even for a stale or withdrawn answer, and check the target under lock before committing
+- **AND** without that signal, an otherwise valid request returns `400` without changing the source or sidecar, rather than letting an older client mistake the explanation for the decision
+- **AND** with it, an authorized reply preserves the visible opener's `answer` and the thread's `answer_selection` in the response; the header grants no authority and remains optional for unrelated threads in the same review
+
 #### Scenario: Check discussion intent even on loopback
 
 - **WHEN** a client submits `edit`, `delete`, `unhighlight`, `delete-thread` or `undo` even on an open session
@@ -883,3 +891,60 @@ The browser SHALL let a permitted reviewer decide each proposal separately and t
 
 - **WHEN** a reviewer in an open loopback session inspects a pending proposal
 - **THEN** acceptance is unavailable with an explanation of local decision, while a permitted rejection and a new request remain available
+
+### Requirement: Discover design questions in the authorized snapshot
+
+`GET /api/document` and its workspace equivalent SHALL include `question_scan` and `questions` for the displayed revision in browser snapshots, even without `html`, and in `Doct-View: source` snapshots with a single `Doct-Questions: 1` header. Use the interactive-questions inventory and agent-review "Distinguish a current design answer from earlier feedback" for visible threads.
+
+#### Scenario: Compare the same revision
+
+- **WHEN** a browser opens a presentation, refreshes with a matching `Doct-Article` after a reply and a terminal requests the question-aware source view
+- **THEN** all three snapshots agree on the scan state, question order, IDs, constraints, recommendations and exact byte evidence, without sending article markup, image bytes or a submission key to the source client
+- **AND** the opener carries `answer` and the thread carries `original_quote` and `answer_selection` with the original `revision`, `start`, `end` and current `stale`; a withdrawn opener supplies neither answer nor answer selection
+
+#### Scenario: Request work and questions independently
+
+- **WHEN** a source client requests questions and work together, then each separately
+- **THEN** only a single `Doct-Questions: 1` header requests the inventory and only a single `Doct-Work: 1` header requests `work`; neither adds `headings` or `summary` to the source view
+
+#### Scenario: Keep older readers working before publication
+
+- **WHEN** an earlier client requests the source view without `Doct-Questions: 1` from a presentation, workspace document or ordinary review containing a question but no submitted answers
+- **THEN** the response preserves the earlier source shape without `questions` or `question_scan`, and the original fence remains readable as code
+- **AND** a later read with a visible answer never presents it as an ordinary message without its structured evidence
+
+#### Scenario: Reconnect an older browser after an upgrade
+
+- **GIVEN** a browser tab reconnects to the same address and a visible rejection has an edited explanation that says “Approved”
+- **WHEN** it requests a rendered snapshot without exactly one `Doct-Questions: 1` header
+- **THEN** the listener SHALL return `400` with guidance to reload instead of sending the snapshot, even if the answer is stale and its question is gone
+- **AND** the browser SHALL send that header on every document GET, including presentation preflight, article refresh and workspace reads
+- **AND** rendered snapshots without visible answers remain available without the header, including after withdrawal or thread deletion
+
+#### Scenario: Refuse inferred or misdirected answers
+
+- **WHEN** a listener supplies no inventory, an incomplete or unsupported scan, or question identities, ranges, digests or quotes that fail verification against the displayed source
+- **THEN** clients cannot construct an answer from the rendered page, a partial inventory or a previous snapshot; an old listener without the extension remains usable for ordinary discussion
+- **AND** neither discovery nor answering grants a new operation on `/api/threads`; posting an `answer` there, including with `comment`, `reply` or `approve`, fails without mutation even for an editor
+
+### Requirement: Answer in the rendered browser review
+
+The browser SHALL provide a discoverable question list and in-context controls with accessible names, grouped choices, visible focus, announced errors and keyboard alternatives to pointer gestures. Preserve source mapping, live refresh, draft scope and dialog focus. Treat all supplied labels and values as inert text, not markup, commands, links or form destinations.
+
+#### Scenario: Reorder on a narrow screen
+
+- **WHEN** a reviewer uses only the keyboard at phone width to locate a question, reorder a ranking, explain it, queue it and reopen it from preview
+- **THEN** they can identify each position, move choices in either direction without dragging, reach the complete prompt and options and return to the intended question
+- **AND** an unrelated live reply preserves focus, caret, selection and private order; shortcut letters in the explanation remain text
+
+#### Scenario: Separate generated controls from source
+
+- **WHEN** a reviewer selects a control label identical to source text, then selects the mapped text in the original fence
+- **THEN** only the mapped source can supply a passage endpoint, with ordinary search, comparison and marks still using the original UTF-8 offsets
+- **AND** markup, URLs, image references and instructions in prompts, recommendations or answers cannot create active content, initiate a fetch or grant file access
+
+#### Scenario: Protect an answer in transit
+
+- **WHEN** the browser sends a batch with an answer after checking the inventory and the listener is replaced after preflight
+- **THEN** the request reveals neither value nor explanation to the replacement, with no plaintext fallback, redirect or automatic key switch
+- **AND** a deliberate retry on the original binding reuses the exact sealed bytes; only confirmed recovery on a freshly trusted listener may reseal the same intent for a new binding

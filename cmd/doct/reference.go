@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/astrojerms/doct/internal/agentops"
-	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -83,13 +82,9 @@ func referenceCommand(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var index *artifact.Index
-	if !t.Target.IsZero() {
-		index = doc.Artifacts()
-	}
 	result := agentops.ThreadDetail(session.View{
 		Path: path, DocumentID: file.DocumentID, Revision: revision,
-		Threads: []session.Thread{session.ProjectThread(file.Project(review.Access{}), t, doc.Markdown, revision, index)},
+		Threads: []session.Thread{session.ProjectThread(file.Project(review.Access{}), t, &doc, file.AnswerSlots())},
 	}, asJSON)
 	if asJSON {
 		return json.NewEncoder(out).Encode(result)

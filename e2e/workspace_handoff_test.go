@@ -59,7 +59,7 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 	for _, role := range []string{"", "commenter", "proposer"} {
 		c := w.tools(t, role)
 		ids := workspaceToolIDs(t, c)
-		for _, name := range []string{"tree", "workspace_search", "workspace_inbox", "link", "follow", "read", "artifacts", "changes"} {
+		for _, name := range []string{"tree", "workspace_search", "workspace_inbox", "link", "follow", "read", "artifacts", "questions", "changes"} {
 			if _, ok := ids[name]; !ok {
 				t.Fatalf("missing tool %s", name)
 			}
@@ -73,7 +73,7 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 				want = all[1:]
 			case "suggest":
 				want = all[2:]
-			case "read", "artifacts", "section", "outline", "threads", "thread", "link", "follow", "search", "summary", "notifications", "inbox", "changes":
+			case "read", "artifacts", "questions", "section", "outline", "threads", "thread", "link", "follow", "search", "summary", "notifications", "inbox", "changes":
 			default:
 				t.Fatalf("unexpected HTTPS agent tool %s", name)
 			}
@@ -101,6 +101,9 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 				t.Fatalf("wrong effective authority or metadata for %s at ceiling %q", all[i], role)
 			}
 		}
+		questions := c.call(t, "questions", params{"document_id": "alpha"})
+		contains(t, questions, `"document_id":"alpha"`, remotePaths["alpha"], w.revision, `"question_scan":"complete"`)
+		exclude(t, questions, `"instance":`, `"markdown":`, remotePaths["bravo"])
 		if role != "proposer" {
 			c.denied(t, "suggest", params{"document_id": "charlie", "id": w.topic, "replacement": "speaker"})
 		}
@@ -116,6 +119,7 @@ func TestWorkspaceRemoteToolAuthority(t *testing.T) {
 	} {
 		c.denied(t, "read", args)
 		c.denied(t, "artifacts", args)
+		c.denied(t, "questions", args)
 	}
 	c.denied(t, "tree", params{"allow": []string{"extra_grant"}})
 	c.denied(t, "workspace_inbox", params{"as": "Sam"})

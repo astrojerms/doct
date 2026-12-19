@@ -28,7 +28,8 @@ With the [sample browser review](../guides/browser.md#live-browser-review)
 running on the default port, run this in a second terminal:
 
 ```sh
-curl -sS -H 'Doct-View: source' -H 'Doct-Work: 1' http://127.0.0.1:7331/api/document
+curl -sS -H 'Doct-View: source' -H 'Doct-Work: 1' -H 'Doct-Questions: 1' \
+  http://127.0.0.1:7331/api/document
 ```
 
 Replace the origin if doct printed a different one. A file without a review
@@ -48,6 +49,7 @@ returns `document_id: ""` and `threads: []`. Reading doesn't initialize it.
 | `actor` | On HTTPS, authenticated `name` and `role`, plus `agent` or `source_write` when applicable. |
 | `presentation` | Only on a [presentation listener](#presentation-api). |
 | `work` | [Remaining work](review-commands.md#remaining-work). Included by default in the rendered view and on request in the source view. |
+| `question_scan`, `questions` | [Scan state and definitions](cli.md#design-questions) for this revision, without `answered` or a separate `answers` array. Rendered view by default, source view on request. |
 
 No response includes a [review pass](../guides/revision-history.md#review-since-your-last-pass),
 private history, or earlier source. Browser passes stay in the page.
@@ -73,6 +75,31 @@ Choose the view by request header:
   Without that opt-in, the source view omits `work` so that v0.19 clients
   can still read v1–v6 reviews. Older listeners can ignore the header.
   Only `work: []` indicates an empty work list.
+  To request the question inventory, send exactly one `Doct-Questions: 1`
+  header, independently of `Doct-Work: 1`. Use it again on refresh and
+  preflight, including for workspace documents. Neither header adds
+  `headings` or `summary`.
+
+**Answer compatibility.** If your client understands design answers, send
+exactly one `Doct-Questions: 1` header on every snapshot GET, including
+refreshes, preflight checks, and workspace reads. A rendered response
+includes the question inventory even when reusing an article. If any
+answer is visible, a missing, repeated, or incorrect header returns `400`
+instead of a rendered snapshot. This applies even to stale answers after
+the last question was removed. In an older browser tab, copy any private
+drafts, then reload the page. If no answers are visible, the rendered view
+doesn't require the header.
+
+Without `Doct-Questions: 1`, the source view omits the inventory,
+**not** the evidence for visible answers. In either view, check
+`threads[].messages[0].answer` with the same thread's `original_quote` and
+`answer_selection` (reviewed `revision`, `start`, `end`, and `stale`).
+Withdrawal removes both `answer` and `answer_selection`.
+
+Verify the binding, revision, full inventory, and answer evidence against
+the source and visible threads. An older listener might omit both inventory
+fields. Ordinary review can continue, but don't infer an empty list, reuse
+an earlier scan, or construct answers from rendered content.
 
 The default view includes [summary and notification groups](review-commands.md#summary-and-notifications)
 and an `inbox` of open thread IDs matching assignments or mentions. To select
@@ -92,6 +119,8 @@ isn't a credential. Workspace and source views don't use it.
 `POST /api/threads` applies one operation immediately, even during a
 presentation. To send a private draft queue together instead, use
 [`POST /api/review`](#presentation-api).
+No operation on `/api/threads` accepts `answer`, even `comment` or
+`approve`. A comment quoting a question doesn't answer it.
 
 1. Read the snapshot. Inspect the source and the target of the change.
 2. Send `op`, `revision`, and `instance` from that view, plus the applicable
@@ -118,6 +147,17 @@ only if the snapshot actually returned an empty ID.
   "body": "Who coordinates writes?"
 }
 ```
+
+**Answer compatibility.** If your client understands `answer` and
+`answer_selection`, send exactly one `Doct-Questions: 1` header on each
+immediate POST, even if you sent it on the snapshot request. This includes
+presentations and `POST /d/ID/api/threads` in a workspace. The server
+requires it for any operation on a thread opened by a design answer,
+including replies, proposal decisions, and undo after withdrawal or
+deletion. A missing, repeated, or incorrect header on such a request
+returns `400` without changing either file. This prevents older clients
+from treating the explanation as the entire answer. Other threads don't
+require the header. It grants no permissions.
 
 **Session check.** Always send `instance`. Only ordinary open, single-file
 `serve` accepts its omission for `init`, `highlight`, text `comment`, `reply`,
@@ -168,7 +208,7 @@ and `trash` for a deleted thread. Don't send an author or selection.
 | `op` | Target | Additional field |
 | --- | --- | --- |
 | `edit` | Ordinary message | `body` with the new nonblank text |
-| `delete` | Ordinary message | None. Withdraws the body, not the replies. |
+| `delete` | Ordinary message | None. Withdraws the body and any design answer, not the replies. |
 | `unhighlight` | Thread | None. Keeps the discussion. |
 | `delete-thread` | Thread with no pending proposals | None. Hides the discussion. |
 | `undo` | Message or thread | `undo` with that control's action ID |
@@ -195,7 +235,7 @@ a nonblank `author` for `request`, `complete`, `approve`, `suggest`, and
 | `address` | Open thread | `message_id` (earlier comment, ordinary reply, or request), nonblank `body` (evidence), and optionally one link: `suggestion_id` or both `start` and `end`. |
 
 `address` [reports feedback addressed](review-commands.md#report-addressed-feedback)
-and writes review format 7 on first use. It doesn't resolve, answer, or
+and requires at least review format 7. It doesn't resolve, answer, or
 decide anything. Commenters and agent grants that can reply can also address.
 Use a nonblank `suggestion_id` from the same thread or a range of UTF-8
 byte offsets on the current revision. Both endpoints must fall on character
@@ -312,7 +352,9 @@ of batches and finish.
 For the complete [JSON request and receipt fields](presentations.md#live-client-wire):
 
 1. Bind one send or finish to a fresh `submission_id` before transmission.
-   A send can mix `comments`, `replies`, and a permanent `note`. Each reply
+   A send can mix `comments`, `replies`, and a permanent `note`. Include
+   [design answers](presentations.md#submit-a-design-answer) only in
+   `comments`, once per eligible question. Each reply
    requires an explicit combined `index`, `thread_id`, whole-thread `guard`,
    and `body`. All targets must pass together against the pre-send snapshot.
 2. Check the [entire receipt](presentations.md#confirm-the-result), including

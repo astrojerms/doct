@@ -10,13 +10,7 @@ The goal is to review an agent's design, ask questions, compare revisions,
 and make decisions without copying feedback into chat. Check
 [development status](https://github.com/astrojerms/doct/issues/9) for active work.
 
-### Next goals
-
-| Milestone | What you could do | Acceptance scenarios |
-| --- | --- | --- |
-| [v0.21.0: Interactive design documents](https://github.com/astrojerms/doct/milestone/21) | Answer questions, rank options, approve a choice, adjust parameters, or complete a checklist. Send structured decisions alongside comments. Answers stay in the review, not the Markdown, and never grant permission to run commands or edit files. | [Design decisions](https://github.com/astrojerms/doct/issues/93) |
-
-### After the next cycle
+### Candidates
 
 Reassess these candidates after using the review workflows on real designs.
 
@@ -76,8 +70,25 @@ clients must refuse unsupported versions rather than discard evidence.
 | Publish an artifact discussion, immediately or in a batch | 5 |
 | Send a queued reply in a presentation | 6 |
 | Report feedback addressed, or accept a proposal and record its applied revision | 7 |
+| Submit a design answer in a presentation | 8 |
 
-### v0.20.0: Iterative document review
+### v0.21.0: Interactive design documents
+
+[Ask for a decision](../guides/questions.md) in a Markdown code block.
+Reviewers can choose or rank options, approve or decline, adjust an integer
+or text parameter, check items, and clarify a point. They can send answers
+with comments and replies in one private review. An approval grants no
+permission to act.
+
+[Inspect every visible answer](../reference/cli.md#design-questions) with
+`doct questions` or the MCP `questions` tool. Follow the original discussion
+by ID. A change anywhere in the document makes earlier choices stale.
+[Upgrade everyone](../getting-started/installation.md#upgrade-a-shared-review)
+before sending the first answer. Use v0.21.0 once published. See the
+[milestone](https://github.com/astrojerms/doct/milestone/21) and
+[#93](https://github.com/astrojerms/doct/issues/93) for release status.
+
+### [v0.20.0](https://github.com/astrojerms/doct/releases/tag/v0.20.0): Iterative document review
 
 [See what changed since your own last pass](../guides/revision-history.md#review-since-your-last-pass)
 with `doct round PATH --as HANDLE`, in the [browser](../guides/browser.md#compare-since-your-last-pass),

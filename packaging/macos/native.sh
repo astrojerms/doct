@@ -10,9 +10,9 @@ mode=$1
 arch=$2
 bundle=$(cd "$3" && pwd -P)
 version=$(<packaging/macos/version)
-previous=v0.19.0
-previous_commit=ec4ae669cd208e52705750d04ea8affee8fcd90d
-previous_manifest=85ef20380746a09bbb7981c7832f891925e882c015262d65f65c1ea0ea4f4c61
+previous=v0.20.0
+previous_commit=779118d1da6b43b56c65a85899fb14d674fbd432
+previous_manifest=c5829380f63fbdb170129d449a85daaa2e7390377697dbd1baa6047a3a9f0f9a
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
     fail 'native tests require a disposable GitHub-hosted runner'
@@ -42,7 +42,8 @@ check_active() {
 }
 
 start_review() {
-    printf 'Café: worker\r\n' > original.md
+    printf '%s\r\n' 'Café: worker' '' '```doct-question' 'version: 1' 'id: cutover' \
+        'kind: approve' 'prompt: Start the migration?' 'recommend: yes' '```' > original.md
     cp original.md plan.md
     run_doct comment plan.md --quote worker --author Sam --body 'Ready?' --json > comment.json
     id=$(jq -er '.thread.id | select(length > 0)' comment.json)
@@ -83,6 +84,140 @@ check_refusal() {
     reject_unsupported "$1" "$2" reply plan.md "$id" --author Jo --body 'Must not be saved'
 }
 
+# Keep local commands offline; allow only the loopback presentation and review.
+submit_answer() (
+    local prior=$1 listener ready url status
+    mkfifo ready
+    /usr/bin/env -i HOME="$home" PATH="$review_path" "$active" present plan.md --json > ready &
+    listener=$!
+    trap 'kill "$listener" 2>/dev/null || :; wait "$listener" || :' EXIT
+    IFS= read -r -t 15 ready < ready
+    url=$(jq -er 'select(.event == "review.ready") | .url' <<< "$ready")
+    [[ $url =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || fail 'expected a loopback presentation'
+
+    local http=(curl -q --noproxy '*' -sS --max-time 15)
+    "${http[@]}" -f -H 'Doct-View: source' -H 'Doct-Questions: 1' "$url/api/document" |
+        jq -e --argjson ready "$ready" '
+            select(.presentation.review_id == $ready.review_id and .presentation.cursor == 0 and
+                .document_id == $ready.document_id and .revision == $ready.revision and
+                .question_scan == "complete" and (.questions | length == 1)) |
+            .questions[0] as $q |
+            select($q.id == "cutover" and $q.kind == "approve" and $q.recommend == true) |
+            {review_id: .presentation.review_id, document_id, instance, revision,
+             author: "Jo", submission_id: "upgrade-decision-1",
+             comments: [{start: $q.start, quote: $q.quote, body: "Only after staging.",
+                 answer: {question_id: $q.id, digest: $q.digest, kind: $q.kind, value: false}}]}
+        ' > send.json
+    cmp "$prior" plan.md.doct.json
+
+    # A string isn't a boolean. Rejection must leave the previous format intact.
+    jq '.comments[0].answer.value = "false"' send.json > invalid.json
+    http+=(-H 'Content-Type: application/json' -H "Origin: $url" "$url/api/review")
+    status=$("${http[@]}" --data-binary @invalid.json -o /dev/null -w '%{http_code}')
+    [[ $status == 400 ]] || fail "expected invalid answer rejection, got $status"
+    cmp "$prior" plan.md.doct.json
+    cmp original.md plan.md
+    "${http[@]}" -f --data-binary @send.json -o receipt.json
+)
+
+check_answer_upgrade() (
+    run_doct questions plan.md --json |
+        jq -e '.questions[0].answered == false and .answers == []' > /dev/null
+    cmp v7.json plan.md.doct.json
+    submit_answer v7.json
+    cp plan.md.doct.json v8.json
+    run_doct questions plan.md --json |
+        jq -e --slurpfile old v7.json --slurpfile saved v8.json \
+            --slurpfile request send.json --slurpfile receipt receipt.json '
+            $saved[0] as $review | $request[0] as $send | $receipt[0] as $ack |
+            $review.deliveries[0] as $delivery | $review.threads[1] as $thread |
+            $thread.messages[0] as $opener |
+            $review.version == 8 and $review.document_id == $old[0].document_id and
+            ($review.threads | length == 2) and $review.threads[0] == $old[0].threads[0] and
+            $thread.original_quote == $send.comments[0].quote and
+            $opener.answer == $send.comments[0].answer and $opener.author == $send.author and
+            ($review.deliveries | length == 1) and $delivery.cursor == 1 and
+            $delivery.review_id == $send.review_id and $delivery.submission_id == $send.submission_id and
+            $delivery.items[0].thread_id == $thread.id and $delivery.items[0].message_id == $opener.id and
+            $ack.cursor == 1 and $ack.thread_ids == [$thread.id] and $ack.finish == false and
+            .questions[0].answered == true and (.answers | length == 1) and
+            (.answers[0] | .thread_id == $thread.id and .message_id == $opener.id and
+                .answer == $opener.answer and .revision == $send.revision and .stale == false)
+        ' > /dev/null
+
+    # The old strict decoder encounters unknown fields before checking the version.
+    active=$work/old/doct
+    check_refusal v8.json 'malformed review JSON or unsupported field'
+    run_doct read plan.md | cmp - original.md
+)
+
+# Address evidence already makes v0.20 decode strictly. Use a separate copy
+# with only ordinary comments so the answer must trigger refusal itself.
+check_live_answer() (
+    local listener url answer_id
+    local online=(/usr/bin/env -i HOME="$home" PATH="$review_path")
+    mkdir live
+    cd live
+    cp ../original.md original.md
+    cp original.md plan.md
+    cp ../resumed.json plan.md.doct.json
+    mkfifo origin
+    "${online[@]}" "$active" serve plan.md --addr 127.0.0.1:0 > origin &
+    listener=$!
+    trap 'kill "$listener" 2>/dev/null || :; wait "$listener" || :' EXIT
+    IFS= read -r -t 15 url < origin
+    [[ $url =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || fail 'expected a loopback review'
+    "${online[@]}" "$work/old/doct" threads "$url" --json |
+        jq -e --slurpfile saved ../resumed.json '
+            .threads[0].messages == $saved[0].threads[0].messages
+        ' > /dev/null
+
+    submit_answer ../resumed.json
+    cp plan.md.doct.json v8.json
+
+    # The predecessor can preflight a reply without reading the discussion.
+    # Refuse the write itself, not just a later read of the changed review.
+    answer_id=$(jq -er '.thread_ids[0]' receipt.json)
+    local reply=(reply "$url" "$answer_id" --author Lee --body 'Why?' --json)
+    if "${online[@]}" "$work/old/doct" "${reply[@]}" > output 2> error; then
+        fail 'previous client replied without understanding the answer'
+    fi
+    [[ ! -s output ]] || fail 'previous client returned a partial reply'
+    grep -F 'Doct-Questions: 1' error
+    cmp original.md plan.md
+    cmp v8.json plan.md.doct.json
+
+    "${online[@]}" "$active" "${reply[@]}" > reply.json
+    jq -e --slurpfile send send.json --slurpfile reply reply.json '
+        $send[0].comments[0] as $item | $reply[0].thread as $thread |
+        $thread.id == .threads[1].id and $thread.messages == .threads[1].messages and
+        $thread.original_quote == $item.quote and $thread.messages[0].answer == $item.answer and
+        $thread.answer_selection == {revision: $send[0].revision, start: $item.start,
+            end: ($item.start + ($item.quote | utf8bytelength)), stale: false} and
+        ($thread.messages | map([.author, .body])) == [[$send[0].author, $item.body], ["Lee", "Why?"]]
+    ' plan.md.doct.json > /dev/null
+    "${online[@]}" "$work/old/doct" reply "$url" "$id" --author Lee --body 'Ready.' --json |
+        jq -e --arg id "$id" '.thread.id == $id and .thread.messages[-1].body == "Ready."' > /dev/null
+    cmp original.md plan.md
+    cp plan.md.doct.json replied.json
+    printf 'Plain prose.\n' > edited.md
+    cp edited.md plan.md
+    "${online[@]}" "$active" threads "$url" --json |
+        jq -e --slurpfile send send.json '
+            .threads[1] | .answer_selection.stale == true and
+            .answer_selection.revision == $send[0].revision and
+            .messages[0].answer == $send[0].comments[0].answer and
+            .messages[0].body == $send[0].comments[0].body
+        ' > /dev/null
+    if "${online[@]}" "$work/old/doct" threads "$url" --json > output 2> error; then
+        fail 'previous reader accepted a live answer without its question'
+    fi
+    [[ ! -s output ]] || fail 'previous reader returned partial feedback'
+    grep -F 'invalid session response' error
+    cmp edited.md plan.md
+    cmp replied.json plan.md.doct.json
+)
+
 # Keep the original pair readable by the old copy for the uninstall checks.
 # Marking a private pass on a copy must not migrate it; publishing evidence must.
 check_round_upgrade() (
@@ -117,9 +252,11 @@ check_round_upgrade() (
             (.new | map(.id)) == [$report.id]
         ' > /dev/null
 
-    # v0.19.0 rejects the new field in strict JSON decoding, before version validation.
-    active=$work/old/doct
-    check_refusal v7.json 'malformed review JSON or unsupported field'
+    (active=$work/old/doct; run_doct threads plan.md --json) |
+        jq -e --slurpfile saved v7.json '
+            .threads[0].messages == $saved[0].threads[0].messages
+        ' > /dev/null
+    check_answer_upgrade
 )
 
 resume_review() {
@@ -133,6 +270,7 @@ resume_review() {
     check_refusal future.json 'unsupported review version 999'
     cp resumed.json plan.md.doct.json
     check_round_upgrade
+    check_live_answer
 }
 
 # Run the guide's entire direct install, supplying only the release pin and
@@ -202,13 +340,23 @@ skill() {
     fi
 }
 
-check_skills() {
-    local host dir unexpected
-    # Refresh the package actually installed by the preceding release.
+install_previous_skill() {
+    run_doct setup install --host codex
+    git -C "$root" show "$previous_commit:skills/doct/SKILL.md" |
+        cmp - "$home/.agents/skills/doct/SKILL.md"
+}
+
+refresh_skill() {
     skill status codex outdated false
     skill install codex current true
+    skill status codex current false
     skill install codex current false
     skill uninstall codex absent true
+}
+
+check_skills() {
+    local host dir unexpected
+    refresh_skill
 
     for host in codex claude; do
         skill status "$host" absent false
@@ -280,9 +428,7 @@ verify_direct() {
     install -m 0755 "$work/old/doct" "$bin/doct"
     check_active "$bin" "$previous" "$work/old/doct"
     start_review
-    run_doct setup install --host codex
-    git -C "$root" show "$previous_commit:skills/doct/SKILL.md" |
-        cmp - "$home/.agents/skills/doct/SKILL.md"
+    install_previous_skill
     checkpoint=$(run_doct checkpoint plan.md --json | jq -er .entry.id)
     check_downloads
     install_direct "$MANIFEST" "$bundle/SHA256SUMS" "$bundle/$archive"
@@ -413,10 +559,13 @@ install -m 0644 "$work/old/doct.rb" "$formula"
 brew install --formula local/doct/doct
 check_brew "$previous" "$work/old/doct"
 start_review
+install_previous_skill
 install -m 0644 doct.rb "$formula"
 brew upgrade --formula local/doct/doct
 check_brew "$version" "$work/unpacked/doct"
 resume_review
+# Use the physical path for doctor even when the active command is a brew link.
+(active=$cellar/doct/${version#v}/bin/doct; refresh_skill)
 brew cleanup local/doct/doct
 brew uninstall --formula local/doct/doct
 brew untap local/doct

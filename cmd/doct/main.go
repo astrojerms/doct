@@ -62,6 +62,7 @@ Usage (PATH is a local file or a session URL):
   doct tui PATH [--author NAME] [--asset RELATIVE ...]
   doct read [--json] PATH
   doct artifacts PATH [--asset RELATIVE ...] [--json]
+  doct questions PATH [--json]
   doct search PATH [--query TEXT] [--author NAME] [--assignee NAME] [--status open|resolved] [--json]
   doct init PATH
   doct highlight PATH --quote TEXT [--start N] [--author NAME]
@@ -87,6 +88,11 @@ offset. Use --body=--text for a value beginning with --. Use doct author to
 inspect, set or clear your saved terminal display name. Contributions use
 --author, DOCT_AUTHOR, the saved name, then local, in that order. A display
 name does not prove ownership.
+
+Use doct questions to inspect design questions, recommendations and visible
+answers. A stale answer still shows the original choice. Inspect its thread
+by ID. Answer in a browser or terminal presentation with Send review.
+Approval is feedback, not permission to act or a review request response.
 
 Use doct artifacts PATH --json to discover diagrams, members, fenced code,
 tables and local image references. Copy a target object from artifacts or
@@ -122,8 +128,8 @@ version 2. Review requests, responses and agent contributions require version
 3. Sending or finishing a presented review requires version 4. Saving an
 artifact discussion requires version 5. Sending a queued reply requires
 version 6. The first address evidence, or an acceptance that records its
-applied revision, requires version 7. Upgrade all clients before writing
-these formats.
+applied revision, requires version 7. Sending a design answer requires
+version 8. Upgrade all clients before writing these formats.
 
 ` + revisionHelp + `
 ` + roundHelp + `

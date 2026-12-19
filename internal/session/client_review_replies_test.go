@@ -28,7 +28,8 @@ func inspectedRound(t *testing.T) (View, review.Submission) {
 	v := View{Instance: req.Instance, DocumentID: req.DocumentID, Path: "notes.md", Markdown: "é\r\né", Revision: req.Revision,
 		Presentation: &Presentation{ReviewID: req.ReviewID, Title: "Plan", Author: "Ada", Cursor: 2}}
 	p := f.Project(review.Access{Role: "open"})
-	v.Threads = []Thread{ProjectThread(p, thread, []byte(v.Markdown), v.Revision, nil)}
+	doc := review.NewSource(document.Snapshot{Path: v.Path, Markdown: []byte(v.Markdown)}, nil)
+	v.Threads = []Thread{ProjectThread(p, thread, &doc, f.AnswerSlots())}
 	guard := v.Threads[0].Controls[0].Guard
 	req.Replies = []review.DraftReply{
 		{Index: 0, ThreadID: thread.ID, Guard: guard, Body: "Earlier?"},

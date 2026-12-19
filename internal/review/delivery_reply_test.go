@@ -163,7 +163,7 @@ func TestPresentationStorageInvalidReplies(t *testing.T) {
 	submitFollowups(t, &f, storageReview)
 	for name, change := range map[string]func(*File, *Delivery){
 		"below v6":             func(f *File, d *Delivery) { f.Version = 5 },
-		"unsupported version":  func(f *File, d *Delivery) { f.Version = 8 },
+		"v8 without answers":   func(f *File, d *Delivery) { f.Version = 8 },
 		"no history":           func(f *File, d *Delivery) { f.Deliveries = nil },
 		"no submitted replies": func(f *File, d *Delivery) { d.Replies = nil },
 		"empty replies":        func(f *File, d *Delivery) { d.Replies = []DeliveryReply{}; f.Version = 5 },

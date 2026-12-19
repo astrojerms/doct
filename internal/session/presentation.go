@@ -123,6 +123,8 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 	var mode struct {
 		Presentation fieldPresent     `json:"presentation"`
 		Artifacts    inventoryPresent `json:"artifacts"`
+		Questions    fieldPresent     `json:"questions"`
+		QuestionScan fieldPresent     `json:"question_scan"`
 	}
 	if err := json.Unmarshal(data, &mode); err != nil {
 		return err
@@ -134,15 +136,13 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 		}
 		// Older listeners may include additional browser fields. Artifact
 		// targets and address evidence always require strict decoding.
-		if !mode.Artifacts {
+		if !bool(mode.Artifacts) && !bool(mode.Questions || mode.QuestionScan) {
 			if err := json.Unmarshal(data, v); err != nil {
 				return err
 			}
 			if !v.hasTargets() && !v.hasAddresses() {
-				for i := range v.Threads {
-					if len(v.Threads[i].Suggestions) != 0 {
-						return checkTextDecisions(data)
-					}
+				if len(v.Threads) != 0 {
+					return checkTextEvidence(data)
 				}
 				return nil
 			}

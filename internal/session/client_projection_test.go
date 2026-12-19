@@ -11,6 +11,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 )
 
@@ -187,9 +188,13 @@ func TestSharedProjectionRejectsAmplifiedArrays(t *testing.T) {
 		`{"work":[` + strings.Repeat(`{},`, review.MaxSharedRecords) + `{}]}`,
 		`{"threads":[{"messages":[` + strings.Repeat(`{},`, review.MaxSharedRecords-1) + `{}]}]}`,
 		`{"threads":[{"addressed_by":{"A":[` + strings.Repeat(`"B",`, 4*review.MaxSharedRecords) + `"B"]}}]}`,
+		`{"threads":[{"messages":[{"answer":{"value":[` + strings.Repeat(`"a",`, review.MaxSharedRecords-2) + `"b"]}}]}]}`,
+		`{"questions":[` + strings.Repeat(`{},`, question.MaxQuestions) + `{}]}`,
+		`{"questions":[{"options":[` + strings.Repeat(`{},`, question.MaxQuestions*question.MaxOptions) + `{}]}]}`,
+		`{"questions":[{"recommend":[` + strings.Repeat(`"a",`, question.MaxQuestions*question.MaxOptions) + `"b"]}]}`,
 	} {
 		var out View
-		if err := (workspaceResponse{out: &out}).UnmarshalJSON([]byte(data)); err == nil || out.Threads != nil || out.Work != nil {
+		if err := (workspaceResponse{out: &out}).UnmarshalJSON([]byte(data)); err == nil || out.Threads != nil || out.Work != nil || out.Questions != nil {
 			t.Fatal("expanded an oversized record array into a typed projection")
 		}
 	}

@@ -1,4 +1,5 @@
 import {nonblank} from './conversation.js';
+import {parseQuestion, questionDigest, validAnswer} from './questions.js';
 
 // Presentation drafts never use the ordinary draft index. The code supplies
 // 256 random bits; only its opaque digest identifies a record in IndexedDB.
@@ -47,6 +48,43 @@ function validItem(item, composing) {
     string(item.quote) && !!item.quote && (item.target === undefined || validTarget(item.target));
 }
 
+const answerFields = ['question_id', 'digest', 'kind', 'value'];
+
+// Check against the saved fence, not the current article. An editor can
+// contain unfinished input, including invalid text or no radio selection.
+function validChoice(item, editing, verified, checks) {
+  if (!only(item, 'revision', 'stale', 'body', 'start', 'quote', 'answer') ||
+      !revision(item.revision) || typeof item.stale !== 'boolean' || !index(item.start) ||
+      !string(item.body) || (!editing && item.body !== '' && (!nonblank(item.body) || /\p{Cs}/u.test(item.body))) ||
+      !only(item.answer, ...answerFields) || !revision(item.answer.digest)) return false;
+  const {quote, start, answer} = item;
+  const {digest} = answer;
+  // Don't parse and hash the entire queue on every keystroke. Reuse only
+  // the exact checked fence; the editable value is checked on every save.
+  let fence = verified.get(answer);
+  if (!fence || fence.quote !== quote || fence.digest !== digest) {
+    const question = parseQuestion(quote);
+    if (!question) return false;
+    fence = {quote, digest, question, size: encoder.encode(quote).length};
+    checks.push(async () => {
+      if (await questionDigest(quote) !== digest) throw new Error('Invalid checkpoint');
+      verified.set(answer, fence);
+    });
+  }
+  return start + fence.size <= (16 << 20) && answer.question_id === fence.question.id &&
+    answer.kind === fence.question.kind && validAnswer(fence.question, answer.value, editing);
+}
+
+function sameAnswer(comment, item) {
+  if (!item) return comment === undefined;
+  if (!only(comment, ...answerFields) || comment.question_id !== item.question_id ||
+      comment.digest !== item.digest || comment.kind !== item.kind) return false;
+  const {value} = item;
+  if (!Array.isArray(value)) return Object.is(comment.value, value);
+  return Array.isArray(comment.value) && value.length === comment.value.length &&
+    value.every((id, i) => id === comment.value[i]);
+}
+
 function point(encoded, length) {
   if (!string(encoded) || encoded.length !== Math.ceil(length / 3) * 4) return false;
   const raw = atob(encoded);
@@ -79,21 +117,38 @@ function validPending({pending, items, note, instance}, subject) {
         reply.guard === item.guard && reply.body === item.body;
     }
     const comment = comments[c++];
-    return only(comment, 'start', 'quote', 'body', 'target') && comment.start === item.start &&
-      comment.quote === item.quote && comment.body === item.body && JSON.stringify(comment.target) === JSON.stringify(item.target);
+    return only(comment, 'start', 'quote', 'body', 'target', 'answer') && comment.start === item.start &&
+      comment.quote === item.quote && comment.body === (item.body || undefined) &&
+      sameAnswer(comment.answer, item.answer) && JSON.stringify(comment.target) === JSON.stringify(item.target);
   });
 }
 
 // Validate before saving too: never advance past a usable checkpoint with a
 // partial snapshot. Live placement, permissions and binding are checked by the UI.
-function check(snapshot, subject) {
-  const {instance, submission_key, items, composition, editing, pending, note, noteStale} = snapshot;
-  if (!only(snapshot, 'instance', 'submission_key', 'revision', 'items', 'composition', 'editing', 'note', 'noteStale', 'pending') ||
+function check(snapshot, subject, verified) {
+  const checks = [];
+  const {instance, submission_key, items, composition, editing, answerEdit, pending, note, noteStale} = snapshot;
+  if (!only(snapshot, 'instance', 'submission_key', 'revision', 'items', 'composition', 'editing', 'answerEdit', 'note', 'noteStale', 'pending') ||
       !nonblank(instance) || !point(submission_key, 65) || !revision(snapshot.revision) || !string(note) ||
-      typeof noteStale !== 'boolean' || !Array.isArray(items) || items.length > 100 || !items.every(item => validItem(item, false)) ||
+      typeof noteStale !== 'boolean' || !Array.isArray(items) || items.length > 100 ||
       (composition !== null && !validItem(composition, true)) ||
-      (editing !== null && !(only(editing, 'index', 'body') && index(editing.index) && editing.index < items.length && string(editing.body))) ||
-      (pending !== null && (composition || editing || !validPending(snapshot, subject)))) throw new Error('Invalid checkpoint');
+      (editing !== null && !(only(editing, 'index', 'body') && index(editing.index) && editing.index < items.length &&
+        !items[editing.index].answer && string(editing.body))) ||
+      (answerEdit !== undefined && (editing || !validChoice(answerEdit, true, verified, checks))) ||
+      (pending !== null && (composition || editing || answerEdit || !validPending(snapshot, subject)))) throw new Error('Invalid checkpoint');
+
+  let ids;
+  for (const item of items) {
+    if (!Object.hasOwn(item, 'answer')) {
+      if (!validItem(item, false)) throw new Error('Invalid checkpoint');
+      continue;
+    }
+    if (!validChoice(item, false, verified, checks) || ids?.has(item.answer.question_id)) throw new Error('Invalid checkpoint');
+    (ids ??= new Set()).add(item.answer.question_id);
+  }
+  // Defer Web Crypto until this generation reaches the head of the save
+  // queue so a slow check can't reorder edits.
+  if (checks.length) return () => Promise.all(checks.map(verify => verify()));
 }
 
 // Each kind of record has its own database, store and authenticated label.
@@ -191,8 +246,9 @@ function draftKind({review_id, document_id, author}) {
   if (!nonblank(review_id) || !nonblank(document_id) || !nonblank(author) || encoder.encode(author).length > 4096) {
     throw new Error('Invalid reviewer or review');
   }
+  const verified = new WeakMap();
   return {
-    space: drafts, bind: [review_id, document_id, author], check: snapshot => check(snapshot, subject),
+    space: drafts, bind: [review_id, document_id, author], check: snapshot => check(snapshot, subject, verified),
     saveError, removeError, invalid: 'Invalid local draft'
   };
 }
@@ -269,7 +325,7 @@ function passKind({review_id, document_id, author}) {
 
 async function open(kind, raw, parent, initial) {
   const {space, bind, check} = kind;
-  if (initial !== undefined) check(initial);
+  const verifyInitial = initial !== undefined && check(initial);
   const text = JSON.stringify(initial);
   const id = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', raw)));
   const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
@@ -286,11 +342,12 @@ async function open(kind, raw, parent, initial) {
   }
 
   // Serialize this handle's saves only. Other tabs race in the transaction.
-  function change(data) {
+  function change(data, verify) {
     async function commit() {
       signal.throwIfAborted();
       let next = null;
       if (data !== null) {
+        if (verify) await verify();
         const generation = (previous?.generation ?? 0) + 1;
         if (!Number.isSafeInteger(generation)) throw new Conflict();
         const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -310,8 +367,8 @@ async function open(kind, raw, parent, initial) {
     async save(snapshot) {
       try {
         signal.throwIfAborted();
-        check(snapshot);
-        await change(JSON.stringify(snapshot));
+        const verify = check(snapshot);
+        await change(JSON.stringify(snapshot), verify);
       } catch (error) { fail(signal, error, kind.saveError); }
     },
     async discard() {
@@ -321,15 +378,23 @@ async function open(kind, raw, parent, initial) {
   };
   try {
     if (text !== undefined) {
-      await change(text);
+      await change(text, verifyInitial);
       return {vault};
     }
     previous = await transact(db, space, id, signal);
     if (!validRecord(previous)) throw new Error(kind.invalid);
     const data = await crypto.subtle.decrypt(params(previous), key, previous.ciphertext);
     signal.throwIfAborted();
-    const snapshot = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(data));
-    check(snapshot);
+    const decoded = new TextDecoder('utf-8', {fatal: true}).decode(data);
+    const snapshot = JSON.parse(decoded);
+    const verify = check(snapshot);
+    if (verify) {
+      // Only the browser's own JSON encoding is valid: JSON.parse alone
+      // loses duplicate fields and noncanonical numbers such as 1.0.
+      if (JSON.stringify(snapshot) !== decoded) throw new Error(kind.invalid);
+      await verify();
+      signal.throwIfAborted();
+    }
     return {snapshot, vault};
   } catch (error) {
     controller.abort();

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/review"
 )
 
@@ -25,7 +26,7 @@ type binding struct {
 // posting an ordinary reply replaces the sidecar.
 type live struct {
 	binding
-	Source   []byte
+	doc      review.Source
 	Review   review.File
 	Identity string
 	// NoReview records that no adjacent review existed. Only rounds accept
@@ -104,8 +105,9 @@ func withSource(opts Options, optional bool, fn func(*live) error) error {
 		return err
 	}
 	l := live{
-		binding: binding{Path: abs, ParentID: id},
-		Source:  source.Data, Identity: source.Fingerprint(), root: root, source: source,
+		binding:  binding{Path: abs, ParentID: id},
+		doc:      review.NewSource(document.Snapshot{Path: abs, Markdown: source.Data}, nil),
+		Identity: source.Fingerprint(), root: root, source: source,
 	}
 	sidecar, err := root.Read(review.ReviewPath(base, "", false), review.MaxSharedBytes)
 	switch {
@@ -120,7 +122,7 @@ func withSource(opts Options, optional bool, fn func(*live) error) error {
 		if err != nil {
 			return fmt.Errorf("invalid adjacent review: %w", err)
 		}
-		if err := file.ValidateSource(base, source.Data); err != nil {
+		if err := l.doc.Validate(&file); err != nil {
 			return err
 		}
 		l.DocumentID, l.Review, l.sidecar = file.DocumentID, file, sidecar
@@ -176,7 +178,8 @@ func (l *live) replace(data []byte, verify func() error) (bool, error) {
 		return false, err
 	}
 	base := filepath.Base(l.Path)
-	if err := l.Review.ValidateSource(base, data); err != nil {
+	next := review.NewSource(document.Snapshot{Path: l.Path, Markdown: data}, nil)
+	if err := next.Validate(&l.Review); err != nil {
 		return false, err
 	}
 	stage, err := l.root.Stage(base, data, l.source.Info.Mode().Perm())
@@ -193,6 +196,6 @@ func (l *live) replace(data []byte, verify func() error) (bool, error) {
 	if err != nil {
 		return result.Info != nil || errors.Is(err, boundfs.ErrRenameUncertain), err
 	}
-	l.source, l.Source, l.Identity = result, result.Data, result.Fingerprint()
+	l.source, l.doc, l.Identity = result, next, result.Fingerprint()
 	return true, nil
 }

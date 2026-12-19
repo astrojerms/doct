@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/astrojerms/doct/internal/project"
+	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/workspace"
 	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/sys/unix"
@@ -510,6 +511,25 @@ func sendTerminalReads(t *testing.T, m *model, chunks ...string) {
 	}
 	for range count {
 		deliver(t, m, in.decode(m, tea.KeyMsg{Type: tea.KeyNull}))
+	}
+}
+
+func TestTerminalQuestionPasteAndKeys(t *testing.T) {
+	source := designQuestion("choice", "approve", "recommend: yes\n") + designQuestion("reason", "clarify", "")
+	m := presentView(t, planView(session.View{DocumentID: "doc"}, source))
+	const commands = "qVSefy\r\n\x03\x1b[2J\x1b[B \x0b"
+	sendTerminalReads(t, m, "Pa"+pasteStart+commands+pasteEnd, "\r")
+	if !m.editingAnswer() || len(m.batch.answer.Picks) != 0 || len(m.batch.comments) != 0 || m.batch.prompt != "" {
+		t.Fatal("paste selected or queued a choice")
+	}
+	sendTerminalReads(t, m, "\x1b[B \r", "naText", pasteStart+commands+pasteEnd, "\r")
+	if len(m.batch.comments) != 1 || m.batch.comments[0].Answer.Value.Data != false ||
+		!m.editingAnswer() || m.batch.answer.Text != "Text"+commands || !strings.Contains(m.View(), "Invalid text") {
+		t.Fatal("real key decoding lost typed data or accepted a multiline value")
+	}
+	sendTerminalReads(t, m, "\x15OK\t", "eVsfq\x0a", pasteStart+commands+pasteEnd)
+	if m.batch.answer.Body != "eVsfq\n"+commands || m.batch.prompt != "" || m.ctx.Err() != nil || m.task != "" {
+		t.Fatal("text or paste triggered commands")
 	}
 }
 

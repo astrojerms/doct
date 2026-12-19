@@ -257,6 +257,12 @@ func (q *operation) run(ctx context.Context) (any, error) {
 	switch q.Op {
 	case "read", "outline", "section":
 		return q.source(ctx)
+	case "questions":
+		v, err := q.view(ctx, session.ThreadFilter{})
+		if err != nil {
+			return nil, err
+		}
+		return questions(v)
 	case "artifacts":
 		v, err := q.view(ctx, session.ThreadFilter{SourceOnly: true})
 		if err != nil {

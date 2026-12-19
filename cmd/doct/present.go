@@ -39,8 +39,8 @@ even with --persistent.
 Keep present or resume running in the foreground. Open the printed URL or
 run the terminal command. Loopback only (default 127.0.0.1:0); anyone with
 port access can participate but cannot write source through the session.
-Use Send review to submit queued comments, replies, or a permanent shared
-note. Finish review closes submissions, not discussions. Stop serving with
+Use Send review to submit queued answers, comments, replies, or a permanent
+shared note. Finish review closes submissions, not discussions. Stop serving with
 Ctrl-C. To recover a protected browser draft, resume on the same --addr.
 
 To show a worker's activity, pass --host-activity DIR on each launch.

@@ -54,7 +54,7 @@ func TestWorkspaceCredentialsNeverBecomeRoutingOrDiscussionData(t *testing.T) {
 	var calls atomic.Int32
 	s := trustedServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.RequestURI != "/d/A_1.2-3/api/document" || r.Header.Get("Doct-View") != "source" ||
-			r.Header.Get("Doct-Work") != "1" || r.Header.Get("Authorization") != "Bearer "+token {
+			r.Header.Get("Doct-Work") != "1" || r.Header.Get("Doct-Questions") != "1" || r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("unexpected routing or credential")
 		}
 		markdown, threads := "passage", "[]"

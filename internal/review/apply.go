@@ -47,7 +47,7 @@ func digest(data []byte) string {
 // Accept applies an exact proposal to a local file, or finishes a verified
 // interrupted publication without writing the Markdown again.
 func Accept(path, id, revision string) (Suggestion, error) {
-	edit, err := LocalWriter{Path: path}.AcceptChecked(id, revision, "", nil)
+	edit, err := LocalWriter{Path: path}.AcceptChecked(id, revision, AcceptGuard{}, nil)
 	if err != nil {
 		return Suggestion{}, err
 	}
@@ -63,10 +63,16 @@ type AcceptedEdit struct {
 	Revision   string
 }
 
+// AcceptGuard restricts the discussion containing the selected suggestion.
+type AcceptGuard struct {
+	Thread            string
+	RequireAnswerFree bool
+}
+
 // AcceptChecked checks authority and the inspected whole-thread guard under
 // the same lock that protects both replacements. As in UpdateChecked, check
 // sees the actual review ID, never a caller-supplied identity.
-func (local LocalWriter) AcceptChecked(id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
+func (local LocalWriter) AcceptChecked(id, revision string, guard AcceptGuard, check func(string) error) (AcceptedEdit, error) {
 	path := local.Path
 	lock, managed, err := lockReview(path)
 	if err != nil {
@@ -102,7 +108,7 @@ type acceptance struct {
 	authorize func() error
 }
 
-func (tx *acceptance) accept(file File, id, revision, guard string, check func(string) error) (AcceptedEdit, error) {
+func (tx *acceptance) accept(file File, id, revision string, guard AcceptGuard, check func(string) error) (AcceptedEdit, error) {
 	if check != nil {
 		tx.authorize = func() error { return check(file.DocumentID) }
 		if err := tx.authorize(); err != nil {
@@ -110,7 +116,7 @@ func (tx *acceptance) accept(file File, id, revision, guard string, check func(s
 		}
 	}
 	source := Source{Snapshot: tx.snapshot()}
-	if err := source.validate(&file); err != nil {
+	if err := source.Validate(&file); err != nil {
 		return AcceptedEdit{}, err
 	}
 	current := source.Revision()
@@ -121,8 +127,11 @@ func (tx *acceptance) accept(file File, id, revision, guard string, check func(s
 	if err != nil {
 		return AcceptedEdit{}, fmt.Errorf("%w: %v", ErrStale, err)
 	}
-	if guard != "" && guard != file.Project(Access{}).ThreadGuard(t) {
+	if guard.Thread != "" && guard.Thread != file.Project(Access{}).ThreadGuard(t) {
 		return AcceptedEdit{}, ErrStale
+	}
+	if guard.RequireAnswerFree && file.IsAnswerThread(t.ID) {
+		return AcceptedEdit{}, ErrAnswerThread
 	}
 	if os.SameFile(tx.source.info, tx.review.info) {
 		return AcceptedEdit{}, errors.New("review and document refer to the same file")
@@ -174,7 +183,7 @@ func (tx *acceptance) apply(current string, file *File, t *Thread, s *Suggestion
 		}
 		// The edit may restore a different thread's reviewed revision.
 		next := Source{Snapshot: document.Snapshot{Path: tx.source.name, Markdown: edited}}
-		if err := next.validate(file); err != nil {
+		if err := next.Validate(file); err != nil {
 			return err
 		}
 		tx.after = next.Revision()
@@ -191,7 +200,7 @@ func (tx *acceptance) apply(current string, file *File, t *Thread, s *Suggestion
 	s.Status = "accepted"
 	if pending {
 		version := file.Version
-		if tx.marker.info != nil {
+		if tx.marker.info != nil && version < 7 {
 			// A journal from an earlier release commits to the exact legacy
 			// acceptance. Finish that decision as it was, with an unknown
 			// result and without upgrading the review.
@@ -351,7 +360,7 @@ func (tx *acceptance) verify(saved, want acceptIntent, file *File, s *Suggestion
 		return conflict
 	}
 	prior := Source{Snapshot: document.Snapshot{Path: tx.source.name, Markdown: before}, revision: s.Anchor.Revision}
-	return prior.validate(file)
+	return prior.Validate(file)
 }
 
 func (tx *acceptance) checkFiles(dest *diskFile) error {

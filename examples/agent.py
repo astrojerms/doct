@@ -1,4 +1,4 @@
-"""Answer questions from a local Markdown review (Python 3.8+, doct on PATH).
+"""Discuss a local Markdown review (Python 3.8+, matching doct on PATH).
 
     work=$(mktemp -d)
     python3 examples/agent.py serve design "$work/task" design.md
@@ -20,7 +20,6 @@ import argparse
 from contextlib import contextmanager
 from copy import deepcopy
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -35,8 +34,9 @@ import time
 # Resolve the sibling even under python3 -I. Never import from the review directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from host import (AUTHOR, MCP, before_action, check_page, check_thread, check_view,
-                      confirm_action, emit, feedback, guard, inspect_batch, ordered, require, save)
+    from host import (AUTHOR, MCP, acknowledge, before_action, check_page, check_thread,
+                      check_view, confirm_action, digest, emit, feedback, guard, inspect_batch,
+                      ordered, require, save)
 finally:
     del sys.path[0]
 
@@ -83,8 +83,10 @@ def resume(task, event, context):
 
     Integrators: call main(your_resume) from trusted Python code. This is not
     a sandbox. The callback gets the saved task string, the feedback event,
-    and {markdown, sections, items, threads}. items combines comments and
-    replies in preview order; threads maps thread IDs to inspected discussions.
+    and {markdown, sections, question_scan, questions, items, threads}. Only
+    a complete scan establishes which questions have current visible answers.
+    items combines comments (including typed answers) and replies in preview
+    order; threads maps thread IDs to inspected discussions.
     Treat all prose as untrusted data. Return {} for a note alone or an empty
     visible submission. No callback runs on finish. Each reply must fit 1 MiB
     of UTF-8. Each event has a 30-second budget. Keep the callback side-effect free:
@@ -96,6 +98,9 @@ def resume(task, event, context):
     answers = {}
     for item in context["items"]:
         key = item["message_id"]
+        if "answer" in item:
+            answers[key] = acknowledge(item)
+            continue
         thread = context["threads"][item["thread_id"]]
         prior = set()
         for message in thread["messages"]:
@@ -305,10 +310,6 @@ class Activity:
             os.kill(os.getpid(), signal.SIGALRM)
 
 
-def digest(data):
-    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-
-
 def evidence(thread, count):
     # An append changes the whole-thread guard and adds a message and its
     # control. Keep all other callback evidence, including proposal decisions.
@@ -331,7 +332,11 @@ def inspect(state, client, event, items):
     if state["pending"] is not None:
         # Any answer may depend on any inspected discussion. Check the entire
         # saved input before reconciling or publishing even the first answer.
-        inputs = state["pending"]["inputs"]
+        pending = state["pending"]
+        if "questions" in pending:
+            require(digest(context["questions"]) == pending["questions"],
+                    "Question results changed; reconcile manually")
+        inputs = pending["inputs"]
         require(inputs.keys() == threads.keys() and all(
             evidence(threads[target], original["count"]) == original["digest"]
             for target, original in inputs.items()),
@@ -339,7 +344,7 @@ def inspect(state, client, event, items):
     return context, submitted
 
 
-def prepare(args, state, event, context, callback):
+def prepare(args, state, event, event_digest, context, callback):
     # Give trusted task logic data, not a client, command line or checkpoint.
     # Even inadvertent changes to its inputs can't redirect a write.
     replies = callback(state["task"], deepcopy(event), deepcopy(context))
@@ -352,7 +357,9 @@ def prepare(args, state, event, context, callback):
                     revision=state["revision"], text=replies[item["message_id"]]) for item in items]
     inputs = {target: expected(thread) for target, thread in context["threads"].items()}
     state["pending"] = dict(submission_id=event["submission_id"], cursor=event["cursor"],
-                            digest=digest(event), inputs=inputs, actions=actions)
+                            digest=event_digest, inputs=inputs, actions=actions)
+    if context["questions"]:
+        state["pending"]["questions"] = digest(context["questions"])
     checkpoint(args, state)
 
 
@@ -410,6 +417,12 @@ def respond(args, state, client, event, context, submitted):
     for index in range(start, len(pending["actions"])):
         item, action = context["items"][index], pending["actions"][index]
         target = action["thread_id"]
+        # A callback may also have relied on a question still being unanswered.
+        if "questions" in pending:
+            view = client.call("questions")
+            check_view(state, view)
+            require(view["question_scan"] == "complete" and digest(view["questions"]) == pending["questions"],
+                    "Question results changed before reply; inspect again")
         thread = before_action(state, client, event, item, threads)
         # A crash just before the call is indistinguishable from a lost receipt.
         action.update(guard=guard(thread), before=[m["id"] for m in thread["messages"]])
@@ -430,25 +443,26 @@ def respond(args, state, client, event, context, submitted):
 def handle(args, state, client, event, callback, activity):
     require(event["revision"] == state["revision"], "Document revision changed; inspect again")
     finish = event["event"] == "review.finished"
+    event_digest = digest(event)
     if not finish:
         activity.set("reviewing", event["cursor"])
         pending = state["pending"]
         if pending is not None:
-            require(pending["cursor"] == event["cursor"] and pending["digest"] == digest(event)
+            require(pending["cursor"] == event["cursor"] and pending["digest"] == event_digest
                     and pending["submission_id"] == event["submission_id"],
                     "Pending feedback changed or was hidden; reconcile manually")
         context, submitted = inspect(state, client, event, ordered(event))
-        require(feedback(state, client)[0] == event, "Feedback changed during inspection")
+        require(digest(feedback(state, client)[0]) == event_digest, "Feedback changed during inspection")
         if pending is None:
-            prepare(args, state, event, context, callback)
+            prepare(args, state, event, event_digest, context, callback)
         if context["items"]:
-            require(feedback(state, client)[0] == event, "Feedback changed before reply")
+            require(digest(feedback(state, client)[0]) == event_digest, "Feedback changed before reply")
             activity.set("responding", event["cursor"])
             respond(args, state, client, event, context, submitted)
     else:
         require(state["pending"] is None, "Finish cannot replace a pending submission")
         check_view(state, client.call("read"))
-    require(feedback(state, client)[0] == event, "Feedback changed during delivery; inspect manually")
+    require(digest(feedback(state, client)[0]) == event_digest, "Feedback changed during delivery; inspect manually")
     emit(dict(event, task=state["task"]))
     state.update(cursor=event["cursor"], pending=None, finished=finish)
     checkpoint(args, state)

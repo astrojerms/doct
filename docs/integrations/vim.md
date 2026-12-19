@@ -113,6 +113,22 @@ answer is `current` only while the revision and attached passage still
 match. Even a move to identical words elsewhere makes that review `stale`.
 Neither outcome accepts an edit.
 
+### Read a design answer
+
+For [design questions](../guides/questions.md), use doct v0.21.0 or later
+and the matching plugin. Look for **Design answer** on the opening
+message. For example, `approve = false (rejected)` is a rejection even if
+someone edits the **Explanation** to say “Yes.”
+
+Check the question ID and digest, reviewed revision, and byte range
+against the **Original** question, not today's placement. An answer is
+`stale` if the source changes, the discussion moves to another passage,
+or doct can't verify the original question. A withdrawn message no longer
+shows a choice.
+
+`:DoctReply` adds a comment. It can't submit or change an answer. Even a
+`current` approval is feedback, not permission to act.
+
 ### Start from the terminal reader
 
 You can also start from the [terminal review](../guides/terminal.md#terminal-review)

@@ -4,6 +4,7 @@ import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
+import {answerDetails, answerSummary, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
 import {createRounds} from './rounds.js';
@@ -613,6 +614,21 @@ function navigateRecord(id, message, suggestion, origin) {
   selectTarget(id, message, {viaLink: true, acknowledge: true, origin});
   focusThread('card', suggestion);
 }
+const questions = createQuestions({
+  room, button, project, navigate: navigateRecord, getView: () => view, getSource: () => source,
+  getReview: () => presentation,
+  visit({start, end}) {
+    reader.clearMatch();
+    clearSelection();
+    const range = project({start, end});
+    if (!range) return showSourceRange(start, end);
+    const block = revealSource(range) || range.startContainer.parentElement.closest('pre') || article;
+    if (!block.hasAttribute('tabindex')) block.tabIndex = -1;
+    mark('match', [range]);
+    block.focus({preventScroll: true});
+    passage(range);
+  }
+});
 const collaboration = createCollaboration({
   shared, room, button, getView: () => view, getSource: () => source, canEdit, canComment, save, refresh, notify,
   ready: instance => synced && !saving && !!instance && instance === view.instance,
@@ -736,11 +752,12 @@ async function copyLink(target, link) {
 function timeLabel(value) {
   const time = document.createElement('time');
   time.dateTime = time.title = value;
-  time.textContent = timestamp.format(new Date(value));
+  const date = new Date(value);
+  time.textContent = Number.isFinite(date.getTime()) ? timestamp.format(date) : 'Time unavailable';
   return time;
 }
 
-function appendMessage(container, record, parent, control, kind) {
+function appendMessage(container, record, parent, control, kind, warning) {
   const row = document.createElement('div');
   const by = document.createElement('strong');
   by.textContent = record.author;
@@ -791,7 +808,10 @@ function appendMessage(container, record, parent, control, kind) {
       if (workspace) workspace.share(target);
       else copyLink(target, `${location.origin}/${messageFragment(parent, id)}`);
     });
-    workspace?.references(actions, record.body);
+    // A generated summary quotes the literal value, not an authored link.
+    if (workspace && !warning && record.body.includes('#') && (!record.answer || record.body !== answerSummary(record.answer))) {
+      workspace.references(actions, record.body);
+    }
     if (control.manage && !record.request && !record.response) {
       button(actions, 'Edit', () => compose({...guarded('edit', control), parent, kind}));
       const label = `Delete ${kind}`;
@@ -935,9 +955,15 @@ function threadCard(thread, i, expanded) {
   const content = find('.messages');
   const opener = messages[0]?.created_at === thread.created_at;
   if (!opener) appendMessage(content, thread);
+  const details = answerDetails(thread, view.revision);
   messages.forEach((item, index) => {
-    appendMessage(content, item, id, thread.controls[index + 1], opener && !index ? 'comment' : 'reply');
+    appendMessage(content, item, id, thread.controls[index + 1], opener && !index ? 'comment' : 'reply', answerWarning(thread, item));
   });
+  if (details) {
+    const body = content.querySelector('.message:first-child .message-body');
+    if (body) body.before(details);
+    else content.prepend(details);
+  }
   find('.reply').hidden = !canComment() || status === 'resolved';
   find('.resolve').hidden = !canEdit();
   find('.reattach').hidden = !canEdit() || !!thread.target;
@@ -1179,7 +1205,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   // The first conditional response differs on the wire even when nothing
   // changed. Compare just the review once, without retaining the full HTML.
   if (updates.articleKey && !updates.displayed && !html && reviewer === updates.displayedReviewer &&
-      JSON.stringify(snapshot) === JSON.stringify(view)) return;
+      JSON.stringify(snapshot) === JSON.stringify(view) && sameAnswerEvidence(snapshot.threads, view.threads)) return;
   const initial = !view;
   const renamed = snapshot.path !== view?.path;
   // A first write assigns the review its ID. Replacing an existing ID,
@@ -1216,6 +1242,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     // readUpdates rejects a changed login before render. Losing the review
     // invalidates the target, not the signed-in reviewer's unsent text.
     collaboration.detach(replaced ? 'The review changed.' : 'The review session changed.');
+    questions.clear();
     reader.clear();
     room.clear();
     follow = null;
@@ -1244,7 +1271,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     presentation = createPresentation({
       signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, presentationChanged,
       getView: () => view, getDraft: () => draft, synced: () => synced, targetLabel, syncTargets: () => artifacts.sync(),
-      restoreTarget, restoreComposition, closeComposer, updateComposer,
+      restoreTarget, restoreComposition, closeComposer, updateComposer, questions,
       sourceText: (start, end) => decoder.decode(source.subarray(start, end)),
       navigate(id, messageID) {
         selectTarget(id, messageID, {viaLink: true, acknowledge: true});
@@ -1253,6 +1280,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     });
   }
   linkedReview ||= view.document_id;
+  questions.render(redraw);
   updateComposer();
   if (presentation && !presentation.accepting && (searchHit || selected)) clearSelection();
   renderTrash();
@@ -1328,6 +1356,9 @@ async function request(path, signal, data, reviewer) {
     if (participation && (options.body.length > 4096 || encoder.encode(options.body).length > 4096)) {
       throw new RangeError('Presence request is too large.');
     }
+  }
+  if (path.endsWith('/api/document') || path.endsWith('/api/threads')) {
+    (options.headers ??= {})['Doct-Questions'] = '1';
   }
   const response = await fetch(path, options);
   // Both refresh and a presentation's pre-send probe read this binding.
@@ -1454,7 +1485,7 @@ async function readUpdates(current) {
       const deadline = read ? AbortSignal.any([signal, read.signal, AbortSignal.timeout(15000)]) :
         presentation ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : signal;
       const response = await request(`${current.prefix || ''}/api/document`, deadline, undefined, reviewer);
-      text = await response.text();
+      text = await documentText(response);
       if (!connected()) break;
       // A presentation refusal in a concurrent probe or send supersedes
       // even a successful read that started before that refusal.
@@ -1520,6 +1551,10 @@ async function readUpdates(current) {
            (view && !presentation?.matches(snapshot)))) {
         return presentationChanged();
       }
+      if (snapshot.question_scan === 'complete' && snapshot.questions?.length) bytes ??= encoder.encode(snapshot.markdown);
+      await checkQuestions(snapshot, bytes, text);
+      if (!connected()) break;
+      if (read?.signal.aborted || current.refused) continue;
       render(snapshot, reviewer, bytes);
       // Only a rendered article can satisfy a later conditional read. A
       // submission probe, superseded GET or previous login cannot supply it.
@@ -1660,6 +1695,7 @@ function disconnect(leavePresence = false) {
 function clearReview(endSession = false) {
   presentation?.clear();
   presentation = null;
+  questions.clear();
   collaboration.clear();
   rounds.clear();
   reader.clear(endSession);

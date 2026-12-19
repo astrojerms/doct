@@ -40,7 +40,7 @@ func remoteTools(t *testing.T, c *mcpClient, role string) {
 		t.Fatal("agent discovery failed")
 	}
 	list := c.request(t, "tools/list", params{})
-	want := strings.Fields("artifacts changes inbox link notifications outline read search section summary thread threads")
+	want := strings.Fields("artifacts changes inbox link notifications outline questions read search section summary thread threads")
 	if role == "commenter" || role == "proposer" {
 		want = append(want, "address", "approve", "comment", "complete", "reply")
 	}
@@ -215,6 +215,10 @@ func TestAccessAgentMCPRoles(t *testing.T) {
 	for _, x := range []struct{ token, name, ceiling string }{{s.observer, "observer", "proposer"}, {s.bot, "bot", ""}} {
 		reader := s.remoteMCP(t, x.token, x.name, x.ceiling)
 		remoteTools(t, reader, "reader")
+		inventory := reader.call(t, "questions", params{})
+		contains(t, inventory, `"question_scan":"complete"`, initial.DocumentID, initial.Revision)
+		exclude(t, inventory, `"instance":`, `"markdown":`)
+		reader.denied(t, "questions", params{"path": path})
 		if decode[response](t, reader.call(t, "thread", params{"id": id})).Thread.ID != id {
 			t.Fatal("remote reader couldn't inspect its thread")
 		}
@@ -279,6 +283,7 @@ func deniedMCP(t *testing.T, c *mcpClient, id, cursor string) {
 		t.Fatal("remote tool discovery survived loss of access")
 	}
 	c.denied(t, "read", params{})
+	c.denied(t, "questions", params{})
 	c.denied(t, "changes", params{"since": cursor})
 	c.denied(t, "reply", params{"id": id, "body": "After revocation"})
 }

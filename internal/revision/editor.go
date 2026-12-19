@@ -41,7 +41,7 @@ func (e *Editor) Reload() error {
 		if err != nil {
 			return Editor{}, err
 		}
-		return Editor{opts: e.opts, bound: l.binding, identity: l.Identity, source: l.Source, images: g.Images}, nil
+		return Editor{opts: e.opts, bound: l.binding, identity: l.Identity, source: l.doc.Markdown, images: g.Images}, nil
 	})
 	if err == nil {
 		*e = next
@@ -61,7 +61,7 @@ func (e *Editor) Compare(draft []byte) (Comparison, error) {
 			return Comparison{}, err
 		}
 		meta := l.meta(e.opts.Path)
-		before := g.snapshot(l.Source).side("current", meta.Revision)
+		before := g.snapshot(l.doc.Markdown).side("current", meta.Revision)
 		after := g.snapshot(draft).side("draft", sourceRevision(draft))
 		return comparison(meta, before, after, &l.Review)
 	})
@@ -86,7 +86,7 @@ func (e *Editor) Save(draft []byte) (Recorded, error) {
 		if err := l.check(true); err != nil {
 			return Recorded{}, err
 		}
-		if bytes.Equal(l.Source, draft) {
+		if bytes.Equal(l.doc.Markdown, draft) {
 			return Recorded{Meta: l.meta(e.opts.Path)}, nil
 		}
 		store, err := openLedger(l.binding)

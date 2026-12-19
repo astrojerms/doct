@@ -27,6 +27,11 @@ Use Up and Down to move through choices and Enter to select one. In search,
 Down on the last result loads the next page if available. Esc dismisses a
 dialog or clears the passage selection outside a dialog.
 
+In [**Questions**](../guides/browser.md#answer-a-design-question), use
+Tab and Shift-Tab to reach questions and actions. Use Space for checkboxes
+and Enter on rank move buttons. **Queue answer** adds to a private preview;
+**Cancel answer** keeps any previous item. Closing the dialog isn't a send.
+
 ## Terminal keys
 
 In a [terminal review](../guides/terminal.md), keys are case-sensitive.
@@ -97,11 +102,27 @@ list and Enter visits a discussion or opens a pending proposal's diff.
 | `E` / `d` / `L` in messages | Edit the selected message (Ctrl-U clears the text) / withdraw it / show a copyable link. |
 | `U` / `D` in normal mode | Remove the current highlight / delete the entire thread. |
 | `u` | Undo on the current thread, selected message, or trash entry, depending on the view. |
-| `P` in messages or trash | Preview [purge](../guides/discussions.md#purge-retained-content) on a local, single-document path only. |
+| `P` in messages or trash | Preview [purge](../guides/discussions.md#purge-retained-content) on a local, single-document path only. In normal mode `P` opens [design questions](#design-question-keys) instead. |
 
 Read the entire confirmation (`G` to reach the end). Press `y` for deletion,
 mark removal, or undo. Only uppercase `Y` confirms **irreversible purge**.
 Esc cancels.
+
+### Design question keys
+
+| Keys | Action |
+| --- | --- |
+| `P` in normal mode or **Questions** in `:` | Open the [question view](../guides/terminal.md#answer-a-design-question), including on a local file. In `:`, search by kind or question ID to jump directly to a prompt. |
+| `n` / `p`, `j` / `k`, `g` / `G` | Next / previous question, scroll, or jump to the top / end. |
+| Enter, then `P` | Visit the exact source, then return. |
+| `[` / `]`, `r` | Choose a visible answer, then visit its discussion. |
+| `a` | In an open presentation, answer privately or revise a queued answer. |
+| Up / Down, Space | Move and choose or toggle. For rank, move the focused choice up with `+` or down with `-`. |
+| Tab, Ctrl-J | Switch between value and explanation. Insert a newline in the explanation. |
+| Ctrl-U, Page Up / Page Down | Clear the text field, or scroll the editor. |
+| Ctrl-L | Inspect the document without closing the editor. Press Ctrl-L again to return. |
+| Ctrl-R | Inspect a stale edit for reselection. Confirm an unchanged question with `y`. |
+| Enter / Esc in the editor | Queue the answer / cancel the edit. Confirm cancellation if prompted. |
 
 ### Request review and decide proposals
 
@@ -133,7 +154,7 @@ artifact. Actions also depend on your role. See
 ## Presentation keys
 
 On a `demo`, `present`, or `resume` URL, new passage comments, artifact
-comments, and replies queue privately while submissions are open. Highlights
+comments, design answers, and replies queue privately while submissions are open. Highlights
 and status changes take effect immediately. **Reloading or quitting can
 lose unsent work** unless you enable [encrypted recovery](configuration.md#presentation-draft-recovery)
 for that draft. See [Send a review](../getting-started/working-with-agents.md#send-a-review).
@@ -152,8 +173,8 @@ In the terminal, press `V` to open the review preview, then use these keys:
 | Keys | Action in the preview |
 | --- | --- |
 | `n` / `p`, `j` / `k`, `g` / `G` | Choose the next / previous item, scroll, or jump to the top / end. |
-| `e` / `d` | Edit a comment or reply and save with Enter / remove it after confirming with `y`. |
-| `r` | Reselect a stale target with `Y` or a passage with `v`, movement, and `c`. On a reply, inspect the same thread and press `y` to renew that item. |
+| `e` / `d` | Edit a comment, answer, or reply and save with Enter / remove it after confirming with `y`. |
+| `r` | Reselect a stale target with `Y` or a passage with `v`, movement, and `c`. On an answer or reply, inspect the unchanged question or the same thread and press `y` to renew just that item. |
 | `K` | Show a new recovery code. Keep it separately, then press `y` to enable recovery for this draft. |
 | `u` | Unlock a saved draft with its code and Enter. After a listener restart, verify the new session before confirming with `y`. |
 | `D` | Discard the active draft after confirming with `y`. Not available for an uncertain send or finish. |

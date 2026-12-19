@@ -242,18 +242,25 @@ func sendPresentation(t *testing.T, req *http.Request) presentationResult {
 	return presentationResult{res.StatusCode, string(data)}
 }
 
-func (p *livePresentation) request(t *testing.T, endpoint string, body any, wantStatus int) string {
+func expectPresentation(t *testing.T, req *http.Request, wantStatus int) string {
 	t.Helper()
-	got := sendPresentation(t, p.newRequest(t, endpoint, body))
+	got := sendPresentation(t, req)
 	if got.status != wantStatus {
-		t.Fatalf("%s: want %d, got %d: %s", endpoint, wantStatus, got.status, got.text)
+		t.Fatalf("%s: want %d, got %d: %s", req.URL.Path, wantStatus, got.status, got.text)
 	}
 	return got.text
 }
 
+func (p *livePresentation) request(t *testing.T, endpoint string, body any, wantStatus int) string {
+	t.Helper()
+	return expectPresentation(t, p.newRequest(t, endpoint, body), wantStatus)
+}
+
 func (p *livePresentation) snapshot(t *testing.T) presentationView {
 	t.Helper()
-	return decode[presentationView](t, p.request(t, "/api/document", nil, 200))
+	req := p.newRequest(t, "/api/document", nil)
+	req.Header.Set("Doct-Questions", "1")
+	return decode[presentationView](t, expectPresentation(t, req, 200))
 }
 
 func (p *livePresentation) batch(id, author, note string, finish bool, comments ...presentationComment) map[string]any {

@@ -10,6 +10,7 @@ a reviewer sent back, [receive a review](#receive-a-review).
 
 | Task | Use |
 | --- | --- |
+| Discuss a choice in the design | [Design answers](#discuss-a-design-answer), not a named review request |
 | Ask a question on a drawing or wireframe | [Artifact targets](#ask-about-an-artifact), not screen coordinates |
 | Inspect a discussion mentioned on GitHub | [Local PR references](#follow-a-pr-reference-locally) |
 | Connect an agent to an initialized HTTPS review | [Separate agent access](../guides/sharing.md#give-an-agent-access) and a [CLI or MCP connection](../reference/mcp.md#connect-a-remote-agent), not an editor token or repository copy |
@@ -195,6 +196,8 @@ Upgrade to v0.19.0 or later before receiving queued replies.
    and reviewed revision again. For an opener, match the exact quote and
    range. Use `section_id` and `section_start` for duplicate headings;
    `heading` is only a [preview](../reference/presentations.md#feedback-format).
+   For a [design answer](#discuss-a-design-answer), verify the typed
+   choice and original question, not just the explanation.
    For a drawing, [verify the exact target and placement](agent-hosts.md#answer-a-question-about-a-drawing).
    A separate in-place poll or MCP launch needs its own approved `--asset`
    for each image. Stop on stale evidence, missing targets, or lost access.
@@ -208,6 +211,48 @@ For a stream, [keep serving and read events](agent-hosts.md#continue-the-task).
 For a local stdio client, [poll with MCP](../reference/presentations.md#poll-with-mcp).
 If live access stopped, use `doct resume REVIEW_ID --json` and share the
 fresh destinations after verifying the saved IDs.
+
+## Discuss a design answer
+
+With v0.21.0 or later, [ask a question in Markdown](../guides/questions.md#write-a-question)
+and collect answers during a presentation. The first submitted answer
+requires format 8. [Upgrade everyone sharing the review](../getting-started/installation.md#upgrade-a-shared-review)
+first. To try an example, [discuss a migration decision](agent-hosts.md#discuss-a-design-decision).
+
+For an authorized local `plan.md` with an adjacent review:
+
+```sh
+doct questions plan.md --json
+doct summary plan.md --json
+doct thread plan.md THREAD_ID --json
+```
+
+Replace `THREAD_ID` with the `thread_id` of the answer you want to discuss.
+The [questions result](../reference/cli.md#design-questions) includes visible answers
+across presentations, even in resolved threads. Check `question_scan`
+before interpreting an empty list. A recommendation isn't a vote.
+`answered: true` means at least one answer is current, not that reviewers
+agree. Keep every answer distinct by thread and opener ID. `summary`
+and `work` identify remaining discussion, not which events you processed.
+
+**For presentation work**, use [bound MCP and the saved cursor](agent-hosts.md#recover-without-acting-twice).
+Match the submitted `answer` to `thread.messages[0].answer` and to the
+exact row returned by `questions`. Compare the reviewed bytes and revision,
+`thread.answer_selection`, and current placement. On a mismatch or stale
+answer, stop. Don't switch to an ordinary local write.
+
+**For a separately authorized local discussion**, check that the thread
+is open, attached to the same question, and current. Supply the inspected
+`revision` and `thread.controls[0].guard` as `REV` and `TOKEN`:
+
+```sh
+doct reply plan.md THREAD_ID --revision REV --guard TOKEN --author Ada --body-stdin < reply.md
+```
+
+Use your own nonblank reply in `reply.md`. This command checks the
+revision and whole thread, not a presentation ID. Check the result before
+continuing. A design approval is feedback, not permission to implement a
+choice, approval of a named request, or acceptance of an edit.
 
 ## Ask about an artifact
 

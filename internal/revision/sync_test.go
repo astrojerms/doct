@@ -17,7 +17,7 @@ func syncPlan(t *testing.T, opts Options, after string) SyncHistory {
 	var plan SyncHistory
 	liveMust(t, withLive(opts, func(l *live) error {
 		var err error
-		plan, err = PlanSync(l.Path, l.ParentID, l.DocumentID, l.Source, []byte(after))
+		plan, err = PlanSync(l.Path, l.ParentID, l.DocumentID, l.doc.Markdown, []byte(after))
 		return err
 	}))
 	raw, err := json.Marshal(plan)
@@ -183,7 +183,7 @@ func TestSyncHistoryPreflightLastSlot(t *testing.T) {
 		for len(idx.Records) < maxEntries-1 {
 			r := idx.Records[0]
 			r.ID = reserveIDs()[0]
-			actionWrite(t, filepath.Join(store.directory, r.ID), l.Source)
+			actionWrite(t, filepath.Join(store.directory, r.ID), l.doc.Markdown)
 			st, err := d.stat(r.ID)
 			if err != nil {
 				return err
@@ -201,7 +201,7 @@ func TestSyncHistoryPreflightLastSlot(t *testing.T) {
 	h := syncPlan(t, opts, "new")
 	actionReplace(t, opts.Path, []byte("unsaved"))
 	liveMust(t, withLive(opts, func(l *live) error {
-		_, err := PlanSync(l.Path, l.ParentID, l.DocumentID, l.Source, []byte("new"))
+		_, err := PlanSync(l.Path, l.ParentID, l.DocumentID, l.doc.Markdown, []byte("new"))
 		if !errors.Is(err, errCapacity) {
 			t.Fatalf("allowed two observations in one slot: %v", err)
 		}

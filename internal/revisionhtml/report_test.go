@@ -88,7 +88,8 @@ func TestOnlySelectedPicturesAndInertSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	const injection = `</code></pre><script>bad()</script><img src="file:///etc/passwd">`
-	md := []byte("![Panel](panel.svg)\n\n![Other](https://invalid.test/img)\n\n" + injection)
+	const question = "~~~doct-question\nversion: 1\nid: publish\nkind: approve\nprompt: <form><input></form>" + injection + "\n~~~"
+	md := []byte("![Panel](panel.svg)\n\n![Other](https://invalid.test/img)\n\n" + injection + "\n\n" + question)
 	c := revision.Comparison{
 		Meta:   revision.Meta{Path: "/private/author/project/plan.md"},
 		Before: revision.Side{Markdown: md}, After: revision.Side{Markdown: md, Assets: asset.Set{"panel.svg": picture}},
@@ -101,6 +102,8 @@ func TestOnlySelectedPicturesAndInertSource(t *testing.T) {
 			continue
 		}
 		switch n.Data {
+		case "input", "form":
+			t.Fatal("passive comparison activated a question")
 		case "script":
 			scripts++
 			if strings.Contains(text(n), "bad()") {

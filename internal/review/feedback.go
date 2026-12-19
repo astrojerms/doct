@@ -24,8 +24,8 @@ func (s *Store) ObserveFeedbackWithAssets(images asset.Set, project func(*Source
 	for range 2 {
 		w, file, err := s.load()
 		if err == nil {
-			source := Source{Snapshot: w.snapshot(), images: images}
-			if err := source.validate(&file); err != nil {
+			source := NewSource(w.snapshot(), images)
+			if err := source.Validate(&file); err != nil {
 				return nil, err
 			}
 			result := project(&source, &file)

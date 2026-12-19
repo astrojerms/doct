@@ -143,6 +143,11 @@ func (m *model) resize(w, h int) {
 	if m.batch != nil && m.batch.preview {
 		m.drawReview(false)
 	}
+	if m.editingAnswer() {
+		m.focusAnswer()
+	} else if m.questions != nil {
+		m.questions.lines = nil
+	}
 	if m.batch != nil && m.batch.dialog.lines != nil {
 		m.drawReviewDialog()
 	}

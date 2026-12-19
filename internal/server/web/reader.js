@@ -1,4 +1,5 @@
 import {targetLabel} from './artifacts.js';
+import {answerWarning} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const article = $('#document');
@@ -36,14 +37,14 @@ function sourceMatches(text, pattern) {
 // Comparison labels and deleted words aren't part of the current heading
 // or a search hit. Projected hits always start and end in mapped text nodes.
 function currentText(root, range) {
-  if (root.nodeType === Node.TEXT_NODE || !root.querySelector('[data-ghost]')) {
+  if (root.nodeType === Node.TEXT_NODE || !root.querySelector('[data-ghost], .question-link')) {
     return range ? range.toString() : root.textContent;
   }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   if (range) walker.currentNode = range.startContainer;
   let text = '';
   for (let node = range?.startContainer ?? walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.parentElement.closest('[data-ghost]')) continue;
+    if (node.parentElement.closest('[data-ghost], .question-link')) continue;
     if (node === range?.endContainer) return text + node.data.slice(0, range.endOffset);
     text += node === range?.startContainer ? node.data.slice(range.startOffset) : node.data;
   }
@@ -288,6 +289,8 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       title.textContent = `#${i + 1} · ${label} · ${thread.status} · ${place}` +
         (read.unread(thread) ? ' · unread' : '');
       detail.textContent = snippet(message?.body ?? (original ? thread.original_quote : thread.anchor.quote), at);
+      const warning = message && answerWarning(thread, message);
+      if (warning) detail.prepend(`${warning} `);
       if (thread.target) detail.prepend(`${targetLabel(thread.target)} · `);
     }
     item.append(title, detail);

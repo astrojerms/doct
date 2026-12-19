@@ -17,6 +17,8 @@ find your feedback, recover a draft, or save a change.
 - [Review offline in the terminal](guides/terminal.md) or
   [start a live browser review](guides/browser.md).
 - [Find a thread, correct a message, or restore a discussion](guides/discussions.md).
+- [Ask and answer design questions](guides/questions.md). Try all seven
+  [question kinds](guides/questions.md#question-kinds) in the [migration plan](examples/migration.md).
 - [Comment on a diagram, table, code block, or image](guides/diagrams-and-images.md).
   See the [stalled-job example](examples/queue.md).
 - [Change reading preferences](reference/configuration.md),
@@ -49,7 +51,8 @@ find your feedback, recover a draft, or save a change.
 - [Command line](reference/cli.md), [JSON for scripts](reference/cli.md#json-for-scripts),
   and [review requests and proposals](reference/review-commands.md)
 - [Storage, permissions, and review formats](reference/storage.md)
-- [Presentation sessions and feedback](reference/presentations.md)
+- [Design question results](reference/cli.md#design-questions) and
+  [presentation sessions and feedback](reference/presentations.md)
 - [Model Context Protocol (MCP) tools](reference/mcp.md) and
   [HTTP API](reference/http-api.md)
 

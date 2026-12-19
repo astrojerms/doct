@@ -59,14 +59,14 @@ Each presentation client SHALL keep unsent work in memory by default, scoped to 
 
 ### Requirement: Publish one explicit batch atomically
 
-**Send review** SHALL publish at least one new comment, reply or cover note. Require nonblank message bodies and a nonblank note when supplied. Check authority, actual binding, open state, reviewed bytes and every target under the cooperating write lock. Publish all new threads, appended messages and one delivery record in one atomic sidecar replacement, never by a series of independent posts.
+**Send review** SHALL publish at least one new comment, reply or cover note. Require nonblank message bodies and a nonblank note when supplied. Only an answer comment may omit its `body` on submission; store a nonblank summary in that case. Check authority, actual binding, open state, reviewed bytes and every target under the cooperating write lock. Publish all new threads, appended messages and one delivery record in one atomic sidecar replacement, never by a series of independent posts.
 
 #### Scenario: Inspect the disclosure and submit the displayed batch
 
 - **WHEN** a reviewer previews a batch with or without a cover note
 - **THEN** before sending, the client explains that any included note becomes permanent shared submission history, not a withdrawable thread message
 - **AND** choosing Send review submits one JSON object to `POST /api/review` containing the displayed `review_id`, `document_id`, `instance` and `revision`, a stable client-generated `submission_id`, reviewer `author`, optional cover `note`, ordered new `comments` and ordered `replies` as applicable
-- **AND** each comment specifies an exact byte `start`, `quote` and `body`, plus `target` for an artifact; each reply specifies only `index`, `thread_id`, `guard` and `body`; `finish` is absent or false
+- **AND** each comment specifies an exact byte `start` and `quote`, plus `target` for an artifact or `answer` for a design question, never both; `body` is required except on an answer; each reply specifies only `index`, `thread_id`, `guard` and `body`; `finish` is absent or false
 - **AND** the public API and terminal use `application/json`; the browser sends the same object sealed for the original listener in an `application/octet-stream` envelope, with no plaintext fallback
 - **AND** both forms require the same host, origin, JSON validation, publication checks and receipt semantics
 
@@ -74,7 +74,7 @@ Each presentation client SHALL keep unsent work in memory by default, scoped to 
 
 - **GIVEN** the browser pinned the presentation's `submission_key` and identity from its first trusted snapshot and the original listener's successful preflight response is held
 - **WHEN** another listener takes the same address before the response is released and the browser attempts the first send or a deliberate retry
-- **THEN** even if the replacement receives the POST, its body reveals no readable submission ID, reviewer, note, quote, target, guard or message body
+- **THEN** even if the replacement receives the POST, its body reveals no readable submission ID, reviewer, note, quote, target, answer, guard or message body
 - **AND** the browser does not follow redirects, switch keys, send plaintext or automatically retry; a deliberate retry for that listener reuses the exact sealed bytes
 - **AND** a listener unable to open the envelope returns 409 without publication, plaintext, a receipt or proof that a previous attempt failed; the browser preserves the uncertain batch for inspection
 
@@ -105,7 +105,7 @@ Each presentation client SHALL keep unsent work in memory by default, scoped to 
 
 - **WHEN** the reviewer submits a nonblank note with no comments or replies after seeing the sharing disclosure
 - **THEN** even with both lists omitted, one submission contains the note, the receipt has `thread_ids: []` and no `reply_ids`, and no thread or finish is fabricated
-- **AND** a blank review or any included comment or reply with a blank body fails without publication, even alongside a valid note
+- **AND** a blank review or any included comment or reply with an explicitly blank body fails without publication, even alongside a valid note
 
 #### Scenario: Refuse a single bad target
 
@@ -216,7 +216,7 @@ Clients SHALL bind one submission ID to each intended send or finish before tran
 
 ### Requirement: Preserve delivery history without copying discussion bodies
 
-A committed submission or finish SHALL require at least v4, an artifact opener at least v5 and a submitted reply v6. Upgrade atomically, preserving document identity, discussion, attribution and history. Keep append-only `deliveries` with a consecutive `cursor` starting at 1 per presentation. Validate history before use and never downgrade it.
+A committed submission or finish SHALL require at least v4, an artifact opener at least v5, a submitted reply at least v6 and a submitted design answer at least v8. Upgrade atomically, preserving document identity, discussion, attribution and history. Keep append-only `deliveries` with a consecutive `cursor` starting at 1 per presentation. Validate history before use and never downgrade it.
 
 #### Scenario: Record the evidence for one delivery
 
@@ -233,10 +233,10 @@ A committed submission or finish SHALL require at least v4, an artifact opener a
 
 #### Scenario: Upgrade on publication of a queued reply
 
-- **WHEN** a reviewer posts an ordinary reply, saves a private draft, sends openers, sends only a note, finishes or tries a rejected mixed send on a pre-v6 review
-- **THEN** none requires v6; requests without replies retain byte-compatible v4 and v5 digest input and omit reply fields from stored records and receipts
-- **WHEN** the first queued reply commits
-- **THEN** the same write upgrades to v6, preserving earlier replay results, and readers supporting at most v5 refuse it without rewriting it; later changes and purge retain v6
+- **WHEN** a reviewer posts an ordinary reply, saves a private draft, sends openers without design answers, sends only a note, finishes or tries a rejected mixed send on a pre-v6 review
+- **THEN** none requires v6; requests without replies or design answers retain byte-compatible v4 and v5 digest input; all sends without replies omit reply fields from stored records and receipts
+- **WHEN** the first queued reply commits without design answers on that pre-v6 review
+- **THEN** the same write upgrades to v6, preserving earlier replay results, and readers supporting at most v5 refuse it without rewriting it; later changes and purge retain at least v6
 
 #### Scenario: Validate a submitted reply across moderation
 
@@ -277,7 +277,7 @@ A committed submission or finish SHALL require at least v4, an artifact opener a
 
 #### Scenario: Reject a substituted delivery target
 
-- **WHEN** a delivery omits a required digest, adds one to a text item, uses it below v5 or disagrees with the referenced visible or retained selection, even for another region of the same quoted image
+- **WHEN** a delivery omits a required `target_digest`, adds one to a text item, uses it below v5 or disagrees with the referenced visible or retained selection, even for another region of the same quoted image
 - **THEN** inspection, replay and mutation fail without acknowledging a receipt, disclosing the mismatched target or rewriting history
 
 ### Requirement: Deliver current visible feedback with original targets
@@ -502,3 +502,74 @@ The project SHALL exercise the supported continuation host, real listener, brows
 - **WHEN** a client with encrypted recovery loses its finish receipt and reopens to a finished review
 - **THEN** the durable finish closes new submissions but does not by itself identify who finished; a deliberate exact retry reconciles that pending operation, with one terminal event and no invented feedback
 - **AND** another reviewer's intervening finish cannot be claimed as the pending operation's success
+
+### Requirement: Send answers as opening comments
+
+`POST /api/review` SHALL accept `answer` only on an opening comment in a presentation submission. Require the interactive-questions object `{question_id, digest, kind, value}` beside `start`, `quote` and optional `body`. Keep each answer inside the same private batch, transport protections, size limits, ordering, atomic write and receipt as other comments. Never infer an answer from text, a recommendation or an ordinary discussion operation.
+
+#### Scenario: Answer without writing an explanation
+
+- **WHEN** a reviewer sends only a valid answer with no `body`
+- **THEN** it opens one attributed text discussion on the exact question block and commits one `review.submitted` delivery; the receipt has `finish: false`, one `thread_ids` entry and no `reply_ids`
+- **AND** the service stores a deterministic Markdown body of the form `` Answer to `storage` (single): `"sqlite"` ``, substituting the question ID, kind and compact JSON value without a trailing newline
+- **AND** encode the value as UTF-8 without optional whitespace, escaping only double quotes and backslashes in strings with a backslash and encoding backticks and `@` as `\u0060` and `\u0040` to prevent markup or mentions
+- **AND** a supplied nonblank `body` is the exact explanation instead, without a generated prefix; an explicit empty, blank or null body fails
+
+#### Scenario: Send a decision with other feedback
+
+- **WHEN** the preview contains a storage answer with an explanation, a reply, a passage comment, an approval answer of `false`, an artifact comment and a cover note
+- **THEN** `comments` and the receipt's `thread_ids` identify the storage answer, passage comment, approval answer and artifact comment in that order, the reply has combined `index: 1` and its message ID is the only `reply_ids` entry
+- **AND** one cursor covers the entire batch; no answer payload or separate answer IDs appear in the receipt, and no answer data escapes the sealed browser request to a replacement listener
+- **AND** a later submission may answer the same question again, even under the same display name; it opens a distinct discussion without replacing the earlier answer or deciding which prevails
+
+#### Scenario: Reject alternate publication paths
+
+- **WHEN** a caller supplies `answer` on a reply, alongside `target`, in a finish, at the top level, through `POST /api/threads` or as an argument to a discussion tool
+- **THEN** the request fails without publication; an ordinary comment quoting the same fence without an `answer` remains an ordinary comment
+- **AND** even a positive approval answer neither answers a named review request nor assigns, resolves, accepts, applies, edits source, grants authority or triggers a command
+
+### Requirement: Check every new answer against the reviewed Markdown
+
+For a new send the listener SHALL validate the whole batch under the write lock against one pre-send view. Require the exact current revision and a complete question inventory from the actual Markdown, not a client-supplied definition. Match each answer to one eligible question by exact byte start, entire quote, ID, digest and kind. Validate its value against that definition. Allow at most one answer per question per submission. Never relocate, coerce, reorder or silently drop invalid answers.
+
+#### Scenario: Refuse an invalid item among valid comments and replies
+
+- **WHEN** the reviewer answers one question twice, selects a nested example or duplicate ID, supplies a partial range or incorrect digest, or answers a question missing from the inventory or on an incomplete or unsupported scan
+- **THEN** the listener returns HTTP 400 for the new submission even when the bytes match a valid text selection; no version change, comment, reply, note, delivery, cursor advance or receipt commits
+- **AND** a batch without answers can still discuss those bytes normally
+
+#### Scenario: Preserve explicit negative and empty values
+
+- **WHEN** a batch includes an approval of `false`, an allowed integer `0` and a reviewed checklist `[]`
+- **THEN** each distinct value survives submission and readback with its original JSON type
+- **AND** a missing, null, mistyped, out-of-range or noncanonical value, a repeated or unknown option, an incomplete ranking, duplicate or unknown field or malformed Unicode rejects the entire new submission, not just that item
+
+#### Scenario: Reject a stale selection or reply
+
+- **WHEN** the revision changes before publication, even outside the fence, or a queued reply's inspected guard or verified placement no longer holds
+- **THEN** the listener returns HTTP 409 without writing even if the ID, answer options and quoted bytes still match
+- **AND** supplying the new revision with an obsolete quote or question digest still fails the exact selection check
+
+#### Scenario: Count answers within existing bounds
+
+- **WHEN** an answer is the hundredth combined item and the JSON, sealed envelope and resulting sidecar fit their limits
+- **THEN** the send can succeed; the answer counts once, including when the service supplies the body
+- **AND** an extra item, an oversized request or a resulting sidecar over 16 MiB or 32,768 total array entries fails without truncation or partial publication; count nested answer arrays in current and recovery data too
+
+### Requirement: Reconcile the original answer before considering a new send
+
+The request digest SHALL include each answer's exact typed intent, position, selection and explanation, distinguishing omitted `body` from a supplied summary. Exclude the listener instance as before. Under lock, check authority, binding, request shape and stored history, then reconcile a committed submission ID before testing current questions, revision, guards or finish. Preserve the original operation on uncertainty.
+
+#### Scenario: Lose the receipt and recover after moderation
+
+- **GIVEN** an answer and a queued reply committed, the receipt was lost, the explanation was edited, the answer withdrawn and its recovery purged, the source changed and another reviewer finished
+- **WHEN** the reviewer deliberately retries the frozen request, including after explicitly rebinding encrypted recovery to a trusted resumed listener
+- **THEN** verify the original submitted message including the answer and original body or deterministic summary against surviving original fingerprints using the opener identity and creation time, not today's body, placement or questions
+- **AND** return the same submission, reviewed revision, cursor, finish flag and ordered thread and reply IDs for the active instance without writing, delivering again or restoring any content
+
+#### Scenario: Distinguish another intent from an uncertain result
+
+- **WHEN** a caller reuses a committed ID with a different otherwise valid answer, omits the answer, changes the order, or supplies the exact summary in place of an omitted explanation
+- **THEN** the intent conflicts even if the visible body would be identical
+- **AND** a matching digest with inconsistent message, delivery or retired evidence yields neither a receipt nor `submission_rejected`; no diagnostic repeats answer content
+- **AND** an uncommitted retry must still pass all original preconditions; only checked nonpublication under lock can release uncertain work for editing

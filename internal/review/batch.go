@@ -10,6 +10,7 @@ import (
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/question"
 )
 
 var (
@@ -33,10 +34,41 @@ type Submission struct {
 }
 
 type DraftComment struct {
-	Start  int             `json:"start"`
-	Quote  string          `json:"quote"`
-	Body   string          `json:"body"`
-	Target artifact.Target `json:"target,omitzero"`
+	Start  int              `json:"start"`
+	Quote  string           `json:"quote"`
+	Body   string           `json:"body,omitempty"` // empty only for an omitted answer explanation
+	Target artifact.Target  `json:"target,omitzero"`
+	Answer *question.Answer `json:"answer,omitempty"`
+}
+
+// CheckSubmissionField supplements strictjson.Decode for fields whose
+// omission differs from an explicit zero or empty string.
+func CheckSubmissionField(field string, value any) error {
+	switch field {
+	case "comments":
+		keys := value.(map[string]bool)
+		if !keys["start"] || keys["answer"] && keys["target"] {
+			return ErrInvalidSubmission
+		}
+	case "replies":
+		if !value.(map[string]bool)["index"] {
+			return ErrInvalidSubmission
+		}
+	case "body", "note":
+		if value == "" {
+			return ErrInvalidSubmission
+		}
+	}
+	return nil
+}
+
+// Keep the request unchanged: explicitly supplying the generated summary
+// is a different intent from omitting the explanation.
+func (c *DraftComment) openingBody() string {
+	if c.Answer != nil && c.Body == "" {
+		return c.Answer.Summary()
+	}
+	return c.Body
 }
 
 // DraftReply occupies Index in the combined preview. Comments fill the
@@ -83,12 +115,27 @@ func (req Submission) Validate() error {
 	if total > maxSubmissionComments {
 		return fmt.Errorf("%w: at most %d comments and replies combined", ErrInvalidSubmission, maxSubmissionComments)
 	}
+	var answered map[string]bool
 	for i := range req.Comments {
 		c := &req.Comments[i]
-		if !validText(c.Body) || c.Quote == "" || !utf8.ValidString(c.Quote) || c.Start < 0 {
-			return fmt.Errorf("%w: comment %d needs an exact selection and nonblank body", ErrInvalidSubmission, i+1)
+		if c.Quote == "" || !utf8.ValidString(c.Quote) || c.Start < 0 {
+			return fmt.Errorf("%w: comment %d needs an exact selection", ErrInvalidSubmission, i+1)
 		}
-		if !c.Target.IsZero() && c.Target.Validate() != nil {
+		if (c.Answer == nil || c.Body != "") && !validText(c.Body) {
+			return fmt.Errorf("%w: comment %d needs a nonblank body", ErrInvalidSubmission, i+1)
+		}
+		if c.Answer != nil {
+			if !c.Target.IsZero() || question.ValidateOriginal(c.Quote, c.Answer) != nil {
+				return fmt.Errorf("%w: comment %d has an invalid answer", ErrInvalidSubmission, i+1)
+			}
+			if answered == nil {
+				answered = make(map[string]bool)
+			}
+			if answered[c.Answer.QuestionID] {
+				return fmt.Errorf("%w: comment %d answers a question twice", ErrInvalidSubmission, i+1)
+			}
+			answered[c.Answer.QuestionID] = true
+		} else if !c.Target.IsZero() && c.Target.Validate() != nil {
 			return fmt.Errorf("%w: comment %d has an invalid artifact target", ErrInvalidSubmission, i+1)
 		}
 	}
@@ -138,7 +185,8 @@ func (f *File) matchesDelivery(d *Delivery, req *Submission) bool {
 
 func (f *File) matchesOriginal(t *Thread, d *Delivery, item *DeliveryItem, c *DraftComment) bool {
 	a := anchor.Anchor{Revision: d.Revision, Start: c.Start, Quote: c.Quote}
-	if item.Start != c.Start || item.TargetDigest != targetDigest(c.Target, a) {
+	if item.Start != c.Start || item.TargetDigest != targetDigest(c.Target, a) ||
+		item.AnswerDigest != answerDigest(item.ThreadID, a, c.Answer) {
 		return false
 	}
 
@@ -148,11 +196,11 @@ func (f *File) matchesOriginal(t *Thread, d *Delivery, item *DeliveryItem, c *Dr
 		h := f.history(t.ID)
 		if h.Saved == nil {
 			origin := Thread{ID: t.ID, Author: d.Author, CreatedAt: t.CreatedAt, OriginalQuote: c.Quote, Anchor: a, Target: c.Target}
-			return h.Origin == threadOrigin(origin) && f.matchesOriginalBody(nil, &h.Retired[0], d.Author, c.Body)
+			return h.Origin == threadOrigin(origin) && f.matchesOriginalBody(nil, &h.Retired[0], d.Author, c.openingBody(), c.Answer)
 		}
 		t = h.Saved
 	}
-	return t.OriginalQuote == c.Quote && f.matchesOriginalBody(&t.Messages[0], nil, d.Author, c.Body)
+	return t.OriginalQuote == c.Quote && f.matchesOriginalBody(&t.Messages[0], nil, d.Author, c.openingBody(), c.Answer)
 }
 
 func (d *Delivery) receipt(documentID, instance string) Receipt {
@@ -180,7 +228,7 @@ func (f *File) Submit(doc document.Snapshot, req Submission, section func(start 
 
 // SubmitWithAssets uses a standalone snapshot and its image grants.
 func (f *File) SubmitWithAssets(doc document.Snapshot, req Submission, section func(start int) (id string, offset int), images asset.Set) (Receipt, bool, error) {
-	source := Source{Snapshot: doc, images: images}
+	source := NewSource(doc, images)
 	return f.SubmitWithSource(&source, req, section)
 }
 
@@ -233,6 +281,9 @@ func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start 
 	for i := range req.Comments {
 		c := &req.Comments[i]
 		if c.Target.IsZero() {
+			if c.Answer != nil && doc.Questions().ValidateAnswer(c.Start, c.Quote, c.Answer) != nil {
+				return Receipt{}, false, fmt.Errorf("%w: comment %d does not match an eligible question", ErrInvalidSubmission, i+1)
+			}
 			a, err := anchor.Select(doc.Markdown, req.Revision, c.Quote, &c.Start)
 			if err != nil {
 				return Receipt{}, false, fmt.Errorf("%w: comment %d: %v", ErrInvalidSubmission, i+1, err)
@@ -271,7 +322,7 @@ func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start 
 		var t *Thread
 		var err error
 		if c.Target.IsZero() {
-			t, err = candidate.Add(a, req.Author, c.Body)
+			t, err = candidate.Add(a, req.Author, c.openingBody())
 		} else {
 			t, err = candidate.AddTarget(a, c.Target, req.Author, c.Body)
 		}
@@ -280,6 +331,16 @@ func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start 
 		}
 		d.Items[i].ThreadID, d.Items[i].MessageID = t.ID, t.Messages[0].ID
 		d.Items[i].TargetDigest = threadTargetDigest(t)
+		if c.Answer != nil {
+			// The caller can reuse its draft for another send. Neither the
+			// annotation nor its ordered option IDs may change with it.
+			answer := *c.Answer
+			if ids, ok := answer.Value.Data.([]string); ok {
+				answer.Value.Data = slices.Clone(ids)
+			}
+			d.bindAnswer(i, t, &answer)
+			candidate.Version = max(candidate.Version, 8)
+		}
 	}
 	candidate.Deliveries = append(candidate.Deliveries, d)
 	candidate.Version = max(candidate.Version, 4)

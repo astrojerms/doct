@@ -246,13 +246,7 @@ func (m *model) activityKey(key string) tea.Cmd {
 			m.followRange(item)
 			return nil
 		}
-		m.find = findState{message: messageFocus{id: item.message}, anyStatus: true}
-		m.findThreads()
-		m.active, m.threads = m.threadIndex(item.thread), true
-		m.find.location = m.current().Location.State
-		m.project()
-		m.cycle(0)
-		m.visitCurrent()
+		m.visitMessage(m.threadIndex(item.thread), item.message)
 		if item.proposal != "" {
 			m.openProposal(proposalIndex(m.current(), item.proposal))
 		}

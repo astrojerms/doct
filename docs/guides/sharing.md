@@ -41,6 +41,12 @@ Don't send the whole project: it can contain recovery files and keys.
   the private presentation registry or let recipients resume your session.
   An HTML export with discussions shows threads, not submission history.
   Share just the source or pack without discussions to omit all review data.
+- **[Design answers](questions.md):** With discussions, both an editable
+  archive and a reading copy can disclose each visible choice, explanation,
+  and original question, even after the author rewrites the options.
+  Neither includes withdrawn or hidden answers. The raw sidecar can retain
+  both. Without discussions, recipients still see the questions and
+  recommendations in the Markdown, not the review answers.
 - **[Artifact threads](diagrams-and-images.md#choose-a-target):** Even without
   the picture, visible threads can reveal old statements, names, relative
   paths, rectangles, and hashes of the original images. A hash can confirm
@@ -56,13 +62,16 @@ jq '.deliveries[]? | select(has("note")) | {author, note}' notes/plan.md.doct.js
 
 Upgrade recipients and Git drivers before sharing. Version 4 reviews
 require doct v0.10.0 or later (v0.9.0 rejects them). Version 5 requires
-v0.13.0 or later (v0.12.0 rejects it). Sending a queued reply writes
-version 6. Upgrade everyone to **v0.19.0 or later** before that send.
+v0.13.0 or later (v0.12.0 rejects it). Sending a queued reply requires at
+least version 6. Upgrade everyone to **v0.19.0 or later** before that send.
 Even after withdrawal or purge, v0.18.0 can't open that review.
-The first `address` or acceptance that records the applied revision writes
+The first `address` or acceptance that records the applied revision requires at least
 [review format 7](../reference/storage.md#review-format-versions). Upgrade
 everyone to **v0.20.0 or later** before granting comment access. Both human
 and agent commenters can [report feedback addressed](../reference/review-commands.md#report-addressed-feedback).
+**Before sending a design answer**, [upgrade all readers and writers](../getting-started/installation.md#upgrade-a-shared-review)
+to v0.21.0 or later. A v0.20.0 client can't open a format 8 review, even
+after you purge an answer.
 
 Packing, unpacking, exporting a reading copy, merging reviews, and live
 access don't expose [private Markdown history](revision-history.md) or
@@ -177,8 +186,8 @@ directory without replacing a target.
 | Relative path | 32 components, 1,024 UTF-8 bytes total, 255 bytes per component |
 | Document basename | 245 UTF-8 bytes to leave room for `.doct.json`, even without discussions |
 
-Count each array item, including nested messages, history, deliveries, and
-delivery items. For example, one thread with two messages contributes three
+Count each array item, including entries in answer values, nested messages,
+history, deliveries, and delivery items. One thread with two messages contributes three
 entries before counting other arrays. Review and payload limits apply
 before and after stripping recovery data.
 
@@ -191,7 +200,7 @@ case folding. Don't include private checkout files.
 
 The version 1 ZIP contains `manifest.json` (`version`, `document`, `assets`,
 `discussions`) and declared files under `files/`. It supports [review versions
-1 through 6](../reference/storage.md#storage-and-safety). Invalid inventories,
+1 through 8](../reference/storage.md#review-format-versions). Invalid inventories,
 unsafe paths, and unsupported reviews fail rather than being extracted
 selectively. Unpack also checks the destination filesystem for unexpected
 review or recovery files.
@@ -230,6 +239,9 @@ The discussion includes resolved and unplaced threads, quotes, authors,
 assignments, current messages, edit attribution, and suggestions with
 decisions. It omits superseded bodies, withdrawn text, deleted threads,
 and recovery controls.
+A design answer shows the choice separately from the editable message,
+with the original fence, reviewed revision, byte range, and stale state.
+These are passive records, not controls or permission to act.
 
 For an artifact, choose **Show target** to locate its current mark and
 **Source ranges and revisions** to compare evidence. Only a matching image
@@ -318,6 +330,7 @@ Independent threads, replies and suggestions survive by ID. The driver respects 
 
 - Withdrawing one message and adding an independent reply can merge. Both changes survive: the message stays withdrawn. Corrections to different messages can also merge.
 - An artifact target and its original evidence cannot be rewritten, even when both branches make the same change. A different edge or rectangle on identical source still conflicts. The driver combines compatible replies without reading images; check placement separately after merging.
+- Independent answers to the same question survive by ID, even if the reviewers disagree or share a name. Rewriting an existing choice or its link to the original delivery conflicts, even if both branches make the same substitution. After merging, run `doct questions PATH` to check answers against the merged Markdown.
 - A request and its response keep their IDs and original reviewed passage, even if the other branch reattached the thread. Check `doct summary PATH` for stale reviews after merging. The same response ID merges once; **two separate responses to one request conflict**, even if they agree. The merged review retains the highest input version.
 - Independent presentations of the same document can merge. Within one presentation, one branch's submission history must match or extend the other's. Each event keeps its original cursor and reply order. A new submission can reply to an existing thread, but can't claim an existing message. Changing or dropping a base event or sending different batches at the same cursor conflicts.
 - Two competing edits of the same message, edit versus withdrawal, thread deletion versus a reply and mark removal versus reattachment conflict. Even reattaching back to the original passage records a new choice. The driver doesn't choose the most recent clock time. Incompatible assignments and proposal decisions, direct rewrites, missing history, mismatched document IDs and invalid data also fail without modifying the inputs.

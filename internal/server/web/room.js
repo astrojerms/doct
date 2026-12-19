@@ -408,6 +408,8 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
   function launch() {
     if (!ready) return;
     for (const [key, [label, run]] of Object.entries(shortcuts)) command(label, run, key);
+    const questions = $('#questions');
+    if (!questions.hidden) command('Questions', () => questions.click());
     const artifacts = $('#artifacts');
     if (!artifacts.hidden) command('Artifacts', () => artifacts.click());
     const presence = $('#presence');

@@ -158,6 +158,7 @@ func TestPresentationHTTPDiscussionAndEvents(t *testing.T) {
 			t.Fatal("source snapshot added a field to the strict legacy schema")
 		}
 		r.Header.Set("Doct-Work", "1")
+		r.Header.Set("Doct-Questions", "1")
 		w = request(t, s, r, 200)
 		v.HTML = ""
 		v.Presentation.SubmissionKey = ""

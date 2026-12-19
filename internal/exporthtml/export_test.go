@@ -15,6 +15,7 @@ import (
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/markup"
+	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"golang.org/x/net/html"
@@ -238,6 +239,142 @@ func TestExportCurrentDiscussionOnly(t *testing.T) {
 		if a.Key == "data-start" || a.Key == "data-end" {
 			t.Error("unmarked discussion could still activate a neighboring highlight")
 		}
+	}
+}
+
+func TestExportDesignAnswers(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const attack = `</code><form><input></form><script>execute()</script><img src=https://invalid.test/>`
+	const source = "Café migration\n\n" +
+		"~~~doct-question\nversion: 1\nid: order\nkind: rank\nprompt: Which first?\noption: a Old A\noption: b Old B\n~~~\n" +
+		"~~~doct-question\nversion: 1\nid: accept\nkind: approve\nprompt: Proceed?\nrecommend: yes\n~~~\n" +
+		"~~~doct-question\nversion: 1\nid: retries\nkind: parameter\nprompt: Retries?\ntype: integer\nmin: 0\nmax: 10\n~~~\n" +
+		"~~~doct-question\nversion: 1\nid: checked\nkind: checklist\nprompt: Checked?\noption: a Tested\n~~~\n" +
+		"~~~doct-question\nversion: 1\nid: explain\nkind: clarify\nprompt: " + attack + "\n~~~"
+	doc := document.Snapshot{Path: "plan.md", Markdown: []byte(source)}
+	questions := question.Scan(doc.Path, doc.Markdown).Questions
+	file := review.NewFile()
+	send := func(id string, items ...review.DraftComment) {
+		t.Helper()
+		req := review.Submission{
+			ReviewID: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", DocumentID: file.DocumentID, Instance: "private-listener",
+			Revision: doc.Revision(), SubmissionID: "design-answer-export-" + id, Author: "Sam", Comments: items,
+		}
+		if _, _, err := file.Submit(doc, req, func(int) (string, int) { return "preamble", 0 }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	comment := func(index int, value any, body string) review.DraftComment {
+		q := questions[index]
+		return review.DraftComment{Start: q.Start, Quote: q.Quote, Body: body, Answer: &question.Answer{
+			QuestionID: q.ID, Kind: q.Kind, Digest: q.Digest, Value: question.Value{Data: value},
+		}}
+	}
+	send("visible", comment(0, []string{"b", "a"}, "private-old"), comment(1, false, "My explanation"),
+		comment(2, 0, "Do not retry"), comment(3, []string{}, "Not yet"), comment(4, attack, "Literal text"))
+	send("withdrawn", comment(4, "private-withdrawn", "private-explanation"))
+	send("hidden", comment(4, "private-hidden", "private-discussion"))
+	change := func(thread, index int, op, body string) {
+		t.Helper()
+		c := file.Controls(&file.Threads[thread], review.Access{})[index]
+		if _, err := file.Manage(op, c.ID, c.Guard, "", body, review.Access{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	change(0, 1, "edit", "My correction")
+	a, err := anchor.Select(doc.Markdown, doc.Revision(), "migration", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Reattach(&file.Threads[0], a); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Threads[5].Reply("Lee", "Surviving reply"); err != nil {
+		t.Fatal(err)
+	}
+	change(5, 1, "delete", "")
+	change(6, 0, "delete-thread", "")
+	raw, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(doc.Path+".doct.json", raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	export := func(dest, current string, include bool) []string {
+		t.Helper()
+		if err := os.WriteFile(doc.Path, []byte(current), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Export(doc.Path, dest, include, nil); err != nil {
+			t.Fatal(err)
+		}
+		page, err := os.ReadFile(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range []string{"private-", file.DocumentID, file.Threads[0].ID, file.Deliveries[0].Items[0].AnswerDigest, file.Deliveries[0].Digest} {
+			if bytes.Contains(page, []byte(secret)) {
+				t.Fatal("export leaked removed content, identifiers or delivery evidence")
+			}
+		}
+		if !include && (bytes.Contains(page, []byte("My correction")) || bytes.Contains(page, []byte("Old B")) || bytes.Contains(page, []byte("execute()"))) {
+			t.Fatal("plain document disclosed discussion data")
+		}
+		var cards, values []string
+		for n := range parse(t, page).Descendants() {
+			if n.Type != html.ElementNode {
+				continue
+			}
+			switch n.Data {
+			case "section":
+				cards = append(cards, text(n))
+				for child := range n.Descendants() {
+					if child.Type == html.ElementNode && child.Data == "code" {
+						values = append(values, text(child))
+					}
+				}
+			case "input", "form", "img":
+				t.Fatalf("question or answer produced <%s>", n.Data)
+			case "script":
+				if strings.Contains(text(n), "execute()") {
+					t.Fatal("question or answer emitted script code")
+				}
+			}
+		}
+		if include && !slices.Equal(values, []string{`["b","a"]`, "false", "0", "[]", `"` + attack + `"`}) {
+			t.Fatalf("discussion values missing, interpreted as markup or out of order: %q", values)
+		}
+		return cards
+	}
+	cards := export("reading.html", source, true)
+	if len(cards) != 6 {
+		t.Fatalf("got %d visible discussion cards", len(cards))
+	}
+	for i, want := range []string{"Highest priority first", "No · false", "Do not retry", "No items checked", "Literal text"} {
+		state := "Current"
+		if i == 0 {
+			state = "Stale"
+		}
+		q := questions[i]
+		for _, value := range []string{"Design answer to " + q.ID + " (" + q.Kind + ") · " + state, q.Quote, want, doc.Revision(),
+			"[" + strconv.Itoa(q.Start) + ", " + strconv.Itoa(q.End) + ")", "Feedback only"} {
+			if !strings.Contains(cards[i], value) {
+				t.Errorf("answer %s missing %q: %s", q.ID, value, cards[i])
+			}
+		}
+	}
+	if !strings.Contains(cards[0], "My correction") || !strings.Contains(cards[0], "migration") ||
+		!strings.Contains(cards[5], "Surviving reply") || strings.Contains(cards[5], "Design answer") {
+		t.Fatal("body edit, reattachment or withdrawal changed which message carries an answer")
+	}
+	for _, card := range export("later.html", "Rewritten plan", true)[:5] {
+		if !strings.Contains(card, "Stale") {
+			t.Fatal("answer from an earlier revision looks current")
+		}
+	}
+	if len(export("plain.html", "Rewritten plan", false)) != 0 {
+		t.Fatal("plain document includes discussion")
 	}
 }
 

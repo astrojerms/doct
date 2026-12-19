@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,44 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
 )
+
+func TestDocsQuestions(t *testing.T) {
+	source, err := os.ReadFile("../docs/examples/migration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := newDraft(t, string(source))
+	type question struct {
+		ID, Kind, Type string
+		Recommend      any
+		Answered       *bool
+	}
+	got := decode[struct {
+		DocumentID string `json:"document_id"`
+		Scan       string `json:"question_scan"`
+		Questions  []question
+		Answers    []any
+	}](t, d.ok(t, "questions", path, "--json"))
+	d.check(t, false)
+	if got.DocumentID != "" || got.Scan != "complete" || got.Answers == nil || len(got.Answers) != 0 {
+		t.Fatalf("expected an uninitialized review without answers, got %+v", got)
+	}
+	// A recommendation, including an explicit No, must not count as feedback.
+	unanswered := false
+	want := []question{
+		{"storage", "single", "", "sqlite", &unanswered},
+		{"evidence", "multiple", "", []any{"replay", "crash"}, &unanswered},
+		{"priorities", "rank", "", []any{"safety", "speed", "cost"}, &unanswered},
+		{"cutover", "approve", "", false, &unanswered},
+		{"retries", "parameter", "integer", float64(3), &unanswered},
+		{"verified", "checklist", "", nil, &unanswered},
+		{"recovery", "clarify", "", nil, &unanswered},
+		{"name", "parameter", "text", "incoming", &unanswered},
+	}
+	if !reflect.DeepEqual(got.Questions, want) {
+		t.Fatalf("migration questions: got %+v, want %+v", got.Questions, want)
+	}
+}
 
 // Execute only these document/marker pairs. New shell examples aren't tests
 // until they have an explicit expected outcome here.

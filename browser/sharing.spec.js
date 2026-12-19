@@ -8,8 +8,13 @@ const { button, card, message, edit, confirm, copyLink, change, purge } = requir
 
 test('reject bad credentials, restrict a reader and allow a new editor to resolve', async ({ page, context, session }) => {
   const { file, start, cli } = session;
-  writeFileSync(file, '<p>Private <strong>proposal</strong>.</p>');
-  const { thread } = cli('comment', file, '--quote', 'proposal', '--body', 'Private feedback');
+  const documentText = 'CobaltBrief';
+  const feedback = 'Quartz amendment pending';
+  writeFileSync(file, `<p>${documentText} <strong>proposal</strong>.</p>`);
+  const { thread } = cli('comment', file, '--quote', 'proposal', '--body', feedback);
+  async function expectNoReviewText() {
+    for (const text of [documentText, feedback]) await expect(page.locator('body')).not.toContainText(text);
+  }
   const reader = user('Nia', 'reader');
   const editor = user('Morgan', 'editor');
   const url = await start([reader, editor]);
@@ -17,14 +22,16 @@ test('reject bad credentials, restrict a reader and allow a new editor to resolv
   page.on('request', request => urls.push(request.url()));
   await page.goto(url);
   await expect(tokenField(page)).toHaveAttribute('type', 'password');
+  await expectNoReviewText();
   await tokenField(page).fill(randomBytes(32).toString('hex'));
   await button(page, 'Sign in').click();
   await expect(page.locator('#login-error')).toContainText(/token/i);
-  await expect(page.locator('body')).not.toContainText('Private');
+  await expectNoReviewText();
 
   await signIn(page, reader);
   await expect(page.locator('#permissions')).toBeVisible();
-  await expect(page.locator('#cards')).toContainText('Private feedback');
+  await expect(page.locator('#document')).toContainText(documentText);
+  await expect(page.locator('#cards')).toContainText(feedback);
   await page.locator('#document strong').dblclick();
   expect(await page.evaluate(() => getSelection().toString())).toBe('proposal');
   for (const action of ['Comment', 'Highlight', 'Reply', 'Resolve', 'Reattach']) {
@@ -37,7 +44,10 @@ test('reject bad credentials, restrict a reader and allow a new editor to resolv
 
   await button(page, 'Sign out').click();
   await expectSignedOut(page);
+  await expectNoReviewText();
   await signIn(page, editor);
+  await expect(page.locator('#document')).toContainText(documentText);
+  await expect(page.locator('#cards')).toContainText(feedback);
   await button(page, 'Resolve').click();
   await expect(button(page, 'Reopen')).toBeVisible();
   expect(cli('thread', file, thread.id).thread.status).toBe('resolved');

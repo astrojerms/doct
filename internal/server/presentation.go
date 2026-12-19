@@ -125,18 +125,8 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 }
 
 func (p *presentation) readSubmission(w http.ResponseWriter, r *http.Request, req *review.Submission) bool {
-	checkFields := func(field string, value any) error {
-		// Zero is valid for both positions. An omitted position, or a
-		// supplied but empty note, would be lost in the decoded struct.
-		if field == "comments" && !value.(map[string]bool)["start"] ||
-			field == "replies" && !value.(map[string]bool)["index"] ||
-			field == "note" && value == "" {
-			return review.ErrInvalidSubmission
-		}
-		return nil
-	}
 	if types := r.Header.Values("Content-Type"); len(types) != 1 || types[0] != "application/octet-stream" {
-		return readJSON(w, r, req, checkFields)
+		return readJSON(w, r, req, review.CheckSubmissionField)
 	}
 	wire, ok := readBody(w, r, maxRequest+envelopeOverhead)
 	if !ok {
@@ -148,7 +138,7 @@ func (p *presentation) readSubmission(w http.ResponseWriter, r *http.Request, re
 		fail(w, http.StatusConflict, "cannot open submission for this session")
 		return false
 	}
-	return decodeJSON(w, data, req, checkFields)
+	return decodeJSON(w, data, req, review.CheckSubmissionField)
 }
 
 func (b binding) submit(w http.ResponseWriter, r *http.Request) {

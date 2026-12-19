@@ -94,6 +94,8 @@ func (p *discussionPlan) describe(r review.SyncResult) {
 				kind = "restore"
 			case old != nil:
 				kind = "edit"
+			case m.Answer != nil:
+				kind = "answer"
 			case m.Address != nil:
 				// Reported addressed, never a verified change or an answer.
 				kind = "address"
@@ -104,8 +106,12 @@ func (p *discussionPlan) describe(r review.SyncResult) {
 			case j == 0 && opener && b == nil:
 				kind = "thread"
 			}
+			quote := t.Anchor.Quote
+			if m.Answer != nil {
+				quote = t.OriginalQuote
+			}
 			p.changes = append(p.changes, Change{
-				Kind: kind, ThreadID: t.ID, Quote: t.Anchor.Quote, ID: m.ID, Author: m.Author, Agent: m.Agent, Value: m.Body,
+				Kind: kind, ThreadID: t.ID, Quote: quote, ID: m.ID, Author: m.Author, Agent: m.Agent, Value: m.Body, Answer: m.Answer,
 				Direction: discussionDirection(sameVisibleMessage(work.messages[m.ID], m), sameVisibleMessage(hub.messages[m.ID], m)),
 			})
 		}

@@ -46,7 +46,7 @@ func recoveryClient(t *testing.T, v session.View) *model {
 
 func protectDraft(t *testing.T, m *model) string {
 	t.Helper()
-	if m.privateEditor() {
+	if m.privateEditor() || m.batch.answer != nil {
 		deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlK})
 	} else {
 		deliver(t, m, runes("K"))

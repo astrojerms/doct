@@ -89,7 +89,7 @@ func (c command) execute(ctx context.Context, out io.Writer) error {
 		return err
 	}
 	w := bufio.NewWriter(out)
-	if doc != nil && c.Op != "link" && c.Op != "follow" && c.Op != "summary" && c.Op != "changes" && c.Op != "artifacts" {
+	if doc != nil && c.Op != "link" && c.Op != "follow" && c.Op != "summary" && c.Op != "changes" && c.Op != "artifacts" && c.Op != "questions" {
 		fmt.Fprintf(w, "Document %q\n", c.DocumentID)
 	}
 	switch r := result.(type) {
@@ -97,6 +97,8 @@ func (c command) execute(ctx context.Context, out io.Writer) error {
 		printSearch(w, r)
 	case agentops.ArtifactsResult:
 		printArtifacts(w, r)
+	case agentops.QuestionsResult:
+		printQuestions(w, r)
 	case agentops.Outline:
 		for _, s := range r.Sections {
 			fmt.Fprintf(w, "%s H%d %q bytes [%d, %d)\n", printable(s.ID), s.Level, s.Heading, s.Start, s.End)
@@ -365,7 +367,12 @@ func printSearch(w io.Writer, r finder.Result) {
 }
 
 func printPlacement(w io.Writer, id, status string, location anchor.Location) {
-	fmt.Fprintf(w, "Thread %q: %s, %s", id, printable(status), printable(location.State))
+	fmt.Fprintf(w, "Thread %q: %s, ", id, printable(status))
+	printLocation(w, location)
+}
+
+func printLocation(w io.Writer, location anchor.Location) {
+	fmt.Fprint(w, printable(location.State))
 	if location.State == "attached" {
 		fmt.Fprintf(w, " bytes [%d, %d)", *location.Start, *location.End)
 	} else if location.Reason != "" {
@@ -387,6 +394,10 @@ func printThread(w io.Writer, t *session.Thread, revision string) {
 			fmt.Fprintf(w, ": %q", t.CurrentQuote)
 		}
 		fmt.Fprintln(w)
+	}
+	if s := t.AnswerSelection; s != nil {
+		fmt.Fprintf(w, "  %s, message %q: %s\n", answerState(s.Stale), t.Messages[0].ID, answerChoice(t.Messages[0].Answer))
+		fmt.Fprintf(w, "  Reviewed revision %s, bytes [%d, %d); current revision %s\n", printable(s.Revision), s.Start, s.End, printable(revision))
 	}
 	if t.Unhighlighted {
 		fmt.Fprintln(w, "  Highlight removed (unhighlighted).")

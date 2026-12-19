@@ -5,7 +5,8 @@ JSON. Discussion commands write to a separate **sidecar** file, not to
 your Markdown or HTML.
 
 [Try a review](#try-a-review) · [Demo](#demo) · [Read a document](#read-a-document) ·
-[Review commands](#review-commands) · [Select a passage](#selecting-and-finding-a-passage) ·
+[Review commands](#review-commands) · [Design questions](#design-questions) ·
+[Select a passage](#selecting-and-finding-a-passage) ·
 [JSON for scripts](#json-for-scripts) · [Agent skill setup](#agent-skill-setup) ·
 [Presentations and feedback](presentations.md#command-guide)
 
@@ -219,6 +220,7 @@ doct threads PATH [--open|--resolved] [--asset RELATIVE ...]
 doct thread PATH THREAD_ID [--asset RELATIVE ...]
 doct link PATH MESSAGE_ID
 doct artifacts PATH [--asset RELATIVE ...]
+doct questions PATH
 ```
 
 [Search](../guides/discussions.md#find-a-discussion) reads one snapshot;
@@ -231,6 +233,64 @@ not a GitHub reference.
 without initializing a review. To verify images, repeat `--asset` for each
 approved file relative to the local document directory. Grants apply to
 one command only. Never pass `--asset` for a URL or workspace.
+
+### Design questions
+
+```text
+doct questions PATH|URL [--json]
+doct workspace ROOT|ORIGIN doc ID questions [--json]
+```
+
+Read one authorized document snapshot with doct v0.21.0 or later. This
+doesn't initialize a review, change `doct read`, or submit feedback.
+A reader can inspect all visible answers, even in a finished presentation.
+Use [`feedback`](presentations.md#feedback-format) instead for submissions
+to one presentation.
+
+With `--json`, check `path`, `document_id` (empty before initialization),
+current `revision`, and, for a live CLI read, `instance`. Check these
+three fields from the same result:
+
+| Field | Meaning |
+| --- | --- |
+| `question_scan` | `complete` for Markdown, even with no valid questions; `unsupported` for non-Markdown; `incomplete` if doct can't establish the [limits or uniqueness](../guides/questions.md#check-discovery-and-limits). |
+| `questions` | Eligible definitions in source order, each with `answered: true` if at least one visible answer is current, otherwise `false`. Always `[]` unless the scan is complete. |
+| `answers` | One row per visible answer opener in review order, including stale and resolved answers. `[]` if none. No replies or delivery history. |
+
+Each question has numeric `version: 1`, `id`, `kind`, `prompt`, and the
+following evidence and [kind-specific fields](../guides/questions.md#question-kinds):
+
+- `start`, `end`, `quote`: exact `[start, end)` UTF-8 byte range and text
+  from the first opening fence marker through the closing line. Exclude
+  opening indentation and the closing line's final LF or CRLF. Preserve
+  interior line endings and closing whitespace.
+- `digest`: `sha256:` plus 64 lowercase hexadecimal digits of SHA-256 over
+  the quoted bytes, **not** the whole-document revision.
+- `options`: ordered `{id, label}` objects for option kinds only.
+  `type` appears only for parameters; numeric `min` and `max` only for
+  integers. Optional `recommend` uses the answer value's JSON type.
+
+Each answer row has `thread_id`, `message_id`, `author`, current `body`,
+and `answer` with exactly `question_id`, `digest`, `kind`, and `value`.
+Use `value` even when it's `false`, `0`, or `[]`. Never infer a choice
+from a recommendation or the editable body. The row's `revision`, `start`,
+`end`, and `quote` describe the **original** question. `location` describes
+the discussion **now**.
+
+`stale: false` requires the reviewed revision, a complete scan, a unique
+match on ID, digest, kind, range, and quote, and a discussion still anchored
+and attached there. An unrelated edit or reattachment elsewhere is enough
+to make an answer stale. Without a complete scan, all visible answers are
+stale. Inspect the original labels, not today's options. Don't pick a winner
+by name, position, or question ID. Use `doct thread PATH THREAD_ID --json`
+to follow the exact discussion.
+
+If the listener omits the inventory, the evidence is inconsistent, or the
+result exceeds a limit, the command fails without returning a partial list.
+The limits for this command and MCP `questions` are **32,768** answer rows and array-value
+elements combined, and **16 MiB** of decoded UTF-8 in `thread_id`,
+`message_id`, `author`, `body`, `quote`, and all strings in `answer`
+combined. Ordinary thread reads don't have these aggregate limits.
 
 ### Start or continue a discussion
 
@@ -364,6 +424,7 @@ to check source bytes. [Source reads](#read-a-document) have a different shape.
 | `threads` | `threads` array. Before initialization, `threads` is `[]` and `document_id` is `""`. This read creates no files. |
 | `thread`, `follow`, writes returning one visible thread | `thread` and, if there are suggestions, `diffs` keyed by suggestion ID. `delete-thread` doesn't return the hidden thread. |
 | `artifacts` | `artifacts` array and, on a URL, `instance` |
+| `questions` | [`question_scan`, `questions`, and `answers`](#design-questions), plus `instance` on live CLI reads |
 | `search` | `source` and `threads` arrays of [search hits](review-commands.md#read-less-and-follow-changes), not the full controls below |
 | `link` | `link` |
 | `trash` | `trash` controls without discussion text |
@@ -386,6 +447,7 @@ empty when unset.
 | `status`, `original_quote` | `open` or `resolved`, and the first selected text |
 | `anchor` | Latest explicit selection: `revision`, `start`, `quote` and optional context evidence |
 | `target` | Only for [artifact discussions](../guides/workflows.md#discuss-an-artifact): original structured selection alongside the immutable `anchor` |
+| `answer_selection` | Only for a visible [design answer](#design-questions): reviewed `revision`, `start`, `end`, and derived `stale`. Use `original_quote` for the original fence and `messages[0].answer` for the choice. |
 | `location` | Current `state`; only `attached` includes `start` and `end`. Unplaced artifacts have a `reason`. |
 | `current_quote`, `current_heading` | Current source previews for attached artifacts, when available; use `location` on this revision for exact bytes |
 | `messages` | Ordered array of objects with `id`, `author`, `created_at` and `body`; `[]` for a new highlight |

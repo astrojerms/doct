@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/markdown"
@@ -67,6 +68,9 @@ var workspaceScript string
 //go:embed web/presentation.js
 var presentationScript string
 
+//go:embed web/questions.js
+var questionScript string
+
 //go:embed web/recovery.js
 var recoveryScript string
 
@@ -92,6 +96,7 @@ var scripts = map[string]string{
 	"/collaboration.js": collaborationScript,
 	"/workspace.js":     workspaceScript,
 	"/presentation.js":  presentationScript,
+	"/questions.js":     questionScript,
 	"/recovery.js":      recoveryScript,
 	"/conversation.js":  conversationScript,
 	"/rounds.js":        roundsScript,
@@ -320,6 +325,11 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 	b.serve(w, r, route)
 }
 
+func supportsQuestions(r *http.Request) bool {
+	versions := r.Header.Values("Doct-Questions")
+	return len(versions) == 1 && versions[0] == "1"
+}
+
 func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	switch route {
 	case "/api/document":
@@ -357,7 +367,21 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 				v.Presentation.SubmissionKey = ""
 				b.site.presentation.activity.Project(v.Presentation)
 			}
-			b.respond(w, v)
+			if supportsQuestions(r) {
+				b.respond(w, &v)
+			} else {
+				b.respond(w, legacySource(&v))
+			}
+			return
+		}
+		// An older tab can reconnect here after an upgrade. It would show
+		// only the editable explanation, even if it contradicts the answer.
+		if !supportsQuestions(r) && hasVisibleAnswer(&v) {
+			if err := b.checkDelivery(); err != nil {
+				b.denyDocument(w, err)
+				return
+			}
+			fail(w, http.StatusBadRequest, "Copy any private drafts, then reload the page to view design answers.")
 			return
 		}
 		v.Work = session.Work(v)
@@ -508,6 +532,29 @@ func (w snapshotWriter) Write(data []byte) (int, error) {
 		sent = end
 	}
 	return len(data), nil
+}
+
+func hasVisibleAnswer(v *session.View) bool {
+	for i := range v.Threads {
+		if v.Threads[i].AnswerSelection != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// v0.20 decodes ordinary text reviews permissively unless an artifact
+// inventory is present. An explicit empty inventory makes it reject unknown
+// answer evidence instead of displaying just the editable explanation.
+func legacySource(v *session.View) any {
+	v.QuestionScan, v.Questions = "", nil
+	if len(v.Artifacts) != 0 || !hasVisibleAnswer(v) {
+		return v
+	}
+	return struct {
+		*session.View
+		Artifacts []artifact.Entry `json:"artifacts"`
+	}{v, []artifact.Entry{}}
 }
 
 func (b binding) respond(w http.ResponseWriter, value any) {
@@ -695,6 +742,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 	}
 	// Session checks the current grant, review ID and target under the
 	// write lock. Recheck revocation before returning a discussion.
+	a.RequireAnswerFree = !supportsQuestions(r)
 	var result session.Result
 	var err error
 	if b.store != nil {
@@ -704,7 +752,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		access.Observe = b.site.observeReview
 		result, err = session.LocalApplyWithAssets(b.site.path, a.Action, access, b.site.images)
 	}
-	if b.store != nil || !a.Target.IsZero() || a.Op == "address" {
+	if b.store != nil || !a.Target.IsZero() || a.Op == "address" || result.Thread != nil && result.Thread.AnswerSelection != nil {
 		result.Instance = p.instance
 	}
 	switch {
@@ -714,6 +762,8 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		b.denyDocument(w, err)
 	case errors.Is(err, session.ErrDenied):
 		fail(w, http.StatusForbidden, "not permitted to change this discussion")
+	case errors.Is(err, review.ErrAnswerThread):
+		fail(w, http.StatusBadRequest, "Doct-Questions: 1 is required for answer discussions")
 	case errors.Is(err, session.ErrStale):
 		fail(w, http.StatusConflict, "stale revision or discussion: reload the document")
 	case errors.Is(err, session.ErrInvalid):

@@ -220,7 +220,13 @@ Acceptance SHALL load the latest review under the cooperating directory lock, ve
 
 ### Requirement: Enforce capabilities on every tool call
 
-Readers SHALL have `read`, `artifacts`, `outline`, `section`, `threads`, `thread`, `search`, `inbox`, `changes`, `summary`, `notifications` and `link`. Local commenters add `comment`, `reply`, `address`, `complete`, `approve` and `suggest`. Local editors add `request`, `assign`, `unassign`, `resolve`, `reopen`, `accept`, `reject`, message `edit`, `delete`, `unhighlight`, `delete_thread`, `trash` and `undo`. Reject extra arguments. No preferences, purge, private history or raw source edits.
+Readers SHALL have `read`, `artifacts`, `questions`, `outline`, `section`, `threads`, `thread`, `search`, `inbox`, `changes`, `summary`, `notifications` and `link`. Reject extra arguments. No role grants access to preferences, purge, private history or raw source edits.
+
+#### Scenario: Discover local contribution and management tools
+
+- **WHEN** local clients list tools as commenter and editor on the same file
+- **THEN** the commenter adds `comment`, `reply`, `address`, `complete`, `approve` and `suggest` to the reader tools
+- **AND** the editor adds `request`, `assign`, `unassign`, `resolve`, `reopen`, `accept`, `reject`, message `edit`, `delete`, `unhighlight`, `delete_thread`, `trash` and `undo` to the commenter tools
 
 #### Scenario: Bind the commenter's identity and target
 
@@ -490,3 +496,65 @@ CLI and MCP `thread` and `threads` SHALL distinguish source and typed discussion
 - **WHEN** a `changes` comparison sees the same visible region thread go from verified to unverified without a Markdown edit
 - **THEN** the changed placement is reported without claiming the original question moved to another image
 - **AND** hiding the thread instead reports removal by ID without private target history
+
+### Requirement: Inspect design questions and visible answers together
+
+`doct questions PATH|URL [--json]`, workspace `doc ID questions` and the MCP reader tool `questions` SHALL return the same inventory and results from one authorized document snapshot without initializing a review. Return `path`, `document_id`, current `revision`, `question_scan`, `questions` and `answers`, plus `instance` for live CLI reads. Use terminal-safe human output. Keep `read` unchanged.
+
+#### Scenario: Inspect a recommendation before review
+
+- **WHEN** a reader compares `doct questions PATH --json` with the decoded MCP text result on a Markdown file without a review
+- **THEN** both give the source-ordered question records from interactive-questions, each with `answered: false`, including where the author supplied `recommend`
+- **AND** `document_id` is empty, `answers` is `[]` and neither operation creates a sidecar
+
+#### Scenario: Keep the launch scope
+
+- **WHEN** a client discovers and calls `questions` locally, with `--review`, over authorized HTTPS or in a workspace
+- **THEN** the tool accepts no arguments except the required eligible `document_id` in workspace mode, under the same binding and live grants as `threads`
+- **AND** calls cannot change the path, presentation, identity or grants, read a delivery log or write an answer, including by supplying `answer` to `comment`, `reply` or `edit`
+- **AND** only a local launch with `--review` can poll `feedback`, even when the document shows answers from several presentations
+
+#### Scenario: Check a live inventory before using it
+
+- **WHEN** a CLI or MCP session reads questions over a live connection
+- **THEN** it requests `Doct-View: source` with `Doct-Questions: 1` alongside the existing `Doct-Work: 1` header and checks the authorized binding, source revision, scan, complete inventory and visible answer evidence against the returned source and threads before reporting results
+- **AND** an older listener without the requested inventory yields an error, not a claim that nothing was asked or answered; ordinary legacy reads remain usable
+- **AND** malformed, contradictory or oversized responses fail without a partial result, a replacement target or private data in diagnostics
+
+#### Scenario: Bound the aggregate without truncating answers
+
+- **WHEN** the answer rows plus entries in array values exceed 32,768 records, or their combined decoded `thread_id`, `message_id`, `author`, `body`, `quote` and strings in `answer` exceed 16 MiB of UTF-8
+- **THEN** the CLI fails with a diagnostic on stderr and empty stdout and MCP returns a tool error, not a prefix; these aggregate limits do not change ordinary thread reads
+- **AND** otherwise valid results at the limits fit; each answer appears once without repeating option inventories, replies or delivery records
+
+### Requirement: Distinguish a current design answer from earlier feedback
+
+`answers` SHALL list every visible answer opener once in review order, including resolved discussions. Each row gives `thread_id`, `message_id`, `author`, current `body`, typed `answer`, reviewed `revision`, original `start`, `end` and `quote`, current `location` and boolean `stale`. Mark a question `answered` if and only if at least one visible non-stale answer matches it. Never infer an answer from prose, a recommendation, a request response or a proposal decision.
+
+#### Scenario: Tell rejection from silence
+
+- **GIVEN** two submissions under the same display name disagree on `cutover`, another answers `verified` with `[]` and `storage` has only an ordinary comment and a recommendation
+- **WHEN** a reader inspects `questions` by CLI or MCP
+- **THEN** both `approve` answers remain distinct by thread and opener ID, with boolean `false` and `true`, without selecting a winner or claiming identity from the name
+- **AND** approval and checklist both show `answered: true`, the comment and recommendation leave `storage` unanswered and human output distinguishes rejection, an explicitly empty checklist and no answer
+- **AND** neither choice answers a named review request or authorizes implementation
+
+#### Scenario: Keep the reviewed occurrence
+
+- **WHEN** an unrelated paragraph changes, the question moves, changes under the same ID, becomes ambiguous or disappears, or its discussion is reattached elsewhere on unchanged source
+- **THEN** the original answer remains visible but stale, even if the discussion is attached, and cannot count toward a replacement question
+- **AND** `stale: false` requires a complete scan, the same reviewed revision, a unique question matching the ID, kind, digest and exact UTF-8 range and quote, and the discussion still anchored and attached at that selection on that revision
+- **AND** a `question_scan` of `incomplete` or `unsupported` returns `questions: []` and keeps every visible answer stale; restoring the exact source and matching placement permits fresh verification without a new delivery
+
+#### Scenario: Inspect and resume an answer discussion
+
+- **WHEN** a reader follows a result by thread ID through `thread`, `threads`, `changes` or CLI `watch`
+- **THEN** the visible opener carries `messages[0].answer` and the thread carries `answer_selection` with the reviewed `revision`, `start`, `end` and derived `stale`, alongside `original_quote` and the separate current anchor and location
+- **AND** correction changes the visible body, not the choice; withdrawal removes `answer` and `answer_selection`, hiding removes the thread and neither cursors nor restored discussions reveal retained versions
+- **AND** a change to staleness alone updates the thread in the next comparison; the `work` array beside `summary` identifies open feedback by message and thread as for any other opener, without copying its value or manufacturing a request or a pending decision
+
+#### Scenario: Reply by local thread ID
+
+- **WHEN** a permitted caller inspects one of two open answers to the same question on a local Markdown file and runs `doct reply PATH THREAD_ID --revision REV --guard TOKEN --body-stdin` with that thread's revision and whole-thread guard
+- **THEN** the ordinary reply appears only in the inspected thread without changing the answer or creating a delivery
+- **AND** a correction or withdrawal between inspection and the guarded reply blocks the write, even on unchanged Markdown

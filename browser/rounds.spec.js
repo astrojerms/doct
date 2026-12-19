@@ -720,7 +720,7 @@ test('reattaching to the same words at another occurrence changes just the threa
   const records = page.locator('#round-records');
   await expect(records).toContainText('0 new, 1 changed discussion records');
   await expect(card(page, thread.id).locator('.since')).toHaveText('Changed since your pass');
-  await expect(records.getByRole('button')).toHaveText('Changed thread · thread #1 · open · Line 1, column 9 · one');
+  await expect(records.getByRole('button')).toHaveText(`Changed thread · thread #1 · open · Line 1, column 9 · ${thread.author} · one`);
   await records.locator('summary').press('Enter');
   await expect(records.locator('details p')).toContainText(thread.id);
   await records.getByRole('button').click();

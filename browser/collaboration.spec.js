@@ -560,6 +560,38 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   expect(cli('read', file).markdown).toBe(prefix + '!');
 });
 
+test('mention notifications retain each response outcome without duplicating it on the direct response', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const { thread, revision } = discussSecond(session);
+  const jo = user('Jo', 'reader');
+  const respond = (author, op) => {
+    const request = cli('request', file, thread.id, '--author', author, '--to', 'Sam', '--body', 'Review this?').thread.messages.at(-1);
+    return cli(op, file, request.id, '--author', 'Sam', '--revision', revision, '--body', 'Checked with @Jo!').thread.messages.at(-1);
+  };
+  const approval = respond('Lee', 'approve');
+  const completion = respond('Jo', 'complete');
+  await gotoReview(page, await start([jo]));
+  await signIn(page, jo);
+  const list = await activity(page, 'Notifications');
+  const row = (reason, reply) => list.locator(`button[data-reason="${reason}"][data-target="${reply.id}"]`);
+  await expect(row('mention', approval)).toContainText('Sam · Approval · Checked with @Jo!');
+  await expect(row('mention', completion)).toContainText('Sam · Completion · Checked with @Jo!');
+  await expect(row('response', approval)).toHaveCount(0);
+  await expect(row('response', completion)).toContainText('Response · Completion');
+  await expect(row('response', completion)).not.toContainText(/Completion.*Completion/s);
+  await row('mention', approval).press('Enter');
+  await expect(message(card(page, thread.id), approval.id)).toBeFocused();
+  await activity(page, 'Summary');
+  const summary = list.locator(`button[data-target="${approval.id}"]`);
+  await expect(summary).toContainText('Approval · Sam');
+  await expect(summary).not.toContainText(/Approval.*Approval/s);
+  await button(list, 'Close').press('Enter');
+  await activity(page, 'Notifications');
+  change(session, 'delete-thread', thread.id);
+  await expect(list).toContainText('No notifications.');
+  await expect(list).not.toContainText(/Checked with|Review this|Approval|Completion/);
+});
+
 test('routing does not grant controls; a commenter approves only their question, without deciding', async ({ page, session }) => {
   const { file, cli, start, access } = session;
   const reader = user('Lee', 'reader');

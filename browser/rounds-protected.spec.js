@@ -159,6 +159,47 @@ test('reported ranges identify their own passage and revision, not the parent di
   await expect(evidence).toHaveCount(0);
 });
 
+test('standalone comparison rows identify highlights and distinguish an agent opener from an agent reply', async ({ page, session, tools }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Check the queue.');
+  const { document_id } = cli('init', file);
+  const jo = user('Jo', 'reader');
+  const agent = { name: 'Scout', token: randomBytes(32).toString('hex'), grants: [{ document_id, role: 'commenter' }] };
+  const url = await start([jo], [agent]);
+  const act = agentClient(url, tools.cert, agent.token);
+  await gotoReview(page, url);
+  await signIn(page, jo);
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+
+  const records = page.locator('#round-records');
+  const row = thread => records.locator(`[data-target="thread-${thread.id}"]`);
+  const highlight = name => cli('highlight', file, '--quote', 'queue', '--author', name).thread;
+  const scout = highlight('Scout');
+  const lee = highlight('Lee');
+  await expect(row(scout)).toContainText('Scout · queue');
+  await expect(row(lee)).toContainText('Lee · queue');
+  await act({ op: 'reply', id: scout.id, body: 'A reply.' });
+  const { thread: bot } = await act({ op: 'comment', quote: 'queue', start: 10, guard: undefined, body: 'Agent feedback.' });
+  await expect(row(bot)).toContainText('Agent Scout · queue');
+  await expect(row(scout)).not.toContainText('Agent');
+  await expect(records).toContainText('Agent Scout · A reply.');
+  change(session, 'delete', bot.id, bot.messages[0].id);
+  await expect(records).not.toContainText('Agent feedback.');
+  await expect(records).not.toContainText(bot.messages[0].id);
+  await expect(row(bot)).toContainText('Agent Scout · queue');
+  await button(page, 'Remaining work').press('Enter');
+  const group = id => page.locator(`#activity-items [data-group="${id}"] > .review-label`);
+  await expect(group(bot.id)).toContainText('Agent Scout · queue');
+  await expect(group(scout.id)).not.toContainText('Agent');
+  change(session, 'delete-thread', bot.id);
+  await expect(group(bot.id)).toHaveCount(0);
+  await expect(row(bot)).toHaveCount(0);
+  await expect(records).not.toContainText(bot.id);
+  await expect(row(lee)).toContainText('Lee · queue');
+});
+
 test('a changed diagram discussion compares its current statement separately from its original source', async ({ page, session }) => {
   const { file, cli, start } = session;
   const diagram = '~~~mermaid\n%% id: jobs\nflowchart LR\nA[Run] --> B[Run]\n~~~\n';

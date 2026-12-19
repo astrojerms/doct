@@ -1,4 +1,5 @@
 import {artifactStatement, originalSourceRange, targetLabel} from './artifacts.js';
+import {reviewAuthor, threadAuthor} from './collaboration.js';
 import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
 import {protect, unlock} from './recovery.js';
 import {answerPlacement, answerSummary, answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
@@ -71,7 +72,7 @@ export function appendThreadTarget(target, thread, position, revision, evidence,
   const attached = location.state === 'attached';
   const answer = answerText(thread);
   const name = document.createElement('bdi');
-  name.textContent = answer ? opener.author : thread.author;
+  name.textContent = threadAuthor(thread);
   const prefix = action !== 'edit' ? 'Reply to ' : answer ? 'Answer by ' : 'Discussion by ';
   target.append(prefix, name, ` · ${thread.status}`);
   if (thread.target) {
@@ -228,11 +229,12 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     if (warning) context.push(warning);
     for (const message of thread.messages) {
       if (message.deleted) continue;
+      const author = reviewAuthor(message);
       if (answer && message === thread.messages[0]) {
-        context.push(`${message.author}: ${answer}`);
+        context.push(`${author}: ${answer}`);
         if (message.body === answerSummary(message.answer)) continue;
       }
-      context.push(`${message.author}: ${message.body}`);
+      context.push(`${author}: ${message.body}`);
     }
     const text = context.join('\n\n');
     if (box.textContent !== text) box.textContent = text;

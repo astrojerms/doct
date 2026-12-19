@@ -1,9 +1,11 @@
-const { expect } = require('@playwright/test');
+const { expect, mergeTests } = require('@playwright/test');
+const { randomBytes } = require('node:crypto');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join: joinPath } = require('node:path');
 const { openLive } = require('./open');
 const { test, queue, queueReply, join, inspect, preview, items, note, message, sealedBytes, submissionID, submit } = require('./present');
 const { button, card, change } = require('./discussion');
+const { test: shared, agentClient } = require('./sharing');
 
 const pending = page => page.locator('#unsent-count');
 const storage = page => page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
@@ -27,6 +29,46 @@ async function queueByKeyboard(page, query, occurrence, body) {
   await keys.press('Enter');
   await expect(message(page)).toBeHidden();
 }
+
+const sharedPresentation = mergeTests(test, shared.extend({ fileName: 'plan.md' }));
+sharedPresentation('private replies distinguish human and agent openers with the same name', async ({ page, presentation, session, tools }) => {
+  const { file, cli, start } = session;
+  const ready = await presentation.present('queue', { file });
+  const { thread: human, document_id } = cli('comment', file, '--quote', 'queue', '--author', 'Scout', '--body', 'Check the queue.');
+  const agent = { name: 'Scout', token: randomBytes(32).toString('hex'), grants: [{ document_id, role: 'commenter' }] };
+  const act = agentClient(await start([], [agent]), tools.cert, agent.token);
+  const { thread: bot } = await act({ op: 'comment', quote: 'queue', start: 0, guard: undefined, body: 'Check the queue.' });
+  await join(page, ready);
+  const composer = page.locator('#composer');
+  const targets = [[human, 'Reply to Scout'], [bot, 'Reply to Agent Scout']];
+  for (const [thread, label] of targets) {
+    await button(card(page, thread.id), 'Reply').press('Enter');
+    await expect(composer.locator('#composer-target')).toContainText(`${label} · open`);
+    await message(page).fill('Which part?');
+    await button(composer, 'Queue reply').press('Enter');
+  }
+  await inspect(page);
+  const row = thread => page.locator(`#review-items > li[data-thread-id="${thread.id}"]`);
+  for (const [thread, label] of targets) await expect(row(thread)).toContainText(`${label} · open`, { useInnerText: true });
+
+  // Recheck the live conversation before renewing a stale private reply.
+  cli('reply', file, bot.id, '--author', 'Scout', '--body', 'The second part.');
+  const target = row(bot);
+  await expect(target.locator('.review-target')).toContainText('Stale');
+  await button(target, 'Inspect thread').press('Enter');
+  await expect(target.locator('.thread-inspection')).toContainText('Agent Scout: Check the queue.');
+  await expect(target.locator('.thread-inspection')).toContainText('Scout: The second part.');
+  await expect(target.locator('.thread-inspection')).not.toContainText('Agent Scout: The second part.');
+  change(session, 'delete', bot.id, bot.messages[0].id);
+  await expect(target.locator('.thread-inspection')).toBeEmpty();
+  await button(target, 'Inspect thread').press('Enter');
+  await expect(target).toContainText('Reply to Agent Scout · open', { useInnerText: true });
+  await expect(target).not.toContainText('Check the queue.');
+  change(session, 'delete-thread', bot.id);
+  await expect(target).toContainText('Thread unavailable');
+  await expect(target).not.toContainText(/Scout|queue|second part/);
+  await expect(row(human)).toContainText('Reply to Scout · open');
+});
 
 test('a private reply identifies the selected occurrence through recovery and live changes', async ({ page, presentation }) => {
   const { present, cli } = presentation;

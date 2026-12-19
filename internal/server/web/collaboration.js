@@ -71,8 +71,15 @@ function reviewMessages(thread) {
   return index;
 }
 
-function reviewAuthor({agent, author}) {
+export function reviewAuthor({agent, author}) {
   return agent ? `Agent ${author}` : author;
+}
+
+// A withdrawal retains the opener's attribution. A highlight's first
+// message can instead be a later reply, even from a namesake.
+export function threadAuthor({author, created_at, messages: [first]}) {
+  return first && first.author === author && first.created_at === created_at &&
+    !first.request && !first.response && !first.address ? reviewAuthor(first) : author;
 }
 
 function responseLabel(message) {
@@ -115,16 +122,19 @@ function proposedChange({replacement}) {
 
 // Use the original validated choice, never a generated message or the
 // current question's options, to describe an answer.
-export function recordLabel(thread, message, suggestion, revision, position, notification = false) {
+export function recordLabel(thread, message, suggestion, revision, position, activityItem) {
   const record = message ?? suggestion;
+  const author = `${record ? reviewAuthor(record) : threadAuthor(thread)} · `;
   const answer = (!record || record === thread.messages[0]) && answerText(thread);
   if (answer) {
     const passage = thread.anchor.quote === thread.original_quote ? '' : ` · Discussion passage: “${excerpt(thread.anchor.quote)}”`;
     const body = message && message.body !== answerSummary(message.answer) ? ` · ${excerpt(message.body)}` : '';
-    return `${thread.messages[0].author} · ${answer} · ${answerPlacement(thread, position)}${passage}${body}`;
+    return `${author}${answer} · ${answerPlacement(thread, position)}${passage}${body}`;
   }
-  if (!record) return answerWarning(thread) || (thread.target ? artifactStatement(thread, excerpt) : excerpt(thread.anchor.quote));
-  const author = `${reviewAuthor(record)} · `;
+  if (!record) {
+    const description = answerWarning(thread) || (thread.target ? artifactStatement(thread, excerpt) : excerpt(thread.anchor.quote));
+    return author + description;
+  }
   if (suggestion) {
     const decision = suggestion.applied_revision ? 'Applied' : outcome(suggestion);
     const stale = staleReason(thread, suggestion.anchor, revision);
@@ -138,11 +148,11 @@ export function recordLabel(thread, message, suggestion, revision, position, not
     const range = message.address.start === undefined ? '' : ` · ${reportedRange(message.address, revision, position)}`;
     return `${author}Reported addressed · ${addressState(thread, message.id)}${range} · ${body}`;
   }
-  // A notification already names the event and outcome. One request
-  // can also trigger a separate mention for the same reviewer.
+  // A summary or direct response names the outcome. A mention of the
+  // same message is an independent notification without that decision.
   if (message.response) {
     const question = reviewMessages(thread).requests.get(message.response.request_id);
-    const outcome = notification ? '' : `${outcomes[message.response.outcome]} · `;
+    const outcome = activityItem?.outcome === message.response.outcome ? '' : `${outcomes[message.response.outcome]} · `;
     if (!question) return `${author}${outcome}Request unavailable · ${body}`;
     const {request} = question.message;
     const stale = staleReason(thread, request, revision);
@@ -150,7 +160,7 @@ export function recordLabel(thread, message, suggestion, revision, position, not
   }
   if (message.request) {
     const stale = staleReason(thread, message.request, revision);
-    const recipient = notification ? `To ${message.request.to}` : `Request to ${message.request.to}`;
+    const recipient = activityItem?.reason ? `To ${message.request.to}` : `Request to ${message.request.to}`;
     const {number} = reviewMessages(thread).requests.get(message.id);
     return `${author}${recipient}${stale ? ` · ${stale}` : ''} · Question ${number}: ${body} · ${reviewedPassage(message.request, revision, position)}`;
   }
@@ -347,7 +357,7 @@ function activityList({shared, room, getView, position, identity, refresh, navig
     }
     items.append(section);
     let messages, suggestions;
-    return (reason, label, detail, message, suggestion) => {
+    return (reason, label, detail, message, suggestion, activityItem) => {
       const item = element('button', `${number} · ${label}`);
       item.dataset.reason = reason;
       item.dataset.target = message || suggestion || '';
@@ -355,7 +365,7 @@ function activityList({shared, room, getView, position, identity, refresh, navig
         if (message) messages ??= new Map(thread.messages.map(m => [m.id, m]));
         if (suggestion) suggestions ??= new Map(thread.suggestions.map(s => [s.id, s]));
         const entry = messages?.get(message);
-        const description = recordLabel(thread, entry, suggestions?.get(suggestion), getView().revision, position, mode === 'notifications');
+        const description = recordLabel(thread, entry, suggestions?.get(suggestion), getView().revision, position, activityItem);
         item.append(element('span', description));
         if (entry?.address?.start !== undefined) detail += ` · ${reportedRangeDetails(entry.address)}`;
         const evidence = reportsFor(thread, message || suggestion);
@@ -406,7 +416,7 @@ function activityList({shared, room, getView, position, identity, refresh, navig
                 const status = entry.outcome ? `${outcomes[entry.outcome]} · ${entry.agent ? 'Agent ' : ''}${entry.responder}` : 'Outstanding';
                 const response = entry.response_id ? ` · response ${entry.response_id}` : '';
                 row(key, `${key === 'stale' ? 'Stale · ' : ''}${status} · ${entry.author} → ${entry.to}`,
-                  `Request ${entry.request_id}${response} · revision ${entry.revision}`, entry.response_id || entry.request_id);
+                  `Request ${entry.request_id}${response} · revision ${entry.revision}`, entry.response_id || entry.request_id, null, entry);
               }
             }
           }
@@ -450,7 +460,7 @@ function activityList({shared, room, getView, position, identity, refresh, navig
           const row = group(thread, index);
           for (const n of section.items) {
             const outcome = n.outcome ? ` · ${outcomes[n.outcome]}` : '';
-            row(n.reason, `${reasons[n.reason]}${outcome}`, n.message_id && `Message ${n.message_id}`, n.message_id);
+            row(n.reason, `${reasons[n.reason]}${outcome}`, n.message_id && `Message ${n.message_id}`, n.message_id, null, n);
           }
         }
       }

@@ -3,7 +3,7 @@ import {createCollaboration} from './collaboration.js';
 import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
-import {createPresentation} from './presentation.js';
+import {appendAnswerTarget, createPresentation} from './presentation.js';
 import {answerDetails, answerSummary, answerText, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
@@ -95,7 +95,7 @@ let source, sourceRuns, runs;
 // repeated selections in a long document don't each scan from the start.
 const positions = [];
 function position(start) {
-  if (!Number.isSafeInteger(start) || start < 0 || start >= source.length) return 'Location unavailable';
+  if (!Number.isSafeInteger(start) || start < 0 || start > source.length) return 'Location unavailable';
   const stride = 4096;
   const block = Math.min(Math.floor(start / stride), positions.length);
   let {line, column} = positions[block - 1] || {line: 1, column: 1};
@@ -459,31 +459,36 @@ function updateComposer() {
   const thread = draft.id && view.threads.find(t => t.id === (edit ? draft.parent : draft.id));
   const stale = staleDraft();
   const target = draft.target || thread?.target;
-  composerTarget.hidden = !target;
+  const answer = thread && answerText(thread);
+  composerTarget.hidden = !target && !answer;
   composerTarget.textContent = target ? targetLabel(target, true) : '';
   if (thread?.target) composerTarget.append(` · ${targetPlacement(thread.location)} · Original source`);
-  message.setAttribute('aria-describedby', target ? 'composer-target warning' : 'warning');
+  message.setAttribute('aria-describedby', composerTarget.hidden ? 'warning' : 'composer-target warning');
   composer.querySelector('label').textContent = edit ? `Edit ${draft.kind}` : reply ? 'Reply' : 'Comment';
   $('#edit-note').hidden = !edit;
   $('#post-mode').hidden = !presentation;
   if (presentation) {
     let label = 'Shared immediately, outside your review.';
     if (draft.private) {
-      const selection = reply ? (thread ? `Reply to ${thread.author}` : 'Reply') :
+      const selection = reply ? (thread && !answer ? `Reply to ${thread.author}` : 'Reply') :
         stale ? 'Previous selection' : position(draft.start);
       label = `Private · ${selection}. Cancel discards this draft.`;
     }
     $('#post-mode').textContent = label;
   }
-  composerDetails.hidden = !draft.private && !target;
-  if (!composerDetails.hidden) {
+  composerDetails.hidden = !draft.private && !target && !answer;
+  if (composerDetails.hidden) {
+    composerDetails.open = false;
+    composerDetails.querySelector('p').textContent = '';
+  } else {
     const evidence = [`Reviewed revision ${draft.revision}`];
     if (draft.id) evidence.push(`Thread ${edit ? draft.parent : draft.id}`);
     else evidence.push(`UTF-8 byte ${draft.start}`);
     if (target) evidence.push(targetLabel(target));
+    if (answer) appendAnswerTarget(composerTarget, thread, position, view.revision, evidence, edit);
     composerDetails.querySelector('p').textContent = evidence.join('\n');
   }
-  quote.textContent = draft.quote ?? (thread && (answerText(thread) || thread.anchor.quote)) ?? '';
+  quote.textContent = draft.quote ?? (thread && (answer || answerWarning(thread) || thread.anchor.quote)) ?? '';
   quote.hidden = !quote.textContent;
   let warning = '';
   if (edit && (stale || !currentEdit(view))) {

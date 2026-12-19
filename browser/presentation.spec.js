@@ -3,7 +3,7 @@ const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join: joinPath } = require('node:path');
 const { openLive } = require('./open');
 const { test, queue, queueReply, join, inspect, preview, items, note, message, sealedBytes, submissionID, submit } = require('./present');
-const { button, card } = require('./discussion');
+const { button, card, change } = require('./discussion');
 
 const pending = page => page.locator('#unsent-count');
 const storage = page => page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
@@ -27,6 +27,55 @@ async function queueByKeyboard(page, query, occurrence, body) {
   await keys.press('Enter');
   await expect(message(page)).toBeHidden();
 }
+
+test('a private reply distinguishes the original answer from the passage the discussion moved to', async ({ page, presentation }) => {
+  const { cli, present } = presentation;
+  const question = '~~~doct-question\nversion: 1\nid: go\nkind: approve\nprompt: Proceed?\n~~~';
+  const source = `${question}\n\nCafé: Context and Context`;
+  const ready = await present(source);
+  const file = ready.path;
+  await join(page, ready, 'Lee');
+  await button(page, 'Question · Proceed?').press('Enter');
+  await page.getByRole('radio', { name: 'No' }).press('Space');
+  await button(page, 'Queue answer').press('Enter');
+  await button(page, 'Close questions').press('Enter');
+  await inspect(page);
+  const { thread_ids: [id] } = await submit(page);
+  const start = Buffer.byteLength(source) - 'Context'.length;
+  const { messages: [opener] } = cli('reattach', file, id, '--quote', 'Context', '--start', String(start)).thread;
+  await join(page, ready, 'Sam');
+  await button(card(page, id), 'Reply').press('Enter');
+  const composer = page.locator('#composer');
+  const visible = { useInnerText: true };
+  async function checkTarget(root) {
+    await expect(root).toContainText('Lee', visible);
+    await expect(root).toContainText('Proceed? Stale answer: No', visible);
+    await expect(root).toContainText('open', visible);
+    await expect(root).toContainText('Discussion moved · Line 8, column 19', visible);
+    await expect(root).toContainText('Context', visible);
+    await expect(root).not.toContainText(/sha256:|UTF-8 bytes|~~~doct-question/, visible);
+    const disclosure = root.getByText('Selection details', { exact: true });
+    await disclosure.press('Enter');
+    for (const text of [id, opener.id, opener.answer.digest, question, `UTF-8 bytes 0–${Buffer.byteLength(question)}`,
+      `UTF-8 bytes ${start}–${Buffer.byteLength(source)}`]) await expect(root).toContainText(text, visible);
+  }
+  await checkTarget(composer);
+  await message(page).fill('Why not?');
+  await button(composer, 'Queue reply').press('Enter');
+  await inspect(page);
+  const row = items(page);
+  await checkTarget(row);
+  writeFileSync(file, 'Context or Context?');
+  await expect(row).toContainText('multiple matches', visible);
+  await expect(row).not.toContainText('Line 8', visible);
+  await expect(row).toContainText('Stale answer: No', visible);
+  await expect(button(page, 'Send review')).toBeDisabled();
+  change({ cli, file }, 'delete', id, opener.id);
+  await expect(row).not.toContainText(/Proceed\?|answer: No|~~~doct-question/);
+  await expect(row).not.toContainText(opener.answer.digest);
+  await expect(row).not.toContainText(opener.id);
+  await expect(row).toContainText('Why not?');
+});
 
 test('privately reconsider three passages by keyboard, then send two in preview order', { tag: '@journey' }, async ({ page, context, presentation, workDir }) => {
   const { present, cli } = presentation;

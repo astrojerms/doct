@@ -101,9 +101,10 @@ test('an identical record under another thread or review does not inherit disclo
   await expect(entry(other.id)).not.toContainText(request.id, { useInnerText: true });
 });
 
-test('only surviving parts of an answer stay open after correction and withdrawal', async ({ page, presentation }) => {
-  const { cli, present } = presentation;
-  const ready = await present('~~~doct-question\nversion: 1\nid: go\nkind: approve\nprompt: Proceed?\n~~~\n\nContext');
+const question = '~~~doct-question\nversion: 1\nid: go\nkind: approve\nprompt: Proceed?\n~~~';
+
+async function answerProceed(page, { cli, present }) {
+  const ready = await present(`${question}\n\nContext`);
   await join(page, ready);
   await button(page, 'Question · Proceed?').press('Enter');
   await page.getByRole('radio', { name: 'Yes' }).press('Space');
@@ -112,8 +113,41 @@ test('only surviving parts of an answer stay open after correction and withdrawa
   await inspect(page);
   const { thread_ids: [id] } = await submit(page);
   const file = ready.path;
-  const opener = cli('thread', file, id).thread.messages[0];
-  const note = card(page, id);
+  return { file, id, note: card(page, id), opener: cli('thread', file, id).thread.messages[0] };
+}
+
+test('an immediate reply follows a replacement passage at the same coordinates without changing the answer', async ({ page, presentation }) => {
+  const { cli } = presentation;
+  const { file, id, note, opener } = await answerProceed(page, presentation);
+  await button(page, 'Finish review').click();
+  await submit(page, true);
+  await button(note, 'Reply now').press('Enter');
+  const composer = page.locator('#composer');
+  const visible = { useInnerText: true };
+  await expect(composer).toContainText('Proceed? Current answer: Yes', visible);
+  await expect(composer).not.toContainText(/Discussion moved|~~~doct-question/, visible);
+  const replacement = 'Revised passage'.padEnd(Buffer.byteLength(question), '.');
+  writeFileSync(file, replacement);
+  cli('reattach', file, id, '--quote', replacement);
+  await expect(composer).toContainText('Discussion moved · Line 1, column 1', visible);
+  await expect(composer).toContainText('Revised passage', visible);
+  await expect(composer).toContainText('Jo', visible);
+  await expect(composer).toContainText('Proceed? Stale answer: Yes', visible);
+  await inspectDetails(composer, 'Selection details');
+  await expect(composer).toContainText(opener.answer.digest, visible);
+  writeFileSync(file, 'A different document.');
+  await expect(composer).toContainText('Not placed', visible);
+  await expect(composer).not.toContainText('Line 1', visible);
+  await expect(composer).toContainText('Stale answer: Yes', visible);
+  change({ cli, file }, 'delete', id, opener.id);
+  await expect(composer).not.toContainText('answer: Yes');
+  await expect(composer).not.toContainText(opener.answer.digest);
+  await expect(composer).not.toContainText('Proceed?');
+});
+
+test('only surviving parts of an answer stay open after correction and withdrawal', async ({ page, presentation }) => {
+  const { cli } = presentation;
+  const { file, id, note, opener } = await answerProceed(page, presentation);
   const entry = message(note, opener.id);
   await inspectDetails(note, 'Question source');
   await inspectDetails(entry, 'Original message');

@@ -1,6 +1,6 @@
 import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
 import {protect, unlock} from './recovery.js';
-import {answerSummary, answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
+import {answerPlacement, answerSummary, answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
@@ -57,6 +57,30 @@ function contribution({id, guard, revision, stale, start, quote, target}, body) 
 function eligible(thread) {
   return thread?.status === 'open' && thread.location.state === 'attached' &&
     thread.controls[0].id === thread.id && !!thread.controls[0].guard;
+}
+
+function excerpt(quote) {
+  return quote.length > 512 ? quote.slice(0, 512) + '…' : quote;
+}
+
+// Only a verified answer can supply an original choice. Its discussion
+// may now point to another passage, even at the same byte offsets.
+export function appendAnswerTarget(target, thread, position, revision, evidence, editing = false) {
+  const {messages: [opener], answer_selection: selected, anchor, original_quote, location} = thread;
+  const name = document.createElement('bdi');
+  name.textContent = opener.author;
+  target.append(editing ? 'Answer by ' : 'Reply to ', name, ` · ${thread.status} · ${answerPlacement(thread, position)}`);
+  evidence.push(`Message ${opener.id}`, `Question ${opener.answer.question_id} · ${opener.answer.digest}`,
+    `Answered on ${selected.revision} · UTF-8 bytes ${selected.start}–${selected.end}`, original_quote);
+  const attached = location.state === 'attached';
+  const range = attached ? `UTF-8 bytes ${location.start}–${location.end}` : location.state;
+  evidence.push(`Current revision ${revision} · ${range}`);
+  if (anchor.quote !== original_quote) {
+    const passage = document.createElement('bdi');
+    passage.textContent = excerpt(anchor.quote);
+    target.append(document.createElement('br'), attached ? 'Current passage: ' : 'Last selected passage: ', passage);
+    evidence.push(anchor.quote);
+  }
 }
 
 // The queue belongs to one live binding. Local recovery is deliberately
@@ -135,8 +159,13 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       evidence.push(`Thread ${thread_id}`);
       block.hidden = !thread;
       block.textContent = '';
+      // Derive context from the visible thread, never a saved excerpt.
+      const answer = thread && answerText(thread);
       if (!thread) target.append('Reply · Thread unavailable');
-      else {
+      else if (answer) {
+        appendAnswerTarget(target, thread, position, getView().revision, evidence);
+        block.textContent = answer;
+      } else {
         const {location, author} = thread;
         const name = document.createElement('bdi');
         name.textContent = author;
@@ -149,11 +178,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
           target.append(` · ${position(location.start)}`);
           evidence.push(`Current revision ${getView().revision} · UTF-8 bytes ${location.start}–${location.end}`);
         } else target.append(location.state === 'ambiguous' ? ' · Unplaced · multiple matches' : ' · Unplaced');
-        // Derive context from the visible thread, never a saved excerpt.
-        const answer = answerText(thread);
-        const context = thread.anchor.quote;
-        block.textContent = answer || answerWarning(thread) || (context.length > 512 ? context.slice(0, 512) + '…' : context);
-        if (answer) evidence.push(`Message ${thread.messages[0].id}`, context);
+        block.textContent = answerWarning(thread) || excerpt(thread.anchor.quote);
       }
     } else {
       row.dataset.start = start;

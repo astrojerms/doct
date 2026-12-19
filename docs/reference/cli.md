@@ -10,6 +10,13 @@ your Markdown or HTML.
 [JSON for scripts](#json-for-scripts) · [Agent skill setup](#agent-skill-setup) ·
 [Presentations and feedback](presentations.md#command-guide)
 
+## Get help for a command
+
+Run `doct help comment` for the command's arguments, supported targets,
+output, and an example. Replace `comment` with the top-level command you
+want to look up. Help doesn't open a review or read from stdin. Use
+`doct --help` for the complete command list.
+
 ## Try a review
 
 On a [supported system](storage.md#supported-systems-and-permissions), put

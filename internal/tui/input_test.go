@@ -45,6 +45,16 @@ type inputModel struct{ *model }
 
 func (inputModel) Init() tea.Cmd { return nil }
 
+// The byte-decoding fixtures stop when Ctrl+C opens the warning, without
+// supplying the answer that a real user would read from the rendered prompt.
+func (m inputModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	_, cmd := m.model.Update(msg)
+	if m.quitDraft != nil {
+		return m, tea.Quit
+	}
+	return m, cmd
+}
+
 func TestTerminalDraftBytes(t *testing.T) {
 	const markers = "\ue000\ue001\ufffd\ufffd\ue000"
 	for _, tc := range []struct {
@@ -575,8 +585,8 @@ func checkTerminalDraft(t *testing.T, stream io.Reader, input *terminalInput, bo
 	if _, err := p.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if m.draft == nil || m.draft.Body != body {
-		t.Fatalf("got draft %+v, want body %q", m.draft, body)
+	if m.quitDraft == nil || m.draft == nil || m.draft.Body != body {
+		t.Fatalf("got draft %+v at quit warning, want body %q", m.draft, body)
 	}
 	if m.task != "" || m.savedOp != "" {
 		t.Fatalf("pasted commands triggered a write: %q / %q", m.task, m.savedOp)

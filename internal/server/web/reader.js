@@ -317,25 +317,29 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
     } else if (index < sources.length) {
       current = index;
       const span = sources[index];
+      const quote = text.slice(span.from, span.to);
       const range = project(span);
+      const mapped = range && currentText(range.commonAncestorContainer, range) === quote;
+      let focus = article;
       if (range) {
-        const sourceBlock = revealSource(range);
+        focus = revealSource(range) || article;
         mark('match', [range]);
-        (sourceBlock || article).focus({preventScroll: true});
+        focus.focus({preventScroll: true});
       }
       // Syntax and partially mapped hits need the real source, not a nearby
       // occurrence of the rendered text. Keep this outside selection runs.
       let matched = range;
-      if (!range || !CSS.highlights || currentText(range.commonAncestorContainer, range) !== text.slice(span.from, span.to)) {
+      if (!mapped || !CSS.highlights) {
         matched = document.createElement('mark');
-        matched.textContent = text.slice(span.from, span.to);
+        matched.textContent = quote;
         context.append(`Source bytes ${span.start}–${span.end}: `, text.slice(Math.max(0, span.from - 52), span.from),
           matched, text.slice(span.to, span.to + 52));
         context.hidden = false;
-        context.focus();
+        focus = context;
+        focus.focus();
         context.scrollIntoView({block: 'center'});
       }
-      if (view.presentation) onMatch({start: span.start, quote: text.slice(span.from, span.to), revision: view.revision}, range);
+      if (mapped || view.presentation) onMatch({start: span.start, quote, revision: view.revision}, range, focus, matched);
       // Measure the visible passage only after the match actions have opened.
       passage(matched);
     } else {

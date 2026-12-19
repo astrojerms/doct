@@ -32,6 +32,117 @@ func flushProposal(t *testing.T, m *model) string {
 	return output.String()
 }
 
+var draftQuitPattern = regexp.MustCompile(`Type ([0-9]{6}) to discard`)
+
+func draftQuitCode(t *testing.T, screen string) string {
+	t.Helper()
+	match := draftQuitPattern.FindStringSubmatch(plainView(screen))
+	if match == nil {
+		t.Fatalf("missing discard prompt:\n%s", screen)
+	}
+	return match[1]
+}
+
+func answerDraftQuit(t *testing.T, m *model) tea.Cmd {
+	t.Helper()
+	_, cmd := m.Update(runes(draftQuitCode(t, m.View())))
+	return cmd
+}
+
+func TestDraftQuitRequiresPromptCode(t *testing.T) {
+	for _, native := range []bool{false, true} {
+		name := "grouped terminal input"
+		if native {
+			name = "native console keys"
+		}
+		t.Run(name, func(t *testing.T) {
+			m := localModel(t, "Passage")
+			m.rendererStarted = true
+			if native {
+				m.console = &inputRead{}
+			}
+			deliver(t, m, runes("vcUnsent"))
+			ctrlC, esc := tea.KeyMsg{Type: tea.KeyCtrlC}, tea.KeyMsg{Type: tea.KeyEsc}
+			deliver(t, m, ctrlC)
+			// A receipt claiming the warning is already visible cannot
+			// turn a queued key into consent.
+			read := &inputRead{frame: &proposalFrame{inspection: m.inspection, confirm: true}}
+			deliver(t, m, inputKey{runes("d"), read, read})
+			deliver(t, m, esc)
+			if v := m.View(); m.ctx.Err() != nil || !strings.Contains(v, "Unsent") {
+				t.Fatal(v)
+			}
+
+			deliver(t, m, ctrlC)
+			code := draftQuitCode(t, m.View())
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune(code)})
+			deliver(t, m, runes(code+"x"))
+			if m.ctx.Err() != nil {
+				t.Fatal("paste or a correct prefix discarded the draft")
+			}
+			deliver(t, m, esc)
+			deliver(t, m, ctrlC)
+
+			// A correct answer may arrive before the renderer publishes
+			// a receipt for the text that contains it.
+			code = draftQuitCode(t, m.View())
+			if native {
+				typeConsole(t, m, code[:len(code)-1])
+				code = code[len(code)-1:]
+			}
+			_, cmd := m.Update(runes(code))
+			requireQuit(t, cmd)
+		})
+	}
+}
+
+func TestDraftQuitRequiresCurrentViewport(t *testing.T) {
+	m := localModel(t, "Passage")
+	m.rendererStarted = true
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+	deliver(t, m, runes("vcUnsent"))
+	ctrlC, esc := tea.KeyMsg{Type: tea.KeyCtrlC}, tea.KeyMsg{Type: tea.KeyEsc}
+	deliver(t, m, ctrlC)
+	old := draftQuitCode(t, m.View())
+	deliver(t, m, runes(old[:len(old)-1]))
+
+	// The actual terminal can shrink before the resize notification.
+	m.display.size = func() (int, int, error) { return 52, 3, nil }
+	deliver(t, m, runes(old[len(old)-1:]))
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 3})
+	if v := m.View(); m.ctx.Err() != nil || !strings.Contains(v, "Enlarge to discard") {
+		t.Fatal(v)
+	}
+	m.display.size = func() (int, int, error) { return 52, 16, nil }
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+	deliver(t, m, runes(old[len(old)-1:]))
+	if m.ctx.Err() != nil {
+		t.Fatal("resize back restored the old partial answer")
+	}
+	deliver(t, m, esc)
+	deliver(t, m, ctrlC)
+	requireQuit(t, answerDraftQuit(t, m))
+}
+
+func TestDraftQuitNeverReusesRetiredCode(t *testing.T) {
+	m := localModel(t, "Passage")
+	// Simulate 999999 already shown and retired, forcing the next code to wrap.
+	m.quitCodeSeed, m.quitCodesIssued = confirmationCodes-1, 1
+	deliver(t, m, runes("vcUnsent"))
+	ctrlC, esc := tea.KeyMsg{Type: tea.KeyCtrlC}, tea.KeyMsg{Type: tea.KeyEsc}
+	deliver(t, m, ctrlC)
+	if code := draftQuitCode(t, m.View()); code != "000000" {
+		t.Fatalf("want the next unused code after 999999, got %s", code)
+	}
+	deliver(t, m, runes("999999"))
+	if m.ctx.Err() != nil {
+		t.Fatal("retired answer discarded the draft")
+	}
+	deliver(t, m, esc)
+	deliver(t, m, ctrlC)
+	requireQuit(t, answerDraftQuit(t, m))
+}
+
 func TestUnflushedProposalCannotBeAccepted(t *testing.T) {
 	m := discussion(t, "question")
 	enterField(t, m, "+unseen replacement")

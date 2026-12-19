@@ -84,7 +84,10 @@ func (m *model) unsavedReply() bool {
 }
 
 func (m *model) leaveReview() tea.Cmd {
-	if m.batch == nil || !m.unsent() && m.batch.recovery.store == nil && !m.unsavedReply() {
+	if m.batch == nil {
+		return m.leaveOrdinaryReview()
+	}
+	if !m.unsent() && m.batch.recovery.store == nil && !m.unsavedReply() {
 		return m.quit()
 	}
 	m.askReview("quit")

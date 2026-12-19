@@ -28,6 +28,147 @@ func profileModel(t *testing.T, target, author string) *model {
 	return m
 }
 
+func TestDraftQuitChecksLatestCheckpoint(t *testing.T) {
+	for _, scenario := range []string{"saved", "replaced", "removed", "stale"} {
+		t.Run(scenario, func(t *testing.T) {
+			privateHome(t)
+			ctrlC, esc := tea.KeyMsg{Type: tea.KeyCtrlC}, tea.KeyMsg{Type: tea.KeyEsc}
+			target := localModel(t, "go *go*").target
+			open := func() *model { return profileModel(t, target, "Ada") }
+			m := open()
+			deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+			deliver(t, m, runes("$vhcSecond go"))
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyLeft})
+			switch scenario {
+			case "replaced", "removed":
+				peer := open()
+				deliver(t, peer, runes("B"))
+				if scenario == "replaced" {
+					deliver(t, peer, runes("r"))
+					deliver(t, peer, runes(" elsewhere"))
+				} else {
+					deliver(t, peer, runes("d"))
+				}
+			case "stale":
+				if err := os.WriteFile(target, []byte("go *go* and more"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				deliver(t, m, connectionMsg{true})
+			}
+			before := m.View()
+			_, cmd := m.Update(ctrlC)
+			if scenario != "stale" {
+				if cmd == nil || strings.Contains(m.View(), draftQuitWarning) {
+					t.Fatal("expected a fresh checkpoint check without a discard warning")
+				}
+				_, cmd = m.Update(cmd())
+			}
+			if scenario == "saved" {
+				requireQuit(t, cmd)
+				fresh := open()
+				deliver(t, fresh, runes("B"))
+				deliver(t, fresh, runes("r"))
+				if d := fresh.draft; d == nil || d.Body != "Second go" || d.Start == nil || *d.Start != 4 {
+					t.Fatalf("did not recover exact comment: %+v", d)
+				}
+				return
+			}
+			if v := m.View(); cmd != nil || !strings.Contains(v, "Unsaved draft text will be lost.") ||
+				!strings.Contains(v, "to discard") || !strings.Contains(v, "Cancel") {
+				t.Fatalf("want a discard warning without quitting (command=%t):\n%s", cmd != nil, v)
+			}
+			deliver(t, m, esc)
+			if v := m.View(); v != before {
+				t.Fatalf("cancel did not restore the same view:\n%s\nwant:\n%s", v, before)
+			}
+			d := m.draft
+			if d == nil || d.Body != "Second go" || d.Start == nil || *d.Start != 4 || d.caret() != len("Second g") {
+				t.Fatalf("cancel changed draft text, target or caret: %+v", d)
+			}
+			deliver(t, m, ctrlC)
+			requireQuit(t, answerDraftQuit(t, m))
+			if scenario == "replaced" {
+				fresh := open()
+				deliver(t, fresh, runes("B"))
+				deliver(t, fresh, runes("r"))
+				if d := fresh.draft; d == nil || d.Body != "Second go elsewhere" {
+					t.Fatalf("quit changed the other terminal's checkpoint: %+v", d)
+				}
+			}
+		})
+	}
+}
+
+func TestDraftQuitFreshReplySnapshot(t *testing.T) {
+	for _, scenario := range []string{"no invalidation", "older read in flight", "cancel and retry"} {
+		t.Run(scenario, func(t *testing.T) {
+			privateHome(t)
+			m := profileModel(t, discussion(t, "Opening").target, "Ada")
+			deliver(t, m, runes("rUnsent answer"))
+			ctrlC := tea.KeyMsg{Type: tea.KeyCtrlC}
+			esc := tea.KeyMsg{Type: tea.KeyEsc}
+			var old tea.Msg
+			if scenario == "older read in flight" {
+				_, read := m.Update(connectionMsg{true})
+				old = read() // Contains an open thread, but is not yet installed.
+			} else if scenario == "cancel and retry" {
+				_, read := m.Update(ctrlC)
+				old = read()
+				deliver(t, m, esc)
+				if v := m.View(); !strings.Contains(v, "Unsent answer") {
+					t.Fatalf("Escape did not restore the editor:\n%s", v)
+				}
+			}
+			if _, err := session.LocalApply(m.target, session.Action{Op: "resolve", ID: m.current().ID}); err != nil {
+				t.Fatal(err)
+			}
+
+			// The watcher has not observed the peer write.
+			_, read := m.Update(ctrlC)
+			if !strings.Contains(m.View(), "Checking saved draft") || (read == nil) != (old != nil) {
+				t.Fatal("expected an authoritative quit check")
+			}
+			if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil {
+				t.Fatal("Enter submitted a reply during the quit check")
+			}
+			if old != nil {
+				_, read = m.Update(old)
+			}
+			if read == nil {
+				t.Fatal("no fresh read after the quit request")
+			}
+			_, quit := m.Update(read())
+			if v := m.View(); quit != nil || !strings.Contains(v, draftQuitWarning) {
+				t.Fatalf("quit trusted the open thread from an older snapshot:\n%s", v)
+			}
+			deliver(t, m, esc)
+			if v := m.View(); !strings.Contains(v, "Unsent answer") {
+				t.Fatalf("cancel did not retain the reply after resolution:\n%s", v)
+			}
+			_, quit = m.Update(ctrlC)
+			if v := m.View(); quit != nil || !strings.Contains(v, draftQuitWarning) {
+				t.Fatalf("known stale reply did not warn immediately:\n%s", v)
+			}
+		})
+	}
+}
+
+func TestDraftQuitCancelDoesNotExitWhenSnapshotArrives(t *testing.T) {
+	privateHome(t)
+	m := profileModel(t, localModel(t, "Passage").target, "Ada")
+	deliver(t, m, runes("vcUnsaved"))
+	_, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if read == nil {
+		t.Fatal("no fresh read for the saved draft")
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, read())
+	deliver(t, m, runes(" more"))
+	if v := m.View(); m.ctx.Err() != nil || !strings.Contains(v, "Unsaved more") {
+		t.Fatalf("cancelled quit did not return to the editor:\n%s", v)
+	}
+}
+
 func TestDraftRecoveryChecksAgainAfterPreview(t *testing.T) {
 	privateHome(t)
 	m := localModel(t, "é go *go*")

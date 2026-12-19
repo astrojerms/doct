@@ -124,15 +124,19 @@ func TestQuitIgnoresQueuedKeys(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := localModel(t, "Passage")
+			var quit tea.Cmd
 			if tc.queued.Type == tea.KeyEnter {
 				deliver(t, m, runes("vcUnsent"))
 				if m.draft == nil || m.draft.Body != "Unsent" {
 					t.Fatal("expected a pending comment")
 				}
+				deliver(t, m, tc.quit)
+				quit = answerDraftQuit(t, m)
+			} else {
+				_, quit = m.Update(tc.quit)
 			}
 			// Bubble Tea runs commands asynchronously. Let the next input
 			// reach Update before the quit command delivers its message.
-			_, quit := m.Update(tc.quit)
 			deliver(t, m, tc.queued)
 			requireQuit(t, quit)
 			if m.editor != nil {
@@ -153,12 +157,37 @@ func TestInterruptBeforeSubmissionStarts(t *testing.T) {
 		t.Fatal("expected a pending submission")
 	}
 	// Enter reached Update first, but the write hasn't started yet.
-	_, quit := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
-	submit()
-	requireQuit(t, quit)
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	deliver(t, m, submit())
+	if v := m.View(); !strings.Contains(v, draftQuitWarning) {
+		t.Fatal(v)
+	}
+	requireQuit(t, answerDraftQuit(t, m))
 	if _, err := os.Stat(m.target + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("pending submission reached storage after interrupt: %v", err)
 	}
+}
+
+func TestDraftQuitAfterSubmissionReceipt(t *testing.T) {
+	m := localModel(t, "Passage")
+	deliver(t, m, runes("vcSent once"))
+	_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if submit == nil {
+		t.Fatal("expected a pending submission")
+	}
+	receipt := submit() // The write has started, but the model has no receipt yet.
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	code := draftQuitCode(t, m.View())
+	deliver(t, m, receipt)
+	deliver(t, m, runes(code)) // The answer to the retired prompt must not exit.
+	if v := m.View(); !strings.Contains(v, "Sent once") || strings.Contains(v, draftQuitWarning) {
+		t.Fatal(v)
+	}
+	if th := m.current(); th == nil || len(th.Messages) != 1 || th.Messages[0].Body != "Sent once" {
+		t.Fatalf("unexpected discussion after receipt: %+v", th)
+	}
+	_, quit := m.Update(runes("q"))
+	requireQuit(t, quit)
 }
 
 func TestEditorFailureDuringRefresh(t *testing.T) {

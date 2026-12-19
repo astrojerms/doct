@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/artifact"
@@ -247,6 +248,104 @@ func (m *model) checkpoint(d *draft, sending bool) bool {
 		return false
 	}
 	return true
+}
+
+func (m *model) canRecoverOnQuit(d *draft) bool {
+	return !d.stale && !d.checkpointFailed && d.record.Key != "" && d.record.Body == d.Body &&
+		d.store != nil && m.store != nil && *d.store == *m.store && !m.fileChanged() && m.eligible(d.record)
+}
+
+func (m *model) leaveOrdinaryReview() tea.Cmd {
+	d := m.draft
+	if d == nil || !d.messageDraft() || d.Body == "" {
+		return m.quit()
+	}
+	m.quitDraft = d
+	if m.draftPost != nil {
+		// Leave already-started writes alone so their receipts still settle.
+		m.draftPost.Store(true)
+	}
+	if !m.streaming || m.refreshErr != nil || m.task != "" || !m.canRecoverOnQuit(d) {
+		m.warnDraftQuit()
+		return nil
+	}
+	// Even without an invalidation, a peer may have changed the target.
+	// refresh marks any in-flight read dirty, so only a later read can
+	// finish this check. While it runs, input cannot change or post d.
+	m.quitChecking = true
+	return m.refresh()
+}
+
+func (m *model) finishDraftQuit() tea.Cmd {
+	d := m.quitDraft
+	if d == m.draft && m.canRecoverOnQuit(d) {
+		// Another terminal may have replaced or discarded the checkpoint
+		// regardless of whether the target still accepts drafts.
+		saved, err := d.store.Load(nil)
+		if err == nil && slices.ContainsFunc(saved, func(record preferences.Draft) bool {
+			return reflect.DeepEqual(record, d.record)
+		}) {
+			return m.quit()
+		}
+	}
+	m.warnDraftQuit()
+	return nil
+}
+
+func (m *model) warnDraftQuit() {
+	m.quitChecking = false
+	m.resetDraftQuitCode()
+}
+
+func (m *model) resetDraftQuitCode() {
+	m.quitDraftCode = consoleConfirmation{}
+	if !m.draftQuitFits() || m.quitCodesIssued == confirmationCodes {
+		return
+	}
+	if m.quitCodesIssued == 0 {
+		code := newConsoleConfirmation().code
+		if code == "" {
+			return
+		}
+		m.quitCodeSeed, _ = strconv.Atoi(code)
+	}
+	// Don't let input for a retired prompt answer a later one, even if
+	// the terminal returns to the same size.
+	code := (m.quitCodeSeed + m.quitCodesIssued) % confirmationCodes
+	m.quitCodesIssued++
+	m.quitDraftCode.code = fmt.Sprintf("%06d", code)
+}
+
+func (m *model) closeDraftQuit() {
+	m.quitDraft, m.quitChecking = nil, false
+	m.quitDraftCode = consoleConfirmation{}
+	m.inspection++
+}
+
+func (m *model) quitDraftKey(k tea.KeyMsg) tea.Cmd {
+	if k.Alt || k.Paste {
+		return nil
+	}
+	if k.Type == tea.KeyEsc {
+		m.closeDraftQuit()
+		return nil
+	}
+	if m.quitChecking || k.Type == tea.KeyCtrlC || !m.draftQuitFits() ||
+		m.display.size != nil && !m.display.fits(m.width, m.height) {
+		return nil
+	}
+	// The prompt-specific answer is the proof of intent, not a renderer
+	// receipt that might be recorded after a key was already read.
+	if k.Type != tea.KeyRunes {
+		m.quitDraftCode = consoleConfirmation{}
+		return nil
+	}
+	if m.quitDraftCode.acceptRunes(k.Runes) {
+		// Do not touch saved drafts: an earlier checkpoint may still
+		// belong to this reviewer or have been changed by another TUI.
+		return m.quit()
+	}
+	return nil
 }
 
 func (m *model) discard(store *preferences.Terminal, record preferences.Draft) {

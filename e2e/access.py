@@ -15,7 +15,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pty_wait import wait_terminal
+from pty_wait import draft_quit_code, wait_terminal
 
 
 DOCT, DIRECTORY, ROLE = sys.argv[1:]
@@ -223,7 +223,8 @@ def review(master, child):
         see(b"", b"as Mina (commenter)", b"I will check")
         see(b"rVolatile response", b"Reply: Volatile response")
         check_profile()
-        quit_key = b"\x03"
+        warning = see(b"\x03", b"Unsaved draft text will be lost.", b" to discard")
+        quit_key = draft_quit_code(warning)
     elif ROLE == "returning":
         see(b"", b"as Mina (commenter)", b"I will check")
         see(b"B", b"No saved drafts")

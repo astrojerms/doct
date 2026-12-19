@@ -1,9 +1,33 @@
 """Shutdown for Linux PTY fixtures that keep the slave open to verify termios."""
 
 import os
+import re
 import select
 import subprocess
 import time
+
+
+def send_input_prefix(master, slave, prefix, timeout):
+    os.write(master, prefix)
+    # Wait until the raw slave's input queue has been read.
+    deadline = time.monotonic() + timeout
+    while select.select([slave], [], [], 0)[0]:
+        if time.monotonic() >= deadline:
+            raise AssertionError("terminal did not read input prefix")
+        os.sched_yield()
+
+
+def input_barrier(master, slave, timeout):
+    # Dispatch two inert events in separate reads after receiving a decision
+    # frame, so the renderer can finish publishing its output receipt.
+    for _ in range(2):
+        send_input_prefix(master, slave, b"\x07", timeout)
+
+
+def draft_quit_code(text):
+    match = re.search(rb"Type ([0-9]{6}) to discard", text)
+    assert match, f"missing discard code in {text!r}"
+    return match[1]
 
 
 def wait_terminal(child, master, timeout, output):

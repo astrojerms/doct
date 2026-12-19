@@ -132,6 +132,9 @@ func (m *model) resize(w, h int) {
 		return
 	}
 	m.arrange(w, h, false)
+	if m.quitDraft != nil && !m.quitChecking {
+		m.resetDraftQuitCode()
+	}
 	m.helpTop = 0
 	if m.presence.open {
 		if m.presence.confirm {

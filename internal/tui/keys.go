@@ -20,6 +20,7 @@ type draft struct {
 	stale, unconfirmed   bool
 	restored, confirming bool
 	checkpointFailed     bool
+	detachedMessage      bool
 	store                *preferences.Terminal
 	record               preferences.Draft
 	editTarget
@@ -28,10 +29,18 @@ type draft struct {
 	original [sha256.Size]byte
 }
 
+func (d *draft) messageDraft() bool {
+	return d.Op == "comment" || d.Op == "reply" || d.detachedMessage
+}
+
 // Forget all targeting and checkpoint state once this review is gone.
 // Preserve typing, not the original message supplied by a previous review.
 func (d *draft) detach() {
-	*d = draft{Action: session.Action{Body: d.typedText()}, stale: true, unconfirmed: d.unconfirmed}
+	message, tail := d.messageDraft(), d.tail
+	*d = draft{Action: session.Action{Body: d.typedText()}, stale: true, unconfirmed: d.unconfirmed, detachedMessage: message}
+	if message {
+		d.tail = tail // An ordinary comment or reply contains no inherited text.
+	}
 }
 
 // Each terminal read owns one snapshot. Only the update loop touches stopped;
@@ -50,7 +59,7 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 	read := m.console
 	if read == nil {
 		read = &inputRead{}
-	} else if read.stopped && k.Type == tea.KeyEsc && !k.Alt && !k.Paste {
+	} else if read.stopped && m.quitDraft == nil && k.Type == tea.KeyEsc && !k.Alt && !k.Paste {
 		read.stopped = false
 		return nil // Resume without also cancelling a selection or closing a panel.
 	}
@@ -61,6 +70,9 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	// A delayed reply check must not steal focus from a subsequent action.
 	m.replies.follow = replyAlert{}
 	k := event.KeyMsg
+	if m.quitDraft != nil {
+		return m.quitDraftKey(k)
+	}
 	if k.Type == tea.KeyCtrlC && !k.Paste {
 		return m.leaveReview()
 	}

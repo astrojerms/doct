@@ -199,6 +199,16 @@
       </details>
       <div id="source-match" role="region" aria-label="Source match" tabindex="-1" hidden></div>
       <article id="document" aria-label="Document" tabindex="0">Loading document…</article>
+      <template id="read-error-template">
+        <div class="read-error">
+          <div role="alert">
+            <h2>Could not load the document</h2>
+            <p>Retry now or wait for the automatic retry.</p>
+          </div>
+          <button class="primary" type="button">Retry</button>
+          <p role="status"></p>
+        </div>
+      </template>
     </div>
     <aside id="threads" aria-label="Threads" tabindex="-1">
       <header class="rail-heading">

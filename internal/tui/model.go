@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/astrojerms/doct/internal/artifact"
@@ -197,11 +198,17 @@ type model struct {
 	active, threadTop  int
 	discussion         []string
 	discussionScroll
-	draft    *draft
-	panel    *discussionPanel
-	batch    *privateReview
-	replies  replyAlerts
-	presence presenceState
+	draft           *draft
+	draftPost       *atomic.Bool // Shared claim: either the writer starts or Ctrl+C stops it.
+	quitDraft       *draft       // The editor whose checkpoint is being checked or whose text could be discarded.
+	quitChecking    bool
+	quitDraftCode   consoleConfirmation
+	quitCodeSeed    int
+	quitCodesIssued int
+	panel           *discussionPanel
+	batch           *privateReview
+	replies         replyAlerts
+	presence        presenceState
 
 	compare    *comparisonState
 	compareGen uint64
@@ -225,6 +232,8 @@ type appliedMsg struct {
 	result session.Result
 	err    error
 }
+
+type skippedDraftPostMsg struct{}
 
 func (m *model) Init() tea.Cmd {
 	m.rendererStarted = true
@@ -298,6 +307,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	// A key, a recovery or a live change can open, resize or close the editor.
 	defer m.fitComposer()
 	defer func() {
+		if m.quitDraft != nil && m.quitDraft != m.draft {
+			m.closeDraftQuit() // A submission receipt can retire the editor while the prompt is open.
+		}
 		if b := m.batch; b != nil && b.recovery.dirty && !b.recovery.scheduled && m.ctx.Err() == nil {
 			b.recovery.scheduled = true
 			cmd = tea.Batch(cmd, func() tea.Msg { return checkpointReviewMsg{b} })
@@ -319,8 +331,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if errors.Is(msg.err, workspace.ErrDisconnected) {
 			// The same watcher reconnects. A read started on the previous
 			// connection cannot re-enable writes, even if it arrives later.
-			m.streaming, m.syncing, m.obsolete = false, true, m.loading
-			m.presence.disconnect()
+			m.disconnect()
 			return m, nil
 		}
 		if msg.err != nil {
@@ -345,19 +356,18 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.keyFrame = m.display.Load()
 		// Native console events can predate the frame loaded at dispatch.
 		// Treat the entire answer as input, never as a series of commands.
-		if p := m.panel; m.console != nil && p != nil && p.activity == "Proposal" && p.pending.Op != "" &&
+		if p := m.panel; m.quitDraft == nil && m.console != nil && p != nil && p.activity == "Proposal" && p.pending.Op != "" &&
 			m.task == "" && !m.console.stopped && msg.Type != tea.KeyCtrlC && msg.Type != tea.KeyEsc {
 			return m, m.consoleDecision(msg)
 		}
 		return m, m.keys(msg)
 	case connectionMsg:
-		m.streaming = msg.online
 		if !msg.online {
 			m.replies.follow = replyAlert{}
-			m.syncing, m.obsolete = true, m.loading
-			m.presence.disconnect()
+			m.disconnect()
 			break
 		}
+		m.streaming = true
 		return m, m.refresh()
 	case stoppedMsg:
 		m.streaming, m.obsolete = false, m.loading
@@ -414,6 +424,11 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.dirty {
 			return m, m.refresh()
 		}
+		if m.quitChecking {
+			if cmd := m.finishDraftQuit(); cmd != nil {
+				return m, cmd
+			}
+		}
 		if m.replies.follow.message != "" {
 			m.finishReplyJump()
 		}
@@ -430,7 +445,14 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.installRound(msg)
 	case markedMsg:
 		return m, m.finishMark(msg)
+	case skippedDraftPostMsg:
+		m.draftPost, m.task = nil, ""
+		if d := m.draft; d != nil {
+			m.checkpoint(d, false)
+		}
+		return m, m.refresh()
 	case appliedMsg:
+		m.draftPost = nil
 		if m.bound != nil && (errors.Is(msg.err, session.ErrAccess) || errors.Is(msg.err, catalog.ErrUnavailable)) {
 			return m, m.unavailable(msg.err)
 		}
@@ -475,6 +497,14 @@ func (m *model) changedAuthority(v session.View) bool {
 		m.bound != nil && m.view.DocumentID != v.DocumentID)
 }
 
+func (m *model) disconnect() {
+	m.streaming, m.syncing, m.obsolete = false, true, m.loading
+	m.presence.disconnect()
+	if m.quitChecking {
+		m.warnDraftQuit()
+	}
+}
+
 func (m *model) retry(err error) tea.Cmd {
 	m.replies.follow = replyAlert{}
 	if m.bound != nil && (m.view.Revision == "" || !errors.Is(err, session.ErrSnapshotInterrupted)) {
@@ -482,6 +512,9 @@ func (m *model) retry(err error) tea.Cmd {
 	}
 	if m.view.Revision == "" || errors.Is(err, session.ErrAccess) {
 		return m.lockReview(err)
+	}
+	if m.quitChecking {
+		m.warnDraftQuit()
 	}
 	m.refreshErr, m.syncing = err, true
 	m.presence.disconnect()
@@ -525,16 +558,22 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		m.invalidate()
 		return m.refresh()
 	}
+	var post *atomic.Bool
 	if d := m.draft; d != nil && (a.Op == "comment" || a.Op == "reply") {
 		// An interrupted submit is uncertain even if we never get an
 		// appliedMsg. Do not make the copy on disk immediately resendable.
 		m.checkpoint(d, true)
+		post = new(atomic.Bool)
+		m.draftPost = post
 	}
 	m.task, m.syncing, m.obsolete = a.Op, true, m.loading
 	ctx, target, actor, images := m.ctx, m.target, m.view.Actor, m.images
 	if doc := m.bound; doc != nil {
 		displayed := m.view
 		return m.work.request(ctx, func() tea.Msg {
+			if post != nil && post.Swap(true) {
+				return skippedDraftPostMsg{}
+			}
 			result, err := doc.Apply(ctx, displayed, a)
 			return appliedMsg{result, err}
 		})
@@ -554,6 +593,9 @@ func (m *model) submit(a session.Action) tea.Cmd {
 				a.Op == "reply" && replyIndex(v, a.ID) < 0 {
 				return appliedMsg{err: session.ErrStale}
 			}
+		}
+		if post != nil && post.Swap(true) {
+			return skippedDraftPostMsg{}
 		}
 		result, err := session.ApplyWithAssets(ctx, target, a, images)
 		return appliedMsg{result, err}

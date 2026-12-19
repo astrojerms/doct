@@ -55,7 +55,11 @@ func printable(text string) string {
 
 const help = `Read and review Markdown or HTML locally or in a live session.
 
-Usage (PATH is a local file or a session URL):
+` + generalHelp + revisionHelp + "\n" + roundHelp + "\n" + syncHelp + "\n" +
+	demoHelp + "\n" + presentationHelp + "\n" + servingHelp + reviewWorkHelp +
+	workspaceHelp + "\n" + setupHelp + "\n" + mcpHelp + localHelp + sharingHelp
+
+const generalHelp = `Usage (PATH is a local file or a session URL):
   doct version
   doct --version
   doct author [--set NAME | --clear] [--json]
@@ -131,12 +135,9 @@ version 6. The first address evidence, or an acceptance that records its
 applied revision, requires version 7. Sending a design answer requires
 version 8. Upgrade all clients before writing these formats.
 
-` + revisionHelp + `
-` + roundHelp + `
-` + syncHelp + `
-` + demoHelp + `
-` + presentationHelp + `
-Serve one local document:
+`
+
+const servingHelp = `Serve one local document:
   doct serve PATH [--addr 127.0.0.1:7331] [--asset RELATIVE ...]
   doct serve PATH --addr HOST:PORT --access FILE --cert CERT --key KEY [--asset RELATIVE ...]
 
@@ -172,7 +173,9 @@ requires a named HTTPS human editor with source_write: true. Changing the
 access file revokes access until restart. Agents use separate HTTPS bearer
 grants, never browser login.
 
-Review work (local file or session URL):
+`
+
+const reviewWorkHelp = `Review work (local file or session URL):
   doct outline PATH
   doct section PATH ID
   doct changes PATH [--since CURSOR]
@@ -219,9 +222,9 @@ above, add --guard TOKEN from the thread target in doct thread to require
 that entire discussion unchanged. URL accept requires both --guard and
 --revision.
 
-` + workspaceHelp + `
-` + setupHelp + `
-MCP over stdio (reader by default):
+`
+
+const mcpHelp = `MCP over stdio (reader by default):
   doct mcp PATH --as NAME [--role reader|commenter|editor] [--review REVIEW_ID] [--asset RELATIVE ...]
   doct mcp HTTPS_URL --as NAME [--role reader|commenter|proposer]
 
@@ -232,7 +235,9 @@ The launch role cannot expand an agent's grant. Remote agents may read;
 commenters may also comment, reply, report addressed feedback and answer
 addressed requests; proposers may also suggest. No remote agent can accept.
 
-Local files only:
+`
+
+const localHelp = `Local files only:
   doct reference PATH THREAD_ID
   doct follow PATH REF [--json]
   doct reply PATH ID --revision REV --guard TOKEN (--body-stdin | --body TEXT) [--author NAME] [--json]
@@ -256,7 +261,9 @@ permanently remove that recovery data. Undo will stop working. This is not
 secure disk erasure: Git history, other branches, backups, archives, old
 exports and recipients' copies remain. No URL or MCP session can purge.
 
-Share local files offline:
+`
+
+const sharingHelp = `Share local files offline:
   doct pack PATH -o FILE.doct [--asset RELATIVE ...] [--with-discussions]
   doct unpack FILE.doct -o NEW_DIRECTORY
   doct export PATH --html -o NEW.html [--asset RELATIVE ...] [--with-discussions]
@@ -288,6 +295,8 @@ func run(args []string, stdout io.Writer) error {
 		return err
 	}
 	switch args[0] {
+	case "help":
+		return commandHelp(args[1:], stdout)
 	case "version", "--version":
 		if len(args) != 1 {
 			return errors.New("usage: doct version or doct --version")

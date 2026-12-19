@@ -347,6 +347,13 @@ func TestComparisonCannotSubmitHiddenDraft(t *testing.T) {
 	if m.draft == nil || m.draft.Body != "Unsent" || len(m.current().Messages) != 1 || m.panel != nil || !m.compare.shown {
 		t.Fatalf("work hid or submitted the reply: %s", screenText(m))
 	}
+	before := screenText(m)
+	deliver(t, m, runes("qO")) // The trailing key belongs to the old view.
+	requireScreen(t, m, draftQuitWarning, "to discard")
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if screen := screenText(m); screen != before {
+		t.Fatalf("cancel changed the comparison:\n%s\nwant:\n%s", screen, before)
+	}
 	deliver(t, m, tea.KeyMsg{Type: tea.KeyF6})
 	requireScreen(t, m, "Reply: Unsent")
 }

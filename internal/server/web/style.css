@@ -412,7 +412,7 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #review-details, #queue-help, #note-disclosure { margin-block: 10px; color: var(--muted); font-size: 14px; }
 #review-details code, #submission-id { font-size: 12px; unicode-bidi: isolate; }
 #review-author { white-space: break-spaces; }
-#preview-alert { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#preview-alert, #question-alert { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #review-items { padding-inline-start: 24px; }
 #review-items li { border-top: 1px solid var(--rule); padding-block: 10px; }
 #review-items li::marker { color: var(--green); font-weight: 650; }

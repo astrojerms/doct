@@ -1,4 +1,4 @@
-import {targetLabel} from './artifacts.js';
+import {artifactStatement, targetLabel} from './artifacts.js';
 import {answerPlacement, answerSummary, answerText, answerWarning} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
@@ -71,8 +71,16 @@ function reviewMessages(thread) {
   return index;
 }
 
+function reviewAuthor({agent, author}) {
+  return agent ? `Agent ${author}` : author;
+}
+
+function responseLabel(message) {
+  return `${outcomes[message.response.outcome]} by ${reviewAuthor(message)}`;
+}
+
 function questionHeading({message, number}) {
-  return `Question ${number} · ${message.agent ? 'Agent ' : ''}${message.author} asked:`;
+  return `Question ${number} · ${reviewAuthor(message)} asked:`;
 }
 
 function questionLabel(question) {
@@ -101,6 +109,10 @@ export function reportedRangeDetails({start, end, revision}) {
   return `Reported range · UTF-8 bytes ${start}–${end} (end exclusive) · revision ${revision}`;
 }
 
+function proposedChange({replacement}) {
+  return replacement === '' ? 'Deletion' : `Replacement: ${excerpt(replacement)}`;
+}
+
 // Use the original validated choice, never a generated message or the
 // current question's options, to describe an answer.
 export function recordLabel(thread, message, suggestion, revision, position, notification = false) {
@@ -111,13 +123,13 @@ export function recordLabel(thread, message, suggestion, revision, position, not
     const body = message && message.body !== answerSummary(message.answer) ? ` · ${excerpt(message.body)}` : '';
     return `${thread.messages[0].author} · ${answer} · ${answerPlacement(thread, position)}${passage}${body}`;
   }
-  if (!record) return answerWarning(thread) || excerpt(thread.anchor.quote);
-  const author = `${record.agent ? 'Agent ' : ''}${record.author} · `;
+  if (!record) return answerWarning(thread) || (thread.target ? artifactStatement(thread, excerpt) : excerpt(thread.anchor.quote));
+  const author = `${reviewAuthor(record)} · `;
   if (suggestion) {
     const decision = suggestion.applied_revision ? 'Applied' : outcome(suggestion);
     const stale = staleReason(thread, suggestion.anchor, revision);
     const passage = reviewedPassage(suggestion.anchor, revision, position);
-    return `${author}${decision} · ${excerpt(suggestion.replacement) || 'Deletion'}${stale ? ` · ${stale}` : ''} · ${passage}`;
+    return `${author}${decision} · ${proposedChange(suggestion)}${stale ? ` · ${stale}` : ''} · ${passage}`;
   }
   const warning = answerWarning(thread, message);
   if (warning) return author + warning;
@@ -298,7 +310,7 @@ function proposal(container, suggestion, stale, revision, position) {
   const diff = element('div', '', 'diff');
   diffText(diff, '− Removed', anchor.quote, 'removed-text');
   if (replacement === '') diff.append(element('p', 'Deletion · no replacement', 'diff-label'));
-  else diffText(diff, '+ Added', replacement, 'added-text');
+  else diffText(diff, '+ Replacement', replacement, 'added-text');
   container.append(diff);
 }
 
@@ -388,7 +400,7 @@ function activityList({shared, room, getView, position, identity, refresh, navig
             counts[key] += summary[key].length;
             for (const entry of summary[key]) {
               if (key === 'pending') {
-                row(key, `Pending proposal${entry.stale ? ' · Stale' : ''} · ${entry.agent ? 'Agent ' : ''}${entry.author}`,
+                row(key, `Pending proposal${entry.stale ? ' · Stale' : ''} · ${reviewAuthor(entry)}`,
                   `${entry.suggestion_id} · revision ${entry.revision}`, null, entry.suggestion_id);
               } else {
                 const status = entry.outcome ? `${outcomes[entry.outcome]} · ${entry.agent ? 'Agent ' : ''}${entry.responder}` : 'Outstanding';
@@ -414,7 +426,7 @@ function activityList({shared, room, getView, position, identity, refresh, navig
             const result = d.result === 'applied' ? 'accepted, applied' :
               d.result === 'unknown' ? 'accepted, result unknown' : 'rejected';
             const revision = d.applied_revision ? ` · Applied at revision ${d.applied_revision}` : '';
-            row('decided', `Decided · ${result}`, `Proposal ${d.suggestion_id} · Proposed by ${d.agent ? 'Agent ' : ''}${d.author}${revision}`, null, d.suggestion_id);
+            row('decided', `Decided · ${result}`, `Proposal ${d.suggestion_id} · Proposed by ${reviewAuthor(d)}${revision}`, null, d.suggestion_id);
           }
         }
         note.textContent = work.length ? `${work.length} thread${work.length === 1 ? '' : 's'} with remaining work. Following an item changes nothing.` :
@@ -455,7 +467,7 @@ function activityList({shared, room, getView, position, identity, refresh, navig
   }
   function workItem(row, item, thread) {
     const role = item.kind === 'pending_decision' ? 'Proposed by ' : '';
-    const by = item.author ? ` · ${role}${item.agent ? 'Agent ' : ''}${item.author}` : '';
+    const by = item.author ? ` · ${role}${reviewAuthor(item)}` : '';
     const link = item.suggestion_id ? ` · proposal ${item.suggestion_id}` : '';
     switch (item.kind) {
     case 'needs_response':
@@ -658,7 +670,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
     row.id = `suggestion-${suggestion.id}`;
     row.dataset.suggestionId = suggestion.id;
     row.tabIndex = -1;
-    row.setAttribute('aria-label', `Proposal by ${suggestion.author} · ${suggestion.status}`);
+    row.setAttribute('aria-label', `Proposal by ${reviewAuthor(suggestion)} · ${suggestion.status} · ${proposedChange(suggestion)}`);
     proposal(row, suggestion, stale, view.revision, position);
     const actions = element('div', '', 'suggestion-actions');
     const from = {thread: thread.id, suggestion: suggestion.id};
@@ -781,7 +793,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
       const row = rows[index];
       const question = requests.get(message.response?.request_id ?? message.id);
       const label = message.request ? `Review request to ${message.request.to}` : outcomes[message.response.outcome];
-      row.setAttribute('aria-label', label);
+      row.setAttribute('aria-label', message.response ? responseLabel(message) : label);
       const info = element('div', '', 'review-record');
       info.append(element('p', label, 'review-label'));
       row.querySelector('.message-body').before(info);
@@ -797,8 +809,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
       if (message.request) info.append(element('p', `Question ${question.number}`));
       if (answer) {
         details.append(identifier(outcomes[answer.response.outcome], answer.id));
-        info.append(element('p', message.request ? `${outcomes[answer.response.outcome]} by ${answer.author}` :
-          questionLabel(question)));
+        info.append(element('p', message.request ? responseLabel(answer) : questionLabel(question)));
       } else info.append(element('p', 'Outstanding'));
       if (stale) info.append(element('p', stale, 'stale'));
       info.append(element('p', reviewedAt(request, revision, position), 'review-label'),

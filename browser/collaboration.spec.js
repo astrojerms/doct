@@ -169,6 +169,37 @@ test('an applied revision alone cannot authorize highlighting different replacem
   await expect(row).toContainText('replacement does not match');
 });
 
+test('distinguish deletion from a replacement named Deletion on the same passage', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a queue.');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
+  await openLive(page, await start());
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  const propose = text => cli('suggest', file, thread.id, '--author', 'Sam', '--with', text).suggestion;
+  const remove = propose('');
+  const replace = propose('Deletion');
+  const note = card(page, thread.id);
+  async function expectChanges(root, prefix = '') {
+    const row = suggestion => root.locator(`button[data-target="${prefix}${suggestion.id}"]`);
+    await expect(row(remove)).toContainText('Pending decision · Deletion · Original passage');
+    await expect(row(replace)).toContainText('Pending decision · Replacement: Deletion · Original passage');
+  }
+  await expectChanges(page.locator('#round-records'), 'suggestion-');
+  await expectChanges(await activity(page, 'Summary'));
+  await page.keyboard.press('Escape');
+  const work = await activity(page, 'Remaining work');
+  await expectChanges(work);
+  await work.getByRole('button', { name: /Replacement: Deletion/ }).press('Enter');
+  const selected = proposal(note, replace.id);
+  await expect(selected).toBeFocused();
+  await expect(selected).toHaveAccessibleName(/Replacement/);
+  await expect(selected.locator('.added-text')).toHaveText('Deletion');
+  await expect(proposal(note, remove.id)).toHaveAccessibleName(/Deletion/);
+  await expect(proposal(note, remove.id)).toContainText('Deletion · no replacement');
+});
+
 test('a resolved thread still lists changed and new proposal decisions since the pass', async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, 'Use a queue.');
@@ -186,10 +217,10 @@ test('a resolved thread still lists changed and new proposal decisions since the
   await expect(card(page, thread.id).locator('.status')).toHaveText('resolved');
   const records = page.locator('#round-records');
   const applied = records.locator(`[data-target="suggestion-${changed.id}"]`);
-  await expect(applied).toContainText('Applied · durable queue');
+  await expect(applied).toContainText('Applied · Replacement: durable queue');
   await expect(applied).toContainText('Stale · unplaced (detached)');
   const rejected = records.locator(`[data-target="suggestion-${added.id}"]`);
-  await expect(rejected).toContainText('Rejected · fast queue');
+  await expect(rejected).toContainText('Rejected · Replacement: fast queue');
   await expect(rejected).toContainText('Stale · unplaced (detached)');
   for (const technical of [changed.id, added.id, revision]) {
     await expect(records).not.toContainText(technical, { useInnerText: true });
@@ -461,8 +492,9 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   await expect(answerRow).toBeFocused();
   await expect(answerRow).toContainText(/agent/i);
   await expect(answerRow).toContainText(evidence);
+  await expect(entry).toContainText(`Approval by Agent ${agent.name}`, { useInnerText: true });
   await activity(page, 'Summary');
-  await expect(list.getByRole('button', { name: /approval/i })).toHaveCount(1);
+  await expect(list.getByRole('button', { name: /approval/i })).toContainText(`Agent ${agent.name}`);
   await expect(list.getByRole('button', { name: /outstanding/i })).toHaveCount(0);
   await list.getByRole('button', { name: /pending/i }).press('Enter');
   await expect(row).toBeFocused();
@@ -512,7 +544,9 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   await expect(selected.locator('.outcome')).toHaveText(`Applied at revision ${result.revision}`);
   expect(cli('thread', file, thread.id).thread).toMatchObject({ id: thread.id, status: 'open',
     messages: reviewed.messages, suggestions: [first, accepted] });
+  await expect(entry).toContainText(`Approval by Agent ${agent.name}`, { useInnerText: true });
   await activity(page, 'Summary');
+  await expect(list.locator(`button[data-target="${response.id}"]`)).toContainText(`Stale · Approval · Agent ${agent.name}`);
   await expect(list.getByRole('button', { name: /stale/i }).locator('+ details').filter({ hasText: question.id })).toHaveCount(1);
   await expect(list.getByRole('button', { name: /approval/i }).filter({ hasNotText: /stale/i })).toHaveCount(0);
   await page.keyboard.press('Escape');

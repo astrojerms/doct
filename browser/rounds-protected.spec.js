@@ -159,6 +159,38 @@ test('reported ranges identify their own passage and revision, not the parent di
   await expect(evidence).toHaveCount(0);
 });
 
+test('a changed diagram discussion compares its current statement separately from its original source', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const diagram = '~~~mermaid\n%% id: jobs\nflowchart LR\nA[Run] --> B[Run]\n~~~\n';
+  writeFileSync(file, diagram);
+  const { document_id } = cli('init', file);
+  const { artifacts, revision } = cli('artifacts', file);
+  const node = artifacts[0].elements.find(item => item.kind === 'node' && item.target.element === 'B');
+  const { thread } = cli('comment', file, '--target', JSON.stringify(node.target), '--body', 'Who owns this step?',
+    '--expected-document-id', document_id, '--revision', revision);
+  const jo = user('Jo', 'reader');
+  await gotoReview(page, await start([jo]));
+  await signIn(page, jo);
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+
+  const moved = `Updated plan.\n\n${diagram.replace('B[Run]', 'B[Wrapped up]')}`;
+  writeFileSync(file, moved);
+  cli('resolve', file, thread.id);
+  const record = page.locator(`#round-records button[data-target="thread-${thread.id}"]`);
+  await expect(record).toContainText('Line 6, column 1');
+  await expect(record).toContainText('node B');
+  await expect(record).toContainText('Current source: A[Run] --> B[Wrapped up]');
+  await expect(record).toContainText('Original source: A[Run] --> B[Run]');
+  writeFileSync(file, 'Updated plan.\n');
+  await expect(record).toContainText('Not placed · detached');
+  await expect(record).toContainText('Original source: A[Run] --> B[Run]');
+  await expect(record).not.toContainText(/Current source:|Wrapped up|Line 6/);
+  await record.press('Enter');
+  await expect(card(page, thread.id)).toBeFocused();
+});
+
 test('requests and responses identify the reviewed occurrence and question', async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, 'Café worker and worker.\r\n');
@@ -223,22 +255,27 @@ test('requests and responses identify the reviewed occurrence and question', asy
   }
 });
 
-test('comparison and notifications judge each response against its own request', async ({ page, session }) => {
+test('comparison and notifications judge each response against its own request', async ({ page, session, tools }) => {
   const { file, cli, start } = session;
   const source = 'First queue.\n\nSecond queue.\n';
   writeFileSync(file, source);
-  const { thread, revision } = cli('comment', file, '--quote', 'queue', '--start', String(source.lastIndexOf('queue')), '--body', 'Check capacity.');
+  const { thread, revision, document_id } = cli('comment', file, '--quote', 'queue', '--start', String(source.lastIndexOf('queue')), '--body', 'Check capacity.');
   const jo = user('Jo', 'reader');
   const ask = () => cli('request', file, thread.id, '--to', 'Sam', '--author', jo.name, '--body', 'Enough space?').thread.messages.at(-1);
-  const respond = (op, request) => cli(op, file, request.id, '--author', 'Sam', '--revision', revision, '--body', 'Checked.').thread.messages.at(-1);
   const original = ask();
-  await gotoReview(page, await start([jo]));
+  const agent = { name: 'Sam', token: randomBytes(32).toString('hex'), grants: [{ document_id, role: 'proposer' }] };
+  const url = await start([jo], [agent]);
+  const act = agentClient(url, tools.cert, agent.token);
+  await gotoReview(page, url);
   await signIn(page, jo);
   await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').click();
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
 
-  const approval = respond('approve', original);
+  // A local author and an authenticated agent share a display name.
+  const approval = cli('approve', file, original.id, '--author', 'Sam', '--revision', revision, '--body', 'Checked.').thread.messages.at(-1);
+  const note = card(page, thread.id);
+  await expect(message(note, original.id)).toContainText('Approval by Sam', { useInnerText: true });
   const records = page.locator('#round-records');
   const approved = records.locator(`[data-target="message-${approval.id}"]`);
   await expect(approved).toContainText('Approval · Checked.');
@@ -246,9 +283,12 @@ test('comparison and notifications judge each response against its own request',
   await expect(approved).toContainText('Approval · Stale · passage moved');
   await expect(approved).toContainText('Line 3, column 8');
   await expect(approved).not.toContainText('Line 1, column 7');
-  const completion = respond('complete', ask());
+  const current = ask();
+  const completion = (await act({ op: 'complete', id: current.id, body: 'Checked.' })).thread.messages.at(-1);
   const completed = records.locator(`[data-target="message-${completion.id}"]`);
-  await expect(completed).toContainText('Completion · Checked.');
+  await expect(completed).toContainText('Agent Sam · Completion · Checked.');
+  await expect(message(note, current.id)).toContainText('Completion by Agent Sam', { useInnerText: true });
+  await expect(message(note, completion.id)).toHaveAccessibleName('Completion by Agent Sam');
   await expect(completed).toContainText('Line 1, column 7');
   await expect(completed).toContainText(original.body);
   await expect(approved).toContainText('Approval · Stale · passage moved');
@@ -257,13 +297,15 @@ test('comparison and notifications judge each response against its own request',
   await expect(completed).toContainText('Completion · Stale · unplaced (ambiguous)');
   // Restoring the exact placement does not restore the reviewed revision.
   cli('reattach', file, thread.id, '--quote', 'queue', '--start', String(source.indexOf('queue')));
-  await expect(completed).toContainText('Completion · Stale · source changed');
+  await expect(completed).toContainText('Agent Sam · Completion · Stale · source changed');
+  await expect(message(note, current.id)).toContainText('Completion by Agent Sam', { useInnerText: true });
+  await expect(message(note, original.id)).toContainText('Approval by Sam', { useInnerText: true });
   await expect(approved).toContainText('Approval · Stale · passage moved');
   await expect(approved).not.toContainText('Line 1, column 7');
   await button(page, 'Notifications').press('Enter');
   const notifications = page.locator('#activity');
   await expect(notifications.getByRole('button', { name: /Response · Approval/ })).toContainText('Stale · passage moved');
-  await expect(notifications.getByRole('button', { name: /Response · Completion/ })).toContainText('Stale · source changed');
+  await expect(notifications.getByRole('button', { name: /Response · Completion/ })).toContainText('Agent Sam · Stale · source changed');
   await expect(notifications.getByRole('button', { name: /Response · Completion/ })).toContainText(original.body);
   change(session, 'delete-thread', thread.id);
   await expect(notifications).toContainText('No notifications.');
@@ -364,8 +406,8 @@ test('a source-writing HTTPS editor follows evidence, decides separately and ask
   await expect(page.locator('#document [data-ghost="added"]')).toHaveText('Added');
   expect(await painted(page, 'change')).toEqual(['durable ']);
   const records = page.locator('#round-records');
-  await expect(records.locator(`[data-target="suggestion-${durable.id}"]`)).toContainText('Applied · durable queue');
-  await expect(records.locator(`[data-target="suggestion-${fast.id}"]`)).toContainText('Rejected · fast queue');
+  await expect(records.locator(`[data-target="suggestion-${durable.id}"]`)).toContainText('Applied · Replacement: durable queue');
+  await expect(records.locator(`[data-target="suggestion-${fast.id}"]`)).toContainText('Rejected · Replacement: fast queue');
   await expect(records).toContainText(`suggestion ${durable.id} · Applied at revision ${applied.revision}`);
 
   // Losing the login ends the pass. Signing in again starts without one.

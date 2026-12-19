@@ -595,7 +595,7 @@ function markTargets() {
 }
 
 const reader = createReader({
-  shared, room, navigate: visit, active, cardFor, project, mark, passage, notify,
+  shared, room, navigate: visit, active, cardFor, inspectTarget, project, mark, passage, notify,
   onMatch(target, range) {
     if (searchHit) clearSelection();
     if (!target || !presentation?.accepting || presentation.reselectingTarget ||
@@ -898,10 +898,10 @@ function renderTrash() {
 // Keep the reviewed statement on the card. Decode current context only
 // on inspection: a single block may have many discussions, and its length
 // and position can both change independently of the original selection.
-function targetContext(card, {target, anchor, location, id}) {
+function targetContext(card, thread) {
   const label = document.createElement('p');
   label.className = 'target-label';
-  label.textContent = targetLabel(target, true);
+  label.textContent = targetLabel(thread.target, true);
   const original = card.querySelector('blockquote');
   const caption = document.createElement('p');
   caption.className = 'review-target';
@@ -915,39 +915,45 @@ function targetContext(card, {target, anchor, location, id}) {
   const summary = details.querySelector('summary');
   summary.textContent = 'Target details';
   details.replaceChildren(summary);
-  function inspect() {
-    const add = text => {
-      const info = document.createElement('p');
-      info.textContent = text;
-      details.append(info);
-    };
-    add(`Thread ${id}`);
-    add(targetLabel(target));
-    add(originalSourceRange(anchor));
-    add(`Current revision ${view.revision}`);
-    if (location.state !== 'attached') return;
-    const {start, end} = location;
-    const choice = artifacts.choice(target);
-    if (choice?.description) add(choice.description);
-    add(`Current source · UTF-8 bytes ${start}–${end} (end exclusive)`);
-    const context = document.createElement('pre');
-    context.className = 'review-quote';
-    context.tabIndex = 0;
-    const current = document.createElement('mark');
-    current.textContent = decoder.decode(source.subarray(start, end));
-    let from = Math.max(0, start - 96), to = Math.min(source.length, end + 96);
-    while ((source[from] & 0xc0) === 0x80) from++;
-    while ((source[to] & 0xc0) === 0x80) to++;
-    context.append(decoder.decode(source.subarray(from, start)), current, decoder.decode(source.subarray(end, to)));
-    details.append(context);
-  }
   // Rebuild an expanded context before restoring its focus and scroll.
-  if (details.open) inspect();
+  if (details.open) inspectTarget(details, thread);
   else details.ontoggle = () => {
-    if (!details.open || !details.isConnected) return;
-    details.ontoggle = null;
-    inspect();
+    if (details.open && details.isConnected) inspectTarget(details, thread);
   };
+}
+
+// Search needs the same lazy content synchronously to align the exact hit.
+function inspectTarget(details, {target, anchor, location, id}) {
+  const existing = details.querySelector('.target-identity');
+  if (existing) return existing;
+  details.ontoggle = null;
+  const add = text => {
+    const info = document.createElement('p');
+    info.textContent = text;
+    details.append(info);
+    return info;
+  };
+  add(`Thread ${id}`);
+  const label = add(targetLabel(target));
+  label.className = 'target-identity';
+  add(originalSourceRange(anchor));
+  add(`Current revision ${view.revision}`);
+  if (location.state !== 'attached') return label;
+  const {start, end} = location;
+  const choice = artifacts.choice(target);
+  if (choice?.description) add(choice.description);
+  add(`Current source · UTF-8 bytes ${start}–${end} (end exclusive)`);
+  const context = document.createElement('pre');
+  context.className = 'review-quote';
+  context.tabIndex = 0;
+  const current = document.createElement('mark');
+  current.textContent = decoder.decode(source.subarray(start, end));
+  let from = Math.max(0, start - 96), to = Math.min(source.length, end + 96);
+  while ((source[from] & 0xc0) === 0x80) from++;
+  while ((source[to] & 0xc0) === 0x80) to++;
+  context.append(decoder.decode(source.subarray(from, start)), current, decoder.decode(source.subarray(end, to)));
+  details.append(context);
+  return label;
 }
 
 // Carry only disclosure state across snapshots. The new card supplies

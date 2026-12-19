@@ -20,8 +20,10 @@ function quoteHit(thread, re, i) {
   let index = re ? anchor.quote.search(re) : 0;
   const original = index < 0 && original_quote !== anchor.quote;
   if (original) index = original_quote.search(re);
-  if (index >= 0 || (thread.target && re.test(targetLabel(thread.target)))) {
-    return {thread, i, original, index: Math.max(0, index)};
+  if (index >= 0) return {thread, i, original, index};
+  if (thread.target) {
+    index = targetLabel(thread.target).search(re);
+    if (index >= 0) return {thread, i, index, labelQuery: re};
   }
 }
 
@@ -135,7 +137,7 @@ function visits(shared, notify, changed) {
   };
 }
 
-export function createReader({shared, room, navigate, active, cardFor, project, mark, passage, notify, onFilter, onMatch}) {
+export function createReader({shared, room, navigate, active, cardFor, inspectTarget, project, mark, passage, notify, onFilter, onMatch}) {
   const read = visits(shared, notify, filter);
   const threads = new Set();
   let view, text, pattern, revealed, reading, headings;
@@ -254,11 +256,19 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
   // Resolve the evidence on the current card only after a deliberate visit.
   // A filter-only result has no text to reveal. A reply hit must not open the
   // generated message on the opener, or the separate answer details.
-  function revealEvidence({thread, message, original, index}) {
+  function revealEvidence({thread, message, original, index, labelQuery}) {
     const card = cardFor(thread.id);
-    const content = card.querySelector(message ? '.message[aria-current] .answer-message > .message-body' :
-      original ? ':scope > details[data-evidence-key="quote"] > blockquote' :
-        ':scope > details[data-evidence-key^="question:"] > blockquote');
+    let content;
+    if (labelQuery) {
+      // A visible description needs no technical details. Otherwise use
+      // the exact label, whose offset can be far below a long asset path.
+      if (labelQuery.test(card.querySelector('.target-label').textContent)) return;
+      content = inspectTarget(card.querySelector('.target-context'), thread);
+    } else {
+      content = card.querySelector(message ? '.message[aria-current] .answer-message > .message-body' :
+        original ? ':scope > details[data-evidence-key="quote"] > blockquote' :
+          ':scope > details[data-evidence-key^="question:"] > blockquote');
+    }
     if (!content) return;
     content.parentElement.open = true;
     room.align(card, content);
@@ -351,14 +361,14 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       title.textContent = `Source · bytes ${start}–${end}`;
       detail.textContent = snippet(text, from);
     } else {
-      const {thread, i, message, position, original, index: at} = discussions[index - sources.length];
+      const {thread, i, message, position, original, index: at, labelQuery} = discussions[index - sources.length];
       item.dataset.threadId = thread.id;
       if (message) item.dataset.messageId = message.id;
       const place = thread.unhighlighted ? `${thread.location.state} · highlight removed` : thread.location.state;
       const label = message ? `Message ${position + 1} · ${message.author}` : thread.author;
       title.textContent = `#${i + 1} · ${label} · ${thread.status} · ${place}` +
         (read.unread(thread) ? ' · unread' : '');
-      detail.textContent = snippet(message?.body ?? (original ? thread.original_quote : thread.anchor.quote), at);
+      detail.textContent = snippet(message?.body ?? (original ? thread.original_quote : thread.anchor.quote), labelQuery ? 0 : at);
       const warning = message && answerWarning(thread, message);
       if (warning) detail.prepend(`${warning} `);
       if (thread.target) detail.prepend(`${targetLabel(thread.target)} · `);

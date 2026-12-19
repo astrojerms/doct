@@ -99,6 +99,52 @@ func TestSetupProjectSkill(t *testing.T) {
 	}
 }
 
+func TestSetupExistingDirectory(t *testing.T) {
+	home := draft{dir: isolatePresentation(t)}
+	d := draft{dir: localProjectDir(t)}
+	const parent = "team skills"
+	dir := filepath.Join(d.dir, parent, "doct")
+	file := filepath.Join(dir, "SKILL.md")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	setup := func(action, status string, changed bool) {
+		t.Helper()
+		checkSetup(t, d.ok(t, "setup", action, "--skills-dir", parent, "--json"), file, status, changed)
+	}
+	for _, entry := range []string{"notes", ".keep", ""} {
+		if entry != "" {
+			d.writeFixture(t, filepath.Join(parent, "doct", entry), "private notes")
+		}
+		before := boundaryFiles(t, home, d)
+		checkDoctor(t, d, file, "absent", "--skills-dir", parent)
+		setup("status", "absent", false)
+		setup("uninstall", "absent", false)
+		if entry != "" {
+			err := d.reject(t, "setup", "install", "--skills-dir", parent, "--json")
+			contains(t, err, file, "package conflict", "not empty")
+			exclude(t, err, "unmanaged", "private notes")
+		}
+		if !maps.Equal(before, boundaryFiles(t, home, d)) {
+			t.Fatal("changed the project or home without installing a skill")
+		}
+		if entry != "" {
+			if err := os.Remove(filepath.Join(dir, entry)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	setup("install", "current", true)
+	checkDoctor(t, d, file, "current", "--skills-dir", parent)
+	setup("status", "current", false)
+	setup("install", "current", false)
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	checkDoctor(t, d, file, "modified", "--skills-dir", parent)
+	setup("status", "modified", false)
+}
+
 func TestSetupProtectsUserSkills(t *testing.T) {
 	for _, status := range []string{"unmanaged", "modified"} {
 		t.Run(status, func(t *testing.T) {

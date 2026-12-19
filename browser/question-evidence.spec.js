@@ -272,6 +272,110 @@ test('a missing choice on refresh does not turn an edited rejection into ordinar
     await expect(card(page, id)).toContainText('Please explain');
   });
 
+async function expectMatchVisible(element, text) {
+  await expect.poll(() => element.evaluate((content, text) => {
+    const range = document.createRange();
+    const start = content.firstChild.data.indexOf(text);
+    range.setStart(content.firstChild, start);
+    range.setEnd(content.firstChild, start + text.length);
+    const hit = range.getBoundingClientRect();
+    const box = content.getBoundingClientRect();
+    const header = document.querySelector('.rail-heading').getBoundingClientRect();
+    const rail = document.querySelector('#threads').getBoundingClientRect();
+    return hit.top >= Math.max(0, header.bottom, box.top) && hit.bottom <= Math.min(innerHeight, rail.bottom, box.bottom);
+  }, text)).toBe(true);
+}
+
+test('a quoted search hit reveals the matching option after the question leaves the document',
+  async ({ page, presentation, request }) => {
+    const { cli, present } = presentation;
+    const markdown = ['~~~doct-question', 'version: 1', 'id: route', 'kind: single', 'prompt: Which route?',
+      ...Array.from({ length: 20 }, (_, i) => `option: path-${i} Route ${i}`), 'option: bypass Detour', '~~~'].join('\n');
+    const ready = await start(present, { markdown });
+    const id = await answer(request, ready, 0, 'path-0');
+    writeFileSync(ready.path, 'New context.');
+    await page.setViewportSize({ width: 360, height: 480 });
+    await join(page, ready);
+    const note = card(page, id);
+    const evidence = note.locator(':scope > details > blockquote');
+    await expect(note).toContainText('Stale answer: Route 0');
+    await activate(page, 'Search');
+    await page.locator('#filter-author').fill('Lee');
+    const result = page.locator('#results button');
+    await result.press('Enter');
+    await expect(evidence).toBeHidden();
+    await activate(page, 'Search');
+    await page.locator('#query').fill('detour');
+    await expect(result).toHaveAttribute('data-thread-id', id);
+    await result.focus();
+    await page.keyboard.press('Escape');
+    await expect(evidence).toBeHidden();
+    await activate(note, 'Collapse thread');
+    await page.keyboard.press(']');
+    await expect(note).toBeFocused();
+    await expect(evidence).toBeVisible();
+    await expect(note.locator('details[open]')).toHaveCount(1);
+    // The quote has its own scrollport; opening it at the fence still hides the match.
+    await expectMatchVisible(evidence, 'Detour');
+    cli('reattach', ready.path, id, '--quote', 'New context');
+    await expect(note.getByText('Original quote', { exact: true })).toBeVisible();
+    await expect(evidence).toBeHidden();
+    await page.keyboard.press(']');
+    await expectMatchVisible(evidence, 'Detour');
+  });
+
+test('activating a generated message hit reveals only that message and follows its current lifetime',
+  async ({ page, presentation }) => {
+    const { cli, present } = presentation;
+    const ready = await start(present, { markdown: source.replace('kind: approve', 'kind: clarify') });
+    await join(page, ready);
+    await activate(page, 'Question · Proceed?');
+    await page.locator('#answer-value').fill('More context. '.repeat(170) + 'Conclusion');
+    await activate(page, 'Queue answer');
+    await activate(page, 'Close questions');
+    await inspect(page);
+    const { thread_ids: [id] } = await submit(page);
+    const { messages: [opener] } = cli('thread', ready.path, id).thread;
+    const note = card(page, id);
+    const entry = message(note, opener.id);
+    const body = entry.locator('.message-body');
+    await expect(body).toBeHidden();
+    await activate(page, 'Search');
+    await page.locator('#query').fill('Answer to');
+    const result = page.locator('#results button');
+    await expect(result).toHaveAttribute('data-message-id', opener.id);
+    await result.focus();
+    cli('reply', ready.path, id, '--body', 'Please clarify');
+    await expect(note).toContainText('Please clarify');
+    await expect(result).toBeFocused();
+    await expect(body).toBeHidden();
+    await page.locator('#query').fill('Please clarify');
+    await result.press('Enter');
+    await expect(note.getByText('Please clarify', { exact: true })).toBeVisible();
+    await expect(body).toBeHidden();
+    await activate(page, 'Search');
+    await page.locator('#query').fill('Answer to');
+    await result.press('Enter');
+    await expect(entry).toBeFocused();
+    await expect(body).toContainText('Answer to go');
+    await expectMatchVisible(body.locator('p'), 'Answer to');
+    await expect(note.locator('details[open]')).toHaveCount(1);
+    await activate(page, 'Search');
+    await page.locator('#query').fill('Conclusion');
+    await result.press('Enter');
+    await expectMatchVisible(body.locator('code').last(), 'Conclusion');
+    await activate(page, 'Search');
+    change({ cli, file: ready.path }, 'edit', id, opener.id, 'My explanation');
+    await expect(result).toHaveCount(0);
+    await expect(body).toHaveText('My explanation');
+    await page.locator('#query').fill('My explanation');
+    await expect(result).toHaveAttribute('data-message-id', opener.id);
+    change({ cli, file: ready.path }, 'delete', id, opener.id);
+    await expect(result).toHaveCount(0);
+    await expect(note).not.toContainText('My explanation');
+    await expect(note).not.toContainText('Answer to go');
+  });
+
 test('search matches authored text, not answer labels, and refreshes warnings on the focused result',
   async ({ page, presentation, request }) => {
     const { cli, present } = presentation;

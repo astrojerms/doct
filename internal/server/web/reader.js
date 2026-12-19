@@ -226,6 +226,52 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     filter();
   }
 
+  // Resolve the evidence on the current card only after a deliberate visit.
+  // A filter-only result has no text to reveal. A reply hit must not open the
+  // generated message on the opener, or the separate answer details.
+  function revealEvidence({thread, message, original, index}) {
+    if (!query.value) return;
+    const card = cardFor(thread.id);
+    const content = card.querySelector(message ? '.message[aria-current] .answer-message > .message-body' :
+      original ? ':scope > details[data-evidence-key="quote"] > blockquote' :
+        ':scope > details[data-evidence-key^="question:"] > blockquote');
+    if (!content) return;
+    content.parentElement.open = true;
+    room.align(card, content);
+
+    // The quote scrolls independently, and a generated answer can be taller
+    // than the rail. Measure the exact hit only when the content doesn't fit.
+    const rail = $('#threads');
+    const top = Math.max(0, $('.rail-heading').getBoundingClientRect().bottom);
+    const bottom = Math.min(innerHeight, rail.getBoundingClientRect().bottom);
+    const box = content.getBoundingClientRect();
+    const clipped = !message && content.scrollHeight > content.clientHeight;
+    if (!clipped && box.top >= top && box.bottom <= bottom) return;
+    if (message && content.querySelector('code')) {
+      // Generated summaries escape literal backticks; only code delimiters
+      // disappear when the server renders the message as Markdown.
+      for (let i = 0, end = index; i < end; i++) if (message.body[i] === '`') index--;
+    }
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (index >= node.length) {
+      index -= node.length;
+      node = walker.nextNode();
+    }
+    const range = document.createRange();
+    range.setStart(node, index);
+    range.setEnd(node, index + 1);
+    let hit = range.getBoundingClientRect();
+    if (clipped) {
+      content.scrollTop += hit.top - box.top - (content.clientHeight - hit.height) / 2;
+      hit = range.getBoundingClientRect();
+    }
+    if (hit.top < top || hit.bottom > bottom) {
+      const scroller = rail.scrollHeight > rail.clientHeight ? rail : window;
+      scroller.scrollBy(0, (hit.top + hit.bottom - top - bottom) / 2);
+    }
+  }
+
   function jump(index) {
     const heading = finder.open && headings?.[index];
     finder.close();
@@ -259,9 +305,9 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       // Measure the visible passage only after the match actions have opened.
       passage(matched);
     } else {
-      const {thread, message, original} = discussions[index - sources.length];
-      if (original) cardFor(thread.id).querySelector('details').open = true;
-      navigate(thread.id, 'card', message?.id);
+      const hit = discussions[index - sources.length];
+      navigate(hit.thread.id, 'card', hit.message?.id);
+      revealEvidence(hit);
     }
   }
 

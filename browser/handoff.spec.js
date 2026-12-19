@@ -1,16 +1,12 @@
 const { expect } = require('@playwright/test');
-const { execFileSync, spawn } = require('node:child_process');
-const { once } = require('node:events');
+const { execFileSync } = require('node:child_process');
 const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
-const http = require('node:http');
 const { dirname, join } = require('node:path');
-const { createInterface } = require('node:readline');
+const { task, host, serve, observe, relay, launch } = require('./handoff');
 const { openLive } = require('./open');
 const { test } = require('./present');
 const { card, message } = require('./discussion');
 
-const task = 'storage-design';
-const host = join(__dirname, '..', 'examples', 'host.py');
 const agent = join(__dirname, '..', 'examples', 'agent.py');
 const reviewer = 'Jo';
 const note = 'Please compare a shared database.';
@@ -23,61 +19,6 @@ const alternative = 'Consider a shared database.';
 const design = Buffer.from(`# Café service\r\n\r\n` +
   `## Storage\r\n\r\nUse **${ownership}**. Test *${recovery}* nightly.\r\n\r\n` +
   `## Storage\r\n\r\nKeep **${ownership}**. Verify *${recovery}* on restart.\r\n\r\n${alternative}`);
-
-// Keep the example host (and its foreground doct process) alive until promotion.
-async function serve(env, state, review, { program = host, mode = 'serve', input = design, crash = false } = {}) {
-  const child = spawn('python3', ['-B', program, mode, task, state],
-    { env, detached: crash, stdio: ['pipe', 'pipe', 'inherit'] });
-  const exited = once(child, 'close');
-  const timer = setTimeout(() => child.kill('SIGINT'), 10000);
-  try {
-    child.stdin.end(input);
-    for await (const line of createInterface({ input: child.stdout })) {
-      clearTimeout(timer);
-      return await review(JSON.parse(line));
-    }
-    throw new Error('Host stopped before announcing the review');
-  } finally {
-    clearTimeout(timer);
-    const force = setTimeout(() => child.kill('SIGKILL'), 5000);
-    try {
-      if (crash) {
-        // Stop both the supervisor and its listener, not the worker or PTY.
-        if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid, 'SIGKILL');
-        expect(await exited).toEqual([null, 'SIGKILL']);
-      } else {
-        child.kill('SIGINT');
-        const [code, signal] = await exited;
-        expect(code, `Host stopped by ${signal}`).toBe(0);
-      }
-    } finally {
-      clearTimeout(force);
-    }
-  }
-}
-
-// Independent read-only observer. Check both tools: a leaked ordinary comment
-// would not necessarily appear in the feedback stream.
-function observe(binary, env, { path, review_id }) {
-  const requests = [
-    { id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {},
-      clientInfo: { name: 'observer', version: '1' } } },
-    { method: 'notifications/initialized' },
-    { id: 2, method: 'tools/call', params: { name: 'feedback', arguments: {} } },
-    { id: 3, method: 'tools/call', params: { name: 'threads', arguments: {} } },
-  ];
-  const input = requests.map(r => JSON.stringify({ jsonrpc: '2.0', ...r }) + '\n').join('');
-  const raw = execFileSync(binary, ['mcp', path, '--as', 'observer', '--review', review_id], { env, input, timeout: 10000 });
-  const responses = raw.toString().trim().split('\n').map(line => JSON.parse(line));
-  expect(responses).toMatchObject([{ id: 1, result: { protocolVersion: '2025-06-18' } }, { id: 2 }, { id: 3 }]);
-  const [feedback, discussion] = responses.slice(1).map(({ result, error }) => {
-    expect(error).toBeUndefined();
-    expect(result.isError).not.toBe(true);
-    expect(result.content).toMatchObject([{ type: 'text' }]);
-    return JSON.parse(result.content[0].text);
-  });
-  return { feedback, threads: discussion.threads };
-}
 
 async function composePassage(page, run, body) {
   // Select the rendered text inside emphasis, not its Markdown delimiters.
@@ -223,7 +164,7 @@ test('hand off one design across the browser, host, MCP and terminal, then keep 
         messages: [opening(followup), answer(2)] }]);
       await inspectAnswers(page, complete);
       return { identity, revision, history, complete, sidecar: readFileSync(`${path}.doct.json`) };
-    });
+    }, { input: design });
 
     const destination = join(workDir, 'kept design');
     const promoted = cli('promote', saved.identity.review_id, destination);
@@ -238,46 +179,6 @@ test('hand off one design across the browser, host, MCP and terminal, then keep 
     await expect(page.locator('#review-state')).toContainText('Review finished');
     await inspectAnswers(page, saved.complete);
   });
-
-// The PTY talks to the real listener through this loopback relay. Drop only
-// its first committed receipt. Keep both attempts to check the rebind.
-async function relay(target) {
-  const attempts = [];
-  const upstream = new URL(target);
-  const server = http.createServer((req, res) => {
-    const post = req.url === '/api/review' && req.method === 'POST';
-    const body = [];
-    const forward = http.request(upstream, {
-      method: req.method, path: req.url, headers: { ...req.headers, host: upstream.host, 'accept-encoding': 'identity' },
-    }, response => {
-      if (!post) {
-        res.writeHead(response.statusCode, response.headers);
-        response.pipe(res);
-        return;
-      }
-      const reply = [];
-      response.on('data', chunk => reply.push(chunk));
-      response.on('end', () => {
-        const receipt = Buffer.concat(reply);
-        attempts.push({ body: JSON.parse(Buffer.concat(body)), status: response.statusCode,
-          receipt: response.statusCode === 200 ? JSON.parse(receipt) : receipt.toString() });
-        if (attempts.length === 1) return res.destroy();
-        res.writeHead(response.statusCode, response.headers);
-        res.end(receipt);
-      });
-    });
-    forward.on('error', () => res.destroy());
-    res.on('close', () => forward.destroy());
-    if (post) req.on('data', chunk => body.push(chunk));
-    req.pipe(forward);
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  return { url: `http://127.0.0.1:${server.address().port}`, attempts, close() {
-    server.close();
-    server.closeAllConnections();
-  } };
-}
 
 // Pause before both real MCP replies so the clients can observe the worker.
 // Withhold the second result until the test kills the entire worker group.
@@ -315,28 +216,6 @@ with subprocess.Popen([doct, *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subpr
         sys.stdout.buffer.write(result)
         sys.stdout.buffer.flush()
 `;
-
-// The worker's stdio MCP and feedback wait belong to it, not to the listener.
-function launch(env, args, children) {
-  const child = spawn('python3', ['-B', ...args], { env, detached: true, stdio: ['pipe', 'pipe', 'inherit'] });
-  const exited = once(child, 'close');
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  function kill() {
-    if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid, 'SIGKILL');
-  }
-  const timeout = setTimeout(kill, 45000);
-  child.once('close', () => clearTimeout(timeout));
-  children.push({ kill, exited });
-  return {
-    kill, exited,
-    send(value) { child.stdin.write(JSON.stringify(value) + '\n'); },
-    async next() {
-      const line = await lines.next();
-      if (line.done) throw new Error(`${args[0]} stopped before completing the handoff`);
-      return line.value;
-    },
-  };
-}
 
 async function visitAnswer(page, answer, evidence) {
   await expect(page.locator('#reply-alert')).toContainText('1 new reply');

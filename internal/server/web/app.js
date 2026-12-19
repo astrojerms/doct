@@ -952,17 +952,28 @@ function targetContext(card, {target, anchor, location, id}) {
 
 // Carry only disclosure state across snapshots. The new card supplies
 // both the surviving record parts and their currently visible evidence.
-function restoreEvidence(card, previous) {
+function restoreEvidence(card, previous, scrolls) {
   const open = previous.querySelectorAll('details[open][data-evidence-key]');
   if (!open.length) return;
-  const expanded = new Set();
-  for (const item of open) expanded.add(item.dataset.evidenceKey);
+  const expanded = new Map();
+  for (const item of open) expanded.set(item.dataset.evidenceKey, item);
   for (const item of card.querySelectorAll('details[data-evidence-key]')) {
-    if (expanded.has(item.dataset.evidenceKey)) item.open = true;
+    const prior = expanded.get(item.dataset.evidenceKey);
+    if (!prior) continue;
+    const quote = prior.querySelector(':scope > blockquote');
+    if (quote) {
+      const next = item.querySelector(':scope > blockquote');
+      if (!quote.isEqualNode(next)) continue;
+      // The reader may have scrolled away from a match. Restore the
+      // actual position, not the search, once the new quote has layout.
+      const {scrollTop, scrollLeft} = quote;
+      if (scrollTop || scrollLeft) scrolls.push({next, scrollTop, scrollLeft});
+    }
+    item.open = true;
   }
 }
 
-function threadCard(thread, i, previous) {
+function threadCard(thread, i, previous, scrolls) {
   const {id, status, location, anchor, messages} = thread;
   const card = $('#thread').content.firstElementChild.cloneNode(true);
   const find = selector => card.querySelector(selector);
@@ -1088,7 +1099,7 @@ function threadCard(thread, i, previous) {
     }
   }
   collaboration.discussion(card, thread, range && !thread.unhighlighted);
-  if (previous) restoreEvidence(card, previous);
+  if (previous) restoreEvidence(card, previous, scrolls);
   if (thread.target) targetContext(card, thread);
   room.prepare(card);
   return card;
@@ -1383,8 +1394,9 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   if (presentation && !presentation.accepting && (searchHit || selected)) clearSelection();
   renderTrash();
   allRanges.clear();
+  const scrolls = [];
   const ordered = view.threads.map((thread, index) => {
-    const card = threadCard(thread, index, switched ? null : cardFor(thread.id));
+    const card = threadCard(thread, index, switched ? null : cardFor(thread.id), scrolls);
     const marked = thread.target ? !thread.unhighlighted && thread.location.state === 'attached' : allRanges.has(thread.id);
     const start = marked ? thread.location.start : Infinity;
     return {card, start};
@@ -1393,6 +1405,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   const cards = document.createDocumentFragment();
   for (const {card} of ordered) cards.append(card);
   $('#cards').replaceChildren(cards);
+  for (const {next, scrollTop, scrollLeft} of scrolls) next.scrollTo(scrollLeft, scrollTop);
   drafts.update();
   reader.update(view, markdown);
   collaboration.update(reviewer);

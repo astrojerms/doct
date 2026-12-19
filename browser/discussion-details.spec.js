@@ -103,8 +103,8 @@ test('an identical record under another thread or review does not inherit disclo
 
 const question = '~~~doct-question\nversion: 1\nid: go\nkind: approve\nprompt: Proceed?\n~~~';
 
-async function answerProceed(page, { cli, present }) {
-  const ready = await present(`${question}\n\nContext`);
+async function answerProceed(page, { cli, present }, source = question) {
+  const ready = await present(`${source}\n\nContext`);
   await join(page, ready);
   await button(page, 'Question · Proceed?').press('Enter');
   await page.getByRole('radio', { name: 'Yes' }).press('Space');
@@ -144,6 +144,51 @@ test('an immediate reply follows a replacement passage at the same coordinates w
   await expect(composer).not.toContainText(opener.answer.digest);
   await expect(composer).not.toContainText('Proceed?');
 });
+
+test('a live reply preserves the search hit and subsequent scrolling inside a surviving question source',
+  async ({ page, presentation }) => {
+    const { cli } = presentation;
+    const source = ['~~~doct-question', 'version: 1', 'id: go', 'kind: single', 'prompt: Proceed?', 'option: yes Yes',
+      ...Array.from({ length: 20 }, (_, i) => `option: path-${i} Route ${i}`), 'option: bypass Detour', '~~~'].join('\n');
+    const { file, id, note, opener } = await answerProceed(page, presentation, source);
+    writeFileSync(file, 'New context.');
+    await page.setViewportSize({ width: 360, height: 480 });
+    await expect(note).toContainText('Stale answer');
+    await button(page, 'Search').press('Enter');
+    await page.locator('#query').fill('Detour');
+    await page.locator('#results button').press('Enter');
+    const quote = note.locator(':scope > details > blockquote');
+    const offset = () => quote.evaluate(el => el.scrollTop);
+    const matched = await offset();
+    expect(matched).toBeGreaterThan(0);
+    cli('reply', file, id, '--body', 'Any other routes?');
+    await expect(note).toContainText('Any other routes?');
+    await expect(note).toBeFocused();
+    await expect(quote).toBeInViewport();
+    expect(await offset()).toBe(matched);
+
+    await quote.hover();
+    await page.mouse.wheel(0, -120);
+    await expect.poll(offset).toBeLessThan(matched);
+    const manual = await offset();
+    expect(manual).toBeGreaterThan(0);
+    const summary = disclosure(note, 'Question source');
+    await summary.focus();
+    cli('reply', file, id, '--body', 'Checking.');
+    await expect(note).toContainText('Checking.');
+    await expect(summary).toBeFocused();
+    expect(await offset()).toBe(manual);
+
+    change({ cli, file }, 'delete', id, opener.id);
+    await expect(message(note, opener.id)).toContainText('Comment deleted');
+    await expect(summary).toHaveCount(0);
+    await expect(note).not.toContainText(opener.answer.digest);
+    change({ cli, file }, 'undo', id, opener.id);
+    await expect(summary).toBeVisible();
+    await expect(quote).toBeHidden();
+    await summary.press('Enter');
+    expect(await offset()).toBe(0);
+  });
 
 test('only surviving parts of an answer stay open after correction and withdrawal', async ({ page, presentation }) => {
   const { cli } = presentation;

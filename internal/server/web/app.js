@@ -4,7 +4,7 @@ import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
-import {answerDetails, answerSummary, answerWarning, checkQuestions, createQuestions, documentText} from './questions.js';
+import {answerDetails, answerSummary, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
 import {createRounds} from './rounds.js';
@@ -1205,7 +1205,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   // The first conditional response differs on the wire even when nothing
   // changed. Compare just the review once, without retaining the full HTML.
   if (updates.articleKey && !updates.displayed && !html && reviewer === updates.displayedReviewer &&
-      JSON.stringify(snapshot) === JSON.stringify(view)) return;
+      JSON.stringify(snapshot) === JSON.stringify(view) && sameAnswerEvidence(snapshot.threads, view.threads)) return;
   const initial = !view;
   const renamed = snapshot.path !== view?.path;
   // A first write assigns the review its ID. Replacing an existing ID,

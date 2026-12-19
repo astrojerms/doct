@@ -88,6 +88,77 @@ test('only unambiguous answers count, even beside escaped keys, array values and
     await expect(page.locator('#question-results button')).toHaveAttribute('data-thread-id', valid);
   });
 
+for (const [change, initial, refreshed] of [
+  ['retire an approval', null, true],
+  ['restore an approval', true, null],
+  ['switch which answer is verified', false, true],
+  ['keep unchanged answers in place', null, null],
+]) {
+  test(`conditional reads ${change} without changing decoded data`, async ({ page, presentation, request }) => {
+    const { ready, answer } = await start(presentation, request);
+    const yes = await answer('go', true);
+    const no = await answer('go', false);
+    // Drive the first conditional read and its repeat without a discussion edit.
+    await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+    const now = Date.now();
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(now + 10000);
+    let ambiguous = initial;
+    await intercept(page, body => ambiguous === null ? body :
+      body.replace(`"value":${ambiguous}`, `"value":${!ambiguous},"value":${ambiguous}`));
+    await join(page, ready);
+    const article = await page.locator('#document strong').elementHandle();
+    await activate(card(page, no), 'Reply');
+    await page.locator('#message').fill('Unfinished reply');
+    await activate(page, 'Question · go');
+    const row = page.locator('#question-list [data-question-id="go"]');
+    await row.focus();
+
+    async function check() {
+      await expect(row).toContainText(ambiguous === null ? '2 current answers' : '1 current answer');
+      for (const [id, value, label] of [[yes, true, 'Yes (true)'], [no, false, 'No (false)']]) {
+        const result = page.locator(`#question-results [data-thread-id="${id}"]`);
+        if (ambiguous === value) {
+          await expect(result).toHaveCount(0);
+          await expect(card(page, id)).toContainText(unavailable);
+          await expect(card(page, id).locator('.answer-result')).toHaveCount(0);
+        } else {
+          await expect(result).toContainText(label);
+          await expect(card(page, id).locator('.answer-result')).toContainText(label);
+          await expect(card(page, id)).not.toContainText(unavailable);
+        }
+      }
+      await expect(row).toBeFocused();
+    }
+
+    async function poll() {
+      const next = page.waitForResponse(`${ready.url}/api/document`);
+      await page.clock.fastForward(5000);
+      const response = await next;
+      expect(response.request().headers()['doct-article']).toBeTruthy();
+      expect(await response.json()).not.toHaveProperty('html');
+      await check();
+    }
+
+    await check();
+    const original = await card(page, yes).elementHandle();
+    ambiguous = refreshed;
+    await poll();
+    const current = await card(page, yes).elementHandle();
+    await poll();
+    expect(await current.evaluate(el => el.isConnected)).toBe(true);
+    if (initial === refreshed) expect(await original.evaluate(el => el.isConnected)).toBe(true);
+    else {
+      // Change evidence again with the conditional response already cached.
+      ambiguous = initial;
+      await poll();
+    }
+    expect(await article.evaluate(el => el.isConnected)).toBe(true);
+    await activate(page, 'Close questions');
+    await expect(page.locator('#message')).toHaveValue('Unfinished reply');
+  });
+}
+
 test('conditional reads retire and restore original evidence without changing the discussion',
   async ({ page, presentation, request }) => {
     const { ready, answer } = await start(presentation, request);

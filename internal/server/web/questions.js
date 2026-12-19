@@ -476,6 +476,16 @@ export function previewAnswer({quote, answer, body}) {
   };
 }
 
+// Equal decoded threads have the same quotes and choices, but JSON.parse
+// can hide contradictory wire evidence. Compare each verification outcome,
+// distinguishing ordinary discussion (undefined) from unavailable (null).
+export function sameAnswerEvidence(threads, previous) {
+  return threads.every((thread, i) => {
+    const next = originals.get(thread), prior = originals.get(previous[i]);
+    return next && prior ? next.stale === prior.stale : next === prior;
+  });
+}
+
 export function answerWarning(thread, message) {
   return originals.get(thread) === null && (!message || message === thread.messages[0] ||
     Object.hasOwn(message, 'answer') || message.id?.length === 52) ? unavailable : '';

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/preferences"
+	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
@@ -61,6 +62,7 @@ type savedReview struct {
 	NoteRevision string             `json:"note_revision,omitempty"`
 	NoteStale    bool               `json:"note_stale"`
 	Editor       *savedEditor       `json:"editor,omitempty"`
+	Answer       *savedAnswerEdit   `json:"answer_edit,omitempty"`
 	Pending      *review.Submission `json:"pending,omitempty"`
 	Floor        int                `json:"floor"`
 }
@@ -72,7 +74,7 @@ func (m *model) saveReview() ([]byte, bool) {
 		return nil, true
 	}
 	s := savedReview{Version: 1, Instance: m.view.Instance, Items: b.comments, Index: b.index,
-		Note: b.note, NoteRevision: b.noteRevision, NoteStale: b.noteStale}
+		Note: b.note, NoteRevision: b.noteRevision, NoteStale: b.noteStale, Answer: b.answer}
 	if m.privateEditor() {
 		s.Editor = &savedEditor{Kind: m.draft.Op, Item: m.editorItem(), Tail: m.draft.tail}
 	}
@@ -183,7 +185,7 @@ func (m *model) finishUnlock() {
 	store, data, err := preferences.UnlockReview(m.view.Presentation.ReviewID, m.view.DocumentID, m.author, b.dialog.code)
 	m.askReview("")
 	var saved savedReview
-	if err != nil || strictjson.Decode(data, &saved, requiredReviewFields) != nil || !m.validSavedReview(&saved) {
+	if err != nil || !m.decodeSavedReview(data, &saved) {
 		m.askReview("unlock")
 		b.dialog.problem = "Cannot unlock · check code, reviewer, review and local profile"
 		return
@@ -197,6 +199,25 @@ func (m *model) finishUnlock() {
 	m.restoreReview(store, &saved)
 }
 
+func (m *model) decodeSavedReview(data []byte, s *savedReview) bool {
+	// Include nested answer arrays in the budget before growing typed slices.
+	if review.CheckRecordLimit(data, review.MaxSharedRecords) != nil {
+		return false
+	}
+	err := strictjson.Decode(data, s, func(field string, value any) error {
+		// Decode checks fields after populating s. The frozen request has
+		// wire semantics (including absent vs empty explanations); raw
+		// editor text can be empty, including in pre-question checkpoints.
+		if s.Pending != nil {
+			if err := review.CheckSubmissionField(field, value); err != nil {
+				return err
+			}
+		}
+		return requiredReviewFields(field, value)
+	})
+	return err == nil && m.validSavedReview(s)
+}
+
 func requiredReviewFields(field string, value any) error {
 	keys, ok := value.(map[string]bool)
 	if !ok {
@@ -207,13 +228,14 @@ func requiredReviewFields(field string, value any) error {
 	case "":
 		required = []string{"index", "note_stale", "floor"}
 	case "items", "item":
-		required = []string{"start", "body", "quote", "stale"}
+		if keys["answer"] && (field == "item" || keys["target"] || keys["thread"] || keys["guard"]) {
+			return preferences.ErrUnlock
+		}
+		required = []string{"start", "quote", "stale"}
 	case "editor":
 		required = []string{"tail", "item"}
-	case "comments":
-		required = []string{"start"}
-	case "replies":
-		required = []string{"index"}
+	case "answer_edit":
+		required = []string{"revision", "start", "quote", "stale", "revise", "explain", "cursor", "picks", "text", "body", "tail", "body_tail"}
 	}
 	for _, key := range required {
 		if !keys[key] {
@@ -224,30 +246,90 @@ func requiredReviewFields(field string, value any) error {
 }
 
 func validPrivateItem(c *privateComment) bool {
-	if c.Revision == "" {
+	if strings.TrimSpace(c.Revision) == "" {
 		return false
 	}
 	if c.Thread != "" {
-		return strings.TrimSpace(c.Thread) != "" && strings.TrimSpace(c.Guard) != "" && c.Start == 0 && c.Quote == "" && c.Target.IsZero()
+		return strings.TrimSpace(c.Thread) != "" && strings.TrimSpace(c.Guard) != "" && c.Start == 0 && c.Quote == "" && c.Target.IsZero() && c.Answer == nil
 	}
-	return c.Guard == "" && c.Quote != "" && c.Start >= 0 && c.Start <= review.MaxSharedBytes-len(c.Quote) && (c.Target.IsZero() || c.Target.Validate() == nil)
+	if c.Guard != "" || c.Quote == "" || c.Start < 0 || c.Start > review.MaxSharedBytes-len(c.Quote) {
+		return false
+	}
+	if c.Answer != nil {
+		return c.Target.IsZero() && question.ValidateOriginal(c.Quote, c.Answer) == nil
+	}
+	return c.Target.IsZero() || c.Target.Validate() == nil
+}
+
+func validTail(text string, tail int) bool {
+	return tail >= 0 && tail <= len(text) && (tail == 0 || utf8.RuneStart(text[len(text)-tail]))
+}
+
+// An unfinished edit is not a submission. Preserve invalid free-form input
+// verbatim, but require a possible state of the controls on the original fence.
+func (s *savedReview) validAnswerEdit(queued map[string]bool) bool {
+	e := s.Answer
+	if s.Editor != nil || strings.TrimSpace(e.Revision) == "" || e.Start < 0 || e.Start > review.MaxSharedBytes-len(e.Quote) ||
+		e.Picks == nil || e.Cursor < 0 || !validTail(e.Text, e.Tail) || !validTail(e.Body, e.BodyTail) {
+		return false
+	}
+	q, err := question.Parse(e.Quote)
+	if err != nil {
+		return false
+	}
+	if e.Revise {
+		if len(s.Items) == 0 || s.Items[s.Index].Answer == nil || s.Items[s.Index].Quote != e.Quote {
+			return false
+		}
+	} else if len(s.Items) == 100 || queued[q.ID] {
+		return false
+	}
+	if q.Kind == "parameter" || q.Kind == "clarify" {
+		return e.Cursor == 0 && len(e.Picks) == 0
+	}
+	if e.Text != "" {
+		return false
+	}
+	p := e.Picks
+	if q.Kind == "approve" {
+		return e.Cursor < 2 && (len(p) == 0 || len(p) == 1 && (p[0] == "yes" || p[0] == "no"))
+	}
+	if e.Cursor >= len(q.Options) {
+		return false
+	}
+	if q.Kind == "single" {
+		return len(p) == 0 || len(p) == 1 && q.ValidateValue(question.Value{Data: p[0]}) == nil
+	}
+	return q.Kind == "multiple" && len(p) == 0 || q.ValidateValue(question.Value{Data: p}) == nil
 }
 
 func (m *model) validSavedReview(s *savedReview) bool {
-	if s.Version != 1 || s.Instance == "" || len(s.Items) > 100 || s.Index < 0 || s.Index >= max(1, len(s.Items)) ||
+	if s.Version != 1 || strings.TrimSpace(s.Instance) == "" || len(s.Items) > 100 || s.Index < 0 || s.Index >= max(1, len(s.Items)) ||
 		(s.Note == "") != (s.NoteRevision == "") || s.NoteStale && s.Note == "" || s.Note != "" && strings.TrimSpace(s.Note) == "" {
 		return false
 	}
+	queued := make(map[string]bool)
 	for i := range s.Items {
 		c := &s.Items[i]
-		if !validPrivateItem(c) || strings.TrimSpace(c.Body) == "" {
+		if !validPrivateItem(c) || strings.TrimSpace(c.Body) == "" && (c.Answer == nil || c.Body != "") {
 			return false
+		}
+		if a := c.Answer; a != nil {
+			if queued[a.QuestionID] {
+				return false
+			}
+			queued[a.QuestionID] = true
 		}
 	}
 	if p := s.Pending; p != nil {
-		if s.Editor != nil || s.Floor < 0 || s.Floor > review.MaxSharedRecords || p.Validate() != nil || p.Author != m.author ||
+		if s.Editor != nil || s.Answer != nil || p.Author != m.author ||
 			p.Instance != s.Instance || p.DocumentID != m.view.DocumentID || p.ReviewID != m.view.Presentation.ReviewID ||
 			s.Note != "" && s.NoteRevision != p.Revision {
+			return false
+		}
+		// Validate the original intent, encoded size and floor locally,
+		// without calling the transport or requiring today's inventory.
+		if _, err := session.PrepareReview(m.ctx, m.target, *p, s.Floor, true); err != nil {
 			return false
 		}
 		for i := range s.Items {
@@ -264,12 +346,15 @@ func (m *model) validSavedReview(s *savedReview) bool {
 	if s.Floor != 0 {
 		return false
 	}
+	if s.Answer != nil {
+		return s.validAnswerEdit(queued)
+	}
 	e := s.Editor
 	if e == nil {
 		return true
 	}
 	c := e.Item
-	if e.Tail < 0 || e.Tail > len(c.Body) || !utf8.ValidString(c.Body[len(c.Body)-e.Tail:]) {
+	if c.Answer != nil || !validTail(c.Body, e.Tail) {
 		return false
 	}
 	switch e.Kind {
@@ -292,7 +377,7 @@ func (m *model) restoreReview(store *preferences.Recovery, s *savedReview) {
 		m.batch.problem = "Reconnect and unlock again"
 		return
 	}
-	b := &privateReview{comments: s.Items, index: s.Index, note: s.Note, noteRevision: s.NoteRevision, noteStale: s.NoteStale, receipt: m.batch.receipt}
+	b := &privateReview{comments: s.Items, index: s.Index, note: s.Note, noteRevision: s.NoteRevision, noteStale: s.NoteStale, receipt: m.batch.receipt, answer: s.Answer}
 	b.recovery.store = store
 	m.batch, m.notice, m.noticeHint = b, "", ""
 	if s.Pending != nil {
@@ -310,6 +395,10 @@ func (m *model) restoreReview(store *preferences.Recovery, s *savedReview) {
 		}
 	}
 	m.checkReview()
+	if b.answer != nil {
+		m.resumeAnswer()
+		return
+	}
 	if d := m.draft; d != nil && d.Op == "private" {
 		switch {
 		case d.stale:

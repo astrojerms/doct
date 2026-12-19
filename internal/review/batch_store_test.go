@@ -7,10 +7,98 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/astrojerms/doct/internal/document"
 )
+
+func TestPresentationBatchAnswerCheckedPublication(t *testing.T) {
+	b := newBoundCase(t, false)
+	doc, req := batchVote(b.DocumentID())
+	req.Note = "Shared note"
+	req.Comments = append(req.Comments, DraftComment{Quote: "~~~", Body: "Also a comment"})
+	save := func(data []byte) {
+		t.Helper()
+		if err := os.WriteFile(b.doc.Path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(doc.Markdown)
+	before := storeBytes(t, b.reviewPath)
+	attempt := func(interrupt bool) error {
+		return b.UpdateWithAssets(nil, nil, func(source *Source, f *File) (bool, error) {
+			_, write, err := f.SubmitWithSource(source, req, preambleSection)
+			if interrupt {
+				if err != nil || !write || f.Version != 8 {
+					t.Fatalf("expected staged answer before interruption: write=%v, err=%v", write, err)
+				}
+				save(append(doc.Markdown, '\n'))
+			}
+			return write, err
+		})
+	}
+	if err := attempt(true); !errors.Is(err, ErrRevisionChanged) || !bytes.Equal(before, storeBytes(t, b.reviewPath)) {
+		t.Fatalf("save during send allowed a partial upgrade: %v", err)
+	}
+	if err := attempt(false); !errors.Is(err, ErrSubmissionConflict) || !bytes.Equal(before, storeBytes(t, b.reviewPath)) {
+		t.Fatalf("uncommitted retry ignored revision: %v", err)
+	}
+	save(doc.Markdown)
+	if err := attempt(false); err != nil {
+		t.Fatal(err)
+	}
+	committed := storeBytes(t, b.reviewPath)
+	f, err := DecodeShared(committed)
+	if err != nil || f.Version != 8 || len(f.Deliveries) != 1 || len(f.Threads) != 3 || !bytes.Equal(storeBytes(t, b.doc.Path), doc.Markdown) {
+		t.Fatalf("send did not commit the whole batch on the original revision: %v", err)
+	}
+	// Losing the response now means uncertainty. A changed binding must
+	// fail before the operation can return a receipt or prove rejection.
+	binding := f.Deliveries[0].Items[0].AnswerDigest
+	bad := bytes.Replace(committed, []byte(binding), []byte(digest([]byte("substitution"))), 1)
+	if err := os.WriteFile(b.reviewPath, bad, 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = b.UpdateWithAssets(nil, nil, func(*Source, *File) (bool, error) {
+		t.Fatal("checked intent on inconsistent stored evidence")
+		return false, nil
+	})
+	if err == nil || !bytes.Equal(bad, storeBytes(t, b.reviewPath)) {
+		t.Fatalf("damaged binding acknowledged or repaired: %v", err)
+	}
+}
+
+func TestPresentationBatchAnswerRecordLimit(t *testing.T) {
+	b := newBoundCase(t, false)
+	const quote = "```doct-question\nversion: 1\nid: checks\nkind: checklist\nprompt: Verified?\noption: a One\noption: b Two\n```"
+	if err := os.WriteFile(b.doc.Path, []byte(quote), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := storeBytes(t, b.reviewPath)
+	attempt := func(options []string) error {
+		return b.UpdateWithAssets(nil, nil, func(source *Source, f *File) (bool, error) {
+			// Existing thread and suggestion plus a thread, message,
+			// delivery and item leave room for just one checked option.
+			th := &f.Threads[0]
+			th.Messages = make([]Message, MaxSharedRecords-7)
+			for i := range th.Messages {
+				th.Messages[i] = Message{ID: strconv.Itoa(i), CreatedAt: th.CreatedAt, Author: "A", Body: "B"}
+			}
+			req := Submission{ReviewID: storageReview, DocumentID: f.DocumentID, Instance: "live",
+				Revision: source.Revision(), SubmissionID: storageSend, Author: "Jo",
+				Comments: []DraftComment{batchAnswer(0, quote, "checks", "checklist", options)}}
+			_, write, err := f.SubmitWithSource(source, req, preambleSection)
+			return write, err
+		})
+	}
+	if err := attempt([]string{"a", "b"}); !errors.Is(err, ErrReviewCapacity) || !bytes.Equal(before, storeBytes(t, b.reviewPath)) {
+		t.Fatalf("extra answer array entry did not reject whole publication: %v", err)
+	}
+	if err := attempt([]string{"a"}); err != nil {
+		t.Fatalf("exact array limit: %v", err)
+	}
+}
 
 func TestPresentationBatchRejectsCorruptedReplay(t *testing.T) {
 	b := newBoundCase(t, false)

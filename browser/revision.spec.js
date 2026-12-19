@@ -339,6 +339,30 @@ test('keep equivalent entity spellings in source while marking a real change off
   expect(requests).toEqual([]);
 });
 
+test('keep multiline trailing whitespace in source without striking unchanged code offline', async ({ binary, page, session }) => {
+  const { file, cli } = session;
+  writeFileSync(file, '```\nfoo\nbar\nbaz\n```\n\nUse old.\n');
+  cli('init', file);
+  const first = cli('checkpoint', file).entry.id;
+  writeFileSync(file, '```\nfoo  \nbar\t\nbaz  \n```\n\nUse new.\n');
+  const report = compare(binary, session, 'spacing', first, 'current');
+  const requests = await offline(page, report);
+  await page.goto(report.href);
+  const preview = page.getByRole('region', { name: 'Inline changes preview' });
+  await expect(preview.locator('pre')).toHaveText('foo bar baz');
+  await expect(preview.locator('del')).toHaveText('Removed old');
+  await expect(preview.locator('ins')).toHaveText('new');
+  const change = page.locator('#v1');
+  await expect(change).toContainText('Visible only in source');
+  for (const [name, id, text] of [['Before', 'b1', '\nbar\nbaz'], ['After', 'a1', '  \nbar\t\nbaz  ']]) {
+    await change.getByRole('link', { name }).click();
+    const mark = page.locator(`#${id}`);
+    await expect(mark).toBeInViewport();
+    expect(await mark.textContent()).toBe(text);
+  }
+  expect(requests).toEqual([]);
+});
+
 test('place only rendered removals at the old paragraph boundary offline', async ({ binary, page, session }) => {
   const { file, cli } = session;
   const old = '**bold** [guide](destination)';

@@ -53,6 +53,8 @@ func TestInlineView(t *testing.T) {
 			[]string{"Change 1 · changed · see source"}, []string{"old\nBefore"}, "newAfter"},
 		{"remove fenced line", "```\na\nb\nc\n```\n", "```\na\nc\n```\n",
 			[]string{"Change 1 · removed"}, []string{"b\n"}, ""},
+		{"replace fenced text with spacing", "```\nfoo\nbar\n```\n", "```\nfoo  \nbaz  \n```\n",
+			[]string{"Change 1 · changed"}, []string{"\nbar"}, "  baz  "},
 		{"remove formatted document", "**bold** [guide](destination)", "",
 			[]string{"Change 1 · removed · see source"}, []string{"bold guide"}, ""},
 		{"remove before heading", "Done\n\n# Heading\n", "# Heading\n",
@@ -175,6 +177,12 @@ func TestSourceOnlyChange(t *testing.T) {
 		{"[1&#46;2&#46;3](old)\n\n# Heading\n", "[1.2.3](new)\n\n# Heading\n"},
 		{"Some *text* here\n", "Some **text** here\n"},
 		{"one  \ntwo\n", "one\ntwo\n"},
+		{"```\nfoo\nbar\n```\n", "```\nfoo  \nbar  \n```\n"},
+		{"```\nfoo  \nbar  \n```\n", "```\nfoo\nbar\n```\n"},
+		{"```\nfoo\r\nbar\r\nbaz\r\n```\r\n", "```\nfoo\t\r\nbar  \r\nbaz\t\r\n```\r\n"},
+		{"```\nfoo\nbar\n```\n", "```\nfoo\u2003\nbar\u2003\n```\n"},
+		{"```\nfoo\n```\n", "```\nfoo\u2003\n```\n"},
+		{"one&#46;two\nthree\n", "one.two  \nthree  \n"},
 		{"[Read](destination) old\n\n# Heading\n", "[Read](destination)\n\n# Heading\n"},
 	} {
 		var cmp revision.Comparison

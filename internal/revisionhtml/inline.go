@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/revision"
@@ -119,9 +121,10 @@ func inlineComparison(c revision.Comparison) inline {
 			// belongs to source, not the visible drawing.
 			ch.Hidden = true
 		default:
-			// An entity can become literal text without changing the
-			// rendered prose. Don't present a one-sided replacement.
-			ch.SourceOnly = new.text == "" || ch.Removed != "" && old.text == "" || old.text == new.text
+			// A narrowed edit can span unchanged words between changes
+			// to whitespace or entity spelling. Compare rendered content
+			// without changing the text used for a real replacement.
+			ch.SourceOnly = new.text == "" || ch.Removed != "" && (old.text == "" || sameVisibleText(old.text, new.text))
 		}
 		ch.Hidden = ch.Hidden || ch.SourceOnly
 	}
@@ -292,14 +295,25 @@ func mark(page string, source []byte, runs []markdown.RichRun, changes []inlineC
 
 func visibleBytes(s string) int {
 	n := 0
-	for i := range len(s) {
-		switch s[i] {
-		case ' ', '\t', '\r', '\n':
-		default:
-			n++
-		}
+	for field := range strings.FieldsSeq(s) {
+		n += len(field)
 	}
 	return n
+}
+
+func sameVisibleText(a, b string) bool {
+	for _, r := range a {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		b = strings.TrimLeftFunc(b, unicode.IsSpace)
+		next, size := utf8.DecodeRuneInString(b)
+		if size == 0 || r != next {
+			return false
+		}
+		b = b[size:]
+	}
+	return strings.TrimSpace(b) == ""
 }
 
 // Removed runs are inert text, outside every current source span.

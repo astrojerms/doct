@@ -1,5 +1,5 @@
-import {targetLabel} from './artifacts.js';
-import {answerWarning} from './questions.js';
+import {artifactStatement, originalSourceRange, targetLabel} from './artifacts.js';
+import {answerPlacement, answerState, answerSummary, answerText, answerWarning} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
@@ -44,6 +44,171 @@ function element(tag, text, style) {
   return node;
 }
 
+export function reviewDetails(label, ...content) {
+  const details = element('details', '', 'review-details');
+  details.append(element('summary', label), ...content);
+  return details;
+}
+
+function excerpt(text) {
+  return text.length > 160 ? text.slice(0, 159) + '…' : text;
+}
+
+// Cards, activity and comparison read the same snapshot. Never join a
+// response to a request from another thread or a previous snapshot.
+const reviews = new WeakMap();
+function reviewMessages(thread) {
+  let index = reviews.get(thread);
+  if (!index) {
+    index = {requests: new Map(), responses: new Map()};
+    for (const message of thread.messages) {
+      if (message.deleted) continue;
+      if (message.request) index.requests.set(message.id, {message, number: index.requests.size + 1});
+      if (message.response) index.responses.set(message.response.request_id, message);
+    }
+    reviews.set(thread, index);
+  }
+  return index;
+}
+
+export function reviewAuthor({agent, author}) {
+  return agent ? `Agent ${author}` : author;
+}
+
+// A withdrawal retains the opener's attribution. A highlight's first
+// message can instead be a later reply, even from a namesake.
+function threadAuthor({author, created_at, messages: [first]}) {
+  return first && first.author === author && first.created_at === created_at &&
+    !first.request && !first.response && !first.address ? reviewAuthor(first) : author;
+}
+
+function threadPlacement(location, position) {
+  if (location.state === 'attached') return position(location.start);
+  const reason = location.reason || (location.state === 'ambiguous' ? 'multiple matches' : 'no verified match');
+  return `Unplaced · ${reason}`;
+}
+
+function previewExcerpt(quote) {
+  return quote.length > 512 ? quote.slice(0, 512) + '…' : quote;
+}
+
+// Describe only the visible snapshot. The composer and preview reread it
+// on refresh; an assignment instead expires when its guarded target changes.
+export function appendThreadTarget(target, thread, position, revision, evidence, action = 'preview') {
+  const {messages: [opener], answer_selection: selected, anchor, original_quote, location} = thread;
+  const attached = location.state === 'attached';
+  const answer = answerText(thread);
+  const prefix = action === 'reply' || action === 'preview' ? 'Reply to ' : answer ? 'Answer by ' : 'Discussion by ';
+  target.append(prefix, element('bdi', threadAuthor(thread)), ` · ${thread.status}`);
+  if (thread.target) {
+    target.append(' · ', element('bdi', targetLabel(thread.target, true)));
+    evidence.push(targetLabel(thread.target), originalSourceRange(anchor));
+  }
+  const range = attached ? `UTF-8 bytes ${location.start}–${location.end} (end exclusive)` : location.state;
+  evidence.push(`Current revision ${revision} · ${range}`);
+  if (!answer) {
+    target.append(` · ${threadPlacement(location, position)}`);
+    const display = action === 'preview' ? previewExcerpt : text => text;
+    return answerWarning(thread) || (thread.target ? artifactStatement(thread, display) : display(anchor.quote));
+  }
+
+  // Only a verified answer can supply an original choice. The discussion
+  // may now point to another passage, even at the same byte offsets.
+  target.append(` · ${answerPlacement(thread, position)}`);
+  evidence.push(`Message ${opener.id}`, `Question ${opener.answer.question_id} · ${opener.answer.digest}`,
+    `Answered on ${selected.revision} · UTF-8 bytes ${selected.start}–${selected.end}`, original_quote);
+  if (anchor.quote !== original_quote) {
+    target.append(element('br'), attached ? 'Current passage: ' : 'Last selected passage: ', element('bdi', previewExcerpt(anchor.quote)));
+    evidence.push(anchor.quote);
+  }
+  return answer;
+}
+
+function responseLabel(message) {
+  return `${outcomes[message.response.outcome]} by ${reviewAuthor(message)}`;
+}
+
+function questionHeading({message, number}) {
+  return `Question ${number} · ${reviewAuthor(message)} asked:`;
+}
+
+function questionLabel(question) {
+  return `${questionHeading(question)} ${excerpt(question.message.body)}`;
+}
+
+// Only the reviewed revision can translate the saved byte offset into a
+// line and column. The discussion may now point to a different occurrence.
+function reviewedAt(anchor, revision, position) {
+  return anchor.revision === revision ? `Original passage · ${position(anchor.start)}` : 'Original passage · different revision';
+}
+
+function reviewedPassage(anchor, revision, position) {
+  return `${reviewedAt(anchor, revision, position)} · “${excerpt(anchor.quote)}”`;
+}
+
+// A report can refer to a different passage even when its discussion
+// hasn't moved. The feedback state is independent of the range's revision.
+function reportedRange({start, end, revision}, current, position) {
+  if (revision !== current) return 'Reported range · different revision';
+  if (start === end) return `Insertion point · ${position(start)}`;
+  return `Reported range · ${position(start)} to ${position(end)} (end exclusive)`;
+}
+
+export function reportedRangeDetails({start, end, revision}) {
+  return `Reported range · UTF-8 bytes ${start}–${end} (end exclusive) · revision ${revision}`;
+}
+
+function proposedChange({replacement}) {
+  return replacement === '' ? 'Deletion' : `Replacement: ${excerpt(replacement)}`;
+}
+
+// Use the original validated choice, never a generated message or the
+// current question's options, to describe an answer.
+export function recordLabel(thread, message, suggestion, revision, position, activityItem) {
+  const record = message ?? suggestion;
+  const author = `${record ? reviewAuthor(record) : threadAuthor(thread)} · `;
+  const answer = (!record || record === thread.messages[0]) && answerText(thread);
+  if (answer) {
+    const passage = thread.anchor.quote === thread.original_quote ? '' : ` · Discussion passage: “${excerpt(thread.anchor.quote)}”`;
+    const body = message && message.body !== answerSummary(message.answer) ? ` · ${excerpt(message.body)}` : '';
+    return `${author}${answer} · ${answerPlacement(thread, position)}${passage}${body}`;
+  }
+  if (!record) {
+    const description = answerWarning(thread) || (thread.target ? artifactStatement(thread, excerpt) : excerpt(thread.anchor.quote));
+    return author + description;
+  }
+  if (suggestion) {
+    const decision = suggestion.applied_revision ? 'Applied' : outcome(suggestion);
+    const stale = staleReason(thread, suggestion.anchor, revision);
+    const passage = reviewedPassage(suggestion.anchor, revision, position);
+    return `${author}${decision} · ${proposedChange(suggestion)}${stale ? ` · ${stale}` : ''} · ${passage}`;
+  }
+  const warning = answerWarning(thread, message);
+  if (warning) return author + warning;
+  const body = excerpt(message.body);
+  if (message.address) {
+    const range = message.address.start === undefined ? '' : ` · ${reportedRange(message.address, revision, position)}`;
+    return `${author}Reported addressed · ${addressState(thread, message.id)}${range} · ${body}`;
+  }
+  // A summary or direct response names the outcome. A mention of the
+  // same message is an independent notification without that decision.
+  if (message.response) {
+    const question = reviewMessages(thread).requests.get(message.response.request_id);
+    const outcome = activityItem?.outcome === message.response.outcome ? '' : `${outcomes[message.response.outcome]} · `;
+    if (!question) return `${author}${outcome}Request unavailable · ${body}`;
+    const {request} = question.message;
+    const stale = staleReason(thread, request, revision);
+    return `${author}${outcome}${stale ? `${stale} · ` : ''}${body} · ${questionLabel(question)} · ${reviewedPassage(request, revision, position)}`;
+  }
+  if (message.request) {
+    const stale = staleReason(thread, message.request, revision);
+    const recipient = activityItem?.reason ? `To ${message.request.to}` : `Request to ${message.request.to}`;
+    const {number} = reviewMessages(thread).requests.get(message.id);
+    return `${author}${recipient}${stale ? ` · ${stale}` : ''} · Question ${number}: ${body} · ${reviewedPassage(message.request, revision, position)}`;
+  }
+  return author + body;
+}
+
 function identifier(label, id) {
   const line = element('p', label + ' ', 'review-id');
   line.append(element('code', id));
@@ -58,6 +223,20 @@ function reportsFor(thread, id) {
   // Opaque feedback IDs can also name properties of Object.prototype.
   const links = thread.addressed_by;
   if (links && Object.hasOwn(links, id)) return links[id];
+}
+
+function evidenceSummary(thread, evidence) {
+  let current = 0, stale = 0, unavailable = 0;
+  for (const address of evidence) {
+    const state = addressState(thread, address);
+    if (state === 'current') current++;
+    else if (state === 'stale') stale++;
+    else unavailable++;
+  }
+  return current === evidence.length ?
+    `Reported addressed by ${current} evidence ${current === 1 ? 'reply' : 'replies'}` :
+    'Evidence' + (current ? ` · ${current} current` : '') + (stale ? ` · ${stale} stale` : '') +
+      (unavailable ? ` · ${unavailable} unavailable` : '');
 }
 
 function evidenceDetail(thread, id) {
@@ -137,12 +316,11 @@ function legacyWork({threads, revision}) {
   return work;
 }
 
-function target(container, {start, quote, revision}, stale) {
+function target({start, quote, revision}) {
   const end = start + encoder.encode(quote).length;
   const line = element('p', `UTF-8 bytes ${start}–${end} (end exclusive) · revision `, 'review-target');
   line.append(element('code', revision));
-  container.append(line);
-  if (stale) container.append(element('p', stale, 'stale'));
+  return line;
 }
 
 // Keep the original selectable. Use printable ASCII for the exact reading
@@ -170,21 +348,25 @@ export function outcome({status, applied_revision}) {
   return applied_revision ? `Applied at revision ${applied_revision}` : 'Accepted · result unknown';
 }
 
-function proposal(container, suggestion, stale) {
+function proposal(container, suggestion, stale, revision, position) {
   const {id, author, agent, status, anchor, replacement} = suggestion;
   const heading = element('p', `Proposal · ${status} · Proposed by `, 'suggestion-heading');
   if (agent) heading.append(element('span', 'Agent', 'agent'), ' ');
   heading.append(element('bdi', author));
-  container.append(heading, identifier('Suggestion', id), element('p', outcome(suggestion), 'outcome'));
-  target(container, anchor, stale);
+  const details = reviewDetails('Proposal details', identifier('Suggestion', id), target(anchor));
+  details.dataset.evidenceKey = `proposal:${id}`;
+  container.append(heading, element('p', reviewedAt(anchor, revision, position), 'review-label'), details);
+  if (suggestion.applied_revision) container.append(element('p', 'Applied', 'review-label'));
+  (suggestion.applied_revision ? details : container).append(element('p', outcome(suggestion), 'outcome'));
+  if (stale) container.append(element('p', stale, 'stale'));
   const diff = element('div', '', 'diff');
   diffText(diff, '− Removed', anchor.quote, 'removed-text');
   if (replacement === '') diff.append(element('p', 'Deletion · no replacement', 'diff-label'));
-  else diffText(diff, '+ Added', replacement, 'added-text');
+  else diffText(diff, '+ Replacement', replacement, 'added-text');
   container.append(diff);
 }
 
-function activityList({shared, room, getView, identity, refresh, navigate}) {
+function activityList({shared, room, getView, position, identity, refresh, navigate}) {
   const modal = room.modal(activity);
   const close = activity.querySelector('button');
   const note = $('#activity-note');
@@ -208,25 +390,49 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
     const section = element('section');
     section.dataset.group = thread.id;
     const number = `#${index + 1}`;
-    section.append(identifier(`Thread ${number} · ${thread.status} ·`, thread.id));
-    if (thread.target) section.append(element('p', targetLabel(thread.target), 'target-label'));
+    const details = reviewDetails('Thread details', identifier('Thread', thread.id));
+    const description = recordLabel(thread, null, null, getView().revision, position);
+    const where = thread.answer_selection ? '' : ` · ${threadPlacement(thread.location, position)}`;
+    section.append(element('p', `Thread ${number} · ${thread.status} · ${description}${where}`, 'review-label'), details);
+    if (thread.target) {
+      section.append(element('p', targetLabel(thread.target, true), 'target-label'));
+      details.append(element('p', targetLabel(thread.target)));
+    }
     items.append(section);
-    return (reason, label, detail, message, suggestion) => {
+    let messages, suggestions;
+    return (reason, label, detail, message, suggestion, activityItem) => {
       const item = element('button', `${number} · ${label}`);
       item.dataset.reason = reason;
       item.dataset.target = message || suggestion || '';
-      item.append(element('span', detail));
+      if (message || suggestion) {
+        if (message) messages ??= new Map(thread.messages.map(m => [m.id, m]));
+        if (suggestion) suggestions ??= new Map(thread.suggestions.map(s => [s.id, s]));
+        const entry = messages?.get(message);
+        const description = recordLabel(thread, entry, suggestions?.get(suggestion), getView().revision, position, activityItem);
+        item.append(element('span', description));
+        if (entry?.address?.start !== undefined) detail += ` · ${reportedRangeDetails(entry.address)}`;
+        const evidence = reportsFor(thread, message || suggestion);
+        if (evidence?.length) item.append(element('span', evidenceSummary(thread, evidence)));
+      } else if (detail) item.append(element('span', detail));
       item.onclick = () => {
         dismiss();
         navigate(thread.id, message, suggestion);
       };
       section.append(item);
+      if (message || suggestion) section.append(reviewDetails('Record details', element('p', detail)));
     };
+  }
+  // A single message can appear for several reasons (e.g. mention and
+  // request). Thread details have no preceding record button.
+  function activityKey(control) {
+    const row = control.matches('summary') ? control.parentElement.previousElementSibling : control;
+    return JSON.stringify([row.parentElement.dataset.group, row.dataset.reason, row.dataset.target, control.tagName]);
   }
   function list() {
     const view = getView();
     const focused = document.activeElement;
-    const old = items.contains(focused) && focused;
+    const old = items.contains(focused) && activityKey(focused);
+    const expanded = new Set(Array.from(items.querySelectorAll('details[open] > summary'), activityKey));
     items.replaceChildren();
     const name = identity();
     if (personal() && !validHandle(name)) {
@@ -247,13 +453,13 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
             counts[key] += summary[key].length;
             for (const entry of summary[key]) {
               if (key === 'pending') {
-                row(key, `Pending proposal${entry.stale ? ' · Stale' : ''} · ${entry.agent ? 'Agent ' : ''}${entry.author}`,
+                row(key, `Pending proposal${entry.stale ? ' · Stale' : ''} · ${reviewAuthor(entry)}`,
                   `${entry.suggestion_id} · revision ${entry.revision}`, null, entry.suggestion_id);
               } else {
                 const status = entry.outcome ? `${outcomes[entry.outcome]} · ${entry.agent ? 'Agent ' : ''}${entry.responder}` : 'Outstanding';
                 const response = entry.response_id ? ` · response ${entry.response_id}` : '';
                 row(key, `${key === 'stale' ? 'Stale · ' : ''}${status} · ${entry.author} → ${entry.to}`,
-                  `Request ${entry.request_id}${response} · revision ${entry.revision}`, entry.response_id || entry.request_id);
+                  `Request ${entry.request_id}${response} · revision ${entry.revision}`, entry.response_id || entry.request_id, null, entry);
               }
             }
           }
@@ -270,9 +476,10 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
           items.lastElementChild.append(element('p', `${g.kinds.map(kind => kinds[kind]).join(' · ') || 'Decided context'} · placement ${g.placement}`, 'review-target'));
           for (const item of g.items) workItem(row, item, thread);
           for (const d of g.decided) {
-            const result = d.result === 'applied' ? `accepted, applied at revision ${d.applied_revision}` :
+            const result = d.result === 'applied' ? 'accepted, applied' :
               d.result === 'unknown' ? 'accepted, result unknown' : 'rejected';
-            row('decided', `Decided · ${result}`, `Proposal ${d.suggestion_id} · Proposed by ${d.agent ? 'Agent ' : ''}${d.author}`, null, d.suggestion_id);
+            const revision = d.applied_revision ? ` · Applied at revision ${d.applied_revision}` : '';
+            row('decided', `Decided · ${result}`, `Proposal ${d.suggestion_id} · Proposed by ${reviewAuthor(d)}${revision}`, null, d.suggestion_id);
           }
         }
         note.textContent = work.length ? `${work.length} thread${work.length === 1 ? '' : 's'} with remaining work. Following an item changes nothing.` :
@@ -285,7 +492,7 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
           const thread = view.threads[index];
           const assigned = thread.assignee === name;
           const label = assigned && mentions.has(id) ? 'Assigned and mentioned' : assigned ? 'Assigned' : 'Mentioned';
-          group(thread, index)('inbox', label, thread.anchor.quote.slice(0, 160));
+          group(thread, index)('inbox', label);
         }
       } else {
         const reasons = {assignment: 'Assignment', mention: 'Mention', request: 'Request', response: 'Response', reply: 'Reply'};
@@ -294,30 +501,27 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
           const index = positions.get(section.thread_id);
           const thread = view.threads[index];
           const row = group(thread, index);
-          const messages = new Map(thread.messages.map(m => [m.id, m]));
           for (const n of section.items) {
-            const message = messages.get(n.message_id);
-            const by = message ? ` · ${message.agent ? 'Agent ' : ''}${message.author}` : '';
             const outcome = n.outcome ? ` · ${outcomes[n.outcome]}` : '';
-            const body = (message?.body ?? thread.anchor.quote).slice(0, 160);
-            const warning = message && answerWarning(thread, message);
-            row(n.reason, `${reasons[n.reason]}${outcome}${by}`,
-              message ? `${message.id} · ${warning ? warning + ' ' : ''}${body}` : body, message?.id);
+            row(n.reason, `${reasons[n.reason]}${outcome}`, n.message_id && `Message ${n.message_id}`, n.message_id, null, n);
           }
         }
       }
     }
-    if (old) {
-      const next = [...items.querySelectorAll('button')].find(item => item.parentElement.dataset.group === old.parentElement.dataset.group &&
-        item.dataset.reason === old.dataset.reason && item.dataset.target === old.dataset.target);
-      (next || close).focus();
+    if (old || expanded.size) {
+      let next = close;
+      for (const control of items.querySelectorAll('button, summary')) {
+        const key = activityKey(control);
+        if (expanded.has(key)) control.parentElement.open = true;
+        if (key === old) next = control;
+      }
+      if (old) next.focus();
     }
   }
   function workItem(row, item, thread) {
     const role = item.kind === 'pending_decision' ? 'Proposed by ' : '';
-    const by = item.author ? ` · ${role}${item.agent ? 'Agent ' : ''}${item.author}` : '';
-    const link = item.suggestion_id ? ` · proposal ${item.suggestion_id}` :
-      item.start !== undefined ? ` · bytes ${item.start}–${item.end} on revision ${item.revision}` : '';
+    const by = item.author ? ` · ${role}${reviewAuthor(item)}` : '';
+    const link = item.suggestion_id ? ` · proposal ${item.suggestion_id}` : '';
     switch (item.kind) {
     case 'needs_response':
       return row(item.kind, `${kinds[item.kind]}${item.request_id ? ` · request to ${item.to}` : ''}${by}`,
@@ -364,9 +568,9 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
   };
 }
 
-export function createCollaboration({shared, room, button, getView, getSource, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, notify}) {
+export function createCollaboration({shared, room, button, getView, getSource, position, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, notify}) {
   const identity = () => shared ? getView().actor.name : author.value;
-  const lists = activityList({shared, room, getView, identity, refresh, navigate});
+  const lists = activityList({shared, room, getView, position, identity, refresh, navigate});
   const modal = room.modal(dialog);
   let intent, decidedOn, origin;
 
@@ -423,19 +627,27 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     intent = {thread: thread.id, action};
     $('#collaboration-title').textContent = decision ? `${names[op]} proposal?` : names[op];
     $('#collaboration-note').textContent = notes[op];
-    context.append(identifier('Thread', thread.id));
-    if (decision) proposal(context, record, staleReason(thread, record.anchor, revision));
+    const details = reviewDetails('Thread details', identifier('Thread', thread.id));
+    context.append(details);
+    if (decision) proposal(context, record, staleReason(thread, record.anchor, revision), revision, position);
     else if (op === 'assign' || op === 'unassign') {
+      intent.answerState = answerState(thread);
       if (thread.assignee) context.append(element('p', `Assigned to ${thread.assignee}`));
-      if (thread.target) context.append(element('p', targetLabel(thread.target), 'target-label'));
-      context.append(element('pre', thread.anchor.quote, 'review-quote'));
+      const heading = element('p', '', 'review-label');
+      const evidence = [];
+      const description = appendThreadTarget(heading, thread, position, revision, evidence, op);
+      details.append(element('pre', evidence.join('\n'), 'review-quote'));
+      context.append(heading, element('pre', description, 'review-quote'));
     } else {
       if (record) {
-        context.append(identifier('Request', record.id), element('pre', record.body, 'review-quote'));
+        details.append(identifier('Request', record.id));
+        const question = reviewMessages(thread).requests.get(record.id);
+        context.append(element('p', questionHeading(question), 'review-label'),
+          element('pre', record.body, 'review-quote'));
       }
       const selection = record?.request ?? {start: thread.location.start, quote: thread.anchor.quote, revision};
-      target(context, selection);
-      context.append(element('pre', selection.quote, 'review-quote'));
+      details.append(target(selection));
+      context.append(element('p', position(selection.start), 'review-label'), element('pre', selection.quote, 'review-quote'));
     }
     reviewer.required = op === 'assign' || op === 'request';
     $('#routing').hidden = !reviewer.required;
@@ -512,8 +724,8 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     row.id = `suggestion-${suggestion.id}`;
     row.dataset.suggestionId = suggestion.id;
     row.tabIndex = -1;
-    row.setAttribute('aria-label', `Proposal ${suggestion.id}`);
-    proposal(row, suggestion, stale);
+    row.setAttribute('aria-label', `Proposal by ${reviewAuthor(suggestion)} · ${suggestion.status} · ${proposedChange(suggestion)}`);
+    proposal(row, suggestion, stale, view.revision, position);
     const actions = element('div', '', 'suggestion-actions');
     const from = {thread: thread.id, suggestion: suggestion.id};
     if (!stale && mapped) button(actions, 'Show passage', () => showPassage(thread.id, from));
@@ -530,7 +742,7 @@ export function createCollaboration({shared, room, button, getView, getSource, c
             !replacement.every((byte, i) => source[start + i] === byte)) {
           row.append(element('p', 'The recorded replacement does not match the current source at this position, so it is not shown.', 'handoff'));
         } else {
-          if (start === end) row.append(element('p', `Applied as a deletion at UTF-8 byte ${start} of the current revision.`, 'handoff'));
+          if (start === end) row.append(element('p', 'Applied as a deletion in the current revision.', 'handoff'));
           button(actions, 'Show applied change', () => showRange(start, end, from));
         }
       }
@@ -543,7 +755,7 @@ export function createCollaboration({shared, room, button, getView, getSource, c
       if (!sourceWrite) {
         const target = document.documentElement.hasAttribute('data-workspace') ?
           'the matching review with doct workspace ROOT tui' : 'the original file with doct tui PATH';
-        row.append(element('p', `Ask a local editor to open ${target}, find this suggestion ID in Summary and check the revision and diff before deciding.`, 'handoff'));
+        row.append(element('p', `Ask a local editor to open ${target}, find the suggestion ID from Proposal details in Summary and check the revision and diff before deciding.`, 'handoff'));
       }
       if (stale) row.append(element('p', 'This proposal cannot be accepted. An editor can reject it so a reviewer can propose again on the current passage.', 'handoff'));
     }
@@ -556,20 +768,11 @@ export function createCollaboration({shared, room, button, getView, getSource, c
   function addressedBy(row, actions, thread, id, from) {
     const evidence = reportsFor(thread, id);
     if (!evidence?.length) return;
-    let current = 0, stale = 0, unavailable = 0;
     evidence.forEach((address, i) => {
-      const state = addressState(thread, address);
-      if (state === 'current') current++;
-      else if (state === 'stale') stale++;
-      else unavailable++;
-      const label = evidence.length === 1 ? 'Go to evidence' : `Go to evidence ${i + 1} · ${state}`;
+      const label = evidence.length === 1 ? 'Go to evidence' : `Go to evidence ${i + 1} · ${addressState(thread, address)}`;
       button(actions, label, () => navigate(thread.id, address, null, from));
     });
-    const summary = current === evidence.length ?
-      `Reported addressed by ${current} evidence ${current === 1 ? 'reply' : 'replies'}` :
-      'Evidence' + (current ? ` · ${current} current` : '') + (stale ? ` · ${stale} stale` : '') +
-        (unavailable ? ` · ${unavailable} unavailable` : '');
-    row.append(element('p', summary, 'review-label'));
+    row.append(element('p', evidenceSummary(thread, evidence), 'review-label'));
   }
 
   function evidence(card, thread) {
@@ -589,11 +792,15 @@ export function createCollaboration({shared, room, button, getView, getSource, c
         const state = addressState(thread, message.id);
         row.setAttribute('aria-label', `Reported addressed · ${state}`);
         const info = element('div', '', 'review-record evidence');
-        info.append(element('p', `Reported addressed · ${state}`, 'review-label'), identifier('Feedback', report.message_id));
-        if (report.suggestion_id) info.append(identifier('Linked proposal', report.suggestion_id));
+        const details = reviewDetails('Report details', identifier('Feedback', report.message_id));
+        details.dataset.evidenceKey = `report:${message.id}`;
+        info.append(element('p', `Reported addressed · ${state}`, 'review-label'));
+        if (report.suggestion_id) details.append(identifier('Linked proposal', report.suggestion_id));
         if (report.start !== undefined) {
-          info.append(element('p', `Reported range · UTF-8 bytes ${report.start}–${report.end} (end exclusive) · revision ${report.revision}`, 'review-target'));
+          info.append(element('p', reportedRange(report, view.revision, position), 'review-label'));
+          details.append(element('p', reportedRangeDetails(report), 'review-target'));
         }
+        info.append(details);
         const oldRange = report.start !== undefined && report.revision !== view.revision;
         if (state === 'unavailable') {
           info.append(element('p', 'Unavailable · the feedback was withdrawn.', 'stale'));
@@ -625,44 +832,52 @@ export function createCollaboration({shared, room, button, getView, getSource, c
     if (open && canComment()) control(actions, thread, 'suggest');
     if (thread.suggestions?.length) {
       const suggestions = card.querySelector('.suggestions');
-      suggestions.append(identifier('Thread', thread.id));
+      const details = reviewDetails('Thread details', identifier('Thread', thread.id));
+      details.dataset.evidenceKey = 'thread';
+      suggestions.append(details);
       for (const suggestion of thread.suggestions) addProposal(suggestions, thread, suggestion, mapped);
     }
     evidence(card, thread);
-    if (!thread.messages.some(m => m.request)) return;
-    const requests = new Map();
-    const responses = new Map();
-    for (const message of thread.messages) {
-      if (message.request) requests.set(message.id, message);
-      if (message.response) responses.set(message.response.request_id, message);
-    }
+    if (!thread.messages.some(m => m.request || m.response)) return;
+    const {requests, responses} = reviewMessages(thread);
+    const {revision} = getView();
     const rows = card.querySelectorAll('.message');
     for (const [index, message] of thread.messages.entries()) {
-      if (!message.request && !message.response) continue;
+      if (message.deleted || (!message.request && !message.response)) continue;
       const row = rows[index];
-      const question = message.request ? message : requests.get(message.response.request_id);
-      const answer = responses.get(question.id);
-      const request = question.request;
-      const stale = staleReason(thread, request, getView().revision);
-      const label = message.request ? `Review request to ${request.to}` : outcomes[message.response.outcome];
-      row.setAttribute('aria-label', label);
+      const question = requests.get(message.response?.request_id ?? message.id);
+      const label = message.request ? `Review request to ${message.request.to}` : outcomes[message.response.outcome];
+      row.setAttribute('aria-label', message.response ? responseLabel(message) : label);
       const info = element('div', '', 'review-record');
-      info.append(element('p', label, 'review-label'), identifier('Request', question.id));
-      if (answer) info.append(identifier(outcomes[answer.response.outcome], answer.id));
-      else info.append(element('p', 'Outstanding'));
-      target(info, request, stale);
-      if (message.request) info.append(element('pre', request.quote, 'review-quote'));
+      info.append(element('p', label, 'review-label'));
       row.querySelector('.message-body').before(info);
+      if (!question) {
+        info.append(element('p', 'Request unavailable', 'stale'));
+        continue;
+      }
+      const {id, request} = question.message;
+      const answer = responses.get(id);
+      const stale = staleReason(thread, request, revision);
+      const details = reviewDetails('Request details', identifier('Request', id), target(request));
+      details.dataset.evidenceKey = `${message.request ? 'request' : 'response'}:${message.id}`;
+      if (message.request) info.append(element('p', `Question ${question.number}`));
+      if (answer) {
+        details.append(identifier(outcomes[answer.response.outcome], answer.id));
+        info.append(element('p', message.request ? responseLabel(answer) : questionLabel(question)));
+      } else info.append(element('p', 'Outstanding'));
+      if (stale) info.append(element('p', stale, 'stale'));
+      info.append(element('p', reviewedAt(request, revision, position), 'review-label'),
+        element('pre', request.quote, 'review-quote'), details);
       const tools = row.querySelector('.message-actions');
       if (answer) {
         const from = {thread: thread.id, message: message.id};
-        button(tools, message.request ? 'View response' : 'View request', () => navigate(thread.id, message.request ? answer.id : question.id, null, from));
+        button(tools, message.request ? 'View response' : 'View request', () => navigate(thread.id, message.request ? answer.id : id, null, from));
       } else if (canComment() && open && !stale && (!shared || identity() === request.to)) {
         const choices = element('div', '', 'response-actions');
         choices.dataset.recipient = request.to;
         choices.hidden = identity() !== request.to;
-        control(choices, thread, 'complete', question);
-        control(choices, thread, 'approve', question);
+        control(choices, thread, 'complete', question.message);
+        control(choices, thread, 'approve', question.message);
         tools.append(choices);
       }
     }
@@ -695,7 +910,8 @@ export function createCollaboration({shared, room, button, getView, getSource, c
       const {action} = intent;
       const view = getView();
       const thread = view.threads.find(t => t.id === intent.thread);
-      if (action.revision !== view.revision || action.guard !== thread?.controls[0].guard) {
+      if (action.revision !== view.revision || action.guard !== thread?.controls[0].guard ||
+          (intent.answerState && intent.answerState !== answerState(thread))) {
         invalidate('The source or discussion changed. Copy any draft, cancel and review the latest version before trying again.');
       }
     },

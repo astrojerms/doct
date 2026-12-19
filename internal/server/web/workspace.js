@@ -267,12 +267,15 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
   }
 
   function row(list, doc, target, detail, snippet) {
+    // Only this activation carries the submitted search, never the fragment,
+    // bookmark, history entry or a newer edit to the search field.
+    const searchText = mode === 'search' && target.thread ? search.query : undefined;
     const item = document.createElement('li');
     list.append(item);
     const choice = button(item, '', () => {
       const hash = fragment(target);
       if (!hash) return notify(tooLong);
-      go(hash);
+      go(hash, searchText);
     });
     if (!doc) {
       choice.textContent = 'Unavailable bookmark';
@@ -447,7 +450,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
 
   // A route owns one set of requests, drafts, dialogs and stream subscriptions.
   // Tear it down synchronously before requesting the next authorized view.
-  function route({message = '', acknowledge = false} = {}) {
+  function route({message = '', acknowledge = false, searchText} = {}) {
     if (!running) return;
     cancel();
     hideUnsent();
@@ -465,7 +468,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     if (shared && actor && !message) account(actor);
     if (current) {
       home.focus();
-      open(current, acknowledge);
+      open(current, acknowledge, searchText);
     } else {
       if (location.hash) {
         warning = invalid;
@@ -476,13 +479,13 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     }
   }
 
-  function go(hash) {
+  function go(hash, searchText) {
     if (hash && !parse(hash)) {
       warning = note.textContent = invalid;
       return;
     }
     if (location.hash !== hash) history.pushState(null, '', hash || location.pathname);
-    route({acknowledge: true});
+    route({acknowledge: true, searchText});
   }
 
   function fail(message = unavailable) {

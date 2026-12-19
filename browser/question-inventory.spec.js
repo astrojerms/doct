@@ -76,7 +76,7 @@ for (const [scenario, source, change] of [
     await expect(page.locator('#question-status')).toContainText('could not be verified');
     await expect(page.locator('#question-list button')).toHaveCount(0);
     await expect(links(page)).toHaveCount(0);
-    await expect(button(page, 'Answer privately')).toBeHidden();
+    await expect(page.locator('#answer-editor')).toBeHidden();
   });
 }
 
@@ -87,10 +87,12 @@ test('empty, indented and unclosed examples only exclude their own claims', asyn
     '  ~~~doct-question\n  same\n  same\n\tmore\n  ~~~doct-question'].join('\n\n');
   const review = await presentation.present(source);
   await join(page, review);
-  await expect(links(page)).toHaveText(['Question · ready']);
+  await expect(links(page)).toHaveText(['Question · Proceed?']);
+  await expect(links(page)).toHaveAttribute('data-question-id', 'ready');
   writeFileSync(review.path, [ready, '~~~doct-question'].join('\n\n'));
   await expect(page.locator('#document pre')).toHaveCount(2);
-  await expect(links(page)).toHaveText(['Question · ready']);
+  await expect(links(page)).toHaveText(['Question · Proceed?']);
+  await expect(links(page)).toHaveAttribute('data-question-id', 'ready');
 });
 
 test('only eligible, unambiguous fences survive a conditional refresh and a source edit', async ({ page, presentation }) => {
@@ -100,9 +102,10 @@ test('only eligible, unambiguous fences survive a conditional refresh and a sour
   const source = ['Café', ...nested, '   ' + quote, other, '~~~doct-question\nID: OTHER\n~~~'].join('\n\n');
   const review = await presentation.present(source);
   await join(page, review);
-  await expect(links(page)).toHaveText(['Question · ready']);
-  await activate(page, 'Question · ready');
-  await activate(page, 'Answer privately');
+  await expect(links(page)).toHaveText(['Question · Proceed?']);
+  await expect(links(page)).toHaveAttribute('data-question-id', 'ready');
+  await activate(page, 'Question · Proceed?');
+  await expect(page.locator('#answer-prompt')).toHaveText('Proceed?');
   await page.getByRole('radio', { name: 'No' }).press('Space');
   await activate(page, 'Queue answer');
   await activate(page, 'Close questions');
@@ -115,13 +118,15 @@ test('only eligible, unambiguous fences survive a conditional refresh and a sour
   expect(presentation.cli('feedback', review.review_id).events[0].comments[0]).toMatchObject({
     quote, start: Buffer.from(source).indexOf(quote), answer: { question_id: 'ready', value: false } });
   writeFileSync(review.path, source.replace('ID: OTHER', 'ID: READY'));
-  await expect(links(page)).toHaveText(['Question · other']);
+  await expect(links(page)).toHaveText(['Question · Proceed?']);
+  await expect(links(page)).toHaveAttribute('data-question-id', 'other');
 });
 
 test('a partial conditional inventory invalidates the whole open list without changing source', async ({ page, presentation }) => {
   const review = await presentation.present(['Café', ready, other].join('\n\n'));
   await join(page, review);
-  await activate(page, 'Question · ready');
+  await expect(links(page)).toHaveText(['Question · Proceed? (ready)', 'Question · Proceed? (other)']);
+  await activate(page, 'Question · Proceed? (ready)');
   await intercept(page, snapshot => {
     if (!snapshot.html) snapshot.questions.pop();
   });
@@ -130,15 +135,78 @@ test('a partial conditional inventory invalidates the whole open list without ch
   await expect(page.locator('#question-status')).toContainText('could not be verified');
   await expect(page.locator('#question-list button')).toHaveCount(0);
   await expect(links(page)).toHaveCount(0);
-  await expect(button(page, 'Answer privately')).toBeHidden();
+  await expect(page.locator('#answer-editor')).toBeHidden();
+});
+
+async function sendWhileBrowsing(page, review, endpoint) {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await join(page, review);
+  await activate(page, 'Question · Proceed? (ready)');
+  await page.getByRole('radio', { name: 'No' }).press('Space');
+  await page.locator('#answer-explanation').fill('Not yet');
+  await activate(page, 'Queue answer');
+  await activate(page, 'Close questions');
+  await inspect(page);
+  const held = Promise.withResolvers();
+  await page.route(`**/api/${endpoint}`, route => held.resolve(route), { times: 1 });
+  await button(preview(page), 'Send review').press('Enter');
+  const route = await held.promise;
+  await button(preview(page), 'Close').press('Enter');
+  await activate(page, 'Questions');
+  await expect(page.locator('#question-prompt')).toBeFocused();
+  const row = page.locator('#question-list [data-question-id="ready"]');
+  await expect(row).toContainText('Queued privately');
+  return { route, row };
+}
+
+test('a failed preflight updates the open list even when the next snapshot is unchanged', async ({ page, presentation }) => {
+  const review = await presentation.present([ready, other].join('\n\n'));
+  const { route, row } = await sendWhileBrowsing(page, review, 'document');
+  await page.locator('#question-info summary').press('Tab');
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport();
+  const response = await route.fetch();
+  const snapshot = await response.json();
+  const refresh = page.waitForResponse(r => r.url().endsWith('/api/document') && r.request() !== route.request());
+  await route.fulfill({ response, json: { ...snapshot, question_scan: 'incomplete', questions: [] } });
+  expect(await (await refresh).json()).toEqual(snapshot);
+  await expect(row).toContainText('Unanswered · Stale private answer');
+  await expect(row).not.toContainText('Queued privately');
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#private-choice')).toContainText('Stale');
+  await activate(page, 'Close questions');
+  await inspect(page);
+  await expect(items(page).locator('.stale')).toBeVisible();
+  await expect(button(preview(page), 'Send review')).toBeDisabled();
+  await button(items(page), 'Edit answer').press('Enter');
+  await expect(page.getByRole('radio', { name: 'No' })).toBeChecked();
+  await expect(page.locator('#answer-explanation')).toHaveValue('Not yet');
+  await expect(button(page, 'Queue answer')).toBeDisabled();
+  expect(presentation.cli('feedback', review.review_id).events).toEqual([]);
+});
+
+test('a receipt clears private labels after the live answer already reached Questions', async ({ page, presentation }) => {
+  const review = await presentation.present([ready, other].join('\n\n'));
+  const { route, row } = await sendWhileBrowsing(page, review, 'review');
+  const response = await route.fetch();
+  await expect(row).toContainText('1 current answer · Queued privately');
+  await route.fulfill({ response });
+  await expect(page.locator('#unsent-count')).toContainText('0 unsent');
+  await expect(row).toContainText('1 current answer');
+  await expect(row).not.toContainText('Queued privately');
+  await expect(page.locator('#answer-prompt')).toBeFocused();
+  await expect(page.getByRole('radio', { checked: true })).toHaveCount(0);
+  await expect(page.locator('#answer-explanation')).toHaveValue('');
 });
 
 test('an unrelated omission at preflight stops the mixed send, not ordinary comments', async ({ page, presentation }) => {
   const review = await presentation.present(['Context', ready, other].join('\n\n'));
   await join(page, review);
   await queue(page, page.locator('#document p span'), 'Discuss first');
-  await activate(page, 'Question · ready');
-  await activate(page, 'Answer privately');
+  await activate(page, 'Question · Proceed? (ready)');
+  await expect(page.locator('#answer-prompt')).toHaveText('Proceed?');
   await page.getByRole('radio', { name: 'Yes' }).press('Space');
   await activate(page, 'Queue answer');
   await activate(page, 'Close questions');

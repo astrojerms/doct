@@ -4,6 +4,7 @@ const { createHash, randomBytes } = require('node:crypto');
 const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test, gotoReview, openLive, painted } = require('./open');
+const { test: presentTest, join: joinReview, inspect, items, submit, queueReply } = require('./present');
 const { test: shared, user, signIn, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, confirm } = require('./discussion');
 
@@ -218,6 +219,206 @@ test('follow the same check, arrow, participant and panel across clients and a r
     await expect(renamed).not.toHaveClass(/artifact-mark|artifact-active/);
     await expect(connection).toHaveClass(/artifact-mark/);
   });
+
+async function checkEdgeDetails(root, details, edge) {
+  await expect(root).not.toContainText(/sha256:/, { useInnerText: true });
+  const summary = root.locator(`${details} summary`);
+  await summary.press('Enter');
+  await expect(root.locator(details)).toContainText(edge.key, { useInnerText: true });
+  await summary.press('Enter');
+}
+
+presentTest('a private reply follows a renamed diagram node without presenting original source as current',
+  async ({ page, presentation }) => {
+    const { present, cli } = presentation;
+    const source = ['~~~mermaid', 'flowchart LR', '%% id: jobs', 'B[Run]', '~~~'].join('\n');
+    const ready = await present(source);
+    const { path: file } = ready;
+    const node = cli('artifacts', file).artifacts[0].elements.find(item => item.kind === 'node');
+    const { thread } = cli('comment', file, '--target', JSON.stringify(node.target), '--author', 'Ada', '--body', 'Ready?',
+      '--expected-document-id', ready.document_id, '--revision', ready.revision);
+    await joinReview(page, ready);
+    await button(card(page, thread.id), 'Reply').press('Enter');
+    const composer = page.locator('#composer');
+    await page.locator('#message').fill('What was renamed?');
+    const moved = `# Café\n\n${source.replace('B[Run]', 'B[Wrapped up]')}`;
+    writeFileSync(file, moved);
+    const visible = { useInnerText: true };
+    async function checkTarget(root) {
+      await expect(root).toContainText('Current source: B[Wrapped up]', visible);
+      await expect(root).toContainText('Original source: B[Run]', visible);
+      await expect(root).toContainText('Line 6, column 1', visible);
+      await expect(root).not.toContainText(/UTF-8 bytes|sha256:/, visible);
+      await root.locator('summary').press('Enter');
+      const { location, anchor } = cli('thread', file, thread.id).thread;
+      await expect(root).toContainText(`UTF-8 bytes ${location.start}–${location.end}`, visible);
+      await expect(root).toContainText(`UTF-8 bytes ${anchor.start}–${anchor.start + Buffer.byteLength(anchor.quote)}`, visible);
+      await expect(root).toContainText(anchor.revision, visible);
+      await root.locator('summary').press('Enter');
+    }
+    await checkTarget(composer);
+    await expect(button(composer, 'Queue reply')).toBeDisabled();
+    await button(composer, 'Inspect thread').press('Enter');
+    await button(composer, 'Use current thread').press('Enter');
+    await button(composer, 'Queue reply').press('Enter');
+    await inspect(page);
+    const row = items(page);
+    await checkTarget(row);
+    await expect(button(page, 'Send review')).toBeEnabled();
+    writeFileSync(file, moved.replace('B[Wrapped up]', 'C[Wrapped up]'));
+    await expect(row).toContainText(/Stale.*Unplaced/, visible);
+    await expect(row).toContainText('Original source: B[Run]', visible);
+    await expect(row).not.toContainText(/Line 6|Wrapped up/);
+    await expect(button(row, 'Inspect thread')).toBeDisabled();
+    writeFileSync(file, moved);
+    await checkTarget(row);
+    await expect(button(page, 'Send review')).toBeDisabled();
+    await button(row, 'Inspect thread').press('Enter');
+    await button(row, 'Use current thread').press('Enter');
+    await submit(page);
+    expect(cli('feedback', ready.review_id).events[0].replies).toMatchObject([{ thread_id: thread.id }]);
+  });
+
+presentTest('identify implicit connections sharing a statement without exposing generated keys', async ({ page, presentation }) => {
+  const literal = `@sha256:${'a'.repeat(64)}`;
+  const chain = 'A[Run] -->|yes| B[Run] --> A -->|no| B';
+  const source = ['~~~mermaid', 'flowchart LR', chain, '%% edge: sha256', 'B --> sha256[Run]',
+    `sha256 -->|"${literal}"| C`, '~~~'].join('\n');
+  const ready = await presentation.present(source);
+  const [chart] = presentation.cli('artifacts', ready.url).artifacts;
+  await joinReview(page, ready);
+
+  const edges = ['yes', 'no'].map(label => chart.elements.find(item => item.description === `A --> B: ${label}`));
+  for (const edge of edges) {
+    await choose(page, 'edge', edge.description);
+    await checkEdgeDetails(page.locator('#composer'), '.selection-details', edge);
+    await expect(page.locator('#composer-target')).toContainText(edge.description);
+    await page.locator('#message').fill('Why this route?');
+    await button(page, 'Queue comment').press('Enter');
+  }
+  await inspect(page);
+  for (const [i, edge] of edges.entries()) {
+    const row = items(page).nth(i);
+    await expect(row.locator('.review-target')).toContainText(edge.description);
+    await checkEdgeDetails(row, '.selection-details', edge);
+  }
+  const { thread_ids: ids } = await submit(page);
+  for (const [i, edge] of edges.entries()) {
+    const note = card(page, ids[i]);
+    await expect(note.locator('.target-label')).toContainText(edge.description);
+    await checkEdgeDetails(note, '.target-context', edge);
+    const { thread } = presentation.cli('thread', ready.path, ids[i]);
+    expect(thread.target).toEqual(edge.target);
+  }
+
+  // A name, node ID and even a literal digest in an authored label are not generated keys.
+  for (const [kind, query, label] of [['edge', 'edge id:sha256', 'sha256'], ['node', 'node sha256', 'sha256'],
+    ['edge', literal, literal]]) {
+    await choose(page, kind, query);
+    await expect(page.locator('#composer-target')).toContainText(label);
+    await button(page.locator('#composer'), 'Cancel').press('Enter');
+  }
+  await queueReply(page, ids[1], 'Check this branch.');
+  await inspect(page);
+  const row = items(page).first();
+  await expect(row.locator('.review-target')).toContainText(edges[1].description);
+  await checkEdgeDetails(row, '.selection-details', edges[1]);
+  writeFileSync(ready.path, source.replace(chain, 'A --> B'));
+  await expect(row.locator('.review-target')).toContainText(/Stale.*Unplaced/, live);
+  const note = card(page, ids[1]);
+  await expect(note.locator('.placement')).toContainText(/detached/i);
+  for (const root of [row, note]) {
+    await expect(root).toContainText(/edge A.*B/, { useInnerText: true });
+    await expect(root).not.toContainText(/sha256:/, { useInnerText: true });
+    await expect(root.locator('blockquote')).toContainText(chain);
+  }
+  await checkEdgeDetails(row, '.selection-details', edges[1]);
+});
+
+test('search reveals the image digest only on a deliberate match in Target details', async ({ page, session, workDir }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, `Review the panel.\n\n![Panel](${asset})`);
+  illustrate(workDir);
+  const url = await start(undefined, file, [asset]);
+  await openLive(page, url);
+  await page.locator('#author').fill('Jo');
+  await selectRegion(page, quarter);
+  const thread = await post(page, 'Check this corner', /queue\.svg/);
+  const digest = createHash('sha256').update(panel).digest('hex');
+  const note = card(page, thread.id);
+  const details = note.locator('.target-context');
+  const result = page.locator(`#results button[data-thread-id="${thread.id}"]`);
+  const query = page.locator('#query');
+  await note.getByRole('link').first().press('Enter');
+  await page.reload();
+  await expect(note).toHaveAttribute('aria-current', 'true');
+  await expect(details).toHaveJSProperty('open', false);
+
+  // Message, quote, compact label and filter-only hits need no technical evidence.
+  for (const text of ['corner', 'queue.svg', 'x=5000', '']) {
+    await button(page, 'Search').press('Enter');
+    await page.locator('#filter-author').fill('Jo');
+    await query.fill(text);
+    await result.press('Enter');
+    await expect(details).toHaveJSProperty('open', false);
+  }
+  await button(page, 'Search').press('Enter');
+  await query.fill(digest.toUpperCase());
+  await expect(result).toContainText(digest);
+  await result.focus();
+  cli('reply', file, thread.id, '--body', 'Another view');
+  await expect(note).toContainText('Another view');
+  await expect(result).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(details).toHaveJSProperty('open', false);
+
+  await button(page, 'Search').press('Enter');
+  await result.press('Enter');
+  await expect(note).toBeFocused();
+  await expect(details.getByText(digest)).toBeInViewport();
+  await expect(note.locator('details[open]')).toHaveCount(1);
+  await details.locator('summary').press('Enter');
+  cli('reply', file, thread.id, '--body', 'Refresh without reopening');
+  await expect(note).toContainText('Refresh without reopening');
+  await expect(details).toHaveJSProperty('open', false);
+});
+
+test('a search step reveals the exact implicit edge key on a narrow screen', async ({ page, session }) => {
+  const { file, cli } = session;
+  await session.open('Review these routes.\n\n~~~mermaid\nflowchart LR\nA -->|yes| B --> C\n~~~');
+  await page.locator('#author').fill('Jo');
+  const edge = cli('artifacts', file).artifacts[0].elements.find(item => item.kind === 'edge');
+  await choose(page, 'edge', edge.description);
+  const thread = await post(page, 'Which connection?', edge.description);
+  const note = card(page, thread.id);
+  await page.setViewportSize({ width: 360, height: 480 });
+  await button(page, 'Search').press('Enter');
+  await page.locator('#query').fill(edge.key);
+  await expect(page.locator('#results button')).toHaveAttribute('data-thread-id', thread.id);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press(']');
+  await expect(note).toBeFocused();
+  await expect(note.locator('.target-context').getByText(edge.key)).toBeInViewport();
+  await expect(note.locator('details[open]')).toHaveCount(1);
+});
+
+test('compare a new edge discussion and its message by connection, with exact keys on demand', async ({ page, session }) => {
+  writeFileSync(session.file, '~~~mermaid\nflowchart LR\nA --> B\n~~~');
+  session.cli('init', session.file);
+  await openLive(page, await session.start());
+  await page.locator('#author').fill('Jo');
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('available');
+  const edge = session.cli('artifacts', session.file).artifacts[0].elements.find(item => item.kind === 'edge');
+  await choose(page, 'edge', edge.description);
+  const thread = await post(page, 'Why this route?', edge.description);
+  for (const target of [`thread-${thread.id}`, `message-${thread.messages[0].id}`]) {
+    const record = page.locator(`#round-records button[data-target="${target}"]`);
+    await expect(record).toContainText(`edge ${edge.description}`);
+    await checkEdgeDetails(record.locator('..'), 'details', edge);
+  }
+});
 
 async function checkOverlay(image, overlay, rect) {
   await expect(overlay).toBeInViewport();

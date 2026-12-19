@@ -1,6 +1,8 @@
+import {targetLabel} from './artifacts.js';
+import {appendThreadTarget, reviewAuthor} from './collaboration.js';
 import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
 import {protect, unlock} from './recovery.js';
-import {answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
+import {answerSummary, answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const author = $('#author');
@@ -62,7 +64,7 @@ function eligible(thread) {
 // The queue belongs to one live binding. Local recovery is deliberately
 // separate from ordinary immediate drafts, even when a thread ID matches.
 export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, getDraft, synced,
-  presentationChanged, targetLabel, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, questions, sourceText, navigate}) {
+  presentationChanged, position, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, questions, sourceText, navigate}) {
   const {document_id, instance, path, presentation} = getView();
   const {review_id, title, author: presenter, submission_key} = presentation;
   const modal = room.modal(dialog);
@@ -125,34 +127,36 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     const {row, start, quote, stale, thread_id} = item;
     const target = row.querySelector('.review-target');
     const block = row.querySelector('blockquote');
+    const details = row.querySelector('.selection-details');
+    const evidence = [`Reviewed revision ${item.revision}`];
     target.classList.toggle('stale', stale);
     target.textContent = stale ? 'Stale · ' : '';
     if (thread_id) {
       const thread = threadFor(thread_id);
       row.dataset.threadId = thread_id;
-      target.append(`Reply to ${thread_id}`);
-      if (!thread) target.append(' · Thread unavailable');
-      else {
-        if (thread.target) target.append(` · ${targetLabel(thread.target)}`);
-        if (thread.status !== 'open') target.append(' · Resolved');
-        if (thread.location.state !== 'attached') target.append(' · Unplaced');
-      }
-      // Do not store discussion excerpts. Redaction and reattachment take
-      // effect here even when the private reply is frozen for reconciliation.
-      const context = thread?.anchor.quote || '';
-      block.textContent = context.length > 512 ? context.slice(0, 512) + '…' : context;
+      evidence.push(`Thread ${thread_id}`);
       block.hidden = !thread;
+      if (!thread) {
+        target.append('Reply · Thread unavailable');
+        block.textContent = '';
+      } else block.textContent = appendThreadTarget(target, thread, position, getView().revision, evidence);
     } else {
       row.dataset.start = start;
       if (item.target) {
         const identity = document.createElement('bdi');
-        identity.textContent = targetLabel(item.target);
+        identity.textContent = targetLabel(item.target, true);
         target.append(identity, ' · ');
+        evidence.push(targetLabel(item.target));
       }
-      target.append(`UTF-8 bytes ${start}–${start + encoder.encode(quote).length} (end exclusive)`);
+      target.append(stale || item.revision !== getView().revision ? 'Previous selection' : position(start));
+      evidence.push(`UTF-8 bytes ${start}–${start + encoder.encode(quote).length} (end exclusive)`);
       block.textContent = quote;
+      if (item.answer) {
+        evidence.push(`Question ${item.answer.question_id} · ${item.answer.digest}`);
+        details.append(block);
+      }
     }
-    if (stale) target.append(` · ${item.revision}`);
+    details.querySelector('p').textContent = evidence.join('\n');
   }
 
   function stopInspecting() {
@@ -167,14 +171,24 @@ export function createPresentation({signal, request, room, notify, refresh, clea
 
   function showInspection(box, thread) {
     const {start, end} = thread.location;
-    const context = [`Thread ${thread.id} · UTF-8 bytes ${start}–${end}`, sourceText(start, end)];
-    if (thread.target) context.push(targetLabel(thread.target));
+    const current = sourceText(start, end);
+    const context = [`Thread ${thread.id} · UTF-8 bytes ${start}–${end}`];
+    if (thread.target) {
+      context.push(targetLabel(thread.target), `Current source: ${current}`);
+      if (current !== thread.anchor.quote) context.push(`Original source: ${thread.anchor.quote}`);
+    } else context.push(current);
     const answer = answerText(thread);
     const warning = answerWarning(thread);
-    if (answer) context.push(answer, thread.original_quote);
-    else if (warning) context.push(warning);
+    if (answer && thread.original_quote !== thread.anchor.quote) context.push(thread.original_quote);
+    if (warning) context.push(warning);
     for (const message of thread.messages) {
-      if (!message.deleted) context.push(`${message.author}: ${message.body}`);
+      if (message.deleted) continue;
+      const author = reviewAuthor(message);
+      if (answer && message === thread.messages[0]) {
+        context.push(`${author}: ${answer}`);
+        if (message.body === answerSummary(message.answer)) continue;
+      }
+      context.push(`${author}: ${message.body}`);
     }
     const text = context.join('\n\n');
     if (box.textContent !== text) box.textContent = text;
@@ -224,7 +238,10 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     const choice = item.row.querySelector('.answer-result');
     choice.hidden = false;
     choice.textContent = label;
-    item.row.querySelector('.review-body').textContent = message;
+    const body = item.row.querySelector('.review-body');
+    body.textContent = message;
+    if (item.body) choice.after(body);
+    else item.row.querySelector('.selection-details').append(body);
   }
 
   function queueAnswer(item) {
@@ -359,8 +376,10 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       } else if (id) {
         const before = previous?.get(id);
         const now = threadFor(id);
-        if (before?.controls[0].guard !== now?.controls[0].guard ||
-            before?.location.state !== now?.location.state) showTarget(item);
+        if (checkSelections || before?.controls[0].guard !== now?.controls[0].guard ||
+            before?.location.state !== now?.location.state || before?.current_quote !== now?.current_quote ||
+            before?.answer_selection || now?.answer_selection ||
+            answerWarning(before) || answerWarning(now)) showTarget(item);
       }
     }
     if (inspection) {
@@ -604,11 +623,13 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     cursor = Math.max(cursor, view.presentation.cursor);
     finished ||= view.presentation.finished;
     if (finished || signal.aborted) selecting = null;
-    if (view !== checkedView && checkEvidence(view)) checkpoint();
+    const newSnapshot = view !== checkedView;
+    if (newSnapshot && checkEvidence(view)) checkpoint();
     if (inspection && (!synced() || (!inspection.item.row && inspection.item !== getDraft()))) stopInspecting();
     alerts(reviewer);
     syncTargets();
-    questions.sync();
+    // A new snapshot renders the whole question list after this update.
+    if (!newSnapshot) questions.sync();
     const stale = items.some(item => item.stale);
     const locked = !!intent || !current() || !!operation || !!candidate || discarding;
     const pending = !!dirty();
@@ -887,6 +908,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     get full() { return full(); },
     get canAnswer() { return canAnswer(); },
     get ready() { return synced() && canAnswer(); },
+    get needsAttention() { return !!problem(items.some(item => item.stale)); },
     inspectDraft() {
       const draft = getDraft();
       if (inspection?.item === draft) renew(draft);

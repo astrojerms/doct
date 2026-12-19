@@ -13,6 +13,19 @@ const results = $('#results');
 const more = $('#more-results');
 const context = $('#source-match');
 const pageSize = 50;
+const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function quoteHit(thread, re, i) {
+  const {anchor, original_quote} = thread;
+  let index = re ? anchor.quote.search(re) : 0;
+  const original = index < 0 && original_quote !== anchor.quote;
+  if (original) index = original_quote.search(re);
+  if (index >= 0) return {thread, i, original, index};
+  if (thread.target) {
+    index = targetLabel(thread.target).search(re);
+    if (index >= 0) return {thread, i, index, labelQuery: re};
+  }
+}
 
 // Count bytes once, in source order, even for many matches in a long run.
 // Unicode simple folding can match a different number of bytes than the query.
@@ -124,7 +137,7 @@ function visits(shared, notify, changed) {
   };
 }
 
-export function createReader({shared, room, navigate, active, cardFor, project, mark, passage, notify, onFilter, onMatch}) {
+export function createReader({shared, room, navigate, active, cardFor, inspectTarget, project, mark, passage, notify, onFilter, onMatch}) {
   const read = visits(shared, notify, filter);
   const threads = new Set();
   let view, text, pattern, revealed, reading, headings;
@@ -151,7 +164,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     if (!view) return;
     read.update(view);
     const restricted = author.value || assignee.value || status.value || unread.checked;
-    const expression = query.value && query.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const expression = literal(query.value);
     const next = restricted ? '' : expression;
     if (next !== pattern) {
       clearMatch();
@@ -162,7 +175,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     threads.clear();
     discussions = [];
     for (const [i, thread] of view.threads.entries()) {
-      const {id, messages, anchor, original_quote} = thread;
+      const {id, messages} = thread;
       const card = cardFor(id);
       const fresh = read.unread(thread);
       card.querySelector('.unread').hidden = !fresh;
@@ -181,11 +194,9 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
           }
         }
         if (!matched) {
-          let index = re ? anchor.quote.search(re) : 0;
-          const original = index < 0 && original_quote !== anchor.quote;
-          if (original) index = original_quote.search(re);
-          matched = index >= 0 || (!!thread.target && re.test(targetLabel(thread.target)));
-          if (matched && (!unread.checked || fresh)) discussions.push({thread, i, original, index: Math.max(0, index)});
+          const hit = quoteHit(thread, re, i);
+          matched = !!hit;
+          if (matched && (!unread.checked || fresh)) discussions.push(hit);
         }
       }
       const included = matched && (!unread.checked || fresh);
@@ -226,6 +237,75 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     filter();
   }
 
+  // Recheck the selected target against the authorized snapshot. A message
+  // may have been edited since the workspace returned its snippet. Never
+  // substitute a different message or quote if it no longer matches.
+  function revealWorkspaceHit({thread, id}, text) {
+    if (!thread) return;
+    const re = new RegExp(literal(text), 'iu');
+    if (id) {
+      const message = thread.messages.find(item => item.id === id);
+      const index = message.body.search(re);
+      if (index >= 0) revealEvidence({thread, message, index});
+    } else {
+      const hit = quoteHit(thread, re);
+      if (hit) revealEvidence(hit);
+    }
+  }
+
+  // Resolve the evidence on the current card only after a deliberate visit.
+  // A filter-only result has no text to reveal. A reply hit must not open the
+  // generated message on the opener, or the separate answer details.
+  function revealEvidence({thread, message, original, index, labelQuery}) {
+    const card = cardFor(thread.id);
+    let content;
+    if (labelQuery) {
+      // A visible description needs no technical details. Otherwise use
+      // the exact label, whose offset can be far below a long asset path.
+      if (labelQuery.test(card.querySelector('.target-label').textContent)) return;
+      content = inspectTarget(card.querySelector('.target-context'), thread);
+    } else {
+      content = card.querySelector(message ? '.message[aria-current] .answer-message > .message-body' :
+        original ? ':scope > details[data-evidence-key="quote"] > blockquote' :
+          ':scope > details[data-evidence-key^="question:"] > blockquote');
+    }
+    if (!content) return;
+    content.parentElement.open = true;
+    room.align(card, content);
+
+    // The quote scrolls independently, and a generated answer can be taller
+    // than the rail. Measure the exact hit only when the content doesn't fit.
+    const rail = $('#threads');
+    const top = Math.max(0, $('.rail-heading').getBoundingClientRect().bottom);
+    const bottom = Math.min(innerHeight, rail.getBoundingClientRect().bottom);
+    const box = content.getBoundingClientRect();
+    const clipped = !message && content.scrollHeight > content.clientHeight;
+    if (!clipped && box.top >= top && box.bottom <= bottom) return;
+    if (message && content.querySelector('code')) {
+      // Generated summaries escape literal backticks; only code delimiters
+      // disappear when the server renders the message as Markdown.
+      for (let i = 0, end = index; i < end; i++) if (message.body[i] === '`') index--;
+    }
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (index >= node.length) {
+      index -= node.length;
+      node = walker.nextNode();
+    }
+    const range = document.createRange();
+    range.setStart(node, index);
+    range.setEnd(node, index + 1);
+    let hit = range.getBoundingClientRect();
+    if (clipped) {
+      content.scrollTop += hit.top - box.top - (content.clientHeight - hit.height) / 2;
+      hit = range.getBoundingClientRect();
+    }
+    if (hit.top < top || hit.bottom > bottom) {
+      const scroller = rail.scrollHeight > rail.clientHeight ? rail : window;
+      scroller.scrollBy(0, (hit.top + hit.bottom - top - bottom) / 2);
+    }
+  }
+
   function jump(index) {
     const heading = finder.open && headings?.[index];
     finder.close();
@@ -259,9 +339,9 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       // Measure the visible passage only after the match actions have opened.
       passage(matched);
     } else {
-      const {thread, message, original} = discussions[index - sources.length];
-      if (original) cardFor(thread.id).querySelector('details').open = true;
-      navigate(thread.id, 'card', message?.id);
+      const hit = discussions[index - sources.length];
+      navigate(hit.thread.id, 'card', hit.message?.id);
+      if (query.value) revealEvidence(hit);
     }
   }
 
@@ -281,14 +361,14 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       title.textContent = `Source · bytes ${start}–${end}`;
       detail.textContent = snippet(text, from);
     } else {
-      const {thread, i, message, position, original, index: at} = discussions[index - sources.length];
+      const {thread, i, message, position, original, index: at, labelQuery} = discussions[index - sources.length];
       item.dataset.threadId = thread.id;
       if (message) item.dataset.messageId = message.id;
       const place = thread.unhighlighted ? `${thread.location.state} · highlight removed` : thread.location.state;
       const label = message ? `Message ${position + 1} · ${message.author}` : thread.author;
       title.textContent = `#${i + 1} · ${label} · ${thread.status} · ${place}` +
         (read.unread(thread) ? ' · unread' : '');
-      detail.textContent = snippet(message?.body ?? (original ? thread.original_quote : thread.anchor.quote), at);
+      detail.textContent = snippet(message?.body ?? (original ? thread.original_quote : thread.anchor.quote), labelQuery ? 0 : at);
       const warning = message && answerWarning(thread, message);
       if (warning) detail.prepend(`${warning} `);
       if (thread.target) detail.prepend(`${targetLabel(thread.target)} · `);
@@ -425,7 +505,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
   };
 
   return {
-    search, outline, nextUnread, nextMatch, step, filtersChanged, select, clearMatch,
+    search, outline, nextUnread, nextMatch, step, filtersChanged, select, clearMatch, revealWorkspaceHit,
     update(snapshot, markdown) {
       if (view?.revision !== snapshot.revision) {
         // Preserve the query and discussion identity. A source position or

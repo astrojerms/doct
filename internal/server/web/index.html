@@ -169,6 +169,34 @@
   <main hidden>
     <div class="paper">
       <div id="workspace-document" hidden></div>
+      <details id="round" hidden>
+        <summary>Comparison pass · <span id="round-state" role="status"></span></summary>
+        <section id="round-panel" aria-label="Review pass">
+          <p id="round-baseline"></p>
+          <p id="round-lifetime"></p>
+          <details id="round-revisions" hidden>
+            <summary>Revision details</summary>
+            <p></p>
+          </details>
+          <div class="round-actions" role="group" aria-label="Review pass actions">
+            <button id="mark-reviewed" aria-describedby="mark-note">Mark reviewed</button>
+            <button id="compare" aria-pressed="false" disabled>Compare</button>
+            <button id="full-view" aria-pressed="true">Full view</button>
+            <button id="prev-change" aria-keyshortcuts="," disabled>Previous change</button>
+            <button id="next-change" aria-keyshortcuts="." disabled>Next change</button>
+            <button id="save-pass" aria-haspopup="dialog" hidden>Save pass…</button>
+            <button id="restore-pass" aria-haspopup="dialog" hidden>Restore pass…</button>
+            <button id="forget-pass" disabled>Forget pass</button>
+            <button id="update-comparison" hidden>Update comparison</button>
+          </div>
+          <p id="compare-status" role="status"></p>
+          <p id="mark-note">Marking keeps this revision and the visible discussion in this page only. It approves, sends and records nothing.</p>
+          <p id="round-hint"></p>
+          <div id="image-note" role="group" aria-label="Image evidence" hidden></div>
+          <ol id="changes" aria-label="Changes since your pass" hidden></ol>
+          <div id="round-records" tabindex="-1" role="group" aria-label="Since your pass"></div>
+        </section>
+      </details>
       <div id="source-match" role="region" aria-label="Source match" tabindex="-1" hidden></div>
       <article id="document" aria-label="Document" tabindex="0">Loading document…</article>
     </div>
@@ -192,27 +220,6 @@
         <button id="summary" aria-haspopup="dialog">Summary</button>
         <button id="work" aria-haspopup="dialog">Remaining work</button>
       </div>
-      <section id="round" aria-label="Review pass" hidden>
-        <p id="round-baseline" role="status"></p>
-        <p id="round-lifetime"></p>
-        <p id="round-hint"></p>
-        <div id="round-records" tabindex="-1" role="group" aria-label="Since your pass"></div>
-        <div class="round-actions" role="group" aria-label="Review pass actions">
-          <button id="mark-reviewed" aria-describedby="mark-note">Mark reviewed</button>
-          <button id="compare" aria-pressed="false" disabled>Compare</button>
-          <button id="full-view" aria-pressed="true">Full view</button>
-          <button id="prev-change" aria-keyshortcuts="," disabled>Previous change</button>
-          <button id="next-change" aria-keyshortcuts="." disabled>Next change</button>
-          <button id="save-pass" aria-haspopup="dialog" hidden>Save pass…</button>
-          <button id="restore-pass" aria-haspopup="dialog" hidden>Restore pass…</button>
-          <button id="forget-pass" disabled>Forget pass</button>
-        </div>
-        <p id="mark-note">Marking keeps this revision and the visible discussion in this page only. It approves, sends and records nothing.</p>
-        <p id="compare-status" role="status"></p>
-        <button id="update-comparison" hidden>Update comparison</button>
-        <ol id="changes" aria-label="Changes since your pass" hidden></ol>
-        <div id="image-note" role="group" aria-label="Image evidence" hidden></div>
-      </section>
       <button id="evidence-return" hidden>Return to feedback</button>
       <p id="link-warning" role="status" hidden></p>
       <p id="filter-note" role="status" hidden></p>
@@ -229,6 +236,10 @@
         <blockquote></blockquote>
         <p id="edit-note" hidden>Earlier text is retained in the review. Only the latest change can be undone.</p>
         <p id="post-mode" hidden></p>
+        <details class="selection-details" hidden>
+          <summary>Selection details</summary>
+          <p></p>
+        </details>
         <textarea id="message" rows="4" required autocomplete="off" aria-describedby="warning" placeholder="Mention a reviewer with @name"></textarea>
         <div id="warning" role="status"></div>
         <div class="thread-inspection" id="reply-inspection" tabindex="0" hidden></div>
@@ -311,24 +322,21 @@
     <span id="question-alert" role="status"></span>
     <p id="question-status" role="status"></p>
     <button id="resume-question" hidden>Resume answer</button>
+    <div id="question-navigation" class="question-actions" hidden>
+      <button id="previous-question">Previous question</button>
+      <button id="next-question">Next question</button>
+      <button id="visit-question">Visit source</button>
+    </div>
     <section id="question-detail" aria-labelledby="question-prompt" hidden>
       <h3 id="question-prompt" tabindex="-1"></h3>
       <div id="question-info"></div>
-      <div class="question-actions">
-        <button id="visit-question">Visit source</button>
-        <button id="start-answer" class="primary" hidden></button>
-      </div>
-      <p id="private-choice" class="answer-result" hidden></p>
-      <div id="question-results"></div>
-      <div class="question-actions">
-        <button id="previous-question">Previous question</button>
-        <button id="next-question">Next question</button>
-      </div>
+      <button id="edit-stale-answer" hidden>Edit stale answer</button>
     </section>
+    <p id="private-choice" class="answer-result" role="status" hidden></p>
     <section id="answer-editor" aria-labelledby="answer-prompt" hidden>
       <h3 id="answer-prompt" tabindex="-1"></h3>
       <div id="answer-info"></div>
-      <p id="answer-privacy">Private until you send from Preview review. Closing keeps this edit in this tab. Cancel discards it.</p>
+      <p id="answer-privacy">Private until you send from Preview review. Closing keeps changes in this tab. Cancel discards changes.</p>
       <p id="answer-status" role="status"></p>
       <button id="inspect-question" hidden>Inspect question</button>
       <div id="question-inspection" hidden>
@@ -344,13 +352,14 @@
       </fieldset>
       <p id="answer-error" role="alert"></p>
       <label for="answer-explanation">Explanation (optional)</label>
-      <textarea id="answer-explanation" rows="4" autocomplete="off" spellcheck="false" aria-describedby="explanation-error"></textarea>
+      <textarea id="answer-explanation" rows="2" autocomplete="off" spellcheck="false" aria-describedby="explanation-error"></textarea>
       <p id="explanation-error" role="alert"></p>
       <footer>
         <button id="cancel-answer">Cancel answer</button>
         <button id="queue-answer" class="primary">Queue answer</button>
       </footer>
     </section>
+    <div id="question-results"></div>
     <div id="question-list" role="group" aria-label="All questions"></div>
     <section id="earlier-answers" hidden>
       <h3>Earlier answers to questions no longer available</h3>
@@ -550,6 +559,10 @@
       <blockquote class="review-quote"></blockquote>
       <p class="answer-result" hidden></p>
       <p class="review-body"></p>
+      <details class="selection-details">
+        <summary>Selection details</summary>
+        <p></p>
+      </details>
       <div class="item-actions">
         <button class="edit-item">Edit</button>
         <button class="reselect-item">Reselect</button>
@@ -603,7 +616,7 @@
     <p id="pass-restore-note">Enter the code shown when you saved a pass for this reviewer and review in this browser. Restoring changes nothing in the review.</p>
     <label for="pass-restore-code">Recovery code</label>
     <input id="pass-restore-code" type="password" autocomplete="off" spellcheck="false" autocapitalize="off">
-    <p id="pass-restore-found" role="status" hidden></p>
+    <div id="pass-restore-found" role="status" hidden></div>
     <p id="pass-restore-error" role="alert"></p>
     <footer>
       <button id="pass-restore-cancel">Cancel</button>

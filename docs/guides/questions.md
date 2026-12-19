@@ -28,16 +28,20 @@ including both kinds of parameter. The second starts a fresh review of a
    `doct tui` command in another terminal and press `A` to set your name.
 2. Open **Questions** in the [browser](browser.md#answer-a-design-question)
    or press `P` in the [terminal](terminal.md#answer-a-design-question).
-   Find `storage`. The author recommends `sqlite`. Choose `log` instead,
-   explain `We can replay the existing log.`, and queue the answer.
-3. Visit the source. [Queue a passage comment](../getting-started/working-with-agents.md#send-a-review)
+   Select “Where should we keep claims?” (`storage`). The author recommends
+   SQLite. Choose **The existing append-only log** instead, explain
+   `We can replay the existing log.`, and queue the answer.
+3. In the browser, “Which checks should gate the switch?” opens. Skip it.
+   Return to the document and [queue a passage comment](../getting-started/working-with-agents.md#send-a-review)
    on “before stopping the old writer”: `Can a claim arrive during the copy?`
-4. Answer `cutover` with **No**. For `verified`, queue the checklist with
-   nothing checked. Skip `retries`. Nothing you've queued is public yet.
+4. Answer “Is the proposed migration sequence acceptable?” with **No**.
+   Skip the question about retries. For “Which results have you verified?”,
+   queue the checklist with nothing checked. Nothing is public yet.
 5. Choose **Close questions**, then **Preview review**, or press `V` in
    the terminal. Check the reviewer, revision,
    order, targets, values, and explanations. Without an explanation, doct
-   shows the summary it will post. Try editing the first choice and
+   shows the summary it will post. In the browser, expand **Selection
+   details** to check it. Try editing the first choice and
    canceling: the original stays first. **A sent cover note is permanent
    shared history.** Leave it out for this exercise.
 6. Choose **Send review** or press `s` in the terminal preview. Look for

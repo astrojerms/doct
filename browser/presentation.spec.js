@@ -1,9 +1,11 @@
-const { expect } = require('@playwright/test');
+const { expect, mergeTests } = require('@playwright/test');
+const { randomBytes } = require('node:crypto');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join: joinPath } = require('node:path');
 const { openLive } = require('./open');
 const { test, queue, queueReply, join, inspect, preview, items, note, message, sealedBytes, submissionID, submit } = require('./present');
-const { button, card } = require('./discussion');
+const { button, card, change } = require('./discussion');
+const { test: shared, agentClient } = require('./sharing');
 
 const pending = page => page.locator('#unsent-count');
 const storage = page => page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
@@ -27,6 +29,166 @@ async function queueByKeyboard(page, query, occurrence, body) {
   await keys.press('Enter');
   await expect(message(page)).toBeHidden();
 }
+
+const sharedPresentation = mergeTests(test, shared.extend({ fileName: 'plan.md' }));
+sharedPresentation('private replies distinguish human and agent openers with the same name', async ({ page, presentation, session, tools }) => {
+  const { file, cli, start } = session;
+  const ready = await presentation.present('queue', { file });
+  const { thread: human, document_id } = cli('comment', file, '--quote', 'queue', '--author', 'Scout', '--body', 'Check the queue.');
+  const agent = { name: 'Scout', token: randomBytes(32).toString('hex'), grants: [{ document_id, role: 'commenter' }] };
+  const act = agentClient(await start([], [agent]), tools.cert, agent.token);
+  const { thread: bot } = await act({ op: 'comment', quote: 'queue', start: 0, guard: undefined, body: 'Check the queue.' });
+  await join(page, ready);
+  const composer = page.locator('#composer');
+  const targets = [[human, 'Reply to Scout'], [bot, 'Reply to Agent Scout']];
+  for (const [thread, label] of targets) {
+    await button(card(page, thread.id), 'Reply').press('Enter');
+    await expect(composer.locator('#composer-target')).toContainText(`${label} · open`);
+    await message(page).fill('Which part?');
+    await button(composer, 'Queue reply').press('Enter');
+  }
+  await inspect(page);
+  const row = thread => page.locator(`#review-items > li[data-thread-id="${thread.id}"]`);
+  for (const [thread, label] of targets) await expect(row(thread)).toContainText(`${label} · open`, { useInnerText: true });
+
+  // Recheck the live conversation before renewing a stale private reply.
+  cli('reply', file, bot.id, '--author', 'Scout', '--body', 'The second part.');
+  const target = row(bot);
+  await expect(target.locator('.review-target')).toContainText('Stale');
+  await button(target, 'Inspect thread').press('Enter');
+  await expect(target.locator('.thread-inspection')).toContainText('Agent Scout: Check the queue.');
+  await expect(target.locator('.thread-inspection')).toContainText('Scout: The second part.');
+  await expect(target.locator('.thread-inspection')).not.toContainText('Agent Scout: The second part.');
+  change(session, 'delete', bot.id, bot.messages[0].id);
+  await expect(target.locator('.thread-inspection')).toBeEmpty();
+  await button(target, 'Inspect thread').press('Enter');
+  await expect(target).toContainText('Reply to Agent Scout · open', { useInnerText: true });
+  await expect(target).not.toContainText('Check the queue.');
+  change(session, 'delete-thread', bot.id);
+  await expect(target).toContainText('Thread unavailable');
+  await expect(target).not.toContainText(/Scout|queue|second part/);
+  await expect(row(human)).toContainText('Reply to Scout · open');
+});
+
+test('a private reply identifies the selected occurrence through recovery and live changes', async ({ page, presentation }) => {
+  const { present, cli } = presentation;
+  const source = '# A\r\n\r\nCafé: worker and worker.';
+  const ready = await present(source);
+  const file = ready.path;
+  const [first, second] = [14, 25].map(start => cli('comment', file, '--quote', 'worker', '--start', String(start),
+    '--author', 'Ada', '--body', 'Why this one?').thread);
+  await join(page, ready);
+  const composer = page.locator('#composer');
+  const visible = { useInnerText: true };
+  async function checkOccurrence(root, column) {
+    await expect(root).toContainText(`Reply to Ada · open · Line 3, column ${column}`, visible);
+    await expect(root.locator('blockquote')).toHaveText('worker');
+    await expect(root).not.toContainText(/UTF-8 bytes|sha256:/, visible);
+  }
+  await button(card(page, first.id), 'Reply').press('Enter');
+  await checkOccurrence(composer, 7);
+  await button(composer, 'Cancel').press('Enter');
+  await button(card(page, second.id), 'Reply').press('Enter');
+  await checkOccurrence(composer, 18);
+  await message(page).fill('The second one?');
+  await inspect(page);
+  await button(preview(page), 'Protect draft').press('Enter');
+  const code = page.locator('#recovery-code');
+  await expect(code).toBeVisible();
+  const secret = await code.textContent();
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await page.locator('#author').fill('Jo');
+  await inspect(page);
+  await page.locator('#recovery-input').fill(secret.trim());
+  await button(preview(page), 'Restore draft').press('Enter');
+  await expect(message(page)).toHaveValue('The second one?');
+  await page.keyboard.press('Escape');
+  await checkOccurrence(composer, 18);
+  await composer.locator('summary').press('Enter');
+  await expect(composer).toContainText(second.id, visible);
+  await expect(composer).not.toContainText(first.id, visible);
+  await expect(composer).toContainText('UTF-8 bytes 25–31', visible);
+  await composer.locator('summary').press('Enter');
+
+  writeFileSync(file, `Moved\r\n${source}`);
+  await expect(composer).toContainText('multiple matches', visible);
+  await expect(composer).not.toContainText('Line 3', visible);
+  await expect(button(composer, 'Queue reply')).toBeDisabled();
+  cli('reattach', file, second.id, '--quote', 'worker', '--start', '32');
+  await expect(composer).toContainText('Line 4, column 18', visible);
+  await expect(button(composer, 'Queue reply')).toBeDisabled();
+  await button(composer, 'Inspect thread').press('Enter');
+  await button(composer, 'Use current thread').press('Enter');
+  await button(composer, 'Queue reply').press('Enter');
+  await inspect(page);
+  await expect(items(page)).toContainText('Reply to Ada · open · Line 4, column 18', visible);
+  await submit(page);
+  expect(cli('feedback', ready.review_id).events[0].replies).toMatchObject([
+    { thread_id: second.id, body: 'The second one?' },
+  ]);
+
+  await queueReply(page, second.id, 'Follow-up');
+  await inspect(page);
+  const row = items(page);
+  await row.locator('summary').press('Enter');
+  await expect(row).toContainText('Line 4, column 18', visible);
+  change({ cli, file }, 'delete-thread', second.id);
+  await expect(row).toContainText('Thread unavailable', visible);
+  await expect(row).not.toContainText(/worker|Line 4|UTF-8 bytes|Ada/);
+  await expect(row).toContainText('Follow-up', visible);
+  await expect(button(preview(page), 'Send review')).toBeDisabled();
+});
+
+test('a private reply distinguishes the original answer from the passage the discussion moved to', async ({ page, presentation }) => {
+  const { cli, present } = presentation;
+  const question = '~~~doct-question\nversion: 1\nid: go\nkind: approve\nprompt: Proceed?\n~~~';
+  const source = `${question}\n\nCafé: Context and Context`;
+  const ready = await present(source);
+  const file = ready.path;
+  await join(page, ready, 'Lee');
+  await button(page, 'Question · Proceed?').press('Enter');
+  await page.getByRole('radio', { name: 'No' }).press('Space');
+  await button(page, 'Queue answer').press('Enter');
+  await button(page, 'Close questions').press('Enter');
+  await inspect(page);
+  const { thread_ids: [id] } = await submit(page);
+  const start = Buffer.byteLength(source) - 'Context'.length;
+  const { messages: [opener] } = cli('reattach', file, id, '--quote', 'Context', '--start', String(start)).thread;
+  await join(page, ready, 'Sam');
+  await button(card(page, id), 'Reply').press('Enter');
+  const composer = page.locator('#composer');
+  const visible = { useInnerText: true };
+  async function checkTarget(root) {
+    await expect(root).toContainText('Lee', visible);
+    await expect(root).toContainText('Proceed? Stale answer: No', visible);
+    await expect(root).toContainText('open', visible);
+    await expect(root).toContainText('Discussion moved · Line 8, column 19', visible);
+    await expect(root).toContainText('Context', visible);
+    await expect(root).not.toContainText(/sha256:|UTF-8 bytes|~~~doct-question/, visible);
+    const disclosure = root.getByText('Selection details', { exact: true });
+    await disclosure.press('Enter');
+    for (const text of [id, opener.id, opener.answer.digest, question, `UTF-8 bytes 0–${Buffer.byteLength(question)}`,
+      `UTF-8 bytes ${start}–${Buffer.byteLength(source)}`]) await expect(root).toContainText(text, visible);
+  }
+  await checkTarget(composer);
+  await message(page).fill('Why not?');
+  await button(composer, 'Queue reply').press('Enter');
+  await inspect(page);
+  const row = items(page);
+  await checkTarget(row);
+  writeFileSync(file, 'Context or Context?');
+  await expect(row).toContainText('multiple matches', visible);
+  await expect(row).not.toContainText('Line 8', visible);
+  await expect(row).toContainText('Stale answer: No', visible);
+  await expect(button(page, 'Send review')).toBeDisabled();
+  change({ cli, file }, 'delete', id, opener.id);
+  await expect(row).not.toContainText(/Proceed\?|answer: No|~~~doct-question/);
+  await expect(row).not.toContainText(opener.answer.digest);
+  await expect(row).not.toContainText(opener.id);
+  await expect(row).toContainText('Why not?');
+});
 
 test('privately reconsider three passages by keyboard, then send two in preview order', { tag: '@journey' }, async ({ page, context, presentation, workDir }) => {
   const { present, cli } = presentation;
@@ -80,6 +242,10 @@ test('privately reconsider three passages by keyboard, then send two in preview 
   await expect(preview(page)).toContainText('Jo');
   await expect(preview(page)).toContainText(/permanent/i);
   await expect(rows.locator('blockquote')).toHaveText(['worker', 'worker']);
+  await expect(rows.locator('.review-target')).toHaveText(['Line 3, column 18', 'Line 3, column 7']);
+  await expect(rows.first()).not.toContainText(/UTF-8 bytes|sha256:/, { useInnerText: true });
+  await rows.first().locator('summary').press('Enter');
+  await expect(rows.first()).toContainText('UTF-8 bytes 25–31', { useInnerText: true });
   await expect(rows.locator('.review-body')).toHaveText([second, first]);
   await expect(rows.first()).toHaveAttribute('data-start', '25');
   await expect(rows.last()).toHaveAttribute('data-start', '14');

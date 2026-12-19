@@ -7,13 +7,39 @@ const list = $('#artifact-list');
 const form = $('#region-form');
 const preview = $('#region-preview');
 const dimensions = ['x', 'y', 'width', 'height'];
+const items = new Map();
+const encoder = new TextEncoder();
 
-export function targetLabel({kind, artifact, element, image, rect}) {
-  const parent = `${artifact.kind} ${artifact.key}`;
+// The current statement is a bounded preview for the attached range.
+// Never substitute the original selection when current evidence is absent.
+export function artifactStatement({anchor, location, current_quote}, excerpt) {
+  const attached = location.state === 'attached';
+  if (attached && current_quote === anchor.quote) return `Current source: ${excerpt(current_quote)}`;
+  const original = `Original source: ${excerpt(anchor.quote)}`;
+  if (!attached) return original;
+  const current = current_quote ? `Current source: ${excerpt(current_quote)}` : 'Current source unavailable';
+  return `${current} · ${original}`;
+}
+
+export function originalSourceRange({start, quote, revision}) {
+  const end = start + encoder.encode(quote).length;
+  return `Original revision ${revision} · UTF-8 bytes ${start}–${end} (end exclusive)`;
+}
+
+export function targetLabel(target, compact = false) {
+  const {kind, artifact, element, image, rect} = target;
+  const parent = compact && artifact.key.startsWith('sha256:') ? artifact.kind : `${artifact.kind} ${artifact.key}`;
   if (kind === 'artifact') return `Whole ${parent}`;
+  if (compact && kind === 'edge' && !element.startsWith('id:')) {
+    // Different segments can share a statement and both endpoints. Use
+    // the exact connection's description, never another edge's label.
+    const connection = items.get(identity(target))?.description ??
+      element.replace(/@sha256:[0-9a-f]{64}$/, '').replace('->', ' to ');
+    return `${parent} · edge ${connection}`;
+  }
   if (kind !== 'region') return `${parent} · ${kind} ${element}`;
   const bounds = dimensions.map(key => `${key}=${rect[key]}`).join(' ');
-  return `${parent} · region ${bounds} · ${image.path} · SHA-256 ${image.sha256}`;
+  return `${parent} · region ${bounds} · ${image.path}` + (compact ? '' : ` · SHA-256 ${image.sha256}`);
 }
 
 function validRect({x, y, width, height}) {
@@ -39,7 +65,7 @@ function regionOverlay() {
 
 export function createArtifacts({room, canSelect, choose, visit, notify}) {
   const modal = room.modal(dialog);
-  const items = new Map(), hosts = new Map(), hits = new Map();
+  const hosts = new Map(), hits = new Map();
   let binding, entries, mode, drag, image, overlapping;
   let marked = new Map();
 

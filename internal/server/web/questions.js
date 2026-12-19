@@ -454,13 +454,28 @@ export async function checkQuestions(view, bytes, text) {
   for (const item of view.trash || []) checkID(item.id);
 }
 
+const kinds = {
+  single: 'Single choice', multiple: 'Multiple choice', rank: 'Ranking', approve: 'Approval',
+  checklist: 'Checklist', parameter: 'Parameter', clarify: 'Clarification'
+};
+
+function optionLabel({label, id}) {
+  return `${label} (${id})`;
+}
+
 function describe(q, value) {
-  if (q.kind === 'approve') return value ? 'Yes (true)' : 'No (false)';
-  if (q.kind === 'checklist' && !value.length) return 'Reviewed · no items checked ([])';
-  if (!q.options) return JSON.stringify(value);
+  if (q.kind === 'approve') return value ? 'Yes' : 'No';
+  if (q.kind === 'checklist' && !value.length) return 'Reviewed · no items checked';
+  if (!q.options) return String(value);
   const choices = Array.isArray(value) ? value : [value];
   return choices.map((id, i) => (q.kind === 'rank' ? `${i + 1}. ` : '') +
-    `${id} · ${q.options.find(option => option.id === id).label}`).join('\n');
+    optionLabel(q.options.find(option => option.id === id))).join('\n');
+}
+
+function describeAnswer(q, value) {
+  const kind = q.kind === 'parameter' ?
+    (q.type === 'integer' ? 'Integer parameter' : 'Text parameter') : kinds[q.kind];
+  return `${describe(q, value)} · ${kind}`;
 }
 
 export function answerSummary(answer) {
@@ -471,19 +486,22 @@ export function answerSummary(answer) {
 export function previewAnswer({quote, answer, body}) {
   const q = parseQuestion(quote);
   return {
-    label: `Answer to ${q.id} (${q.kind}) · ${describe(q, answer.value)}`,
+    label: `${q.prompt}\nAnswer: ${describeAnswer(q, answer.value)}`,
     message: body || answerSummary(answer)
   };
 }
 
 // Equal decoded threads have the same quotes and choices, but JSON.parse
-// can hide contradictory wire evidence. Compare each verification outcome,
-// distinguishing ordinary discussion (undefined) from unavailable (null).
+// can hide contradictory wire evidence even when the guard hasn't changed.
+export function answerState(thread) {
+  const original = originals.get(thread);
+  if (original === undefined) return 'ordinary';
+  if (original === null) return 'unavailable';
+  return original.stale ? 'stale' : 'current';
+}
+
 export function sameAnswerEvidence(threads, previous) {
-  return threads.every((thread, i) => {
-    const next = originals.get(thread), prior = originals.get(previous[i]);
-    return next && prior ? next.stale === prior.stale : next === prior;
-  });
+  return threads.every((thread, i) => answerState(thread) === answerState(previous[i]));
 }
 
 export function answerWarning(thread, message) {
@@ -495,7 +513,7 @@ export function answerText(thread) {
   const original = originals.get(thread);
   if (!original) return '';
   const {q, stale} = original;
-  return `${stale ? 'Stale' : 'Current'} answer · ${q.id} (${q.kind})\n${describe(q, thread.messages[0].answer.value)}`;
+  return `${q.prompt}\n${stale ? 'Stale' : 'Current'} answer: ${describeAnswer(q, thread.messages[0].answer.value)}`;
 }
 
 function node(tag, text, style) {
@@ -505,17 +523,32 @@ function node(tag, text, style) {
   return element;
 }
 
-export function answerDetails(thread, revision) {
+export function answerPlacement({location, answer_selection: selected, anchor, original_quote}, position) {
+  if (location.state !== 'attached') return location.state === 'ambiguous' ?
+    'Not placed · multiple matches' : 'Not placed · no verified match';
+  const moved = location.start !== selected.start || location.end !== selected.end || anchor.quote !== original_quote;
+  return `${moved ? 'Discussion moved · ' : ''}${position(location.start)}`;
+}
+
+function evidence(thread, revision) {
+  const {start, end, revision: reviewed} = thread.answer_selection;
+  const {location, messages: [opener]} = thread;
+  const range = location.state === 'attached' ? `UTF-8 bytes ${location.start}–${location.end}` : location.state;
+  const details = node('details', '', 'answer-evidence');
+  details.append(node('summary', 'Answer details'),
+    node('p', `Question ${opener.answer.question_id} (${opener.answer.kind}) · ${opener.answer.digest}`),
+    node('p', `Thread ${thread.id}\nMessage ${opener.id}`),
+    node('p', `Reviewed ${reviewed} · UTF-8 bytes ${start}–${end}\nDiscussion now: ${range} on ${revision}`));
+  return details;
+}
+
+export function answerDetails(thread, revision, position) {
   const original = originals.get(thread);
   if (original === undefined) return null;
   if (!original) return node('p', unavailable, 'stale');
-  const {start, end, revision: reviewed} = thread.answer_selection;
-  const {location} = thread;
-  const placement = location.state === 'attached' ? `bytes ${location.start}–${location.end}` : location.state;
   const result = node('div', '', 'answer-result');
   result.append(node('p', answerText(thread), original.stale ? 'stale' : 'review-label'),
-    node('p', original.q.prompt),
-    node('p', `Reviewed ${reviewed} · UTF-8 bytes ${start}–${end}\nDiscussion now: ${placement} on ${revision}`, 'review-target'));
+    node('p', answerPlacement(thread, position), 'review-target'), evidence(thread, revision));
   return result;
 }
 
@@ -527,7 +560,7 @@ const prompt = $('#question-prompt');
 const list = $('#question-list');
 const results = $('#question-results');
 const earlier = $('#earlier-answers');
-const start = $('#start-answer');
+const editStale = $('#edit-stale-answer');
 const editor = $('#answer-editor');
 const fields = $('#answer-fields');
 const choices = $('#answer-choices');
@@ -554,20 +587,20 @@ function instruction(q) {
 }
 
 function showReviewedTarget(source, {start, quote, revision}) {
-  source.querySelector('summary').textContent = `Reviewed source · UTF-8 bytes ${start}–${start + encoder.encode(quote).length}`;
-  source.querySelector('.review-target').textContent = revision;
+  source.querySelector('.review-target').textContent =
+    `Revision ${revision} · UTF-8 bytes ${start}–${start + encoder.encode(quote).length}`;
 }
 
 function describeQuestion(container, q, selection, editing) {
   const source = node('details', '');
-  source.append(node('summary', ''), node('p', '', 'review-target'), node('pre', selection.quote, 'review-quote'));
+  source.append(node('summary', 'Reviewed source'), node('p', '', 'review-target'), node('pre', selection.quote, 'review-quote'));
   showReviewedTarget(source, selection);
-  container.replaceChildren(node('p', `${q.id} · ${q.kind}`, 'review-label'));
+  container.replaceChildren(node('p', kinds[q.kind], 'review-label'));
   if (!editing) {
     container.append(node('p', instruction(q)));
     if (q.options) {
       const options = node('ul', '');
-      for (const {id, label} of q.options) options.append(node('li', `${id} · ${label}`));
+      for (const option of q.options) options.append(node('li', optionLabel(option)));
       container.append(options);
     }
   }
@@ -583,15 +616,20 @@ function newEdit(q, revision) {
   return {revision, start: q.start, quote: q.quote, stale: false, answer, body: ''};
 }
 
-export function createQuestions({room, button, project, navigate, getView, getSource, getReview, visit}) {
+export function createQuestions({room, button, project, navigate, getView, getSource, getReview, visit, position}) {
   const modal = room.modal(dialog);
   const links = new Map();
+  // An untouched form belongs to the view, not the private review. Only
+  // promote it to a recoverable, send-blocking edit on actual input.
   let selected, edit, editing, inspected, article;
+  let gestureTarget, pointerForm, spaceForm;
+  let dirty = false;
   let answers = new Map(), unverified = false;
   const find = id => getView().questions.find(q => q.id === id);
 
   function close() {
     modal.close();
+    if (!dirty) reset();
     inspected = null;
     results.replaceChildren();
     earlier.querySelector('div').replaceChildren();
@@ -606,7 +644,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   };
 
   function answerLinks(container, threads) {
-    for (const thread of threads) {
+    for (const [index, thread] of threads.entries()) {
       const opener = thread.messages[0];
       const item = button(container, answerText(thread), () => {
         close();
@@ -614,23 +652,72 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       });
       item.className = 'answer-link';
       item.dataset.threadId = thread.id;
-      item.append(node('bdi', `${opener.author} · ${thread.status} · ${thread.location.state}`),
-        node('bdi', `Open thread ${thread.id} · message ${opener.id}`));
+      item.append(node('bdi', `${opener.author} · ${thread.status} · ${answerPlacement(thread, position)}`),
+        node('bdi', threads.length > 1 ? `Open discussion ${index + 1}` : 'Open discussion'));
+      container.append(evidence(thread, getView().revision));
     }
   }
 
-  // Keep the input nodes alive across live replies, drawer visits and
-  // resizes. Only a deliberate edit or a fresh choice builds an editor.
-  function sync() {
+  // A preflight or receipt can change the queue without changing the
+  // displayed document. Update the labels in place alongside the form.
+  function syncLabels(questions, review) {
+    for (const [index, q] of questions.entries()) {
+      const count = answers.get(q.id)?.current;
+      const queued = review?.answerFor(q.id);
+      let label = kinds[q.kind];
+      if (count) label += ` · ${count} current ${count === 1 ? 'answer' : 'answers'}`;
+      else if (unverified) label += ' · Answer evidence unavailable';
+      else if (!queued || queued.stale) label += ' · Unanswered';
+      if (queued) label += queued.stale ? ' · Stale private answer' : ' · Queued privately';
+      const status = list.children[index].lastChild;
+      if (status.textContent !== label) status.textContent = label;
+    }
+  }
+
+  function update(opening = false) {
     const review = getReview();
-    trigger.hidden = !getView().questions.length && !answers.size && !unverified && !edit && getView().question_scan !== 'unverified' &&
-      getView().question_scan !== 'incomplete';
-    if (!dialog.open) return;
-    const id = editor.hidden ? selected : edit.answer.question_id;
-    const prior = id && review?.answerFor(id);
+    const {questions, revision, question_scan} = getView();
+    trigger.hidden = !questions.length && !answers.size && !unverified && !dirty &&
+      question_scan !== 'unverified' && question_scan !== 'incomplete';
+    if (!dialog.open && !opening) return;
+    syncLabels(questions, review);
+    const q = find(selected);
+    const prior = selected && review?.answerFor(selected);
     const limit = !prior && review?.full ? '100-item limit reached. Remove an item in Preview review to make space.' : '';
+    const eligible = review?.canAnswer && !limit;
+    // A live refresh can retire a clean form, never an unfinished answer.
+    if (edit && !dirty && (!eligible || (!edit.stale && (!q || edit.revision !== revision || prior?.stale)))) reset();
+    if (!edit && q && eligible && !prior?.stale) {
+      edit = prior ? copyAnswer(prior) : newEdit(q, revision);
+    }
+    editor.hidden = !edit || edit.answer.question_id !== selected;
+    $('#resume-question').hidden = !dirty || !editor.hidden;
+    if (!editor.hidden && !editing) buildEditor();
+    const readOnly = q && editor.hidden;
+    if (readOnly && detail.hidden) {
+      prompt.textContent = q.prompt;
+      describeQuestion($('#question-info'), q, {start: q.start, quote: q.quote, revision}, false);
+    }
+    detail.hidden = !readOnly;
+    editStale.hidden = !readOnly || !eligible || !!edit || !prior?.stale;
+    const privateChoice = $('#private-choice');
+    let status = q && review?.canAnswer ? limit : '';
+    if (prior && readOnly) {
+      status = `Private · ${prior.stale ? 'Stale · ' : ''}${previewAnswer(prior).label}`;
+    } else if (prior && !editor.hidden) {
+      if (dirty) status = 'Changes not queued. Cancel to keep the queued answer.';
+      else if (prior.stale) status = 'Stale private answer.';
+      else {
+        status = 'Answer queued privately.';
+        if (q === questions.at(-1)) {
+          status += ' Last question.';
+          if (!review.needsAttention) status += ' Open Preview review to send.';
+        }
+      }
+    }
+    privateChoice.hidden = !status;
+    if (privateChoice.textContent !== status) privateChoice.textContent = status;
     if (!editor.hidden) {
-      const q = find(id);
       if (inspected && (inspected.revision !== getView().revision || !q ||
           inspected.digest !== q.digest || inspected.start !== q.start || !review.ready)) inspected = null;
       // A disabled fieldset would also take the text value out of the tab
@@ -646,24 +733,15 @@ export function createQuestions({room, button, project, navigate, getView, getSo
           'Stale answer. No unique current question is available. Copy your work before leaving.') :
         !review.ready ? 'Wait for the review to reconnect before queuing.' : limit;
       if ($('#answer-status').textContent !== status) $('#answer-status').textContent = status;
-    } else {
-      start.hidden = !!edit || !review?.canAnswer;
-      start.disabled = !review?.ready || !!limit;
-      start.textContent = prior ? 'Edit answer' : 'Answer privately';
-      const privateChoice = $('#private-choice');
-      privateChoice.hidden = !prior && (start.hidden || !limit);
-      privateChoice.textContent = prior ? `Private · ${prior.stale ? 'Stale · ' : ''}${previewAnswer(prior).label}` : limit;
-      $('#resume-question').hidden = !edit;
     }
   }
 
   function showList(refresh = false) {
-    const {questions, revision, question_scan} = getView();
+    const {questions, question_scan} = getView();
     const current = find(selected);
-    if (!current) selected = undefined;
-    detail.hidden = !current;
-    editor.hidden = true;
-    list.hidden = false;
+    if (!current && edit?.answer.question_id !== selected) selected = undefined;
+    $('#question-navigation').hidden = !current;
+    if (!refresh) detail.hidden = true;
     const status = question_scan === 'complete' ?
       'Visible answers are separate discussions. Only current answers count.' :
       'The current questions could not be verified. You can still read and discuss the source.';
@@ -673,47 +751,43 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       prompt.textContent = '';
       $('#question-info').replaceChildren();
     } else {
-      if (!refresh) {
-        prompt.textContent = current.prompt;
-        describeQuestion($('#question-info'), current, {start: current.start, quote: current.quote, revision}, false);
-      }
       $('#previous-question').disabled = current === questions[0];
       $('#next-question').disabled = current === questions.at(-1);
-      answerLinks(results, answers.get(selected) || []);
+      answerLinks(results, answers.get(selected)?.threads || []);
     }
-    if (!refresh) list.replaceChildren();
-    for (const [index, q] of questions.entries()) {
-      const count = answers.get(q.id)?.filter(t => !originals.get(t).stale).length;
-      const status = count ? `${count} current ${count === 1 ? 'answer' : 'answers'}` :
-        unverified ? 'Answer evidence unavailable' : 'Unanswered';
-      const queued = getReview()?.answerFor(q.id);
-      const label = `${q.id} · ${q.kind} · ${status}` + (queued ? ' · Queued privately' : '');
-      if (refresh) {
-        const title = list.children[index].firstChild;
-        if (title.data !== label) title.data = label;
-      } else {
-        const item = button(list, label, () => select(q.id));
+    if (!refresh) {
+      list.replaceChildren();
+      for (const q of questions) {
+        const item = button(list, questionTitle(q, questions), () => select(q.id));
         item.dataset.questionId = q.id;
-        item.append(node('bdi', q.prompt));
+        item.append(node('bdi', ''));
         if (q.id === selected) item.setAttribute('aria-current', 'true');
       }
     }
     const old = earlier.querySelector('div');
     old.replaceChildren();
-    for (const [id, threads] of answers) if (!find(id)) answerLinks(old, threads);
+    for (const [id, {threads}] of answers) if (!find(id)) answerLinks(old, threads);
     earlier.hidden = !old.childElementCount;
-    sync();
+    update(true);
   }
 
   function select(id) {
+    // A new view ends the gesture even when it reuses the same controls.
+    gestureTarget = null;
+    if (edit && !dirty && id !== edit.answer.question_id) reset();
     selected = id;
     showList();
+    const heading = !editor.hidden ? $('#answer-prompt') : !detail.hidden ? prompt :
+      list.firstElementChild || $('#question-title');
     if (!dialog.open) {
+      // WebKit needs the initial focus target before switching dialogs.
+      heading.autofocus = true;
       modal.show();
-      sync();
+      heading.autofocus = false;
     }
-    (selected ? prompt : list.firstElementChild || $('#question-title')).focus();
     dialog.scrollTop = 0;
+    heading.focus({preventScroll: true});
+    heading.scrollIntoView({block: 'nearest'});
   }
 
   trigger.onclick = event => {
@@ -734,7 +808,11 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   $('#next-question').onclick = () => step(1);
   $('#previous-question').onclick = () => step(-1);
 
-  function render(redraw) {
+  function questionTitle(q, questions) {
+    return questions.some(other => other !== q && other.prompt === q.prompt) ? `${q.prompt} (${q.id})` : q.prompt;
+  }
+
+  function verify(redraw) {
     const view = getView();
     const {questions, threads} = view;
     // Conditional reads can omit HTML. Keep the original mapped evidence,
@@ -749,13 +827,18 @@ export function createQuestions({room, button, project, navigate, getView, getSo
         if (original) original.stale = true;
       }
     }
+  }
+
+  function render(redraw) {
+    const {questions, threads} = getView();
     const same = !redraw && links.size === questions.length && questions.every(q => links.has(q.id));
     if (!same) {
       for (const control of links.values()) control.remove();
       links.clear();
       for (const [index, q] of questions.entries()) {
         const block = article[index].block;
-        const control = node('button', `Question · ${q.id}`, 'question-link');
+        const control = node('button', `Question · ${questionTitle(q, questions)}`, 'question-link');
+        control.dataset.questionId = q.id;
         control.setAttribute('aria-haspopup', 'dialog');
         control.onclick = () => {
           control.focus({preventScroll: true});
@@ -772,33 +855,59 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       if (original === null) unverified = true;
       const id = original?.q.id;
       if (!id) continue;
-      if (!answers.has(id)) answers.set(id, []);
-      answers.get(id).push(thread);
+      if (!answers.has(id)) answers.set(id, {threads: [], current: 0});
+      const group = answers.get(id);
+      group.threads.push(thread);
+      if (!original.stale) group.current++;
     }
-    if (dialog.open && !editor.hidden) {
-      // Live redactions retire even hidden result links while an answer is
-      // in progress. Finishing the edit rebuilds them from the latest view.
-      results.replaceChildren();
-      earlier.querySelector('div').replaceChildren();
-    }
-    if (dialog.open && editor.hidden) {
-      const prior = document.activeElement;
-      const {questionId, threadId} = prior.dataset;
+    if (!dialog.open) return update();
+    preserveFocus(() => {
+      const expanded = new Set(Array.from(dialog.querySelectorAll('[data-thread-id] + details[open]'),
+        el => el.previousElementSibling.dataset.threadId));
       showList(same);
-      if ((!same && questionId) || threadId) {
-        const controls = dialog.querySelectorAll('button[data-question-id], button[data-thread-id]');
-        const next = Array.from(controls).find(el => questionId ? el.dataset.questionId === questionId : el.dataset.threadId === threadId);
-        (next || $('#question-title')).focus({preventScroll: true});
-      } else if (prior.closest('[hidden]') || !prior.isConnected || prior.disabled) $('#question-title').focus();
+      for (const link of dialog.querySelectorAll('[data-thread-id]')) {
+        if (expanded.has(link.dataset.threadId)) link.nextElementSibling.open = true;
+      }
+    });
+  }
+
+  function sync() {
+    preserveFocus(update);
+  }
+
+  function preserveFocus(refresh) {
+    const prior = document.activeElement;
+    if (!dialog.open || !dialog.contains(prior)) return refresh();
+    const {questionId, threadId} = prior.dataset;
+    const disclosure = prior.closest('details')?.previousElementSibling?.dataset.threadId;
+    // Only follow a list control the reviewer was looking at. They may have
+    // scrolled past an open summary to read its evidence.
+    const tracking = questionId || threadId || disclosure;
+    const rect = tracking && prior.getBoundingClientRect();
+    const bounds = tracking && dialog.getBoundingClientRect();
+    refresh();
+    // A pending submission can unlock the question being read.
+    if (detail.contains(prior) && !editor.hidden) return $('#answer-prompt').focus();
+    let target = prior;
+    if (tracking && !prior.isConnected) {
+      const controls = dialog.querySelectorAll('button[data-question-id], button[data-thread-id]');
+      const next = Array.from(controls).find(el => questionId ? el.dataset.questionId === questionId :
+        el.dataset.threadId === (threadId || disclosure));
+      target = disclosure ? next?.nextElementSibling.querySelector('summary') : next;
     }
-    sync();
+    if (!target?.isConnected || target.closest('[hidden]') || target.disabled) return $('#question-title').focus();
+    if (target !== prior) target.focus({preventScroll: true});
+    if (tracking && rect.bottom > bounds.top && rect.top < bounds.bottom) target.scrollIntoView({block: 'nearest'});
   }
 
   function changed() {
     error.textContent = explainError.textContent = '';
     fields.removeAttribute('aria-invalid');
     explanation.removeAttribute('aria-invalid');
+    const first = !dirty;
+    dirty = true;
     getReview().changed();
+    if (first) getReview().update();
   }
 
   function rank(q, order) {
@@ -810,7 +919,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       row.dataset.optionId = id;
       const label = node('p', '');
       label.id = `rank-${id}`;
-      label.append(node('span', ''), `${id} · ${option.label}`);
+      label.append(node('span', ''), optionLabel(option));
       row.append(label);
       for (const [direction, delta] of [['up', -1], ['down', 1]]) {
         const move = button(row, `Move ${id} ${direction}`, () => {
@@ -851,7 +960,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
         changed();
       };
       const row = node('label', '');
-      row.append(control, node('bdi', q.options ? `${id} · ${label}` : label));
+      row.append(control, node('bdi', q.options ? optionLabel({id, label}) : label));
       choices.append(row);
     }
   }
@@ -878,41 +987,20 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   }
 
   function resume() {
-    if (!editing) buildEditor();
-    detail.hidden = list.hidden = earlier.hidden = $('#resume-question').hidden = true;
-    $('#question-status').textContent = '';
-    editor.hidden = false;
-    const heading = $('#answer-prompt');
-    if (!dialog.open) {
-      // When switching dialogs, WebKit can keep focus on the first heading
-      // despite a focus() after showModal(). Give it the right initial target.
-      heading.autofocus = true;
-      modal.show();
-      heading.autofocus = false;
-    } else heading.focus();
-    sync();
-    dialog.scrollTop = 0;
+    select(edit.answer.question_id);
   }
 
-  function begin(next) {
-    edit = next;
-    selected = edit.answer.question_id;
-    buildEditor();
-    changed();
-    resume();
-    getReview().update();
-  }
-
-  function revise({revision, stale, start, quote, body, answer}) {
+  function copyAnswer({revision, stale, start, quote, body, answer}) {
     const copy = structuredClone(answer);
     if (typeof copy.value === 'number') copy.value = String(copy.value);
-    begin({revision, stale, start, quote, body, answer: copy});
+    return {revision, stale, start, quote, body, answer: copy};
   }
-  start.onclick = () => {
-    const prior = getReview().answerFor(selected);
-    if (prior) return revise(prior);
-    begin(newEdit(find(selected), getView().revision));
-  };
+
+  function revise(item) {
+    edit = copyAnswer(item);
+    resume();
+  }
+  editStale.onclick = () => revise(getReview().answerFor(selected));
 
   input.oninput = () => {
     edit.answer.value = input.value;
@@ -932,13 +1020,19 @@ export function createQuestions({room, button, project, navigate, getView, getSo
         'Question changed. Starting fresh clears this edit, including its explanation. A queued item remains until replaced.');
     inspection.querySelector('pre').textContent = q.quote;
     renew.textContent = unchanged ? 'Reselect question' : 'Start fresh';
-    sync();
+    update();
     $('#inspection-text').focus();
   };
   renew.onclick = () => {
     if (!inspected || !getReview().ready) return;
     const q = find(edit.answer.question_id);
-    if (!sameDefinition(q, edit)) return begin(newEdit(q, inspected.revision));
+    if (!sameDefinition(q, edit)) {
+      edit = newEdit(q, inspected.revision);
+      buildEditor();
+      changed();
+      resume();
+      return;
+    }
     edit.start = inspected.start;
     edit.revision = inspected.revision;
     edit.stale = false;
@@ -950,7 +1044,8 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   };
 
   function reset() {
-    edit = editing = inspected = null;
+    dirty = false;
+    edit = editing = inspected = gestureTarget = null;
     choices.replaceChildren();
     $('#answer-info').replaceChildren();
     $('#answer-prompt').textContent = inspection.querySelector('pre').textContent = $('#inspection-text').textContent = '';
@@ -958,14 +1053,50 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     editor.hidden = true;
   }
 
-  function done() {
-    const id = edit.answer.question_id;
+  function done(queued) {
+    const {questions} = getView();
+    const next = queued && questions[questions.findIndex(q => q.id === selected) + 1];
+    const updateReview = dirty || queued;
     reset();
-    getReview().changed();
-    getReview().update();
-    select(id);
+    select(next ? next.id : selected);
+    if (updateReview) {
+      getReview().changed();
+      getReview().update();
+    }
   }
-  $('#cancel-answer').onclick = done;
+  $('#cancel-answer').onclick = () => done(false);
+  // buildEditor parses a fresh definition even when only the revision
+  // changes. Bind a press to that form, not to a button reused across forms.
+  dialog.onpointerdown = event => {
+    if (event.isPrimary && event.button === 0) pointerForm = editing;
+  };
+  dialog.onpointercancel = () => { pointerForm = null; };
+  // Honor the browser's click count. A repeat may select text in the
+  // original field, but must not focus or activate a control exposed by
+  // the first click (which may even have come from outside this dialog).
+  const retargeted = event => event.detail > 1 && event.target !== gestureTarget;
+  dialog.onmousedown = event => {
+    if (event.button !== 0) return;
+    if (event.detail === 1) gestureTarget = event.target;
+    else if (retargeted(event)) event.preventDefault();
+  };
+  dialog.addEventListener('click', event => {
+    if (!event.detail) return; // Keyboard and assistive activation.
+    const stale = pointerForm && pointerForm !== editing;
+    pointerForm = null;
+    if (!stale && !retargeted(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+  queue.onkeydown = event => {
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+    else if (event.key === ' ') spaceForm = editing;
+  };
+  queue.onkeyup = event => {
+    if (event.key !== ' ') return;
+    if (spaceForm && spaceForm !== editing) event.preventDefault();
+    spaceForm = null;
+  };
   queue.onclick = () => {
     const q = editing;
     const answer = {...edit.answer};
@@ -986,7 +1117,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       error.textContent = 'Check the target and the 100-item limit in Preview review.';
       return;
     }
-    done();
+    done(true);
   };
 
   function clear() {
@@ -999,8 +1130,8 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     unverified = false;
     trigger.hidden = true;
   }
-  return {render, sync, clear, reset, revise, resume,
-    get edit() { return edit; },
-    restore(saved) { edit = saved; }
+  return {verify, render, sync, clear, reset, revise, resume,
+    get edit() { return dirty ? edit : null; },
+    restore(saved) { edit = saved; dirty = true; }
   };
 }

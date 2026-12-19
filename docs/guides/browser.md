@@ -106,38 +106,47 @@ to return to an active draft. For navigation and reply keys, see
 
 ## Answer a design question
 
-Choose **Questions** and select a prompt by ID, or use its button beside
-the code block. **Previous question** and **Next question** move between
-prompts. **Visit source** takes you to the original fence. Select its text
-for an ordinary comment, not the controls.
-Reopen **Questions** to return. Check each visible answer against the
-question its author saw, especially if the answer is stale.
+Choose a prompt in **Questions** or use its button beside the code block.
+In an open [presentation](questions.md#try-a-migration-review), you can
+answer right away. If you're using v0.21.0, choose **Answer privately**
+first.
 
-In an open [presentation](questions.md#try-a-migration-review) with doct
-v0.21.0 or later:
+Use **Previous question** and **Next question** to browse without starting
+an edit. If two prompts match, check their question IDs. Expand **Reviewed
+source** for the exact question or choose **Visit source** to go to the
+original fence. For an ordinary comment, select the text in the fence,
+not the controls. Reopen **Questions** to return.
 
-1. Choose **Answer privately**. Check option IDs even when labels match.
-   Use Tab to reach controls and Space to select an option. For a ranking,
-   use the move buttons, for example **Move safety up**. No dragging is
-   required. Recommendations don't select anything.
+1. Choose a value. A recommendation isn't a selection. Check the option
+   IDs if labels repeat. Use Tab to reach controls and Space to select an
+   option. For a ranking, use the move buttons instead of dragging.
 2. Optional: Explain your choice. The explanation can have multiple lines,
-   even when the value must fit on one. Choose **Queue answer**. Correct
-   any field errors before continuing.
-3. Choose **Edit answer** to revise in place or **Cancel answer** to keep
-   the previous choice. Closing the dialog can leave an unfinished edit:
-   use **Resume answer** and queue or cancel it before sending or finishing.
-4. Choose **Close questions**, then **Preview review**. Remove unwanted
-   items. After a source change, edit each stale answer and choose
+   even when the value must fit on one.
+3. Choose **Queue answer**. Correct any field errors before continuing.
+   Once queued, the answer stays private and the next question opens in
+   document order. At the last question, doct stops without sending.
+4. Choose **Close questions**, then **Preview review**. Check the choices
+   and explanations. Expand **Selection details** to inspect the exact
+   target and the summary doct will post if you omitted an explanation.
+   Remove unwanted items or choose **Edit answer** to revise one in place.
+   **Cancel answer** keeps the previous choice without advancing.
+   If you closed the dialog with an unfinished edit, use **Resume answer**
+   and queue or cancel it before sending or finishing. Just viewing a
+   question doesn't block either action.
+5. After a source change, edit each stale answer and choose
    **Inspect question**. If the definition is unchanged, review the new
    context and choose **Reselect question**. If it changed, **Start fresh**
    clears your edit, including the explanation. Make a fresh choice.
    Choose **Queue answer** again to replace the previous item.
-5. [Send the review](../getting-started/working-with-agents.md#send-a-review)
+6. [Send the review](../getting-started/working-with-agents.md#send-a-review)
    only when every item is ready. For recovery after a reload,
    [protect the draft first](../reference/configuration.md#presentation-draft-recovery).
 
 An ordinary live review, workspace, or finished presentation lets you read
-questions and follow answers, not submit new ones. **Approve** on a named
+questions and follow answers, not submit new ones. Follow an answer to its
+discussion. Check the author's original choice and any stale warning, not
+just the editable explanation. Expand **Answer details** to distinguish
+similar responses and inspect the reviewed source. **Approve** on a named
 request below is a different action.
 
 ## Request review or suggest an edit
@@ -180,8 +189,10 @@ can propose again on the current passage.
 
 ## Compare since your last pass
 
-Requires doct v0.20.0 or later. The **Review pass** section of the rail
-shows what changed since you last chose **Mark reviewed** in this page.
+Open **Comparison pass** above the document. In v0.20.0 and v0.21.0,
+look for **Review pass** in the sidebar instead. If you don't have a
+baseline yet, choose **Mark reviewed** to compare against this version
+after the next save.
 The pass belongs to you, this document, and this listener. Nothing is sent
 to the server, and nobody else sees it. For a durable pass, use
 [`doct round`](revision-history.md#review-since-your-last-pass) on the file.
@@ -208,10 +219,10 @@ to the server, and nobody else sees it. For a durable pass, use
    reported range**. On feedback or a proposal, **Go to evidence** leads
    back. The label states the evidence is **not verified as applied**.
 5. Decide each proposal separately with **Accept** or **Reject**. The next
-   decision waits for the refreshed review. Outcomes read **Pending
-   decision**, **Applied at revision REV**, **Accepted · result unknown**,
-   or **Rejected**. To ask for more changes, use **Request review** on the
-   thread. None of these marks your pass.
+   decision waits for the refreshed review. Distinguish an applied change
+   from an earlier acceptance with an unknown result. Expand the details
+   for exact revisions and discussion IDs. To ask for more changes, use
+   **Request review** on the thread. None of these marks your pass.
 6. When you're done, choose **Mark reviewed**.
 
 If someone saves the file meanwhile, the comparison is marked outdated.

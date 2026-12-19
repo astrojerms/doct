@@ -174,8 +174,10 @@ checks the history from the beginning. Don't repeat replies. Continue from the
    checks. Rank every option once. Type `0`, not `-0` or `0.0`. Keep text
    on one line, without surrounding spaces. Use the explanation for more
    lines. Clear it completely to omit it; spaces alone aren't valid.
-4. **Check the preview.** Queue or cancel unfinished edits. Inspect each
-   stale item, including replies. One bad item blocks the whole send.
+4. **Check the preview.** Queue or cancel unfinished edits. In the browser,
+   use **Resume answer** to return to an edit. You don't need to answer
+   the next question just because it opened. Inspect each stale item,
+   including replies. One bad item blocks the whole send.
    A batch can have at most 100 comments, answers, and replies together
    and 1 MiB of JSON. Also check the [review's storage limits](reference/storage.md#presentation-files-and-sessions).
    If a send might have succeeded, [reconcile it first](getting-started/working-with-agents.md#recover-a-send-or-finish).

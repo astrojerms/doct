@@ -65,25 +65,30 @@ function design(trap) {
   return { source, definitions, decisions };
 }
 
-async function answer(page, id, choose) {
-  await button(page, 'Questions').press('Enter');
-  await page.locator(`#question-list [data-question-id="${id}"]`).press('Enter');
-  await button(page, 'Answer privately').press('Enter');
-  const form = editor(page);
-  await expect(form).toBeVisible();
-  await expect(form.locator(':checked')).toHaveCount(0);
-  await choose(form);
-  await button(form, 'Queue answer').press('Enter');
-  await expect(form).toBeHidden();
-  await page.keyboard.press('Escape');
+async function readyToAnswer(page, prompt) {
+  const heading = editor(page).locator('#answer-prompt');
+  await expect(heading).toBeFocused();
+  await expect(heading).toContainText(prompt);
+  await expect(editor(page).locator(':checked')).toHaveCount(0);
+  await expect(button(editor(page), 'Queue answer')).toBeEnabled();
+}
+
+async function advance(page, prompt) {
+  await button(editor(page), 'Queue answer').press('Enter');
+  await readyToAnswer(page, prompt);
 }
 
 async function visitAnswer(page, { thread_id, message_id, answer }) {
   await button(page, 'Questions').press('Enter');
   await page.locator(`#question-list [data-question-id="${answer.question_id}"]`).press('Enter');
-  await page.locator(`#question-results [data-thread-id="${thread_id}"]`).press('Enter');
+  const link = page.locator(`#question-results .answer-link[data-thread-id="${thread_id}"]`);
+  await expect(link).toBeVisible();
+  await expect(link).toContainText('Current answer', { useInnerText: true });
+  await expect(link).not.toContainText(thread_id, { useInnerText: true });
+  await link.press('Enter');
   const thread = card(page, thread_id);
   await expect(message(thread, message_id)).toBeVisible();
+  await expect(message(thread, message_id)).toHaveAttribute('aria-current', 'true');
   return thread;
 }
 
@@ -108,41 +113,60 @@ async function passage(page) {
 }
 
 async function browserBatch(page, clarification) {
-  await answer(page, 'storage', form => form.getByRole('radio', { name: /sqlite/ }).press('Space'));
+  const form = editor(page);
+  await button(page, 'Questions').press('Enter');
+  await page.locator('#question-list [data-question-id="storage"]').press('Enter');
+  await readyToAnswer(page, 'Where should we keep claims?');
+  await form.getByRole('radio', { name: /sqlite/ }).press('Space');
+  await advance(page, 'Which checks?');
+  await page.keyboard.press('Escape');
   await passage(page);
-  await answer(page, 'evidence', async form => {
-    await form.getByRole('checkbox', { name: /load/ }).press('Space');
-    await form.getByRole('checkbox', { name: /replay/ }).press('Space');
-  });
-  await answer(page, 'priorities', async form => {
-    await button(form, 'Move cost up').press('Enter');
-    await button(form, 'Move cost up').press('Enter');
-  });
-  await answer(page, 'cutover', form => form.getByRole('radio', { name: 'Yes' }).press('Space'));
-  await answer(page, 'retries', async form => {
-    await type(page, field(page), '11');
-    await button(form, 'Queue answer').press('Enter');
-    await expect(field(page)).toHaveValue('11');
-    await field(page).press('Control+a');
-    await page.keyboard.press('0');
-  });
-  await answer(page, 'verified', form => form.getByRole('checkbox', { name: /counts/ }).press('Space'));
-  await answer(page, 'recovery', () => type(page, field(page), clarification));
-  await answer(page, 'name', () => type(page, field(page), 'Café claims'));
+
+  await button(page, 'Question · Which checks?').press('Enter');
+  await readyToAnswer(page, 'Which checks?');
+  await form.getByRole('checkbox', { name: /load/ }).press('Space');
+  await form.getByRole('checkbox', { name: /replay/ }).press('Space');
+  await advance(page, 'Rank these goals.');
+  await button(form, 'Move cost up').press('Enter');
+  await button(form, 'Move cost up').press('Enter');
+  await advance(page, 'Approve this plan?');
+  await form.getByRole('radio', { name: 'Yes' }).press('Space');
+  await advance(page, 'How many retries?');
+  await expect(field(page)).toHaveValue('');
+  await type(page, field(page), '11');
+  await button(form, 'Queue answer').press('Enter');
+  await expect(form.locator('#answer-error')).toBeVisible();
+  await expect(field(page)).toHaveValue('11');
+  await field(page).press('Control+a');
+  await page.keyboard.press('0');
+  await advance(page, 'What did you verify?');
+  await form.getByRole('checkbox', { name: /counts/ }).press('Space');
+  await advance(page, 'What happens to incoming writes?');
+  await type(page, field(page), clarification);
+  await advance(page, 'New queue name?');
+  await expect(field(page)).toHaveValue('');
+  await type(page, field(page), 'Café claims');
+  await advance(page, 'Schedule a second review?');
+  await page.keyboard.press('Escape');
   await inspect(page);
   await expect(items(page)).toHaveCount(9);
+  await expect(send(page)).toBeEnabled();
+  await expect(button(preview(page), 'Resume answer')).toBeHidden();
   await items(page).first().locator('.edit-item').press('Enter');
   await expect(editor(page).getByRole('radio', { name: /sqlite/ })).toBeChecked();
   await editor(page).getByRole('radio', { name: /log/ }).press('Space');
   await type(page, page.locator('#answer-explanation'), reason);
   await button(editor(page), 'Queue answer').press('Enter');
+  await expect(form.locator('#answer-prompt')).toHaveText('Which checks?');
+  await expect(form.getByRole('checkbox', { name: /replay/ })).toBeChecked();
+  await expect(form.getByRole('checkbox', { name: /load/ })).toBeChecked();
   await page.keyboard.press('Escape');
   await inspect(page);
   await type(page, note(page), cover);
   await expect(items(page).first()).toContainText(reason);
   await expect(items(page).nth(1)).toContainText(comment);
   await expect(items(page).nth(3).locator('.answer-result')).toContainText(/cost.*speed.*safety/s);
-  await expect(items(page).nth(7).locator('.answer-result')).toContainText(JSON.stringify(clarification));
+  await expect(items(page).nth(7).locator('.answer-result')).toContainText(clarification, { useInnerText: true });
 }
 
 // Instance is live listener evidence, not a field on ordinary review.ready.
@@ -335,9 +359,10 @@ test('review a migration by keyboard across two clients and continue the same ta
           const appended = second.threads.find(t => t.id === storageThread.id).messages;
           expect(appended).toMatchObject([...storageThread.messages, { id: lost.receipt.reply_ids[0], author: 'Lee', body: lee.followup }]);
           await expect(message(storageCard, appended[2].id)).toContainText(lee.followup);
-          for (const [index, value] of [[0, 'One SQLite database'], [3, 'false'], [5, '[]'], [6, lee.clarification]]) {
+          for (const [index, value] of [[0, 'One SQLite database'], [3, /\bNo\b/],
+            [5, 'Reviewed · no items checked'], [6, lee.clarification]]) {
             const thread = await visitAnswer(page, rows[index]);
-            await expect(thread.locator('.answer-result')).toContainText(value);
+            await expect(thread.locator('.answer-result')).toContainText(value, { useInnerText: true });
           }
           const committed = sidecar();
           terminal.send(event);
@@ -390,8 +415,13 @@ test('reject a changed approval, then keep an explicit choice passive through mo
       const requests = [];
       page.on('request', req => requests.push(req));
       await join(page, ready);
-      await answer(page, 'cutover', form => form.getByRole('radio', { name: 'No' }).press('Space'));
+      await button(page, `Question · Proceed now? ${trap.command}`).press('Enter');
+      await readyToAnswer(page, 'Proceed now?');
+      await editor(page).getByRole('radio', { name: 'No' }).press('Space');
+      await advance(page, 'Read private.svg?');
+      await page.keyboard.press('Escape');
       await inspect(page);
+      await expect(send(page)).toBeEnabled();
 
       // Keep an unrelated valid opener and a guarded reply in every rejected
       // request. A prefix write, version upgrade or partial delivery is a bug.
@@ -431,10 +461,14 @@ test('reject a changed approval, then keep an explicit choice passive through mo
       await expect(editor(page).locator(':checked')).toHaveCount(0);
       await editor(page).getByRole('radio', { name: 'Yes' }).press('Space');
       await type(page, page.locator('#answer-explanation'), `Check this proposal ${trap.html}`);
-      await button(editor(page), 'Queue answer').press('Enter');
-      await page.keyboard.press('Escape');
+      await advance(page, 'Read private.svg?');
       const withdrawn = 'Withdraw this recovery answer';
-      await answer(page, 'reason', () => type(page, field(page), withdrawn));
+      await type(page, field(page), withdrawn);
+      await button(editor(page), 'Queue answer').press('Enter');
+      await expect(editor(page).locator('#answer-prompt')).toContainText('Read private.svg?');
+      await expect(field(page)).toHaveValue(withdrawn);
+      await expect(button(page, 'Next question')).toBeDisabled();
+      await page.keyboard.press('Escape');
       await queueReply(page, id, 'We need a backup first.');
       await inspect(page);
       const receipt = await submit(page);
@@ -492,8 +526,16 @@ test('reject a changed approval, then keep an explicit choice passive through mo
       await join(page, fresh);
       await button(page, 'Questions').press('Enter');
       await page.locator('#question-list [data-question-id="cutover"]').press('Enter');
-      await expect(page.locator('#question-results')).toContainText(yes.message_id);
-      await expect(button(page, 'Answer privately')).toBeHidden();
+      const results = page.locator('#question-results');
+      const stale = results.locator('.answer-link');
+      await expect(stale).toBeVisible();
+      await expect(stale).toContainText('Stale answer', { useInnerText: true });
+      await expect(stale).toContainText(/\bYes\b/, { useInnerText: true });
+      await expect(results).not.toContainText(yes.message_id, { useInnerText: true });
+      await results.locator('summary').filter({ hasText: /^Answer details$/ }).press('Enter');
+      await expect(results).toContainText(yes.message_id, { useInnerText: true });
+      await expect(results).toContainText(yes.thread_id, { useInnerText: true });
+      await expect(editor(page)).toBeHidden();
       await page.keyboard.press('Escape');
 
       const reports = [];

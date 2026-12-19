@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { randomBytes } = require('node:crypto');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
-const { gotoReview, painted } = require('./open');
+const { gotoReview, openLive, painted } = require('./open');
 const { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
 const { button, card, message, change } = require('./discussion');
 
@@ -71,7 +71,10 @@ test('reverse links distinguish stale reports from fresh evidence after a correc
   }
   const work = await activity(page, 'Remaining work');
   for (const name of [/Needs response/, /Pending decision/]) {
-    await expect(work.getByRole('button', { name })).toContainText(`evidence ${first} (stale)`);
+    await expect(work.getByRole('button', { name })).toContainText('Evidence · 1 stale');
+    const detail = work.getByRole('button', { name }).locator('+ details');
+    await detail.locator('summary').press('Enter');
+    await expect(detail).toContainText(`evidence ${first} (stale)`);
   }
   await expect(work).not.toContainText(`reported addressed by ${first}`);
   await button(work, 'Close').click();
@@ -85,6 +88,43 @@ test('reverse links distinguish stale reports from fresh evidence after a correc
   change(session, 'delete', thread.id, id);
   await expect(row).toContainText('Evidence · 2 unavailable');
   await expect(row).not.toContainText('Reported addressed by');
+});
+
+test('remaining work keeps keyboard focus and open details only for surviving records', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'First queue.\n\nSecond cache.');
+  const earlier = cli('comment', file, '--quote', 'queue', '--body', 'Check this.').thread;
+  const later = cli('comment', file, '--quote', 'cache', '--body', 'Check this.').thread;
+  const reply = cli('reply', file, later.id, '--body', 'Check this.').thread.messages.at(-1);
+  await gotoReview(page, await start());
+  await expect(page.locator('#connection')).toHaveText('Live');
+  const work = await activity(page, 'Remaining work');
+  const group = work.locator(`[data-group="${later.id}"]`);
+  const thread = group.getByText('Thread details', { exact: true });
+  const record = group.locator(`[data-target="${reply.id}"] + details`);
+  await thread.press('Enter');
+  await record.locator('summary').press('Enter');
+  await expect(record.locator('p')).toBeVisible();
+
+  // A new row shifts the identical-looking records down the list.
+  cli('reply', file, earlier.id, '--body', 'One more thing.');
+  await expect(work).toContainText('One more thing.');
+  await expect(record.locator('summary')).toBeFocused();
+  await expect(record.locator('p')).toBeVisible();
+  await expect(group.getByText(`Thread ${later.id}`, { exact: true })).toBeVisible();
+  await expect(work.locator('details[open]')).toHaveCount(2);
+
+  change(session, 'delete', later.id, reply.id);
+  await expect(work).not.toContainText(reply.id);
+  await expect(button(work, 'Close')).toBeFocused();
+  await expect(group.locator('details[open]')).toHaveCount(1);
+  await thread.focus();
+  cli('reply', file, earlier.id, '--body', 'Last check.');
+  await expect(work).toContainText('Last check.');
+  await expect(thread).toBeFocused();
+  change(session, 'delete-thread', later.id);
+  await expect(work).not.toContainText(later.id);
+  await expect(button(work, 'Close')).toBeFocused();
 });
 
 test('a corrected comment leaves its reported range reachable only on the reported revision', async ({ page, session }) => {
@@ -129,12 +169,44 @@ test('an applied revision alone cannot authorize highlighting different replacem
   await expect(row).toContainText('replacement does not match');
 });
 
+test('distinguish deletion from a replacement named Deletion on the same passage', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Use a queue.');
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
+  await openLive(page, await start());
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+  const propose = text => cli('suggest', file, thread.id, '--author', 'Sam', '--with', text).suggestion;
+  const remove = propose('');
+  const replace = propose('Deletion');
+  const note = card(page, thread.id);
+  async function expectChanges(root, prefix = '') {
+    const row = suggestion => root.locator(`button[data-target="${prefix}${suggestion.id}"]`);
+    await expect(row(remove)).toContainText('Pending decision · Deletion · Original passage');
+    await expect(row(replace)).toContainText('Pending decision · Replacement: Deletion · Original passage');
+  }
+  await expectChanges(page.locator('#round-records'), 'suggestion-');
+  await expectChanges(await activity(page, 'Summary'));
+  await page.keyboard.press('Escape');
+  const work = await activity(page, 'Remaining work');
+  await expectChanges(work);
+  await work.getByRole('button', { name: /Replacement: Deletion/ }).press('Enter');
+  const selected = proposal(note, replace.id);
+  await expect(selected).toBeFocused();
+  await expect(selected).toHaveAccessibleName(/Replacement/);
+  await expect(selected.locator('.added-text')).toHaveText('Deletion');
+  await expect(proposal(note, remove.id)).toHaveAccessibleName(/Deletion/);
+  await expect(proposal(note, remove.id)).toContainText('Deletion · no replacement');
+});
+
 test('a resolved thread still lists changed and new proposal decisions since the pass', async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, 'Use a queue.');
   const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
   const changed = cli('suggest', file, thread.id, '--with', 'durable queue').suggestion;
-  await gotoReview(page, await start());
+  await openLive(page, await start());
+  await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').click();
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   const added = cli('suggest', file, thread.id, '--with', 'fast queue').suggestion;
@@ -144,16 +216,80 @@ test('a resolved thread still lists changed and new proposal decisions since the
   const { revision } = cli('read', file);
   await expect(card(page, thread.id).locator('.status')).toHaveText('resolved');
   const records = page.locator('#round-records');
-  await expect(records).toContainText(`Changed proposal · thread #1 · ${changed.id} · Applied at revision ${revision}`);
-  await expect(records).toContainText(`New proposal · thread #1 · ${added.id} · Rejected`);
+  const applied = records.locator(`[data-target="suggestion-${changed.id}"]`);
+  await expect(applied).toContainText('Applied · Replacement: durable queue');
+  await expect(applied).toContainText('Stale · unplaced (detached)');
+  const rejected = records.locator(`[data-target="suggestion-${added.id}"]`);
+  await expect(rejected).toContainText('Rejected · Replacement: fast queue');
+  await expect(rejected).toContainText('Stale · unplaced (detached)');
+  for (const technical of [changed.id, added.id, revision]) {
+    await expect(records).not.toContainText(technical, { useInnerText: true });
+  }
+  const details = applied.locator('+ details');
+  await details.locator('summary').press('Enter');
+  await expect(details).toContainText(`suggestion ${changed.id} · Applied at revision ${revision}`);
 
   // An older acceptance has no recorded result. Equal current text is not proof.
   const review = `${file}.doct.json`;
   const legacy = JSON.parse(readFileSync(review, 'utf8'));
   delete legacy.threads[0].suggestions[0].applied_revision;
   writeFileSync(review, JSON.stringify(legacy));
-  await expect(records).toContainText(`Changed proposal · thread #1 · ${changed.id} · Accepted · result unknown`);
+  await expect(applied).toContainText('Accepted · result unknown');
   await expect(records).not.toContainText(revision);
+});
+
+test('routing distinguishes the same passage on different lines and follows its current placement', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'First worker.\nSecond worker.\n');
+  const editor = user('Lee', 'editor');
+  const discuss = start => cli('comment', file, '--quote', 'worker', '--start', String(start),
+    '--author', 'Sam', '--body', 'Check ownership.').thread;
+  const first = discuss(6);
+  const second = discuss(21);
+  for (const { id } of [first, second]) cli('request', file, id, '--to', editor.name, '--body', 'Who owns this?');
+  await gotoReview(page, await start([editor]));
+  await signIn(page, editor);
+  const context = page.locator('#collaboration-context');
+  const visible = { useInnerText: true };
+  for (const [thread, where] of [[first, 'Line 1, column 7'], [second, 'Line 2, column 8']]) {
+    const form = await openForm(page, card(page, thread.id), 'Assign');
+    for (const label of ['Sam', 'worker', where]) await expect(context).toContainText(label, visible);
+    await expect(context).not.toContainText(thread.id, visible);
+    await expect(context).not.toContainText(/UTF-8 bytes|sha256:/, visible);
+    await context.getByText('Thread details').press('Enter');
+    await expect(context).toContainText(thread.id, visible);
+    await expect(context).toContainText(`UTF-8 bytes ${thread.anchor.start}–${thread.anchor.start + 6}`, visible);
+    await form.getByLabel('Reviewer').fill(editor.name);
+    await button(form, 'Assign').press('Enter');
+    await expect(card(page, thread.id).locator('.assignee')).toContainText(editor.name);
+  }
+  const heading = thread => page.locator(`#activity [data-group="${thread.id}"] > .review-label`);
+  for (const list of ['Inbox', 'Notifications', 'Remaining work', 'Summary']) {
+    await activity(page, list);
+    await expect(heading(first)).toContainText('Line 1, column 7', visible);
+    await expect(heading(second)).toContainText('Line 2, column 8', visible);
+    await page.keyboard.press('Escape');
+  }
+  const note = card(page, second.id);
+  const form = await openForm(page, note, 'Unassign');
+  await expect(context).toContainText('Assigned to Lee', visible);
+  await expect(context).toContainText('Line 2, column 8', visible);
+  writeFileSync(file, 'No matching passage.\n');
+  await expect(context).toBeEmpty();
+  await expect(button(form, 'Unassign')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  for (const list of ['Remaining work', 'Summary']) {
+    await activity(page, list);
+    await expect(heading(second)).toContainText(/Unplaced|Not placed/, visible);
+    await expect(heading(second)).not.toContainText('Line 2', visible);
+    await page.keyboard.press('Escape');
+  }
+  await openForm(page, note, 'Unassign');
+  await expect(context).toContainText(/Unplaced|Not placed/, visible);
+  await expect(context).not.toContainText('Line 2', visible);
+  await button(form, 'Unassign').press('Enter');
+  await expect(note.locator('.assignee')).toBeHidden();
+  expect(cli('thread', file, first.id).thread.assignee).toBe(editor.name);
 });
 
 test.describe('narrow open review', () => {
@@ -228,6 +364,13 @@ test.describe('narrow open review', () => {
     await button(form, 'Complete').press('Enter');
     await expect(note).toContainText('The queue belongs to worker one.');
     await expect(button(entry, 'Approve')).toHaveCount(0);
+    const response = note.locator('.message').last().locator('.review-record');
+    await expect(response).toContainText('Which worker owns it?', { useInnerText: true });
+    await expect(response).not.toContainText(question.id, { useInnerText: true });
+    await expect(response).not.toContainText(/UTF-8 bytes|sha256:/, { useInnerText: true });
+    await response.locator('summary').press('Enter');
+    await expect(response).toContainText(question.id, { useInnerText: true });
+    await expect(response).toContainText(revision, { useInnerText: true });
     await activity(page, 'Summary');
     await expect(list.getByRole('button', { name: /completion/i })).toHaveCount(1);
     await expect(list.getByRole('button', { name: /approval|outstanding/i })).toHaveCount(0);
@@ -373,7 +516,9 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   await button(note, 'Resolve').press('Enter');
   await expect(button(note, 'Reopen')).toBeVisible();
   const list = await activity(page, 'Summary');
-  await expect(list.getByRole('button', { name: /outstanding/i })).toContainText(question.id);
+  const outstanding = list.getByRole('button', { name: /outstanding/i });
+  await expect(outstanding).toContainText(body);
+  await expect(outstanding.locator('+ details')).toContainText(question.id);
   await expect(list.getByRole('button', { name: /approval|completion/i })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await button(note, 'Reopen').press('Enter');
@@ -401,8 +546,9 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   await expect(answerRow).toBeFocused();
   await expect(answerRow).toContainText(/agent/i);
   await expect(answerRow).toContainText(evidence);
+  await expect(entry).toContainText(`Approval by Agent ${agent.name}`, { useInnerText: true });
   await activity(page, 'Summary');
-  await expect(list.getByRole('button', { name: /approval/i })).toHaveCount(1);
+  await expect(list.getByRole('button', { name: /approval/i })).toContainText(`Agent ${agent.name}`);
   await expect(list.getByRole('button', { name: /outstanding/i })).toHaveCount(0);
   await list.getByRole('button', { name: /pending/i }).press('Enter');
   await expect(row).toBeFocused();
@@ -452,18 +598,52 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   await expect(selected.locator('.outcome')).toHaveText(`Applied at revision ${result.revision}`);
   expect(cli('thread', file, thread.id).thread).toMatchObject({ id: thread.id, status: 'open',
     messages: reviewed.messages, suggestions: [first, accepted] });
+  await expect(entry).toContainText(`Approval by Agent ${agent.name}`, { useInnerText: true });
   await activity(page, 'Summary');
-  await expect(list.getByRole('button', { name: /stale/i }).filter({ hasText: question.id })).toHaveCount(1);
+  await expect(list.locator(`button[data-target="${response.id}"]`)).toContainText(`Stale · Approval · Agent ${agent.name}`);
+  await expect(list.getByRole('button', { name: /stale/i }).locator('+ details').filter({ hasText: question.id })).toHaveCount(1);
   await expect(list.getByRole('button', { name: /approval/i }).filter({ hasNotText: /stale/i })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await openForm(page, row, 'Reject');
   await button(form, 'Confirm reject').press('Enter');
   await expect(row.locator('.suggestion-heading')).toContainText(`Proposal · rejected · Proposed by Agent ${agent.name}`);
   await activity(page, 'Remaining work');
-  await expect(list.getByRole('button', { name: /Decided · rejected/ })).toContainText(`Proposal ${first.id} · Proposed by Agent ${agent.name}`);
-  await expect(list.getByRole('button', { name: /Decided · accepted/ })).toContainText(`Proposal ${accepted.id} · Proposed by ${publisher.name}`);
+  await expect(list.getByRole('button', { name: /Decided · rejected/ }).locator('+ details')).toContainText(`Proposal ${first.id} · Proposed by Agent ${agent.name}`);
+  await expect(list.getByRole('button', { name: /Decided · accepted/ }).locator('+ details')).toContainText(`Proposal ${accepted.id} · Proposed by ${publisher.name}`);
   expect(cli('thread', file, thread.id).thread.suggestions).toEqual([{ ...first, status: 'rejected' }, accepted]);
   expect(cli('read', file).markdown).toBe(prefix + '!');
+});
+
+test('mention notifications retain each response outcome without duplicating it on the direct response', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const { thread, revision } = discussSecond(session);
+  const jo = user('Jo', 'reader');
+  const respond = (author, op) => {
+    const request = cli('request', file, thread.id, '--author', author, '--to', 'Sam', '--body', 'Review this?').thread.messages.at(-1);
+    return cli(op, file, request.id, '--author', 'Sam', '--revision', revision, '--body', 'Checked with @Jo!').thread.messages.at(-1);
+  };
+  const approval = respond('Lee', 'approve');
+  const completion = respond('Jo', 'complete');
+  await gotoReview(page, await start([jo]));
+  await signIn(page, jo);
+  const list = await activity(page, 'Notifications');
+  const row = (reason, reply) => list.locator(`button[data-reason="${reason}"][data-target="${reply.id}"]`);
+  await expect(row('mention', approval)).toContainText('Sam · Approval · Checked with @Jo!');
+  await expect(row('mention', completion)).toContainText('Sam · Completion · Checked with @Jo!');
+  await expect(row('response', approval)).toHaveCount(0);
+  await expect(row('response', completion)).toContainText('Response · Completion');
+  await expect(row('response', completion)).not.toContainText(/Completion.*Completion/s);
+  await row('mention', approval).press('Enter');
+  await expect(message(card(page, thread.id), approval.id)).toBeFocused();
+  await activity(page, 'Summary');
+  const summary = list.locator(`button[data-target="${approval.id}"]`);
+  await expect(summary).toContainText('Approval · Sam');
+  await expect(summary).not.toContainText(/Approval.*Approval/s);
+  await button(list, 'Close').press('Enter');
+  await activity(page, 'Notifications');
+  change(session, 'delete-thread', thread.id);
+  await expect(list).toContainText('No notifications.');
+  await expect(list).not.toContainText(/Checked with|Review this|Approval|Completion/);
 });
 
 test('routing does not grant controls; a commenter approves only their question, without deciding', async ({ page, session }) => {
@@ -489,7 +669,12 @@ test('routing does not grant controls; a commenter approves only their question,
   await denied([...restricted, 'Suggest edit', 'Approve', 'Complete']);
   const list = await activity(page, 'Notifications');
   await expect(list.getByRole('button', { name: /assignment/i })).toHaveCount(1);
-  await list.getByRole('button', { name: /request/i }).press('Enter');
+  const mention = list.getByRole('button', { name: /^#1 · Mention\b/ });
+  const request = list.getByRole('button', { name: /^#1 · Request\b/ });
+  await expect(mention).toContainText(forReader.body);
+  await expect(mention).not.toContainText('Request to');
+  await expect(request).toContainText(forReader.body);
+  await request.press('Enter');
   await expect(message(note, forReader.id)).toBeFocused();
   await button(page, 'Sign out').click();
   await expectSignedOut(page);
@@ -684,14 +869,25 @@ for (const early of ['the decision', 'an unrelated comment']) {
 test('invalidate a confirmation when the same quote moves on unchanged source', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
   const { thread, revision } = discussSecond(session);
-  const { suggestion } = cli('suggest', file, thread.id, '--with', 'station');
+  const { thread: first } = cli('comment', file, '--quote', quote, '--start', String(Buffer.byteLength('First ')), '--body', 'Check here too.');
+  const propose = id => cli('suggest', file, id, '--author', 'Sam', '--with', 'station').suggestion;
+  const suggestion = propose(thread.id);
+  const other = propose(first.id);
   const editor = writer();
   await gotoReview(page, await start([editor]));
   await signIn(page, editor);
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').click();
+  await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   const note = card(page, thread.id);
   const row = proposal(note, suggestion.id);
-  const form = await openForm(page, row, 'Accept');
+  const form = await openForm(page, proposal(card(page, first.id), other.id), 'Accept');
+  await expect(form).toContainText('Line 1, column 7', { useInnerText: true });
+  await button(form, 'Cancel').press('Enter');
+  await openForm(page, row, 'Accept');
   await expectDiff(form, suggestion);
+  await expect(form).toContainText('Line 3, column 9', { useInnerText: true });
+  await expect(form).not.toContainText(/UTF-8 bytes|sha256:/, { useInnerText: true });
   cli('reattach', file, thread.id, '--quote', quote, '--start', String(Buffer.byteLength('First ')));
   await expect(row).toContainText(/stale.*moved/i);
   await expect(button(form, 'Confirm accept')).toBeDisabled();
@@ -702,8 +898,16 @@ test('invalidate a confirmation when the same quote moves on unchanged source', 
     location: { start: Buffer.byteLength('First ') }, suggestions: [suggestion],
   } });
   await openForm(page, row, 'Reject');
+  await expect(form).toContainText('Stale · passage moved', { useInnerText: true });
+  await expect(form).toContainText('Line 3, column 9', { useInnerText: true });
   await button(form, 'Confirm reject').press('Enter');
-  await expect(row).toContainText(/rejected/i);
+  const record = page.locator(`#round-records [data-target="suggestion-${suggestion.id}"]`);
+  for (const target of [row, record]) {
+    await expect(target).toContainText(/rejected/i, { useInnerText: true });
+    await expect(target).toContainText('Stale · passage moved', { useInnerText: true });
+    await expect(target).toContainText('Line 3, column 9', { useInnerText: true });
+    await expect(target).not.toContainText(/Line 1, column 7|sha256:/, { useInnerText: true });
+  }
   expect(cli('thread', file, thread.id).thread.suggestions).toEqual([{ ...suggestion, status: 'rejected' }]);
   expect(cli('read', file).markdown).toBe(repeated);
 });

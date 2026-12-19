@@ -28,9 +28,11 @@ Down on the last result loads the next page if available. Esc dismisses a
 dialog or clears the passage selection outside a dialog.
 
 In [**Questions**](../guides/browser.md#answer-a-design-question), use
-Tab and Shift-Tab to reach questions and actions. Use Space for checkboxes
-and Enter on rank move buttons. **Queue answer** adds to a private preview;
-**Cancel answer** keeps any previous item. Closing the dialog isn't a send.
+Tab and Shift-Tab to reach questions and actions. Press Enter on a prompt
+to open it. Use Space for checkboxes and Enter on rank move buttons.
+**Queue answer** adds to a private preview and opens the next question,
+if any. **Cancel answer** keeps any previous item without advancing.
+Neither action sends feedback.
 
 ## Terminal keys
 

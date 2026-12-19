@@ -62,7 +62,10 @@ test('retry the same sealed mixed review after the drawing moves and follow the 
   await expect(edit).toBeFocused();
   await button(items.first(), 'Save comment').press('Enter');
   const labels = items.locator('.review-target');
-  await expect(labels).toHaveText([/backoff/, /panel\.svg/, /UTF-8 bytes/, /6000/, /dispatch/]);
+  await expect(labels).toHaveText([/backoff/, /panel\.svg/, /Line 3, column 20/, /6000/, /dispatch/]);
+  await expect(items.nth(2)).not.toContainText('UTF-8 bytes', { useInnerText: true });
+  await items.nth(2).locator('summary').press('Enter');
+  await expect(items.nth(2)).toContainText('UTF-8 bytes', { useInnerText: true });
   await expect(labels.nth(1)).not.toContainText('6000');
   await expect(items.nth(1).locator('blockquote')).toHaveText('![Panel](panel.svg)');
   await expect(items.nth(3).locator('blockquote')).toHaveText('![Panel](panel.svg)');

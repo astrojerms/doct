@@ -401,7 +401,10 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #answer-choices button { margin: 6px 6px 0 0; }
 .answer-result { padding: 10px; border-left: 3px solid var(--green); background: var(--desk); overflow-wrap: anywhere; }
 .answer-result p { margin: 0 0 6px; }
-.answer-result .review-target { font-size: 12px; }
+.answer-evidence, .selection-details { margin-block: 6px; font-size: 13px; overflow-wrap: anywhere; }
+.answer-evidence p, .selection-details > p { white-space: pre-wrap; unicode-bidi: plaintext; }
+.answer-evidence summary, .answer-message summary, .selection-details summary { margin: 0; padding-block: 5px; }
+.selection-details > p:first-of-type { color: var(--muted); }
 @media (min-width: 851px) and (max-width: 1440px), (max-width: 795px) {
   #questions span { display: none; }
 }
@@ -632,7 +635,21 @@ html[data-workspace] #workspace-open { flex: none; }
 }
 
 /* Review pass and live comparison. Removed text is inert and labelled. */
-#round { margin-bottom: 14px; padding: 12px 14px; border-radius: 10px; background: var(--surface); border: 1px solid var(--rule); font-size: 14px; }
+#round { margin-bottom: 8px; overflow-wrap: anywhere; font-size: 14px; }
+#round > summary { color: var(--green); font-size: inherit; font-weight: 650; padding-block: 8px; margin: 0; }
+#round-state { font-weight: 400; }
+#round-panel {
+  max-height: min(20rem, 40dvh);
+  overflow: auto;
+  scroll-padding: 6px;
+  overflow-anchor: none;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+}
+#round-panel summary, .review-details summary { margin: 4px 0; }
+#round-revisions p, .review-details { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 #round-baseline { font-weight: 650; }
 #round-lifetime, #round-hint, #mark-note, #image-note, #compare-status { color: var(--muted); font-size: 13px; margin-top: 4px; }
 #round-records { margin-top: 6px; }
@@ -640,8 +657,7 @@ html[data-workspace] #workspace-open { flex: none; }
 .round-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .round-actions button { padding: 6px 8px; font-size: 13px; }
 .round-actions button[aria-pressed="true"] { background: var(--tint); border-color: var(--control); }
-#update-comparison { margin-top: 6px; font-size: 13px; }
-#changes { margin: 8px 0 0; padding-left: 0; list-style: none; max-height: 40vh; overflow: auto; }
+#changes { margin: 8px 0 0; padding-left: 0; list-style: none; }
 #changes li { border-top: 1px solid var(--rule); padding-block: 4px; }
 #changes .change-item[aria-current] { box-shadow: inset 3px 0 var(--green); background: var(--tint); }
 #evidence-return { margin-bottom: 12px; font-size: 13px; }

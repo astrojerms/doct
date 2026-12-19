@@ -85,7 +85,8 @@ immediately. So do comments and replies in ordinary `doct serve`,
    choose **Queue reply**. If this is the first question, try that after
    sending it and getting an answer.
 3. Choose **Preview review**. Check your name, the order, each quote and
-   location, and the discussion each reply belongs to. Use **Edit** or
+   location, and the discussion each reply belongs to. If two targets look
+   alike, expand **Selection details** to tell them apart. Use **Edit** or
    **Remove** to make corrections. Use Tab and Enter to operate buttons.
 4. Optional: Add a **Cover note**. You can send a note by itself.
 5. Choose **Send review**. To leave the preview without sending, press Esc.

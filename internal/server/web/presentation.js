@@ -1,3 +1,4 @@
+import {artifactStatement, originalSourceRange, targetLabel} from './artifacts.js';
 import {checkedResult, hostStatus, nonblank, replyAlerts, seal} from './conversation.js';
 import {protect, unlock} from './recovery.js';
 import {answerPlacement, answerSummary, answerText, answerWarning, checkQuestions, documentText, matchesQuestion, previewAnswer} from './questions.js';
@@ -63,30 +64,52 @@ function excerpt(quote) {
   return quote.length > 512 ? quote.slice(0, 512) + '…' : quote;
 }
 
-// Only a verified answer can supply an original choice. Its discussion
-// may now point to another passage, even at the same byte offsets.
-export function appendAnswerTarget(target, thread, position, revision, evidence, editing = false) {
+// Both the composer and preview read the visible thread again on refresh
+// or recovery. A saved reply contains neither a quote nor a placement.
+export function appendThreadTarget(target, thread, position, revision, evidence, action = 'preview') {
   const {messages: [opener], answer_selection: selected, anchor, original_quote, location} = thread;
+  const attached = location.state === 'attached';
+  const answer = answerText(thread);
   const name = document.createElement('bdi');
-  name.textContent = opener.author;
-  target.append(editing ? 'Answer by ' : 'Reply to ', name, ` · ${thread.status} · ${answerPlacement(thread, position)}`);
+  name.textContent = answer ? opener.author : thread.author;
+  const prefix = action !== 'edit' ? 'Reply to ' : answer ? 'Answer by ' : 'Discussion by ';
+  target.append(prefix, name, ` · ${thread.status}`);
+  if (thread.target) {
+    const label = document.createElement('bdi');
+    label.textContent = targetLabel(thread.target, true);
+    target.append(' · ', label);
+    evidence.push(targetLabel(thread.target), originalSourceRange(anchor));
+  }
+  const range = attached ? `UTF-8 bytes ${location.start}–${location.end} (end exclusive)` : location.state;
+  evidence.push(`Current revision ${revision} · ${range}`);
+  if (!answer) {
+    if (attached) target.append(` · ${position(location.start)}`);
+    else {
+      const reason = location.reason || (location.state === 'ambiguous' ? 'multiple matches' : 'no verified match');
+      target.append(` · Unplaced · ${reason}`);
+    }
+    const display = action === 'preview' ? excerpt : text => text;
+    return answerWarning(thread) || (thread.target ? artifactStatement(thread, display) : display(anchor.quote));
+  }
+
+  // Only a verified answer can supply an original choice. The discussion
+  // may now point to another passage, even at the same byte offsets.
+  target.append(` · ${answerPlacement(thread, position)}`);
   evidence.push(`Message ${opener.id}`, `Question ${opener.answer.question_id} · ${opener.answer.digest}`,
     `Answered on ${selected.revision} · UTF-8 bytes ${selected.start}–${selected.end}`, original_quote);
-  const attached = location.state === 'attached';
-  const range = attached ? `UTF-8 bytes ${location.start}–${location.end}` : location.state;
-  evidence.push(`Current revision ${revision} · ${range}`);
   if (anchor.quote !== original_quote) {
     const passage = document.createElement('bdi');
     passage.textContent = excerpt(anchor.quote);
     target.append(document.createElement('br'), attached ? 'Current passage: ' : 'Last selected passage: ', passage);
     evidence.push(anchor.quote);
   }
+  return answer;
 }
 
 // The queue belongs to one live binding. Local recovery is deliberately
 // separate from ordinary immediate drafts, even when a thread ID matches.
 export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, getDraft, synced,
-  presentationChanged, targetLabel, position, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, questions, sourceText, navigate}) {
+  presentationChanged, position, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, questions, sourceText, navigate}) {
   const {document_id, instance, path, presentation} = getView();
   const {review_id, title, author: presenter, submission_key} = presentation;
   const modal = room.modal(dialog);
@@ -158,28 +181,10 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       row.dataset.threadId = thread_id;
       evidence.push(`Thread ${thread_id}`);
       block.hidden = !thread;
-      block.textContent = '';
-      // Derive context from the visible thread, never a saved excerpt.
-      const answer = thread && answerText(thread);
-      if (!thread) target.append('Reply · Thread unavailable');
-      else if (answer) {
-        appendAnswerTarget(target, thread, position, getView().revision, evidence);
-        block.textContent = answer;
-      } else {
-        const {location, author} = thread;
-        const name = document.createElement('bdi');
-        name.textContent = author;
-        target.append('Reply to ', name, ` · ${thread.status}`);
-        if (thread.target) {
-          target.append(` · ${targetLabel(thread.target, true)}`);
-          evidence.push(targetLabel(thread.target));
-        }
-        if (location.state === 'attached') {
-          target.append(` · ${position(location.start)}`);
-          evidence.push(`Current revision ${getView().revision} · UTF-8 bytes ${location.start}–${location.end}`);
-        } else target.append(location.state === 'ambiguous' ? ' · Unplaced · multiple matches' : ' · Unplaced');
-        block.textContent = answerWarning(thread) || excerpt(thread.anchor.quote);
-      }
+      if (!thread) {
+        target.append('Reply · Thread unavailable');
+        block.textContent = '';
+      } else block.textContent = appendThreadTarget(target, thread, position, getView().revision, evidence);
     } else {
       row.dataset.start = start;
       if (item.target) {
@@ -211,8 +216,12 @@ export function createPresentation({signal, request, room, notify, refresh, clea
 
   function showInspection(box, thread) {
     const {start, end} = thread.location;
-    const context = [`Thread ${thread.id} · UTF-8 bytes ${start}–${end}`, sourceText(start, end)];
-    if (thread.target) context.push(targetLabel(thread.target));
+    const current = sourceText(start, end);
+    const context = [`Thread ${thread.id} · UTF-8 bytes ${start}–${end}`];
+    if (thread.target) {
+      context.push(targetLabel(thread.target), `Current source: ${current}`);
+      if (current !== thread.anchor.quote) context.push(`Original source: ${thread.anchor.quote}`);
+    } else context.push(current);
     const answer = answerText(thread);
     const warning = answerWarning(thread);
     if (answer && thread.original_quote !== thread.anchor.quote) context.push(thread.original_quote);
@@ -412,7 +421,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
         const before = previous?.get(id);
         const now = threadFor(id);
         if (checkSelections || before?.controls[0].guard !== now?.controls[0].guard ||
-            before?.location.state !== now?.location.state || before?.answer_selection || now?.answer_selection ||
+            before?.location.state !== now?.location.state || before?.current_quote !== now?.current_quote ||
+            before?.answer_selection || now?.answer_selection ||
             answerWarning(before) || answerWarning(now)) showTarget(item);
       }
     }

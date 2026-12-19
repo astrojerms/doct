@@ -1,9 +1,9 @@
-import {createArtifacts, targetLabel} from './artifacts.js';
+import {createArtifacts, originalSourceRange, targetLabel} from './artifacts.js';
 import {createCollaboration} from './collaboration.js';
 import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
-import {appendAnswerTarget, createPresentation} from './presentation.js';
+import {appendThreadTarget, createPresentation} from './presentation.js';
 import {answerDetails, answerSummary, answerText, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
@@ -458,11 +458,10 @@ function updateComposer() {
   const edit = draft.op === 'edit';
   const thread = draft.id && view.threads.find(t => t.id === (edit ? draft.parent : draft.id));
   const stale = staleDraft();
-  const target = draft.target || thread?.target;
-  const answer = thread && answerText(thread);
-  composerTarget.hidden = !target && !answer;
-  composerTarget.textContent = target ? targetLabel(target, true) : '';
-  if (thread?.target) composerTarget.append(` · ${targetPlacement(thread.location)} · Original source`);
+  const showThread = thread && (reply || thread.target || answerText(thread));
+  composerTarget.hidden = !draft.target && !showThread;
+  composerTarget.textContent = draft.target ? targetLabel(draft.target, true) :
+    draft.private && reply && stale ? 'Stale · ' : '';
   message.setAttribute('aria-describedby', composerTarget.hidden ? 'warning' : 'composer-target warning');
   composer.querySelector('label').textContent = edit ? `Edit ${draft.kind}` : reply ? 'Reply' : 'Comment';
   $('#edit-note').hidden = !edit;
@@ -470,25 +469,25 @@ function updateComposer() {
   if (presentation) {
     let label = 'Shared immediately, outside your review.';
     if (draft.private) {
-      const selection = reply ? (thread && !answer ? `Reply to ${thread.author}` : 'Reply') :
-        stale ? 'Previous selection' : position(draft.start);
+      const selection = reply ? 'Reply' : stale ? 'Previous selection' : position(draft.start);
       label = `Private · ${selection}. Cancel discards this draft.`;
     }
     $('#post-mode').textContent = label;
   }
-  composerDetails.hidden = !draft.private && !target && !answer;
+  let context = draft.quote;
+  composerDetails.hidden = !draft.private && composerTarget.hidden;
   if (composerDetails.hidden) {
     composerDetails.open = false;
     composerDetails.querySelector('p').textContent = '';
   } else {
-    const evidence = [`Reviewed revision ${draft.revision}`];
+    const evidence = draft.revision ? [`Reviewed revision ${draft.revision}`] : [];
     if (draft.id) evidence.push(`Thread ${edit ? draft.parent : draft.id}`);
     else evidence.push(`UTF-8 byte ${draft.start}`);
-    if (target) evidence.push(targetLabel(target));
-    if (answer) appendAnswerTarget(composerTarget, thread, position, view.revision, evidence, edit);
+    if (draft.target) evidence.push(targetLabel(draft.target));
+    if (showThread) context = appendThreadTarget(composerTarget, thread, position, view.revision, evidence, draft.op);
     composerDetails.querySelector('p').textContent = evidence.join('\n');
   }
-  quote.textContent = draft.quote ?? (thread && (answer || answerWarning(thread) || thread.anchor.quote)) ?? '';
+  quote.textContent = context ?? (thread && (answerWarning(thread) || thread.anchor.quote)) ?? '';
   quote.hidden = !quote.textContent;
   let warning = '';
   if (edit && (stale || !currentEdit(view))) {
@@ -917,7 +916,6 @@ function targetContext(card, {target, anchor, location, id}) {
   summary.textContent = 'Target details';
   details.replaceChildren(summary);
   function inspect() {
-    const originalEnd = anchor.start + encoder.encode(anchor.quote).length;
     const add = text => {
       const info = document.createElement('p');
       info.textContent = text;
@@ -925,7 +923,7 @@ function targetContext(card, {target, anchor, location, id}) {
     };
     add(`Thread ${id}`);
     add(targetLabel(target));
-    add(`Original revision ${anchor.revision} · UTF-8 bytes ${anchor.start}–${originalEnd} (end exclusive)`);
+    add(originalSourceRange(anchor));
     add(`Current revision ${view.revision}`);
     if (location.state !== 'attached') return;
     const {start, end} = location;
@@ -1367,7 +1365,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   if (initial && view.presentation) {
     presentation = createPresentation({
       signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, presentationChanged,
-      getView: () => view, getDraft: () => draft, synced: () => synced, targetLabel, position, syncTargets: () => artifacts.sync(),
+      getView: () => view, getDraft: () => draft, synced: () => synced, position, syncTargets: () => artifacts.sync(),
       restoreTarget, restoreComposition, closeComposer, updateComposer, questions,
       sourceText: (start, end) => decoder.decode(source.subarray(start, end)),
       navigate(id, messageID) {

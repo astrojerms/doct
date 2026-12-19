@@ -228,6 +228,57 @@ async function checkEdgeDetails(root, details, edge) {
   await summary.press('Enter');
 }
 
+presentTest('a private reply follows a renamed diagram node without presenting original source as current',
+  async ({ page, presentation }) => {
+    const { present, cli } = presentation;
+    const source = ['~~~mermaid', 'flowchart LR', '%% id: jobs', 'B[Run]', '~~~'].join('\n');
+    const ready = await present(source);
+    const { path: file } = ready;
+    const node = cli('artifacts', file).artifacts[0].elements.find(item => item.kind === 'node');
+    const { thread } = cli('comment', file, '--target', JSON.stringify(node.target), '--author', 'Ada', '--body', 'Ready?',
+      '--expected-document-id', ready.document_id, '--revision', ready.revision);
+    await joinReview(page, ready);
+    await button(card(page, thread.id), 'Reply').press('Enter');
+    const composer = page.locator('#composer');
+    await page.locator('#message').fill('What was renamed?');
+    const moved = `# Café\n\n${source.replace('B[Run]', 'B[Wrapped up]')}`;
+    writeFileSync(file, moved);
+    const visible = { useInnerText: true };
+    async function checkTarget(root) {
+      await expect(root).toContainText('Current source: B[Wrapped up]', visible);
+      await expect(root).toContainText('Original source: B[Run]', visible);
+      await expect(root).toContainText('Line 6, column 1', visible);
+      await expect(root).not.toContainText(/UTF-8 bytes|sha256:/, visible);
+      await root.locator('summary').press('Enter');
+      const { location, anchor } = cli('thread', file, thread.id).thread;
+      await expect(root).toContainText(`UTF-8 bytes ${location.start}–${location.end}`, visible);
+      await expect(root).toContainText(`UTF-8 bytes ${anchor.start}–${anchor.start + Buffer.byteLength(anchor.quote)}`, visible);
+      await expect(root).toContainText(anchor.revision, visible);
+      await root.locator('summary').press('Enter');
+    }
+    await checkTarget(composer);
+    await expect(button(composer, 'Queue reply')).toBeDisabled();
+    await button(composer, 'Inspect thread').press('Enter');
+    await button(composer, 'Use current thread').press('Enter');
+    await button(composer, 'Queue reply').press('Enter');
+    await inspect(page);
+    const row = items(page);
+    await checkTarget(row);
+    await expect(button(page, 'Send review')).toBeEnabled();
+    writeFileSync(file, moved.replace('B[Wrapped up]', 'C[Wrapped up]'));
+    await expect(row).toContainText(/Stale.*Unplaced/, visible);
+    await expect(row).toContainText('Original source: B[Run]', visible);
+    await expect(row).not.toContainText(/Line 6|Wrapped up/);
+    await expect(button(row, 'Inspect thread')).toBeDisabled();
+    writeFileSync(file, moved);
+    await checkTarget(row);
+    await expect(button(page, 'Send review')).toBeDisabled();
+    await button(row, 'Inspect thread').press('Enter');
+    await button(row, 'Use current thread').press('Enter');
+    await submit(page);
+    expect(cli('feedback', ready.review_id).events[0].replies).toMatchObject([{ thread_id: thread.id }]);
+  });
+
 presentTest('identify implicit connections sharing a statement without exposing generated keys', async ({ page, presentation }) => {
   const literal = `@sha256:${'a'.repeat(64)}`;
   const chain = 'A[Run] -->|yes| B[Run] --> A -->|no| B';

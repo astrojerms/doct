@@ -28,6 +28,77 @@ async function queueByKeyboard(page, query, occurrence, body) {
   await expect(message(page)).toBeHidden();
 }
 
+test('a private reply identifies the selected occurrence through recovery and live changes', async ({ page, presentation }) => {
+  const { present, cli } = presentation;
+  const source = '# A\r\n\r\nCafé: worker and worker.';
+  const ready = await present(source);
+  const file = ready.path;
+  const [first, second] = [14, 25].map(start => cli('comment', file, '--quote', 'worker', '--start', String(start),
+    '--author', 'Ada', '--body', 'Why this one?').thread);
+  await join(page, ready);
+  const composer = page.locator('#composer');
+  const visible = { useInnerText: true };
+  async function checkOccurrence(root, column) {
+    await expect(root).toContainText(`Reply to Ada · open · Line 3, column ${column}`, visible);
+    await expect(root.locator('blockquote')).toHaveText('worker');
+    await expect(root).not.toContainText(/UTF-8 bytes|sha256:/, visible);
+  }
+  await button(card(page, first.id), 'Reply').press('Enter');
+  await checkOccurrence(composer, 7);
+  await button(composer, 'Cancel').press('Enter');
+  await button(card(page, second.id), 'Reply').press('Enter');
+  await checkOccurrence(composer, 18);
+  await message(page).fill('The second one?');
+  await inspect(page);
+  await button(preview(page), 'Protect draft').press('Enter');
+  const code = page.locator('#recovery-code');
+  await expect(code).toBeVisible();
+  const secret = await code.textContent();
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await page.locator('#author').fill('Jo');
+  await inspect(page);
+  await page.locator('#recovery-input').fill(secret.trim());
+  await button(preview(page), 'Restore draft').press('Enter');
+  await expect(message(page)).toHaveValue('The second one?');
+  await page.keyboard.press('Escape');
+  await checkOccurrence(composer, 18);
+  await composer.locator('summary').press('Enter');
+  await expect(composer).toContainText(second.id, visible);
+  await expect(composer).not.toContainText(first.id, visible);
+  await expect(composer).toContainText('UTF-8 bytes 25–31', visible);
+  await composer.locator('summary').press('Enter');
+
+  writeFileSync(file, `Moved\r\n${source}`);
+  await expect(composer).toContainText('multiple matches', visible);
+  await expect(composer).not.toContainText('Line 3', visible);
+  await expect(button(composer, 'Queue reply')).toBeDisabled();
+  cli('reattach', file, second.id, '--quote', 'worker', '--start', '32');
+  await expect(composer).toContainText('Line 4, column 18', visible);
+  await expect(button(composer, 'Queue reply')).toBeDisabled();
+  await button(composer, 'Inspect thread').press('Enter');
+  await button(composer, 'Use current thread').press('Enter');
+  await button(composer, 'Queue reply').press('Enter');
+  await inspect(page);
+  await expect(items(page)).toContainText('Reply to Ada · open · Line 4, column 18', visible);
+  await submit(page);
+  expect(cli('feedback', ready.review_id).events[0].replies).toMatchObject([
+    { thread_id: second.id, body: 'The second one?' },
+  ]);
+
+  await queueReply(page, second.id, 'Follow-up');
+  await inspect(page);
+  const row = items(page);
+  await row.locator('summary').press('Enter');
+  await expect(row).toContainText('Line 4, column 18', visible);
+  change({ cli, file }, 'delete-thread', second.id);
+  await expect(row).toContainText('Thread unavailable', visible);
+  await expect(row).not.toContainText(/worker|Line 4|UTF-8 bytes|Ada/);
+  await expect(row).toContainText('Follow-up', visible);
+  await expect(button(preview(page), 'Send review')).toBeDisabled();
+});
+
 test('a private reply distinguishes the original answer from the passage the discussion moved to', async ({ page, presentation }) => {
   const { cli, present } = presentation;
   const question = '~~~doct-question\nversion: 1\nid: go\nkind: approve\nprompt: Proceed?\n~~~';

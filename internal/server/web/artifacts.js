@@ -8,6 +8,23 @@ const form = $('#region-form');
 const preview = $('#region-preview');
 const dimensions = ['x', 'y', 'width', 'height'];
 const items = new Map();
+const encoder = new TextEncoder();
+
+// The current statement is a bounded preview for the attached range.
+// Never substitute the original selection when current evidence is absent.
+export function artifactStatement({anchor, location, current_quote}, excerpt) {
+  const attached = location.state === 'attached';
+  if (attached && current_quote === anchor.quote) return `Current source: ${excerpt(current_quote)}`;
+  const original = `Original source: ${excerpt(anchor.quote)}`;
+  if (!attached) return original;
+  const current = current_quote ? `Current source: ${excerpt(current_quote)}` : 'Current source unavailable';
+  return `${current} · ${original}`;
+}
+
+export function originalSourceRange({start, quote, revision}) {
+  const end = start + encoder.encode(quote).length;
+  return `Original revision ${revision} · UTF-8 bytes ${start}–${end} (end exclusive)`;
+}
 
 export function targetLabel(target, compact = false) {
   const {kind, artifact, element, image, rect} = target;

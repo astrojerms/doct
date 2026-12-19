@@ -1420,10 +1420,17 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   if (initial && workspace) workspace.opened(view);
   if (initial && location.hash) {
     // Only an explicit workspace choice carries a visit through resolution.
-    reader.select(active(), {viaLink: true, acknowledge: updates.acknowledge});
+    const target = active();
+    reader.select(target, {viaLink: true, acknowledge: updates.acknowledge});
     if (workspace?.target.kind === 'passage') showPassage(workspace.target);
     else if (workspace?.target.kind === 'document') article.focus({preventScroll: true});
-    else focusThread('card');
+    else {
+      focusThread('card');
+      if (updates.searchText) {
+        reader.revealWorkspaceHit(target, updates.searchText);
+        updates.searchText = undefined;
+      }
+    }
   }
   if (!initial && changed && workspace?.target.kind === 'passage' && workspace.target.revision !== view.revision) {
     notify('This passage link is stale. The source revision changed.');
@@ -1530,9 +1537,9 @@ const workspace = document.documentElement.hasAttribute('data-workspace') ? crea
     setConnection('Connecting');
     return unsent;
   },
-  open(target, acknowledge) {
+  open(target, acknowledge, searchText) {
     controller = new AbortController();
-    updates = {signal: controller.signal, documentID: target.document, prefix: `/d/${target.document}`, acknowledge};
+    updates = {signal: controller.signal, documentID: target.document, prefix: `/d/${target.document}`, acknowledge, searchText};
     refresh();
   }
 }) : null;

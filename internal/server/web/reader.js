@@ -13,6 +13,17 @@ const results = $('#results');
 const more = $('#more-results');
 const context = $('#source-match');
 const pageSize = 50;
+const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function quoteHit(thread, re, i) {
+  const {anchor, original_quote} = thread;
+  let index = re ? anchor.quote.search(re) : 0;
+  const original = index < 0 && original_quote !== anchor.quote;
+  if (original) index = original_quote.search(re);
+  if (index >= 0 || (thread.target && re.test(targetLabel(thread.target)))) {
+    return {thread, i, original, index: Math.max(0, index)};
+  }
+}
 
 // Count bytes once, in source order, even for many matches in a long run.
 // Unicode simple folding can match a different number of bytes than the query.
@@ -151,7 +162,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     if (!view) return;
     read.update(view);
     const restricted = author.value || assignee.value || status.value || unread.checked;
-    const expression = query.value && query.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const expression = literal(query.value);
     const next = restricted ? '' : expression;
     if (next !== pattern) {
       clearMatch();
@@ -162,7 +173,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     threads.clear();
     discussions = [];
     for (const [i, thread] of view.threads.entries()) {
-      const {id, messages, anchor, original_quote} = thread;
+      const {id, messages} = thread;
       const card = cardFor(id);
       const fresh = read.unread(thread);
       card.querySelector('.unread').hidden = !fresh;
@@ -181,11 +192,9 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
           }
         }
         if (!matched) {
-          let index = re ? anchor.quote.search(re) : 0;
-          const original = index < 0 && original_quote !== anchor.quote;
-          if (original) index = original_quote.search(re);
-          matched = index >= 0 || (!!thread.target && re.test(targetLabel(thread.target)));
-          if (matched && (!unread.checked || fresh)) discussions.push({thread, i, original, index: Math.max(0, index)});
+          const hit = quoteHit(thread, re, i);
+          matched = !!hit;
+          if (matched && (!unread.checked || fresh)) discussions.push(hit);
         }
       }
       const included = matched && (!unread.checked || fresh);
@@ -226,11 +235,26 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     filter();
   }
 
+  // Recheck the selected target against the authorized snapshot. A message
+  // may have been edited since the workspace returned its snippet. Never
+  // substitute a different message or quote if it no longer matches.
+  function revealWorkspaceHit({thread, id}, text) {
+    if (!thread) return;
+    const re = new RegExp(literal(text), 'iu');
+    if (id) {
+      const message = thread.messages.find(item => item.id === id);
+      const index = message.body.search(re);
+      if (index >= 0) revealEvidence({thread, message, index});
+    } else {
+      const hit = quoteHit(thread, re);
+      if (hit) revealEvidence(hit);
+    }
+  }
+
   // Resolve the evidence on the current card only after a deliberate visit.
   // A filter-only result has no text to reveal. A reply hit must not open the
   // generated message on the opener, or the separate answer details.
   function revealEvidence({thread, message, original, index}) {
-    if (!query.value) return;
     const card = cardFor(thread.id);
     const content = card.querySelector(message ? '.message[aria-current] .answer-message > .message-body' :
       original ? ':scope > details[data-evidence-key="quote"] > blockquote' :
@@ -307,7 +331,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
     } else {
       const hit = discussions[index - sources.length];
       navigate(hit.thread.id, 'card', hit.message?.id);
-      revealEvidence(hit);
+      if (query.value) revealEvidence(hit);
     }
   }
 
@@ -471,7 +495,7 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
   };
 
   return {
-    search, outline, nextUnread, nextMatch, step, filtersChanged, select, clearMatch,
+    search, outline, nextUnread, nextMatch, step, filtersChanged, select, clearMatch, revealWorkspaceHit,
     update(snapshot, markdown) {
       if (view?.revision !== snapshot.revision) {
         // Preserve the query and discussion identity. A source position or

@@ -312,8 +312,8 @@ func (s *Store) read(check func(string) error, images asset.Set) (Source, File, 
 			return Source{}, File{}, err
 		}
 	}
-	source := Source{Snapshot: w.snapshot(), images: images}
-	if err := source.validate(&file); err != nil {
+	source := NewSource(w.snapshot(), images)
+	if err := source.Validate(&file); err != nil {
 		return Source{}, File{}, err
 	}
 	if err := w.source.bound.CheckIdentity(); err != nil {

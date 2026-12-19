@@ -52,8 +52,8 @@ func LoadWithAssets(doc document.Snapshot, images asset.Set) (Source, File, erro
 	if err != nil {
 		return Source{}, File{}, err
 	}
-	source := Source{Snapshot: doc, images: images}
-	if err := source.validate(&file); err != nil {
+	source := NewSource(doc, images)
+	if err := source.Validate(&file); err != nil {
 		return Source{}, File{}, err
 	}
 	return source, file, nil
@@ -317,10 +317,10 @@ func (w *writeSet) update(file File, check func(string) error, images asset.Set,
 			return err
 		}
 	}
-	source := Source{Snapshot: w.snapshot(), images: images}
+	source := NewSource(w.snapshot(), images)
 	if w.review.info == nil {
 		file = NewFile()
-	} else if err := source.validate(&file); err != nil {
+	} else if err := source.Validate(&file); err != nil {
 		return err
 	}
 	write, err := fn(&source, &file)
@@ -332,7 +332,7 @@ func (w *writeSet) update(file File, check func(string) error, images asset.Set,
 	}
 	var tmp stagedFile
 	if write {
-		if err := source.validate(&file); err != nil {
+		if err := source.Validate(&file); err != nil {
 			return err
 		}
 		data, err := w.encode(&file)

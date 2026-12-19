@@ -12,6 +12,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/question"
 )
 
 const (
@@ -42,6 +43,7 @@ type DeliveryItem struct {
 	SectionID    string `json:"section_id"`
 	SectionStart int    `json:"section_start"`
 	TargetDigest string `json:"target_digest,omitempty"`
+	AnswerDigest string `json:"answer_digest,omitempty"`
 }
 
 // DeliveryReply occupies Index in the combined preview. Items fill the gaps.
@@ -196,7 +198,10 @@ func (f *File) replyIndex(deliveries []Delivery) map[string]replyEvidence {
 // Presentation streams may interleave, including after a Git merge. Each
 // stream preserves its own opening order and reply order on each discussion.
 // Across presentations a thread can recur, but no submitted message can.
-func (f *File) validateDeliveries(ids map[string]bool) error {
+func (f *File) validateDeliveries(ids map[string]bool, answers int) error {
+	if (answers != 0) != (f.Version == 8) || answers != 0 && len(f.Deliveries) == 0 {
+		return fmt.Errorf("submitted answers require version 8 and delivery evidence")
+	}
 	var replies map[string]replyEvidence
 	if f.Version >= 6 {
 		replies = f.replyIndex(f.Deliveries)
@@ -256,6 +261,7 @@ func (f *File) validateDeliveries(ids map[string]bool) error {
 				threads[f.Threads[j].ID] = j + 1
 			}
 		}
+		var questions submittedQuestions
 		for j, item := range d.Items {
 			pos := threads[item.ThreadID]
 			_, submittedReply := replies[item.MessageID]
@@ -264,11 +270,20 @@ func (f *File) validateDeliveries(ids map[string]bool) error {
 				!f.matchesOpener(&f.Threads[pos-1], d, item) {
 				return fmt.Errorf("delivery %d item %d: invalid opening comment reference", i, j)
 			}
+			if item.AnswerDigest != "" {
+				if !questions.observe(f, &f.Threads[pos-1], d, j) {
+					return fmt.Errorf("delivery %d item %d: invalid submitted answer", i, j)
+				}
+				answers--
+			}
 			delete(threads, item.ThreadID)
 			s.lastThread = pos
 		}
 		s.cursor, s.finished = d.Cursor, d.Finish
 		streams[d.ReviewID] = s
+	}
+	if answers != 0 {
+		return fmt.Errorf("missing answer delivery evidence")
 	}
 	return nil
 }
@@ -278,7 +293,7 @@ func (f *File) validateDeliveries(ids map[string]bool) error {
 func (f *File) matchesReply(e replyEvidence, d *Delivery, reply DeliveryReply) bool {
 	var created time.Time
 	if m := e.message; m != nil {
-		if m.Author != d.Author || m.typed() || m.Agent || f.history(m.ID).Owner != "" {
+		if m.Author != d.Author || m.typed() || m.Answer != nil || m.Agent || f.history(m.ID).Owner != "" {
 			return false
 		}
 		created = m.CreatedAt
@@ -309,7 +324,7 @@ func (f *File) matchesOriginalReplies(d *Delivery, replies []DraftReply) bool {
 		ref := d.Replies[i]
 		e := index[ref.MessageID]
 		if ref.Index != reply.Index || ref.ThreadID != reply.ThreadID || e.threadID != ref.ThreadID ||
-			!f.matchesReply(e, d, ref) || !f.matchesOriginalBody(e.message, e.retired, d.Author, reply.Body) {
+			!f.matchesReply(e, d, ref) || !f.matchesOriginalBody(e.message, e.retired, d.Author, reply.Body, nil) {
 			return false
 		}
 	}
@@ -318,9 +333,9 @@ func (f *File) matchesOriginalReplies(d *Delivery, replies []DraftReply) bool {
 
 // For an opener or reply, compare the retry with the original submission,
 // never a correction. Only the fingerprint survives withdrawal and purge.
-func (f *File) matchesOriginalBody(m *Message, r *retired, author, body string) bool {
+func (f *File) matchesOriginalBody(m *Message, r *retired, author, body string, answer *question.Answer) bool {
 	var original string
-	probe := Message{Author: author, Body: body}
+	probe := Message{Author: author, Body: body, Answer: answer}
 	if r != nil {
 		probe.ID, probe.CreatedAt, original = r.ID, r.CreatedAt, r.Current
 	} else {
@@ -330,7 +345,10 @@ func (f *File) matchesOriginalBody(m *Message, r *retired, author, body string) 
 		original = steps[0].Before
 	}
 	if original == "" {
-		return m.Body == body
+		if m.Answer == nil && answer == nil {
+			return m.Body == body
+		}
+		original = msgDigest(*m)
 	}
 	return original == msgDigest(probe)
 }

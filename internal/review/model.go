@@ -12,6 +12,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/question"
 )
 
 type File struct {
@@ -41,17 +42,18 @@ type Thread struct {
 }
 
 type Message struct {
-	ID        string          `json:"id"`
-	Author    string          `json:"author"`
-	CreatedAt time.Time       `json:"created_at"`
-	Body      string          `json:"body"`
-	Deleted   bool            `json:"deleted,omitempty"`
-	EditedAt  *time.Time      `json:"edited_at,omitempty"`
-	EditedBy  string          `json:"edited_by,omitempty"`
-	Request   *ReviewRequest  `json:"request,omitempty"`
-	Response  *ReviewResponse `json:"response,omitempty"`
-	Address   *Address        `json:"address,omitempty"`
-	Agent     bool            `json:"agent,omitempty"`
+	ID        string           `json:"id"`
+	Author    string           `json:"author"`
+	CreatedAt time.Time        `json:"created_at"`
+	Body      string           `json:"body"`
+	Deleted   bool             `json:"deleted,omitempty"`
+	EditedAt  *time.Time       `json:"edited_at,omitempty"`
+	EditedBy  string           `json:"edited_by,omitempty"`
+	Request   *ReviewRequest   `json:"request,omitempty"`
+	Response  *ReviewResponse  `json:"response,omitempty"`
+	Address   *Address         `json:"address,omitempty"`
+	Agent     bool             `json:"agent,omitempty"`
+	Answer    *question.Answer `json:"answer,omitempty"`
 }
 
 func NewFile() File {
@@ -121,7 +123,7 @@ func (s *Suggestion) ValidateDecision() error {
 
 // Validate checks stored data without requiring the original Markdown.
 func (f *File) Validate() error {
-	if f.Version < 1 || f.Version > 7 || f.Version == 2 && len(f.History) == 0 {
+	if f.Version < 1 || f.Version > 8 || f.Version == 2 && len(f.History) == 0 {
 		return fmt.Errorf("unsupported review version %d or missing history", f.Version)
 	}
 	if f.Version == 1 && f.History != nil {
@@ -140,7 +142,7 @@ func (f *File) Validate() error {
 	if err := f.validateIndex(ids); err != nil {
 		return err
 	}
-	used := 0
+	used, answers := 0, 0
 	lookup := func(id string) history {
 		h := f.history(id)
 		if h.Target != "" {
@@ -181,6 +183,9 @@ func (f *File) Validate() error {
 					}
 					if r.Decision == "" {
 						child := lookup(r.ID)
+						if isAnswerID(t.ID, r.ID) {
+							answers++
+						}
 						// An immutable message's origin commits to its entire
 						// contents. It can never have a management action.
 						if r.Origin == r.Current && (f.Version < 3 || child.Target != "") {
@@ -233,7 +238,15 @@ func (f *File) Validate() error {
 			if err := addresses.observe(f.Version, j); err != nil {
 				return fmt.Errorf("thread %d message %d: %w", i, j, err)
 			}
-			if err := lookup(m.ID).validateMessage(m, ""); err != nil {
+			child := lookup(m.ID)
+			if err := child.validateMessage(m, ""); err != nil {
+				return fmt.Errorf("thread %d message %d: %w", i, j, err)
+			}
+			submitted := isAnswerID(t.ID, m.ID)
+			if submitted {
+				answers++
+			}
+			if err := child.validateAnswer(m, submitted); err != nil {
 				return fmt.Errorf("thread %d message %d: %w", i, j, err)
 			}
 		}
@@ -262,7 +275,7 @@ func (f *File) Validate() error {
 	if used != len(f.History) {
 		return errors.New("history references an unknown target")
 	}
-	return f.validateDeliveries(ids)
+	return f.validateDeliveries(ids, answers)
 }
 
 func (f *File) Find(id string) (*Thread, error) {

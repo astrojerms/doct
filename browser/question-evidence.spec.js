@@ -100,6 +100,8 @@ test('a missing choice on refresh does not turn an edited rejection into ordinar
     await expect(page.locator('#question-results')).toBeEmpty();
     await activate(page, 'Close questions');
     await activate(page, 'Search');
+    await page.locator('#query').fill(unavailable);
+    await expect(page.locator('#results button')).toHaveCount(0);
     await page.locator('#query').fill('Yes');
     await expect(page.locator('#results')).toContainText(unavailable);
     await page.keyboard.press('Escape');
@@ -112,6 +114,56 @@ test('a missing choice on refresh does not turn an edited rejection into ordinar
     await expect(row(page)).toContainText('Unanswered');
     await expect(card(page, id)).not.toContainText(unavailable);
     await expect(card(page, id)).toContainText('Please explain');
+  });
+
+test('search matches authored text, not answer labels, and refreshes warnings on the focused result',
+  async ({ page, presentation, request }) => {
+    const { cli, present } = presentation;
+    const ready = await start(present);
+    const id = await answer(request, ready);
+    const [opener, reply] = cli('reply', ready.path, id, '--body', 'Why No (false)?').thread.messages;
+
+    // Hold the first unchanged-article poll until the result is focused.
+    await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+    const now = Date.now();
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(now + 10000);
+    await join(page, ready);
+    await activate(page, 'Search');
+    const query = page.locator('#query');
+    const hits = page.locator('#results button');
+    await query.fill('Current answer');
+    expect(cli('search', ready.path, '--query', 'Current answer').threads).toEqual([]);
+    await expect(hits).toHaveCount(0);
+    await query.fill('No (false)');
+    await expect(hits).toHaveAttribute('data-message-id', reply.id);
+    await expect(hits).toContainText(reply.body);
+    await query.fill('prompt: Proceed?');
+    await expect(hits).toHaveCount(2);
+    await expect(hits.last()).toHaveAttribute('data-thread-id', id);
+    await expect(hits.last()).toContainText('prompt: Proceed?');
+
+    await query.fill(opener.body);
+    await query.press('ArrowDown');
+    await expect(hits).toHaveAttribute('data-message-id', opener.id);
+    await expect(hits).toBeFocused();
+    await expect(hits).not.toContainText(unavailable);
+    await page.route('**/api/document', async route => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace('"value":false', '"value":true,"value":false');
+      await route.fulfill({ response, body });
+    }, { times: 1 });
+    await page.clock.fastForward(1500);
+    await expect(hits).toContainText(unavailable);
+    await expect(hits).toContainText(opener.body);
+    await expect(hits).toBeFocused();
+    await page.clock.fastForward(1500);
+    await expect(hits).not.toContainText(unavailable);
+    await expect(hits).toBeFocused();
+    await page.keyboard.press('Enter');
+    const entry = message(card(page, id), opener.id);
+    await expect(entry).toHaveAttribute('aria-current', 'true');
+    await expect(entry.locator('.answer-result')).toContainText('No (false)');
   });
 
 test('contradictory openers cannot supply choices, authors or counts alongside valid and ordinary discussions',

@@ -1,5 +1,5 @@
 import {targetLabel} from './artifacts.js';
-import {answerText, answerWarning} from './questions.js';
+import {answerWarning} from './questions.js';
 
 const $ = selector => document.querySelector(selector);
 const article = $('#document');
@@ -174,12 +174,10 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
         if (re) {
           for (const [position, m] of messages.entries()) {
             if (m.deleted) continue;
-            let index = m.body.search(re);
-            const answer = index < 0 && !position && answerText(thread);
-            if (answer) index = answer.search(re);
+            const index = m.body.search(re);
             if (index < 0) continue;
             matched = true;
-            if (!unread.checked || fresh) discussions.push({thread, i, message: m, position, index, answer});
+            if (!unread.checked || fresh) discussions.push({thread, i, message: m, position, index});
           }
         }
         if (!matched) {
@@ -283,14 +281,14 @@ export function createReader({shared, room, navigate, active, cardFor, project, 
       title.textContent = `Source · bytes ${start}–${end}`;
       detail.textContent = snippet(text, from);
     } else {
-      const {thread, i, message, position, original, answer, index: at} = discussions[index - sources.length];
+      const {thread, i, message, position, original, index: at} = discussions[index - sources.length];
       item.dataset.threadId = thread.id;
       if (message) item.dataset.messageId = message.id;
       const place = thread.unhighlighted ? `${thread.location.state} · highlight removed` : thread.location.state;
       const label = message ? `Message ${position + 1} · ${message.author}` : thread.author;
       title.textContent = `#${i + 1} · ${label} · ${thread.status} · ${place}` +
         (read.unread(thread) ? ' · unread' : '');
-      detail.textContent = snippet(answer || message?.body || (original ? thread.original_quote : thread.anchor.quote), at);
+      detail.textContent = snippet(message?.body ?? (original ? thread.original_quote : thread.anchor.quote), at);
       const warning = message && answerWarning(thread, message);
       if (warning) detail.prepend(`${warning} `);
       if (thread.target) detail.prepend(`${targetLabel(thread.target)} · `);

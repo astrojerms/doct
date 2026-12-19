@@ -139,6 +139,17 @@ only if the snapshot actually returned an empty ID.
 }
 ```
 
+**Answer compatibility.** If your client understands `answer` and
+`answer_selection`, send exactly one `Doct-Questions: 1` header on each
+immediate POST, even if you sent it on the snapshot request. This includes
+presentations and `POST /d/ID/api/threads` in a workspace. The server
+requires it for any operation on a thread opened by a design answer,
+including replies, proposal decisions, and undo after withdrawal or
+deletion. A missing, repeated, or incorrect header on such a request
+returns `400` without changing either file. This prevents older clients
+from treating the explanation as the entire answer. Other threads don't
+require the header. It grants no permissions.
+
 **Session check.** Always send `instance`. Only ordinary open, single-file
 `serve` accepts its omission for `init`, `highlight`, text `comment`, `reply`,
 `resolve`, `reopen`, or `reattach`. A replacement listener can serve identical

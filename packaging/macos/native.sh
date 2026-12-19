@@ -84,7 +84,7 @@ check_refusal() {
     reject_unsupported "$1" "$2" reply plan.md "$id" --author Jo --body 'Must not be saved'
 }
 
-# Keep local commands offline; allow only the loopback presentation and live reads.
+# Keep local commands offline; allow only the loopback presentation and review.
 submit_answer() (
     local prior=$1 listener ready url status
     mkfifo ready
@@ -152,9 +152,9 @@ check_answer_upgrade() (
 )
 
 # Address evidence already makes v0.20 decode strictly. Use a separate copy
-# with only ordinary comments so the stale answer must trigger refusal itself.
+# with only ordinary comments so the answer must trigger refusal itself.
 check_live_answer() (
-    local listener url
+    local listener url answer_id
     local online=(/usr/bin/env -i HOME="$home" PATH="$review_path")
     mkdir live
     cd live
@@ -174,6 +174,32 @@ check_live_answer() (
 
     submit_answer ../resumed.json
     cp plan.md.doct.json v8.json
+
+    # The predecessor can preflight a reply without reading the discussion.
+    # Refuse the write itself, not just a later read of the changed review.
+    answer_id=$(jq -er '.thread_ids[0]' receipt.json)
+    local reply=(reply "$url" "$answer_id" --author Lee --body 'Why?' --json)
+    if "${online[@]}" "$work/old/doct" "${reply[@]}" > output 2> error; then
+        fail 'previous client replied without understanding the answer'
+    fi
+    [[ ! -s output ]] || fail 'previous client returned a partial reply'
+    grep -F 'Doct-Questions: 1' error
+    cmp original.md plan.md
+    cmp v8.json plan.md.doct.json
+
+    "${online[@]}" "$active" "${reply[@]}" > reply.json
+    jq -e --slurpfile send send.json --slurpfile reply reply.json '
+        $send[0].comments[0] as $item | $reply[0].thread as $thread |
+        $thread.id == .threads[1].id and $thread.messages == .threads[1].messages and
+        $thread.original_quote == $item.quote and $thread.messages[0].answer == $item.answer and
+        $thread.answer_selection == {revision: $send[0].revision, start: $item.start,
+            end: ($item.start + ($item.quote | utf8bytelength)), stale: false} and
+        ($thread.messages | map([.author, .body])) == [[$send[0].author, $item.body], ["Lee", "Why?"]]
+    ' plan.md.doct.json > /dev/null
+    "${online[@]}" "$work/old/doct" reply "$url" "$id" --author Lee --body 'Ready.' --json |
+        jq -e --arg id "$id" '.thread.id == $id and .thread.messages[-1].body == "Ready."' > /dev/null
+    cmp original.md plan.md
+    cp plan.md.doct.json replied.json
     printf 'Plain prose.\n' > edited.md
     cp edited.md plan.md
     "${online[@]}" "$active" threads "$url" --json |
@@ -189,7 +215,7 @@ check_live_answer() (
     [[ ! -s output ]] || fail 'previous reader returned partial feedback'
     grep -F 'invalid session response' error
     cmp edited.md plan.md
-    cmp v8.json plan.md.doct.json
+    cmp replied.json plan.md.doct.json
 )
 
 # Keep the original pair readable by the old copy for the uninstall checks.

@@ -117,6 +117,14 @@ The browser SHALL show current placement and discussion, link to threads by `#th
 
 `POST /api/threads` SHALL accept only JSON `op` values `init`, `highlight`, `comment`, `reply`, `resolve`, `reopen`, `reattach`, `edit`, `delete`, `unhighlight`, `delete-thread`, `undo` and guarded collaboration operations. Require `revision` and operation fields. Apply local `start` rules, validation and serialized writes. Return `document_id`, `revision` and any affected visible `thread`, or JSON `error` (409 for stale revision, instance or target).
 
+#### Scenario: Keep immediate changes compatible with design answers
+
+- **GIVEN** an ordinary review, presentation or workspace document with a thread opened by a design answer
+- **WHEN** a client posts an immediate operation on that thread, a message or proposal in it, or an undo that restores it
+- **THEN** the server SHALL require exactly one `Doct-Questions: 1` header on the POST itself, even for a stale or withdrawn answer, and check the target under lock before committing
+- **AND** without that signal, an otherwise valid request returns `400` without changing the source or sidecar, rather than letting an older client mistake the explanation for the decision
+- **AND** with it, an authorized reply preserves the visible opener's `answer` and the thread's `answer_selection` in the response; the header grants no authority and remains optional for unrelated threads in the same review
+
 #### Scenario: Check discussion intent even on loopback
 
 - **WHEN** a client submits `edit`, `delete`, `unhighlight`, `delete-thread` or `undo` even on an open session

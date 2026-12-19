@@ -69,12 +69,71 @@ function evidenceDetail(thread, id) {
   return detail;
 }
 
-function staleReason(thread, anchor, revision) {
+function targetReason(thread, anchor, revision) {
   const {location} = thread;
-  if (location.state !== 'attached') return `Stale · unplaced (${location.state})`;
-  if (location.start !== anchor.start || thread.anchor.quote !== anchor.quote) return 'Stale · passage moved';
-  if (revision !== anchor.revision) return 'Stale · source changed';
+  if (location.state !== 'attached') return 'unplaced';
+  if (location.start !== anchor.start || thread.anchor.quote !== anchor.quote) return 'moved';
+  if (revision !== anchor.revision) return 'stale';
   return '';
+}
+
+function staleReason(thread, anchor, revision) {
+  switch (targetReason(thread, anchor, revision)) {
+  case 'unplaced': return `Stale · unplaced (${thread.location.state})`;
+  case 'moved': return 'Stale · passage moved';
+  case 'stale': return 'Stale · source changed';
+  default: return '';
+  }
+}
+
+// A loaded page may reconnect to a pre-work listener. Mirror session.Work
+// for its v1–v6 discussion, which has no address reports or applied revisions.
+function legacyWork({threads, revision}) {
+  const work = [];
+  for (const thread of threads) {
+    if (thread.deleted) continue;
+    const {id, status, location, messages, suggestions = []} = thread;
+    const open = status !== 'resolved';
+    if (!open && !suggestions.some(s => s.status === 'pending')) continue;
+
+    const items = [], decided = [];
+    if (location.state !== 'attached') {
+      items.push({kind: 'placement_check', reason: location.state, detail: location.reason});
+    }
+    if (open) {
+      const answered = new Set();
+      for (const m of messages) {
+        if (!m.deleted && m.response) answered.add(m.response.request_id);
+      }
+      for (const m of messages) {
+        if (m.deleted || m.response || m.address || answered.has(m.id)) continue;
+        const item = {kind: 'needs_response', message_id: m.id, author: m.author, agent: m.agent};
+        if (m.request) {
+          item.request_id = m.id;
+          item.to = m.request.to;
+          item.revision = m.request.revision;
+          item.reason = targetReason(thread, m.request, revision);
+          if (item.reason) item.kind = 'placement_check';
+        }
+        items.push(item);
+      }
+    }
+    for (const s of suggestions) {
+      const proposal = {suggestion_id: s.id, author: s.author, agent: s.agent};
+      if (s.status !== 'pending') {
+        decided.push({...proposal, status: s.status, result: s.status === 'accepted' ? 'unknown' : 'rejected'});
+        continue;
+      }
+      const reason = targetReason(thread, s.anchor, revision);
+      if (reason) items.push({...proposal, kind: 'placement_check', reason});
+      items.push({...proposal, kind: 'pending_decision', revision: s.anchor.revision, stale: !!reason});
+    }
+    // A bare highlight or a thread with no visible messages is still open.
+    if (!items.length) items.push({kind: 'needs_response'});
+    work.push({thread_id: id, status, placement: location.state, items, decided,
+      kinds: Object.keys(kinds).filter(kind => items.some(item => item.kind === kind))});
+  }
+  return work;
 }
 
 function target(container, {start, quote, revision}, stale) {
@@ -202,7 +261,7 @@ function activityList({shared, room, getView, identity, refresh, navigate}) {
       } else if (mode === 'work') {
         // The same remaining work the CLI and MCP report, in review order.
         // Following an item never resolves, decides or assigns anything.
-        const work = (view.work ?? []).filter(g => positions.has(g.thread_id));
+        const work = view.work === undefined ? legacyWork(view) : view.work.filter(g => positions.has(g.thread_id));
         for (const g of work) {
           const index = positions.get(g.thread_id);
           const thread = view.threads[index];

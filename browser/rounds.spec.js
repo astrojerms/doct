@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test, openLive, painted } = require('./open');
-const { button, card, message } = require('./discussion');
+const { button, card, message, change } = require('./discussion');
 
 const fixtures = JSON.parse(readFileSync(join(__dirname, '..', 'internal', 'revision', 'testdata', 'inline.json'), 'utf8'));
 const panel = page => page.getByRole('region', { name: 'Review pass' });
@@ -729,6 +729,83 @@ test('mark every new discussion record beyond the first fifty shortcuts', async 
   const note = card(page, last.id);
   await expect(note.locator('header .since')).toHaveText('New since your pass');
   await expect(message(note, last.messages[0].id).locator('.since')).toHaveText('New since your pass');
+});
+
+test('remaining work survives reconnecting to a listener without work', async ({ page, session }) => {
+  const { file, cli, start, stop } = session;
+  const source = 'Use a queue.\nKeep history.\nCheck locks.\n';
+  writeFileSync(file, source);
+  const { thread, revision } = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?');
+  const reply = cli('reply', file, thread.id, '--body', 'Share it?').thread.messages.at(-1);
+  const gone = cli('reply', file, thread.id, '--body', 'Withdrawn').thread.messages.at(-1);
+  change(session, 'delete', thread.id, gone.id);
+  const ask = to => cli('request', file, thread.id, '--to', to, '--body', 'Check?').thread.messages.at(-1);
+  const answered = ask('Ada');
+  cli('approve', file, answered.id, '--author', 'Ada', '--revision', revision, '--body', 'Checked.');
+  const outstanding = ask('Kai');
+  const rejected = cli('suggest', file, thread.id, '--with', 'stack').suggestion;
+  cli('reject', file, rejected.id);
+  const bare = cli('highlight', file, '--quote', 'history').thread;
+  const resolved = cli('comment', file, '--quote', 'locks', '--body', 'Already resolved').thread;
+  const pending = cli('suggest', file, resolved.id, '--with', 'leases').suggestion;
+  cli('resolve', file, resolved.id);
+
+  const url = await start();
+  await openLive(page, url);
+  const work = page.getByRole('dialog', { name: 'Remaining work' });
+  const group = id => work.locator(`[data-group="${id}"]`);
+  await button(page, 'Remaining work').click();
+  await expect(work).toContainText('3 threads with remaining work');
+  const current = await work.textContent();
+  await button(work, 'Close').click();
+  await stop();
+  await expect(page.locator('#connection')).not.toHaveText('Live');
+
+  // Keep the running page. Return real rendered snapshots with only the
+  // fields introduced after v0.19 omitted, including on later refreshes.
+  let explicitEmpty = false;
+  await page.route('**/api/document', async route => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    delete snapshot.headings;
+    if (explicitEmpty) snapshot.work = [];
+    else delete snapshot.work;
+    await route.fulfill({ response, json: snapshot });
+  });
+  expect(await start(new URL(url).host)).toBe(url);
+  await expect(page.locator('#connection')).toHaveText('Live', { timeout: 15000 });
+  await button(page, 'Remaining work').click();
+  await expect(work).toHaveText(current);
+  await expect(group(thread.id)).toContainText(`Message ${reply.id}`);
+  await expect(group(thread.id)).not.toContainText(gone.id);
+  await expect(group(thread.id)).not.toContainText(answered.id);
+  await expect(group(thread.id)).toContainText('Decided · rejected');
+  await expect(group(bare.id)).toContainText('Thread without a message');
+  await expect(group(resolved.id)).not.toContainText('Needs response');
+  await group(thread.id).getByRole('button', { name: /request to Kai/ }).press('Enter');
+  await expect(message(card(page, thread.id), outstanding.id)).toBeFocused();
+
+  await button(page, 'Remaining work').click();
+  writeFileSync(file, source + 'Another line.\n');
+  await expect(group(thread.id)).toContainText('Placement check · stale');
+  await expect(group(resolved.id)).toContainText('Pending decision · Stale');
+  writeFileSync(file, 'Plan:\n' + source.replace('locks', 'snapshots'));
+  await expect(group(thread.id)).toContainText('Placement check · moved');
+  await expect(group(thread.id)).toContainText('placement attached');
+  await expect(group(resolved.id)).toContainText('Placement check · detached');
+  await expect(group(resolved.id)).toContainText('Placement check · unplaced');
+  await group(resolved.id).locator('[data-reason="pending_decision"]').press('Enter');
+  const proposal = card(page, resolved.id).locator(`[data-suggestion-id="${pending.id}"]`);
+  await expect(proposal).toBeFocused();
+  await expect(button(proposal, 'Accept')).toHaveCount(0);
+
+  // An explicit empty list is authoritative even with visible threads.
+  explicitEmpty = true;
+  cli('reply', file, thread.id, '--body', 'Still open');
+  await expect(card(page, thread.id)).toContainText('Still open');
+  await button(page, 'Remaining work').click();
+  await expect(work).toContainText('No remaining work.');
+  await expect(work.locator('[data-group]')).toHaveCount(0);
 });
 
 test('follow evidence both ways and read remaining work', async ({ page, session }) => {

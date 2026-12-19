@@ -20,8 +20,9 @@ first, or get permission for an independent `--temporary` copy **without**
 the discussion.
 
 Presentations require doct v0.10.0 or later on trusted local storage.
-**Upgrade all readers and writers to v0.19.0 or later before sending a
-queued reply.** It requires [sidecar version 6](storage.md#review-format-versions).
+[Upgrade all readers and writers](../getting-started/installation.md#upgrade-a-shared-review)
+to v0.19.0 or later before sending a queued reply (format 6), and to
+**v0.21.0 or later before sending a design answer** (format 8).
 Anyone who can reach the **unauthenticated loopback** port can read the
 source, change the discussion, send, or finish. Don't forward the port.
 Check [permissions and limits](#permissions-and-limits) and
@@ -119,7 +120,8 @@ monotonic clock, even if someone touches the file. See
 
 To answer from the Markdown automatically, run the
 [Python host](../../examples/agent.py) from a trusted checkout on Linux or
-macOS with Python 3.8+ and `doct` on `PATH`:
+macOS with Python 3.8+ and a matching `doct` on `PATH` (v0.21.0 for
+[design decisions](../integrations/agent-hosts.md#discuss-a-design-decision)):
 
 ```text
 python3 examples/agent.py serve TASK STATE [FILE] [--asset RELATIVE ...] [--addr 127.0.0.1:PORT]
@@ -144,7 +146,11 @@ python3 examples/agent.py resume TASK STATE [--asset RELATIVE ...] [--addr 127.0
 The host calls `resume(task, event, context)` in process. A trusted Python
 integration can pass its own function to `agent.main(callback)`. `task` is
 the saved task; `event` is one visible submission. `context` contains
-`markdown`, `sections`, `items` in visible order, and `threads` keyed by ID.
+`markdown`, `sections`, `items` in visible order, `threads` keyed by ID,
+`question_scan`, and `questions` with document-wide `answered` flags.
+Use `items` for the submission's typed `answer` objects, not the flags.
+The built-in worker acknowledges the value and reviewed range instead of
+treating the explanation as a new question.
 Return a dictionary mapping submitted **message IDs** to nonblank reply
 text, not thread IDs, paths, commands, or tools. The host checks targets
 and guards and records actions. The callback runs as trusted code, not in
@@ -241,7 +247,8 @@ Each entry in `comments` has these fields:
 | `start`, `end`, `quote` | Original zero-based UTF-8 byte range, end exclusive, and exact source including intervening syntax and line endings. Not character counts or display positions. |
 | `section_id`, `section_start`, `heading` | Last heading at or before selection start, distinguished by occurrence and byte offset. Before any heading: `preamble`, offset `0`. Heading preview is empty when unknown. |
 | `target` | Artifact items only. Original whole artifact, member or rectangle, alongside the original source evidence. |
-| `current_revision`, `location` | Artifact items: current Markdown revision and placement. Only `attached` gives current `start` and `end`; otherwise inspect `reason`. |
+| `answer` | Design answers only: `question_id`, block `digest`, `kind`, and typed `value`. Use the event's `revision` and the comment's exact original question range and `quote`. |
+| `current_revision`, `location` | Artifact or answer items: current Markdown revision and placement. Only `attached` gives current `start` and `end`. |
 | `current_quote`, `current_heading` | When available, current source previews for an attached artifact; not the original quote or section. |
 | `stale` | Revision or placement mismatch, including reattachment to another copy or a region that can't be verified. Recheck current evidence before acting. |
 
@@ -249,6 +256,11 @@ Each entry in `comments` has these fields:
 code point boundary with a trailing ellipsis inside that limit. Section ID
 and start, quote and body remain exact. For a full heading, inspect the
 outline on the reviewed revision, not text on a newer revision.
+
+For an answer, `stale` uses the [same test as `questions`](cli.md#design-questions).
+A changed explanation doesn't replace the typed decision. A stale answer
+keeps the original fence and choice even if that ID now means something
+else. Withdrawal omits the whole comment, never moving its value to a reply.
 
 ### Reply fields and order
 
@@ -316,12 +328,12 @@ transmitting, freeze this operation and record the last known presentation
 cursor as its lower bound. Don't send that cursor in the request.
 
 For **Send review**, omit `finish` or set it to `false`. Include at least
-one of the following, with nonblank message bodies:
+one of the following. Every supplied body must be nonblank:
 
 | Field | Contents |
 | --- | --- |
 | `note` | Nonblank cover note, even on its own. **Permanent shared history**, not a withdrawable message. |
-| `comments` | Ordered new threads. Each item requires `start` (explicit zero-based UTF-8 byte offset), exact nonempty source `quote`, and `body`. For an artifact also supply the [structured `target`](../integrations/agents.md#ask-about-an-artifact) matching those bytes. |
+| `comments` | Ordered new threads. Each item requires `start` (explicit zero-based UTF-8 byte offset), exact nonempty source `quote`, and `body` (optional only with `answer`). For an artifact also supply the [structured `target`](../integrations/agents.md#ask-about-an-artifact) matching those bytes. |
 | `replies` | Ordered follow-ups. Each item requires only `index`, existing `thread_id`, inspected whole-thread `guard` from `thread.controls[0].guard`, and `body`. |
 
 Supply `index` even at zero. Use strictly increasing nonnegative integers
@@ -339,6 +351,49 @@ and the note.
 For **Finish review**, use `finish: true` with a separate operation ID
 and no note, comments, or replies. Finish closes new submissions for all
 reviewers of that presentation, not ordinary discussion.
+
+### Submit a design answer
+
+An answer counts as one opening comment. Use the [authorized snapshot](http-api.md#read-a-snapshot)
+for the reviewed revision. Require `question_scan: "complete"`. Copy the
+question's exact `start` and entire `quote` to the comment, then add
+`answer` with exactly these fields:
+
+| Field | Source |
+| --- | --- |
+| `question_id` | Question `id` |
+| `digest`, `kind` | Exact block digest and kind |
+| `value` | Reviewer's explicit [typed choice](../guides/questions.md#question-kinds), not the recommendation or an option label |
+
+For example, to inspect a **single comment** for No on `cutover` in the
+[migration plan](../examples/migration.md), run this from the repository
+root with `jq`. This doesn't send anything:
+
+```sh
+doct questions docs/examples/migration.md --json |
+  jq '.questions[] | select(.id == "cutover") |
+    {start, quote, answer: {question_id: .id, digest, kind, value: false}}'
+```
+
+For a real submission, use the **presentation's** snapshot, not another
+file. Optional `body` is the exact explanation. Omit it for a generated
+Markdown summary, such as `` Answer to `cutover` (approve): `false` ``.
+The summary uses compact JSON without a final newline. Within strings it
+escapes double quotes and backslashes, and encodes backticks and `@` as
+`\u0060` and `\u0040`. Explicit blank, empty, or null bodies are invalid.
+
+Supply at most one answer per question per submission. Never add `target`
+to the same comment or put `answer` on a reply, finish, or top-level
+request. For a new send, a wrong digest, partial quote, duplicate question,
+ineligible scan, unknown ID, invalid order, or mistyped value rejects the
+whole batch (`400`). A stale revision or reply guard conflicts (`409`).
+The listener checks the actual source under lock. It won't move a choice
+or coerce a string to a number or boolean.
+
+A later submission for the same ID opens another thread. One send with an
+answer, a reply, and a passage comment has two `comments`, one reply with
+`index: 1`, and one cursor. Expect two `thread_ids` and one `reply_ids`
+entry, not a separate answer ID or value in the receipt.
 
 ### Confirm the result
 
@@ -376,10 +431,14 @@ retry automatically.
 
 A deliberate identical retry returns the committed result without
 publishing again, even after changes to guards, grants, or source, another
-send, finish, withdrawal, or purge. This also applies to queued replies,
+send, finish, withdrawal, or purge. This applies to answers and queued replies,
 **not** immediate replies, suggestions, or acceptance. If the operation
 never committed, its original preconditions still apply. Changed intent
 under a committed ID conflicts, including a different index or guard.
+Keep the exact choices and whether `body` was supplied. Sending the
+generated summary instead of omitting `body` is a different operation.
+A matching request digest with inconsistent stored evidence proves
+neither success nor rejection.
 
 After `resume`, verify fresh readiness and deliberately confirm the new
 listener for the same reviewer, presentation, and document. Change **only**
@@ -398,14 +457,16 @@ confirm or rule out your operation.
   No symlink components (on macOS use `/private/tmp`, not `/tmp`), linked
   or special files. A normal editor save by rename can change the revision;
   a missing or replaced review is not silently adopted. Source and sidecar
-  are limited to **16 MiB each**, including after writes. To present a
+  are limited to **16 MiB each**, including after writes. The review
+  permits [32,768 array entries in total](storage.md#presentation-files-and-sessions),
+  including answer arrays in visible and retained messages. To present a
   review, its `document_id` must be at most 256 bytes. Title, presenter
   and reviewer must be nonblank UTF-8, at most 4,096 bytes each.
 - After a source change, even outside a selection, reselect each stale
   comment, inspect each reply's thread again, and reconsider the note, or
   remove the affected work. Preview again. An edit to the body can't
   refresh a target. See [submission limits](#submit-a-review-or-finish).
-- The browser and live terminal queue comments and replies privately while
+- The browser and live terminal queue comments, answers, and replies privately while
   submissions are open. Work survives live refreshes, **not** reload, quit,
   or a crash unless you enable [encrypted draft recovery](configuration.md#presentation-draft-recovery)
   for that draft. Finish from another client closes submissions without
@@ -476,9 +537,10 @@ Managed temporary files aren't eligible for source history.
 
 Presenting, reading, drafting, and posting an immediate reply don't
 require a format upgrade. A committed submission or finish requires at
-least v4, an artifact comment v5, and a queued reply v6. Use doct v0.19.0
-or later everywhere before that reply, including servers, MCP processes,
-and Git drivers. See [delivery records](storage.md#presentation-delivery-records).
+least v4, an artifact comment v5, a queued reply v6, and a design answer
+v8. Use doct v0.21.0 or later everywhere before sending an answer,
+including servers, MCP processes, and Git drivers.
+See [delivery records](storage.md#presentation-delivery-records).
 
 The raw sidecar can still reveal old passages and retained discussion.
 [Sharing with discussion](../guides/sharing.md#pack-an-editable-copy) includes the

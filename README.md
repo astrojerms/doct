@@ -43,6 +43,16 @@ Use your own name. Only marking a pass sets your starting point.
 [Upgrade everyone sharing the review](docs/getting-started/installation.md#upgrade-a-shared-review)
 before reporting feedback addressed or accepting a proposal with v0.20.0.
 
+## Ask for a decision
+
+[Ask reviewers to choose a storage model](docs/guides/questions.md),
+rank trade-offs, or set a retry limit in ordinary Markdown. Inspect the
+[example](docs/examples/migration.md) with `doct questions docs/examples/migration.md`.
+Reviewers can send answers alongside comments in a presentation. Even
+**Yes** grants no permission to implement a choice.
+[Upgrade everyone](docs/getting-started/installation.md#upgrade-a-shared-review)
+to v0.21.0 or later before the first answer. It requires review format 8.
+
 ## Iterate with an agent
 
 Run `doct doctor --host codex` or `doct doctor --host claude` in the

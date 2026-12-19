@@ -87,6 +87,38 @@ object, not to text in its statement. Immediate replies and assignments
 don't require attachment. [Queued replies](#submission-records) do.
 Reattachment, review requests, and proposals are text-only.
 
+### Design questions and answers
+
+A [design question](../guides/questions.md) is part of the Markdown, not
+an instruction or a review marker. `internal/question` scans top-level
+fenced blocks in the Markdown tree. A snapshot shares one bounded inventory.
+Collect ID claims even from malformed candidates before admitting a question.
+Exclude all claimants of a duplicate ID. If the scan can't check the whole
+document, offer no questions. The source remains selectable as text or
+code independently of the inventory.
+
+The question ID is local to a document and its digest covers only the
+literal fence. Neither proves a reviewer saw the current design. A submitted
+answer opens a text thread. Its immutable value belongs to the visible
+opening message, not the editable body or a mutable selection. Validate
+against the original quote even when the old file is gone, and against the
+whole reviewed source when available.
+
+`internal/session` derives `answer_selection` from the delivery's original
+revision and byte start, the thread's `original_quote`, and today's view.
+A current answer requires the same document revision, a complete scan, an
+exact unique match, and a discussion still anchored and attached there.
+A moved mark can be attached while the answer is stale. Corrections change
+guards, not choices. Withdrawal omits both choice and selection; no reply
+inherits them. Restoring matching evidence can change staleness without
+a delivery. `changes` and `watch` include this distinction.
+
+The browser receives the inventory even on article reuse. Go source clients
+request [questions and remaining work independently](../reference/http-api.md#read-a-snapshot)
+and check the evidence against the source. The CLI and MCP `questions`
+read adds `answered` per question and lists visible answers separately,
+including conflicts. This is a document snapshot, not a presentation log.
+
 ### Current discussion and retained history
 
 The [review format](../reference/storage.md#storage-and-safety) upgrades only
@@ -102,9 +134,10 @@ artifacts, starting a presentation, and drafting don't upgrade a review.
 | 5 | A published artifact discussion, immediately or in a batch |
 | 6 | A queued reply committed in a presentation |
 | 7 | [Address evidence](#address-evidence-and-remaining-work) or an acceptance that records `applied_revision` |
+| 8 | A submitted [design answer](#design-questions-and-answers) |
 
 The writer never downgrades, even after purge. Clients must reject versions
-they don't understand, including v0.19.0 clients reading format 7. Dropping
+they don't understand, including v0.20.0 clients reading format 8. Dropping
 an unknown field could lose history, attribution, or the selection. Validation
 covers typed selections and original evidence in retained **and** visible
 threads. A malformed stored selection makes the review invalid. A missing
@@ -413,6 +446,14 @@ ordered replies, including guards and indices, to the request digest input
 only when present. This preserves v4 and v5 replay. Exclude `instance`:
 an explicitly resumed listener can confirm a previous delivery.
 
+Version 8 adds an `answer_digest` on each submitted answer's delivery item.
+It binds the original selection and typed value to the opener. The message
+identity also binds that opener to this delivery position, not merely to
+an author or question ID. Neither the choice nor the explanation is copied
+into the delivery. Include the typed value and whether the explanation was
+supplied in the request digest. Omission and sending the generated summary
+are different intents. Answer-free operations keep their prior encodings.
+
 Check parent, author, and ordinary message origin against visible, saved,
 or retired evidence. For a replay after moderation, verify the original
 body using the message's own creation time and surviving fingerprints,
@@ -439,6 +480,12 @@ Project an artifact's original `target` separately from `current_revision`,
 on a stale revision. Without its matching grant, a region is stale even on
 unchanged source. Listener streams use their launch snapshots. A separate
 CLI poll or bound MCP launch must grant its own images for an in-place review.
+
+An answer travels in `comments`, alongside its original range, current
+visible body, `current_revision`, `location`, and the [same staleness test](#design-questions-and-answers)
+as a document read. The host checks the saved delivery and exact visible
+opener before replying by thread ID. Even a positive choice is data, not
+a request response, a proposal decision, or permission to act.
 
 The local CLI and explicitly [bound stdio MCP](../integrations/agents.md#receive-a-review)
 can poll without the listener. Recheck the binding before disclosure and while
@@ -494,6 +541,9 @@ The [Git driver](../guides/sharing.md#merge-sidecars-with-git) uses
   compatible extensions of a presentation's history can merge. A new reply
   can name an existing thread but can't claim a preexisting message. Offline
   return preserves hub deliveries but can't introduce new ones from the checkout.
+- Keep separate submitted answers by identity. Reject rewritten choices
+  and bindings, including substitutions on both branches. Offline sync
+  can bring back ordinary replies, not a new or changed answer or delivery.
 - Require each side to extend the base with coherent transitions per target.
   Compare action lineage, not wall-clock timestamps. Reject direct rewrites,
   missing evidence, and incompatible actions. A compatible older branch can't
@@ -635,8 +685,11 @@ are separate from the source and sidecar:
   keeps the random code, not the client store. A new listener requires
   trusted readiness and deliberate confirmation, never adoption by URL.
 
-For editable work recheck every selection, reply guard, and note. For
-uncertain work keep the original intent and cursor lower bound frozen.
+An encrypted checkpoint distinguishes unfinished answers from the queued
+values they would replace. It preserves invalid intermediate input for
+correction. For editable work recheck every selection, question definition,
+reply guard, and note. For uncertain work keep the original intent and
+cursor lower bound frozen.
 With recovery enabled, save them **before** transmission. The browser pins
 a key and reuses sealed bytes on that listener. The terminal checks and
 submits on one connection per attempt. Only an explicit retry reconciles

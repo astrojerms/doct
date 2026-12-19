@@ -172,6 +172,14 @@ with a fresh random nonce. Encryption at rest doesn't authenticate an open
 listener or protect an unlocked session. There's no transfer between
 clients, profiles, or browser origins.
 
+For [design questions](../guides/questions.md), an encrypted save keeps
+unfinished input, even an invalid value you're correcting, separately
+from the queued item it would replace. It preserves order, original
+selections, stale warnings, and whether you supplied an explanation.
+Your typing and selections don't enter presence, ordinary drafts, review
+passes, or host feedback. You can still unlock an earlier answer-free
+draft or pending operation. A comment on a fence stays a comment.
+
 ### Save or unlock a presentation draft
 
 1. **Enable recovery.** In the browser, choose **Preview review** and
@@ -187,7 +195,10 @@ clients, profiles, or browser origins.
    and press Enter. For a new listener, confirm **Use this session** or
    press `y` only after verifying the new binding. Unlocking doesn't send.
 4. **Inspect.** Check the restored composition, unfinished edits, preview
-   order, targets, and note. Reselect stale comments, inspect each changed
+   order, targets, and note. For an interrupted answer, use **Resume answer**
+   in the browser or continue in the terminal editor. Canceling restores
+   the previous queued item. [Recheck each stale answer](../guides/questions.md#revisit-a-decision),
+   reselect stale comments, inspect each changed
    reply target again, and reconsider the note after a source change.
    A peer's finish blocks a new send. To remove only this editable draft,
    choose **Discard draft** and confirm, or press `D` then `y` in the

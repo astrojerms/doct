@@ -85,6 +85,14 @@ The browser and terminal format messages without executing HTML or loading
 remote images. Editing starts with the original markup. CLI and MCP results
 keep the Markdown body, not rendered HTML.
 
+For a [design answer](questions.md#revisit-a-decision), **Edit** changes
+the explanation or generated summary, never the choice. To change a choice,
+submit a new answer in an open presentation. **Delete comment** on the
+original opener withdraws its answer and body, not the replies. Undoing
+the withdrawal restores both while retained. Restoring a hidden thread
+alone doesn't reverse a separate withdrawal. Reattachment moves only the
+discussion, not the question the reviewer answered.
+
 [Review requests and responses](../reference/review-commands.md#requests-and-responses)
 are permanent parts of their discussion. Unlike ordinary messages, they
 can't be individually edited or withdrawn. Post a new request to change
@@ -221,5 +229,7 @@ copies. It isn't secure disk erasure and won't remove matching text elsewhere.
 Unrelated actions remain recoverable. IDs, timestamps, digests and decision
 evidence can remain to guard against [resurrection on merge](sharing.md#merge-sidecars-with-git).
 Purging a discussion doesn't remove a [submitted cover note](../getting-started/working-with-agents.md#send-a-review)
-or the record that feedback was sent. It doesn't erase
+or the record that feedback was sent. Purging a withdrawn answer removes
+the retained value and bodies; purging edits of a **visible** answer keeps
+its current value and body. Neither erases
 [private Markdown checkpoints](revision-history.md#keep-or-remove-history).

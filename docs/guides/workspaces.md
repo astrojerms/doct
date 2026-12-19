@@ -209,7 +209,13 @@ doct workspace . doc "$design" threads --open --json
 doct workspace . doc "$design" changes --json
 ```
 
-Use `read`, `artifacts`, `outline`, `section`, `search`, `threads`, `thread`, `inbox`, `notifications`, `summary`, `changes` and `watch` on that ID. `watch` requires `--json`. Keep a separate cursor per document. `path` is a display label relative to the root, **not** a local path supplied by the server. `read` and `section` without JSON print original bytes, including any terminal controls.
+Use `read`, `artifacts`, `questions`, `outline`, `section`, `search`, `threads`, `thread`, `inbox`, `notifications`, `summary`, `changes`, and `watch` on that ID. `watch` requires `--json`. Keep a separate cursor per document. `path` is a display label relative to the root, **not** a local path supplied by the server. `read` and `section` without JSON print original bytes, including any terminal controls.
+
+To inspect [design questions and answers](../reference/cli.md#design-questions),
+run `doct workspace . doc "$design" questions --json` or call MCP
+`questions` with only the eligible `document_id`. Use **Questions** in
+the browser or `P` in the terminal. Workspace readers can inspect visible
+choices but can't submit answers. A workspace isn't a presentation.
 
 Workspace Markdown can show [diagrams and highlighted code](diagrams-and-images.md).
 Discuss a diagram, member, code block, table, or image reference. Local images
@@ -422,7 +428,7 @@ launch:
   ```
 
 The first [address report](../reference/review-commands.md#report-addressed-feedback)
-writes review format 7 for that document. Upgrade all readers and writers
+requires at least review format 7 for that document. Upgrade all readers and writers
 to doct v0.20.0 or later before granting comment access. No remote agent can
 assign, request, moderate, decide proposals, or write source. No MCP tool
 can purge or change personal settings.
@@ -469,13 +475,13 @@ a presentation's `review_id` isn't a workspace `document_id`.
 
 ### What moves
 
-Migration preserves [versions 4–6](../reference/storage.md#storage-and-safety),
-including submissions, queued replies that were sent, cover notes, finish
-records, and artifact selections. It doesn't redirect a presentation's
-local registration. Resume and feedback require the original binding,
-including the adjacent sidecar. Upgrade every workspace client and merge
-driver before publishing an artifact discussion (v0.13.0 or later) or
-sending a queued reply (v0.19.0 or later).
+Migration preserves [formats 1–8](../reference/storage.md#review-format-versions),
+including submitted answers, original questions, replies, cover notes,
+finish records, artifact selections, and address evidence. It doesn't
+redirect a presentation's local registration. Resume and feedback require
+the original binding, including the adjacent sidecar.
+[Upgrade every workspace client and merge driver](../getting-started/installation.md#upgrade-a-shared-review)
+to v0.21.0 or later before anyone sends a design answer.
 
 Each move preserves the review bytes, IDs and history. The project name is `.doct/reviews/KEY.doct.json`, where `KEY` is lowercase hexadecimal SHA-256 of the exact document ID bytes, without an added newline. It's not a hash of the source or path. For example, inspect the design's file name with:
 

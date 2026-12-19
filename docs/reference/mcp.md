@@ -79,6 +79,34 @@ alongside `thread`:
 
 If either field is missing, stop rather than assuming `false` or `[]`.
 
+### Inspect design decisions
+
+Call `questions` as a reader with `{}`, or in a workspace with only the
+eligible `document_id`. Decode the text result as the [CLI questions
+object](cli.md#design-questions) without a live CLI `instance`. The same
+scan, staleness rules, and aggregate limits apply. A missing inventory
+or an oversized result is a tool error. `read` stays a source read.
+
+Even with `--review`, `questions` shows the **document's** current questions
+and all visible answers. Only `feedback` identifies which submission belongs
+to the conversation. To [discuss a design decision](../integrations/agent-hosts.md#discuss-a-design-decision):
+
+1. Match the processed cursor, next submission, and both saved IDs
+   (`review_id` and `document_id`). Match each answer in `comments` by
+   `thread_id` and `message_id`, not by display name or question ID.
+2. Check the exact choice, original range, quote, and reviewed revision
+   against `questions` and the current `thread`. Verify `messages[0].answer`,
+   `original_quote`, `answer_selection`, current body, placement, and the
+   two bound fields above. Never treat `false`, `0`, or `[]` as missing.
+3. If authorized, [reply with a guard](#write-preconditions) through the
+   bound local commenter. Stop on changed, stale, hidden, reattached, or
+   conflicting evidence. Reconcile a lost result by message ID and saved
+   intent before advancing the cursor. Don't fall back to a CLI write.
+
+No tool submits answers. `comment`, `reply`, and `edit` reject `answer`.
+`approve` responds to a named request, not a design question. A design
+approval doesn't authorize a command, file read, edit, or implementation.
+
 ### Local roles and tool arguments
 
 Each role includes the tools of the previous role. `tools/list` returns the
@@ -87,7 +115,7 @@ change their target, identity, role, or personal defaults.
 
 | Role | Tools added | Arguments |
 | --- | --- | --- |
-| `reader` (default) | `read`, `artifacts`, `outline`, `threads`, `inbox`, `summary`, `notifications` | None; `inbox` and `notifications` use the launch handle |
+| `reader` (default) | `read`, `artifacts`, `questions`, `outline`, `threads`, `inbox`, `summary`, `notifications` | None; `inbox` and `notifications` use the launch handle |
 | | `search` | Optional `query`, `author`, `assignee`, `status` (`open` or `resolved`) on the launch file only |
 | | `section`, `thread` | `id` for the section or thread |
 | | `link` | Visible message `id`; returns a portable `link` fragment |
@@ -117,7 +145,7 @@ private checkpoints, or previewing or performing a purge.
 unchanged summary groups. No tool reads or marks a [review pass](../guides/revision-history.md#review-since-your-last-pass).
 A resumed agent can rebuild its queue from `work`, its saved delivery IDs,
 and a fresh `thread`. `address` reports evidence only. It can't resolve
-feedback or decide a proposal. The first `address` writes
+feedback or decide a proposal. The first `address` requires at least
 [review format 7](storage.md#review-format-versions). Upgrade all readers
 and writers to doct v0.20.0 or later before granting this permission.
 

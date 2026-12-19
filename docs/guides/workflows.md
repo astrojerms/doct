@@ -9,7 +9,7 @@ pairs the source with an adjacent file such as `plan.md.doct.json`. If your
 [workspace stores reviews elsewhere](workspaces.md#move-review-storage),
 don't initialize another review beside the source.
 
-- **Discuss:** [Vim or GitHub](#follow-a-discussion-from-vim-or-github) ·
+- **Discuss:** [Design choices](questions.md) · [Vim or GitHub](#follow-a-discussion-from-vim-or-github) ·
   [Diagrams, code, tables and images](#discuss-an-artifact) · [Agent review](#agent-review)
 - **Edit:** [Compare designs](#edit-markdown-and-compare-designs) ·
   [Review several documents](#review-several-documents)
@@ -150,7 +150,9 @@ Commands without `workspace` never discover project settings.
 To ask follow-up questions on an agent's answer, [send a round of
 comments and replies](../getting-started/working-with-agents.md#send-a-review).
 For automatic answers from the document, [run the local Python agent](../integrations/agent-hosts.md#run-the-local-agent).
-This is different from assigning work or requesting approval.
+To collect comparable choices from several reviewers, [ask a design question](questions.md).
+Each answer opens a separate thread. A Yes or No doesn't respond to a
+named review request, decide an edit, or grant permission.
 
 Assignment routes work. A mention such as `@sam` gets attention. To ask
 for evidence about a specific passage and revision, **send a review request**.

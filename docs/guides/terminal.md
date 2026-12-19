@@ -57,6 +57,44 @@ for example `doct tui http://127.0.0.1:7331 --author Jo`.
   Press `J` on a new reply alert to visit the message. The posting and
   recovery steps below describe ordinary messages, not queued reviews.
 
+## Answer a design question
+
+Press `P` or use `:` to find **Questions**. To jump to a specific prompt,
+press `:` and search by kind, such as `parameter`, or by ID, such as
+`Question retries`. Choose a result with the arrow keys and Enter.
+Step through prompts with `n` and `p`, scroll with `j` and `k`, and
+check the IDs. Press Enter in the question view to
+visit the fence. Press `t` in the document for raw source. `v` selects
+text and `Y` selects an artifact; neither answers a question. Press `P`
+to return. Use `[` and `]` to choose a submitted answer and `r` to visit
+its discussion.
+
+To answer, use doct v0.21.0 or later and the printed `doct tui URL`
+command for an [open presentation](questions.md#try-a-migration-review),
+not a file path, ordinary server, workspace, or finished presentation.
+
+1. In **Questions**, press `a` to start or revise an answer. Use Page Up
+   and Page Down to read long choices.
+2. Use Up and Down to move and Space to select or toggle an option.
+   In a ranking, `+` moves the selected option up and `-` moves it down.
+   For a parameter or clarification, type the value directly.
+3. Optional: Press Tab to add an explanation. Ctrl-J inserts a newline
+   there. Press Tab to return to the choice. Ctrl-K starts
+   [private recovery setup](../reference/configuration.md#presentation-draft-recovery).
+4. Press Enter to queue the answer privately, even for a checklist with
+   nothing checked. If a field is invalid, correct it and try again.
+   Esc cancels the edit; confirm when prompted to keep the prior item.
+5. Press `V` to inspect the whole review. Press `e` to revise, `d` then
+   `y` to remove one item, or `s` to send the displayed review. Finish
+   is [a separate action](../getting-started/working-with-agents.md#finish-or-reopen-the-review).
+
+If the source changes before sending, use `r` on each stale answer in the
+preview or Ctrl-R during an edit. Inspect the current question before
+confirming with `y`. Only an unchanged, unique question can be reselected.
+If it changed, remove the old item and choose again. If you already sent
+but lost the receipt, [retry that same send](../getting-started/working-with-agents.md#recover-a-send-or-finish)
+instead.
+
 ## Choose a reading view
 
 Press Ctrl-L to cycle through the views, even while selecting or drafting.

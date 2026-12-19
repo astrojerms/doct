@@ -4,6 +4,8 @@
 - [The demo didn't save my comment or left files behind](#the-demo-didnt-save-my-comment-or-left-files-behind)
 - [Skill setup fails or the host can't find doct](#skill-setup-fails-or-the-host-cant-find-doct)
 - [The agent hasn't responded to my review](#the-agent-hasnt-responded-to-my-review)
+- [I can't answer a design question](#i-cant-answer-a-design-question)
+- [A design answer is stale or missing](#a-design-answer-is-stale-or-missing)
 - [A draft is stale or missing](#a-draft-is-stale-or-missing)
 - [A discussion has no highlight](#a-discussion-has-no-highlight)
 - [A presentation won't start or resume](#a-presentation-wont-start-or-resume)
@@ -25,7 +27,7 @@
    In Bash or Zsh, `type -a doct` also shows aliases, functions, and older
    copies. Check any explicit executable path in your app's settings.
 3. Open a fresh shell and check the path and version again. For a release,
-   expect the exact tag, such as `doct v0.19.0`. `doct devel` means no usable
+   expect the exact tag, such as `doct v0.20.0`. `doct devel` means no usable
    version was embedded. With v0.18.0 or later, compare `doct doctor` with
    `doctor` run using the intended executable's absolute path. Each reports
    the copy that actually ran. Restart affected apps, servers, and MCP sessions.
@@ -145,6 +147,53 @@ Look for `review.submitted` in `events`. Check `replies` and `note` even
 when `comments` is empty. Only `review.finished` signals finish. This
 checks the history from the beginning. Don't repeat replies. Continue from the
 [last processed event](integrations/agent-hosts.md#continue-the-task).
+
+## I can't answer a design question
+
+1. **Check the review.** Use the printed URL from an open `present` or
+   `resume`, not a path, workspace, ordinary `serve` URL, or finished
+   review. Check `doct version` on the host and terminal. Use v0.21.0 or
+   later. An older listener can show the code block without providing a
+   question inventory. Protect unsent work before restarting anything.
+2. **Check discovery.** Run `doct questions URL --json` on the same
+   document. `unsupported` means the source isn't Markdown. `incomplete`
+   means doct couldn't check the whole file. Check [candidate counts and
+   byte limits](guides/questions.md#check-discovery-and-limits), including
+   malformed or unclosed fences. A `complete` scan with a missing ID
+   usually means an invalid block or duplicate ID. Check **all** claims,
+   including `ID: Storage` in a broken block. Move examples inside a
+   longer fence. Compare field order, spacing, and recommendations with
+   the [migration example](examples/migration.md), then run the read again.
+3. **Check the value.** Use [the question's exact type and bounds](guides/questions.md#question-kinds).
+   Select at least one item for `multiple`. Only `checklist` allows no
+   checks. Rank every option once. Type `0`, not `-0` or `0.0`. Keep text
+   on one line, without surrounding spaces. Use the explanation for more
+   lines. Clear it completely to omit it; spaces alone aren't valid.
+4. **Check the preview.** Queue or cancel unfinished edits. Inspect each
+   stale item, including replies. One bad item blocks the whole send.
+   A batch can have at most 100 comments, answers, and replies together
+   and 1 MiB of JSON. Also check the [review's storage limits](reference/storage.md#presentation-files-and-sessions).
+   If a send might have succeeded, [reconcile it first](getting-started/working-with-agents.md#recover-a-send-or-finish).
+
+## A design answer is stale or missing
+
+- **Still private:** Check **Preview review** or `V`. A recommendation or
+  an unqueued choice isn't an answer. After any source change, inspect
+  and reselect each unchanged question. Start over for a changed question.
+  A missing or ambiguous one can't be renewed. See [browser](guides/browser.md#answer-a-design-question)
+  or [terminal](guides/terminal.md#answer-a-design-question) controls.
+- **Already sent:** Inspect `doct questions URL --json`. A visible answer
+  can be stale even when attached. Compare the original fence and reviewed
+  revision to the current document and placement. Stale answers don't count
+  toward `answered`. Resolution doesn't hide an answer; withdrawal or
+  thread deletion does. Check the exact thread, not another reviewer's name.
+  For a temporary presentation, inspect its URL or managed copy, not the
+  file it was copied from.
+- **Read failed:** A missing inventory or an [oversized aggregate](reference/cli.md#design-questions)
+  isn't an empty list. Use `doct threads PATH --json` to inspect individual
+  discussions. If an older client refuses format 8, keep both files intact.
+  [Upgrade all readers and writers](getting-started/installation.md#upgrade-a-shared-review)
+  to v0.21.0 or later. Purging an answer won't downgrade the review.
 
 ## A draft is stale or missing
 
@@ -384,7 +433,7 @@ again. Don't share the path.
 ## An older doct can't open a review with address evidence
 
 The first address evidence, or the first acceptance that records its
-applied revision, upgrades the review to [format 7](reference/storage.md#review-format-versions).
+applied revision, requires at least [format 7](reference/storage.md#review-format-versions).
 doct v0.19.0 and earlier refuse to open it without rewriting it, with
 `malformed review JSON or unsupported field` or `unsupported review version
 7 or missing history`. Upgrade every copy that reads

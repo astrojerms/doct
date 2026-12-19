@@ -118,11 +118,12 @@ requires a fresh request. `agent: true` marks a remote agent's contribution,
 including ordinary messages and suggestions. A display name alone doesn't
 prove identity.
 
-A mention, assignment, or ordinary reply saying “approved” doesn't create
-or answer a request. Resolving the thread doesn't answer it either. Reopen
+A mention, assignment, ordinary reply saying “approved,” or Yes to a
+[design question](cli.md#design-questions) doesn't create or answer a
+request. Resolving the thread doesn't answer it either. Reopen
 it to respond. Neither outcome changes the source, assignment, resolution,
-or proposal status. You can't edit or withdraw a question or answer
-individually. Whole-thread deletion, undo, and local purge still apply.
+or proposal status. You can't edit or withdraw a named request or its
+response individually. Whole-thread deletion, undo, and local purge still apply.
 
 If you lose the response, look for the request ID across **all** messages.
 Later replies might have arrived. For example, in the
@@ -206,6 +207,12 @@ also report `stale` and `addressed_by`. Here `stale` describes the
 proposal's target, not the linked reports. Check each report ID in
 [`thread.address_state`](#report-addressed-feedback) for its own state.
 
+An open design answer counts as feedback by message and thread ID.
+`work` doesn't copy its value or create a request or a proposal. Use
+`questions` for unanswered questions and `thread` for the actual choice
+and replies. A correction to the explanation can make a report on it stale
+without changing the submitted choice.
+
 An outstanding request can need both a placement check and verification.
 Reporting it addressed doesn't answer the request or confirm its placement.
 For a request, `needs_response` and `placement_check` include `to`.
@@ -262,7 +269,7 @@ output, `thread` and `summary` distinguish **Stale address report** and
 never transfers to a corrected message. You can't edit, withdraw, or undo
 an address message.
 
-**The first address writes review format 7.** [Upgrade every reader and
+**An address requires at least review format 7.** [Upgrade every reader and
 writer](../getting-started/installation.md#upgrade-a-shared-review) to
 doct v0.20.0 or later first.
 
@@ -282,7 +289,7 @@ byte `start`, and `quote`. Starting with doct v0.20.0, an accepted suggestion
 also has `applied_revision`, the source revision its acceptance produced.
 An acceptance without it was recorded by an earlier release, and its
 result is unknown. The first acceptance that records `applied_revision`
-writes [review format 7](storage.md#review-format-versions). Rejections
+requires at least [review format 7](storage.md#review-format-versions). Rejections
 don't change the format. Inspect the `-`/`+` diff, but use the JSON strings
 for exact whitespace and line endings. The diff isn't a patch to run.
 
@@ -453,6 +460,11 @@ to either command to resume.
 | `threads` | New or changed visible discussions, including edits, withdrawals, mark changes, restored threads, placement, replies, assignments, suggestions and status, even for resolved threads |
 | `removed_sections`, `removed_threads` | IDs no longer present in the current view, including deleted threads |
 | `section_order`, `thread_order` | Ordering information when surviving IDs change relative order |
+
+A visible [design answer](cli.md#design-questions) appears as
+`messages[0].answer` with `answer_selection` on its thread. A change to
+`answer_selection.stale` alone can return the thread again. Withdrawal
+removes both fields. A later reply doesn't inherit them.
 
 A change stream compares snapshots; it is **not an edit log**. Saves can coalesce.
 Unchanged source shifted by an earlier edit need not be sent again; refresh

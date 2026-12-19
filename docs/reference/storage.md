@@ -59,7 +59,7 @@ regular files without hard links or symlinks anywhere in the path. The
 | Item | Limit |
 | --- | --- |
 | UTF-8 Markdown and review sidecar | 16 MiB **each**, including after writes |
-| Sidecar array entries | 32,768 **total** across all arrays, including nested messages, history, deliveries, and references to openers and replies |
+| Sidecar array entries | 32,768 **total** across all arrays, including array-valued answers in current or retained messages, history, deliveries, and references to openers and replies |
 | `document_id` | 256 bytes |
 | Title, presenter, and reviewer | Nonblank UTF-8, at most 4,096 bytes each |
 
@@ -93,6 +93,7 @@ to the `.doct.json` format, not the doct release.
 | 5 | Post or send an artifact comment, immediately or in a batch (requires doct v0.13.0 or later) | v0.12.0 |
 | 6 | Send a queued reply in a presentation, alone or in a batch (requires doct v0.19.0 or later) | v0.18.0 |
 | 7 | Report feedback addressed, or accept a proposal so that the review records its applied revision (requires doct v0.20.0 or later) | v0.19.0 |
+| 8 | Send a [design answer](../guides/questions.md), alone or with other feedback (requires doct v0.21.0 or later) | v0.20.0 |
 
 Reading, listing targets, following references, presenting and drafting don't
 upgrade a review. Ordinary local assignments and proposals don't require an
@@ -106,10 +107,11 @@ at most nine fractional digits.
 
 ### Presentation delivery records
 
-The first committed **queued reply** upgrades the sidecar to v6 in the
-same write. Posting an immediate reply, saving a draft, or rejecting a
-batch doesn't require v6. Sends without replies and finish retain their
-v4 or v5 request digests and omit reply fields, even in a v6 file.
+The first committed **queued reply** requires at least v6. The first
+committed **design answer** requires v8, even with no explanation. Posting
+an immediate reply, saving a draft, or rejecting a batch doesn't require
+either upgrade. Answer-free requests retain their earlier digest rules.
+Sends without replies and finish omit reply fields, even in a v8 file.
 
 `deliveries` is an append-only array. Each record includes `review_id`,
 `submission_id`, `cursor`, reviewer `author`, reviewed `revision`, and
@@ -120,7 +122,7 @@ feedback. A submission includes one or more of:
 | Field | Stored evidence |
 | --- | --- |
 | `note` | Permanent shared cover note. |
-| `items` | Ordered openers: `thread_id`, `message_id`, original byte `start`, `section_id`, and `section_start`. Only an artifact also has `target_digest` binding its original target and source evidence. |
+| `items` | Ordered openers: `thread_id`, `message_id`, original byte `start`, `section_id`, and `section_start`. An artifact adds `target_digest`; a design answer adds `answer_digest`. Never both. |
 | `replies` | Ordered references: original combined `index`, existing `thread_id`, and new `message_id`. No second selection, guard, or copy of the body. |
 
 Reply indices start at zero if a reply comes first. They must be explicit,
@@ -136,12 +138,36 @@ preserves delivery evidence and notes, not private undo payloads, host
 state, or [encrypted presentation drafts](configuration.md#presentation-draft-recovery).
 Digests can confirm guesses about removed content. They aren't encryption.
 
+### Submitted design answers
+
+In format 8, a submitted text thread's opening message can hold one
+[`answer`](cli.md#design-questions). Its body is an editable explanation
+or generated summary. The choice is immutable. The thread's `original_quote`
+preserves the original fence even after reattachment. The delivery's
+`revision` and item's `start` refer to that fence, not the current anchor.
+`answer_selection` is a read result, not stored data.
+
+`answer_digest` is `sha256:` and 64 lowercase hexadecimal digits binding
+the original opener, revision, byte start, quote, and typed choice.
+Delivery records don't repeat the value, body, or question. A substituted
+choice, conflicting retained versions, or a v8 file without answer delivery
+evidence invalidates the review. A changed document makes answers stale,
+not corrupt. Retrying a committed send checks the original evidence, even
+after correction, withdrawal, or purge.
+
+The **raw sidecar** can contain withdrawn choices and previous explanations.
+[Purging selected recovery data](../guides/discussions.md#purge-retained-content)
+doesn't remove permanent notes, independent replies, delivery boundaries,
+or the hashes needed to check history. Predictable answers like Yes or No
+can be guessed from hashes. [Share an appropriate copy](../guides/sharing.md#check-what-the-recipient-can-keep)
+rather than sending the raw file.
+
 ### Address evidence and applied revisions
 
 The first committed [address evidence](review-commands.md#report-addressed-feedback),
-or the first acceptance that records `applied_revision`, upgrades the
-sidecar to v7 in the same write. Rejections, replies, and other writes
-keep the existing version. A pending acceptance journal written by an
+or the first acceptance that records `applied_revision`, requires at least
+v7 in the same write. Rejections and ordinary replies don't require that
+upgrade. A pending acceptance journal written by an
 earlier release still recovers: doct records only the legacy `accepted`
 decision, with an unknown result, and doesn't upgrade the review.
 

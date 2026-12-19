@@ -25,8 +25,9 @@ copy](sharing.md#pack-an-editable-copy).
    A matching name, ID, plan, or login doesn't grant access, even if the
    account can accept proposals online.
 2. Choose a UTF-8 `.md` or `.markdown` file and its adjacent review
-   (`PATH.doct.json`, versions 1–6). For version 6, upgrade **both ends**
-   to v0.19.0 or later before checkout or reconnect. For a new review,
+   (`PATH.doct.json`, formats 1–8). [Upgrade both ends](../getting-started/installation.md#upgrade-a-shared-review)
+   before checkout or reconnect. Format 6 needs v0.19.0 or later, format 7
+   needs v0.20.0 or later, and format 8 needs v0.21.0 or later. For a new review,
    run `doct init PATH`.
    For project storage, [move the existing review back](workspaces.md#move-review-storage)
    instead. Sync doesn't read workspace settings or accept workspace
@@ -64,6 +65,12 @@ Local commands may allow unsupported actions that [block the
 whole exchange](#if-preview-refuses-the-work). An offline author name
 doesn't prove ownership or agent status. Choosing Markdown never counts
 as accepting a suggestion or approving work.
+
+You can read a [design answer](questions.md) offline and reply to its open
+thread. Submit answers only on the hub. Introducing or replacing an answer
+or delivery offline blocks the whole exchange. If the hub withdraws an
+answer, an independent reply can survive without restoring it. If the hub
+hides the thread, a new offline reply to it blocks publication.
 
 ### Files and permissions
 
@@ -399,6 +406,10 @@ previews and logs: even safely quoted text may be private.
   For `source`, `start_line` is one-based, `line_count` is zero at a gap,
   `base` is the affected original text and `before` and `after` give context.
   For `assignment`, inspect `thread_id` and `quote`.
+  A visible design answer from the hub has `answer` alongside its original
+  fence in `quote` and current body in `value`. Check `kind` for `answer`,
+  `edit`, or `restore`. Recheck staleness against the resulting Markdown
+  with `doct questions PATH` after sync.
 - Conflict `work` and `hub` are **values**, not paths. Empty means deletion
   or unassignment. Pass one `--resolve ID=work` or `--resolve ID=hub` per
   conflict, none for a clean plan. Never pass the replacement text itself.

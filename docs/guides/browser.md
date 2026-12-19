@@ -104,6 +104,42 @@ to return to an active draft. For navigation and reply keys, see
   mark everything read. An edit or other thread change can make a thread
   unread again.
 
+## Answer a design question
+
+Choose **Questions** and select a prompt by ID, or use its button beside
+the code block. **Previous question** and **Next question** move between
+prompts. **Visit source** takes you to the original fence. Select its text
+for an ordinary comment, not the controls.
+Reopen **Questions** to return. Check each visible answer against the
+question its author saw, especially if the answer is stale.
+
+In an open [presentation](questions.md#try-a-migration-review) with doct
+v0.21.0 or later:
+
+1. Choose **Answer privately**. Check option IDs even when labels match.
+   Use Tab to reach controls and Space to select an option. For a ranking,
+   use the move buttons, for example **Move safety up**. No dragging is
+   required. Recommendations don't select anything.
+2. Optional: Explain your choice. The explanation can have multiple lines,
+   even when the value must fit on one. Choose **Queue answer**. Correct
+   any field errors before continuing.
+3. Choose **Edit answer** to revise in place or **Cancel answer** to keep
+   the previous choice. Closing the dialog can leave an unfinished edit:
+   use **Resume answer** and queue or cancel it before sending or finishing.
+4. Choose **Close questions**, then **Preview review**. Remove unwanted
+   items. After a source change, edit each stale answer and choose
+   **Inspect question**. If the definition is unchanged, review the new
+   context and choose **Reselect question**. If it changed, **Start fresh**
+   clears your edit, including the explanation. Make a fresh choice.
+   Choose **Queue answer** again to replace the previous item.
+5. [Send the review](../getting-started/working-with-agents.md#send-a-review)
+   only when every item is ready. For recovery after a reload,
+   [protect the draft first](../reference/configuration.md#presentation-draft-recovery).
+
+An ordinary live review, workspace, or finished presentation lets you read
+questions and follow answers, not submit new ones. **Approve** on a named
+request below is a different action.
+
 ## Request review or suggest an edit
 
 Open **Inbox**, **Notifications**, or **Summary** from **Threads** or

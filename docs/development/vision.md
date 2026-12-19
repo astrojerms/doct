@@ -18,6 +18,11 @@ Even if the sentence disappears, reviewers can still find the original quote,
 read the replies, and decide whether to reattach the thread or resolve it.
 Sharing just the Markdown gives someone a clean document.
 
+The designer can [ask which storage model to use](../guides/questions.md)
+in the Markdown itself. Each reviewer's choice opens a separate discussion.
+Readers can distinguish a rejection from silence and see which decisions
+still apply after an edit. A choice never authorizes implementation.
+
 The designer can also [ask about one arrow or part of a wireframe](../guides/diagrams-and-images.md#choose-a-target).
 An agent can identify the selected connection without seeing the drawing.
 If the author moves a uniquely named step, the question can follow it. If two

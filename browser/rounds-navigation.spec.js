@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { renameSync, writeFileSync } = require('node:fs');
 const { openLive, painted } = require('./open');
-const { test, join } = require('./present');
+const { test, join, inspect, submit } = require('./present');
 const { button, card, change, message } = require('./discussion');
 
 async function search(page, query) {
@@ -9,6 +9,20 @@ async function search(page, query) {
   await page.locator('#query').fill(query);
   await page.locator('#query').press('Enter');
   await expect(page.locator('#comment-match')).toBeFocused();
+}
+
+// Hold only pass classification, not the validation of incoming answers.
+async function pauseClassification(page) {
+  await page.evaluate(() => {
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const gate = new Promise(resolve => { window.resumeDigests = resolve; });
+    const prefix = new TextEncoder().encode('doct-pass-id\0');
+    crypto.subtle.digest = async (algorithm, bytes) => {
+      const result = await digest(algorithm, bytes);
+      if (prefix.every((byte, i) => bytes[i] === byte)) await gate;
+      return result;
+    };
+  });
 }
 
 async function livePass(page, session) {
@@ -118,17 +132,7 @@ test('live pass updates leave comparison controls and newly chosen focus alone',
   await expect(source).toBeFocused();
   await expect(source).toBeInViewport();
 
-  // Hold the real digest result so focus can change between the incoming
-  // snapshot and its async classification, independent of browser speed.
-  await page.evaluate(() => {
-    const digest = crypto.subtle.digest.bind(crypto.subtle);
-    const gate = new Promise(resolve => { window.resumeDigests = resolve; });
-    crypto.subtle.digest = async (...args) => {
-      const result = await digest(...args);
-      await gate;
-      return result;
-    };
-  });
+  await pauseClassification(page);
   await record(later.messages[0].id).focus();
   const newest = reply(earlier);
   await expect(message(page, newest.id)).toBeVisible();
@@ -136,6 +140,100 @@ test('live pass updates leave comparison controls and newly chosen focus alone',
   await page.evaluate(() => window.resumeDigests());
   await expect(record(newest.id)).toBeVisible();
   await expect(button(page, 'Search')).toBeFocused();
+});
+
+test('an outdated comparison keeps focused records in sight and offers an update for a disappearing change',
+  async ({ page, session }) => {
+    const { cli, file, start } = session;
+    const plan = word => Array.from({ length: 16 }, (_, i) => `Task ${i}: ${word} plan.\n`).join('\n');
+    writeFileSync(file, plan('old'));
+    cli('init', file);
+    await openLive(page, await start());
+    await page.locator('#round > summary').press('Enter');
+    await button(page, 'Mark reviewed').press('Enter');
+    await expect(page.locator('#round-baseline')).toContainText('available');
+    writeFileSync(file, plan('new'));
+    await expect(page.locator('#document')).toContainText('new plan');
+    await button(page, 'Compare').press('Enter');
+    const { thread } = cli('comment', file, '--quote', 'Task 0', '--body', 'Why?');
+    const reply = () => cli('reply', file, thread.id, '--body', 'Check again.').thread.messages.at(-1);
+    for (let i = 0; i < 5; i++) reply();
+    const records = page.locator('#round-records');
+    await expect(records).toContainText('7 new');
+    const details = records.locator('summary').first();
+    await details.press('Enter');
+    await expect(details).toBeInViewport();
+    await pauseClassification(page);
+    writeFileSync(file, plan('revised'));
+    const update = button(page, 'Update comparison');
+    await expect(update).toBeVisible();
+    await expect(details).toBeFocused();
+    await expect(details).toBeInViewport({ ratio: 0.99 });
+    const newest = reply();
+    await page.evaluate(() => window.resumeDigests());
+    await expect(records.locator(`[data-target="message-${newest.id}"]`)).toBeVisible();
+    await expect(details).toBeFocused();
+    await expect(details).toBeInViewport({ ratio: 0.99 });
+    await expect(records.locator('details p').first()).toBeVisible();
+    await expect(records.locator('details p').first()).toContainText(thread.id);
+
+    await update.press('Enter');
+    const source = button(page, 'Source of change 12');
+    await source.focus();
+    await expect(source).toBeInViewport();
+    writeFileSync(file, plan('final'));
+    await expect(update).toBeVisible();
+    await expect(update).toBeFocused();
+    await expect(update).toBeInViewport();
+    await page.keyboard.press('Enter');
+    await expect(source).toBeVisible();
+    await expect(button(page, 'Compare')).toBeFocused();
+  });
+
+test('pass records retire obsolete choices before classification completes', async ({ page, presentation }) => {
+  const { cli, present } = presentation;
+  const ready = await present('~~~doct-question\nversion: 1\nid: go\nkind: approve\nprompt: Proceed?\n~~~\n\nContext');
+  const file = ready.path;
+  await join(page, ready);
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('available');
+  await button(page, 'Question · Proceed?').press('Enter');
+  await page.getByRole('radio', { name: 'No' }).press('Space');
+  await button(page, 'Queue answer').press('Enter');
+  await button(page, 'Close questions').press('Enter');
+  await inspect(page);
+  const { thread_ids: [id] } = await submit(page);
+  const opener = cli('thread', file, id).thread.messages[0].id;
+  const records = page.locator('#round-records');
+  const rows = records.getByRole('button');
+  await expect(rows).toHaveText([/Current answer: No/, /Current answer: No/]);
+  await pauseClassification(page);
+  cli('reattach', file, id, '--quote', 'Context');
+  const entry = message(page, opener);
+  await expect(entry).toContainText('Stale answer: No');
+  await expect(rows).toHaveText([/Stale answer: No/, /Stale answer: No/]);
+
+  await page.route('**/api/document', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    delete json.threads[0].messages[0].answer;
+    await route.fulfill({ response, json });
+  });
+  cli('reply', file, id, '--body', 'Why?');
+  await expect(entry).toContainText('Could not verify the original answer');
+  await expect(rows).toHaveText([/Could not verify/, /Could not verify/]);
+  expect(await records.textContent()).not.toContain('answer: No');
+  await page.unrouteAll({ behavior: 'wait' });
+  change({ cli, file }, 'edit', id, opener, 'Reconsider');
+  await expect(entry).toContainText('Stale answer: No');
+  expect(await records.textContent()).toContain('Reconsider');
+  change({ cli, file }, 'delete', id, opener);
+  await expect(records.locator(`[data-target="message-${opener}"]`)).toHaveCount(0);
+  expect(await rows.allTextContents()).toEqual([expect.stringContaining('Context')]);
+  expect(await records.textContent()).not.toContain('answer: No');
+  await page.evaluate(() => window.resumeDigests());
+  await expect(records).toContainText('Why?');
 });
 
 test('evidence replaces the search hit without retargeting a private comment', async ({ page, presentation }) => {
@@ -478,6 +576,30 @@ for (const [width, height] of [[1280, 900], [390, 740]]) {
     await expect(panel).toBeHidden();
     await page.keyboard.press('j');
     await expect(note).toBeInViewport();
+  });
+
+  test(`switching views from Commands preserves the passage at ${width}px`, async ({ page, session }) => {
+    await page.setViewportSize({ width, height });
+    const plan = word => `${word} plan.\n\n${'Context.\n\n'.repeat(50)}Read here.\n\n${'More.\n\n'.repeat(30)}`;
+    await session.open(plan('Old'));
+    const summary = page.locator('#round > summary');
+    await summary.press('Enter');
+    await button(page, 'Mark reviewed').press('Enter');
+    await expect(page.locator('#round-baseline')).toContainText('available');
+    writeFileSync(session.file, plan('New'));
+    const article = page.locator('#document');
+    await expect(article).toContainText('New plan.');
+    await summary.press('Enter');
+    const passage = article.getByText('Read here.');
+    for (const action of ['Compare', 'Full view']) {
+      await article.focus();
+      await passage.evaluate(node => node.scrollIntoView({ block: 'center' }));
+      const top = (await passage.boundingBox()).y;
+      await page.keyboard.press('Control+k');
+      await button(page.locator('#palette'), action).press('Enter');
+      await expect(article.locator('[data-ghost]')).toHaveCount(action === 'Compare' ? 1 : 0);
+      expect(Math.abs((await passage.boundingBox()).y - top), action).toBeLessThanOrEqual(1);
+    }
   });
 
   test(`Source of change reveals both marks on long lines at ${width}px`, async ({ page, session }) => {

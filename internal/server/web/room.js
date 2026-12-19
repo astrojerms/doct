@@ -426,7 +426,11 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
       for (const item of round.querySelectorAll('.round-actions button:enabled:not([hidden])')) {
         if (item.id === 'prev-change' || item.id === 'next-change') continue;
         command(item.textContent, () => {
-          showPass(item);
+          // View switches capture the visible passage before changing it.
+          // Revealing the controls first would make that the top of the page.
+          if (item.id === 'compare' || item.id === 'full-view' || item.id === 'update-comparison') {
+            article.focus({preventScroll: true});
+          } else showPass(item);
           item.click();
         });
       }

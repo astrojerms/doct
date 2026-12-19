@@ -53,26 +53,26 @@ async function sha256(text) {
 // applied revisions. Withdrawn messages are absent, never fingerprinted.
 function visibleRecords(view) {
   const out = [];
-  for (const thread of view.threads) {
-    out.push({key: `thread:${thread.id}`, thread: thread.id,
+  for (const [index, thread] of view.threads.entries()) {
+    out.push({key: `thread:${thread.id}`, index,
       state: [thread.status, thread.assignee ?? '', !!thread.unhighlighted, thread.anchor]});
     for (const m of thread.messages) {
       if (m.deleted) continue;
       const state = [m.author, !!m.agent, m.body, m.edited_at ?? '', m.request ?? null, m.response ?? null, m.address ?? null];
       const warning = answerWarning(thread, m);
       if (warning || m.answer) state.push(warning || m.answer);
-      out.push({key: `message:${m.id}`, thread: thread.id, message: m, warning, state});
+      out.push({key: `message:${m.id}`, index, message: m, warning, state});
     }
     for (const s of thread.suggestions ?? []) {
-      out.push({key: `suggestion:${s.id}`, thread: thread.id, suggestion: s,
+      out.push({key: `suggestion:${s.id}`, index, suggestion: s,
         state: [s.author, s.status, s.replacement, s.applied_revision ?? '', s.anchor]});
     }
   }
   return out;
 }
 
-async function fingerprints(view) {
-  return Promise.all(visibleRecords(view).map(async record => ({
+async function fingerprints(visible) {
+  return Promise.all(visible.map(async record => ({
     ...record,
     id: await sha256(`doct-pass-id\0${record.key}`),
     fingerprint: await sha256(`doct-pass-state\0${record.key}\0${JSON.stringify(record.state)}`)
@@ -177,6 +177,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     compareButton.disabled = !held;
     compareButton.setAttribute('aria-pressed', String(mode !== 'full'));
     fullButton.setAttribute('aria-pressed', String(mode === 'full'));
+    const focused = document.activeElement;
     const changes = mode === 'compare' && comparison ? comparison.items.length : 0;
     prevButton.disabled = nextButton.disabled = !changes;
     saveButton.hidden = restoreButton.hidden = !savable;
@@ -185,24 +186,52 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     forgetButton.disabled = !held;
     update.hidden = mode !== 'outdated';
     list.hidden = mode !== 'compare' || !changes;
+    if (mode === 'outdated' && (list.contains(focused) || focused === prevButton || focused === nextButton)) {
+      update.focus();
+    } else if (focused === update && update.hidden) compareButton.focus();
   }
 
   function preserveFocus(change) {
     const focused = document.activeElement;
-    if (!records.contains(focused)) return preserveMargin(change);
+    if (!scroller.contains(focused)) return preserveMargin(change);
     const top = focused.getBoundingClientRect().top;
     change();
     if (document.activeElement === focused) scroller.scrollTop += focused.getBoundingClientRect().top - top;
   }
 
-  // Every snapshot has fresh cards. While fingerprints are pending, retire
-  // links to records that are no longer visible, never following a reused
-  // position. A withdrawn keyboard target leaves focus on the group itself.
-  function retireMissing() {
-    for (const item of records.querySelectorAll('button')) {
-      const target = document.getElementById(item.dataset.target);
-      if (target && !target.classList.contains('deleted')) continue;
-      const row = item.parentElement;
+  function describeRow(row, record) {
+    const view = getView();
+    const {index, message, suggestion, warning} = record;
+    const current = view.threads[index];
+    const {location} = current;
+    const where = location.state === 'attached' ? position(location.start) : `Not placed · ${location.state}`;
+    const what = suggestion ? 'proposal' : warning ? 'message (answer evidence unavailable)' :
+      message?.answer ? 'answer' : message ? 'message' : 'thread';
+    const description = recordLabel(current, message, suggestion, view.revision);
+    const label = `${row.dataset.kind} ${what} · thread #${index + 1} · ${current.status} · ${where} · ${description}`;
+    if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
+    const decision = suggestion ? ` · ${proposalOutcome(suggestion)}` : '';
+    const detail = `Thread ${current.id} · ${record.key.replace(':', ' ')}${decision}`;
+    const evidence = row.lastChild.lastChild;
+    if (evidence.textContent !== detail) evidence.textContent = detail;
+  }
+
+  // A surviving row can depend on other records, notably the thread's
+  // opening answer. Refresh it from verified evidence before awaiting any
+  // fingerprint, and retire links that no longer have a visible target.
+  function refreshRows(visible) {
+    const remaining = new Map();
+    for (const row of records.children) {
+      if (row.id) remaining.set(row.id.slice('round-'.length), row);
+    }
+    for (const record of visible) {
+      if (!remaining.size) break;
+      const row = remaining.get(record.key);
+      if (!row) continue;
+      describeRow(row, record);
+      remaining.delete(record.key);
+    }
+    for (const row of remaining.values()) {
       if (row.contains(document.activeElement)) records.focus({preventScroll: true});
       row.remove();
     }
@@ -214,38 +243,27 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     if (summary.textContent !== counts) summary.textContent = counts;
     const rows = [summary];
     const view = getView();
-    const positions = new Map(view.threads.map((t, i) => [t.id, i]));
     for (const [kind, items] of [['New', fresh], ['Changed', changed]]) {
       for (const [index, record] of items.entries()) {
-        const {thread} = record;
+        const thread = view.threads[record.index].id;
         const message = record.message?.id;
         const suggestion = record.suggestion?.id;
         const type = message ? 'message' : suggestion ? 'suggestion' : 'thread';
         const id = message ?? suggestion ?? thread;
         const target = `${type}-${id}`;
         if (index < 50) {
-          const what = suggestion ? 'proposal' : record.warning ? 'message (answer evidence unavailable)' : record.message?.answer ? 'answer' : type;
           const key = `round-${record.key}`;
           let row = document.getElementById(key);
           if (!row) {
             row = element('div');
             row.id = key;
+            row.dataset.kind = kind;
             const item = element('button');
             item.dataset.target = target;
             item.onclick = () => navigate(thread, message, suggestion);
             row.append(item, reviewDetails('Record details', element('p')));
+            describeRow(row, record);
           }
-          const number = positions.get(thread);
-          const current = view.threads[number];
-          const {location} = current;
-          const where = location.state === 'attached' ? position(location.start) : `Not placed · ${location.state}`;
-          const description = recordLabel(current, record.message, record.suggestion, view.revision);
-          const label = `${kind} ${what} · thread #${number + 1} · ${current.status} · ${where} · ${description}`;
-          if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
-          const decision = suggestion ? ` · ${proposalOutcome(record.suggestion)}` : '';
-          const detail = `Thread ${thread} · ${type} ${id}${decision}`;
-          const evidence = row.lastChild.lastChild;
-          if (evidence.textContent !== detail) evidence.textContent = detail;
           rows.push(row);
         }
         const card = document.getElementById(target);
@@ -272,8 +290,9 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   async function classify() {
     if (!pass || !crypto.subtle) return;
     const current = ++generation;
-    const view = getView();
-    const listed = await fingerprints(view);
+    const visible = visibleRecords(getView());
+    refreshRows(visible);
+    const listed = await fingerprints(visible);
     if (current !== generation || !pass) return;
     const fresh = [], changed = [];
     for (const record of listed) {
@@ -299,7 +318,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
         code: !!run.span.closest('pre'), diagram: !!run.span.closest('.document-diagram'),
         heading: !!run.span.closest('h1,h2,h3,h4,h5,h6')};
     });
-    const listed = await fingerprints(view);
+    const listed = await fingerprints(visibleRecords(view));
     if (current !== generation) return;
     if (getView()?.revision !== view.revision || !sameScope(currentScope(), inspected)) {
       return notify('The review changed while marking. Inspect it and mark again.');
@@ -867,7 +886,8 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
         status.textContent = held ? 'Your pass ended because the reviewer, listener or review changed.' : '';
       }
       scope = now;
-      if (pass) {
+      if (!pass) return render();
+      preserveFocus(() => {
         if (mode === 'compare' && (redrawn || view.revision !== comparison?.revision)) {
           // The article now shows only the newest revision. Never present the
           // earlier current side as today's source; recompute on request.
@@ -883,10 +903,9 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
             decorate();
           }
         }
-        preserveFocus(retireMissing);
         classify();
-      }
-      render();
+        render();
+      });
     },
     authorChanged() {
       const now = currentScope();

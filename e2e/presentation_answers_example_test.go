@@ -94,6 +94,37 @@ func TestPresentationAnswerExamples(t *testing.T) {
 	}
 }
 
+func TestPresentationAnswerResume(t *testing.T) {
+	d := sessionProject(t)
+	p := startPresentation(t, d, hostDesign, "present")
+	// A legacy tab can read questions until a visible answer needs interpretation.
+	p.request(t, "/api/document", nil, 200)
+	decline := hostDecision(hostCutover, "cutover", "approve", false)
+	decline["body"] = "Approved"
+	batch := p.batch("resume-design-decision", "Jo", "", false)
+	batch["comments"] = []params{decline}
+	first := decode[presentationReceipt](t, p.request(t, "/api/review", batch, 200))
+	p.request(t, "/api/review", batch, 200)
+	p.stop(t)
+
+	resumed := startPresentation(t, d, "", "resume", p.ReviewID)
+	exclude(t, resumed.request(t, "/api/document", nil, 400), "Approved", p.DocumentID)
+	v := resumed.snapshot(t)
+	if v.Presentation.Cursor != 1 || len(first.ThreadIDs) != 1 || len(v.Threads) != 1 || v.Threads[0].ID != first.ThreadIDs[0] {
+		t.Fatal("replay or resume lost or duplicated the decision")
+	}
+	result := decode[struct {
+		Answers []struct {
+			ThreadID string `json:"thread_id"`
+			Answer   params
+		}
+	}](t, d.ok(t, "questions", resumed.URL, "--json"))
+	if len(result.Answers) != 1 || result.Answers[0].ThreadID != first.ThreadIDs[0] || result.Answers[0].Answer["value"] != false {
+		t.Fatalf("resumed decision was not a rejection: %+v", result)
+	}
+	resumed.stop(t)
+}
+
 func TestPresentationAnswerCallback(t *testing.T) {
 	h := startPythonExample(t, "agent.py", "serve", hostDesign, "")
 	id := decode[response](t, h.ok(t, "comment", h.Path, "--quote", "Copy", "--body", "Evidence?", "--json")).Thread.ID
@@ -204,7 +235,12 @@ print(json.dumps(page))
 			id := h.sendDecisions(t, "typed-decision-01", hostDecision(hostCutover, "cutover", "approve", false))[0]
 			h.submit(t, "finish-type-check", "Jo", "", true)
 			if script == "agent.py" {
-				h.follow(t, exampleTask, "", false)
+				// A failed follow must have empty stdout even if no reply was committed.
+				h.follow(t, exampleTask, `
+def resume(task, event, context):
+    print("Unverified decision reached the task", flush=True)
+    return agent.resume(task, event, context)
+`, false)
 			} else {
 				h.poll(t, exampleTask, false)
 			}

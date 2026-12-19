@@ -184,6 +184,50 @@ test('compare a replacement and a final deletion without making removed text sel
   }
 });
 
+test('copy a partial comparison as rendered, including breaks but not old text or collapsed source', async ({ page, session }) => {
+  const before = [
+    'Prefix A old item.', '', 'Next', 'soft  ', 'hard.', '', 'More words.', '',
+    '~~~mermaid', 'flowchart LR', 'Client --> Server', '~~~', '', 'Last suffix.'
+  ].join('\n');
+  await session.open(before);
+  await mark(page);
+  writeFileSync(session.file, before.replace('old', 'new').replace('More words', 'More fresh words'));
+  const first = page.locator('#document p').first();
+  await expect(first).toHaveText('Prefix A new item.');
+  const end = { text: 'Last suffix.', offset: 4 };
+  await select(page, { text: end.text, offset: 0 }, end);
+  await button(page, 'Comment').click();
+  const draft = page.locator('#message');
+  const selection = () => page.evaluate(() => getSelection().getRangeAt(0).toString());
+  async function copy() {
+    await draft.fill('Keep this draft.');
+    await first.click();
+    await select(page, { text: 'Prefix A ', offset: 7 }, end);
+    const selected = await selection();
+    await page.keyboard.press('ControlOrMeta+c');
+    expect(await selection()).toBe(selected);
+    await expect(page.locator('#composer blockquote')).toHaveText('Last');
+    await expect(draft).toHaveValue('Keep this draft.');
+    await draft.press('ControlOrMeta+a');
+    await draft.press('ControlOrMeta+v');
+    return draft.inputValue();
+  }
+
+  const current = await copy();
+  expect(current).toContain('A new item.\n\nNext soft\nhard.\n\nMore fresh words.');
+  expect(current).not.toContain('Client --> Server');
+  expect(current).toMatch(/Last$/);
+  await button(panel(page), 'Compare').click();
+  await expect(page.locator('#document [data-ghost="changed"] del')).toHaveText('old');
+  await expect(page.locator('#document [data-ghost="added"]')).toHaveText('Added');
+  expect(await copy()).toBe(current);
+  const details = page.locator('#document details');
+  await expect(details.locator('code')).toBeHidden();
+  await details.locator('summary').click();
+  expect(await copy()).toContain('flowchart LR\nClient --> Server');
+  await expect(details.locator('code')).toBeVisible();
+});
+
 test('restore a draft from another tab across a replacement but refuse a drag across old words', async ({ page, session }) => {
   const url = await session.open('Use old queue.');
   await mark(page);

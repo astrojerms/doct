@@ -615,6 +615,7 @@ html[data-workspace] #workspace-open { flex: none; }
 #changes li { border-top: 1px solid var(--rule); padding-block: 4px; }
 #changes .change-item[aria-current] { box-shadow: inset 3px 0 var(--green); background: var(--tint); }
 #evidence-return { margin-bottom: 12px; font-size: 13px; }
+#document .document-diagram details:not([open]) > pre,
 .ghost { user-select: none; -webkit-user-select: none; }
 .ghost del { color: var(--red); text-decoration: line-through; white-space: pre-wrap; }
 .ghost-label, .ghost-tag { font: 600 11px/1.6 system-ui, sans-serif; letter-spacing: .02em; text-transform: uppercase; padding: 0 4px; margin-inline: 2px 4px; border-radius: 4px; vertical-align: 1px; }

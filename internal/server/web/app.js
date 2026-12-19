@@ -638,16 +638,19 @@ const rounds = createRounds({
     focusThread('card', suggestion);
   }
 });
-// Copy only current text. Removed runs are shown, not part of the source.
+// Selection, unlike a fragment's textContent, preserves rendered line breaks
+// and skips unselectable runs. Keep comparison markup off the clipboard.
 article.addEventListener('copy', event => {
+  const ghosts = rounds.ghosts();
+  if (!ghosts.length) return;
   const native = getSelection();
-  if (!native.rangeCount) return;
-  const range = native.getRangeAt(0);
-  if (!rounds.ghosts().some(node => range.intersectsNode(node))) return;
-  const contents = range.cloneContents();
-  for (const ghost of contents.querySelectorAll('[data-ghost]')) ghost.remove();
-  event.clipboardData.setData('text/plain', contents.textContent);
-  event.preventDefault();
+  for (let i = 0; i < native.rangeCount; i++) {
+    const range = native.getRangeAt(i);
+    if (!ghosts.some(node => range.intersectsNode(node))) continue;
+    event.clipboardData.setData('text/plain', native.toString());
+    event.preventDefault();
+    return;
+  }
 });
 author.oninput = () => {
   if (presentation && !presentation.allowRename()) return;

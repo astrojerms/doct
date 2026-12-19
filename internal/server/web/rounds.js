@@ -187,16 +187,30 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     update.hidden = mode !== 'outdated';
     list.hidden = mode !== 'compare' || !changes;
     if (mode === 'outdated' && (list.contains(focused) || focused === prevButton || focused === nextButton)) {
-      update.focus();
+      update.focus({preventScroll: true});
     } else if (focused === update && update.hidden) compareButton.focus();
   }
 
   function preserveFocus(change) {
     const focused = document.activeElement;
     if (!scroller.contains(focused)) return preserveMargin(change);
-    const top = focused.getBoundingClientRect().top;
+    // Mapped changes park focus in the index while the reviewer reads the
+    // document. Only reveal a replacement for a control they could see.
+    const {top, bottom} = focused.getBoundingClientRect();
+    const box = scroller.getBoundingClientRect();
+    const edge = Math.max(0, $('.bar').getBoundingClientRect().bottom);
+    const visible = Math.min(bottom, box.bottom, innerHeight) > Math.max(top, box.top, edge);
     change();
-    if (document.activeElement === focused) scroller.scrollTop += focused.getBoundingClientRect().top - top;
+    if (box.bottom <= edge) {
+      // Hiding the index can also shrink the panel above the passage.
+      const shift = scroller.getBoundingClientRect().bottom - box.bottom;
+      if (shift) window.scrollBy(0, shift);
+    } else if (visible) {
+      const current = document.activeElement;
+      if (current === focused) scroller.scrollTop += focused.getBoundingClientRect().top - top;
+      else if (current === update) update.scrollIntoView({block: 'nearest'});
+      else if (current === records) records.firstElementChild.scrollIntoView({block: 'nearest'});
+    }
   }
 
   function describeRow(row, record) {
@@ -204,11 +218,12 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const {index, message, suggestion, warning} = record;
     const current = view.threads[index];
     const {location} = current;
-    const where = location.state === 'attached' ? position(location.start) : `Not placed · ${location.state}`;
+    const where = suggestion || message?.request || message?.response ? '' :
+      location.state === 'attached' ? ` · ${position(location.start)}` : ` · Not placed · ${location.state}`;
     const what = suggestion ? 'proposal' : warning ? 'message (answer evidence unavailable)' :
       message?.answer ? 'answer' : message ? 'message' : 'thread';
-    const description = recordLabel(current, message, suggestion, view.revision);
-    const label = `${row.dataset.kind} ${what} · thread #${index + 1} · ${current.status} · ${where} · ${description}`;
+    const description = recordLabel(current, message, suggestion, view.revision, position);
+    const label = `${row.dataset.kind} ${what} · thread #${index + 1} · ${current.status}${where} · ${description}`;
     if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
     const decision = suggestion ? ` · ${proposalOutcome(suggestion)}` : '';
     const detail = `Thread ${current.id} · ${record.key.replace(':', ' ')}${decision}`;
@@ -887,14 +902,16 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       }
       scope = now;
       if (!pass) return render();
+      const outdated = mode === 'compare' && view.revision !== comparison?.revision;
+      // Closing the source dialog restores focus to its index button.
+      if (outdated) sourceModal.close();
       preserveFocus(() => {
-        if (mode === 'compare' && (redrawn || view.revision !== comparison?.revision)) {
+        if (outdated || (mode === 'compare' && redrawn)) {
           // The article now shows only the newest revision. Never present the
           // earlier current side as today's source; recompute on request.
           decoration = null;
-          if (view.revision !== comparison?.revision) {
+          if (outdated) {
             mode = 'outdated';
-            sourceModal.close();
             clearSource();
             status.textContent = 'Comparison outdated: the document changed. Update comparison to compare with the newest revision.';
             CSS.highlights?.delete('change');

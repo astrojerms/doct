@@ -82,6 +82,36 @@ test('Enter follows the focused pass record after replies arrive above and below
     await expect(record(id)).toBeVisible();
   });
 
+test('live record details stay open on their own record and retire to a visible summary', async ({ page, session }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const { earlier, later, record, reply } = await livePass(page, session);
+  for (let i = 0; i < 4; i++) reply(later);
+  const last = reply(later);
+  await record(last.id).focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  const records = page.getByRole('group', { name: 'Since your pass' });
+  const open = records.locator('details[open]');
+  await expect(open).toContainText(last.id);
+  const above = reply(earlier);
+  await expect(record(above.id)).toBeVisible();
+  await expect(open).toContainText(last.id);
+  await expect(open.locator('summary')).toBeFocused();
+  await expect(open.locator('summary')).toBeInViewport();
+  change(session, 'delete-thread', earlier.id);
+  await expect(record(above.id)).toHaveCount(0);
+  await expect(open).toContainText(last.id);
+  await expect(open.locator('summary')).toBeFocused();
+  await expect(open.locator('summary')).toBeInViewport();
+
+  change(session, 'delete', later.id, last.id);
+  await expect(record(last.id)).toHaveCount(0);
+  await expect(records).toBeFocused();
+  await expect(records.getByText(/^Since your pass:/)).toBeInViewport();
+  await page.keyboard.press('Tab');
+  await expect(record(later.id)).toBeFocused();
+});
+
 test('live pass updates keep focused evidence and a typing reviewer in place', { tag: '@journey' },
   async ({ page, session }) => {
     const { earlier, later, record, reply } = await livePass(page, session);
@@ -141,6 +171,49 @@ test('live pass updates leave comparison controls and newly chosen focus alone',
   await expect(record(newest.id)).toBeVisible();
   await expect(button(page, 'Search')).toBeFocused();
 });
+
+for (const [key, kind, nearby, width] of [['.', 'changed', 'Check the plan.', 1280], [',', 'removed', 'Check the date.', 390]]) {
+  test(`a save during ${kind} navigation respects the passage or the visible index`, async ({ page, session }) => {
+    await page.setViewportSize({ width, height: 740 });
+    const section = 'Context.\n\n'.repeat(30);
+    const plan = (before, tail) => `${section}${before ? 'Old' : 'New'} plan.\n\nCheck the plan.\n\n` +
+      `${section}Keep ${before ? 'these words ' : ''}here.\n\nCheck the date.\n\n${section}${tail}\n`;
+    await session.open(plan(true, 'End.'));
+    await page.locator('#round > summary').press('Enter');
+    await button(page, 'Mark reviewed').press('Enter');
+    await expect(page.locator('#round-baseline')).toContainText('available');
+    writeFileSync(session.file, plan(false, 'End.'));
+    await expect(page.locator('#document')).toContainText('New plan.');
+    await button(page, 'Compare').press('Enter');
+    await page.keyboard.press(key);
+    const selected = page.locator('#changes [aria-current]');
+    const inline = page.locator(`#document [data-ghost="${kind}"]`);
+    await expect(inline).toBeInViewport();
+    await expect(selected).toBeFocused();
+    await expect(selected).not.toBeInViewport();
+    const passage = page.locator('#document').getByText(nearby, { exact: true });
+    await expect(passage).toBeInViewport();
+    const top = (await passage.boundingBox()).y;
+    writeFileSync(session.file, plan(false, 'End.\n\nPostscript.'));
+    const update = button(page, 'Update comparison');
+    await expect(update).toBeFocused();
+    await expect(passage).toBeInViewport();
+    expect(Math.abs((await passage.boundingBox()).y - top)).toBeLessThanOrEqual(1);
+
+    // Return to the very same button, this time reading it in the index.
+    await page.keyboard.press('Enter');
+    await expect(inline).toBeInViewport();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    await expect(selected).toBeFocused();
+    await expect(selected).toBeInViewport();
+    writeFileSync(session.file, plan(false, 'End.'));
+    await expect(update).toBeFocused();
+    await expect(update).toBeInViewport({ ratio: 0.99 });
+    await page.keyboard.press('Enter');
+    await expect(inline).toBeInViewport();
+  });
+}
 
 test('an outdated comparison keeps focused records in sight and offers an update for a disappearing change',
   async ({ page, session }) => {

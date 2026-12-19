@@ -84,9 +84,9 @@ check_refusal() {
     reject_unsupported "$1" "$2" reply plan.md "$id" --author Jo --body 'Must not be saved'
 }
 
-# Only the presentation needs a listener. Keep all local commands offline.
+# Keep local commands offline; allow only the loopback presentation and live reads.
 submit_answer() (
-    local listener ready url status
+    local prior=$1 listener ready url status
     mkfifo ready
     /usr/bin/env -i HOME="$home" PATH="$review_path" "$active" present plan.md --json > ready &
     listener=$!
@@ -105,17 +105,17 @@ submit_answer() (
             select($q.id == "cutover" and $q.kind == "approve" and $q.recommend == true) |
             {review_id: .presentation.review_id, document_id, instance, revision,
              author: "Jo", submission_id: "upgrade-decision-1",
-             comments: [{start: $q.start, quote: $q.quote,
+             comments: [{start: $q.start, quote: $q.quote, body: "Only after staging.",
                  answer: {question_id: $q.id, digest: $q.digest, kind: $q.kind, value: false}}]}
         ' > send.json
-    cmp v7.json plan.md.doct.json
+    cmp "$prior" plan.md.doct.json
 
     # A string isn't a boolean. Rejection must leave the previous format intact.
     jq '.comments[0].answer.value = "false"' send.json > invalid.json
     http+=(-H 'Content-Type: application/json' -H "Origin: $url" "$url/api/review")
     status=$("${http[@]}" --data-binary @invalid.json -o /dev/null -w '%{http_code}')
     [[ $status == 400 ]] || fail "expected invalid answer rejection, got $status"
-    cmp v7.json plan.md.doct.json
+    cmp "$prior" plan.md.doct.json
     cmp original.md plan.md
     "${http[@]}" -f --data-binary @send.json -o receipt.json
 )
@@ -124,7 +124,7 @@ check_answer_upgrade() (
     run_doct questions plan.md --json |
         jq -e '.questions[0].answered == false and .answers == []' > /dev/null
     cmp v7.json plan.md.doct.json
-    submit_answer
+    submit_answer v7.json
     cp plan.md.doct.json v8.json
     run_doct questions plan.md --json |
         jq -e --slurpfile old v7.json --slurpfile saved v8.json \
@@ -149,6 +149,47 @@ check_answer_upgrade() (
     active=$work/old/doct
     check_refusal v8.json 'malformed review JSON or unsupported field'
     run_doct read plan.md | cmp - original.md
+)
+
+# Address evidence already makes v0.20 decode strictly. Use a separate copy
+# with only ordinary comments so the stale answer must trigger refusal itself.
+check_live_answer() (
+    local listener url
+    local online=(/usr/bin/env -i HOME="$home" PATH="$review_path")
+    mkdir live
+    cd live
+    cp ../original.md original.md
+    cp original.md plan.md
+    cp ../resumed.json plan.md.doct.json
+    mkfifo origin
+    "${online[@]}" "$active" serve plan.md --addr 127.0.0.1:0 > origin &
+    listener=$!
+    trap 'kill "$listener" 2>/dev/null || :; wait "$listener" || :' EXIT
+    IFS= read -r -t 15 url < origin
+    [[ $url =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || fail 'expected a loopback review'
+    "${online[@]}" "$work/old/doct" threads "$url" --json |
+        jq -e --slurpfile saved ../resumed.json '
+            .threads[0].messages == $saved[0].threads[0].messages
+        ' > /dev/null
+
+    submit_answer ../resumed.json
+    cp plan.md.doct.json v8.json
+    printf 'Plain prose.\n' > edited.md
+    cp edited.md plan.md
+    "${online[@]}" "$active" threads "$url" --json |
+        jq -e --slurpfile send send.json '
+            .threads[1] | .answer_selection.stale == true and
+            .answer_selection.revision == $send[0].revision and
+            .messages[0].answer == $send[0].comments[0].answer and
+            .messages[0].body == $send[0].comments[0].body
+        ' > /dev/null
+    if "${online[@]}" "$work/old/doct" threads "$url" --json > output 2> error; then
+        fail 'previous reader accepted a live answer without its question'
+    fi
+    [[ ! -s output ]] || fail 'previous reader returned partial feedback'
+    grep -F 'invalid session response' error
+    cmp edited.md plan.md
+    cmp v8.json plan.md.doct.json
 )
 
 # Keep the original pair readable by the old copy for the uninstall checks.
@@ -203,6 +244,7 @@ resume_review() {
     check_refusal future.json 'unsupported review version 999'
     cp resumed.json plan.md.doct.json
     check_round_upgrade
+    check_live_answer
 }
 
 # Run the guide's entire direct install, supplying only the release pin and

@@ -3,6 +3,7 @@
 package server
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -89,6 +90,63 @@ func TestQuestionSnapshotNegotiation(t *testing.T) {
 	}
 }
 
+func TestLegacySourceAfterLastQuestionRemoved(t *testing.T) {
+	workspace := serveReviews(t, true)
+	path := filepath.Join(workspace.root, "a/notes.md")
+	workspacePrivateFile(t, path, questionMarkdown)
+	store, err := workspace.project.Store("A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	presented := newHandler(path, workspace.host)
+	presented.presentation, err = newPresentation(store, session.Presentation{ReviewID: rand.Text(), Title: "Plan", Author: "Ada"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := getView(t, presented)
+	q := v.Questions[0]
+	answer := &question.Answer{QuestionID: q.ID, Digest: q.Digest, Kind: q.Kind, Value: question.Value{Data: false}}
+	req := batchFor(v)
+	req.Comments = []review.DraftComment{{Start: q.Start, Quote: q.Quote, Answer: answer, Body: "Only after staging."}}
+	receipt := submitBatch(t, presented, req, 200)
+	workspacePrivateFile(t, path, "Plain prose.")
+
+	for _, tc := range []struct {
+		name, route, token string
+		s                  *site
+	}{
+		{"ordinary", "/api/document", "", newHandler(path, workspace.host)},
+		{"presentation", "/api/document", "", presented},
+		{"workspace", "/d/A/api/document", workspace.agent, workspace.site},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", tc.s.origin+tc.route, nil)
+			r.Header.Set("Doct-View", "source")
+			r.Header.Set("Doct-Work", "1")
+			if tc.token != "" {
+				bearer(r, tc.token)
+			}
+			w := request(t, tc.s, r, 200)
+			var view session.View
+			if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+				t.Fatal(err)
+			}
+			if view.QuestionScan != "" || view.Questions != nil || view.Artifacts == nil || len(view.Artifacts) != 0 {
+				t.Fatal("expected explicit empty artifact inventory without question discovery")
+			}
+			if view.Markdown != "Plain prose." || len(view.Threads) != 2 {
+				t.Fatal("expected both discussions after removing the last question")
+			}
+			th := &view.Threads[1]
+			want := session.AnswerSelection{Revision: v.Revision, Start: q.Start, End: q.End, Stale: true}
+			if th.ID != receipt.ThreadIDs[0] || th.AnswerSelection == nil || *th.AnswerSelection != want ||
+				th.OriginalQuote != q.Quote || !reflect.DeepEqual(th.Messages[0].Answer, answer) || th.Messages[0].Body != req.Comments[0].Body {
+				t.Fatal("lost the original decision or confused it with its explanation")
+			}
+		})
+	}
+}
+
 func TestHTTPAnswerPublicationAndRefresh(t *testing.T) {
 	s := presentationSite(t, nil)
 	if err := os.WriteFile(s.path, []byte(questionMarkdown), 0600); err != nil {
@@ -157,6 +215,9 @@ func TestHTTPAnswerPublicationAndRefresh(t *testing.T) {
 	if legacy.QuestionScan != "" || legacy.Questions != nil || !reflect.DeepEqual(legacy.Threads, current.Threads) {
 		t.Fatal("unnegotiated snapshot stripped visible answer evidence")
 	}
+	if len(legacy.Artifacts) == 0 || !reflect.DeepEqual(legacy.Artifacts, current.Artifacts) {
+		t.Fatal("unnegotiated snapshot replaced the actual code artifact inventory")
+	}
 	ordinary := current.Threads[1]
 	pending := applyAs(t, s, "", current, session.Action{Op: "request", ID: ordinary.ID, Guard: ordinary.Controls[0].Guard,
 		ExpectedDocumentID: &v.DocumentID, Author: "Jo", Assignee: "Lee", Body: "Check this"}, 200)
@@ -189,5 +250,9 @@ func TestHTTPAnswerPublicationAndRefresh(t *testing.T) {
 	after := redacted.Threads[0]
 	if after.AnswerSelection != nil || after.Messages[0].Answer != nil || after.Messages[1].Answer != nil || after.Messages[1].Body != "Why not?" {
 		t.Fatal("withdrawal leaked evidence or hid an independent reply")
+	}
+	workspacePrivateFile(t, s.path, "Plain prose.")
+	if withdrawn, _ := get("", true); withdrawn.Artifacts != nil {
+		t.Fatal("withdrawal changed the answer-free source shape")
 	}
 }

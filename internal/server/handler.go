@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/markdown"
@@ -357,14 +358,15 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			if versions := r.Header.Values("Doct-Work"); len(versions) == 1 && versions[0] == "1" {
 				v.Work = session.Work(v)
 			}
-			if versions := r.Header.Values("Doct-Questions"); len(versions) != 1 || versions[0] != "1" {
-				v.QuestionScan, v.Questions = "", nil
-			}
 			if v.Presentation != nil {
 				v.Presentation.SubmissionKey = ""
 				b.site.presentation.activity.Project(v.Presentation)
 			}
-			b.respond(w, v)
+			if versions := r.Header.Values("Doct-Questions"); len(versions) == 1 && versions[0] == "1" {
+				b.respond(w, &v)
+			} else {
+				b.respond(w, legacySource(&v))
+			}
 			return
 		}
 		v.Work = session.Work(v)
@@ -515,6 +517,25 @@ func (w snapshotWriter) Write(data []byte) (int, error) {
 		sent = end
 	}
 	return len(data), nil
+}
+
+// v0.20 decodes ordinary text reviews permissively unless an artifact
+// inventory is present. An explicit empty inventory makes it reject unknown
+// answer evidence instead of displaying just the editable explanation.
+func legacySource(v *session.View) any {
+	v.QuestionScan, v.Questions = "", nil
+	if len(v.Artifacts) != 0 {
+		return v
+	}
+	for i := range v.Threads {
+		if v.Threads[i].AnswerSelection != nil {
+			return struct {
+				*session.View
+				Artifacts []artifact.Entry `json:"artifacts"`
+			}{v, []artifact.Entry{}}
+		}
+	}
+	return v
 }
 
 func (b binding) respond(w http.ResponseWriter, value any) {

@@ -4,7 +4,7 @@ import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
-import {answerDetails, checkQuestions, createQuestions} from './questions.js';
+import {answerDetails, answerSummary, checkQuestions, createQuestions} from './questions.js';
 import {createReader} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
 import {createRounds} from './rounds.js';
@@ -615,7 +615,8 @@ function navigateRecord(id, message, suggestion, origin) {
   focusThread('card', suggestion);
 }
 const questions = createQuestions({
-  room, button, project, navigate: navigateRecord, getView: () => view, getReview: () => presentation,
+  room, button, project, navigate: navigateRecord, getView: () => view, getSource: () => source,
+  getReview: () => presentation,
   visit({start, end}) {
     reader.clearMatch();
     clearSelection();
@@ -806,7 +807,10 @@ function appendMessage(container, record, parent, control, kind) {
       if (workspace) workspace.share(target);
       else copyLink(target, `${location.origin}/${messageFragment(parent, id)}`);
     });
-    workspace?.references(actions, record.body);
+    // A generated summary quotes the literal value, not an authored link.
+    if (workspace && record.body.includes('#') && (!record.answer || record.body !== answerSummary(record.answer))) {
+      workspace.references(actions, record.body);
+    }
     if (control.manage && !record.request && !record.response) {
       button(actions, 'Edit', () => compose({...guarded('edit', control), parent, kind}));
       const label = `Delete ${kind}`;

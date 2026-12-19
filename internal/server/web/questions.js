@@ -232,12 +232,16 @@ function describe(q, value) {
     `${id} · ${q.options.find(option => option.id === id).label}`).join('\n');
 }
 
+export function answerSummary(answer) {
+  const value = JSON.stringify(answer.value).replaceAll('`', '\\u0060').replaceAll('@', '\\u0040');
+  return `Answer to \`${answer.question_id}\` (${answer.kind}): \`${value}\``;
+}
+
 export function previewAnswer({quote, answer, body}) {
   const q = parseQuestion(quote);
-  const value = JSON.stringify(answer.value).replaceAll('`', '\\u0060').replaceAll('@', '\\u0040');
   return {
     label: `Answer to ${q.id} (${q.kind}) · ${describe(q, answer.value)}`,
-    message: body || `Answer to \`${q.id}\` (${q.kind}): \`${value}\``
+    message: body || answerSummary(answer)
   };
 }
 

@@ -56,7 +56,7 @@ func (c *command) parse(args []string) error {
 	}
 	var idKind string
 	switch c.Op {
-	case "init", "highlight", "comment", "threads", "search", "tui", "outline", "artifacts", "changes", "watch", "inbox", "summary", "notifications", "mcp", "trash", "author":
+	case "init", "highlight", "comment", "threads", "search", "tui", "outline", "artifacts", "questions", "changes", "watch", "inbox", "summary", "notifications", "mcp", "trash", "author":
 	case "thread", "reply", "resolve", "reopen", "reattach", "suggest", "assign", "unassign", "request", "unhighlight", "delete-thread", "address":
 		idKind = "thread"
 	case "complete", "approve":

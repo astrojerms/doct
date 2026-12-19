@@ -11,7 +11,9 @@ import (
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/insight"
+	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
+	"github.com/astrojerms/doct/internal/session"
 )
 
 // Page is a non-consuming read of a single presentation's delivery history.
@@ -49,21 +51,22 @@ type FeedbackReply struct {
 // FeedbackComment pairs the visible opener with its original reviewed bytes.
 // Only typed discussions also report a separate current placement.
 type FeedbackComment struct {
-	ThreadID        string          `json:"thread_id"`
-	MessageID       string          `json:"message_id"`
-	Body            string          `json:"body"`
-	Start           int             `json:"start"`
-	End             int             `json:"end"`
-	Quote           string          `json:"quote"`
-	SectionID       string          `json:"section_id"`
-	SectionStart    int             `json:"section_start"`
-	Heading         string          `json:"heading"`
-	Stale           bool            `json:"stale"`
-	Target          artifact.Target `json:"target,omitzero"`
-	CurrentRevision string          `json:"current_revision,omitempty"`
-	Location        anchor.Location `json:"location,omitzero"`
-	CurrentQuote    string          `json:"current_quote,omitempty"`
-	CurrentHeading  string          `json:"current_heading,omitempty"`
+	ThreadID        string           `json:"thread_id"`
+	MessageID       string           `json:"message_id"`
+	Body            string           `json:"body"`
+	Start           int              `json:"start"`
+	End             int              `json:"end"`
+	Quote           string           `json:"quote"`
+	SectionID       string           `json:"section_id"`
+	SectionStart    int              `json:"section_start"`
+	Heading         string           `json:"heading"`
+	Stale           bool             `json:"stale"`
+	Target          artifact.Target  `json:"target,omitzero"`
+	Answer          *question.Answer `json:"answer,omitempty"`
+	CurrentRevision string           `json:"current_revision,omitempty"`
+	Location        anchor.Location  `json:"location,omitzero"`
+	CurrentQuote    string           `json:"current_quote,omitempty"`
+	CurrentHeading  string           `json:"current_heading,omitempty"`
 }
 
 var ErrCursor = errors.New("feedback cursor outside this review's history")
@@ -265,7 +268,11 @@ func (p *Page) project(doc *review.Source, file *review.File, after int) {
 			if revision == d.Revision && item.SectionID != "preamble" {
 				comment.Heading = heading(item.Start, &item)
 			}
-			if !t.Target.IsZero() {
+			if answer := t.Messages[0].Answer; answer != nil {
+				comment.Answer, comment.CurrentRevision = answer, revision
+				comment.Location = t.Anchor.Locate(doc.Markdown, revision)
+				comment.Stale = session.SelectAnswer(doc, t, d.Revision, item.Start, comment.Location).Stale
+			} else if !t.Target.IsZero() {
 				comment.Target, comment.CurrentRevision = t.Target, revision
 				loc := doc.Artifacts().Locate(t.Target)
 				comment.Location = loc

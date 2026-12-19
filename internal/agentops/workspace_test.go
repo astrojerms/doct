@@ -74,6 +74,7 @@ func TestBoundOperationsRequireTheSelectedReview(t *testing.T) {
 	for _, q := range []Request{
 		{Op: "read"},
 		{Op: "read", DocumentID: other.DocumentID()},
+		{Op: "questions", DocumentID: other.DocumentID()},
 		{Op: "comment", DocumentID: other.DocumentID(), Quote: "and", Body: "wrong review", Author: "jo"},
 		{Op: "read", DocumentID: id, Session: &session.View{DocumentID: id, Markdown: "injected"}},
 		{Op: "read", DocumentID: id, Access: review.Access{Role: "editor"}},
@@ -92,7 +93,7 @@ func TestBoundOperationsRequireTheSelectedReview(t *testing.T) {
 		t.Fatalf("unexpected outline: %+v", outline)
 	}
 	for _, q := range []Request{
-		{Op: "read"}, {Op: "section", ID: outline.Sections[0].ID}, {Op: "outline"}, {Op: "artifacts"},
+		{Op: "read"}, {Op: "section", ID: outline.Sections[0].ID}, {Op: "outline"}, {Op: "artifacts"}, {Op: "questions"},
 		{Op: "changes"}, {Op: "summary"}, {Op: "inbox", Author: "sam"}, {Op: "notifications", Author: "sam"},
 		{Op: "threads"}, {Op: "trash"}, {Op: "search", Query: "worker"},
 	} {
@@ -113,7 +114,7 @@ func TestBoundOperationsRequireTheSelectedReview(t *testing.T) {
 	if err := os.Rename(filepath.Join(root, "plan/notes.md.doct.json"), filepath.Join(root, "design/notes.md.doct.json")); err != nil {
 		t.Fatal(err)
 	}
-	for _, op := range []string{"read", "outline", "changes", "link", "artifacts"} {
+	for _, op := range []string{"read", "outline", "changes", "link", "artifacts", "questions"} {
 		if _, err := ExecuteBound(t.Context(), doc, Request{Op: op, DocumentID: id}); err == nil {
 			t.Fatalf("%s exposed a replaced review", op)
 		}

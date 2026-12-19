@@ -139,7 +139,7 @@ func invoke(id int, name, arguments string) string {
 }
 
 func TestRoleCatalogAndDirectCalls(t *testing.T) {
-	const reads = "read artifacts search outline section threads thread inbox changes link summary notifications"
+	const reads = "read artifacts questions search outline section threads thread inbox changes link summary notifications"
 	const comments = reads + " comment reply address suggest complete approve"
 	const edits = comments + " request assign unassign resolve reopen accept reject edit delete unhighlight delete_thread trash undo"
 	for role, allowed := range map[string]string{"": reads, "reader": reads, "commenter": comments, "editor": edits} {
@@ -225,7 +225,7 @@ func TestPinAuthenticatedAgent(t *testing.T) {
 }
 
 func TestAgentToolsIntersectLaunchAndCurrentRole(t *testing.T) {
-	const reads = "read artifacts search outline section threads thread inbox changes link summary notifications"
+	const reads = "read artifacts questions search outline section threads thread inbox changes link summary notifications"
 	const comments = reads + " comment reply address complete approve"
 	const proposals = comments + " suggest"
 	for launch, expected := range map[string]map[string]string{

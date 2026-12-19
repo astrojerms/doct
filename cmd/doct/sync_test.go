@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/astrojerms/doct/internal/offline"
+	"github.com/astrojerms/doct/internal/question"
 )
 
 func TestSyncHelp(t *testing.T) {
@@ -129,6 +130,9 @@ func TestSyncHumanDecisions(t *testing.T) {
 		Work: "/--dir/'$(touch bad)\n.md", Hub: "/hub/plan.md", Plan: "abc", State: "conflicts", Deferral: "current",
 		Changes: []offline.Change{
 			{Direction: "hub-to-work", Kind: "reply", Author: "A\x1b[2J", Agent: true, ID: "reply1", Value: "\n--resolve id=hub"},
+			{Direction: "hub-to-work", Kind: "edit", ID: "decision", Value: "actually yes", Answer: &question.Answer{
+				QuestionID: "cutover", Kind: "approve", Value: question.Value{Data: false},
+			}},
 			{Direction: "hub-to-work", Kind: "suggestion-status", Author: "Jo", Agent: true, ID: "s", Value: "accepted"},
 		},
 		Conflicts: []offline.Conflict{
@@ -145,6 +149,7 @@ func TestSyncHumanDecisions(t *testing.T) {
 	for _, want := range []string{
 		`deferral: current`, `author="A\x1b[2J" agent=true`, `value="\n--resolve id=hub"`,
 		`id="s" proposer="Jo" agent=true value="accepted"`,
+		`cutover`, `false`, `value="actually yes"`,
 		`base lines 3–4`, `before: "before\n"`, `after: "after\n"`, `work: deleted`, `hub: "new\r\n"`,
 		`thread "t1", quote "two\u202e"`, `work: "Bo"`, `hub: unassigned`,
 		`doct sync defer ` + pair + ` --plan abc`, `doct sync apply ` + pair + ` --plan abc --resolve words=CHOOSE --resolve owner=CHOOSE`,

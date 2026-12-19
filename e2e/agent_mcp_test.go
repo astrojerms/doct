@@ -78,7 +78,7 @@ func (d draft) mcp(t *testing.T, identity, role string) *mcpClient {
 	for _, tool := range list.Result.Tools {
 		names = append(names, tool.Name)
 	}
-	want := "artifacts changes inbox link notifications outline read search section summary thread threads"
+	want := "artifacts changes inbox link notifications outline questions read search section summary thread threads"
 	if role == "commenter" || role == "editor" {
 		want += " address approve comment complete reply suggest"
 	}
@@ -114,6 +114,22 @@ func (c *mcpClient) denied(t *testing.T, name string, args params) {
 	if !r.Result.IsError || len(r.Result.Content) != 1 || r.Result.Content[0].Text == "" {
 		t.Fatalf("MCP %s %v: expected rejection, got %+v", name, args, r)
 	}
+}
+
+func TestAgentMCPQuestions(t *testing.T) {
+	d := newDraft(t, "~~~doct-question\nversion: 1\nid: cutover\nkind: approve\nprompt: Ship?\nrecommend: no\n~~~\n")
+	reader := d.mcp(t, "lead", "reader")
+	local := d.ok(t, "questions", filepath.Join(d.dir, path), "--json")
+	got := reader.call(t, "questions", params{})
+	if strings.TrimSpace(local) != got {
+		t.Fatalf("CLI and MCP disagree: %s vs %s", local, got)
+	}
+	contains(t, got, `"question_scan":"complete"`, `"document_id":""`, `"recommend":false`, `"answered":false`, `"answers":[]`)
+	exclude(t, got, `"instance":`, `"markdown":`)
+	reader.denied(t, "questions", params{"path": path})
+	reader.denied(t, "questions", params{"document_id": "other"})
+	reader.denied(t, "questions", params{"answer": false})
+	d.check(t, false)
 }
 
 func TestAgentMCP(t *testing.T) {

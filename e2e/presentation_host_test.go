@@ -39,7 +39,7 @@ func hostMCP(t *testing.T, d draft, p *livePresentation, role string, private ..
 	for _, tool := range list.Result.Tools {
 		names = append(names, tool.Name)
 	}
-	want := "artifacts changes feedback inbox link notifications outline read search section summary thread threads"
+	want := "artifacts changes feedback inbox link notifications outline questions read search section summary thread threads"
 	if role == "commenter" || role == "editor" {
 		want += " address approve comment complete reply suggest"
 	}

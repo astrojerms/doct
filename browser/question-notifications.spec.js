@@ -32,7 +32,7 @@ test('announce replies while answering at phone width, visit by keyboard and res
     const { cli } = presentation;
     const title = await page.title();
     await page.keyboard.press('Enter');
-    await button(dialog, 'Answer privately').press('Enter');
+    await expect(dialog.locator('#answer-prompt')).toBeFocused();
     const no = dialog.getByRole('radio', { name: 'No' });
     await no.press('Space');
     const explanation = dialog.getByRole('textbox', { name: 'Explanation (optional)' });

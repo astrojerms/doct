@@ -58,12 +58,13 @@ const closeQuestions = page => page.locator('#close-questions').press('Enter');
 async function start(page, id) {
   await button(page, 'Questions').press('Enter');
   await page.locator(`#question-list [data-question-id="${id}"]`).press('Enter');
-  await button(page, 'Answer privately').press('Enter');
+  await expect(page.locator('#answer-prompt')).toBeFocused();
 }
 
-async function accept(page) {
+async function accept(page, prompt) {
   await button(editor(page), 'Queue answer').press('Enter');
-  await expect(editor(page)).toBeHidden();
+  await expect(page.locator('#answer-prompt')).toHaveText(prompt);
+  await expect(editor(page)).toBeVisible();
   await closeQuestions(page);
 }
 
@@ -98,7 +99,7 @@ test('unlock an interrupted ranking edit or cancel back to the same mixed queue 
     await start(page, 'goals');
     await button(editor(page), 'Move safe up').press('Enter');
     await explanation(page).fill('PRIVATE: no lost claims');
-    await accept(page);
+    await accept(page, 'Ready to deploy?');
     await queueReply(page, id, 'One writer');
     await inspect(page);
     await note(page).fill('PRIVATE: review ordering');
@@ -164,7 +165,7 @@ test('invalid input survives an interruption, but neither a competing tab nor an
     await join(page, ready);
     await start(page, 'retries');
     await value(page).fill('0');
-    await accept(page);
+    await accept(page, 'Which tests passed?');
     await inspect(page);
     const code = await protect(page);
     const other = await reopen(context, ready, code);
@@ -195,7 +196,7 @@ test('invalid input survives an interruption, but neither a competing tab nor an
     });
     await value(working).fill('7');
     await explanation(working).fill('Try seven');
-    await accept(working);
+    await accept(working, 'Which tests passed?');
     await inspect(working);
     await expect(working.locator('#recovery-status')).toContainText('Unsaved');
     await send(working).press('Enter');
@@ -222,7 +223,7 @@ test('only a checked stale rejection releases an interrupted answer; returning t
     await join(page, ready);
     await start(page, 'why');
     await value(page).fill('PRIVATE: wait for rollback');
-    await accept(page);
+    await accept(page, 'Why wait?');
     await inspect(page);
     const code = await protect(page);
     const posts = [];
@@ -264,11 +265,11 @@ test('reconcile the same sealed review after purge and finish, then rebind only 
     await join(page, ready);
     await start(page, 'ready');
     await editor(page).getByRole('radio', { name: 'No' }).check();
-    await accept(page);
+    await accept(page, 'How many retries?');
     await queueReply(page, id, 'PRIVATE: two workers');
     await start(page, 'tests');
     await explanation(page).fill('PRIVATE: still testing');
-    await accept(page);
+    await accept(page, 'Why wait?');
     await inspect(page);
     const code = await protect(page);
     async function loseReceipt(client, action) {

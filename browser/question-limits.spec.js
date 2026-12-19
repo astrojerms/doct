@@ -43,24 +43,25 @@ async function almostFull(page, presentation) {
   await press(preview(page), 'Restore draft');
   await expect(items(page)).toHaveCount(99);
   await press(preview(page), 'Close');
-  await press(page, 'Question · why');
-  await press(page, 'Answer privately');
+  await press(page, 'Question · Why wait?');
   await value(page).fill('Check the backup');
 }
 
 test('a full review blocks only new answers, not revisions, cancellation or removal', async ({ page, presentation }) => {
   await almostFull(page, presentation);
   await press(page, 'Queue answer');
-  await press(page, 'Next question');
-  await expect(button(page, 'Answer privately')).toBeDisabled();
-  await expect(page.locator('#question-detail')).toContainText(/100.*Preview review/);
+  await expect(page.locator('#question-prompt')).toHaveText('What size?');
+  await expect(page.locator('#answer-editor')).toBeHidden();
+  await expect(page.locator('#private-choice')).toHaveText(/100.*Preview review/);
   await close(page);
-  await press(page, 'Question · size');
-  await expect(button(page, 'Answer privately')).toBeDisabled();
+  await press(page, 'Question · What size?');
+  await expect(page.locator('#answer-editor')).toBeHidden();
+  await expect(page.locator('#private-choice')).toBeVisible();
   await press(page, 'Previous question');
-  await press(page, 'Edit answer');
+  await expect(value(page)).toHaveValue('Check the backup');
   await value(page).fill('Cancelled');
   await press(page, 'Cancel answer');
+  await expect(value(page)).toHaveValue('Check the backup');
   await close(page);
   await inspect(page);
   await press(items(page).last(), 'Edit answer');
@@ -73,9 +74,8 @@ test('a full review blocks only new answers, not revisions, cancellation or remo
   await expect(items(page).last()).toContainText('Verify the restore');
   await press(items(page).last(), 'Remove');
   await press(preview(page), 'Close');
-  await press(page, 'Questions');
-  await press(page, 'Next question');
-  await press(page, 'Answer privately');
+  await press(page, 'Question · What size?');
+  await expect(value(page)).toBeEditable();
   await expect(value(page)).toHaveValue('');
 });
 
@@ -106,10 +106,11 @@ test('a comment can take the last slot during an edit; free it without losing wo
     await expect(button(preview(page), 'Remove')).toHaveCount(0);
     await expect(button(preview(page), 'Edit answer')).toBeHidden();
     await press(preview(page), 'Close');
-    await press(page, 'Question · why');
-    await expect(button(page, 'Edit answer')).toBeHidden();
+    await press(page, 'Question · Why wait?');
+    await expect(page.locator('#answer-editor')).toBeHidden();
     await press(page, 'Next question');
-    await expect(button(page, 'Answer privately')).toBeHidden();
+    await expect(page.locator('#question-prompt')).toHaveText('What size?');
+    await expect(page.locator('#answer-editor')).toBeHidden();
   });
 
 for (const finish of [true, false]) {
@@ -117,8 +118,8 @@ for (const finish of [true, false]) {
     async ({ page, context, presentation }) => {
       const review = await presentation.present(source);
       await join(page, review);
-      await press(page, finish ? 'Question · why' : 'Question · size');
-      await press(page, 'Answer privately');
+      await press(page, finish ? 'Question · Why wait?' : 'Question · What size?');
+      await expect(value(page)).toBeEditable();
       const text = 'é'.repeat(finish ? 2048 : 512);
       const explanation = 'Long explanation\n'.repeat(128);
       await reason(page).fill(explanation);

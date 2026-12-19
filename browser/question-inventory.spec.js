@@ -76,7 +76,7 @@ for (const [scenario, source, change] of [
     await expect(page.locator('#question-status')).toContainText('could not be verified');
     await expect(page.locator('#question-list button')).toHaveCount(0);
     await expect(links(page)).toHaveCount(0);
-    await expect(button(page, 'Answer privately')).toBeHidden();
+    await expect(page.locator('#answer-editor')).toBeHidden();
   });
 }
 
@@ -87,10 +87,12 @@ test('empty, indented and unclosed examples only exclude their own claims', asyn
     '  ~~~doct-question\n  same\n  same\n\tmore\n  ~~~doct-question'].join('\n\n');
   const review = await presentation.present(source);
   await join(page, review);
-  await expect(links(page)).toHaveText(['Question · ready']);
+  await expect(links(page)).toHaveText(['Question · Proceed?']);
+  await expect(links(page)).toHaveAttribute('data-question-id', 'ready');
   writeFileSync(review.path, [ready, '~~~doct-question'].join('\n\n'));
   await expect(page.locator('#document pre')).toHaveCount(2);
-  await expect(links(page)).toHaveText(['Question · ready']);
+  await expect(links(page)).toHaveText(['Question · Proceed?']);
+  await expect(links(page)).toHaveAttribute('data-question-id', 'ready');
 });
 
 test('only eligible, unambiguous fences survive a conditional refresh and a source edit', async ({ page, presentation }) => {
@@ -100,9 +102,10 @@ test('only eligible, unambiguous fences survive a conditional refresh and a sour
   const source = ['Café', ...nested, '   ' + quote, other, '~~~doct-question\nID: OTHER\n~~~'].join('\n\n');
   const review = await presentation.present(source);
   await join(page, review);
-  await expect(links(page)).toHaveText(['Question · ready']);
-  await activate(page, 'Question · ready');
-  await activate(page, 'Answer privately');
+  await expect(links(page)).toHaveText(['Question · Proceed?']);
+  await expect(links(page)).toHaveAttribute('data-question-id', 'ready');
+  await activate(page, 'Question · Proceed?');
+  await expect(page.locator('#answer-prompt')).toHaveText('Proceed?');
   await page.getByRole('radio', { name: 'No' }).press('Space');
   await activate(page, 'Queue answer');
   await activate(page, 'Close questions');
@@ -115,13 +118,15 @@ test('only eligible, unambiguous fences survive a conditional refresh and a sour
   expect(presentation.cli('feedback', review.review_id).events[0].comments[0]).toMatchObject({
     quote, start: Buffer.from(source).indexOf(quote), answer: { question_id: 'ready', value: false } });
   writeFileSync(review.path, source.replace('ID: OTHER', 'ID: READY'));
-  await expect(links(page)).toHaveText(['Question · other']);
+  await expect(links(page)).toHaveText(['Question · Proceed?']);
+  await expect(links(page)).toHaveAttribute('data-question-id', 'other');
 });
 
 test('a partial conditional inventory invalidates the whole open list without changing source', async ({ page, presentation }) => {
   const review = await presentation.present(['Café', ready, other].join('\n\n'));
   await join(page, review);
-  await activate(page, 'Question · ready');
+  await expect(links(page)).toHaveText(['Question · Proceed? (ready)', 'Question · Proceed? (other)']);
+  await activate(page, 'Question · Proceed? (ready)');
   await intercept(page, snapshot => {
     if (!snapshot.html) snapshot.questions.pop();
   });
@@ -130,15 +135,15 @@ test('a partial conditional inventory invalidates the whole open list without ch
   await expect(page.locator('#question-status')).toContainText('could not be verified');
   await expect(page.locator('#question-list button')).toHaveCount(0);
   await expect(links(page)).toHaveCount(0);
-  await expect(button(page, 'Answer privately')).toBeHidden();
+  await expect(page.locator('#answer-editor')).toBeHidden();
 });
 
 test('an unrelated omission at preflight stops the mixed send, not ordinary comments', async ({ page, presentation }) => {
   const review = await presentation.present(['Context', ready, other].join('\n\n'));
   await join(page, review);
   await queue(page, page.locator('#document p span'), 'Discuss first');
-  await activate(page, 'Question · ready');
-  await activate(page, 'Answer privately');
+  await activate(page, 'Question · Proceed? (ready)');
+  await expect(page.locator('#answer-prompt')).toHaveText('Proceed?');
   await page.getByRole('radio', { name: 'Yes' }).press('Space');
   await activate(page, 'Queue answer');
   await activate(page, 'Close questions');

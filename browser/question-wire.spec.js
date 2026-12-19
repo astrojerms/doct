@@ -81,9 +81,9 @@ test('only unambiguous answers count, even beside escaped keys, array values and
     for (const [id, { after }] of changes) await expect(card(page, id), after).toContainText(unavailable);
     await expect(card(page, ordinary)).toContainText('Ordinary');
     await expect(card(page, ordinary)).not.toContainText(unavailable);
-    await expect(card(page, rank).locator('.answer-result')).toContainText('1. b · Last');
+    await expect(card(page, rank).locator('.answer-result')).toContainText('1. Last (b)', { useInnerText: true });
     await expect(card(page, text).locator('.answer-result')).toContainText('�');
-    await activate(page, 'Question · go');
+    await activate(page, 'Question · Proceed? (go)');
     await expect(page.locator('#question-list [data-question-id="go"]')).toContainText('1 current answer');
     await expect(page.locator('#question-results button')).toHaveAttribute('data-thread-id', valid);
   });
@@ -110,21 +110,22 @@ for (const [change, initial, refreshed] of [
     const article = await page.locator('#document strong').elementHandle();
     await activate(card(page, no), 'Reply');
     await page.locator('#message').fill('Unfinished reply');
-    await activate(page, 'Question · go');
+    await activate(page, 'Question · Proceed? (go)');
     const row = page.locator('#question-list [data-question-id="go"]');
     await row.focus();
 
     async function check() {
       await expect(row).toContainText(ambiguous === null ? '2 current answers' : '1 current answer');
-      for (const [id, value, label] of [[yes, true, 'Yes (true)'], [no, false, 'No (false)']]) {
+      for (const [id, value, label] of [[yes, true, /\bYes\b/], [no, false, /\bNo\b/]]) {
         const result = page.locator(`#question-results [data-thread-id="${id}"]`);
         if (ambiguous === value) {
           await expect(result).toHaveCount(0);
           await expect(card(page, id)).toContainText(unavailable);
           await expect(card(page, id).locator('.answer-result')).toHaveCount(0);
         } else {
-          await expect(result).toContainText(label);
-          await expect(card(page, id).locator('.answer-result')).toContainText(label);
+          await expect(result).toBeVisible();
+          await expect(result).toContainText(label, { useInnerText: true });
+          await expect(card(page, id).locator('.answer-result')).toContainText(label, { useInnerText: true });
           await expect(card(page, id)).not.toContainText(unavailable);
         }
       }
@@ -164,9 +165,9 @@ test('conditional reads retire and restore original evidence without changing th
     const { ready, answer } = await start(presentation, request);
     const id = await answer('go', false);
     await join(page, ready);
-    await activate(page, 'Question · go');
+    await activate(page, 'Question · Proceed? (go)');
     const results = page.locator('#question-results');
-    await expect(results).toContainText('No (false)');
+    await expect(results).toContainText(/\bNo\b/, { useInnerText: true });
     await intercept(page, (body, snapshot) => snapshot.html ? body :
       body.replace('"value":false', '"value":false,"value":true'));
     presentation.cli('reply', ready.path, id, '--body', 'More detail');
@@ -175,18 +176,22 @@ test('conditional reads retire and restore original evidence without changing th
     await expect(results).toBeEmpty();
     await page.unrouteAll({ behavior: 'wait' });
     presentation.cli('reply', ready.path, id, '--body', 'Restored');
-    await expect(results).toContainText('No (false)');
+    await expect(results).toContainText(/\bNo\b/, { useInnerText: true });
   });
 
 async function mix(page) {
   await queue(page, page.locator('#document strong'), 'Keep this comment');
-  await activate(page, 'Question · go');
-  await activate(page, 'Answer privately');
+  await activate(page, 'Question · Proceed? (go)');
+  await expect(page.locator('#answer-prompt')).toBeFocused();
   await page.getByRole('radio', { name: 'No' }).press('Space');
   await page.locator('#answer-explanation').fill('Keep this reason');
   await activate(page, 'Queue answer');
+  await expect(page.locator('#answer-value')).toBeEditable();
+  await expect(page.locator('#answer-value')).toHaveValue('');
   await activate(page, 'Close questions');
   await inspect(page);
+  await expect(items(page)).toHaveCount(2);
+  await expect(button(preview(page), 'Send review')).toBeEnabled();
 }
 
 test('a contradictory choice in the preflight probe keeps the mixed review private until a clean probe',

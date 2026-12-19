@@ -17,8 +17,8 @@ test('workspace links come from authored discussion, not literal answer values',
   const file = path(workDir, 'plan.md');
   const review = await presentation.present('~~~doct-question\nversion: 1\nid: route\nkind: clarify\nprompt: Which design?\n~~~', { file });
   await join(page, review);
-  await button(page, 'Question · route').press('Enter');
-  await button(page, 'Answer privately').press('Enter');
+  await button(page, 'Question · Which design?').press('Enter');
+  await expect(page.locator('#answer-prompt')).toBeFocused();
   await page.locator('#answer-value').fill(value);
   await button(page, 'Queue answer').press('Enter');
   await button(page, 'Close questions').press('Enter');
@@ -34,8 +34,12 @@ test('workspace links come from authored discussion, not literal answer values',
   const url = await session.start(undefined, undefined, workDir);
   await openLive(page, `${url}/#document?document=${review.document_id}`);
   const opener = message(page, answer.id);
-  await expect(opener.locator('.answer-result')).toContainText(value);
-  await expect(opener.locator('.message-body')).toContainText(encoded);
+  await expect(opener.locator('.answer-result')).toContainText(value, { useInnerText: true });
+  const body = opener.locator('.message-body');
+  await expect(body).toBeHidden();
+  await opener.locator('summary').filter({ hasText: /^Original message$/ }).press('Enter');
+  await expect(body).toBeVisible();
+  await expect(body).toContainText(encoded);
   const follow = button(opener, 'Follow link');
   await expect(follow).toHaveCount(0);
 

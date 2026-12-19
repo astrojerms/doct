@@ -629,7 +629,10 @@ html[data-workspace] #workspace-open { flex: none; }
 .outcome { font-size: 13px; font-weight: 600; color: var(--muted); }
 .evidence .review-label { color: var(--amber); }
 #change-source, #pass-save, #pass-restore { width: 640px; }
-.change-source { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, monospace; background: var(--desk); padding: 8px; border-radius: 6px; max-height: 30vh; overflow: auto; }
+/* Share the space left after the labels wrap between the two scroll panes. */
+#change-source[open] { display: grid; grid-template-rows: auto auto repeat(2, auto auto minmax(3rem, 1fr)); }
+#change-source section { display: grid; grid-row: span 3; grid-template-rows: subgrid; }
+.change-source { white-space: break-spaces; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, monospace; background: var(--desk); margin: 4px 0 0; padding: 8px; border-radius: 6px; max-height: 30vh; overflow: auto; }
 .change-source del { color: var(--red); background: var(--on-red); }
 .change-source ins { color: var(--green); background: var(--tint); text-decoration: none; }
 #change-source h3 { font-size: 15px; margin-top: 12px; }

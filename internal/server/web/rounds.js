@@ -602,6 +602,14 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     fill($('#source-after'), $('#source-after-meta'), getSource(), edit.after, `Current · revision ${view.revision}`, 'ins');
     sourceModal.show();
     $('#back-to-change').focus();
+    // Measure after layout. Scroll only the two panes, not the dialog or
+    // document. Center short edits and start tall replacements at the top.
+    for (const pane of sourceDialog.querySelectorAll('pre')) {
+      const mark = pane.firstElementChild.getBoundingClientRect();
+      const box = pane.getBoundingClientRect();
+      pane.scrollTop += mark.top - box.top - Math.max(0, (pane.clientHeight - mark.height) / 2);
+      pane.scrollLeft += mark.left - box.left - Math.max(0, (pane.clientWidth - mark.width) / 2);
+    }
   }
 
   function fill(pre, meta, bytes, {start, end}, title, tag) {

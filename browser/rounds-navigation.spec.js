@@ -313,6 +313,59 @@ test('keyboard steps reveal the source-only change index on a narrow screen', as
   await expect(inline).toBeInViewport();
 });
 
+for (const [width, height] of [[1280, 900], [390, 740]]) {
+  test(`Source of change reveals both marks on long lines at ${width}px`, async ({ page, session }) => {
+    await page.setViewportSize({ width, height });
+    const context = 'Keep '.repeat(2000);
+    const plan = (link, prefix, block) => `${context}[Guide](${link}.md) ${context}\n\n` +
+      `${'w'.repeat(2000)}[More](${prefix}other.md) ${context}\n\n${context}${block} end.\n`;
+    const tall = 'original\n'.repeat(40) + 'prior';
+    await session.open(plan('a', 'x', tall));
+    await button(page, 'Mark reviewed').click();
+    await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
+    writeFileSync(session.file, plan('b', '', 'updated'));
+    await expect(page.locator('#document')).toContainText('updated end.');
+    await button(page, 'Compare').click();
+
+    const position = () => page.evaluate(() => [scrollX, scrollY, document.querySelector('#threads').scrollTop]);
+    async function inspect(index, before, after) {
+      const source = button(page, `Source of change ${index}`);
+      await source.focus();
+      const original = await position();
+      await source.press('Enter');
+      await expect(button(page, 'Back to change')).toBeFocused();
+      for (const [selector, text] of [['#source-before del', before], ['#source-after ins', after]]) {
+        const mark = page.locator(selector);
+        expect(await mark.textContent()).toBe(text);
+        // A tall replacement should open at its first line, not its midpoint.
+        const clipping = await mark.evaluate(node => {
+          const pane = node.parentElement.getBoundingClientRect();
+          const dialog = node.closest('dialog').getBoundingClientRect();
+          const first = node.getClientRects()[0];
+          return Math.max(pane.top - first.top, first.bottom - pane.bottom,
+            pane.left - first.left, first.right - pane.right, first.bottom - dialog.bottom, dialog.top - first.top);
+        });
+        expect(clipping, selector).toBeLessThanOrEqual(1);
+      }
+      expect(await position()).toEqual(original);
+    }
+
+    await page.keyboard.press('.');
+    await inspect(1, 'a', 'b');
+    expect(await page.locator('#source-before').textContent()).toBe(`${context}[Guide](a.md) ${context}`);
+    expect(await page.locator('#source-after').textContent()).toBe(`${context}[Guide](b.md) ${context}`);
+    for (const selector of ['#source-before', '#source-after']) await page.locator(selector).press('End');
+    await page.keyboard.press('Escape');
+    await inspect(1, 'a', 'b');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('.');
+    await inspect(2, 'x', '⁁');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('.');
+    await inspect(3, tall, 'updated');
+  });
+}
+
 test('Full view keeps a selected mid-paragraph change in sight after rejoining runs', async ({ page, session }) => {
   const paragraph = word => 'Préface '.repeat(410) + word + ' after'.repeat(1900) + '.\n';
   await session.open(paragraph('cat'));

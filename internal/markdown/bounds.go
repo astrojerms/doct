@@ -31,7 +31,7 @@ var endsKey = parser.NewContextKey()
 
 type sourceEnds map[ast.Node]int
 
-// Only artifact discovery and the terminal projection request these bounds.
+// Artifact discovery, question scanning and terminal projection request bounds.
 // Block parsing precedes inline parsing; nested images count here too.
 const maxEnds = MaxArtifacts + maxImageCaptions
 

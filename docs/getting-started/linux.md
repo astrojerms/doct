@@ -30,17 +30,17 @@ manager, an account, or `sudo`.
 
 ## Verify and install the download
 
-1. Open [v0.20.0 in astrojerms/doct](https://github.com/astrojerms/doct/releases/tag/v0.20.0)
+1. Open [v0.21.0 in astrojerms/doct](https://github.com/astrojerms/doct/releases/tag/v0.21.0)
    once published. Use only a release with a `SHA256SUMS:` line in its
    notes and these six assets. Ignore GitHub's source archives.
 
    | `uname -m` | Linux download |
    | --- | --- |
-   | `x86_64` | `doct-v0.20.0-linux-amd64.tar.gz` |
-   | `aarch64` | `doct-v0.20.0-linux-arm64.tar.gz` |
+   | `x86_64` | `doct-v0.21.0-linux-amd64.tar.gz` |
+   | `aarch64` | `doct-v0.21.0-linux-arm64.tar.gz` |
 
    The other files are `SHA256SUMS`, `doct.rb`,
-   `doct-v0.20.0-darwin-amd64.tar.gz`, and `doct-v0.20.0-darwin-arm64.tar.gz`.
+   `doct-v0.21.0-darwin-amd64.tar.gz`, and `doct-v0.21.0-darwin-arm64.tar.gz`.
    For [another release](https://github.com/astrojerms/doct/releases)
    starting with v0.18.0, use its tag in the filenames and on the first
    line of the block.
@@ -55,7 +55,7 @@ manager, an account, or `sudo`.
    before replacing your copy.
 
 ```sh
-/bin/bash -s v0.20.0 <<'SH'
+/bin/bash -s v0.21.0 <<'SH'
 set -euo pipefail
 export LC_ALL=C
 tag=$1
@@ -131,17 +131,17 @@ doct --version
 doct doctor
 ```
 
-Expect `doct v0.20.0` twice (or your chosen tag). `doctor` identifies the
+Expect `doct v0.21.0` twice (or your chosen tag). `doctor` identifies the
 running executable and checks the default Codex skill without changing it.
 `absent` is fine for local reviews. If the result surprises you, compare
 `"$HOME/.local/bin/doct" doctor` and check your editor's executable setting.
 
 To keep the change, add the `export` line to your shell startup file and
 check again in a new shell. Restart editors, servers, and agent hosts.
-Before reporting feedback addressed or accepting a proposal with v0.20.0,
+Before sending a design answer in a presentation,
 [upgrade everyone sharing the review](installation.md#upgrade-a-shared-review)
-to v0.20.0 or later. Those writes require format 7, which older copies can't
-open. Sending a queued reply requires at least v0.19.0 (format 6).
+to v0.21.0 or later. The first answer writes format 8. Older copies can
+still read the Markdown, but they can't open the discussion.
 
 ## Open a local review
 

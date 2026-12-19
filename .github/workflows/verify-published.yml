@@ -79,7 +79,7 @@ jobs:
               "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file"
           done < "$RUNNER_TEMP/expected-assets"
           go run ./packaging/macos verify "$GITHUB_SHA" "$dir" "$MANIFEST"
-      - name: Install and upgrade directly and with Homebrew
+      - name: Test direct and Homebrew upgrades, skill refresh and first answer
         run: bash packaging/macos/native.sh published "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"
 
   linux:
@@ -100,5 +100,5 @@ jobs:
       - *check-release
       - *release-go
       - *download
-      - name: Install, upgrade and remove the Linux download
+      - name: Test Linux install, upgrade, skill refresh, first answer and removal
         run: bash packaging/macos/linux.sh published "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"

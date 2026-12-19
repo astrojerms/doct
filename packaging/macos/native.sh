@@ -10,9 +10,9 @@ mode=$1
 arch=$2
 bundle=$(cd "$3" && pwd -P)
 version=$(<packaging/macos/version)
-previous=v0.19.0
-previous_commit=ec4ae669cd208e52705750d04ea8affee8fcd90d
-previous_manifest=85ef20380746a09bbb7981c7832f891925e882c015262d65f65c1ea0ea4f4c61
+previous=v0.20.0
+previous_commit=779118d1da6b43b56c65a85899fb14d674fbd432
+previous_manifest=c5829380f63fbdb170129d449a85daaa2e7390377697dbd1baa6047a3a9f0f9a
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
     fail 'native tests require a disposable GitHub-hosted runner'
@@ -42,7 +42,8 @@ check_active() {
 }
 
 start_review() {
-    printf 'Café: worker\r\n' > original.md
+    printf '%s\r\n' 'Café: worker' '' '```doct-question' 'version: 1' 'id: cutover' \
+        'kind: approve' 'prompt: Start the migration?' 'recommend: yes' '```' > original.md
     cp original.md plan.md
     run_doct comment plan.md --quote worker --author Sam --body 'Ready?' --json > comment.json
     id=$(jq -er '.thread.id | select(length > 0)' comment.json)
@@ -83,6 +84,73 @@ check_refusal() {
     reject_unsupported "$1" "$2" reply plan.md "$id" --author Jo --body 'Must not be saved'
 }
 
+# Only the presentation needs a listener. Keep all local commands offline.
+submit_answer() (
+    local listener ready url status
+    mkfifo ready
+    /usr/bin/env -i HOME="$home" PATH="$review_path" "$active" present plan.md --json > ready &
+    listener=$!
+    trap 'kill "$listener" 2>/dev/null || :; wait "$listener" || :' EXIT
+    IFS= read -r -t 15 ready < ready
+    url=$(jq -er 'select(.event == "review.ready") | .url' <<< "$ready")
+    [[ $url =~ ^http://127\.0\.0\.1:[0-9]+$ ]] || fail 'expected a loopback presentation'
+
+    local http=(curl -q --noproxy '*' -sS --max-time 15)
+    "${http[@]}" -f -H 'Doct-View: source' -H 'Doct-Questions: 1' "$url/api/document" |
+        jq -e --argjson ready "$ready" '
+            select(.presentation.review_id == $ready.review_id and .presentation.cursor == 0 and
+                .document_id == $ready.document_id and .revision == $ready.revision and
+                .question_scan == "complete" and (.questions | length == 1)) |
+            .questions[0] as $q |
+            select($q.id == "cutover" and $q.kind == "approve" and $q.recommend == true) |
+            {review_id: .presentation.review_id, document_id, instance, revision,
+             author: "Jo", submission_id: "upgrade-decision-1",
+             comments: [{start: $q.start, quote: $q.quote,
+                 answer: {question_id: $q.id, digest: $q.digest, kind: $q.kind, value: false}}]}
+        ' > send.json
+    cmp v7.json plan.md.doct.json
+
+    # A string isn't a boolean. Rejection must leave the previous format intact.
+    jq '.comments[0].answer.value = "false"' send.json > invalid.json
+    http+=(-H 'Content-Type: application/json' -H "Origin: $url" "$url/api/review")
+    status=$("${http[@]}" --data-binary @invalid.json -o /dev/null -w '%{http_code}')
+    [[ $status == 400 ]] || fail "expected invalid answer rejection, got $status"
+    cmp v7.json plan.md.doct.json
+    cmp original.md plan.md
+    "${http[@]}" -f --data-binary @send.json -o receipt.json
+)
+
+check_answer_upgrade() (
+    run_doct questions plan.md --json |
+        jq -e '.questions[0].answered == false and .answers == []' > /dev/null
+    cmp v7.json plan.md.doct.json
+    submit_answer
+    cp plan.md.doct.json v8.json
+    run_doct questions plan.md --json |
+        jq -e --slurpfile old v7.json --slurpfile saved v8.json \
+            --slurpfile request send.json --slurpfile receipt receipt.json '
+            $saved[0] as $review | $request[0] as $send | $receipt[0] as $ack |
+            $review.deliveries[0] as $delivery | $review.threads[1] as $thread |
+            $thread.messages[0] as $opener |
+            $review.version == 8 and $review.document_id == $old[0].document_id and
+            ($review.threads | length == 2) and $review.threads[0] == $old[0].threads[0] and
+            $thread.original_quote == $send.comments[0].quote and
+            $opener.answer == $send.comments[0].answer and $opener.author == $send.author and
+            ($review.deliveries | length == 1) and $delivery.cursor == 1 and
+            $delivery.review_id == $send.review_id and $delivery.submission_id == $send.submission_id and
+            $delivery.items[0].thread_id == $thread.id and $delivery.items[0].message_id == $opener.id and
+            $ack.cursor == 1 and $ack.thread_ids == [$thread.id] and $ack.finish == false and
+            .questions[0].answered == true and (.answers | length == 1) and
+            (.answers[0] | .thread_id == $thread.id and .message_id == $opener.id and
+                .answer == $opener.answer and .revision == $send.revision and .stale == false)
+        ' > /dev/null
+
+    # The old strict decoder encounters unknown fields before checking the version.
+    active=$work/old/doct
+    check_refusal v8.json 'malformed review JSON or unsupported field'
+    run_doct read plan.md | cmp - original.md
+)
+
 # Keep the original pair readable by the old copy for the uninstall checks.
 # Marking a private pass on a copy must not migrate it; publishing evidence must.
 check_round_upgrade() (
@@ -117,9 +185,11 @@ check_round_upgrade() (
             (.new | map(.id)) == [$report.id]
         ' > /dev/null
 
-    # v0.19.0 rejects the new field in strict JSON decoding, before version validation.
-    active=$work/old/doct
-    check_refusal v7.json 'malformed review JSON or unsupported field'
+    (active=$work/old/doct; run_doct threads plan.md --json) |
+        jq -e --slurpfile saved v7.json '
+            .threads[0].messages == $saved[0].threads[0].messages
+        ' > /dev/null
+    check_answer_upgrade
 )
 
 resume_review() {
@@ -202,13 +272,23 @@ skill() {
     fi
 }
 
-check_skills() {
-    local host dir unexpected
-    # Refresh the package actually installed by the preceding release.
+install_previous_skill() {
+    run_doct setup install --host codex
+    git -C "$root" show "$previous_commit:skills/doct/SKILL.md" |
+        cmp - "$home/.agents/skills/doct/SKILL.md"
+}
+
+refresh_skill() {
     skill status codex outdated false
     skill install codex current true
+    skill status codex current false
     skill install codex current false
     skill uninstall codex absent true
+}
+
+check_skills() {
+    local host dir unexpected
+    refresh_skill
 
     for host in codex claude; do
         skill status "$host" absent false
@@ -280,9 +360,7 @@ verify_direct() {
     install -m 0755 "$work/old/doct" "$bin/doct"
     check_active "$bin" "$previous" "$work/old/doct"
     start_review
-    run_doct setup install --host codex
-    git -C "$root" show "$previous_commit:skills/doct/SKILL.md" |
-        cmp - "$home/.agents/skills/doct/SKILL.md"
+    install_previous_skill
     checkpoint=$(run_doct checkpoint plan.md --json | jq -er .entry.id)
     check_downloads
     install_direct "$MANIFEST" "$bundle/SHA256SUMS" "$bundle/$archive"
@@ -413,10 +491,13 @@ install -m 0644 "$work/old/doct.rb" "$formula"
 brew install --formula local/doct/doct
 check_brew "$previous" "$work/old/doct"
 start_review
+install_previous_skill
 install -m 0644 doct.rb "$formula"
 brew upgrade --formula local/doct/doct
 check_brew "$version" "$work/unpacked/doct"
 resume_review
+# Use the physical path for doctor even when the active command is a brew link.
+(active=$cellar/doct/${version#v}/bin/doct; refresh_skill)
 brew cleanup local/doct/doct
 brew uninstall --formula local/doct/doct
 brew untap local/doct

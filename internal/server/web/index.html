@@ -169,6 +169,34 @@
   <main hidden>
     <div class="paper">
       <div id="workspace-document" hidden></div>
+      <details id="round" hidden>
+        <summary>Comparison pass · <span id="round-state" role="status"></span></summary>
+        <section id="round-panel" aria-label="Review pass">
+          <p id="round-baseline"></p>
+          <p id="round-lifetime"></p>
+          <details id="round-revisions" hidden>
+            <summary>Revision details</summary>
+            <p></p>
+          </details>
+          <div class="round-actions" role="group" aria-label="Review pass actions">
+            <button id="mark-reviewed" aria-describedby="mark-note">Mark reviewed</button>
+            <button id="compare" aria-pressed="false" disabled>Compare</button>
+            <button id="full-view" aria-pressed="true">Full view</button>
+            <button id="prev-change" aria-keyshortcuts="," disabled>Previous change</button>
+            <button id="next-change" aria-keyshortcuts="." disabled>Next change</button>
+            <button id="save-pass" aria-haspopup="dialog" hidden>Save pass…</button>
+            <button id="restore-pass" aria-haspopup="dialog" hidden>Restore pass…</button>
+            <button id="forget-pass" disabled>Forget pass</button>
+            <button id="update-comparison" hidden>Update comparison</button>
+          </div>
+          <p id="compare-status" role="status"></p>
+          <p id="mark-note">Marking keeps this revision and the visible discussion in this page only. It approves, sends and records nothing.</p>
+          <p id="round-hint"></p>
+          <div id="image-note" role="group" aria-label="Image evidence" hidden></div>
+          <ol id="changes" aria-label="Changes since your pass" hidden></ol>
+          <div id="round-records" tabindex="-1" role="group" aria-label="Since your pass"></div>
+        </section>
+      </details>
       <div id="source-match" role="region" aria-label="Source match" tabindex="-1" hidden></div>
       <article id="document" aria-label="Document" tabindex="0">Loading document…</article>
     </div>
@@ -192,27 +220,6 @@
         <button id="summary" aria-haspopup="dialog">Summary</button>
         <button id="work" aria-haspopup="dialog">Remaining work</button>
       </div>
-      <section id="round" aria-label="Review pass" hidden>
-        <p id="round-baseline" role="status"></p>
-        <p id="round-lifetime"></p>
-        <p id="round-hint"></p>
-        <div id="round-records" tabindex="-1" role="group" aria-label="Since your pass"></div>
-        <div class="round-actions" role="group" aria-label="Review pass actions">
-          <button id="mark-reviewed" aria-describedby="mark-note">Mark reviewed</button>
-          <button id="compare" aria-pressed="false" disabled>Compare</button>
-          <button id="full-view" aria-pressed="true">Full view</button>
-          <button id="prev-change" aria-keyshortcuts="," disabled>Previous change</button>
-          <button id="next-change" aria-keyshortcuts="." disabled>Next change</button>
-          <button id="save-pass" aria-haspopup="dialog" hidden>Save pass…</button>
-          <button id="restore-pass" aria-haspopup="dialog" hidden>Restore pass…</button>
-          <button id="forget-pass" disabled>Forget pass</button>
-        </div>
-        <p id="mark-note">Marking keeps this revision and the visible discussion in this page only. It approves, sends and records nothing.</p>
-        <p id="compare-status" role="status"></p>
-        <button id="update-comparison" hidden>Update comparison</button>
-        <ol id="changes" aria-label="Changes since your pass" hidden></ol>
-        <div id="image-note" role="group" aria-label="Image evidence" hidden></div>
-      </section>
       <button id="evidence-return" hidden>Return to feedback</button>
       <p id="link-warning" role="status" hidden></p>
       <p id="filter-note" role="status" hidden></p>
@@ -603,7 +610,7 @@
     <p id="pass-restore-note">Enter the code shown when you saved a pass for this reviewer and review in this browser. Restoring changes nothing in the review.</p>
     <label for="pass-restore-code">Recovery code</label>
     <input id="pass-restore-code" type="password" autocomplete="off" spellcheck="false" autocapitalize="off">
-    <p id="pass-restore-found" role="status" hidden></p>
+    <div id="pass-restore-found" role="status" hidden></div>
     <p id="pass-restore-error" role="alert"></p>
     <footer>
       <button id="pass-restore-cancel">Cancel</button>

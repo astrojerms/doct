@@ -415,8 +415,21 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     const presence = $('#presence');
     if (!presence.hidden) command('Presence', () => presence.click());
     for (const item of $('#activity-nav').children) command(item.textContent, () => item.click());
-    for (const item of document.querySelectorAll('#round:not([hidden]) .round-actions button:enabled:not([hidden])')) {
-      if (item.id !== 'prev-change' && item.id !== 'next-change') command(item.textContent, () => item.click());
+    const round = $('#round:not([hidden])');
+    if (round) {
+      function showPass(control) {
+        round.open = true;
+        control.focus({preventScroll: true});
+        control.scrollIntoView({block: 'center'});
+      }
+      command('Comparison pass', () => showPass(round.querySelector('summary')));
+      for (const item of round.querySelectorAll('.round-actions button:enabled:not([hidden])')) {
+        if (item.id === 'prev-change' || item.id === 'next-change') continue;
+        command(item.textContent, () => {
+          showPass(item);
+          item.click();
+        });
+      }
     }
     for (const item of document.querySelectorAll('#presentation:not([hidden]) button:enabled:not([hidden])')) {
       command(item.textContent, () => item.click());

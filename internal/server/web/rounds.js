@@ -1,5 +1,5 @@
 import {inlineEdits, sourceLocations} from './inline.js';
-import {outcome as proposalOutcome} from './collaboration.js';
+import {outcome as proposalOutcome, recordLabel, reviewDetails} from './collaboration.js';
 import {protectPass, unlockPass} from './recovery.js';
 import {answerWarning} from './questions.js';
 
@@ -12,6 +12,9 @@ const $ = selector => document.querySelector(selector);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
 const panel = $('#round');
+const stateLabel = $('#round-state');
+const revisions = $('#round-revisions');
+const scroller = $('#round-panel');
 const baselineLabel = $('#round-baseline');
 const lifetimeLabel = $('#round-lifetime');
 const hint = $('#round-hint');
@@ -33,7 +36,6 @@ const saveDialog = $('#pass-save');
 const restoreDialog = $('#pass-restore');
 const time = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 const labels = {added: 'Added', changed: 'Changed', removed: 'Removed', source: 'Source only', coarse: 'Coarse'};
-const shortRevision = revision => revision.replace(/^sha256:/, '').slice(0, 12);
 
 function element(tag, text, style) {
   const node = document.createElement(tag);
@@ -59,7 +61,7 @@ function visibleRecords(view) {
       const state = [m.author, !!m.agent, m.body, m.edited_at ?? '', m.request ?? null, m.response ?? null, m.address ?? null];
       const warning = answerWarning(thread, m);
       if (warning || m.answer) state.push(warning || m.answer);
-      out.push({key: `message:${m.id}`, thread: thread.id, message: m.id, answer: !!m.answer, warning, state});
+      out.push({key: `message:${m.id}`, thread: thread.id, message: m, warning, state});
     }
     for (const s of thread.suggestions ?? []) {
       out.push({key: `suggestion:${s.id}`, thread: thread.id, suggestion: s,
@@ -87,7 +89,7 @@ function topLevel(article, node) {
   return node.parentElement === article ? node : null;
 }
 
-export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, passage, mark, remark, clearMatch, navigate, article, preserveMargin}) {
+export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, passage, mark, remark, clearMatch, navigate, article, preserveMargin, position}) {
   const saveModal = room.modal(saveDialog);
   const restoreModal = room.modal(restoreDialog);
   const sourceModal = room.modal(sourceDialog);
@@ -141,7 +143,9 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     for (const badge of document.querySelectorAll('#cards .since')) badge.remove();
     imageNote.replaceChildren();
     imageNote.hidden = true;
-    baselineLabel.textContent = lifetimeLabel.textContent = status.textContent = '';
+    stateLabel.textContent = baselineLabel.textContent = lifetimeLabel.textContent = status.textContent = '';
+    revisions.open = false;
+    revisions.querySelector('p').textContent = '';
     $('#pass-code').value = $('#pass-restore-code').value = '';
     $('#pass-save-origin').textContent = $('#pass-restore-found').textContent = '';
   }
@@ -152,8 +156,14 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     panel.hidden = !view;
     if (!view) return;
     const held = !!pass;
+    const summary = mode === 'outdated' ? 'Comparison outdated' : mode === 'compare' ? 'Comparing' :
+      !held ? (baseline === 'unavailable' ? 'Restore failed' : 'Not marked') :
+      pass.lifetime === 'saved' ? 'Saved in this browser' : 'This page only';
+    if (stateLabel.textContent !== summary) stateLabel.textContent = summary;
+    revisions.hidden = !held;
+    if (held) revisions.querySelector('p').textContent = `Your pass: ${pass.revision} · Current: ${view.revision}`;
     baselineLabel.textContent = baseline === 'available' ?
-      `Baseline: available · your pass at revision ${shortRevision(pass.revision)}` :
+      `Baseline: available · ${pass.revision === view.revision ? 'same source as your pass' : 'source changed since your pass'}` :
       baseline === 'unavailable' ? `Baseline: unavailable · ${reason} Showing the full current document and all remaining work.` :
       'Baseline: missing · no pass for this reviewer in this page. Showing the full current document and all remaining work.';
     lifetimeLabel.textContent = !held ? '' : pass.lifetime === 'saved' ?
@@ -177,6 +187,14 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     list.hidden = mode !== 'compare' || !changes;
   }
 
+  function preserveFocus(change) {
+    const focused = document.activeElement;
+    if (!records.contains(focused)) return preserveMargin(change);
+    const top = focused.getBoundingClientRect().top;
+    change();
+    if (document.activeElement === focused) scroller.scrollTop += focused.getBoundingClientRect().top - top;
+  }
+
   // Every snapshot has fresh cards. While fingerprints are pending, retire
   // links to records that are no longer visible, never following a reused
   // position. A withdrawn keyboard target leaves focus on the group itself.
@@ -184,8 +202,9 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     for (const item of records.querySelectorAll('button')) {
       const target = document.getElementById(item.dataset.target);
       if (target && !target.classList.contains('deleted')) continue;
-      if (document.activeElement === item) records.focus({preventScroll: true});
-      item.remove();
+      const row = item.parentElement;
+      if (row.contains(document.activeElement)) records.focus({preventScroll: true});
+      row.remove();
     }
   }
 
@@ -195,28 +214,39 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     if (summary.textContent !== counts) summary.textContent = counts;
     const rows = [summary];
     const view = getView();
-    const positions = new Map(view.threads.map((t, i) => [t.id, i + 1]));
+    const positions = new Map(view.threads.map((t, i) => [t.id, i]));
     for (const [kind, items] of [['New', fresh], ['Changed', changed]]) {
       for (const [index, record] of items.entries()) {
-        const {thread, message} = record;
+        const {thread} = record;
+        const message = record.message?.id;
         const suggestion = record.suggestion?.id;
         const type = message ? 'message' : suggestion ? 'suggestion' : 'thread';
         const id = message ?? suggestion ?? thread;
         const target = `${type}-${id}`;
         if (index < 50) {
-          const what = suggestion ? 'proposal' : record.warning ? 'message (answer evidence unavailable)' : record.answer ? 'answer' : type;
-          const decision = suggestion ? ` · ${proposalOutcome(record.suggestion)}` : '';
+          const what = suggestion ? 'proposal' : record.warning ? 'message (answer evidence unavailable)' : record.message?.answer ? 'answer' : type;
           const key = `round-${record.key}`;
-          let item = document.getElementById(key);
-          if (!item) {
-            item = element('button');
-            item.id = key;
+          let row = document.getElementById(key);
+          if (!row) {
+            row = element('div');
+            row.id = key;
+            const item = element('button');
             item.dataset.target = target;
             item.onclick = () => navigate(thread, message, suggestion);
+            row.append(item, reviewDetails('Record details', element('p')));
           }
-          const label = `${kind} ${what} · thread #${positions.get(thread)} · ${id}${decision}`;
-          if (item.textContent !== label) item.textContent = label;
-          rows.push(item);
+          const number = positions.get(thread);
+          const current = view.threads[number];
+          const {location} = current;
+          const where = location.state === 'attached' ? position(location.start) : `Not placed · ${location.state}`;
+          const description = recordLabel(current, record.message, record.suggestion, view.revision);
+          const label = `${kind} ${what} · thread #${number + 1} · ${current.status} · ${where} · ${description}`;
+          if (row.firstChild.textContent !== label) row.firstChild.textContent = label;
+          const decision = suggestion ? ` · ${proposalOutcome(record.suggestion)}` : '';
+          const detail = `Thread ${thread} · ${type} ${id}${decision}`;
+          const evidence = row.lastChild.lastChild;
+          if (evidence.textContent !== detail) evidence.textContent = detail;
+          rows.push(row);
         }
         const card = document.getElementById(target);
         const host = type === 'thread' ? card?.querySelector('header') : card;
@@ -227,8 +257,8 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
 
     // Never detach a surviving focused button. Reconcile around that node
     // even if another thread's new messages changed its place in the list.
-    const focused = document.activeElement;
-    if (focused.parentNode === records && !rows.includes(focused)) records.focus({preventScroll: true});
+    const focused = document.activeElement.closest('#round-records > div');
+    if (focused && !rows.includes(focused)) records.focus({preventScroll: true});
     for (const [index, row] of rows.entries()) {
       const current = records.children[index];
       if (row === current) continue;
@@ -250,7 +280,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       if (pass.states.has(record.fingerprint)) continue;
       (pass.ids.has(record.id) ? changed : fresh).push(record);
     }
-    preserveMargin(() => renderRecords(fresh, changed));
+    preserveFocus(() => renderRecords(fresh, changed));
   }
 
   markButton.onclick = async () => {
@@ -571,11 +601,8 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     decorate();
     showIndex();
     const count = comparison.items.length;
-    const view = getView();
-    status.textContent = !count ? (pass.revision === view.revision ?
-      'No source changes since your pass. Discussion changes are listed above.' :
-      'No source changes since your pass.') :
-      `Comparing revision ${shortRevision(pass.revision)} with current ${shortRevision(view.revision)}: ${count} change${count === 1 ? '' : 's'}. Removed text in the preview cannot be selected.`;
+    status.textContent = !count ? 'No source changes since your pass. Discussion changes are listed below.' :
+      `${count} source change${count === 1 ? '' : 's'} since your pass. Removed text in the preview cannot be selected.`;
     render();
     if (active >= 0) focusChange(active);
     else restorePosition(position);
@@ -614,9 +641,9 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     button?.setAttribute('aria-current', 'true');
     status.textContent = item.label;
     const target = item.node || item.range?.startContainer.parentElement || button;
-    // Only the index can show an unmapped change. Leave the rail closed
-    // when the document itself has a destination.
-    if (target === button) room.reveal();
+    // The index is the only destination for an unmapped edit. Keep its
+    // source action reachable by Tab for mapped changes too.
+    panel.open = true;
     target?.scrollIntoView({block: 'center'});
     button?.focus({preventScroll: true});
   }
@@ -790,8 +817,9 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       pending = null;
       restored = {...saved, scope: wanted};
       const {snapshot} = saved;
-      $('#pass-restore-found').textContent = `Saved pass from ${snapshot.origin}, saved ${time.format(new Date(snapshot.saved_at))}, ` +
-        `at revision ${shortRevision(snapshot.revision)} for ${snapshot.reviewer}. Use it only if you recognize this address and time.`;
+      $('#pass-restore-found').textContent = `Saved pass from ${snapshot.origin}, saved ${time.format(new Date(snapshot.saved_at))} ` +
+        `for ${snapshot.reviewer}. Use it only if you recognize this address and time.`;
+      $('#pass-restore-found').append(reviewDetails('Revision details', element('span', snapshot.revision)));
       $('#pass-restore-found').hidden = $('#pass-use').hidden = false;
       $('#pass-unlock').hidden = true;
       $('#pass-restore-code').readOnly = true;
@@ -855,7 +883,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
             decorate();
           }
         }
-        preserveMargin(retireMissing);
+        preserveFocus(retireMissing);
         classify();
       }
       render();
@@ -895,6 +923,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     clear() {
       discard();
       scope = null;
+      panel.open = false;
       panel.hidden = true;
     },
     removedIn(range) {

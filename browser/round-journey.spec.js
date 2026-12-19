@@ -109,6 +109,7 @@ test('return to a revised design with two reviewers across the browser, terminal
     const origin = new URL(url).origin;
     await openLive(page, url);
     await page.getByLabel('Author', { exact: true }).fill('Lee');
+    await page.locator('#round > summary').press('Enter');
     await expect(baseline(page)).toHaveText(/^Baseline: missing/);
     await expect(page.locator('#round-hint')).toContainText('doct round PATH --as HANDLE');
     await expect(button(panel(page), 'Compare')).toBeDisabled();
@@ -317,6 +318,7 @@ test('return to a revised design with two reviewers across the browser, terminal
     await page.reload();
     await expect(page.locator('#connection')).toHaveText('Live');
     await page.getByLabel('Author', { exact: true }).fill('Lee');
+    await page.locator('#round > summary').press('Enter');
     await expect(baseline(page)).toHaveText(/^Baseline: missing/);
     const restore = page.getByRole('dialog', { name: 'Restore pass' });
     for (const secret of ['A'.repeat(43), code]) {

@@ -16,11 +16,12 @@ async function livePass(page, session) {
   writeFileSync(file, 'Use a cache and queue.\n');
   const earlier = cli('comment', file, '--quote', 'cache', '--body', 'Which cache?').thread;
   await openLive(page, await start());
+  await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').press('Enter');
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   const later = cli('comment', file, '--quote', 'queue', '--body', 'Which queue?').thread;
   const records = page.locator('#round-records');
-  const record = id => records.getByRole('button').filter({ hasText: id });
+  const record = id => records.locator(`button[data-target$="-${id}"]`);
   await expect(record(later.messages[0].id)).toContainText('New message');
   function reply(thread) {
     return cli('reply', file, thread.id, '--author', 'Lee', '--body', 'Check the design.').thread.messages.at(-1);
@@ -33,6 +34,8 @@ test('Enter follows the focused pass record after replies arrive above and below
     const { earlier, later, record, reply } = await livePass(page, session);
     const id = later.messages[0].id;
     await record(later.id).focus();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#round-records summary:focus')).toHaveText('Record details');
     await page.keyboard.press('Tab');
     await expect(record(id)).toBeFocused();
     const first = reply(earlier);
@@ -258,6 +261,7 @@ test('hidden, partially rendered and empty evidence shows the exact current sour
 
 test('comparison splits and rejoins preserve a draft on the second occurrence only', async ({ page, session }) => {
   await session.open('Préface queue old queue.');
+  await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').click();
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   writeFileSync(session.file, 'Préface queue new queue.');
@@ -292,6 +296,7 @@ test('a private draft spans current runs only and source evidence ends with acce
   const file = ready.path;
   const { thread } = cli('comment', file, '--quote', 'old', '--body', 'Where does this go?');
   await join(page, ready);
+  await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').click();
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   writeFileSync(file, 'queue new queue.');
@@ -338,6 +343,7 @@ test('a private draft spans current runs only and source evidence ends with acce
 test('the open outline contains only current headings before and after presentation loss', async ({ page, presentation }) => {
   const ready = await presentation.present('# Team Secret\n');
   await join(page, ready);
+  await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').click();
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   writeFileSync(ready.path, '# Team Public\n');
@@ -364,9 +370,10 @@ test('the open outline contains only current headings before and after presentat
   await expect(heading).toHaveText('Team Public');
 });
 
-test('keyboard navigation reopens hidden threads only for a source-only change', async ({ page, session }) => {
+test('keyboard navigation reveals the comparison index without reopening hidden threads', async ({ page, session }) => {
   const plan = (link, word, tail) => `[Guide](${link}.md)\n\n${'Context.\n\n'.repeat(40)}${word} plan.\n\nKeep ${tail}.\n`;
   await session.open(plan('a', 'Old', 'cats'));
+  await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').press('Enter');
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   writeFileSync(session.file, plan('b', 'New', 'dogs'));
@@ -395,14 +402,15 @@ test('keyboard navigation reopens hidden threads only for a source-only change',
     await page.keyboard.press(key);
     await expectChangeInView();
     await expect(change).toHaveAttribute('aria-current', 'true');
-    await expect(hide).toHaveAttribute('aria-expanded', 'true');
+    await expect(rail).toBeHidden();
     await page.keyboard.press('Tab');
     await page.keyboard.press('Enter');
     await expect(page.locator('#source-before del')).toHaveText('a');
     await expect(page.locator('#source-after ins')).toHaveText('b');
     await page.keyboard.press('Escape');
     await expectChangeInView();
-    await hide.press('Enter');
+    await page.locator('#round > summary').press('Enter');
+    await expect(change).toBeHidden();
     await page.keyboard.press(key);
     await expect(rail).toBeHidden();
     expect(await painted(page, 'change-active')).toEqual([mapped]);
@@ -414,6 +422,7 @@ test('keyboard steps reveal the source-only change index on a narrow screen', as
   await page.setViewportSize({ width: 390, height: 740 });
   const document = (word, link) => `${word} plan.\n\n${'Context.\n\n'.repeat(40)}[Guide](${link}.md)\n`;
   await session.open(document('Old', 'a'));
+  await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').click();
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   writeFileSync(session.file, document('New', 'b'));
@@ -438,6 +447,39 @@ test('keyboard steps reveal the source-only change index on a narrow screen', as
 });
 
 for (const [width, height] of [[1280, 900], [390, 740]]) {
+  test(`comparison stays outside discussions and works from Commands at ${width}px`, async ({ page, session }) => {
+    await page.setViewportSize({ width, height });
+    const { file, cli, start } = session;
+    writeFileSync(file, 'Use a cache.');
+    const { thread, revision } = cli('comment', file, '--quote', 'cache', '--body', 'Which one?');
+    await openLive(page, await start());
+    const summary = page.locator('#round > summary');
+    const panel = page.getByRole('region', { name: 'Review pass' });
+    const note = card(page, thread.id);
+    await expect(summary).toHaveText('Comparison pass · Not marked');
+    await expect(summary).toBeInViewport();
+    await expect(panel).toBeHidden();
+    await page.keyboard.press('j');
+    await expect(note).toBeFocused();
+    await expect(note).toBeInViewport();
+    await button(page, 'Commands').press('Enter');
+    await button(page.locator('#palette'), 'Mark reviewed').press('Enter');
+    await expect(summary).toHaveText('Comparison pass · This page only');
+    await expect(button(panel, 'Mark reviewed')).toBeFocused();
+    await expect(button(panel, 'Mark reviewed')).toBeInViewport();
+    await expect(panel).not.toContainText(revision, { useInnerText: true });
+    await panel.locator('summary').press('Enter');
+    await expect(panel).toContainText(revision, { useInnerText: true });
+    const box = await panel.boundingBox();
+    const rail = await page.locator('#threads').boundingBox();
+    expect(box.x + box.width <= rail.x || box.y + box.height <= rail.y).toBe(true);
+    await expect(page.locator('body')).toHaveJSProperty('scrollWidth', width);
+    await summary.press('Enter');
+    await expect(panel).toBeHidden();
+    await page.keyboard.press('j');
+    await expect(note).toBeInViewport();
+  });
+
   test(`Source of change reveals both marks on long lines at ${width}px`, async ({ page, session }) => {
     await page.setViewportSize({ width, height });
     const context = 'Keep '.repeat(2000);
@@ -445,6 +487,7 @@ for (const [width, height] of [[1280, 900], [390, 740]]) {
       `${'w'.repeat(2000)}[More](${prefix}other.md) ${context}\n\n${context}${block} end.\n`;
     const tall = 'original\n'.repeat(40) + 'prior';
     await session.open(plan('a', 'x', tall));
+    await page.locator('#round > summary').press('Enter');
     await button(page, 'Mark reviewed').click();
     await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
     writeFileSync(session.file, plan('b', '', 'updated'));
@@ -493,6 +536,7 @@ for (const [width, height] of [[1280, 900], [390, 740]]) {
 test('Full view keeps a selected mid-paragraph change in sight after rejoining runs', async ({ page, session }) => {
   const paragraph = word => 'Préface '.repeat(410) + word + ' after'.repeat(1900) + '.\n';
   await session.open(paragraph('cat'));
+  await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').click();
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   writeFileSync(session.file, paragraph('dog'));
@@ -519,6 +563,7 @@ test('a refused read locks marking and restore even without a pass or an error b
   const source = 'A plan.\n';
   await session.open(source);
   session.cli('init', session.file);
+  await page.locator('#round > summary').press('Enter');
   await expect(button(page, 'Restore pass…')).toBeEnabled();
   await page.route('**/api/document', route => route.fulfill({ status: 403 }));
   writeFileSync(session.file, 'Unavailable.\n');

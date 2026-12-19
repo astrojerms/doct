@@ -30,6 +30,7 @@ async function select(page, from, to) {
 }
 
 async function mark(page) {
+  if (!await page.locator('#round').evaluate(node => node.open)) await page.locator('#round > summary').press('Enter');
   await button(panel(page), 'Mark reviewed').click();
   await expect(baseline(page)).toHaveText(/^Baseline: available/);
 }
@@ -114,6 +115,7 @@ test('compare a replacement and a final deletion without making removed text sel
   const url = await session.open('# Plan\n\nShip the old plan today.\n\nMiddle stays.\n\nFinal words stay.');
   const origin = new URL(url).origin;
   await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+  await page.locator('#round > summary').press('Enter');
   await expect(page.locator('#round-hint')).toContainText('doct round PATH --as HANDLE');
   await expect(button(panel(page), 'Compare')).toBeDisabled();
   await mark(page);
@@ -300,6 +302,9 @@ test('an external save outdates the comparison until the reviewer continues', as
   writeFileSync(file, 'Alpha six gamma.\n');
   await expect(page.locator('#document')).toContainText('six');
   await expect(page.locator('#compare-status')).toContainText('Comparison outdated');
+  await page.locator('#round > summary').press('Enter');
+  await expect(page.locator('#round-state')).toHaveText('Comparison outdated');
+  await page.locator('#round > summary').press('Enter');
   await expect(page.locator('#change-source')).toBeHidden();
   await expect(page.locator('#source-before')).toBeEmpty();
   await expect(page.locator('#source-after')).toBeEmpty();
@@ -421,6 +426,7 @@ async function compareSaved(page, session, before, after, currentText, expected)
   writeFileSync(session.file, after);
   await compare();
   await page.reload();
+  await page.locator('#round > summary').press('Enter');
   await expect(page.locator('#connection')).toHaveText('Live');
   await page.locator('#author').fill('Jo');
   await button(panel(page), 'Restore pass…').click();
@@ -508,6 +514,7 @@ test('save, fail to restore and restore a pass apart from drafts', async ({ page
   await button(page, 'Highlight').click();
   await expect(page.locator('#cards .card')).toHaveCount(1);
   await expect(baseline(page)).toHaveText(/^Baseline: missing/);
+  await page.locator('#round > summary').press('Enter');
   await expect(button(panel(page), 'Save pass…')).toBeDisabled();
   await mark(page);
 
@@ -536,6 +543,7 @@ test('save, fail to restore and restore a pass apart from drafts', async ({ page
   writeFileSync(file, 'Alpha two gamma.\n\n[Read]() next.\n\nTail.\n\nExtra.\n');
   await expect(page.locator('#document')).toContainText('two');
   await page.reload();
+  await page.locator('#round > summary').press('Enter');
   await expect(page.locator('#connection')).toHaveText('Live');
   await page.locator('#author').fill('Jo');
   await expect(baseline(page)).toHaveText(/^Baseline: missing/);
@@ -550,6 +558,7 @@ test('save, fail to restore and restore a pass apart from drafts', async ({ page
     await expect(restore.getByRole('alert')).toHaveText('Could not restore a pass with this code for this reviewer and review at this address.');
     await button(restore, 'Cancel').click();
     await expect(baseline(page)).toHaveText(/^Baseline: unavailable · The saved pass could not be restored\./);
+    await expect(page.locator('#round-state')).toHaveText('Restore failed');
   }
   await page.locator('#author').fill('Jo');
   await expect(baseline(page)).toHaveText(/^Baseline: missing/);
@@ -637,6 +646,7 @@ test('save only heading offsets, reject invalid replacements and still read olde
   const requests = [];
   page.on('request', request => requests.push([request.url(), request.headers(), request.postData()]));
   await page.reload();
+  await page.locator('#round > summary').press('Enter');
   await expect(page.locator('#document h1')).toHaveText('Revised');
   await page.locator('#author').fill('Jo');
   await button(panel(page), 'Restore pass…').click();
@@ -710,7 +720,10 @@ test('reattaching to the same words at another occurrence changes just the threa
   const records = page.locator('#round-records');
   await expect(records).toContainText('0 new, 1 changed discussion records');
   await expect(card(page, thread.id).locator('.since')).toHaveText('Changed since your pass');
-  await button(records, `Changed thread · thread #1 · ${thread.id}`).click();
+  await expect(records.getByRole('button')).toHaveText('Changed thread · thread #1 · open · Line 1, column 9 · one');
+  await records.locator('summary').press('Enter');
+  await expect(records.locator('details p')).toContainText(thread.id);
+  await records.getByRole('button').click();
   await expect(card(page, thread.id)).toBeFocused();
 });
 
@@ -909,6 +922,7 @@ test('a reloaded page starts without a baseline and never compares', async ({ pa
   await session.open('One.\n');
   await mark(page);
   await page.reload();
+  await page.locator('#round > summary').press('Enter');
   await expect(page.locator('#connection')).toHaveText('Live');
   await expect(baseline(page)).toHaveText(/^Baseline: missing/);
   await expect(button(panel(page), 'Compare')).toBeDisabled();

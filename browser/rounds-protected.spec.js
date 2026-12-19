@@ -8,10 +8,9 @@ const { button, card, message } = require('./discussion');
 
 test.use({ fileName: 'plan.md' });
 
-const short = revision => revision.replace(/^sha256:/, '').slice(0, 12);
-
 async function compareWithPrivateQueue(page, ready) {
   await join(page, ready);
+  await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').click();
   const baseline = page.locator('#round-baseline');
   await expect(baseline).toContainText('Baseline: available');
@@ -80,6 +79,7 @@ test('signing out erases inspected change source and comparison metadata', async
   writeFileSync(file, 'Private initial plan.\n');
   await gotoReview(page, await start([jo]));
   await signIn(page, jo);
+  await page.locator('#round > summary').press('Enter');
   await button(page, 'Mark reviewed').click();
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   writeFileSync(file, 'Private revised plan.\n');
@@ -119,6 +119,7 @@ test('a source-writing HTTPS editor follows evidence, decides separately and ask
 
   await gotoReview(page, url);
   await signIn(page, jo);
+  await page.locator('#round > summary').press('Enter');
   const panel = page.getByRole('region', { name: 'Review pass' });
   const baseline = page.locator('#round-baseline');
   // Protected reviews keep a pass for this page only. Nothing is offered for storage.
@@ -126,7 +127,8 @@ test('a source-writing HTTPS editor follows evidence, decides separately and ask
   await expect(button(panel, 'Restore pass…')).toBeHidden();
   const inspected = cli('read', file).revision;
   await button(panel, 'Mark reviewed').click();
-  await expect(baseline).toHaveText(`Baseline: available · your pass at revision ${short(inspected)}`);
+  await expect(baseline).toHaveText(/^Baseline: available/);
+  await expect(page.locator('#round-revisions p')).toContainText(`Your pass: ${inspected}`);
   await expect(page.locator('#round-lifetime')).toHaveText(`Kept for this page only · from ${url}`);
 
   // Follow evidence by ID in both directions and return.
@@ -183,18 +185,22 @@ test('a source-writing HTTPS editor follows evidence, decides separately and ask
 
   // Deciding and requesting did not move the pass. The comparison shows the
   // applied bytes and the changed records.
-  await expect(baseline).toHaveText(`Baseline: available · your pass at revision ${short(inspected)}`);
+  await expect(baseline).toHaveText(/^Baseline: available/);
+  await expect(page.locator('#round-revisions p')).toContainText(`Your pass: ${inspected}`);
   await button(panel, 'Compare').click();
   await expect(page.locator('#document [data-ghost="added"]')).toHaveText('Added');
   expect(await painted(page, 'change')).toEqual(['durable ']);
-  await expect(page.locator('#round-records')).toContainText(`Changed proposal · thread #1 · ${durable.id} · Applied at revision ${applied.revision}`);
-  await expect(page.locator('#round-records')).toContainText(`Changed proposal · thread #1 · ${fast.id} · Rejected`);
+  const records = page.locator('#round-records');
+  await expect(records.locator(`[data-target="suggestion-${durable.id}"]`)).toContainText('Applied · durable queue');
+  await expect(records.locator(`[data-target="suggestion-${fast.id}"]`)).toContainText('Rejected · fast queue');
+  await expect(records).toContainText(`suggestion ${durable.id} · Applied at revision ${applied.revision}`);
 
   // Losing the login ends the pass. Signing in again starts without one.
   await button(page, 'Sign out').click();
   await expectSignedOut(page);
   await signIn(page, jo);
   await expect(baseline).toHaveText(/^Baseline: missing/);
+  await page.locator('#round > summary').press('Enter');
   await expect(button(panel, 'Compare')).toBeDisabled();
   await expect(page.locator('#document [data-ghost]')).toHaveCount(0);
   await expect(button(panel, 'Save pass…')).toBeHidden();

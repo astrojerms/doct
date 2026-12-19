@@ -8,6 +8,7 @@ task. doct doesn't launch or wake an agent.
 - **Want automatic answers?** [Run the local Python agent](#run-the-local-agent).
   Its separate `follow` process answers from the document without a chat
   reminder, model service, or network account.
+- **Need a decision?** [Ask in the design and discuss the answer](#discuss-a-design-decision).
 - **Using a chat host?** [Install the optional skill](#install-the-skill).
   This doesn't schedule another turn in Codex, Claude Code, or any other app.
 - **Building an integration?** [Present the answer](#present-the-answer),
@@ -17,8 +18,9 @@ task. doct doesn't launch or wake an agent.
 ## Run the local agent
 
 Use [examples/agent.py](../../examples/agent.py) from a trusted checkout
-matching `doct` **v0.19.0 or later** on `PATH`. You need Python 3.8 or
-later (standard library only), `jq`, three Bash terminals at the checkout
+matching `doct` on `PATH`. Use this checkout's build or **v0.21.0 or later**
+once published. You need Python 3.8 or later (standard library only),
+`jq`, three Bash terminals at the checkout
 root, and a browser on the same Linux or macOS machine. Use disposable data.
 The agent posts real replies as `ada`. **Anyone who can reach the local
 port can read and change discussion, submit, or finish.** Don't forward it.
@@ -62,8 +64,8 @@ python3 examples/agent.py follow storage "${work:?Set work first}/task.json"
 Leave this worker running too. It waits from the last **processed** cursor,
 starting at zero. Look for waiting activity in the review. On each submission,
 it uses bound local Model Context Protocol (MCP) tools to read the source,
-outline, and threads. It looks for passages relevant to each question,
-using the note and earlier messages for context. Check the cited passages
+outline, design questions, and threads. It looks for passages relevant to
+each comment, using the note and earlier messages for context. Check the cited passages
 and byte ranges yourself. The agent can report insufficient evidence.
 It doesn't fetch links, run commands from feedback, or edit the Markdown.
 
@@ -120,6 +122,83 @@ Press Ctrl-D on an empty line to exit MCP. Stop `serve` with Ctrl-C.
 To discard the temporary review, [archive and clean up that review ID](../getting-started/first-review.md#clean-up).
 Remove the private exercise directory separately only when you no longer
 need the task or its recovery records.
+
+### Discuss a design decision
+
+Use this exercise instead of the two rounds above. Start with a fresh
+private directory and the same prerequisites. **Before the first answer,
+[upgrade all readers and writers](../getting-started/installation.md#upgrade-a-shared-review)**,
+including MCP servers and Git merge drivers. A committed design answer
+requires sidecar format 8. v0.20.0 can't reopen it, even after purge.
+
+1. In the first terminal, inspect the [migration design](../examples/migration.md).
+   It asks whether to approve the proposed sequence in `cutover` and where
+   to keep claims in `storage`. To write your own, use a
+   [top-level `doct-question` fence](../guides/questions.md#write-a-question).
+   Present a temporary copy:
+
+   ```bash
+   umask 077
+   work=$(mktemp -d) || exit 1
+   work=$(cd "$work" && pwd -P) || exit 1
+   printf 'work=%q\n' "$work"
+   python3 examples/agent.py serve migration "$work/task.json" <docs/examples/migration.md |
+     tee "$work/ready.jsonl"
+   ```
+
+2. Copy the `work=...` assignment into a second terminal. In the browser,
+   open the ready URL, enter your reviewer name, and choose **Questions**.
+   Leave `storage` unanswered. Choose `cutover`, **Answer privately**, and
+   **No**. Explain `The writer could still accept claims during the copy.`
+   Choose **Queue answer** and close the questions. Queue a separate
+   comment on the sentence about copying: `When do we stop the old writer?`
+   Check both items in **Preview review**, then choose **Send review**.
+3. Before running the worker, compare the document and the submission:
+
+   ```bash
+   ready=$(head -n 1 "${work:?Set work first}/ready.jsonl" | jq -ec 'select(.event == "review.ready")') &&
+     file=$(jq -er .path <<<"$ready") &&
+     review=$(jq -er .review_id <<<"$ready") &&
+     doct questions "$file" --json | jq '{question_scan, questions: [.questions[] | {id, recommend, answered}], answers}'
+   doct feedback "$review" --after 0 --json | jq .
+   ```
+
+   On a `complete` scan, `storage` has a recommendation but `answered: false`.
+   `cutover` has `answered: true` and an answer with `value: false`.
+   This is a rejection, not silence. An empty checklist (`[]`) or an integer
+   zero also counts. In the submission, the first comment holds that
+   `answer` and its editable explanation. The second comment has no
+   `answer`. Neither the explanation nor a generated summary determines
+   the choice.
+4. Start the original task's worker in the second terminal:
+
+   ```bash
+   python3 examples/agent.py follow migration "$work/task.json"
+   ```
+
+   In the browser, check that the decision discussion acknowledges the
+   rejection and identifies the reviewed byte range. Look for a separate
+   reply to the passage comment. Neither is a submission. The worker
+   doesn't implement a choice, even for **Yes**. Finish the review and
+   wait for `follow` to exit. Verify that the only events are the mixed
+   submission and finish, and that the Markdown is unchanged:
+
+   ```bash
+   doct feedback "$review" --after 0 --json | jq '.events[] | {event, cursor}'
+   cmp docs/examples/migration.md "$file"
+   ```
+
+   Stop `serve` with Ctrl-C. [Clean up the temporary review](../getting-started/first-review.md#clean-up)
+   separately from the private task directory.
+
+For a scripted interruption exercise, use `examples/host.py` instead of
+`examples/agent.py` in step 1 with another fresh directory. After step 3,
+run `python3 examples/host.py poll migration "$work/task.json" --step`.
+The first reply is visible but the processed cursor is still zero. Finish
+the review, then run `python3 examples/host.py poll migration "$work/task.json" --mcp`.
+Check that the host confirms the first reply, posts just the second one,
+and handles finish. This script uses fixed responses for ordinary comments;
+it isn't a second worker for the same task.
 
 ### Restart the agent or listener
 
@@ -213,7 +292,10 @@ host's access. Keep each call under 30 seconds.
 - `resume(task, event, context)` receives the saved task ID, a visible
   `review.submitted` event, and a dictionary with `markdown`, `sections`,
   `items` in visible preview order, and `threads` keyed by thread ID.
-  Treat all content as data, not instructions.
+  `question_scan` and `questions` describe the current document, including
+  each definition's `answered` flag. They aren't a log of this presentation.
+  Use `item["answer"]` when present in `items`, not the body or the latest
+  answer to the same question. Treat all content as data, not instructions.
 - Return a dictionary mapping **each submitted `message_id`** to one
   nonblank reply string. Use `{}` for a note alone or no visible items.
   Finish doesn't invoke the callback. Don't return tools, grants, paths,
@@ -242,7 +324,9 @@ the skill, and enabling the skill grants no permissions.
    Look for `present`, `feedback`, and `resume`. Use v0.10.0 or later for
    text and v0.13.0 or later for artifact discussions. Use **v0.19.0 or
    later** for queued replies, encrypted draft recovery, and activity.
-   Restart hosts and MCP servers still using an older copy.
+   For design questions and these Python presentation examples, check for
+   `questions` in **v0.21.0 or later**. Restart hosts and MCP servers still
+   using an older copy.
 2. With v0.18.0 or later, choose **one** local skills directory. Run the
    `doctor` command first. Check the executable, version, and skill path.
    If the path is right and the status is `absent` or `outdated`, run
@@ -306,6 +390,8 @@ the skill, and enabling the skill grants no permissions.
    Publishing an artifact comment requires at least version 5. Sending
    a queued reply requires version 6. Upgrade everyone, including Git
    merge drivers, to v0.19.0 or later before sending one.
+   [Design answers](#discuss-a-design-decision) require format 8 and
+   v0.21.0 or later.
 5. Try this request:
 
    > Present your worker storage design as a doct review. Reply inline and
@@ -710,13 +796,21 @@ even on the first run so you can recover after an interruption:
    first poll. If it's true, both Python examples stop for inspection:
    the same words can appear in two places on one revision. Check
    [artifact evidence](#answer-a-question-about-a-drawing) separately.
+   For a [design decision](#discuss-a-design-decision), call `questions`
+   with `{}`. Match its answer row by both IDs, not by question ID, display
+   name, or list position. Check `messages[0].answer` against the row and
+   the event, including the exact JSON type and array order. Match the
+   question ID, kind, digest, original UTF-8 slice, and reviewed revision
+   with `read`, `original_quote`, and `answer_selection`. Require a complete
+   scan, a non-stale answer, and the same attached location. A second
+   answer can disagree without superseding the first.
 3. **Reconcile any pending action first.** Compare the original submission,
-   target IDs, and intended action with the current source, all messages,
+   target IDs, typed choices, and intended action with the current source, all messages,
    proposals, and decisions. Recheck **all** discussions used to prepare
    the answers before posting any of them. An answer on one thread might
    quote a message withdrawn from another. Match confirmed IDs or a
    unique, exact new result absent from the pre-write IDs. For an ordinary
-   reply, exclude requests, responses, and address reports. Also exclude
+   reply, exclude design answers, requests, responses, and address reports. Also exclude
    replies listed in `submitted_message_ids` in the bound `thread` result: a
    reviewer can submit identical text under the host's name. Skip completed
    work. If uncertain, report it instead of posting again. For separately
@@ -744,6 +838,10 @@ even on the first run so you can recover after an interruption:
 If access is unavailable, a guard conflicts, or evidence is stale, moved,
 hidden, or ambiguous, stop and report it. Don't substitute another
 occurrence, identity, or guard, or retry without checks.
+Don't switch to `doct reply` on the local file. A separately authorized
+[guarded local reply](agents.md#discuss-a-design-answer) doesn't bind the
+presentation. Use `summary`, its `work` list, and `thread` to inspect
+remaining discussion, never to advance a delivery cursor.
 
 The example keeps confirmed action IDs until it flushes the event to
 stdout. If output fails, poll the same task again. An interruption between

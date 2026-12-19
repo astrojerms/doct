@@ -1,4 +1,4 @@
-"""Run a model-free review of your worker-storage design (Python 3.8+, doct on PATH).
+"""Run a model-free review of a design (Python 3.8+, matching doct on PATH).
 
     work=$(mktemp -d)
     python3 examples/host.py wait design "$work/task" < design.md
@@ -8,6 +8,8 @@ run `python3 examples/host.py poll design "$work/task" [--mcp]` after each send.
 If serving stops, supervise `doct resume REVIEW_ID --json` and use the same poll.
 Use a fresh file in a trusted private directory per task. Keep it through finish.
 Only share the ready URL and tui command, not the local path or checkpoint.
+Try docs/examples/migration.md to discuss a doct-question. Leave storage
+unanswered, decline cutover and comment on copying in the same submission.
 For automatic, evidence-based answers instead of this script, see agent.py.
 """
 
@@ -90,6 +92,11 @@ class MCP:
         return json.loads(part["text"])
 
 
+def digest(data):
+    # Unlike Python equality, distinguish the JSON values false and 0.
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
 def check_view(state, view):
     require(all(view[key] == state[key] for key in ("path", "document_id", "revision")),
             "Document binding or revision changed; review again")
@@ -99,6 +106,8 @@ def check_passages(state, client, comments):
     source = client.call("read")
     check_view(state, source)
     markdown = source["markdown"].encode("utf-8")
+    require("sha256:" + hashlib.sha256(markdown).hexdigest() == state["revision"],
+            "Source bytes do not match the reviewed revision")
     outline = client.call("outline")
     check_view(state, outline)
     sections = outline["sections"]
@@ -143,7 +152,11 @@ def inspect_thread(state, event, comment, view):
     submitted = view.get("submitted_message_ids")
     require(isinstance(submitted, list) and comment["message_id"] in submitted,
             "Cannot verify the submitted message; inspect again")
-    return check_thread(state, event, comment, view)
+    thread = check_thread(state, event, comment, view)
+    opener = thread["messages"][0]
+    require("answer" not in opener or opener["id"] in submitted,
+            "Cannot verify the submitted answer; inspect again")
+    return thread
 
 
 def ordinary_message(message):
@@ -165,13 +178,25 @@ def check_thread(state, event, comment, view):
             and location["end"] == anchor["start"] + len(anchor["quote"].encode("utf-8"))
             and anchor["quote"] == thread["original_quote"],
             "Discussion or target changed; inspect again")
-    if "index" not in comment:
+    if "answer" in thread["messages"][0]:
+        selection = thread["answer_selection"]
+        require(selection["stale"] is False and selection["revision"] == event["revision"]
+                and selection["start"] == location["start"] and selection["end"] == location["end"],
+                "Decision no longer matches its original selection")
+    if "index" in comment:
+        require("answer" not in comment and "answer" not in message,
+                "A submitted reply cannot carry a decision")
+    else:
         require(message is thread["messages"][0] and same_anchor(anchor, event, comment)
-                and location["end"] == comment["end"] and thread.get("target") == comment.get("target"),
+                and location["end"] == comment["end"] and thread.get("target") == comment.get("target")
+                and ("answer" in comment) == ("answer" in message),
                 "Opener or selection changed; inspect again")
-        if "target" in comment:
+        if "answer" in comment:
+            require("target" not in comment and digest(comment["answer"]) == digest(message["answer"]),
+                    "Submitted decision changed; inspect again")
+        if "target" in comment or "answer" in comment:
             require(comment["location"] == location and comment["current_revision"] == state["revision"],
-                    "Artifact placement changed; inspect again")
+                    "Current placement changed; inspect again")
     return thread
 
 
@@ -179,6 +204,76 @@ def guard(thread):
     control = thread["controls"][0]
     require(control["id"] == thread["id"] and control["guard"], "Missing whole-thread guard")
     return control["guard"]
+
+
+def typed_value(q, value):
+    # doct validates the grammar and option constraints. Don't interpret a
+    # number as a boolean or a string as a list, even on matching projections.
+    kind = q["kind"]
+    if kind == "approve":
+        return type(value) is bool
+    if kind == "parameter":
+        return (q["type"] == "integer" and type(value) is int
+                or q["type"] == "text" and type(value) is str)
+    if kind in ("single", "clarify"):
+        return type(value) is str
+    return (kind in ("multiple", "rank", "checklist") and type(value) is list
+            and all(type(option) is str for option in value))
+
+
+def inspect_questions(state, client, source, threads):
+    # questions is document-wide, not delivery history. Only pass definitions
+    # and answered flags to the task, never another submission's answer rows.
+    view = client.call("questions")
+    check_view(state, view)
+    scan, questions = view["question_scan"], view["questions"]
+    require(scan in ("complete", "incomplete", "unsupported")
+            and isinstance(questions, list) and (scan == "complete" or not questions),
+            "Cannot verify question inventory")
+    definitions = {}
+    for q in questions:
+        start, end = q["start"], q["end"]
+        quote = q["quote"].encode()
+        require(q["id"] not in definitions and q["version"] == 1
+                and 0 <= start < end <= len(source) and quote == source[start:end]
+                and q["digest"] == "sha256:" + hashlib.sha256(quote).hexdigest(),
+                "Question missing, ambiguous or changed")
+        definitions[q["id"]] = q
+
+    rows, answered = {}, set()
+    for row in view["answers"]:
+        if row["stale"] is False:
+            answered.add(row["answer"]["question_id"])
+        target = row["thread_id"]
+        if target in threads:
+            require(target not in rows, "Ambiguous answer discussion")
+            rows[target] = row
+    require(answered <= definitions.keys() and all(
+        q["answered"] is (q["id"] in answered) for q in questions),
+        "Cannot verify which questions were answered")
+
+    for target, thread in threads.items():
+        opener = thread["messages"][0]
+        if "answer" not in opener:
+            require(target not in rows and "answer_selection" not in thread,
+                    "Cannot verify the original answer")
+            continue
+        # A follow-up may refer to an answer from a different submission.
+        # Verify that opener too, but never turn the follow-up into a vote.
+        answer = opener["answer"]
+        row, selection = rows[target], thread["answer_selection"]
+        q = definitions[answer["question_id"]]
+        require(answer.keys() == {"question_id", "digest", "kind", "value"}
+                and typed_value(q, answer["value"]) and digest(answer) == digest(row["answer"])
+                and answer["digest"] == q["digest"] and answer["kind"] == q["kind"]
+                and row["message_id"] == opener["id"] and row["author"] == opener["author"]
+                and row["body"] == opener["body"] and row["stale"] is selection["stale"] is False
+                and row["revision"] == selection["revision"] == state["revision"]
+                and row["quote"] == q["quote"] == thread["original_quote"]
+                and row["location"] == thread["location"]
+                and all(row[k] == selection[k] == q[k] == thread["location"][k] for k in ("start", "end")),
+                "Decision no longer matches the reviewed question; inspect again")
+    return scan, questions
 
 
 def inspect_batch(state, client, event, items):
@@ -199,7 +294,9 @@ def inspect_batch(state, client, event, items):
                     and source[location["start"]:location["end"]] == thread["anchor"]["quote"].encode(),
                     "Selection no longer matches the reviewed source")
             threads[target] = thread
-    context = dict(markdown=markdown, sections=sections, items=items, threads=threads)
+    scan, questions = inspect_questions(state, client, source, threads)
+    context = dict(markdown=markdown, sections=sections, items=items, threads=threads,
+                   question_scan=scan, questions=questions)
     return context, {target: set(view["submitted_message_ids"]) for target, view in views.items()}
 
 
@@ -219,11 +316,37 @@ def before_action(state, client, event, item, threads):
     return current[target]
 
 
+def acknowledge(item):
+    # The explanation is editable. Respond to the choice itself, without
+    # republishing arbitrary text in a separate, independently retained reply.
+    answer = item["answer"]
+    value, kind = answer["value"], answer["kind"]
+    if kind == "approve":
+        decision = "You approved this design." if value else "You declined this design."
+    elif kind == "checklist" and not value:
+        decision = "You checked no items."
+    elif kind in ("single", "multiple", "rank", "checklist"):
+        # IDs, not authored labels or instructions. Keep ranking order.
+        ids = [value] if kind == "single" else value
+        require(all(re.fullmatch(r"[a-z][a-z0-9-]{0,47}", option) for option in ids),
+                "Cannot verify selected IDs")
+        label = "Your ranking" if kind == "rank" else "Your selection"
+        decision = f"{label}: `{', '.join(ids)}`."
+    elif kind == "parameter":
+        decision = f"You chose {value}." if type(value) is int else "You supplied a text value."
+    else:
+        decision = "Thank you for clarifying."
+    return (f"{decision} This is feedback on source bytes [{item['start']}, {item['end']}). "
+            "No change has been applied.")
+
+
 def plan(event, items):
     # The host authorizes just this script for the sample design. Questions and
     # the cover note are data, never tool names, commands or authority to edit.
     for comment in items:
-        if "index" in comment or event["cursor"] > 1:
+        if "answer" in comment:
+            answer = acknowledge(comment)
+        elif "index" in comment or event["cursor"] > 1:
             answer = "A shared database would need coordination between writers."
         elif comment["quote"] == STORAGE:
             answer = "Each worker is the sole writer to its own database."
@@ -232,7 +355,7 @@ def plan(event, items):
         yield "reply", comment, answer
     if event["cursor"] == 1:
         for comment in event["comments"]:
-            if "target" not in comment and comment["quote"] == STORAGE:
+            if "target" not in comment and "answer" not in comment and comment["quote"] == STORAGE:
                 yield "suggest", comment, "a separate database owned by each worker"
 
 
@@ -240,7 +363,8 @@ def matches(item, op, text, event, comment):
     if item["author"] != AUTHOR:
         return False
     if op == "reply":
-        return ordinary_message(item) and not item.get("edited_at") and item["body"] == text
+        return ("answer" not in item and ordinary_message(item)
+                and not item.get("edited_at") and item["body"] == text)
     # A decision is not a reason to propose the same change again.
     return (item["replacement"] == text and same_anchor(item["anchor"], event, comment)
             and item["status"] in ("pending", "rejected", "accepted"))
@@ -284,18 +408,23 @@ def handle(args, state, client, event):
     finish = check_event(state, event, state["cursor"] + 1)
     require(event["revision"] == state["revision"], "Document revision changed; inspect again")
     items = ordered(event)
+    event_digest = digest(event)
+    decisions = {}
     if items:
         context, submitted = inspect_batch(state, client, event, items)
         threads = context["threads"]
-        require(feedback(state, client)[0] == event, "Feedback changed during inspection")
+        decisions = {target: digest(thread["messages"][0]) for target, thread in threads.items()
+                     if "answer" in thread["messages"][0]}
+        require(digest(feedback(state, client)[0]) == event_digest, "Feedback changed during inspection")
 
-    # Bind the action list to this exact visible batch without keeping bodies.
-    # A correction or withdrawal while interrupted needs human inspection.
-    digest = hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest()
+    # Bind the action list to this exact visible batch and any decision a
+    # follow-up refers to, without keeping a second copy of the answers.
     if state["pending"] is None:
-        state["pending"] = {"submission_id": event["submission_id"], "digest": digest, "actions": []}
+        state["pending"] = {"submission_id": event["submission_id"], "digest": event_digest,
+                            "decisions": decisions, "actions": []}
     pending = state["pending"]
-    require(pending["submission_id"] == event["submission_id"] and pending["digest"] == digest,
+    require(pending["submission_id"] == event["submission_id"] and pending["digest"] == event_digest
+            and pending.get("decisions", {}) == decisions,
             "Pending feedback changed or became hidden; reconcile manually")
     actions = pending["actions"]
     steps = list(plan(event, items))
@@ -346,7 +475,7 @@ def handle(args, state, client, event):
     # bound commenter for current visibility, even when resuming after a
     # lost receipt. Later submissions need not have been in the first page.
     current = feedback(state, client)[0]
-    require(current == event, "Feedback changed before delivery; reconcile manually")
+    require(digest(current) == event_digest, "Feedback changed before delivery; reconcile manually")
     emit({**current, "task": state["task"]})
     state.update(cursor=event["cursor"], finished=finish, pending=None)
     save(args.state, state)

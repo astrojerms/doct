@@ -147,7 +147,7 @@ async function browserBatch(page, clarification) {
 
 // Instance is live listener evidence, not a field on ordinary review.ready.
 async function bind(ready) {
-  const view = await (await fetch(`${ready.url}/api/document`)).json();
+  const view = await (await fetch(`${ready.url}/api/document`, { headers: { 'Doct-Questions': '1' } })).json();
   expect(view).toMatchObject({ revision: ready.revision, document_id: ready.document_id,
     presentation: { review_id: ready.review_id }, instance: expect.stringMatching(/\S/) });
   return { ...ready, instance: view.instance };

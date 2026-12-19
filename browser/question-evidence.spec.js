@@ -1,5 +1,7 @@
 const { expect } = require('@playwright/test');
 const { createHash } = require('node:crypto');
+const { writeFileSync } = require('node:fs');
+const { openLive } = require('./open');
 const { test, inspect, items, join, queue, queueReply, submit } = require('./present');
 const { button, card, change, message } = require('./discussion');
 
@@ -10,8 +12,8 @@ const unavailable = 'Could not verify the original answer.';
 const row = page => page.locator('#question-list [data-question-id="go"]');
 const activate = (root, name) => button(root, name).press('Enter');
 
-async function start(present) {
-  const ready = await present(source);
+async function start(present, file) {
+  const ready = await present(source, { file });
   const { instance } = await (await fetch(`${ready.url}/api/document`)).json();
   return { ...ready, instance };
 }
@@ -38,6 +40,41 @@ async function intercept(page, alter) {
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: 'wait' });
 });
+
+test('a tab without answer support must reload after an upgrade at the same address',
+  async ({ page, session, presentation, request }) => {
+    const url = await session.open(source);
+    await session.stop();
+    const connection = page.locator('#connection');
+    await expect(connection).toHaveText('Reconnecting');
+
+    const ready = await start(presentation.present, session.file);
+    const id = await answer(request, ready);
+    await presentation.stop();
+    const opener = session.cli('thread', session.file, id).thread.messages[0].id;
+    change(session, 'edit', id, opener, 'Approved');
+    writeFileSync(session.file, 'Plain prose.');
+
+    // Reconnect as a pre-questions tab, including its old article key.
+    await page.route('**/api/document', route => route.continue({
+      headers: { ...route.request().headers(), 'doct-questions': undefined },
+    }));
+    const refresh = page.waitForResponse(`${url}/api/document`);
+    expect(await session.start(new URL(url).host)).toBe(url);
+    const response = await refresh;
+    expect(response.request().headers()['doct-article']).toBeTruthy();
+    expect(response.status()).toBe(400);
+    expect(await response.text()).not.toContain('Approved');
+    await expect(connection).toHaveAttribute('title', /reload the page/i);
+    await expect(page.locator('body')).not.toContainText('Approved');
+
+    await page.unrouteAll({ behavior: 'wait' });
+    await openLive(page, url);
+    const entry = message(page, opener);
+    await expect(entry.locator('.message-body')).toHaveText('Approved');
+    await expect(entry.locator('.answer-result')).toContainText('No (false)');
+    await expect(entry.locator('.answer-result')).toContainText('Stale');
+  });
 
 test('a missing choice on refresh does not turn an edited rejection into ordinary feedback or silence',
   async ({ page, presentation, request }) => {

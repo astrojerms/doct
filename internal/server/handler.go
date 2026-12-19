@@ -374,6 +374,16 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			}
 			return
 		}
+		// An older tab can reconnect here after an upgrade. It would show
+		// only the editable explanation, even if it contradicts the answer.
+		if !supportsQuestions(r) && hasVisibleAnswer(&v) {
+			if err := b.checkDelivery(); err != nil {
+				b.denyDocument(w, err)
+				return
+			}
+			fail(w, http.StatusBadRequest, "Copy any private drafts, then reload the page to view design answers.")
+			return
+		}
 		v.Work = session.Work(v)
 		var article string
 		if b.site.project == nil {
@@ -524,23 +534,27 @@ func (w snapshotWriter) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+func hasVisibleAnswer(v *session.View) bool {
+	for i := range v.Threads {
+		if v.Threads[i].AnswerSelection != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // v0.20 decodes ordinary text reviews permissively unless an artifact
 // inventory is present. An explicit empty inventory makes it reject unknown
 // answer evidence instead of displaying just the editable explanation.
 func legacySource(v *session.View) any {
 	v.QuestionScan, v.Questions = "", nil
-	if len(v.Artifacts) != 0 {
+	if len(v.Artifacts) != 0 || !hasVisibleAnswer(v) {
 		return v
 	}
-	for i := range v.Threads {
-		if v.Threads[i].AnswerSelection != nil {
-			return struct {
-				*session.View
-				Artifacts []artifact.Entry `json:"artifacts"`
-			}{v, []artifact.Entry{}}
-		}
-	}
-	return v
+	return struct {
+		*session.View
+		Artifacts []artifact.Entry `json:"artifacts"`
+	}{v, []artifact.Entry{}}
 }
 
 func (b binding) respond(w http.ResponseWriter, value any) {

@@ -80,8 +80,17 @@ Choose the view by request header:
   preflight, including for workspace documents. Neither header adds
   `headings` or `summary`.
 
-A rendered response includes the question inventory even when reusing an
-article. Without `Doct-Questions: 1`, the source view omits the inventory,
+**Answer compatibility.** If your client understands design answers, send
+exactly one `Doct-Questions: 1` header on every snapshot GET, including
+refreshes, preflight checks, and workspace reads. A rendered response
+includes the question inventory even when reusing an article. If any
+answer is visible, a missing, repeated, or incorrect header returns `400`
+instead of a rendered snapshot. This applies even to stale answers after
+the last question was removed. In an older browser tab, copy any private
+drafts, then reload the page. If no answers are visible, the rendered view
+doesn't require the header.
+
+Without `Doct-Questions: 1`, the source view omits the inventory,
 **not** the evidence for visible answers. In either view, check
 `threads[].messages[0].answer` with the same thread's `original_quote` and
 `answer_selection` (reviewed `revision`, `start`, `end`, and `stale`).

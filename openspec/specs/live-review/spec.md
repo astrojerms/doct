@@ -913,6 +913,14 @@ The browser SHALL let a permitted reviewer decide each proposal separately and t
 - **THEN** the response preserves the earlier source shape without `questions` or `question_scan`, and the original fence remains readable as code
 - **AND** a later read with a visible answer never presents it as an ordinary message without its structured evidence
 
+#### Scenario: Reconnect an older browser after an upgrade
+
+- **GIVEN** a browser tab reconnects to the same address and a visible rejection has an edited explanation that says “Approved”
+- **WHEN** it requests a rendered snapshot without exactly one `Doct-Questions: 1` header
+- **THEN** the listener SHALL return `400` with guidance to reload instead of sending the snapshot, even if the answer is stale and its question is gone
+- **AND** the browser SHALL send that header on every document GET, including presentation preflight, article refresh and workspace reads
+- **AND** rendered snapshots without visible answers remain available without the header, including after withdrawal or thread deletion
+
 #### Scenario: Refuse inferred or misdirected answers
 
 - **WHEN** a listener supplies no inventory, an incomplete or unsupported scan, or question identities, ranges, digests or quotes that fail verification against the displayed source

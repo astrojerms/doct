@@ -155,6 +155,49 @@ func TestLegacySourceAfterLastQuestionRemoved(t *testing.T) {
 	}
 }
 
+func TestRenderedAnswerNegotiation(t *testing.T) {
+	workspace, presented, _, req, _ := answeredWorkspace(t, true)
+	ordinary := newHandler(presented.path, workspace.host)
+	workspacePrivateFile(t, presented.path, "Plain prose.")
+	for _, tc := range []struct {
+		name, route, token string
+		s                  *site
+	}{
+		{"ordinary", "/api/document", "", ordinary},
+		{"presentation", "/api/document", "", presented},
+		{"workspace", "/d/A/api/document", workspace.agent, workspace.site},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", tc.s.origin+tc.route, nil)
+			if tc.token != "" {
+				request(t, tc.s, r, 401)
+				bearer(r, tc.token)
+			}
+			for _, versions := range [][]string{nil, {"1", "1"}, {"1, 1"}, {"2"}} {
+				r.Header.Del("Doct-Questions")
+				for _, version := range versions {
+					r.Header.Add("Doct-Questions", version)
+				}
+				w := request(t, tc.s, r, 400)
+				var problem map[string]string
+				if json.Unmarshal(w.Body.Bytes(), &problem) != nil || len(problem) != 1 ||
+					!strings.Contains(problem["error"], "reload") || w.Header().Get("Doct-Article") != "" {
+					t.Fatal("expected reload guidance without any snapshot data")
+				}
+			}
+			r.Header.Set("Doct-Questions", "1")
+			var v session.View
+			if err := json.Unmarshal(request(t, tc.s, r, 200).Body.Bytes(), &v); err != nil {
+				t.Fatal(err)
+			}
+			if len(v.Questions) != 0 || len(v.Threads) != 2 || v.Threads[1].AnswerSelection == nil ||
+				!v.Threads[1].AnswerSelection.Stale || !reflect.DeepEqual(v.Threads[1].Messages[0].Answer, req.Comments[0].Answer) {
+				t.Fatal("lost the stale answer after the last question was removed")
+			}
+		})
+	}
+}
+
 func TestAnswerReplyNegotiation(t *testing.T) {
 	t.Setenv("DOCT_TOKEN", "")
 	t.Setenv("DOCT_ORIGIN", "")
@@ -264,10 +307,24 @@ func applyAnswerAction(t *testing.T, s *site, token string, v session.View, a se
 	return result.Thread
 }
 
+func getAnswerView(t *testing.T, s *site, token string) session.View {
+	t.Helper()
+	r := httptest.NewRequest("GET", s.origin+"/api/document", nil)
+	r.Header.Set("Doct-Questions", "1")
+	if token != "" {
+		bearer(r, token)
+	}
+	var v session.View
+	if err := json.Unmarshal(request(t, s, r, 200).Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
 func TestAnswerManagementAndCollaborationNegotiation(t *testing.T) {
 	workspace, presented, _, _, receipt := answeredWorkspace(t, false)
 	s := newHandler(presented.path, workspace.host)
-	v := getView(t, s)
+	v := getAnswerView(t, s, "")
 	id := receipt.ThreadIDs[0]
 	th := &v.Threads[1]
 	apply := func(a session.Action) *session.Thread {
@@ -283,6 +340,7 @@ func TestAnswerManagementAndCollaborationNegotiation(t *testing.T) {
 		t.Fatal("restored the explanation without the rejection")
 	}
 	apply(session.Action{Op: "delete-thread", ID: id, Guard: th.Controls[0].Guard})
+	// A hidden answer doesn't require support from a reader of the remaining threads.
 	c = getView(t, s).Trash[0]
 	th = apply(session.Action{Op: "undo", ID: c.ID, Guard: c.Guard, Undo: c.Undo})
 	if th.AnswerSelection == nil || th.Messages[0].Answer.Value.Data != false {
@@ -306,20 +364,11 @@ func TestAnswerSourceEditNegotiation(t *testing.T) {
 	writer, editor := rand.Text()+rand.Text(), rand.Text()+rand.Text()
 	startProtected(t, s, fmt.Sprintf(`{"users":[{"name":"Jo","role":"editor","source_write":true,"token":%q},
 		{"name":"Pat","role":"editor","token":%q}]}`, writer, editor))
-	view := func(token string) session.View {
-		t.Helper()
-		var v session.View
-		r := bearer(httptest.NewRequest("GET", s.origin+"/api/document", nil), token)
-		if err := json.Unmarshal(request(t, s, r, 200).Body.Bytes(), &v); err != nil {
-			t.Fatal(err)
-		}
-		return v
-	}
-	v := view(writer)
+	v := getAnswerView(t, s, writer)
 	replacement := "Approved?"
 	th := applyAnswerAction(t, s, writer, v, session.Action{Op: "suggest", ID: receipt.ThreadIDs[0], Replacement: &replacement,
 		Guard: v.Threads[1].Controls[0].Guard, ExpectedDocumentID: &v.DocumentID})
-	decision := session.Action{Op: "accept", ID: th.Suggestions[0].ID, Revision: v.Revision, Instance: view(editor).Instance,
+	decision := session.Action{Op: "accept", ID: th.Suggestions[0].ID, Revision: v.Revision, Instance: getAnswerView(t, s, editor).Instance,
 		Guard: th.Controls[0].Guard, ExpectedDocumentID: &v.DocumentID}
 	wire, err := json.Marshal(decision)
 	if err != nil {
@@ -346,6 +395,8 @@ func TestHTTPAnswerPublicationAndRefresh(t *testing.T) {
 		r := httptest.NewRequest("GET", s.origin+"/api/document", nil)
 		if source {
 			r.Header.Set("Doct-View", "source") // Even an old reader must see typed evidence.
+		} else {
+			r.Header.Set("Doct-Questions", "1")
 		}
 		if article != "" {
 			r.Header.Set("Doct-Article", article)
@@ -390,6 +441,9 @@ func TestHTTPAnswerPublicationAndRefresh(t *testing.T) {
 	if replay := submitBatch(t, s, req, 200); !reflect.DeepEqual(replay, receipt) || sidecar(t, s) != committed {
 		t.Fatal("public JSON did not reconcile the sealed intent")
 	}
+	refresh := httptest.NewRequest("GET", s.origin+"/api/document", nil)
+	refresh.Header.Set("Doct-Article", article)
+	request(t, s, refresh, 400)
 	current, echoed := get(article, false)
 	if echoed != article || current.HTML != "" || !reflect.DeepEqual(v.Questions, current.Questions) || current.QuestionScan != v.QuestionScan || len(current.Threads) != 2 {
 		t.Fatal("article reuse dropped inventory or discussion")
@@ -437,6 +491,7 @@ func TestHTTPAnswerPublicationAndRefresh(t *testing.T) {
 		t.Fatal("ordinary reply moved or dropped the choice")
 	}
 	applyAnswerAction(t, s, "", current, session.Action{Op: "delete", ID: th.Messages[0].ID, Guard: reply.Controls[1].Guard})
+	request(t, s, refresh, 200)
 	redacted, _ := get(article, false)
 	after := redacted.Threads[0]
 	if after.AnswerSelection != nil || after.Messages[0].Answer != nil || after.Messages[1].Answer != nil || after.Messages[1].Body != "Why not?" {

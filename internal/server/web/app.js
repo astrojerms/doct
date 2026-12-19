@@ -1352,11 +1352,13 @@ async function request(path, signal, data, reviewer) {
     options.referrerPolicy = 'same-origin';
     const sealed = path === '/api/review';
     options.headers = {'Content-Type': sealed ? 'application/octet-stream' : 'application/json'};
-    if (path.endsWith('/api/threads')) options.headers['Doct-Questions'] = '1';
     options.body = sealed ? data : JSON.stringify(data);
     if (participation && (options.body.length > 4096 || encoder.encode(options.body).length > 4096)) {
       throw new RangeError('Presence request is too large.');
     }
+  }
+  if (path.endsWith('/api/document') || path.endsWith('/api/threads')) {
+    (options.headers ??= {})['Doct-Questions'] = '1';
   }
   const response = await fetch(path, options);
   // Both refresh and a presentation's pre-send probe read this binding.

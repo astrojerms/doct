@@ -118,16 +118,16 @@ func (result *Result) run(action, dir string) error {
 	if err := checkParents(dir, false); err != nil {
 		return err
 	}
-	state, old, err := inspect(root)
+	found, err := inspect(root)
 	if err != nil {
 		return err
 	}
-	result.Status = state
-	if action == "status" || action == "install" && state == "current" || action == "uninstall" && state == "absent" {
+	result.Status = found.status
+	if action == "status" || action == "install" && found.status == "current" || action == "uninstall" && found.status == "absent" {
 		return nil
 	}
-	if state == "unmanaged" || state == "modified" {
-		return fmt.Errorf("%s skill; inspect and back up the package before moving it aside", state)
+	if found.conflict != "" {
+		return fmt.Errorf("%s; inspect and back up the package before moving it aside", found.conflict)
 	}
 	var data map[string][]byte
 	result.Status = "absent"
@@ -135,7 +135,15 @@ func (result *Result) run(action, dir string) error {
 		data = map[string][]byte{skill: skills.Doct, receipt: record(skills.Doct)}
 		result.Status = "current"
 	}
-	if err := root.UpdateDir(pkg, data, old...); err != nil {
+	if found.replaceEmpty {
+		err = root.ReplaceEmptyDir(pkg, data)
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("package conflict: %s/ is not empty; inspect and back up its contents before installing", pkg)
+		}
+	} else {
+		err = root.UpdateDir(pkg, data, found.files...)
+	}
+	if err != nil {
 		return err
 	}
 	result.Changed = true
@@ -169,49 +177,68 @@ func checkDirectory(root *boundfs.Root, name string) (os.FileInfo, error) {
 	return info, nil
 }
 
-func inspect(root *boundfs.Root) (string, []boundfs.File, error) {
-	if _, err := checkDirectory(root, pkg); errors.Is(err, fs.ErrNotExist) {
-		return "absent", nil, nil
-	} else if err != nil {
-		return "", nil, err
+type inspection struct {
+	status       string
+	conflict     string
+	files        []boundfs.File
+	replaceEmpty bool
+}
+
+func inspect(root *boundfs.Root) (inspection, error) {
+	dir, err := checkDirectory(root, pkg)
+	if errors.Is(err, fs.ErrNotExist) {
+		return inspection{status: "absent"}, nil
 	}
-	proof, _, err := read(root, pkg+"/"+receipt, int64(recordSize))
 	if err != nil {
-		return "", nil, err
+		return inspection{}, err
+	}
+	proof, proofInfo, err := read(root, pkg+"/"+receipt, int64(recordSize))
+	if err != nil {
+		return inspection{}, err
 	}
 	if !validRecord(proof.Data) {
-		// Even without a receipt, reject a link or device at the skill path.
+		// Check the actual entry even without a receipt. An oversized or
+		// empty receipt still exists and must block replacement.
 		err := root.CheckFile(pkg+"/"+skill, math.MaxInt64)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", nil, err
+			return inspection{}, err
 		}
-		return "unmanaged", nil, nil
+		if proofInfo != nil {
+			return inspection{status: "unmanaged", conflict: "invalid " + receipt + " receipt"}, nil
+		}
+		if err == nil {
+			return inspection{status: "unmanaged", conflict: "unmanaged skill"}, nil
+		}
+		if boundfs.CheckOwner(dir) != nil {
+			return inspection{}, fmt.Errorf("unsafe owner of %q", pkg)
+		}
+		return inspection{status: "absent", replaceEmpty: true}, nil
 	}
 	file, skillInfo, err := read(root, pkg+"/"+skill, 1<<20)
 	if err != nil {
-		return "", nil, err
+		return inspection{}, err
 	}
-	for _, info := range []os.FileInfo{proof.Info, skillInfo} {
+	for _, info := range []os.FileInfo{proofInfo, skillInfo} {
 		if info != nil && (info.Mode() != 0600 || boundfs.CheckOwner(info) != nil) {
-			return "", nil, fmt.Errorf("unsafe owner or permissions on %q", info.Name())
+			return inspection{}, fmt.Errorf("unsafe owner or permissions on %q", info.Name())
 		}
 	}
 	return inspectManaged(root, file, proof)
 }
 
-func inspectManaged(root *boundfs.Root, file, proof boundfs.File) (string, []boundfs.File, error) {
+func inspectManaged(root *boundfs.Root, file, proof boundfs.File) (inspection, error) {
 	match, err := root.MatchPrivateEntries(pkg, skill, receipt)
 	if err != nil {
-		return "", nil, err
+		return inspection{}, err
 	}
 	if !match || file.Info == nil || !bytes.Equal(proof.Data, record(file.Data)) {
-		return "modified", nil, nil
+		return inspection{status: "modified", conflict: "modified package"}, nil
 	}
 	state := "outdated"
 	if bytes.Equal(file.Data, skills.Doct) {
 		state = "current"
 	}
-	return state, []boundfs.File{file, proof}, nil
+	return inspection{status: state, files: []boundfs.File{file, proof}}, nil
 }
 
 // Missing and oversized files both lack a content snapshot. Only missing

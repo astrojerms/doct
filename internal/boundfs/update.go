@@ -17,6 +17,19 @@ import (
 // Without old, publish exclusively. Otherwise exchange exactly the supplied
 // snapshots for the new directory, or retire them if data is empty.
 func (r *Root) UpdateDir(name string, data map[string][]byte, old ...File) error {
+	return r.updateDir(name, data, old, false)
+}
+
+// ReplaceEmptyDir publishes a private directory over an owned, empty directory
+// under the caller's root lock. Never chmod or move aside the existing directory.
+func (r *Root) ReplaceEmptyDir(name string, data map[string][]byte) error {
+	if len(data) == 0 {
+		return fs.ErrInvalid
+	}
+	return r.updateDir(name, data, nil, true)
+}
+
+func (r *Root) updateDir(name string, data map[string][]byte, old []File, replaceEmpty bool) error {
 	if !valid(name) || name == "." || path.Base(name) != name {
 		return fs.ErrInvalid
 	}
@@ -35,7 +48,7 @@ func (r *Root) UpdateDir(name string, data map[string][]byte, old ...File) error
 	if err := CheckWritableDir(parent); err != nil {
 		return err
 	}
-	if len(old) == 0 {
+	if len(old) == 0 && !replaceEmpty {
 		s, err := r.StageDir(name, files...)
 		if err != nil {
 			return err
@@ -69,7 +82,23 @@ func (r *Root) UpdateDir(name string, data map[string][]byte, old ...File) error
 	if err != nil {
 		return err
 	}
-	if info.Mode() != os.ModeDir|0700 || CheckOwner(info) != nil {
+	if CheckOwner(info) != nil {
+		return errUnsafe
+	}
+	if replaceEmpty {
+		empty, err := r.matchEntries(name, nil, false)
+		if err != nil {
+			return err
+		}
+		if !empty {
+			return unix.ENOTEMPTY
+		}
+		// Permit ordinary mkdir permissions, but no special bits or
+		// permission for other users to add or remove entries.
+		if info.Mode()&^0055 != os.ModeDir|0700 {
+			return errUnsafe
+		}
+	} else if info.Mode() != os.ModeDir|0700 {
 		return errUnsafe
 	}
 	if err := CheckWritableDir(dir); err != nil {
@@ -88,6 +117,9 @@ func (r *Root) UpdateDir(name string, data map[string][]byte, old ...File) error
 		if err := stage.Check(); err != nil {
 			return err
 		}
+	}
+	if replaceEmpty {
+		return stage.replaceEmpty(info)
 	}
 	names := make([]string, len(old))
 	for i, f := range old {
@@ -131,6 +163,35 @@ func (r *Root) UpdateDir(name string, data map[string][]byte, old ...File) error
 	return nil
 }
 
+// Revalidate the locked binding after staging. Rename, not exchange:
+// the kernel must reject even an entry added after the last check.
+func (s *DirStage) replaceEmpty(info os.FileInfo) error {
+	r := s.root
+	dir, _, err := r.OpenDir(s.name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	current, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, current) || current.Mode() != info.Mode() || CheckOwner(current) != nil || !s.bound(r.fd) {
+		return errChanged
+	}
+	err = unix.Renameat(r.fd, s.dir, r.fd, s.name)
+	if err == unix.EIO {
+		return fmt.Errorf("inspect %s and %s: %w", s.name, s.dir, errors.Join(ErrRenameUncertain, err))
+	}
+	if err != nil {
+		return err
+	}
+	if err := r.finishUpdate(s.name, "", info, s, nil, nil); err != nil {
+		return fmt.Errorf("directory renamed; inspect %s: %w", s.name, err)
+	}
+	return nil
+}
+
 func (r *Root) finishUpdate(name, retired string, info os.FileInfo, stage *DirStage, names []string, old []File) error {
 	if err := unix.Fsync(r.fd); err != nil {
 		return err
@@ -153,6 +214,9 @@ func (r *Root) finishUpdate(name, retired string, info os.FileInfo, stage *DirSt
 		}
 	} else if err := post.Absent(name); err != nil {
 		return err
+	}
+	if retired == "" {
+		return nil
 	}
 	dir, _, err := post.OpenDir(retired)
 	if err != nil {

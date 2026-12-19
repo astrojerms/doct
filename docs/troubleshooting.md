@@ -73,6 +73,11 @@ An inspection error doesn't mean the package is missing.
   user directories. Use `--skills-dir` instead for a project or changed path.
 - **`absent` or `outdated`:** Check that `doctor` shows the intended binary.
   Run `doct setup install` for that directory and check again for `current`.
+- **`absent` but install reports a package conflict:** The `doct/` directory
+  contains other entries but no `SKILL.md` or `.doct-install` receipt.
+  Check for hidden files, too. Choose another skills directory or back up
+  and move the entire directory as described below. You don't need to
+  remove an empty directory you own with mode `0700` or `0755`.
 - **`current` but not available:** Activation is always `unknown` to doct.
   Reload or restart the host. [Check the skill in the host](integrations/agent-hosts.md#install-the-skill)
   and confirm that local policy allows it.

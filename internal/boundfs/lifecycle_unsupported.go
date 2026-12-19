@@ -19,3 +19,4 @@ func (*DirStage) Publish(func() error) error              { return errors.ErrUns
 func (*DirStage) Discard()                                { panic(errors.ErrUnsupported) }
 
 func (*Root) UpdateDir(string, map[string][]byte, ...File) error { return errors.ErrUnsupported }
+func (*Root) ReplaceEmptyDir(string, map[string][]byte) error    { return errors.ErrUnsupported }

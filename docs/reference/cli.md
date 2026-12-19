@@ -179,11 +179,15 @@ describes the package **after** the operation.
 
 | State | Meaning and next action |
 | --- | --- |
-| `absent` | No package. Install to add it. Another uninstall changes nothing. |
+| `absent` | Neither `SKILL.md` nor its receipt exists. Uninstall changes nothing. |
 | `current` | Intact package matches this binary. Another install changes nothing. |
 | `outdated` | Intact package differs from this binary. Install to refresh it. |
 | `modified` | The receipt is valid, but the skill changed, is missing, or the package contains extra entries. Preserve your changes. |
-| `unmanaged` | The package lacks a valid receipt. Even an identical manual copy stays manual. |
+| `unmanaged` | The skill has no receipt, or the receipt is invalid. Even an identical manual copy stays manual. |
+
+For `absent`, install can create `doct/` or replace an empty directory you
+own with a private package. If `doct/` contains other entries, even hidden
+files, install reports a package conflict and leaves them in place.
 
 Install and uninstall refuse `modified` and `unmanaged` packages. Invalid
 arguments, conflicts, and unsafe paths produce a nonzero exit, a diagnostic

@@ -11,6 +11,48 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestReplaceEmptyDirRejectsChangesAfterStaging(t *testing.T) {
+	for _, change := range []string{"new entry", "new directory", "new mode"} {
+		t.Run(change, func(t *testing.T) {
+			dir := temp(t)
+			r := bind(t, dir)
+			must(t, os.Mkdir(dir+"/pkg", 0755))
+			unlock, err := r.Lock(".", "pkg")
+			must(t, err)
+			defer unlock()
+			before, err := os.Stat(dir + "/pkg")
+			must(t, err)
+			stage, err := r.stageDir("pkg", []File{{name: "SKILL.md", Data: []byte("new")}})
+			must(t, err)
+			defer stage.Discard()
+			must(t, stage.Check())
+
+			switch change {
+			case "new entry":
+				write(t, dir+"/pkg/.mine", "notes")
+			case "new directory":
+				must(t, os.Rename(dir+"/pkg", dir+"/saved"))
+				must(t, os.Mkdir(dir+"/pkg", 0755))
+			case "new mode":
+				must(t, os.Chmod(dir+"/pkg", 0777))
+			}
+			target, err := os.Stat(dir + "/pkg")
+			must(t, err)
+			if err := stage.replaceEmpty(before); err == nil {
+				t.Fatal("replaced changed directory")
+			}
+			after, err := os.Stat(dir + "/pkg")
+			must(t, err)
+			if !os.SameFile(target, after) || target.Mode() != after.Mode() {
+				t.Fatal("changed target identity or mode")
+			}
+			if change == "new entry" {
+				expect(t, dir+"/pkg/.mine", "notes")
+			}
+		})
+	}
+}
+
 func TestUpdateDirRefusesBusyPackage(t *testing.T) {
 	for _, action := range []string{"upgrade", "uninstall"} {
 		t.Run(action, func(t *testing.T) {

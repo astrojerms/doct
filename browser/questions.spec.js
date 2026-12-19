@@ -110,6 +110,105 @@ test('browsing, automatic advancement and queued revisits never create an unfini
     ]);
   });
 
+test('the prompt stays in view when queueing the final answer or advancing to a queued question', { tag: '@journey' },
+  async ({ page, presentation }) => {
+    const questions = ['first', 'last'].map(id => question(id, 'checklist', 'option: done Done'));
+    await page.setViewportSize({ width: 320, height: 256 });
+    await join(page, await presentation.present(questions.join('\n\n')));
+    await begin(page, 'last');
+    await editor(page).getByRole('checkbox').press('Space');
+    const prompt = page.locator('#answer-prompt');
+    async function queueToLast() {
+      await activate(page, 'Queue answer');
+      await expect(row(page, 'last')).toHaveAttribute('aria-current', 'true');
+      await expect(editor(page).getByRole('checkbox')).toBeChecked();
+      await expect(prompt).toBeFocused();
+      await expect(prompt).toBeInViewport({ ratio: 1 });
+    }
+    await queueToLast();
+    await expect(row(page, 'last')).toContainText('Queued privately');
+    await activate(page, 'Previous question');
+    await queueToLast();
+    await expect(row(page, 'first')).toContainText('Queued privately');
+  });
+
+test('double-clicking a question row cannot queue the checklist that replaces it', { tag: '@journey' },
+  async ({ page, presentation }) => {
+    const questions = Array.from({ length: 16 }, (_, i) => question(`check-${i}`, 'checklist', 'option: done Done'));
+    const review = await presentation.present(questions.join('\n\n'));
+    await page.setViewportSize({ width: 1440, height: 1200 });
+    await join(page, review);
+    await begin(page, 'check-0');
+    const box = await button(page, 'Queue answer').boundingBox();
+
+    // Start over in the list. Pick a row overlapping the future button,
+    // allowing for the gaps between rows and different platform fonts.
+    await join(page, review);
+    await activate(page, 'Questions');
+    const { id, x, y } = await page.locator('#question-list button').evaluateAll((rows, box) => {
+      const x = Math.floor(box.x + box.width / 2);
+      for (const row of rows) {
+        const { top, bottom } = row.getBoundingClientRect();
+        const start = Math.max(top, box.y), end = Math.min(bottom, box.y + box.height);
+        if (end - start > 8) return { id: row.dataset.questionId, x, y: Math.floor((start + end) / 2) };
+      }
+    }, box);
+    await page.mouse.dblclick(x, y);
+    await expect(row(page, id)).toContainText('Unanswered');
+    await expect(row(page, id)).toHaveAttribute('aria-current', 'true');
+    await expect(page.locator('#answer-prompt')).toBeFocused();
+    await page.mouse.click(x, y);
+    await expect(row(page, id)).toContainText('Queued privately');
+    await close(page);
+    await inspect(page);
+    await expect(items(page)).toHaveCount(1);
+    await expect(send(page)).toBeEnabled();
+  });
+
+async function doubleClickOverChoice(page, action) {
+  await action.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  const { x, y, width, height } = await action.boundingBox();
+  const point = [Math.floor(x + width / 2), Math.floor(y + height / 2)];
+  await page.mouse.dblclick(...point);
+  await expect(page.locator('#answer-prompt')).toBeFocused();
+  const label = await page.evaluate(([x, y]) => document.elementFromPoint(x, y).closest('label')?.textContent, point);
+  expect(label).toMatch(/^Check \d+ \(item-\d+\)$/);
+  return { point, label };
+}
+
+test('double-clicking a source or preview action cannot change the checklist behind it', { tag: '@journey' },
+  async ({ page, presentation }) => {
+    const options = Array.from({ length: 30 }, (_, i) => `option: item-${i} Check ${i}`);
+    const review = await presentation.present(question('checks', 'checklist', ...options) + '\n\nContext.\n'.repeat(40));
+    await page.setViewportSize({ width: 780, height: 1050 });
+    await join(page, review);
+    const checked = editor(page).getByRole('checkbox', { checked: true });
+    const { point, label } = await doubleClickOverChoice(page, page.locator('.question-link'));
+    await expect(checked).toHaveCount(0);
+    await page.mouse.click(...point);
+    await expect(checked).toHaveAccessibleName(label);
+    await accept(page);
+    await inspect(page);
+    await items(page).locator('.selection-details summary').press('Enter');
+    await doubleClickOverChoice(page, button(preview(page), 'Edit answer'));
+    await expect(checked).toHaveAccessibleName(label);
+    await close(page);
+    await inspect(page);
+    await expect(send(page)).toBeEnabled();
+  });
+
+test('one double-click browses only one question in either direction', async ({ page, presentation }) => {
+  const questions = ['first', 'second', 'third', 'last'].map(id => question(id, 'checklist', 'option: done Done'));
+  await page.setViewportSize({ width: 1440, height: 1200 });
+  await join(page, await presentation.present(questions.join('\n\n')));
+  await begin(page, 'second');
+  await button(page, 'Next question').dblclick();
+  await expect(row(page, 'third')).toHaveAttribute('aria-current', 'true');
+  await button(page, 'Previous question').dblclick();
+  await expect(row(page, 'second')).toHaveAttribute('aria-current', 'true');
+  await expect(page.locator('#answer-prompt')).toBeFocused();
+});
+
 for (const kind of ['checklist', 'rank']) {
   test(`double-clicking Queue answer leaves the next ${kind} unanswered`, { tag: '@journey' },
     async ({ page, presentation }) => {
@@ -159,14 +258,10 @@ test('double-clicking Queue answer over a newly exposed choice leaves the next a
     await page.setViewportSize({ width: 1440, height: 1200 });
     await join(page, review);
     await begin(page, 'first');
-    const point = await queuePoint(page);
-    await page.mouse.dblclick(...point);
+    const { point, label } = await doubleClickOverChoice(page, button(page, 'Queue answer'));
     await expect(row(page, 'second')).toHaveAttribute('aria-current', 'true');
-    const label = await page.evaluate(([x, y]) => document.elementFromPoint(x, y).closest('label')?.textContent, point);
-    expect(label).toMatch(/^Check \d+ \(item-\d+\)$/);
     const checked = editor(page).getByRole('checkbox', { checked: true });
     await expect(checked).toHaveCount(0);
-    await expect(page.locator('#answer-prompt')).toBeFocused();
     await close(page);
     await inspect(page);
     await expect(items(page)).toHaveCount(1);

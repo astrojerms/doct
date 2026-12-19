@@ -619,6 +619,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   // An untouched form belongs to the view, not the private review. Only
   // promote it to a recoverable, send-blocking edit on actual input.
   let selected, edit, editing, inspected, article;
+  let gestureTarget, pointerForm, spaceForm;
   let dirty = false;
   let answers = new Map(), unverified = false;
   const find = id => getView().questions.find(q => q.id === id);
@@ -768,6 +769,8 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   }
 
   function select(id) {
+    // A new view ends the gesture even when it reuses the same controls.
+    gestureTarget = null;
     if (edit && !dirty && id !== edit.answer.question_id) reset();
     selected = id;
     showList();
@@ -779,8 +782,9 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       modal.show();
       heading.autofocus = false;
     }
-    heading.focus();
     dialog.scrollTop = 0;
+    heading.focus({preventScroll: true});
+    heading.scrollIntoView({block: 'nearest'});
   }
 
   trigger.onclick = event => {
@@ -1038,7 +1042,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
 
   function reset() {
     dirty = false;
-    edit = editing = inspected = null;
+    edit = editing = inspected = gestureTarget = null;
     choices.replaceChildren();
     $('#answer-info').replaceChildren();
     $('#answer-prompt').textContent = inspection.querySelector('pre').textContent = $('#inspection-text').textContent = '';
@@ -1060,22 +1064,24 @@ export function createQuestions({room, button, project, navigate, getView, getSo
   $('#cancel-answer').onclick = () => done(false);
   // buildEditor parses a fresh definition even when only the revision
   // changes. Bind a press to that form, not to a button reused across forms.
-  let pointerForm, spaceForm, blockRepeat = false;
-  editor.onpointerdown = event => {
+  dialog.onpointerdown = event => {
     if (event.isPrimary && event.button === 0) pointerForm = editing;
   };
-  editor.onpointercancel = () => { pointerForm = null; };
-  // After queueing, the same point can now be a label, move button or
-  // textarea. Keep focus on the prompt and cancel before native activation.
-  editor.onmousedown = event => {
-    if (blockRepeat && event.button === 0 && event.detail > 1) event.preventDefault();
+  dialog.onpointercancel = () => { pointerForm = null; };
+  // Honor the browser's click count. A repeat may select text in the
+  // original field, but must not focus or activate a control exposed by
+  // the first click (which may even have come from outside this dialog).
+  const retargeted = event => event.detail > 1 && event.target !== gestureTarget;
+  dialog.onmousedown = event => {
+    if (event.button !== 0) return;
+    if (event.detail === 1) gestureTarget = event.target;
+    else if (retargeted(event)) event.preventDefault();
   };
   dialog.addEventListener('click', event => {
     if (!event.detail) return; // Keyboard and assistive activation.
     const stale = pointerForm && pointerForm !== editing;
     pointerForm = null;
-    blockRepeat = editor.contains(event.target) && (stale || (blockRepeat && event.detail > 1));
-    if (!blockRepeat) return;
+    if (!stale && !retargeted(event)) return;
     event.preventDefault();
     event.stopPropagation();
   }, true);
@@ -1088,7 +1094,7 @@ export function createQuestions({room, button, project, navigate, getView, getSo
     if (spaceForm && spaceForm !== editing) event.preventDefault();
     spaceForm = null;
   };
-  queue.onclick = event => {
+  queue.onclick = () => {
     const q = editing;
     const answer = {...edit.answer};
     if (q.type === 'integer') answer.value = decimal.test(answer.value) ? Number(answer.value) : NaN;
@@ -1108,7 +1114,6 @@ export function createQuestions({room, button, project, navigate, getView, getSo
       error.textContent = 'Check the target and the 100-item limit in Preview review.';
       return;
     }
-    blockRepeat = event.detail > 0;
     done(true);
   };
 

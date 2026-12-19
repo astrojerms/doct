@@ -17,8 +17,11 @@ import (
 	"time"
 
 	"github.com/astrojerms/doct/internal/catalog"
+	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/project"
+	"github.com/astrojerms/doct/internal/question"
+	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/workspace"
 )
@@ -90,6 +93,11 @@ func TestLocalScopeAndConflictingInspections(t *testing.T) {
 		}
 	}
 	post := session.Action{Op: "comment", Quote: "same", Author: "forged", Body: "question"}
+	for _, partial := range []session.View{{QuestionScan: question.Complete}, {Questions: []question.Question{}}} {
+		if _, err := a.Apply(ctx, partial, post); !errors.Is(err, session.ErrStale) {
+			t.Fatalf("incomplete question snapshot treated as an unguarded write: %v", err)
+		}
+	}
 	if _, err := b.Apply(ctx, v, post); !errors.Is(err, session.ErrStale) {
 		t.Fatalf("second document accepted first view: %v", err)
 	}
@@ -113,6 +121,81 @@ func TestLocalScopeAndConflictingInspections(t *testing.T) {
 	}
 	if _, err := a.Apply(ctx, v, post); !errors.Is(err, session.ErrStale) {
 		t.Fatalf("did not guard the displayed revision: %v", err)
+	}
+}
+
+func TestWorkspaceAnswerVisibilityAndLinks(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("requires descriptor-relative workspace operations")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const quote = "~~~doct-question\nversion: 1\nid: next\nkind: clarify\nprompt: What next?\n~~~"
+	doc := document.Snapshot{Path: filepath.Join(root, "plan.md"), Markdown: []byte(quote)}
+	if err := os.WriteFile(doc.Path, doc.Markdown, 0600); err != nil {
+		t.Fatal(err)
+	}
+	q, err := question.Parse(quote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := question.Answer{QuestionID: q.ID, Digest: q.Digest, Kind: q.Kind, Value: question.Value{Data: "Pause rollout @sam"}}
+	var id string
+	if err := review.Update(doc, func(f *review.File) error {
+		id = f.DocumentID
+		_, _, err := f.Submit(doc, review.Submission{
+			ReviewID: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", SubmissionID: "workspace-answer-01", Author: "Jo", Instance: "listener",
+			DocumentID: f.DocumentID, Revision: doc.Revision(), Comments: []review.DraftComment{{Quote: quote, Answer: &a}},
+		}, func(int) (string, int) { return "preamble", 0 })
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := project.Init(root, []string{"plan.md"}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := workspace.OpenMCP(root, "sam", "reader", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := t.Context()
+	search := catalog.Query{Op: "search", Query: "Pause rollout"}
+	result, err := c.Query(ctx, search)
+	if err != nil || len(result.Matches) != 1 {
+		t.Fatalf("search for current answer message: %+v, %v", result, err)
+	}
+	m := result.Matches[0]
+	d := bind(t, c, m.DocumentID)
+	v, err := d.Read(ctx)
+	if err != nil || len(v.Questions) != 1 || len(v.Threads) != 1 || v.Threads[0].AnswerSelection == nil ||
+		v.Threads[0].AnswerSelection.Stale || v.Threads[0].Messages[0].Answer.Value.Data != a.Value.Data {
+		t.Fatalf("reader lost the current answer: %v", err)
+	}
+	if target, err := catalog.Follow(v, m.Fragment); err != nil || target.MessageID != v.Threads[0].Messages[0].ID {
+		t.Fatalf("search did not resolve to the original answer: %+v, %v", target, err)
+	}
+	if inbox, err := c.Query(ctx, catalog.Query{Op: "inbox", As: "sam"}); err != nil || len(inbox.Matches) != 0 {
+		t.Fatalf("untrusted choice produced a mention: %+v, %v", inbox, err)
+	}
+	if err := review.Update(doc, func(f *review.File) error {
+		c := f.Controls(&f.Threads[0], review.Access{})[1]
+		_, err := f.Manage("delete", c.ID, c.Guard, "", "", review.Access{})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := c.Query(ctx, search); err != nil || len(result.Matches) != 0 {
+		t.Fatalf("withdrawn answer still searchable: %+v, %v", result, err)
+	}
+	v, err = d.Read(ctx)
+	if err != nil || v.Threads[0].AnswerSelection != nil || v.Threads[0].Messages[0].Answer != nil {
+		t.Fatalf("reader retained a withdrawn answer: %v", err)
+	}
+	if _, err := catalog.Follow(v, m.Fragment); !errors.Is(err, catalog.ErrUnavailable) {
+		t.Fatalf("withdrawn answer link resolves: %v", err)
 	}
 }
 

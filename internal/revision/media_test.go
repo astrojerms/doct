@@ -13,6 +13,8 @@ import (
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/review"
 	"golang.org/x/sys/unix"
 )
 
@@ -38,7 +40,9 @@ func mediaFixture(t *testing.T, source string) *live {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	return &live{binding: binding{Path: filepath.Join(dir, "plan.md")}, root: root, Source: []byte(source)}
+	path := filepath.Join(dir, "plan.md")
+	doc := review.NewSource(document.Snapshot{Path: path, Markdown: []byte(source)}, nil)
+	return &live{binding: binding{Path: path}, root: root, doc: doc}
 }
 
 func mediaEvidence(path, original string) Image {
@@ -51,7 +55,7 @@ func TestMediaAssetOnlyChangeAndOfflineEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := without.capture(l.Source); len(m.Images) != 0 || len(m.Assets) != 0 || len(m.Originals) != 0 {
+	if m := without.capture(l.doc.Markdown); len(m.Images) != 0 || len(m.Assets) != 0 || len(m.Originals) != 0 {
 		t.Fatal("missing evidence was filled in")
 	}
 	const name = "map.svg"
@@ -77,11 +81,11 @@ func TestMediaAssetOnlyChangeAndOfflineEvidence(t *testing.T) {
 		g        grants
 		original string
 	}{{first, mediaDrawing}, {second, next}} {
-		m := tc.g.capture(l.Source)
+		m := tc.g.capture(l.doc.Markdown)
 		if !slices.Equal(m.Images, []Image{mediaEvidence(name, tc.original)}) || string(m.Originals[0]) != tc.original {
 			t.Fatal("did not retain the exact granted bytes and original-file identity")
 		}
-		stored, err := verifyMedia(l.Path, l.Source, m.Images, m.Originals)
+		stored, err := verifyMedia(l.Path, l.doc.Markdown, m.Images, m.Originals)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +117,7 @@ func TestMediaUnusedGrantGuardedButNotCaptured(t *testing.T) {
 	if !slices.Equal(g.Images, []Image{mediaEvidence("SECRET.svg", mediaDrawing), mediaEvidence("a.svg", mediaDrawing)}) {
 		t.Fatal("guard evidence omitted or reordered a grant")
 	}
-	for path, source := range map[string][]byte{"a.svg": l.Source, "SECRET.svg": []byte("![New](SECRET.svg)")} {
+	for path, source := range map[string][]byte{"a.svg": l.doc.Markdown, "SECRET.svg": []byte("![New](SECRET.svg)")} {
 		m := g.capture(source)
 		if !slices.Equal(m.Images, []Image{mediaEvidence(path, mediaDrawing)}) || len(m.Originals) != 1 || len(m.Assets) != 1 || m.Assets[path].DataURL() == "" {
 			t.Fatalf("retained the wrong grant for %q: %v", source, m.Images)

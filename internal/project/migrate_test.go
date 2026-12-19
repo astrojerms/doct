@@ -16,6 +16,7 @@ import (
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 )
 
@@ -202,6 +203,56 @@ func TestMigratePreservesSubmittedArtifactsAndChecksEvidence(t *testing.T) {
 	checkMoveFile(t, f.adjacent, tampered)
 	checkMoveFile(t, f.shared, nil)
 	checkMoveFile(t, f.source, doc.Markdown)
+}
+
+func TestMigrateModeratedAnswers(t *testing.T) {
+	f := newMoveFixture(t)
+	doc := document.Snapshot{Path: f.source, Markdown: []byte("~~~doct-question\nversion: 1\nid: safety\nkind: approve\nprompt: Switch now?\n~~~")}
+	q, err := question.Parse(string(doc.Markdown))
+	moveOK(t, err)
+	file := review.NewFile()
+	file.DocumentID = moveID
+	for i, op := range []string{"edit", "delete", "delete-thread"} {
+		answer := &question.Answer{QuestionID: q.ID, Kind: q.Kind, Digest: q.Digest, Value: question.Value{Data: i != 0}}
+		req := review.Submission{
+			ReviewID: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", DocumentID: moveID, Instance: "listener",
+			Revision: doc.Revision(), SubmissionID: "migration-answer-" + op, Author: "jo",
+			Comments: []review.DraftComment{{Quote: q.Quote, Body: "explanation", Answer: answer}},
+		}
+		_, _, err = file.Submit(doc, req, func(int) (string, int) { return "preamble", 0 })
+		moveOK(t, err)
+		index, body := 1, ""
+		if op == "delete-thread" {
+			index = 0
+		} else if op == "edit" {
+			body = "updated"
+		}
+		control := file.Controls(&file.Threads[i], review.Access{})[index]
+		_, err = file.Manage(op, control.ID, control.Guard, "", body, review.Access{})
+		moveOK(t, err)
+	}
+	// The source no longer verifies the choices. A migration still carries
+	// the original review, including the sender's authorized undo payloads.
+	writeMoveFile(t, f.source, []byte("Revised plan\n"))
+	data, err := json.MarshalIndent(file, "", "   ")
+	moveOK(t, err)
+	writeMoveFile(t, f.adjacent, data)
+	moveOK(t, f.open(t, Shared).Migrate(moveID, Shared))
+	checkMoveFile(t, f.shared, data)
+	checkMoveFile(t, f.adjacent, nil)
+	moveOK(t, f.open(t, Adjacent).Migrate(moveID, Adjacent))
+	checkMoveFile(t, f.adjacent, data)
+	checkMoveFile(t, f.shared, nil)
+
+	file.Threads[0].Messages[0].Answer.Value.Data = true
+	tampered, err := json.Marshal(file)
+	moveOK(t, err)
+	writeMoveFile(t, f.adjacent, tampered)
+	if err := f.open(t, Shared).Migrate(moveID, Shared); err == nil {
+		t.Fatal("migrated a substituted answer after the source changed")
+	}
+	checkMoveFile(t, f.adjacent, tampered)
+	checkMoveFile(t, f.shared, nil)
 }
 
 func TestMigrationRejectsWrongOriginalImage(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -306,6 +307,99 @@ func TestPresentationPortableDelivery(t *testing.T) {
 	}
 	wantAbsent(t, "broken.doct")
 	wantAbsent(t, "broken")
+}
+
+func TestShareOnlyVisibleAnswers(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const quote = "```doct-question\nversion: 1\nid: note\nkind: clarify\nprompt: What changed?\n```"
+	doc := document.Snapshot{Path: "notes.md", Markdown: []byte(quote)}
+	q, err := question.Parse(quote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := review.NewFile()
+	for i, choice := range []string{"still visible", "private-withdrawn", "private-hidden"} {
+		a := question.Answer{QuestionID: q.ID, Digest: q.Digest, Kind: q.Kind, Value: question.Value{Data: choice}}
+		req := review.Submission{
+			ReviewID: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", DocumentID: file.DocumentID, Instance: "private-session",
+			SubmissionID: fmt.Sprintf("editable-answer-%d", i), Author: "Sam", Revision: doc.Revision(),
+			Comments: []review.DraftComment{{Quote: quote, Body: "private-initial", Answer: &a}},
+		}
+		if _, _, err := file.Submit(doc, req, func(int) (string, int) { return "preamble", 0 }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, op := range []string{"edit", "delete", "delete-thread"} {
+		th := &file.Threads[i]
+		index, body := 1, ""
+		switch op {
+		case "edit":
+			body = "Corrected"
+		case "delete":
+			if err := th.Reply("Lee", "independent reply"); err != nil {
+				t.Fatal(err)
+			}
+		case "delete-thread":
+			index = 0
+		}
+		c := file.Controls(th, review.Access{})[index]
+		if _, err := file.Manage(op, c.ID, c.Guard, "", body, review.Access{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const current = "No questions now."
+	put(t, doc.Path, current)
+	put(t, doc.Path+sidecar, string(raw))
+	if err := Pack(doc.Path, "shared.doct", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, doc.Path+sidecar, string(raw))
+	z, err := zip.OpenReader("shared.doct")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	shared, err := fs.ReadFile(z, "files/notes.md.doct.json")
+	if err != nil || bytes.Contains(shared, []byte("private-")) {
+		t.Fatalf("archive contains recovery content or is unreadable: %v", err)
+	}
+	// A third-party archive can bypass pack; unpack must also strip history.
+	put(t, "raw.doct", string(archive(t,
+		member{manifestName, `{"version":1,"document":"notes.md","assets":[],"discussions":true}`, 0600},
+		member{"files/notes.md", current, 0600},
+		member{"files/notes.md.doct.json", string(raw), 0600},
+	)))
+	if err := Unpack("raw.doct", "copy"); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, "copy/notes.md.doct.json", string(shared))
+	copy, err := review.Load("copy/notes.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copy.Version != 8 || !reflect.DeepEqual(copy.Deliveries, file.Deliveries) || !reflect.DeepEqual(copy.Threads, file.Threads) || len(copy.Trash(review.Access{})) != 0 {
+		t.Fatal("copy changed visible choices, replies, delivery identities or inherited undo")
+	}
+	view, err := session.LocalView("copy/notes.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Threads) != 2 || view.Threads[0].AnswerSelection == nil || !view.Threads[0].AnswerSelection.Stale ||
+		view.Threads[0].Messages[0].Answer.Value.Data != "still visible" || view.Threads[1].AnswerSelection != nil {
+		t.Fatal("stale choice lost or moved to the surviving reply")
+	}
+	if err := Pack(doc.Path, "plain.doct", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unpack("plain.doct", "plain"); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, "plain/notes.md", current)
+	wantAbsent(t, "plain/notes.md.doct.json")
 }
 
 func TestSharingEvidenceCountsTowardPayloadLimit(t *testing.T) {

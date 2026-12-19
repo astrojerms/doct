@@ -67,6 +67,14 @@ type Placement struct {
 }
 
 func comparison(meta Meta, before, after Side, file *review.File) (Comparison, error) {
+	if err := meta.checkAnswers(file, before.Revision, before.Markdown); err != nil {
+		return Comparison{}, err
+	}
+	if after.Revision != before.Revision {
+		if err := meta.checkAnswers(file, after.Revision, after.Markdown); err != nil {
+			return Comparison{}, err
+		}
+	}
 	placements, err := project(meta.Path, before, after, file)
 	if err != nil {
 		return Comparison{}, err

@@ -117,7 +117,8 @@ func (d *Document) Apply(ctx context.Context, v session.View, a session.Action) 
 		}
 	}
 	if v.DocumentID == "" {
-		if v.Path != "" || v.Instance != "" || v.Revision != "" || v.Actor != nil || v.Threads != nil || v.Trash != nil || v.Markdown != "" || v.HTML != "" || v.Artifacts != nil {
+		if v.Path != "" || v.Instance != "" || v.Revision != "" || v.Actor != nil || v.Threads != nil || v.Trash != nil ||
+			v.Markdown != "" || v.HTML != "" || v.Artifacts != nil || v.QuestionScan != "" || v.Questions != nil {
 			return session.Result{}, session.ErrStale
 		}
 		if d.Remote() {

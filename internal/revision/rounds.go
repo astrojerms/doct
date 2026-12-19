@@ -8,11 +8,9 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
 	"github.com/astrojerms/doct/internal/markdown"
@@ -62,7 +60,7 @@ type Baseline struct {
 // current decision belongs here even when its thread has no remaining work.
 type RecordChange struct {
 	ID              string `json:"id"`
-	Kind            string `json:"kind"` // thread, message, request, response, address, suggestion
+	Kind            string `json:"kind"` // thread, message, answer, request, response, address, suggestion
 	ThreadID        string `json:"thread_id"`
 	Status          string `json:"status,omitempty"`
 	Result          string `json:"result,omitempty"`
@@ -187,7 +185,7 @@ type roundObservation struct {
 }
 
 func observeRound(l *live, o RoundOptions, marking bool) (*roundObservation, error) {
-	obs := &roundObservation{live: l, handle: o.Handle, revision: sourceRevision(l.Source)}
+	obs := &roundObservation{live: l, handle: o.Handle, revision: l.doc.Revision()}
 	names := o.Assets
 	if o.Images != nil {
 		names = slices.Sorted(maps.Keys(o.Images))
@@ -319,13 +317,13 @@ func (o *roundObservation) round(path string) (Round, error) {
 		VisibleRecords: o.prints.Len(), location: l.binding,
 	}
 	if o.launch != nil {
-		assets := markdown.ReferencedImages(l.Source, o.launch)
+		assets := markdown.ReferencedImages(l.doc.Markdown, o.launch)
 		r.Current = Side{
-			Selector: "current", Revision: meta.Revision, Markdown: l.Source,
+			Selector: "current", Revision: meta.Revision, Markdown: l.doc.Markdown,
 			Assets: assets, Images: imageEvidence(slices.Sorted(maps.Keys(assets)), assets),
 		}
 	} else {
-		r.Current = o.grants.snapshot(l.Source).side("current", meta.Revision)
+		r.Current = o.grants.snapshot(l.doc.Markdown).side("current", meta.Revision)
 	}
 	switch o.pass.state {
 	case passMissing:
@@ -349,7 +347,7 @@ func (o *roundObservation) round(path string) (Round, error) {
 		r.Baseline.State, r.Baseline.Revision, r.Comparison = "available", entry.Revision, &c
 		r.New, r.Changed = o.added, o.changed
 	}
-	r.Work = session.Work(o.view(path, r.Current.Assets))
+	r.Work = session.Work(o.workView(r.Current.Assets))
 	r.PassFile, r.HistoryDirectory = o.pass.file, o.historyDirectory()
 	// The grants were read one at a time. Recheck all of them before
 	// returning, even those not referenced by the current Markdown.
@@ -379,22 +377,21 @@ func (o *roundObservation) baseline() (snapshot, Entry, string, error) {
 	return s, entry, "", o.deltaErr
 }
 
-// view projects the observed review exactly as a direct local read would.
-func (o *roundObservation) view(path string, assets asset.Set) session.View {
+// Work uses only the current revision and visible discussion. Share the
+// observation's question inventory without copying Markdown into the view.
+func (o *roundObservation) workView(assets asset.Set) session.View {
 	l := o.live
-	v := session.View{Path: filepath.Base(path), Revision: o.revision, DocumentID: l.DocumentID, Markdown: string(l.Source)}
+	v := session.View{Revision: o.revision}
 	p := l.Review.Project(review.Access{})
-	var index *artifact.Index
+	doc := l.doc.WithImages(assets)
+	slots := l.Review.AnswerSlots()
 	v.Threads = make([]session.Thread, 0, len(l.Review.Threads))
 	for i := range l.Review.Threads {
 		t := &l.Review.Threads[i]
 		if t.Hidden() {
 			continue
 		}
-		if !t.Target.IsZero() && index == nil {
-			index = artifact.Build(l.Path, l.Source, assets)
-		}
-		v.Threads = append(v.Threads, session.ProjectThread(p, t, l.Source, o.revision, index))
+		v.Threads = append(v.Threads, session.ProjectThread(p, t, &doc, slots))
 	}
 	return v
 }
@@ -440,7 +437,7 @@ func MarkReviewed(o RoundOptions, guard string) (Marked, error) {
 			return Marked{}, obs.storeErr
 		}
 		store := obs.store
-		current := obs.grants.snapshot(l.Source)
+		current := obs.grants.snapshot(l.doc.Markdown)
 		entry, found, err := store.match(current)
 		if err != nil {
 			return Marked{}, err
@@ -547,6 +544,8 @@ func eachVisible(threads []review.Thread, fn func(RecordChange, any)) {
 
 func messageKind(m *review.Message) string {
 	switch {
+	case m.Answer != nil:
+		return "answer"
 	case m.Request != nil:
 		return "request"
 	case m.Response != nil:

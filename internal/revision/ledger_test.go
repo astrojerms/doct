@@ -186,7 +186,7 @@ func TestLedgerInitialCollision(t *testing.T) {
 		if err := os.MkdirAll(store.directory, 0700); err != nil {
 			return err
 		}
-		_, err = store.commit(nil, snapshot{Markdown: l.Source}, "", func(func() error) (bool, error) {
+		_, err = store.commit(nil, snapshot{Markdown: l.doc.Markdown}, "", func(func() error) (bool, error) {
 			t.Fatal("replaced another history")
 			return false, nil
 		})
@@ -335,7 +335,7 @@ func TestLedgerPublication(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				before, after := snapshot{Markdown: l.Source}, snapshot{Markdown: []byte("proposed")}
+				before, after := snapshot{Markdown: l.doc.Markdown}, snapshot{Markdown: []byte("proposed")}
 				_, err = store.commit(&before, after, "", func(check func() error) (bool, error) {
 					if err := check(); err != nil {
 						return false, err
@@ -409,7 +409,7 @@ func TestLedgerCheckpointInterruptedBeforeRename(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = store.commit(nil, snapshot{Markdown: l.Source}, "", func(check func() error) (bool, error) {
+		_, err = store.commit(nil, snapshot{Markdown: l.doc.Markdown}, "", func(check func() error) (bool, error) {
 			if err := check(); err != nil {
 				return false, err
 			}

@@ -52,8 +52,8 @@ func TestLivePublication(t *testing.T) {
 			const draft = "é  \r\n\t\x00末"
 			var saved string
 			liveMust(t, withLive(opts, func(l *live) error {
-				if string(l.Source) != liveMarkdown {
-					t.Fatalf("opened %q", l.Source)
+				if string(l.doc.Markdown) != liveMarkdown {
+					t.Fatalf("opened %q", l.doc.Markdown)
 				}
 				old := l.Identity
 				published, err := l.replace([]byte(draft), func() error {
@@ -69,7 +69,7 @@ func TestLivePublication(t *testing.T) {
 					return nil
 				})
 				liveMust(t, err)
-				if !published || l.Identity == old || string(l.Source) != draft {
+				if !published || l.Identity == old || string(l.doc.Markdown) != draft {
 					t.Fatal("published bytes and identity not returned")
 				}
 				saved = l.Identity
@@ -77,7 +77,7 @@ func TestLivePublication(t *testing.T) {
 			}))
 			liveExpect(t, opts.Path+".doct.json", liveReview)
 			liveMust(t, withLive(opts, func(l *live) error {
-				if saved != l.Identity || string(l.Source) != draft || l.source.Info.Mode().Perm() != mode {
+				if saved != l.Identity || string(l.doc.Markdown) != draft || l.source.Info.Mode().Perm() != mode {
 					t.Fatal("reopened a different file, content or mode")
 				}
 				return nil
@@ -162,9 +162,9 @@ func TestLiveRechecksBeforeDisclosure(t *testing.T) {
 		liveMust(t, os.Rename(dir, dir+".old"))
 		t.Cleanup(func() { os.RemoveAll(dir + ".old") })
 		liveMust(t, os.Mkdir(dir, 0700))
-		liveMust(t, os.WriteFile(opts.Path, l.Source, 0600))
+		liveMust(t, os.WriteFile(opts.Path, l.doc.Markdown, 0600))
 		liveMust(t, os.WriteFile(opts.Path+".doct.json", []byte(liveReview), 0600))
-		return string(l.Source), nil
+		return string(l.doc.Markdown), nil
 	})
 	if err == nil || got != "" {
 		t.Fatalf("revealed %q after directory substitution: %v", got, err)

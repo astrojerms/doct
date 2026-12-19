@@ -124,16 +124,27 @@ test('a private draft spans current runs only and source evidence ends with acce
   await button(page, 'Mark reviewed').click();
   await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
   writeFileSync(file, 'queue new queue.');
-  const { thread: current, revision } = cli('thread', file, thread.id);
-  cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
-    '--guard', current.controls[0].guard, '--body', 'Here in queue new queue.', '--start', '6', '--end', '6');
-  const show = button(page, 'Show reported range');
+  function report(start, end) {
+    const { thread: current, revision } = cli('thread', file, thread.id);
+    const result = cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+      '--guard', current.controls[0].guard, '--body', 'Here in queue new queue.', '--start', `${start}`, '--end', `${end}`);
+    return button(message(page, result.thread.messages.at(-1).id), 'Show reported range');
+  }
+  const show = report(6, 6);
+  const phrase = report(0, 15);
   await expect(show).toBeVisible();
   await search(page, 'queue new queue');
   await button(page, 'Comment on match').click();
   await page.locator('#message').fill('Keep these words.');
   await button(page, 'Compare').click();
   await expect(page.locator('#document [data-ghost] del')).toHaveText('old');
+  expect((await painted(page, 'draft')).join('')).toBe('queue new queue');
+  await phrase.click();
+  expect((await painted(page, 'match')).join('')).toBe('queue new queue');
+  await expect(page.locator('#source-match')).toBeHidden();
+  await search(page, 'queue new queue');
+  expect((await painted(page, 'match')).join('')).toBe('queue new queue');
+  await button(page, 'Use match').click();
   expect((await painted(page, 'draft')).join('')).toBe('queue new queue');
   await button(page, 'Full view').click();
   expect(await painted(page, 'draft')).toEqual(['queue new queue']);

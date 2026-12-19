@@ -194,8 +194,10 @@ export function createDrafts({shared, restoreSelection, restoreTarget, restore, 
       } else {
         label = `Comment at byte ${start}`;
         if (!stale) {
-          range = restoreSelection(start, end, quote);
-          if (!range) return;
+          const selection = restoreSelection(start, end, quote);
+          if (!selection) return;
+          range = selection.range;
+          if (!range) stale = 'Selection unavailable in this view.';
         }
       }
     } else if (op === 'reply') {

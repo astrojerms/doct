@@ -298,29 +298,37 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     return (next?.heading || next?.span?.closest('h1,h2,h3,h4,h5,h6')) && /^[ \t\r\n]*#{1,6}[ \t]+$/.test(gap);
   }
 
-  function mapped(runs, bytes, {start, end}) {
+  function mapped(runs, bytes, {start, end}, replacement) {
     if (!runs) return;
     const first = runAfter(runs, start);
-    let i = first, from = start;
+    let i = first, from = start, text = '';
     for (; i < runs.length && runs[i].start < end; i++) {
       const run = runs[i];
       if (run.diagram || run.span?.closest('.document-diagram')) return;
       if (from < run.start && !layoutGap(bytes, from, run.start, run)) return;
+      // Fenced code preserves spaces and tabs in mapped spans. They don't
+      // establish a visible edit, even around otherwise unchanged words.
+      if (replacement || !text) {
+        const part = bytes.subarray(Math.max(start, run.start), Math.min(end, run.end));
+        text += decoder.decode(part).replace(/\p{White_Space}+/gu, '');
+      }
       from = run.end;
     }
-    if (i === first || (from < end && !layoutGap(bytes, from, end))) return;
-    return {first, limit: i};
+    if (!text || (from < end && !layoutGap(bytes, from, end))) return;
+    return {first, limit: i, text};
   }
 
   // Locate the edit before splitting any runs. Saved passes have no old
   // preview geometry: never use raw Markdown as if it were rendered text.
   function locate(edit, runs, source) {
-    const old = edit.kind !== 'added' && mapped(pass.runs, pass.markdown, edit.before);
-    if (edit.kind !== 'added' && !old) return;
+    const replacement = edit.kind === 'changed';
+    const before = edit.kind !== 'added' && mapped(pass.runs, pass.markdown, edit.before, replacement);
+    if (edit.kind !== 'added' && !before) return;
+    const old = before && {first: before.first, limit: before.limit};
     const p = edit.after.start;
     if (edit.kind !== 'removed') {
-      const shown = mapped(runs, source, edit.after);
-      if (shown) return {old, point: Math.max(p, runs[shown.first].start)};
+      const shown = mapped(runs, source, edit.after, replacement);
+      if (shown && (!replacement || shown.text !== before.text)) return {old, point: Math.max(p, runs[shown.first].start)};
       return;
     }
 
@@ -840,9 +848,8 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       scope = null;
       panel.hidden = true;
     },
-    // A selection touching removed text cannot target the current source.
-    ghostIn(range) {
-      return !!decoration && decoration.ghosts.some(node => range.intersectsNode(node));
+    removedIn(range) {
+      return !!decoration && decoration.ghosts.some(node => node.dataset.ghost !== 'added' && range.intersectsNode(node));
     },
     ghosts: () => decoration?.ghosts ?? [],
     step

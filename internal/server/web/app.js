@@ -88,7 +88,7 @@ if (!shared) {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
-let source, runs;
+let source, sourceRuns, runs;
 
 function renderDocument(markdown, html, bytes) {
   source = bytes ?? encoder.encode(markdown);
@@ -96,6 +96,7 @@ function renderDocument(markdown, html, bytes) {
   article.innerHTML = html || '';
   prepareDiagrams(article);
   collectRuns();
+  sourceRuns = runs;
 }
 
 // Comparison splits exact runs around inert removed text. Each piece keeps
@@ -136,11 +137,11 @@ function byteOffset(node, offset) {
 }
 
 function selection(range) {
-  // Removed text is never current source, even beside current words.
-  if (rounds.ghostIn(range)) return;
+  // A drag across old words is ambiguous. An Added label is not.
+  if (rounds.removedIn(range)) return;
   const start = byteOffset(range.startContainer, range.startOffset);
   const end = byteOffset(range.endContainer, range.endOffset);
-  if (start < end && range.toString()) {
+  if (start < end && runs[runAfter(start)]?.start < end) {
     const quote = decoder.decode(source.subarray(start, end));
     return {start, quote, revision: view.revision};
   }
@@ -148,11 +149,11 @@ function selection(range) {
 
 // Find the first run ending after a byte offset. A CLI quote can start or
 // end in invisible syntax, so clip projection to the runs it intersects.
-function runAfter(offset) {
-  let lo = 0, hi = runs.length;
+function runAfter(offset, mapped = runs) {
+  let lo = 0, hi = mapped.length;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
-    if (runs[mid].end <= offset) lo = mid + 1;
+    if (mapped[mid].end <= offset) lo = mid + 1;
     else hi = mid;
   }
   return lo;
@@ -181,15 +182,17 @@ function project({start, end}, complete = false) {
   return mappedRange(first, last, Math.max(start, first.start), Math.min(end, last.end));
 }
 
-// Unlike a highlight, a selection can start at the end of a run or end
-// at the start of one. Both endpoints must exist, even across a syntax gap.
+// Validate saved bytes against the original renderer runs, never a drag
+// through the decorated DOM. Endpoints may include a syntax gap, but the
+// selection must also contain current text. Its live projection can change.
 function restoreSelection(start, end, quote) {
-  const first = runs[runAfter(start - 1)];
-  const last = runs[runAfter(end - 1)];
-  if (!first || start < first.start || !last || end < last.start) return;
-  const range = mappedRange(first, last, start, end);
-  const exact = range && selection(range);
-  if (exact?.start === start && exact.quote === quote) return range;
+  const first = sourceRuns[runAfter(start - 1, sourceRuns)];
+  const last = sourceRuns[runAfter(end - 1, sourceRuns)];
+  if (!first || start < first.start || !last || end < last.start ||
+      !(sourceRuns[runAfter(start, sourceRuns)]?.start < end) ||
+      decoder.decode(source.subarray(start, end)) !== quote ||
+      !boundary(first.text, domOffset(first, start)) || !boundary(last.text, domOffset(last, end))) return;
+  return {range: project({start, end})};
 }
 
 function domOffset(run, byte) {
@@ -214,7 +217,21 @@ function mark(name, ranges) {
   const highlight = new Highlight();
   if (name === 'draft') highlight.priority = 1;
   if (name === 'match') highlight.priority = 2;
-  for (const range of ranges) highlight.add(range);
+  // A highlight, unlike a drag, can cross a comparison annotation. Paint
+  // only the current pieces without changing the range used for navigation.
+  const ghosts = rounds.ghosts();
+  for (const range of ranges) {
+    let piece = range;
+    if (range.startContainer !== range.endContainer) for (const node of ghosts) {
+      if (!range.intersectsNode(node)) continue;
+      const before = piece.cloneRange();
+      before.setEndBefore(node);
+      highlight.add(before);
+      if (piece === range) piece = range.cloneRange();
+      piece.setStartAfter(node);
+    }
+    highlight.add(piece);
+  }
   CSS.highlights.set(name, highlight);
 }
 
@@ -370,7 +387,7 @@ function restoreComposition(item) {
   if (draft.target) markTargets();
   else if (!thread_id && !staleDraft()) {
     const {start, quote} = draft;
-    const range = restoreSelection(start, start + encoder.encode(quote).length, quote);
+    const range = restoreSelection(start, start + encoder.encode(quote).length, quote)?.range;
     if (range) mark('draft', [range]);
   }
 }
@@ -566,29 +583,17 @@ function filterMarks() {
   room.layout();
 }
 
-// A draft's live Range collapses when its run is replaced. Rebuild from
-// the original byte start, never a text search or the latest selection.
-function* draftRanges({start, quote}) {
-  const end = start + encoder.encode(quote).length;
-  const range = project({start, end});
-  if (!range) return;
-  if (!rounds.ghostIn(range)) {
-    yield range;
-    return;
-  }
-  // Only current runs belong to a draft spanning a comparison annotation.
-  for (let i = runAfter(start); i < runs.length && runs[i].start < end; i++) {
-    const run = runs[i];
-    yield mappedRange(run, run, Math.max(start, run.start), Math.min(end, run.end));
-  }
-}
-
 // Runs were split or rejoined. Project the same discussions onto them again.
 function remark() {
   if (!view) return;
   // A search hit holds a live Range into the runs that just changed.
   reader.clearMatch();
-  if (draft?.op === 'comment' && !draft.target && !staleDraft()) mark('draft', draftRanges(draft));
+  if (draft?.op === 'comment' && !draft.target && !staleDraft()) {
+    const {start, quote} = draft;
+    const range = project({start, end: start + encoder.encode(quote).length});
+    mark('draft', range ? [range] : []);
+  }
+  drafts.update();
   allRanges.clear();
   for (const thread of view.threads) {
     if (thread.target || thread.location.state !== 'attached' || thread.unhighlighted) continue;
@@ -616,7 +621,7 @@ const collaboration = createCollaboration({
     if (!synced) return notify('Wait for the review to reconnect before following evidence.');
     reader.clearMatch();
     const range = start < end && CSS.highlights && project({start, end}, true);
-    if (!range || rounds.ghostIn(range)) return showSourceRange(start, end);
+    if (!range) return showSourceRange(start, end);
     revealSource(range);
     const rect = firstFragment(range);
     if (!rect?.width) return showSourceRange(start, end);
@@ -636,8 +641,10 @@ const rounds = createRounds({
 // Copy only current text. Removed runs are shown, not part of the source.
 article.addEventListener('copy', event => {
   const native = getSelection();
-  if (!native.rangeCount || !rounds.ghostIn(native.getRangeAt(0))) return;
-  const contents = native.getRangeAt(0).cloneContents();
+  if (!native.rangeCount) return;
+  const range = native.getRangeAt(0);
+  if (!rounds.ghosts().some(node => range.intersectsNode(node))) return;
+  const contents = range.cloneContents();
   for (const ghost of contents.querySelectorAll('[data-ghost]')) ghost.remove();
   event.clipboardData.setData('text/plain', contents.textContent);
   event.preventDefault();
@@ -1090,7 +1097,7 @@ function showPassage(target) {
   workspace.actions(controls, target);
   context.replaceChildren(`Source bytes ${start}–${end}: `, matched, controls);
   context.hidden = false;
-  const range = restoreSelection(start, end, quote);
+  const range = restoreSelection(start, end, quote)?.range;
   if (range) {
     revealSource(range);
     mark('match', [range]);
@@ -1663,7 +1670,7 @@ function clearReview(endSession = false) {
   ranges.clear();
   allRanges.clear();
   CSS.highlights?.clear();
-  source = runs = view = draft = follow = linkedReview = null;
+  source = sourceRuns = runs = view = draft = follow = linkedReview = null;
   saving = submitted = synced = message.readOnly = $('#cancel').disabled = false;
   composer.hidden = $('main').hidden = $('nav').hidden = $('#filename').hidden = true;
   $('#account').hidden = $('#permissions').hidden = true;

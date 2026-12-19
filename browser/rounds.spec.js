@@ -34,6 +34,26 @@ async function mark(page) {
   await expect(baseline(page)).toHaveText(/^Baseline: available/);
 }
 
+// Drag the current sentence up to (but not including) the period. Let
+// Chromium decide which intervening decorations are selected.
+async function dragSentence(page) {
+  const paragraph = page.locator('#document p');
+  await paragraph.scrollIntoViewIfNeeded();
+  const { left, right, y } = await paragraph.evaluate(p => {
+    const runs = p.querySelectorAll('span[data-start]');
+    const last = runs[runs.length - 1].firstChild;
+    const range = new Range();
+    range.setStart(runs[0].firstChild, 0);
+    range.setEnd(last, last.length - 1);
+    const rect = range.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.move(left + 1, y);
+  await page.mouse.down();
+  await page.mouse.move(right - 1, y, { steps: 8 });
+  await page.mouse.up();
+}
+
 test('inline edits match the shared CLI fixtures', async ({ page, session }) => {
   const url = await session.open('# Plan\n\nShip it.\n');
   // Use actual rendered snapshots, not fixture-provided headings. Exercise
@@ -162,6 +182,65 @@ test('compare a replacement and a final deletion without making removed text sel
     expect(body).not.toContain('old plan');
     expect(Object.keys(headers).some(name => /pass|round|baseline/i.test(name))).toBe(false);
   }
+});
+
+test('restore a draft from another tab across a replacement but refuse a drag across old words', async ({ page, session }) => {
+  const url = await session.open('Use old queue.');
+  await mark(page);
+  writeFileSync(session.file, 'Use new queue.');
+  await expect(page.locator('#document p')).toHaveText('Use new queue.');
+  const other = await page.context().newPage();
+  await openLive(other, url);
+  await dragSentence(other);
+  await button(other, 'Comment').click();
+  await other.locator('#message').fill('Check the replacement.');
+  const restore = button(page, 'Restore draft');
+  await expect(restore).toBeVisible();
+  await button(panel(page), 'Compare').click();
+  await expect(page.locator('#document del')).toHaveText('old');
+  await restore.click();
+  await expect(page.locator('#message')).toHaveValue('Check the replacement.');
+  await expect(page.locator('#composer blockquote')).toHaveText('Use new queue');
+  expect((await painted(page, 'draft')).join('')).toBe('Use new queue');
+  await button(page.locator('#composer'), 'Cancel').click();
+  await expect(restore).toBeHidden();
+  await expect(page.locator('#cards .card')).toHaveCount(0);
+  await expect(other.locator('#message')).toHaveValue('Check the replacement.');
+  await other.close();
+
+  for (const kind of ['changed', 'removed']) {
+    if (kind === 'removed') {
+      writeFileSync(session.file, 'Use queue.');
+      await button(panel(page), 'Update comparison').click();
+    }
+    await expect(page.locator(`#document [data-ghost="${kind}"] del`)).toContainText('old');
+    await dragSentence(page);
+    await expect(page.locator('#guidance')).toContainText('Cannot use this selection');
+    await expect(button(page, 'Comment')).toBeHidden();
+    await expect(button(page, 'Highlight')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#tools')).toBeHidden();
+  }
+});
+
+test('select across an addition label and save only the current bytes', async ({ page, session }) => {
+  await session.open('Use queue.');
+  await mark(page);
+  writeFileSync(session.file, 'Use new queue.');
+  await expect(page.locator('#document p')).toHaveText('Use new queue.');
+  await button(panel(page), 'Compare').click();
+  await expect(page.locator('#document [data-ghost]')).toHaveText('Added');
+  await dragSentence(page);
+  await expect(button(page, 'Highlight')).toBeVisible();
+  await button(page, 'Comment').click();
+  await expect(page.locator('#composer blockquote')).toHaveText('Use new queue');
+  expect((await painted(page, 'draft')).join('')).toBe('Use new queue');
+  await page.locator('#message').fill('Where is the new queue?');
+  await button(page, 'Post comment').click();
+  await expect(page.locator('#cards .card')).toHaveCount(1);
+  expect(session.cli('threads', session.file).threads).toMatchObject([
+    { anchor: { start: 0, quote: 'Use new queue' } }
+  ]);
 });
 
 test('an external save outdates the comparison until the reviewer continues', async ({ page, session }) => {
@@ -352,6 +431,27 @@ test('label syntax-only changes as source and keep navigation by keyboard', asyn
   await button(panel(page), 'Next change').press('Enter');
   await expect(items.nth(1)).toBeFocused();
   await expect(items.nth(1)).toHaveAttribute('aria-current', 'true');
+});
+
+test('show whitespace-only fenced edits in source on both sides, not as visible changes', async ({ page, session }) => {
+  const code = body => `Example.\n\n\`\`\`\n${body}\n\`\`\`\n`;
+  await session.open(code('foo\nsame\nbar\t\nsame\n \t\nsame\none two three'));
+  await mark(page);
+  writeFileSync(session.file, code('foo  \nsame\nbar\nsame\nsame\none\ttwo\tthree'));
+  await expect(page.locator('#document pre')).toHaveText(/foo  \n/);
+  await button(panel(page), 'Compare').click();
+  const items = changes(page).locator('.change-item');
+  await expect(items).toHaveCount(4);
+  const edits = [['⁁', '  '], ['\t', '⁁'], [' \t\n', '⁁'], [' two ', '\ttwo\t']];
+  for (const [index, [old, current]] of edits.entries()) {
+    await expect(items.nth(index)).toContainText('Source only');
+    await button(changes(page), `Source of change ${index + 1}`).click();
+    expect(await page.locator('#source-before del').textContent()).toBe(old);
+    expect(await page.locator('#source-after ins').textContent()).toBe(current);
+    await button(page.getByRole('dialog'), 'Back to change').click();
+  }
+  await expect(page.locator('#document [data-ghost]')).toHaveCount(0);
+  expect(await painted(page, 'change')).toEqual([]);
 });
 
 test('save, fail to restore and restore a pass apart from drafts', async ({ page, session }) => {

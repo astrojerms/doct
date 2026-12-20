@@ -151,9 +151,10 @@ layout permanent or demoting a frequently used action.
 
 ## Modernization proposal
 
-These are targets, not evidence of a finished change. Keep existing expert
-paths alongside any shorter discovery path. Use the same fixtures, initial
-state, permissions, and success conditions to compare before and after.
+The table records the approved targets. See [verification](#verification)
+for observed results. Keep existing expert paths alongside any shorter
+discovery path. Use the same fixtures, initial state, permissions, and
+success conditions to compare before and after.
 
 | Work order | Before → proposed workflow | Acceptance criteria |
 | --- | --- | --- |
@@ -193,3 +194,18 @@ Validate the activity destinations in working reviews. Work order 3 changes
 inspection and guidance, not matching, storage, or defaults. Follow the
 [contribution workflow](../../CONTRIBUTING.md#describe-the-change) for behavior
 specifications, acceptance evidence, and independent review.
+
+## Verification
+
+| Work order | Observed after the change |
+| --- | --- |
+| [1 · Core review access](https://github.com/astrojerms/doct/pull/107) | PTY tests restored saved drafts and protected memory-only drafts from accidental exit. Browser journeys exercised keyboard Post and Queue and recovery from a first-read failure. CLI tests exercised task-focused help without changing existing leaf help. |
+| [2 · Review readability](https://github.com/astrojerms/doct/pull/112) | Keyboard journeys exercised the single **Review activity** entrance and direct destinations, restored focus and private work, and distinguished no work from no filter matches. In a 320 × 700 CSS px Chromium viewport with one queued comment, Send moved from below the viewport (top at 925 px, 37 px tall) into it (top at 530 px, 44 px tall). PTYs exercised paging, draft recovery, and recipient inspection after shrinking to 20 × 14; [paired terminal captures](https://github.com/astrojerms/doct/issues/81#issuecomment-7879581105) covered 80 × 24 and 128 × 44. |
+| [3 · Placement and context](https://github.com/astrojerms/doct/pull/113) | Browser and CLI fixtures exercised overlapping UTF-8 matches beyond the first page, inspected without writing, and preserved the original quote, messages, and status on explicit reattachment. The browser distinguished a source-only match before confirmation. At 320 px, it distinguished paths differing only in spaces with no horizontal overflow. [Acceptance evidence](https://github.com/astrojerms/doct/issues/109#issuecomment-7879507738) includes a byte comparison of legacy CLI read output before and after inspection. |
+
+Independent review and all seven required CI checks passed on each
+implementation PR. Existing commands, flags, output formats, defaults,
+links, and permission boundaries remain in place; focused help and candidate
+inspection are additive. The evidence covers scripted Chromium, Firefox,
+and WebKit journeys and terminal fixtures, not physical mobile devices,
+screen readers, or how frequently reviewers use each destination.

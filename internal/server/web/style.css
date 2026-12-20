@@ -591,6 +591,10 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #workspace-results button:first-child:hover:not(:disabled) { background: var(--tint); }
 #workspace-results li > button :is(bdi, span) { display: block; }
 #workspace-results li > button > bdi:first-child { font-size: 16px; }
+#workspace-results li > button > bdi:first-child, #workspace-results details[data-path] > summary {
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
 #workspace-results li > button > span, #workspace-document code { color: var(--muted); font-size: 13px; font-weight: 400; }
 #workspace-results li > button > bdi:not(:first-child) { font-weight: 400; color: var(--ink); }
 #workspace-results .workspace-target > summary {
@@ -611,7 +615,7 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 }
 .workspace-target dt { color: var(--muted); }
 .workspace-target dd { margin-inline-start: 0; }
-.workspace-target code { white-space: break-spaces; overflow-wrap: anywhere; }
+.workspace-target code { overflow-wrap: anywhere; }
 .workspace-target dd + dt { margin-top: 6px; }
 #workspace-next { margin-left: auto; }
 #workspace-document { overflow-wrap: anywhere; margin-block: 0 12px; padding: 8px 0; }

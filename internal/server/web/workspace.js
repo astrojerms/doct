@@ -100,29 +100,22 @@ function targetDetails(doc, target, context) {
 
 function targetFields(doc, target) {
   const fields = document.createElement('dl');
-  function add(name, value) {
+  function add(name, value, identifier = false) {
     const description = document.createElement('dd');
     const code = document.createElement('code');
-    // Mark edge spaces and invisible legacy ID characters without changing
-    // the stored ID or the link. Escape backslashes to make this reversible.
-    const exact = value.replace(/^\p{White_Space}+|\p{White_Space}+$|[\p{Cc}\p{Default_Ignorable_Code_Point}\\]/gu, chars => {
-      if (chars === '\\') return '\\\\';
-      let escaped = '';
-      for (const ch of chars) {
-        const point = ch.codePointAt(0);
-        const hex = point.toString(16);
-        escaped += point <= 0xffff ? `\\u${hex.padStart(4, '0')}` : `\\u{${hex}}`;
-      }
-      return escaped;
-    });
-    code.append(label('bdi', exact));
+    // Reversible JSON strings distinguish every code unit in exact paths
+    // and IDs, including otherwise indistinguishable spaces and glyphs.
+    const text = identifier ? JSON.stringify(value).replace(/[\u0020\u007f-\uffff]/g,
+      ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`) : value;
+    code.append(label('bdi', text));
     description.append(code);
     fields.append(label('dt', name), description);
   }
-  add('Document ID', doc.document_id);
+  add('Path', doc.path, true);
+  add('Document ID', doc.document_id, true);
   add('Revision', target.revision || doc.revision);
-  if (target.thread) add('Thread ID', target.thread);
-  if (target.id) add('Message ID', target.id);
+  if (target.thread) add('Thread ID', target.thread, true);
+  if (target.id) add('Message ID', target.id, true);
   if (target.kind === 'passage') add('UTF-8 byte range (zero-based, end exclusive)', `[${target.start}, ${target.end})`);
   return fields;
 }

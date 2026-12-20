@@ -268,7 +268,7 @@ test.describe('paths with the same normalized accessible text', () => {
         const caption = inTree ? '1 thread · 1 open' : 'Discussion Capacity';
         const choice = results.getByRole('button', { name: `${path} ${caption}, ${ordinal}`, exact: true });
         await expect(choice).toHaveAttribute('data-document-id', doc.id);
-        expect(await choice.locator('bdi').first().textContent()).toBe(doc.path);
+        expect(await choice.locator('bdi').first().innerText()).toBe(doc.path);
         const details = targetDetails(choice);
         const summary = details.locator('summary');
         await expect(summary).toHaveAccessibleName(`Target details for ${ordinal}: ${inTree ? path : `discussion in ${path}`}`);
@@ -277,7 +277,10 @@ test.describe('paths with the same normalized accessible text', () => {
         await page.keyboard.press('Tab');
         await expect(summary).toBeFocused();
         await page.keyboard.press('Enter');
-        await expect(details.getByText('Document ID', { exact: true }).locator('+ dd')).toHaveText(doc.id);
+        await expect(details.getByText('Document ID', { exact: true }).locator('+ dd')).toHaveText(JSON.stringify(doc.id));
+        const exactPath = details.getByText('Path', { exact: true }).locator('+ dd');
+        await expect(exactPath).toHaveText(index === 0 ? '"design/queue\\u0020\\u0020notes.md"' : '"design/queue\\u0020notes.md"');
+        expect(JSON.parse(await exactPath.textContent())).toBe(doc.path);
         expect(new URL(page.url()).hash).toBe('');
         await page.keyboard.press('Shift+Tab');
         await expect(choice).toBeFocused();
@@ -294,10 +297,11 @@ test.describe('paths with the same normalized accessible text', () => {
 test('distinguish target IDs with significant spaces and invisible characters', async ({ page, workspace }) => {
   const { plan, start } = workspace;
   const targets = [
-    ['old  discussion', 'old  discussion'],
-    ['old  discussion ', 'old  discussion\\u0020'],
-    ['  old  discussion', '\\u0020\\u0020old  discussion'],
-    ['old  discussion\u2060\u{e0100}', 'old  discussion\\u2060\\u{e0100}'],
+    ['old  discussion', '"old\\u0020\\u0020discussion"'],
+    ['old  discussion ', '"old\\u0020\\u0020discussion\\u0020"'],
+    ['  old  discussion', '"\\u0020\\u0020old\\u0020\\u0020discussion"'],
+    ['old \u00a0discussion', '"old\\u0020\\u00a0discussion"'],
+    ['old  discussion\u2060\u{e0100}', '"old\\u0020\\u0020discussion\\u2060\\udb40\\udd00"'],
   ];
   const sidecar = `${plan.file}.doct.json`;
   const data = JSON.parse(readFileSync(sidecar));
@@ -316,6 +320,7 @@ test('distinguish target IDs with significant spaces and invisible characters', 
     const field = details.getByText('Thread ID', { exact: true }).locator('+ dd');
     await expect(field).toBeVisible();
     expect(await field.innerText()).toBe(display);
+    expect(JSON.parse(await field.textContent())).toBe(id);
     expect(new URL(page.url()).hash).toBe('');
     await choice.press('Enter');
     await active(page, plan);

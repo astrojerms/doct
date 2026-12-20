@@ -33,7 +33,7 @@ const permissions = {
 const canEdit = () => !shared || view?.actor.role === 'editor';
 const canComment = () => canEdit() || view?.actor.role === 'commenter';
 
-let view, selected, moving, draft, presentation, searchHit;
+let view, selected, moving, draft, presentation, searchHit, draftMatch;
 let saving = false, synced = false, submitted = false;
 
 function notify(text) {
@@ -299,19 +299,46 @@ document.onselectionchange = () => showTools();
 article.oncontextmenu = showTools;
 // Keep the browser selection alive through the click, including reattachment.
 tools.onmousedown = event => event.preventDefault();
-$('#dismiss').onclick = clearSelection;
+$('#dismiss').onclick = () => dismissSelection(true);
 document.onkeydown = event => {
-  if (event.key === 'Escape' && !event.defaultPrevented && !tools.hidden && !$('dialog[open]')) clearSelection();
+  if (event.key === 'Escape' && !event.defaultPrevented && !tools.hidden && !$('dialog[open]')) {
+    dismissSelection(tools.contains(document.activeElement));
+  }
 };
 $('#highlight').onclick = () => save({op: 'highlight', ...selected});
-function usePassage(target, replace) {
+function dismissSelection(restoreFocus) {
+  const match = searchHit;
+  clearSelection();
+  if (restoreFocus) focusMatch(match);
+}
+
+function focusMatch(match) {
+  if (!match || match.target.revision !== view.revision) return false;
+  let {focus, passage: location} = match;
+  let rect = !(location instanceof Range) && location.isConnected && firstFragment(location);
+  if (!rect) {
+    // A view change can remove the excerpt or replace the mapped runs.
+    const {start, quote} = match.target;
+    location = project({start, end: start + encoder.encode(quote).length}, true);
+    if (!location) return false;
+    focus = revealSource(location) || article;
+    rect = firstFragment(location);
+    if (!rect) return false;
+  }
+  if (!focus.getClientRects().length) return false;
+  focus.focus({preventScroll: true});
+  passage(location, rect);
+  return true;
+}
+
+function usePassage(target, replace, match) {
   if (!target || draft?.target || presentation?.reselectingTarget || (presentation && !presentation.accepting)) return;
   if (presentation?.reselectingText) return presentation.retarget(target);
-  compose({op: 'comment', ...target}, replace);
+  compose({op: 'comment', ...target}, {replace, match});
 }
 $('#comment').onclick = () => usePassage(selected, false);
 $('#use').onclick = () => usePassage(selected, true);
-$('#comment-match').onclick = () => usePassage(searchHit?.target, draft?.op === 'comment');
+$('#comment-match').onclick = () => usePassage(searchHit?.target, draft?.op === 'comment', searchHit);
 $('#attach').onclick = () => save({op: 'reattach', id: moving, ...selected});
 
 function selectedPassage() {
@@ -344,7 +371,7 @@ function chooseTarget({target, start, end}) {
     clearSelection();
     return presentation.retarget(selection);
   }
-  compose({op: 'comment', ...selection}, !!draft);
+  compose({op: 'comment', ...selection}, {replace: !!draft});
 }
 
 function restoreTarget(target, start, end, quote) {
@@ -354,7 +381,7 @@ function restoreTarget(target, start, end, quote) {
 }
 
 // A draft owns its revision and quote independently of incoming snapshots.
-function compose(action, replace = false, restored) {
+function compose(action, {replace, restored, match} = {}) {
   if (saving || !canComment()) return;
   if (!shared && oversizedAuthor(author.value)) return;
   if (!shared && action.op !== 'edit' && !nonblank(author.value)) {
@@ -365,6 +392,7 @@ function compose(action, replace = false, restored) {
     notify(draft.private ? 'Queue or cancel your current draft first.' : 'Post or cancel your current draft first.');
   } else {
     draft = action;
+    draftMatch = match;
     composerDetails.open = false;
     if (presentation && draft.op === 'comment') draft.private = true;
     submitted = false;
@@ -380,7 +408,7 @@ function compose(action, replace = false, restored) {
         artifacts.reveal({target: draft.target});
       }
     } else if (draft.op === 'comment') {
-      const range = searchHit ? searchHit.range : restored?.range ?? getSelection().getRangeAt(0).cloneRange();
+      const range = restored ? restored.range : match ? match.range : getSelection().getRangeAt(0).cloneRange();
       if (restored && range) revealSource(range);
       mark('draft', range ? [range] : []);
     } else if (draft.op === 'edit') {
@@ -399,6 +427,7 @@ function compose(action, replace = false, restored) {
 // composer, without selecting a discussion or moving focus out of the dialog.
 function restoreComposition(item) {
   const {thread_id, body, ...selection} = item;
+  draftMatch = null;
   draft = {...selection, private: true, instance: view.instance, expected_document_id: view.document_id,
     op: thread_id ? 'reply' : 'comment', id: thread_id};
   message.value = body;
@@ -517,7 +546,7 @@ function updateComposer() {
 function closeComposer() {
   CSS.highlights?.delete('draft');
   const target = draft?.target;
-  draft = null;
+  draft = draftMatch = null;
   if (target) markTargets();
   message.value = '';
   updateComposer();
@@ -537,11 +566,12 @@ $('#confirm').onclick = () => {
 };
 $('#cancel').onclick = () => {
   const target = draft.id && (draft.op === 'edit' ? messageFor(draft.id) : cardFor(draft.id));
+  const match = draftMatch;
   const queued = draft.private;
   closeComposer();
   if (queued) presentation.changed();
   else drafts.finish();
-  (target?.getClientRects().length ? target : article).focus();
+  if (!focusMatch(match)) (target?.getClientRects().length ? target : article).focus();
 };
 composer.onsubmit = event => {
   event.preventDefault();
@@ -596,12 +626,13 @@ function markTargets() {
 
 const reader = createReader({
   shared, room, navigate: visit, active, cardFor, inspectTarget, project, mark, passage, notify,
-  onMatch(target, range) {
+  onMatch(target, range, focus, passage) {
     if (searchHit) clearSelection();
-    if (!target || !presentation?.accepting || presentation.reselectingTarget ||
+    if (!target || !canComment() || moving ||
+        (presentation && (!presentation.accepting || presentation.reselectingTarget)) ||
         (draft && (draft.op !== 'comment' || draft.target))) return;
     clearSelection();
-    searchHit = {target, range};
+    searchHit = {target, range, focus, passage};
     showTools();
     $('#comment-match').focus({preventScroll: true});
   },
@@ -646,7 +677,7 @@ function remark() {
 const drafts = createDrafts({
   shared, restoreSelection, restoreTarget, refresh, canComment, preserveMargin,
   getView: () => view, getDraft: () => draft, synced: () => synced,
-  restore: (action, restored) => compose(action, false, restored),
+  restore: (action, restored) => compose(action, {restored}),
   authorChanged() { if (draft) closeComposer(); },
   detachedCleared() { workspace.clearCopyNotice(); }
 });
@@ -1208,7 +1239,7 @@ function showSourceRange(start, end) {
 
 // A workspace passage is a reference to exact source bytes, not a relocated
 // discussion. Always present the source, even for invisible Markdown syntax.
-function showPassage(target) {
+function showPassage(target, focus) {
   const {start, end} = target;
   const context = $('#source-match');
   const quote = decoder.decode(source.subarray(start, end));
@@ -1223,8 +1254,10 @@ function showPassage(target) {
     revealSource(range);
     mark('match', [range]);
   }
-  context.focus();
-  context.scrollIntoView({block: 'start'});
+  if (focus) {
+    context.focus();
+    context.scrollIntoView({block: 'start'});
+  }
 }
 
 // Composing and following a write select a target without visiting it.
@@ -1332,7 +1365,14 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   const redraw = changed || renamed || restarted;
   const focused = document.activeElement;
   const articleFocus = redraw && article.contains(focused);
-  if (initial) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
+  const readFailure = initial ? article.querySelector('.read-error') : null;
+  // Workspace parks focus on its back button until the destination loads.
+  const focusLink = !readFailure || articleFocus || focused === document.body ||
+    (workspace && focused === $('#workspace-open'));
+  if (initial) {
+    if (readFailure && $('nav').hidden) $('#threads').hidden = false;
+    $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
+  }
   if (renamed) {
     $('#filename').textContent = snapshot.path;
     document.title = shared && workspace ? 'Workspace · doct' : `${snapshot.path} · doct`;
@@ -1374,7 +1414,10 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   }
   const replacement = !switched && marginFocus(focused);
   const focusTop = replacement && visibleMarginTop(focused);
-  if (redraw) renderDocument(markdown, html, changed ? bytes : source);
+  if (redraw) {
+    draftMatch = null;
+    renderDocument(markdown, html, changed ? bytes : source);
+  }
   if (moving && !snapshot.threads.some(t => t.id === moving && !t.target)) clearSelection();
   view = snapshot;
   presence.bind(view, updates.prefix);
@@ -1441,10 +1484,11 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     // Only an explicit workspace choice carries a visit through resolution.
     const target = active();
     reader.select(target, {viaLink: true, acknowledge: updates.acknowledge});
-    if (workspace?.target.kind === 'passage') showPassage(workspace.target);
-    else if (workspace?.target.kind === 'document') article.focus({preventScroll: true});
-    else {
-      focusThread('card');
+    if (workspace?.target.kind === 'passage') showPassage(workspace.target, focusLink);
+    else if (workspace?.target.kind === 'document') {
+      if (focusLink) article.focus({preventScroll: true});
+    } else {
+      focusThread(focusLink ? 'card' : null);
       if (updates.searchText) {
         reader.revealWorkspaceHit(target, updates.searchText);
         updates.searchText = undefined;
@@ -1456,7 +1500,9 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   }
   // Restore only lost focus. A heading or source match cannot be identified
   // on a new revision, and a different review may even reuse the card IDs.
-  if ((dismissed || (!initial && focused !== document.body)) && focusLost()) {
+  if (readFailure?.contains(focused) && focusLost()) {
+    article.focus();
+  } else if ((dismissed || (!initial && focused !== document.body)) && focusLost()) {
     $(dismissed ? '#commands' : articleFocus ? '#outline' : '#search').focus();
   }
 }
@@ -1580,6 +1626,29 @@ async function refresh() {
   return current.refreshing;
 }
 
+function showFirstReadError() {
+  const existing = article.querySelector('.read-error');
+  if (existing) {
+    existing.querySelector('[role="status"]').textContent = '';
+    return;
+  }
+  const error = $('#read-error-template').content.cloneNode(true);
+  const retry = error.querySelector('button');
+  const status = error.querySelector('[role="status"]');
+  retry.onclick = () => {
+    retry.focus({preventScroll: true});
+    status.textContent = 'Trying again…';
+    if (updates?.resumeRetry) updates.resumeRetry();
+    else if (!updates?.refreshing) refresh();
+  };
+  article.replaceChildren(error);
+  const main = $('main');
+  if (main.hidden) {
+    $('#threads').hidden = true;
+    main.hidden = false;
+  }
+}
+
 function presentationChanged() {
   // A mismatched snapshot never reaches render. End the pass here without
   // clearing the private presentation queue the reviewer may need to copy.
@@ -1593,9 +1662,9 @@ function presentationChanged() {
 async function readUpdates(current) {
   const {signal} = current;
   const streaming = () => !current.events || current.events.readyState === EventSource.OPEN;
-  // A revoked stream looks like a network failure to EventSource. Probe the
-  // authenticated endpoint even while waiting for the stream to reconnect.
-  const connected = () => !signal.aborted && (workspace || shared || presentation || streaming());
+  // Before the first render or in a scoped session, don't let a reconnecting
+  // stream block document reads. A revoked stream looks like a network failure.
+  const connected = () => !signal.aborted && (!view || workspace || shared || presentation || streaming());
   let delay = 500;
   while (current.pending && connected()) {
     current.pending = false;
@@ -1632,13 +1701,26 @@ async function readUpdates(current) {
         // A server-side read error comes after authentication.
         if (shared && error.status === 500) current.authenticated = true;
         presence.unavailable();
-        setConnection('Retrying', error.message, error.status);
+        if (!view) showFirstReadError();
+        setConnection('Retrying', view ? error.message : 'Could not load the document.', error.status);
         // A closed stream and a failing document endpoint must not leave
         // a revoked login on screen when the workspace is still reachable.
+        let retryRequested = false;
         if (shared && workspace?.instance && current.events?.readyState !== EventSource.OPEN) {
+          current.resumeRetry = () => { retryRequested = true; };
           await workspace.checkLogin(AbortSignal.any([signal, read.signal]));
+          current.resumeRetry = null;
         }
-        await new Promise(resolve => setTimeout(resolve, delay));
+        if (signal.aborted) break;
+        if (!retryRequested) await new Promise(resolve => {
+          const timer = setTimeout(resume, delay);
+          current.resumeRetry = resume;
+          function resume() {
+            clearTimeout(timer);
+            current.resumeRetry = null;
+            resolve();
+          }
+        });
         delay = Math.min(delay * 2, 10000);
         current.pending = true;
       }
@@ -1811,6 +1893,7 @@ function disconnect(leavePresence = false) {
     $('#clear-name').disabled = updates.clearDisabled;
   }
   clearTimeout(updates?.poll);
+  updates?.resumeRetry?.();
   updates = null;
   setConnection('Reconnecting');
 }
@@ -1835,7 +1918,7 @@ function clearReview(endSession = false) {
   ranges.clear();
   allRanges.clear();
   CSS.highlights?.clear();
-  source = sourceRuns = runs = view = draft = follow = linkedReview = null;
+  source = sourceRuns = runs = view = draft = draftMatch = follow = linkedReview = null;
   positions.length = 0;
   composerDetails.open = false;
   composerDetails.querySelector('p').textContent = '';

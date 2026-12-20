@@ -155,7 +155,7 @@ test('use only the keyboard to find repeated bytes, hidden syntax and headings',
     await expect(hits.nth(i)).toHaveAttribute('data-end', String(start + 6));
   }
   await keys.press('Enter');
-  await expect(document).toBeFocused();
+  await expect(button(page, 'Comment on match')).toBeFocused();
   const target = document.locator('em');
   await expect(target).not.toBeInViewport();
   await keys.press(']');

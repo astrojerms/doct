@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -27,7 +28,7 @@ func TestTUI(t *testing.T) {
 		"author", "discussion", "live_discussion", "stale", "purge",
 		"evidence_ranges",
 		"navigate", "filters", "detached", "narrow", "reading", "structure", "settings", "formatting",
-		"recovery", "live_recovery", "initialized", "draft_scope", "unavailable",
+		"recovery", "live_recovery", "initialized", "draft_scope", "unavailable", "compact_draft_quit",
 		"proposals", "proposal_frames", "comparison_draft", "comparison_view", "live_pass", "decision_races", "collaboration",
 		"reopen_approval", "filter_approval", "denied_suggestion", "denied_request",
 	} {
@@ -63,6 +64,78 @@ func TestRichDocumentTUI(t *testing.T) {
 	p.stop(t)
 	if d.contents(t, path) != d.source {
 		t.Fatal("terminal review changed the illustrated document")
+	}
+}
+
+func TestTUIDraftQuitBeforeInvalidation(t *testing.T) {
+	d := newDraft(t, "Stable source.")
+	d.ok(t, "comment", path, "--quote", "Stable", "--body", "Opening")
+	upstream, err := url.Parse(d.serve(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(upstream) },
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/events" {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		// Keep the client connected but suppress subsequent invalidations.
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: connected\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	t.Setenv("TEST_ORIGIN", server.URL)
+	runTUI(t, d.dir, "draft_quit_before_invalidation")
+}
+
+func TestTUIDraftQuitWaitsForReceipt(t *testing.T) {
+	d := newDraft(t, "Stable source.")
+	d.ok(t, "comment", path, "--quote", "Stable", "--body", "Opening")
+	upstream, err := url.Parse(d.serve(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, release := make(chan struct{}), make(chan struct{})
+	var posts atomic.Int32
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(upstream) },
+		ModifyResponse: func(r *http.Response) error {
+			if r.Request.Method == http.MethodPost && posts.Add(1) == 1 {
+				close(committed)
+				select {
+				case <-release:
+				case <-r.Request.Context().Done():
+					t.Error("TUI canceled the post before taking its receipt")
+				}
+			}
+			return nil
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/test/committed":
+			select {
+			case <-committed:
+				w.WriteHeader(http.StatusNoContent)
+			case <-r.Context().Done():
+			}
+		case "/test/release":
+			close(release)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			proxy.ServeHTTP(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("TEST_ORIGIN", server.URL)
+	runTUI(t, d.dir, "draft_quit_waits_for_receipt")
+	if posts.Load() != 1 {
+		t.Fatalf("expected one post, got %d", posts.Load())
 	}
 }
 

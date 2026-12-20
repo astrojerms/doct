@@ -747,9 +747,7 @@ func (m *model) helpLines() []string {
 		add("If review replaced  Esc reads typed text; copy before Esc dismisses it")
 		if m.view.Actor == nil {
 			add("B                   saved drafts: r restore · d discard · Esc back")
-			if m.batch == nil {
-				add("Ctrl+C              quit and keep unfinished comments and replies")
-			} else {
+			if m.batch != nil {
 				add("B is only for immediate drafts. Use V then u for protected review drafts.")
 			}
 		}
@@ -757,7 +755,12 @@ func (m *model) helpLines() []string {
 	if !m.remote && m.work == nil {
 		add("e                   open local $EDITOR at passage")
 	}
-	add("? / q / Ctrl+C      help / quit / quit from any mode")
+	add("? / q               help / quit")
+	if m.batch == nil {
+		add("Ctrl+C              quit; asks before draft loss")
+	} else {
+		add("Ctrl+C              quit (may ask first)")
+	}
 	return lines
 }
 
@@ -769,6 +772,9 @@ func (m *model) View() string {
 }
 
 func (m *model) screen() string {
+	if m.quitPending {
+		return m.draftQuitScreen()
+	}
 	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.unavailable || b.preview && !m.help) {
 		return m.reviewScreen()
 	}
@@ -847,6 +853,46 @@ func (m *model) screen() string {
 	}
 	lines = append(lines[:available], footer...)
 	return strings.Join(lines[len(lines)-m.height:], "\n")
+}
+
+const (
+	draftQuitWarning          = "Unsaved draft text will be lost."
+	offscreenDraftQuitWarning = "Drafts elsewhere may be lost."
+)
+
+func (m *model) draftQuitFits() bool {
+	return m.height >= 4 && m.width >= len(draftQuitWarning)
+}
+
+func (m *model) draftQuitScreen() string {
+	rows := make([]string, m.height)
+	switch {
+	case m.draftPost != nil || m.quitChecking != nil:
+		if m.draftPost != nil {
+			rows[0] = line("Waiting for receipt…", m.width)
+		} else {
+			rows[0] = line("Checking saved draft…", m.width)
+		}
+		if m.height > 1 {
+			rows[1] = keyRow("Esc Cancel", m.width)
+		}
+	case !m.draftQuitFits():
+		rows[0] = line("Esc Cancel · Enlarge to discard", m.width)
+	default:
+		rows[0] = heading("Quit with an unsaved draft?", m.width, true, false)
+		warning := draftQuitWarning
+		if m.quitOffscreenWarning {
+			warning = offscreenDraftQuitWarning
+		}
+		rows[1] = line(warning, m.width)
+		rows[2] = keyRow("Esc Cancel", m.width)
+		if code := m.quitDraftCode.code; code != "" {
+			rows[3] = keyRow("Type "+code+" to discard", m.width)
+		} else {
+			rows[3] = line("Cancel and reopen to discard.", m.width)
+		}
+	}
+	return strings.Join(rows, "\n")
 }
 
 func heading(text string, width int, focus, pad bool) string {

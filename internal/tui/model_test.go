@@ -124,15 +124,19 @@ func TestQuitIgnoresQueuedKeys(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := localModel(t, "Passage")
+			var quit tea.Cmd
 			if tc.queued.Type == tea.KeyEnter {
 				deliver(t, m, runes("vcUnsent"))
 				if m.draft == nil || m.draft.Body != "Unsent" {
 					t.Fatal("expected a pending comment")
 				}
+				deliver(t, m, tc.quit)
+				quit = answerDraftQuit(t, m)
+			} else {
+				_, quit = m.Update(tc.quit)
 			}
 			// Bubble Tea runs commands asynchronously. Let the next input
 			// reach Update before the quit command delivers its message.
-			_, quit := m.Update(tc.quit)
 			deliver(t, m, tc.queued)
 			requireQuit(t, quit)
 			if m.editor != nil {
@@ -146,18 +150,139 @@ func TestQuitIgnoresQueuedKeys(t *testing.T) {
 }
 
 func TestInterruptBeforeSubmissionStarts(t *testing.T) {
-	m := localModel(t, "Passage")
-	deliver(t, m, runes("vcUnsent"))
-	_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if submit == nil {
-		t.Fatal("expected a pending submission")
+	for _, scenario := range []string{"memory only", "saved", "peer resolves"} {
+		t.Run(scenario, func(t *testing.T) {
+			privateHome(t)
+			m := discussion(t, "Opening")
+			if scenario != "memory only" {
+				m = profileModel(t, m.target, "Ada")
+			}
+			id := m.current().ID
+			deliver(t, m, runes("rUnsent"))
+			_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if submit == nil {
+				t.Fatal("expected a pending submission")
+			}
+			// Enter reached Update first, but the writer hasn't claimed the
+			// post. Exit must start checking without running that worker.
+			_, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			if scenario == "memory only" {
+				requireScreen(t, m, draftQuitWarning, "Esc Cancel")
+			} else {
+				requireScreen(t, m, "Checking saved draft", "Esc Cancel")
+			}
+			if scenario == "peer resolves" {
+				if _, err := session.LocalApply(m.target, session.Action{Op: "resolve", ID: id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, cmd := m.Update(submit()); cmd != nil {
+				t.Fatal("a fenced worker dispatched new work")
+			}
+			var quit tea.Cmd
+			if read != nil {
+				_, quit = m.Update(read())
+			} else if scenario != "memory only" {
+				t.Fatal("expected a fresh snapshot for the saved reply")
+			}
+			if scenario != "saved" {
+				if quit != nil {
+					t.Fatal("quit before warning about loss of the reply")
+				}
+				requireScreen(t, m, draftQuitWarning)
+				quit = answerDraftQuit(t, m)
+			}
+			requireQuit(t, quit)
+
+			fresh := profileModel(t, m.target, "Ada")
+			if th := fresh.current(); th == nil || len(th.Messages) != 1 || th.Messages[0].Body != "Opening" {
+				t.Fatalf("queued post reached storage after interrupt: %+v", th)
+			}
+			if scenario == "saved" {
+				deliver(t, fresh, runes("B"))
+				requireScreen(t, fresh, "Saved draft", "Unsent")
+				deliver(t, fresh, runes("r"))
+				requireScreen(t, fresh, "Reply: Unsent")
+				if strings.Contains(fresh.View(), "Unconfirmed") {
+					t.Fatal("skipped post incorrectly restored as unconfirmed")
+				}
+			}
+		})
 	}
-	// Enter reached Update first, but the write hasn't started yet.
-	_, quit := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
-	submit()
-	requireQuit(t, quit)
-	if _, err := os.Stat(m.target + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("pending submission reached storage after interrupt: %v", err)
+}
+
+func TestFencedSubmissionResultDoesNotSettleNewAttempt(t *testing.T) {
+	privateHome(t)
+	m := profileModel(t, discussion(t, "Opening").target, "Ada")
+	deliver(t, m, runes("rUnsent"))
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	_, first := m.Update(enter)
+	_, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if first == nil || read == nil {
+		t.Fatal("expected a queued submission followed by a fresh quit check")
+	}
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, read())
+	_, second := m.Update(enter)
+	if second == nil {
+		t.Fatal("canceling exit did not let the reviewer retry")
+	}
+	if _, cmd := m.Update(first()); cmd != nil {
+		t.Fatal("fenced worker affected the retry")
+	}
+	deliver(t, m, second())
+	requireScreen(t, m, "Saved reply")
+	if msgs := m.current().Messages; len(msgs) != 2 || msgs[1].Body != "Unsent" {
+		t.Fatalf("wrong replies after retry: %+v", msgs)
+	}
+}
+
+func TestDraftQuitAfterSubmissionReceipt(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%t", cancel), func(t *testing.T) {
+			privateHome(t)
+			m := profileModel(t, discussion(t, "Opening").target, "Ada")
+			deliver(t, m, runes("rSent once"))
+			_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if submit == nil {
+				t.Fatal("expected a pending submission")
+			}
+			receipt := submit() // The write has started, but the model has no receipt yet.
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+			deliver(t, m, tea.WindowSizeMsg{Width: 50, Height: 10})
+			requireScreen(t, m, "Waiting for receipt", "Esc Cancel")
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+			deliver(t, m, runes("123456"))
+			if v := m.View(); m.ctx.Err() != nil || strings.Contains(v, draftQuitWarning) || strings.Contains(v, "to discard") {
+				t.Fatalf("exposed a discard path before the receipt:\n%s", v)
+			}
+			if cancel {
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				deliver(t, m, receipt)
+				requireScreen(t, m, "Saved reply", "Sent once")
+				if m.ctx.Err() != nil {
+					t.Fatal("receipt exited after Escape")
+				}
+			} else {
+				_, discard := m.Update(receipt)
+				if discard == nil {
+					t.Fatal("confirmed write did not settle the saved draft")
+				}
+				requireScreen(t, m, "Waiting for receipt")
+				_, quit := m.Update(discard())
+				requireQuit(t, quit)
+				if v := m.View(); strings.Contains(v, draftQuitWarning) || strings.Contains(v, "Waiting for receipt") {
+					t.Fatalf("successful exit still renders a draft prompt:\n%s", v)
+				}
+			}
+
+			fresh := profileModel(t, m.target, "Ada")
+			if th := fresh.current(); th == nil || len(th.Messages) != 2 || th.Messages[1].Body != "Sent once" {
+				t.Fatalf("unexpected discussion after receipt: %+v", th)
+			}
+			deliver(t, fresh, runes("B"))
+			requireScreen(t, fresh, "No saved drafts")
+		})
 	}
 }
 
@@ -263,7 +388,7 @@ func TestInspectUnconfirmedComment(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			deliver(t, m, appliedMsg{err: errors.New("connection lost")})
+			deliver(t, m, appliedMsg{post: m.draftPost, err: errors.New("connection lost")})
 			deliver(t, m, enter)
 			if v := m.View(); !strings.Contains(v, "Unconfirmed") || !strings.Contains(v, "Esc keep") ||
 				!strings.Contains(v, "Question") || strings.Contains(v, "stale") != tc.edited {

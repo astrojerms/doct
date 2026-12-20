@@ -16,9 +16,10 @@ import termios
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pty_wait import wait_terminal
+from pty_wait import draft_quit_code, input_barrier, send_input_prefix, wait_terminal
 
 
 DOCT, DIRECTORY, SCENARIO = sys.argv[1:4]
@@ -76,42 +77,32 @@ def launch(*args, **kwargs):
 
 
 @contextmanager
-def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, home=None,
+def terminal(*args, columns=140, rows=32, quit_keys=b"q", quit_draft=False, expected_status=0, home=None,
              workspace=None, credentials=None, forbidden=()):
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
         cooked = termios.tcgetattr(slave)
         output = bytearray()
+        last_frame = b""
 
         def take_tty():
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-        def send_prefix(prefix):
-            os.write(master, prefix)
-            # Linux polls the raw slave's input queue. Wait for doct to
-            # read the prefix, then continue without a redraw or sleep.
-            deadline = time.monotonic() + LIMIT
-            while select.select([slave], [], [], 0)[0]:
-                if time.monotonic() >= deadline:
-                    raise AssertionError("terminal did not read input prefix")
-                os.sched_yield()
-
         def see(keys, *markers, split_at=None, check_cooked=False, resize=None, barrier=False):
+            nonlocal last_frame
             if resize:
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", *resize, 0, 0))
             if keys:
                 keys = keys if isinstance(keys, bytes) else keys.encode()
                 if barrier:
-                    # As in presentation.py, dispatch two inert events in
-                    # separate reads so the renderer finishes the receipt.
-                    send_prefix(b"\x07")
-                    send_prefix(b"\x07")
+                    input_barrier(master, slave, LIMIT)
                 if split_at:
-                    send_prefix(keys[:split_at])
+                    send_input_prefix(master, slave, keys[:split_at], LIMIT)
                     keys = keys[split_at:]
                 os.write(master, keys)
             _, raw = receive(master, *markers)
+            last_frame = raw
             if forbidden:
                 output.extend(raw)
             if check_cooked:
@@ -125,7 +116,9 @@ def terminal(*args, columns=140, rows=32, quit_keys=b"q", expected_status=0, hom
         with launch(*command, *args, stdin=slave, stdout=slave, stderr=slave,
                     preexec_fn=take_tty, env=env) as child:
             yield see, child.pid
-            if quit_keys:
+            if quit_draft:
+                os.write(master, draft_quit_code(CSI.sub(b"", last_frame)))
+            elif quit_keys:
                 os.write(master, quit_keys)
             status = wait_terminal(child, master, LIMIT, output)
             assert status == expected_status, status
@@ -161,7 +154,7 @@ def inspect_thread(see, tid):
 def offline():
     source = "é go *go*\r\n\r\nTry **this** next.\r\n\r\n" + "More.\r\n\r\n" * 45 + "Last section"
     DOC.write_bytes(source.encode())
-    with terminal(DOC, "--author", "Mira") as (see, _):
+    with terminal(DOC, "--author", "Mira", quit_draft=True) as (see, _):
         see("", "doct", "local", "rendered", DOC.name, "é go go", "Threads")
         see("?", "Keyboard help")
         see("\x1b", "Document")
@@ -202,6 +195,7 @@ def offline():
         see("", "Changed elsewhere", "stale")
         see("\r!", "Held locally!")
         see("\x1b", "Draft kept")
+        see("q", "Unsaved draft text will be lost.", " to discard")
     assert REVIEW.read_bytes() == before, "posted a stale selection"
 
 
@@ -1210,7 +1204,7 @@ def detached():
     tid = cli("comment", DOC, "--quote", "anchor", "--start", str(source.index("anchor")),
               "--body", "Follow selected")["thread"]["id"]
     other = cli("comment", DOC, "--quote", "Bottom", "--body", "Neighbor")["thread"]["id"]
-    with terminal(DOC) as (see, _):
+    with terminal(DOC, quit_draft=True) as (see, _):
         see("", "Follow first")
         see("/follow\r", "Match 1/2")
         see("n", "Match 2/2", "Follow selected")
@@ -1234,6 +1228,7 @@ def detached():
         before = REVIEW.read_bytes()
         see("\r!", "Stay here!")
         see("\x1b", "Draft kept")
+        see("q", "Unsaved draft text will be lost.", " to discard")
     assert REVIEW.read_bytes() == before
     remaining, = cli("threads", DOC)["threads"]
     assert remaining["id"] == other and len(remaining["messages"]) == 1
@@ -1695,6 +1690,81 @@ def unavailable():
     assert [m["body"] for m in thread["messages"]] == ["In memory!"]
 
 
+def compact_draft_quit():
+    DOC.write_text("Review this passage.")
+    home = Path(os.environ["XDG_CONFIG_HOME"]) / "doct"
+    home.mkdir(parents=True)
+    home.chmod(0o775)  # Unsafe even when running as root.
+    warning = ("Unsaved draft text will be lost.", "Esc Cancel", " to discard")
+    with terminal(DOC, columns=52, rows=16, quit_keys=b"\x03") as (see, _):
+        see("", "Memory only", "Review this passage.")
+        see("vc", "Comment:")
+    with terminal(DOC, columns=52, rows=16, quit_draft=True) as (see, _):
+        see("", "Review this passage.")
+        see("vcab\x1b[D", "Comment: a▏b")
+        raw = see("\x03", *warning)
+        code = draft_quit_code(CSI.sub(b"", raw))
+        # Even the exact answer cannot confirm when pasted.
+        see(b"\x1b[200~" + code + b"\x1b[201~\x03q\r\x1b", "Comment: a▏b")
+        see("\x03", *warning)
+    assert not REVIEW.exists(), "quit wrote an unsent comment"
+
+    cli("comment", DOC, "--quote", "passage", "--body", "Opening")
+    before = REVIEW.read_bytes()
+    with terminal(DOC, columns=52, rows=16, quit_draft=True) as (see, _):
+        see("", "Review this passage.")
+        see("rab\x1b[D", "Reply: a▏b")
+        see("\x03", *warning)
+        see("\x1b", "Reply: a▏b", "Opening")
+        see("q", "Reply: aq▏b")
+        see("\x03", *warning)
+    assert REVIEW.read_bytes() == before, "quit wrote an unsent reply"
+    with terminal(DOC, columns=52, rows=16, quit_draft=True) as (see, _):
+        see("", "Review this passage.")
+        see("rKept for copying", "Reply: Kept for copying")
+        thread, = cli("threads", DOC)["threads"]
+        cli("resolve", DOC, thread["id"])
+        see("", "Draft stale")
+        see("\x1b", "Draft kept", "R read-only")
+        see("q", *warning)
+        see("\x1b", "R read-only")
+        see("R", "Kept for copying", "read-only")
+        see("\x03", *warning)
+    assert [m["body"] for m in cli("threads", DOC)["threads"][0]["messages"]] == ["Opening"]
+    assert not (home / "terminal").exists(), "unsafe storage accepted a draft"
+
+
+def draft_quit_before_invalidation():
+    target = os.environ["TEST_ORIGIN"]
+    thread, = cli("threads", DOC)["threads"]
+    with terminal(target, quit_draft=True) as (see, _):
+        see("", "connected", "Opening")
+        see("rUnsent answer", "Reply: Unsent answer")
+        cli("resolve", DOC, thread["id"])
+        before = REVIEW.read_bytes()
+        # The fixture's live stream never reports the write. Ctrl+C must
+        # fetch the resolved thread rather than trust the pictured draft.
+        see("\x03", "Unsaved draft text will be lost.", " to discard")
+    assert REVIEW.read_bytes() == before, "quit wrote an unsent reply"
+    no_drafts(target)
+
+
+def draft_quit_waits_for_receipt():
+    target = os.environ["TEST_ORIGIN"]
+    with terminal(target, quit_keys=b"") as (see, _):
+        see("", "Opening")
+        see("rCommitted once", "Reply: Committed once")
+        see("\r", "Saving")
+        with urlopen(target + "/test/committed", timeout=LIMIT):
+            raw = see("\x03", "Waiting for receipt", "Esc Cancel")
+        assert b"to discard" not in raw
+        with urlopen(target + "/test/release", timeout=LIMIT):
+            pass
+    thread, = cli("threads", DOC)["threads"]
+    assert [m["body"] for m in thread["messages"]] == ["Opening", "Committed once"]
+    no_drafts(target)
+
+
 def interrupted_post():
     target = os.environ["TEST_ORIGIN"]
     if SCENARIO in ("replace_reject", "lost_reject"):
@@ -1714,7 +1784,7 @@ def interrupted_post():
             see("", "Original")
             see("rGuard me", "Reply: Guard me")
     lost = SCENARIO == "lost_response"
-    with terminal(target, quit_keys=b"\x03") as (see, _):
+    with terminal(target, quit_keys=b"\x03", quit_draft=not lost) as (see, _):
         see("", "Stable source.")
         if SCENARIO == "restored_reply":
             see("B", "Saved draft", "Guard me")
@@ -1727,8 +1797,9 @@ def interrupted_post():
             see("\r", "Unconfirmed", "before retry")
             see("\r!", "Only once!")
         else:
-            see("\r", "Draft stale")
+            see("\r", "Unconfirmed", "Guard me")
             see("\r!", "Guard me!")
+            see("\x03", "Unsaved draft text will be lost.", " to discard")
     if lost:
         with terminal(target, quit_keys=b"\x03") as (see, _):
             see("", "Only once")
@@ -1757,13 +1828,14 @@ def workspace_memory():
     blocker = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/workspaces"
     blocker.parent.mkdir(parents=True)
     blocker.touch()
-    with terminal(workspace=".") as (see, _):
+    with terminal(workspace=".", quit_draft=True) as (see, _):
         see("", *ALPHA_SELECTED)
         see("\r", "a/notes.md", "Ask @bot")
         see("rLocal draft", "Reply: Local draft")
         # Force a full redraw while composing, not just the initial banner.
         see("", "Memory only", "Reply: Local draft", resize=(30, 120))
         see("\x17", "Workspace · Tree")
+        see("q", "Drafts elsewhere may be lost.", "to discard")
 
 
 def workspace_interrupted_edit():
@@ -1927,7 +1999,7 @@ def workspace():
                   "--start", str(start), "--end", str(end))["link"]
     exact = f"Passage bytes [{start},{end})"
 
-    with review(columns=200) as (see, _):
+    with review(columns=200, quit_draft=not protected) as (see, _):
         see("", tree + " 1/2", design["path"], plan["path"], "#" + a, "#" + b, "1 open / 1 total")
         # Distinguish the current mode from the footer's toggle shortcut.
         see("\r", design["path"], "Design check", " · rendered", "Café worker or worker.")
@@ -2060,7 +2132,7 @@ def workspace():
         if not protected:
             kept.append(("Design draft",))
         if delayed:
-            kept.append(("Design answer", "Unconfirmed · check review before retry"))
+            kept.insert(1, ("Design answer", "Unconfirmed · check review before retry"))
         for index in range(len(kept), 0, -1):
             raw = see("R" if index == len(kept) else "p", f"Kept draft {index}/{len(kept)}",
                       "read-only", *kept[index - 1])
@@ -2071,6 +2143,8 @@ def workspace():
         after_delete = doc(design, "thread", tid)["thread"]["messages"]
         assert after_delete[0]["deleted"] and not after_delete[0]["body"]
         assert doc(plan, "threads")["threads"] == before
+        if not protected:
+            see("q", "Drafts elsewhere may be lost.", "to discard")
 
     # Follow a CLI link on a narrow terminal. The authenticated reviewer
     # then loses access while idle in a populated history panel.
@@ -2103,7 +2177,10 @@ if __name__ == "__main__":
      "structure": structure, "guard": guard, "rich_document": rich_document,
      "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
      "initialized": initialized,
-     "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
+     "draft_scope": draft_scope, "unavailable": unavailable, "compact_draft_quit": compact_draft_quit,
+     "draft_quit_before_invalidation": draft_quit_before_invalidation,
+     "draft_quit_waits_for_receipt": draft_quit_waits_for_receipt,
+     "first_comment": interrupted_post,
      "restored_reply": interrupted_post, "lost_response": interrupted_post,
      "replace_reject": interrupted_post, "lost_reject": interrupted_post,
      "proposals": proposals, "proposal_frames": proposal_frames, "comparison_draft": comparison_draft,

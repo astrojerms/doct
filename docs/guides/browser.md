@@ -30,6 +30,10 @@ add `--addr 127.0.0.1:0` to the `serve` command for a free port. When you're
 done reviewing, press Ctrl-C in the serving terminal. The discussion stays
 beside the file in `plan.md.doct.json`.
 
+If the page can't load the document, leave it open while doct retries.
+Check that the serving terminal is still running, then choose **Retry** in
+the reading area to try again immediately.
+
 ## Post a comment
 
 1. In an open review, enter a nonblank **Author**, such as `Sam`. You also
@@ -40,6 +44,11 @@ beside the file in `plan.md.doct.json`.
 3. Check the quote, type `Why not share a database?`, and choose **Post
    comment**. Look for a highlight and a new thread beside the document.
    To start a thread without a message, use **Highlight** instead.
+
+To comment with the keyboard, press `/`, find the passage, and choose the
+matching source result. Activate **Comment on match**. Check the quote before
+posting, especially if it occurs more than once. In an open presentation,
+the same action opens a private composer; **Queue comment** doesn't share it.
 
 Here's how the passage and conversation appear in the
 [stalled-job example](diagrams-and-images.md#try-the-handoff). When you

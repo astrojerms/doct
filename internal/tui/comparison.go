@@ -617,7 +617,7 @@ func (m *model) compareKey(event inputKey) tea.Cmd {
 				}
 				return nil
 			}
-			if cmd != nil || m.compare == nil || !c.shown || c.confirm != "" {
+			if cmd != nil || m.quitPending || m.compare == nil || !c.shown || c.confirm != "" {
 				return cmd
 			}
 		}
@@ -664,6 +664,9 @@ func (m *model) compareDialogKey(key string) tea.Cmd {
 
 func (m *model) compareCommand(key string) tea.Cmd {
 	c := m.compare
+	if key == "q" {
+		return m.leaveReview()
+	}
 	m.notice, c.problem = "", ""
 	if (key == "enter" || key == "w") && (m.draft != nil || m.mark != nil || m.questions != nil) {
 		m.notice = "Esc back · finish the draft or selection before navigating"
@@ -672,8 +675,6 @@ func (m *model) compareCommand(key string) tea.Cmd {
 	switch key {
 	case "esc", "O", "f6":
 		c.shown, c.markAfter = false, false
-	case "q":
-		return m.leaveReview()
 	case "n", "right", "p", "left":
 		if n := len(c.anchors); n != 0 && !c.full {
 			delta := 1

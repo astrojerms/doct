@@ -109,8 +109,9 @@ uses [separate recovery controls](#presentation-draft-recovery).
 
 ### In the terminal
 
-1. To leave unfinished work, use Ctrl-C to exit. Esc in an ordinary, current
-   composer cancels the draft instead.
+1. Press Ctrl-C to exit with a saved draft. If the terminal warns that the
+   draft isn't saved, press Esc to return to it, or confirm to discard it
+   and exit. Esc in an ordinary, current composer cancels the draft instead.
 2. Reopen with `doct tui` and press `B`. Choose a draft with `n` / `p`.
 3. Press `r` to restore, `d` to discard, or Esc to go back. Only drafts
    with a matching revision and valid target can be restored. Check the

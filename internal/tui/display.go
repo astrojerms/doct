@@ -2,12 +2,61 @@ package tui
 
 import (
 	"bytes"
+	"crypto/rand"
 	"fmt"
 	"io"
+	"math/big"
 	"sync/atomic"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/term"
 )
+
+type consoleConfirmation struct {
+	code  string // One attempt per inspection; empty once consumed.
+	typed int
+}
+
+const confirmationCodes = 1_000_000
+
+func newConsoleConfirmation() consoleConfirmation {
+	n, err := rand.Int(rand.Reader, big.NewInt(confirmationCodes))
+	if err != nil {
+		return consoleConfirmation{}
+	}
+	return consoleConfirmation{code: fmt.Sprintf("%06d", n)}
+}
+
+// Native console keys carry no read boundaries. Require the answer printed
+// for this prompt; a wrong or premature key consumes the attempt.
+func (c *consoleConfirmation) accept(k tea.KeyMsg, displayed bool) bool {
+	if !displayed || k.Alt || k.Paste || k.Type != tea.KeyRunes || len(k.Runes) != 1 {
+		c.code = ""
+		return false
+	}
+	return c.acceptRunes(k.Runes)
+}
+
+// A terminal may batch consecutive digits into one key event. The whole
+// event must match; a correct prefix followed by other input isn't consent.
+func (c *consoleConfirmation) acceptRunes(runes []rune) bool {
+	if c.code == "" || len(runes) == 0 || len(runes) > len(c.code)-c.typed {
+		c.code = ""
+		return false
+	}
+	for _, r := range runes {
+		if r != rune(c.code[c.typed]) {
+			c.code = ""
+			return false
+		}
+		c.typed++
+	}
+	if c.typed < len(c.code) {
+		return false
+	}
+	c.code = ""
+	return true
+}
 
 // Bubble Tea replaces buffered views and skips unchanged rows. Put a private
 // zero-width CSI on the banner, changing it with the inspection, viewport and

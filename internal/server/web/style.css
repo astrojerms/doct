@@ -196,6 +196,11 @@ main:has(#threads[hidden]) { display: block; max-width: calc(var(--measure) + 2 
 #document :is(h4,h5,h6) { font-size: 1em; }
 #document > :first-child { margin-top: 0; }
 #document :is(p,ul,ol,pre,table,blockquote) { margin-block: 0 1.05em; }
+#document .read-error h2 { margin: 0 0 8px; font-size: clamp(1.5rem, 3vw, 2rem); }
+#document .read-error p { font: 1rem/1.5 system-ui, sans-serif; color: var(--muted); }
+#document .read-error button { min-height: 44px; }
+#document .read-error [role="status"] { margin: 8px 0 0; }
+#document .read-error [role="status"]:empty { margin: 0; }
 :is(#document, .message-body) :is(ul,ol) { padding-inline-start: 1.45em; }
 :is(#document, .message-body) li + li { margin-top: .32em; }
 :is(#document, .message-body) li::marker { color: var(--green); }

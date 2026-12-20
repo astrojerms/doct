@@ -37,6 +37,13 @@ test('reject bad credentials, restrict a reader and allow a new editor to resolv
   for (const action of ['Comment', 'Highlight', 'Reply', 'Resolve', 'Reattach']) {
     await expect(button(page, action)).toBeHidden();
   }
+  await button(page, 'Search').press('Enter');
+  await page.locator('#query').fill('proposal');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('article', { name: 'Document' })).toBeFocused();
+  await expect(button(page, 'Comment on match')).toBeHidden();
+  await expect(page.locator('#composer')).toBeHidden();
   const cookies = await context.cookies(url);
   expect(cookies).toMatchObject([{ secure: true, httpOnly: true, sameSite: 'Strict', domain: '127.0.0.1' }]);
   const storage = await page.evaluate(() => JSON.stringify([location.href, localStorage, sessionStorage]));
@@ -126,7 +133,9 @@ test('keep sign out available when the first snapshot is interrupted on reload',
   await expect(page.locator('#connection')).toHaveText('Retrying');
   await expect(page.locator('#name')).toBeEmpty();
   await expect(page.locator('#role')).toBeEmpty();
-  await expect(page.locator('main')).toBeHidden();
+  await expect(button(page.getByRole('article', { name: 'Document' }), 'Retry')).toBeVisible();
+  await expect(page.locator('main')).not.toContainText('Private proposal');
+  await expect(page.getByRole('navigation')).toBeHidden();
   await button(page, 'Sign out').click();
   await expectSignedOut(page);
   expect(await context.cookies(url)).toHaveLength(0);
@@ -145,7 +154,8 @@ test('sign out before the first readable snapshot and recover only with a new lo
   await expect(page.locator('#connection')).toHaveText('Retrying');
   await expect(button(page, 'Sign out')).toBeVisible();
   await expect(page.locator('#account')).toContainText(reader.name);
-  await expect(page.locator('main')).toBeHidden();
+  await expect(button(page.getByRole('article', { name: 'Document' }), 'Retry')).toBeVisible();
+  await expect(page.locator('main')).not.toContainText('Private proposal');
   const cookies = await context.cookies(url);
   expect(cookies).toHaveLength(1);
   await button(page, 'Sign out').click();

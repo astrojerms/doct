@@ -46,7 +46,7 @@ won't trigger another action. Press Esc to resume or Ctrl-C to quit.
 
 | Keys | Action |
 | --- | --- |
-| `?` / `q` | Show help / quit. Ctrl-C requests exit from any mode. |
+| `?` / `q` | Show help / quit. Ctrl-C requests exit from any mode. If a comment or reply would be lost, cancel the exit with Esc or confirm to discard it. |
 | `:` | Open **Commands**. Type to narrow the list, use arrows and Enter to choose, or Esc to dismiss. |
 | Ctrl-L | Cycle Review → Focus → Reader → Review, even during selection or composition. |
 | Tab | Switch panes, even during selection or composition. Typing still goes into an active draft. |

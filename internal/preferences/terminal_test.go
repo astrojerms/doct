@@ -47,6 +47,51 @@ func TestTerminalConcurrentDraftWriters(t *testing.T) {
 	}
 }
 
+func TestTerminalMarkDraftSendingRequiresExactCheckpoint(t *testing.T) {
+	configPath(t)
+	s, err := OpenTerminal("http://localhost:7000", "instance", "review", "Ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Draft{Revision: "revision", Thread: "t", Body: "Answer"}
+	if err := s.SaveDraft(&d); err != nil {
+		t.Fatal(err)
+	}
+	queued := d
+	if marked, err := s.MarkDraftSending(&d, func() bool { return false }); marked || err != nil {
+		t.Fatalf("fenced marker: marked=%t, err=%v", marked, err)
+	}
+	drafts, err := s.Load(nil)
+	if err != nil || len(drafts) != 1 || drafts[0] != queued || d != queued {
+		t.Fatalf("fenced writer changed the exact checkpoint: %+v, %v", drafts, err)
+	}
+
+	if marked, err := s.MarkDraftSending(&d, func() bool { return true }); !marked || err != nil {
+		t.Fatalf("claimed marker: marked=%t, err=%v", marked, err)
+	}
+	mustNotClaim := func() bool {
+		t.Fatal("attempted to claim an outdated checkpoint")
+		return false
+	}
+	if marked, err := s.MarkDraftSending(&queued, mustNotClaim); marked || !errors.Is(err, ErrDraftChanged) {
+		t.Fatalf("stale marker: marked=%t, err=%v", marked, err)
+	}
+	drafts, err = s.Load(nil)
+	if err != nil || len(drafts) != 1 || drafts[0] != d || d.Key != queued.Key || d.Body != "Answer" || !d.Unconfirmed {
+		t.Fatalf("want the exact marker at the original key: %+v, %v", drafts, err)
+	}
+	if err := s.Discard(d); err != nil {
+		t.Fatal(err)
+	}
+	if marked, err := s.MarkDraftSending(&d, mustNotClaim); marked || !errors.Is(err, ErrDraftChanged) {
+		t.Fatalf("discarded marker: marked=%t, err=%v", marked, err)
+	}
+	drafts, err = s.Load(nil)
+	if err != nil || len(drafts) != 0 {
+		t.Fatalf("discarded checkpoint reappeared: %+v, %v", drafts, err)
+	}
+}
+
 func TestTerminalDiscardRequiresExactCheckpoint(t *testing.T) {
 	configPath(t)
 	s, err := OpenTerminal("http://localhost:7000", "instance", "review", "Ada")

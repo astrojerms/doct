@@ -325,6 +325,7 @@ test.describe('narrow open review', () => {
     await button(form, 'Assign').press('Enter');
     await expect(note.locator('.assignee')).toContainText('sam');
     expect(cli('thread', file, thread.id).thread.assignee).toBe('sam');
+    await expect(form).toBeHidden();
 
     await command('Inbox');
     const list = page.locator('#activity');
@@ -342,6 +343,7 @@ test.describe('narrow open review', () => {
     await openForm(page, note, 'Unassign');
     await button(form, 'Unassign').press('Enter');
     await expect(note.locator('.assignee')).toBeHidden();
+    await expect(form).toBeHidden();
     await activity(page, 'Inbox');
     await expect(inbox).toHaveAccessibleName(/mentioned/i);
     await page.keyboard.press('Escape');

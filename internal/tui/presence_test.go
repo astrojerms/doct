@@ -227,7 +227,7 @@ func TestPresenceLeaveWhileReviewBlocked(t *testing.T) {
 						t.Fatal("missing reply")
 					}
 					if stage != "saving" {
-						if _, refresh := m.Update(appliedMsg{}); refresh == nil {
+						if _, refresh := m.Update(appliedMsg{post: m.draftPost}); refresh == nil {
 							t.Fatal("missing refresh after successful reply")
 						}
 					}
@@ -267,7 +267,7 @@ func TestPresenceLeaveWhileReviewBlocked(t *testing.T) {
 					if m.draft == nil || m.draft.Body != "Once" || m.task != "reply" {
 						t.Fatal("leave disturbed the pending reply")
 					}
-					m.Update(appliedMsg{})
+					m.Update(appliedMsg{post: m.draftPost})
 				}
 				if stage == "workspace link" {
 					if m.share == nil {

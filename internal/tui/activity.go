@@ -1,9 +1,7 @@
 package tui
 
 import (
-	"crypto/rand"
 	"fmt"
-	"math/big"
 	"slices"
 	"strconv"
 
@@ -152,7 +150,7 @@ func (m *model) drawProposal(add func(string)) {
 	p, t := m.panel, m.current()
 	s := &t.Suggestions[p.index]
 	a := s.Anchor
-	p.code, p.typed = "", 0
+	p.console = consoleConfirmation{}
 	p.id = s.ID
 	if p.pending.Op == "" {
 		p.title = fmt.Sprintf("Proposal %d/%d", p.index+1, len(t.Suggestions))
@@ -186,22 +184,12 @@ func (m *model) decisionDisplayed() bool {
 		m.keyFrame.confirm && m.display.fits(m.width, m.height) && !m.display.failed.Load()
 }
 
-// Bubble Tea dispatches native keys individually even for one console read.
-// Require the unpredictable answer printed for this decision. A wrong or
-// premature key consumes the attempt; only Esc can leave the expired prompt.
 func (m *model) consoleDecision(k tea.KeyMsg) tea.Cmd {
 	p := m.panel
-	if !m.consolePrompt() || !m.decisionDisplayed() ||
-		k.Alt || k.Paste || k.Type != tea.KeyRunes || len(k.Runes) != 1 || k.Runes[0] != rune(p.code[p.typed]) {
-		p.code = ""
-		return nil
+	if p.console.accept(k, m.consolePrompt() && m.decisionDisplayed()) {
+		return m.submit(p.pending)
 	}
-	p.typed++
-	if p.typed < len(p.code) {
-		return nil
-	}
-	p.code = ""
-	return m.submit(p.pending)
+	return nil
 }
 
 func (m *model) activityKey(key string) tea.Cmd {
@@ -300,12 +288,11 @@ func (m *model) decideProposal(key string) {
 		m.notice = "Enlarge terminal"
 	default:
 		if m.console != nil {
-			n, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
-			if err != nil {
+			p.console = newConsoleConfirmation()
+			if p.console.code == "" {
 				m.notice = "Cannot generate confirmation code"
 				return
 			}
-			p.code = fmt.Sprintf("%06d", n)
 		}
 		a.ID = s.ID
 		p.pending, p.title, p.top = a, title, 0
@@ -346,7 +333,7 @@ func (m *model) refreshActivity(switched bool) {
 
 // The footer can temporarily replace the decision warning with other status.
 func (m *model) consolePrompt() bool {
-	return m.panel.code != "" && !m.panel.stale && !m.console.stopped &&
+	return m.panel.console.code != "" && !m.panel.stale && !m.console.stopped &&
 		!m.syncing && m.notice == "" && m.task == ""
 }
 
@@ -380,13 +367,13 @@ func (m *model) activityFooter() (string, string) {
 			warning = "Accept · write source"
 		}
 		if m.console != nil {
-			if p.code == "" {
+			if p.console.code == "" {
 				return "Confirmation expired", "Esc cancel · reopen"
 			}
 			if !m.consolePrompt() {
 				return warning, "Esc cancel"
 			}
-			return warning, "Type " + p.code + " · Esc cancel"
+			return warning, "Type " + p.console.code + " · Esc cancel"
 		}
 		return warning, "y confirm · Esc cancel"
 	}

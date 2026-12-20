@@ -608,6 +608,82 @@ for (const tab of ['inbox', 'search']) {
   });
 }
 
+for (const [kind, moveFocus] of [['thread', false], ['message', false], ['message', true]]) {
+  test(`recover an initial workspace ${kind} link ${moveFocus ? 'without stealing focus' : 'at its destination'}`,
+    async ({ page, workspace }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      const now = Date.now();
+      await page.clock.install({ time: now });
+      await page.clock.pauseAt(now + 10000);
+      const { plan, thread, start } = workspace;
+      writeFileSync(plan.file, source + '\nOther notes.\n\n'.repeat(22));
+      const url = await start();
+      const messageID = thread.messages[0].id;
+      const link = plan.doc('link', ...(kind === 'thread' ? ['--thread', thread.id] : [messageID])).link;
+      await page.route(`${url}/d/${plan.id}/api/document`,
+        route => route.fulfill({ status: 503, json: { error: 'Temporarily unavailable.' } }), { times: 1 });
+      await gotoReview(page, url + link);
+
+      const home = button(page, 'Workspace');
+      const author = page.getByRole('textbox', { name: 'Author' });
+      await expect(page.getByRole('alert')).toContainText('Could not load the document');
+      await expect(home).toBeFocused();
+      if (moveFocus) {
+        await page.keyboard.press('Tab');
+        await expect(author).toBeFocused();
+      }
+      await page.clock.runFor(500);
+
+      await active(page, plan);
+      await expect(page).toHaveURL(url + link);
+      const note = card(page, thread.id);
+      const destination = kind === 'message' ? message(note, messageID) : note;
+      await expect(destination).toHaveAttribute('aria-current', 'true');
+      await expect(note.locator('.unread')).toBeVisible();
+      if (moveFocus) {
+        await expect(author).toBeFocused();
+      } else {
+        await expect(destination).toBeFocused();
+        await expect(destination).toBeInViewport();
+      }
+    });
+}
+
+test('honor Retry during the protected workspace login check without a parallel document read', async ({ page, workspace }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 10000);
+  const { plan, start } = workspace;
+  const reader = { ...user('Sam', 'reader'), documents: [plan.id] };
+  const url = await start([reader]);
+  await gotoReview(page, url);
+  await signIn(page, reader);
+  await expect(row(page, plan)).toBeVisible();
+
+  const endpoint = `${url}/d/${plan.id}/api/document`;
+  const reads = [];
+  page.on('request', req => { if (req.url() === endpoint) reads.push(req); });
+  await page.route(endpoint, route => route.fulfill({ status: 503, json: { error: 'Temporarily unavailable.' } }), { times: 1 });
+  const pending = Promise.withResolvers();
+  await page.route(`${url}/api/workspace`, route => pending.resolve(route), { times: 1 });
+  await row(page, plan).press('Enter');
+  const catalog = await pending.promise;
+
+  const retry = button(page.getByRole('article', { name: 'Document' }), 'Retry');
+  await retry.press('Enter');
+  await retry.press('Enter');
+  await expect(page.locator('.read-error [role="status"]')).toHaveText('Trying again…');
+  expect(reads).toHaveLength(1);
+  await catalog.continue();
+
+  // The clock stays paused: only the queued manual Retry can recover this read.
+  await active(page, plan);
+  await expect(retry).toBeHidden();
+  await expect(page.getByRole('article', { name: 'Document' })).toBeFocused();
+  await expect(button(card(page, workspace.thread.id), 'Reply')).toHaveCount(0);
+});
+
 test('keep protected visits per review until the login ends', async ({ page, workspace }) => {
   const { plan, design, thread, start } = workspace;
   const reviewer = { ...user('Sam', 'commenter'), documents: [plan.id, design.id] };

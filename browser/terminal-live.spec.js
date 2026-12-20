@@ -17,7 +17,7 @@ const test = base.extend({
     const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, XDG_STATE_HOME: home,
       DOCT_TOKEN: undefined, DOCT_ORIGIN: undefined, DOCT_AUTHOR: undefined, NO_COLOR: undefined,
       TERM: 'xterm-256color' };
-    await use(async (url, review) => {
+    await use(async (url, review, { discardKeptDraft = false } = {}) => {
       const emulator = await context.newPage();
       const term = await openTerminal(emulator, { binary, args: ['tui', url, '--author', 'Jo'],
         cwd: home, env, cols: 128, rows: 44 });
@@ -35,7 +35,14 @@ const test = base.extend({
       try {
         await see('', 'connected', 'Review', 'Recover a stalled job');
         await review(see, term);
-        await term.keys('q');
+        if (discardKeptDraft) {
+          const warning = await see('q', 'Unsaved draft text will be lost.', 'to discard');
+          const code = /Type ([0-9]{6}) to discard/.exec(warning);
+          expect(code).not.toBeNull();
+          await term.keys(code[1]);
+        } else {
+          await term.keys('q');
+        }
         expect(await term.exited).toBe(0);
       } finally {
         await term.close();
@@ -154,7 +161,7 @@ test('keep a live reply on the Check arrow, not the node or its source text', as
     ]);
     expect(changed[0].location).not.toHaveProperty('start');
     expect(changed[0].location).not.toHaveProperty('end');
-  });
+  }, { discardKeptDraft: true });
 });
 
 test('discuss a verified region over a URL and revisit it without the grant', async ({ page, session, terminal, workDir }) => {

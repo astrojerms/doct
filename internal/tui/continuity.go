@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/artifact"
@@ -35,8 +38,9 @@ type keptDrafts struct {
 }
 
 type keptDraft struct {
-	text   keptText
-	record preferences.Draft
+	text    keptText
+	record  preferences.Draft
+	message bool // An ordinary comment or reply, not an edit or collaboration field.
 
 	// Only the last draft kept with Esc for a target can supply a prefill.
 	reselect bool
@@ -48,8 +52,10 @@ type keptDraft struct {
 // Hand off only what the reviewer typed. A failed checkpoint can still
 // have an older record's key and digest, even for a different selection.
 func (m *model) keepDraft(d *draft) keptDraft {
-	k := keptDraft{text: keptText{d.typedText(), d.unconfirmed || m.task != ""}}
-	if d.store != nil && d.store == m.store && !d.checkpointFailed {
+	k := keptDraft{text: keptText{d.typedText(), d.unconfirmed || m.task != ""}, message: d.messageDraft()}
+	// A claimed writer can be between its claim and publishing the
+	// uncertainty marker. Its old unmarked checkpoint is not proof.
+	if d.store != nil && d.store == m.store && !d.checkpointFailed && d.record.Unconfirmed == k.text.unconfirmed {
 		k.record = keptRecord(d.record)
 	}
 	return k
@@ -112,7 +118,7 @@ func (m *model) switchProfile(sameSession bool) {
 		m.kept = nil
 	} else {
 		for i := range m.kept {
-			m.kept[i] = keptDraft{text: m.kept[i].text}
+			m.kept[i] = keptDraft{text: m.kept[i].text, message: m.kept[i].message}
 		}
 		// Preserve an open R panel's order and selected text. If a
 		// deletion-only edit has no typed text left, don't show a neighbor.
@@ -229,7 +235,7 @@ func (m *model) visit(t *session.Thread) {
 
 // Checkpoint each input event, before a signal, handoff or lost response
 // can end the program. Never serialize an edit prefill or authenticated data.
-func (m *model) checkpoint(d *draft, sending bool) bool {
+func (m *model) checkpoint(d *draft) bool {
 	if d.store == nil {
 		return false
 	}
@@ -240,7 +246,7 @@ func (m *model) checkpoint(d *draft, sending bool) bool {
 	}
 	d.record.Revision, d.record.Thread, d.record.Target = d.Revision, d.ID, d.Target
 	d.record.Start, d.record.Quote, d.record.Body = d.Start, d.Quote, d.Body
-	d.record.Unconfirmed = sending || d.unconfirmed
+	d.record.Unconfirmed = d.unconfirmed
 	d.checkpointFailed = d.store.SaveDraft(&d.record) != nil
 	if d.checkpointFailed {
 		m.memoryOnly = true
@@ -249,11 +255,252 @@ func (m *model) checkpoint(d *draft, sending bool) bool {
 	return true
 }
 
+func (m *model) activeQuitDraft() *draft {
+	if d := m.draft; d != nil && d.messageDraft() && d.Body != "" {
+		return d
+	}
+	return nil
+}
+
+func (m *model) hasActiveQuitCheckpoint(d *draft) bool {
+	return !d.checkpointFailed && d.record.Key != "" && d.record.Body == d.Body &&
+		d.store != nil && m.store != nil && *d.store == *m.store
+}
+
+func (m *model) leaveOrdinaryReview() tea.Cmd {
+	m.quitPending = true
+	if m.awaitingArrival() {
+		// Until the first snapshot, every draft still belongs to the
+		// workspace. Retire the watch before checking that inventory.
+		return m.leaveDocument("", "", true)
+	}
+	if m.draftPost != nil {
+		if m.releaseFencedDraftPost() {
+			return m.afterDraftPost(true)
+		}
+		return nil // A started write or its accepted receipt still needs to settle.
+	}
+	return m.checkDraftQuit()
+}
+
+type draftQuitProof struct {
+	store   *preferences.Terminal
+	records []preferences.Draft // Exact versions, without copies of the selections.
+}
+
+func (p draftQuitProof) matches(saved []preferences.Draft, eligible func(preferences.Draft) bool) bool {
+	for _, record := range p.records {
+		if !slices.ContainsFunc(saved, func(d preferences.Draft) bool {
+			return keptRecord(d) == record && (eligible == nil || eligible(d))
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+type draftQuitCheck struct {
+	draftQuitProof                       // Set only when a current snapshot can settle this check.
+	cancel         context.CancelFunc    // Stops the offscreen check on Escape.
+	verified       []offscreenDraftScope // Parked targets verified at their respective snapshots.
+}
+
+func (m *model) checkDraftQuit() tea.Cmd {
+	if p := m.panel; p != nil && p.detached != nil && p.detached.body != "" {
+		m.warnDraftQuit()
+		return nil
+	}
+	var records []preferences.Draft
+	if d := m.activeQuitDraft(); d != nil {
+		if !m.hasActiveQuitCheckpoint(d) {
+			m.warnDraftQuit()
+			return nil
+		}
+		records = append(records, keptRecord(d.record))
+	}
+	for _, drafts := range [2][]keptDraft{m.kept, m.parked} {
+		for _, kept := range drafts {
+			if !kept.message {
+				continue
+			}
+			if kept.record.Key == "" || kept.record.Body != kept.text.body {
+				m.warnDraftQuit()
+				return nil
+			}
+			records = append(records, kept.record)
+		}
+	}
+	var current draftQuitProof
+	if len(records) != 0 {
+		if !m.canCheckCurrentDrafts() {
+			m.warnDraftQuit()
+			return nil
+		}
+		current = draftQuitProof{m.store, records}
+	}
+	// Keep current evidence out of the snapshot consumer until all parked
+	// scopes have succeeded. A refresh during their reads cannot prove exit.
+	if cmd, missing := m.checkOffscreenDrafts(current); missing {
+		m.warnOffscreenDraftQuit()
+		return nil
+	} else if cmd != nil {
+		return cmd
+	}
+	if current.store == nil {
+		m.closeDraftQuit()
+		return m.quit()
+	}
+	m.quitChecking = &draftQuitCheck{draftQuitProof: current}
+	return m.refresh()
+}
+
+func (m *model) canCheckCurrentDrafts() bool {
+	return m.streaming && m.refreshErr == nil && m.task == "" && m.store != nil && !m.fileChanged()
+}
+
+func (m *model) finishDraftQuit() tea.Cmd {
+	check := m.quitChecking
+	// Each authorized snapshot proves its targets at read time, not an
+	// atomic view across documents. After the last read, recheck all exact
+	// local versions here, without another round of remote requests.
+	for _, entry := range check.verified {
+		saved, err := entry.store.Load(nil)
+		if err != nil || !entry.matches(saved, nil) {
+			m.warnOffscreenDraftQuit()
+			return nil
+		}
+	}
+	if check.store != nil && !m.currentDraftsRecoverable(check.draftQuitProof) {
+		m.warnDraftQuit()
+		return nil
+	}
+	m.closeDraftQuit()
+	return m.quit()
+}
+
+func (m *model) currentDraftsRecoverable(proof draftQuitProof) bool {
+	if !m.canCheckCurrentDrafts() || *proof.store != *m.store {
+		return false
+	}
+	saved, err := proof.store.Load(nil)
+	// Promote copies whose recovery B can no longer verify so cancelling
+	// leaves their text available in R without changing an open picker.
+	m.recoverParkedFrom(saved)
+	// A stale editor must not send, but an exact checkpoint can still be
+	// restored if its target (for example, a reopened thread) is current.
+	return err == nil && proof.matches(saved, m.eligible)
+}
+
+func (m *model) finishOffscreenDraftQuit(msg offscreenDraftResult) tea.Cmd {
+	// This client is shared with the visible review. Losing workspace
+	// authority still requires revocation if Escape preceded the result.
+	if errors.Is(msg.err, session.ErrAccess) {
+		return m.unavailable(msg.err)
+	}
+	if m.quitChecking != msg.check {
+		return nil
+	}
+	if msg.err != nil {
+		m.warnOffscreenDraftQuit()
+		return nil
+	}
+	msg.check.verified = msg.parked
+	if msg.current.store == nil {
+		return m.finishDraftQuit()
+	}
+	if !m.canCheckCurrentDrafts() {
+		m.warnDraftQuit()
+		return nil
+	}
+	// A peer may have resolved a reply while the watch was still fetching
+	// its notification. Request a current snapshot now; refresh marks any
+	// earlier read dirty so only a subsequent read can finish the check.
+	msg.check.draftQuitProof = msg.current
+	return m.refresh()
+}
+
+func (m *model) clearDraftQuitCheck() {
+	if check := m.quitChecking; check != nil && check.cancel != nil {
+		check.cancel()
+	}
+	m.quitChecking = nil
+}
+
+func (m *model) warnDraftQuit() {
+	m.clearDraftQuitCheck()
+	m.quitOffscreenWarning = false
+	m.resetDraftQuitCode()
+}
+
+func (m *model) warnOffscreenDraftQuit() {
+	m.warnDraftQuit()
+	m.quitOffscreenWarning = true
+}
+
+func (m *model) resetDraftQuitCode() {
+	m.quitDraftCode = consoleConfirmation{}
+	if !m.draftQuitFits() || m.quitCodesIssued == confirmationCodes {
+		return
+	}
+	if m.quitCodesIssued == 0 {
+		code := newConsoleConfirmation().code
+		if code == "" {
+			return
+		}
+		m.quitCodeSeed, _ = strconv.Atoi(code)
+	}
+	// Don't let input for a retired prompt answer a later one, even if
+	// the terminal returns to the same size.
+	code := (m.quitCodeSeed + m.quitCodesIssued) % confirmationCodes
+	m.quitCodesIssued++
+	m.quitDraftCode.code = fmt.Sprintf("%06d", code)
+}
+
+func (m *model) closeDraftQuit() {
+	m.clearDraftQuitCheck()
+	m.quitPending, m.quitOffscreenWarning = false, false
+	m.quitDraftCode = consoleConfirmation{}
+	m.inspection++
+}
+
+func (m *model) quitDraftKey(k tea.KeyMsg) tea.Cmd {
+	if k.Alt || k.Paste {
+		return nil
+	}
+	if k.Type == tea.KeyEsc {
+		m.closeDraftQuit()
+		if m.nav != nil && m.nav.generation == 0 && m.rendererStarted {
+			return m.query()
+		}
+		return nil
+	}
+	if m.draftPost != nil || m.quitChecking != nil || k.Type == tea.KeyCtrlC || !m.draftQuitFits() ||
+		m.display.size != nil && !m.display.fits(m.width, m.height) {
+		return nil
+	}
+	// The prompt-specific answer is the proof of intent, not a renderer
+	// receipt that might be recorded after a key was already read.
+	if k.Type != tea.KeyRunes {
+		m.quitDraftCode = consoleConfirmation{}
+		return nil
+	}
+	if m.quitDraftCode.acceptRunes(k.Runes) {
+		// Do not touch saved drafts: an earlier checkpoint may still
+		// belong to this reviewer or have been changed by another TUI.
+		return m.quit()
+	}
+	return nil
+}
+
 func (m *model) discard(store *preferences.Terminal, record preferences.Draft) {
 	if store == nil || record.Key == "" {
 		return
 	}
-	if err := store.Discard(record); err != nil {
+	m.finishDiscard(record, store.Discard(record))
+}
+
+func (m *model) finishDiscard(record preferences.Draft, err error) {
+	if err != nil {
 		if err == preferences.ErrDraftChanged {
 			m.notice = "Draft changed · B drafts"
 			return
@@ -275,15 +522,23 @@ func (m *model) retireKept(record preferences.Draft) {
 	m.parked = slices.DeleteFunc(m.parked, matches)
 }
 
+func (m *model) hasKeptCheckpoint(d keptDraft, saved []preferences.Draft) bool {
+	return slices.ContainsFunc(saved, func(record preferences.Draft) bool {
+		return keptRecord(record) == d.record && m.eligible(record)
+	})
+}
+
+func (m *model) recoverParked() {
+	m.recoverParkedFrom(m.saved)
+}
+
 // Defer to B only while it can restore this exact checkpoint. Eligibility
 // can change after arrival, including when a different draft is active.
-func (m *model) recoverParked() {
+func (m *model) recoverParkedFrom(saved []preferences.Draft) {
 	n := len(m.parked)
 	m.parked = slices.DeleteFunc(m.parked, func(d keptDraft) bool {
-		for _, saved := range m.saved {
-			if keptRecord(saved) == d.record && m.eligible(saved) {
-				return false
-			}
+		if m.hasKeptCheckpoint(d, saved) {
+			return false
 		}
 		m.addKept(d)
 		return true
@@ -299,18 +554,22 @@ func (m *model) recoverParked() {
 // Data on disk is evidence, never an action. Reconstruct only a comment or
 // reply from a verified target, exact range or visible open thread.
 func (m *model) eligible(d preferences.Draft) bool {
-	if m.readOnly() || d.Revision != m.view.Revision {
+	return !m.readOnly() && draftTargetCurrent(m.view, m.batch != nil, d)
+}
+
+func draftTargetCurrent(v session.View, presentation bool, d preferences.Draft) bool {
+	if d.Revision != v.Revision {
 		return false
 	}
 	if !d.Target.IsZero() {
-		_, _, ok := artifact.Lookup(m.view.Artifacts, d.Target)
-		return ok && m.batch == nil && d.Thread == "" && d.Start == nil && d.Quote == ""
+		_, _, ok := artifact.Lookup(v.Artifacts, d.Target)
+		return ok && !presentation && d.Thread == "" && d.Start == nil && d.Quote == ""
 	}
 	if d.Thread != "" {
-		return (m.batch == nil || m.view.Presentation.Finished) && d.Start == nil && d.Quote == "" && replyIndex(m.view, d.Thread) >= 0
+		return (!presentation || v.Presentation.Finished) && d.Start == nil && d.Quote == "" && replyIndex(v, d.Thread) >= 0
 	}
-	return m.batch == nil && d.Start != nil && *d.Start >= 0 && *d.Start < len(m.view.Markdown) && d.Quote != "" &&
-		strings.HasPrefix(m.view.Markdown[*d.Start:], d.Quote)
+	return !presentation && d.Start != nil && *d.Start >= 0 && *d.Start < len(v.Markdown) && d.Quote != "" &&
+		strings.HasPrefix(v.Markdown[*d.Start:], d.Quote)
 }
 
 func replyIndex(v session.View, id string) int {

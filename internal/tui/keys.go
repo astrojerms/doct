@@ -20,6 +20,7 @@ type draft struct {
 	stale, unconfirmed   bool
 	restored, confirming bool
 	checkpointFailed     bool
+	detachedMessage      bool
 	store                *preferences.Terminal
 	record               preferences.Draft
 	editTarget
@@ -28,10 +29,18 @@ type draft struct {
 	original [sha256.Size]byte
 }
 
+func (d *draft) messageDraft() bool {
+	return d.Op == "comment" || d.Op == "reply" || d.detachedMessage
+}
+
 // Forget all targeting and checkpoint state once this review is gone.
 // Preserve typing, not the original message supplied by a previous review.
 func (d *draft) detach() {
-	*d = draft{Action: session.Action{Body: d.typedText()}, stale: true, unconfirmed: d.unconfirmed}
+	message, tail := d.messageDraft(), d.tail
+	*d = draft{Action: session.Action{Body: d.typedText()}, stale: true, unconfirmed: d.unconfirmed, detachedMessage: message}
+	if message {
+		d.tail = tail // An ordinary comment or reply contains no inherited text.
+	}
 }
 
 // Each terminal read owns one snapshot. Only the update loop touches stopped;
@@ -50,7 +59,7 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 	read := m.console
 	if read == nil {
 		read = &inputRead{}
-	} else if read.stopped && k.Type == tea.KeyEsc && !k.Alt && !k.Paste {
+	} else if read.stopped && !m.quitPending && k.Type == tea.KeyEsc && !k.Alt && !k.Paste {
 		read.stopped = false
 		return nil // Resume without also cancelling a selection or closing a panel.
 	}
@@ -61,6 +70,9 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	// A delayed reply check must not steal focus from a subsequent action.
 	m.replies.follow = replyAlert{}
 	k := event.KeyMsg
+	if m.quitPending {
+		return m.quitDraftKey(k)
+	}
 	if k.Type == tea.KeyCtrlC && !k.Paste {
 		return m.leaveReview()
 	}
@@ -165,7 +177,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 			}
 			// A warning or recovery picker requires a separate keypress,
 			// not a separate read. Esc may follow an ignored answer.
-			if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" || m.batch != nil && m.batch.prompt != "" {
+			if m.quitPending || m.picker != nil || m.panel != nil && m.panel.pending.Op != "" || m.batch != nil && m.batch.prompt != "" {
 				return nil
 			}
 			if (fromPreview || fromQuestion) && r == 'r' {
@@ -299,7 +311,7 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 				// readable, even if it never made it to disk.
 				saved.typed = !d.Target.IsZero()
 				if old, ok := m.takePrefill(d.ID, saved.typed); ok {
-					m.addKept(keptDraft{text: old.text, record: old.record})
+					m.addKept(keptDraft{text: old.text, record: old.record, message: old.message})
 				}
 				saved.reselect, saved.thread = true, d.ID
 				if saved.typed {
@@ -395,7 +407,7 @@ func (m *model) checkpointInput(d *draft) {
 		return
 	}
 	if d.Op != "comment" || d.store == m.store {
-		m.checkpoint(d, false)
+		m.checkpoint(d)
 		return
 	}
 	// A different profile can only receive subsequent input from an
@@ -405,7 +417,7 @@ func (m *model) checkpointInput(d *draft) {
 	}
 	store, record := d.store, d.record
 	d.store, d.record = m.store, preferences.Draft{}
-	if m.checkpoint(d, false) || d.Body == "" {
+	if m.checkpoint(d) || d.Body == "" {
 		m.discard(store, record)
 	}
 }
@@ -719,7 +731,7 @@ func (m *model) beginDraft(a session.Action) {
 	m.draft = &draft{Action: a, store: m.store}
 	if old, ok := m.takePrefill(a.ID, !a.Target.IsZero()); ok {
 		m.draft.Body, m.draft.record = old.text.body, old.record
-		m.checkpoint(m.draft, false)
+		m.checkpoint(m.draft)
 	}
 	if m.single && a.Op == "reply" {
 		m.threads = true

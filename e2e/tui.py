@@ -1797,7 +1797,7 @@ def interrupted_post():
             see("\r", "Unconfirmed", "before retry")
             see("\r!", "Only once!")
         else:
-            see("\r", "Draft stale")
+            see("\r", "Unconfirmed", "Guard me")
             see("\r!", "Guard me!")
             see("\x03", "Unsaved draft text will be lost.", " to discard")
     if lost:
@@ -2132,7 +2132,7 @@ def workspace():
         if not protected:
             kept.append(("Design draft",))
         if delayed:
-            kept.append(("Design answer", "Unconfirmed · check review before retry"))
+            kept.insert(1, ("Design answer", "Unconfirmed · check review before retry"))
         for index in range(len(kept), 0, -1):
             raw = see("R" if index == len(kept) else "p", f"Kept draft {index}/{len(kept)}",
                       "read-only", *kept[index - 1])

@@ -84,7 +84,7 @@ func (m *model) unsavedReply() bool {
 }
 
 func (m *model) leaveReview() tea.Cmd {
-	if m.batch == nil {
+	if m.batch == nil || m.draftPost != nil {
 		return m.leaveOrdinaryReview()
 	}
 	if !m.unsent() && m.batch.recovery.store == nil && !m.unsavedReply() {
@@ -119,13 +119,14 @@ func (m *model) lockReview(err error) tea.Cmd {
 	if m.batch == nil || !m.unsent() && !m.unsavedReply() && m.batch.recovery.store == nil {
 		return m.fail(err)
 	}
-	settle := m.revokeDraftPost()
+	m.revokeDraftPost()
+	m.closeDraftQuit()
 	m.cancel()
 	m.presence.end()
 	m.clearComparison()
 	m.batch.locked = Safe(err.Error())
 	m.askReview("")
-	return settle
+	return nil
 }
 
 func (m *model) replyTarget(id string) *session.Thread {

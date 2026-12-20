@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/preferences"
@@ -66,23 +68,103 @@ func (w *workspaceState) close() {
 	w.client.Close()
 }
 
-// Drafts outside the attached view have no current target evidence.
-// Even an exact local checkpoint cannot prove B can restore them now;
-// do not bind or fetch a different document just to leave the workspace.
-func (w *workspaceState) hasOffscreenMessageDrafts() bool {
+type offscreenDraftScope struct {
+	scope   draftScope
+	records []preferences.Draft
+}
+
+// Only the outcome comes back to Update, never a view or source text.
+type offscreenDraftResult struct {
+	check *draftQuitCheck
+	err   error
+}
+
+func (m *model) checkOffscreenDrafts() (cmd tea.Cmd, missing bool) {
+	w := m.work
 	if w == nil {
-		return false
+		return nil, false
 	}
-	for _, drafts := range w.drafts {
+	var pending []offscreenDraftScope
+	for scope, drafts := range w.drafts {
+		var records []preferences.Draft
 		for _, list := range [2][]keptDraft{drafts.kept, drafts.parked} {
 			for _, d := range list {
-				if d.message {
-					return true
+				if !d.message {
+					continue
 				}
+				// Protected work has no disk profile. Do not attempt a
+				// document read when we already know B cannot restore it.
+				if d.record.Key == "" || d.record.Body != d.text.body ||
+					scope.document == "" || scope.actor != (session.Actor{}) || scope.author == "" || scope.author != w.author {
+					return nil, true
+				}
+				records = append(records, d.record)
+			}
+		}
+		if len(records) != 0 {
+			pending = append(pending, offscreenDraftScope{scope, records})
+		}
+	}
+	if len(pending) == 0 {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(m.ctx, 5*time.Second)
+	check := &draftQuitCheck{cancel: cancel}
+	m.quitChecking = check
+	target := w.target
+	return w.request(m.ctx, func() tea.Msg {
+		defer cancel()
+		return offscreenDraftResult{check, verifyOffscreenDrafts(ctx, w.client, target, pending)}
+	}), false
+}
+
+func verifyOffscreenDrafts(ctx context.Context, client *workspace.Client, target string, pending []offscreenDraftScope) error {
+	for _, entry := range pending {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		scope := entry.scope
+		doc, err := client.Bind(scope.document)
+		if err != nil {
+			return err
+		}
+		view, err := doc.Read(ctx)
+		if err != nil {
+			// On a local binding ErrAccess can come from cancellation
+			// or a replaced document ID, not a revoked workspace login.
+			if !doc.Remote() && errors.Is(err, session.ErrAccess) {
+				return catalog.ErrUnavailable
+			}
+			return err
+		}
+		if view.DocumentID != scope.document || view.Instance != scope.instance || view.Actor != nil || view.Presentation != nil {
+			return catalog.ErrUnavailable
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		store, err := preferences.OpenWorkspace(target, scope.instance, scope.document, scope.author)
+		if err != nil {
+			return err
+		}
+		saved, err := store.Load(nil)
+		if err != nil {
+			return err
+		}
+		for _, record := range entry.records {
+			if !slices.ContainsFunc(saved, func(d preferences.Draft) bool {
+				return keptRecord(d) == record && draftTargetCurrent(view, false, d)
+			}) {
+				return preferences.ErrDraftChanged
 			}
 		}
 	}
-	return false
+	return ctx.Err()
+}
+
+func (drafts keptDrafts) hasMessageDrafts() bool {
+	message := func(d keptDraft) bool { return d.message }
+	return slices.ContainsFunc(drafts.kept, message) || slices.ContainsFunc(drafts.parked, message)
 }
 
 func (w *workspaceState) clearPersonal() {
@@ -185,6 +267,11 @@ func (m *model) handoff(fragment, notice string) tea.Cmd {
 }
 
 func (m *model) leaveDocument(fragment, notice string, interrupted bool) tea.Cmd {
+	// Retiring this program drops late worker results. A worker still
+	// waiting to post must not claim the write after its draft is parked.
+	if m.fenceDraftPost() {
+		m.task = ""
+	}
 	// Ctrl-W parks local/open comments and replies only. On document
 	// loss also rescue typed text from editors without checkpoints.
 	if d := m.draft; d != nil && m.view.Actor == nil && (interrupted || d.Op == "comment" || d.Op == "reply") {
@@ -192,6 +279,7 @@ func (m *model) leaveDocument(fragment, notice string, interrupted bool) tea.Cmd
 			m.parked = append(m.parked, kept)
 		}
 	}
+	hasMessageDrafts := m.keptDrafts.hasMessageDrafts()
 	if m.keptCount() != 0 || len(m.parked) != 0 {
 		if m.work.drafts == nil {
 			m.work.drafts = make(map[draftScope]keptDrafts)
@@ -200,11 +288,14 @@ func (m *model) leaveDocument(fragment, notice string, interrupted bool) tea.Cmd
 		m.keptDrafts = keptDrafts{}
 	}
 	m.next = m.work.open(fragment, notice)
-	if interrupted && m.quitPending && m.work.hasOffscreenMessageDrafts() {
-		// A failed current-document check can force a handoff. Preserve
-		// the exit decision without keeping the unavailable view visible.
+	if interrupted && m.quitPending {
+		// Do not retain the unavailable view. If it owned a draft, this
+		// failure already disproves recovery; otherwise continue checking
+		// the other parked scopes from the navigator.
 		m.next.quitPending = true
-		m.next.warnDraftQuit()
+		if hasMessageDrafts || m.quitOffscreenWarning {
+			m.next.warnOffscreenDraftQuit()
+		}
 	}
 	return m.quit()
 }

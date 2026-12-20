@@ -1,7 +1,10 @@
 package tui
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -10,7 +13,7 @@ import (
 )
 
 func TestConcurrentDraftRecovery(t *testing.T) {
-	for _, action := range []string{"discard", "cancel", "clear", "edit", "post", "failed send"} {
+	for _, action := range []string{"discard", "cancel", "clear", "edit", "post"} {
 		t.Run(action, func(t *testing.T) {
 			privateHome(t)
 			target := discussion(t, "opening").target
@@ -42,14 +45,6 @@ func TestConcurrentDraftRecovery(t *testing.T) {
 				want["Answer from A!"] = false
 			case "post":
 				deliver(t, a, enter)
-			case "failed send":
-				_, send := a.Update(enter)
-				if send == nil {
-					t.Fatal("no submission")
-				}
-				deliver(t, a, appliedMsg{err: errors.New("connection lost")})
-				deliver(t, a, enter) // A second Enter must not retry an uncertain send.
-				want["Answer"] = true
 			}
 
 			fresh := open()
@@ -64,14 +59,10 @@ func TestConcurrentDraftRecovery(t *testing.T) {
 				delete(want, d.Body)
 			}
 			messages := fresh.current().Messages
-			if action == "post" {
-				if len(messages) != 2 || messages[1].Body != "Answer" {
-					t.Fatalf("wrong reply posted: %+v", messages)
-				}
-			} else if len(messages) != 1 {
+			if len(messages) != 1 {
 				t.Fatalf("unexpected post: %+v", messages)
 			}
-			if action == "discard" && !strings.Contains(a.View(), "Draft changed") {
+			if (action == "discard" || action == "post") && !strings.Contains(a.View(), "Draft changed") {
 				t.Fatal(a.View())
 			}
 		})
@@ -97,10 +88,13 @@ func TestConcurrentDraftSenders(t *testing.T) {
 	deliver(t, b, enter)
 	deliver(t, b, runes("x"))
 	result := send().(appliedMsg)
-	if !errors.Is(result.err, session.ErrStale) {
+	if !result.unsent || !errors.Is(result.err, session.ErrStale) {
 		t.Fatalf("expected rejected reply: %v", result.err)
 	}
 	deliver(t, a, result)
+	if a.draft == nil || a.draft.Body != "Answer" || a.draft.unconfirmed {
+		t.Fatal("rejected sender lost its editable text or marked it unconfirmed")
+	}
 	deliver(t, b, runes("x")) // Reopen the original thread.
 
 	fresh := profileModel(t, target, "Ada")
@@ -108,28 +102,78 @@ func TestConcurrentDraftSenders(t *testing.T) {
 	if got := fresh.current().Messages; len(got) != 2 || got[1].Body != "Answer" {
 		t.Fatalf("wrong replies: %+v", got)
 	}
-	if len(fresh.saved) != 1 || fresh.saved[0].Body != "Answer" {
-		t.Fatalf("lost rejected sender's draft: %+v", fresh.saved)
-	}
+	requireScreen(t, fresh, "No saved drafts")
 }
 
 func TestNewerDraftDuringPost(t *testing.T) {
 	privateHome(t)
-	target := discussion(t, "opening").target
-	a := profileModel(t, target, "Ada")
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	local := discussion(t, "opening")
+	posted, release := make(chan struct{}), make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/document":
+			view, err := session.Read(t.Context(), local.target)
+			if err != nil {
+				t.Error(err)
+				http.Error(w, "read failed", http.StatusInternalServerError)
+				return
+			}
+			view.Instance = "server"
+			json.NewEncoder(w).Encode(view)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/threads":
+			close(posted)
+			<-release
+			var action session.Action
+			if err := json.NewDecoder(r.Body).Decode(&action); err != nil {
+				t.Error(err)
+				http.Error(w, "invalid action", http.StatusBadRequest)
+				return
+			}
+			action.Instance = ""
+			result, err := session.LocalApply(local.target, action)
+			if err != nil {
+				t.Error(err)
+				http.Error(w, "write failed", http.StatusInternalServerError)
+				return
+			}
+			json.NewEncoder(w).Encode(result)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	a := profileModel(t, server.URL, "Ada")
 	deliver(t, a, runes("rAnswer"))
-	_, send := a.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	_, send := a.Update(enter)
 	if send == nil {
 		t.Fatal("no submission")
 	}
-	// Another terminal edits the unconfirmed checkpoint while A is posting.
-	b := profileModel(t, target, "Ada")
+	receipt := make(chan tea.Msg, 1)
+	go func() { receipt <- send() }()
+	select {
+	case <-posted:
+	case msg := <-receipt:
+		t.Fatalf("submission settled before POST: %+v", msg)
+	}
+
+	// Another terminal cannot resend the now-uncertain record but can edit
+	// its own checkpoint. The successful POST must not discard that edit.
+	b := profileModel(t, server.URL, "Ada")
 	deliver(t, b, runes("B"))
 	deliver(t, b, runes("r"))
+	requireScreen(t, b, "Unconfirmed", "Answer")
+	if _, cmd := b.Update(enter); cmd != nil {
+		t.Fatal("interrupted checkpoint could be posted twice")
+	}
 	deliver(t, b, runes(" with more detail"))
-	deliver(t, a, send())
+	release <- struct{}{}
+	deliver(t, a, <-receipt)
 
-	fresh := profileModel(t, target, "Ada")
+	fresh := profileModel(t, server.URL, "Ada")
 	deliver(t, fresh, runes("B"))
 	if got := fresh.current().Messages; len(got) != 2 || got[1].Body != "Answer" {
 		t.Fatalf("wrong reply posted: %+v", got)

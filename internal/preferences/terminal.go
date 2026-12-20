@@ -84,19 +84,32 @@ func (s *Terminal) checkDir(create bool) error {
 
 // Publish a complete record in the checked profile directory.
 func (s *Terminal) write(name string, data []byte) error {
+	_, err := s.publish(name, data, nil)
+	return err
+}
+
+func (s *Terminal) publish(name string, data []byte, claim func() bool) (bool, error) {
 	if len(data) > maxRecord {
-		return errors.New("terminal record too large")
+		return false, errors.New("terminal record too large")
 	}
 	f, err := os.CreateTemp(s.dir, ".writing-*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer os.Remove(f.Name())
 	_, err = f.Write(data)
 	if err := errors.Join(err, f.Close()); err != nil {
-		return err
+		return false, err
 	}
-	return os.Rename(f.Name(), filepath.Join(s.dir, name))
+	// Nothing irreversible has happened. A waiting writer can still be
+	// fenced while taking the directory lock or preparing the replacement.
+	if claim != nil && !claim() {
+		return false, nil
+	}
+	if err := os.Rename(f.Name(), filepath.Join(s.dir, name)); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 const maxRecord = 8 << 20
@@ -158,34 +171,37 @@ func (s *Terminal) lockDrafts(create bool) (*os.File, error) {
 
 // SaveDraft forks instead of overwriting another terminal's checkpoint.
 func (s *Terminal) SaveDraft(d *Draft) error {
-	return s.saveDraft(d, true)
+	_, err := s.saveDraft(d, false, nil)
+	return err
 }
 
-// SaveCurrentDraft updates the exact checkpoint or returns ErrDraftChanged.
-// It never recreates a discarded checkpoint or forks a replaced one.
-func (s *Terminal) SaveCurrentDraft(d *Draft) error {
-	return s.saveDraft(d, false)
+// MarkDraftSending validates the exact checkpoint and calls claim under the
+// draft lock just before publishing its Unconfirmed replacement. If claim
+// declines, it returns false without changing the checkpoint. A changed or
+// discarded record is never forked or recreated.
+func (s *Terminal) MarkDraftSending(d *Draft, claim func() bool) (bool, error) {
+	return s.saveDraft(d, true, claim)
 }
 
-func (s *Terminal) saveDraft(d *Draft, fork bool) error {
-	lock, err := s.lockDrafts(fork)
+func (s *Terminal) saveDraft(d *Draft, exact bool, claim func() bool) (bool, error) {
+	lock, err := s.lockDrafts(!exact)
 	if err != nil {
-		if !fork && errors.Is(err, os.ErrNotExist) {
-			return ErrDraftChanged
+		if exact && errors.Is(err, os.ErrNotExist) {
+			return false, ErrDraftChanged
 		}
-		return err
+		return false, err
 	}
 	defer lock.Close()
 
 	next := *d
-	if !fork || d.Key != "" {
+	if exact || d.Key != "" {
 		current, err := s.current(d)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !current {
-			if !fork {
-				return ErrDraftChanged
+			if exact {
+				return false, ErrDraftChanged
 			}
 			next.Key = ""
 		}
@@ -193,17 +209,19 @@ func (s *Terminal) saveDraft(d *Draft, fork bool) error {
 	if next.Key == "" {
 		next.Key, next.Scope = rand.Text(), s.scope
 	}
+	next.Unconfirmed = exact || next.Unconfirmed
 	next.Generation++
 	data, err := json.Marshal(&next)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := s.write("draft-"+next.Key, data); err != nil {
-		return err
+	published, err := s.publish("draft-"+next.Key, data, claim)
+	if !published {
+		return false, err
 	}
 	next.digest = sha256.Sum256(data)
 	*d = next
-	return nil
+	return true, nil
 }
 
 func validKey(key string) bool {

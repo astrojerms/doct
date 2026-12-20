@@ -234,7 +234,12 @@ func TestDraftQuitAfterSubmissionReceipt(t *testing.T) {
 					t.Fatal("receipt exited after Escape")
 				}
 			} else {
-				_, quit := m.Update(receipt)
+				_, discard := m.Update(receipt)
+				if discard == nil {
+					t.Fatal("confirmed write did not settle the saved draft")
+				}
+				requireScreen(t, m, "Waiting for receipt")
+				_, quit := m.Update(discard())
 				requireQuit(t, quit)
 				if v := m.View(); strings.Contains(v, draftQuitWarning) || strings.Contains(v, "Waiting for receipt") {
 					t.Fatalf("successful exit still renders a draft prompt:\n%s", v)

@@ -198,17 +198,18 @@ type model struct {
 	active, threadTop  int
 	discussion         []string
 	discussionScroll
-	draft           *draft
-	draftPost       *atomic.Uint32 // Shared with the submit command.
-	quitPending     bool
-	quitChecking    *preferences.Terminal // Profile pinned during a fresh quit check.
-	quitDraftCode   consoleConfirmation
-	quitCodeSeed    int
-	quitCodesIssued int
-	panel           *discussionPanel
-	batch           *privateReview
-	replies         replyAlerts
-	presence        presenceState
+	draft                *draft
+	draftPost            *atomic.Uint32 // Shared with the submit command.
+	quitPending          bool
+	quitChecking         *draftQuitCheck
+	quitOffscreenWarning bool
+	quitDraftCode        consoleConfirmation
+	quitCodeSeed         int
+	quitCodesIssued      int
+	panel                *discussionPanel
+	batch                *privateReview
+	replies              replyAlerts
+	presence             presenceState
 
 	compare    *comparisonState
 	compareGen uint64
@@ -228,10 +229,22 @@ type snapshotMsg struct {
 	view session.View
 	err  error
 }
+type draftCheckpoint struct {
+	store  *preferences.Terminal
+	record preferences.Draft
+}
+
 type appliedMsg struct {
-	result session.Result
+	result     session.Result
+	err        error
+	checkpoint *draftCheckpoint // Exact replacement written before the attempted post.
+	unsent     bool             // The write did not start; nil error means it was fenced.
+	markerErr  bool
+}
+
+type postDiscardedMsg struct {
+	record preferences.Draft
 	err    error
-	unsent bool // The write did not start; nil error means it was fenced.
 }
 
 const (
@@ -247,28 +260,10 @@ func (m *model) fenceDraftPost() bool {
 	return post != nil && (post.CompareAndSwap(draftPostQueued, draftPostFenced) || post.Load() == draftPostFenced)
 }
 
-func (d *draft) canSettleUnsent() bool {
-	return d != nil && d.store != nil && !d.checkpointFailed && d.record.Unconfirmed && !d.unconfirmed
-}
-
-// Capture only the exact checkpoint before clearing the model. Let the
-// command update it after dispatch is closed and the review is hidden.
-func (m *model) revokeDraftPost() tea.Cmd {
-	fenced := m.fenceDraftPost()
-	m.draftPost = nil
-	if !fenced {
-		return nil
-	}
-	m.task = ""
-	d := m.draft
-	if !d.canSettleUnsent() {
-		return nil
-	}
-	store, record := d.store, d.record
-	record.Unconfirmed = false
-	return func() tea.Msg {
-		_ = store.SaveCurrentDraft(&record)
-		return nil
+func (m *model) revokeDraftPost() {
+	if m.draftPost != nil {
+		m.fenceDraftPost()
+		m.draftPost, m.task = nil, ""
 	}
 }
 
@@ -289,7 +284,7 @@ func (m *model) Init() tea.Cmd {
 		}
 	}
 	if m.nav != nil {
-		return m.query()
+		return m.initNavigator()
 	}
 	if m.bound != nil {
 		return m.watchDocument()
@@ -305,13 +300,14 @@ func (m *model) Init() tea.Cmd {
 func (m *model) quit() tea.Cmd {
 	// Bubble Tea runs Quit asynchronously. Close dispatch now, before any
 	// queued input or callbacks can start more work in this program.
+	m.fenceDraftPost()
 	m.cancel()
 	m.presence.end()
 	return tea.Quit
 }
 
 func (m *model) fail(err error) tea.Cmd {
-	settle := m.revokeDraftPost()
+	m.revokeDraftPost()
 	m.fatal, m.batch = err, nil
 	if m.work != nil {
 		m.work.clearPersonal()
@@ -322,14 +318,7 @@ func (m *model) fail(err error) tea.Cmd {
 	m.continuity, m.find = continuity{}, findState{}
 	m.view, m.rows, m.discussion, m.mark = session.View{}, nil, nil, nil
 	m.discussionScroll = discussionScroll{}
-	quit := m.quit()
-	if settle == nil {
-		return quit
-	}
-	return func() tea.Msg {
-		settle()
-		return quit()
-	}
+	return m.quit()
 }
 
 func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
@@ -342,6 +331,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		default:
 			return m, nil
 		}
+	}
+	if result, ok := msg.(offscreenDraftResult); ok {
+		return m, m.finishOffscreenDraftQuit(result)
 	}
 	if m.nav != nil {
 		return m, m.navigate(msg)
@@ -466,7 +458,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.dirty {
 			return m, m.refresh()
 		}
-		if m.quitChecking != nil {
+		if m.quitChecking != nil && m.quitChecking.store != nil {
 			if cmd := m.finishDraftQuit(); cmd != nil {
 				return m, cmd
 			}
@@ -494,30 +486,30 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			return m, m.lockReview(msg.err)
 		}
-		settlingExit := m.quitPending && m.draftPost != nil
-		if msg.unsent && m.draftPost != nil {
-			m.task = ""
-		}
-		m.draftPost = nil
-		if m.bound != nil && errors.Is(msg.err, catalog.ErrUnavailable) {
-			return m, m.unavailable(msg.err)
-		}
-		if d := m.draft; msg.unsent && d.canSettleUnsent() {
-			record := d.record
-			record.Unconfirmed = false
-			if err := d.store.SaveCurrentDraft(&record); err == nil {
-				d.record = record
-			} else {
-				d.checkpointFailed = true
-				if !errors.Is(err, preferences.ErrDraftChanged) {
-					m.memoryOnly = true
-				}
+		checkpoint := msg.checkpoint
+		if d := m.draft; d != nil && checkpoint != nil {
+			d.record, d.checkpointFailed = checkpoint.record, false
+			if msg.err != nil {
+				d.unconfirmed = true
 			}
 		}
-		if msg.unsent && msg.err == nil {
-			return m, m.afterDraftPost(settlingExit)
+		settlingExit := m.quitPending && m.draftPost != nil
+		if m.bound != nil && errors.Is(msg.err, catalog.ErrUnavailable) {
+			if msg.unsent {
+				m.task = ""
+			}
+			return m, m.unavailable(msg.err)
 		}
-		if msg.err != nil {
+		switch {
+		case msg.markerErr:
+			m.draft.checkpointFailed = true
+			if errors.Is(msg.err, preferences.ErrDraftChanged) {
+				m.notice = "Draft changed · B drafts"
+			} else {
+				m.memoryOnly = true
+				m.notice = "Could not mark saved draft for sending"
+			}
+		case msg.err != nil:
 			m.suspendReview(msg.err)
 			if errors.Is(msg.err, session.ErrStale) || errors.Is(msg.err, session.ErrDenied) || m.panel != nil {
 				m.invalidate()
@@ -533,25 +525,42 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			} else if errors.Is(msg.err, session.ErrDenied) {
 				m.notice += ": not permitted"
 			}
-		} else {
+		case !msg.unsent:
 			m.savedOp = m.task
-			if d := m.draft; d != nil {
-				m.discard(d.store, d.record)
-			}
 			if msg.result.Thread != nil {
 				m.savedID = msg.result.Thread.ID
 			}
 			m.mark, m.draft, m.panel = nil, nil, nil
+			if checkpoint != nil {
+				// The accepted receipt owns only the checkpoint it marked.
+				// Keep exit pending until this exact discard has settled.
+				ctx := m.ctx
+				return m, func() tea.Msg {
+					if ctx.Err() != nil {
+						return nil
+					}
+					return postDiscardedMsg{checkpoint.record, checkpoint.store.Discard(checkpoint.record)}
+				}
+			}
 		}
-		m.task = ""
+		m.draftPost, m.task = nil, ""
 		return m, m.afterDraftPost(settlingExit)
+	case postDiscardedMsg:
+		m.finishDiscard(msg.record, msg.err)
+		m.draftPost, m.task = nil, ""
+		return m, m.afterDraftPost(m.quitPending)
 	}
 	return m, nil
 }
 
 func (m *model) afterDraftPost(settlingExit bool) tea.Cmd {
 	if settlingExit {
-		if cmd := m.checkDraftQuit(); cmd != nil || m.quitChecking != nil {
+		if m.batch != nil {
+			m.closeDraftQuit()
+			if cmd := m.leaveReview(); cmd != nil {
+				return cmd
+			}
+		} else if cmd := m.checkDraftQuit(); cmd != nil || m.quitChecking != nil {
 			return cmd
 		}
 	}
@@ -567,7 +576,7 @@ func (m *model) changedAuthority(v session.View) bool {
 func (m *model) disconnect() {
 	m.streaming, m.syncing, m.obsolete = false, true, m.loading
 	m.presence.disconnect()
-	if m.quitChecking != nil {
+	if m.quitChecking != nil && m.quitChecking.store != nil {
 		m.warnDraftQuit()
 	}
 }
@@ -580,7 +589,7 @@ func (m *model) retry(err error) tea.Cmd {
 	if m.view.Revision == "" || errors.Is(err, session.ErrAccess) {
 		return m.lockReview(err)
 	}
-	if m.quitChecking != nil {
+	if m.quitChecking != nil && m.quitChecking.store != nil {
 		m.warnDraftQuit()
 	}
 	m.refreshErr, m.syncing = err, true
@@ -626,50 +635,101 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		return m.refresh()
 	}
 	var post *atomic.Uint32
+	var checkpoint draftCheckpoint
 	if d := m.draft; d != nil && (a.Op == "comment" || a.Op == "reply") {
-		// An interrupted submit is uncertain even if we never get an
-		// appliedMsg. Do not make the copy on disk immediately resendable.
-		m.checkpoint(d, true)
 		post = new(atomic.Uint32)
 		m.draftPost = post
+		if d.store != nil && d.record.Key != "" {
+			// Bind the pending body and guards to the saved key and digest,
+			// even if the most recent edit could not update that checkpoint.
+			record := d.record
+			record.Revision, record.Thread, record.Target = a.Revision, a.ID, a.Target
+			record.Start, record.Quote, record.Body = a.Start, a.Quote, a.Body
+			checkpoint = draftCheckpoint{d.store, record}
+		}
 	}
 	m.task, m.syncing, m.obsolete = a.Op, true, m.loading
-	ctx, target, actor, images := m.ctx, m.target, m.view.Actor, m.images
-	if doc := m.bound; doc != nil {
-		displayed := m.view
-		return m.work.request(ctx, func() tea.Msg {
-			if post != nil && !post.CompareAndSwap(draftPostQueued, draftPostStarted) {
-				return appliedMsg{unsent: true}
-			}
-			result, err := doc.Apply(ctx, displayed, a)
-			return appliedMsg{result: result, err: err}
-		})
-	}
-	return func() tea.Msg {
-		if post != nil && post.Load() == draftPostFenced {
-			return appliedMsg{unsent: true}
-		}
-		if a.ExpectedDocumentID != nil {
-			// Recheck the current session before posting, without refreshing
-			// the guards sent to the writer. It checks them again under lock.
-			v, err := session.ReadWithAssets(ctx, target, images)
-			if err == nil && (!reflect.DeepEqual(actor, v.Actor) || actor != nil && v.Instance != a.Instance) {
-				err = session.ErrAccess
-			}
-			if err == nil && (v.Instance != a.Instance || v.DocumentID != *a.ExpectedDocumentID || v.Revision != a.Revision ||
-				a.Op == "reply" && replyIndex(v, a.ID) < 0) {
-				err = session.ErrStale
-			}
-			if err != nil {
-				return appliedMsg{err: err, unsent: true}
-			}
-		}
-		if post != nil && !post.CompareAndSwap(draftPostQueued, draftPostStarted) {
-			return appliedMsg{unsent: true}
-		}
+	ctx, target, displayed, images := m.ctx, m.target, m.view, m.images
+	var preflight tea.Cmd
+	var apply tea.Cmd = func() tea.Msg {
 		result, err := session.ApplyWithAssets(ctx, target, a, images)
 		return appliedMsg{result: result, err: err}
 	}
+	if doc := m.bound; doc != nil {
+		apply = m.work.request(ctx, func() tea.Msg {
+			result, err := doc.Apply(ctx, displayed, a)
+			return appliedMsg{result: result, err: err}
+		})
+		if post != nil {
+			preflight = m.work.request(ctx, func() tea.Msg {
+				v, err := doc.Read(ctx)
+				return postPreflight(displayed, v, a, err)
+			})
+		}
+	} else if a.ExpectedDocumentID != nil {
+		preflight = func() tea.Msg {
+			v, err := session.ReadWithAssets(ctx, target, images)
+			return postPreflight(displayed, v, a, err)
+		}
+	}
+	return func() tea.Msg {
+		if ctx.Err() != nil || post != nil && post.Load() == draftPostFenced {
+			return appliedMsg{unsent: true}
+		}
+		if preflight != nil {
+			receipt, ok := preflight().(appliedMsg)
+			if !ok {
+				return appliedMsg{unsent: true}
+			}
+			// An already-running preflight can report revocation even
+			// after the user has fenced the actual write.
+			if receipt.err != nil {
+				return receipt
+			}
+		}
+		if post != nil {
+			claim := func() bool {
+				return ctx.Err() == nil && post.CompareAndSwap(draftPostQueued, draftPostStarted)
+			}
+			if checkpoint.store != nil {
+				if post.Load() == draftPostFenced || ctx.Err() != nil {
+					return appliedMsg{unsent: true}
+				}
+				receipt := checkpoint
+				marked, err := receipt.store.MarkDraftSending(&receipt.record, claim)
+				if err != nil {
+					return appliedMsg{err: err, unsent: true, markerErr: true}
+				}
+				if !marked {
+					return appliedMsg{unsent: true}
+				}
+				msg, ok := apply().(appliedMsg)
+				if !ok {
+					return nil // The workspace program was already cancelled.
+				}
+				msg.checkpoint = &receipt
+				return msg
+			}
+			if !claim() {
+				return appliedMsg{unsent: true}
+			}
+		}
+		return apply()
+	}
+}
+
+// Recheck the live target without refreshing the guards sent to the writer.
+// A bound document is re-read only through its existing scoped client.
+func postPreflight(displayed, live session.View, a session.Action, err error) appliedMsg {
+	if err == nil && (differentPresentation(displayed, live) || !reflect.DeepEqual(displayed.Actor, live.Actor) ||
+		displayed.Actor != nil && live.Instance != a.Instance) {
+		err = session.ErrAccess
+	}
+	if err == nil && (live.Instance != a.Instance || a.ExpectedDocumentID != nil && live.DocumentID != *a.ExpectedDocumentID ||
+		live.Revision != a.Revision || a.Op == "reply" && replyIndex(live, a.ID) < 0) {
+		err = session.ErrStale
+	}
+	return appliedMsg{err: err, unsent: true}
 }
 
 func (m *model) invalidate() {

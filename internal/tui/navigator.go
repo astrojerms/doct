@@ -50,8 +50,23 @@ type queryResult struct {
 
 type queryTick uint64
 
+func (m *model) initNavigator() tea.Cmd {
+	if m.quitPending {
+		if !m.quitOffscreenWarning {
+			return m.checkDraftQuit()
+		}
+		return nil
+	}
+	return m.query()
+}
+
 func (m *model) query() tea.Cmd {
 	n := m.nav
+	if m.quitPending && n.generation == 0 {
+		// A handoff retired the previous view during exit. Do not
+		// start browsing the workspace unless the reviewer cancels.
+		return nil
+	}
 	if n.cancel != nil {
 		n.cancel()
 	}

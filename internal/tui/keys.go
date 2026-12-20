@@ -407,7 +407,7 @@ func (m *model) checkpointInput(d *draft) {
 		return
 	}
 	if d.Op != "comment" || d.store == m.store {
-		m.checkpoint(d, false)
+		m.checkpoint(d)
 		return
 	}
 	// A different profile can only receive subsequent input from an
@@ -417,7 +417,7 @@ func (m *model) checkpointInput(d *draft) {
 	}
 	store, record := d.store, d.record
 	d.store, d.record = m.store, preferences.Draft{}
-	if m.checkpoint(d, false) || d.Body == "" {
+	if m.checkpoint(d) || d.Body == "" {
 		m.discard(store, record)
 	}
 }
@@ -731,7 +731,7 @@ func (m *model) beginDraft(a session.Action) {
 	m.draft = &draft{Action: a, store: m.store}
 	if old, ok := m.takePrefill(a.ID, !a.Target.IsZero()); ok {
 		m.draft.Body, m.draft.record = old.text.body, old.record
-		m.checkpoint(m.draft, false)
+		m.checkpoint(m.draft)
 	}
 	if m.single && a.Op == "reply" {
 		m.threads = true

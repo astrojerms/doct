@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -51,7 +53,9 @@ type keptDraft struct {
 // have an older record's key and digest, even for a different selection.
 func (m *model) keepDraft(d *draft) keptDraft {
 	k := keptDraft{text: keptText{d.typedText(), d.unconfirmed || m.task != ""}, message: d.messageDraft()}
-	if d.store != nil && d.store == m.store && !d.checkpointFailed {
+	// A claimed writer can be between its claim and publishing the
+	// uncertainty marker. Its old unmarked checkpoint is not proof.
+	if d.store != nil && d.store == m.store && !d.checkpointFailed && d.record.Unconfirmed == k.text.unconfirmed {
 		k.record = keptRecord(d.record)
 	}
 	return k
@@ -231,7 +235,7 @@ func (m *model) visit(t *session.Thread) {
 
 // Checkpoint each input event, before a signal, handoff or lost response
 // can end the program. Never serialize an edit prefill or authenticated data.
-func (m *model) checkpoint(d *draft, sending bool) bool {
+func (m *model) checkpoint(d *draft) bool {
 	if d.store == nil {
 		return false
 	}
@@ -242,7 +246,7 @@ func (m *model) checkpoint(d *draft, sending bool) bool {
 	}
 	d.record.Revision, d.record.Thread, d.record.Target = d.Revision, d.ID, d.Target
 	d.record.Start, d.record.Quote, d.record.Body = d.Start, d.Quote, d.Body
-	d.record.Unconfirmed = sending || d.unconfirmed
+	d.record.Unconfirmed = d.unconfirmed
 	d.checkpointFailed = d.store.SaveDraft(&d.record) != nil
 	if d.checkpointFailed {
 		m.memoryOnly = true
@@ -274,11 +278,39 @@ func (m *model) leaveOrdinaryReview() tea.Cmd {
 	return m.checkDraftQuit()
 }
 
+type draftQuitCheck struct {
+	store  *preferences.Terminal // The current review's profile, pinned across its fresh read.
+	cancel context.CancelFunc    // The independent offscreen check, if any.
+}
+
 func (m *model) checkDraftQuit() tea.Cmd {
-	if m.work.hasOffscreenMessageDrafts() {
-		m.warnDraftQuit()
+	if cmd, missing := m.checkOffscreenDrafts(); missing {
+		m.warnOffscreenDraftQuit()
+		return nil
+	} else if cmd != nil {
+		return cmd
+	}
+	return m.checkCurrentDraftQuit()
+}
+
+func (m *model) finishOffscreenDraftQuit(msg offscreenDraftResult) tea.Cmd {
+	// This client is shared with the visible review. Losing workspace
+	// authority still requires revocation if Escape preceded the result.
+	if errors.Is(msg.err, session.ErrAccess) {
+		return m.unavailable(msg.err)
+	}
+	if m.quitChecking != msg.check {
 		return nil
 	}
+	m.clearDraftQuitCheck()
+	if msg.err != nil {
+		m.warnOffscreenDraftQuit()
+		return nil
+	}
+	return m.checkCurrentDraftQuit()
+}
+
+func (m *model) checkCurrentDraftQuit() tea.Cmd {
 	if p := m.panel; p != nil && p.detached != nil && p.detached.body != "" {
 		m.warnDraftQuit()
 		return nil
@@ -309,7 +341,7 @@ func (m *model) checkDraftQuit() tea.Cmd {
 	// Even without an invalidation, a peer may have changed a target.
 	// refresh marks any in-flight read dirty, so only a later read can
 	// finish the check. While it runs, input cannot change or post drafts.
-	m.quitChecking = m.store
+	m.quitChecking = &draftQuitCheck{store: m.store}
 	return m.refresh()
 }
 
@@ -323,7 +355,7 @@ func (m *model) finishDraftQuit() tea.Cmd {
 }
 
 func (m *model) draftsRecoverableOnQuit() bool {
-	if m.store == nil || *m.quitChecking != *m.store || m.fileChanged() {
+	if m.store == nil || *m.quitChecking.store != *m.store || m.fileChanged() {
 		return false
 	}
 	// Another terminal may have replaced or discarded a checkpoint
@@ -350,9 +382,22 @@ func (m *model) draftsRecoverableOnQuit() bool {
 	return true
 }
 
-func (m *model) warnDraftQuit() {
+func (m *model) clearDraftQuitCheck() {
+	if check := m.quitChecking; check != nil && check.cancel != nil {
+		check.cancel()
+	}
 	m.quitChecking = nil
+}
+
+func (m *model) warnDraftQuit() {
+	m.clearDraftQuitCheck()
+	m.quitOffscreenWarning = false
 	m.resetDraftQuitCode()
+}
+
+func (m *model) warnOffscreenDraftQuit() {
+	m.warnDraftQuit()
+	m.quitOffscreenWarning = true
 }
 
 func (m *model) resetDraftQuitCode() {
@@ -375,7 +420,8 @@ func (m *model) resetDraftQuitCode() {
 }
 
 func (m *model) closeDraftQuit() {
-	m.quitPending, m.quitChecking = false, nil
+	m.clearDraftQuitCheck()
+	m.quitPending, m.quitOffscreenWarning = false, false
 	m.quitDraftCode = consoleConfirmation{}
 	m.inspection++
 }
@@ -386,6 +432,9 @@ func (m *model) quitDraftKey(k tea.KeyMsg) tea.Cmd {
 	}
 	if k.Type == tea.KeyEsc {
 		m.closeDraftQuit()
+		if m.nav != nil && m.nav.generation == 0 && m.rendererStarted {
+			return m.query()
+		}
 		return nil
 	}
 	if m.draftPost != nil || m.quitChecking != nil || k.Type == tea.KeyCtrlC || !m.draftQuitFits() ||
@@ -410,7 +459,11 @@ func (m *model) discard(store *preferences.Terminal, record preferences.Draft) {
 	if store == nil || record.Key == "" {
 		return
 	}
-	if err := store.Discard(record); err != nil {
+	m.finishDiscard(record, store.Discard(record))
+}
+
+func (m *model) finishDiscard(record preferences.Draft, err error) {
+	if err != nil {
 		if err == preferences.ErrDraftChanged {
 			m.notice = "Draft changed · B drafts"
 			return
@@ -464,18 +517,22 @@ func (m *model) recoverParkedFrom(saved []preferences.Draft) {
 // Data on disk is evidence, never an action. Reconstruct only a comment or
 // reply from a verified target, exact range or visible open thread.
 func (m *model) eligible(d preferences.Draft) bool {
-	if m.readOnly() || d.Revision != m.view.Revision {
+	return !m.readOnly() && draftTargetCurrent(m.view, m.batch != nil, d)
+}
+
+func draftTargetCurrent(v session.View, presentation bool, d preferences.Draft) bool {
+	if d.Revision != v.Revision {
 		return false
 	}
 	if !d.Target.IsZero() {
-		_, _, ok := artifact.Lookup(m.view.Artifacts, d.Target)
-		return ok && m.batch == nil && d.Thread == "" && d.Start == nil && d.Quote == ""
+		_, _, ok := artifact.Lookup(v.Artifacts, d.Target)
+		return ok && !presentation && d.Thread == "" && d.Start == nil && d.Quote == ""
 	}
 	if d.Thread != "" {
-		return (m.batch == nil || m.view.Presentation.Finished) && d.Start == nil && d.Quote == "" && replyIndex(m.view, d.Thread) >= 0
+		return (!presentation || v.Presentation.Finished) && d.Start == nil && d.Quote == "" && replyIndex(v, d.Thread) >= 0
 	}
-	return m.batch == nil && d.Start != nil && *d.Start >= 0 && *d.Start < len(m.view.Markdown) && d.Quote != "" &&
-		strings.HasPrefix(m.view.Markdown[*d.Start:], d.Quote)
+	return !presentation && d.Start != nil && *d.Start >= 0 && *d.Start < len(v.Markdown) && d.Quote != "" &&
+		strings.HasPrefix(v.Markdown[*d.Start:], d.Quote)
 }
 
 func replyIndex(v session.View, id string) int {

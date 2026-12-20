@@ -881,7 +881,7 @@ func (m *model) draftQuitScreen() string {
 	default:
 		rows[0] = heading("Quit with an unsaved draft?", m.width, true, false)
 		warning := draftQuitWarning
-		if m.work.hasOffscreenMessageDrafts() {
+		if m.quitOffscreenWarning {
 			warning = offscreenDraftQuitWarning
 		}
 		rows[1] = line(warning, m.width)

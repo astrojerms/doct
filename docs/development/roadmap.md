@@ -14,11 +14,10 @@ and make decisions without copying feedback into chat. Check
 
 Reassess these candidates after using the review workflows on real designs.
 
-- [v0.22.0: Review dashboard](https://github.com/astrojerms/doct/milestone/22).
+- [Review dashboard](https://github.com/astrojerms/doct/issues/94).
   Find pending decisions, new replies, and work waiting on agents across
   selected projects. Search, resume, archive, promote, export, or clean up
   eligible reviews from the browser or terminal.
-  [Dashboard scenarios](https://github.com/astrojerms/doct/issues/94).
 - [v0.23.0: Rich technical artifacts](https://github.com/astrojerms/doct/milestone/23).
   Compare architectures side by side, zoom diagrams, and annotate wireframes.
   Explore D2, math, charts from CSV or JSON, and OpenAPI previews. Keep
@@ -72,7 +71,20 @@ clients must refuse unsupported versions rather than discard evidence.
 | Report feedback addressed, or accept a proposal and record its applied revision | 7 |
 | Submit a design answer in a presentation | 8 |
 
-### v0.21.0: Interactive design documents
+### [v0.22.0](https://github.com/astrojerms/doct/releases/tag/v0.22.0): Review workflow improvements
+
+Use the keyboard to [comment on an exact browser search match](../guides/browser.md#browser-shortcuts-and-search)
+or open [Review activity](../guides/browser.md#check-review-activity) to find
+unread discussions and work waiting for you. In the terminal, doct warns
+before quitting if it can't verify recovery of an unsent comment or reply.
+
+Use [`doct help COMMAND`](../reference/cli.md#get-help-for-a-command) for
+focused help, or [inspect possible placements](../reference/cli.md#inspect-possible-placements)
+before reattaching a discussion in the browser or CLI. This release doesn't
+introduce a sidecar format. See [#115](https://github.com/astrojerms/doct/issues/115)
+for release status.
+
+### [v0.21.0](https://github.com/astrojerms/doct/releases/tag/v0.21.0): Interactive design documents
 
 [Ask for a decision](../guides/questions.md) in a Markdown code block.
 Reviewers can choose or rank options, approve or decline, adjust an integer
@@ -84,9 +96,9 @@ permission to act.
 `doct questions` or the MCP `questions` tool. Follow the original discussion
 by ID. A change anywhere in the document makes earlier choices stale.
 [Upgrade everyone](../getting-started/installation.md#upgrade-a-shared-review)
-before sending the first answer. Use v0.21.0 once published. See the
-[milestone](https://github.com/astrojerms/doct/milestone/21) and
-[#93](https://github.com/astrojerms/doct/issues/93) for release status.
+to v0.21.0 or later before sending the first answer. See the
+[milestone](https://github.com/astrojerms/doct/milestone/21) and the
+[release verification on #93](https://github.com/astrojerms/doct/issues/93#issuecomment-7860776274).
 
 ### [v0.20.0](https://github.com/astrojerms/doct/releases/tag/v0.20.0): Iterative document review
 

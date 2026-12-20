@@ -10,9 +10,9 @@ mode=$1
 arch=$2
 bundle=$(cd "$3" && pwd -P)
 version=$(<packaging/macos/version)
-previous=v0.20.0
-previous_commit=779118d1da6b43b56c65a85899fb14d674fbd432
-previous_manifest=c5829380f63fbdb170129d449a85daaa2e7390377697dbd1baa6047a3a9f0f9a
+previous=v0.21.0
+previous_commit=325f597c7f3329f4bcd5f5fc376ecc82bafed2da
+previous_manifest=a18c3b733ddc3e06c05758b8c71056a08934e8efce3fcf84df89235c07e6272f
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
     fail 'native tests require a disposable GitHub-hosted runner'
@@ -126,35 +126,38 @@ check_answer_upgrade() (
     cmp v7.json plan.md.doct.json
     submit_answer v7.json
     cp plan.md.doct.json v8.json
-    run_doct questions plan.md --json |
-        jq -e --slurpfile old v7.json --slurpfile saved v8.json \
-            --slurpfile request send.json --slurpfile receipt receipt.json '
-            $saved[0] as $review | $request[0] as $send | $receipt[0] as $ack |
-            $review.deliveries[0] as $delivery | $review.threads[1] as $thread |
-            $thread.messages[0] as $opener |
-            $review.version == 8 and $review.document_id == $old[0].document_id and
-            ($review.threads | length == 2) and $review.threads[0] == $old[0].threads[0] and
-            $thread.original_quote == $send.comments[0].quote and
-            $opener.answer == $send.comments[0].answer and $opener.author == $send.author and
-            ($review.deliveries | length == 1) and $delivery.cursor == 1 and
-            $delivery.review_id == $send.review_id and $delivery.submission_id == $send.submission_id and
-            $delivery.items[0].thread_id == $thread.id and $delivery.items[0].message_id == $opener.id and
-            $ack.cursor == 1 and $ack.thread_ids == [$thread.id] and $ack.finish == false and
-            .questions[0].answered == true and (.answers | length == 1) and
-            (.answers[0] | .thread_id == $thread.id and .message_id == $opener.id and
-                .answer == $opener.answer and .revision == $send.revision and .stale == false)
-        ' > /dev/null
-
-    # The old strict decoder encounters unknown fields before checking the version.
-    active=$work/old/doct
-    check_refusal v8.json 'malformed review JSON or unsupported field'
-    run_doct read plan.md | cmp - original.md
+    local client
+    for client in "$active" "$work/old/doct"; do
+        (active=$client; run_doct questions plan.md --json) |
+            jq -e --slurpfile old v7.json --slurpfile saved v8.json \
+                --slurpfile request send.json --slurpfile receipt receipt.json '
+                $saved[0] as $review | $request[0] as $send | $receipt[0] as $ack |
+                $review.deliveries[0] as $delivery | $review.threads[1] as $thread |
+                $thread.messages[0] as $opener |
+                $review.version == 8 and $review.document_id == $old[0].document_id and
+                ($review.threads | length == 2) and $review.threads[0] == $old[0].threads[0] and
+                $thread.original_quote == $send.comments[0].quote and
+                $opener.answer == $send.comments[0].answer and $opener.author == $send.author and
+                ($review.deliveries | length == 1) and $delivery.cursor == 1 and
+                $delivery.review_id == $send.review_id and $delivery.submission_id == $send.submission_id and
+                $delivery.items[0].thread_id == $thread.id and $delivery.items[0].message_id == $opener.id and
+                $ack.cursor == 1 and $ack.thread_ids == [$thread.id] and $ack.finish == false and
+                .questions[0].answered == true and (.answers | length == 1) and
+                (.answers[0] | .thread_id == $thread.id and .message_id == $opener.id and
+                    .answer == $opener.answer and .revision == $send.revision and .stale == false)
+            ' > /dev/null
+        cmp original.md plan.md
+        cmp v8.json plan.md.doct.json
+    done
+    (active=$work/old/doct; run_doct read plan.md) | cmp - original.md
+    cmp original.md plan.md
+    cmp v8.json plan.md.doct.json
 )
 
-# Address evidence already makes v0.20 decode strictly. Use a separate copy
-# with only ordinary comments so the answer must trigger refusal itself.
+# In a separate copy, let the predecessor continue the discussion after the
+# current presentation publishes its first structured answer.
 check_live_answer() (
-    local listener url answer_id
+    local listener url answer_id client
     local online=(/usr/bin/env -i HOME="$home" PATH="$review_path")
     mkdir live
     cd live
@@ -175,26 +178,29 @@ check_live_answer() (
     submit_answer ../resumed.json
     cp plan.md.doct.json v8.json
 
-    # The predecessor can preflight a reply without reading the discussion.
-    # Refuse the write itself, not just a later read of the changed review.
     answer_id=$(jq -er '.thread_ids[0]' receipt.json)
-    local reply=(reply "$url" "$answer_id" --author Lee --body 'Why?' --json)
-    if "${online[@]}" "$work/old/doct" "${reply[@]}" > output 2> error; then
-        fail 'previous client replied without understanding the answer'
-    fi
-    [[ ! -s output ]] || fail 'previous client returned a partial reply'
-    grep -F 'Doct-Questions: 1' error
+    "${online[@]}" "$work/old/doct" thread "$url" "$answer_id" --json |
+        jq -e --slurpfile saved v8.json --arg id "$answer_id" '
+            $saved[0].threads[1] as $answer |
+            $saved[0].version == 8 and .thread.id == $id and .thread.messages == $answer.messages and
+            .thread.answer_selection.stale == false
+        ' > /dev/null
     cmp original.md plan.md
     cmp v8.json plan.md.doct.json
 
-    "${online[@]}" "$active" "${reply[@]}" > reply.json
-    jq -e --slurpfile send send.json --slurpfile reply reply.json '
+    "${online[@]}" "$work/old/doct" reply "$url" "$answer_id" --author Lee --body 'Why?' --json > previous-reply.json
+    "${online[@]}" "$active" reply "$url" "$answer_id" --author Jo --body 'Check the logs.' --json > reply.json
+    jq -e --slurpfile saved v8.json --slurpfile send send.json \
+        --slurpfile previous previous-reply.json --slurpfile reply reply.json '
         $send[0].comments[0] as $item | $reply[0].thread as $thread |
-        $thread.id == .threads[1].id and $thread.messages == .threads[1].messages and
+        $thread.id == $saved[0].threads[1].id and $thread.id == .threads[1].id and
+        $thread.id == $previous[0].thread.id and $thread.messages[:2] == $previous[0].thread.messages and
+        $thread.messages == .threads[1].messages and $thread.messages[0] == $saved[0].threads[1].messages[0] and
         $thread.original_quote == $item.quote and $thread.messages[0].answer == $item.answer and
         $thread.answer_selection == {revision: $send[0].revision, start: $item.start,
             end: ($item.start + ($item.quote | utf8bytelength)), stale: false} and
-        ($thread.messages | map([.author, .body])) == [[$send[0].author, $item.body], ["Lee", "Why?"]]
+        ($thread.messages | map([.author, .body])) ==
+            [[$send[0].author, $item.body], ["Lee", "Why?"], ["Jo", "Check the logs."]]
     ' plan.md.doct.json > /dev/null
     "${online[@]}" "$work/old/doct" reply "$url" "$id" --author Lee --body 'Ready.' --json |
         jq -e --arg id "$id" '.thread.id == $id and .thread.messages[-1].body == "Ready."' > /dev/null
@@ -202,18 +208,13 @@ check_live_answer() (
     cp plan.md.doct.json replied.json
     printf 'Plain prose.\n' > edited.md
     cp edited.md plan.md
-    "${online[@]}" "$active" threads "$url" --json |
-        jq -e --slurpfile send send.json '
-            .threads[1] | .answer_selection.stale == true and
-            .answer_selection.revision == $send[0].revision and
-            .messages[0].answer == $send[0].comments[0].answer and
-            .messages[0].body == $send[0].comments[0].body
-        ' > /dev/null
-    if "${online[@]}" "$work/old/doct" threads "$url" --json > output 2> error; then
-        fail 'previous reader accepted a live answer without its question'
-    fi
-    [[ ! -s output ]] || fail 'previous reader returned partial feedback'
-    grep -F 'invalid session response' error
+    for client in "$active" "$work/old/doct"; do
+        "${online[@]}" "$client" threads "$url" --json |
+            jq -e --slurpfile saved replied.json --slurpfile reply reply.json '
+                [.threads[] | {id, messages}] == [$saved[0].threads[] | {id, messages}] and
+                .threads[1].answer_selection == ($reply[0].thread.answer_selection | .stale = true)
+            ' > /dev/null
+    done
     cmp edited.md plan.md
     cmp replied.json plan.md.doct.json
 )

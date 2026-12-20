@@ -665,3 +665,13 @@ The browser and terminal SHALL distinguish an unauthenticated display name from 
 - **WHEN** a reviewer needs to inspect identity or select a live target in a script
 - **THEN** the guidance distinguishes a supplied flag, the environment, the saved name returned by `doct author --json`, the local fallback, and the protected actor
 - **AND** it distinguishes a live command target from workspace fragments and message links without changing accepted arguments or output
+
+### Requirement: Keep reading primary in the browser and terminal
+
+The browser and terminal reader SHALL distinguish document, active discussion, and surrounding controls. The current thread and draft safety SHALL remain understandable without color. Changing viewport, theme, or pane SHALL NOT change the source target or private draft.
+
+#### Scenario: Follow a passage in a compact review
+
+- **WHEN** a reviewer follows a marked passage, opens its discussion, and changes viewport or pane
+- **THEN** the same thread and its draft remain available and existing keyboard paths still work
+- **AND** document content, thread status, and draft state remain distinct with or without color

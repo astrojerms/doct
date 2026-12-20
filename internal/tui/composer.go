@@ -19,6 +19,16 @@ func (m *model) multiline() bool {
 	return true
 }
 
+const recipientPrefix = "to "
+
+func (d *draft) recipientOverflow(width int) bool {
+	return d.Op == "request" && d.Assignee != "" && len(d.Assignee) > width-len(recipientPrefix)
+}
+
+func (d *draft) recipientLast(width int) int {
+	return max(0, len(d.Assignee)-width)
+}
+
 func (m *model) insertText(text string) {
 	if !m.multiline() {
 		text = Safe(text)

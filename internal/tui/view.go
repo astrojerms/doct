@@ -801,7 +801,14 @@ func (m *model) screen() string {
 	if m.quitPending {
 		return m.draftQuitScreen()
 	}
-	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.unavailable || b.preview && !m.help) {
+	b := m.batch
+	if b != nil && (b.prompt != "" || b.locked != "" || b.unavailable) {
+		return m.reviewScreen()
+	}
+	if d := m.draft; d != nil && d.recipientView > 0 {
+		return m.recipientScreen(d)
+	}
+	if b != nil && b.preview && !m.help {
 		return m.reviewScreen()
 	}
 	if c := m.compare; c != nil && c.shown {

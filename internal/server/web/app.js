@@ -322,8 +322,8 @@ function selectedPassage() {
 $('#copy-passage').onclick = () => workspace.share(selectedPassage());
 $('#bookmark-passage').onclick = () => workspace.bookmark(selectedPassage());
 
-function attach({id, revision, instance}, {start, quote}) {
-  return save({op: 'reattach', id, revision, instance, start, quote});
+function attach(target, {start, quote}) {
+  return save({...target, start, quote});
 }
 
 function reattach(thread, opener) {

@@ -2,6 +2,7 @@
 package session
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -251,8 +252,8 @@ func LocalApply(path string, a Action) (Result, error) {
 	return LocalApplyAs(path, a, review.Access{})
 }
 
-// LocalGuardedReply is for direct file callers only. Ordinary actions,
-// including replies received over HTTP, still reject the guard field.
+// LocalGuardedReply is for direct file callers only. Ordinary replies,
+// including those received over HTTP, still reject the guard field.
 func LocalGuardedReply(path string, a Action, access review.Access) (Result, error) {
 	if access.Role != "" || access.Agent || Remote(path) {
 		return Result{}, ErrDenied
@@ -441,8 +442,11 @@ func (a Action) checkGuards() error {
 		return fmt.Errorf("%s does not take expected_document_id", a.Op)
 	}
 	if !a.Managed() {
-		if a.Guard != "" || a.Undo != "" {
+		if a.Undo != "" || a.Guard != "" && a.Op != "reattach" {
 			return fmt.Errorf("%s does not take a guard or undo action", a.Op)
+		}
+		if a.Guard != "" && (strings.TrimSpace(a.Guard) == "" || strings.TrimSpace(a.Revision) == "" || strings.TrimSpace(a.ID) == "") {
+			return errors.New("guarded reattachment requires a thread ID, revision and discussion guard")
 		}
 		return nil
 	}
@@ -521,7 +525,10 @@ func (a Action) change(file *review.File, source []byte, revision string, access
 		return t, true, err
 	}
 	t, err := file.Find(a.ID)
-	if a.replyGuard != "" && (err != nil || file.Project(access).ThreadGuard(t) != a.replyGuard) {
+	// Guarded reattachments and explicit local replies both depend on the
+	// discussion inspected before this write, not just the source bytes.
+	guard := cmp.Or(a.Guard, a.replyGuard)
+	if guard != "" && (err != nil || file.Project(access).ThreadGuard(t) != guard) {
 		return nil, false, review.ErrStale
 	}
 	if err != nil {

@@ -105,6 +105,30 @@ test('an edit in flight cannot move the thread even when the bytes still match',
   expect(cli('thread', file, id).thread.anchor).toEqual(before.thread.anchor);
 });
 
+test('a competing placement wins while the inspected choice is in flight', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'First queue. Second queue. Third queue.');
+  const { thread: { id } } = cli('highlight', file, '--quote=queue', '--start=6');
+  const url = await start();
+  await openLive(page, url);
+  const before = cli('thread', file, id);
+  await button(card(page, id), 'Reattach').click();
+  let winner;
+  await page.route('**/api/threads', route => {
+    winner = cli('reattach', file, id, '--quote=queue', '--start=20');
+    return route.continue();
+  }, { times: 1 });
+  const response = page.waitForResponse(`${url}/api/threads`);
+  await button(preview(page), 'Attach to match 3').click();
+  const rejected = await response;
+  expect(rejected.request().postDataJSON()).toMatchObject({
+    op: 'reattach', id, revision: before.revision, guard: before.thread.controls[0].guard, start: 33,
+  });
+  expect(rejected.status()).toBe(409);
+  expect(winner.revision).toBe(before.revision);
+  expect(cli('thread', file, id).thread.anchor).toEqual(winner.thread.anchor);
+});
+
 test('select a rewritten passage manually when no exact copy remains', async ({ page, session }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   const { file, cli, start } = session;

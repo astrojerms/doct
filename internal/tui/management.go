@@ -48,7 +48,7 @@ func messageIndex(t *session.Thread, id string) int {
 func (m *model) manage(key string) {
 	if key == "A" {
 		if m.view.Actor != nil {
-			m.notice = "Your signed-in account sets your name"
+			m.notice = "Not permitted · your signed-in account sets your name"
 			return
 		}
 		m.draft = &draft{Action: session.Action{Op: "author"}}

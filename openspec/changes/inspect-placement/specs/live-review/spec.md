@@ -20,3 +20,10 @@ The browser SHALL offer inspection through the existing Reattach action for edit
 
 - **WHEN** the document revision, session, review identity, or reviewed thread changes while the preview is open
 - **THEN** the browser invalidates the old choices rather than using new preconditions for an old choice
+
+#### Scenario: A competing write arrives before the inspected choice
+
+- **WHEN** an editor chooses a match or a manual replacement and another editor moves the same thread before the write acquires the lock
+- **THEN** the browser submits the inspected whole-thread guard and the writer compares it with the current thread under the write lock
+- **AND** the stale choice receives a conflict and leaves the newer placement intact even if the Markdown revision is unchanged
+- **AND** existing manual `reattach` clients can still omit the guard

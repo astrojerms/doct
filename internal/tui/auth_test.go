@@ -36,6 +36,7 @@ func TestTerminalRoleControls(t *testing.T) {
 			t.Errorf("reader could activate %q", key)
 		}
 	}
+	deliver(t, reader, tea.WindowSizeMsg{Width: 80, Height: 40})
 	deliver(t, reader, runes("?"))
 	if v := reader.View(); strings.Contains(v, "comment / highlight") || strings.Contains(v, "resolve") || !strings.Contains(v, "previous / next thread") {
 		t.Fatal(v)

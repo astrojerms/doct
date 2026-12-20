@@ -17,6 +17,7 @@ import (
 type command struct {
 	agentops.Request
 	path, role, reviewID string
+	cursor               string
 	asJSON, clearAuthor  bool
 	bodyStdin            bool
 	assets               []string // nil unless this invocation permits local grants
@@ -117,7 +118,7 @@ func (c *command) parse(args []string) error {
 	var start, end, target, expected string
 	switch c.Op {
 	case "reattach-candidates":
-		values["--start"], values["--revision"] = &start, &c.Revision
+		values["--start"], values["--revision"], values["--cursor"] = &start, &c.Revision, &c.cursor
 	case "address":
 		// Never inferred: every target supplies the inspected guard and revision.
 		requireGuard = true
@@ -175,8 +176,8 @@ func (c *command) parse(args []string) error {
 	if err := c.options(args, values); err != nil {
 		return err
 	}
-	if c.Op == "reattach-candidates" && (start == "") != (c.Revision == "") {
-		return errors.New("continue with both --start and --revision from the inspected page")
+	if c.Op == "reattach-candidates" && ((start == "") != (c.Revision == "") || (start == "") != (c.cursor == "")) {
+		return errors.New("continue with --start, --revision and --cursor from the inspected page")
 	}
 	if c.Op == "reply" && (c.Guard != "" || c.bodyStdin) {
 		if c.DocumentID != "" || !localMarkdown(c.path) {
@@ -319,7 +320,7 @@ func (c *command) options(args []string, values map[string]*string) error {
 				return fmt.Errorf("%s cannot be empty", name)
 			}
 			switch name {
-			case "--guard", "--confirm", "--undo", "--set", "--revision", "--instance":
+			case "--guard", "--confirm", "--undo", "--set", "--revision", "--instance", "--cursor":
 				if strings.TrimSpace(value) == "" {
 					return fmt.Errorf("%s requires a nonblank value", name)
 				}

@@ -6,10 +6,18 @@ For one visible text thread, `doct reattach-candidates PATH ID [--json]` SHALL i
 
 #### Scenario: Continue across overlapping occurrences
 
-- **GIVEN** a multibyte quote with more than eight overlapping copies
+- **GIVEN** a multibyte quote with more than sixteen overlapping copies
 - **WHEN** a reader requests JSON and follows the indicated continuation on the same revision
 - **THEN** the pages identify every exact range once, with bounded context and no second document payload
 - **AND** reattachment without a required start still reports at most eight starts
+
+#### Scenario: Continue only the inspected selection
+
+- **GIVEN** a page with `next_start`, `revision`, and an opaque `next_cursor`
+- **WHEN** the reader continues with `--start`, `--revision`, and `--cursor`
+- **THEN** the command checks the page boundary, review, session, thread ID, exact stored selection, and current revision before returning more matches
+- **AND** if someone reattaches the thread to different text that also matches at that byte, the command rejects the continuation without output and directs the reader to start again
+- **AND** a reply alone does not invalidate the continuation
 
 #### Scenario: The last copy might be unrelated
 

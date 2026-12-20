@@ -73,7 +73,7 @@ Usage (PATH is a local file or a session URL):
   doct reply PATH ID --body TEXT [--author NAME]
   doct resolve PATH ID
   doct reopen PATH ID
-  doct reattach-candidates PATH ID [--start N --revision REV] [--json]
+  doct reattach-candidates PATH ID [--start N --revision REV --cursor TOKEN] [--json]
   doct reattach PATH ID --quote TEXT [--start N]
   doct link PATH MESSAGE_ID
   doct edit PATH MESSAGE_ID --body TEXT --guard TOKEN

@@ -50,7 +50,8 @@ func TestReattachCandidates(t *testing.T) {
 		}
 		return page
 	}
-	page := inspect()
+	first := inspect()
+	page := first
 	revision := page.Revision
 	count := 0
 	for {
@@ -68,18 +69,19 @@ func TestReattachCandidates(t *testing.T) {
 		if page.NextStart == nil {
 			break
 		}
-		page = inspect("--revision", revision, "--start", strconv.Itoa(*page.NextStart))
+		page = inspect("--revision", revision, "--start", strconv.Itoa(*page.NextStart), "--cursor", page.NextCursor)
 	}
 	if count != 42 || review() != before {
 		t.Fatalf("inspection changed discussion or missed overlaps: %d candidates", count)
 	}
-	if text := invoke(t, "reattach-candidates", path, id); !strings.Contains(text, "More matches:") || !strings.Contains(text, revision) {
+	if text := invoke(t, "reattach-candidates", path, id); !strings.Contains(text, "More matches:") ||
+		!strings.Contains(text, revision) || !strings.Contains(text, "--cursor "+first.NextCursor) {
 		t.Fatalf("missing continuation or revision: %s", text)
 	}
 	last := strconv.Itoa(page.Candidates[len(page.Candidates)-1].Start)
 	write(source + "!") // All the inspected ranges still match.
 	for _, args := range [][]string{
-		{"reattach-candidates", path, id, "--start", last, "--revision", revision},
+		{"reattach-candidates", path, id, "--start", strconv.Itoa(*first.NextStart), "--revision", revision, "--cursor", first.NextCursor},
 		{"reattach", path, id, "--quote", page.Quote, "--start", last, "--revision", revision},
 	} {
 		var out bytes.Buffer
@@ -105,6 +107,56 @@ func TestReattachCandidates(t *testing.T) {
 	}
 }
 
+func TestReattachCandidatesRequireSameSelection(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("DOCT_AUTHOR", "Jo")
+	const path = "plan.md"
+	if err := os.WriteFile(path, []byte(strings.Repeat("ab", 20)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	inspect := func(id string, flags ...string) placementPage {
+		t.Helper()
+		data := invoke(t, append([]string{"reattach-candidates", path, id, "--json"}, flags...)...)
+		var p placementPage
+		if err := json.Unmarshal([]byte(data), &p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	id := discussionResult(t, "highlight", path, "--quote=a", "--start=0").Thread.ID
+	first := inspect(id)
+	if first.NextStart == nil || *first.NextStart != 32 || first.NextCursor == "" {
+		t.Fatalf("missing continuation: %+v", first)
+	}
+	flags := []string{"--start=32", "--revision", first.Revision, "--cursor", first.NextCursor}
+	invoke(t, "reply", path, id, "--body=Evidence")
+	if last := inspect(id, flags...); len(last.Candidates) != 4 || last.NextStart != nil || last.NextCursor != "" {
+		t.Fatalf("reply changed the selection: %+v", last)
+	}
+	reject := func(id string, flags ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		args := append([]string{"reattach-candidates", path, id, "--json"}, flags...)
+		if err := run(args, &out); !errors.Is(err, session.ErrStale) || out.Len() != 0 {
+			t.Fatalf("mixed placement pages: %v, %s", err, out.Bytes())
+		}
+	}
+	other := discussionResult(t, "highlight", path, "--quote=a", "--start=0").Thread.ID
+	reject(other, flags...)
+	reject(id, "--start=34", "--revision", first.Revision, "--cursor", first.NextCursor)
+	// At byte 32 both the old quote and its replacement still match.
+	for _, choice := range [][]string{{"--quote=a", "--start=2"}, {"--quote=ab", "--start=0"}} {
+		moved := discussionResult(t, append([]string{"reattach", path, id}, choice...)...)
+		if moved.Revision != first.Revision {
+			t.Fatal("fixture changed Markdown")
+		}
+		reject(id, flags...)
+	}
+	if fresh := inspect(id); fresh.Quote != "ab" || fresh.Candidates[0].Start != 0 {
+		t.Fatalf("restart did not use the replacement: %+v", fresh)
+	}
+}
+
 func TestReattachCandidatesRejectsInvalidScope(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if err := os.WriteFile("plan.md", []byte("no review"), 0600); err != nil {
@@ -119,10 +171,14 @@ func TestReattachCandidatesRejectsInvalidScope(t *testing.T) {
 			t.Fatalf("expected rejection of %q: %v, %s", args, err, out.Bytes())
 		}
 	}
-	for _, flag := range []string{"--start=1", "--revision=r", "--asset=secret", "--author=Sam", "--quote=other"} {
+	for _, flags := range [][]string{
+		{"--start=1"}, {"--revision=r"}, {"--cursor=c"}, {"--start=1", "--revision=r"},
+		{"--revision=r", "--cursor=c"}, {"--start=1", "--cursor=c"},
+		{"--asset=secret"}, {"--author=Sam"}, {"--quote=other"},
+	} {
 		cmd := newCommand("reattach-candidates")
-		if err := cmd.parse([]string{"plan.md", "id", flag}); err == nil {
-			t.Errorf("accepted %q", flag)
+		if err := cmd.parse(append([]string{"plan.md", "id"}, flags...)); err == nil {
+			t.Errorf("accepted %q", flags)
 		}
 	}
 	if _, err := os.Stat("plan.md.doct.json"); !errors.Is(err, os.ErrNotExist) {

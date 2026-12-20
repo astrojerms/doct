@@ -58,6 +58,16 @@ func TestCompactIdentityAndSettingsHelp(t *testing.T) {
 	}
 }
 
+func TestFinishedPresentationShowsReplyConfirmation(t *testing.T) {
+	m := presentationModel(t)
+	m.view.Presentation.Finished = true
+	m.reader.Confirm = true
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+	deliver(t, m, runes("?"))
+	requireScreen(t, m, "Confirm before sending replies: on.")
+	requireFits(t, m)
+}
+
 func TestReaderInspectsBareHighlight(t *testing.T) {
 	local := localModel(t, "Passage")
 	deliver(t, local, runes("v$H"))

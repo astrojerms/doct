@@ -251,6 +251,29 @@ test('share a message from the second queue, follow from another discussion and 
   expect(readFileSync(design.file, 'utf8')).toBe(source);
 });
 
+test('distinguish target IDs that differ only by spaces without navigating', async ({ page, workspace }) => {
+  const { plan, design, start } = workspace;
+  const targets = [[plan, 'old  discussion'], [design, 'old discussion']];
+  for (const [doc, id] of targets) {
+    const sidecar = `${doc.file}.doct.json`;
+    const data = JSON.parse(readFileSync(sidecar));
+    data.threads[0].id = id;
+    writeFileSync(sidecar, JSON.stringify(data));
+  }
+  await gotoReview(page, await start());
+  await page.locator('#workspace-search').click();
+  await page.locator('#workspace-query').fill('double-check');
+  await page.locator('#workspace-submit').click();
+  for (const [doc, id] of targets) {
+    const details = targetDetails(row(page, doc).first());
+    await details.locator('summary').press('Enter');
+    const field = details.getByText('Thread ID', { exact: true }).locator('+ dd');
+    await expect(field).toBeVisible();
+    expect(await field.innerText()).toBe(id);
+  }
+  expect(new URL(page.url()).hash).toBe('');
+});
+
 test('preserve exact byte targets in search, bookmarks and pasted links; never relocate a stale passage', async ({ page, workspace }) => {
   const { plan, design, start, revision, thread } = workspace;
   const url = await start();

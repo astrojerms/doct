@@ -671,12 +671,16 @@ func (m *model) helpLines() []string {
 	}
 	add("Theme and density changes last for this session.")
 	add("User settings.json supplies saved defaults.")
-	if !m.readOnly() && m.batch == nil {
-		if m.reader.Confirm {
-			add("Confirm before sending comments and replies: on.")
-		} else {
-			add("Confirm before sending comments and replies: off.")
+	if !m.readOnly() && (m.batch == nil || m.view.Presentation.Finished) {
+		actions := "comments and replies"
+		if m.batch != nil {
+			actions = "replies"
 		}
+		setting := "off."
+		if m.reader.Confirm {
+			setting = "on."
+		}
+		add("Confirm before sending " + actions + ": " + setting)
 		add("Required destructive prompts still apply.")
 	}
 	if m.canParticipate() {
@@ -700,7 +704,7 @@ func (m *model) helpLines() []string {
 	add("Ctrl+L              Review → Focus (threads) → Reader (document) → Review")
 	add("Tab                 switch panes, even when collapsed or drafting")
 	add(":                   command palette · type to narrow · ↑/↓ then Enter")
-	add("In the palette      choose view, density or theme")
+	add("In the palette      choose view, density or theme for this session")
 	if !m.remote && len(m.images) != 0 {
 		add(": image previews    show or hide thumbnails from local --asset grants")
 	}

@@ -306,7 +306,7 @@ doct comment PATH --target JSON --revision REV --expected-document-id ID [--inst
 doct reply PATH THREAD_ID --body TEXT [--author NAME]
 doct resolve PATH THREAD_ID
 doct reopen PATH THREAD_ID
-doct reattach-candidates PATH THREAD_ID [--start N --revision REV] [--json]
+doct reattach-candidates PATH THREAD_ID [--start N --revision REV --cursor TOKEN] [--json]
 doct reattach PATH THREAD_ID --quote TEXT [--start N]
 ```
 
@@ -430,8 +430,10 @@ doct reattach-candidates plan.md "$id"
 Check the surrounding text. Even one surviving copy might be the wrong
 passage. The command shows up to 16 matches in source order, including
 overlaps. If there are more, repeat the command with the displayed
-`--start` and `--revision`. The start is the **first match on the next
-page**. If the revision changes, inspect again from the first page.
+`--start`, `--revision`, and `--cursor` together. The start is the **first
+match on the next page**. The cursor ties that start to the inspected
+selection. If the source, review, session, or thread selection changes,
+start again without those three flags.
 
 To move the thread, use the quote and start you chose and the revision
 you inspected. For example, if `queue` starts at byte 42, set `rev` to
@@ -457,7 +459,7 @@ to check source bytes. [Source reads](#read-a-document) have a different shape.
 | `init` | None |
 | `threads` | `threads` array. Before initialization, `threads` is `[]` and `document_id` is `""`. This read creates no files. |
 | `thread`, `follow`, writes returning one visible thread | `thread` and, if there are suggestions, `diffs` keyed by suggestion ID. `delete-thread` doesn't return the hidden thread. |
-| `reattach-candidates` | `thread_id`, latest `quote`, `guidance`, `candidates` (each with UTF-8 byte `start`, exclusive `end`, and up to 72 bytes each of `before` and `after`), `next_start` if more matches remain, and `instance` on live sessions. No matches returns `candidates: []`. |
+| `reattach-candidates` | `thread_id`, latest `quote`, `guidance`, `candidates` (each with UTF-8 byte `start`, exclusive `end`, and up to 72 bytes each of `before` and `after`), and `instance` on live sessions. If more matches remain, pass `next_start` as `--start`, `revision` as `--revision`, and the opaque `next_cursor` as `--cursor`. No matches returns `candidates: []`. |
 | `artifacts` | `artifacts` array and, on a URL, `instance` |
 | `questions` | [`question_scan`, `questions`, and `answers`](#design-questions), plus `instance` on live CLI reads |
 | `search` | `source` and `threads` arrays of [search hits](review-commands.md#read-less-and-follow-changes), not the full controls below |

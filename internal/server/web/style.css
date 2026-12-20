@@ -564,6 +564,7 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 }
 .workspace-target dt { color: var(--muted); }
 .workspace-target dd { margin-inline-start: 0; }
+.workspace-target code { white-space: break-spaces; overflow-wrap: anywhere; }
 .workspace-target dd + dt { margin-top: 6px; }
 #workspace-next { margin-left: auto; }
 #workspace-document { overflow-wrap: anywhere; margin-block: 0 12px; padding: 8px 0; }

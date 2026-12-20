@@ -665,7 +665,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		case "expected_document_id":
 			valid = a.PostsMessage() || a.Collaboration()
 		case "guard":
-			valid = a.Managed() || a.Collaboration()
+			valid = a.Managed() || a.Collaboration() || a.Op == "reattach" && strings.TrimSpace(a.Guard) != ""
 		case "undo":
 			valid = a.Op == "undo"
 		case "assignee":

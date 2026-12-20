@@ -16,7 +16,8 @@ const stored = page => page.evaluate(() => JSON.stringify([localStorage, session
 const live = { timeout: 10000 };
 
 const test = base.extend({
-  workspace: async ({ session, workDir }, use) => {
+  workspacePaths: [['plan/notes.md', 'design/notes.md'], { option: true }],
+  workspace: async ({ session, workDir, workspacePaths }, use) => {
     const root = join(workDir, 'workspace');
     function create(path, text) {
       const file = join(root, path);
@@ -26,8 +27,7 @@ const test = base.extend({
       const doc = (...args) => session.cli('workspace', root, 'doc', id, ...args);
       return { id, path, file, doc };
     }
-    const plan = create('plan/notes.md', source);
-    const design = create('design/notes.md', source);
+    const [plan, design] = workspacePaths.map(path => create(path, source));
     const { thread, revision } = session.cli('comment', plan.file, '--quote', 'Capacity',
       '--author', 'Jo', '--body', 'Please double-check.');
     // Deliberately collide *all* other identities, including initial message and
@@ -251,32 +251,80 @@ test('share a message from the second queue, follow from another discussion and 
   expect(readFileSync(design.file, 'utf8')).toBe(source);
 });
 
+test.describe('paths with the same normalized accessible text', () => {
+  test.use({ workspacePaths: ['design/queue  notes.md', 'design/queue notes.md'] });
+
+  test('distinguish tree and search controls by their accessible names and open their exact targets', async ({ page, workspace }) => {
+    const { plan, design, start, thread } = workspace;
+    const path = 'design/queue notes.md';
+    const results = page.locator('#workspace-results');
+    await gotoReview(page, await start());
+    for (const tab of ['list', 'search']) {
+      await page.locator(`#workspace-${tab}`).press('Enter');
+      const inTree = tab === 'list';
+      await expect(rows(page)).toHaveCount(2);
+      for (const [index, doc] of [plan, design].entries()) {
+        const ordinal = `${inTree ? 'document' : 'result'} ${index + 1}`;
+        const caption = inTree ? '1 thread · 1 open' : 'Discussion Capacity';
+        const choice = results.getByRole('button', { name: `${path} ${caption}, ${ordinal}`, exact: true });
+        await expect(choice).toHaveAttribute('data-document-id', doc.id);
+        expect(await choice.locator('bdi').first().textContent()).toBe(doc.path);
+        const details = targetDetails(choice);
+        const summary = details.locator('summary');
+        await expect(summary).toHaveAccessibleName(`Target details for ${ordinal}: ${inTree ? path : `discussion in ${path}`}`);
+        await expect(summary).toHaveText('Target details');
+        await choice.focus();
+        await page.keyboard.press('Tab');
+        await expect(summary).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(details.getByText('Document ID', { exact: true }).locator('+ dd')).toHaveText(doc.id);
+        expect(new URL(page.url()).hash).toBe('');
+        await page.keyboard.press('Shift+Tab');
+        await expect(choice).toBeFocused();
+        await page.keyboard.press('Enter');
+        await active(page, doc);
+        expect(new URL(page.url()).hash).toBe(inTree ? `#document?document=${doc.id}`
+          : `#thread?document=${doc.id}&thread=${thread.id}`);
+        await page.locator('#workspace-open').press('Enter');
+      }
+    }
+  });
+});
+
 test('distinguish target IDs with significant spaces and invisible characters', async ({ page, workspace }) => {
-  const { plan, design, start } = workspace;
+  const { plan, start } = workspace;
   const targets = [
-    [plan, 'old  discussion', 'old  discussion'],
-    [design, 'old  discussion\u2060\u{e0100}', 'old  discussion\\u2060\\u{e0100}'],
+    ['old  discussion', 'old  discussion'],
+    ['old  discussion ', 'old  discussion\\u0020'],
+    ['  old  discussion', '\\u0020\\u0020old  discussion'],
+    ['old  discussion\u2060\u{e0100}', 'old  discussion\\u2060\\u{e0100}'],
   ];
-  for (const [doc, id] of targets) {
-    const sidecar = `${doc.file}.doct.json`;
-    const data = JSON.parse(readFileSync(sidecar));
-    data.threads[0].id = id;
-    writeFileSync(sidecar, JSON.stringify(data));
-  }
+  const sidecar = `${plan.file}.doct.json`;
+  const data = JSON.parse(readFileSync(sidecar));
+  const [original] = data.threads;
+  data.threads = targets.map(([id], index) => ({
+    ...original, id, messages: [{ ...original.messages[0], id: `legacy-message-${index}` }],
+  }));
+  writeFileSync(sidecar, JSON.stringify(data));
   await gotoReview(page, await start());
   await page.locator('#workspace-search').click();
-  await page.locator('#workspace-query').fill('double-check');
-  await page.locator('#workspace-submit').click();
-  for (const [doc, id, display] of targets) {
-    const choice = row(page, doc).first();
-    await expect(choice).toHaveAttribute('data-thread-id', id);
+  await expect(row(page, plan)).toHaveCount(targets.length);
+  for (const [id, display] of targets) {
+    const choice = row(page, plan).and(page.locator(`[data-thread-id="${id}"]`));
     const details = targetDetails(choice);
     await details.locator('summary').press('Enter');
     const field = details.getByText('Thread ID', { exact: true }).locator('+ dd');
     await expect(field).toBeVisible();
     expect(await field.innerText()).toBe(display);
+    expect(new URL(page.url()).hash).toBe('');
+    await choice.press('Enter');
+    await active(page, plan);
+    const hash = new URL(page.url()).hash;
+    expect(hash.startsWith('#thread?')).toBe(true);
+    expect(new URLSearchParams(hash.slice('#thread?'.length)).get('thread')).toBe(id);
+    await expect(card(page, id)).toHaveAttribute('aria-current', 'true');
+    await page.locator('#workspace-open').press('Enter');
   }
-  expect(new URL(page.url()).hash).toBe('');
 });
 
 test('name keyboard-accessible target details for same-path matches with identical snippets', async ({ page, workspace }) => {
@@ -295,6 +343,7 @@ test('name keyboard-accessible target details for same-path matches with identic
     if (index) await page.keyboard.press('Tab');
     const result = results.nth(index);
     await expect(result).toBeFocused();
+    await expect(result).toHaveAccessibleName(`${design.path} Source passage ${line}, result ${index + 1}`);
     const details = targetDetails(result);
     const summary = details.locator('summary');
     await page.keyboard.press('Tab');

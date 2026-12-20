@@ -84,13 +84,11 @@ function rowIdentity(row) {
   if (documentId) return JSON.stringify([documentId, threadId, messageId, start, end, revision]);
 }
 
-function targetDetails(doc, target, position) {
+function targetDetails(doc, target, context) {
   const details = document.createElement('details');
   details.className = 'workspace-target';
   const summary = label('summary', 'Target details');
-  const path = display(doc.path);
-  summary.setAttribute('aria-label', position === undefined ? `Target details for ${path}`
-    : `Target details for result ${position}: ${resultKind[target.kind].toLowerCase()} in ${path}`);
+  summary.setAttribute('aria-label', `Target details for ${context}`);
   details.append(summary);
   details.ontoggle = () => {
     if (!details.open) return;
@@ -105,13 +103,17 @@ function targetFields(doc, target) {
   function add(name, value) {
     const description = document.createElement('dd');
     const code = document.createElement('code');
-    // Keep invisible legacy ID characters distinguishable without changing
+    // Mark edge spaces and invisible legacy ID characters without changing
     // the stored ID or the link. Escape backslashes to make this reversible.
-    const exact = value.replace(/[\p{Cc}\p{Default_Ignorable_Code_Point}\\]/gu, ch => {
-      if (ch === '\\') return '\\\\';
-      const point = ch.codePointAt(0);
-      const hex = point.toString(16);
-      return point <= 0xffff ? `\\u${hex.padStart(4, '0')}` : `\\u{${hex}}`;
+    const exact = value.replace(/^\p{White_Space}+|\p{White_Space}+$|[\p{Cc}\p{Default_Ignorable_Code_Point}\\]/gu, chars => {
+      if (chars === '\\') return '\\\\';
+      let escaped = '';
+      for (const ch of chars) {
+        const point = ch.codePointAt(0);
+        const hex = point.toString(16);
+        escaped += point <= 0xffff ? `\\u${hex.padStart(4, '0')}` : `\\u{${hex}}`;
+      }
+      return escaped;
     });
     code.append(label('bdi', exact));
     description.append(code);
@@ -338,18 +340,29 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     }
     if (target.thread) choice.dataset.threadId = target.thread;
     if (target.id) choice.dataset.messageId = target.id;
-    choice.append(label('bdi', display(doc.path)));
+    const path = display(doc.path);
+    choice.append(label('bdi', path));
     const historyRow = mode === 'bookmarks' || mode === 'recent';
     if (historyRow) choice.append(label('span', doc.document_id));
     choice.append(label('span', detail));
-    if (snippet) choice.append(label('bdi', display(snippet)));
-    if (!historyRow) item.append(targetDetails(doc, target, position));
-    else if (target.revision) choice.append(label('span', target.revision));
+    const preview = snippet ? display(snippet) : '';
+    if (preview) choice.append(label('bdi', preview));
+    if (historyRow) {
+      if (target.revision) choice.append(label('span', target.revision));
+    } else {
+      const inTree = mode === 'list';
+      const ordinal = `${inTree ? 'document' : 'result'} ${position}`;
+      const caption = `${path} ${detail}${preview ? ` ${preview}` : ''}`.trimEnd();
+      choice.setAttribute('aria-label', `${caption}, ${ordinal}`);
+      const context = inTree ? path : `${resultKind[target.kind].toLowerCase()} in ${path}`;
+      item.append(targetDetails(doc, target, `${ordinal}: ${context}`));
+    }
     return item;
   }
 
   function tree(root, docs, closed) {
     const branches = new Map();
+    let position = 0;
     for (const doc of docs) {
       let list = root, path = '';
       for (const name of doc.path.split('/').slice(0, -1)) {
@@ -368,7 +381,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
         list = branches.get(path);
       }
       row(list, doc, {kind: 'document', document: doc.document_id},
-        `${doc.threads} thread${doc.threads === 1 ? '' : 's'} · ${doc.open} open`);
+        `${doc.threads} thread${doc.threads === 1 ? '' : 's'} · ${doc.open} open`, '', ++position);
     }
     return docs.length;
   }

@@ -541,7 +541,7 @@ func TestWorkspaceKeptDraftCollision(t *testing.T) {
 
 func TestWorkspaceParkedReplyQuitChecksCheckpoint(t *testing.T) {
 	for _, key := range []tea.KeyMsg{runes("q"), {Type: tea.KeyCtrlC}} {
-		for _, checkpoint := range []string{"valid", "missing", "replaced"} {
+		for _, checkpoint := range []string{"valid", "missing", "replaced", "resolved after arrival"} {
 			t.Run(key.String()+"/"+checkpoint, func(t *testing.T) {
 				m := workspaceReply(t, "http://localhost", nil)
 				w, v, savedKey := m.work, m.view, m.draft.record.Key
@@ -560,6 +560,10 @@ func TestWorkspaceParkedReplyQuitChecksCheckpoint(t *testing.T) {
 					peer := openWorkspaceView(t, w, v)
 					chooseWorkspaceDraft(t, peer, savedKey, "r")
 					deliver(t, peer, runes(" elsewhere"))
+				}
+				if checkpoint == "resolved after arrival" {
+					v.Threads = []session.Thread{v.Threads[0]}
+					v.Threads[0].Status = "resolved"
 				}
 				_, cmd := m.Update(snapshotMsg{view: v})
 				if checkpoint == "valid" {
@@ -940,120 +944,121 @@ func TestWorkspaceQuitWaitsForCurrentInvalidation(t *testing.T) {
 	}
 }
 
-func TestWorkspaceQuitDuringArrival(t *testing.T) {
-	for _, scenario := range []string{"still launching", "open", "resolved on arrival", "invalidated", "parked discarded", "cancel", "revoked after cancel"} {
+func TestWorkspaceQuitBeforeArrival(t *testing.T) {
+	for _, scenario := range []string{"open", "resolved", "stale passage", "revoked after cancel"} {
 		t.Run(scenario, func(t *testing.T) {
-			var reads, otherReads atomic.Int32
+			var reads atomic.Int32
+			var resolved atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/d/A/api/document":
-					n := reads.Add(1)
+					reads.Add(1)
 					if scenario == "revoked after cancel" {
 						w.WriteHeader(http.StatusUnauthorized)
 						return
 					}
 					status := "open"
-					if n > 1 && (scenario == "invalidated" || scenario == "cancel") {
+					if resolved.Load() {
 						status = "resolved"
 					}
 					writeQuitReplySnapshot(w, status, "r")
-				case r.Method == http.MethodGet && r.URL.Path == "/d/B/api/document" && scenario == "parked discarded":
-					otherReads.Add(1)
-					fmt.Fprint(w, `{"document_id":"B","instance":"live","revision":"r","path":"other.md","markdown":"Passage","threads":[{"id":"t","status":"open","location":{"state":"detached"}}]}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/workspace" && scenario == "resolved":
+					fmt.Fprint(w, `{"instance":"live","documents":[{"document_id":"A","revision":"r","path":"plan.md"}],"matches":[]}`)
 				default:
-					t.Errorf("exit read unrelated route %s %s", r.Method, r.URL.Path)
-					w.WriteHeader(http.StatusNotFound)
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
 				}
 			}))
 			defer server.Close()
 
 			m := workspaceReply(t, server.URL, nil)
-			w, view := m.work, m.view
+			view := m.view
 			leaveWorkspaceView(t, m, tea.KeyMsg{Type: tea.KeyCtrlW})
-			var other *model
-			if scenario == "parked discarded" {
-				b := view
-				b.DocumentID, b.Path = "B", "other.md"
-				other = openWorkspaceView(t, w, b)
-				deliver(t, other, runes("rOther reply"))
-				leaveWorkspaceView(t, other, tea.KeyMsg{Type: tea.KeyCtrlW})
+			fragment, key := "#document?document=A", tea.KeyMsg{Type: tea.KeyCtrlC}
+			if scenario == "stale passage" {
+				rev := (document.Snapshot{Markdown: []byte("Original")}).Revision()
+				var err error
+				fragment, err = (catalog.Target{Kind: "passage", DocumentID: "B", Revision: rev, End: 1}).Fragment()
+				if err != nil {
+					t.Fatal(err)
+				}
+				view.DocumentID, view.Markdown = "B", "Changed"
+				key = runes("q")
 			}
-
-			m = w.open("#document?document=A", "")
-			t.Cleanup(m.cancel)
-			m.persist = true
-			_, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			launch := m.work.open(fragment, "")
+			t.Cleanup(launch.cancel)
+			leaveWorkspaceView(t, launch, key)
+			tree := launch.next
+			// The old watch may have queued its first result before Quit
+			// took effect. It must not adopt a draft or launch another tree.
+			lateWatch := func() {
+				t.Helper()
+				if _, cmd := launch.Update(watchedView{view: view}); cmd != nil || launch.next != tree {
+					t.Fatal("retired launch redirected the pending exit")
+				}
+			}
+			if scenario == "stale passage" {
+				lateWatch()
+			}
+			read := tree.Init()
 			if read == nil {
-				t.Fatal("skipped the parked reply while its document was launching")
+				t.Fatal("navigator did not check the parked reply")
 			}
-			// Hold the open-thread proof until the first watch snapshot has
-			// moved the reply out of the workspace and into this review.
+			requireScreen(t, tree, "Checking saved draft", "Esc Cancel")
+			// A peer can resolve the thread after the launch snapshot but
+			// before the navigator reads the parked scope.
+			resolved.Store(scenario == "resolved")
 			proof := read()
-			if scenario == "resolved on arrival" {
-				view.Threads[0].Status = "resolved"
-			}
-			if scenario != "still launching" {
-				deliver(t, m, watchedView{view: view})
+			if reads.Load() != 1 {
+				t.Fatal("expected exactly one fresh read of the parked document")
 			}
 			esc := tea.KeyMsg{Type: tea.KeyEsc}
-			var refresh tea.Cmd
-			switch scenario {
-			case "invalidated", "parked discarded", "cancel":
-				_, refresh = m.Update(watchedView{view: view})
-				if refresh == nil {
-					t.Fatal("missing refresh after arrival")
-				}
-			case "revoked after cancel":
-				deliver(t, m, esc)
+			if scenario == "revoked after cancel" {
+				tree.Update(esc)
+				requireScreen(t, tree, "Workspace")
 			}
-			_, quit := m.Update(proof)
-			if reads.Load() != 1 {
-				t.Fatal("expected a single scoped read before the refresh")
-			}
-			if refresh != nil {
-				if quit != nil || m.ctx.Err() != nil {
-					t.Fatal("quit before the arriving review's refresh settled")
-				}
-				requireScreen(t, m, "Checking saved draft", "Esc Cancel")
-				if other != nil {
-					if err := other.store.Discard(other.draft.record); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if scenario == "cancel" {
-					deliver(t, m, esc)
-				}
-				_, quit = m.Update(refresh())
-				if reads.Load() != 2 || other != nil && otherReads.Load() != 1 {
-					t.Fatal("expected only the parked checks and scheduled refresh")
-				}
+			_, quit := tree.Update(proof)
+			if scenario != "stale passage" {
+				lateWatch()
 			}
 			switch scenario {
-			case "still launching", "open":
-				requireQuit(t, quit)
-				return
 			case "revoked after cancel":
 				requireQuit(t, quit)
-				if m.View() != "" || m.fatal == nil {
-					t.Fatal("cancel suppressed revocation")
+				if tree.View() != "" || tree.fatal == nil || len(m.work.drafts) != 0 {
+					t.Fatal("cancel suppressed workspace revocation")
 				}
-				return
+			case "resolved":
+				if quit != nil || tree.ctx.Err() != nil {
+					t.Fatal("quit despite the resolved reply target")
+				}
+				requireScreen(t, tree, offscreenDraftQuitWarning, "Esc Cancel")
+				_, query := tree.Update(esc)
+				if query == nil {
+					t.Fatal("cancel did not start browsing the workspace")
+				}
+				tree.Update(query())
+				requireScreen(t, tree, "Workspace", "plan.md")
+				_, open := tree.Update(tea.KeyMsg{Type: tea.KeyEnter})
+				requireQuit(t, open)
+				reopened := tree.next
+				t.Cleanup(reopened.cancel)
+				reopened.persist = true
+				view.Threads[0].Status = "resolved"
+				deliver(t, reopened, watchedView{view: view})
+				deliver(t, reopened, runes("R"))
+				requireScreen(t, reopened, "Kept draft 1/1", "Unsent", "read-only")
+			default:
+				requireQuit(t, quit)
 			}
-			if quit != nil || m.ctx.Err() != nil {
-				t.Fatal("quit after cancellation or loss of recovery")
-			}
-			if scenario == "parked discarded" {
-				requireScreen(t, m, offscreenDraftQuitWarning, "Esc Cancel")
-				return
-			}
-			if scenario != "cancel" {
-				requireScreen(t, m, draftQuitWarning, "Esc Cancel")
-				deliver(t, m, esc)
-			}
-			deliver(t, m, runes("R"))
-			requireScreen(t, m, "Kept draft 1/1", "Unsent", "read-only")
 		})
 	}
+}
+
+func TestWorkspaceQuitBeforeArrivalWithoutDrafts(t *testing.T) {
+	w := testWorkspace(t, "http://localhost")
+	launch := w.open("#document?document=A", "")
+	leaveWorkspaceView(t, launch, runes("q"))
+	requireQuit(t, launch.next.Init())
 }
 
 func TestWorkspaceQuitCancelStopsScopedRead(t *testing.T) {

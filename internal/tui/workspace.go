@@ -290,9 +290,9 @@ func (m *model) leaveDocument(fragment, notice string, interrupted bool) tea.Cmd
 	m.next = m.work.open(fragment, notice)
 	m.next.cleanups = m.cleanups
 	if interrupted && m.quitPending {
-		// Do not retain the unavailable view. If it owned a draft, this
-		// failure already disproves recovery; otherwise continue checking
-		// the other parked scopes from the navigator.
+		// Losing a review with drafts already disproves recovery. For
+		// an interrupted launch or an unrelated review, the navigator
+		// can check all parked scopes without opening a new review.
 		m.next.quitPending = true
 		if hasMessageDrafts || m.quitOffscreenWarning {
 			m.next.warnOffscreenDraftQuit()
@@ -326,6 +326,10 @@ func (m *model) watchDocument() tea.Cmd {
 		})
 		return stoppedMsg{err}
 	})
+}
+
+func (m *model) awaitingArrival() bool {
+	return m.bound != nil && m.view.Revision == ""
 }
 
 // Resolve against the first authorized watch snapshot, not a query row or a

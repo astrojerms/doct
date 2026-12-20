@@ -410,7 +410,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if msg.err != nil {
 			return m, m.unavailable(msg.err)
 		}
-		if m.view.Revision == "" {
+		if m.awaitingArrival() {
 			return m, m.arrive(msg.view)
 		}
 		if m.changedAuthority(msg.view) {

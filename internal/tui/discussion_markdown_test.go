@@ -51,8 +51,8 @@ func TestDiscussionFencedCodeCue(t *testing.T) {
 		t.Fatalf("expected prose and code on separate rows: %q", rows)
 	}
 	for _, p := range []*palette{mono, darkIndexed, lightIndexed, darkRGB, lightRGB} {
-		prose := paint(surface(cardStyle, rows[0], 40), 40, p)
-		code := paint(surface(cardStyle, rows[1], 40), 40, p)
+		prose := paint(surface(paneStyle, rows[0], 40), 40, p)
+		code := paint(surface(paneStyle, rows[1], 40), 40, p)
 		if strings.Contains(prose, title+"run job") || !strings.Contains(code, title+"run job") {
 			t.Errorf("missing distinct code weight: prose %q, code %q", prose, code)
 		}

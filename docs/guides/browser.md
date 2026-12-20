@@ -75,14 +75,15 @@ on the list.
 To move a text thread, choose **Reattach** on its card. Compare the
 surrounding text, even if there's only one match. Use **Next matches**
 to see more copies or **Source details** to check the revision and UTF-8
-byte ranges. Choose **Attach to match** with the number of the passage
-you want. A **source only** match attaches without a highlight in the
-rendered document. **Cancel** leaves the thread unchanged.
+byte ranges. Select a numbered match, then choose **Attach selected match**.
+A **source only** match attaches without a highlight in the rendered
+document. Selecting a match or choosing **Cancel** leaves the thread unchanged.
 
 If the wording changed, choose **Select a passage**, select the replacement
 in the document, and choose **Attach here**. You can also select text
-before opening **Reattach**, then choose **Attach selection**. Moving
-the thread preserves the original quote, messages, and status.
+before opening **Reattach**, then choose **Current selection** and
+**Attach selected match**. Moving the thread preserves the original quote,
+messages, and status.
 
 To adjust the layout, see [reading preferences](../reference/configuration.md#browser-settings).
 After a reload, you can [resume a saved draft](../reference/configuration.md#resume-a-draft)

@@ -94,6 +94,45 @@ func TestRoleAndActionsTakePriorityOverLongNames(t *testing.T) {
 	}
 }
 
+func TestCompactReviewNoticeKeepsReviewControls(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, action string
+		discussion         bool
+	}{
+		{name: "document", action: "v select"},
+		{name: "discussion", role: "commenter", action: "r reply", discussion: true},
+		{name: "reader", role: "reader", action: "Read-only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m *model
+			if tc.role == "" {
+				m = localModel(t, "Lead sentence.")
+			} else {
+				m = actorModel(t, tc.role)
+			}
+			deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+			if tc.discussion {
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
+			}
+			const notice = "Review refreshed"
+			m.notice = notice
+			rows := strings.Split(plainView(m.View()), "\n")
+			status, hint := rows[len(rows)-2], rows[len(rows)-1]
+			if strings.TrimSpace(status) != notice {
+				t.Fatalf("want status on its own row, got %q", status)
+			}
+			for _, cue := range []string{"q quit", "PgUp/PgDn page", "Tab pane", tc.action, "? help"} {
+				if !strings.Contains(hint, cue) {
+					t.Errorf("missing %q from shortcut row %q", cue, hint)
+				}
+			}
+			if tc.role == "reader" && (strings.Contains(hint, "r reply") || strings.Contains(hint, "v select")) {
+				t.Errorf("advertised write actions to a reader: %q", hint)
+			}
+		})
+	}
+}
+
 func TestSelectionControlsFitBeforeOptionalKeys(t *testing.T) {
 	m := actorModel(t, "commenter")
 	deliver(t, m, tea.WindowSizeMsg{Width: 40, Height: 10})

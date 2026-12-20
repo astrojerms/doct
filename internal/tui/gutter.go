@@ -2,6 +2,7 @@ package tui
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -18,11 +19,24 @@ func (m *model) activeMark(start int) bool {
 	return s.start <= start && start < s.end
 }
 
+func (m *model) threadMarker() string {
+	return "[" + strconv.Itoa(m.active+1) + "]"
+}
+
 func (m *model) gutter(row int) string {
 	pad := m.leftPad()
 	if pad >= 2 && row >= 0 {
 		if mark := m.marginMark(row); mark != "" {
-			return strings.Repeat(" ", pad-2) + markStyle + mark + reset + " "
+			cells, style := 1, ruleStyle
+			if mark == "›" {
+				style = accentStyle
+				if pad >= 4 && row == m.highlights.targets[m.active].row {
+					if tag := m.threadMarker(); len(tag) < pad {
+						mark, cells = tag, len(tag)
+					}
+				}
+			}
+			return strings.Repeat(" ", pad-1-cells) + style + mark + reset + " "
 		}
 	}
 	return strings.Repeat(" ", pad)

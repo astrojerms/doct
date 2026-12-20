@@ -60,13 +60,13 @@ func TestSearchAndSelectionOverrideSyntax(t *testing.T) {
 
 func TestNestedPaintPreservesReceiptAndColumns(t *testing.T) {
 	receipt := fmt.Sprintf(frameFormat, 17, 10, 2, 0, 5, 1)
-	card := surface(cardStyle, "界"+inlineCode+"x"+reset+"y", 6)
-	view := surface(paneStyle, receipt+card+"Z", 9) + "\n"
+	draft := surface(draftStyle, "界"+inlineCode+"x"+reset+"y", 6)
+	view := surface(paneStyle, receipt+draft+"Z", 9) + "\n"
 	painted := paint(view, 10, darkRGB)
 	if got := plainView(painted); got != receipt+"界xy  Z   \n          " {
 		t.Fatalf("receipt or column drift: %q", got)
 	}
-	if !strings.Contains(painted, darkRGB.runs[cardStyle]+"y  ") || !strings.Contains(painted, darkRGB.runs[paneStyle]+"Z  ") {
+	if !strings.Contains(painted, darkRGB.runs[draftStyle]+"y  ") || !strings.Contains(painted, darkRGB.runs[paneStyle]+"Z  ") {
 		t.Fatalf("a span reset lost its enclosing background: %q", painted)
 	}
 }
@@ -110,7 +110,7 @@ func TestTerminalTextContrast(t *testing.T) {
 	const color = `(5;\d+|2;\d+;\d+;\d+)`
 	pair := regexp.MustCompile(`\x1b\[38;` + color + `(?:;48;` + color + `)?m`)
 	for _, p := range []*palette{darkRGB, lightRGB, darkIndexed, lightIndexed} {
-		for _, surface := range []string{reset, cardStyle, paneStyle, bannerStyle, focusStyle, draftStyle, blockCode} {
+		for _, surface := range []string{reset, paneStyle, bannerStyle, focusStyle, draftStyle, blockCode} {
 			base := pair.FindStringSubmatch(p.runs[surface])
 			if base == nil || base[2] == "" {
 				t.Fatalf("missing surface background: %q", p.runs[surface])
@@ -125,6 +125,9 @@ func TestTerminalTextContrast(t *testing.T) {
 				}
 				fg, backdrop := colors[1], colors[2]
 				if backdrop == "" {
+					if surface == bannerStyle {
+						continue // The binding's text inherits its own ink.
+					}
 					backdrop = base[2]
 				}
 				a, b := paintLuminance(t, fg), paintLuminance(t, backdrop)

@@ -64,7 +64,8 @@ See the [vision](vision.md), [architecture](architecture.md), and
   keep the current target visible or one labeled action away. Let a
   thread's main action and status lead; disclose maintenance actions beside
   their object. Keep modal focus, native scrolling, deep links, and visible
-  keyboard focus. Use the existing restrained paper-and-margin design.
+  keyboard focus. See [Working Margin](../../DESIGN.md) for the approved
+  document and conversation design.
 - **TUI:** Keep one-key expert paths, contextual key hints, and the split
   view when space allows. Use the command palette for named actions and
   group help by current task. Prefer ordinary motion and paging conventions;
@@ -162,12 +163,13 @@ success conditions to compare before and after.
 | 2 · Make review work readable (medium impact, medium scope) | **Web:** four activity entrances → one **Review activity** entrance with distinct **For me**, **Updates**, and **Remaining work** views. Keep Summary counters in context and disclose maintenance actions beside their object. **Presentation:** preview → scroll past optional fields → send; keep Send reachable while disclosing cover note and recovery on demand. **TUI:** line-scroll or jump → add Page Up/Down in both ordinary panes; prioritize hints and make `settings` find preferences through the existing palette. | Activity reachable in at most two actions from a thread or one direct palette command; thread, draft and focus restore on close. No-work and filtered-to-zero offer different next steps, with no counts or records lost. At 320 × 700, Send review is reachable without scrolling past optional sections; long lists scroll and edit/remove stay reachable. At 52 × 16 and 80 × 24, paging traverses long documents and replies both ways; palette, exit, and draft navigation are discoverable. Resize and pane changes preserve target, draft, caret, and position. Verify monochrome and no added timed input requirements. |
 | 3 · Make recovery and context inspectable (medium impact, medium to large scope) | **Placement:** fail an exact reattach to learn candidates → inspect candidates without mutation, then explicitly choose one. **Preferences and targets:** infer effective settings and decode IDs/digests → explain the active identity and scope at point of use and disclose raw evidence only on demand. | Tests cover UTF-8, overlapping matches, candidates beyond eight, and no verified match. Never auto-attach; explicit reattachment preserves thread ID, original quote, messages and status. Ordinary workspace search exposes path and readable context first; all precise evidence stays available. Protected identity, flags, saved values, and URL scope retain existing precedence and permissions. |
 
-After the structural changes, polish spacing and focus states in the existing
-components, not the color palette or document typography. Keep compact targets
-at least 24 × 24 CSS px or meet the spacing exception; favor 44 × 44 for
-primary touch actions. Verify no essential keyboard control or prompt is
-obscured at 320 px or 52 × 16, as applicable. Measure the same seeded local
-journeys before and after if layout or rendering changes.
+The later [Working Margin design](../../DESIGN.md) extends the structural
+work with a new palette and document typography, and it uses Proof Strip
+for reattachment. The structural and compatibility criteria above still
+apply. Keep compact targets at least 24 × 24 CSS px or meet the spacing
+exception; favor 44 × 44 for primary touch actions. Verify that essential
+keyboard controls and prompts remain visible at 320 px or 52 × 16, as
+applicable. Compare the same seeded journeys before and after layout changes.
 
 ## Compatibility and approval
 

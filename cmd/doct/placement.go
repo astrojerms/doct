@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/anchor"
@@ -25,6 +26,8 @@ type placementPage struct {
 	NextStart  *int                 `json:"next_start,omitempty"`
 	NextCursor string               `json:"next_cursor,omitempty"`
 	Guidance   string               `json:"guidance"`
+
+	status, placement string
 }
 
 type placementCandidate struct {
@@ -73,6 +76,7 @@ func (c command) reattachCandidates(ctx context.Context) (placementPage, error) 
 		Path: c.path, DocumentID: v.DocumentID, Instance: v.Instance, Revision: v.Revision,
 		ThreadID: c.ID, Quote: quote, Candidates: []placementCandidate{},
 		Guidance: "Check the context even for one match. To move the thread, use doct reattach with --quote, --start and this --revision.",
+		status:   t.Status, placement: t.Location.State,
 	}
 	for start := range anchor.ExactStarts(v.Markdown, quote, from) {
 		if len(page.Candidates) == pageSize {
@@ -116,4 +120,56 @@ func (p placementPage) print(w io.Writer) {
 		fmt.Fprintf(w, "More matches: repeat with --start %d --revision %s --cursor %s\n", *p.NextStart, printable(p.Revision), p.NextCursor)
 	}
 	fmt.Fprintln(w, p.Guidance)
+}
+
+func (p placementPage) printHuman(w io.Writer) {
+	count := len(p.Candidates)
+	switch count {
+	case 0:
+		fmt.Fprint(w, "No exact matches.")
+	case 1:
+		fmt.Fprint(w, "1 exact match on this page.")
+	default:
+		fmt.Fprintf(w, "%d exact matches on this page.", count)
+	}
+	if p.NextStart == nil {
+		fmt.Fprintln(w, " No continuation.")
+	} else {
+		fmt.Fprintln(w, " More matches available.")
+	}
+	fmt.Fprintf(w, "Read-only inspection. No thread moved.\n\nPath: %q\nThread: %q\nStatus: %s\nPlacement: %s\n\nStored quote: %q\n",
+		p.Path, p.ThreadID, printable(p.status), printable(p.placement), p.Quote)
+	for i, match := range p.Candidates {
+		fmt.Fprintf(w, "\nMatch %02d\n  Before: %q\n  After:  %q\n  UTF-8 bytes: [%d, %d)\n", i+1, match.Before, match.After, match.Start, match.End)
+	}
+	fmt.Fprintf(w, "\nRevision: %s\n", printable(p.Revision))
+	if p.NextStart != nil {
+		p.printHumanContinuation(w)
+	}
+	if count == 0 {
+		fmt.Fprintln(w, "\nSelect replacement text manually before using doct reattach.")
+	} else {
+		fmt.Fprintln(w, "\nA match is not proof of placement. Check the context before using doct reattach.")
+	}
+}
+
+func (p placementPage) printHumanContinuation(w io.Writer) {
+	// Go string escapes are not shell escapes. Offer a copyable command
+	// for printable arguments, without emitting terminal controls.
+	shellWord := func(s string) string {
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
+	nonprinting := func(r rune) bool { return !unicode.IsPrint(r) }
+	if strings.ContainsFunc(p.Revision, nonprinting) {
+		fmt.Fprintf(w, "\nContinue inspection on the same target with --start %d, the revision above, and --cursor %s.\n",
+			*p.NextStart, p.NextCursor)
+		return
+	}
+	if strings.ContainsFunc(p.Path, nonprinting) || strings.ContainsFunc(p.ThreadID, nonprinting) {
+		fmt.Fprint(w, "\nContinue inspection: replace the paging options in the same command with\n  ")
+	} else {
+		fmt.Fprintf(w, "\nContinue inspection:\n  doct reattach-candidates %s %s --format human ",
+			shellWord(p.Path), shellWord(p.ThreadID))
+	}
+	fmt.Fprintf(w, "--start %d --revision %s --cursor %s\n", *p.NextStart, shellWord(p.Revision), p.NextCursor)
 }

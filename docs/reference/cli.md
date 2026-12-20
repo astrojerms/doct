@@ -313,7 +313,7 @@ doct comment PATH --target JSON --revision REV --expected-document-id ID [--inst
 doct reply PATH THREAD_ID --body TEXT [--author NAME]
 doct resolve PATH THREAD_ID
 doct reopen PATH THREAD_ID
-doct reattach-candidates PATH THREAD_ID [--start N --revision REV --cursor TOKEN] [--json]
+doct reattach-candidates PATH THREAD_ID [--start N --revision REV --cursor TOKEN] [--json | --format human]
 doct reattach PATH THREAD_ID --quote TEXT [--start N]
 ```
 
@@ -431,8 +431,13 @@ Use the thread's latest quote to find exact copies before you move it.
 For example, to review a thread about `queue` in `plan.md`:
 
 ```sh
-doct reattach-candidates plan.md "$id"
+doct reattach-candidates plan.md "$id" --format human
 ```
+
+The human format leads with the read-only result and labels the thread,
+context, exact byte ranges and revision. It has no terminal control
+sequences and doesn't prompt. Omit `--format human` for the existing text
+output, or use `--json` for scripts. Don't combine the two options.
 
 Check the surrounding text. Even one surviving copy might be the wrong
 passage. The command shows up to 16 matches in source order, including

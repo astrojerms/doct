@@ -107,12 +107,12 @@ func (m *model) compact() bool {
 func (m *model) textWidth() int {
 	width := m.docWidth
 	// On very narrow screens give even the gutter back to the text.
-	if width >= 20 && !m.compact() {
-		if width >= 80 {
-			width-- // Use the full three-cell inset on both sides.
-		}
+	switch {
+	case width >= 48:
+		width -= 6 // Five gutter cells and at least one trailing cell.
+	case width >= 20 && !m.compact():
 		width -= 5
-	} else if width >= 8 {
+	case width >= 8:
 		width -= 3
 	}
 	if m.reader.Width > 0 {
@@ -124,7 +124,11 @@ func (m *model) textWidth() int {
 }
 
 func (m *model) leftPad() int {
-	return (m.docWidth - m.pageWidth + 1) / 2
+	inset := (m.docWidth - m.pageWidth + 1) / 2
+	if m.docWidth >= 48 {
+		return max(5, inset)
+	}
+	return inset
 }
 
 func (m *model) resize(w, h int) {
@@ -189,7 +193,7 @@ func (m *model) arrange(w, h int, recolor bool) {
 	}
 }
 
-// Keep space above the article and the first card outside the cursor and
+// Keep space above the article and the discussion outside the cursor and
 // scroll ranges. Full-screen inspectors always retain their entire viewport.
 func (m *model) paneGap() int {
 	if !m.compact() && m.height >= 18 {

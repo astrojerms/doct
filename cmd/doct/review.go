@@ -98,7 +98,11 @@ func (c command) execute(ctx context.Context, out io.Writer) error {
 	case finder.Result:
 		printSearch(w, r)
 	case placementPage:
-		r.print(w)
+		if c.humanPlacement {
+			r.printHuman(w)
+		} else {
+			r.print(w)
+		}
 	case agentops.ArtifactsResult:
 		printArtifacts(w, r)
 	case agentops.QuestionsResult:

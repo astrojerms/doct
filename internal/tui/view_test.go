@@ -168,8 +168,14 @@ func TestRepeatedHeadingMarkWithoutColor(t *testing.T) {
 	tokens := regexp.MustCompile("\x1b\\[([0-9;]*)m|[A-Za-z]")
 	heading := func(t *testing.T, m *model) []attrs {
 		t.Helper()
-		_, row, _ := strings.Cut(m.View(), "›")
-		row, _, _ = strings.Cut(row, " │ ")
+		var row string
+		for line := range strings.SplitSeq(m.View(), "\n") {
+			gutter, text, ok := strings.Cut(line, "[2]")
+			if ok && strings.TrimSpace(plainView(gutter)) == "" {
+				row, _, _ = strings.Cut(text, " │")
+				break
+			}
+		}
 		var style attrs
 		var letters strings.Builder
 		var styles []attrs
@@ -255,7 +261,7 @@ func TestThemeKeepsSelectionAndRestoresBackground(t *testing.T) {
 				t.Fatalf("%s lost %q while selecting a marked passage:\n%s", tc.name, want, screen)
 			}
 		}
-		for _, want := range []string{selectionStyle + "Ex", selectCursor + "a", activeStyle} {
+		for _, want := range []string{selectionStyle + "Ex", selectCursor + "a", appearance(tc.name).runs[activeStyle]} {
 			if !strings.Contains(screen, want) {
 				t.Fatalf("%s lost %q on a styled selection over a highlight:\n%s", tc.name, want, screen)
 			}

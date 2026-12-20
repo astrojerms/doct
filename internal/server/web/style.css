@@ -495,6 +495,7 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
   padding: 12px var(--proof-gutter);
   scroll-padding-block: 8px;
 }
+#placement-dialog .placement-body:focus-visible { outline-offset: -2px; }
 #placement-dialog .placement-quote { margin-block: 8px 12px; padding: 6px 10px; background: var(--soft); }
 #placement-dialog .placement-quote p, #placement-dialog .placement-location,
 #placement-dialog .placement-decision { color: var(--muted); font-size: .85rem; }

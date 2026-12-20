@@ -43,6 +43,9 @@ export function createPlacement({room, button, position, encoder, decoder, attac
   header.append(title);
   button(header, 'Cancel', close).autofocus = true;
   const contents = element('div', '', 'placement-body');
+  contents.tabIndex = 0;
+  contents.setAttribute('role', 'region');
+  contents.setAttribute('aria-label', 'Placement evidence');
   const footer = element('footer');
   const navigation = element('div', '', 'placement-pages');
   const decision = element('p', '', 'placement-decision');

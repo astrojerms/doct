@@ -217,6 +217,8 @@ test('compact placement keeps Cancel, paging and confirmation reachable through 
   await expect(attach).toBeInViewport({ ratio: 1 });
   await expect(match(dialog, 4)).not.toBeInViewport();
   await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('region', { name: 'Placement evidence' })).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(match(dialog, 1)).toBeFocused();
   await page.keyboard.press('Space');
   for (let i = 2; i <= 4; i++) {

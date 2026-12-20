@@ -149,7 +149,7 @@ test('return from dialogs when their openers move into or out of Tools', async (
   }
 });
 
-test('follow an untouched post but keep Tools open if used during refresh', async ({ page, session }) => {
+test('follow an untouched post but keep focus after a trip through Settings during refresh', async ({ page, session }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   await session.open('# Recover a stalled queue\n\nKeep the **lease** short.');
   const opener = tools(page);
@@ -175,13 +175,18 @@ test('follow an untouched post but keep Tools open if used during refresh', asyn
     await button(page, 'Post reply').press('Enter');
     await expect(opener).toBeFocused();
     await opener.press('Enter');
-    await expect(button(page, 'Search')).toBeVisible();
+    await button(page, 'Settings').press('Enter');
+    const settings = dialogFor(page, 'Settings');
+    await expect(settings).toBeVisible();
+    await button(settings, 'Close').press('Enter');
+    await expect(settings).toBeHidden();
+    await expect(opener).toBeFocused();
+    await expect(button(page, 'Settings')).toBeHidden();
   } finally {
     release();
   }
   await expect(thread).toContainText(reply);
   await expect(opener).toBeFocused();
-  await expect(button(page, 'Search')).toBeVisible();
 });
 
 test.describe('wide touch review', () => {

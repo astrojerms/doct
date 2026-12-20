@@ -726,6 +726,17 @@ test('view commands retain a visible discussion or toolbar control below the doc
     await expect(origin).toBeInViewport();
     expect(Math.abs((await reply.boundingBox()).y - top)).toBeLessThanOrEqual(1);
   }
+
+  const article = page.locator('#document');
+  await article.focus();
+  await reply.scrollIntoViewIfNeeded();
+  await expect(article).toBeFocused();
+  await expect(article).not.toBeInViewport();
+  await command(page, 'Compare');
+  await expect(button(page, 'Compare')).toHaveAttribute('aria-pressed', 'true');
+  await expect(tools).toBeFocused();
+  await expect(tools).toBeInViewport();
+  await expect(article).not.toBeInViewport();
 });
 
 test('replacing an inspected pass keeps Mark reviewed visible in a short panel', async ({ page, session }) => {

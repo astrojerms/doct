@@ -181,7 +181,18 @@ function setupReviewTools() {
   window.visualViewport?.addEventListener('resize', reposition);
   window.visualViewport?.addEventListener('scroll', reposition);
 
+  let focusGeneration = 0;
+  const changedFocus = () => { focusGeneration++; };
+  document.addEventListener('focusin', changedFocus, true);
+  const disclosure = new MutationObserver(changedFocus);
+  disclosure.observe(reviewTools, {attributeFilter: ['open']});
+
   return {
+    generation() {
+      // Include native summary toggles whose observer callback hasn't run yet.
+      if (disclosure.takeRecords().length) changedFocus();
+      return focusGeneration;
+    },
     opener(focused) {
       const control = focused === toolsTrigger && activatedTool || focused;
       if (focused === toolsTrigger || (reviewNav.contains(focused) && focused.matches('button[aria-haspopup="dialog"]'))) {
@@ -939,7 +950,7 @@ const collaboration = createCollaboration({
   }
 });
 const rounds = createRounds({
-  shared, workspace: document.documentElement.hasAttribute('data-workspace'), room, notify, article,
+  shared, workspace: document.documentElement.hasAttribute('data-workspace'), room, notify, article, reviewToolFocus,
   getView: () => view, getSource: () => source, getRuns: () => runs, collectRuns, project, passage, mark, remark,
   clearMatch: reader.clearMatch, identity: () => shared ? view.actor.name : author.value,
   navigate: navigateRecord, preserveMargin, position
@@ -2044,10 +2055,12 @@ async function readUpdates(current) {
     }
     if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && !current.pending) {
-      // Both the write and this refresh can finish after a new navigation.
-      // Only reclaim focus that the closed editor parked, not an open Tools disclosure.
+      // A return to the same control can follow another interaction, so only
+      // reclaim focus that has stayed parked since the editor closed.
+      const parked = follow.posting && !reviewTools.open && document.activeElement === follow.focus &&
+        reviewToolFocus.generation() === follow.focusGeneration;
       if (follow.review === view.document_id && follow.hash === location.hash &&
-          (!follow.posting || (!reviewTools.open && document.activeElement === follow.focus)) && cardFor(follow.thread)) {
+          (!follow.posting || parked) && cardFor(follow.thread)) {
         selectTarget(follow.thread, follow.message);
         focusThread('card', follow.suggestion);
       }
@@ -2154,8 +2167,11 @@ async function save(action) {
         updateComposer();
         if (focusLost()) {
           const target = draft ? message : reviewToolFocus.visible($('#search'));
-          if (!draft && follow?.posting) follow.focus = target;
           target.focus();
+          if (!draft && follow?.posting) {
+            follow.focus = target;
+            follow.focusGeneration = reviewToolFocus.generation();
+          }
         }
       } else artifacts.sync();
       refresh();

@@ -167,7 +167,7 @@ Don't force links over another installation or skip verification.
 The block verifies the checksum list and selected download. For Homebrew,
 `tap-new` uses developer mode for that command only, without setting up Git.
 Homebrew checks the native archive against the hash in the verified formula.
-Look for `0.22.0` (or your chosen version) in `brew list --versions
+Look for `0.23.0` (or your chosen version) in `brew list --versions
 local/doct/doct`, not just a new formula on disk. The block also checks the
 installation receipt's `source.tap` and that Homebrew linked that version.
 

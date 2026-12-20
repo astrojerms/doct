@@ -105,6 +105,37 @@ func TestInspectLongRequestRecipient(t *testing.T) {
 	}
 }
 
+func TestInspectRequestRecipientAtTinySizes(t *testing.T) {
+	m := twoRequests(t)
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+	handle := "Mira.QA-" + strings.Repeat("team-", 20) + "west"
+	enterField(t, m, "Q"+handle)
+	deliver(t, m, runes("Check this?"))
+	composeKeys(t, m, tea.KeyCtrlT)
+
+	for _, tc := range []struct {
+		width, height int
+		hints         []string
+	}{
+		{width: 1, height: 1},
+		{width: 8, height: 2, hints: []string{"←→", "Esc"}},
+		{width: 3, height: 3, hints: []string{"←/→", "Esc"}},
+		{width: 52, height: 2, hints: []string{"Left/Right", "Esc close"}},
+	} {
+		composeKeys(t, m, tea.KeyHome)
+		deliver(t, m, tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+		requireFits(t, m)
+		requireScreen(t, m, handle[:tc.width])
+		requireScreen(t, m, tc.hints...)
+		composeKeys(t, m, tea.KeyRight)
+		requireScreen(t, m, handle[1:1+tc.width])
+	}
+
+	composeKeys(t, m, tea.KeyEsc)
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+	requireScreen(t, m, "Question: Check this?▏")
+}
+
 func TestDisconnectedComposerKeepsExitAndCaret(t *testing.T) {
 	m := discussion(t, "Opening")
 	deliver(t, m, tea.WindowSizeMsg{Width: 24, Height: 8})

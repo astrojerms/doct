@@ -456,6 +456,8 @@ test('v0.19 and v0.20 draft and pending records retain comments on a fence, repl
     await saved(page);
     await button(preview(page), 'Discard draft').press('Enter');
     await page.locator('#confirm-discard').press('Enter');
+    await expect(items(page)).toHaveCount(0);
+    await expect(page.locator('#recovery-status')).toHaveText('In memory only');
     await unlock(page, legacy.retry);
     await expect(retry(page)).toBeEnabled();
     expect(await submissionID(page)).toBe(legacy.submission_id);

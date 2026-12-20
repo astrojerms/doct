@@ -119,12 +119,13 @@ func (m *model) lockReview(err error) tea.Cmd {
 	if m.batch == nil || !m.unsent() && !m.unsavedReply() && m.batch.recovery.store == nil {
 		return m.fail(err)
 	}
+	settle := m.revokeDraftPost()
 	m.cancel()
 	m.presence.end()
 	m.clearComparison()
 	m.batch.locked = Safe(err.Error())
 	m.askReview("")
-	return nil
+	return settle
 }
 
 func (m *model) replyTarget(id string) *session.Thread {

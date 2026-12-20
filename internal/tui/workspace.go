@@ -66,6 +66,25 @@ func (w *workspaceState) close() {
 	w.client.Close()
 }
 
+// Drafts outside the attached view have no current target evidence.
+// Even an exact local checkpoint cannot prove B can restore them now;
+// do not bind or fetch a different document just to leave the workspace.
+func (w *workspaceState) hasOffscreenMessageDrafts() bool {
+	if w == nil {
+		return false
+	}
+	for _, drafts := range w.drafts {
+		for _, list := range [2][]keptDraft{drafts.kept, drafts.parked} {
+			for _, d := range list {
+				if d.message {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (w *workspaceState) clearPersonal() {
 	for _, visits := range w.visits {
 		clear(visits)
@@ -181,6 +200,12 @@ func (m *model) leaveDocument(fragment, notice string, interrupted bool) tea.Cmd
 		m.keptDrafts = keptDrafts{}
 	}
 	m.next = m.work.open(fragment, notice)
+	if interrupted && m.quitPending && m.work.hasOffscreenMessageDrafts() {
+		// A failed current-document check can force a handoff. Preserve
+		// the exit decision without keeping the unavailable view visible.
+		m.next.quitPending = true
+		m.next.warnDraftQuit()
+	}
 	return m.quit()
 }
 

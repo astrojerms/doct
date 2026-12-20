@@ -142,7 +142,7 @@ func (m *model) navCommand(key string) tea.Cmd {
 	n := m.nav
 	row := n.selected()
 	if key == "q" {
-		return m.quit()
+		return m.leaveOrdinaryReview()
 	}
 	if key == "?" || key == "esc" && m.help {
 		m.help, m.helpTop = !m.help, 0

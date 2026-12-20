@@ -579,6 +579,80 @@ func TestWorkspaceParkedReplyQuitChecksCheckpoint(t *testing.T) {
 	}
 }
 
+func TestWorkspaceQuitProtectsOffscreenReply(t *testing.T) {
+	for _, key := range []tea.KeyMsg{runes("q"), {Type: tea.KeyCtrlC}} {
+		for _, location := range []string{"navigator", "other document"} {
+			t.Run(key.String()+"/"+location, func(t *testing.T) {
+				m := workspaceReply(t, "http://localhost", nil)
+				w, view := m.work, m.view
+				savedKey := m.draft.record.Key
+				if location == "navigator" {
+					restore := blockWorkspaceStorage(t)
+					deliver(t, m, runes(" only here"))
+					restore()
+				}
+				leaveWorkspaceView(t, m, tea.KeyMsg{Type: tea.KeyCtrlW})
+				m = m.next
+				if location == "other document" {
+					other := view
+					other.DocumentID, other.Path = "B", "other.md"
+					m = openWorkspaceView(t, w, other)
+				}
+				// Exactly the minimum width for the full warning and code.
+				deliver(t, m, tea.WindowSizeMsg{Width: len(draftQuitWarning), Height: 4})
+				before := m.View()
+				if _, cmd := m.Update(key); cmd != nil || m.ctx.Err() != nil {
+					t.Fatal("exit proceeded without verifying the original document's target")
+				}
+				requireScreen(t, m, offscreenDraftQuitWarning, "Esc Cancel", "to discard")
+				if strings.Contains(screenText(m), "Unsent") || strings.Contains(screenText(m), "plan.md") {
+					t.Fatal("exit warning exposed content from another document")
+				}
+				oldCode := draftQuitCode(t, m.View())
+				deliver(t, m, tea.WindowSizeMsg{Width: len(draftQuitWarning) - 1, Height: 4})
+				requireScreen(t, m, "Enlarge to discard")
+				deliver(t, m, runes(oldCode))
+				if m.ctx.Err() != nil {
+					t.Fatal("discarded work while the full warning did not fit")
+				}
+				deliver(t, m, tea.WindowSizeMsg{Width: len(draftQuitWarning), Height: 4})
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				if m.View() != before {
+					t.Fatal("cancel did not return to the previous view")
+				}
+				if location == "other document" {
+					deliver(t, m, key)
+					requireQuit(t, answerDraftQuit(t, m))
+				}
+
+				fresh := openWorkspaceView(t, w, view)
+				if location == "navigator" {
+					deliver(t, fresh, runes("R"))
+					requireScreen(t, fresh, "Unsent only here", "read-only")
+				} else {
+					chooseWorkspaceDraft(t, fresh, savedKey, "r")
+					requireScreen(t, fresh, "Reply: Unsent")
+				}
+			})
+		}
+	}
+}
+
+func TestWorkspaceQuitWarnsAfterDocumentBecomesUnavailable(t *testing.T) {
+	m := workspaceReply(t, "http://localhost", nil)
+	if _, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC}); read == nil {
+		t.Fatal("expected a fresh target check for the saved reply")
+	}
+	leaveWorkspaceView(t, m, snapshotMsg{err: catalog.ErrUnavailable})
+	tree := m.next
+	requireScreen(t, tree, offscreenDraftQuitWarning, "Esc Cancel")
+	deliver(t, tree, tea.KeyMsg{Type: tea.KeyEsc})
+	requireScreen(t, tree, "Unavailable")
+	fresh := openWorkspaceView(t, m.work, m.view)
+	chooseWorkspaceDraft(t, fresh, m.draft.record.Key, "r")
+	requireScreen(t, fresh, "Reply: Unsent")
+}
+
 func TestWorkspaceKeptReplyVersions(t *testing.T) {
 	m := workspaceReply(t, "http://localhost", nil)
 	w, v, peer := m.work, m.view, m.draft.record

@@ -1828,13 +1828,14 @@ def workspace_memory():
     blocker = Path(os.environ["XDG_CONFIG_HOME"]) / "doct/workspaces"
     blocker.parent.mkdir(parents=True)
     blocker.touch()
-    with terminal(workspace=".") as (see, _):
+    with terminal(workspace=".", quit_draft=True) as (see, _):
         see("", *ALPHA_SELECTED)
         see("\r", "a/notes.md", "Ask @bot")
         see("rLocal draft", "Reply: Local draft")
         # Force a full redraw while composing, not just the initial banner.
         see("", "Memory only", "Reply: Local draft", resize=(30, 120))
         see("\x17", "Workspace · Tree")
+        see("q", "Drafts elsewhere may be lost.", "to discard")
 
 
 def workspace_interrupted_edit():
@@ -1998,7 +1999,7 @@ def workspace():
                   "--start", str(start), "--end", str(end))["link"]
     exact = f"Passage bytes [{start},{end})"
 
-    with review(columns=200) as (see, _):
+    with review(columns=200, quit_draft=not protected) as (see, _):
         see("", tree + " 1/2", design["path"], plan["path"], "#" + a, "#" + b, "1 open / 1 total")
         # Distinguish the current mode from the footer's toggle shortcut.
         see("\r", design["path"], "Design check", " · rendered", "Café worker or worker.")
@@ -2142,6 +2143,8 @@ def workspace():
         after_delete = doc(design, "thread", tid)["thread"]["messages"]
         assert after_delete[0]["deleted"] and not after_delete[0]["body"]
         assert doc(plan, "threads")["threads"] == before
+        if not protected:
+            see("q", "Drafts elsewhere may be lost.", "to discard")
 
     # Follow a CLI link on a narrow terminal. The authenticated reviewer
     # then loses access while idle in a populated history panel.

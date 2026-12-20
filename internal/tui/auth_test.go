@@ -108,16 +108,21 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 	t.Setenv("DOCT_ORIGIN", "")
 	t.Setenv("DOCT_TOKEN", "")
 	for _, tc := range []struct {
-		name        string
-		deniedFirst bool
-		postStarted bool
-		peerChange  string
+		name           string
+		deniedFirst    bool
+		postStarted    bool
+		peerChange     string
+		refreshRevokes bool
+		noInterrupt    bool
 	}{
 		{name: "interrupt during preflight"},
 		{name: "preflight denied before interrupt", deniedFirst: true},
 		{name: "peer discards during preflight", peerChange: "discard"},
 		{name: "peer replaces during preflight", peerChange: "replace"},
 		{name: "unverifiable receipt after POST", postStarted: true},
+		{name: "refresh revokes fenced preflight", refreshRevokes: true},
+		{name: "refresh fences queued preflight", refreshRevokes: true, noInterrupt: true},
+		{name: "refresh revokes after POST", refreshRevokes: true, postStarted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			privateHome(t)
@@ -126,15 +131,29 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 				Revision: "r", DocumentID: "doc", Threads: []session.Thread{},
 			}
 			held, release := make(chan struct{}), make(chan struct{}, 1)
+			refreshHeld, revokeRefresh := make(chan struct{}), make(chan struct{}, 1)
+			preflight := int32(2)
+			if tc.refreshRevokes {
+				preflight++
+			}
 			var reads, posts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/document":
-					if reads.Add(1) == 2 && !tc.postStarted {
-						close(held)
-						<-release
+					read := reads.Add(1)
+					if tc.refreshRevokes && read == 2 {
+						close(refreshHeld)
+						<-revokeRefresh
 						w.WriteHeader(http.StatusUnauthorized)
 						return
+					}
+					if read == preflight && !tc.postStarted {
+						close(held)
+						<-release
+						if !tc.refreshRevokes {
+							w.WriteHeader(http.StatusUnauthorized)
+							return
+						}
 					}
 					json.NewEncoder(w).Encode(v)
 				case r.Method == http.MethodPost && r.URL.Path == "/api/threads":
@@ -154,6 +173,7 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 			}))
 			defer server.Close()
 			defer close(release)
+			defer close(revokeRefresh)
 			m := profileModel(t, server.URL, "Ada")
 			deliver(t, m, runes("vcPrivate draft"))
 			if m.draft == nil || m.draft.record.Key == "" {
@@ -178,6 +198,20 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 				}
 			}
 
+			var refreshed chan tea.Msg
+			if tc.refreshRevokes {
+				_, refresh := m.Update(connectionMsg{true})
+				if refresh == nil {
+					t.Fatal("expected a separate refresh")
+				}
+				refreshed = make(chan tea.Msg, 1)
+				go func() { refreshed <- refresh() }()
+				select {
+				case <-refreshHeld:
+				case msg := <-refreshed:
+					t.Fatalf("refresh completed before reaching the held request: %T", msg)
+				}
+			}
 			_, send := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 			if send == nil {
 				t.Fatal("expected a draft submission")
@@ -209,9 +243,14 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 				release <- struct{}{}
 				msg = <-receipt
 			}
-			deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
-			requireScreen(t, m, "Waiting for receipt")
-			if !tc.deniedFirst {
+			if !tc.noInterrupt {
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+				requireScreen(t, m, "Waiting for receipt")
+			}
+			if tc.refreshRevokes {
+				revokeRefresh <- struct{}{}
+				msg = <-refreshed
+			} else if !tc.deniedFirst {
 				release <- struct{}{}
 				msg = <-receipt
 			}
@@ -220,6 +259,13 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 				t.Fatal("access loss did not immediately hide the review and draft")
 			}
 			checkpoint(body, true) // Revocation must not wait on the draft directory lock.
+			if tc.refreshRevokes {
+				release <- struct{}{}
+				if _, cmd := m.Update(<-receipt); cmd != nil {
+					t.Fatal("a late worker result dispatched work after revocation")
+				}
+				checkpoint(body, true)
+			}
 			requireQuit(t, quit)
 			if n := posts.Load(); n > 1 || (n == 1) != tc.postStarted {
 				t.Fatalf("unexpected POST count: %d", n)

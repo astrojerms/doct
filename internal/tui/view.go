@@ -855,7 +855,10 @@ func (m *model) screen() string {
 	return strings.Join(lines[len(lines)-m.height:], "\n")
 }
 
-const draftQuitWarning = "Unsaved draft text will be lost."
+const (
+	draftQuitWarning          = "Unsaved draft text will be lost."
+	offscreenDraftQuitWarning = "Drafts elsewhere may be lost."
+)
 
 func (m *model) draftQuitFits() bool {
 	return m.height >= 4 && m.width >= len(draftQuitWarning)
@@ -877,7 +880,11 @@ func (m *model) draftQuitScreen() string {
 		rows[0] = line("Esc Cancel · Enlarge to discard", m.width)
 	default:
 		rows[0] = heading("Quit with an unsaved draft?", m.width, true, false)
-		rows[1] = line(draftQuitWarning, m.width)
+		warning := draftQuitWarning
+		if m.work.hasOffscreenMessageDrafts() {
+			warning = offscreenDraftQuitWarning
+		}
+		rows[1] = line(warning, m.width)
 		rows[2] = keyRow("Esc Cancel", m.width)
 		if code := m.quitDraftCode.code; code != "" {
 			rows[3] = keyRow("Type "+code+" to discard", m.width)

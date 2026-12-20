@@ -258,23 +258,27 @@ func (m *model) activeQuitDraft() *draft {
 	return nil
 }
 
-func (m *model) canRecoverOnQuit(d *draft) bool {
-	return !d.stale && !d.checkpointFailed && d.record.Key != "" && d.record.Body == d.Body &&
-		d.store != nil && *d.store == *m.store && m.eligible(d.record)
+func (m *model) hasActiveQuitCheckpoint(d *draft) bool {
+	return !d.checkpointFailed && d.record.Key != "" && d.record.Body == d.Body &&
+		d.store != nil && m.store != nil && *d.store == *m.store
 }
 
 func (m *model) leaveOrdinaryReview() tea.Cmd {
 	m.quitPending = true
-	if post := m.draftPost; post != nil {
+	if m.draftPost != nil {
 		// Fence a queued write, but wait for its skip or receipt before
 		// deciding whether there is still any text to lose.
-		post.Store(true)
+		m.fenceDraftPost()
 		return nil
 	}
 	return m.checkDraftQuit()
 }
 
 func (m *model) checkDraftQuit() tea.Cmd {
+	if m.work.hasOffscreenMessageDrafts() {
+		m.warnDraftQuit()
+		return nil
+	}
 	if p := m.panel; p != nil && p.detached != nil && p.detached.body != "" {
 		m.warnDraftQuit()
 		return nil
@@ -298,7 +302,7 @@ func (m *model) checkDraftQuit() tea.Cmd {
 		return m.quit()
 	}
 	if !m.streaming || m.refreshErr != nil || m.task != "" || m.store == nil ||
-		m.fileChanged() || d != nil && !m.canRecoverOnQuit(d) {
+		m.fileChanged() || d != nil && !m.hasActiveQuitCheckpoint(d) {
 		m.warnDraftQuit()
 		return nil
 	}
@@ -331,7 +335,9 @@ func (m *model) draftsRecoverableOnQuit() bool {
 	if err != nil {
 		return false
 	}
-	if d := m.activeQuitDraft(); d != nil && (!m.canRecoverOnQuit(d) || !slices.ContainsFunc(saved, func(record preferences.Draft) bool {
+	// A stale editor must not send, but its exact checkpoint can still
+	// be restored if the target (for example, a reopened thread) is current.
+	if d := m.activeQuitDraft(); d != nil && (!m.hasActiveQuitCheckpoint(d) || !m.eligible(d.record) || !slices.ContainsFunc(saved, func(record preferences.Draft) bool {
 		return reflect.DeepEqual(record, d.record)
 	})) {
 		return false

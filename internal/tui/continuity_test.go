@@ -57,12 +57,10 @@ func TestDraftQuitChecksLatestCheckpoint(t *testing.T) {
 			}
 			before := m.View()
 			_, cmd := m.Update(ctrlC)
-			if scenario != "stale" {
-				if cmd == nil || strings.Contains(m.View(), draftQuitWarning) {
-					t.Fatal("expected a fresh checkpoint check without a discard warning")
-				}
-				_, cmd = m.Update(cmd())
+			if cmd == nil || strings.Contains(m.View(), draftQuitWarning) {
+				t.Fatal("expected a fresh checkpoint check without a discard warning")
 			}
+			_, cmd = m.Update(cmd())
 			if scenario == "saved" {
 				requireQuit(t, cmd)
 				fresh := open()
@@ -145,10 +143,67 @@ func TestDraftQuitFreshReplySnapshot(t *testing.T) {
 			if v := m.View(); !strings.Contains(v, "Unsent answer") {
 				t.Fatalf("cancel did not retain the reply after resolution:\n%s", v)
 			}
-			_, quit = m.Update(ctrlC)
-			if v := m.View(); quit != nil || !strings.Contains(v, draftQuitWarning) {
-				t.Fatalf("known stale reply did not warn immediately:\n%s", v)
+			_, read = m.Update(ctrlC)
+			if read == nil {
+				t.Fatal("expected a new check on the stale reply")
 			}
+			_, quit = m.Update(read())
+			if v := m.View(); quit != nil || !strings.Contains(v, draftQuitWarning) {
+				t.Fatalf("still-resolved reply did not warn:\n%s", v)
+			}
+		})
+	}
+}
+
+func TestDraftQuitReopenedReplyChecksSavedVersion(t *testing.T) {
+	for _, scenario := range []string{"observed reopen", "unobserved reopen", "replaced checkpoint"} {
+		t.Run(scenario, func(t *testing.T) {
+			privateHome(t)
+			target := discussion(t, "Opening").target
+			m := profileModel(t, target, "Ada")
+			deliver(t, m, runes("rOriginal reply"))
+			id := m.current().ID
+			apply := func(op string) {
+				t.Helper()
+				if _, err := session.LocalApply(target, session.Action{Op: op, ID: id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			apply("resolve")
+			deliver(t, m, connectionMsg{true})
+			apply("reopen")
+			if scenario != "unobserved reopen" {
+				deliver(t, m, connectionMsg{true})
+			}
+			if _, send := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); send != nil {
+				t.Fatal("reopening allowed the stale editor to post")
+			}
+			if scenario == "replaced checkpoint" {
+				peer := profileModel(t, target, "Ada")
+				deliver(t, peer, runes("B"))
+				deliver(t, peer, runes("r"))
+				deliver(t, peer, runes(" elsewhere"))
+			}
+
+			_, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			if read == nil {
+				t.Fatal("expected a fresh target check for the saved reply")
+			}
+			_, quit := m.Update(read())
+			if scenario == "replaced checkpoint" {
+				if quit != nil || m.ctx.Err() != nil {
+					t.Fatal("quit after another terminal replaced the checkpoint")
+				}
+				requireScreen(t, m, draftQuitWarning, "Esc Cancel")
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				requireScreen(t, m, "Original reply")
+				return
+			}
+			requireQuit(t, quit)
+			fresh := profileModel(t, target, "Ada")
+			deliver(t, fresh, runes("B"))
+			deliver(t, fresh, runes("r"))
+			requireScreen(t, fresh, "Reply: Original reply")
 		})
 	}
 }

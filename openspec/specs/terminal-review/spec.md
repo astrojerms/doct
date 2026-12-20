@@ -524,3 +524,75 @@ The terminal SHALL let a permitted reviewer decide each proposal separately and 
 - **WHEN** a reviewer queues a negative approval and a comment, opens `V` and edits the answer with `e`
 - **THEN** the preview shows both items in order, cancellation retains the original answer, and `d` with confirmation removes just the chosen item
 - **AND** `s` requires the displayed preview; the terminal requests the source snapshot with `Doct-Work: 1` and `Doct-Questions: 1` and submits on one connection per attempt, without redial, redirect or automatic retry
+
+### Requirement: Warn before quitting with an unrecoverable draft
+
+The terminal SHALL distinguish recoverable ordinary comment and reply drafts
+from drafts kept only in memory. A keyboard exit that would lose nonempty,
+unrecoverable input SHALL require explicit confirmation. Canceling SHALL
+resume the same draft without changing its target, text, or insertion point.
+Do not relax storage checks or write discussion on exit.
+
+#### Scenario: Cancel or confirm loss of a memory-only draft
+
+- **GIVEN** an unfinished ordinary comment or reply in a terminal without usable draft storage
+- **WHEN** the reviewer presses Ctrl+C
+- **THEN** the terminal warns that exiting discards the draft and lets the reviewer return to it unchanged or explicitly discard it and exit
+- **AND** keyboard help does not promise recovery in this state
+
+#### Scenario: Exit with nothing to lose
+
+- **WHEN** the reviewer exits with an empty draft or exits with a durably saved ordinary draft
+- **THEN** the terminal exits without a discard prompt
+- **AND** the durably saved draft is available through existing recovery for that review and reviewer
+
+#### Scenario: Quit while a comment or reply is being submitted
+
+- **WHEN** the reviewer requests exit after starting a submission
+- **THEN** a queued write that has not started is stopped and its checkpoint is not left falsely unconfirmed
+- **AND** an already-started write can settle before the exit decision; canceling exit does not cancel the submission
+
+#### Scenario: Quit after keeping draft text for copying
+
+- **GIVEN** the reviewer kept an ordinary comment or reply for copying in this terminal session
+- **WHEN** they quit without a recoverable checkpoint for that text
+- **THEN** the terminal warns and lets them return to copy the text or deliberately discard it
+
+### Requirement: Page through terminal review without losing your place
+
+The ordinary terminal review SHALL use Page Up and Page Down to move by the current viewport in the focused document or discussion. During multiline composition, these keys SHALL instead move the caret by the draft viewport's display rows without editing, sending or retargeting the draft. Resizing or switching panes SHALL preserve the reading positions, selected thread, draft text and caret across reflow.
+
+#### Scenario: Read both panes at a compact size
+
+- **GIVEN** a document and a discussion with replies that each extend past the screen
+- **WHEN** a reviewer pages down and back up in each focused pane, resizes between 52×16 and 80×24 and switches panes with Tab
+- **THEN** paging moves in both directions, each pane retains its own place and the same thread remains selected
+- **AND** paging doesn't modify the document or review records
+
+#### Scenario: Edit a long reply across reflow
+
+- **GIVEN** a reply draft containing hard line breaks and wrapped lines
+- **WHEN** a reviewer pages in both directions through the draft and resizes or switches panes
+- **THEN** the draft text, caret and target survive and text typed next goes at that caret
+- **AND** paging, resizing and switching panes do not publish the draft
+
+### Requirement: Discover terminal review controls and preferences
+
+The ordinary review SHALL show paging, command palette and quit hints in compact normal mode, and draft-navigation hints during multiline composition, without relying on color. The existing command palette SHALL match `settings` and `preferences` as aliases for available preference actions without changing their labels, effects or eligibility.
+
+#### Scenario: Find and apply a preference in monochrome
+
+- **WHEN** a reviewer at 52×16 or 80×24 with `NO_COLOR` follows the command palette hint and searches for `settings`
+- **THEN** the existing actionable view, density and theme choices appear and the reviewer can apply one without leaving the review
+- **AND** quit and paging remain discoverable in normal mode and paging is discoverable in a multiline reply draft
+
+### Requirement: Verify a terminal request recipient before sending
+
+While composing a review request, the terminal SHALL show the exact recipient or indicate that it is abbreviated and offer read-only inspection of the complete handle. Inspecting, resizing, and returning to the question SHALL NOT send it or change its text, caret, recipient, or target thread.
+
+#### Scenario: Inspect a long recipient on a compact terminal
+
+- **GIVEN** an open text thread and a review request draft with a handle wider than the terminal
+- **WHEN** an editor opens recipient inspection and reads the entire handle by paging or navigating to its ends
+- **THEN** the exact handle is available and Enter does not send the request
+- **AND** Esc returns to the unchanged question and sending from that composer uses the inspected recipient

@@ -611,3 +611,57 @@ Acceptance SHALL exercise the running binary and listener, a real browser, `doct
 - **WHEN** the clients encounter an invalid value, a changed question before send, an interrupted encrypted edit and a dropped acknowledgement of a real publication
 - **THEN** observed traffic, local storage, a second client and independent reads distinguish private input, rejected work with no partial delivery and the single committed submission after deliberate recovery and retry
 - **AND** neither client grants permission, executes supplied content or finishes a presentation implicitly
+
+### Requirement: Comment on an exact browser search match by keyboard
+
+An authorized reviewer SHALL be able to compose on a mapped source match
+in both an ordinary browser review and a presentation accepting feedback.
+The action SHALL preserve the exact selected occurrence and existing write
+checks. Canceling SHALL leave usable focus at the reviewed context.
+
+#### Scenario: Start a comment on a repeated passage
+
+- **WHEN** a reviewer navigates by keyboard to a mapped match and chooses Comment on match
+- **THEN** the composer opens on the exact reviewed occurrence
+- **AND** Post writes the ordinary comment once, while Queue in a presentation shares nothing until an explicit send
+
+#### Scenario: Cancel after the source match is redrawn
+
+- **WHEN** the reviewer opens a match composer and switches from comparison to full view without editing the source
+- **THEN** canceling restores the exact match's reading context even if the browser showed it in a source excerpt before the switch
+
+### Requirement: Recover from a first browser read failure in context
+
+A failed first document read SHALL replace the loading indication in the
+reading area with a visible failure and an accessible retry action. Manual
+and automatic retry SHALL share the existing read path. Access failures that
+require sign-in or leaving an unavailable workspace retain those paths.
+
+#### Scenario: Retry a temporary read failure
+
+- **WHEN** the first document read returns a temporary failure
+- **THEN** the reading area explains that the document could not load and offers retry
+- **AND** manual retry or automatic recovery replaces the failure with the document without reloading the page
+
+### Requirement: Explain active identity and personal settings where they apply
+
+The browser and terminal SHALL distinguish an unauthenticated display name from a signed-in account and explain the scope of personal settings and optional confirmations in context. Guidance SHALL NOT change effective identity, precedence, persistence, required confirmations, or what a protected session discloses.
+
+#### Scenario: Tell a display name from a signed-in account
+
+- **WHEN** a reviewer checks their identity in an open or protected review
+- **THEN** open review identifies the display name as unauthenticated and explains where a saved name applies
+- **AND** protected review identifies the signed-in account without exposing an editable local identity or changing any permissions
+
+#### Scenario: Know what an optional prompt covers
+
+- **WHEN** a browser reviewer opens Settings or a terminal reviewer consults settings guidance at a compact width
+- **THEN** the browser explains that its local preferences save automatically for this address and status confirmation applies to resolve and reopen
+- **AND** the terminal distinguishes in-session appearance from saved user defaults and identifies the enabled or disabled send-confirmation setting for ordinary comments and replies
+- **AND** required destructive confirmations still apply
+
+#### Scenario: Determine the effective CLI identity without a write
+
+- **WHEN** a reviewer needs to inspect identity or select a live target in a script
+- **THEN** the guidance distinguishes a supplied flag, the environment, the saved name returned by `doct author --json`, the local fallback, and the protected actor
+- **AND** it distinguishes a live command target from workspace fragments and message links without changing accepted arguments or output

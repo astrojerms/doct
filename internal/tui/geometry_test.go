@@ -94,6 +94,92 @@ func TestRoleAndActionsTakePriorityOverLongNames(t *testing.T) {
 	}
 }
 
+func TestCompactReviewNoticeKeepsReviewControls(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, action string
+		discussion         bool
+	}{
+		{name: "document", action: "v select"},
+		{name: "discussion", role: "commenter", action: "r reply", discussion: true},
+		{name: "reader", role: "reader", action: "Read-only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m *model
+			if tc.role == "" {
+				m = localModel(t, "Lead sentence.")
+			} else {
+				m = actorModel(t, tc.role)
+			}
+			deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+			if tc.discussion {
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
+			}
+			const notice = "Review refreshed"
+			m.notice = notice
+			rows := strings.Split(plainView(m.View()), "\n")
+			status, hint := rows[len(rows)-2], rows[len(rows)-1]
+			if strings.TrimSpace(status) != notice {
+				t.Fatalf("want status on its own row, got %q", status)
+			}
+			for _, cue := range []string{"q quit", "PgUp/PgDn page", "Tab pane", tc.action, "? help"} {
+				if !strings.Contains(hint, cue) {
+					t.Errorf("missing %q from shortcut row %q", cue, hint)
+				}
+			}
+			if tc.role == "reader" && (strings.Contains(hint, "r reply") || strings.Contains(hint, "v select")) {
+				t.Errorf("advertised write actions to a reader: %q", hint)
+			}
+		})
+	}
+}
+
+func TestCompactReviewKeepsPagingAndQuitForTwoDigitThread(t *testing.T) {
+	const source = "abcdefghij"
+	m := localModel(t, source)
+	for _, ch := range source {
+		if _, err := session.LocalApply(m.target, session.Action{Op: "comment", Quote: string(ch), Author: "Ada", Body: "Question"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver(t, m, connectionMsg{true})
+	m.selectThread(9, messageFocus{})
+	m.notice = ""
+	requireScreen(t, m, "[10] Threads 10/10")
+
+	tab := tea.KeyMsg{Type: tea.KeyTab}
+	for _, size := range []tea.WindowSizeMsg{
+		{Width: 52, Height: 16},
+		{Width: 64, Height: 20},
+		{Width: 80, Height: 24},
+	} {
+		deliver(t, m, size)
+		check := func(focus, switchTo string) {
+			t.Helper()
+			rows := strings.Split(screenText(m), "\n")
+			status, hint := rows[len(rows)-2], rows[len(rows)-1]
+			if !strings.HasPrefix(status, "Focus: "+focus+" · [10]") || !strings.Contains(status, "PgUp/PgDn page") {
+				t.Errorf("%d columns, %s: missing focus or paging in %q", size.Width, focus, status)
+			}
+			for _, cue := range []string{"Tab " + switchTo, "r reply", "? help", ": commands", "q quit"} {
+				if !strings.Contains(hint, cue) {
+					t.Errorf("%d columns, %s: missing %q in %q", size.Width, focus, cue, hint)
+				}
+			}
+			if size.Width == 80 && !strings.Contains(hint, "Ctrl+L view") {
+				t.Errorf("%d columns, %s: missing view shortcut in %q", size.Width, focus, hint)
+			}
+		}
+		toThreads, toDocument := "threads", "document"
+		if size.Width == 52 {
+			toThreads, toDocument = "pane", "pane"
+		}
+		check("Document", toThreads)
+		deliver(t, m, tab)
+		check("Threads", toDocument)
+		deliver(t, m, tab)
+	}
+}
+
 func TestSelectionControlsFitBeforeOptionalKeys(t *testing.T) {
 	m := actorModel(t, "commenter")
 	deliver(t, m, tea.WindowSizeMsg{Width: 40, Height: 10})

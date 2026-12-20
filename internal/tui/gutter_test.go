@@ -26,7 +26,7 @@ func TestGutterFollowsIndependentOverlappingRanges(t *testing.T) {
 		t.Helper()
 		for word, want := range map[string]string{"first": first, "shared": shared, "last": last} {
 			p, ok := m.atByte(strings.Index(source, word))
-			if !ok || strings.TrimSpace(plainView(m.gutter(p.row))) != want || m.activeMark(cell(m.rows, p).Start) != (want == "›") {
+			if !ok || strings.TrimSpace(plainView(m.gutter(p.row))) != want || m.activeMark(cell(m.rows, p).Start) != (want != "│") {
 				t.Fatalf("expected %q at %s, got %q:\n%s", want, word, m.gutter(p.row), m.View())
 			}
 		}
@@ -37,9 +37,9 @@ func TestGutterFollowsIndependentOverlappingRanges(t *testing.T) {
 			}
 		}
 	}
-	check("›", "›", "│")
+	check("[1]", "›", "│")
 	deliver(t, m, runes("]"))
-	check("│", "›", "›")
+	check("│", "[2]", "›")
 	deliver(t, m, tea.WindowSizeMsg{Width: 13, Height: 14})
 	check("│", "›", "›")
 	deliver(t, m, runes("["))
@@ -73,11 +73,11 @@ func TestTypedTargetMarksOneDrawingRow(t *testing.T) {
 			}
 		}
 	}
-	check("›", "")
+	check("[1]", "")
 	deliver(t, m, runes("gvH"))
-	check("│", "›")
+	check("│", "[2]")
 	deliver(t, m, runes("["))
-	check("›", "│")
+	check("[1]", "│")
 }
 
 func TestGutterOmitsUnprojectableAndRemovedMarks(t *testing.T) {
@@ -117,7 +117,7 @@ func TestGutterOmitsUnprojectableAndRemovedMarks(t *testing.T) {
 		}
 	}
 	deliver(t, m, runes("t"))
-	if strings.TrimSpace(plainView(m.gutter(0))) != "›" || !m.activeMark(0) {
+	if strings.TrimSpace(plainView(m.gutter(0))) != "[1]" || !m.activeMark(0) {
 		t.Fatal("raw mode did not expose the marked opening emphasis delimiter")
 	}
 	for i := 1; i < len(m.rows); i++ {

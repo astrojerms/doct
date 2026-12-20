@@ -61,7 +61,8 @@ find your feedback, recover a draft, or save a change.
 - [Contribute to doct](../CONTRIBUTING.md) or
   [write and review technical documentation](../.agents/skills/technical-writing/SKILL.md).
 - Read the [vision](development/vision.md) and [roadmap](development/roadmap.md).
-- See the [product and UX audit](development/product-ux-audit.md) for shared
-  design conventions, observed workflows, and modernization criteria.
+- See the [product and UX audit](development/product-ux-audit.md) for observed
+  workflows and modernization criteria, and [Working Margin](../DESIGN.md)
+  for the shared design across Web, terminal, and CLI.
 - Explore the [architecture](development/architecture.md),
   [design decisions](development/decisions/), and [behavior specifications](../openspec/specs/).

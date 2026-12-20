@@ -603,6 +603,36 @@ composer.onsubmit = event => {
 };
 
 const allRanges = new Map(), ranges = new Map();
+const passageMarker = $('#passage-marker');
+let markedPassage, markerFrame = 0;
+
+function positionMarker() {
+  const {range} = markedPassage ?? {};
+  const rect = range && firstFragment(range);
+  if (!rect) {
+    if (document.activeElement === passageMarker) article.focus({preventScroll: true});
+    passageMarker.hidden = true;
+    return;
+  }
+  const top = rect.top + rect.height / 2 - article.getBoundingClientRect().top;
+  passageMarker.style.insetBlockStart = `${top}px`;
+  passageMarker.hidden = false;
+}
+
+function scheduleMarker() {
+  if (!markedPassage || markerFrame) return;
+  markerFrame = requestAnimationFrame(() => {
+    markerFrame = 0;
+    positionMarker();
+  });
+}
+
+// Keep the control outside the selectable renderer runs. Resize and native
+// disclosures can move the line without changing its source coordinates.
+new ResizeObserver(scheduleMarker).observe(article);
+article.addEventListener('toggle', scheduleMarker, true);
+article.addEventListener('load', scheduleMarker, true);
+passageMarker.onclick = () => room.openPassage(markedPassage.id);
 const timestamp = new Intl.DateTimeFormat(undefined, {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
 const threadTarget = thread => ({kind: 'thread', document: view.document_id, thread});
 const fragment = id => workspace ? workspace.fragment(threadTarget(id)) : `#thread-${encodeURIComponent(id)}`;
@@ -612,6 +642,11 @@ const messageFragment = (thread, id) => `#message?${new URLSearchParams({documen
 
 const room = createRoom({
   ranges, navigate: visit, active, notify, canEdit, canComment, nextChange: delta => rounds.step(delta),
+  sourceOffset: byteOffset, sourceCaret: byte => project({start: byte, end: byte}),
+  showPassage(range) {
+    revealSource(range);
+    passage(range);
+  },
   onResolved: () => reader.filtersChanged(),
   search: () => reader.search(), outline: () => reader.outline(),
   nextUnread: () => reader.nextUnread(), nextMatch: delta => reader.nextMatch(delta)
@@ -670,7 +705,7 @@ function filterMarks() {
   }
   markTargets();
   focusThread();
-  room.layout();
+  room.layout(view.revision);
 }
 
 // Runs were split or rejoined. Project the same discussions onto them again.
@@ -1208,6 +1243,18 @@ function focusThread(destination, suggestion) {
   for (const item of document.querySelectorAll('#cards [aria-current]')) item.removeAttribute('aria-current');
   const range = thread && ranges.get(thread.id);
   mark('active', range ? [range] : []);
+  const card = thread && cardFor(thread.id);
+  if (range) {
+    markedPassage = {id: thread.id, range};
+    const number = card.querySelector('header a').textContent;
+    passageMarker.textContent = `[${number.slice(1)}]`;
+    passageMarker.setAttribute('aria-label', `Open thread ${number}`);
+    passageMarker.setAttribute('aria-controls', card.id);
+    scheduleMarker();
+  } else if (markedPassage) {
+    markedPassage = null;
+    positionMarker();
+  }
   const warning = $('#link-warning');
   const linked = location.hash.startsWith('#message?');
   warning.hidden = !!thread || !(linked || location.hash.startsWith('#thread-') || workspace?.target?.thread);
@@ -1216,7 +1263,6 @@ function focusThread(destination, suggestion) {
     if (destination) warning.scrollIntoView({block: 'nearest'});
   }
   if (!thread) return;
-  const card = cardFor(thread.id);
   card.setAttribute('aria-current', 'true');
   const proposal = suggestion && document.getElementById(`suggestion-${suggestion}`);
   const target = proposal && card.contains(proposal) ? proposal : id ? messageFor(id) : card;
@@ -1978,6 +2024,8 @@ function clearReview(endSession = false) {
   clearSelection();
   artifacts.clear();
   markedTargets.length = 0;
+  markedPassage = null;
+  passageMarker.hidden = true;
   ranges.clear();
   allRanges.clear();
   CSS.highlights?.clear();

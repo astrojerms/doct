@@ -5,6 +5,8 @@ const { test, join, queue, inspect, items } = require('./present');
 const { button, card } = require('./discussion');
 
 const preview = page => page.getByRole('dialog', { name: 'Reattach thread' });
+const match = (dialog, number) => dialog.getByRole('radio', { name: `Match ${number}`, exact: true });
+const confirm = dialog => button(dialog, 'Attach selected match');
 
 test('inspect overlapping copies, then move the resolved thread to a later match', async ({ page, session }) => {
   const { file, cli, start } = session;
@@ -32,9 +34,30 @@ test('inspect overlapping copies, then move the resolved thread to a later match
   await expect(dialog).toContainText('Before');
   await expect(dialog).not.toContainText('Original');
   await expect(dialog.getByText(/UTF-8 bytes/).first()).toBeHidden();
+  await expect(confirm(dialog)).toBeDisabled();
+  await expect(dialog.getByRole('radio', { checked: true })).toHaveCount(0);
+  await expect(dialog.getByRole('radio')).toHaveCount(4);
+  await match(dialog, 4).check();
+  await expect(confirm(dialog)).toBeEnabled();
+  expect(await painted(page)).toEqual([]);
+  expect(sidecar()).toBe(before);
+  expect(writes).toEqual([]);
+  await button(dialog, 'Cancel').click();
+  await expect(button(note, 'Reattach')).toBeFocused();
+  expect(sidecar()).toBe(before);
+  expect(writes).toEqual([]);
+
+  await button(note, 'Reattach').click();
+  await expect(confirm(dialog)).toBeDisabled();
+  await match(dialog, 4).check();
   await button(dialog, 'Next matches').click();
+  await expect(confirm(dialog)).toBeDisabled();
+  await match(dialog, 8).check();
   await button(dialog, 'Next matches').click();
+  await expect(confirm(dialog)).toBeDisabled();
   await button(dialog, 'Previous matches').click();
+  await expect(match(dialog, 8)).not.toBeChecked();
+  await expect(confirm(dialog)).toBeDisabled();
   await button(dialog, 'Next matches').click();
   await expect(button(dialog, 'Next matches')).toBeHidden();
   await expect(dialog).toContainText('Line 3, column 17');
@@ -48,7 +71,9 @@ test('inspect overlapping copies, then move the resolved thread to a later match
   expect(await painted(page)).toEqual([]);
   expect(sidecar()).toBe(before);
   expect(writes).toEqual([]);
-  await button(dialog, 'Attach to match 10').click();
+  await match(dialog, 10).check();
+  expect(writes).toEqual([]);
+  await confirm(dialog).click();
   await expect(note.locator('.placement')).toHaveText(/attached/i);
   expect(writes).toEqual([expect.objectContaining({ op: 'reattach', id, start: startByte, quote: '界界', revision })]);
   expect(cli('thread', file, id).thread).toMatchObject({
@@ -70,10 +95,13 @@ test('a surviving copy is only a candidate and changes invalidate the preview', 
   const opener = button(note, 'Reattach');
   await opener.click();
   await expect(dialog).toContainText('One exact match');
+  await expect(confirm(dialog)).toBeDisabled();
+  await match(dialog, 1).check();
   await page.keyboard.press('Escape');
   await expect(opener).toBeFocused();
   await opener.click();
-  await expect(button(dialog, 'Attach to match 1')).toBeVisible();
+  await expect(match(dialog, 1)).not.toBeChecked();
+  await match(dialog, 1).check();
   writeFileSync(file, 'Second queue. More context.');
   await expect(dialog).toBeHidden();
   await expect(page.locator('#notice')).toContainText('Open Reattach again');
@@ -82,6 +110,8 @@ test('a surviving copy is only a candidate and changes invalidate the preview', 
   expect(await painted(page)).toEqual([]);
   await page.keyboard.press('Enter');
   await expect(dialog).toContainText('More context');
+  await expect(confirm(dialog)).toBeDisabled();
+  await match(dialog, 1).check();
   cli('reply', file, id, '--body=New evidence');
   await expect(dialog).toBeHidden();
   await expect(opener).toBeFocused();
@@ -92,7 +122,9 @@ test('identify a source-only match before saving it without a rendered highlight
   const { file, cli, start } = session;
   writeFileSync(file, 'Original queue.');
   const { thread: { id } } = cli('comment', file, '--quote=queue', '--body=Which queue?');
-  const source = 'Current queue. [Reference](https://example.test/queue)';
+  const source = 'Current queue.\n\n' +
+    'For additional information about this process, consult the separate reference below.\n\n' +
+    '[Reference](https://example.test/queue)';
   writeFileSync(file, source);
   const sidecar = `${file}.doct.json`;
   const before = readFileSync(sidecar, 'utf8');
@@ -100,12 +132,16 @@ test('identify a source-only match before saving it without a rendered highlight
   const note = card(page, id);
   const dialog = preview(page);
   await button(note, 'Reattach').click();
-  await expect(button(dialog, 'Attach to match 1')).toBeVisible();
-  const sourceOnly = button(dialog, 'Attach to match 2 (source only)');
-  await expect(sourceOnly).toHaveAccessibleDescription(/Source only; no highlight in the document/);
+  await expect(match(dialog, 1)).toBeVisible();
+  const sourceOnly = dialog.getByRole('radio', { name: 'Match 2 (source only)' });
+  await expect(match(dialog, 1)).toHaveAccessibleDescription(/Line 1, column 9.*Current queue\./);
+  await expect(sourceOnly).toHaveAccessibleDescription(/Source only; no highlight in the document.*\[Reference\]/);
   await expect(button(dialog, 'Select a passage')).toBeVisible();
+  await sourceOnly.press('Space');
+  await expect(sourceOnly).toBeChecked();
+  await expect(dialog.getByText('Match 2 · No document highlight')).toBeInViewport({ ratio: 1 });
   expect(readFileSync(sidecar, 'utf8')).toBe(before);
-  await sourceOnly.press('Enter');
+  await confirm(dialog).press('Enter');
   await expect(note.locator('.placement')).toHaveText('Attached · source only');
   expect(await painted(page)).toEqual([]);
   expect(cli('thread', file, id).thread.location.start).toBe(Buffer.byteLength(source.slice(0, source.lastIndexOf('queue'))));
@@ -126,7 +162,8 @@ for (const manual of [false, true]) {
     await queue(page, page.locator('#document strong'), 'Private feedback');
     const opener = button(card(page, id), 'Reattach');
     await opener.click();
-    await expect(button(preview(page), 'Attach to match 1')).toBeVisible();
+    await expect(match(preview(page), 1)).toBeVisible();
+    if (!manual) await match(preview(page), 1).check();
     if (manual) {
       await button(preview(page), 'Select a passage').click();
       await page.locator('#document strong').dblclick();
@@ -156,7 +193,7 @@ for (const manual of [false, true]) {
   });
 }
 
-test('compact placement keeps Cancel and paging reachable while tabbing through long matches', async ({ page, session }) => {
+test('compact placement keeps Cancel, paging and confirmation reachable through long matches', { tag: '@journey' }, async ({ page, session }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   const { file, cli, start } = session;
   writeFileSync(file, 'amber');
@@ -175,29 +212,40 @@ test('compact placement keeps Cancel and paging reachable while tabbing through 
     label.selectNodeContents(node);
     return label.getClientRects().length;
   })).toBe(1);
+  const attach = confirm(dialog);
   await expect(next).toBeInViewport({ ratio: 1 });
-  await expect(button(dialog, 'Attach to match 4')).not.toBeInViewport();
+  await expect(attach).toBeInViewport({ ratio: 1 });
+  await expect(match(dialog, 4)).not.toBeInViewport();
   await page.keyboard.press('Tab');
-  await expect(button(dialog, 'Select a passage')).toBeFocused();
-  for (let i = 1; i <= 4; i++) {
-    await page.keyboard.press('Tab');
-    const choice = button(dialog, `Attach to match ${i}`);
-    await expect(choice).toBeFocused();
-    await expect(choice).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole('region', { name: 'Placement evidence' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(match(dialog, 1)).toBeFocused();
+  await page.keyboard.press('Space');
+  for (let i = 2; i <= 4; i++) {
+    await page.keyboard.press('ArrowDown');
+    await expect(match(dialog, i)).toBeFocused();
+    await expect(match(dialog, i)).toBeChecked();
+    await expect(match(dialog, i)).toBeInViewport({ ratio: 1 });
   }
   await expect(cancel).toBeInViewport({ ratio: 1 });
   await expect(next).toBeInViewport({ ratio: 1 });
+  await expect(attach).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByText('Match 4 · Restores highlight')).toBeInViewport({ ratio: 1 });
   await page.keyboard.press('Tab');
   await expect(dialog.getByText('Source details')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(button(dialog, 'Select a passage')).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(next).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(dialog.getByRole('status')).toBeFocused();
-  await expect(button(dialog, 'Attach to match 5')).toBeInViewport({ ratio: 1 });
+  await expect(match(dialog, 5)).toBeInViewport({ ratio: 1 });
   await expect(previous).toBeInViewport({ ratio: 1 });
   await expect(next).toBeInViewport({ ratio: 1 });
+  await expect(attach).toBeDisabled();
+  await expect(attach).toBeInViewport({ ratio: 1 });
   await previous.click();
-  await expect(button(dialog, 'Attach to match 1')).toBeInViewport({ ratio: 1 });
+  await expect(match(dialog, 1)).toBeInViewport({ ratio: 1 });
   await cancel.click();
   await expect(opener).toBeFocused();
   expect(cli('thread', file, id).thread.location.state).toBe('ambiguous');
@@ -212,12 +260,14 @@ test('an edit in flight cannot move the thread even when the bytes still match',
   await openLive(page, url);
   const before = cli('thread', file, id);
   await button(card(page, id), 'Reattach').click();
+  const dialog = preview(page);
+  await match(dialog, 1).check();
   await page.route('**/api/threads', route => {
     writeFileSync(file, 'New queue. More evidence.');
     return route.continue();
   }, { times: 1 });
   const response = page.waitForResponse(`${url}/api/threads`);
-  await button(preview(page), 'Attach to match 1').click();
+  await confirm(dialog).click();
   const rejected = await response;
   expect(rejected.request().postDataJSON()).toMatchObject({ op: 'reattach', revision: before.revision, start: 4 });
   expect(rejected.status()).toBe(409);
@@ -232,13 +282,15 @@ test('a competing placement wins while the inspected choice is in flight', async
   await openLive(page, url);
   const before = cli('thread', file, id);
   await button(card(page, id), 'Reattach').click();
+  const dialog = preview(page);
+  await match(dialog, 3).check();
   let winner;
   await page.route('**/api/threads', route => {
     winner = cli('reattach', file, id, '--quote=queue', '--start=20');
     return route.continue();
   }, { times: 1 });
   const response = page.waitForResponse(`${url}/api/threads`);
-  await button(preview(page), 'Attach to match 3').click();
+  await confirm(dialog).click();
   const rejected = await response;
   expect(rejected.request().postDataJSON()).toMatchObject({
     op: 'reattach', id, revision: before.revision, guard: before.thread.controls[0].guard, start: 33,

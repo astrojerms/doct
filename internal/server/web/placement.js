@@ -42,80 +42,124 @@ export function createPlacement({room, button, position, encoder, decoder, attac
   dialog.setAttribute('aria-labelledby', title.id);
   header.append(title);
   button(header, 'Cancel', close).autofocus = true;
-  const contents = element('div');
-  const navigation = element('footer');
-  dialog.append(header, contents, navigation);
+  const contents = element('div', '', 'placement-body');
+  contents.tabIndex = 0;
+  contents.setAttribute('role', 'region');
+  contents.setAttribute('aria-label', 'Placement evidence');
+  const footer = element('footer');
+  const navigation = element('div', '', 'placement-pages');
+  const decision = element('p', '', 'placement-decision');
+  decision.id = 'placement-decision';
+  footer.append(navigation, decision);
+  const confirm = button(footer, 'Attach selected match', () => {
+    if (!selected) return;
+    const target = pending, choice = selected;
+    close();
+    attach(target, choice);
+  });
+  confirm.className = 'primary';
+  confirm.setAttribute('aria-describedby', decision.id);
+  dialog.append(header, contents, footer);
   document.body.append(dialog);
   dialog.oncancel = event => {
     event.preventDefault();
     close();
   };
 
-  let pending;
+  let pending, selected;
+  function clearChoice() {
+    selected = null;
+    confirm.disabled = true;
+    decision.textContent = 'No match selected';
+  }
   function close() {
+    pending = null;
+    clearChoice();
     modal.close();
     contents.replaceChildren();
     navigation.replaceChildren();
-    pending = null;
   }
 
   function show(target, quote, selection, text, source) {
     pending = target;
     const size = encoder.encode(quote).length;
+    const quoted = element('div', '', 'placement-quote');
+    quoted.append(element('p', 'Quote to match'), element('blockquote', excerpt(quote), 'review-body'));
     const previous = [];
     function render(cursor) {
-      contents.replaceChildren();
+      // A choice is valid only on the page where its evidence is visible.
+      clearChoice();
       const {page, next} = matches(text, quote, cursor);
       const first = previous.length * pageSize + 1;
       const last = first + page.length - 1;
       const count = first === 1 && !next ? (last === 1 ? 'One exact match' : `${last} exact matches`) :
         (first === last ? `Match ${first}` : `Matches ${first}–${last}`) + (next ? ' · More available' : ` of ${last}`);
-      const status = element('p', page.length ? `${count}. Check the context before attaching.` :
+      const preselected = !previous.length && selection;
+      const status = element('p', page.length ? `${count}. Check the context before attaching.` : preselected ?
+        'No exact matches. Review your current selection or select a passage in the document.' :
         'No exact matches. Choose a replacement passage in the document.');
       status.setAttribute('role', 'status');
       status.tabIndex = -1;
-      contents.append(status);
-      if (!page.length) contents.append(element('blockquote', excerpt(quote), 'review-body'));
+      contents.replaceChildren(status, quoted);
       const details = element('details', '', 'selection-details');
       details.append(element('summary', 'Source details'), element('p', `Revision ${target.revision}`));
+      const choices = element('fieldset');
+      const evidence = element('div', '', 'placement-evidence');
+      choices.append(element('legend', 'Compare surrounding source'), evidence);
 
       function choice(label, start, end, value) {
-        const row = element('div', '', 'target-context');
-        row.id = `placement-${start}-${end}-${contents.childElementCount}`;
+        const row = element('label', '', 'placement-choice');
+        const input = element('input');
+        input.type = 'radio';
+        input.name = 'placement-choice';
+        const sourceOnly = !hasRenderedText(start, end);
+        const choiceName = sourceOnly ? `${label} (source only)` : label;
+        const name = element('span', choiceName, 'placement-choice-name');
+        name.id = `placement-choice-${evidence.childElementCount}`;
+        const location = position(start);
+        const metadata = element('span', sourceOnly ? `${location} · Source only; no highlight in the document` : location,
+          'placement-location');
+        metadata.id = `${name.id}-location`;
+        input.setAttribute('aria-labelledby', name.id);
+        input.onchange = () => {
+          selected = {start, quote: value};
+          confirm.disabled = false;
+          decision.textContent = `${label} · ${sourceOnly ? 'No document highlight' : 'Restores highlight'}`;
+        };
+
         let left = Math.max(0, start - 72), right = Math.min(source.length, end + 72);
         while ((source[left] & 0xc0) === 0x80) left++;
         while ((source[right] & 0xc0) === 0x80) right--;
-        const context = element('blockquote', '', 'review-body');
+        const context = element('span', '', 'review-body');
+        context.id = `${name.id}-context`;
         context.append(left ? '…' : '', decoder.decode(source.subarray(left, start)),
           element('mark', excerpt(value)), decoder.decode(source.subarray(end, right)), right < source.length ? '…' : '');
-        const sourceOnly = !hasRenderedText(start, end);
-        const location = position(start);
-        row.append(element('p', sourceOnly ? `${location} · Source only; no highlight in the document` : location,
-          'target-label'), context);
-        contents.append(row);
-        button(contents, sourceOnly ? `${label} (source only)` : label, () => {
-          close();
-          attach(target, {start, quote: value});
-        }).setAttribute('aria-describedby', row.id);
+        input.setAttribute('aria-describedby', `${metadata.id} ${context.id}`);
+        const proof = element('span');
+        proof.append(name, metadata, context);
+        row.append(input, proof);
+        evidence.append(row);
         details.append(element('p', `${label}: UTF-8 bytes [${start}, ${end})`));
       }
-      if (selection && !previous.length) {
-        choice('Attach selection', selection.start, selection.start + encoder.encode(selection.quote).length, selection.quote);
+      if (preselected) {
+        choice('Current selection', selection.start, selection.start + encoder.encode(selection.quote).length, selection.quote);
       }
+      page.forEach((start, i) => choice(`Match ${first + i}`, start, start + size, quote));
+      footer.hidden = !evidence.childElementCount;
+      if (!footer.hidden) contents.append(choices);
+      contents.append(details);
       button(contents, 'Select a passage', () => {
         close();
         select(target);
-      });
-      page.forEach((start, i) => choice(`Attach to match ${first + i}`, start, start + size, quote));
-      contents.append(details);
+      }).classList.toggle('primary', footer.hidden);
       navigation.replaceChildren();
       if (previous.length) button(navigation, 'Previous matches', () => render(previous.pop()));
       if (next) button(navigation, 'Next matches', () => {
         previous.push(cursor);
         render(next);
       });
-      if (dialog.open) status.focus();
       contents.scrollTop = 0;
+      if (dialog.open) status.focus({preventScroll: true});
     }
     render({index: 0, start: 0});
     modal.show();

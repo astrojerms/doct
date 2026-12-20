@@ -41,25 +41,11 @@ func (s *discussionScroll) record(p discussionPlace) {
 	s.places = append(s.places, p)
 }
 
-func (m *model) cardPadding() string {
+func (m *model) marginInset() string {
 	if m.threadWidth >= 32 {
 		return " "
 	}
 	return ""
-}
-
-// Fill only visible card rows. The gaps belong to the surrounding pane, not
-// the message, and no padding participates in the scroll offsets.
-func (m *model) discussionLine(row int) string {
-	text := m.discussion[row]
-	if m.places[row].part == discussionGap {
-		return ""
-	}
-	text = m.cardPadding() + text
-	if m.current() == nil {
-		return text
-	}
-	return surface(cardStyle, text, m.discussionWidth())
 }
 
 func (m *model) clampDiscussion() {

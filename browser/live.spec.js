@@ -343,7 +343,15 @@ test('undo removing an empty highlight without guessing between copies, then rea
   const second = page.locator('#document strong').last();
   await second.dblclick();
   await button(note, 'Reattach').click();
-  await button(page.getByRole('dialog'), 'Attach selection').click();
+  const placement = page.getByRole('dialog', { name: 'Reattach thread' });
+  const current = placement.getByRole('radio', { name: 'Current selection' });
+  const attach = button(placement, 'Attach selected match');
+  await expect(current).not.toBeChecked();
+  await expect(attach).toBeDisabled();
+  await current.check();
+  await expect(note.locator('.placement')).toHaveText(/ambiguous/i);
+  expect(await painted(page)).toEqual([]);
+  await attach.click();
   await expect(note.locator('.placement')).toHaveText(/attached/i);
   expect(await second.evaluate(el => [...CSS.highlights.get('threads')].map(r => el.contains(r.startContainer))))
     .toEqual([true]);
@@ -526,7 +534,9 @@ test('refresh on CLI writes, editor saves and SSE reconnect without losing a rep
   await button(page, 'Cancel').click();
   await page.locator('#document strong').dblclick();
   await button(note, 'Reattach').click();
-  await button(page.getByRole('dialog'), 'Attach selection').click();
+  const placement = page.getByRole('dialog', { name: 'Reattach thread' });
+  await placement.getByRole('radio', { name: 'Current selection' }).check();
+  await button(placement, 'Attach selected match').click();
   await expect(note).toContainText(/attached/i);
   const updated = cli('thread', file, thread.id).thread;
   expect(updated).toMatchObject({ original_quote: 'queue', anchor: { quote: 'worker' }, status: 'open' });

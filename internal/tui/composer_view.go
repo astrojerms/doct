@@ -175,9 +175,10 @@ func (m *model) composerPrompt(dst []string) int {
 		}
 	}
 	if multiline && m.width >= 40 {
-		key("PgUp/PgDn draft")
-		for _, hint := range [...]string{"Tab panes", "Ctrl+L view"} {
-			if !private || used+1+len(hint) <= m.width {
+		for _, hint := range [...]string{"PgUp/PgDn draft", "Tab panes", "Ctrl+L view"} {
+			// A recovery or receipt notice takes precedence over optional
+			// shortcuts when those shortcuts would cost another row.
+			if used+1+len(hint) <= m.width || m.notice == "" && (!private || hint == "PgUp/PgDn draft") {
 				key(hint)
 			}
 		}

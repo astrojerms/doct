@@ -15,10 +15,8 @@
   <header class="bar">
     <div class="bar-content">
       <div class="brand">
-        <svg viewBox="0 0 28 30" width="28" height="30" fill="none" aria-hidden="true">
-          <path d="M2 4h17v24H2z" fill="#e9b951"/>
-          <path d="M6 1h20v20h-8l-6 5v-5H6z" fill="currentColor"/>
-          <path d="M10 7h12M10 11h12M10 15h7" stroke="white" stroke-width="1.6"/>
+        <svg viewBox="0 0 20 20" width="22" height="22" aria-hidden="true">
+          <path d="M4 2h8l4 4v12H4zM12 2v4h4M7 9h6m-6 3h6m-6 3h4"/>
         </svg>
         doct
       </div>
@@ -85,6 +83,7 @@
         <button id="toggle-threads" aria-controls="threads" aria-expanded="true" aria-label="Hide threads" title="Hide threads">
           <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M12 3v14"/><path d="M8 7l-3 3 3 3"/></svg>
         </button>
+        <button id="review-activity" aria-haspopup="dialog">Review activity</button>
       </nav>
     </div>
     <section id="presentation" aria-label="Presented review" hidden>
@@ -203,7 +202,10 @@
         </section>
       </details>
       <div id="source-match" role="region" aria-label="Source match" tabindex="-1" hidden></div>
-      <article id="document" aria-label="Document" tabindex="0">Loading document…</article>
+      <div class="reading-column">
+        <article id="document" aria-label="Document" tabindex="0">Loading document…</article>
+        <button id="passage-marker" type="button" hidden></button>
+      </div>
       <template id="read-error-template">
         <div class="read-error">
           <div role="alert">
@@ -229,7 +231,6 @@
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg>
         </button>
       </header>
-      <button id="review-activity" aria-haspopup="dialog">Review activity</button>
       <button id="evidence-return" hidden>Return to feedback</button>
       <p id="link-warning" role="status" hidden></p>
       <p id="filter-note" role="status" hidden></p>
@@ -260,11 +261,6 @@
         </footer>
       </form>
       <div id="empty" hidden>
-        <svg viewBox="0 0 60 48" width="60" height="48" fill="none" aria-hidden="true">
-          <path fill="#f5db99" d="M23 17h32v21h-6v7l-9-7H23z"/>
-          <path d="M5 4h37v24H22l-10 8v-8H5z" fill="white" stroke="currentColor" stroke-width="2"/>
-          <path d="M13 13h21M13 19h14" stroke="currentColor" stroke-width="2"/>
-        </svg>
         <h3>No threads yet</h3>
         <p id="hint">Select text in the document to leave a comment or highlight a passage.</p>
       </div>
@@ -275,10 +271,10 @@
   <template id="thread">
     <section class="card" tabindex="-1">
       <header>
-        <a></a>
+        <h3>Thread <a></a></h3>
+        <span class="status"></span>
         <span class="placement"></span>
         <span class="unread" hidden>Unread</span>
-        <span class="status"></span>
         <button class="toggle-card" aria-label="Collapse thread" aria-expanded="true" title="Collapse thread">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 12 5-5 5 5"/></svg>
         </button>

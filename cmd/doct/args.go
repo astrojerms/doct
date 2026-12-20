@@ -16,11 +16,11 @@ import (
 
 type command struct {
 	agentops.Request
-	path, role, reviewID string
-	cursor               string
-	asJSON, clearAuthor  bool
-	bodyStdin            bool
-	assets               []string // nil unless this invocation permits local grants
+	path, role, reviewID      string
+	cursor                    string
+	asJSON, clearAuthor       bool
+	bodyStdin, humanPlacement bool
+	assets                    []string // nil unless this invocation permits local grants
 }
 
 func newCommand(op string) command {
@@ -115,10 +115,11 @@ func (c *command) parse(args []string) error {
 	remoteAccept := c.Op == "accept" && remote
 	requireGuard := remoteAccept
 	values := make(map[string]*string)
-	var start, end, target, expected string
+	var start, end, target, expected, format string
 	switch c.Op {
 	case "reattach-candidates":
 		values["--start"], values["--revision"], values["--cursor"] = &start, &c.Revision, &c.cursor
+		values["--format"] = &format
 	case "address":
 		// Never inferred: every target supplies the inspected guard and revision.
 		requireGuard = true
@@ -176,8 +177,19 @@ func (c *command) parse(args []string) error {
 	if err := c.options(args, values); err != nil {
 		return err
 	}
-	if c.Op == "reattach-candidates" && ((start == "") != (c.Revision == "") || (start == "") != (c.cursor == "")) {
-		return errors.New("continue with --start, --revision and --cursor from the inspected page")
+	if c.Op == "reattach-candidates" {
+		if format != "" {
+			if format != "human" {
+				return errors.New("--format must be human")
+			}
+			if c.asJSON {
+				return errors.New("--format human cannot be combined with --json")
+			}
+			c.humanPlacement = true
+		}
+		if (start == "") != (c.Revision == "") || (start == "") != (c.cursor == "") {
+			return errors.New("continue with --start, --revision and --cursor from the inspected page")
+		}
 	}
 	if c.Op == "reply" && (c.Guard != "" || c.bodyStdin) {
 		if c.DocumentID != "" || !localMarkdown(c.path) {

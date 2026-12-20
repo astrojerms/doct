@@ -240,11 +240,20 @@ function picker(dialog, list) {
   };
 }
 
-export function createRoom({ranges, navigate, active, onResolved, notify, search, outline, nextUnread, nextMatch, nextChange, canComment, canEdit}) {
+function textCaretAt(x, y) {
+  const point = document.caretPositionFromPoint?.(x, y);
+  if (!point) return document.caretRangeFromPoint?.(x, y);
+  const range = document.createRange();
+  range.setStart(point.offsetNode, point.offset);
+  return range;
+}
+
+export function createRoom({ranges, navigate, active, showPassage, sourceOffset, sourceCaret, onResolved, notify, search, outline, nextUnread, nextMatch, nextChange, canComment, canEdit}) {
   const folded = new Set();
   const passViews = new Map();
   const space = () => spaceCards(ranges);
-  let ready = false, lastFocus;
+  // A bookmark is a browsed position; null returns to the active passage.
+  let ready = false, lastFocus, readingPosition, discussionOffset, layoutRevision;
   settings(onResolved);
   picker(palette, commands);
   picker(overlap, choices);
@@ -254,7 +263,11 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     preferences.showModal();
   };
 
-  function layout() {
+  function layout(revision) {
+    if (revision !== layoutRevision) {
+      readingPosition = discussionOffset = undefined;
+      layoutRevision = revision;
+    }
     ready = true;
     // A peer may have withdrawn one of the passages while the picker was up.
     if (overlap.open) closePicker(overlap);
@@ -275,6 +288,8 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     const focused = document.activeElement;
     if (rail.contains(focused)) focused.scrollIntoView({block: 'nearest'});
   };
+  // A heading, match or exact passage is a new reading destination.
+  article.closest('.paper').addEventListener('focusin', () => { readingPosition = undefined; });
   // Remember stable IDs, not DOM nodes carrying the contents of an old view.
   rail.addEventListener('focusin', event => {
     if (ready) lastFocus = event.target.closest('[id]').id;
@@ -304,34 +319,110 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     if (folded.delete(id)) fold(cardFor(id), false);
   }
 
-  function read() {
-    article.focus({preventScroll: true});
-    article.scrollIntoView({block: 'start'});
+  function inDiscussion() {
+    return !rail.hidden && rail.getBoundingClientRect().top <= Math.max(0, bar.getBoundingClientRect().bottom) + 13;
   }
-  function discuss(restore = false) {
+
+  const readingTop = () => Math.max(0, bar.getBoundingClientRect().bottom) + 12;
+  function readingBookmark() {
+    const bounds = article.getBoundingClientRect();
+    const top = readingTop();
+    const bottom = Math.min(bounds.bottom, innerHeight);
+    const x = bounds.left + Math.min(48, bounds.width / 2);
+    // Hit-test the visible column, skipping gaps between blocks. A text
+    // offset identifies a line even when its paragraph wraps differently.
+    for (let y = Math.max(top, bounds.top) + 1; y < bottom; y += 16) {
+      const element = document.elementFromPoint(x, y);
+      if (element === article || !article.contains(element)) continue;
+      const caret = textCaretAt(x, y);
+      const node = caret?.startContainer;
+      if (node?.nodeType === Node.TEXT_NODE && article.contains(node)) {
+        const rect = caret.getClientRects()[0];
+        if (rect?.height && rect.bottom > top && rect.top < bottom) {
+          const byte = sourceOffset(node, caret.startOffset);
+          return {byte, caret: byte === undefined ? caret : undefined, offset: rect.top - top};
+        }
+      }
+      return {element, offset: element.getBoundingClientRect().top - top};
+    }
+    // Empty or out of view: return to the start of the document.
+    return {};
+  }
+
+  function restoreReading({byte, caret, element, offset}) {
+    const range = byte === undefined ? caret : sourceCaret(byte);
+    const rect = range?.startContainer.nodeType === Node.TEXT_NODE ? range.getClientRects()[0] :
+      element?.getBoundingClientRect();
+    if (!rect?.height) return false;
+    window.scrollBy(0, rect.top - readingTop() - offset);
+    return true;
+  }
+
+  function rememberReading() {
+    if (!compact.matches || inDiscussion()) return false;
+    readingPosition = readingBookmark();
+    return true;
+  }
+
+  function read() {
+    const position = readingPosition;
+    if (compact.matches && !rail.hidden && (position !== undefined || inDiscussion())) {
+      discussionOffset = -rail.getBoundingClientRect().top;
+    }
+    const range = position === null && !rail.hidden ? ranges.get(active().thread?.id) : undefined;
+    article.focus({preventScroll: true});
+    readingPosition = undefined;
+    if (position && restoreReading(position)) return;
+    if (range) {
+      showPassage(range);
+    } else {
+      article.scrollIntoView({block: 'start'});
+    }
+  }
+  function discuss({restore = false, navigating = true} = {}) {
+    const composer = $('#composer');
+    const returning = (navigating || readingPosition === undefined) && rememberReading();
     reveal();
     let target;
-    const composer = $('#composer');
     if (!composer.hidden) target = $('#message');
     else if (restore && lastFocus) {
       const previous = document.getElementById(lastFocus);
       if (previous?.matches('[tabindex], button:enabled') && previous.getClientRects().length) target = previous;
     }
     target ||= cards.querySelector('.card[aria-current]:not([hidden])') || rail;
+    if (returning && !restore && composer.hidden && discussionOffset !== undefined) {
+      window.scrollBy(0, rail.getBoundingClientRect().top + discussionOffset);
+      const top = target.getBoundingClientRect().top;
+      if (top < $('.rail-heading').getBoundingClientRect().bottom || top >= innerHeight) target = rail;
+      target.focus({preventScroll: true});
+      return;
+    }
     target.focus({preventScroll: true});
     // Show the whole form when it fits, but prioritize the typing surface
     // over a long quote or warning on a short screen.
     if (!composer.hidden) composer.scrollIntoView({block: 'nearest'});
     target.scrollIntoView({block: target === rail ? 'start' : 'nearest'});
   }
-  $('#read').onclick = read;
-  $('#discuss').onclick = () => discuss();
+  const readButton = $('#read');
+  const discussButton = $('#discuss');
+  // The sticky controls already hand off focus. Focusing them on press can
+  // scroll the page before the click has a chance to record the departure.
+  readButton.onmousedown = discussButton.onmousedown = event => {
+    if (event.button === 0) event.preventDefault();
+  };
+  readButton.onclick = read;
+  discussButton.onclick = () => discuss();
   toggle.onclick = () => {
-    if (rail.hidden) return discuss(true);
+    if (rail.hidden) return discuss({restore: true});
     toggle.focus({preventScroll: true});
     rail.hidden = true;
     disclosure(toggle, false, 'Show threads');
   };
+
+  function openPassage(id) {
+    if (compact.matches) readingPosition = null;
+    navigate(id, 'card');
+  }
 
   article.onclick = event => {
     // A range spanning multiple blocks can also enclose generated controls
@@ -349,7 +440,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     }
     if (!ids.length) return;
     event.preventDefault();
-    if (ids.length === 1) return navigate(ids[0], 'card');
+    if (ids.length === 1) return openPassage(ids[0]);
     for (const id of ids) {
       const card = cardFor(id);
       const button = document.createElement('button');
@@ -358,7 +449,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
       button.textContent = `${number} · ${card.querySelector('.status').textContent} · ${quote.slice(0, 120)}`;
       button.onclick = () => {
         closePicker(overlap);
-        navigate(id, 'card');
+        openPassage(id);
       };
       choices.append(button);
     }
@@ -491,7 +582,7 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
 
   function clear() {
     ready = false;
-    lastFocus = null;
+    lastFocus = readingPosition = discussionOffset = layoutRevision = undefined;
     folded.clear();
     closePicker(overlap);
     closePicker(palette);
@@ -500,7 +591,18 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     rail.style.removeProperty('--tail');
     disclosure(toggle, true, 'Hide threads');
   }
-  return {prepare, layout, reveal, discuss, align: (card, target) => align(ranges, card, target), clear, marginFocus, modal, passViews,
+  return {prepare, layout, reveal, clear, marginFocus, modal, passViews, openPassage,
+    discuss: () => discuss({navigating: false}),
+    align(card, target) {
+      if (compact.matches) {
+        if (readingPosition === undefined) {
+          if (ranges.has(card.dataset.threadId)) readingPosition = null;
+          else rememberReading();
+        }
+        discussionOffset = undefined;
+      }
+      align(ranges, card, target);
+    },
     get showResolved() { return $('#show-resolved').checked; },
     get confirmChanges() { return $('#confirm-changes').checked; }
   };

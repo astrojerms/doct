@@ -33,7 +33,7 @@ const (
 	mutedStyle     = "\x1b[1008m"
 	ruleStyle      = "\x1b[1009m"
 	markStyle      = "\x1b[1010m"
-	cardStyle      = "\x1b[1011m"
+	bindingTitle   = "\x1b[1011m"
 	draftStyle     = "\x1b[1012m"
 	matchStyle     = "\x1b[1013m"
 	blockCode      = "\x1b[1014m"
@@ -114,7 +114,7 @@ var (
 func fullColor(name string) bool { return appearance(name) != mono }
 
 // Never probe the terminal or assume an unknown background is dark. On a
-// reduced-color terminal, use attributes on the user's own pair of colors.
+// 16-color terminal, use attributes on the user's own pair of colors.
 func appearance(name string) *palette {
 	if name != "dark" && name != "light" || os.Getenv("NO_COLOR") != "" {
 		return mono
@@ -140,8 +140,8 @@ func appearance(name string) *palette {
 	return mono
 }
 
-// All foregrounds work on every surface. Indexed fallbacks use the fixed
-// xterm cube and grayscale, avoiding the configurable ANSI colors 0–15.
+// The binding has its own ink; the remaining roles share contrast across
+// the reading field and margin. Indexed themes avoid configurable slots 0–15.
 func theme(name string, rgb bool) *palette {
 	color := name != "system"
 	tone := func(darkIndex, lightIndex int, darkHex, lightHex uint32) string {
@@ -157,21 +157,21 @@ func theme(name string, rgb bool) *palette {
 		}
 		return fmt.Sprintf("5;%d", index)
 	}
-	body := tone(254, 234, 0xe1e9f2, 0x1c2b3c)
-	bright := tone(255, 233, 0xf7fbff, 0x0a1b30)
-	muted := tone(250, 239, 0xadc0d4, 0x455a70)
-	rule := tone(248, 240, 0x9ab2c9, 0x526275)
-	blue := tone(117, 24, 0x90ceff, 0x145789)
-	teal := tone(122, 23, 0x7ce5d6, 0x00605f)
-	gold := tone(222, 88, 0xffd18b, 0x804500)
-	violet := tone(183, 54, 0xcbb5ff, 0x5b3591)
-	green := tone(151, 22, 0xabe5b2, 0x285e31)
+	body := tone(254, 234, 0xf2e9f4, 0x241c2b)
+	bright := tone(255, 233, 0xfdf5ff, 0x24112b)
+	muted := tone(182, 59, 0xd2bdd7, 0x635268)
+	rule := tone(182, 59, 0xbda5c3, 0x685570)
+	plum := tone(218, 89, 0xf1b7e8, 0x793d74)
+	violet := tone(183, 54, 0xdcc4fa, 0x633780)
+	warning := tone(222, 88, 0xffd18b, 0x763a18)
+	green := tone(151, 22, 0xabe5b2, 0x245b3c)
 
-	page := tone(233, 255, 0x111923, 0xf9fbfd)
-	pane := tone(234, 254, 0x162231, 0xedf2f8)
-	panel := tone(235, 253, 0x1c2b3c, 0xe3ecf5)
-	bar := tone(236, 252, 0x23364c, 0xd7e6f4)
-	focus := tone(237, 153, 0x164353, 0xc1e5e5)
+	page := tone(233, 231, 0x211724, 0xf7f3fa)
+	pane := tone(235, 255, 0x2d2031, 0xeee6f2)
+	panel := tone(236, 254, 0x38283d, 0xe6dceb)
+	binding := tone(53, 53, 0x3b2240, 0x321a35)
+	bindingInk := tone(255, 255, 0xf7f3fa, 0xf7f3fa)
+	focus := tone(53, 225, 0x4b2b50, 0xe7ccea)
 
 	sgr := func(fg, bg string) string {
 		if !color {
@@ -183,49 +183,53 @@ func theme(name string, rgb bool) *palette {
 		return "\x1b[38;" + fg + "m"
 	}
 	base := sgr(body, page)
+	active := activeStyle
+	if color {
+		active = sgr(plum, focus) + "\x1b[1;4m"
+	}
 	return &palette{base, map[string]string{
 		reset: reset + base,
 		title: sgr(bright, "") + title,
 		dim:   dim,
 
-		bannerStyle: sgr(bright, bar),
-		focusStyle:  sgr(teal, focus) + title,
-		paneStyle:   sgr(body, pane),
-		statusStyle: sgr(bright, bar),
-		hintStyle:   sgr(muted, pane),
-		cardStyle:   sgr(body, panel),
-		draftStyle:  sgr(bright, focus),
-		keyStyle:    sgr(blue, "") + title,
-		accentStyle: sgr(teal, "") + title,
-		mutedStyle:  sgr(muted, ""),
-		ruleStyle:   sgr(rule, ""),
-		markStyle:   sgr(gold, "") + title,
+		bannerStyle:  sgr(bindingInk, binding),
+		bindingTitle: title, // Inherit the binding's ink.
+		focusStyle:   sgr(plum, focus) + title,
+		paneStyle:    sgr(body, pane),
+		statusStyle:  sgr(bright, pane),
+		hintStyle:    sgr(muted, pane),
+		draftStyle:   sgr(bright, focus),
+		keyStyle:     sgr(plum, "") + title,
+		accentStyle:  sgr(plum, "") + title,
+		mutedStyle:   sgr(muted, ""),
+		ruleStyle:    sgr(rule, ""),
+		markStyle:    sgr(warning, "") + title,
 
-		cursorStyle:    sgr(teal, page) + cursorStyle,
-		selectCursor:   sgr(teal, page) + selectCursor,
-		selectionStyle: sgr(blue, page) + selectionStyle,
-		activeStyle:    sgr(gold, page) + activeStyle,
-		highlightStyle: sgr(gold, "") + highlightStyle,
+		cursorStyle:    sgr(plum, page) + cursorStyle,
+		selectCursor:   sgr(plum, page) + selectCursor,
+		selectionStyle: sgr(violet, page) + selectionStyle,
+		activeStyle:    active,
+		highlightStyle: sgr(plum, "") + highlightStyle,
 		removedStyle:   removedStyle,
 		matchStyle:     sgr(violet, page) + "\x1b[7;3m",
 
-		textStyle["h1"]:      sgr(blue, "") + title,
-		textStyle["h2"]:      sgr(teal, "") + title,
-		textStyle["h3"]:      sgr(blue, "") + inlineCode,
+		textStyle["h1"]:      sgr(bright, "") + title,
+		textStyle["h2"]:      sgr(plum, "") + title,
+		textStyle["h3"]:      sgr(violet, "") + inlineCode,
 		textStyle["h4"]:      sgr(bright, "") + title,
-		textStyle["h5"]:      sgr(teal, "") + dim,
+		textStyle["h5"]:      sgr(plum, "") + dim,
 		textStyle["h6"]:      sgr(muted, "") + inlineCode,
-		textStyle["link"]:    sgr(blue, "") + textStyle["link"],
+		textStyle["link"]:    sgr(plum, "") + textStyle["link"],
 		textStyle["quote"]:   sgr(muted, "") + dim,
-		textStyle["th"]:      sgr(teal, panel) + title,
+		textStyle["th"]:      sgr(plum, panel) + title,
 		inlineCode:           sgr(violet, panel) + inlineCode,
 		blockCode:            sgr(body, panel),
 		discussionCode:       sgr(violet, panel) + title,
-		textStyle["label"]:   sgr(teal, panel) + title,
-		textStyle["edge"]:    sgr(blue, panel),
+		textStyle["label"]:   sgr(plum, panel) + title,
+		textStyle["edge"]:    sgr(violet, panel),
 		textStyle["keyword"]: sgr(violet, panel) + title,
 		textStyle["string"]:  sgr(green, panel),
-		textStyle["number"]:  sgr(gold, panel),
+		textStyle["number"]:  sgr(warning, panel),
 		textStyle["comment"]: sgr(muted, panel) + dim,
 	}}
 }

@@ -174,7 +174,7 @@ func (m *model) wrapDiscussion() {
 		m.record(place)
 		place.offset += stops
 	}
-	width := m.discussionWidth() - 2*len(m.cardPadding())
+	width := m.discussionWidth() - 2*len(m.marginInset())
 	messageTime := "02 Jan 15:04:05 UTC"
 	if width < 26 {
 		messageTime = "02 Jan 15:04 UTC"
@@ -236,7 +236,7 @@ func (m *model) wrapDiscussion() {
 		}
 		if len(t.Suggestions) != 0 {
 			add(fmt.Sprintf("p Proposals: %d · > evidence", len(t.Suggestions)))
-			// Keep the card short: pending proposals are behind p, and
+			// Keep the thread readable: pending proposals are behind p, and
 			// only decisions stay here as context for the passage.
 			for i := range t.Suggestions {
 				if s := &t.Suggestions[i]; s.Status != "pending" {
@@ -344,7 +344,7 @@ func (m *model) banner() string {
 	identityWidth := uniseg.StringWidth(identity)
 	const brandWidth = 7 // "doct · "
 	if m.width >= 40 && room >= 11 && (role == "" || room > brandWidth+identityWidth) {
-		label = accentStyle + "doct · " + reset + label
+		label = bindingTitle + "doct · " + reset + label
 		room -= brandWidth
 	}
 	if identity == "" {
@@ -387,7 +387,7 @@ func (m *model) banner() string {
 			path = "…" + suffix(path, n-1)
 			pathWidth = uniseg.StringWidth(path)
 		}
-		header += strings.Repeat(" ", gap) + title + path + reset
+		header += strings.Repeat(" ", gap) + bindingTitle + path + reset
 		room -= gap + pathWidth
 	}
 	return surface(bannerStyle, header+strings.Repeat(" ", room)+identity, m.width)
@@ -406,13 +406,22 @@ func shortcuts(text string, width int) string {
 	return visible
 }
 
+const keyRowInset = "  "
+
 // Only the app's fixed shortcut lists are styled as keys. User text,
 // diagnostics and guarded confirmations always get the full available row.
 func keyRow(text string, width int) string {
+	return renderKeyRow(text, width, false)
+}
+
+func renderKeyRow(text string, width int, compact bool) string {
 	var b strings.Builder
-	if width >= 40 {
-		b.WriteString("  ")
-		width -= 2
+	separator, gap := " · ", 3
+	if compact {
+		separator, gap = "  ", 2
+	} else if width >= 40 {
+		b.WriteString(keyRowInset)
+		width -= len(keyRowInset)
 	}
 	first := true
 	for item := range strings.SplitSeq(text, " · ") {
@@ -428,7 +437,7 @@ func keyRow(text string, width int) string {
 			break
 		}
 		if !first {
-			b.WriteString(" · ")
+			b.WriteString(separator)
 		}
 		first = false
 		b.WriteString(keyStyle)
@@ -438,7 +447,7 @@ func keyRow(text string, width int) string {
 			b.WriteByte(' ')
 			b.WriteString(action)
 		}
-		width -= cells + 3
+		width -= cells + gap
 	}
 	return b.String()
 }
@@ -490,13 +499,8 @@ func (m *model) footer() (string, string) {
 	if m.threads {
 		tab = "Tab document"
 	}
-	navigation := tab + " · Ctrl+L view"
 	const paging = "PgUp/PgDn page"
-	const commands = ": commands · q quit · ? help"
-	hint := commands
-	if m.mark != nil && m.width < len("Selection   Esc cancel") {
-		navigation = "Esc cancel · " + tab
-	}
+	var hint string
 	switch {
 	case m.batch != nil:
 		b := m.batch
@@ -539,41 +543,88 @@ func (m *model) footer() (string, string) {
 			hint += " · L link · b bookmark · W tree"
 		}
 	default:
-		actions := ""
-		if t := m.current(); t != nil {
-			actions += " · [ ] threads"
-			if !m.readOnly() && t.Status == "open" {
-				actions += " · r reply"
+		focus, motion := "Focus: Document", "t raw"
+		if m.threads {
+			focus, motion = "Focus: Threads", "j/k scroll"
+		} else if m.raw {
+			motion = "t rendered"
+		}
+		t := m.current()
+		compactHints := m.width < 60
+		hint = tab
+		if compactHints {
+			hint = "Tab pane"
+			if status == "" {
+				hint += " · q quit"
 			}
-			actions += " · m details"
+		}
+		switch {
+		case slices.ContainsFunc(m.saved, m.eligible):
+			hint += " · B drafts"
+		case m.readOnly():
+			hint += " · Read-only"
+		case t != nil && t.Status == "open":
+			hint += " · r reply"
+		case !m.threads:
+			hint += " · v select"
+		}
+		hint += " · ? help"
+		denseHints := false
+		if status != "" {
+			// When status takes the other row, fit quit and reading controls
+			// alongside the context's action and help before optional keys.
+			hint = "q quit · " + paging + " · " + hint
+			denseHints = uniseg.StringWidth(hint)+len(keyRowInset) > m.width
+		}
+		hint += " · : commands"
+		const viewHint = " · Ctrl+L view"
+		if status == "" && !compactHints {
+			const quitHint = " · q quit"
+			// Keep the usual order when both fit; otherwise give the exit the space.
+			withView := hint + viewHint + quitHint
+			if uniseg.StringWidth(withView)+len(keyRowInset) <= m.width {
+				hint = withView
+			} else {
+				hint += quitHint
+			}
+		} else {
+			hint += viewHint
+		}
+		if m.work != nil {
+			hint += " · W tree · L link · b bookmark · F follow"
+		}
+		if t != nil {
+			hint += " · [ ] threads · m details"
 			if m.canResolve() {
-				actions += " · x status"
+				hint += " · x status"
 			}
 		}
 		if len(m.view.Artifacts) != 0 && !m.threads {
-			actions = " · Y Targets" + actions
+			hint += " · Y Targets"
 		}
 		if len(m.view.Questions) != 0 {
-			actions = " · P Questions" + actions
+			hint += " · P Questions"
 		}
-		if m.readOnly() {
-			actions = " · Read-only" + actions
-		} else if !m.threads {
-			actions = " · v select" + actions
+		if status == "" {
+			if t != nil {
+				focus += " · " + m.threadMarker()
+				state := " " + t.Status + "/" + t.Location.State
+				// Keep the thread identity but give paging priority over its state.
+				room := m.width - uniseg.StringWidth(focus+" · "+paging)
+				if room < 0 || uniseg.StringWidth(state) <= room {
+					focus += state
+				}
+			}
+			return shortcuts(focus+" · "+paging+" · "+motion, m.width), keyRow(hint, m.width)
 		}
-		if slices.ContainsFunc(m.saved, m.eligible) {
-			actions = " · B drafts" + actions
-		}
-		if m.work != nil {
-			actions = " · W tree · L link · b bookmark · F follow" + actions
-		}
-		hint += actions
-		if status != "" {
-			hint = paging + " · " + commands + " · " + navigation + actions
-		}
+		return line(Safe(status), m.width), renderKeyRow(hint, m.width, denseHints)
 	}
 	if status != "" {
 		return line(Safe(status), m.width), keyRow(hint, m.width)
+	}
+	navigation := tab + " · Ctrl+L view"
+	if m.mark != nil && m.width < len("Selection   Esc cancel") {
+		navigation = "Esc cancel · " + tab
 	}
 	navigation += " · " + paging
 	if m.threads {
@@ -729,7 +780,8 @@ func (m *model) helpLines() []string {
 			add("c                   comment on selection")
 		}
 	}
-	add("[ ]                 previous / next thread and passage · › active · │ marked")
+	add("[ ]                 previous / next thread and passage")
+	add("                    [number] or › active passage · │ other marks")
 	add("j/k or g/G          scroll discussion when focused")
 	add("m                   details and IDs · n/p messages · L copy link")
 	m.findHelp(add)
@@ -851,7 +903,7 @@ func (m *model) screen() string {
 		if m.reviewBar() {
 			lines = append(lines, m.reviewActivityRow())
 		}
-		const divider = ruleStyle + " │ " + reset
+		const divider = ruleStyle + " │" + reset + paneStyle + " " + reset
 		for i := -1; i < m.docHeight; i++ {
 			switch {
 			case m.split:
@@ -939,19 +991,27 @@ func heading(text string, width int, focus, pad bool) string {
 	return surface(style, line(text, width), width)
 }
 
+func paneHeading(base, label string, width int, focused bool) string {
+	style := title
+	if focused {
+		style = focusStyle
+	}
+	return surface(base, style+line(label, width)+reset, width)
+}
+
 func (m *model) focusedPane(pane string, width int) string {
-	label := m.modeName() + " · " + pane
-	cells := uniseg.StringWidth(label)
-	if width >= cells+len(" focus") {
-		return label + " focus"
+	const prefix = "> "
+	mode := m.modeName()
+	for _, label := range [...]string{
+		mode + " · " + pane + " focus",
+		mode + " " + pane + " focus",
+		pane + " focus",
+	} {
+		if uniseg.StringWidth(label)+len(prefix) <= width {
+			return prefix + label
+		}
 	}
-	if compact := m.modeName() + " " + pane + " focus"; len(compact) <= width {
-		return compact
-	}
-	if cells <= width {
-		return label
-	}
-	return pane
+	return prefix + pane
 }
 
 func (m *model) threadLine(i int) string {
@@ -964,42 +1024,56 @@ func (m *model) threadLine(i int) string {
 			}
 			return heading(pad+label, m.threadWidth, m.threads, false)
 		}
-		label := "Threads"
-		if m.threads {
-			label = m.focusedPane("Threads", m.threadWidth)
+		label, tag := "Threads", ""
+		t := m.current()
+		if t != nil {
+			if m.threads {
+				tag = " " + m.threadMarker()
+			} else {
+				label = m.threadMarker() + " " + label
+			}
 		}
-		if t := m.current(); t != nil {
-			label += fmt.Sprintf(" %d/%d", m.active+1, len(m.view.Threads))
+		room := m.threadWidth - len(pad)
+		if m.threads {
+			label = m.focusedPane("Threads", room-len(tag))
+		}
+		appendLabel := func(detail string) {
+			if uniseg.StringWidth(label+detail) <= room {
+				label += detail
+			}
+		}
+		if t != nil {
+			if ordinal := fmt.Sprintf(" %d/%d", m.active+1, len(m.view.Threads)); uniseg.StringWidth(label+ordinal+tag) <= room {
+				label += ordinal
+			}
+			appendLabel(tag)
 			if m.unread(t) {
-				label += " · unread"
+				appendLabel(" · unread")
 			}
 		}
 		if last := m.lastThreadPage(); last > 0 {
-			page := fmt.Sprintf(" · %d/%d", m.threadTop+1, last+1)
-			if len(pad)+uniseg.StringWidth(label+page) <= m.threadWidth {
-				label += page
-			}
+			appendLabel(fmt.Sprintf(" · %d/%d", m.threadTop+1, last+1))
 		}
-		return heading(pad+label, m.threadWidth, m.threads, true)
+		return paneHeading(paneStyle, pad+label, m.threadWidth, m.threads)
 	}
-	if row := i + m.threadTop; row < len(m.discussion) {
-		return surface(paneStyle, pad+m.discussionLine(row), m.threadWidth)
+	text := ""
+	if row := i + m.threadTop; row < len(m.discussion) && m.discussion[row] != "" {
+		text = pad + m.marginInset() + m.discussion[row]
 	}
-	return surface(paneStyle, "", m.threadWidth)
+	return surface(paneStyle, text, m.threadWidth)
 }
 
 func (m *model) documentLine(i int) string {
 	if i < 0 {
 		label := "Document"
-		pad := m.gutter(-1)
+		position := fmt.Sprintf(" %d/%d", m.cursor.row+1, len(m.rows))
 		if !m.threads {
-			label = m.focusedPane("Document", m.docWidth)
-			if len(pad)+uniseg.StringWidth(label) > m.docWidth {
-				pad = ""
-			}
+			label = m.focusedPane("Document", m.docWidth-len(position))
 		}
-		label += fmt.Sprintf(" %d/%d", m.cursor.row+1, len(m.rows))
-		return heading(pad+label, m.docWidth, !m.threads, false)
+		if uniseg.StringWidth(label)+len(position) <= m.docWidth {
+			label += position
+		}
+		return paneHeading("", label, m.docWidth, !m.threads)
 	}
 	row := m.top + i
 	var b strings.Builder

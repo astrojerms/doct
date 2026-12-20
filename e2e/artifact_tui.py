@@ -45,6 +45,7 @@ def inspect(see, url, tid):
     screen = CSI.sub(b"", see(ESC, "Cancelled"))
     if where["state"] != "attached":
         assert b"Current bytes [" not in details and "›".encode() not in screen
+        assert not re.search(rb"(?m)^ *\[\d+\] ", screen), screen
     return thread
 
 
@@ -124,8 +125,9 @@ def discussion(url):
         see("t", "connected · raw", rerouted)
         # Jump from a different statement, not the node sharing the edge's bytes.
         see("[", "Literal spelling?")
-        marked = CSI.sub(b"", see("]", "Which route?", "›", rerouted)).decode()
-        assert re.search("› +" + re.escape(rerouted), marked), marked
+        # The sidebar also quotes the statement. Wait for the complete source row.
+        gutter = re.compile(r"(?m)^ *\[1\] +" + re.escape(rerouted) + r" +│")
+        see("]", "Which route?", "[1] Threads 1/5", gutter)
         moved_thread = inspect(see, url, first["id"])
         start = moved.encode().index(rerouted.encode())
         assert moved_thread["location"] == dict(state="attached", start=start, end=start + len(rerouted))
@@ -162,7 +164,7 @@ def offline(asset):
     with terminal(DOC, "--asset", asset, columns=48, rows=18) as (see, _):
         see("", "local", "Recover a stalled job")
         region(see, CORNER, "Expiry badge?")
-        see("", "Threads", "Target: region " + CORNER, "Expiry badge?", resize=(36, 190))
+        see("", "Document", "Target: region " + CORNER, "Expiry badge?", resize=(36, 190))
     thread, = cli("threads", DOC, "--asset", asset)["threads"]
     target = thread["target"]
     assert thread["location"]["state"] == "attached" and target["kind"] == "region"

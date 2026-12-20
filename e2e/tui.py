@@ -28,7 +28,7 @@ REVIEW = Path(f"{DOC}.doct.json")
 LIMIT = 8
 UNSAFE = "\x1b]0;untrusted title\x07"
 CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
-LIGHT = b"\x1b[38;5;234;48;5;255m"
+LIGHT = b"\x1b[38;5;234;48;5;231m"
 DARK = b"\x1b[38;5;254;48;5;233m"
 
 
@@ -59,7 +59,7 @@ def receive(fd, *markers):
         data.extend(chunk)
         assert UNSAFE.encode() not in data, "untrusted terminal escape emitted"
         text = CSI.sub(b"", data).decode(errors="replace")
-        if all(marker in text for marker in markers):
+        if all(marker.search(text) if isinstance(marker, re.Pattern) else marker in text for marker in markers):
             return text, data
     raise AssertionError(f"waiting for {markers!r}, received {text!r}")
 
@@ -1443,9 +1443,9 @@ def guard():
         selected, = cli("threads", DOC)["threads"]
         exact_text(selected, quote, second)
         cli("comment", DOC, "--quote", quote, "--start", str(first), "--body", "Expired?")
-        see("", "Threads 1/2")
-        see("[", "Expired?", "›", "return false")
-        see("]", "Missing token?", "›", "return false")
+        see("", "[1] Threads 1/2")
+        see("[", "Expired?", "[2] Threads 2/2", "return false")
+        see("]", "Missing token?", "[1] Threads 1/2", "return false")
         before = REVIEW.read_bytes()
         see("rYes.\x1b[D", "Draft", "Reply: Yes▏.")
         see("\t", "Threads focus")
@@ -1500,7 +1500,7 @@ def reading():
 
         # Follow the first mark from a different discussion at the other end.
         see("G0v$H", "Saved highlight", "Closing question.")
-        followed = see("[", "›", line, "Who coordinates writes?", "Jo · ", "UTC")
+        followed = see("[", "[1] " + line, "[1] Threads 1/2", "Who coordinates writes?", "Jo · ", "UTC")
         assert all(value.encode() not in CSI.sub(b"", followed) for value in (thread["id"], opener["id"]))
         see("m", "Messages 1/1", thread["id"], opener["id"])
         see("\x1b", "Cancelled")
@@ -1548,7 +1548,8 @@ def reading_discovery():
         before = sidecar.read_bytes()
         draft = [f"Draft row {i:02}" for i in range(14)]
         with terminal(doc, columns=columns, rows=rows, credentials={"NO_COLOR": "1"}) as (see, _):
-            initial = see("", "Document focus", "Intro.", "PgUp/PgDn page", ": commands", "q quit")
+            initial = see("", "> Review · Document focus", "Focus: Document · [1] open/attached",
+                          "[1] Intro.", "PgUp/PgDn page", ": commands", "q quit", "r reply", "? help")
             assert b"38;5;" not in initial and b"48;5;" not in initial
             seen = see(":settings", "Commands: settings", "View: Reader", "Density: compact", "Theme: light")
             options = CSI.sub(b"", seen).decode().splitlines()
@@ -1560,7 +1561,7 @@ def reading_discovery():
             see(pgdown, doc_later)
             see(pgup, "Intro.")
             see(pgdown, doc_later)
-            see("\t", "Threads focus", "Opening question")
+            see("\t", "> Review · Threads focus 1/2 [1]", "Focus: Threads · [1] open/attached", "Opening question")
             see(pgdown, reply_later)
             see(pgup, "Opening question")
             see(pgdown, reply_later)
@@ -2139,11 +2140,11 @@ def workspace():
         see("t", " · raw", "Café *worker* or worker.")
         see("t", " · rendered", "Café worker or worker.")
         see("L", "Copy link", "#document?document=" + a)
-        see("\x1b", "Threads")
+        see("\x1b", "Design check")
         see("m", "Messages 1/1", mid, a)
         see("L", "Copy link", message)
         see("\x1b", "Messages 1/1")
-        see("\x1b", "Threads")
+        see("\x1b", "Design check")
         doc(plan, "reply", tid, "--body", message)
 
         # Same thread ID and revision: a draft from design cannot follow
@@ -2188,7 +2189,7 @@ def workspace():
         see("G\r", "Thread #" + tid, plan["path"], "Check route?")
         see("b", "Bookmarked thread")
         see("L", "Copy link", thread)
-        see("\x1b", "Threads")
+        see("\x1b", "Check route?")
         see("mp", "Messages 4/4", request_id, "c Complete")
         see("cRoute verified\r", "Saved complete")
         answer = doc(plan, "thread", tid)["thread"]["messages"][-1]

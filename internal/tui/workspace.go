@@ -36,6 +36,7 @@ type workspaceState struct {
 	// Program shutdown cancels commands without joining them. Do not close
 	// descriptors still in use by a local writer or a watch callback.
 	inflight sync.RWMutex
+	cleanups sync.WaitGroup
 
 	target, author string
 	actor          string
@@ -63,9 +64,18 @@ func (m *model) draftScope() draftScope {
 
 func (w *workspaceState) close() {
 	w.inflight.Lock()
-	defer w.inflight.Unlock()
 	w.clearPersonal()
 	w.client.Close()
+	w.inflight.Unlock()
+	w.cleanups.Wait()
+}
+
+// Register and start the exact discard while accepting the receipt. The
+// retiring program may never run its command, so only delivery depends on it.
+func (w *workspaceState) startCleanup(discard tea.Cmd) tea.Cmd {
+	result := make(chan tea.Msg, 1)
+	w.cleanups.Go(func() { result <- discard() })
+	return func() tea.Msg { return <-result }
 }
 
 type offscreenDraftScope struct {

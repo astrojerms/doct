@@ -295,8 +295,9 @@ func (p draftQuitProof) matches(saved []preferences.Draft, eligible func(prefere
 }
 
 type draftQuitCheck struct {
-	draftQuitProof            // The current review, pinned across its fresh snapshot.
-	cancel context.CancelFunc // Set instead during the independent offscreen check.
+	draftQuitProof                       // The current review, pinned across its fresh snapshot.
+	cancel         context.CancelFunc    // Stops the offscreen check on Escape.
+	verified       []offscreenDraftScope // Already checked targets, not their final checkpoint versions.
 }
 
 func (m *model) checkDraftQuit() tea.Cmd {
@@ -339,12 +340,25 @@ func (m *model) checkDraftQuit() tea.Cmd {
 }
 
 func (m *model) finishDraftQuit() tea.Cmd {
-	current := m.quitChecking.draftQuitProof
-	if !m.currentDraftsRecoverable(current) {
+	check := m.quitChecking
+	// A peer can discard or replace a checkpoint while another snapshot
+	// is pending. Recheck all captured versions at the exit decision.
+	for _, entry := range check.verified {
+		saved, err := entry.store.Load(nil)
+		if err != nil || !entry.matches(saved, nil) {
+			m.warnOffscreenDraftQuit()
+			return nil
+		}
+	}
+	if check.store != nil && !m.currentDraftsRecoverable(check.draftQuitProof) {
 		m.warnDraftQuit()
 		return nil
 	}
-	return m.checkParkedDraftQuit(current)
+	if check.verified == nil {
+		return m.checkParkedDraftQuit(check.draftQuitProof)
+	}
+	m.closeDraftQuit()
+	return m.quit()
 }
 
 func (m *model) currentDraftsRecoverable(proof draftQuitProof) bool {
@@ -384,22 +398,14 @@ func (m *model) finishOffscreenDraftQuit(msg offscreenDraftResult) tea.Cmd {
 		m.warnOffscreenDraftQuit()
 		return nil
 	}
-	// A peer can discard or replace a checkpoint while another snapshot
-	// is pending. Recheck all captured versions now, without reading any
-	// more document snapshots or installing any offscreen content.
-	for _, entry := range msg.parked {
-		saved, err := entry.store.Load(nil)
-		if err != nil || !entry.matches(saved, nil) {
-			m.warnOffscreenDraftQuit()
-			return nil
-		}
-	}
-	if msg.current.store != nil && !m.currentDraftsRecoverable(msg.current) {
-		m.warnDraftQuit()
+	// A watch notification invalidates the current view as soon as refresh
+	// schedules a read, even before the command runs. Resume on the last
+	// coalesced snapshot without reading the parked documents again.
+	msg.check.draftQuitProof, msg.check.verified = msg.current, msg.parked
+	if msg.current.store != nil && m.streaming && m.loading {
 		return nil
 	}
-	m.closeDraftQuit()
-	return m.quit()
+	return m.finishDraftQuit()
 }
 
 func (m *model) clearDraftQuitCheck() {

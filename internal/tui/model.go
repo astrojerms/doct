@@ -230,7 +230,7 @@ type snapshotMsg struct {
 	err  error
 }
 type draftCheckpoint struct {
-	store  *preferences.Terminal
+	store  interface{ Discard(preferences.Draft) error }
 	record preferences.Draft
 }
 
@@ -549,12 +549,14 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.mark, m.draft, m.panel = nil, nil, nil
 			if checkpoint != nil {
-				// The accepted receipt owns this exact marker even if the
-				// program hands off before its cleanup can run.
 				post := msg.post
-				return m, func() tea.Msg {
+				discard := func() tea.Msg {
 					return postDiscardedMsg{post, checkpoint.record, checkpoint.store.Discard(checkpoint.record)}
 				}
+				if m.work != nil {
+					return m, m.work.startCleanup(discard)
+				}
+				return m, discard
 			}
 		}
 		m.draftPost, m.task = nil, ""
@@ -652,17 +654,17 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		return m.refresh()
 	}
 	var post *atomic.Uint32
-	var checkpoint draftCheckpoint
+	var store *preferences.Terminal
+	var record preferences.Draft
 	if d := m.draft; d != nil && (a.Op == "comment" || a.Op == "reply") {
 		post = new(atomic.Uint32)
 		m.draftPost = post
 		if d.store != nil && d.record.Key != "" {
 			// Bind the pending body and guards to the saved key and digest,
 			// even if the most recent edit could not update that checkpoint.
-			record := d.record
+			store, record = d.store, d.record
 			record.Revision, record.Thread, record.Target = a.Revision, a.ID, a.Target
 			record.Start, record.Quote, record.Body = a.Start, a.Quote, a.Body
-			checkpoint = draftCheckpoint{d.store, record}
 		}
 	}
 	m.task, m.syncing, m.obsolete = a.Op, true, m.loading
@@ -710,12 +712,12 @@ func (m *model) submit(a session.Action) tea.Cmd {
 			claim := func() bool {
 				return ctx.Err() == nil && post.CompareAndSwap(draftPostQueued, draftPostStarted)
 			}
-			if checkpoint.store != nil {
+			if store != nil {
 				if post.Load() == draftPostFenced || ctx.Err() != nil {
 					return skipped
 				}
-				receipt := checkpoint
-				marked, err := receipt.store.MarkDraftSending(&receipt.record, claim)
+				receipt := draftCheckpoint{store, record}
+				marked, err := store.MarkDraftSending(&receipt.record, claim)
 				if err != nil {
 					return appliedMsg{err: err, post: post, unsent: true, markerErr: true}
 				}

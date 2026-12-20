@@ -7,9 +7,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/astrojerms/doct/internal/catalog"
+	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/session"
+	"github.com/astrojerms/doct/internal/workspace"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -106,6 +109,18 @@ func TestConcurrentDraftSenders(t *testing.T) {
 	requireScreen(t, fresh, "No saved drafts")
 }
 
+// Hold the actual discard behind a channel rather than a kernel lock so
+// synctest can tell when shutdown is blocked on the outstanding receipt.
+type heldDraftStore struct {
+	*preferences.Terminal
+	release <-chan struct{}
+}
+
+func (s heldDraftStore) Discard(d preferences.Draft) error {
+	<-s.release
+	return s.Terminal.Discard(d)
+}
+
 func TestAcceptedWorkspaceReplyRetiresCheckpointAfterHandoff(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -114,6 +129,7 @@ func TestAcceptedWorkspaceReplyRetiresCheckpointAfterHandoff(t *testing.T) {
 	}{
 		{"switch document", tea.KeyMsg{Type: tea.KeyCtrlW}, false},
 		{"document unavailable", watchedView{err: catalog.ErrUnavailable}, false},
+		{"workspace revoked", watchedView{err: session.ErrAccess}, false},
 		{"peer replaces checkpoint", tea.KeyMsg{Type: tea.KeyCtrlW}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,33 +155,70 @@ func TestAcceptedWorkspaceReplyRetiresCheckpointAfterHandoff(t *testing.T) {
 			if receipt.err != nil || receipt.unsent {
 				t.Fatalf("workspace reply was not accepted: %+v", receipt)
 			}
-			_, discard := m.Update(receipt)
-			if discard == nil {
-				t.Fatal("accepted reply did not schedule its checkpoint cleanup")
-			}
-			leaveWorkspaceView(t, m, tc.leave)
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{}, 1)
+				defer close(release)
+				receipt.checkpoint.store = heldDraftStore{m.draft.store, release}
+				_, discard := m.Update(receipt)
+				if discard == nil {
+					t.Fatal("accepted reply did not schedule its checkpoint cleanup")
+				}
+				if loss, ok := tc.leave.(watchedView); ok && errors.Is(loss.err, session.ErrAccess) {
+					_, quit := m.Update(loss)
+					requireQuit(t, quit)
+					if m.View() != "" || m.next != nil {
+						t.Fatal("revocation retained a view while storage was blocked")
+					}
+				} else {
+					leaveWorkspaceView(t, m, tc.leave)
+					if tc.replace {
+						peer := openWorkspaceView(t, m.work, v)
+						chooseWorkspaceDraft(t, peer, key, "r")
+						requireScreen(t, peer, "Unconfirmed", "Unsent")
+						deliver(t, peer, runes(" with more detail"))
+					}
+					_, quit := m.next.Update(runes("q"))
+					requireQuit(t, quit)
+				}
 
-			if tc.replace {
-				peer := openWorkspaceView(t, m.work, v)
-				chooseWorkspaceDraft(t, peer, key, "r")
-				requireScreen(t, peer, "Unconfirmed", "Unsent")
-				deliver(t, peer, runes(" with more detail"))
-			}
-			result := discard()
+				// Bubble Tea dropped the old program's command. Only final
+				// workspace shutdown should wait for the blocked discard.
+				closed := make(chan struct{})
+				go func() {
+					m.work.close()
+					close(closed)
+				}()
+				synctest.Wait()
+				select {
+				case <-closed:
+					t.Error("workspace exited before the accepted checkpoint settled")
+				default:
+				}
+				release <- struct{}{}
+				<-closed
 
-			fresh := openWorkspaceView(t, m.work, v)
-			notice := fresh.notice
-			if _, cmd := fresh.Update(result); cmd != nil || fresh.notice != notice {
-				t.Fatal("cleanup result affected the reopened review")
-			}
-			m.Update(result)
-			fresh.Update(runes("B"))
-			deliver(t, fresh, snapshotMsg{view: v})
-			if tc.replace {
-				requireScreen(t, fresh, "Saved draft 1/1", "Unsent with more detail")
-			} else {
-				requireScreen(t, fresh, "No saved drafts")
-			}
+				client, err := workspace.Open(server.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				reopened := &workspaceState{client: client, target: server.URL, author: m.author}
+				defer reopened.close()
+				fresh := openWorkspaceView(t, reopened, v)
+				fresh.Update(runes("B"))
+				deliver(t, fresh, snapshotMsg{view: v})
+				if tc.replace {
+					requireScreen(t, fresh, "Saved draft 1/1", "Unsent with more detail")
+				} else {
+					requireScreen(t, fresh, "No saved drafts")
+				}
+
+				result := discard()
+				notice := fresh.notice
+				if _, cmd := fresh.Update(result); cmd != nil || fresh.notice != notice {
+					t.Fatal("cleanup result affected the reopened review")
+				}
+				m.Update(result)
+			})
 		})
 	}
 }

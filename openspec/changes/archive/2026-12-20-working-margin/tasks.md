@@ -7,4 +7,4 @@
 ## Verification
 
 - [x] Check compact keyboard journeys, matched terminal captures, and CLI compatibility.
-- [ ] Obtain independent review and all seven exact-head PR checks.
+- [x] Obtain independent review and all seven exact-head PR checks.

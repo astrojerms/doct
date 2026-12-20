@@ -77,6 +77,7 @@ const generalHelp = `Usage (PATH is a local file or a session URL):
   doct reply PATH ID --body TEXT [--author NAME]
   doct resolve PATH ID
   doct reopen PATH ID
+  doct reattach-candidates PATH ID [--start N --revision REV --cursor TOKEN] [--json]
   doct reattach PATH ID --quote TEXT [--start N]
   doct link PATH MESSAGE_ID
   doct edit PATH MESSAGE_ID --body TEXT --guard TOKEN
@@ -104,6 +105,10 @@ elements instead of --quote and --start. Supply the same snapshot's
 --revision and --expected-document-id ('' before initialization). A URL also
 requires its --instance. Reply by thread ID, even if the target is unplaced.
 Only text threads support reattach, request and suggest.
+
+Use reattach-candidates to inspect exact copies of a text thread's quote
+without moving it. Check the context, then use reattach with --quote,
+--start and the inspected --revision. A single match can still be wrong.
 
 For an image region, combine kind "region", the artifact and verified image
 objects and a rect with integer x, y, width and height in basis points

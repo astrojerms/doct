@@ -53,6 +53,9 @@ var script string
 //go:embed web/reader.js
 var readerScript string
 
+//go:embed web/placement.js
+var placementScript string
+
 //go:embed web/drafts.js
 var draftsScript string
 
@@ -89,6 +92,7 @@ var scripts = map[string]string{
 	"/app.js":           script,
 	"/artifacts.js":     artifactScript,
 	"/reader.js":        readerScript,
+	"/placement.js":     placementScript,
 	"/rich.js":          reading.Script,
 	"/drafts.js":        draftsScript,
 	"/room.js":          roomScript,
@@ -661,7 +665,7 @@ func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 		case "expected_document_id":
 			valid = a.PostsMessage() || a.Collaboration()
 		case "guard":
-			valid = a.Managed() || a.Collaboration()
+			valid = a.Managed() || a.Collaboration() || a.Op == "reattach" && strings.TrimSpace(a.Guard) != ""
 		case "undo":
 			valid = a.Op == "undo"
 		case "assignee":

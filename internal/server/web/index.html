@@ -30,8 +30,13 @@
         <input id="author" value="local" required autocomplete="off" spellcheck="false">
         <button id="save-name" title="Remember this display name in this browser for this address">Save name</button>
         <button id="clear-name" aria-label="Clear saved name" title="Forget this name and reset to local" disabled>Clear</button>
+        <details class="identity-help">
+          <summary>Name help</summary>
+          <p>This is a display name, not a sign-in. Save name remembers it in this browser for this address.</p>
+        </details>
       </div>
       <div id="account" hidden>
+        <span class="account-label">Signed in as</span>
         <bdi id="name"></bdi>
         <span id="role"></span>
         <button id="logout">Sign out</button>
@@ -458,9 +463,11 @@
       </select>
     </label>
     <label><input id="show-resolved" type="checkbox" checked autocomplete="off"> Show resolved threads</label>
-    <label><input id="confirm-changes" type="checkbox" autocomplete="off"> Confirm status changes</label>
+    <label><input id="confirm-changes" type="checkbox" autocomplete="off" aria-describedby="confirm-help"> Confirm status changes</label>
+    <p id="confirm-help">Ask before resolving or reopening a thread, not before posting a comment or reply. Required destructive confirmations still apply.</p>
     <label><input id="shortcuts" type="checkbox" checked autocomplete="off"> Single-key shortcuts</label>
-    <p id="preferences-note" role="status">Changes are saved in this browser for this address.</p>
+    <p id="preferences-scope">These settings belong to this browser and address, not to your account or the review.</p>
+    <p id="preferences-note" role="status">Changes save automatically.</p>
   </dialog>
 
   <dialog id="activity" aria-labelledby="activity-title">

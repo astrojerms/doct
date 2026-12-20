@@ -74,6 +74,8 @@ func (c command) execute(ctx context.Context, out io.Writer) error {
 		result, err = agentops.ExecuteBound(ctx, doc, c.Request)
 	case c.Op == "author":
 		result, err = c.author()
+	case c.Op == "reattach-candidates":
+		result, err = c.reattachCandidates(ctx)
 	default:
 		result, err = agentops.Execute(ctx, c.path, c.Request)
 	}
@@ -95,6 +97,8 @@ func (c command) execute(ctx context.Context, out io.Writer) error {
 	switch r := result.(type) {
 	case finder.Result:
 		printSearch(w, r)
+	case placementPage:
+		r.print(w)
 	case agentops.ArtifactsResult:
 		printArtifacts(w, r)
 	case agentops.QuestionsResult:

@@ -285,7 +285,7 @@ def review(master, child):
         see(b"", "Peer · ".encode(), b"Waiting for tests")
         see(b"\r", b"Saved reply", "Mina · ".encode(), b"I will check")
         see(b"x", b"Only editors")
-        see(b"A", b"Not permitted", b"authenticated")
+        see(b"A", b"Not permitted", b"signed-in account")
         see(b"D", b"Not permitted", b"editors")
         see(b"mn", b"Messages 2/3")
         see(b"E", b"Not permitted")  # The local peer's reply.

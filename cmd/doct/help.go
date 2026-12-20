@@ -159,6 +159,13 @@ var helpTopics = map[string]helpTopic{
 		threadOutput,
 		"doct reopen plan.md \"$thread_id\"",
 	},
+	"reattach-candidates": {
+		documentTarget + "ID is a text thread's ID. Inspect exact copies of its quote without\n" +
+			"moving the thread. If there are more matches, use the returned start,\n" +
+			"revision and cursor together. A match is not proof of placement.",
+		"Prints the current revision, byte ranges, context and any continuation." + jsonOutput,
+		"doct reattach-candidates plan.md \"$thread_id\" --json",
+	},
 	"reattach": {
 		documentTarget + "ID is a text thread's ID. Select new exact source text without changing\n" +
 			"the messages or status. For repeated text, pass a zero-based UTF-8 byte\n" +

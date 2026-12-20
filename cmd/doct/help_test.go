@@ -36,6 +36,7 @@ func TestFocusedHelpImportantForms(t *testing.T) {
 		{"read", []string{"doct read [--json] PATH", "single-document session URL", "exact source bytes"}},
 		{"comment", []string{"doct comment PATH --quote", "doct comment PATH --target", "required URL instance"}},
 		{"reply", []string{"doct reply PATH ID --body", "doct reply PATH ID --revision", "--body-stdin reads through EOF"}},
+		{"reattach-candidates", []string{"single-document session URL", "--start N --revision REV --cursor TOKEN", "without\nmoving the thread"}},
 		{"edit", []string{"doct edit PATH [--asset", "doct edit PATH MESSAGE_ID --body TEXT --guard TOKEN", "Interactive UI for source editing", "one JSON object"}},
 		{"init", []string{"session URL from `doct serve`", "Presentation URLs already have a bound review and don't support `init`"}},
 		{"workspace", []string{"doct workspace ROOT|ORIGIN doc ID COMMAND", "without PATH", "workspace fragments", "doct workspace . doc \"$document_id\" read --json",

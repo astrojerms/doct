@@ -116,6 +116,13 @@ func TestSessionCommands(t *testing.T) {
 		added.Thread == nil || added.Thread.Author != "Ada" || added.Thread.Location.Start == nil || *added.Thread.Location.Start != start {
 		t.Fatalf("unexpected comment: %v, %s", err, out.Bytes())
 	}
+	invoke("reattach-candidates", target, added.Thread.ID, "--json")
+	var candidates placementPage
+	if err := json.Unmarshal(out.Bytes(), &candidates); err != nil || candidates.Path != target ||
+		candidates.DocumentID != added.DocumentID || candidates.Revision != snapshot["revision"] ||
+		candidates.Instance == "" || len(candidates.Candidates) != 2 || candidates.Candidates[1].Start != start {
+		t.Fatalf("unexpected live candidates: %v, %s", err, out.Bytes())
+	}
 	invoke("reply", path, added.Thread.ID, "--body", "Because.")
 	invoke("thread", target, added.Thread.ID, "--json")
 	var detail agentops.ReviewResult

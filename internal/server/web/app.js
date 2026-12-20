@@ -2,6 +2,7 @@ import {createArtifacts, originalSourceRange, targetLabel} from './artifacts.js'
 import {appendThreadTarget, createCollaboration} from './collaboration.js';
 import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
+import {createPlacement} from './placement.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
 import {answerDetails, answerSummary, answerText, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
@@ -90,7 +91,7 @@ if (!shared) {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
-let source, sourceRuns, runs;
+let source, sourceRuns, runs, placementText;
 // Count Unicode characters, not UTF-8 bytes. Cache sparse checkpoints so
 // repeated selections in a long document don't each scan from the start.
 const positions = [];
@@ -339,7 +340,7 @@ function usePassage(target, replace, match) {
 $('#comment').onclick = () => usePassage(selected, false);
 $('#use').onclick = () => usePassage(selected, true);
 $('#comment-match').onclick = () => usePassage(searchHit?.target, draft?.op === 'comment', searchHit);
-$('#attach').onclick = () => save({op: 'reattach', id: moving, ...selected});
+$('#attach').onclick = () => attach(moving, selected);
 
 function selectedPassage() {
   const {revision, start, quote} = selected;
@@ -348,12 +349,17 @@ function selectedPassage() {
 $('#copy-passage').onclick = () => workspace.share(selectedPassage());
 $('#bookmark-passage').onclick = () => workspace.bookmark(selectedPassage());
 
-function reattach(id) {
-  if (selected) return save({op: 'reattach', id, ...selected});
-  moving = id;
-  artifacts.sync();
-  showTools();
-  if (compact.matches) article.scrollIntoView();
+function attach(target, {start, quote}) {
+  return save({...target, start, quote});
+}
+
+function reattach(thread, opener) {
+  if (saving || !canEdit()) return;
+  const target = guarded('reattach', thread.controls[0]);
+  const selection = selected;
+  clearSelection();
+  opener.focus({preventScroll: true});
+  placement.show(target, thread.anchor.quote, selection, placementText, source);
 }
 
 function targetAction() {
@@ -609,6 +615,17 @@ const room = createRoom({
   onResolved: () => reader.filtersChanged(),
   search: () => reader.search(), outline: () => reader.outline(),
   nextUnread: () => reader.nextUnread(), nextMatch: delta => reader.nextMatch(delta)
+});
+const placement = createPlacement({
+  room, button, position, encoder, decoder, attach,
+  hasRenderedText: (start, end) => Boolean(project({start, end})),
+  select(target) {
+    moving = target;
+    artifacts.sync();
+    showTools();
+    article.focus({preventScroll: true});
+    if (compact.matches) article.scrollIntoView();
+  }
 });
 const presence = createPresence({
   shared, room, request,
@@ -1101,6 +1118,7 @@ function threadCard(thread, i, previous, scrolls) {
   find('.reply').hidden = !canComment() || status === 'resolved';
   find('.resolve').hidden = !canEdit();
   find('.reattach').hidden = !canEdit() || !!thread.target;
+  find('.reattach').disabled = !synced;
   find('footer').hidden = !canEdit() && find('.reply').hidden;
   const reply = find('.reply');
   const queued = presentation && !view.presentation.finished;
@@ -1125,8 +1143,9 @@ function threadCard(thread, i, previous, scrolls) {
     confirmAction(action, find('.resolve').textContent, `This will ${action.op} the discussion.`, control.guard);
   };
   if (!thread.target) {
+    find('.reattach').setAttribute('aria-haspopup', 'dialog');
     find('.reattach').onmousedown = event => event.preventDefault();
-    find('.reattach').onclick = () => reattach(id);
+    find('.reattach').onclick = event => reattach(thread, event.currentTarget);
   }
   const control = thread.controls[0];
   const links = find('.thread-actions');
@@ -1382,7 +1401,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   const changed = snapshot.revision !== view?.revision;
   // Image grants belong to the listener, not the Markdown revision.
   const redraw = changed || renamed || restarted;
-  const focused = document.activeElement;
+  let focused = document.activeElement;
   const articleFocus = redraw && article.contains(focused);
   const readFailure = initial ? article.querySelector('.read-error') : null;
   // Workspace parks focus on its back button until the destination loads.
@@ -1425,6 +1444,18 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     if (replaced && draft?.op === 'reply') draft.id = null;
     if (replaced && draft?.op === 'edit') draft.id = draft.parent = null;
   }
+  const inspected = placement.target || moving;
+  if (inspected && (switched || changed || !snapshot.threads.some(t =>
+      t.id === inspected.id && !t.target && t.controls[0].guard === inspected.guard))) {
+    if (placement.target) {
+      placement.close();
+      // The modal has restored its opener. Carry that control, not the
+      // dismissed dialog button, across the imminent margin rebuild.
+      if (!switched) focused = document.activeElement;
+    }
+    clearSelection();
+    notify('The document or discussion changed. Open Reattach again to review the current text.');
+  }
   if (changed || switched) {
     if (draft && draft.op !== 'edit' && !draft.private) draft.revision = null;
     CSS.highlights?.delete('draft');
@@ -1433,11 +1464,11 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   }
   const replacement = !switched && marginFocus(focused);
   const focusTop = replacement && visibleMarginTop(focused);
+  if (changed) placementText = markdown;
   if (redraw) {
     draftMatch = null;
     renderDocument(markdown, html, changed ? bytes : source);
   }
-  if (moving && !snapshot.threads.some(t => t.id === moving && !t.target)) clearSelection();
   view = snapshot;
   presence.bind(view, updates.prefix);
   artifacts.render(view);
@@ -1573,7 +1604,19 @@ async function request(path, signal, data, reviewer) {
 }
 
 function setConnection(status, detail = '', readStatus) {
-  synced = status === 'Live';
+  const live = status === 'Live';
+  if (live !== synced) {
+    synced = live;
+    // A rejected listener can bypass render entirely. Neither the preview
+    // nor a manual choice can outlive the source we can still verify.
+    if (!live && (placement.target || moving)) {
+      placement.close();
+      clearSelection();
+      notify('Connection lost. Wait for the review to reconnect, then open Reattach again.');
+      $('#notice button').focus();
+    }
+    for (const opener of document.querySelectorAll('#cards .reattach')) opener.disabled = !live;
+  }
   if (synced) rounds.accessRestored();
   if (presentation) presentation.readStatus = readStatus;
   const connection = $('#connection');
@@ -1925,6 +1968,7 @@ function clearReview(endSession = false) {
   rounds.clear();
   reader.clear(endSession);
   drafts.reset(endSession);
+  placement.close();
   room.clear();
   closeDialog();
   showTrash(false);
@@ -1937,7 +1981,7 @@ function clearReview(endSession = false) {
   ranges.clear();
   allRanges.clear();
   CSS.highlights?.clear();
-  source = sourceRuns = runs = view = draft = draftMatch = follow = linkedReview = null;
+  source = sourceRuns = runs = placementText = view = draft = draftMatch = follow = linkedReview = null;
   positions.length = 0;
   composerDetails.open = false;
   composerDetails.querySelector('p').textContent = '';

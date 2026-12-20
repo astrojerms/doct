@@ -669,6 +669,25 @@ func suffix(s string, width int) string {
 func (m *model) helpLines() []string {
 	var lines []string
 	add := func(text string) { lines = wrap(lines, text, m.width) }
+	if m.view.Actor != nil {
+		add("Signed-in account and role control access.")
+	} else {
+		add("Your display name is not a sign-in.")
+	}
+	add("Theme and density changes last for this session.")
+	add("User settings.json supplies saved defaults.")
+	if !m.readOnly() && (m.batch == nil || m.view.Presentation.Finished) {
+		actions := "comments and replies"
+		if m.batch != nil {
+			actions = "replies"
+		}
+		setting := "off."
+		if m.reader.Confirm {
+			setting = "on."
+		}
+		add("Confirm before sending " + actions + ": " + setting)
+		add("Required destructive prompts still apply.")
+	}
 	if m.canParticipate() {
 		add(": Join presence · Enter to check your name and audience · y to join")
 		add("Joining shares your name with other participants in this document")
@@ -726,7 +745,7 @@ func (m *model) helpLines() []string {
 	}
 	add("> / <               evidence for this thread / back to the original quote")
 	if m.view.Actor == nil && m.work == nil && m.batch == nil {
-		add("A                   save display author · empty Enter clears")
+		add("A                   save CLI / terminal display name · empty Enter clears")
 	}
 	if m.canResolve() {
 		add("U / D               Remove highlight / Delete thread")

@@ -87,6 +87,50 @@ func TestLoopbackManagementRequiresCurrentIntent(t *testing.T) {
 	applyAs(t, s, "", v, edit, 409) // A return to the original text is not a return to its old guard.
 }
 
+func TestConcurrentGuardedReattachments(t *testing.T) {
+	s := newSite(t)
+	v := getView(t, s)
+	thread := applyAs(t, s, "", v, session.Action{Op: "highlight", Quote: "Plan", Author: "Lee"}, 200)
+	// Both choices refer to the same inspected thread and Markdown. Only
+	// the first writer to acquire the lock can still have a current guard.
+	starts := []int{strings.Index(source, "go"), strings.LastIndex(source, "go")}
+	var responses [2]*httptest.ResponseRecorder
+	start, done := make(chan struct{}), make(chan struct{})
+	for i, offset := range starts {
+		body := fmt.Sprintf(`{"op":"reattach","id":%q,"guard":%q,"instance":%q,"revision":%q,"quote":"go","start":%d}`,
+			thread.ID, thread.Controls[0].Guard, v.Instance, v.Revision, offset)
+		r := post(s, body)
+		responses[i] = httptest.NewRecorder()
+		go func() {
+			<-start
+			s.ServeHTTP(responses[i], r)
+			done <- struct{}{}
+		}()
+	}
+	close(start)
+	<-done
+	<-done
+	winner := 0
+	if responses[1].Code == 200 {
+		winner = 1
+	}
+	if responses[winner].Code != 200 || responses[1-winner].Code != 409 {
+		t.Fatalf("expected one save and one conflict: %d %s; %d %s", responses[0].Code, responses[0].Body, responses[1].Code, responses[1].Body)
+	}
+	after := getView(t, s)
+	if after.Revision != v.Revision || after.Threads[0].Anchor.Start != starts[winner] {
+		t.Fatalf("lost the winning placement: %+v", after)
+	}
+
+	// An explicitly empty guard must not downgrade to a legacy write.
+	before := sidecar(t, s)
+	request(t, s, post(s, fmt.Sprintf(`{"op":"reattach","id":%q,"guard":"","revision":%q,"quote":"Plan"}`, thread.ID, v.Revision)), 400)
+	if sidecar(t, s) != before {
+		t.Fatal("empty guard changed the review")
+	}
+	applyAs(t, s, "", session.View{Revision: v.Revision}, session.Action{Op: "reattach", ID: thread.ID, Quote: "Plan"}, 200)
+}
+
 func TestOwnershipRequiresCredentialAccountAndAuthority(t *testing.T) {
 	open := newSite(t)
 	const name = "Céline"

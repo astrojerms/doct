@@ -313,6 +313,7 @@ doct comment PATH --target JSON --revision REV --expected-document-id ID [--inst
 doct reply PATH THREAD_ID --body TEXT [--author NAME]
 doct resolve PATH THREAD_ID
 doct reopen PATH THREAD_ID
+doct reattach-candidates PATH THREAD_ID [--start N --revision REV --cursor TOKEN] [--json]
 doct reattach PATH THREAD_ID --quote TEXT [--start N]
 ```
 
@@ -329,6 +330,8 @@ doct reattach PATH THREAD_ID --quote TEXT [--start N]
   `--instance` is also required. Omit it locally.
 - `resolve` and `reopen` set status. Repeating either is safe. Reopen a
   resolved thread before replying.
+- `reattach-candidates` [shows possible placements](#inspect-possible-placements)
+  without changing the thread. Use a local file or a session URL.
 - `reattach` selects new text and restores a removed mark, even on a
   resolved text thread. It preserves the thread ID, original quote, messages,
   status, and suggestion targets. You can't reattach artifact threads.
@@ -422,6 +425,35 @@ Check the passage before acting: nearby edits can prevent a match, and
 identical wording and surroundings cannot prove identity. Use `reattach`
 to choose explicitly.
 
+### Inspect possible placements
+
+Use the thread's latest quote to find exact copies before you move it.
+For example, to review a thread about `queue` in `plan.md`:
+
+```sh
+doct reattach-candidates plan.md "$id"
+```
+
+Check the surrounding text. Even one surviving copy might be the wrong
+passage. The command shows up to 16 matches in source order, including
+overlaps. If there are more, repeat the command with the displayed
+`--start`, `--revision`, and `--cursor` together. The start is the **first
+match on the next page**. The cursor ties that start to the inspected
+selection. If the source, review, session, or thread selection changes,
+start again without those three flags.
+
+To move the thread, use the quote and start you chose and the revision
+you inspected. For example, if `queue` starts at byte 42, set `rev` to
+the reported revision and run:
+
+```sh
+doct reattach plan.md "$id" --quote queue --start 42 --revision "$rev"
+```
+
+If there are no matches, choose replacement text from the current source
+and supply that exact `--quote` and its `--start` instead. A changed
+revision stops the write. Inspection doesn't grant permission to reattach.
+
 ### JSON for scripts
 
 The [review commands](#review-commands) that accept `--json` return one
@@ -434,6 +466,7 @@ to check source bytes. [Source reads](#read-a-document) have a different shape.
 | `init` | None |
 | `threads` | `threads` array. Before initialization, `threads` is `[]` and `document_id` is `""`. This read creates no files. |
 | `thread`, `follow`, writes returning one visible thread | `thread` and, if there are suggestions, `diffs` keyed by suggestion ID. `delete-thread` doesn't return the hidden thread. |
+| `reattach-candidates` | `thread_id`, latest `quote`, `guidance`, `candidates` (each with UTF-8 byte `start`, exclusive `end`, and up to 72 bytes each of `before` and `after`), and `instance` on live sessions. If more matches remain, pass `next_start` as `--start`, `revision` as `--revision`, and the opaque `next_cursor` as `--cursor`. No matches returns `candidates: []`. |
 | `artifacts` | `artifacts` array and, on a URL, `instance` |
 | `questions` | [`question_scan`, `questions`, and `answers`](#design-questions), plus `instance` on live CLI reads |
 | `search` | `source` and `threads` arrays of [search hits](review-commands.md#read-less-and-follow-changes), not the full controls below |

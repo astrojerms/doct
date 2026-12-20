@@ -168,6 +168,26 @@ func TestOverlappingSelections(t *testing.T) {
 	}
 }
 
+func TestExactStartsBeyondSelectionDiagnostic(t *testing.T) {
+	source := "π" + strings.Repeat("界", 12)
+	var starts []int
+	for start := range ExactStarts(source, "界界", 4) {
+		starts = append(starts, start)
+	}
+	if len(starts) != 10 {
+		t.Fatalf("overlaps after byte 4: %v", starts)
+	}
+	for i, start := range starts {
+		if start != 5+3*i {
+			t.Fatalf("wrong UTF-8 byte starts: %v", starts)
+		}
+	}
+	_, err := Select([]byte(source), "v1", "界界", nil)
+	if err == nil || err.Error() != "ambiguous quote: specify a byte start (first matches: [2 5 8 11 14 17 20 23])" {
+		t.Fatalf("unexpected diagnostic: %v", err)
+	}
+}
+
 func TestRejectInvalidSelections(t *testing.T) {
 	source := []byte("éx")
 	for _, start := range []int{-1, 0, 1, len(source), math.MaxInt} {

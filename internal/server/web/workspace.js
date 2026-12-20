@@ -77,6 +77,49 @@ function describe(target) {
   return `Thread ${display(target.thread)}` + (target.id ? ` · Message ${display(target.id)}` : '');
 }
 
+const resultKind = {document: 'Document', passage: 'Source passage', thread: 'Discussion', message: 'Message'};
+
+function rowIdentity(row) {
+  const {documentId, threadId, messageId, start, end, revision} = row.firstElementChild.dataset;
+  if (documentId) return JSON.stringify([documentId, threadId, messageId, start, end, revision]);
+}
+
+function targetDetails(doc, target, context) {
+  const details = document.createElement('details');
+  details.className = 'workspace-target';
+  const summary = label('summary', 'Target details');
+  summary.setAttribute('aria-label', `Target details for ${context}`);
+  details.append(summary);
+  details.ontoggle = () => {
+    if (!details.open) return;
+    details.ontoggle = null;
+    details.append(targetFields(doc, target));
+  };
+  return details;
+}
+
+function targetFields(doc, target) {
+  const fields = document.createElement('dl');
+  function add(name, value, identifier = false) {
+    const description = document.createElement('dd');
+    const code = document.createElement('code');
+    // Reversible JSON strings distinguish every code unit in exact paths
+    // and IDs, including otherwise indistinguishable spaces and glyphs.
+    const text = identifier ? JSON.stringify(value).replace(/[\u0020\u007f-\uffff]/g,
+      ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`) : value;
+    code.append(label('bdi', text));
+    description.append(code);
+    fields.append(label('dt', name), description);
+  }
+  add('Path', doc.path, true);
+  add('Document ID', doc.document_id, true);
+  add('Revision', target.revision || doc.revision);
+  if (target.thread) add('Thread ID', target.thread, true);
+  if (target.id) add('Message ID', target.id, true);
+  if (target.kind === 'passage') add('UTF-8 byte range (zero-based, end exclusive)', `[${target.start}, ${target.end})`);
+  return fields;
+}
+
 export function createWorkspace({shared, request, button, copy, notify, connection, account, expired, changed, detachEdit, leave, open, refresh, drafts}) {
   const panel = $('#workspace');
   const title = $('#workspace-title');
@@ -266,7 +309,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     note.textContent = '';
   }
 
-  function row(list, doc, target, detail, snippet) {
+  function row(list, doc, target, detail, snippet, position) {
     // Only this activation carries the submitted search, never the fragment,
     // bookmark, history entry or a newer edit to the search field.
     const searchText = mode === 'search' && target.thread ? search.query : undefined;
@@ -290,16 +333,29 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     }
     if (target.thread) choice.dataset.threadId = target.thread;
     if (target.id) choice.dataset.messageId = target.id;
-    choice.append(label('bdi', display(doc.path)), label('span', doc.document_id), label('span', detail));
-    if (snippet) choice.append(label('bdi', display(snippet)));
-    if (mode === 'search' || mode === 'inbox' || target.revision) {
-      choice.append(label('span', target.revision || doc.revision));
+    const path = display(doc.path);
+    choice.append(label('bdi', path));
+    const historyRow = mode === 'bookmarks' || mode === 'recent';
+    if (historyRow) choice.append(label('span', doc.document_id));
+    choice.append(label('span', detail));
+    const preview = snippet ? display(snippet) : '';
+    if (preview) choice.append(label('bdi', preview));
+    if (historyRow) {
+      if (target.revision) choice.append(label('span', target.revision));
+    } else {
+      const inTree = mode === 'list';
+      const ordinal = `${inTree ? 'document' : 'result'} ${position}`;
+      const caption = `${path} ${detail}${preview ? ` ${preview}` : ''}`.trimEnd();
+      choice.setAttribute('aria-label', `${caption}, ${ordinal}`);
+      const context = inTree ? path : `${resultKind[target.kind].toLowerCase()} in ${path}`;
+      item.append(targetDetails(doc, target, `${ordinal}: ${context}`));
     }
     return item;
   }
 
   function tree(root, docs, closed) {
     const branches = new Map();
+    let position = 0;
     for (const doc of docs) {
       let list = root, path = '';
       for (const name of doc.path.split('/').slice(0, -1)) {
@@ -318,7 +374,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
         list = branches.get(path);
       }
       row(list, doc, {kind: 'document', document: doc.document_id},
-        `${doc.threads} thread${doc.threads === 1 ? '' : 's'} · ${doc.open} open`);
+        `${doc.threads} thread${doc.threads === 1 ? '' : 's'} · ${doc.open} open`, '', ++position);
     }
     return docs.length;
   }
@@ -347,6 +403,7 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     const old = document.activeElement;
     const hadFocus = results.contains(old);
     const closed = new Set([...results.querySelectorAll('details[data-path]:not([open])')].map(item => item.dataset.path));
+    const inspected = new Set([...results.querySelectorAll('.workspace-target[open]')].map(item => rowIdentity(item.parentElement)));
     const root = document.createElement('ul');
     let count;
     if (mode === 'list') count = tree(root, data.documents, closed);
@@ -355,7 +412,8 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
       for (const match of data.matches) {
         const target = parse(match.fragment);
         if (!target || target.document !== match.document_id) continue;
-        row(root, match, target, [describe(target), ...(match.reasons || [])].join(' · '), match.snippet);
+        row(root, match, target, [resultKind[target.kind], ...(match.reasons || [])].join(' · '), match.snippet,
+          offset + root.childElementCount + 1);
       }
       count = root.childElementCount;
       previous.hidden = !offset;
@@ -370,21 +428,32 @@ export function createWorkspace({shared, request, button, copy, notify, connecti
     let summary = count ? `${count} ${count === 1 ? 'result' : 'results'}` : 'No results';
     if (count && (offset || data.has_more)) summary = `Results ${offset + 1}–${offset + count}`;
     note.textContent = warning || who + summary + (data.partial ? ' · Partial results: some discussion IDs are too long to link.' : '');
-    results.replaceChildren(root);
-    if (focus) (root.querySelector('button:enabled') || tabs.querySelector('[aria-pressed="true"]')).focus();
-    else if (hadFocus) {
+    if (inspected.size) {
+      for (const details of root.querySelectorAll('.workspace-target')) {
+        details.open = inspected.has(rowIdentity(details.parentElement));
+      }
+    }
+    let same;
+    if (!focus && hadFocus) {
       // A new count is still the same document, but a result in the same
       // position or with identical snippet text need not be the same target.
-      const same = [...root.querySelectorAll('button,summary')].find(item => {
-        if (old.tagName !== item.tagName) return false;
-        if (old.tagName === 'SUMMARY') return old.parentElement.dataset.path === item.parentElement.dataset.path;
-        const before = old.parentElement.firstElementChild.dataset;
-        const after = item.parentElement.firstElementChild.dataset;
-        return old.matches(':first-child') === item.matches(':first-child') && before.documentId &&
-          ['documentId', 'threadId', 'messageId', 'start', 'end', 'revision'].every(key => before[key] === after[key]);
-      });
-      (same || tabs.querySelector('[aria-pressed="true"]')).focus();
+      const path = old.parentElement.dataset.path;
+      const isRow = old.tagName === 'BUTTON' && old.matches(':first-child');
+      const key = path ? undefined : rowIdentity(old.closest('li'));
+      const candidates = old.tagName === 'SUMMARY' ? root.querySelectorAll('summary') : root.querySelectorAll('button');
+      for (const item of candidates) {
+        const itemPath = item.parentElement.dataset.path;
+        if (path ? path === itemPath : !itemPath && key && isRow === (item.tagName === 'BUTTON' && item.matches(':first-child')) &&
+          key === rowIdentity(item.closest('li'))) {
+          same = item;
+          break;
+        }
+      }
     }
+    results.replaceChildren(root);
+    const activeTab = () => tabs.querySelector('[aria-pressed="true"]');
+    if (focus) (root.querySelector('button:enabled') || activeTab()).focus();
+    else if (hadFocus) (same || activeTab()).focus();
   }
 
   function query() {

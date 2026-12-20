@@ -117,9 +117,19 @@ and change the discussion. Never expose or forward the port. Use
 
 Run `doct workspace . serve --addr 127.0.0.1:0` and open the printed URL.
 
-1. Set **Author** to `sam` in an open session. Choose **Workspace inbox** and open the plan question. Choose **Follow link** on the message to reach the design. For a pasted fragment, use **Follow link** in the navigator.
-2. Choose **Bookmark thread**. To save exact text instead, select a mapped passage and choose **Bookmark passage**. Use **Copy thread link**, **Copy passage link**, a message's **Copy link** or **Copy document link** to share. If clipboard access is unavailable, select the displayed text.
-3. Choose **Workspace** to return. Use **Documents**, **Search workspace**, **Bookmarks** or **Recent documents**. Use **Remove bookmark** to forget an item. You can also use the browser's Back and Forward controls.
+1. Set **Author** to `sam` in an open session. This is a local display name, not a sign-in. In a protected workspace, **Signed in as** shows the account that controls what you can see and do.
+2. Choose **Workspace inbox** and open the plan question. Choose **Follow link** on the message to reach the design. For a pasted fragment, use **Follow link** in the navigator.
+3. Choose **Bookmark thread**. To save exact text instead, select a mapped passage and choose **Bookmark passage**. Use **Copy thread link**, **Copy passage link**, a message's **Copy link** or **Copy document link** to share. If clipboard access is unavailable, select the displayed text.
+4. Choose **Workspace** to return. Use **Documents**, **Search workspace**, **Bookmarks** or **Recent documents**. Use **Remove bookmark** to forget an item. You can also use the browser's Back and Forward controls.
+
+In **Documents**, **Search workspace**, or **Workspace inbox**, start with
+the relative path and the available context: discussion counts, result kind,
+snippet, or inbox reason. To verify an exact target without opening it,
+Tab to **Target details** next to the result and press Enter or Space.
+Check its exact path, document ID, revision, and applicable discussion IDs
+or UTF-8 byte range. Paths and IDs appear as JSON strings so spaces and
+non-ASCII characters remain distinguishable. For example, `\u0020`
+represents a space. To navigate to the exact target, activate the result itself.
 
 Stop the sample server with Ctrl-C.
 
@@ -233,6 +243,22 @@ and pass that `document_id` instead of `expected_document_id` to typed
 drawings match. Use **Artifacts** in the browser or `Y` in the terminal.
 
 You can also highlight, comment, reply, reattach, resolve, reopen, [manage a discussion](discussions.md#manage-a-discussion), assign work, request evidence and [decide a proposal](../reference/review-commands.md#proposals-and-decisions) within your role. Keep the inspected source revision and required target guards. Over HTTPS, accepting requires both `--revision` and `--guard` and an opted-in human editor. A document ID doesn't replace a revision, guard or permission. If the target changes, inspect it again. No automatic write retry.
+
+### Choose a CLI target
+
+- **Local:** Use the Markdown path for a single review, or the workspace
+  root with `doct workspace ROOT`. Use `doc ID` to act on one workspace review.
+- **Live:** Use the printed base URL for a single-document listener, without
+  a message fragment. For a workspace listener, use the printed origin with
+  `doct workspace ORIGIN`; `doc ID` selects the review. Neither a shared link
+  nor a displayed path replaces the base address or the required ID.
+- **Shared link:** Open a message URL in the browser. For a workspace
+  fragment, append it to the trusted workspace root URL in the browser, or
+  pass just the fragment to `doc ID follow` or `tui --link`.
+
+For live writes, use the guards from the target you inspected and
+[check which identity the command uses](../reference/configuration.md#check-which-name-a-command-uses).
+A link selects evidence, not credentials or permission.
 
 ### Link to a passage or discussion
 

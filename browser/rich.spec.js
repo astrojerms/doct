@@ -601,6 +601,7 @@ test.describe('illustrated Markdown', () => {
     await expect(button(page, 'Comment')).toBeVisible();
     const note = card(page, thread.id);
     await button(note, 'Reattach').click();
+    await button(page.getByRole('dialog'), 'Attach selection').click();
     await expect(note.locator('blockquote').first()).toHaveText(fragment);
     expect(cli('thread', file, thread.id).thread).toMatchObject({
       original_quote: 'return', anchor: { quote: fragment }, location: locationOf(fragment),

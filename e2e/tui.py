@@ -1014,6 +1014,10 @@ def compact_request():
                 inspect("", len(handle) - 90, width=90, resize=(24, 90))
                 inspect("\x1b[H", 0, width=90)
                 inspect("", 0, resize=(rows, columns))
+                see("", "Request recipient", "←/→ move", "Esc close", handle[:20], resize=(14, 20))
+                see("\x1b[C", f"2-21 of {len(handle)}", handle[1:21])
+                see("\x1b[F", f"{len(handle) - 19}-{len(handle)} of {len(handle)}", handle[-20:])
+                inspect("", len(handle) - columns, resize=(rows, columns))
                 see("\x1b", *controls, "Ctrl+T recipient", caret)
                 question = question[:-1] + ", exactly?"
                 see(", exactly", "Question: " + question[:-1] + "▏" + question[-1])

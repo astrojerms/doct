@@ -195,20 +195,52 @@ func (m *model) composerPrompt(dst []string) int {
 }
 
 func (m *model) recipientScreen(d *draft) string {
-	rows := make([]string, m.height)
-	rows[m.height-1] = keyRow("Esc close · Left/Right · Home/End · PgUp/PgDn", m.width)
-	if m.height > 1 {
-		rows[0] = heading("Request recipient", m.width, true, false)
+	// The validated handle is ASCII; byte offsets are terminal columns.
+	start := d.recipientView - 1
+	end := min(start+m.width, len(d.Assignee))
+	value := d.Assignee[start:end]
+	if m.height == 1 {
+		return value
 	}
-	if m.height > 2 {
-		// The validated handle is ASCII; byte offsets are terminal columns.
-		start := d.recipientView - 1
-		end := min(start+m.width, len(d.Assignee))
-		rows[1] = d.Assignee[start:end]
-		if m.height > 3 {
-			rows[2] = line(fmt.Sprintf("%d-%d of %d", start+1, end, len(d.Assignee)), m.width)
+
+	// Reserve a row each for the value and controls before adding context.
+	rows := make([]string, m.height)
+	last := m.height - 1
+	valueRow := 0
+	title := "Request recipient"
+	if m.width < len(title) {
+		title = "Recipient"
+	}
+	if last > 1 && m.width >= len(title) {
+		rows[0] = heading(title, m.width, true, false)
+		valueRow++
+	}
+	rows[valueRow] = value
+	if valueRow+1 < last {
+		progress := fmt.Sprintf("%d-%d of %d", start+1, end, len(d.Assignee))
+		if len(progress) <= m.width {
+			rows[valueRow+1] = progress
 		}
 	}
+
+	controls := "Esc close · Left/Right · Home/End · PgUp/PgDn"
+	switch {
+	case m.width >= 22: // Both Esc close and Left/Right fit.
+	case m.width >= 20:
+		controls = "Esc close · ←/→ move"
+	case m.width >= 6:
+		controls = "Esc ←→"
+	case m.width >= 4:
+		controls = line("Esc→←", m.width)
+	case m.width == 3:
+		controls = "Esc"
+		if last > 1 {
+			rows[last-1] = keyRow("←/→", m.width)
+		}
+	default:
+		controls = line("→←", m.width)
+	}
+	rows[last] = keyRow(controls, m.width)
 	return strings.Join(rows, "\n")
 }
 

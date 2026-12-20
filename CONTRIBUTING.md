@@ -251,23 +251,29 @@ Ubuntu 24.04 and macOS 15 runners. They verify the same six candidate files
 before testing local archives. The Macs also install and upgrade through a
 real Homebrew tap.
 
-For v0.21.0, use the [verified v0.20.0 release](https://github.com/astrojerms/doct/issues/92#issuecomment-7858598793)
-as the upgrade baseline. Use the public archives on both platforms and
-the public `doct.rb` on both Macs, not a source rebuild. Check the tag
-against `779118d1da6b43b56c65a85899fb14d674fbd432` and `SHA256SUMS`
-against `c5829380f63fbdb170129d449a85daaa2e7390377697dbd1baa6047a3a9f0f9a`.
+For v0.22.0, use the [verified v0.21.0 release](https://github.com/astrojerms/doct/issues/93#issuecomment-7860776274)
+as the upgrade baseline on all four native runners. Use the public
+archives on both platforms and the public `doct.rb` on both Macs, not
+a source rebuild. Check the tag against
+`325f597c7f3329f4bcd5f5fc376ecc82bafed2da` and `SHA256SUMS` against
+`a18c3b733ddc3e06c05758b8c71056a08934e8efce3fcf84df89235c07e6272f`.
+v0.22.0 doesn't introduce a sidecar format.
 
-1. Refresh the managed skill installed by v0.20.0. Expect `doct doctor`
+1. Refresh the managed skill installed by v0.21.0. Expect `doct doctor`
    to report `outdated` before the refresh and `current` afterward.
 2. Resume the existing discussion. On a copy, check that marking a private
    pass leaves the review unchanged. Reporting feedback addressed must
-   write format 7, still readable by v0.20.0.
+   write format 7, still readable by v0.21.0.
 3. Present that copy on loopback. Discovering a question and submitting
    an invalid answer must leave both files unchanged. The first committed
    answer must write format 8 and preserve the discussion and Markdown.
-   Check that `doct questions` distinguishes rejection from no answer.
-4. Verify that v0.20.0 can still read the Markdown but refuses to list
-   threads or reply. Neither attempt may change either file.
+   Check that `doct questions` distinguishes rejection from no answer and
+   that v0.21.0 reads the saved structured answer without changing either
+   file. On a separate live copy, check that v0.21.0 can read and reply
+   after the first answer and that the upgraded client still sees the
+   original answer, marked stale after a source edit.
+4. On a copy with a synthetic future format (`999`), check that v0.22.0
+   refuses both listing threads and replying without changing either file.
 
 ### Identify the staged bytes
 
@@ -298,7 +304,7 @@ artifacts, or mixed runs. If necessary, rerun the entire workflow and start
 verification over.
 
 From **Stage macOS release** in that successful attempt, record the run URL,
-attempt, artifact name `doct-v0.21.0-<full main SHA>`, numeric artifact ID
+attempt, artifact name `doct-v0.22.0-<full main SHA>`, numeric artifact ID
 (`id`), ZIP SHA-256 (`zipsha`) and **separate** `SHA256SUMS` SHA-256
 (`digest`). Set those variables from the summary, using 64 lowercase hex
 digits without `sha256:` for each digest. Fetch by ID, not by name:
@@ -393,6 +399,6 @@ and upgrades.
 
 Record the tag, SHA, release URL, CI and dispatch links, artifact ID, all
 digests, and results on the release issue
-([#93](https://github.com/astrojerms/doct/issues/93) for v0.21.0). Rehearsal
+([#115](https://github.com/astrojerms/doct/issues/115) for v0.22.0). Rehearsal
 isn't proof of publication. Report any failure without claiming verification.
 If the published bytes need fixing, use a new version and repeat the gates.

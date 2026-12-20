@@ -169,6 +169,94 @@ func TestDraftQuitCancelDoesNotExitWhenSnapshotArrives(t *testing.T) {
 	}
 }
 
+func TestKeptCommentWarnsOnQuit(t *testing.T) {
+	m := localModel(t, "Passage")
+	deliver(t, m, runes("vcKept comment"))
+	if err := os.WriteFile(m.target, []byte("New passage"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, m, connectionMsg{true})
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	requireScreen(t, m, "Draft kept", "R read-only")
+
+	deliver(t, m, runes("q"))
+	requireScreen(t, m, draftQuitWarning)
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	deliver(t, m, runes("R"))
+	requireScreen(t, m, "Kept comment", "read-only")
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	requireScreen(t, m, draftQuitWarning)
+	requireQuit(t, answerDraftQuit(t, m))
+}
+
+func TestKeptReplyQuitChecksAllCheckpoints(t *testing.T) {
+	for _, scenario := range []string{"recoverable", "resolved", "earlier checkpoint removed"} {
+		t.Run(scenario, func(t *testing.T) {
+			privateHome(t)
+			m := profileModel(t, discussion(t, "Opening").target, "Ada")
+			id := m.current().ID
+			peer := func(op, thread string) {
+				t.Helper()
+				if _, err := session.LocalApply(m.target, session.Action{Op: op, ID: thread}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			keep := func(body string) {
+				deliver(t, m, runes("r"+body))
+				peer("resolve", m.current().ID)
+				deliver(t, m, connectionMsg{true})
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				requireScreen(t, m, "Draft kept", "R read-only")
+			}
+			keep("First reply")
+			peer("reopen", id)
+			if scenario == "earlier checkpoint removed" {
+				start := 1
+				second, err := session.LocalApply(m.target, session.Action{
+					Op: "comment", Start: &start, Quote: "a", Author: "Kai", Body: "Another opening",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				deliver(t, m, connectionMsg{true})
+				m.selectThread(m.threadIndex(second.Thread.ID), messageFocus{})
+				keep("Second reply")
+				peer("reopen", second.Thread.ID)
+			}
+			_, read := m.Update(runes("q"))
+			if read == nil {
+				t.Fatal("no fresh read for kept checkpoints")
+			}
+			switch scenario {
+			case "resolved":
+				peer("resolve", id)
+			case "earlier checkpoint removed":
+				saved, err := m.store.Load(nil)
+				if err != nil || len(saved) != 2 {
+					t.Fatalf("want two distinct kept checkpoints, got %+v (%v)", saved, err)
+				}
+				for _, d := range saved {
+					if d.Body == "First reply" {
+						if err := m.store.Discard(d); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			_, quit := m.Update(read())
+			if scenario == "recoverable" {
+				requireQuit(t, quit)
+			} else {
+				if quit != nil {
+					t.Fatal("quit with a kept reply that cannot be restored")
+				}
+				requireScreen(t, m, draftQuitWarning)
+				requireQuit(t, answerDraftQuit(t, m))
+			}
+		})
+	}
+}
+
 func TestDraftRecoveryChecksAgainAfterPreview(t *testing.T) {
 	privateHome(t)
 	m := localModel(t, "é go *go*")

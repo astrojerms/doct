@@ -168,6 +168,8 @@ def review(master, child):
         see(b":read kept\r", b"read-only", b"Private before init")
         see(b"\x1b", b"Cancelled")
         assert Path("draft notes.md.doct.json").read_bytes() == before, "kept comment changed the review"
+        warning = see(b"q", b"Unsaved draft text will be lost.", b" to discard")
+        quit_key = draft_quit_code(warning)
     elif ROLE == "after-highlight":
         see(b"", b"connected", b"as Mina (commenter)", b"attached")
         see(b"R", b"No kept drafts")
@@ -264,6 +266,8 @@ def review(master, child):
         see(b"n", b"Private beginning")
         see(b"\x1b", b"Cancelled")
         assert Path("draft notes.md.doct.json").read_bytes() == before, "stale reply changed the review"
+        warning = see(b"q", b"Unsaved draft text will be lost.", b" to discard")
+        quit_key = draft_quit_code(warning)
     elif ROLE == "reconnected":
         see(b"", b"as Mina (commenter)", b"No threads yet")
         see(b"R", b"No kept drafts")

@@ -13,6 +13,11 @@ checks. Canceling SHALL leave usable focus at the reviewed context.
 - **THEN** the composer opens on the exact reviewed occurrence
 - **AND** Post writes the ordinary comment once, while Queue in a presentation shares nothing until an explicit send
 
+#### Scenario: Cancel after the source match is redrawn
+
+- **WHEN** the reviewer opens a match composer and switches from comparison to full view without editing the source
+- **THEN** canceling restores the exact match's reading context even if the browser showed it in a source excerpt before the switch
+
 ### Requirement: Recover from a first browser read failure in context
 
 A failed first document read SHALL replace the loading indication in the

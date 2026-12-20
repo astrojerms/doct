@@ -772,7 +772,7 @@ func (m *model) View() string {
 }
 
 func (m *model) screen() string {
-	if m.quitDraft != nil {
+	if m.quitPending {
 		return m.draftQuitScreen()
 	}
 	if b := m.batch; b != nil && (b.prompt != "" || b.locked != "" || b.unavailable || b.preview && !m.help) {
@@ -864,8 +864,12 @@ func (m *model) draftQuitFits() bool {
 func (m *model) draftQuitScreen() string {
 	rows := make([]string, m.height)
 	switch {
-	case m.quitChecking:
-		rows[0] = line("Checking saved draft…", m.width)
+	case m.draftPost != nil || m.quitChecking != nil:
+		if m.draftPost != nil {
+			rows[0] = line("Waiting for receipt…", m.width)
+		} else {
+			rows[0] = line("Checking saved draft…", m.width)
+		}
 		if m.height > 1 {
 			rows[1] = keyRow("Esc Cancel", m.width)
 		}

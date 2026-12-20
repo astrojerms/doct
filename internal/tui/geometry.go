@@ -132,7 +132,7 @@ func (m *model) resize(w, h int) {
 		return
 	}
 	m.arrange(w, h, false)
-	if m.quitDraft != nil && !m.quitChecking {
+	if m.quitPending && m.draftPost == nil && m.quitChecking == nil {
 		m.resetDraftQuitCode()
 	}
 	m.helpTop = 0

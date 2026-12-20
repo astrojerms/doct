@@ -150,44 +150,105 @@ func TestQuitIgnoresQueuedKeys(t *testing.T) {
 }
 
 func TestInterruptBeforeSubmissionStarts(t *testing.T) {
-	m := localModel(t, "Passage")
-	deliver(t, m, runes("vcUnsent"))
-	_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if submit == nil {
-		t.Fatal("expected a pending submission")
-	}
-	// Enter reached Update first, but the write hasn't started yet.
-	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
-	deliver(t, m, submit())
-	if v := m.View(); !strings.Contains(v, draftQuitWarning) {
-		t.Fatal(v)
-	}
-	requireQuit(t, answerDraftQuit(t, m))
-	if _, err := os.Stat(m.target + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("pending submission reached storage after interrupt: %v", err)
+	for _, scenario := range []string{"memory only", "saved", "peer resolves"} {
+		t.Run(scenario, func(t *testing.T) {
+			privateHome(t)
+			m := discussion(t, "Opening")
+			if scenario != "memory only" {
+				m = profileModel(t, m.target, "Ada")
+			}
+			id := m.current().ID
+			deliver(t, m, runes("rUnsent"))
+			_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if submit == nil {
+				t.Fatal("expected a pending submission")
+			}
+			// Enter reached Update first, but the writer hasn't claimed the post.
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+			requireScreen(t, m, "Waiting for receipt", "Esc Cancel")
+			deliver(t, m, runes("123456"))
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+			if m.ctx.Err() != nil || strings.Contains(m.View(), draftQuitWarning) {
+				t.Fatal("exit did not wait for the queued attempt")
+			}
+			if scenario == "peer resolves" {
+				if _, err := session.LocalApply(m.target, session.Action{Op: "resolve", ID: id}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, read := m.Update(submit())
+			if read == nil {
+				t.Fatal("expected a snapshot after skipping the post")
+			}
+			_, quit := m.Update(read())
+			if scenario != "saved" {
+				if quit != nil {
+					t.Fatal("quit before warning about loss of the reply")
+				}
+				requireScreen(t, m, draftQuitWarning)
+				quit = answerDraftQuit(t, m)
+			}
+			requireQuit(t, quit)
+
+			fresh := profileModel(t, m.target, "Ada")
+			if th := fresh.current(); th == nil || len(th.Messages) != 1 || th.Messages[0].Body != "Opening" {
+				t.Fatalf("queued post reached storage after interrupt: %+v", th)
+			}
+			if scenario == "saved" {
+				deliver(t, fresh, runes("B"))
+				requireScreen(t, fresh, "Saved draft", "Unsent")
+				deliver(t, fresh, runes("r"))
+				requireScreen(t, fresh, "Reply: Unsent")
+				if strings.Contains(fresh.View(), "Unconfirmed") {
+					t.Fatal("skipped post incorrectly restored as unconfirmed")
+				}
+			}
+		})
 	}
 }
 
 func TestDraftQuitAfterSubmissionReceipt(t *testing.T) {
-	m := localModel(t, "Passage")
-	deliver(t, m, runes("vcSent once"))
-	_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if submit == nil {
-		t.Fatal("expected a pending submission")
+	for _, cancel := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%t", cancel), func(t *testing.T) {
+			privateHome(t)
+			m := profileModel(t, discussion(t, "Opening").target, "Ada")
+			deliver(t, m, runes("rSent once"))
+			_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if submit == nil {
+				t.Fatal("expected a pending submission")
+			}
+			receipt := submit() // The write has started, but the model has no receipt yet.
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+			deliver(t, m, tea.WindowSizeMsg{Width: 50, Height: 10})
+			requireScreen(t, m, "Waiting for receipt", "Esc Cancel")
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+			deliver(t, m, runes("123456"))
+			if v := m.View(); m.ctx.Err() != nil || strings.Contains(v, draftQuitWarning) || strings.Contains(v, "to discard") {
+				t.Fatalf("exposed a discard path before the receipt:\n%s", v)
+			}
+			if cancel {
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				deliver(t, m, receipt)
+				requireScreen(t, m, "Saved reply", "Sent once")
+				if m.ctx.Err() != nil {
+					t.Fatal("receipt exited after Escape")
+				}
+			} else {
+				_, quit := m.Update(receipt)
+				requireQuit(t, quit)
+				if v := m.View(); strings.Contains(v, draftQuitWarning) || strings.Contains(v, "Waiting for receipt") {
+					t.Fatalf("successful exit still renders a draft prompt:\n%s", v)
+				}
+			}
+
+			fresh := profileModel(t, m.target, "Ada")
+			if th := fresh.current(); th == nil || len(th.Messages) != 2 || th.Messages[1].Body != "Sent once" {
+				t.Fatalf("unexpected discussion after receipt: %+v", th)
+			}
+			deliver(t, fresh, runes("B"))
+			requireScreen(t, fresh, "No saved drafts")
+		})
 	}
-	receipt := submit() // The write has started, but the model has no receipt yet.
-	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
-	code := draftQuitCode(t, m.View())
-	deliver(t, m, receipt)
-	deliver(t, m, runes(code)) // The answer to the retired prompt must not exit.
-	if v := m.View(); !strings.Contains(v, "Sent once") || strings.Contains(v, draftQuitWarning) {
-		t.Fatal(v)
-	}
-	if th := m.current(); th == nil || len(th.Messages) != 1 || th.Messages[0].Body != "Sent once" {
-		t.Fatalf("unexpected discussion after receipt: %+v", th)
-	}
-	_, quit := m.Update(runes("q"))
-	requireQuit(t, quit)
 }
 
 func TestEditorFailureDuringRefresh(t *testing.T) {

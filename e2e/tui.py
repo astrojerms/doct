@@ -16,6 +16,7 @@ import termios
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pty_wait import draft_quit_code, input_barrier, send_input_prefix, wait_terminal
@@ -153,7 +154,7 @@ def inspect_thread(see, tid):
 def offline():
     source = "é go *go*\r\n\r\nTry **this** next.\r\n\r\n" + "More.\r\n\r\n" * 45 + "Last section"
     DOC.write_bytes(source.encode())
-    with terminal(DOC, "--author", "Mira") as (see, _):
+    with terminal(DOC, "--author", "Mira", quit_draft=True) as (see, _):
         see("", "doct", "local", "rendered", DOC.name, "é go go", "Threads")
         see("?", "Keyboard help")
         see("\x1b", "Document")
@@ -194,6 +195,7 @@ def offline():
         see("", "Changed elsewhere", "stale")
         see("\r!", "Held locally!")
         see("\x1b", "Draft kept")
+        see("q", "Unsaved draft text will be lost.", " to discard")
     assert REVIEW.read_bytes() == before, "posted a stale selection"
 
 
@@ -1202,7 +1204,7 @@ def detached():
     tid = cli("comment", DOC, "--quote", "anchor", "--start", str(source.index("anchor")),
               "--body", "Follow selected")["thread"]["id"]
     other = cli("comment", DOC, "--quote", "Bottom", "--body", "Neighbor")["thread"]["id"]
-    with terminal(DOC) as (see, _):
+    with terminal(DOC, quit_draft=True) as (see, _):
         see("", "Follow first")
         see("/follow\r", "Match 1/2")
         see("n", "Match 2/2", "Follow selected")
@@ -1226,6 +1228,7 @@ def detached():
         before = REVIEW.read_bytes()
         see("\r!", "Stay here!")
         see("\x1b", "Draft kept")
+        see("q", "Unsaved draft text will be lost.", " to discard")
     assert REVIEW.read_bytes() == before
     remaining, = cli("threads", DOC)["threads"]
     assert remaining["id"] == other and len(remaining["messages"]) == 1
@@ -1716,6 +1719,18 @@ def compact_draft_quit():
         see("q", "Reply: aq▏b")
         see("\x03", *warning)
     assert REVIEW.read_bytes() == before, "quit wrote an unsent reply"
+    with terminal(DOC, columns=52, rows=16, quit_draft=True) as (see, _):
+        see("", "Review this passage.")
+        see("rKept for copying", "Reply: Kept for copying")
+        thread, = cli("threads", DOC)["threads"]
+        cli("resolve", DOC, thread["id"])
+        see("", "Draft stale")
+        see("\x1b", "Draft kept", "R read-only")
+        see("q", *warning)
+        see("\x1b", "R read-only")
+        see("R", "Kept for copying", "read-only")
+        see("\x03", *warning)
+    assert [m["body"] for m in cli("threads", DOC)["threads"][0]["messages"]] == ["Opening"]
     assert not (home / "terminal").exists(), "unsafe storage accepted a draft"
 
 
@@ -1731,6 +1746,22 @@ def draft_quit_before_invalidation():
         # fetch the resolved thread rather than trust the pictured draft.
         see("\x03", "Unsaved draft text will be lost.", " to discard")
     assert REVIEW.read_bytes() == before, "quit wrote an unsent reply"
+    no_drafts(target)
+
+
+def draft_quit_waits_for_receipt():
+    target = os.environ["TEST_ORIGIN"]
+    with terminal(target, quit_keys=b"") as (see, _):
+        see("", "Opening")
+        see("rCommitted once", "Reply: Committed once")
+        see("\r", "Saving")
+        with urlopen(target + "/test/committed", timeout=LIMIT):
+            raw = see("\x03", "Waiting for receipt", "Esc Cancel")
+        assert b"to discard" not in raw
+        with urlopen(target + "/test/release", timeout=LIMIT):
+            pass
+    thread, = cli("threads", DOC)["threads"]
+    assert [m["body"] for m in thread["messages"]] == ["Opening", "Committed once"]
     no_drafts(target)
 
 
@@ -2145,6 +2176,7 @@ if __name__ == "__main__":
      "initialized": initialized,
      "draft_scope": draft_scope, "unavailable": unavailable, "compact_draft_quit": compact_draft_quit,
      "draft_quit_before_invalidation": draft_quit_before_invalidation,
+     "draft_quit_waits_for_receipt": draft_quit_waits_for_receipt,
      "first_comment": interrupted_post,
      "restored_reply": interrupted_post, "lost_response": interrupted_post,
      "replace_reject": interrupted_post, "lost_reject": interrupted_post,

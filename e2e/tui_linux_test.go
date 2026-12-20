@@ -93,6 +93,52 @@ func TestTUIDraftQuitBeforeInvalidation(t *testing.T) {
 	runTUI(t, d.dir, "draft_quit_before_invalidation")
 }
 
+func TestTUIDraftQuitWaitsForReceipt(t *testing.T) {
+	d := newDraft(t, "Stable source.")
+	d.ok(t, "comment", path, "--quote", "Stable", "--body", "Opening")
+	upstream, err := url.Parse(d.serve(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, release := make(chan struct{}), make(chan struct{})
+	var posts atomic.Int32
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(upstream) },
+		ModifyResponse: func(r *http.Response) error {
+			if r.Request.Method == http.MethodPost && posts.Add(1) == 1 {
+				close(committed)
+				select {
+				case <-release:
+				case <-r.Request.Context().Done():
+					t.Error("TUI canceled the post before taking its receipt")
+				}
+			}
+			return nil
+		},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/test/committed":
+			select {
+			case <-committed:
+				w.WriteHeader(http.StatusNoContent)
+			case <-r.Context().Done():
+			}
+		case "/test/release":
+			close(release)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			proxy.ServeHTTP(w, r)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("TEST_ORIGIN", server.URL)
+	runTUI(t, d.dir, "draft_quit_waits_for_receipt")
+	if posts.Load() != 1 {
+		t.Fatalf("expected one post, got %d", posts.Load())
+	}
+}
+
 func TestTUIInterruptedPost(t *testing.T) {
 	for _, scenario := range []string{"first_comment", "restored_reply", "lost_response", "replace_reject", "lost_reject"} {
 		t.Run(scenario, func(t *testing.T) {

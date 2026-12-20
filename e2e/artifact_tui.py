@@ -103,7 +103,7 @@ def discussion(url):
     rerouted = "A[Run] --> B[Again]"
     moved = source.replace("flowchart LR", "flowchart TD").replace(ROUTE, rerouted)
     moved = "# Revised plan\n\n" + moved.replace("%% edge: retry", "B --> Q[Done]\n%% edge: retry")
-    with terminal(url, "--author", "Sam", columns=190, rows=40) as (see, _):
+    with terminal(url, "--author", "Sam", columns=190, rows=40, quit_draft=True) as (see, _):
         see("", "connected", label(edge["target"]), "Which route?")
         for thread in threads[1:4]:
             see("]", label(thread["target"]), thread["messages"][0]["body"])
@@ -144,6 +144,7 @@ def discussion(url):
         assert detached["location"]["state"] == "detached"
         assert detached["anchor"] == first["anchor"] and detached["target"] == edge["target"]
         reply(see, "Route retired")
+        see("q", "Unsaved draft text will be lost.", " to discard")
     final = cli("thread", DOC, first["id"])["thread"]
     assert [(m["author"], m["body"]) for m in final["messages"]] == [
         ("Jo", "Which route?"), ("Sam", "Retry after timeout"), ("Sam", "Route retired")]

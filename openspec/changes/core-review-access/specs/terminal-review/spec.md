@@ -20,3 +20,15 @@ Do not relax storage checks or write discussion on exit.
 - **WHEN** the reviewer exits with an empty draft or exits with a durably saved ordinary draft
 - **THEN** the terminal exits without a discard prompt
 - **AND** the durably saved draft is available through existing recovery for that review and reviewer
+
+#### Scenario: Quit while a comment or reply is being submitted
+
+- **WHEN** the reviewer requests exit after starting a submission
+- **THEN** a queued write that has not started is stopped and its checkpoint is not left falsely unconfirmed
+- **AND** an already-started write can settle before the exit decision; canceling exit does not cancel the submission
+
+#### Scenario: Quit after keeping draft text for copying
+
+- **GIVEN** the reviewer kept an ordinary comment or reply for copying in this terminal session
+- **WHEN** they quit without a recoverable checkpoint for that text
+- **THEN** the terminal warns and lets them return to copy the text or deliberately discard it

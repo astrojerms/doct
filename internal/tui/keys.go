@@ -59,7 +59,7 @@ func (m *model) keys(k tea.KeyMsg) tea.Cmd {
 	read := m.console
 	if read == nil {
 		read = &inputRead{}
-	} else if read.stopped && m.quitDraft == nil && k.Type == tea.KeyEsc && !k.Alt && !k.Paste {
+	} else if read.stopped && !m.quitPending && k.Type == tea.KeyEsc && !k.Alt && !k.Paste {
 		read.stopped = false
 		return nil // Resume without also cancelling a selection or closing a panel.
 	}
@@ -70,7 +70,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 	// A delayed reply check must not steal focus from a subsequent action.
 	m.replies.follow = replyAlert{}
 	k := event.KeyMsg
-	if m.quitDraft != nil {
+	if m.quitPending {
 		return m.quitDraftKey(k)
 	}
 	if k.Type == tea.KeyCtrlC && !k.Paste {
@@ -177,7 +177,7 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 			}
 			// A warning or recovery picker requires a separate keypress,
 			// not a separate read. Esc may follow an ignored answer.
-			if m.picker != nil || m.panel != nil && m.panel.pending.Op != "" || m.batch != nil && m.batch.prompt != "" {
+			if m.quitPending || m.picker != nil || m.panel != nil && m.panel.pending.Op != "" || m.batch != nil && m.batch.prompt != "" {
 				return nil
 			}
 			if (fromPreview || fromQuestion) && r == 'r' {
@@ -311,7 +311,7 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 				// readable, even if it never made it to disk.
 				saved.typed = !d.Target.IsZero()
 				if old, ok := m.takePrefill(d.ID, saved.typed); ok {
-					m.addKept(keptDraft{text: old.text, record: old.record})
+					m.addKept(keptDraft{text: old.text, record: old.record, message: old.message})
 				}
 				saved.reselect, saved.thread = true, d.ID
 				if saved.typed {

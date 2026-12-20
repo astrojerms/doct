@@ -200,8 +200,8 @@ type model struct {
 	discussionScroll
 	draft           *draft
 	draftPost       *atomic.Bool // Shared claim: either the writer starts or Ctrl+C stops it.
-	quitDraft       *draft       // The editor whose checkpoint is being checked or whose text could be discarded.
-	quitChecking    bool
+	quitPending     bool
+	quitChecking    *preferences.Terminal // Profile pinned during a fresh quit check.
 	quitDraftCode   consoleConfirmation
 	quitCodeSeed    int
 	quitCodesIssued int
@@ -307,9 +307,6 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	// A key, a recovery or a live change can open, resize or close the editor.
 	defer m.fitComposer()
 	defer func() {
-		if m.quitDraft != nil && m.quitDraft != m.draft {
-			m.closeDraftQuit() // A submission receipt can retire the editor while the prompt is open.
-		}
 		if b := m.batch; b != nil && b.recovery.dirty && !b.recovery.scheduled && m.ctx.Err() == nil {
 			b.recovery.scheduled = true
 			cmd = tea.Batch(cmd, func() tea.Msg { return checkpointReviewMsg{b} })
@@ -356,7 +353,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		m.keyFrame = m.display.Load()
 		// Native console events can predate the frame loaded at dispatch.
 		// Treat the entire answer as input, never as a series of commands.
-		if p := m.panel; m.quitDraft == nil && m.console != nil && p != nil && p.activity == "Proposal" && p.pending.Op != "" &&
+		if p := m.panel; !m.quitPending && m.console != nil && p != nil && p.activity == "Proposal" && p.pending.Op != "" &&
 			m.task == "" && !m.console.stopped && msg.Type != tea.KeyCtrlC && msg.Type != tea.KeyEsc {
 			return m, m.consoleDecision(msg)
 		}
@@ -424,7 +421,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if m.dirty {
 			return m, m.refresh()
 		}
-		if m.quitChecking {
+		if m.quitChecking != nil {
 			if cmd := m.finishDraftQuit(); cmd != nil {
 				return m, cmd
 			}
@@ -450,8 +447,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if d := m.draft; d != nil {
 			m.checkpoint(d, false)
 		}
-		return m, m.refresh()
+		return m, m.afterDraftPost(m.quitPending)
 	case appliedMsg:
+		settlingExit := m.quitPending && m.draftPost != nil
 		m.draftPost = nil
 		if m.bound != nil && (errors.Is(msg.err, session.ErrAccess) || errors.Is(msg.err, catalog.ErrUnavailable)) {
 			return m, m.unavailable(msg.err)
@@ -486,9 +484,18 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			m.mark, m.draft, m.panel = nil, nil, nil
 		}
 		m.task = ""
-		return m, m.refresh()
+		return m, m.afterDraftPost(settlingExit)
 	}
 	return m, nil
+}
+
+func (m *model) afterDraftPost(settlingExit bool) tea.Cmd {
+	if settlingExit {
+		if cmd := m.checkDraftQuit(); cmd != nil || m.quitChecking != nil {
+			return cmd
+		}
+	}
+	return m.refresh()
 }
 
 func (m *model) changedAuthority(v session.View) bool {
@@ -500,7 +507,7 @@ func (m *model) changedAuthority(v session.View) bool {
 func (m *model) disconnect() {
 	m.streaming, m.syncing, m.obsolete = false, true, m.loading
 	m.presence.disconnect()
-	if m.quitChecking {
+	if m.quitChecking != nil {
 		m.warnDraftQuit()
 	}
 }
@@ -513,7 +520,7 @@ func (m *model) retry(err error) tea.Cmd {
 	if m.view.Revision == "" || errors.Is(err, session.ErrAccess) {
 		return m.lockReview(err)
 	}
-	if m.quitChecking {
+	if m.quitChecking != nil {
 		m.warnDraftQuit()
 	}
 	m.refreshErr, m.syncing = err, true
@@ -579,19 +586,25 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		})
 	}
 	return func() tea.Msg {
+		if post != nil && post.Load() {
+			return skippedDraftPostMsg{}
+		}
 		if a.ExpectedDocumentID != nil {
 			// Recheck the current session before posting, without refreshing
 			// the guards sent to the writer. It checks them again under lock.
 			v, err := session.ReadWithAssets(ctx, target, images)
+			if err == nil && (!reflect.DeepEqual(actor, v.Actor) || actor != nil && v.Instance != a.Instance) {
+				err = session.ErrAccess
+			}
+			if err == nil && (v.Instance != a.Instance || v.DocumentID != *a.ExpectedDocumentID || v.Revision != a.Revision ||
+				a.Op == "reply" && replyIndex(v, a.ID) < 0) {
+				err = session.ErrStale
+			}
 			if err != nil {
+				if post != nil && post.Load() && !errors.Is(err, session.ErrAccess) {
+					return skippedDraftPostMsg{}
+				}
 				return appliedMsg{err: err}
-			}
-			if !reflect.DeepEqual(actor, v.Actor) || actor != nil && v.Instance != a.Instance {
-				return appliedMsg{err: session.ErrAccess}
-			}
-			if v.Instance != a.Instance || v.DocumentID != *a.ExpectedDocumentID || v.Revision != a.Revision ||
-				a.Op == "reply" && replyIndex(v, a.ID) < 0 {
-				return appliedMsg{err: session.ErrStale}
 			}
 		}
 		if post != nil && post.Swap(true) {

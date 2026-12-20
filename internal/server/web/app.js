@@ -315,16 +315,19 @@ function dismissSelection(restoreFocus) {
 function focusMatch(match) {
   if (!match || match.target.revision !== view.revision) return false;
   let {focus, passage: location} = match;
-  if (location instanceof Range) {
-    // Changing the comparison view can replace runs without changing the source.
+  let rect = !(location instanceof Range) && location.isConnected && firstFragment(location);
+  if (!rect) {
+    // A view change can remove the excerpt or replace the mapped runs.
     const {start, quote} = match.target;
-    location = project({start, end: start + encoder.encode(quote).length});
+    location = project({start, end: start + encoder.encode(quote).length}, true);
     if (!location) return false;
     focus = revealSource(location) || article;
-  } else if (!location.isConnected) return false;
+    rect = firstFragment(location);
+    if (!rect) return false;
+  }
   if (!focus.getClientRects().length) return false;
   focus.focus({preventScroll: true});
-  passage(location);
+  passage(location, rect);
   return true;
 }
 

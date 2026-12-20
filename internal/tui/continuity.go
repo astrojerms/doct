@@ -36,8 +36,9 @@ type keptDrafts struct {
 }
 
 type keptDraft struct {
-	text   keptText
-	record preferences.Draft
+	text    keptText
+	record  preferences.Draft
+	message bool // An ordinary comment or reply, not an edit or collaboration field.
 
 	// Only the last draft kept with Esc for a target can supply a prefill.
 	reselect bool
@@ -49,7 +50,7 @@ type keptDraft struct {
 // Hand off only what the reviewer typed. A failed checkpoint can still
 // have an older record's key and digest, even for a different selection.
 func (m *model) keepDraft(d *draft) keptDraft {
-	k := keptDraft{text: keptText{d.typedText(), d.unconfirmed || m.task != ""}}
+	k := keptDraft{text: keptText{d.typedText(), d.unconfirmed || m.task != ""}, message: d.messageDraft()}
 	if d.store != nil && d.store == m.store && !d.checkpointFailed {
 		k.record = keptRecord(d.record)
 	}
@@ -113,7 +114,7 @@ func (m *model) switchProfile(sameSession bool) {
 		m.kept = nil
 	} else {
 		for i := range m.kept {
-			m.kept[i] = keptDraft{text: m.kept[i].text}
+			m.kept[i] = keptDraft{text: m.kept[i].text, message: m.kept[i].message}
 		}
 		// Preserve an open R panel's order and selected text. If a
 		// deletion-only edit has no typed text left, don't show a neighbor.
@@ -250,50 +251,94 @@ func (m *model) checkpoint(d *draft, sending bool) bool {
 	return true
 }
 
+func (m *model) activeQuitDraft() *draft {
+	if d := m.draft; d != nil && d.messageDraft() && d.Body != "" {
+		return d
+	}
+	return nil
+}
+
 func (m *model) canRecoverOnQuit(d *draft) bool {
 	return !d.stale && !d.checkpointFailed && d.record.Key != "" && d.record.Body == d.Body &&
-		d.store != nil && m.store != nil && *d.store == *m.store && !m.fileChanged() && m.eligible(d.record)
+		d.store != nil && *d.store == *m.store && m.eligible(d.record)
 }
 
 func (m *model) leaveOrdinaryReview() tea.Cmd {
-	d := m.draft
-	if d == nil || !d.messageDraft() || d.Body == "" {
+	m.quitPending = true
+	if post := m.draftPost; post != nil {
+		// Fence a queued write, but wait for its skip or receipt before
+		// deciding whether there is still any text to lose.
+		post.Store(true)
+		return nil
+	}
+	return m.checkDraftQuit()
+}
+
+func (m *model) checkDraftQuit() tea.Cmd {
+	d := m.activeQuitDraft()
+	hasKept := false
+	for _, kept := range m.kept {
+		if !kept.message {
+			continue
+		}
+		hasKept = true
+		if kept.record.Key == "" || kept.record.Body != kept.text.body {
+			m.warnDraftQuit()
+			return nil
+		}
+	}
+	if d == nil && !hasKept {
+		m.closeDraftQuit()
 		return m.quit()
 	}
-	m.quitDraft = d
-	if m.draftPost != nil {
-		// Leave already-started writes alone so their receipts still settle.
-		m.draftPost.Store(true)
-	}
-	if !m.streaming || m.refreshErr != nil || m.task != "" || !m.canRecoverOnQuit(d) {
+	if !m.streaming || m.refreshErr != nil || m.task != "" || m.store == nil ||
+		m.fileChanged() || d != nil && !m.canRecoverOnQuit(d) {
 		m.warnDraftQuit()
 		return nil
 	}
-	// Even without an invalidation, a peer may have changed the target.
+	// Even without an invalidation, a peer may have changed a target.
 	// refresh marks any in-flight read dirty, so only a later read can
-	// finish this check. While it runs, input cannot change or post d.
-	m.quitChecking = true
+	// finish the check. While it runs, input cannot change or post drafts.
+	m.quitChecking = m.store
 	return m.refresh()
 }
 
 func (m *model) finishDraftQuit() tea.Cmd {
-	d := m.quitDraft
-	if d == m.draft && m.canRecoverOnQuit(d) {
-		// Another terminal may have replaced or discarded the checkpoint
-		// regardless of whether the target still accepts drafts.
-		saved, err := d.store.Load(nil)
-		if err == nil && slices.ContainsFunc(saved, func(record preferences.Draft) bool {
-			return reflect.DeepEqual(record, d.record)
-		}) {
-			return m.quit()
-		}
+	if m.draftsRecoverableOnQuit() {
+		m.closeDraftQuit()
+		return m.quit()
 	}
 	m.warnDraftQuit()
 	return nil
 }
 
+func (m *model) draftsRecoverableOnQuit() bool {
+	if m.store == nil || *m.quitChecking != *m.store || m.fileChanged() {
+		return false
+	}
+	// Another terminal may have replaced or discarded a checkpoint
+	// regardless of whether its target still accepts drafts.
+	saved, err := m.store.Load(nil)
+	if err != nil {
+		return false
+	}
+	if d := m.activeQuitDraft(); d != nil && (!m.canRecoverOnQuit(d) || !slices.ContainsFunc(saved, func(record preferences.Draft) bool {
+		return reflect.DeepEqual(record, d.record)
+	})) {
+		return false
+	}
+	for _, kept := range m.kept {
+		if kept.message && !slices.ContainsFunc(saved, func(record preferences.Draft) bool {
+			return keptRecord(record) == kept.record && m.eligible(record)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *model) warnDraftQuit() {
-	m.quitChecking = false
+	m.quitChecking = nil
 	m.resetDraftQuitCode()
 }
 
@@ -317,7 +362,7 @@ func (m *model) resetDraftQuitCode() {
 }
 
 func (m *model) closeDraftQuit() {
-	m.quitDraft, m.quitChecking = nil, false
+	m.quitPending, m.quitChecking = false, nil
 	m.quitDraftCode = consoleConfirmation{}
 	m.inspection++
 }
@@ -330,7 +375,7 @@ func (m *model) quitDraftKey(k tea.KeyMsg) tea.Cmd {
 		m.closeDraftQuit()
 		return nil
 	}
-	if m.quitChecking || k.Type == tea.KeyCtrlC || !m.draftQuitFits() ||
+	if m.draftPost != nil || m.quitChecking != nil || k.Type == tea.KeyCtrlC || !m.draftQuitFits() ||
 		m.display.size != nil && !m.display.fits(m.width, m.height) {
 		return nil
 	}

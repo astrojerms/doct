@@ -617,7 +617,7 @@ func (m *model) compareKey(event inputKey) tea.Cmd {
 				}
 				return nil
 			}
-			if cmd != nil || m.quitDraft != nil || m.compare == nil || !c.shown || c.confirm != "" {
+			if cmd != nil || m.quitPending || m.compare == nil || !c.shown || c.confirm != "" {
 				return cmd
 			}
 		}

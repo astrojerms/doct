@@ -49,7 +49,7 @@ func (inputModel) Init() tea.Cmd { return nil }
 // supplying the answer that a real user would read from the rendered prompt.
 func (m inputModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	_, cmd := m.model.Update(msg)
-	if m.quitDraft != nil {
+	if m.quitPending {
 		return m, tea.Quit
 	}
 	return m, cmd
@@ -585,7 +585,7 @@ func checkTerminalDraft(t *testing.T, stream io.Reader, input *terminalInput, bo
 	if _, err := p.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if m.quitDraft == nil || m.draft == nil || m.draft.Body != body {
+	if !m.quitPending || m.draft == nil || m.draft.Body != body {
 		t.Fatalf("got draft %+v at quit warning, want body %q", m.draft, body)
 	}
 	if m.task != "" || m.savedOp != "" {

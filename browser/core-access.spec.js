@@ -116,28 +116,40 @@ for (const action of ['Escape', 'Clear selection']) {
   });
 }
 
-test('return to the code match after changing the comparison render', async ({ page, session }) => {
-  await page.setViewportSize({ width: 320, height: 568 });
-  const context = 'Other notes.\n\n'.repeat(22);
-  const source = word => `${context}\`\`\`\nUse the ${word} route.\n\`\`\`\n`;
-  await session.open(source('old'));
-  await page.locator('#round > summary').press('Enter');
-  await button(page, 'Mark reviewed').press('Enter');
-  await expect(page.locator('#round-baseline')).toContainText('available');
-  writeFileSync(session.file, source('precise'));
-  const code = page.locator('#document pre');
-  await expect(code).toContainText('precise');
-  await button(page, 'Compare').press('Enter');
-  await expect(code.locator('[data-ghost="changed"]')).toHaveText(/old/);
-  await findSourceMatch(page, 'precise');
-  await button(page, 'Comment on match').press('Enter');
-  await expect(page.locator('#composer blockquote')).toHaveText('precise');
-  await button(page, 'Full view').press('Enter');
-  await expect(code.locator('[data-ghost]')).toHaveCount(0);
-  await button(page.locator('#composer'), 'Cancel').press('Enter');
-  await expect(code).toBeFocused();
-  await expect(code).toBeInViewport();
-});
+for (const useHighlights of [true, false]) {
+  test(`return to the code match after changing the comparison render${useHighlights ? '' : ' without CSS Highlights'}`, async ({ page, session }) => {
+    if (!useHighlights) {
+      await page.addInitScript(() => Object.defineProperty(CSS, 'highlights', { value: undefined }));
+    }
+    await page.setViewportSize({ width: 320, height: 568 });
+    const context = 'Other notes.\n\n'.repeat(22);
+    const source = word => `${context}\`\`\`\nUse the ${word} route.\n\`\`\`\n`;
+    await session.open(source('old'));
+    await page.locator('#round > summary').press('Enter');
+    await button(page, 'Mark reviewed').press('Enter');
+    await expect(page.locator('#round-baseline')).toContainText('available');
+    writeFileSync(session.file, source('precise'));
+    const code = page.locator('#document pre');
+    const excerpt = page.locator('#source-match mark');
+    await expect(code).toContainText('precise');
+    await button(page, 'Compare').press('Enter');
+    await expect(code.locator('[data-ghost="changed"]')).toHaveText(/old/);
+    await findSourceMatch(page, 'precise');
+    if (!useHighlights) await expect(excerpt).toHaveText('precise');
+    await button(page, 'Comment on match').press('Enter');
+    await expect(page.locator('#composer blockquote')).toHaveText('precise');
+    await button(page, 'Full view').press('Enter');
+    await expect(code.locator('[data-ghost]')).toHaveCount(0);
+    if (!useHighlights) {
+      await expect(excerpt).toHaveCount(0);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect(code).not.toBeInViewport();
+    }
+    await button(page.locator('#composer'), 'Cancel').press('Enter');
+    await expect(code).toBeFocused();
+    await expect(code).toBeInViewport();
+  });
+}
 
 for (const manual of [true, false]) {
   test(`recover from a first document 503 ${manual ? 'on manual Retry' : 'automatically without moving focus'}`, async ({ page, session }) => {

@@ -10,6 +10,12 @@ The browser SHALL offer inspection through the existing Reattach action for edit
 - **THEN** the thread and its mark remain unchanged until the editor explicitly attaches to one passage
 - **AND** the resulting mark covers only that exact source range
 
+#### Scenario: Distinguish source-only matches
+
+- **WHEN** an exact match occurs only in Markdown source, such as a link destination
+- **THEN** the preview labels that choice as source-only before confirmation
+- **AND** confirming still attaches to the exact source range without painting a highlight in the rendered document
+
 #### Scenario: Choose a rewritten passage
 
 - **WHEN** no exact copy remains

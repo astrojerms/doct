@@ -76,7 +76,8 @@ To move a text thread, choose **Reattach** on its card. Compare the
 surrounding text, even if there's only one match. Use **Next matches**
 to see more copies or **Source details** to check the revision and UTF-8
 byte ranges. Choose **Attach to match** with the number of the passage
-you want. **Cancel** leaves the thread unchanged.
+you want. A **source only** match attaches without a highlight in the
+rendered document. **Cancel** leaves the thread unchanged.
 
 If the wording changed, choose **Select a passage**, select the replacement
 in the document, and choose **Attach here**. You can also select text

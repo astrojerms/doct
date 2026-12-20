@@ -32,7 +32,7 @@ function element(tag, text, className) {
   return node;
 }
 
-export function createPlacement({room, button, position, encoder, decoder, attach, select}) {
+export function createPlacement({room, button, position, encoder, decoder, attach, select, hasRenderedText}) {
   const dialog = element('dialog');
   dialog.id = 'placement-dialog';
   const modal = room.modal(dialog);
@@ -88,9 +88,12 @@ export function createPlacement({room, button, position, encoder, decoder, attac
         const context = element('blockquote', '', 'review-body');
         context.append(left ? '…' : '', decoder.decode(source.subarray(left, start)),
           element('mark', excerpt(value)), decoder.decode(source.subarray(end, right)), right < source.length ? '…' : '');
-        row.append(element('p', position(start), 'target-label'), context);
+        const sourceOnly = !hasRenderedText(start, end);
+        const location = position(start);
+        row.append(element('p', sourceOnly ? `${location} · Source only; no highlight in the document` : location,
+          'target-label'), context);
         contents.append(row);
-        button(contents, label, () => {
+        button(contents, sourceOnly ? `${label} (source only)` : label, () => {
           close();
           attach(target, {start, quote: value});
         }).setAttribute('aria-describedby', row.id);

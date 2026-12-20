@@ -88,6 +88,29 @@ test('a surviving copy is only a candidate and changes invalidate the preview', 
   expect(cli('thread', file, id).thread.location.state).toBe('detached');
 });
 
+test('identify a source-only match before saving it without a rendered highlight', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Original queue.');
+  const { thread: { id } } = cli('comment', file, '--quote=queue', '--body=Which queue?');
+  const source = 'Current queue. [Reference](https://example.test/queue)';
+  writeFileSync(file, source);
+  const sidecar = `${file}.doct.json`;
+  const before = readFileSync(sidecar, 'utf8');
+  await openLive(page, await start());
+  const note = card(page, id);
+  const dialog = preview(page);
+  await button(note, 'Reattach').click();
+  await expect(button(dialog, 'Attach to match 1')).toBeVisible();
+  const sourceOnly = button(dialog, 'Attach to match 2 (source only)');
+  await expect(sourceOnly).toHaveAccessibleDescription(/Source only; no highlight in the document/);
+  await expect(button(dialog, 'Select a passage')).toBeVisible();
+  expect(readFileSync(sidecar, 'utf8')).toBe(before);
+  await sourceOnly.press('Enter');
+  await expect(note.locator('.placement')).toHaveText('Attached · source only');
+  expect(await painted(page)).toEqual([]);
+  expect(cli('thread', file, id).thread.location.start).toBe(Buffer.byteLength(source.slice(0, source.lastIndexOf('queue'))));
+});
+
 for (const manual of [false, true]) {
   test(`a replaced listener cancels ${manual ? 'manual placement' : 'the preview'} without losing private work`, async ({ page, presentation }) => {
     const { present, cli, stop, resume } = presentation;

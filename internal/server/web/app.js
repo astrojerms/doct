@@ -618,6 +618,7 @@ const room = createRoom({
 });
 const placement = createPlacement({
   room, button, position, encoder, decoder, attach,
+  hasRenderedText: (start, end) => Boolean(project({start, end})),
   select(target) {
     moving = target;
     artifacts.sync();

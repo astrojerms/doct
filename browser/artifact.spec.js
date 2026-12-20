@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const { test, gotoReview, openLive, painted } = require('./open');
 const { test: presentTest, join: joinReview, inspect, items, submit, queueReply } = require('./present');
 const { test: shared, user, signIn, expectSignedOut, agentClient } = require('./sharing');
-const { button, card, confirm } = require('./discussion');
+const { button, card, confirm, useTool } = require('./discussion');
 
 const example = join(__dirname, '..', 'docs', 'examples');
 const asset = 'img/queue.svg';
@@ -392,7 +392,7 @@ test('a search step reveals the exact implicit edge key on a narrow screen', asy
   const thread = await post(page, 'Which connection?', edge.description);
   const note = card(page, thread.id);
   await page.setViewportSize({ width: 360, height: 480 });
-  await button(page, 'Search').press('Enter');
+  await useTool(page, 'Search');
   await page.locator('#query').fill(edge.key);
   await expect(page.locator('#results button')).toHaveAttribute('data-thread-id', thread.id);
   await page.keyboard.press('Escape');

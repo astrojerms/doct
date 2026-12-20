@@ -2,6 +2,7 @@ const { expect } = require('@playwright/test');
 const { execFileSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { test, painted, checkContrast } = require('./open');
+const { useTool } = require('./discussion');
 
 const design = `Compare the handoff.
 
@@ -83,7 +84,7 @@ test('read and zoom wide examples without widening live or offline prose', { tag
   // must be inside both its code scroller and the visible reading area.
   const source = page.locator('.document-diagram pre');
   await expect(source).toBeHidden();
-  await page.locator('#search').click();
+  await useTool(page, 'Search', 'mouse');
   await page.locator('#query').fill('release gate');
   await page.locator('#query').press('Enter');
   await expect(source).toBeVisible();

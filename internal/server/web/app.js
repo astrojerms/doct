@@ -26,6 +26,190 @@ const compact = matchMedia('(max-width: 850px)');
 const shared = location.protocol === 'https:';
 const login = $('#login');
 const token = $('#token');
+const reviewNav = $('#review-nav');
+const reviewTools = $('#review-tools');
+const toolsTrigger = reviewTools.querySelector('summary');
+
+function toolTrigger(button) {
+  return reviewTools.contains(button) ? toolsTrigger : button;
+}
+
+function setupReviewTools() {
+  const utilities = reviewNav.querySelector('.review-utilities');
+  const secondary = reviewNav.querySelector('.review-secondary');
+  const activity = $('#review-activity');
+  const panel = reviewTools.querySelector('.bar-popover');
+  const labeled = matchMedia('(max-width: 850px), (hover: none)');
+  const fitted = matchMedia('(max-width: 1200px)');
+  const tip = $('.bar-tooltip');
+  const tipLabel = tip.querySelector('span');
+  const tipKey = tip.querySelector('kbd');
+  const commandKey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl+K';
+  const finder = $('#finder');
+  let mode, anchor, delay, activatedTool, finderOpener;
+
+  function hideTip() {
+    clearTimeout(delay);
+    anchor = null;
+    tip.hidden = true;
+  }
+
+  function placeTip() {
+    const visual = window.visualViewport;
+    const left = visual?.offsetLeft ?? 0;
+    const top = visual?.offsetTop ?? 0;
+    const width = visual?.width ?? document.documentElement.clientWidth;
+    const bottom = top + (visual?.height ?? innerHeight);
+    const button = anchor.getBoundingClientRect();
+    const gap = 6;
+    tip.style.maxWidth = `${width - 2 * gap}px`;
+    const {offsetWidth: w, offsetHeight: h} = tip;
+    const above = button.bottom + gap + h > bottom - gap;
+    const y = above ? button.top - gap - h : button.bottom + gap;
+    if (y < top + gap) return hideTip();
+    const x = (button.left + button.right - w) / 2;
+    tip.classList.toggle('above', above);
+    tip.style.left = `${Math.max(left + gap, Math.min(x, left + width - w - gap))}px`;
+    tip.style.top = `${y}px`;
+  }
+
+  function showTip(button, immediately) {
+    if (anchor === button && !tip.hidden) return;
+    hideTip();
+    anchor = button;
+    const reveal = () => {
+      if (!button.getClientRects().length || $('dialog[open]')) return hideTip();
+      tipLabel.textContent = button.getAttribute('aria-label');
+      const shortcut = button.id === 'commands' ? commandKey : button.getAttribute('aria-keyshortcuts');
+      tipKey.textContent = shortcut || '';
+      tipKey.hidden = !shortcut;
+      tip.hidden = false;
+      placeTip();
+    };
+    if (immediately) reveal();
+    else delay = setTimeout(reveal, 300);
+  }
+
+  function visibleOpener(control) {
+    return control === toolsTrigger && !toolsTrigger.getClientRects().length ?
+      utilities.firstElementChild : toolTrigger(control);
+  }
+
+  function resolveOpener(control) {
+    // The viewport can change before its media-query event is delivered.
+    arrange();
+    return visibleOpener(control);
+  }
+
+  function arrange() {
+    const next = labeled.matches ? 'labeled' : fitted.matches ? 'fitted' : 'full';
+    if (next === mode) return;
+    mode = next;
+    hideTip();
+    const focus = document.activeElement;
+    reviewTools.open = false;
+    reviewTools.before(utilities, secondary, activity);
+    // Move the actual controls, including their state and registered handlers.
+    if (mode === 'labeled') panel.append(utilities, secondary, activity);
+    else if (mode === 'fitted') panel.append(secondary);
+    if (!reviewNav.contains(focus)) return;
+    const target = visibleOpener(focus);
+    if (target.getClientRects().length) target.focus({preventScroll: true});
+  }
+
+  for (const media of [labeled, fitted]) media.addEventListener('change', arrange);
+  arrange();
+
+  reviewNav.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    hideTip();
+    if (reviewTools.open && panel.contains(button)) {
+      activatedTool = button;
+      reviewTools.open = false;
+      // Give the native dialog a visible opener without losing the chosen tool.
+      toolsTrigger.focus({preventScroll: true});
+    }
+  }, true);
+
+  reviewNav.addEventListener('click', event => {
+    const button = event.target.closest('#search, #outline');
+    if (button && finder.open) finderOpener = button;
+    activatedTool = null;
+  });
+  finder.addEventListener('close', () => {
+    if (finder.open || !finderOpener) return;
+    const opener = finderOpener;
+    finderOpener = null;
+    // A result can move focus to the document or discussion after closing.
+    if ($('dialog:modal') || (!focusLost() && !reviewNav.contains(document.activeElement))) return;
+    const target = resolveOpener(opener);
+    if (target.getClientRects().length && target !== document.activeElement) target.focus({preventScroll: true});
+  });
+
+  function closeOutside(event) {
+    if (!reviewTools.open || reviewTools.contains(event.target) || event.target.closest('dialog[open]')) return;
+    const activeInside = panel.contains(document.activeElement);
+    reviewTools.open = false;
+    if (activeInside) toolsTrigger.focus({preventScroll: true});
+  }
+  document.addEventListener('pointerdown', closeOutside);
+  document.addEventListener('focusin', closeOutside);
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || $('dialog[open]')) return;
+    if (reviewTools.open || !tip.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (reviewTools.open) {
+      reviewTools.open = false;
+      toolsTrigger.focus({preventScroll: true});
+    }
+    hideTip();
+  }, true);
+
+  function utility(target) {
+    if (mode !== 'labeled') return target.closest('.review-utilities button');
+  }
+
+  utilities.addEventListener('pointerover', event => {
+    if (event.pointerType === 'touch') return;
+    const button = utility(event.target);
+    if (button && !button.contains(event.relatedTarget) && !tip.contains(event.relatedTarget)) showTip(button, false);
+  });
+  function leaveTip(event) {
+    if (!anchor || anchor.contains(event.relatedTarget) || tip.contains(event.relatedTarget) ||
+        anchor.matches(':focus-visible')) return;
+    hideTip();
+  }
+  utilities.addEventListener('pointerout', leaveTip);
+  tip.addEventListener('pointerout', leaveTip);
+  utilities.addEventListener('focusin', event => {
+    const button = utility(event.target);
+    if (button?.matches(':focus-visible')) showTip(button, true);
+  });
+  utilities.addEventListener('focusout', event => {
+    if (anchor === event.target && !anchor.matches(':hover') && !tip.matches(':hover')) hideTip();
+  });
+  function reposition() {
+    if (!tip.hidden) placeTip();
+  }
+  window.addEventListener('scroll', reposition, {passive: true});
+  window.addEventListener('resize', reposition);
+  window.visualViewport?.addEventListener('resize', reposition);
+  window.visualViewport?.addEventListener('scroll', reposition);
+
+  return {
+    opener(focused) {
+      const control = focused === toolsTrigger && activatedTool || focused;
+      if (focused === toolsTrigger || (reviewNav.contains(focused) && focused.matches('button[aria-haspopup="dialog"]'))) {
+        return () => resolveOpener(control);
+      }
+    },
+    commands: () => resolveOpener($('#commands'))
+  };
+}
+const reviewToolFocus = setupReviewTools();
 const permissions = {
   reader: 'Read only. You can view the document and its discussion, but cannot post or change threads.',
   commenter: 'You can highlight, comment, reply, manage your own ordinary messages, suggest edits and answer requests addressed to you.',
@@ -641,7 +825,7 @@ const messageFor = id => document.getElementById(`message-${id}`);
 const messageFragment = (thread, id) => `#message?${new URLSearchParams({document: view.document_id, id, thread})}`;
 
 const room = createRoom({
-  ranges, navigate: visit, active, notify, canEdit, canComment, nextChange: delta => rounds.step(delta),
+  ranges, navigate: visit, active, notify, canEdit, canComment, reviewToolFocus, nextChange: delta => rounds.step(delta),
   sourceOffset: byteOffset, sourceCaret: byte => project({start: byte, end: byte}),
   showPassage(range) {
     revealSource(range);
@@ -1454,8 +1638,8 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   const focusLink = !readFailure || articleFocus || focused === document.body ||
     (workspace && focused === $('#workspace-open'));
   if (initial) {
-    if (readFailure && $('nav').hidden) $('#threads').hidden = false;
-    $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
+    if (readFailure && reviewNav.hidden) $('#threads').hidden = false;
+    $('#filename').hidden = reviewNav.hidden = $('main').hidden = false;
   }
   if (renamed) {
     $('#filename').textContent = snapshot.path;
@@ -1599,7 +1783,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   if (readFailure?.contains(focused) && focusLost()) {
     article.focus();
   } else if ((dismissed || (!initial && focused !== document.body)) && focusLost()) {
-    $(dismissed ? '#commands' : articleFocus ? '#outline' : '#search').focus();
+    toolTrigger($(dismissed ? '#commands' : articleFocus ? '#outline' : '#search')).focus();
   }
 }
 
@@ -1879,9 +2063,9 @@ async function readUpdates(current) {
     if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && !current.pending) {
       // Both the write and this refresh can finish after a new navigation.
-      // A closed editor relinquishes focus to Search until its card is ready.
+      // A closed editor relinquishes focus to Search or Tools until its card is ready.
       if (follow.review === view.document_id && follow.hash === location.hash &&
-          (!follow.posting || document.activeElement === $('#search')) && cardFor(follow.thread)) {
+          (!follow.posting || document.activeElement === toolTrigger($('#search'))) && cardFor(follow.thread)) {
         selectTarget(follow.thread, follow.message);
         focusThread('card', follow.suggestion);
       }
@@ -1986,7 +2170,7 @@ async function save(action) {
         message.readOnly = $('#cancel').disabled = author.disabled = false;
         $('#clear-name').disabled = clearDisabled;
         updateComposer();
-        if (focusLost()) (draft ? message : $('#search')).focus();
+        if (focusLost()) (draft ? message : toolTrigger($('#search'))).focus();
       } else artifacts.sync();
       refresh();
     }
@@ -2034,7 +2218,8 @@ function clearReview(endSession = false) {
   composerDetails.open = false;
   composerDetails.querySelector('p').textContent = '';
   saving = submitted = synced = message.readOnly = $('#cancel').disabled = false;
-  composer.hidden = $('main').hidden = $('nav').hidden = $('#filename').hidden = true;
+  reviewTools.open = false;
+  composer.hidden = $('main').hidden = reviewNav.hidden = $('#filename').hidden = true;
   $('#account').hidden = $('#permissions').hidden = true;
   article.replaceChildren();
   $('#cards').replaceChildren();
@@ -2130,7 +2315,7 @@ function start(actor) {
   $('#account').hidden = !shared;
   if (actor) showAccount(actor);
   if (workspace) return workspace.start(actor);
-  if (!shared) $('#filename').hidden = $('nav').hidden = $('main').hidden = false;
+  if (!shared) $('#filename').hidden = reviewNav.hidden = $('main').hidden = false;
   if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');
   setConnection('Connecting');
   controller = new AbortController();

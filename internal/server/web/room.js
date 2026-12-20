@@ -24,10 +24,9 @@ function settings(onResolved) {
     root.dataset.size = $('#size').value;
     root.dataset.width = $('#width').value;
     const enabled = $('#shortcuts').checked;
-    $('#commands kbd').hidden = !enabled;
     for (const [id, key] of [['search', '/'], ['outline', 'O'], ['next-unread', 'U'], ['next', 'J'], ['prev', 'K']]) {
       const button = document.getElementById(id);
-      button.title = button.getAttribute('aria-label') + (enabled ? ` (${key})` : '');
+      if (!button.closest('#review-nav')) button.title = button.getAttribute('aria-label') + (enabled ? ` (${key})` : '');
       if (enabled) button.setAttribute('aria-keyshortcuts', key);
       else button.removeAttribute('aria-keyshortcuts');
     }
@@ -116,8 +115,11 @@ function align(ranges, card, target) {
 
 function disclosure(button, expanded, label) {
   button.setAttribute('aria-expanded', String(expanded));
-  button.setAttribute('aria-label', label);
-  button.title = label;
+  if (button === toggle) button.textContent = label;
+  else {
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  }
 }
 
 function fold(card, collapsed) {
@@ -160,43 +162,37 @@ function marginFocus(control) {
   };
 }
 
-function modal(dialog) {
-  let opener;
+function createModal(dialog, reviewToolFocus) {
+  let margin, tool;
   return {
     show() {
-      opener = marginFocus(document.activeElement);
+      const focused = document.activeElement;
+      tool = reviewToolFocus.opener(focused);
+      margin = tool ? null : marginFocus(focused);
       dialog.showModal();
     },
     close() {
       if (!dialog.open) return;
-      // Restore synchronously, before a chosen command moves focus elsewhere.
+      // Resolve the layout while the dialog still owns focus, then restore
+      // synchronously, before a chosen command moves focus elsewhere.
+      const opener = tool?.();
       dialog.close();
       const focused = document.activeElement;
-      if (focused === document.body || focused.disabled || !focused.getClientRects().length) {
-        const target = opener?.();
+      if (opener?.getClientRects().length) {
+        if (opener !== focused) opener.focus({preventScroll: true});
+      } else if (focused === document.body || focused.disabled || !focused.getClientRects().length) {
+        const target = margin?.();
         if (target?.getClientRects().length) {
           target.focus({preventScroll: true});
           target.scrollIntoView({block: 'nearest'});
-        } else $('#commands').focus();
+        } else reviewToolFocus.commands().focus();
       }
-      opener = null;
+      margin = tool = null;
     }
   };
 }
 
-const commandDialog = modal(palette);
-function closePicker(dialog) {
-  if (dialog === palette) {
-    commandDialog.close();
-    query.value = $('#command-count').textContent = '';
-    commands.replaceChildren();
-  } else {
-    dialog.close();
-    choices.replaceChildren();
-  }
-}
-
-function pickCommand() {
+function pickCommand(commandDialog) {
   query.value = '';
   query.oninput = () => {
     const text = query.value.trim().toLowerCase();
@@ -213,7 +209,7 @@ function pickCommand() {
 
 // Ordinary buttons support Tab, touch and screen readers. Arrow keys are a
 // convenience, not a separate keyboard-only selection state.
-function picker(dialog, list) {
+function picker(dialog, list, closePicker) {
   dialog.querySelector('header button').onclick = () => closePicker(dialog);
   dialog.oncancel = event => {
     event.preventDefault();
@@ -248,19 +244,38 @@ function textCaretAt(x, y) {
   return range;
 }
 
-export function createRoom({ranges, navigate, active, showPassage, sourceOffset, sourceCaret, onResolved, notify, search, outline, nextUnread, nextMatch, nextChange, canComment, canEdit}) {
+export function createRoom({ranges, navigate, active, showPassage, sourceOffset, sourceCaret, onResolved, notify, search, outline, nextUnread, nextMatch, nextChange, canComment, canEdit, reviewToolFocus}) {
   const folded = new Set();
   const passViews = new Map();
   const space = () => spaceCards(ranges);
+  const modal = dialog => createModal(dialog, reviewToolFocus);
+  const commandDialog = modal(palette);
+  const settingsDialog = modal(preferences);
   // A bookmark is a browsed position; null returns to the active passage.
   let ready = false, lastFocus, readingPosition, discussionOffset, layoutRevision;
   settings(onResolved);
-  picker(palette, commands);
-  picker(overlap, choices);
-  preferences.querySelector('button').onclick = () => preferences.close();
+
+  function closePicker(dialog) {
+    if (dialog === palette) {
+      commandDialog.close();
+      query.value = $('#command-count').textContent = '';
+      commands.replaceChildren();
+    } else {
+      dialog.close();
+      choices.replaceChildren();
+    }
+  }
+
+  picker(palette, commands, closePicker);
+  picker(overlap, choices, closePicker);
+  preferences.querySelector('button').onclick = settingsDialog.close;
+  preferences.oncancel = event => {
+    event.preventDefault();
+    settingsDialog.close();
+  };
   $('#settings').onclick = event => {
     event.currentTarget.focus();
-    preferences.showModal();
+    settingsDialog.show();
   };
 
   function layout(revision) {
@@ -547,9 +562,9 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     if (!$('#composer').hidden) command('Resume writing', discuss);
     command('Document', read);
     command('Threads', discuss);
-    command(toggle.title, () => toggle.click());
+    command(toggle.textContent, () => toggle.click());
     command('Settings', () => $('#settings').click());
-    pickCommand();
+    pickCommand(commandDialog);
   }
   $('#commands').onclick = event => {
     event.currentTarget.focus();
@@ -586,7 +601,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     folded.clear();
     closePicker(overlap);
     closePicker(palette);
-    preferences.close();
+    settingsDialog.close();
     rail.hidden = false;
     rail.style.removeProperty('--tail');
     disclosure(toggle, true, 'Hide threads');

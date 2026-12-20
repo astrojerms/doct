@@ -1,10 +1,10 @@
 const { expect } = require('@playwright/test');
 const { writeFileSync } = require('node:fs');
 const { test, gotoReview, painted } = require('./open');
-const { button } = require('./discussion');
+const { button, useTool } = require('./discussion');
 
 async function findSourceMatch(page, text) {
-  await button(page, 'Search').press('Enter');
+  await useTool(page, 'Search');
   const query = page.locator('#query');
   await query.fill(text);
   await query.press('Enter');

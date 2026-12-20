@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { openLive, painted } = require('./open');
 const { test, join, inspect, submit } = require('./present');
-const { button, card, change, message, openActivity } = require('./discussion');
+const { button, card, change, message, openActivity, useTool } = require('./discussion');
 
 async function command(page, name) {
   await page.keyboard.press('Control+k');
@@ -871,7 +871,7 @@ for (const [width, height] of [[1280, 900], [390, 740]]) {
     await page.keyboard.press('j');
     await expect(note).toBeFocused();
     await expect(note).toBeInViewport();
-    await button(page, 'Commands').press('Enter');
+    await useTool(page, 'Commands');
     await button(page.locator('#palette'), 'Mark reviewed').press('Enter');
     await expect(summary).toHaveText('Comparison pass · This page only');
     await expect(button(panel, 'Mark reviewed')).toBeFocused();

@@ -39,52 +39,55 @@
         <span id="role"></span>
         <button id="logout">Sign out</button>
       </div>
-      <nav aria-label="Review" hidden>
-        <button id="read" title="Document" aria-label="Document" aria-controls="document">
+      <nav id="review-nav" aria-label="Review" hidden>
+        <button id="read" aria-label="Document" aria-controls="document">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2h8l4 4v12H4zM7 8h6m-6 4h6"/></svg>
           <span>Document</span>
         </button>
-        <button id="discuss" title="Threads" aria-controls="threads">
+        <button id="discuss" aria-controls="threads">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 3h16v11H9l-5 4v-4H2z"/></svg>
           <span class="jump-label">Threads</span> <span id="total"></span>
         </button>
-        <button id="search" aria-label="Search" title="Search" aria-haspopup="dialog">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/></svg>
-          <span>Search</span>
-        </button>
-        <button id="outline" aria-label="Outline" title="Outline" aria-haspopup="dialog">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h2m3 0h9m-14 5h2m3 0h9"/></svg>
-          <span>Outline</span>
-        </button>
-        <button id="questions" aria-label="Questions" title="Questions" aria-haspopup="dialog" hidden>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="M7 8a3 3 0 1 1 4 3q-1 .3-1 2m0 1v1"/></svg>
-          <span>Questions</span>
-        </button>
-        <button id="artifacts" aria-label="Artifacts" title="Artifacts" aria-haspopup="dialog" hidden>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h6v5H3zM11 12h6v5h-6zM9 5.5h5V12M11 14.5H6V8"/></svg>
-          <span>Artifacts</span>
-        </button>
-        <button id="presence" aria-label="Presence" title="Presence" aria-haspopup="dialog" aria-describedby="presence-status" hidden>
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <circle cx="7" cy="6" r="3"/>
-            <path d="M1 17a6 6 0 0 1 12 0"/>
-            <path class="others" d="M13 3a3 3 0 0 1 0 6m1 2a6 6 0 0 1 5 6"/>
-            <path class="joined" d="m12 8 2 2 5-6"/>
-            <path class="interrupted" d="M16 3v6m0 3v.5"/>
-          </svg>
-          <span>Presence</span>
-        </button>
-        <button id="commands" aria-label="Commands" aria-keyshortcuts="Control+k Meta+k" title="Commands (Ctrl or ⌘ + K)" aria-haspopup="dialog">
-          Commands <kbd aria-hidden="true">?</kbd>
-        </button>
-        <button id="settings" aria-label="Settings" title="Settings" aria-haspopup="dialog">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5h4m4 0h8M2 15h8m4 0h4"/><circle cx="8" cy="5" r="2.2"/><circle cx="12" cy="15" r="2.2"/></svg>
-        </button>
-        <button id="toggle-threads" aria-controls="threads" aria-expanded="true" aria-label="Hide threads" title="Hide threads">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M12 3v14"/><path d="M8 7l-3 3 3 3"/></svg>
-        </button>
+        <div class="review-utilities">
+          <button id="search" aria-label="Search" aria-haspopup="dialog">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/></svg>
+            <span>Search</span>
+          </button>
+          <button id="outline" aria-label="Outline" aria-haspopup="dialog">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h2m3 0h9m-14 5h2m3 0h9"/></svg>
+            <span>Outline</span>
+          </button>
+          <button id="commands" aria-label="Commands" aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 7h6v6H7zM7 7H5a2 2 0 1 1 2-2zm6 0V5a2 2 0 1 1 2 2zm0 6h2a2 2 0 1 1-2 2zm-6 0v2a2 2 0 1 1-2-2z"/></svg>
+            <span>Commands</span>
+          </button>
+          <button id="settings" aria-label="Settings" aria-haspopup="dialog">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5h4m4 0h8M2 15h8m4 0h4"/><circle cx="8" cy="5" r="2.2"/><circle cx="12" cy="15" r="2.2"/></svg>
+            <span>Settings</span>
+          </button>
+        </div>
+        <div class="review-secondary">
+          <button id="questions" aria-label="Questions" aria-haspopup="dialog" hidden>Questions</button>
+          <button id="artifacts" aria-label="Artifacts" aria-haspopup="dialog" hidden>Artifacts</button>
+          <button id="presence" aria-label="Presence" aria-haspopup="dialog" aria-describedby="presence-status" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="7" cy="6" r="3"/>
+              <path d="M1 17a6 6 0 0 1 12 0"/>
+              <path class="others" d="M13 3a3 3 0 0 1 0 6m1 2a6 6 0 0 1 5 6"/>
+              <path class="joined" d="m12 8 2 2 5-6"/>
+              <path class="interrupted" d="M16 3v6m0 3v.5"/>
+            </svg>
+            <span>Presence</span>
+          </button>
+          <button id="toggle-threads" aria-controls="threads" aria-expanded="true">Hide threads</button>
+        </div>
         <button id="review-activity" aria-haspopup="dialog">Review activity</button>
+        <details id="review-tools">
+          <summary>Tools <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></summary>
+          <div class="bar-popover"></div>
+        </details>
       </nav>
+      <div class="bar-tooltip" aria-hidden="true" hidden><span></span><kbd></kbd></div>
     </div>
     <section id="presentation" aria-label="Presented review" hidden>
       <div class="review-heading">

@@ -4,7 +4,7 @@ const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join: joinPath } = require('node:path');
 const { openLive } = require('./open');
 const { test, queue, queueReply, join, inspect, preview, items, note, coverNote, message, sealedBytes, submissionID, submit } = require('./present');
-const { button, card, change, expand } = require('./discussion');
+const { button, card, change, expand, useTool } = require('./discussion');
 const { test: shared, agentClient } = require('./sharing');
 
 const pending = page => page.locator('#unsent-count');
@@ -584,7 +584,7 @@ test.describe('phone-sized presentation', () => {
     const { present, cli } = presentation;
     const ready = await present(example, { title: `Design ${'x'.repeat(90)}` });
     await join(page, ready);
-    await button(page, 'Search').tap();
+    await useTool(page, 'Search', 'touch');
     await page.locator('#query').fill('queue');
     await page.locator('#results button[data-start]').tap();
     await button(page, 'Comment on match').tap();

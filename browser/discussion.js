@@ -4,8 +4,22 @@ const button = (root, name) => root.getByRole('button', { name, exact: true });
 const card = (page, id) => page.locator(`#threads [data-thread-id="${id}"]`);
 const message = (root, id) => root.locator(`[data-message-id="${id}"]`);
 
+async function useTool(page, name, input = 'keyboard') {
+  const action = button(page, name);
+  const tools = page.locator('#review-tools > summary');
+  const activate = control => input === 'keyboard' ? control.press('Enter') :
+    input === 'touch' ? control.tap() : control.click();
+  if (await action.isVisible()) {
+    await activate(action);
+    return action;
+  }
+  await activate(tools);
+  await activate(action);
+  return tools;
+}
+
 async function openActivity(page, destination = 'Remaining work') {
-  await button(page, 'Review activity').press('Enter');
+  await useTool(page, 'Review activity');
   const dialog = page.getByRole('dialog', { name: 'Review activity' });
   await expect(dialog).toBeVisible();
   if (destination !== 'Remaining work') await button(dialog, destination).press('Enter');
@@ -76,4 +90,4 @@ async function fillStorage(page) {
   });
 }
 
-module.exports = { button, card, message, openActivity, expand, maintain, edit, confirm, copyLink, change, purge, fillStorage };
+module.exports = { button, card, message, useTool, openActivity, expand, maintain, edit, confirm, copyLink, change, purge, fillStorage };

@@ -9,16 +9,17 @@ explain the workflow and terminology this design preserves.
 
 - **Thesis:** Keep the document primary and keep its active conversation
   near the passage. Do not turn the review into a queue of tickets.
-- **Own world:** A dark plum binding, pale lilac reading field, and a quieter
-  conversation margin in light mode. In dark mode use tinted dark surfaces
-  and a light action accent. Give the document a serif reading voice and
-  keep sans-serif controls and monospace evidence distinct.
+- **Own world:** On the Web, use a cool neutral toolbar, reading field and
+  conversation margin. Reserve indigo for the active passage, focus and
+  primary actions. Use a readable sans-serif document face and monospace
+  for exact source evidence. Light and dark use the same hierarchy.
 - **Story:** Read, find the exact thread, reply, and return to the same
   passage. If the passage moved, compare source evidence without moving the
   thread until confirmation.
-- **First viewport:** Document and conversation have separate jobs. Give the
-  document the larger area, align thread markers with their discussion, and
-  retain labeled routes to the margin and activity at compact widths.
+- **First viewport:** Give the document the larger area and align numbered
+  marks with their discussions. Keep the desktop toolbar compact. Keep
+  **Document** and **Threads** labeled in compact layouts and expose named
+  tools without relying on hover.
 - **Form:** Working Margin with Proof Strip as the reattachment decision,
   approved from the code-led comparison (`seed:78d8faffa0d89b28`).
 - **Finish:** “unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance”
@@ -27,7 +28,8 @@ explain the workflow and terminology this design preserves.
 
 | Role | Treatment |
 | --- | --- |
-| Binding, reading field, conversation | Plum, lilac paper, and a slightly denser tinted field. Use CSS roles rather than repeating literals in components. Explicit and system appearance remain independent from review storage. |
+| Toolbar, reading field, conversation | Quiet neutral surfaces, differentiated by tone and dividers. Use CSS roles rather than repeating literals in components. Explicit and system appearance remain independent from review storage. |
+| Secondary Web tools | Use one icon vocabulary with accessible names, hints on hover and keyboard focus, and visible labels in **Tools** on compact or no-hover layouts. Keep shortcuts truthful and consequential actions labeled. |
 | Focus, passage, state | A visible focus outline and an annotation number distinguish the active thread. Pair semantic color with status text. Connection, placement, thread status and draft persistence remain independent. |
 | Type and space | Use local font stacks and a bounded reading measure. Prefer spacing and one divider to stacked containers. Allow exact names to wrap. |
 | Thread and message | A flat message list; separate author, time, and message. Match the visible thread number to the navigation target; never infer attachment from a quote. Keep consequential actions labeled and reachable by keyboard. |

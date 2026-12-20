@@ -304,7 +304,7 @@ test.describe('narrow open review', () => {
     await draft.fill('Check the writer');
     await draft.press('ArrowLeft');
     const caret = await draft.evaluate(el => el.selectionStart);
-    const opener = button(page, 'Review activity');
+    const opener = page.locator('#review-tools > summary');
     const dialog = await activity(page);
     await expect(dialog).toContainText('Outstanding: 0');
     await expect(dialog.getByRole('button', { name: /Placement check/ })).toBeVisible();

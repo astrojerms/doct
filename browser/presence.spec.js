@@ -7,7 +7,7 @@ const { createInterface } = require('node:readline');
 const { test, openLive } = require('./open');
 const { test: present, queue, coverNote } = require('./present');
 const { test: shared, user, signIn, expectSignedOut } = require('./sharing');
-const { button, card } = require('./discussion');
+const { button, card, useTool } = require('./discussion');
 
 const room = page => page.getByRole('dialog', { name: 'Presence', exact: true });
 const status = page => room(page).getByRole('status');
@@ -77,8 +77,7 @@ test.describe('narrow presence controls', () => {
     await page.reload();
     await expect(page.locator('#connection')).toHaveText('Live');
     await expect(page.locator('#author')).toHaveValue('Nia');
-    const settings = button(page, 'Settings');
-    await settings.press('Enter');
+    const settings = await useTool(page, 'Settings');
     await page.getByLabel('Confirm status changes').uncheck();
     await close(page);
     await expect(settings).toBeFocused();
@@ -109,7 +108,7 @@ test.describe('narrow presence controls', () => {
     await participants(page, 'Nia');
     await expect(list(page)).toBeInViewport();
     await close(page);
-    await button(page, 'Presence').tap();
+    await useTool(page, 'Presence', 'touch');
     await button(room(page), 'Leave presence').tap();
     await expect(status(page)).toContainText(/Left/);
     await expect(list(page)).toBeHidden();

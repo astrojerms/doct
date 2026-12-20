@@ -110,6 +110,10 @@ Look for Jo's reply in the margin without reloading the page.
 
 ## Browser shortcuts and search
 
+Point at a toolbar icon or focus it with Tab to see its name and any listed
+shortcut. On compact screens or devices without hover, open **Tools** to
+choose a tool by name.
+
 Outside inputs and dialogs, press `?` to open **Commands**. Type to narrow
 the choices, use the arrow keys, and press Enter. Choose **Resume writing**
 to return to an active draft. For navigation and reply keys, see
@@ -172,8 +176,9 @@ request below is a different action.
 
 ## Check review activity
 
-In the toolbar, choose **Review activity**. In an open review, use your
-handle as **Author** to see personal requests and notifications.
+Choose **Review activity** from the toolbar or **Tools**. In an open
+review, use your handle as **Author** to see personal requests and
+notifications.
 
 - **For me** lists open discussions assigned to you or mentioning you
   (your inbox), plus unanswered requests addressed to you. A request

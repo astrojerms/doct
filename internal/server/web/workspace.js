@@ -105,10 +105,15 @@ function targetFields(doc, target) {
   function add(name, value) {
     const description = document.createElement('dd');
     const code = document.createElement('code');
-    // Legacy child IDs can contain controls. Keep the value inspectable
-    // without letting an invisible character spoof the displayed identity.
-    code.append(label('bdi', value.replace(/[\p{Cc}\p{Bidi_Control}\\]/gu, ch => ch === '\\'
-      ? '\\\\' : '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'))));
+    // Keep invisible legacy ID characters distinguishable without changing
+    // the stored ID or the link. Escape backslashes to make this reversible.
+    const exact = value.replace(/[\p{Cc}\p{Default_Ignorable_Code_Point}\\]/gu, ch => {
+      if (ch === '\\') return '\\\\';
+      const point = ch.codePointAt(0);
+      const hex = point.toString(16);
+      return point <= 0xffff ? `\\u${hex.padStart(4, '0')}` : `\\u{${hex}}`;
+    });
+    code.append(label('bdi', exact));
     description.append(code);
     fields.append(label('dt', name), description);
   }

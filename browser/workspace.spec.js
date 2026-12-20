@@ -251,9 +251,12 @@ test('share a message from the second queue, follow from another discussion and 
   expect(readFileSync(design.file, 'utf8')).toBe(source);
 });
 
-test('distinguish target IDs that differ only by spaces without navigating', async ({ page, workspace }) => {
+test('distinguish target IDs with significant spaces and invisible characters', async ({ page, workspace }) => {
   const { plan, design, start } = workspace;
-  const targets = [[plan, 'old  discussion'], [design, 'old discussion']];
+  const targets = [
+    [plan, 'old  discussion', 'old  discussion'],
+    [design, 'old  discussion\u2060\u{e0100}', 'old  discussion\\u2060\\u{e0100}'],
+  ];
   for (const [doc, id] of targets) {
     const sidecar = `${doc.file}.doct.json`;
     const data = JSON.parse(readFileSync(sidecar));
@@ -264,12 +267,14 @@ test('distinguish target IDs that differ only by spaces without navigating', asy
   await page.locator('#workspace-search').click();
   await page.locator('#workspace-query').fill('double-check');
   await page.locator('#workspace-submit').click();
-  for (const [doc, id] of targets) {
-    const details = targetDetails(row(page, doc).first());
+  for (const [doc, id, display] of targets) {
+    const choice = row(page, doc).first();
+    await expect(choice).toHaveAttribute('data-thread-id', id);
+    const details = targetDetails(choice);
     await details.locator('summary').press('Enter');
     const field = details.getByText('Thread ID', { exact: true }).locator('+ dd');
     await expect(field).toBeVisible();
-    expect(await field.innerText()).toBe(id);
+    expect(await field.innerText()).toBe(display);
   }
   expect(new URL(page.url()).hash).toBe('');
 });

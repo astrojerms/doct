@@ -127,7 +127,8 @@ the relative path and the available context: discussion counts, result kind,
 snippet, or inbox reason. To verify an exact target without opening it,
 Tab to **Target details** next to the result and press Enter or Space.
 Check its document ID, revision, and applicable discussion IDs or UTF-8
-byte range. To navigate, activate the result itself.
+byte range. Invisible characters in older IDs appear as Unicode escapes.
+To navigate to the exact target, activate the result itself.
 
 Stop the sample server with Ctrl-C.
 

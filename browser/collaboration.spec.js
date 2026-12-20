@@ -391,6 +391,7 @@ test.describe('narrow open review', () => {
     await button(form, 'Assign').press('Enter');
     await expect(note.locator('.assignee')).toContainText('sam');
     expect(cli('thread', file, thread.id).thread.assignee).toBe('sam');
+    await expect(form).toBeHidden();
 
     await command('Inbox');
     const list = page.locator('#activity');
@@ -408,6 +409,7 @@ test.describe('narrow open review', () => {
     await openForm(page, note, 'Unassign');
     await button(form, 'Unassign').press('Enter');
     await expect(note.locator('.assignee')).toBeHidden();
+    await expect(form).toBeHidden();
     await activity(page, 'For me');
     await expect(inbox).toHaveAccessibleName(/mentioned/i);
     await page.keyboard.press('Escape');
@@ -468,6 +470,52 @@ test.describe('narrow open review', () => {
     expect(cli('thread', url, thread.id).thread.suggestions).toEqual([{ ...suggestion, status: 'rejected' }]);
     expect(cli('read', file).markdown).toBe(source);
     expect(external).toEqual([]);
+  });
+
+  test('keep local unread discussions visible on first Updates while notifications are held', async ({ page, session }) => {
+    const { file, cli, start } = session;
+    writeFileSync(file, 'Use a queue.\n\nKeep a cache.');
+    const read = cli('comment', file, '--quote', 'cache', '--body', '@Sam, check the cache.').thread;
+    const fresh = cli('comment', file, '--quote', 'queue', '--body', '@Sam, check the queue.').thread;
+    await openLive(page, await start());
+    await page.getByLabel('Author', { exact: true }).fill('Sam');
+    const marker = thread => card(page, thread.id).getByText('Unread', { exact: true });
+    await card(page, read.id).getByRole('link').press('Enter');
+    await expect(marker(read)).toBeHidden();
+    await expect(marker(fresh)).toBeVisible();
+
+    const pending = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route('**/api/document', async route => {
+      if (route.request().headers()['doct-reviewer'] === 'Sam') {
+        pending.resolve();
+        await release.promise;
+      }
+      await route.continue();
+    });
+    const list = await activity(page, 'Updates');
+    await pending.promise;
+    const unread = list.getByRole('button', { name: /Unread discussion/ });
+    const mention = thread => list.locator(`[data-group="${thread.id}"]`).getByRole('button', { name: /Mention/ });
+    const filter = list.getByLabel('Unread only');
+    try {
+      await expect(list.getByRole('status')).toContainText('Loading for Sam… 1 unread discussion.');
+      await expect(list.getByRole('status')).not.toContainText('No notifications');
+      await expect(unread).toBeVisible();
+      await expect(mention(fresh)).toHaveCount(0);
+      await filter.press('Space');
+      await expect(filter).toBeChecked();
+      await unread.focus();
+    } finally {
+      release.resolve();
+    }
+    await expect(mention(fresh)).toContainText('@Sam, check the queue.');
+    await expect(unread).toBeFocused();
+    await expect(filter).toBeChecked();
+    await expect(mention(read)).toHaveCount(0);
+    await filter.press('Space');
+    await mention(read).press('Enter');
+    await expect(message(card(page, read.id), read.messages[0].id)).toBeFocused();
   });
 
   test('refresh Notifications when a snapshot from between dialogs arrives late', { tag: '@journey' }, async ({ page, session }) => {

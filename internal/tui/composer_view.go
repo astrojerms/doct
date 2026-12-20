@@ -111,16 +111,37 @@ func (m *model) composerPrompt(dst []string) int {
 	action, detail := m.composerAction()
 	key(action)
 	key("Esc cancel")
-	if m.multiline() {
+	multiline := m.multiline()
+	if multiline {
 		if m.width < len("Ctrl+J newline") {
 			key("Ctrl+J NL")
 		} else {
 			key("Ctrl+J newline")
 		}
-		if m.width >= 40 {
-			key("PgUp/PgDn draft")
-			key("Tab panes")
-			key("Ctrl+L view")
+	}
+	if private {
+		r := &m.batch.recovery
+		if r.store == nil {
+			key("memory only")
+			key("Ctrl+K protect")
+		} else {
+			state, problem, _ := strings.Cut(r.status(), " · ")
+			key(state)
+			if problem != "" {
+				key(problem)
+			}
+		}
+		if detail != "" {
+			key(detail)
+			detail = ""
+		}
+	}
+	if multiline && m.width >= 40 {
+		key("PgUp/PgDn draft")
+		for _, hint := range [...]string{"Tab panes", "Ctrl+L view"} {
+			if !private || used+1+len(hint) <= m.width {
+				key(hint)
+			}
 		}
 	}
 	if dst != nil && detail != "" && used+3 < m.width {
@@ -171,10 +192,7 @@ func (m *model) composerAction() (string, string) {
 			return "Enter send (asks first)", ""
 		}
 	case "private":
-		if m.batch.recovery.store == nil {
-			return "Enter queue", "memory only · Ctrl+K protect"
-		}
-		return "Enter queue", "private"
+		return "Enter queue", ""
 	case "note":
 		if d.Body == "" && m.batch.note != "" {
 			return "Enter remove", ""
@@ -250,7 +268,7 @@ func (m *model) composerExtra() int {
 }
 
 func (m *model) composerLines() []string {
-	var controls [6]string // target, context, action, navigation and notice
+	var controls [8]string // target, stale, action, cancel, newline, two recovery labels and notice
 	prompt := m.composerPrompt(controls[:])
 	label, width, limit := m.composerSize(prompt)
 	lines := m.inputLines(m.draft, label, width, limit, prompt)

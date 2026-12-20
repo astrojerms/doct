@@ -469,7 +469,7 @@ function activityList({shared, room, getView, position, identity, refresh, navig
       (!inbox.size && !requests ? ' Check Updates for other activity.' : '');
   }
 
-  function updates(view, name, handleHint, notifications) {
+  function updates(view, name, routingHint, notifications) {
     const reasons = {assignment: 'Assignment', mention: 'Mention', request: 'Request', response: 'Response', reply: 'Reply'};
     let fresh = 0;
     for (const [index, thread] of view.threads.entries()) {
@@ -487,10 +487,10 @@ function activityList({shared, room, getView, position, identity, refresh, navig
         row(n.reason, `${reasons[n.reason]}${outcome}`, n.message_id && `Message ${n.message_id}`, n.message_id, null, n);
       }
     }
-    const routing = handleHint || `${name} · ${notifications.size ? 'Notifications include resolved discussions.' : 'No notifications.'}`;
+    const routing = routingHint || `${name} · ${notifications.size ? 'Notifications include resolved discussions.' : 'No notifications.'}`;
     note.textContent = `${routing} ${fresh} unread discussion${fresh === 1 ? '' : 's'}.`;
     if (!fresh && filter.checked && notifications.size) note.textContent += ' Clear Unread only to see all notifications.';
-    else if (!fresh && !notifications.size && !handleHint) note.textContent += ' Close to return to the document.';
+    else if (!fresh && !notifications.size && !routingHint) note.textContent += ' Close to return to the document.';
   }
 
   function list() {
@@ -500,22 +500,23 @@ function activityList({shared, room, getView, position, identity, refresh, navig
     const expanded = new Set(Array.from(items.querySelectorAll('details[open] > summary'), activityKey));
     items.replaceChildren();
     const name = identity();
-    const handleHint = validHandle(name) ? '' :
-      shared ? 'Your account name is not a routing handle.' : 'Set Author to a reviewer handle without @ or spaces.';
-    if (mode === 'inbox' && handleHint) {
-      note.textContent = handleHint;
-    } else if (requestedHandle() && name !== loadedFor) {
-      note.textContent = `Loading for ${name}…`;
-      // A snapshot requested between dialogs can arrive after we reopened
-      // with cached activity. Fetch for the handle the dialog now needs.
-      refresh();
-    } else if (personal()) {
+    if (personal()) {
+      const handleHint = validHandle(name) ? '' :
+        shared ? 'Your account name is not a routing handle.' : 'Set Author to a reviewer handle without @ or spaces.';
+      const loading = !shared && !handleHint && name !== loadedFor;
+      const routingHint = loading ? `Loading for ${name}…` : handleHint;
       const notifications = new Map();
-      if (!handleHint) {
+      // Unread comes from the displayed discussion, even if the snapshot's
+      // notifications are missing or belong to a different handle.
+      if (!routingHint) {
         for (const section of view.notifications) notifications.set(section.thread_id, section.items);
       }
-      if (mode === 'inbox') forMe(view, name, notifications);
-      else updates(view, name, handleHint, notifications);
+      if (mode === 'notifications') updates(view, name, routingHint, notifications);
+      else if (routingHint) note.textContent = routingHint;
+      else forMe(view, name, notifications);
+      // A snapshot requested between dialogs can arrive after we reopened
+      // with cached activity. Fetch for the handle the dialog now needs.
+      if (loading) refresh();
     } else {
       const positions = new Map();
       for (const [index, thread] of view.threads.entries()) positions.set(thread.id, index);

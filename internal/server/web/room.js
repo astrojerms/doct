@@ -240,11 +240,19 @@ function picker(dialog, list) {
   };
 }
 
-export function createRoom({ranges, navigate, active, showPassage, onResolved, notify, search, outline, nextUnread, nextMatch, nextChange, canComment, canEdit}) {
+function textCaretAt(x, y) {
+  const point = document.caretPositionFromPoint?.(x, y);
+  if (!point) return document.caretRangeFromPoint?.(x, y);
+  const range = document.createRange();
+  range.setStart(point.offsetNode, point.offset);
+  return range;
+}
+
+export function createRoom({ranges, navigate, active, showPassage, sourceOffset, sourceCaret, onResolved, notify, search, outline, nextUnread, nextMatch, nextChange, canComment, canEdit}) {
   const folded = new Set();
   const passViews = new Map();
   const space = () => spaceCards(ranges);
-  // A numeric bookmark is a browsed position; null returns to the active passage.
+  // A bookmark is a browsed position; null returns to the active passage.
   let ready = false, lastFocus, readingPosition, discussionOffset, layoutRevision;
   settings(onResolved);
   picker(palette, commands);
@@ -315,11 +323,44 @@ export function createRoom({ranges, navigate, active, showPassage, onResolved, n
     return !rail.hidden && rail.getBoundingClientRect().top <= Math.max(0, bar.getBoundingClientRect().bottom) + 13;
   }
 
-  // At compact widths both sections stay in the native scroll flow. Keep the
-  // departure offset relative to the section, not to the page or sticky bar.
+  const readingTop = () => Math.max(0, bar.getBoundingClientRect().bottom) + 12;
+  function readingBookmark() {
+    const bounds = article.getBoundingClientRect();
+    const top = readingTop();
+    const bottom = Math.min(bounds.bottom, innerHeight);
+    const x = bounds.left + Math.min(48, bounds.width / 2);
+    // Hit-test the visible column, skipping gaps between blocks. A text
+    // offset identifies a line even when its paragraph wraps differently.
+    for (let y = Math.max(top, bounds.top) + 1; y < bottom; y += 16) {
+      const element = document.elementFromPoint(x, y);
+      if (element === article || !article.contains(element)) continue;
+      const caret = textCaretAt(x, y);
+      const node = caret?.startContainer;
+      if (node?.nodeType === Node.TEXT_NODE && article.contains(node)) {
+        const rect = caret.getClientRects()[0];
+        if (rect?.height && rect.bottom > top && rect.top < bottom) {
+          const byte = sourceOffset(node, caret.startOffset);
+          return {byte, caret: byte === undefined ? caret : undefined, offset: rect.top - top};
+        }
+      }
+      return {element, offset: element.getBoundingClientRect().top - top};
+    }
+    // Empty or out of view: return to the start of the document.
+    return {};
+  }
+
+  function restoreReading({byte, caret, element, offset}) {
+    const range = byte === undefined ? caret : sourceCaret(byte);
+    const rect = range?.startContainer.nodeType === Node.TEXT_NODE ? range.getClientRects()[0] :
+      element?.getBoundingClientRect();
+    if (!rect?.height) return false;
+    window.scrollBy(0, rect.top - readingTop() - offset);
+    return true;
+  }
+
   function rememberReading() {
     if (!compact.matches || inDiscussion()) return false;
-    readingPosition = -article.getBoundingClientRect().top;
+    readingPosition = readingBookmark();
     return true;
   }
 
@@ -330,9 +371,8 @@ export function createRoom({ranges, navigate, active, showPassage, onResolved, n
     const range = returning && position === null ? ranges.get(active().thread?.id) : undefined;
     article.focus({preventScroll: true});
     readingPosition = undefined;
-    if (typeof position === 'number') {
-      window.scrollBy(0, article.getBoundingClientRect().top + position);
-    } else if (range) {
+    if (position && restoreReading(position)) return;
+    if (range) {
       showPassage(range);
     } else {
       article.scrollIntoView({block: 'start'});

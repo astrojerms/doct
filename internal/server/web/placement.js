@@ -118,19 +118,20 @@ export function createPlacement({room, button, position, encoder, decoder, attac
           'placement-location');
         metadata.id = `${name.id}-location`;
         input.setAttribute('aria-labelledby', name.id);
-        input.setAttribute('aria-describedby', metadata.id);
         input.onchange = () => {
           selected = {start, quote: value};
           confirm.disabled = false;
-          decision.textContent = choiceName;
+          decision.textContent = `${label} · ${sourceOnly ? 'No document highlight' : 'Restores highlight'}`;
         };
 
         let left = Math.max(0, start - 72), right = Math.min(source.length, end + 72);
         while ((source[left] & 0xc0) === 0x80) left++;
         while ((source[right] & 0xc0) === 0x80) right--;
         const context = element('span', '', 'review-body');
+        context.id = `${name.id}-context`;
         context.append(left ? '…' : '', decoder.decode(source.subarray(left, start)),
           element('mark', excerpt(value)), decoder.decode(source.subarray(end, right)), right < source.length ? '…' : '');
+        input.setAttribute('aria-describedby', `${metadata.id} ${context.id}`);
         const proof = element('span');
         proof.append(name, metadata, context);
         row.append(input, proof);
@@ -142,10 +143,7 @@ export function createPlacement({room, button, position, encoder, decoder, attac
       }
       page.forEach((start, i) => choice(`Match ${first + i}`, start, start + size, quote));
       footer.hidden = !evidence.childElementCount;
-      if (!footer.hidden) {
-        const scope = element('p', 'Attaching changes only the thread’s location.', 'placement-scope');
-        contents.append(choices, scope);
-      }
+      if (!footer.hidden) contents.append(choices);
       contents.append(details);
       button(contents, 'Select a passage', () => {
         close();

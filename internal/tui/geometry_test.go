@@ -133,6 +133,25 @@ func TestCompactReviewNoticeKeepsReviewControls(t *testing.T) {
 	}
 }
 
+func TestCompactReviewKeepsPagingForTwoDigitThread(t *testing.T) {
+	const source = "abcdefghij"
+	m := localModel(t, source)
+	for _, ch := range source {
+		if _, err := session.LocalApply(m.target, session.Action{Op: "comment", Quote: string(ch), Author: "Ada", Body: "Question"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver(t, m, connectionMsg{true})
+	m.selectThread(9, messageFocus{})
+	m.notice = ""
+	requireScreen(t, m, "[10] Threads 10/10")
+
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+	requireScreen(t, m, "Focus: Document · [10]", "PgUp/PgDn page", "Tab pane", "q quit")
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	requireScreen(t, m, "Focus: Threads · [10]", "PgUp/PgDn page", "Tab pane", "q quit")
+}
+
 func TestSelectionControlsFitBeforeOptionalKeys(t *testing.T) {
 	m := actorModel(t, "commenter")
 	deliver(t, m, tea.WindowSizeMsg{Width: 40, Height: 10})

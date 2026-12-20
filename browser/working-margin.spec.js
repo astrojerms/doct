@@ -3,6 +3,14 @@ const { writeFileSync } = require('node:fs');
 const { test, openLive } = require('./open');
 const { button, card } = require('./discussion');
 
+// Locator clicks can scroll a sticky button through the root's scroll padding
+// before dispatching the click, even when the control is already visible.
+async function jump(control) {
+  await expect(control).toBeInViewport({ ratio: 1 });
+  const { x, y, width, height } = await control.boundingBox();
+  await control.page().mouse.click(x + width / 2, y + height / 2);
+}
+
 test('the passage marker keeps the thread number and leaves formatted selection exact', async ({ page, session }) => {
   const { file, cli, start } = session;
   const quote = 'Café **durable queue** here.';
@@ -52,13 +60,6 @@ test('compact Document and Threads keep reading position and the reply caret', {
   const reading = await scroll();
   expect(reading).toBeGreaterThan(0);
 
-  // These controls are already visible. Locator clicks can scroll a sticky
-  // button through the root's scroll padding before dispatching the click.
-  async function jump(control) {
-    await expect(control).toBeInViewport({ ratio: 1 });
-    const { x, y, width, height } = await control.boundingBox();
-    await page.mouse.click(x + width / 2, y + height / 2);
-  }
   const threads = page.getByRole('button', { name: /^Threads\b/ });
   await jump(threads);
   await button(card(page, thread.id), 'Reply').click();
@@ -71,6 +72,48 @@ test('compact Document and Threads keep reading position and the reply caret', {
   await expect.poll(async () => Math.abs(await scroll() - reading)).toBeLessThan(2);
   await jump(threads);
   await expect(reply).toBeFocused();
+  await page.keyboard.type('!');
+  await expect(reply).toHaveValue('A!n unsent reply');
+});
+
+test('compact Document returns to the same checkpoint after reflow while drafting', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  const prose = 'Each checkpoint records the conditions for the next stage of review. Read the surrounding notes before continuing.';
+  writeFileSync(file, Array.from({ length: 40 }, (_, i) => `## Checkpoint ${i + 1}\n\n${prose}\n\n`).join(''));
+  const { thread } = cli('comment', file, '--quote', 'Checkpoint 21', '--body', 'What should we change?');
+  await page.setViewportSize({ width: 320, height: 700 });
+  await openLive(page, await start());
+
+  const article = page.getByRole('article', { name: 'Document' });
+  const note = card(page, thread.id);
+  await note.getByRole('link', { name: '#1', exact: true }).click();
+  const checkpoint = article.getByRole('heading', { name: 'Checkpoint 25', exact: true });
+  const checkpointOffset = (move = false) => checkpoint.evaluate((heading, move) => {
+    const offset = heading.getBoundingClientRect().top - document.querySelector('.bar').getBoundingClientRect().bottom;
+    if (move) window.scrollBy(0, offset - 24);
+    return offset;
+  }, move);
+  await checkpointOffset(true);
+  await expect.poll(async () => Math.abs(await checkpointOffset() - 24)).toBeLessThan(2);
+
+  const threads = page.getByRole('button', { name: /^Threads\b/ });
+  await jump(threads);
+  await button(note, 'Reply').click();
+  const reply = page.getByRole('textbox', { name: 'Reply' });
+  await reply.fill('An unsent reply');
+  await reply.press('Home');
+  await reply.press('ArrowRight');
+
+  for (const width of [768, 320]) {
+    await page.setViewportSize({ width, height: 700 });
+    await jump(button(page, 'Document'));
+    await expect(article).toBeFocused();
+    await expect(checkpoint).toBeInViewport({ ratio: 1 });
+    await expect.poll(async () => Math.abs(await checkpointOffset() - 24)).toBeLessThan(2);
+
+    await jump(threads);
+    await expect(reply).toBeFocused();
+  }
   await page.keyboard.type('!');
   await expect(reply).toHaveValue('A!n unsent reply');
 });

@@ -550,13 +550,13 @@ func (m *model) footer() (string, string) {
 			motion = "t rendered"
 		}
 		t := m.current()
-		if t != nil {
-			focus += " · " + m.threadMarker() + " " + t.Status + "/" + t.Location.State
-		}
 		compactHints := m.width < 60
 		hint = tab
 		if compactHints {
 			hint = "Tab pane"
+			if status == "" {
+				hint += " · q quit"
+			}
 		}
 		switch {
 		case slices.ContainsFunc(m.saved, m.eligible):
@@ -576,14 +576,9 @@ func (m *model) footer() (string, string) {
 			hint = "q quit · " + paging + " · " + hint
 			denseHints = uniseg.StringWidth(hint)+len(keyRowInset) > m.width
 		}
-		hint += " · : commands"
-		switch {
-		case status != "":
-			hint += " · Ctrl+L view"
-		case compactHints:
-			hint += " · q quit · Ctrl+L view"
-		default:
-			hint += " · Ctrl+L view · q quit"
+		hint += " · : commands · Ctrl+L view"
+		if status == "" && !compactHints {
+			hint += " · q quit"
 		}
 		if m.work != nil {
 			hint += " · W tree · L link · b bookmark · F follow"
@@ -601,6 +596,15 @@ func (m *model) footer() (string, string) {
 			hint += " · P Questions"
 		}
 		if status == "" {
+			if t != nil {
+				focus += " · " + m.threadMarker()
+				state := " " + t.Status + "/" + t.Location.State
+				// Keep the thread identity but give paging priority over its state.
+				room := m.width - uniseg.StringWidth(focus+" · "+paging)
+				if room < 0 || uniseg.StringWidth(state) <= room {
+					focus += state
+				}
+			}
 			return shortcuts(focus+" · "+paging+" · "+motion, m.width), keyRow(hint, m.width)
 		}
 		return line(Safe(status), m.width), renderKeyRow(hint, m.width, denseHints)
@@ -1010,7 +1014,7 @@ func (m *model) threadLine(i int) string {
 			}
 			return heading(pad+label, m.threadWidth, m.threads, false)
 		}
-		label, tag := "Margin", ""
+		label, tag := "Threads", ""
 		t := m.current()
 		if t != nil {
 			if m.threads {

@@ -642,6 +642,7 @@ const messageFragment = (thread, id) => `#message?${new URLSearchParams({documen
 
 const room = createRoom({
   ranges, navigate: visit, active, notify, canEdit, canComment, nextChange: delta => rounds.step(delta),
+  sourceOffset: byteOffset, sourceCaret: byte => project({start: byte, end: byte}),
   showPassage(range) {
     revealSource(range);
     passage(range);

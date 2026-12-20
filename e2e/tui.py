@@ -59,7 +59,7 @@ def receive(fd, *markers):
         data.extend(chunk)
         assert UNSAFE.encode() not in data, "untrusted terminal escape emitted"
         text = CSI.sub(b"", data).decode(errors="replace")
-        if all(marker in text for marker in markers):
+        if all(marker.search(text) if isinstance(marker, re.Pattern) else marker in text for marker in markers):
             return text, data
     raise AssertionError(f"waiting for {markers!r}, received {text!r}")
 
@@ -155,7 +155,7 @@ def offline():
     source = "é go *go*\r\n\r\nTry **this** next.\r\n\r\n" + "More.\r\n\r\n" * 45 + "Last section"
     DOC.write_bytes(source.encode())
     with terminal(DOC, "--author", "Mira", quit_draft=True) as (see, _):
-        see("", "doct", "local", "rendered", DOC.name, "é go go", "Margin")
+        see("", "doct", "local", "rendered", DOC.name, "é go go", "Threads")
         see("?", "Keyboard help")
         see("\x1b", "Document")
         see("G", "Last section")
@@ -1365,7 +1365,7 @@ def rich_document():
             suffix = '")' if quote == cases[-1][0] else ""
             see("Cvj$" + "h" * len(suffix), "Selection")
             if quote == cases[-1][0]:
-                see("", "Selection", "Margin", quote + "; " + quote, resize=(32, 150))
+                see("", "Selection", "Threads", quote + "; " + quote, resize=(32, 150))
             see("c" + body + "\r", "Saved comment")
 
     assert read_source(url) == source == DOC.read_bytes()
@@ -1443,9 +1443,9 @@ def guard():
         selected, = cli("threads", DOC)["threads"]
         exact_text(selected, quote, second)
         cli("comment", DOC, "--quote", quote, "--start", str(first), "--body", "Expired?")
-        see("", "[1] Margin 1/2")
-        see("[", "Expired?", "[2] Margin 2/2", "return false")
-        see("]", "Missing token?", "[1] Margin 1/2", "return false")
+        see("", "[1] Threads 1/2")
+        see("[", "Expired?", "[2] Threads 2/2", "return false")
+        see("]", "Missing token?", "[1] Threads 1/2", "return false")
         before = REVIEW.read_bytes()
         see("rYes.\x1b[D", "Draft", "Reply: Yes▏.")
         see("\t", "Threads focus")
@@ -1476,7 +1476,7 @@ def reading():
         # graphemes, not bytes or rendered row coordinates, and select backwards.
         assert line.encode() not in CSI.sub(b"", initial)
         see("l" * (len(line) - 2) + "v" + "h" * (len(phrase) - 1), "Selection")
-        see("", line, "Margin", "Selection", resize=(32, 150))
+        see("", line, "Threads", "Selection", resize=(32, 150))
         see(":density", "* Density: automatic")
         see(": comfortable\r", "Selection", "Density: comfortable")
         see(":theme", "* Theme: dark")
@@ -1490,7 +1490,7 @@ def reading():
         assert b"\x1b[7m" in plain and b"\x1b[7;1;4m" in plain
         see(":view: reader", "View: Reader")
         see("\r", "Reader", "Selection")
-        see("\x0c", "Review", "Margin")
+        see("\x0c", "Review", "Threads")
         assert not REVIEW.exists(), "reading controls initialized a review"
         see("cWho coordinates writes?\r", "Saved comment", "Who coordinates writes?")
         thread, = cli("threads", DOC)["threads"]
@@ -1500,7 +1500,7 @@ def reading():
 
         # Follow the first mark from a different discussion at the other end.
         see("G0v$H", "Saved highlight", "Closing question.")
-        followed = see("[", "[1] " + line, "[1] Margin 1/2", "Who coordinates writes?", "Jo · ", "UTC")
+        followed = see("[", "[1] " + line, "[1] Threads 1/2", "Who coordinates writes?", "Jo · ", "UTC")
         assert all(value.encode() not in CSI.sub(b"", followed) for value in (thread["id"], opener["id"]))
         see("m", "Messages 1/1", thread["id"], opener["id"])
         see("\x1b", "Cancelled")

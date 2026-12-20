@@ -314,7 +314,7 @@ func TestReflowOnUnmappedStops(t *testing.T) {
 	}{
 		{"heading", "## Goal", "G0", 120, 16},
 		// Fit the long token but force Goal onto a continuation line.
-		{"hanging indent", "- " + strings.Repeat("x", 60) + " Goal", "G0", 67, 16},
+		{"hanging indent", "- " + strings.Repeat("x", 60) + " Goal", "G0", 70, 16},
 		{"empty code line", "```\ncode\n\nGoal\n```", "Gk", 120, 16},
 		// Fit Goal alone, not alongside the stacked column label.
 		{"table label on its own row", "Key | Description\n---|---\nx | Goal", "Gk0", 4, 3},

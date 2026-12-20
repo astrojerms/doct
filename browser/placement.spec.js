@@ -122,7 +122,9 @@ test('identify a source-only match before saving it without a rendered highlight
   const { file, cli, start } = session;
   writeFileSync(file, 'Original queue.');
   const { thread: { id } } = cli('comment', file, '--quote=queue', '--body=Which queue?');
-  const source = 'Current queue. [Reference](https://example.test/queue)';
+  const source = 'Current queue.\n\n' +
+    'For additional information about this process, consult the separate reference below.\n\n' +
+    '[Reference](https://example.test/queue)';
   writeFileSync(file, source);
   const sidecar = `${file}.doct.json`;
   const before = readFileSync(sidecar, 'utf8');
@@ -132,10 +134,12 @@ test('identify a source-only match before saving it without a rendered highlight
   await button(note, 'Reattach').click();
   await expect(match(dialog, 1)).toBeVisible();
   const sourceOnly = dialog.getByRole('radio', { name: 'Match 2 (source only)' });
-  await expect(sourceOnly).toHaveAccessibleDescription(/Source only; no highlight in the document/);
+  await expect(match(dialog, 1)).toHaveAccessibleDescription(/Line 1, column 9.*Current queue\./);
+  await expect(sourceOnly).toHaveAccessibleDescription(/Source only; no highlight in the document.*\[Reference\]/);
   await expect(button(dialog, 'Select a passage')).toBeVisible();
   await sourceOnly.press('Space');
   await expect(sourceOnly).toBeChecked();
+  await expect(dialog.getByText('Match 2 · No document highlight')).toBeInViewport({ ratio: 1 });
   expect(readFileSync(sidecar, 'utf8')).toBe(before);
   await confirm(dialog).press('Enter');
   await expect(note.locator('.placement')).toHaveText('Attached · source only');
@@ -224,6 +228,7 @@ test('compact placement keeps Cancel, paging and confirmation reachable through 
   await expect(cancel).toBeInViewport({ ratio: 1 });
   await expect(next).toBeInViewport({ ratio: 1 });
   await expect(attach).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByText('Match 4 · Restores highlight')).toBeInViewport({ ratio: 1 });
   await page.keyboard.press('Tab');
   await expect(dialog.getByText('Source details')).toBeFocused();
   await page.keyboard.press('Tab');

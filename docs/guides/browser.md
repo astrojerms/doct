@@ -172,7 +172,7 @@ request below is a different action.
 
 ## Check review activity
 
-In **Threads**, choose **Review activity**. In an open review, use your
+In the toolbar, choose **Review activity**. In an open review, use your
 handle as **Author** to see personal requests and notifications.
 
 - **For me** lists open discussions assigned to you or mentioning you

@@ -125,8 +125,9 @@ def discussion(url):
         see("t", "connected · raw", rerouted)
         # Jump from a different statement, not the node sharing the edge's bytes.
         see("[", "Literal spelling?")
-        marked = CSI.sub(b"", see("]", "Which route?", "[1] Margin 1/5", rerouted)).decode()
-        assert re.search(r"\[1\] +" + re.escape(rerouted), marked), marked
+        # The sidebar also quotes the statement. Wait for the complete source row.
+        gutter = re.compile(r"(?m)^ *\[1\] +" + re.escape(rerouted) + r" +│")
+        see("]", "Which route?", "[1] Threads 1/5", gutter)
         moved_thread = inspect(see, url, first["id"])
         start = moved.encode().index(rerouted.encode())
         assert moved_thread["location"] == dict(state="attached", start=start, end=start + len(rerouted))

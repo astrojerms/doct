@@ -71,6 +71,17 @@ clients must refuse unsupported versions rather than discard evidence.
 | Report feedback addressed, or accept a proposal and record its applied revision | 7 |
 | Submit a design answer in a presentation | 8 |
 
+### [v0.23.0](https://github.com/astrojerms/doct/releases/tag/v0.23.0): Working Margin and Proof Strip
+
+Switch between the document and its threads without losing your place or
+your reply draft. In the browser, compare [reattachment matches](../reference/cli.md#inspect-possible-placements)
+in context before confirming. In the terminal, match numbered passage marks
+to the active thread and keep essential shortcuts visible in compact panes.
+
+For a read-only candidate comparison, use `doct reattach-candidates PATH ID --format human`.
+The default and JSON output are unchanged. This release doesn't introduce
+a sidecar format. See [#121](https://github.com/astrojerms/doct/issues/121) for release status.
+
 ### [v0.22.0](https://github.com/astrojerms/doct/releases/tag/v0.22.0): Review workflow improvements
 
 Use the keyboard to [comment on an exact browser search match](../guides/browser.md#browser-shortcuts-and-search)

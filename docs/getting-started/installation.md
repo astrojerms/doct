@@ -8,13 +8,13 @@ or `arm64`.
    unfinished work before stopping running clients. For a shared discussion,
    [plan the upgrade with other reviewers](#upgrade-a-shared-review).
 2. Choose a [published release](https://github.com/astrojerms/doct/releases).
-   For example, when v0.22.0 is available, install it with:
+   For example, when v0.23.0 is available, install it with:
 
    ```sh
-   go install github.com/astrojerms/doct/cmd/doct@v0.22.0
+   go install github.com/astrojerms/doct/cmd/doct@v0.23.0
    ```
 
-   To use the latest published version, replace `@v0.22.0` with `@latest`.
+   To use the latest published version, replace `@v0.23.0` with `@latest`.
    To build an unreleased version from a trusted checkout, run
    `go install ./cmd/doct` at the repository root instead.
 
@@ -27,7 +27,7 @@ command -v doct
 doct version
 ```
 
-Expect a path to the installed executable and a line like `doct v0.22.0`.
+Expect a path to the installed executable and a line like `doct v0.23.0`.
 Both `doct version` and `doct --version` work offline. They report the
 version Go embedded in the running copy. A checkout build can show a
 pseudo-version or a `+dirty` suffix. If version information is missing,

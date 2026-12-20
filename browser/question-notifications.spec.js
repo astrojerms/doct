@@ -1,5 +1,5 @@
 const { expect } = require('@playwright/test');
-const { button, card, change, message } = require('./discussion');
+const { button, card, change, message, useTool } = require('./discussion');
 const { test, inspect, items, join, preview } = require('./present');
 
 const source = `One writer per worker.
@@ -18,17 +18,17 @@ async function openQuestions(page, { present, cli }) {
   const reply = body => cli('reply', file, id, '--author', 'Ada', '--body', body).thread.messages.at(-1);
   reply('Earlier reply');
   await join(page, review);
-  await button(page, 'Questions').press('Enter');
+  const opener = await useTool(page, 'Questions');
   const dialog = page.getByRole('dialog', { name: 'Questions' });
   const alert = dialog.getByRole('status').filter({ hasText: /new repl/ });
   await expect(alert).toHaveCount(0);
-  return { review, file, id, reply, dialog, alert };
+  return { review, file, id, reply, dialog, alert, opener };
 }
 
 test('announce replies while answering at phone width, visit by keyboard and resume private work',
   async ({ page, presentation }) => {
     await page.setViewportSize({ width: 320, height: 540 });
-    const { review, file, id, reply, dialog, alert } = await openQuestions(page, presentation);
+    const { review, file, id, reply, dialog, alert, opener } = await openQuestions(page, presentation);
     const { cli } = presentation;
     const title = await page.title();
     await page.keyboard.press('Enter');
@@ -60,7 +60,7 @@ test('announce replies while answering at phone width, visit by keyboard and res
     expect(await dialog.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
 
     await page.keyboard.press('Escape');
-    await expect(button(page, 'Questions')).toBeFocused();
+    await expect(opener).toBeFocused();
     await button(page, 'Go to reply').press('Enter');
     await expect(destination).toBeFocused();
     await expect(destination).toHaveAttribute('aria-current', 'true');

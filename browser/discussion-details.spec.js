@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { openLive } = require('./open');
 const { test, inspect, join, submit } = require('./present');
-const { button, card, change, message } = require('./discussion');
+const { button, card, change, message, useTool } = require('./discussion');
 
 const disclosure = (root, label) => root.getByText(label, { exact: true });
 
@@ -154,7 +154,7 @@ test('a live reply preserves the search hit and subsequent scrolling inside a su
     writeFileSync(file, 'New context.');
     await page.setViewportSize({ width: 360, height: 480 });
     await expect(note).toContainText('Stale answer');
-    await button(page, 'Search').press('Enter');
+    await useTool(page, 'Search');
     await page.locator('#query').fill('Detour');
     await page.locator('#results button').press('Enter');
     const quote = note.locator(':scope > details > blockquote');

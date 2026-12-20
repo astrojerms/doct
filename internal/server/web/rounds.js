@@ -90,7 +90,7 @@ function topLevel(article, node) {
   return node.parentElement === article ? node : null;
 }
 
-export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, passage, mark, remark, clearMatch, navigate, article, preserveMargin, position}) {
+export function createRounds({shared, workspace, room, notify, getView, getSource, identity, getRuns, collectRuns, project, passage, mark, remark, clearMatch, navigate, article, preserveMargin, position, reviewToolFocus}) {
   const saveModal = room.modal(saveDialog);
   const restoreModal = room.modal(restoreDialog);
   const sourceModal = room.modal(sourceDialog);
@@ -697,7 +697,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const {top, bottom} = focused.getBoundingClientRect();
     const edge = focused.closest('.bar') ? 0 : Math.max(0, $('.bar').getBoundingClientRect().bottom);
     if (focused === document.body || focused.disabled || bottom <= edge || top >= innerHeight) {
-      (position ? article : $('#commands')).focus({preventScroll: true});
+      (position ? article : reviewToolFocus.visible($('#commands'))).focus({preventScroll: true});
     }
   }
 

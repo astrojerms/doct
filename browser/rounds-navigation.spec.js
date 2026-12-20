@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { openLive, painted } = require('./open');
 const { test, join, inspect, submit } = require('./present');
-const { button, card, change, message, openActivity } = require('./discussion');
+const { button, card, change, message, openActivity, useTool } = require('./discussion');
 
 async function command(page, name) {
   await page.keyboard.press('Control+k');
@@ -716,7 +716,8 @@ test('view commands retain a visible discussion or toolbar control below the doc
   await reply.focus();
   await expect(reply).toBeInViewport();
   await expect(page.locator('#document')).not.toBeInViewport();
-  for (const [action, origin] of [['Compare', reply], ['Full view', button(page, 'Search')]]) {
+  const tools = page.locator('#review-tools > summary');
+  for (const [action, origin] of [['Compare', reply], ['Full view', tools]]) {
     await origin.focus();
     const top = (await reply.boundingBox()).y;
     await command(page, action);
@@ -725,6 +726,17 @@ test('view commands retain a visible discussion or toolbar control below the doc
     await expect(origin).toBeInViewport();
     expect(Math.abs((await reply.boundingBox()).y - top)).toBeLessThanOrEqual(1);
   }
+
+  const article = page.locator('#document');
+  await article.focus();
+  await reply.scrollIntoViewIfNeeded();
+  await expect(article).toBeFocused();
+  await expect(article).not.toBeInViewport();
+  await command(page, 'Compare');
+  await expect(button(page, 'Compare')).toHaveAttribute('aria-pressed', 'true');
+  await expect(tools).toBeFocused();
+  await expect(tools).toBeInViewport();
+  await expect(article).not.toBeInViewport();
 });
 
 test('replacing an inspected pass keeps Mark reviewed visible in a short panel', async ({ page, session }) => {
@@ -871,7 +883,7 @@ for (const [width, height] of [[1280, 900], [390, 740]]) {
     await page.keyboard.press('j');
     await expect(note).toBeFocused();
     await expect(note).toBeInViewport();
-    await button(page, 'Commands').press('Enter');
+    await useTool(page, 'Commands');
     await button(page.locator('#palette'), 'Mark reviewed').press('Enter');
     await expect(summary).toHaveText('Comparison pass · This page only');
     await expect(button(panel, 'Mark reviewed')).toBeFocused();

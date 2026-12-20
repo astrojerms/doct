@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { createHash } = require('node:crypto');
 const { writeFileSync } = require('node:fs');
 const { test, join, inspect, items, preview, queue, submit } = require('./present');
-const { button } = require('./discussion');
+const { button, useTool } = require('./discussion');
 
 const question = id => `~~~doct-question\nversion: 1\nid: ${id}\nkind: approve\nprompt: Proceed?\n~~~`;
 const ready = question('ready');
@@ -152,7 +152,7 @@ async function sendWhileBrowsing(page, review, endpoint) {
   await button(preview(page), 'Send review').press('Enter');
   const route = await held.promise;
   await button(preview(page), 'Close').press('Enter');
-  await activate(page, 'Questions');
+  await useTool(page, 'Questions');
   await expect(page.locator('#question-prompt')).toBeFocused();
   const row = page.locator('#question-list [data-question-id="ready"]');
   await expect(row).toContainText('Queued privately');

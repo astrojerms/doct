@@ -4,7 +4,7 @@ const { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writ
 const { dirname, join } = require('node:path');
 const { gotoReview } = require('./open');
 const { test: base, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
-const { button, card, message, copyLink, change, fillStorage, maintain } = require('./discussion');
+const { button, card, message, copyLink, change, fillStorage, maintain, useTool } = require('./discussion');
 
 const source = 'é queue or **shared queue today**?\n\nCapacity and cost.\n';
 const second = Buffer.byteLength(source.slice(0, source.lastIndexOf('queue')));
@@ -567,7 +567,7 @@ test.describe('narrow workspace', () => {
     }
     await row(page, design).tap();
     await active(page, design);
-    await page.locator('#settings').tap();
+    await useTool(page, 'Settings', 'touch');
     const settings = page.locator('#preferences');
     await expect(settings).toBeVisible();
     await expect(settings).toContainText('this browser and address, not to your account');

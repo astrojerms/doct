@@ -47,6 +47,41 @@ func TestTerminalConcurrentDraftWriters(t *testing.T) {
 	}
 }
 
+func TestTerminalSaveCurrentDraftDoesNotFork(t *testing.T) {
+	configPath(t)
+	s, err := OpenTerminal("http://localhost:7000", "instance", "review", "Ada")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Draft{Revision: "revision", Thread: "t", Body: "Answer", Unconfirmed: true}
+	if err := s.SaveDraft(&d); err != nil {
+		t.Fatal(err)
+	}
+	stale := d
+	d.Unconfirmed = false
+	if err := s.SaveCurrentDraft(&d); err != nil {
+		t.Fatal(err)
+	}
+	stale.Body = "Outdated edit"
+	if err := s.SaveCurrentDraft(&stale); !errors.Is(err, ErrDraftChanged) {
+		t.Fatalf("stale checkpoint update: %v", err)
+	}
+	drafts, err := s.Load(nil)
+	if err != nil || len(drafts) != 1 || drafts[0].Key != stale.Key || drafts[0].Body != "Answer" || drafts[0].Unconfirmed {
+		t.Fatalf("want only the updated checkpoint at its original key: %+v, %v", drafts, err)
+	}
+	if err := s.Discard(d); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCurrentDraft(&d); !errors.Is(err, ErrDraftChanged) {
+		t.Fatalf("discarded checkpoint update: %v", err)
+	}
+	drafts, err = s.Load(nil)
+	if err != nil || len(drafts) != 0 {
+		t.Fatalf("discarded checkpoint reappeared: %+v, %v", drafts, err)
+	}
+}
+
 func TestTerminalDiscardRequiresExactCheckpoint(t *testing.T) {
 	configPath(t)
 	s, err := OpenTerminal("http://localhost:7000", "instance", "review", "Ada")

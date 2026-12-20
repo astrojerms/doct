@@ -534,6 +534,51 @@ func TestWorkspaceKeptDraftCollision(t *testing.T) {
 	}
 }
 
+func TestWorkspaceParkedReplyQuitChecksCheckpoint(t *testing.T) {
+	for _, key := range []tea.KeyMsg{runes("q"), {Type: tea.KeyCtrlC}} {
+		for _, checkpoint := range []string{"valid", "missing", "replaced"} {
+			t.Run(key.String()+"/"+checkpoint, func(t *testing.T) {
+				m := workspaceReply(t, "http://localhost", nil)
+				w, v, savedKey := m.work, m.view, m.draft.record.Key
+				leaveWorkspaceView(t, m, tea.KeyMsg{Type: tea.KeyCtrlW})
+				m = openWorkspaceView(t, w, v)
+
+				if checkpoint == "missing" {
+					peer := openWorkspaceView(t, w, v)
+					chooseWorkspaceDraft(t, peer, savedKey, "d")
+				}
+				if _, read := m.Update(key); read == nil {
+					t.Fatal("expected a fresh review check before quitting")
+				}
+				requireScreen(t, m, "Checking saved draft")
+				if checkpoint == "replaced" {
+					peer := openWorkspaceView(t, w, v)
+					chooseWorkspaceDraft(t, peer, savedKey, "r")
+					deliver(t, peer, runes(" elsewhere"))
+				}
+				_, cmd := m.Update(snapshotMsg{view: v})
+				if checkpoint == "valid" {
+					requireQuit(t, cmd)
+					fresh := openWorkspaceView(t, w, v)
+					chooseWorkspaceDraft(t, fresh, savedKey, "r")
+					requireScreen(t, fresh, "Unsent")
+					return
+				}
+				if cmd != nil || m.ctx.Err() != nil {
+					t.Fatal("quit without the reviewer confirming draft loss")
+				}
+				requireScreen(t, m, draftQuitWarning, "Esc Cancel", "to discard")
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				deliver(t, m, runes("R"))
+				requireScreen(t, m, "Kept draft 1/1", "Unsent", "read-only")
+				if strings.Contains(screenText(m), "elsewhere") {
+					t.Fatal("cancel showed the peer's replacement instead of this terminal's text")
+				}
+			})
+		}
+	}
+}
+
 func TestWorkspaceKeptReplyVersions(t *testing.T) {
 	m := workspaceReply(t, "http://localhost", nil)
 	w, v, peer := m.work, m.view, m.draft.record

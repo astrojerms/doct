@@ -231,9 +231,8 @@ type snapshotMsg struct {
 type appliedMsg struct {
 	result session.Result
 	err    error
+	unsent bool // The write did not start; nil error means it was fenced.
 }
-
-type skippedDraftPostMsg struct{ accessErr error }
 
 func (m *model) Init() tea.Cmd {
 	m.rendererStarted = true
@@ -442,43 +441,53 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.installRound(msg)
 	case markedMsg:
 		return m, m.finishMark(msg)
-	case skippedDraftPostMsg:
-		m.draftPost, m.task = nil, ""
+	case appliedMsg:
+		settlingExit := m.quitPending && m.draftPost != nil
+		if msg.unsent && m.draftPost != nil {
+			m.task = ""
+		}
+		m.draftPost = nil
 		d := m.draft
-		if msg.accessErr != nil {
+		settle := msg.unsent && d != nil && d.store != nil && !d.checkpointFailed && d.record.Unconfirmed && !d.unconfirmed
+		if m.bound != nil && (errors.Is(msg.err, session.ErrAccess) || errors.Is(msg.err, catalog.ErrUnavailable)) {
+			return m, m.unavailable(msg.err)
+		}
+		if errors.Is(msg.err, session.ErrAccess) {
 			// Revoke the view before any I/O. A peer may hold the draft lock.
-			quit := m.lockReview(msg.accessErr)
-			if d == nil || d.store == nil || d.checkpointFailed || !d.record.Unconfirmed || d.unconfirmed {
+			quit := m.lockReview(msg.err)
+			if !settle {
 				return m, quit
 			}
 			store, record := d.store, d.record
 			record.Unconfirmed = false
 			return m, func() tea.Msg {
-				_ = store.SaveDraft(&record)
+				_ = store.SaveCurrentDraft(&record)
 				if quit != nil {
 					return quit()
 				}
 				return nil
 			}
 		}
-		if d != nil {
-			m.checkpoint(d, false)
+		if settle {
+			record := d.record
+			record.Unconfirmed = false
+			if err := d.store.SaveCurrentDraft(&record); err == nil {
+				d.record = record
+			} else {
+				d.checkpointFailed = true
+				if !errors.Is(err, preferences.ErrDraftChanged) {
+					m.memoryOnly = true
+				}
+			}
 		}
-		return m, m.afterDraftPost(m.quitPending)
-	case appliedMsg:
-		settlingExit := m.quitPending && m.draftPost != nil
-		m.draftPost = nil
-		if m.bound != nil && (errors.Is(msg.err, session.ErrAccess) || errors.Is(msg.err, catalog.ErrUnavailable)) {
-			return m, m.unavailable(msg.err)
-		}
-		if errors.Is(msg.err, session.ErrAccess) {
-			return m, m.lockReview(msg.err)
+		if msg.unsent && msg.err == nil {
+			return m, m.afterDraftPost(settlingExit)
 		}
 		if msg.err != nil {
 			m.suspendReview(msg.err)
 			if errors.Is(msg.err, session.ErrStale) || errors.Is(msg.err, session.ErrDenied) || m.panel != nil {
 				m.invalidate()
-			} else if m.draft != nil {
+			} else if !msg.unsent && m.draft != nil {
 				// A second Enter could duplicate a write that actually succeeded.
 				m.draft.unconfirmed = true
 			}
@@ -596,15 +605,15 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		displayed := m.view
 		return m.work.request(ctx, func() tea.Msg {
 			if post != nil && post.Swap(true) {
-				return skippedDraftPostMsg{}
+				return appliedMsg{unsent: true}
 			}
 			result, err := doc.Apply(ctx, displayed, a)
-			return appliedMsg{result, err}
+			return appliedMsg{result: result, err: err}
 		})
 	}
 	return func() tea.Msg {
 		if post != nil && post.Load() {
-			return skippedDraftPostMsg{}
+			return appliedMsg{unsent: true}
 		}
 		if a.ExpectedDocumentID != nil {
 			// Recheck the current session before posting, without refreshing
@@ -618,23 +627,14 @@ func (m *model) submit(a session.Action) tea.Cmd {
 				err = session.ErrStale
 			}
 			if err != nil {
-				if post != nil {
-					if errors.Is(err, session.ErrAccess) {
-						// No write was attempted, even if Ctrl+C has not fenced it.
-						return skippedDraftPostMsg{accessErr: err}
-					}
-					if post.Load() {
-						return skippedDraftPostMsg{}
-					}
-				}
-				return appliedMsg{err: err}
+				return appliedMsg{err: err, unsent: true}
 			}
 		}
 		if post != nil && post.Swap(true) {
-			return skippedDraftPostMsg{}
+			return appliedMsg{unsent: true}
 		}
 		result, err := session.ApplyWithAssets(ctx, target, a, images)
-		return appliedMsg{result, err}
+		return appliedMsg{result: result, err: err}
 	}
 }
 

@@ -281,14 +281,16 @@ func (m *model) checkDraftQuit() tea.Cmd {
 	}
 	d := m.activeQuitDraft()
 	hasKept := false
-	for _, kept := range m.kept {
-		if !kept.message {
-			continue
-		}
-		hasKept = true
-		if kept.record.Key == "" || kept.record.Body != kept.text.body {
-			m.warnDraftQuit()
-			return nil
+	for _, drafts := range [2][]keptDraft{m.kept, m.parked} {
+		for _, kept := range drafts {
+			if !kept.message {
+				continue
+			}
+			hasKept = true
+			if kept.record.Key == "" || kept.record.Body != kept.text.body {
+				m.warnDraftQuit()
+				return nil
+			}
 		}
 	}
 	if d == nil && !hasKept {
@@ -323,6 +325,9 @@ func (m *model) draftsRecoverableOnQuit() bool {
 	// Another terminal may have replaced or discarded a checkpoint
 	// regardless of whether its target still accepts drafts.
 	saved, err := m.store.Load(nil)
+	// Promote copies whose recovery B can no longer verify so cancelling
+	// leaves their text available in R without changing an open picker.
+	m.recoverParkedFrom(saved)
 	if err != nil {
 		return false
 	}
@@ -332,9 +337,7 @@ func (m *model) draftsRecoverableOnQuit() bool {
 		return false
 	}
 	for _, kept := range m.kept {
-		if kept.message && !slices.ContainsFunc(saved, func(record preferences.Draft) bool {
-			return keptRecord(record) == kept.record && m.eligible(record)
-		}) {
+		if kept.message && !m.hasKeptCheckpoint(kept, saved) {
 			return false
 		}
 	}
@@ -423,15 +426,23 @@ func (m *model) retireKept(record preferences.Draft) {
 	m.parked = slices.DeleteFunc(m.parked, matches)
 }
 
+func (m *model) hasKeptCheckpoint(d keptDraft, saved []preferences.Draft) bool {
+	return slices.ContainsFunc(saved, func(record preferences.Draft) bool {
+		return keptRecord(record) == d.record && m.eligible(record)
+	})
+}
+
+func (m *model) recoverParked() {
+	m.recoverParkedFrom(m.saved)
+}
+
 // Defer to B only while it can restore this exact checkpoint. Eligibility
 // can change after arrival, including when a different draft is active.
-func (m *model) recoverParked() {
+func (m *model) recoverParkedFrom(saved []preferences.Draft) {
 	n := len(m.parked)
 	m.parked = slices.DeleteFunc(m.parked, func(d keptDraft) bool {
-		for _, saved := range m.saved {
-			if keptRecord(saved) == d.record && m.eligible(saved) {
-				return false
-			}
+		if m.hasKeptCheckpoint(d, saved) {
+			return false
 		}
 		m.addKept(d)
 		return true

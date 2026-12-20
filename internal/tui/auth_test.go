@@ -111,9 +111,12 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 		name        string
 		deniedFirst bool
 		postStarted bool
+		peerChange  string
 	}{
 		{name: "interrupt during preflight"},
 		{name: "preflight denied before interrupt", deniedFirst: true},
+		{name: "peer discards during preflight", peerChange: "discard"},
+		{name: "peer replaces during preflight", peerChange: "replace"},
 		{name: "unverifiable receipt after POST", postStarted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,15 +160,21 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 				t.Fatal("expected an existing draft checkpoint")
 			}
 			store, key := m.store, m.draft.record.Key
-			checkpoint := func(unconfirmed bool) {
+			checkpoint := func(body string, unconfirmed bool) {
 				t.Helper()
 				drafts, err := store.Load(nil)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(drafts) != 1 || drafts[0].Key != key || drafts[0].Body != "Private draft" ||
+				if body == "" {
+					if len(drafts) != 0 {
+						t.Fatalf("discarded checkpoint reappeared: %+v", drafts)
+					}
+					return
+				}
+				if len(drafts) != 1 || drafts[0].Key != key || drafts[0].Body != body ||
 					drafts[0].Unconfirmed != unconfirmed {
-					t.Fatalf("want original checkpoint with Unconfirmed=%t, got %+v", unconfirmed, drafts)
+					t.Fatalf("want only %q at the original key with Unconfirmed=%t, got %+v", body, unconfirmed, drafts)
 				}
 			}
 
@@ -173,13 +182,27 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 			if send == nil {
 				t.Fatal("expected a draft submission")
 			}
-			checkpoint(true)
+			body := "Private draft"
+			checkpoint(body, true)
 			receipt := make(chan tea.Msg, 1)
 			go func() { receipt <- send() }()
 			select {
 			case <-held:
 			case msg := <-receipt:
 				t.Fatalf("submission settled before the server reached the held request: %T", msg)
+			}
+			if tc.peerChange != "" {
+				peer := profileModel(t, server.URL, "Ada")
+				deliver(t, peer, runes("B"))
+				if tc.peerChange == "discard" {
+					deliver(t, peer, runes("d"))
+					body = ""
+				} else {
+					deliver(t, peer, runes("r"))
+					deliver(t, peer, runes(" with more detail"))
+					body += " with more detail"
+				}
+				checkpoint(body, true)
 			}
 			var msg tea.Msg
 			if tc.deniedFirst {
@@ -196,12 +219,74 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 			if !errors.Is(m.fatal, session.ErrAccess) || m.draft != nil || m.View() != "" {
 				t.Fatal("access loss did not immediately hide the review and draft")
 			}
-			checkpoint(true) // Revocation must not wait on the draft directory lock.
+			checkpoint(body, true) // Revocation must not wait on the draft directory lock.
 			requireQuit(t, quit)
 			if n := posts.Load(); n > 1 || (n == 1) != tc.postStarted {
 				t.Fatalf("unexpected POST count: %d", n)
 			}
-			checkpoint(tc.postStarted)
+			checkpoint(body, tc.postStarted || tc.peerChange == "replace")
+		})
+	}
+}
+
+func TestTerminalPreflightFailureSettlesDefinitelyUnsentReply(t *testing.T) {
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	for _, scenario := range []string{"continue editing", "interrupt after result"} {
+		t.Run(scenario, func(t *testing.T) {
+			privateHome(t)
+			v := discussion(t, "Opening").view
+			v.Instance = "server"
+			var reads, posts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posts.Add(1)
+				}
+				if r.Method != http.MethodGet || r.URL.Path != "/api/document" {
+					http.NotFound(w, r)
+					return
+				}
+				if reads.Add(1) == 2 {
+					http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				json.NewEncoder(w).Encode(v)
+			}))
+			defer server.Close()
+			m := profileModel(t, server.URL, "Ada")
+			deliver(t, m, runes("rUnsent answer"))
+			if m.draft == nil || m.draft.record.Key == "" {
+				t.Fatal("expected a saved reply")
+			}
+			store, key := m.store, m.draft.record.Key
+			_, send := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if send == nil {
+				t.Fatal("expected a draft submission")
+			}
+
+			// The worker already returned the 503 before Ctrl+C could fence it.
+			result := send()
+			if scenario == "interrupt after result" {
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+				requireScreen(t, m, "Waiting for receipt")
+			}
+			_, refresh := m.Update(result)
+			if refresh == nil || m.draft == nil || m.draft.unconfirmed || !strings.Contains(m.notice, "HTTP 503") {
+				t.Fatalf("preflight failure was not reported as unsent: %q\n%s", m.notice, m.View())
+			}
+			_, next := m.Update(refresh())
+			if scenario == "interrupt after result" {
+				requireQuit(t, next)
+			} else if next != nil || m.ctx.Err() != nil {
+				t.Fatal("preflight failure closed the review")
+			}
+			if n := posts.Load(); n != 0 {
+				t.Fatalf("failed preflight caused %d POST requests", n)
+			}
+			drafts, err := store.Load(nil)
+			if err != nil || len(drafts) != 1 || drafts[0].Key != key || drafts[0].Body != "Unsent answer" || drafts[0].Unconfirmed {
+				t.Fatalf("reply not recoverable as definitely unsent: %+v, %v", drafts, err)
+			}
 		})
 	}
 }

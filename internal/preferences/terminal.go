@@ -158,19 +158,35 @@ func (s *Terminal) lockDrafts(create bool) (*os.File, error) {
 
 // SaveDraft forks instead of overwriting another terminal's checkpoint.
 func (s *Terminal) SaveDraft(d *Draft) error {
-	lock, err := s.lockDrafts(true)
+	return s.saveDraft(d, true)
+}
+
+// SaveCurrentDraft updates the exact checkpoint or returns ErrDraftChanged.
+// It never recreates a discarded checkpoint or forks a replaced one.
+func (s *Terminal) SaveCurrentDraft(d *Draft) error {
+	return s.saveDraft(d, false)
+}
+
+func (s *Terminal) saveDraft(d *Draft, fork bool) error {
+	lock, err := s.lockDrafts(fork)
 	if err != nil {
+		if !fork && errors.Is(err, os.ErrNotExist) {
+			return ErrDraftChanged
+		}
 		return err
 	}
 	defer lock.Close()
 
 	next := *d
-	if d.Key != "" {
+	if !fork || d.Key != "" {
 		current, err := s.current(d)
 		if err != nil {
 			return err
 		}
 		if !current {
+			if !fork {
+				return ErrDraftChanged
+			}
 			next.Key = ""
 		}
 	}

@@ -444,11 +444,25 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		return m, m.finishMark(msg)
 	case skippedDraftPostMsg:
 		m.draftPost, m.task = nil, ""
-		if d := m.draft; d != nil {
-			m.checkpoint(d, false)
-		}
+		d := m.draft
 		if msg.accessErr != nil {
-			return m, m.lockReview(msg.accessErr)
+			// Revoke the view before any I/O. A peer may hold the draft lock.
+			quit := m.lockReview(msg.accessErr)
+			if d == nil || d.store == nil || d.checkpointFailed || !d.record.Unconfirmed || d.unconfirmed {
+				return m, quit
+			}
+			store, record := d.store, d.record
+			record.Unconfirmed = false
+			return m, func() tea.Msg {
+				_ = store.SaveDraft(&record)
+				if quit != nil {
+					return quit()
+				}
+				return nil
+			}
+		}
+		if d != nil {
+			m.checkpoint(d, false)
 		}
 		return m, m.afterDraftPost(m.quitPending)
 	case appliedMsg:

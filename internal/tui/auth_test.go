@@ -193,10 +193,11 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 				msg = <-receipt
 			}
 			_, quit := m.Update(msg)
-			requireQuit(t, quit)
 			if !errors.Is(m.fatal, session.ErrAccess) || m.draft != nil || m.View() != "" {
 				t.Fatal("access loss did not immediately hide the review and draft")
 			}
+			checkpoint(true) // Revocation must not wait on the draft directory lock.
+			requireQuit(t, quit)
 			if n := posts.Load(); n > 1 || (n == 1) != tc.postStarted {
 				t.Fatalf("unexpected POST count: %d", n)
 			}

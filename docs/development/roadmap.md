@@ -71,6 +71,17 @@ clients must refuse unsupported versions rather than discard evidence.
 | Report feedback addressed, or accept a proposal and record its applied revision | 7 |
 | Submit a design answer in a presentation | 8 |
 
+### [v0.24.0](https://github.com/astrojerms/doct/releases/tag/v0.24.0): A quieter Web reader
+
+Read with a slimmer browser toolbar, a simpler discussion margin, and
+updated light and dark themes. Hover over or focus a toolbar icon to
+see what it does. On compact or touch layouts, find the same actions by
+name in **Tools**. The reattachment preview uses the same visual style
+and still requires you to choose a match and confirm.
+
+This release doesn't change the TUI, CLI, or sidecar format. See
+[#126](https://github.com/astrojerms/doct/issues/126) for release status.
+
 ### [v0.23.0](https://github.com/astrojerms/doct/releases/tag/v0.23.0): Working Margin and Proof Strip
 
 Switch between the document and its threads without losing your place or

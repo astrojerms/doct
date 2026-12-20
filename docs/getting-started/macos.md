@@ -38,12 +38,12 @@ checksum isn't macOS approval. If Gatekeeper or local policy blocks the
 installation, stop and ask your administrator about an approved method.
 Don't disable protections or strip quarantine attributes.
 
-1. Open [v0.23.0 in astrojerms/doct](https://github.com/astrojerms/doct/releases/tag/v0.23.0)
+1. Open [v0.24.0 in astrojerms/doct](https://github.com/astrojerms/doct/releases/tag/v0.24.0)
    when available. Use only a release with a `SHA256SUMS:` line in its notes
    and these six assets:
    - `SHA256SUMS` and `doct.rb`
-   - `doct-v0.23.0-darwin-arm64.tar.gz` and `doct-v0.23.0-darwin-amd64.tar.gz`
-   - `doct-v0.23.0-linux-arm64.tar.gz` and `doct-v0.23.0-linux-amd64.tar.gz`
+   - `doct-v0.24.0-darwin-arm64.tar.gz` and `doct-v0.24.0-darwin-amd64.tar.gz`
+   - `doct-v0.24.0-linux-arm64.tar.gz` and `doct-v0.24.0-linux-amd64.tar.gz`
 
    If any are missing, stop. Don't use GitHub's source archives. For a
    [different release](https://github.com/astrojerms/doct/releases) starting
@@ -59,7 +59,7 @@ Don't disable protections or strip quarantine attributes.
      install. Don't reuse an unrelated tap.
    - `upgrade` refreshes **that same tap** with the new release's verified
      `doct.rb` before `brew upgrade`. Use this if you installed an earlier
-     version such as v0.22.0 through the tap. `brew update` alone won't
+     version such as v0.23.0 through the tap. `brew update` alone won't
      update this local formula.
      There is no remote tap to clone or push.
 3. Run the whole block. If Homebrew asks for approval, approve only the
@@ -72,7 +72,7 @@ Don't disable protections or strip quarantine attributes.
    source. If in doubt, confirm the digest independently with the publisher.
 
 ```sh
-/bin/bash -s direct v0.23.0 <<'SH'
+/bin/bash -s direct v0.24.0 <<'SH'
 set -euo pipefail
 [[ $(uname -s) == Darwin ]]
 method=$1
@@ -167,7 +167,7 @@ Don't force links over another installation or skip verification.
 The block verifies the checksum list and selected download. For Homebrew,
 `tap-new` uses developer mode for that command only, without setting up Git.
 Homebrew checks the native archive against the hash in the verified formula.
-Look for `0.23.0` (or your chosen version) in `brew list --versions
+Look for `0.24.0` (or your chosen version) in `brew list --versions
 local/doct/doct`, not just a new formula on disk. The block also checks the
 installation receipt's `source.tap` and that Homebrew linked that version.
 
@@ -247,7 +247,7 @@ doct --version
 doct doctor
 ```
 
-Expect `doct v0.23.0` twice (or your chosen tag). `doctor` identifies the
+Expect `doct v0.24.0` twice (or your chosen tag). `doctor` identifies the
 running executable, which can be the target of a Homebrew link. It also
 checks the default Codex skill offline. `absent` is fine for local reviews.
 To use an agent, [choose a host and check its skill](installation.md#optional-set-up-an-agent).

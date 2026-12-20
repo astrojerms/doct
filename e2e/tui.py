@@ -956,11 +956,13 @@ def collaboration():
 
 
 def compact_request():
+    long_handle = "Mira.QA-" + "".join(f"team-{i:02}-" for i in range(20)) + "west"
     for columns, rows, handle in (
         (90, 24, "Mira.QA-2"),
         (52, 16, "Mira.QA-" + "team-" * 6 + "west"),
+        (52, 16, long_handle),
     ):
-        doc = Path(f"request-{columns}.md")
+        doc = Path(f"request-{columns}-{len(handle)}.md")
         doc.write_text("Unrelated topic. Review passage.")
         other = cli("comment", doc, "--quote", "Unrelated", "--body", "Other discussion")["thread"]
         thread = cli("comment", doc, "--quote", "Review passage", "--body", "Review opening")["thread"]
@@ -981,10 +983,41 @@ def compact_request():
             assert sidecar.read_bytes() == before, "cancel published a request"
 
             see("Q", "Enter continue", "Request to:")
-            frame = see(handle + "\r" + question, "Enter send", "to " + handle, "Esc cancel", "Ctrl+J newline",
-                        "PgUp/PgDn draft", "Question: " + question + "▏")
-            rendered = CSI.sub(b"", frame).decode()
-            assert rendered.index("Enter send") < rendered.index("to " + handle) < rendered.index("PgUp/PgDn draft")
+            controls = ("Enter send", "Esc cancel", "Ctrl+J newline", "PgUp/PgDn draft")
+            send_question = handle + "\r" + question
+            if handle != long_handle:
+                frame = see(send_question, *controls, "to " + handle, "Question: " + question + "▏")
+                rendered = CSI.sub(b"", frame).decode()
+                assert rendered.index("Enter send") < rendered.index("to " + handle) < rendered.index("PgUp/PgDn draft")
+            else:
+                caret = "Question: " + question[:-1] + "▏" + question[-1]
+                frame = see(send_question + "\x1b[D", *controls, "Ctrl+T recipient", caret)
+                rendered = CSI.sub(b"", frame).decode()
+                abbreviated = re.search(r"to ([A-Za-z0-9.-]+)…", rendered)
+                assert abbreviated and handle.startswith(abbreviated[1]) and abbreviated[1] != handle, rendered
+                assert rendered.index("Enter send") < abbreviated.start() < rendered.index("Ctrl+T recipient")
+                assert sidecar.read_bytes() == before, "composing published a request"
+
+                def inspect(keys, start, *, width=columns, resize=None, opening=False):
+                    end = start + width
+                    controls = ("Request recipient", "Esc close", "Left/Right", "Home/End", "PgUp/PgDn")
+                    see(keys, *(controls if opening or resize else ()),
+                        f"{start + 1}-{end} of {len(handle)}", handle[start:end], resize=resize)
+
+                inspect("\x14", 0, opening=True)
+                inspect("\rx\x1b[C", 1)  # Enter must not send; printable input must not alter the draft.
+                assert sidecar.read_bytes() == before, "inspection published a request"
+                inspect("\x1b[D", 0)
+                inspect("\x1b[6~", columns)
+                inspect("\x1b[6~", 2 * columns)
+                inspect("\x1b[F", len(handle) - columns)
+                inspect("", len(handle) - 90, width=90, resize=(24, 90))
+                inspect("\x1b[H", 0, width=90)
+                inspect("", 0, resize=(rows, columns))
+                see("\x1b", *controls, "Ctrl+T recipient", caret)
+                question = question[:-1] + ", exactly?"
+                see(", exactly", "Question: " + question[:-1] + "▏" + question[-1])
+                assert sidecar.read_bytes() == before, "returning to the composer published a request"
             see("\r", "Saved request")
         messages = cli("thread", doc, thread["id"])["thread"]["messages"]
         assert messages[:-1] == thread["messages"]

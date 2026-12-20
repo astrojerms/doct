@@ -178,7 +178,9 @@ change to a diagram, start a separate thread on the
 [source passage](diagrams-and-images.md#choose-a-target).
 
 - **Request review:** As an editor, press `Q`. Enter the handle and then
-  the question, pressing Enter after each.
+  the question, pressing Enter after each. If the recipient is abbreviated,
+  press Ctrl-T while composing to inspect the exact handle. Use Left and
+  Right or Page Up and Page Down to read it, and Esc to return to your question.
 - **Respond:** On a request addressed to you, press `m`, select the request
   with `n` / `p`, and press `c` to complete or `a` to approve. Enter evidence.
   Neither action edits the source.

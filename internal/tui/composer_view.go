@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
@@ -109,10 +110,10 @@ func (m *model) composerPrompt(dst []string) int {
 		key("STALE")
 	}
 	action, detail := m.composerAction()
-	if d.Op == "request" && d.Assignee != "" {
-		// The handle was validated as ASCII before opening the question.
-		// Keep it with Enter if it fits, or wrap it before other controls.
-		recipient := "to " + d.Assignee
+	longRecipient := d.recipientOverflow(m.width)
+	if d.Op == "request" && d.Assignee != "" && !longRecipient {
+		// Keep the complete recipient with Enter if they fit together.
+		recipient := recipientPrefix + d.Assignee
 		if len(action)+1+len(recipient) <= m.width {
 			key(action + " " + recipient)
 		} else {
@@ -129,6 +130,31 @@ func (m *model) composerPrompt(dst []string) int {
 			key("Ctrl+J NL")
 		} else {
 			key("Ctrl+J newline")
+		}
+	}
+	if longRecipient {
+		// Show an explicit abbreviation and its inspection cue before
+		// optional movement controls. Slice only the visible ASCII prefix.
+		const hint, sep = "Ctrl+T recipient", " · "
+		room := m.width - len(hint) - 3
+		withHint := room >= len(recipientPrefix)+2
+		if !withHint {
+			room = m.width
+		}
+		if dst != nil {
+			preview := "…"
+			if room > len(recipientPrefix) {
+				preview = recipientPrefix + d.Assignee[:room-len(recipientPrefix)-1] + "…"
+			}
+			if withHint {
+				preview += sep + hint
+			}
+			dst[n] = preview
+		}
+		n++
+		used = m.width
+		if !withHint {
+			key(hint)
 		}
 	}
 	if private {
@@ -166,6 +192,24 @@ func (m *model) composerPrompt(dst []string) int {
 		notice(m.notice)
 	}
 	return n
+}
+
+func (m *model) recipientScreen(d *draft) string {
+	rows := make([]string, m.height)
+	rows[m.height-1] = keyRow("Esc close · Left/Right · Home/End · PgUp/PgDn", m.width)
+	if m.height > 1 {
+		rows[0] = heading("Request recipient", m.width, true, false)
+	}
+	if m.height > 2 {
+		// The validated handle is ASCII; byte offsets are terminal columns.
+		start := d.recipientView - 1
+		end := min(start+m.width, len(d.Assignee))
+		rows[1] = d.Assignee[start:end]
+		if m.height > 3 {
+			rows[2] = line(fmt.Sprintf("%d-%d of %d", start+1, end, len(d.Assignee)), m.width)
+		}
+	}
+	return strings.Join(rows, "\n")
 }
 
 // Keep the effect of Enter separate from optional context for wider screens.

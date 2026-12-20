@@ -576,9 +576,19 @@ func (m *model) footer() (string, string) {
 			hint = "q quit · " + paging + " · " + hint
 			denseHints = uniseg.StringWidth(hint)+len(keyRowInset) > m.width
 		}
-		hint += " · : commands · Ctrl+L view"
+		hint += " · : commands"
+		const viewHint = " · Ctrl+L view"
 		if status == "" && !compactHints {
-			hint += " · q quit"
+			const quitHint = " · q quit"
+			// Keep the usual order when both fit; otherwise give the exit the space.
+			withView := hint + viewHint + quitHint
+			if uniseg.StringWidth(withView)+len(keyRowInset) <= m.width {
+				hint = withView
+			} else {
+				hint += quitHint
+			}
+		} else {
+			hint += viewHint
 		}
 		if m.work != nil {
 			hint += " · W tree · L link · b bookmark · F follow"

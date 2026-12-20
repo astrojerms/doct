@@ -116,4 +116,20 @@ test('compact Document returns to the same checkpoint after reflow while draftin
   }
   await page.keyboard.type('!');
   await expect(reply).toHaveValue('A!n unsent reply');
+
+  await page.setViewportSize({ width: 1240, height: 700 });
+  await expect(button(page, 'Document')).toBeHidden();
+  const palette = page.locator('#palette');
+  const commands = button(page, 'Commands');
+  await commands.press('Enter');
+  await button(palette, 'Document').press('Enter');
+  await expect(article).toBeFocused();
+  await expect(checkpoint).toBeInViewport({ ratio: 1 });
+  await expect.poll(async () => Math.abs(await checkpointOffset() - 24)).toBeLessThan(2);
+
+  await commands.press('Enter');
+  await button(palette, 'Resume writing').press('Enter');
+  await expect(reply).toBeFocused();
+  await page.keyboard.type('?');
+  await expect(reply).toHaveValue('A!?n unsent reply');
 });

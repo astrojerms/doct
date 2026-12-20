@@ -365,10 +365,11 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   }
 
   function read() {
-    const position = compact.matches ? readingPosition : undefined;
-    const returning = compact.matches && !rail.hidden && (position !== undefined || inDiscussion());
-    if (returning) discussionOffset = -rail.getBoundingClientRect().top;
-    const range = returning && position === null ? ranges.get(active().thread?.id) : undefined;
+    const position = readingPosition;
+    if (compact.matches && !rail.hidden && (position !== undefined || inDiscussion())) {
+      discussionOffset = -rail.getBoundingClientRect().top;
+    }
+    const range = position === null && !rail.hidden ? ranges.get(active().thread?.id) : undefined;
     article.focus({preventScroll: true});
     readingPosition = undefined;
     if (position && restoreReading(position)) return;

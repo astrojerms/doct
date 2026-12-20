@@ -133,7 +133,7 @@ func TestCompactReviewNoticeKeepsReviewControls(t *testing.T) {
 	}
 }
 
-func TestCompactReviewKeepsPagingForTwoDigitThread(t *testing.T) {
+func TestCompactReviewKeepsPagingAndQuitForTwoDigitThread(t *testing.T) {
 	const source = "abcdefghij"
 	m := localModel(t, source)
 	for _, ch := range source {
@@ -146,10 +146,38 @@ func TestCompactReviewKeepsPagingForTwoDigitThread(t *testing.T) {
 	m.notice = ""
 	requireScreen(t, m, "[10] Threads 10/10")
 
-	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
-	requireScreen(t, m, "Focus: Document · [10]", "PgUp/PgDn page", "Tab pane", "q quit")
-	deliver(t, m, tea.KeyMsg{Type: tea.KeyTab})
-	requireScreen(t, m, "Focus: Threads · [10]", "PgUp/PgDn page", "Tab pane", "q quit")
+	tab := tea.KeyMsg{Type: tea.KeyTab}
+	for _, size := range []tea.WindowSizeMsg{
+		{Width: 52, Height: 16},
+		{Width: 64, Height: 20},
+		{Width: 80, Height: 24},
+	} {
+		deliver(t, m, size)
+		check := func(focus, switchTo string) {
+			t.Helper()
+			rows := strings.Split(screenText(m), "\n")
+			status, hint := rows[len(rows)-2], rows[len(rows)-1]
+			if !strings.HasPrefix(status, "Focus: "+focus+" · [10]") || !strings.Contains(status, "PgUp/PgDn page") {
+				t.Errorf("%d columns, %s: missing focus or paging in %q", size.Width, focus, status)
+			}
+			for _, cue := range []string{"Tab " + switchTo, "r reply", "? help", ": commands", "q quit"} {
+				if !strings.Contains(hint, cue) {
+					t.Errorf("%d columns, %s: missing %q in %q", size.Width, focus, cue, hint)
+				}
+			}
+			if size.Width == 80 && !strings.Contains(hint, "Ctrl+L view") {
+				t.Errorf("%d columns, %s: missing view shortcut in %q", size.Width, focus, hint)
+			}
+		}
+		toThreads, toDocument := "threads", "document"
+		if size.Width == 52 {
+			toThreads, toDocument = "pane", "pane"
+		}
+		check("Document", toThreads)
+		deliver(t, m, tab)
+		check("Threads", toDocument)
+		deliver(t, m, tab)
+	}
 }
 
 func TestSelectionControlsFitBeforeOptionalKeys(t *testing.T) {

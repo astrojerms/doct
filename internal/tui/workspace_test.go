@@ -940,6 +940,122 @@ func TestWorkspaceQuitWaitsForCurrentInvalidation(t *testing.T) {
 	}
 }
 
+func TestWorkspaceQuitDuringArrival(t *testing.T) {
+	for _, scenario := range []string{"still launching", "open", "resolved on arrival", "invalidated", "parked discarded", "cancel", "revoked after cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			var reads, otherReads atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/d/A/api/document":
+					n := reads.Add(1)
+					if scenario == "revoked after cancel" {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					status := "open"
+					if n > 1 && (scenario == "invalidated" || scenario == "cancel") {
+						status = "resolved"
+					}
+					writeQuitReplySnapshot(w, status, "r")
+				case r.Method == http.MethodGet && r.URL.Path == "/d/B/api/document" && scenario == "parked discarded":
+					otherReads.Add(1)
+					fmt.Fprint(w, `{"document_id":"B","instance":"live","revision":"r","path":"other.md","markdown":"Passage","threads":[{"id":"t","status":"open","location":{"state":"detached"}}]}`)
+				default:
+					t.Errorf("exit read unrelated route %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			m := workspaceReply(t, server.URL, nil)
+			w, view := m.work, m.view
+			leaveWorkspaceView(t, m, tea.KeyMsg{Type: tea.KeyCtrlW})
+			var other *model
+			if scenario == "parked discarded" {
+				b := view
+				b.DocumentID, b.Path = "B", "other.md"
+				other = openWorkspaceView(t, w, b)
+				deliver(t, other, runes("rOther reply"))
+				leaveWorkspaceView(t, other, tea.KeyMsg{Type: tea.KeyCtrlW})
+			}
+
+			m = w.open("#document?document=A", "")
+			t.Cleanup(m.cancel)
+			m.persist = true
+			_, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			if read == nil {
+				t.Fatal("skipped the parked reply while its document was launching")
+			}
+			// Hold the open-thread proof until the first watch snapshot has
+			// moved the reply out of the workspace and into this review.
+			proof := read()
+			if scenario == "resolved on arrival" {
+				view.Threads[0].Status = "resolved"
+			}
+			if scenario != "still launching" {
+				deliver(t, m, watchedView{view: view})
+			}
+			esc := tea.KeyMsg{Type: tea.KeyEsc}
+			var refresh tea.Cmd
+			switch scenario {
+			case "invalidated", "parked discarded", "cancel":
+				_, refresh = m.Update(watchedView{view: view})
+				if refresh == nil {
+					t.Fatal("missing refresh after arrival")
+				}
+			case "revoked after cancel":
+				deliver(t, m, esc)
+			}
+			_, quit := m.Update(proof)
+			if reads.Load() != 1 {
+				t.Fatal("expected a single scoped read before the refresh")
+			}
+			if refresh != nil {
+				if quit != nil || m.ctx.Err() != nil {
+					t.Fatal("quit before the arriving review's refresh settled")
+				}
+				requireScreen(t, m, "Checking saved draft", "Esc Cancel")
+				if other != nil {
+					if err := other.store.Discard(other.draft.record); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if scenario == "cancel" {
+					deliver(t, m, esc)
+				}
+				_, quit = m.Update(refresh())
+				if reads.Load() != 2 || other != nil && otherReads.Load() != 1 {
+					t.Fatal("expected only the parked checks and scheduled refresh")
+				}
+			}
+			switch scenario {
+			case "still launching", "open":
+				requireQuit(t, quit)
+				return
+			case "revoked after cancel":
+				requireQuit(t, quit)
+				if m.View() != "" || m.fatal == nil {
+					t.Fatal("cancel suppressed revocation")
+				}
+				return
+			}
+			if quit != nil || m.ctx.Err() != nil {
+				t.Fatal("quit after cancellation or loss of recovery")
+			}
+			if scenario == "parked discarded" {
+				requireScreen(t, m, offscreenDraftQuitWarning, "Esc Cancel")
+				return
+			}
+			if scenario != "cancel" {
+				requireScreen(t, m, draftQuitWarning, "Esc Cancel")
+				deliver(t, m, esc)
+			}
+			deliver(t, m, runes("R"))
+			requireScreen(t, m, "Kept draft 1/1", "Unsent", "read-only")
+		})
+	}
+}
+
 func TestWorkspaceQuitCancelStopsScopedRead(t *testing.T) {
 	started := make(chan struct{})
 	var reads atomic.Int32

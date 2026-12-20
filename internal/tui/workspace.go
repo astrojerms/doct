@@ -19,15 +19,14 @@ import (
 )
 
 // RunWorkspace gives each destination a new input reader, program, callback
-// queue and immutable binding. Only the scoped client and personal state
-// outlive a switch. An old save can finish, but cannot update the new program.
+// queue and immutable binding. An old save can finish, but cannot update the
+// new program.
 func RunWorkspace(target, author, link string, out io.Writer) error {
 	client, err := workspace.Open(target)
 	if err != nil {
 		return err
 	}
 	w := &workspaceState{client: client, target: target, author: author}
-	defer w.close()
 	return run(w.open(link, ""), out)
 }
 
@@ -36,7 +35,6 @@ type workspaceState struct {
 	// Program shutdown cancels commands without joining them. Do not close
 	// descriptors still in use by a local writer or a watch callback.
 	inflight sync.RWMutex
-	cleanups sync.WaitGroup
 
 	target, author string
 	actor          string
@@ -67,15 +65,6 @@ func (w *workspaceState) close() {
 	w.clearPersonal()
 	w.client.Close()
 	w.inflight.Unlock()
-	w.cleanups.Wait()
-}
-
-// Register and start the exact discard while accepting the receipt. The
-// retiring program may never run its command, so only delivery depends on it.
-func (w *workspaceState) startCleanup(discard tea.Cmd) tea.Cmd {
-	result := make(chan tea.Msg, 1)
-	w.cleanups.Go(func() { result <- discard() })
-	return func() tea.Msg { return <-result }
 }
 
 type offscreenDraftScope struct {
@@ -299,6 +288,7 @@ func (m *model) leaveDocument(fragment, notice string, interrupted bool) tea.Cmd
 		m.keptDrafts = keptDrafts{}
 	}
 	m.next = m.work.open(fragment, notice)
+	m.next.cleanups = m.cleanups
 	if interrupted && m.quitPending {
 		// Do not retain the unavailable view. If it owned a draft, this
 		// failure already disproves recovery; otherwise continue checking

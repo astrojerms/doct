@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -35,7 +36,7 @@ func Run(target, author string, out io.Writer, images asset.Set) error {
 }
 
 func run(m *model, out io.Writer) error {
-	defer func() { m.cancel() }()
+	defer func() { m.finishRun() }()
 	file, ok := out.(*os.File)
 	if !ok || !term.IsTerminal(file.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
 		return errors.New("tui requires a terminal for input and output")
@@ -111,6 +112,18 @@ func run(m *model, out io.Writer) error {
 	}
 }
 
+// Only the final program joins accepted receipts, after giving up the
+// terminal. Queued or fenced submissions never belong to this group.
+func (m *model) finishRun() {
+	m.cancel()
+	if m.work != nil {
+		m.work.close()
+	}
+	if m.cleanups != nil {
+		m.cleanups.Wait()
+	}
+}
+
 func (m *model) runEditorInTerminal(out *os.File, restore func() error) error {
 	// Ctrl+C in cooked mode goes to the whole foreground process group.
 	// Let the editor handle it without terminating the review as well.
@@ -166,6 +179,7 @@ type model struct {
 	launch              catalog.Target
 	share               *shareRequest
 	next                *model
+	cleanups            *sync.WaitGroup // Shared across programs in this terminal run.
 	display             terminalDisplay
 	keyFrame            *proposalFrame
 	console             *inputRead
@@ -247,6 +261,19 @@ type postDiscardedMsg struct {
 	post   *atomic.Uint32
 	record preferences.Draft
 	err    error
+}
+
+// Start the exact discard at acceptance. The retiring program may never
+// execute its command, so only result delivery can depend on it.
+func (m *model) discardPostedDraft(post *atomic.Uint32, checkpoint *draftCheckpoint) tea.Cmd {
+	if m.cleanups == nil {
+		m.cleanups = new(sync.WaitGroup)
+	}
+	result := make(chan postDiscardedMsg, 1)
+	m.cleanups.Go(func() {
+		result <- postDiscardedMsg{post, checkpoint.record, checkpoint.store.Discard(checkpoint.record)}
+	})
+	return func() tea.Msg { return <-result }
 }
 
 const (
@@ -549,14 +576,7 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.mark, m.draft, m.panel = nil, nil, nil
 			if checkpoint != nil {
-				post := msg.post
-				discard := func() tea.Msg {
-					return postDiscardedMsg{post, checkpoint.record, checkpoint.store.Discard(checkpoint.record)}
-				}
-				if m.work != nil {
-					return m, m.work.startCleanup(discard)
-				}
-				return m, discard
+				return m, m.discardPostedDraft(msg.post, checkpoint)
 			}
 		}
 		m.draftPost, m.task = nil, ""

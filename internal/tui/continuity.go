@@ -297,7 +297,7 @@ func (p draftQuitProof) matches(saved []preferences.Draft, eligible func(prefere
 type draftQuitCheck struct {
 	draftQuitProof                       // The current review, pinned across its fresh snapshot.
 	cancel         context.CancelFunc    // Stops the offscreen check on Escape.
-	verified       []offscreenDraftScope // Already checked targets, not their final checkpoint versions.
+	verified       []offscreenDraftScope // Nil until offscreen checks finish, possibly empty after arrival.
 }
 
 func (m *model) checkDraftQuit() tea.Cmd {
@@ -397,6 +397,19 @@ func (m *model) finishOffscreenDraftQuit(msg offscreenDraftResult) tea.Cmd {
 	if msg.err != nil {
 		m.warnOffscreenDraftQuit()
 		return nil
+	}
+	// Ctrl+C can precede the first watch snapshot. If arrive has since
+	// adopted a parked scope, its installed view now decides eligibility.
+	// Keep the exact versions and the completed checks for all other scopes.
+	if msg.current.store == nil && m.view.DocumentID != "" {
+		scope := m.draftScope()
+		for i := range msg.parked {
+			if msg.parked[i].scope == scope {
+				msg.current = msg.parked[i].draftQuitProof
+				msg.parked = slices.Delete(msg.parked, i, i+1)
+				break
+			}
+		}
 	}
 	// A watch notification invalidates the current view as soon as refresh
 	// schedules a read, even before the command runs. Resume on the last

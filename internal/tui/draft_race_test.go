@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -113,12 +114,121 @@ func TestConcurrentDraftSenders(t *testing.T) {
 // synctest can tell when shutdown is blocked on the outstanding receipt.
 type heldDraftStore struct {
 	*preferences.Terminal
-	release <-chan struct{}
+	started, release, done chan struct{}
 }
 
 func (s heldDraftStore) Discard(d preferences.Draft) error {
+	close(s.started)
+	defer close(s.done)
 	<-s.release
 	return s.Terminal.Discard(d)
+}
+
+func acceptHeldReply(t *testing.T, m *model, receipt appliedMsg) (heldDraftStore, tea.Cmd) {
+	t.Helper()
+	store := heldDraftStore{m.draft.store, make(chan struct{}), make(chan struct{}, 1), make(chan struct{})}
+	t.Cleanup(func() { close(store.release) })
+	receipt.checkpoint.store = store
+	_, discard := m.Update(receipt)
+	if discard == nil {
+		t.Fatal("accepted reply did not schedule its checkpoint cleanup")
+	}
+	synctest.Wait()
+	select {
+	case <-store.started:
+	default:
+		t.Fatal("cleanup did not start on acceptance without command delivery")
+	}
+	return store, discard
+}
+
+// Simulate Bubble Tea dropping the old program's command. Only final
+// terminal shutdown should wait for the blocked discard.
+func (s heldDraftStore) finishRun(t *testing.T, final *model) {
+	t.Helper()
+	closed := make(chan struct{})
+	go func() {
+		final.finishRun()
+		close(closed)
+	}()
+	synctest.Wait()
+	select {
+	case <-closed:
+		t.Error("terminal exited before the accepted checkpoint settled")
+	default:
+	}
+	s.release <- struct{}{}
+	<-closed
+	select {
+	case <-s.done:
+	default:
+		t.Fatal("terminal returned without completing the discard")
+	}
+}
+
+func TestAcceptedStandaloneReplyRetiresCheckpointAfterRevocation(t *testing.T) {
+	privateHome(t)
+	t.Setenv("DOCT_ORIGIN", "")
+	t.Setenv("DOCT_TOKEN", "")
+	held, revoke := make(chan struct{}), make(chan struct{}, 1)
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/document":
+			if reads.Add(1) == 2 {
+				close(held)
+				<-revoke
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			writeQuitReplySnapshot(w, "open", "r")
+		case r.Method == http.MethodPost && r.URL.Path == "/api/threads":
+			w.Write([]byte(`{"document_id":"A","instance":"live","revision":"r","path":"plan.md","thread":{"id":"t","status":"open","location":{"state":"detached"}}}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	defer close(revoke)
+	m := profileModel(t, server.URL, "Ada")
+	deliver(t, m, runes("rPublished"))
+	_, refresh := m.Update(connectionMsg{true})
+	if refresh == nil {
+		t.Fatal("expected a separate refresh")
+	}
+	refreshed := make(chan tea.Msg, 1)
+	go func() { refreshed <- refresh() }()
+	select {
+	case <-held:
+	case msg := <-refreshed:
+		t.Fatalf("refresh settled before reaching the held request: %T", msg)
+	}
+	_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if submit == nil {
+		t.Fatal("expected a reply submission during refresh")
+	}
+	receipt := submit().(appliedMsg)
+	if receipt.err != nil || receipt.unsent || receipt.checkpoint == nil {
+		t.Fatalf("saved reply was not accepted: %+v", receipt)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		store, discard := acceptHeldReply(t, m, receipt)
+		revoke <- struct{}{}
+		_, quit := m.Update(<-refreshed)
+		requireQuit(t, quit)
+		if !errors.Is(m.fatal, session.ErrAccess) || m.View() != "" {
+			t.Fatal("obsolete refresh did not hide the revoked view immediately")
+		}
+		store.finishRun(t, m)
+		if _, cmd := m.Update(discard()); cmd != nil || m.View() != "" {
+			t.Fatal("late cleanup affected the revoked review")
+		}
+	})
+	fresh := profileModel(t, server.URL, "Ada")
+	deliver(t, fresh, runes("B"))
+	requireScreen(t, fresh, "No saved drafts")
 }
 
 func TestAcceptedWorkspaceReplyRetiresCheckpointAfterHandoff(t *testing.T) {
@@ -156,13 +266,8 @@ func TestAcceptedWorkspaceReplyRetiresCheckpointAfterHandoff(t *testing.T) {
 				t.Fatalf("workspace reply was not accepted: %+v", receipt)
 			}
 			synctest.Test(t, func(t *testing.T) {
-				release := make(chan struct{}, 1)
-				defer close(release)
-				receipt.checkpoint.store = heldDraftStore{m.draft.store, release}
-				_, discard := m.Update(receipt)
-				if discard == nil {
-					t.Fatal("accepted reply did not schedule its checkpoint cleanup")
-				}
+				store, discard := acceptHeldReply(t, m, receipt)
+				final := m
 				if loss, ok := tc.leave.(watchedView); ok && errors.Is(loss.err, session.ErrAccess) {
 					_, quit := m.Update(loss)
 					requireQuit(t, quit)
@@ -177,25 +282,12 @@ func TestAcceptedWorkspaceReplyRetiresCheckpointAfterHandoff(t *testing.T) {
 						requireScreen(t, peer, "Unconfirmed", "Unsent")
 						deliver(t, peer, runes(" with more detail"))
 					}
-					_, quit := m.next.Update(runes("q"))
+					final = m.next
+					_, quit := final.Update(runes("q"))
 					requireQuit(t, quit)
 				}
 
-				// Bubble Tea dropped the old program's command. Only final
-				// workspace shutdown should wait for the blocked discard.
-				closed := make(chan struct{})
-				go func() {
-					m.work.close()
-					close(closed)
-				}()
-				synctest.Wait()
-				select {
-				case <-closed:
-					t.Error("workspace exited before the accepted checkpoint settled")
-				default:
-				}
-				release <- struct{}{}
-				<-closed
+				store.finishRun(t, final)
 
 				client, err := workspace.Open(server.URL)
 				if err != nil {

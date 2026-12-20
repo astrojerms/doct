@@ -169,6 +169,42 @@ func TestDraftQuitCancelDoesNotExitWhenSnapshotArrives(t *testing.T) {
 	}
 }
 
+func TestDetachedDraftViewerWarnsOnQuit(t *testing.T) {
+	ctrlC, esc := tea.KeyMsg{Type: tea.KeyCtrlC}, tea.KeyMsg{Type: tea.KeyEsc}
+	for _, key := range []tea.KeyMsg{runes("q"), ctrlC} {
+		t.Run(key.String(), func(t *testing.T) {
+			m := discussion(t, "Old review")
+			deliver(t, m, tea.WindowSizeMsg{Width: 64, Height: 10})
+			deliver(t, m, runes("rFirst line\n"+strings.Repeat("More text\n", 8)+"Last line"))
+
+			replacement := discussion(t, "New review")
+			if err := os.Rename(replacement.target+".doct.json", m.target+".doct.json"); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, m, connectionMsg{true})
+			deliver(t, m, esc)
+			requireScreen(t, m, "read-only · previous review", "First line", "Esc dismiss text")
+			deliver(t, m, runes("G"))
+			requireScreen(t, m, "Last line")
+			before := m.View()
+
+			if _, cmd := m.Update(key); cmd != nil || m.ctx.Err() != nil {
+				t.Fatal("quit without warning from the detached draft viewer")
+			}
+			requireScreen(t, m, draftQuitWarning, "Esc Cancel", "to discard")
+			deliver(t, m, esc)
+			if v := m.View(); v != before {
+				t.Fatalf("cancel did not return to the same scrolled viewer:\n%s\nwant:\n%s", v, before)
+			}
+
+			deliver(t, m, esc)
+			requireScreen(t, m, "Dismissed previous draft")
+			_, cmd := m.Update(key)
+			requireQuit(t, cmd)
+		})
+	}
+}
+
 func TestKeptCommentWarnsOnQuit(t *testing.T) {
 	m := localModel(t, "Passage")
 	deliver(t, m, runes("vcKept comment"))

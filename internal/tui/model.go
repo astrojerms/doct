@@ -233,7 +233,7 @@ type appliedMsg struct {
 	err    error
 }
 
-type skippedDraftPostMsg struct{}
+type skippedDraftPostMsg struct{ accessErr error }
 
 func (m *model) Init() tea.Cmd {
 	m.rendererStarted = true
@@ -447,6 +447,9 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 		if d := m.draft; d != nil {
 			m.checkpoint(d, false)
 		}
+		if msg.accessErr != nil {
+			return m, m.lockReview(msg.accessErr)
+		}
 		return m, m.afterDraftPost(m.quitPending)
 	case appliedMsg:
 		settlingExit := m.quitPending && m.draftPost != nil
@@ -601,8 +604,14 @@ func (m *model) submit(a session.Action) tea.Cmd {
 				err = session.ErrStale
 			}
 			if err != nil {
-				if post != nil && post.Load() && !errors.Is(err, session.ErrAccess) {
-					return skippedDraftPostMsg{}
+				if post != nil {
+					if errors.Is(err, session.ErrAccess) {
+						// No write was attempted, even if Ctrl+C has not fenced it.
+						return skippedDraftPostMsg{accessErr: err}
+					}
+					if post.Load() {
+						return skippedDraftPostMsg{}
+					}
 				}
 				return appliedMsg{err: err}
 			}

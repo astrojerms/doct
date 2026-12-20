@@ -275,6 +275,10 @@ func (m *model) leaveOrdinaryReview() tea.Cmd {
 }
 
 func (m *model) checkDraftQuit() tea.Cmd {
+	if p := m.panel; p != nil && p.detached != nil && p.detached.body != "" {
+		m.warnDraftQuit()
+		return nil
+	}
 	d := m.activeQuitDraft()
 	hasKept := false
 	for _, kept := range m.kept {

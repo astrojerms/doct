@@ -48,7 +48,7 @@ func (c *command) parse(args []string) error {
 	if c.DocumentID != "" {
 		// Workspace dispatch already consumed the root or origin and ID.
 		switch c.Op {
-		case "init", "purge", "author", "mcp", "tui":
+		case "init", "purge", "author", "mcp", "tui", "reattach-candidates":
 			return errWorkspaceUsage
 		case "read", "link", "follow":
 			return c.parseDestination(args)
@@ -57,7 +57,7 @@ func (c *command) parse(args []string) error {
 	var idKind string
 	switch c.Op {
 	case "init", "highlight", "comment", "threads", "search", "tui", "outline", "artifacts", "questions", "changes", "watch", "inbox", "summary", "notifications", "mcp", "trash", "author":
-	case "thread", "reply", "resolve", "reopen", "reattach", "suggest", "assign", "unassign", "request", "unhighlight", "delete-thread", "address":
+	case "thread", "reply", "resolve", "reopen", "reattach", "reattach-candidates", "suggest", "assign", "unassign", "request", "unhighlight", "delete-thread", "address":
 		idKind = "thread"
 	case "complete", "approve":
 		idKind = "request"
@@ -116,6 +116,8 @@ func (c *command) parse(args []string) error {
 	values := make(map[string]*string)
 	var start, end, target, expected string
 	switch c.Op {
+	case "reattach-candidates":
+		values["--start"], values["--revision"] = &start, &c.Revision
 	case "address":
 		// Never inferred: every target supplies the inspected guard and revision.
 		requireGuard = true
@@ -172,6 +174,9 @@ func (c *command) parse(args []string) error {
 
 	if err := c.options(args, values); err != nil {
 		return err
+	}
+	if c.Op == "reattach-candidates" && (start == "") != (c.Revision == "") {
+		return errors.New("continue with both --start and --revision from the inspected page")
 	}
 	if c.Op == "reply" && (c.Guard != "" || c.bodyStdin) {
 		if c.DocumentID != "" || !localMarkdown(c.path) {

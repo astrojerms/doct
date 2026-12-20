@@ -99,12 +99,17 @@ footer, #tools, #notice, dialog header, #preferences label, #command-list button
 #connection { margin-left: auto; color: var(--muted); gap: 8px; font-size: 13px; }
 #connection::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #be7c18; }
 #connection.live::before { background: #298569; box-shadow: 0 0 0 4px var(--tint); }
-.identity { color: var(--muted); gap: 5px; white-space: nowrap; }
+.identity { min-width: 0; flex-wrap: wrap; color: var(--muted); gap: 5px; white-space: nowrap; }
 .identity button { padding-inline: 6px; font-size: 13px; }
+.identity-help[open] { flex-basis: 100%; white-space: normal; }
+.identity-help summary { width: fit-content; min-height: 30px; margin: 0; padding-block: 5px; font-size: 13px; }
+.identity-help p { max-width: 36ch; color: var(--ink); }
 #save-name, #logout, #commands, #back, dialog header button { border-color: var(--rule); }
 #clear-name { color: var(--muted); }
 #author { width: clamp(88px, 10vw, 148px); color: var(--ink); padding-block: 6px; }
 #account { gap: 9px; min-width: 0; }
+.account-label { color: var(--muted); white-space: nowrap; }
+#account:has(#name:empty) .account-label { display: none; }
 #name { max-width: 18vw; }
 #role, .status, .unread, #count { font-size: 12px; font-weight: 650; padding: 3px 9px; border-radius: 20px; }
 #role, .status { color: var(--green); background: var(--tint); text-transform: capitalize; }
@@ -453,7 +458,8 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #message-link { resize: none; margin: 0; font: 14px/1.5 ui-monospace, monospace; }
 #preferences label { gap: 10px; padding-block: 9px; border-top: 1px solid var(--rule); }
 #preferences select { margin-left: auto; width: 47%; }
-#preferences-note, #command-count, #find-count { margin-block: 12px; color: var(--muted); font-size: 14px; }
+#confirm-help, #preferences-scope, #preferences-note, #command-count, #find-count { margin-block: 12px; color: var(--muted); font-size: 14px; }
+#confirm-help { margin-top: 0; }
 #command-query { width: 100%; }
 #command-list button, #choices button, #results button {
   width: 100%;
@@ -536,10 +542,29 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
   background: var(--paper);
 }
 #workspace-results button:first-child:hover:not(:disabled) { background: var(--tint); }
-#workspace-results bdi, #workspace-results span { display: block; }
-#workspace-results bdi:first-child { font-size: 16px; }
-#workspace-results span, #workspace-document code { color: var(--muted); font-size: 13px; font-weight: 400; }
-#workspace-results bdi:not(:first-child) { font-weight: 400; color: var(--ink); }
+#workspace-results li > button :is(bdi, span) { display: block; }
+#workspace-results li > button > bdi:first-child { font-size: 16px; }
+#workspace-results li > button > span, #workspace-document code { color: var(--muted); font-size: 13px; font-weight: 400; }
+#workspace-results li > button > bdi:not(:first-child) { font-weight: 400; color: var(--ink); }
+#workspace-results .workspace-target > summary {
+  width: fit-content;
+  min-height: 32px;
+  padding: 6px 12px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.workspace-target dl {
+  margin: 2px 12px 10px;
+  padding: 10px 12px;
+  background: var(--soft);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.workspace-target dt { color: var(--muted); }
+.workspace-target dd { margin-inline-start: 0; }
+.workspace-target dd + dt { margin-top: 6px; }
 #workspace-next { margin-left: auto; }
 #workspace-document { overflow-wrap: anywhere; margin-block: 0 12px; padding: 8px 0; }
 #workspace-document bdi { font-weight: 650; }
@@ -603,7 +628,7 @@ html[data-workspace] #workspace-open { flex: none; }
   #unsent-count { margin-right: auto; padding-inline: 7px; }
   #name { max-width: none; }
   #logout { margin-left: auto; }
-  #author { flex: 1; }
+  #author { flex: 1; min-width: 0; }
   #search span, #outline span { display: none; }
   #tools button { padding-inline: 8px; }
 }

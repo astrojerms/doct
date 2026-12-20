@@ -32,6 +32,32 @@ func TestPaletteReadingChoicesPreserveSelection(t *testing.T) {
 	}
 }
 
+func TestCompactIdentityAndSettingsHelp(t *testing.T) {
+	local := localModel(t, "Passage")
+	deliver(t, local, tea.WindowSizeMsg{Width: 52, Height: 16})
+	local.reader.Confirm = true
+	deliver(t, local, runes("?"))
+	requireScreen(t, local, "Your display name is not a sign-in.",
+		"Theme and density changes last for this session.",
+		"User settings.json supplies saved defaults.",
+		"Confirm before sending comments and replies: on.",
+		"Required destructive prompts still apply.")
+	requireFits(t, local)
+	deliver(t, local, runes("?A"))
+	requireScreen(t, local, "Default for this user in the CLI and terminal", "Enter save")
+	requireFits(t, local)
+
+	protected := actorModel(t, "commenter")
+	deliver(t, protected, tea.WindowSizeMsg{Width: 52, Height: 16})
+	protected.reader.Confirm = false
+	deliver(t, protected, runes("?"))
+	requireScreen(t, protected, "Alice (commenter)", "Signed-in account and role control access.",
+		"Confirm before sending comments and replies: off.")
+	if strings.Contains(protected.View(), "display name") || strings.Contains(protected.View(), "Fake") {
+		t.Fatal("protected help disclosed a local identity")
+	}
+}
+
 func TestReaderInspectsBareHighlight(t *testing.T) {
 	local := localModel(t, "Passage")
 	deliver(t, local, runes("v$H"))

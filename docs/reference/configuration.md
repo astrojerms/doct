@@ -13,20 +13,25 @@ For unfinished work, see [ordinary drafts](#resume-a-draft) or
 
 Open **Settings** in a [live review](../guides/browser.md). Changes save
 automatically for this browser profile and origin (scheme, host, and port).
+They don't follow your account to another address or change the shared review.
+In an open review, **Author** is a display name, not a sign-in. **Save name**
+explicitly remembers it in this browser profile for this origin. A protected
+review shows **Signed in as** and uses the account and role from the server.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | Theme | System | Follow your device, falling back to light. Choose Light or Dark to override it. |
 | Text size and reading width | Medium | Adjust each independently. |
 | Show resolved threads | On | Hide resolved threads when off. An explicit search status overrides this setting. |
-| Confirm status changes | Off | Prompt before resolving or reopening a thread. |
+| Confirm status changes | Off | Prompt before resolving or reopening a thread, not before posting a comment or reply. |
 | Single-key shortcuts | On | Turn off if they conflict with assistive technology. **Commands** and Ctrl-K (Command-K on Mac) still work. |
 
 ## Terminal and server settings
 
 For a temporary change, press `:` in the [terminal](../guides/terminal.md)
-and choose a theme or density. To save defaults, create `doct/settings.json`
-under your user configuration directory:
+and choose a theme or density. Press `?` to check whether ordinary comment
+and reply confirmations are enabled. To save defaults, create
+`doct/settings.json` under your user configuration directory:
 
 - **Linux:** `$XDG_CONFIG_HOME` if set, otherwise `~/.config`.
 - **macOS:** `~/Library/Application Support`.
@@ -63,6 +68,29 @@ invalid. **Never store credentials here.**
 Neither client lets you disable required destructive confirmations. CLI
 writes still don't prompt. For a [protected listener](../guides/sharing.md#invite-reviewers-over-https),
 use explicit flags instead of saving a network address.
+
+### Check which name a command uses
+
+For a write to a local file or an open listener, check these sources in order
+without making a test post:
+
+1. Look for `--author` in the actual command. This affects that invocation
+   and doesn't overwrite the saved name.
+2. From the same shell, use `printenv DOCT_AUTHOR` to check the exported
+   value. An unset or empty value doesn't override the saved name.
+3. Run `doct author --json` to read the saved preference. Its `author` field
+   is empty when nothing is saved; it doesn't report the flag, environment,
+   fallback, or signed-in account.
+4. If none is set, doct uses `local`. In an open or local terminal review,
+   the current display name is shown at the top.
+
+For protected HTTPS, [authenticate first](../guides/sharing.md#cli-authentication-and-write-guards),
+then check the account instead. For a visible thread, the result of
+`doct thread URL THREAD_ID --json` includes the authenticated `actor`.
+For a workspace, run `doct workspace ORIGIN list --json`.
+A display name doesn't grant permissions or override that identity. Use the
+[base address, not a message or workspace link](../guides/workspaces.md#choose-a-cli-target),
+as the live command target.
 
 ### If settings stop startup
 

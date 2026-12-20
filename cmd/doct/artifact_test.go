@@ -78,6 +78,7 @@ func TestArtifactCommentRequiresOneSelectionAndExactBinding(t *testing.T) {
 		t.Fatalf("wrong initial selection: %+v", added)
 	}
 	before := invoke(t, "threads", path, "--json")
+	rejectArtifactCommand(t, "reattach-candidates", path, added.Thread.ID, "--json")
 	rejectArtifactCommand(t, "comment", path, "--target", target, rev, empty, "--body=Stale")
 	if after := invoke(t, "threads", path, "--json"); before != after {
 		t.Fatalf("explicit empty expectation replaced after initialization: %s", after)

@@ -2,6 +2,7 @@ import {createArtifacts, originalSourceRange, targetLabel} from './artifacts.js'
 import {appendThreadTarget, createCollaboration} from './collaboration.js';
 import {nonblank} from './conversation.js';
 import {createDrafts} from './drafts.js';
+import {createPlacement} from './placement.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
 import {answerDetails, answerSummary, answerText, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
@@ -90,7 +91,7 @@ if (!shared) {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
 const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
-let source, sourceRuns, runs;
+let source, sourceRuns, runs, placementText;
 // Count Unicode characters, not UTF-8 bytes. Cache sparse checkpoints so
 // repeated selections in a long document don't each scan from the start.
 const positions = [];
@@ -312,7 +313,7 @@ function usePassage(target, replace) {
 $('#comment').onclick = () => usePassage(selected, false);
 $('#use').onclick = () => usePassage(selected, true);
 $('#comment-match').onclick = () => usePassage(searchHit?.target, draft?.op === 'comment');
-$('#attach').onclick = () => save({op: 'reattach', id: moving, ...selected});
+$('#attach').onclick = () => attach(moving, selected);
 
 function selectedPassage() {
   const {revision, start, quote} = selected;
@@ -321,12 +322,17 @@ function selectedPassage() {
 $('#copy-passage').onclick = () => workspace.share(selectedPassage());
 $('#bookmark-passage').onclick = () => workspace.bookmark(selectedPassage());
 
-function reattach(id) {
-  if (selected) return save({op: 'reattach', id, ...selected});
-  moving = id;
-  artifacts.sync();
-  showTools();
-  if (compact.matches) article.scrollIntoView();
+function attach({id, revision, instance}, {start, quote}) {
+  return save({op: 'reattach', id, revision, instance, start, quote});
+}
+
+function reattach(thread, opener) {
+  if (saving || !canEdit()) return;
+  const target = guarded('reattach', thread.controls[0]);
+  const selection = selected;
+  clearSelection();
+  opener.focus({preventScroll: true});
+  placement.show(target, thread.anchor.quote, selection, placementText, source);
 }
 
 function targetAction() {
@@ -579,6 +585,16 @@ const room = createRoom({
   onResolved: () => reader.filtersChanged(),
   search: () => reader.search(), outline: () => reader.outline(),
   nextUnread: () => reader.nextUnread(), nextMatch: delta => reader.nextMatch(delta)
+});
+const placement = createPlacement({
+  room, button, position, encoder, decoder, attach,
+  select(target) {
+    moving = target;
+    artifacts.sync();
+    showTools();
+    article.focus({preventScroll: true});
+    if (compact.matches) article.scrollIntoView();
+  }
 });
 const presence = createPresence({
   shared, room, request,
@@ -1081,8 +1097,9 @@ function threadCard(thread, i, previous, scrolls) {
     confirmAction(action, find('.resolve').textContent, `This will ${action.op} the discussion.`, control.guard);
   };
   if (!thread.target) {
+    find('.reattach').setAttribute('aria-haspopup', 'dialog');
     find('.reattach').onmousedown = event => event.preventDefault();
-    find('.reattach').onclick = () => reattach(id);
+    find('.reattach').onclick = event => reattach(thread, event.currentTarget);
   }
   const control = thread.controls[0];
   const actions = find('.thread-actions');
@@ -1366,6 +1383,13 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
     if (replaced && draft?.op === 'reply') draft.id = null;
     if (replaced && draft?.op === 'edit') draft.id = draft.parent = null;
   }
+  const inspected = placement.target || moving;
+  if (inspected && (switched || changed || !snapshot.threads.some(t =>
+      t.id === inspected.id && !t.target && t.controls[0].guard === inspected.guard))) {
+    placement.close();
+    clearSelection();
+    notify('The document or discussion changed. Open Reattach again to review the current text.');
+  }
   if (changed || switched) {
     if (draft && draft.op !== 'edit' && !draft.private) draft.revision = null;
     CSS.highlights?.delete('draft');
@@ -1374,8 +1398,8 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   }
   const replacement = !switched && marginFocus(focused);
   const focusTop = replacement && visibleMarginTop(focused);
+  if (changed) placementText = markdown;
   if (redraw) renderDocument(markdown, html, changed ? bytes : source);
-  if (moving && !snapshot.threads.some(t => t.id === moving && !t.target)) clearSelection();
   view = snapshot;
   presence.bind(view, updates.prefix);
   artifacts.render(view);
@@ -1823,6 +1847,7 @@ function clearReview(endSession = false) {
   rounds.clear();
   reader.clear(endSession);
   drafts.reset(endSession);
+  placement.close();
   room.clear();
   closeDialog();
   showTrash(false);
@@ -1835,7 +1860,7 @@ function clearReview(endSession = false) {
   ranges.clear();
   allRanges.clear();
   CSS.highlights?.clear();
-  source = sourceRuns = runs = view = draft = follow = linkedReview = null;
+  source = sourceRuns = runs = placementText = view = draft = follow = linkedReview = null;
   positions.length = 0;
   composerDetails.open = false;
   composerDetails.querySelector('p').textContent = '';

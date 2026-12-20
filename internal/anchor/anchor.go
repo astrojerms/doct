@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"strings"
 	"unicode"
@@ -94,19 +95,34 @@ func matches(source, quote []byte) (int, bool) {
 	return first, first >= 0 && bytes.Contains(source[first+1:], quote)
 }
 
+// ExactStarts yields overlapping byte starts at or after from. A candidate
+// alone is not enough evidence for Locate to move a discussion.
+func ExactStarts(source, quote string, from int) iter.Seq[int] {
+	return exactStarts(source, quote, from, strings.Index)
+}
+
+// Use the snapshot's native representation without copying the document.
+func exactStarts[S string | []byte](source, quote S, from int, index func(S, S) int) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		for pos := from; pos >= 0 && len(quote) > 0 && pos <= len(source)-len(quote); {
+			next := index(source[pos:], quote)
+			if next < 0 || !yield(pos+next) {
+				return
+			}
+			pos += next + 1
+		}
+	}
+}
+
 func ambiguousQuote(source, quote []byte, first int) error {
 	starts := []int{first}
-	for pos := first + 1; ; {
-		next := bytes.Index(source[pos:], quote)
-		if next < 0 {
-			return fmt.Errorf("ambiguous quote: specify a byte start from %v", starts)
-		}
+	for start := range exactStarts(source, quote, first+1, bytes.Index) {
 		if len(starts) == 8 {
 			return fmt.Errorf("ambiguous quote: specify a byte start (first matches: %v)", starts)
 		}
-		starts = append(starts, pos+next)
-		pos += next + 1
+		starts = append(starts, start)
 	}
+	return fmt.Errorf("ambiguous quote: specify a byte start from %v", starts)
 }
 
 func (a *Anchor) captureContext(source []byte) {

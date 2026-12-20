@@ -48,10 +48,11 @@ func messageIndex(t *session.Thread, id string) int {
 func (m *model) manage(key string) {
 	if key == "A" {
 		if m.view.Actor != nil {
-			m.notice = "Not permitted · authenticated display name"
+			m.notice = "Your signed-in account sets your name"
 			return
 		}
 		m.draft = &draft{Action: session.Action{Op: "author"}}
+		m.notice = "Default for this user in the CLI and terminal"
 		return
 	}
 	if key != "m" && !m.canResolve() {

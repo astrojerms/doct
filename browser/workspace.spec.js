@@ -11,6 +11,7 @@ const second = Buffer.byteLength(source.slice(0, source.lastIndexOf('queue')));
 const privateText = 'Confidential routing details';
 const rows = page => page.locator('#workspace-results button[data-document-id]');
 const row = (page, doc) => page.locator(`#workspace-results button[data-document-id="${doc.id}"]`);
+const targetDetails = choice => choice.locator('+ details');
 const stored = page => page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
 const live = { timeout: 10000 };
 
@@ -102,12 +103,26 @@ test('count current discussions and answer one of two namesakes by keyboard', { 
   await expect(row(page, plan)).toContainText(/3 threads\s*·\s*2 open/);
   for (const doc of [design, plan]) {
     await expect(row(page, doc)).toContainText(doc.path);
-    await expect(row(page, doc)).toContainText(doc.id);
+    await expect(page.locator('#workspace-results')).not.toContainText(doc.id, { useInnerText: true });
   }
   await expect(page.locator('#workspace-results')).not.toContainText(/private|ignored|unrelated/);
-  // No document stream is open. New work must still reach the visible tree.
+  const origin = page.url();
+  const details = targetDetails(row(page, design));
+  const inspect = details.locator('summary');
+  await row(page, design).focus();
+  await page.keyboard.press('Tab');
+  await expect(inspect).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(details.locator('dl')).toBeVisible();
+  await expect(details).toContainText(design.id);
+  await expect(page).toHaveURL(origin);
+  // No document stream is open. A changed tree keeps the same inspected row and keyboard focus.
   cli('comment', design.file, '--quote', 'cost', '--body', 'New work');
   await expect(row(page, design)).toContainText(/2 threads\s*·\s*2 open/, live);
+  await expect(inspect).toBeFocused();
+  await expect(details.locator('dl')).toBeVisible();
+  await page.keyboard.press('Space');
+  await expect(details.locator('dl')).toBeHidden();
   await page.locator('#author').fill('Sam');
   await page.locator('#workspace-inbox').press('Enter');
   await expect(row(page, design)).toContainText(/request/i);
@@ -132,6 +147,20 @@ test('count current discussions and answer one of two namesakes by keyboard', { 
   await expect(result).toBeFocused();
   await expect(result).toBeInViewport();
   await expect(result).not.toHaveCSS('outline-style', 'none');
+  await expect(result).toContainText(/Message.*Check @Sam/is);
+  const resultDetails = targetDetails(result);
+  await expect(resultDetails.locator('dl')).toBeHidden();
+  await page.keyboard.press('Tab');
+  await expect(resultDetails.locator('summary')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(resultDetails.locator('dl')).toBeVisible();
+  for (const id of [plan.id, thread.id, mention.id]) {
+    await expect(resultDetails).toContainText(id);
+  }
+  await expect(page).toHaveURL(origin);
+  expect(urls.some(value => new URL(value).pathname.startsWith('/d/'))).toBe(false);
+  await page.keyboard.press('Shift+Tab');
+  await expect(result).toBeFocused();
   await page.keyboard.press('Enter');
   await active(page, plan);
   const note = card(page, thread.id);
@@ -242,7 +271,17 @@ test('preserve exact byte targets in search, bookmarks and pasted links; never r
     await expect(row(page, doc).last()).toHaveAttribute('data-start', String(second));
     await expect(row(page, doc).last()).toHaveAttribute('data-end', String(second + 5));
   }
-  await row(page, design).last().click();
+  const exactResult = row(page, design).last();
+  const precise = targetDetails(exactResult);
+  await expect(exactResult).toContainText(/design\/notes\.md.*Source passage.*queue/is);
+  await expect(precise.locator('dl')).toBeHidden();
+  await precise.locator('summary').press('Enter');
+  await expect(precise.locator('dl')).toBeVisible();
+  await expect(precise).toContainText(revision);
+  await expect(precise.locator('dt').last()).toHaveText('UTF-8 byte range (zero-based, end exclusive)');
+  await expect(precise.locator('dd').last()).toHaveText(`[${second}, ${second + 5})`);
+  expect(new URL(page.url()).hash).toBe('');
+  await exactResult.press('Enter');
   await active(page, design);
   const match = page.locator('#source-match');
   await expect(match.locator('mark')).toHaveText('queue');
@@ -391,6 +430,11 @@ test.describe('narrow workspace', () => {
       if (new URL(req.url()).origin !== url) external.push(req.url());
     });
     await gotoReview(page, url);
+    const nameHelp = page.locator('.identity-help');
+    await nameHelp.locator('summary').tap();
+    await expect(nameHelp.locator('p')).toBeVisible();
+    await expect(nameHelp).toContainText('This is a display name, not a sign-in.');
+    await nameHelp.locator('summary').tap();
     await page.locator('#author').fill('Sam');
     await page.locator('#workspace-search').tap();
     await page.locator('#workspace-query').fill('Fake review');
@@ -401,11 +445,20 @@ test.describe('narrow workspace', () => {
     await page.locator('#workspace-inbox').tap();
     await expect(row(page, design)).toContainText(/mention/i);
     await expect(rows(page)).toHaveCount(2);
+    const inspect = targetDetails(row(page, design));
+    await inspect.locator('summary').tap();
+    await expect(inspect.locator('dl')).toBeVisible();
     for (const selector of ['html', '#workspace', '#workspace-results']) {
       expect(await page.locator(selector).evaluate(el => el.scrollWidth - el.clientWidth), selector).toBeLessThanOrEqual(1);
     }
     await row(page, design).tap();
     await active(page, design);
+    await page.locator('#settings').tap();
+    const settings = page.locator('#preferences');
+    await expect(settings).toBeVisible();
+    await expect(settings).toContainText('this browser and address, not to your account');
+    await expect(settings.getByLabel('Confirm status changes')).toHaveAccessibleDescription(/resolving or reopening.*not before posting/);
+    await button(settings, 'Close').tap();
     const note = card(page, thread.id);
     await expect(note).toHaveAttribute('aria-current', 'true');
     await expect(note).toBeInViewport();
@@ -485,6 +538,14 @@ test('scope protected catalogs and links, decide an agent proposal and forget pr
   const tree = page.waitForResponse(res => res.url() === `${url}/api/workspace` && res.ok());
   await signIn(page, editor);
   await expect(rows(page)).toHaveCount(2);
+  await expect(page.locator('#account')).toContainText('Signed in as');
+  await expect(page.locator('.identity-help')).toBeHidden();
+  const inspect = targetDetails(row(page, plan));
+  await inspect.locator('summary').press('Enter');
+  await expect(inspect.locator('dl')).toBeVisible();
+  await expect(inspect).toContainText(plan.id);
+  await expect(page.locator('#workspace-results')).not.toContainText(restricted.id);
+  expect(new URL(page.url()).hash).toBe('');
   const catalog = await (await tree).text();
   for (const value of [privateText, restricted.path, restricted.id, excluded.path, excluded.id, editor.token, agent.token]) {
     expect(catalog.includes(value)).toBe(false);
@@ -1221,6 +1282,10 @@ test('remove a missing review without logging out; revoke an idle search and a c
   await other.locator('#workspace-submit').click();
   await expect(row(other, plan)).toHaveAttribute('data-thread-id', thread.id);
   await expect(rows(other)).toHaveCount(1);
+  const inspect = targetDetails(row(other, plan));
+  await inspect.locator('summary').press('Enter');
+  await expect(inspect.locator('dl')).toBeVisible();
+  await expect(inspect).toContainText(thread.id);
   rmSync(session.access);
   for (const tab of [other, page]) {
     await expectSignedOut(tab);

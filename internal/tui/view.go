@@ -664,6 +664,21 @@ func suffix(s string, width int) string {
 func (m *model) helpLines() []string {
 	var lines []string
 	add := func(text string) { lines = wrap(lines, text, m.width) }
+	if m.view.Actor != nil {
+		add("Signed-in account and role control access.")
+	} else {
+		add("Your display name is not a sign-in.")
+	}
+	add("Theme and density changes last for this session.")
+	add("User settings.json supplies saved defaults.")
+	if !m.readOnly() && m.batch == nil {
+		if m.reader.Confirm {
+			add("Confirm before sending comments and replies: on.")
+		} else {
+			add("Confirm before sending comments and replies: off.")
+		}
+		add("Required destructive prompts still apply.")
+	}
 	if m.canParticipate() {
 		add(": Join presence · Enter to check your name and audience · y to join")
 		add("Joining shares your name with other participants in this document")
@@ -685,7 +700,7 @@ func (m *model) helpLines() []string {
 	add("Ctrl+L              Review → Focus (threads) → Reader (document) → Review")
 	add("Tab                 switch panes, even when collapsed or drafting")
 	add(":                   command palette · type to narrow · ↑/↓ then Enter")
-	add("In the palette      choose view, density or theme for this session")
+	add("In the palette      choose view, density or theme")
 	if !m.remote && len(m.images) != 0 {
 		add(": image previews    show or hide thumbnails from local --asset grants")
 	}
@@ -720,7 +735,7 @@ func (m *model) helpLines() []string {
 	}
 	add("> / <               evidence for this thread / back to the original quote")
 	if m.view.Actor == nil && m.work == nil && m.batch == nil {
-		add("A                   save display author · empty Enter clears")
+		add("A                   save CLI / terminal display name · empty Enter clears")
 	}
 	if m.canResolve() {
 		add("U / D               Remove highlight / Delete thread")

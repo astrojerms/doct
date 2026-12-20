@@ -249,8 +249,12 @@ func TestTerminalAccessLossSettlesDefinitelyUnsentDraft(t *testing.T) {
 				msg = <-receipt
 			}
 			if !tc.noInterrupt {
-				deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
-				requireScreen(t, m, "Waiting for receipt")
+				m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+				if tc.postStarted {
+					requireScreen(t, m, "Waiting for receipt")
+				} else {
+					requireScreen(t, m, "Checking saved draft")
+				}
 			}
 			if tc.refreshRevokes {
 				revokeRefresh <- struct{}{}
@@ -351,8 +355,22 @@ func TestTerminalFencesPostWithLockedDraftDirectory(t *testing.T) {
 			}
 
 			if scenario == "interrupt" {
-				deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
-				requireScreen(t, m, "Waiting for receipt")
+				checked := make(chan tea.Cmd, 1)
+				go func() {
+					_, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+					if read == nil {
+						checked <- nil
+						return
+					}
+					_, quit := m.Update(read())
+					checked <- quit
+				}()
+				select {
+				case quit := <-checked:
+					requireQuit(t, quit)
+				case <-time.After(time.Second):
+					t.Fatal("checking exit waited for the draft directory lock")
+				}
 			} else {
 				_, quit := m.Update(stoppedMsg{err: session.ErrAccess})
 				if !errors.Is(m.fatal, session.ErrAccess) || m.View() != "" || m.draft != nil || quit == nil {
@@ -374,15 +392,8 @@ func TestTerminalFencesPostWithLockedDraftDirectory(t *testing.T) {
 			}
 			select {
 			case msg := <-receipt:
-				_, next := m.Update(msg)
-				if scenario == "interrupt" {
-					if next == nil {
-						t.Fatal("fenced write did not check the saved draft")
-					}
-					_, quit := m.Update(next())
-					requireQuit(t, quit)
-				} else if next != nil {
-					t.Fatal("late worker dispatched work after revocation")
+				if _, next := m.Update(msg); next != nil {
+					t.Fatal("late worker dispatched work after exit")
 				}
 			case <-time.After(time.Second):
 				t.Fatal("worker did not settle after releasing the storage lock")
@@ -430,15 +441,24 @@ func TestTerminalPreflightFailureSettlesDefinitelyUnsentReply(t *testing.T) {
 				t.Fatal("expected a draft submission")
 			}
 
-			// The worker already returned the 503 before Ctrl+C could fence it.
+			// The worker already returned the 503 before Ctrl+C could fence
+			// it, but its undelivered error must not affect the quit check.
 			result := send()
+			var refresh tea.Cmd
 			if scenario == "interrupt after result" {
-				deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
-				requireScreen(t, m, "Waiting for receipt")
+				_, refresh = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+				requireScreen(t, m, "Checking saved draft")
+				if _, cmd := m.Update(result); cmd != nil || strings.Contains(m.notice, "HTTP 503") {
+					t.Fatal("fenced preflight error affected the quit check")
+				}
+			} else {
+				_, refresh = m.Update(result)
+				if !strings.Contains(m.notice, "HTTP 503") {
+					t.Fatalf("preflight failure was not reported as unsent: %q\n%s", m.notice, m.View())
+				}
 			}
-			_, refresh := m.Update(result)
-			if refresh == nil || m.draft == nil || m.draft.unconfirmed || !strings.Contains(m.notice, "HTTP 503") {
-				t.Fatalf("preflight failure was not reported as unsent: %q\n%s", m.notice, m.View())
+			if refresh == nil || m.draft == nil || m.draft.unconfirmed {
+				t.Fatal("missing refresh or definitely unsent reply after failed preflight")
 			}
 			_, next := m.Update(refresh())
 			if scenario == "interrupt after result" {

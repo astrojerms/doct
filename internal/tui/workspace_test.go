@@ -733,44 +733,125 @@ func writeQuitReplySnapshot(w http.ResponseWriter, status, revision string) {
 	fmt.Fprintf(w, `{"document_id":"A","instance":"live","revision":%q,"path":"plan.md","markdown":"Offscreen private source","threads":[{"id":"t","status":%q,"location":{"state":"detached"}}]}`, revision, status)
 }
 
-func TestWorkspaceQuitStillChecksCurrentDraftAfterOffscreenRecovery(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/d/A/api/document" {
-			t.Errorf("offscreen check read unrelated route %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		writeQuitReplySnapshot(w, "open", "r")
-	}))
-	defer server.Close()
-	m := workspaceReply(t, server.URL, nil)
-	w, other := m.work, m.view
-	leaveWorkspaceView(t, m, tea.KeyMsg{Type: tea.KeyCtrlW})
-	other.DocumentID, other.Path = "B", "other.md"
-	m = openWorkspaceView(t, w, other)
-	deliver(t, m, runes("rCurrent reply"))
-	before := m.View()
-	_, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
-	if read == nil {
-		t.Fatal("did not check the offscreen reply")
-	}
-	result := read()
-	// A visible-document snapshot during the offscreen check cannot be
-	// confused with its result or satisfy the later fresh current check.
-	deliver(t, m, snapshotMsg{view: other})
-	requireScreen(t, m, "Checking saved draft")
-	_, current := m.Update(result)
-	if current == nil || m.ctx.Err() != nil {
-		t.Fatal("quit without a fresh check of the current draft")
-	}
-	other.Threads = nil
-	if _, cmd := m.Update(snapshotMsg{view: other}); cmd != nil {
-		t.Fatal("exit proceeded after the current reply target disappeared")
-	}
-	requireScreen(t, m, draftQuitWarning, "Esc Cancel")
-	deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
-	if screen := screenText(m); !strings.Contains(screen, "Current reply") || strings.Contains(screen, "Offscreen private source") {
-		t.Fatalf("did not retain the visible draft on Cancel:\n%s\nbefore:\n%s", screen, before)
+func TestWorkspaceQuitChecksCurrentThenRechecksExactDrafts(t *testing.T) {
+	for _, scenario := range []string{"valid", "resolved current", "parked discarded during current read", "parked replaced after proof", "current discarded after proof"} {
+		t.Run(scenario, func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{}, 1)
+			var currentReads, parkedReads atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/d/B/api/document":
+					if currentReads.Add(1) == 1 {
+						close(started)
+					}
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+					status := "open"
+					if scenario == "resolved current" {
+						status = "resolved"
+					}
+					fmt.Fprintf(w, `{"document_id":"B","instance":"live","revision":"r","path":"other.md","markdown":"Passage","threads":[{"id":"t","status":%q,"location":{"state":"detached"}}]}`, status)
+				case r.Method == http.MethodGet && r.URL.Path == "/d/A/api/document":
+					parkedReads.Add(1)
+					writeQuitReplySnapshot(w, "open", "r")
+				default:
+					t.Errorf("exit read unrelated route %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			defer close(release)
+
+			m := workspaceReply(t, server.URL, nil)
+			w, view, parkedStore, parkedRecord := m.work, m.view, m.store, m.draft.record
+			leaveWorkspaceView(t, m, tea.KeyMsg{Type: tea.KeyCtrlW})
+			other := view
+			other.DocumentID, other.Path = "B", "other.md"
+			m = openWorkspaceView(t, w, other)
+			deliver(t, m, runes("rCurrent reply"))
+			_, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			if read == nil {
+				t.Fatal("did not schedule the current draft check")
+			}
+			result := make(chan tea.Msg, 1)
+			go func() { result <- read() }()
+			select {
+			case <-started:
+			case <-result:
+				t.Fatal("did not read the current document first")
+			case <-time.After(2 * time.Second):
+				t.Fatal("current check did not start")
+			}
+			requireScreen(t, m, "Checking saved draft", "Esc Cancel")
+			if scenario == "parked discarded during current read" {
+				if err := parkedStore.Discard(parkedRecord); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release <- struct{}{}
+			var parked tea.Cmd
+			select {
+			case msg := <-result:
+				_, parked = m.Update(msg)
+			case <-time.After(2 * time.Second):
+				t.Fatal("current read did not finish")
+			}
+
+			warning := draftQuitWarning
+			var quit tea.Cmd
+			if scenario == "resolved current" {
+				if parked != nil {
+					t.Fatal("checked another document despite the current reply being unrecoverable")
+				}
+			} else {
+				if parked == nil {
+					t.Fatal("did not check the parked reply after the current draft")
+				}
+				proof := parked()
+				switch scenario {
+				case "parked discarded during current read", "parked replaced after proof":
+					warning = offscreenDraftQuitWarning
+					if scenario == "parked replaced after proof" {
+						// Identical text, but a different checkpoint version.
+						if err := parkedStore.SaveDraft(&parkedRecord); err != nil {
+							t.Fatal(err)
+						}
+					}
+				case "current discarded after proof":
+					if err := m.store.Discard(m.draft.record); err != nil {
+						t.Fatal(err)
+					}
+				}
+				_, quit = m.Update(proof)
+				if parkedReads.Load() != 1 {
+					t.Fatal("did not read exactly the one parked draft's document")
+				}
+			}
+			if currentReads.Load() != 1 {
+				t.Fatal("did not use exactly one current snapshot for exit")
+			}
+			if scenario == "valid" {
+				requireQuit(t, quit)
+				return
+			}
+			if quit != nil || m.ctx.Err() != nil {
+				t.Fatal("quit despite a missing or invalid checkpoint")
+			}
+			requireScreen(t, m, warning, "Esc Cancel")
+			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+			requireScreen(t, m, "Current reply")
+			if screen := screenText(m); strings.Contains(screen, "Offscreen private source") || strings.Contains(screen, "Unsent") {
+				t.Fatalf("the quit check displayed another document:\n%s", screen)
+			}
+			if warning == offscreenDraftQuitWarning {
+				fresh := openWorkspaceView(t, w, view)
+				deliver(t, fresh, runes("R"))
+				requireScreen(t, fresh, "Unsent", "read-only")
+			}
+		})
 	}
 }
 
@@ -864,7 +945,9 @@ func TestWorkspaceUnavailableHandoffKeepsFencedReplyUnsent(t *testing.T) {
 	if _, write := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); write == nil {
 		t.Fatal("expected a queued reply")
 	}
-	deliver(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	if _, proof := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC}); proof == nil {
+		t.Fatal("fenced reply should start a fresh check before exit")
+	}
 	leaveWorkspaceView(t, m, watchedView{err: catalog.ErrUnavailable})
 	requireScreen(t, m.next, offscreenDraftQuitWarning, "Esc Cancel")
 	fresh := openWorkspaceView(t, w, view)
@@ -1029,7 +1112,8 @@ func retireWorkspaceReply(t *testing.T, m *model, action string) {
 			if marked, err := store.MarkDraftSending(&record, func() bool { return true }); !marked || err != nil {
 				t.Fatalf("mark submitted checkpoint: marked=%t err=%v", marked, err)
 			}
-			_, cleanup := m.Update(appliedMsg{checkpoint: &draftCheckpoint{store: store, record: record}})
+			m.draftPost.Store(draftPostStarted)
+			_, cleanup := m.Update(appliedMsg{post: m.draftPost, checkpoint: &draftCheckpoint{store: store, record: record}})
 			if cleanup == nil {
 				t.Fatal("accepted submission did not settle its checkpoint")
 			}
@@ -1129,7 +1213,7 @@ func TestWorkspaceInterruptedReplyIdentity(t *testing.T) {
 				m.Update(runes("r"))
 				deliver(t, m, snapshotMsg{view: reopened})
 				m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-				m.Update(appliedMsg{err: session.ErrSnapshotInterrupted})
+				m.Update(appliedMsg{post: m.draftPost, err: session.ErrSnapshotInterrupted})
 				deliver(t, m, snapshotMsg{view: reopened})
 				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
 			}

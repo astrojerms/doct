@@ -69,17 +69,19 @@ func (w *workspaceState) close() {
 }
 
 type offscreenDraftScope struct {
-	scope   draftScope
-	records []preferences.Draft
+	scope draftScope
+	draftQuitProof
 }
 
-// Only the outcome comes back to Update, never a view or source text.
+// Only checkpoint evidence comes back to Update, never an offscreen view.
 type offscreenDraftResult struct {
-	check *draftQuitCheck
-	err   error
+	check   *draftQuitCheck
+	current draftQuitProof
+	parked  []offscreenDraftScope
+	err     error
 }
 
-func (m *model) checkOffscreenDrafts() (cmd tea.Cmd, missing bool) {
+func (m *model) checkOffscreenDrafts(current draftQuitProof) (cmd tea.Cmd, missing bool) {
 	w := m.work
 	if w == nil {
 		return nil, false
@@ -102,7 +104,7 @@ func (m *model) checkOffscreenDrafts() (cmd tea.Cmd, missing bool) {
 			}
 		}
 		if len(records) != 0 {
-			pending = append(pending, offscreenDraftScope{scope, records})
+			pending = append(pending, offscreenDraftScope{scope, draftQuitProof{records: records}})
 		}
 	}
 	if len(pending) == 0 {
@@ -114,12 +116,14 @@ func (m *model) checkOffscreenDrafts() (cmd tea.Cmd, missing bool) {
 	target := w.target
 	return w.request(m.ctx, func() tea.Msg {
 		defer cancel()
-		return offscreenDraftResult{check, verifyOffscreenDrafts(ctx, w.client, target, pending)}
+		err := verifyOffscreenDrafts(ctx, w.client, target, pending)
+		return offscreenDraftResult{check, current, pending, err}
 	}), false
 }
 
 func verifyOffscreenDrafts(ctx context.Context, client *workspace.Client, target string, pending []offscreenDraftScope) error {
-	for _, entry := range pending {
+	for i := range pending {
+		entry := &pending[i]
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -151,13 +155,10 @@ func verifyOffscreenDrafts(ctx context.Context, client *workspace.Client, target
 		if err != nil {
 			return err
 		}
-		for _, record := range entry.records {
-			if !slices.ContainsFunc(saved, func(d preferences.Draft) bool {
-				return keptRecord(d) == record && draftTargetCurrent(view, false, d)
-			}) {
-				return preferences.ErrDraftChanged
-			}
+		if !entry.matches(saved, func(d preferences.Draft) bool { return draftTargetCurrent(view, false, d) }) {
+			return preferences.ErrDraftChanged
 		}
+		entry.store = store
 	}
 	return ctx.Err()
 }

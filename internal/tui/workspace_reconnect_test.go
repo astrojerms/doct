@@ -63,7 +63,8 @@ func TestWorkspaceReconnectProtectsReply(t *testing.T) {
 				t.Fatalf("temporary interruption abandoned the reply:\n%s", m.View())
 			}
 			if change == "lost receipt" {
-				deliver(t, m, appliedMsg{err: fmt.Errorf("response lost")})
+				m.draftPost.Store(draftPostStarted)
+				deliver(t, m, appliedMsg{post: m.draftPost, err: fmt.Errorf("response lost")})
 			}
 			if _, send := m.Update(enter); send != nil {
 				t.Fatal("sent during disconnection")

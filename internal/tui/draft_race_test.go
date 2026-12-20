@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/astrojerms/doct/internal/catalog"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -103,6 +104,70 @@ func TestConcurrentDraftSenders(t *testing.T) {
 		t.Fatalf("wrong replies: %+v", got)
 	}
 	requireScreen(t, fresh, "No saved drafts")
+}
+
+func TestAcceptedWorkspaceReplyRetiresCheckpointAfterHandoff(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		leave   tea.Msg
+		replace bool
+	}{
+		{"switch document", tea.KeyMsg{Type: tea.KeyCtrlW}, false},
+		{"document unavailable", watchedView{err: catalog.ErrUnavailable}, false},
+		{"peer replaces checkpoint", tea.KeyMsg{Type: tea.KeyCtrlW}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/d/A/api/document":
+					writeQuitReplySnapshot(w, "open", "r")
+				case r.Method == http.MethodPost && r.URL.Path == "/d/A/api/threads":
+					w.Write([]byte(`{"document_id":"A","instance":"live","revision":"r","path":"plan.md","thread":{"id":"t","status":"open","location":{"state":"detached"}}}`))
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			m := workspaceReply(t, server.URL, nil)
+			v, key := m.view, m.draft.record.Key
+			_, submit := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if submit == nil {
+				t.Fatal("expected a workspace reply submission")
+			}
+			receipt := submit().(appliedMsg)
+			if receipt.err != nil || receipt.unsent {
+				t.Fatalf("workspace reply was not accepted: %+v", receipt)
+			}
+			_, discard := m.Update(receipt)
+			if discard == nil {
+				t.Fatal("accepted reply did not schedule its checkpoint cleanup")
+			}
+			leaveWorkspaceView(t, m, tc.leave)
+
+			if tc.replace {
+				peer := openWorkspaceView(t, m.work, v)
+				chooseWorkspaceDraft(t, peer, key, "r")
+				requireScreen(t, peer, "Unconfirmed", "Unsent")
+				deliver(t, peer, runes(" with more detail"))
+			}
+			result := discard()
+
+			fresh := openWorkspaceView(t, m.work, v)
+			notice := fresh.notice
+			if _, cmd := fresh.Update(result); cmd != nil || fresh.notice != notice {
+				t.Fatal("cleanup result affected the reopened review")
+			}
+			m.Update(result)
+			fresh.Update(runes("B"))
+			deliver(t, fresh, snapshotMsg{view: v})
+			if tc.replace {
+				requireScreen(t, fresh, "Saved draft 1/1", "Unsent with more detail")
+			} else {
+				requireScreen(t, fresh, "No saved drafts")
+			}
+		})
+	}
 }
 
 func TestNewerDraftDuringPost(t *testing.T) {

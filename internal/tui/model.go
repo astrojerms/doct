@@ -237,12 +237,14 @@ type draftCheckpoint struct {
 type appliedMsg struct {
 	result     session.Result
 	err        error
+	post       *atomic.Uint32
 	checkpoint *draftCheckpoint // Exact replacement written before the attempted post.
 	unsent     bool             // The write did not start; nil error means it was fenced.
 	markerErr  bool
 }
 
 type postDiscardedMsg struct {
+	post   *atomic.Uint32
 	record preferences.Draft
 	err    error
 }
@@ -258,6 +260,16 @@ const (
 func (m *model) fenceDraftPost() bool {
 	post := m.draftPost
 	return post != nil && (post.CompareAndSwap(draftPostQueued, draftPostFenced) || post.Load() == draftPostFenced)
+}
+
+// A fenced write can no longer take ownership of its checkpoint or post.
+// Explicit exit can check recovery immediately, without waiting for its worker.
+func (m *model) releaseFencedDraftPost() bool {
+	if !m.fenceDraftPost() {
+		return false
+	}
+	m.draftPost, m.task = nil, ""
+	return true
 }
 
 func (m *model) revokeDraftPost() {
@@ -480,11 +492,16 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 	case markedMsg:
 		return m, m.finishMark(msg)
 	case appliedMsg:
+		// A stale preflight still speaks for this live credential, but
+		// its other results must not settle a subsequent action.
 		if errors.Is(msg.err, session.ErrAccess) {
 			if m.bound != nil {
 				return m, m.unavailable(msg.err)
 			}
 			return m, m.lockReview(msg.err)
+		}
+		if msg.post != m.draftPost {
+			return m, nil
 		}
 		checkpoint := msg.checkpoint
 		if d := m.draft; d != nil && checkpoint != nil {
@@ -532,20 +549,20 @@ func (m *model) Update(msg tea.Msg) (_ tea.Model, cmd tea.Cmd) {
 			}
 			m.mark, m.draft, m.panel = nil, nil, nil
 			if checkpoint != nil {
-				// The accepted receipt owns only the checkpoint it marked.
-				// Keep exit pending until this exact discard has settled.
-				ctx := m.ctx
+				// The accepted receipt owns this exact marker even if the
+				// program hands off before its cleanup can run.
+				post := msg.post
 				return m, func() tea.Msg {
-					if ctx.Err() != nil {
-						return nil
-					}
-					return postDiscardedMsg{checkpoint.record, checkpoint.store.Discard(checkpoint.record)}
+					return postDiscardedMsg{post, checkpoint.record, checkpoint.store.Discard(checkpoint.record)}
 				}
 			}
 		}
 		m.draftPost, m.task = nil, ""
 		return m, m.afterDraftPost(settlingExit)
 	case postDiscardedMsg:
+		if msg.post != m.draftPost {
+			return m, nil
+		}
 		m.finishDiscard(msg.record, msg.err)
 		m.draftPost, m.task = nil, ""
 		return m, m.afterDraftPost(m.quitPending)
@@ -653,12 +670,12 @@ func (m *model) submit(a session.Action) tea.Cmd {
 	var preflight tea.Cmd
 	var apply tea.Cmd = func() tea.Msg {
 		result, err := session.ApplyWithAssets(ctx, target, a, images)
-		return appliedMsg{result: result, err: err}
+		return appliedMsg{result: result, err: err, post: post}
 	}
 	if doc := m.bound; doc != nil {
 		apply = m.work.request(ctx, func() tea.Msg {
 			result, err := doc.Apply(ctx, displayed, a)
-			return appliedMsg{result: result, err: err}
+			return appliedMsg{result: result, err: err, post: post}
 		})
 		if post != nil {
 			preflight = m.work.request(ctx, func() tea.Msg {
@@ -673,17 +690,19 @@ func (m *model) submit(a session.Action) tea.Cmd {
 		}
 	}
 	return func() tea.Msg {
+		skipped := appliedMsg{post: post, unsent: true}
 		if ctx.Err() != nil || post != nil && post.Load() == draftPostFenced {
-			return appliedMsg{unsent: true}
+			return skipped
 		}
 		if preflight != nil {
 			receipt, ok := preflight().(appliedMsg)
 			if !ok {
-				return appliedMsg{unsent: true}
+				return skipped
 			}
 			// An already-running preflight can report revocation even
 			// after the user has fenced the actual write.
 			if receipt.err != nil {
+				receipt.post = post
 				return receipt
 			}
 		}
@@ -693,15 +712,15 @@ func (m *model) submit(a session.Action) tea.Cmd {
 			}
 			if checkpoint.store != nil {
 				if post.Load() == draftPostFenced || ctx.Err() != nil {
-					return appliedMsg{unsent: true}
+					return skipped
 				}
 				receipt := checkpoint
 				marked, err := receipt.store.MarkDraftSending(&receipt.record, claim)
 				if err != nil {
-					return appliedMsg{err: err, unsent: true, markerErr: true}
+					return appliedMsg{err: err, post: post, unsent: true, markerErr: true}
 				}
 				if !marked {
-					return appliedMsg{unsent: true}
+					return skipped
 				}
 				msg, ok := apply().(appliedMsg)
 				if !ok {
@@ -711,7 +730,7 @@ func (m *model) submit(a session.Action) tea.Cmd {
 				return msg
 			}
 			if !claim() {
-				return appliedMsg{unsent: true}
+				return skipped
 			}
 		}
 		return apply()

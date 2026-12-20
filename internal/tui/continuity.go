@@ -270,27 +270,105 @@ func (m *model) hasActiveQuitCheckpoint(d *draft) bool {
 func (m *model) leaveOrdinaryReview() tea.Cmd {
 	m.quitPending = true
 	if m.draftPost != nil {
-		// Fence a queued write, but wait for its skip or receipt before
-		// deciding whether there is still any text to lose.
-		m.fenceDraftPost()
-		return nil
+		if m.releaseFencedDraftPost() {
+			return m.afterDraftPost(true)
+		}
+		return nil // A started write or its accepted receipt still needs to settle.
 	}
 	return m.checkDraftQuit()
 }
 
+type draftQuitProof struct {
+	store   *preferences.Terminal
+	records []preferences.Draft // Exact versions, without copies of the selections.
+}
+
+func (p draftQuitProof) matches(saved []preferences.Draft, eligible func(preferences.Draft) bool) bool {
+	for _, record := range p.records {
+		if !slices.ContainsFunc(saved, func(d preferences.Draft) bool {
+			return keptRecord(d) == record && (eligible == nil || eligible(d))
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 type draftQuitCheck struct {
-	store  *preferences.Terminal // The current review's profile, pinned across its fresh read.
-	cancel context.CancelFunc    // The independent offscreen check, if any.
+	draftQuitProof            // The current review, pinned across its fresh snapshot.
+	cancel context.CancelFunc // Set instead during the independent offscreen check.
 }
 
 func (m *model) checkDraftQuit() tea.Cmd {
-	if cmd, missing := m.checkOffscreenDrafts(); missing {
+	if p := m.panel; p != nil && p.detached != nil && p.detached.body != "" {
+		m.warnDraftQuit()
+		return nil
+	}
+	var records []preferences.Draft
+	if d := m.activeQuitDraft(); d != nil {
+		if !m.hasActiveQuitCheckpoint(d) {
+			m.warnDraftQuit()
+			return nil
+		}
+		records = append(records, keptRecord(d.record))
+	}
+	for _, drafts := range [2][]keptDraft{m.kept, m.parked} {
+		for _, kept := range drafts {
+			if !kept.message {
+				continue
+			}
+			if kept.record.Key == "" || kept.record.Body != kept.text.body {
+				m.warnDraftQuit()
+				return nil
+			}
+			records = append(records, kept.record)
+		}
+	}
+	if len(records) == 0 {
+		return m.checkParkedDraftQuit(draftQuitProof{})
+	}
+	if !m.streaming || m.refreshErr != nil || m.task != "" || m.store == nil || m.fileChanged() {
+		m.warnDraftQuit()
+		return nil
+	}
+	// Even without an invalidation, a peer may have changed a target.
+	// refresh marks any in-flight read dirty, so only a later read can
+	// finish the check. While it runs, input cannot change or post drafts.
+	m.quitChecking = &draftQuitCheck{draftQuitProof: draftQuitProof{m.store, records}}
+	return m.refresh()
+}
+
+func (m *model) finishDraftQuit() tea.Cmd {
+	current := m.quitChecking.draftQuitProof
+	if !m.currentDraftsRecoverable(current) {
+		m.warnDraftQuit()
+		return nil
+	}
+	return m.checkParkedDraftQuit(current)
+}
+
+func (m *model) currentDraftsRecoverable(proof draftQuitProof) bool {
+	if !m.streaming || m.refreshErr != nil || m.store == nil || *proof.store != *m.store || m.fileChanged() {
+		return false
+	}
+	saved, err := proof.store.Load(nil)
+	// Promote copies whose recovery B can no longer verify so cancelling
+	// leaves their text available in R without changing an open picker.
+	m.recoverParkedFrom(saved)
+	// A stale editor must not send, but an exact checkpoint can still be
+	// restored if its target (for example, a reopened thread) is current.
+	return err == nil && proof.matches(saved, m.eligible)
+}
+
+func (m *model) checkParkedDraftQuit(current draftQuitProof) tea.Cmd {
+	if cmd, missing := m.checkOffscreenDrafts(current); missing {
 		m.warnOffscreenDraftQuit()
 		return nil
 	} else if cmd != nil {
 		return cmd
 	}
-	return m.checkCurrentDraftQuit()
+	m.closeDraftQuit()
+	return m.quit()
 }
 
 func (m *model) finishOffscreenDraftQuit(msg offscreenDraftResult) tea.Cmd {
@@ -302,84 +380,26 @@ func (m *model) finishOffscreenDraftQuit(msg offscreenDraftResult) tea.Cmd {
 	if m.quitChecking != msg.check {
 		return nil
 	}
-	m.clearDraftQuitCheck()
 	if msg.err != nil {
 		m.warnOffscreenDraftQuit()
 		return nil
 	}
-	return m.checkCurrentDraftQuit()
-}
-
-func (m *model) checkCurrentDraftQuit() tea.Cmd {
-	if p := m.panel; p != nil && p.detached != nil && p.detached.body != "" {
+	// A peer can discard or replace a checkpoint while another snapshot
+	// is pending. Recheck all captured versions now, without reading any
+	// more document snapshots or installing any offscreen content.
+	for _, entry := range msg.parked {
+		saved, err := entry.store.Load(nil)
+		if err != nil || !entry.matches(saved, nil) {
+			m.warnOffscreenDraftQuit()
+			return nil
+		}
+	}
+	if msg.current.store != nil && !m.currentDraftsRecoverable(msg.current) {
 		m.warnDraftQuit()
 		return nil
 	}
-	d := m.activeQuitDraft()
-	hasKept := false
-	for _, drafts := range [2][]keptDraft{m.kept, m.parked} {
-		for _, kept := range drafts {
-			if !kept.message {
-				continue
-			}
-			hasKept = true
-			if kept.record.Key == "" || kept.record.Body != kept.text.body {
-				m.warnDraftQuit()
-				return nil
-			}
-		}
-	}
-	if d == nil && !hasKept {
-		m.closeDraftQuit()
-		return m.quit()
-	}
-	if !m.streaming || m.refreshErr != nil || m.task != "" || m.store == nil ||
-		m.fileChanged() || d != nil && !m.hasActiveQuitCheckpoint(d) {
-		m.warnDraftQuit()
-		return nil
-	}
-	// Even without an invalidation, a peer may have changed a target.
-	// refresh marks any in-flight read dirty, so only a later read can
-	// finish the check. While it runs, input cannot change or post drafts.
-	m.quitChecking = &draftQuitCheck{store: m.store}
-	return m.refresh()
-}
-
-func (m *model) finishDraftQuit() tea.Cmd {
-	if m.draftsRecoverableOnQuit() {
-		m.closeDraftQuit()
-		return m.quit()
-	}
-	m.warnDraftQuit()
-	return nil
-}
-
-func (m *model) draftsRecoverableOnQuit() bool {
-	if m.store == nil || *m.quitChecking.store != *m.store || m.fileChanged() {
-		return false
-	}
-	// Another terminal may have replaced or discarded a checkpoint
-	// regardless of whether its target still accepts drafts.
-	saved, err := m.store.Load(nil)
-	// Promote copies whose recovery B can no longer verify so cancelling
-	// leaves their text available in R without changing an open picker.
-	m.recoverParkedFrom(saved)
-	if err != nil {
-		return false
-	}
-	// A stale editor must not send, but its exact checkpoint can still
-	// be restored if the target (for example, a reopened thread) is current.
-	if d := m.activeQuitDraft(); d != nil && (!m.hasActiveQuitCheckpoint(d) || !m.eligible(d.record) || !slices.ContainsFunc(saved, func(record preferences.Draft) bool {
-		return reflect.DeepEqual(record, d.record)
-	})) {
-		return false
-	}
-	for _, kept := range m.kept {
-		if kept.message && !m.hasKeptCheckpoint(kept, saved) {
-			return false
-		}
-	}
-	return true
+	m.closeDraftQuit()
+	return m.quit()
 }
 
 func (m *model) clearDraftQuitCheck() {

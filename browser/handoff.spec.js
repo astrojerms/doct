@@ -4,7 +4,7 @@ const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { dirname, join } = require('node:path');
 const { task, host, serve, observe, relay, launch } = require('./handoff');
 const { openLive } = require('./open');
-const { test } = require('./present');
+const { test, coverNote } = require('./present');
 const { card, message } = require('./discussion');
 
 const agent = join(__dirname, '..', 'examples', 'agent.py');
@@ -85,7 +85,7 @@ test('hand off one design across the browser, host, MCP and terminal, then keep 
       await queuePassage(page, page.locator('#document em span[data-start]').first(), questions[1]);
       await expect(page.locator('#unsent-count')).toContainText('2 unsent');
       await page.locator('#preview-review').click();
-      await page.locator('#cover-note').fill(note);
+      await coverNote(page, note);
       await expect(page.locator('#review-items blockquote')).toHaveText([ownership, recovery]);
       await expect(page.locator('#review-items .review-body')).toHaveText(questions.slice(0, 2));
       await expect(page.locator('#cover-note')).toHaveValue(note);

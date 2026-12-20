@@ -31,6 +31,7 @@ func TestTUI(t *testing.T) {
 		"recovery", "live_recovery", "initialized", "draft_scope", "unavailable", "compact_draft_quit",
 		"proposals", "proposal_frames", "comparison_draft", "comparison_view", "live_pass", "decision_races", "collaboration",
 		"reopen_approval", "filter_approval", "denied_suggestion", "denied_request",
+		"reading_discovery",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			runTUI(t, t.TempDir(), scenario)

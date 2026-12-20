@@ -137,8 +137,11 @@ function visits(shared, notify, changed) {
   };
 }
 
-export function createReader({shared, room, navigate, active, cardFor, inspectTarget, project, mark, passage, notify, onFilter, onMatch}) {
-  const read = visits(shared, notify, filter);
+export function createReader({shared, room, navigate, active, cardFor, inspectTarget, project, mark, passage, notify, onFilter, onMatch, onVisits}) {
+  const read = visits(shared, notify, () => {
+    filter();
+    onVisits();
+  });
   const threads = new Set();
   let view, text, pattern, revealed, reading, headings;
   let sources = [], discussions = [];
@@ -214,6 +217,9 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
       lostMessage ? 'Selected message is outside the current results.' :
       thread && !threads.has(thread) ? 'Showing the selected thread outside the current results.' :
       `${threads.size} of ${view.threads.length} threads · ${!room.showResolved && !status.value ? 'Resolved hidden' : 'Filtered'}`;
+    if (!threads.size && view.threads.length) {
+      note.textContent += restricted || re ? ' Open Search to clear filters.' : ' Show resolved threads in Settings.';
+    }
     $('#total').textContent = $('#count').textContent = threads.size;
     $('#prev').disabled = $('#next').disabled = !threads.size;
     if (finder.open && !headings) list();
@@ -509,7 +515,7 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
   };
 
   return {
-    search, outline, nextUnread, nextMatch, step, filtersChanged, select, clearMatch, revealWorkspaceHit,
+    search, outline, nextUnread, nextMatch, step, filtersChanged, select, clearMatch, revealWorkspaceHit, unread: read.unread,
     update(snapshot, markdown) {
       if (view?.revision !== snapshot.revision) {
         // Preserve the query and discussion identity. A source position or

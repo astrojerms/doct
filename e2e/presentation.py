@@ -524,8 +524,13 @@ def interrupted_edit():
 
     drafts = ("First follow-up", "Earlier passage", "Other follow-up", "Open edit", "Cross-check both")
     with session(quit_keys=None) as see:
-        queue_reply(see, drafts[0])
-        see("\t", "Document focus")
+        see("", "Document focus", size=(24, 90))
+        reply_hints = ("Enter queue", "memory only", "Ctrl+K protect", "PgUp/PgDn draft")
+        see("r", "Reply:", "Threads focus", *reply_hints)
+        see("", "Reply:", "Threads focus", *reply_hints, size=(16, 52))
+        see(drafts[0], "Reply: " + drafts[0])
+        see("\r", "1 unsent")
+        see("\t", "Document focus", size=(36, 180))
         see(FIRST, "Selection")
         queue(see, drafts[1], 2)
         queue_reply(see, drafts[2], 3)
@@ -539,7 +544,12 @@ def interrupted_edit():
         see(" edit", "Private: Open edit")
         # Demand a fresh frame. A paint containing the new text alone might
         # still say "Saving", and an unchanged status row need not repaint.
-        see("", "Private: Open edit", "Saved locally", size=(40, 160))
+        for size in ((24, 90), (16, 52)):
+            screen = see("", "Enter save", "Private: Open edit", "Saved locally", "Ctrl+U clear",
+                         "PgUp/PgDn draft", size=size)
+            # The recovery banner can also say Saved locally; check the editor prompt.
+            prompt = screen[screen.rindex("Enter save"):].split("Private: Open edit", 1)[0]
+            assert "Saved locally" in prompt and "Ctrl+K protect" not in prompt, screen
     no_plaintext(*drafts, code=code)
     reject_unlock(code, *drafts, author="jo")
     wrong = ("B" if code[0] == "A" else "A") + code[1:]

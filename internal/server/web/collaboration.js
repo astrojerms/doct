@@ -366,10 +366,13 @@ function proposal(container, suggestion, stale, revision, position) {
   container.append(diff);
 }
 
-function activityList({shared, room, getView, position, identity, refresh, navigate}) {
+function activityList({shared, room, getView, position, identity, refresh, navigate, unread}) {
   const modal = room.modal(activity);
   const close = activity.querySelector('button');
   const note = $('#activity-note');
+  const filter = $('#activity-unread');
+  const counts = $('#summary-counts');
+  const destinations = activity.querySelectorAll('[data-command]');
   let mode, loadedFor;
   // A display preference is not an authenticated identity. Send it only for
   // an explicit open-session inbox or notifications query, never on HTTPS.
@@ -378,8 +381,9 @@ function activityList({shared, room, getView, position, identity, refresh, navig
   function dismiss() {
     modal.close();
     mode = null;
+    filter.checked = false;
     items.replaceChildren();
-    note.textContent = '';
+    counts.textContent = note.textContent = '';
   }
   close.onclick = dismiss;
   activity.oncancel = event => {
@@ -428,6 +432,67 @@ function activityList({shared, room, getView, position, identity, refresh, navig
     const row = control.matches('summary') ? control.parentElement.previousElementSibling : control;
     return JSON.stringify([row.parentElement.dataset.group, row.dataset.reason, row.dataset.target, control.tagName]);
   }
+  function summaryCounts(view) {
+    const totals = {outstanding: 0, completions: 0, approvals: 0, stale: 0, pending: 0};
+    const keys = Object.keys(totals);
+    for (const summary of view.summary) {
+      for (const key of keys) totals[key] += summary[key].length;
+    }
+    counts.textContent = `Outstanding: ${totals.outstanding} · Completions: ${totals.completions} · Approvals: ${totals.approvals} · Stale reviews: ${totals.stale} · Pending proposals: ${totals.pending}`;
+    return keys;
+  }
+
+  // Inbox membership and requests are independent. A request alone never
+  // increments the assignment/mention count or marks the discussion read.
+  function forMe(view, name, notifications) {
+    const inbox = new Set(view.inbox);
+    let requests = 0;
+    for (const [index, thread] of view.threads.entries()) {
+      const notices = notifications.get(thread.id);
+      let row;
+      if (inbox.has(thread.id)) {
+        const assigned = thread.assignee === name;
+        const mentioned = notices?.some(n => n.reason === 'mention');
+        row = group(thread, index);
+        row('inbox', assigned && mentioned ? 'Assigned and mentioned' : assigned ? 'Assigned' : 'Mentioned');
+      }
+      if (!notices) continue;
+      for (const n of notices) {
+        if (n.reason !== 'request' || reviewMessages(thread).responses.has(n.message_id)) continue;
+        row ??= group(thread, index);
+        row('request', 'Review request', `Message ${n.message_id}`, n.message_id, null, n);
+        requests++;
+      }
+    }
+    note.textContent = `${name} · ${inbox.size} open discussion${inbox.size === 1 ? '' : 's'} assigned to you or mentioning you. ` +
+      `${requests} unanswered review request${requests === 1 ? '' : 's'}.` +
+      (!inbox.size && !requests ? ' Check Updates for other activity.' : '');
+  }
+
+  function updates(view, name, routingHint, notifications) {
+    const reasons = {assignment: 'Assignment', mention: 'Mention', request: 'Request', response: 'Response', reply: 'Reply'};
+    let fresh = 0;
+    for (const [index, thread] of view.threads.entries()) {
+      const notices = notifications.get(thread.id);
+      const isUnread = unread(thread);
+      if (!isUnread && (filter.checked || !notices)) continue;
+      const row = group(thread, index);
+      if (isUnread) {
+        row('unread', 'Unread discussion');
+        fresh++;
+      }
+      if (!notices) continue;
+      for (const n of notices) {
+        const outcome = n.outcome ? ` · ${outcomes[n.outcome]}` : '';
+        row(n.reason, `${reasons[n.reason]}${outcome}`, n.message_id && `Message ${n.message_id}`, n.message_id, null, n);
+      }
+    }
+    const routing = routingHint || `${name} · ${notifications.size ? 'Notifications include resolved discussions.' : 'No notifications.'}`;
+    note.textContent = `${routing} ${fresh} unread discussion${fresh === 1 ? '' : 's'}.`;
+    if (!fresh && filter.checked && notifications.size) note.textContent += ' Clear Unread only to see all notifications.';
+    else if (!fresh && !notifications.size && !routingHint) note.textContent += ' Close to return to the document.';
+  }
+
   function list() {
     const view = getView();
     const focused = document.activeElement;
@@ -435,22 +500,32 @@ function activityList({shared, room, getView, position, identity, refresh, navig
     const expanded = new Set(Array.from(items.querySelectorAll('details[open] > summary'), activityKey));
     items.replaceChildren();
     const name = identity();
-    if (personal() && !validHandle(name)) {
-      note.textContent = shared ? 'Your account name is not a routing handle.' : 'Set Author to a reviewer handle without @ or spaces.';
-    } else if (requestedHandle() && name !== loadedFor) {
-      note.textContent = `Loading for ${name}…`;
+    if (personal()) {
+      const handleHint = validHandle(name) ? '' :
+        shared ? 'Your account name is not a routing handle.' : 'Set Author to a reviewer handle without @ or spaces.';
+      const loading = !shared && !handleHint && name !== loadedFor;
+      const routingHint = loading ? `Loading for ${name}…` : handleHint;
+      const notifications = new Map();
+      // Unread comes from the displayed discussion, even if the snapshot's
+      // notifications are missing or belong to a different handle.
+      if (!routingHint) {
+        for (const section of view.notifications) notifications.set(section.thread_id, section.items);
+      }
+      if (mode === 'notifications') updates(view, name, routingHint, notifications);
+      else if (routingHint) note.textContent = routingHint;
+      else forMe(view, name, notifications);
       // A snapshot requested between dialogs can arrive after we reopened
       // with cached activity. Fetch for the handle the dialog now needs.
-      refresh();
+      if (loading) refresh();
     } else {
-      const positions = new Map(view.threads.map((t, i) => [t.id, i]));
+      const positions = new Map();
+      for (const [index, thread] of view.threads.entries()) positions.set(thread.id, index);
+      const keys = summaryCounts(view);
       if (mode === 'summary') {
-        const counts = {outstanding: 0, completions: 0, approvals: 0, stale: 0, pending: 0};
         for (const summary of view.summary) {
           const index = positions.get(summary.thread_id);
           const row = group(view.threads[index], index);
-          for (const key of Object.keys(counts)) {
-            counts[key] += summary[key].length;
+          for (const key of keys) {
             for (const entry of summary[key]) {
               if (key === 'pending') {
                 row(key, `Pending proposal${entry.stale ? ' · Stale' : ''} · ${reviewAuthor(entry)}`,
@@ -464,8 +539,9 @@ function activityList({shared, room, getView, position, identity, refresh, navig
             }
           }
         }
-        note.textContent = `Outstanding: ${counts.outstanding} · Completions: ${counts.completions} · Approvals: ${counts.approvals} · Stale reviews: ${counts.stale} · Pending proposals: ${counts.pending}`;
-      } else if (mode === 'work') {
+        note.textContent = view.summary.length ? 'Review requests, responses, and pending proposals.' :
+          'No reviews or pending proposals. Choose Remaining work to check other discussions.';
+      } else {
         // The same remaining work the CLI and MCP report, in review order.
         // Following an item never resolves, decides or assigns anything.
         const work = view.work === undefined ? legacyWork(view) : view.work.filter(g => positions.has(g.thread_id));
@@ -482,30 +558,8 @@ function activityList({shared, room, getView, position, identity, refresh, navig
             row('decided', `Decided · ${result}`, `Proposal ${d.suggestion_id} · Proposed by ${reviewAuthor(d)}${revision}`, null, d.suggestion_id);
           }
         }
-        note.textContent = work.length ? `${work.length} thread${work.length === 1 ? '' : 's'} with remaining work. Following an item changes nothing.` :
-          'No remaining work.';
-      } else if (mode === 'inbox') {
-        note.textContent = `${name} · ${view.inbox.length} open discussions assigned to you or mentioning you.`;
-        const mentions = new Set(view.notifications.filter(g => g.items.some(n => n.reason === 'mention')).map(g => g.thread_id));
-        for (const id of view.inbox) {
-          const index = positions.get(id);
-          const thread = view.threads[index];
-          const assigned = thread.assignee === name;
-          const label = assigned && mentions.has(id) ? 'Assigned and mentioned' : assigned ? 'Assigned' : 'Mentioned';
-          group(thread, index)('inbox', label);
-        }
-      } else {
-        const reasons = {assignment: 'Assignment', mention: 'Mention', request: 'Request', response: 'Response', reply: 'Reply'};
-        note.textContent = `${name} · ${view.notifications.length ? 'Current activity, including resolved discussions.' : 'No notifications.'}`;
-        for (const section of view.notifications) {
-          const index = positions.get(section.thread_id);
-          const thread = view.threads[index];
-          const row = group(thread, index);
-          for (const n of section.items) {
-            const outcome = n.outcome ? ` · ${outcomes[n.outcome]}` : '';
-            row(n.reason, `${reasons[n.reason]}${outcome}`, n.message_id && `Message ${n.message_id}`, n.message_id, null, n);
-          }
-        }
+        note.textContent = work.length ? `${work.length} thread${work.length === 1 ? '' : 's'} with remaining work. Choose an item to visit its discussion.` :
+          'No remaining work. Check Summary or close to return to the document.';
       }
     }
     if (old || expanded.size) {
@@ -539,24 +593,40 @@ function activityList({shared, room, getView, position, identity, refresh, navig
         `Proposal ${item.suggestion_id} · revision ${item.revision}${evidenceDetail(thread, item.suggestion_id)}`, null, item.suggestion_id);
     }
   }
-  for (const button of $('#activity-nav').children) {
-    button.onclick = () => {
-      if (!getView()) return;
-      mode = button.id;
-      $('#activity-title').textContent = button.textContent;
-      list();
-      modal.show();
-    };
+  function show(destination) {
+    if (!getView()) return;
+    mode = destination;
+    for (const button of destinations) {
+      button.setAttribute('aria-pressed', String(button.id === mode || (button.id === 'work' && mode === 'summary')));
+    }
+    $('#activity-summary').hidden = personal();
+    $('#activity-filter').hidden = mode !== 'notifications';
+    if (personal()) counts.textContent = '';
+    list();
+    if (!activity.open) modal.show();
+    activity.scrollTop = 0;
   }
+  $('#review-activity').onclick = event => {
+    event.currentTarget.focus();
+    show('work');
+  };
+  for (const button of destinations) {
+    button.onclick = () => show(button.id === 'summary' && mode === 'summary' ? 'work' : button.id);
+  }
+  filter.onchange = list;
   activity.onkeydown = event => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     event.preventDefault();
-    const buttons = [...activity.querySelectorAll('button')];
-    const next = buttons.indexOf(event.target) + (event.key === 'ArrowDown' ? 1 : -1);
+    const buttons = [close, ...items.querySelectorAll('button')];
+    const index = Math.max(0, buttons.indexOf(event.target));
+    const next = index + (event.key === 'ArrowDown' ? 1 : -1);
     buttons[(next + buttons.length) % buttons.length].focus();
   };
   return {
     requestedHandle,
+    visitsChanged() {
+      if (mode === 'notifications') list();
+    },
     update(handle) {
       loadedFor = handle;
       if (mode) list();
@@ -568,9 +638,9 @@ function activityList({shared, room, getView, position, identity, refresh, navig
   };
 }
 
-export function createCollaboration({shared, room, button, getView, getSource, position, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, notify}) {
+export function createCollaboration({shared, room, button, getView, getSource, position, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, notify, unread}) {
   const identity = () => shared ? getView().actor.name : author.value;
-  const lists = activityList({shared, room, getView, position, identity, refresh, navigate});
+  const lists = activityList({shared, room, getView, position, identity, refresh, navigate, unread});
   const modal = room.modal(dialog);
   let intent, decidedOn, origin;
 
@@ -884,7 +954,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
   }
 
   return {
-    discussion, setOrigin, requestedHandle: lists.requestedHandle,
+    discussion, setOrigin, requestedHandle: lists.requestedHandle, visitsChanged: lists.visitsChanged,
     unsent() {
       return dialog.open ? [contribution.value, reviewer.value].filter(Boolean) : [];
     },

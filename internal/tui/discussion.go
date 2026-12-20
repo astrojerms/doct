@@ -79,6 +79,12 @@ func (m *model) latestDiscussion() {
 func (m *model) scrollDiscussion(key string) {
 	last := m.lastThreadPage()
 	top := scroll(key, m.threadTop, last)
+	switch key {
+	case "pgup":
+		top = max(0, m.threadTop-pageStep(m.threadHeight))
+	case "pgdown":
+		top = min(last, m.threadTop+pageStep(m.threadHeight))
+	}
 	// Home and End are explicit choices even if the entire thread fits.
 	switch {
 	case key == "G" || key == "end" || top == last && top > m.threadTop:

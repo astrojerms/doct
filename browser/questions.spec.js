@@ -1,8 +1,8 @@
 const { expect } = require('@playwright/test');
 const { createHash } = require('node:crypto');
 const { readFileSync, writeFileSync } = require('node:fs');
-const { test, inspect, items, join, note, preview, queue, queueReply, submit } = require('./present');
-const { button, card, change, message } = require('./discussion');
+const { test, inspect, items, join, note, coverNote, preview, queue, queueReply, submit } = require('./present');
+const { button, card, change, message, openActivity } = require('./discussion');
 const { checkContrast, painted } = require('./open');
 
 const question = (id, kind, ...fields) => ['~~~doct-question', 'version: 1', `id: ${id}`, `kind: ${kind}`,
@@ -490,7 +490,7 @@ test('correct noncanonical values and blank explanations without losing private 
     await accept(page);
     await inspect(page);
     await button(items(page).last(), 'Remove').press('Enter');
-    await note(page).fill('Check the numbers.');
+    await coverNote(page, 'Check the numbers.');
     await button(items(page).nth(1), 'Edit answer').press('Enter');
     await expect(field(page)).toHaveValue('0');
     await explanation(page).fill('');
@@ -732,7 +732,7 @@ test('current and earlier conflicting answers link to their own visible messages
     await result(a.thread).press('Enter');
     await expect(message(page, a.opener)).toBeFocused();
     await expect(message(card(page, a.thread), reply.id)).toContainText('Follow-up');
-    await activate(page, 'Remaining work');
+    await openActivity(page);
     await page.locator(`#activity-items [data-target="${b.opener}"]`).press('Enter');
     await expect(message(page, b.opener)).toBeFocused();
     cli('reattach', file, b.thread, '--quote', 'workers');

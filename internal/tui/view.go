@@ -491,7 +491,9 @@ func (m *model) footer() (string, string) {
 		tab = "Tab document"
 	}
 	navigation := tab + " · Ctrl+L view"
-	hint := "? help · q quit · : commands"
+	const paging = "PgUp/PgDn page"
+	const commands = ": commands · q quit · ? help"
+	hint := commands
 	if m.mark != nil && m.width < len("Selection   Esc cancel") {
 		navigation = "Esc cancel · " + tab
 	}
@@ -537,40 +539,43 @@ func (m *model) footer() (string, string) {
 			hint += " · L link · b bookmark · W tree"
 		}
 	default:
+		actions := ""
 		if t := m.current(); t != nil {
-			hint += " · [ ] threads"
+			actions += " · [ ] threads"
 			if !m.readOnly() && t.Status == "open" {
-				hint += " · r reply"
+				actions += " · r reply"
 			}
-			hint += " · m details"
+			actions += " · m details"
 			if m.canResolve() {
-				hint += " · x status"
+				actions += " · x status"
 			}
 		}
 		if len(m.view.Artifacts) != 0 && !m.threads {
-			hint = "Y Targets · " + hint
+			actions = " · Y Targets" + actions
 		}
 		if len(m.view.Questions) != 0 {
-			hint = "P Questions · " + hint
+			actions = " · P Questions" + actions
 		}
 		if m.readOnly() {
-			hint = "Read-only · " + hint
+			actions = " · Read-only" + actions
 		} else if !m.threads {
-			hint = "v select · " + hint
+			actions = " · v select" + actions
 		}
 		if slices.ContainsFunc(m.saved, m.eligible) {
-			hint = "B drafts · " + hint
+			actions = " · B drafts" + actions
 		}
 		if m.work != nil {
-			hint = "W tree · L link · b bookmark · F follow · " + hint
+			actions = " · W tree · L link · b bookmark · F follow" + actions
 		}
+		hint += actions
 		if status != "" {
-			hint = navigation + " · " + hint
+			hint = paging + " · " + commands + " · " + navigation + actions
 		}
 	}
 	if status != "" {
 		return line(Safe(status), m.width), keyRow(hint, m.width)
 	}
+	navigation += " · " + paging
 	if m.threads {
 		navigation += " · j/k scroll · g/G top/end"
 	} else {
@@ -685,7 +690,8 @@ func (m *model) helpLines() []string {
 	add("Ctrl+L              Review → Focus (threads) → Reader (document) → Review")
 	add("Tab                 switch panes, even when collapsed or drafting")
 	add(":                   command palette · type to narrow · ↑/↓ then Enter")
-	add("In the palette      choose view, density or theme for this session")
+	add("In the palette      search settings for view, density and theme")
+	add("Page Up / Page Down page through the focused document or discussion")
 	if !m.remote && len(m.images) != 0 {
 		add(": image previews    show or hide thumbnails from local --asset grants")
 	}
@@ -742,7 +748,8 @@ func (m *model) helpLines() []string {
 		add("R                   read kept drafts · j/k scroll · n/p switch drafts")
 		add("Enter / Ctrl+J      indicated action / insert newline in a message")
 		add("←/→ · Ctrl+P/N      move caret by character / line · Backspace deletes")
-		add("While composing     ↑/↓ or Home/End scroll discussion; Tab switches panes")
+		add("While composing     PgUp/PgDn move through the draft; Tab switches panes")
+		add("                    ↑/↓ or Home/End scroll discussion")
 		add("Esc                 cancel; keep stale or unconfirmed text in this review")
 		add("If review replaced  Esc reads typed text; copy before Esc dismisses it")
 		if m.view.Actor == nil {

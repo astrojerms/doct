@@ -716,7 +716,8 @@ test('view commands retain a visible discussion or toolbar control below the doc
   await reply.focus();
   await expect(reply).toBeInViewport();
   await expect(page.locator('#document')).not.toBeInViewport();
-  for (const [action, origin] of [['Compare', reply], ['Full view', button(page, 'Search')]]) {
+  const tools = page.locator('#review-tools > summary');
+  for (const [action, origin] of [['Compare', reply], ['Full view', tools]]) {
     await origin.focus();
     const top = (await reply.boundingBox()).y;
     await command(page, action);

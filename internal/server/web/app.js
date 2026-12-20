@@ -30,10 +30,6 @@ const reviewNav = $('#review-nav');
 const reviewTools = $('#review-tools');
 const toolsTrigger = reviewTools.querySelector('summary');
 
-function toolTrigger(button) {
-  return reviewTools.contains(button) ? toolsTrigger : button;
-}
-
 function setupReviewTools() {
   const utilities = reviewNav.querySelector('.review-utilities');
   const secondary = reviewNav.querySelector('.review-secondary');
@@ -45,8 +41,7 @@ function setupReviewTools() {
   const tipLabel = tip.querySelector('span');
   const tipKey = tip.querySelector('kbd');
   const commandKey = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl+K';
-  const finder = $('#finder');
-  let mode, anchor, delay, activatedTool, finderOpener;
+  let mode, anchor, delay, activatedTool;
 
   function hideTip() {
     clearTimeout(delay);
@@ -91,8 +86,8 @@ function setupReviewTools() {
   }
 
   function visibleOpener(control) {
-    return control === toolsTrigger && !toolsTrigger.getClientRects().length ?
-      utilities.firstElementChild : toolTrigger(control);
+    if (control === toolsTrigger && !toolsTrigger.getClientRects().length) return utilities.firstElementChild;
+    return reviewTools.contains(control) ? toolsTrigger : control;
   }
 
   function resolveOpener(control) {
@@ -132,20 +127,7 @@ function setupReviewTools() {
     }
   }, true);
 
-  reviewNav.addEventListener('click', event => {
-    const button = event.target.closest('#search, #outline');
-    if (button && finder.open) finderOpener = button;
-    activatedTool = null;
-  });
-  finder.addEventListener('close', () => {
-    if (finder.open || !finderOpener) return;
-    const opener = finderOpener;
-    finderOpener = null;
-    // A result can move focus to the document or discussion after closing.
-    if ($('dialog:modal') || (!focusLost() && !reviewNav.contains(document.activeElement))) return;
-    const target = resolveOpener(opener);
-    if (target.getClientRects().length && target !== document.activeElement) target.focus({preventScroll: true});
-  });
+  reviewNav.addEventListener('click', () => { activatedTool = null; });
 
   function closeOutside(event) {
     if (!reviewTools.open || reviewTools.contains(event.target) || event.target.closest('dialog[open]')) return;
@@ -206,7 +188,7 @@ function setupReviewTools() {
         return () => resolveOpener(control);
       }
     },
-    commands: () => resolveOpener($('#commands'))
+    visible: resolveOpener
   };
 }
 const reviewToolFocus = setupReviewTools();
@@ -1783,7 +1765,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   if (readFailure?.contains(focused) && focusLost()) {
     article.focus();
   } else if ((dismissed || (!initial && focused !== document.body)) && focusLost()) {
-    toolTrigger($(dismissed ? '#commands' : articleFocus ? '#outline' : '#search')).focus();
+    reviewToolFocus.visible($(dismissed ? '#commands' : articleFocus ? '#outline' : '#search')).focus();
   }
 }
 
@@ -2063,9 +2045,9 @@ async function readUpdates(current) {
     if (!synced && !current.pending && streaming()) setConnection('Live');
     if (follow && !current.pending) {
       // Both the write and this refresh can finish after a new navigation.
-      // A closed editor relinquishes focus to Search or Tools until its card is ready.
+      // Only reclaim focus that the closed editor parked, not an open Tools disclosure.
       if (follow.review === view.document_id && follow.hash === location.hash &&
-          (!follow.posting || document.activeElement === toolTrigger($('#search'))) && cardFor(follow.thread)) {
+          (!follow.posting || (!reviewTools.open && document.activeElement === follow.focus)) && cardFor(follow.thread)) {
         selectTarget(follow.thread, follow.message);
         focusThread('card', follow.suggestion);
       }
@@ -2170,7 +2152,11 @@ async function save(action) {
         message.readOnly = $('#cancel').disabled = author.disabled = false;
         $('#clear-name').disabled = clearDisabled;
         updateComposer();
-        if (focusLost()) (draft ? message : toolTrigger($('#search'))).focus();
+        if (focusLost()) {
+          const target = draft ? message : reviewToolFocus.visible($('#search'));
+          if (!draft && follow?.posting) follow.focus = target;
+          target.focus();
+        }
       } else artifacts.sync();
       refresh();
     }

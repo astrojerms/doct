@@ -162,7 +162,7 @@ function marginFocus(control) {
   };
 }
 
-function createModal(dialog, reviewToolFocus) {
+function createModal(dialog, reviewToolFocus, fallback) {
   let margin, tool;
   return {
     show() {
@@ -185,7 +185,7 @@ function createModal(dialog, reviewToolFocus) {
         if (target?.getClientRects().length) {
           target.focus({preventScroll: true});
           target.scrollIntoView({block: 'nearest'});
-        } else reviewToolFocus.commands().focus();
+        } else reviewToolFocus.visible(fallback()).focus();
       }
       margin = tool = null;
     }
@@ -248,7 +248,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   const folded = new Set();
   const passViews = new Map();
   const space = () => spaceCards(ranges);
-  const modal = dialog => createModal(dialog, reviewToolFocus);
+  const modal = (dialog, fallback = () => $('#commands')) => createModal(dialog, reviewToolFocus, fallback);
   const commandDialog = modal(palette);
   const settingsDialog = modal(preferences);
   // A bookmark is a browsed position; null returns to the active passage.
@@ -429,7 +429,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   discussButton.onclick = () => discuss();
   toggle.onclick = () => {
     if (rail.hidden) return discuss({restore: true});
-    toggle.focus({preventScroll: true});
+    reviewToolFocus.visible(toggle).focus({preventScroll: true});
     rail.hidden = true;
     disclosure(toggle, false, 'Show threads');
   };

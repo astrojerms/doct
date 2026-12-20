@@ -88,27 +88,100 @@ test('use compact Tools from the keyboard and return to the visible opener', { t
   await expect(opener).toBeFocused();
 });
 
-test('return from a dialog to Tools when the desktop opener moves into it', async ({ page, session }) => {
+test('keep Tools and Threads clickable with compact Name help open', async ({ page, session }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await session.open(source);
+  const help = page.getByText('This is a display name, not a sign-in.', { exact: false });
+  await page.getByText('Name help', { exact: true }).click();
+  await expect(help).toBeVisible();
+  await tools(page).click();
+  await expect(button(page, 'Search')).toBeVisible();
+  await page.getByRole('button', { name: /^Threads\b/ }).click();
+  await expect(page.locator('#threads')).toBeFocused();
+  await expect(help).toBeVisible();
+});
+
+test('return compact finder shortcuts and Hide threads to visible Tools', async ({ page, session }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await session.open(source);
+  const opener = tools(page);
+  for (const [key, name] of [['/', 'Search'], ['o', 'Outline']]) {
+    await expect(page.locator('body')).toBeFocused();
+    await page.keyboard.press(key);
+    await expect(dialogFor(page, name)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(opener).toBeFocused();
+    await opener.blur();
+  }
+
+  const rail = page.locator('#threads');
+  await page.getByRole('button', { name: /^Threads\b/ }).press('Enter');
+  await expect(rail).toBeFocused();
+  await page.keyboard.press('Control+k');
+  const commands = dialogFor(page, 'Commands');
+  await button(commands, 'Hide threads').press('Enter');
+  await expect(rail).toBeHidden();
+  await expect(opener).toBeFocused();
+});
+
+test('return from dialogs when their openers move into or out of Tools', async ({ page, session }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await session.open(source);
-  await button(page, 'Settings').press('Enter');
-  const dialog = dialogFor(page, 'Settings');
-  await expect(dialog).toBeVisible();
-  await page.setViewportSize({ width: 320, height: 700 });
-  await button(dialog, 'Close').press('Enter');
-  await expect(dialog).toBeHidden();
-  await expect(button(page, 'Settings')).toBeHidden();
-  await expect(tools(page)).toBeFocused();
+  for (const name of ['Settings', 'Search', 'Commands']) {
+    const control = button(page, name);
+    const dialog = dialogFor(page, name);
+    await control.press('Enter');
+    await expect(dialog).toBeVisible();
+    await page.setViewportSize({ width: 320, height: 700 });
+    await button(dialog, 'Close').press('Enter');
+    await expect(dialog).toBeHidden();
+    await expect(control).toBeHidden();
+    await expect(tools(page)).toBeFocused();
 
-  await tools(page).press('Enter');
-  const settings = button(page, 'Settings');
-  await settings.press('Enter');
-  await expect(dialog).toBeVisible();
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect(tools(page)).toBeHidden();
-  await expect(settings).toBeFocused();
+    await tools(page).press('Enter');
+    await control.press('Enter');
+    await expect(dialog).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(tools(page)).toBeHidden();
+    await expect(control).toBeFocused();
+  }
+});
+
+test('follow an untouched post but keep Tools open if used during refresh', async ({ page, session }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await session.open('# Recover a stalled queue\n\nKeep the **lease** short.');
+  const opener = tools(page);
+  const thread = page.locator('#cards .card');
+  const message = page.locator('#message');
+
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Comment').click();
+  await message.fill('Check the lease duration');
+  await button(page, 'Post comment').press('Enter');
+  await expect(thread).toBeFocused();
+
+  await button(thread, 'Reply').press('Enter');
+  const reply = 'Use five seconds';
+  await message.fill(reply);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/document', async route => {
+    await pending;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await button(page, 'Post reply').press('Enter');
+    await expect(opener).toBeFocused();
+    await opener.press('Enter');
+    await expect(button(page, 'Search')).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(thread).toContainText(reply);
+  await expect(opener).toBeFocused();
+  await expect(button(page, 'Search')).toBeVisible();
 });
 
 test.describe('wide touch review', () => {

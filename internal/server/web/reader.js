@@ -144,6 +144,7 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
   });
   const threads = new Set();
   let view, text, pattern, revealed, reading, headings;
+  const finderDialog = room.modal(finder, () => $(headings ? '#outline' : '#search'));
   let sources = [], discussions = [];
   let current = -1, limit = pageSize;
   const count = () => headings ? headings.length : sources.length + discussions.length;
@@ -416,7 +417,7 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
     $('#filters').hidden = outline;
     limit = pageSize;
     list();
-    finder.showModal();
+    finderDialog.show();
     if (outline) (results.firstElementChild || $('#close-finder')).focus();
     else {
       query.focus();
@@ -470,15 +471,10 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
     filtersChanged();
     query.focus();
   };
-  // Let the dialog restore its opener first. Filtering can hide or disable
-  // that control. Handle dismissal here, not in the asynchronous close event,
-  // which can run after a deliberate jump to a result.
   function dismiss() {
-    finder.close();
+    finderDialog.close();
     const opener = document.activeElement;
-    if (opener === document.body || opener.disabled || !opener.getClientRects().length) {
-      (headings ? $('#outline') : $('#search')).focus();
-    } else if (opener.closest('.card')) opener.scrollIntoView({block: 'nearest'});
+    if (opener.closest('.card')) opener.scrollIntoView({block: 'nearest'});
   }
   $('#close-finder').onclick = dismiss;
   finder.oncancel = event => {

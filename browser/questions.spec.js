@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { createHash } = require('node:crypto');
 const { readFileSync, writeFileSync } = require('node:fs');
 const { test, inspect, items, join, note, coverNote, preview, queue, queueReply, submit } = require('./present');
-const { button, card, change, message, openActivity } = require('./discussion');
+const { button, card, change, message, openActivity, useTool } = require('./discussion');
 const { checkContrast, painted } = require('./open');
 
 const question = (id, kind, ...fields) => ['~~~doct-question', 'version: 1', `id: ${id}`, `kind: ${kind}`,
@@ -26,7 +26,7 @@ test.afterEach(async ({ page }) => {
 });
 
 async function open(page, id) {
-  await activate(page, 'Questions');
+  await useTool(page, 'Questions');
   await row(page, id).press('Enter');
 }
 
@@ -378,10 +378,11 @@ test('navigate repeated prompts to the second actual fence and keep its rank, fo
     const { id } = cli('comment', review.path, '--quote', 'workers', '--body', 'How many?').thread;
     await page.setViewportSize({ width: 320, height: 640 });
     await join(page, review);
-    await activate(page, 'Settings');
+    const opener = await useTool(page, 'Settings');
     await page.locator('#theme').selectOption('dark');
     await page.keyboard.press('Escape');
-    await activate(page, 'Commands');
+    await expect(opener).toBeFocused();
+    await useTool(page, 'Commands');
     await page.locator('#command-query').fill('questions');
     await page.keyboard.press('Enter');
     await expect(row(page, 'ready')).toBeFocused();

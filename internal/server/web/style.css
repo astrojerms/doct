@@ -863,6 +863,9 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
   .identity, #account, #review-nav { grid-column: 1 / -1; }
   .identity { flex-wrap: wrap; }
   .identity-help { margin-inline-start: auto; }
+  .identity-help[open] { flex-basis: 100%; }
+  .identity-help summary { width: fit-content; margin-inline-start: auto; }
+  .identity-help p { position: static; width: auto; box-shadow: none; }
   #account #name { max-width: none; }
   #logout, #review-tools { margin-inline-start: auto; }
   .bar-content #author { font-size: 16px; flex: 1; min-inline-size: 5rem; }

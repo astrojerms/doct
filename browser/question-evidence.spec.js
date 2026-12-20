@@ -3,7 +3,7 @@ const { createHash } = require('node:crypto');
 const { writeFileSync } = require('node:fs');
 const { openLive } = require('./open');
 const { test, inspect, items, join, queue, queueReply, submit } = require('./present');
-const { button, card, change, message } = require('./discussion');
+const { button, card, change, message, useTool } = require('./discussion');
 
 const quote = '~~~doct-question\nversion: 1\nid: go\nkind: approve\nprompt: Proceed?\n~~~';
 const source = `${quote}\n\n**Context**`;
@@ -325,16 +325,17 @@ test('a quoted search hit reveals the matching option after the question leaves 
     const note = card(page, id);
     const evidence = note.locator(':scope > details > blockquote');
     await expect(note).toContainText('Stale answer: Route 0');
-    await activate(page, 'Search');
+    await useTool(page, 'Search');
     await page.locator('#filter-author').fill('Lee');
     const result = page.locator('#results button');
     await result.press('Enter');
     await expect(evidence).toBeHidden();
-    await activate(page, 'Search');
+    const opener = await useTool(page, 'Search');
     await page.locator('#query').fill('detour');
     await expect(result).toHaveAttribute('data-thread-id', id);
     await result.focus();
     await page.keyboard.press('Escape');
+    await expect(opener).toBeFocused();
     await expect(evidence).toBeHidden();
     await activate(note, 'Collapse thread');
     await page.keyboard.press(']');

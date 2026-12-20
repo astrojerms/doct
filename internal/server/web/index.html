@@ -214,12 +214,7 @@
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg>
         </button>
       </header>
-      <div id="activity-nav" role="group" aria-label="Review activity">
-        <button id="inbox" aria-haspopup="dialog">Inbox</button>
-        <button id="notifications" aria-haspopup="dialog">Notifications</button>
-        <button id="summary" aria-haspopup="dialog">Summary</button>
-        <button id="work" aria-haspopup="dialog">Remaining work</button>
-      </div>
+      <button id="review-activity" aria-haspopup="dialog">Review activity</button>
       <button id="evidence-return" hidden>Return to feedback</button>
       <p id="link-warning" role="status" hidden></p>
       <p id="filter-note" role="status" hidden></p>
@@ -286,7 +281,6 @@
       </footer>
       <div class="review-actions"></div>
       <div class="thread-actions"></div>
-      <p class="pending" hidden></p>
     </section>
   </template>
 
@@ -461,9 +455,19 @@
 
   <dialog id="activity" aria-labelledby="activity-title">
     <header>
-      <h2 id="activity-title"></h2>
+      <h2 id="activity-title">Review activity</h2>
       <button>Close</button>
     </header>
+    <div id="activity-nav" role="group" aria-label="Activity view">
+      <button id="inbox" data-command="For me · Inbox">For me</button>
+      <button id="notifications" data-command="Updates · Notifications">Updates</button>
+      <button id="work" data-command="Review activity · Remaining work">Remaining work</button>
+    </div>
+    <div id="activity-summary" hidden>
+      <button id="summary" data-command="Summary">Summary</button>
+      <p id="summary-counts"></p>
+    </div>
+    <label id="activity-filter" hidden><input type="checkbox" id="activity-unread"> Unread only</label>
     <p id="activity-note" role="status"></p>
     <div id="activity-items"></div>
   </dialog>
@@ -494,57 +498,62 @@
       <h2 id="preview-title"></h2>
       <button id="close-review" autofocus>Close</button>
     </header>
-    <p>Reviewer: <strong><bdi id="review-author"></bdi></strong></p>
-    <p id="preview-alert" role="status"></p>
-    <details id="review-details">
-      <summary>Review details</summary>
-      <p><bdi id="preview-document-title"></bdi> · Presented by <bdi id="preview-presenter"></bdi></p>
-      <p>Display names are not authenticated. Anyone with access to this local port can participate.</p>
-      <p>Review <code id="review-id"></code></p>
-      <p>Document <code id="review-document"></code></p>
-      <p>Instance <code id="review-instance"></code></p>
-      <p>Revision <code id="review-revision"></code></p>
-      <p id="submission-id"></p>
-    </details>
-    <div id="review-batch">
-      <p id="queue-help">Select a passage, choose a source result in Search, pick a target in Artifacts, or reply to a thread. You can also send a note on its own.</p>
-      <button id="resume-answer" hidden>Resume answer</button>
-      <ol id="review-items"></ol>
-      <label for="cover-note">Cover note (optional)</label>
-      <textarea id="cover-note" rows="3" autocomplete="off" aria-describedby="note-disclosure"></textarea>
-      <button id="review-latest" hidden>Use latest revision for note</button>
-      <p id="note-disclosure">A sent note becomes permanent shared review history. Unlike a thread message, it cannot be withdrawn.</p>
-    </div>
-    <p id="finish-explanation" hidden>End submissions for everyone? This does not approve changes, resolve threads or delete history. The discussion can continue.</p>
-    <section id="review-recovery" aria-label="Local recovery">
-      <strong id="recovery-status" role="status"></strong>
-      <div id="recovery-options">
-        <p>Trust this page and browser profile before saving an encrypted draft. Keep the random code separately. You need the code, this profile, and the same address and port. Clearing or losing browser storage can erase the draft.</p>
-        <button id="protect-review">Protect draft</button>
-        <div id="unlock-review">
-          <label for="recovery-input">Recovery code</label>
-          <input id="recovery-input" type="password" autocomplete="off" spellcheck="false" autocapitalize="off">
-          <button id="restore-review">Restore draft</button>
+    <div id="preview-content">
+      <p>Reviewer: <strong><bdi id="review-author"></bdi></strong></p>
+      <p id="preview-alert" role="status"></p>
+      <details id="review-details">
+        <summary>Review details</summary>
+        <p><bdi id="preview-document-title"></bdi> · Presented by <bdi id="preview-presenter"></bdi></p>
+        <p>Display names are not authenticated. Anyone with access to this local port can participate.</p>
+        <p>Review <code id="review-id"></code></p>
+        <p>Document <code id="review-document"></code></p>
+        <p>Instance <code id="review-instance"></code></p>
+        <p>Revision <code id="review-revision"></code></p>
+        <p id="submission-id"></p>
+      </details>
+      <div id="review-batch">
+        <p id="queue-help">Select a passage, choose a source result in Search, pick a target in Artifacts, or reply to a thread. You can also send a note on its own.</p>
+        <button id="resume-answer" hidden>Resume answer</button>
+        <ol id="review-items" aria-label="Queued feedback"></ol>
+        <details id="review-note">
+          <summary>Cover note <span id="note-state">(optional)</span></summary>
+          <textarea id="cover-note" rows="3" autocomplete="off" aria-label="Cover note" aria-describedby="note-disclosure"></textarea>
+          <button id="review-latest" hidden>Use latest revision for note</button>
+        </details>
+        <p id="note-disclosure">A sent note is permanent shared history. You can’t withdraw it.</p>
+      </div>
+      <p id="finish-explanation" hidden>End submissions for everyone? This does not approve changes, resolve threads or delete history. The discussion can continue.</p>
+      <section id="review-recovery" aria-label="Local recovery">
+        <strong id="recovery-status" role="status"></strong>
+        <details id="recovery-options">
+          <summary>Local recovery</summary>
+          <p>Save an encrypted draft only on a trusted page and browser profile. Keep the code separately. You’ll need this profile, address, and port. Losing browser storage can erase the draft.</p>
+          <button id="protect-review">Protect draft</button>
+          <div id="unlock-review">
+            <label for="recovery-input">Recovery code</label>
+            <input id="recovery-input" type="password" autocomplete="off" spellcheck="false" autocapitalize="off">
+            <button id="restore-review">Restore draft</button>
+          </div>
+        </details>
+        <div id="recovery-secret" hidden>
+          <p>Keep this recovery code separately before closing the preview. It won’t be shown again.</p>
+          <code id="recovery-code" tabindex="0"></code>
         </div>
-      </div>
-      <div id="recovery-secret" hidden>
-        <p>Keep this recovery code separately before closing the preview. It won’t be shown again.</p>
-        <code id="recovery-code" tabindex="0"></code>
-      </div>
-      <div id="recovery-binding" hidden>
-        <p>The listener changed. Use this session only if you opened the trusted address from the resumed review.</p>
-        <p>Saved instance: <code id="saved-instance"></code></p>
-        <p>Current instance: <code id="current-instance"></code></p>
-        <button id="rebind-review">Use this session</button>
-      </div>
-      <button id="discard-review" class="danger" hidden>Discard draft</button>
-      <div id="discard-prompt" hidden>
-        <p>Remove this draft and its saved copy? This won’t change the shared review.</p>
-        <button id="keep-draft">Keep draft</button>
-        <button id="confirm-discard" class="danger">Confirm discard</button>
-      </div>
-      <p id="recovery-error" role="alert"></p>
-    </section>
+        <div id="recovery-binding" hidden>
+          <p>The listener changed. Use this session only if you opened the trusted address from the resumed review.</p>
+          <p>Saved instance: <code id="saved-instance"></code></p>
+          <p>Current instance: <code id="current-instance"></code></p>
+          <button id="rebind-review">Use this session</button>
+        </div>
+        <button id="discard-review" class="danger" hidden>Discard draft</button>
+        <div id="discard-prompt" hidden>
+          <p>Remove this draft and its saved copy? This won’t change the shared review.</p>
+          <button id="keep-draft">Keep draft</button>
+          <button id="confirm-discard" class="danger">Confirm discard</button>
+        </div>
+        <p id="recovery-error" role="alert"></p>
+      </section>
+    </div>
     <p id="review-error" role="alert"></p>
     <footer>
       <button class="primary" id="send-review">Send review</button>

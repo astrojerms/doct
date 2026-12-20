@@ -1462,6 +1462,60 @@ def reading():
     assert DOC.read_bytes() == source.encode()
 
 
+def reading_discovery():
+    pgup, pgdown, down = b"\x1b[5~", b"\x1b[6~", b"\x1b[B"
+    for columns, rows, resized, doc_later, reply_later in (
+        (52, 16, (24, 80), "Doc line 17", "Reply line 14"),
+        (80, 24, (16, 52), "Doc line 27", "Reply line 24"),
+    ):
+        doc = Path(f"paging-{columns}.md")
+        source = "Intro.\n\n```\n" + "".join(f"Doc line {i:02}\n" for i in range(60)) + "```\n\nNeighbor."
+        doc.write_text(source)
+        tid = cli("comment", doc, "--quote", "Intro.", "--body", "Opening question")["thread"]["id"]
+        reply = "```\n" + "".join(f"Reply line {i:02}\n" for i in range(60)) + "```"
+        cli("reply", doc, tid, "--body", reply)
+        other = cli("comment", doc, "--quote", "Neighbor.", "--body", "Other thread")["thread"]["id"]
+        sidecar = Path(f"{doc}.doct.json")
+        before = sidecar.read_bytes()
+        draft = [f"Draft row {i:02}" for i in range(14)]
+        with terminal(doc, columns=columns, rows=rows, credentials={"NO_COLOR": "1"}) as (see, _):
+            initial = see("", "Document focus", "Intro.", "PgUp/PgDn page", ": commands", "q quit")
+            assert b"38;5;" not in initial and b"48;5;" not in initial
+            seen = see(":settings", "Commands: settings", "View: Reader", "Density: compact", "Theme: light")
+            options = CSI.sub(b"", seen).decode().splitlines()
+            # Select an actual preference from the alias results, not a second query.
+            first = next(i for i, text in enumerate(options) if "> A Save display author" in text)
+            light = next(i for i, text in enumerate(options) if "Theme: light" in text)
+            applied = see(down * (light - first) + b"\r", "Theme: light", "Document focus", "PgUp/PgDn page")
+            assert b"38;5;" not in applied and b"48;5;" not in applied
+            see(pgdown, doc_later)
+            see(pgup, "Intro.")
+            see(pgdown, doc_later)
+            see("\t", "Threads focus", "Opening question")
+            see(pgdown, reply_later)
+            see(pgup, "Opening question")
+            see(pgdown, reply_later)
+            see("\t", "Document focus", doc_later)
+            see("\t", "Threads focus", reply_later)
+            assert sidecar.read_bytes() == before, "reading changed the discussion"
+
+            paste = "\x1b[200~" + "\n".join(draft) + "\x1b[201~"
+            see("r" + paste, "PgUp/PgDn draft", "Tab panes", "Draft row 13▏")
+            see(pgup, "Draft row 09▏")
+            see(pgdown, "Draft row 13▏")
+            see(pgup, "Draft row 09▏")
+            see("", "Draft row 09▏", resize=resized)
+            see("\t", "Document focus")
+            see("!", "Draft row 09!▏")
+            assert sidecar.read_bytes() == before, "paging, resizing or typing published a reply"
+            see("\r", "Saved reply")
+        draft[9] += "!"
+        saved = cli("thread", doc, tid)["thread"]
+        assert [m["body"] for m in saved["messages"]] == ["Opening question", reply, "\n".join(draft)]
+        assert [m["body"] for m in cli("thread", doc, other)["thread"]["messages"]] == ["Other thread"]
+        assert doc.read_text() == source
+
+
 def settings():
     DOC.write_text("01234567890123456789more\n\nOld and current.")
     closed = cli("comment", DOC, "--quote", "Old", "--body", "Past question")["thread"]["id"]
@@ -2101,7 +2155,8 @@ if __name__ == "__main__":
      "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge,
      "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow, "reading": reading,
      "structure": structure, "guard": guard, "rich_document": rich_document,
-     "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
+     "settings": settings, "reading_discovery": reading_discovery,
+     "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
      "initialized": initialized,
      "draft_scope": draft_scope, "unavailable": unavailable, "first_comment": interrupted_post,
      "restored_reply": interrupted_post, "lost_response": interrupted_post,

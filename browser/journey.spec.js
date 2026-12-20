@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { existsSync, readFileSync, writeFileSync } = require('node:fs');
 const { test, openLive, painted } = require('./open');
-const { button, card, message, change, confirm, copyLink } = require('./discussion');
+const { button, card, message, change, confirm, copyLink, expand, maintain } = require('./discussion');
 
 test('post at the second occurrence, edit a formatted reply and revisit by link', { tag: '@journey' }, async ({ page, session }) => {
   const { open, cli, file } = session;
@@ -48,7 +48,7 @@ test('post at the second occurrence, edit a formatted reply and revisit by link'
   await formatted.locator('em').dblclick();
   expect(await page.evaluate(() => getSelection().toString().trim())).toBe('queue');
   await expect(page.getByRole('group', { name: 'Selection actions' })).toBeHidden();
-  await button(entry, 'Edit').click();
+  await maintain(entry, 'Edit');
   await expect(page.locator('#message')).toHaveValue(body);
   const correction = 'Actually, use `commit()`.';
   await page.locator('#message').fill(correction);
@@ -280,6 +280,7 @@ test('return from message dialogs to the same control after a peer replies', { t
   const entry = message(note, thread.messages[0].id);
   const dialog = page.getByRole('dialog');
   for (const action of ['Copy link', 'Delete comment']) {
+    if (action === 'Delete comment') await expand(entry, 'Message actions');
     const control = button(entry, action);
     await control.press('Enter');
     await expect(dialog).toBeVisible();
@@ -350,6 +351,9 @@ test('return to Search after editing away the only match by keyboard', { tag: '@
   await keys.press('Enter');
   await expect(entry).toBeFocused();
   await keys.press('Tab');
+  await keys.press('Tab');
+  await expect(entry.getByText('Message actions', { exact: true })).toBeFocused();
+  await keys.press('Enter');
   await keys.press('Tab');
   await expect(button(entry, 'Edit')).toBeFocused();
   await keys.press('Enter');

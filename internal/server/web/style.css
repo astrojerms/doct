@@ -230,16 +230,7 @@ main:has(#threads[hidden]) { display: block; max-width: calc(var(--measure) + 2 
 .rail-heading button:disabled { background: var(--soft); }
 #show-trash { font-size: 13px; padding-inline: 9px; }
 #show-trash[aria-expanded="true"], #search[aria-pressed="true"] { background: var(--tint); border-color: var(--control); }
-#activity-nav {
-  display: flex;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-  padding: 3px;
-  background: var(--surface);
-  border: 1px solid var(--rule);
-  border-radius: 10px;
-}
-#activity-nav button { flex: 1 0 auto; padding: 7px; font-size: 13px; }
+#review-activity { width: 100%; margin-bottom: 12px; border-color: var(--rule); background: var(--surface); }
 #link-warning, #filter-note, #trash, #drafts, #draft-note { border-radius: 10px; font-size: 14px; margin-bottom: 14px; padding: 14px; }
 #link-warning, #draft-note, #notice { color: var(--amber); background: var(--warm); border: 1px solid var(--rule); }
 #filter-note { color: var(--green); background: var(--tint); }
@@ -321,6 +312,9 @@ time { font-size: 12px; margin-left: 8px; color: var(--muted); }
 .edited { font-size: 12px; color: var(--muted); }
 .thread-actions, .message-actions, .review-actions, .suggestion-actions { display: flex; flex-wrap: wrap; margin-inline: -7px; }
 .message-actions button, .thread-actions button, .review-actions button, .suggestion-actions button { padding: 6px; font-size: 13px; }
+.maintenance summary { width: fit-content; margin: 0; padding-block: 7px; font-weight: 600; }
+.message-actions .maintenance summary { padding-inline: 7px; }
+.maintenance summary:hover { color: var(--green); }
 .agent { display: inline-block; margin-right: 6px; font-size: 12px; font-weight: 650; background: var(--tint); color: var(--green); padding: 1px 6px; border-radius: 5px; }
 .review-record, .suggestion { margin: 8px 0; padding: 10px; border-radius: 8px; background: var(--desk); font-size: 14px; }
 .suggestion[aria-current] { box-shadow: inset 3px 0 var(--green); }
@@ -412,24 +406,51 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
   nav:has(#questions:not([hidden])) button { padding-inline: 4px; }
   nav:has(#questions:not([hidden])) #commands kbd { display: none; }
 }
-#review-details, #queue-help, #note-disclosure { margin-block: 10px; color: var(--muted); font-size: 14px; }
+/* Keep the decision in view. Only the list shrinks in a normal preview.
+   Expanded details or oversized text can still scroll inside the body. */
+#review-preview[open], #preview-content { display: flex; flex-direction: column; }
+#review-preview > *, #preview-content > * { flex: none; }
+#review-preview header { margin-bottom: 8px; }
+#review-preview #preview-content { flex: 0 1 auto; overflow: auto; padding: 4px; margin: -4px; }
+#review-batch { display: contents; }
+#review-batch > :not(#review-items) { flex: none; }
+#preview-content > details > summary, #review-note summary, #recovery-options summary {
+  margin: 0;
+  padding-block: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--green);
+}
+#review-details, #queue-help, #note-disclosure { color: var(--muted); font-size: 14px; }
+#queue-help { margin-block: 8px; }
 #review-details code, #submission-id { font-size: 12px; unicode-bidi: isolate; }
 #review-author { white-space: break-spaces; }
 #preview-alert, #question-alert { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-#review-items { padding-inline-start: 24px; }
+#review-items {
+  flex: 0 1 auto;
+  min-height: min(112px, 20dvh);
+  overflow: auto;
+  margin: 0;
+  padding-inline: 24px 8px;
+  scroll-padding: 8px;
+  scrollbar-width: thin;
+}
+#review-items:empty { display: none; }
 #review-items li { border-top: 1px solid var(--rule); padding-block: 10px; }
 #review-items li::marker { color: var(--green); font-weight: 650; }
 #review-items .review-quote { border-left: 3px solid #d3a12a; }
 .review-body { white-space: break-spaces; unicode-bidi: plaintext; font-size: var(--discussion); }
-.item-actions { display: flex; flex-wrap: wrap; margin: 4px -8px 0; }
+.item-actions { display: flex; flex-wrap: wrap; margin: 4px 0 0 -8px; }
 .item-editor { margin-block: 10px; }
-#cover-note { margin-top: 5px; }
-#note-disclosure { border-radius: 8px; padding: 10px; color: var(--amber); background: var(--warm); }
+#review-note { border-top: 1px solid var(--rule); }
+#review-note:not([open], .included) + #note-disclosure { display: none; }
+#note-disclosure { margin-block: 6px; border-radius: 8px; padding: 8px; color: var(--amber); background: var(--warm); }
 #review-latest { border-color: var(--control); }
 #review-error:not(:empty), #recovery-error:not(:empty) { font-size: 14px; color: var(--red); margin-block: 12px; }
-#review-recovery { margin-top: 16px; padding: 12px; font-size: 14px; border-radius: 8px; background: var(--soft); }
+#review-recovery { font-size: 14px; border-top: 1px solid var(--rule); }
+#recovery-status { float: right; padding-block: 8px; color: var(--green); }
+#review-recovery > :not(#recovery-status, #recovery-options), #recovery-options p { clear: both; }
 #review-recovery p { margin-block: 6px; }
-#recovery-status { color: var(--green); }
 #recovery-status.unsaved { color: var(--red); }
 #review-recovery button { background: var(--surface); margin-block: 4px; border-color: var(--rule); }
 #recovery-code { display: block; background: var(--surface); padding: 10px; user-select: all; }
@@ -437,8 +458,21 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #recovery-input { flex: 1 1 160px; }
 .thread-inspection { max-height: 36dvh; overflow: auto; white-space: pre-wrap; unicode-bidi: plaintext; padding: 10px; background: var(--desk); border-radius: 6px; }
 #review-items .review-target.stale { color: var(--red); }
-#review-preview footer { margin: 16px 0 0; padding-top: 14px; justify-content: flex-end; }
-#review-preview footer button { font-size: 14px; }
+#review-preview footer { margin: 8px 0 0; padding-top: 12px; justify-content: flex-end; }
+#review-preview footer button { font-size: 14px; min-height: 44px; }
+#activity-nav { display: flex; flex-wrap: wrap; gap: 4px; }
+#activity-nav button { flex: 1 0 auto; padding: 8px 5px; font-size: 13px; }
+#activity button[aria-pressed="true"] {
+  background: var(--tint);
+  border-color: var(--control);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#activity-summary, #activity-filter { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+#activity-summary p { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+#summary { flex: none; border-color: var(--rule); }
+#activity-filter { min-height: 32px; cursor: pointer; }
+#activity-filter input { width: 18px; height: 18px; }
 #activity-note, #collaboration-note { margin-block: 10px; color: var(--muted); font-size: 14px; }
 #activity-items button { display: block; text-align: start; width: 100%; padding-block: 12px; border-top-color: var(--rule); }
 #activity-items span { display: block; font-weight: 400; color: var(--muted); }

@@ -78,6 +78,36 @@ func TestComposerWrapKeepsCaret(t *testing.T) {
 	}
 }
 
+func TestPageWrappedReply(t *testing.T) {
+	m := discussion(t, "Original question")
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+	deliver(t, m, runes("r"))
+	// Each 36-cell segment fills one draft row at this width. The last
+	// hard line starts after a CRLF and gives Page Up a column to preserve.
+	segment := strings.Repeat("界", 18)
+	body := strings.Repeat(segment, 10) + "\r\nFinish"
+	deliver(t, m, tea.KeyMsg{Type: tea.KeyRunes, Paste: true, Runes: []rune(body)})
+	composeKeys(t, m, tea.KeyPgUp, tea.KeyPgDown)
+	if m.draft.caret() != len(body) {
+		t.Fatal("paging back down did not return to the same column")
+	}
+	composeKeys(t, m, tea.KeyPgUp)
+	at := 6*len(segment) + len("界界界")
+	if m.draft.caret() != at {
+		t.Fatalf("page up skipped the wrapped draft: caret at %d, want %d", m.draft.caret(), at)
+	}
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	composeKeys(t, m, tea.KeyTab)
+	deliver(t, m, runes("e\u0301"))
+	if got := m.draft.Body; got != body[:at]+"e\u0301"+body[at:] {
+		t.Fatalf("reflow moved the caret or changed draft bytes: %q", got)
+	}
+	composeKeys(t, m, tea.KeyEnter)
+	if got := m.current().Messages; len(got) != 2 || got[1].Body != body[:at]+"e\u0301"+body[at:] {
+		t.Fatalf("reply was not saved to the original discussion: %+v", got)
+	}
+}
+
 func TestComposerIdentityAndQuestion(t *testing.T) {
 	for _, start := range []string{"A", "=", "Q", "reviewer"} {
 		t.Run(start, func(t *testing.T) {

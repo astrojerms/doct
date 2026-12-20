@@ -247,6 +247,12 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 		}
 		m.readingCommand(k.String())
 		return nil
+	case tea.KeyPgUp, tea.KeyPgDown:
+		if m.multiline() {
+			_, width, limit := m.composerSize(m.composerPrompt(nil))
+			d.changePage(width, pageStep(limit), k.Type == tea.KeyPgDown)
+		}
+		return nil
 	case tea.KeyUp, tea.KeyDown, tea.KeyHome, tea.KeyEnd:
 		if b := m.batch; b != nil && b.preview {
 			b.top = scroll(k.String(), b.top, max(0, len(b.lines)-m.reviewHeight()))

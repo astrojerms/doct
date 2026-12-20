@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test, openLive, painted } = require('./open');
-const { button, card, message, change } = require('./discussion');
+const { button, card, message, change, openActivity } = require('./discussion');
 
 const fixtures = JSON.parse(readFileSync(join(__dirname, '..', 'internal', 'revision', 'testdata', 'inline.json'), 'utf8'));
 const panel = page => page.getByRole('region', { name: 'Review pass' });
@@ -768,9 +768,8 @@ test('remaining work survives reconnecting to a listener without work', async ({
 
   const url = await start();
   await openLive(page, url);
-  const work = page.getByRole('dialog', { name: 'Remaining work' });
+  const work = await openActivity(page);
   const group = id => work.locator(`[data-group="${id}"]`);
-  await button(page, 'Remaining work').click();
   await expect(work).toContainText('3 threads with remaining work');
   const current = await work.textContent();
   await button(work, 'Close').click();
@@ -790,7 +789,7 @@ test('remaining work survives reconnecting to a listener without work', async ({
   });
   expect(await start(new URL(url).host)).toBe(url);
   await expect(page.locator('#connection')).toHaveText('Live', { timeout: 15000 });
-  await button(page, 'Remaining work').click();
+  await openActivity(page);
   await expect(work).toHaveText(current);
   await expect(group(thread.id)).toContainText(`Message ${reply.id}`);
   await expect(group(thread.id)).not.toContainText(gone.id);
@@ -801,7 +800,7 @@ test('remaining work survives reconnecting to a listener without work', async ({
   await group(thread.id).getByRole('button', { name: /request to Kai/ }).press('Enter');
   await expect(message(card(page, thread.id), outstanding.id)).toBeFocused();
 
-  await button(page, 'Remaining work').click();
+  await openActivity(page);
   writeFileSync(file, source + 'Another line.\n');
   await expect(group(thread.id)).toContainText('Placement check · stale');
   await expect(group(resolved.id)).toContainText('Pending decision · Stale');
@@ -819,7 +818,7 @@ test('remaining work survives reconnecting to a listener without work', async ({
   explicitEmpty = true;
   cli('reply', file, thread.id, '--body', 'Still open');
   await expect(card(page, thread.id)).toContainText('Still open');
-  await button(page, 'Remaining work').click();
+  await openActivity(page);
   await expect(work).toContainText('No remaining work.');
   await expect(work.locator('[data-group]')).toHaveCount(0);
 });
@@ -855,8 +854,7 @@ test('follow evidence both ways and read remaining work', async ({ page, session
   // An open loopback session hands acceptance to a local editor.
   await expect(button(row, 'Accept')).toHaveCount(0);
 
-  await button(page, 'Remaining work').click();
-  const work = page.getByRole('dialog', { name: 'Remaining work' });
+  const work = await openActivity(page);
   await expect(work).toContainText('Awaiting verification · reported addressed');
   await expect(work).toContainText(`Feedback ${feedback} · evidence ${evidence} · proposal ${suggestion}`);
   await expect(work).toContainText('Pending decision');

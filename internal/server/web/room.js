@@ -415,7 +415,9 @@ export function createRoom({ranges, navigate, active, onResolved, notify, search
     if (!artifacts.hidden) command('Artifacts', () => artifacts.click());
     const presence = $('#presence');
     if (!presence.hidden) command('Presence', () => presence.click());
-    for (const item of $('#activity-nav').children) command(item.textContent, () => item.click());
+    for (const item of document.querySelectorAll('#activity [data-command]')) {
+      command(item.dataset.command, () => item.click());
+    }
     const round = $('#round:not([hidden])');
     if (round) {
       function showPass(control) {

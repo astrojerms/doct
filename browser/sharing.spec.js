@@ -4,7 +4,7 @@ const { readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { gotoReview } = require('./open');
 const { test, user, tokenField, signIn, expectSignedOut } = require('./sharing');
-const { button, card, message, edit, confirm, copyLink, change, purge } = require('./discussion');
+const { button, card, message, edit, confirm, copyLink, change, purge, expand, maintain } = require('./discussion');
 
 test('reject bad credentials, restrict a reader and allow a new editor to resolve', async ({ page, context, session }) => {
   const { file, start, cli } = session;
@@ -220,6 +220,8 @@ test('attribute comments to the signed-in user and erase another tab’s draft o
   await signIn(page, commenter);
   await expect(page.locator('#permissions')).toBeVisible();
   const thread = await postComment(page, session);
+  await expand(card(page, thread.id), 'Message actions');
+  await expect(card(page, thread.id).getByText('Thread actions', { exact: true })).toBeHidden();
   await expect(button(page, 'Edit')).toBeVisible();
   await expect(button(page, 'Delete comment')).toBeVisible();
   await expect(button(page, 'Delete thread')).toBeHidden();
@@ -322,6 +324,7 @@ test('only verified authors can manage their own replies; follow a protected mes
   await signIn(page, commenter);
   const note = card(page, thread.id);
   await expect(note).toContainText('Private question');
+  await expect(note.getByText('Message actions', { exact: true })).toHaveCount(0);
   await expect(button(note, 'Edit')).toHaveCount(0);
   await expect(button(note, 'Delete reply')).toHaveCount(0);
   await expect(button(page, 'Save name')).toBeHidden();
@@ -330,6 +333,7 @@ test('only verified authors can manage their own replies; follow a protected mes
   await button(note, 'Reply').click();
   await page.locator('#message').fill(legacy.body);
   await button(page, 'Post reply').click();
+  await expand(note, 'Message actions');
   await expect(button(note, 'Delete reply')).toBeVisible();
   const own = cli('thread', file, thread.id).thread.messages[2];
   expect(own).toMatchObject({ author: 'Sam', body: legacy.body });
@@ -344,7 +348,7 @@ test('only verified authors can manage their own replies; follow a protected mes
   ]);
   await edit(page, entry, 'Corrected reply');
   await expect(button(entry, 'Undo edit')).toBeVisible();
-  await button(entry, 'Edit').click();
+  await maintain(entry, 'Edit');
   await page.locator('#message').fill('Private unsent correction');
   const other = await context.newPage();
   await other.goto(url);
@@ -366,12 +370,15 @@ test('only verified authors can manage their own replies; follow a protected mes
   await expect(note.locator('.placement')).toHaveText(/attached/i);
   await expect(note.locator('.status')).toHaveText(/resolved/i);
   await expect(button(entry, 'Copy link')).toBeVisible();
+  await expect(note.getByText('Message actions', { exact: true })).toHaveCount(0);
+  await expect(note.getByText('Thread actions', { exact: true })).toBeHidden();
   for (const action of ['Edit', 'Delete reply', 'Undo edit', 'Delete thread', 'Remove highlight']) {
     await expect(button(page, action)).toHaveCount(0);
   }
   await expect(page.locator('#message')).toHaveValue('');
   await button(page, 'Sign out').click();
   await signIn(page, editor);
+  await expand(note, 'Thread actions');
   await expect(button(note, 'Delete thread')).toBeVisible();
   await expect(page.getByRole('button', { name: /purge/i })).toHaveCount(0);
   await button(note, 'Reopen').click();
@@ -407,7 +414,7 @@ test('discard a detached edit on a new protected login even for the same account
   await page.goto(url);
   await signIn(page, editor);
   const entry = message(page, thread.messages[0].id);
-  await button(entry, 'Edit').click();
+  await maintain(entry, 'Edit');
   const draft = page.locator('#message');
   await draft.fill('Private correction');
   rmSync(review);

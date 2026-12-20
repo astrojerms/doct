@@ -149,12 +149,31 @@ just the editable explanation. Expand **Answer details** to distinguish
 similar responses and inspect the reviewed source. **Approve** on a named
 request below is a different action.
 
+## Check review activity
+
+In **Threads**, choose **Review activity**. In an open review, use your
+handle as **Author** to see personal requests and notifications.
+
+- **For me** lists open discussions assigned to you or mentioning you
+  (your inbox), plus unanswered requests addressed to you. A request
+  alone doesn't add a discussion to your inbox.
+- **Updates** shows notifications, including those on resolved threads,
+  and discussions you haven't read. Select **Unread only** to narrow the
+  list. Clear it to show all notifications again.
+- **Remaining work** lists discussions that need a response, verification,
+  a placement check, or a proposal decision. Choose **Summary** to inspect
+  the requests, responses, and proposals behind the counts. Even with no
+  outstanding requests, a passage might still need a placement check.
+
+Choose a record to visit it. To return without marking a discussion read,
+press Esc. Your unfinished reply stays in place. In **Commands**, search
+for a view by name or type `inbox`, `notifications`, or `summary` to go
+there directly.
+
 ## Request review or suggest an edit
 
-Open **Inbox**, **Notifications**, or **Summary** from **Threads** or
-**Commands**. In an open review, use your handle as **Author**. Mention
-someone with `@handle` in a message. Editors can choose **Assign** or
-**Unassign** on a thread, including one about a diagram or image.
+Mention someone with `@handle` in a message. Editors can choose **Assign**
+or **Unassign** on a thread, including one about a diagram or image.
 
 **Requests and suggestions require an open thread attached to a text
 passage.** If you're discussing a diagram object, start a separate thread
@@ -226,9 +245,9 @@ to the server, and nobody else sees it. For a durable pass, use
 6. When you're done, choose **Mark reviewed**.
 
 If someone saves the file meanwhile, the comparison is marked outdated.
-Choose **Update comparison**. **Remaining work** in the review activity
-group lists [`work`](../reference/review-commands.md#remaining-work) by
-thread and kind.
+Choose **Update comparison**. **Review activity** → **Remaining work**
+lists [`work`](../reference/review-commands.md#remaining-work) by thread
+and kind.
 
 A browser pass ends when you reload or close the page, change reviewer
 name, sign out or lose access, or the listener or review changes. If the
@@ -259,9 +278,10 @@ side. You can still compare the source and see current section names.
 
 ## Edit, withdraw or restore a message
 
-Choose the action on the **message** to keep the rest of the conversation.
-[Check what each action retains](discussions.md#manage-a-discussion) before
-you confirm.
+Expand **Message actions** beside the message to correct or withdraw it
+without affecting replies. Expand **Thread actions** to remove the highlight
+or delete the entire discussion. [Check what each action retains](discussions.md#manage-a-discussion)
+before you confirm.
 
 | Goal | Action |
 | --- | --- |

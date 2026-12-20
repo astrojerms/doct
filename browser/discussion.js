@@ -4,15 +4,34 @@ const button = (root, name) => root.getByRole('button', { name, exact: true });
 const card = (page, id) => page.locator(`#threads [data-thread-id="${id}"]`);
 const message = (root, id) => root.locator(`[data-message-id="${id}"]`);
 
+async function openActivity(page, destination = 'Remaining work') {
+  await button(page, 'Review activity').press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Review activity' });
+  await expect(dialog).toBeVisible();
+  if (destination !== 'Remaining work') await button(dialog, destination).press('Enter');
+  await expect(button(dialog, destination)).toHaveAttribute('aria-pressed', 'true');
+  return dialog;
+}
+
+async function expand(root, label) {
+  const summary = root.locator('summary').filter({ hasText: label });
+  if (!await summary.evaluate(el => el.parentElement.open)) await summary.press('Enter');
+}
+
+async function maintain(target, action) {
+  await expand(target, ['Remove highlight', 'Delete thread'].includes(action) ? 'Thread actions' : 'Message actions');
+  await button(target, action).click();
+}
+
 async function edit(page, entry, body) {
-  await button(entry, 'Edit').click();
+  await maintain(entry, 'Edit');
   await page.locator('#message').fill(body);
   await button(page, 'Save changes').click();
   await expect(entry).toContainText(body);
 }
 
 async function confirm(page, target, action) {
-  await button(target, action).click();
+  await maintain(target, action);
   await button(page.getByRole('dialog'), action).click();
 }
 
@@ -57,4 +76,4 @@ async function fillStorage(page) {
   });
 }
 
-module.exports = { button, card, message, edit, confirm, copyLink, change, purge, fillStorage };
+module.exports = { button, card, message, openActivity, expand, maintain, edit, confirm, copyLink, change, purge, fillStorage };

@@ -117,6 +117,11 @@ func (m *model) composerPrompt(dst []string) int {
 		} else {
 			key("Ctrl+J newline")
 		}
+		if m.width >= 40 {
+			key("PgUp/PgDn draft")
+			key("Tab panes")
+			key("Ctrl+L view")
+		}
 	}
 	if dst != nil && detail != "" && used+3 < m.width {
 		if d.Op == "edit" {
@@ -180,7 +185,7 @@ func (m *model) composerAction() (string, string) {
 	case "reviewer":
 		return "Enter set", "for this run"
 	}
-	return "Enter send", "↑↓ scroll · Tab panes · Ctrl+L view"
+	return "Enter send", "↑↓ discussion"
 }
 
 const draftBadge = " Draft "
@@ -202,14 +207,14 @@ func (m *model) composerSize(prompt int) (string, int, int) {
 
 // Walk display rows as byte ranges in the draft. Soft breaks belong to the
 // following row for caret placement, real line endings to the previous one.
-func (d *draft) walkRows(offset, width int, visit func(start, end int, caret bool) bool) {
+func (d *draft) walkRows(offset, width int, visit func(start, end int, caret, soft bool) bool) {
 	start, used := offset, 0
 	at := d.caret()
 	for g := graphemes.FromString(d.Body[offset:]); g.Next(); {
 		s := g.Value()
 		pos := offset + g.Start()
 		if s[0] == '\r' || s[0] == '\n' {
-			if !visit(start, pos, start <= at && at <= pos) {
+			if !visit(start, pos, start <= at && at <= pos, false) {
 				return
 			}
 			start, used = pos+len(s), 0
@@ -217,14 +222,14 @@ func (d *draft) walkRows(offset, width int, visit func(start, end int, caret boo
 		}
 		cells := uniseg.StringWidth(Safe(s))
 		if used+cells > width && pos > start {
-			if !visit(start, pos, start <= at && at < pos) {
+			if !visit(start, pos, start <= at && at < pos, true) {
 				return
 			}
 			start, used = pos, 0
 		}
 		used += cells
 	}
-	visit(start, len(d.Body), start <= at)
+	visit(start, len(d.Body), start <= at, false)
 }
 
 func (m *model) composerExtra() int {
@@ -237,7 +242,7 @@ func (m *model) composerExtra() int {
 		return prompt - 1
 	}
 	n := 0
-	m.draft.walkRows(0, width, func(_, _ int, _ bool) bool {
+	m.draft.walkRows(0, width, func(_, _ int, _, _ bool) bool {
 		n++
 		return n < limit
 	})
@@ -245,7 +250,7 @@ func (m *model) composerExtra() int {
 }
 
 func (m *model) composerLines() []string {
-	var controls [6]string // target, context, action, cancellation, newline and notice
+	var controls [6]string // target, context, action, navigation and notice
 	prompt := m.composerPrompt(controls[:])
 	label, width, limit := m.composerSize(prompt)
 	lines := m.inputLines(m.draft, label, width, limit, prompt)
@@ -263,14 +268,7 @@ func (m *model) inputLines(d *draft, label string, width, limit, prompt int) []s
 	}
 	var window [composerRows]row
 	n, focus := 0, -1
-	offset := d.caret()
-	for range limit {
-		offset = strings.LastIndexByte(d.Body[:offset], '\n')
-		if offset < 0 {
-			break
-		}
-	}
-	d.walkRows(offset+1, width, func(start, end int, caret bool) bool {
+	d.walkRows(d.previousLineStart(limit-1), width, func(start, end int, caret, _ bool) bool {
 		window[n%limit] = row{start, end, caret}
 		if caret {
 			focus = n

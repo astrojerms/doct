@@ -2,7 +2,7 @@ const { expect } = require('@playwright/test');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { openLive, painted } = require('./open');
 const { test, join, inspect, submit } = require('./present');
-const { button, card, change, message } = require('./discussion');
+const { button, card, change, message, openActivity } = require('./discussion');
 
 async function command(page, name) {
   await page.keyboard.press('Control+k');
@@ -324,7 +324,7 @@ test('changed threads alone attribute identical current and moved answers to the
     await expect(page.locator('#round-baseline')).toContainText('Baseline: available');
     cli('reattach', file, jo, '--quote', 'Context');
     await expect(card(page, jo)).toContainText('Stale answer: No');
-    await button(page, 'Remaining work').press('Enter');
+    await openActivity(page);
     const group = id => page.locator(`#activity-items [data-group="${id}"] > .review-label`);
     await expect(group(jo)).toContainText('Jo · Proceed? Stale answer: No');
     await expect(group(jo)).toContainText('Context');
@@ -450,7 +450,7 @@ test('range jumps from Remaining work return to the exact report or proposal, no
   ]) {
     await button(message(page, other.messages[0].id), 'Go to evidence').press('Enter');
     await expect(message(page, earlier.id)).toBeFocused();
-    await button(page, 'Remaining work').press('Enter');
+    await openActivity(page);
     await page.locator(`#activity-items [data-target="${id}"]`).press('Enter');
     await expect(origin).toBeFocused();
     await expect(back).toBeHidden();

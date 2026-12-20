@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { readFileSync, writeFileSync } = require('node:fs');
 const { test, openLive, painted, checkContrast } = require('./open');
-const { button, card, message, confirm } = require('./discussion');
+const { button, card, message, confirm, maintain } = require('./discussion');
 
 test('choose overlapping marks and collapse the margin while a peer replies', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
@@ -245,12 +245,17 @@ test('apply readable profile settings across reviews without relaxing confirmati
   await prompt.uncheck();
   await page.keyboard.press('Escape');
   await expect(button(resolved, 'Reopen')).toBeVisible();
+  await expect(button(note, 'Resolve')).toBeVisible();
+  await expect(button(note, 'Delete comment')).toBeHidden();
+  await expect(button(note, 'Delete thread')).toBeHidden();
   for (const [action, id] of [['Delete comment', open.messages[0].id], ['Delete thread', open.id], ['Remove highlight', open.id]]) {
-    await button(note, action).click();
+    const target = action === 'Delete comment' ? message(note, id) : note;
+    await maintain(target, action);
     await expect(dialog).toContainText(id);
     await expect(button(dialog, 'Cancel')).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
+    await expect(button(target, action)).toBeFocused();
   }
   expect(readFileSync(`${other}.doct.json`, 'utf8')).toBe(before);
   await button(note, 'Resolve').click();

@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { readFileSync, writeFileSync } = require('node:fs');
-const { button, change, purge } = require('./discussion');
-const { test, queue, queueReply, join, inspect, preview, items, note, sealedBytes, submissionID, submit } = require('./present');
+const { button, change, purge, expand } = require('./discussion');
+const { test, queue, queueReply, join, inspect, preview, items, note, coverNote, sealedBytes, submissionID, submit } = require('./present');
 
 const design = `Café: **queue** workers.
 
@@ -69,12 +69,14 @@ async function accept(page, prompt) {
 }
 
 async function protect(page) {
+  await expand(preview(page), 'Local recovery');
   await button(preview(page), 'Protect draft').press('Enter');
   await saved(page);
   return page.locator('#recovery-code').textContent();
 }
 
 async function unlock(page, code) {
+  await expand(preview(page), 'Local recovery');
   await page.locator('#recovery-input').fill(code);
   await button(preview(page), 'Restore draft').press('Enter');
 }
@@ -102,7 +104,7 @@ test('unlock an interrupted ranking edit or cancel back to the same mixed queue 
     await accept(page, 'Ready to deploy?');
     await queueReply(page, id, 'One writer');
     await inspect(page);
-    await note(page).fill('PRIVATE: review ordering');
+    await coverNote(page, 'PRIVATE: review ordering');
     const code = await protect(page);
     await items(page).nth(1).locator('.edit-item').press('Enter');
     await button(editor(page), 'Move cheap up').press('Enter');

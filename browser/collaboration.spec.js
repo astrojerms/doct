@@ -3,7 +3,7 @@ const { randomBytes } = require('node:crypto');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { gotoReview, openLive, painted } = require('./open');
 const { test, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
-const { button, card, message, change } = require('./discussion');
+const { button, card, message, change, openActivity: activity } = require('./discussion');
 
 test.use({ fileName: 'plan.md' });
 
@@ -15,13 +15,6 @@ async function openForm(page, target, action) {
   const form = page.locator('#collaborate');
   await expect(form).toBeVisible();
   return form;
-}
-
-async function activity(page, list) {
-  await button(page, list).press('Enter');
-  const dialog = page.locator('#activity');
-  await expect(dialog).toBeVisible();
-  return dialog;
 }
 
 async function expectDiff(root, { id, anchor, replacement }) {
@@ -264,7 +257,7 @@ test('routing distinguishes the same passage on different lines and follows its 
     await expect(card(page, thread.id).locator('.assignee')).toContainText(editor.name);
   }
   const heading = thread => page.locator(`#activity [data-group="${thread.id}"] > .review-label`);
-  for (const list of ['Inbox', 'Notifications', 'Remaining work', 'Summary']) {
+  for (const list of ['For me', 'Updates', 'Remaining work', 'Summary']) {
     await activity(page, list);
     await expect(heading(first)).toContainText('Line 1, column 7', visible);
     await expect(heading(second)).toContainText('Line 2, column 8', visible);
@@ -294,6 +287,79 @@ test('routing distinguishes the same passage on different lines and follows its 
 
 test.describe('narrow open review', () => {
   test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
+
+  test('inspect review activity and return to the same unfinished reply', { tag: '@journey' }, async ({ page, session }) => {
+    const { file, cli, start } = session;
+    writeFileSync(file, 'Use a queue.\n\nKeep a cache.');
+    const orphan = cli('comment', file, '--quote', 'cache', '--body', 'Still needed?').thread;
+    writeFileSync(file, 'Use a queue.');
+    const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Check with @Sam, please.');
+    await openLive(page, await start());
+    await page.locator('#author').fill('Sam');
+    const current = card(page, thread.id);
+    await current.getByRole('link').press('Enter');
+    const reply = button(current, 'Reply');
+    await reply.press('Enter');
+    const draft = page.locator('#message');
+    await draft.fill('Check the writer');
+    await draft.press('ArrowLeft');
+    const caret = await draft.evaluate(el => el.selectionStart);
+    const opener = button(page, 'Review activity');
+    const dialog = await activity(page);
+    await expect(dialog).toContainText('Outstanding: 0');
+    await expect(dialog.getByRole('button', { name: /Placement check/ })).toBeVisible();
+    await button(dialog, 'For me').press('Enter');
+    await expect(dialog.getByRole('button', { name: /Mentioned/ })).toBeVisible();
+    await button(dialog, 'Updates').press('Enter');
+    const other = dialog.locator(`[data-group="${orphan.id}"]`);
+    await expect(other.getByRole('button', { name: /Unread discussion/ })).toBeVisible();
+    cli('reply', file, orphan.id, '--author', 'Jo', '--body', 'New question for @Sam: keep it?');
+    await expect(other.getByRole('button', { name: /Mention/ })).toContainText('New question');
+    await page.keyboard.press('Escape');
+    await expect(opener).toBeFocused();
+    await expect(current).toHaveAttribute('aria-current', 'true');
+    await expect(card(page, orphan.id).getByText('Unread', { exact: true })).toBeVisible();
+    await expect(draft).toHaveValue('Check the writer');
+    expect(await draft.evaluate(el => el.selectionStart)).toBe(caret);
+
+    for (const [command, view] of [['Inbox', 'For me'], ['Notifications', 'Updates'], ['Summary', 'Summary'],
+      ['Remaining work', 'Remaining work']]) {
+      await reply.press('Control+k');
+      const query = page.getByLabel('Find a command');
+      await query.fill(command);
+      await query.press('Enter');
+      await expect(button(dialog, view)).toHaveAttribute('aria-pressed', 'true');
+      await page.keyboard.press('Escape');
+      await expect(reply).toBeFocused();
+    }
+    await button(page, 'Post reply').press('Enter');
+    await expect(current).toContainText('Check the writer');
+    expect(cli('thread', file, orphan.id).thread.messages).toHaveLength(2);
+  });
+
+  test('distinguish no remaining work from updates filtered to zero', async ({ page, session }) => {
+    const { file, cli, start } = session;
+    writeFileSync(file, 'Use a queue.');
+    const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'Check with @Sam, please.');
+    cli('resolve', file, thread.id);
+    await openLive(page, await start());
+    await page.locator('#author').fill('Sam');
+    const dialog = await activity(page);
+    await expect(dialog).toContainText('No remaining work.');
+    await button(dialog, 'Updates').press('Enter');
+    await dialog.getByRole('button', { name: /Unread discussion/ }).press('Enter');
+    await expect(card(page, thread.id)).toBeFocused();
+    await activity(page, 'Updates');
+    const mention = dialog.getByRole('button', { name: /Mention/ });
+    await expect(mention).toContainText('Check with @Sam, please.');
+    const filter = dialog.getByLabel('Unread only');
+    await filter.press('Space');
+    await expect(mention).toBeHidden();
+    await expect(dialog).toContainText('Clear Unread only');
+    await filter.press('Space');
+    await mention.press('Enter');
+    await expect(message(page, thread.messages[0].id)).toBeFocused();
+  });
 
   test('route by keyboard, answer a request and decline a literal diff by touch', { tag: '@journey' }, async ({ page, session }) => {
     const { file, cli, start } = session;
@@ -335,14 +401,14 @@ test.describe('narrow open review', () => {
     await page.keyboard.press('Enter');
     await expect(note).toBeFocused();
     await expect(note).toBeInViewport();
-    await activity(page, 'Notifications');
+    await activity(page, 'Updates');
     await expect(list.getByRole('button', { name: /assignment/i })).toHaveCount(1);
     await expect(list.getByRole('button', { name: /mention/i })).toHaveCount(1);
     await page.keyboard.press('Escape');
     await openForm(page, note, 'Unassign');
     await button(form, 'Unassign').press('Enter');
     await expect(note.locator('.assignee')).toBeHidden();
-    await activity(page, 'Inbox');
+    await activity(page, 'For me');
     await expect(inbox).toHaveAccessibleName(/mentioned/i);
     await page.keyboard.press('Escape');
 
@@ -350,11 +416,12 @@ test.describe('narrow open review', () => {
     cli('request', file, thread.id, '--to', 'sam', '--body', 'Which worker owns it?');
     await expect(note).toContainText('Which worker owns it?');
     const question = cli('thread', file, thread.id).thread.messages[1];
-    await activity(page, 'Inbox');
+    await activity(page, 'For me');
     await expect(list).toContainText('0 open discussions');
     await expect(inbox).toHaveCount(0);
+    await expect(list.getByRole('button', { name: /Review request/ })).toContainText(question.body);
     await page.keyboard.press('Escape');
-    await activity(page, 'Notifications');
+    await activity(page, 'Updates');
     await expect(list.getByRole('button', { name: /mention|assignment/i })).toHaveCount(0);
     await list.getByRole('button', { name: /request/i }).press('Enter');
     const entry = message(note, question.id);
@@ -410,7 +477,7 @@ test.describe('narrow open review', () => {
     await gotoReview(page, await start());
     await page.getByLabel('Author', { exact: true }).fill('sam');
     await expect(page.locator('#connection')).toHaveText('Live');
-    const list = await activity(page, 'Inbox');
+    const list = await activity(page, 'For me');
     await list.getByRole('button', { name: /mentioned/i }).press('Enter');
     await expect(card(page, thread.id)).toBeFocused();
 
@@ -421,7 +488,7 @@ test.describe('narrow open review', () => {
     cli('assign', file, thread.id, '--to', 'sam');
     const update = await pending.promise;
     expect(update.request().headers()['doct-reviewer']).toBeUndefined();
-    await activity(page, 'Notifications');
+    await activity(page, 'Updates');
     await update.continue();
     await expect(list.getByRole('button', { name: /assignment/i })).toHaveCount(1);
     await expect(list.getByRole('button', { name: /mention/i })).toHaveCount(1);
@@ -539,7 +606,7 @@ test('request agent evidence and separately confirm an exact deletion as a sourc
   await expect(button(row, 'Reject')).toBeVisible();
   await page.reload();
   await expect(page.locator('#connection')).toHaveText('Live');
-  await activity(page, 'Notifications');
+  await activity(page, 'Updates');
   await expect(list.getByRole('button', { name: /reply/i })).toBeVisible();
   await list.getByRole('button', { name: /response/i }).press('Enter');
   const answerRow = message(note, response.id);
@@ -626,7 +693,7 @@ test('mention notifications retain each response outcome without duplicating it 
   const completion = respond('Jo', 'complete');
   await gotoReview(page, await start([jo]));
   await signIn(page, jo);
-  const list = await activity(page, 'Notifications');
+  const list = await activity(page, 'Updates');
   const row = (reason, reply) => list.locator(`button[data-reason="${reason}"][data-target="${reply.id}"]`);
   await expect(row('mention', approval)).toContainText('Sam · Approval · Checked with @Jo!');
   await expect(row('mention', completion)).toContainText('Sam · Completion · Checked with @Jo!');
@@ -640,7 +707,7 @@ test('mention notifications retain each response outcome without duplicating it 
   await expect(summary).toContainText('Approval · Sam');
   await expect(summary).not.toContainText(/Approval.*Approval/s);
   await button(list, 'Close').press('Enter');
-  await activity(page, 'Notifications');
+  await activity(page, 'Updates');
   change(session, 'delete-thread', thread.id);
   await expect(list).toContainText('No notifications.');
   await expect(list).not.toContainText(/Checked with|Review this|Approval|Completion/);
@@ -667,7 +734,7 @@ test('routing does not grant controls; a commenter approves only their question,
   await signIn(page, reader);
   await expectHandoff(proposal(note, suggestion.id), suggestion);
   await denied([...restricted, 'Suggest edit', 'Approve', 'Complete']);
-  const list = await activity(page, 'Notifications');
+  const list = await activity(page, 'Updates');
   await expect(list.getByRole('button', { name: /assignment/i })).toHaveCount(1);
   const mention = list.getByRole('button', { name: /^#1 · Mention\b/ });
   const request = list.getByRole('button', { name: /^#1 · Request\b/ });

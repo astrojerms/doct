@@ -88,7 +88,8 @@ immediately. So do comments and replies in ordinary `doct serve`,
    location, and the discussion each reply belongs to. If two targets look
    alike, expand **Selection details** to tell them apart. Use **Edit** or
    **Remove** to make corrections. Use Tab and Enter to operate buttons.
-4. Optional: Add a **Cover note**. You can send a note by itself.
+4. Optional: Expand **Cover note** to add a note. You can send a note by
+   itself.
 5. Choose **Send review**. To leave the preview without sending, press Esc.
 
 ### In the terminal
@@ -160,9 +161,10 @@ password manager. Don't put it in chat, a command, or a URL. doct doesn't
 save it or send it to the host.
 
 1. **Enable recovery.** In the browser, open **Preview review** or
-   **Finish review** and choose **Protect draft**. In the terminal, press
-   `V`, then `K`, or press Ctrl-K while composing. Keep the displayed code
-   and confirm when prompted (`y` in the terminal).
+   **Finish review**. Expand **Local recovery** and choose **Protect
+   draft**. In the terminal, press `V`, then `K`, or press Ctrl-K while
+   composing. Keep the displayed code and confirm when prompted (`y` in
+   the terminal).
 2. **Wait for a local save** before leaving. Recovery includes unfinished
    answers, edits, the ordered preview, targets, and note. In the terminal,
    use `q` outside text entry or Ctrl-C and confirm the exit. A crash can
@@ -174,8 +176,9 @@ save it or send it to the host.
    (scheme, host, and port). A browser draft stays in that origin's
    IndexedDB. It can't move to another port or the terminal. Losing the
    code, clearing the profile, or browser eviction can prevent recovery.
-4. **Unlock one draft.** In **Preview review**, enter the **Recovery code**
-   and choose **Restore draft**. Close the preview to continue composing.
+4. **Unlock one draft.** In **Preview review**, expand **Local recovery**.
+   Enter the **Recovery code** and choose **Restore draft**. Close the
+   preview to continue composing.
    In the terminal, press `V`, then `u`, enter the code, and press Enter.
    If the listener restarted, first [verify the new destination](#finish-or-reopen-the-review).
    Choose **Use this session** or press `y` only if you trust the new

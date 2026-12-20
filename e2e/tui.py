@@ -955,6 +955,80 @@ def collaboration():
         assert final["messages"][:-1] == saved["messages"] and final["messages"][-1]["body"] == "Wait"
 
 
+def compact_request():
+    long_handle = "Mira.QA-" + "".join(f"team-{i:02}-" for i in range(20)) + "west"
+    for columns, rows, handle in (
+        (90, 24, "Mira.QA-2"),
+        (52, 16, "Mira.QA-" + "team-" * 6 + "west"),
+        (52, 16, long_handle),
+    ):
+        doc = Path(f"request-{columns}-{len(handle)}.md")
+        doc.write_text("Unrelated topic. Review passage.")
+        other = cli("comment", doc, "--quote", "Unrelated", "--body", "Other discussion")["thread"]
+        thread = cli("comment", doc, "--quote", "Review passage", "--body", "Review opening")["thread"]
+        reply = "```\n" + "".join(f"Context line {i:02}\n" for i in range(40)) + "Last prior reply\n```"
+        thread = cli("reply", doc, thread["id"], "--body", reply)["thread"]
+        sidecar = Path(f"{doc}.doct.json")
+        before = sidecar.read_bytes()
+        question = "Which checks passed?"
+        with terminal(doc, columns=columns, rows=rows) as (see, _):
+            see("", "Review passage.")
+            see("]", "Threads focus 2/2", "Review opening")
+            see("G", "Last prior reply")
+            see("Q", "Enter continue", "Request to:")
+            see("mira\r", "Enter send to mira", "Question:")
+            see("Do not send", "Question: Do not send▏")
+            see("\x1b", "Cancelled", "q quit")
+            see("k", "Context line 39")  # Still at the end, not the opening.
+            assert sidecar.read_bytes() == before, "cancel published a request"
+
+            see("Q", "Enter continue", "Request to:")
+            controls = ("Enter send", "Esc cancel", "Ctrl+J newline", "PgUp/PgDn draft")
+            send_question = handle + "\r" + question
+            if handle != long_handle:
+                frame = see(send_question, *controls, "to " + handle, "Question: " + question + "▏")
+                rendered = CSI.sub(b"", frame).decode()
+                assert rendered.index("Enter send") < rendered.index("to " + handle) < rendered.index("PgUp/PgDn draft")
+            else:
+                caret = "Question: " + question[:-1] + "▏" + question[-1]
+                frame = see(send_question + "\x1b[D", *controls, "Ctrl+T recipient", caret)
+                rendered = CSI.sub(b"", frame).decode()
+                abbreviated = re.search(r"to ([A-Za-z0-9.-]+)…", rendered)
+                assert abbreviated and handle.startswith(abbreviated[1]) and abbreviated[1] != handle, rendered
+                assert rendered.index("Enter send") < abbreviated.start() < rendered.index("Ctrl+T recipient")
+                assert sidecar.read_bytes() == before, "composing published a request"
+
+                def inspect(keys, start, *, width=columns, resize=None, opening=False):
+                    end = start + width
+                    controls = ("Request recipient", "Esc close", "Left/Right", "Home/End", "PgUp/PgDn")
+                    see(keys, *(controls if opening or resize else ()),
+                        f"{start + 1}-{end} of {len(handle)}", handle[start:end], resize=resize)
+
+                inspect("\x14", 0, opening=True)
+                inspect("\rx\x1b[C", 1)  # Enter must not send; printable input must not alter the draft.
+                assert sidecar.read_bytes() == before, "inspection published a request"
+                inspect("\x1b[D", 0)
+                inspect("\x1b[6~", columns)
+                inspect("\x1b[6~", 2 * columns)
+                inspect("\x1b[F", len(handle) - columns)
+                inspect("", len(handle) - 90, width=90, resize=(24, 90))
+                inspect("\x1b[H", 0, width=90)
+                inspect("", 0, resize=(rows, columns))
+                see("", "Request recipient", "←/→ move", "Esc close", handle[:20], resize=(14, 20))
+                see("\x1b[C", f"2-21 of {len(handle)}", handle[1:21])
+                see("\x1b[F", f"{len(handle) - 19}-{len(handle)} of {len(handle)}", handle[-20:])
+                inspect("", len(handle) - columns, resize=(rows, columns))
+                see("\x1b", *controls, "Ctrl+T recipient", caret)
+                question = question[:-1] + ", exactly?"
+                see(", exactly", "Question: " + question[:-1] + "▏" + question[-1])
+                assert sidecar.read_bytes() == before, "returning to the composer published a request"
+            see("\r", "Saved request")
+        messages = cli("thread", doc, thread["id"])["thread"]["messages"]
+        assert messages[:-1] == thread["messages"]
+        assert messages[-1]["request"]["to"] == handle and messages[-1]["body"] == question
+        assert cli("thread", doc, other["id"])["thread"]["messages"] == other["messages"]
+
+
 def approval_target():
     # On a highlight both messages can be answered, including the first.
     DOC.write_text("Review this.")
@@ -1455,6 +1529,60 @@ def reading():
     ]
     assert other["anchor"]["quote"] == "Closing question." and not other["messages"]
     assert DOC.read_bytes() == source.encode()
+
+
+def reading_discovery():
+    pgup, pgdown, down = b"\x1b[5~", b"\x1b[6~", b"\x1b[B"
+    for columns, rows, resized, doc_later, reply_later in (
+        (52, 16, (24, 80), "Doc line 17", "Reply line 14"),
+        (80, 24, (16, 52), "Doc line 27", "Reply line 24"),
+    ):
+        doc = Path(f"paging-{columns}.md")
+        source = "Intro.\n\n```\n" + "".join(f"Doc line {i:02}\n" for i in range(60)) + "```\n\nNeighbor."
+        doc.write_text(source)
+        tid = cli("comment", doc, "--quote", "Intro.", "--body", "Opening question")["thread"]["id"]
+        reply = "```\n" + "".join(f"Reply line {i:02}\n" for i in range(60)) + "```"
+        cli("reply", doc, tid, "--body", reply)
+        other = cli("comment", doc, "--quote", "Neighbor.", "--body", "Other thread")["thread"]["id"]
+        sidecar = Path(f"{doc}.doct.json")
+        before = sidecar.read_bytes()
+        draft = [f"Draft row {i:02}" for i in range(14)]
+        with terminal(doc, columns=columns, rows=rows, credentials={"NO_COLOR": "1"}) as (see, _):
+            initial = see("", "Document focus", "Intro.", "PgUp/PgDn page", ": commands", "q quit")
+            assert b"38;5;" not in initial and b"48;5;" not in initial
+            seen = see(":settings", "Commands: settings", "View: Reader", "Density: compact", "Theme: light")
+            options = CSI.sub(b"", seen).decode().splitlines()
+            # Select an actual preference from the alias results, not a second query.
+            first = next(i for i, text in enumerate(options) if "> A Save display author" in text)
+            light = next(i for i, text in enumerate(options) if "Theme: light" in text)
+            applied = see(down * (light - first) + b"\r", "Theme: light", "Document focus", "PgUp/PgDn page")
+            assert b"38;5;" not in applied and b"48;5;" not in applied
+            see(pgdown, doc_later)
+            see(pgup, "Intro.")
+            see(pgdown, doc_later)
+            see("\t", "Threads focus", "Opening question")
+            see(pgdown, reply_later)
+            see(pgup, "Opening question")
+            see(pgdown, reply_later)
+            see("\t", "Document focus", doc_later)
+            see("\t", "Threads focus", reply_later)
+            assert sidecar.read_bytes() == before, "reading changed the discussion"
+
+            paste = "\x1b[200~" + "\n".join(draft) + "\x1b[201~"
+            see("r" + paste, "PgUp/PgDn draft", "Tab panes", "Draft row 13▏")
+            see(pgup, "Draft row 09▏")
+            see(pgdown, "Draft row 13▏")
+            see(pgup, "Draft row 09▏")
+            see("", "Draft row 09▏", resize=resized)
+            see("\t", "Document focus")
+            see("!", "Draft row 09!▏")
+            assert sidecar.read_bytes() == before, "paging, resizing or typing published a reply"
+            see("\r", "Saved reply")
+        draft[9] += "!"
+        saved = cli("thread", doc, tid)["thread"]
+        assert [m["body"] for m in saved["messages"]] == ["Opening question", reply, "\n".join(draft)]
+        assert [m["body"] for m in cli("thread", doc, other)["thread"]["messages"]] == ["Other thread"]
+        assert doc.read_text() == source
 
 
 def settings():
@@ -2175,7 +2303,8 @@ if __name__ == "__main__":
      "discussion": discussion, "live_discussion": discussion, "stale": stale, "purge": purge,
      "navigate": navigate, "filters": filters, "detached": detached, "narrow": narrow, "reading": reading,
      "structure": structure, "guard": guard, "rich_document": rich_document,
-     "settings": settings, "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
+     "settings": settings, "reading_discovery": reading_discovery,
+     "formatting": formatting, "recovery": recovery, "live_recovery": recovery,
      "initialized": initialized,
      "draft_scope": draft_scope, "unavailable": unavailable, "compact_draft_quit": compact_draft_quit,
      "draft_quit_before_invalidation": draft_quit_before_invalidation,
@@ -2187,7 +2316,8 @@ if __name__ == "__main__":
      "comparison_view": comparison_view, "live_pass": live_pass,
      "decision_races": decision_races,
      "evidence_ranges": evidence_ranges,
-     "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
+     "collaboration": collaboration, "compact_request": compact_request,
+     "reopen_approval": approval_target, "filter_approval": approval_target,
      "denied_suggestion": denied_suggestion, "denied_request": denied_request,
      "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,
      "workspace_reconnect": workspace_reconnect, "workspace_interrupted_edit": workspace_interrupted_edit,

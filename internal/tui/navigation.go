@@ -289,12 +289,19 @@ func (m *model) firstPoint() point {
 func (m *model) move(key string) {
 	p := &m.cursor
 	switch key {
-	case "j", "down", "k", "up":
-		if key == "j" || key == "down" {
-			p.row = min(p.row+1, len(m.rows)-1)
-		} else {
-			p.row = max(0, p.row-1)
+	case "j", "down", "k", "up", "pgdown", "pgup":
+		page := key == "pgdown" || key == "pgup"
+		delta := 1
+		if page {
+			delta = pageStep(m.docHeight)
 		}
+		if key == "k" || key == "up" || key == "pgup" {
+			delta = -delta
+		}
+		if page {
+			m.top = max(0, min(m.top+delta, len(m.rows)-m.docHeight))
+		}
+		p.row = max(0, min(p.row+delta, len(m.rows)-1))
 		p.col = 0
 		x := 0
 		for i, ch := range m.rows[p.row].Cells {
@@ -409,6 +416,9 @@ func (m *model) goTo(p point) {
 func (m *model) lastThreadPage() int {
 	return max(0, len(m.discussion)-m.threadHeight)
 }
+
+// Leave one row of context between pages when the viewport has room.
+func pageStep(height int) int { return max(1, height-1) }
 
 func scroll(key string, top, last int) int {
 	switch key {

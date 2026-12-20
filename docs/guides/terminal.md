@@ -106,14 +106,16 @@ Check the status bar for the active pane, connection, and available keys.
 | Focus | Only the discussion. | Switch to Reader. |
 | Reader | Only the document. | Switch to Focus. |
 
-To jump to a view, press `:`, type `View`, and choose **View: Reader**, for
-example. Try **Density: comfortable** or **Theme: light** the same way. `*`
-marks the current choice. Changes last for this session. Set
+To find reading preferences, press `:` and type `settings`. Use the arrow
+keys and Enter to choose a view, density, or theme. For a shorter list,
+search for a specific choice, such as `View: Reader`. `*` marks the current
+choice. These reading changes last for this session. Set
 [reading preferences](../reference/configuration.md#terminal-and-server-settings)
 to save a density or theme.
 
 ### Navigate the document
 
+- Press Page Up or Page Down to move a screenful in the focused pane.
 - Press `o` to jump between headings. Rendered Markdown omits heading `#`
   markers, indents lists, and sets off quotes and links. Tables align under
   headers or reflow by row and column. Code panels preserve indentation
@@ -136,8 +138,9 @@ to save a density or theme.
    margin, `│` marks a highlighted passage and `›` the active one. If someone
    removes the mark or doct can't place it reliably, the discussion card
    still shows the quote and placement status.
-2. Check who wrote each message and when (UTC). Later edits and your
-   unsent draft appear separately.
+2. Focus the discussion and use Page Up and Page Down to read long replies.
+   Check who wrote each message and when (UTC). Later edits and your unsent
+   draft appear separately.
 3. Press `m` for **Thread details and messages**. Check full IDs and
    timestamps, use `n` / `p` to compare replies, and press Esc to return.
    Even a highlight without messages has a thread ID.
@@ -175,7 +178,9 @@ change to a diagram, start a separate thread on the
 [source passage](diagrams-and-images.md#choose-a-target).
 
 - **Request review:** As an editor, press `Q`. Enter the handle and then
-  the question, pressing Enter after each.
+  the question, pressing Enter after each. If the recipient is abbreviated,
+  press Ctrl-T while composing to inspect the exact handle. Use Left and
+  Right or Page Up and Page Down to read it, and Esc to return to your question.
 - **Respond:** On a request addressed to you, press `m`, select the request
   with `n` / `p`, and press `c` to complete or `a` to approve. Enter evidence.
   Neither action edits the source.
@@ -297,7 +302,9 @@ move a text thread.
 ## Keep writing while you read
 
 Tab and Ctrl-L keep your draft, insertion point, and original target.
-Typing still goes into the draft, not the pane you're looking at. A new
+Typing still goes into the draft, not the pane you're looking at. In a
+multiline draft, Page Up and Page Down move the caret through the draft
+without editing or sending it. Up and Down still scroll the discussion. A new
 reply scrolls the discussion you're answering to the latest message. In
 terminals with bracketed paste, pasting multiple lines inserts text without
 running shortcuts or sending. Only actual line breaks, not screen wraps,

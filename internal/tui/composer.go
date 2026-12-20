@@ -19,6 +19,16 @@ func (m *model) multiline() bool {
 	return true
 }
 
+const recipientPrefix = "to "
+
+func (d *draft) recipientOverflow(width int) bool {
+	return d.Op == "request" && d.Assignee != "" && len(d.Assignee) > width-len(recipientPrefix)
+}
+
+func (d *draft) recipientLast(width int) int {
+	return max(0, len(d.Assignee)-width)
+}
+
 func (m *model) insertText(text string) {
 	if !m.multiline() {
 		text = Safe(text)
@@ -116,6 +126,74 @@ func (d *draft) right() {
 	if d.tail > 0 {
 		d.tail -= len(graphemes.FromString(d.Body[d.caret():]).First())
 	}
+}
+
+// Start at a hard break so wrapping can be computed without walking the
+// whole draft. Each preceding display row can cross at most one hard break.
+func (d *draft) previousLineStart(lines int) int {
+	end := d.caret()
+	for {
+		end = strings.LastIndexAny(d.Body[:end], "\r\n")
+		if end < 0 || lines == 0 {
+			return end + 1
+		}
+		if d.Body[end] == '\n' && end > 0 && d.Body[end-1] == '\r' {
+			end--
+		}
+		lines--
+	}
+}
+
+func (d *draft) changePage(width, step int, down bool) {
+	type row struct {
+		start, end int
+		soft       bool
+	}
+	var previous [composerRows]row
+	back, n := 0, 0
+	if !down {
+		back = step
+	}
+	at := d.caret()
+	col, remaining := 0, step
+	target := row{}
+	found := false
+	d.walkRows(d.previousLineStart(back), width, func(start, end int, caret, soft bool) bool {
+		current := row{start, end, soft}
+		if caret {
+			col, found = uniseg.StringWidth(Safe(d.Body[start:at])), true
+			if !down {
+				if n > 0 {
+					target = previous[(n-min(n, step))%len(previous)]
+				} else {
+					target = current
+				}
+				return false
+			}
+		} else if found {
+			remaining--
+		}
+		if found {
+			target = current
+			return remaining > 0
+		}
+		previous[n%len(previous)] = current
+		n++
+		return true
+	})
+	if at >= target.start && (at < target.end || at == target.end && !target.soft) {
+		return
+	}
+	at = target.start
+	for g := graphemes.FromString(d.Body[target.start:target.end]); g.Next(); {
+		col -= uniseg.StringWidth(Safe(g.Value()))
+		// A soft row's end is the next row's first caret position.
+		if col < 0 || target.soft && target.start+g.End() == target.end {
+			break
+		}
+		at = target.start + g.End()
+	}
+	d.tail = len(d.Body) - at
 }
 
 // Move by actual lines, not the wraps of the current terminal size. Clamp

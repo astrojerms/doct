@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { writeFileSync } = require('node:fs');
 const { test, inspect, items, join, preview, queue, submit } = require('./present');
-const { button } = require('./discussion');
+const { button, expand } = require('./discussion');
 
 const source = `Review **storage**.
 
@@ -39,6 +39,7 @@ async function almostFull(page, presentation) {
     return code;
   });
   await inspect(page);
+  await expand(preview(page), 'Local recovery');
   await page.locator('#recovery-input').fill(code);
   await press(preview(page), 'Restore draft');
   await expect(items(page)).toHaveCount(99);

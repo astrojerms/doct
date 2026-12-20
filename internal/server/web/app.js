@@ -636,7 +636,8 @@ const reader = createReader({
     showTools();
     $('#comment-match').focus({preventScroll: true});
   },
-  onFilter: filterMarks
+  onFilter: filterMarks,
+  onVisits: () => collaboration.visitsChanged()
 });
 
 function filterMarks() {
@@ -703,7 +704,7 @@ const questions = createQuestions({
 const collaboration = createCollaboration({
   shared, room, button, getView: () => view, getSource: () => source, canEdit, canComment, save, refresh, notify, position,
   ready: instance => synced && !saving && !!instance && instance === view.instance,
-  navigate: navigateRecord,
+  navigate: navigateRecord, unread: reader.unread,
   showPassage: (id, origin) => visit(id, 'passage', null, origin),
   showRange(start, end, origin) {
     if (!synced) return notify('Wait for the review to reconnect before following evidence.');
@@ -828,6 +829,17 @@ function timeLabel(value) {
   return time;
 }
 
+function maintenance(container, label, key) {
+  const details = document.createElement('details');
+  details.className = 'maintenance';
+  details.dataset.evidenceKey = key;
+  const summary = document.createElement('summary');
+  summary.textContent = label;
+  details.append(summary);
+  container.append(details);
+  return details;
+}
+
 function appendMessage(container, record, parent, control, kind, warning) {
   const row = document.createElement('div');
   const by = document.createElement('strong');
@@ -884,9 +896,10 @@ function appendMessage(container, record, parent, control, kind, warning) {
       workspace.references(actions, record.body);
     }
     if (control.manage && !record.request && !record.response) {
-      button(actions, 'Edit', () => compose({...guarded('edit', control), parent, kind}));
+      const manage = maintenance(actions, 'Message actions', `maintenance:${id}`);
+      button(manage, 'Edit', () => compose({...guarded('edit', control), parent, kind}));
       const label = `Delete ${kind}`;
-      button(actions, label, () => confirmAction(guarded('delete', control), label,
+      button(manage, label, () => confirmAction(guarded('delete', control), label,
         `Only this ${kind} will be hidden. Its text is retained in the review for recovery. Other messages stay in place.`)).className = 'danger';
     }
   }
@@ -1116,10 +1129,14 @@ function threadCard(thread, i, previous, scrolls) {
     find('.reattach').onclick = () => reattach(id);
   }
   const control = thread.controls[0];
-  const actions = find('.thread-actions');
-  workspace?.actions(actions, threadTarget(id));
-  if (control.undo) button(actions, 'Undo removal', () => save(guarded('undo', control)));
+  const links = find('.thread-actions');
+  workspace?.actions(links, threadTarget(id));
+  if (control.undo) button(links, 'Undo removal', () => save(guarded('undo', control)));
   if (control.manage) {
+    const manage = maintenance(card, 'Thread actions', 'maintenance');
+    const actions = document.createElement('div');
+    actions.className = 'thread-actions';
+    manage.append(actions);
     if (!thread.unhighlighted) {
       button(actions, 'Remove highlight', () => confirmAction(guarded('unhighlight', control), 'Remove highlight',
         'Only this mark will be removed. The discussion and its placement are retained.'));
@@ -1131,8 +1148,10 @@ function threadCard(thread, i, previous, scrolls) {
     remove.className = 'danger';
     if (blocked) {
       remove.disabled = true;
-      find('.pending').textContent = 'Decide each pending suggestion before deleting this thread.';
-      find('.pending').hidden = false;
+      const reason = document.createElement('p');
+      reason.className = 'pending';
+      reason.textContent = 'Decide each pending suggestion before deleting this thread.';
+      manage.append(reason);
     }
   }
   collaboration.discussion(card, thread, range && !thread.unhighlighted);

@@ -5,7 +5,7 @@ const { readFileSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { test, openLive } = require('./open');
-const { button, card, message } = require('./discussion');
+const { button, card, message, openActivity } = require('./discussion');
 
 // Scripted fixtures. The journey checks what the real binary, browser and
 // terminal did with them and attaches those executed results separately.
@@ -113,8 +113,7 @@ test('return to a revised design with two reviewers across the browser, terminal
     await expect(baseline(page)).toHaveText(/^Baseline: missing/);
     await expect(page.locator('#round-hint')).toContainText('doct round PATH --as HANDLE');
     await expect(button(panel(page), 'Compare')).toBeDisabled();
-    await button(page, 'Remaining work').click();
-    const work = page.getByRole('dialog', { name: 'Remaining work' });
+    const work = await openActivity(page);
     for (const thread of [storageThread, alertsThread, recoveryThread, ownersThread]) {
       await expect(work).toContainText(thread.messages[0].id);
     }

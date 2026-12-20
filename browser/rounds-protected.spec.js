@@ -4,7 +4,7 @@ const { renameSync, writeFileSync } = require('node:fs');
 const { gotoReview, painted } = require('./open');
 const { test: presentTest, join, queue, inspect, items, submit } = require('./present');
 const { test, user, signIn, expectSignedOut, agentClient } = require('./sharing');
-const { button, card, message, change } = require('./discussion');
+const { button, card, message, change, openActivity } = require('./discussion');
 
 test.use({ fileName: 'plan.md' });
 
@@ -182,10 +182,10 @@ test('reported ranges identify their own passage and revision, not the parent di
   await expect(evidence).toContainText(label, { useInnerText: true });
   const activity = page.locator('#activity');
   const reportItem = activity.locator(`[data-target="${cache}"]`).first();
-  await button(page, 'Remaining work').press('Enter');
+  await openActivity(page);
   await expect(reportItem).toContainText(label);
   await button(activity, 'Close').press('Enter');
-  await button(page, 'Notifications').press('Enter');
+  await openActivity(page, 'Updates');
   await expect(reportItem).toContainText(label);
   await reportItem.locator('+ details summary').press('Enter');
   await expect(activity.locator('details[open]')).toContainText('UTF-8 bytes 6–11');
@@ -235,7 +235,7 @@ test('standalone comparison rows identify highlights and distinguish an agent op
   await expect(records).not.toContainText('Agent feedback.');
   await expect(records).not.toContainText(bot.messages[0].id);
   await expect(row(bot)).toContainText('Agent Scout · queue');
-  await button(page, 'Remaining work').press('Enter');
+  await openActivity(page);
   const group = id => page.locator(`#activity-items [data-group="${id}"] > .review-label`);
   await expect(group(bot.id)).toContainText('Agent Scout · queue');
   await expect(group(scout.id)).not.toContainText('Agent');
@@ -317,7 +317,7 @@ test('requests and responses identify the reviewed occurrence and question', asy
   const original = answers[0];
   const duplicate = answers.at(-1);
   expect(await duplicate.target.innerText()).not.toBe(await original.target.innerText());
-  await button(page, 'Summary').press('Enter');
+  await openActivity(page, 'Summary');
   const summary = page.locator('#activity');
   for (const { response, request, where } of answers) {
     const entry = summary.locator(`button[data-target="${response.id}"]`);
@@ -333,7 +333,7 @@ test('requests and responses identify the reviewed occurrence and question', asy
   await expect(selected).toBeFocused();
   await button(selected, 'View request').press('Enter');
   await expect(message(card(page, other.id), repeat.id)).toBeFocused();
-  await button(page, 'Summary').press('Enter');
+  await openActivity(page, 'Summary');
   change(session, 'delete-thread', other.id);
   for (const root of [summary, records]) {
     await expect(root).not.toContainText(size.body);
@@ -389,7 +389,7 @@ test('comparison and notifications judge each response against its own request',
   await expect(message(note, original.id)).toContainText('Approval by Sam', { useInnerText: true });
   await expect(approved).toContainText('Approval · Stale · passage moved');
   await expect(approved).not.toContainText('Line 1, column 7');
-  await button(page, 'Notifications').press('Enter');
+  await openActivity(page, 'Updates');
   const notifications = page.locator('#activity');
   await expect(notifications.getByRole('button', { name: /Response · Approval/ })).toContainText('Stale · passage moved');
   await expect(notifications.getByRole('button', { name: /Response · Completion/ })).toContainText('Agent Sam · Stale · source changed');

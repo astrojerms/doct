@@ -5,7 +5,7 @@ const { writeFileSync } = require('node:fs');
 const { join: joinPath } = require('node:path');
 const { createInterface } = require('node:readline');
 const { test: base, openLive } = require('./open');
-const { button, card } = require('./discussion');
+const { button, card, expand } = require('./discussion');
 
 const test = base.extend({
   presentation: async ({ binary, workDir }, use) => {
@@ -80,6 +80,11 @@ async function inspect(page) {
   await expect(preview(page)).toBeVisible();
 }
 
+async function coverNote(page, text) {
+  await expand(preview(page), 'Cover note');
+  await note(page).fill(text);
+}
+
 async function queue(page, passage, body) {
   await passage.dblclick();
   await button(page, 'Comment').click();
@@ -137,4 +142,4 @@ async function submit(page, finish = false) {
   return receipt;
 }
 
-module.exports = { test, queue, queueReply, join, inspect, preview, items, note, message, sealedBytes, submissionID, submit };
+module.exports = { test, queue, queueReply, join, inspect, preview, items, note, coverNote, message, sealedBytes, submissionID, submit };

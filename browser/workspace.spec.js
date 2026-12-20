@@ -4,7 +4,7 @@ const { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writ
 const { dirname, join } = require('node:path');
 const { gotoReview } = require('./open');
 const { test: base, user, tokenField, signIn, expectReviewCleared, expectSignedOut, agentClient } = require('./sharing');
-const { button, card, message, copyLink, change, fillStorage } = require('./discussion');
+const { button, card, message, copyLink, change, fillStorage, maintain } = require('./discussion');
 
 const source = 'é queue or **shared queue today**?\n\nCapacity and cost.\n';
 const second = Buffer.byteLength(source.slice(0, source.lastIndexOf('queue')));
@@ -730,7 +730,8 @@ for (const [action, kind] of [['Edit', 'edit'], ['Approve', 'approval evidence']
     await row(page, plan).click();
     await active(page, plan);
     const note = card(page, thread.id);
-    await button(note, action).click();
+    if (action === 'Edit') await maintain(message(note, thread.messages[0].id), action);
+    else await button(note, action).click();
     const field = page.locator(action === 'Edit' ? '#message' : '#contribution');
     const submit = action === 'Edit' ? button(page, 'Save changes') : button(page.locator('#collaborate'), 'Approve');
     const body = `Private ${kind} draft`;
@@ -775,7 +776,7 @@ for (const destination of ['Workspace', 'an unavailable message']) {
     await row(page, plan).click();
     await active(page, plan);
     const note = card(page, thread.id);
-    await button(message(note, thread.messages[0].id), 'Edit').click();
+    await maintain(message(note, thread.messages[0].id), 'Edit');
     const body = 'Private correction before navigating';
     await page.locator('#message').fill(body);
     if (destination === 'Workspace') {
@@ -832,7 +833,7 @@ test('keep open corrections and evidence only for the original author in this ta
   expect(errors).toEqual([]);
   await row(page, plan).click();
   await active(page, plan);
-  await button(card(page, thread.id), 'Edit').click();
+  await maintain(message(card(page, thread.id), thread.messages[0].id), 'Edit');
   await page.locator('#message').fill(correction);
   await page.locator('#workspace-open').click();
   await expect(copy).toHaveValue(correction);
@@ -889,14 +890,14 @@ test('changing author during an open edit detaches only typed text for its autho
   await author.fill('Sam');
   await row(page, plan).click();
   await active(page, plan);
-  const edit = button(card(page, thread.id), 'Edit');
-  await edit.click();
+  const entry = message(card(page, thread.id), thread.messages[0].id);
+  await maintain(entry, 'Edit');
   await page.locator('#message').fill(correction);
   await author.fill('');
   await expect(page.locator('#message')).toHaveValue('');
   await expect(button(page, 'Save changes')).toBeHidden();
   await author.pressSequentially('Jo');
-  await edit.click();
+  await maintain(entry, 'Edit');
   await expect(page.locator('#message')).toHaveValue(thread.messages[0].body);
   await author.fill('Sa');
   await page.locator('#workspace-open').click();
@@ -1144,7 +1145,7 @@ test('detach a protected edit for copying only until access is revoked', async (
   await signIn(page, editor);
   await row(page, plan).click();
   await active(page, plan);
-  await button(card(page, thread.id), 'Edit').click();
+  await maintain(message(card(page, thread.id), thread.messages[0].id), 'Edit');
   const body = 'Unsent private correction';
   await page.locator('#message').fill(body);
   // The missing document cannot confirm who is signed in. Withhold that
@@ -1180,7 +1181,7 @@ test('keep a protected edit after a failed save to a readable review', async ({ 
   await signIn(page, editor);
   await row(page, plan).click();
   await active(page, plan);
-  await button(card(page, thread.id), 'Edit').click();
+  await maintain(message(card(page, thread.id), thread.messages[0].id), 'Edit');
   const body = 'Keep this unsaved correction';
   const field = page.locator('#message');
   await field.fill(body);

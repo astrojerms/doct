@@ -72,6 +72,70 @@ func TestNarrowComposerControls(t *testing.T) {
 	}
 }
 
+func TestInspectLongRequestRecipient(t *testing.T) {
+	m := twoRequests(t)
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+	handle := strings.Repeat("Prefix", 10) + strings.Repeat("Middle", 10) + strings.Repeat("Suffix", 10)
+	enterField(t, m, "Q"+handle)
+	deliver(t, m, runes("Check this?"))
+	composeKeys(t, m, tea.KeyLeft)
+	requireScreen(t, m, "Enter send", "Esc cancel", "Ctrl+J newline", "to "+handle[:29]+"…", "Ctrl+T recipient", "PgUp/PgDn draft")
+
+	composeKeys(t, m, tea.KeyCtrlT)
+	requireScreen(t, m, "Request recipient", "Esc close", "Left/Right", "Home/End", "PgUp/PgDn", handle[:52], "1-52 of 180")
+	composeKeys(t, m, tea.KeyRight)
+	requireScreen(t, m, handle[1:53], "2-53 of 180")
+	composeKeys(t, m, tea.KeyLeft, tea.KeyPgDown)
+	requireScreen(t, m, handle[52:104], "53-104 of 180")
+	composeKeys(t, m, tea.KeyEnd)
+	requireScreen(t, m, handle[128:], "129-180 of 180")
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	requireScreen(t, m, handle[100:], "101-180 of 180")
+	composeKeys(t, m, tea.KeyHome)
+	requireScreen(t, m, handle[:80], "1-80 of 180")
+
+	// Neither a submit key nor typed input belongs to the read-only screen.
+	composeKeys(t, m, tea.KeyEnter, tea.KeyCtrlU)
+	deliver(t, m, runes("ignored"))
+	composeKeys(t, m, tea.KeyEsc)
+	deliver(t, m, runes(" too"))
+	requireScreen(t, m, "Check this too▏?")
+	if m.draft.Assignee != handle || len(m.current().Messages) != 2 {
+		t.Fatal("inspection changed the request recipient or sent a request")
+	}
+}
+
+func TestInspectRequestRecipientAtTinySizes(t *testing.T) {
+	m := twoRequests(t)
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+	handle := "Mira.QA-" + strings.Repeat("team-", 20) + "west"
+	enterField(t, m, "Q"+handle)
+	deliver(t, m, runes("Check this?"))
+	composeKeys(t, m, tea.KeyCtrlT)
+
+	for _, tc := range []struct {
+		width, height int
+		hints         []string
+	}{
+		{width: 1, height: 1},
+		{width: 8, height: 2, hints: []string{"←→", "Esc"}},
+		{width: 3, height: 3, hints: []string{"←/→", "Esc"}},
+		{width: 52, height: 2, hints: []string{"Left/Right", "Esc close"}},
+	} {
+		composeKeys(t, m, tea.KeyHome)
+		deliver(t, m, tea.WindowSizeMsg{Width: tc.width, Height: tc.height})
+		requireFits(t, m)
+		requireScreen(t, m, handle[:tc.width])
+		requireScreen(t, m, tc.hints...)
+		composeKeys(t, m, tea.KeyRight)
+		requireScreen(t, m, handle[1:1+tc.width])
+	}
+
+	composeKeys(t, m, tea.KeyEsc)
+	deliver(t, m, tea.WindowSizeMsg{Width: 52, Height: 16})
+	requireScreen(t, m, "Question: Check this?▏")
+}
+
 func TestDisconnectedComposerKeepsExitAndCaret(t *testing.T) {
 	m := discussion(t, "Opening")
 	deliver(t, m, tea.WindowSizeMsg{Width: 24, Height: 8})

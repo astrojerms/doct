@@ -132,6 +132,9 @@ func (m *model) resize(w, h int) {
 		return
 	}
 	m.arrange(w, h, false)
+	if d := m.draft; d != nil && d.recipientView > 0 {
+		d.recipientView = min(d.recipientView, d.recipientLast(w)+1)
+	}
 	if m.quitPending && m.draftPost == nil && m.quitChecking == nil {
 		m.resetDraftQuitCode()
 	}

@@ -5,7 +5,7 @@ const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs'
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { test, openLive } = require('./open');
-const { test: present, queue } = require('./present');
+const { test: present, queue, coverNote } = require('./present');
 const { test: shared, user, signIn, expectSignedOut } = require('./sharing');
 const { button, card } = require('./discussion');
 
@@ -326,7 +326,7 @@ present('joining a presentation does not send the queue or cover note', async ({
   const traffic = observe(page);
   await queue(page, page.locator('#document strong'), 'PRIVATE comment');
   await button(page, 'Preview review').click();
-  await page.locator('#cover-note').fill('PRIVATE cover');
+  await coverNote(page, 'PRIVATE cover');
   await close(page);
   await joinRoom(page, 'Sam');
   await participants(page, 'Sam');

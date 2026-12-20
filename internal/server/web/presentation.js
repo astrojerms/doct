@@ -15,6 +15,9 @@ const retry = $('#retry-review');
 const close = $('#close-review');
 const list = $('#review-items');
 const note = $('#cover-note');
+const noteDetails = $('#review-note');
+const recoveryOptions = $('#recovery-options');
+const content = $('#preview-content');
 const latest = $('#review-latest');
 const resumeAnswer = $('#resume-answer');
 const error = $('#review-error');
@@ -307,7 +310,8 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       changed();
       update();
       if (questions.edit) resumeAnswer.focus();
-      else (next?.querySelector(finished ? '.remove-item' : '.edit-item') || note).focus();
+      else (next?.querySelector(finished ? '.remove-item' : '.edit-item') ||
+        (noteDetails.open ? note : noteDetails.querySelector('summary'))).focus();
     };
     find('.renew-item').onclick = () => renew(item);
     find('.reselect-item').onclick = () => {
@@ -478,6 +482,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     items.length = 0;
     list.replaceChildren();
     note.value = '';
+    noteDetails.open = recoveryOptions.open = false;
     noteStale = finishing = discarding = false;
     if (getDraft()?.private) closeComposer();
   }
@@ -528,6 +533,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     failure = result = '';
     revision = state.revision;
     note.value = state.note;
+    noteDetails.open = !!note.value;
     noteStale = state.noteStale;
     for (const item of state.items) add(item);
     if (state.answerEdit) questions.restore(state.answerEdit);
@@ -552,7 +558,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     vault = saved.vault;
     saveState = 'Saved locally';
     if (altered || rebound) checkpoint();
-    dialog.scrollTop = 0;
+    content.scrollTop = list.scrollTop = 0;
   }
 
   restore.onclick = () => {
@@ -681,7 +687,10 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       }
     }
     note.readOnly = locked || finished;
+    if (noteStale && !locked && !finished && latest.hidden) noteDetails.open = true;
     latest.hidden = locked || !noteStale || finished;
+    $('#note-state').textContent = noteStale ? '· Stale' : note.value ? '· Included' : '(optional)';
+    noteDetails.classList.toggle('included', !!note.value);
     send.hidden = finishing || !!intent;
     confirm.hidden = !finishing || !!intent;
     retry.hidden = !intent;
@@ -690,7 +699,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     confirm.disabled = blocked || finishRevision !== revision;
     retry.disabled = sending || !current() || !synced() || !!operation;
     error.textContent = problem(stale);
-    $('#recovery-options').hidden = !!vault || !!candidate || !!intent || signal.aborted;
+    recoveryOptions.hidden = !!vault || !!candidate || !!intent || signal.aborted;
     $('#unlock-review').hidden = pending || finishing;
     protectButton.disabled = locked || (finished && !pending) || (!!getDraft() && !getDraft().private);
     restore.disabled = input.disabled = locked || !synced();
@@ -714,9 +723,11 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       if (finishing) finishRevision = revision;
     }
     clearSelection();
+    noteDetails.open = !!note.value;
+    recoveryOptions.open = $('#review-details').open = false;
     update(true);
     modal.show();
-    dialog.scrollTop = 0;
+    content.scrollTop = list.scrollTop = 0;
     if (editing) editing.row.querySelector('textarea').focus();
   }
 
@@ -939,7 +950,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       editing = selecting = intent = payload = null;
       list.replaceChildren();
       note.value = storageError.textContent = '';
-      $('#review-details').open = false;
+      noteDetails.open = recoveryOptions.open = $('#review-details').open = false;
       for (const field of dialog.querySelectorAll('bdi, code, #submission-id')) field.textContent = '';
       $('#post-mode').textContent = '';
       $('#presentation').hidden = $('#review-help').hidden = true;

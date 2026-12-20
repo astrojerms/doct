@@ -11,7 +11,9 @@ import (
 	"github.com/clipperhouse/uax29/v2/graphemes"
 )
 
-type choice struct{ key, label, shortcut string }
+type choice struct{ key, label, shortcut, aliases string }
+
+const settingsAliases = "settings preferences"
 
 type findDialog struct {
 	mode, label, text, status, guard string
@@ -47,13 +49,15 @@ func (m *model) openOutline() {
 func (m *model) openCommands() {
 	d := &findDialog{mode: ":", label: "Commands"}
 	m.find.dialog = d
-	leave := choice{"presence:leave", "Leave presence", "F8"}
+	leave := choice{key: "presence:leave", label: "Leave presence", shortcut: "F8"}
 	if m.savedOp != "" {
 		d.leaveOnly = true
 		d.commands = []choice{leave}
 		return
 	}
-	add := func(key, label string) { d.commands = append(d.commands, choice{key, label, key}) }
+	add := func(key, label string) {
+		d.commands = append(d.commands, choice{key: key, label: label, shortcut: key})
+	}
 	if m.work != nil {
 		add("W", "Workspace tree")
 		add("L", "Copy workspace link")
@@ -167,7 +171,7 @@ func (m *model) openCommands() {
 			add("T", "Trash")
 		}
 		if m.view.Actor == nil && m.work == nil && m.batch == nil {
-			add("A", "Save display author")
+			d.commands = append(d.commands, choice{key: "A", label: "Save display author", shortcut: "A", aliases: settingsAliases})
 		}
 	}
 	add("tab", "Switch panes")
@@ -181,7 +185,9 @@ func (m *model) openCommands() {
 			if value == current {
 				marker = "*"
 			}
-			d.commands = append(d.commands, choice{strings.ToLower(name + ":" + value), name + ": " + value, marker})
+			d.commands = append(d.commands, choice{
+				key: strings.ToLower(name + ":" + value), label: name + ": " + value, shortcut: marker, aliases: settingsAliases,
+			})
 		}
 	}
 	options("View", m.modeName(), "Review", "Focus", "Reader")
@@ -192,7 +198,7 @@ func (m *model) openCommands() {
 		if m.hidePreviews {
 			label = "Show image previews"
 		}
-		d.commands = append(d.commands, choice{"images:toggle", label, ""})
+		d.commands = append(d.commands, choice{key: "images:toggle", label: label, aliases: settingsAliases})
 	}
 	add("t", "Toggle raw source")
 	if !m.remote && m.work == nil {
@@ -201,16 +207,16 @@ func (m *model) openCommands() {
 	if m.canParticipate() {
 		switch {
 		case m.presence.stop != nil:
-			d.commands = append(d.commands, choice{"presence:list", "Live participants", ""}, leave)
+			d.commands = append(d.commands, choice{key: "presence:list", label: "Live participants"}, leave)
 		case m.presence.done == nil:
-			d.commands = append(d.commands, choice{"presence:join", "Join presence", ""})
+			d.commands = append(d.commands, choice{key: "presence:join", label: "Join presence"})
 		}
 	}
 	add("?", "Keyboard help")
 	if m.mark == nil && (m.batch == nil || !m.batch.reselect) {
 		for i := range m.view.Questions {
 			q := &m.view.Questions[i]
-			d.commands = append(d.commands, choice{"question:" + q.ID, "Question " + q.ID + " · " + q.Kind, "P"})
+			d.commands = append(d.commands, choice{key: "question:" + q.ID, label: "Question " + q.ID + " · " + q.Kind, shortcut: "P"})
 		}
 	}
 }
@@ -237,7 +243,7 @@ func (d *findDialog) choices() []choice {
 	}
 	var matches []choice
 	for _, item := range d.commands {
-		if strings.Contains(strings.ToLower(item.label), query) {
+		if strings.Contains(strings.ToLower(item.label), query) || strings.Contains(item.aliases, query) {
 			matches = append(matches, item)
 		}
 	}

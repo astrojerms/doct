@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { existsSync, mkdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { test, openLive } = require('./open');
-const { button, card, change, copyLink, fillStorage, message: entry } = require('./discussion');
+const { button, card, change, copyLink, fillStorage, message: entry, maintain } = require('./discussion');
 
 const source = 'é queue or **shared queue today**?';
 const list = page => page.getByRole('region', { name: 'Saved drafts' });
@@ -194,7 +194,7 @@ test('separate authors, editors and replies to the same thread; clear only the c
   await expect(message(page)).toHaveValue('Draft from Jo');
   await button(page, 'Cancel').click();
   await expect(list(page)).toBeHidden();
-  await button(card(page, thread.id), 'Edit').first().click();
+  await maintain(entry(card(page, thread.id), thread.messages[0].id), 'Edit');
   await message(page).fill('Unfinished edit');
   expect(await stored(page)).not.toContain('Unfinished edit');
   await reload(page);

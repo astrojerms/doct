@@ -24,9 +24,10 @@ type draft struct {
 	store                *preferences.Terminal
 	record               preferences.Draft
 	editTarget
-	tail     int // Bytes after the caret. Prefills start at the end.
-	prefill  []sourceSpan
-	original [sha256.Size]byte
+	tail          int // Bytes after the caret. Prefills start at the end.
+	recipientView int // One-based start of the inspected handle; zero when closed.
+	prefill       []sourceSpan
+	original      [sha256.Size]byte
 }
 
 func (d *draft) messageDraft() bool {
@@ -97,6 +98,10 @@ func (m *model) inputKey(event inputKey) tea.Cmd {
 		}
 	}
 	if event.read.stopped || k.Alt || k.Paste && k.Type != tea.KeyRunes {
+		return nil
+	}
+	if d := m.draft; d != nil && d.recipientView > 0 {
+		d.recipientKey(k.Type, m.width)
 		return nil
 	}
 	// The comparison takes every key while shown. F6 also opens it over an
@@ -246,9 +251,33 @@ func (m *model) scrollDraft(key string) {
 	m.scrollDiscussion(key)
 }
 
+func (d *draft) recipientKey(key tea.KeyType, width int) {
+	last := d.recipientLast(width) + 1
+	switch key {
+	case tea.KeyEsc:
+		d.recipientView = 0
+	case tea.KeyLeft:
+		d.recipientView = max(1, d.recipientView-1)
+	case tea.KeyRight:
+		d.recipientView += min(1, last-d.recipientView)
+	case tea.KeyHome:
+		d.recipientView = 1
+	case tea.KeyEnd:
+		d.recipientView = last
+	case tea.KeyPgUp:
+		d.recipientView = max(1, d.recipientView-width)
+	case tea.KeyPgDown:
+		d.recipientView += min(width, last-d.recipientView)
+	}
+}
+
 func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 	d := m.draft
 	switch k.Type {
+	case tea.KeyCtrlT:
+		if d.recipientOverflow(m.width) {
+			d.recipientView = 1
+		}
 	case tea.KeyCtrlK:
 		if m.privateEditor() {
 			m.protectReview()
@@ -258,6 +287,12 @@ func (m *model) compose(k tea.KeyMsg) tea.Cmd {
 			m.batch.preview = false
 		}
 		m.readingCommand(k.String())
+		return nil
+	case tea.KeyPgUp, tea.KeyPgDown:
+		if m.multiline() {
+			_, width, limit := m.composerSize(m.composerPrompt(nil))
+			d.changePage(width, pageStep(limit), k.Type == tea.KeyPgDown)
+		}
 		return nil
 	case tea.KeyUp, tea.KeyDown, tea.KeyHome, tea.KeyEnd:
 		if b := m.batch; b != nil && b.preview {

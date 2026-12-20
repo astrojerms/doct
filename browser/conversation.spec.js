@@ -1,8 +1,8 @@
 const { expect } = require('@playwright/test');
 const { readFileSync, writeFileSync } = require('node:fs');
 const { join: joinPath } = require('node:path');
-const { button, card, change, message: entry } = require('./discussion');
-const { test, queue, queueReply, join, inspect, preview, items, note, message, sealedBytes, submissionID, submit } = require('./present');
+const { button, card, change, message: entry, expand } = require('./discussion');
+const { test, queue, queueReply, join, inspect, preview, items, note, coverNote, message, sealedBytes, submissionID, submit } = require('./present');
 
 const source = 'One writer per worker.\n\nCafÃ©: use a **shared queue today**.';
 const status = page => page.locator('#recovery-status');
@@ -12,6 +12,7 @@ const retry = page => button(preview(page), 'Retry submission');
 const saved = page => expect(status(page)).toContainText('Saved locally');
 
 async function protect(page) {
+  await expand(preview(page), 'Local recovery');
   await button(preview(page), 'Protect draft').press('Enter');
   await saved(page);
   const field = page.locator('#recovery-code');
@@ -38,6 +39,7 @@ async function reload(page, reviewer = 'Jo') {
 }
 
 async function unlock(page, code) {
+  await expand(preview(page), 'Local recovery');
   const input = page.locator('#recovery-input');
   await expect(input).toBeEditable();
   await input.fill(code);
@@ -127,7 +129,7 @@ test('recover a private composition and an unfinished edit without sharing eithe
     const rows = items(page);
     await button(rows.nth(2), 'Remove').press('Enter');
     const cover = 'PRIVATE consider failover';
-    await note(page).fill(cover);
+    await coverNote(page, cover);
     await button(rows.nth(2), 'Edit').press('Enter');
     const edit = rows.nth(2).getByRole('textbox');
     const revision = 'PRIVATE what prevents a second writer on restart?';
@@ -215,7 +217,7 @@ test('a blank Unicode cover note stays editable and recoverable alongside a vali
   await queue(page, page.locator('#document strong'), 'Why shared?');
   await inspect(page);
   const code = await protect(page);
-  await note(page).fill('\u0085');
+  await coverNote(page, '\u0085');
   await saved(page);
   await expect(send(page)).toBeDisabled();
   await expect(page.locator('#review-error')).toContainText(/nonblank note/i);
@@ -232,7 +234,7 @@ test('a blank Unicode cover note stays editable and recoverable alongside a vali
   expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 0, events: [] });
 
   const corrected = '\u0085Consider overload\u0085';
-  await note(page).fill(corrected);
+  await coverNote(page, corrected);
   const receipt = await submit(page);
   expect(posts).toHaveLength(1);
   expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 1, events: [
@@ -289,7 +291,7 @@ test('use server whitespace rules for the reviewer, queued bodies and unfinished
   const reply = '\ufeff';
   await edit.fill(reply);
   await button(row, 'Save reply').press('Enter');
-  await note(page).fill('\ufeff');
+  await coverNote(page, '\ufeff');
   await submit(page);
   expect(posts).toHaveLength(1);
   expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 1, events: [
@@ -336,7 +338,7 @@ test('restored passages, replies and notes each need review after an unrelated s
   await queue(page, page.locator('#document strong'), 'Why shared?');
   await queueReply(page, id, 'Which worker?');
   await inspect(page);
-  await note(page).fill('Two questions');
+  await coverNote(page, 'Two questions');
   const code = await protect(page);
   await reload(page);
   writeFileSync(ready.path, source + '\n\nAdditional context.');
@@ -567,21 +569,21 @@ test('a competing save blocks a stale send and discard but preserves both tabsâ€
   const ready = await presentation.present(source);
   await join(page, ready);
   await inspect(page);
-  await note(page).fill('First draft');
+  await coverNote(page, 'First draft');
   const code = await protect(page);
   const newer = await context.newPage();
   await join(newer, ready);
   await inspect(newer);
   await unlock(newer, code);
   await expect(note(newer)).toHaveValue('First draft');
-  await note(newer).fill('Other tab saved this');
+  await coverNote(newer, 'Other tab saved this');
   await saved(newer);
   const posts = observePosts(page);
   await send(page).press('Enter');
   await expect(error(page)).toContainText(/conflict/i);
   await expect(status(page)).toContainText('Unsaved');
   await expect(note(page)).toHaveValue('First draft');
-  await note(page).fill('Keep this in the original tab');
+  await coverNote(page, 'Keep this in the original tab');
   await expect(error(page)).toContainText(/conflict/i);
   await button(preview(page), 'Discard draft').press('Enter');
   await page.locator('#confirm-discard').press('Enter');
@@ -591,7 +593,7 @@ test('a competing save blocks a stale send and discard but preserves both tabsâ€
   await unlock(newer, code);
   await expect(note(newer)).toHaveValue('Other tab saved this');
   await discard(newer);
-  await note(page).fill('Must not revive the discarded copy');
+  await coverNote(page, 'Must not revive the discarded copy');
   await expect(error(page)).toContainText(/conflict/i);
   await reload(newer);
   await refused(newer, code);
@@ -610,7 +612,7 @@ test('a held retry preflight cannot publish a protected note discarded by anothe
   await join(page, ready);
   await inspect(page);
   const text = 'Do not publish after discard';
-  await note(page).fill(text);
+  await coverNote(page, text);
   const code = await protect(page);
   const refreshed = Promise.withResolvers();
   const posts = observePosts(page);
@@ -669,7 +671,7 @@ test('loss of local storage blocks publication and warns before losing unsaved e
   const ready = await presentation.present(source);
   await join(page, ready);
   await inspect(page);
-  await note(page).fill('Saved note');
+  await coverNote(page, 'Saved note');
   await protect(page);
   const posts = observePosts(page);
   // A schema upgrade by another tab closes the active IndexedDB connection.
@@ -683,7 +685,7 @@ test('loss of local storage blocks publication and warns before losing unsaved e
       request.onblocked = () => reject(new Error('The older connection did not close'));
     });
   });
-  await note(page).fill('Changed after storage failure');
+  await coverNote(page, 'Changed after storage failure');
   await expect(status(page)).toContainText('Unsaved');
   await expect(error(page)).toContainText(/could not save/i);
   await send(page).press('Enter');
@@ -710,13 +712,13 @@ for (const finish of [false, true]) {
       const earlier = readFileSync(sidecar);
       await join(page, ready);
       await inspect(page);
-      await note(page).fill('First round');
+      await coverNote(page, 'First round');
       const first = await submit(page);
       const current = readFileSync(sidecar);
       if (finish) await button(page, 'Finish review').press('Enter');
       else {
         await inspect(page);
-        await note(page).fill('Second round');
+        await coverNote(page, 'Second round');
       }
       const code = await protect(page);
       // Lose the request before publication, with a frozen cursor floor of 1.
@@ -772,7 +774,7 @@ for (const finish of [false, true]) {
       const { id } = cli('comment', path, '--quote', 'writer', '--body', 'Ownership?').thread;
       await join(page, ready);
       await inspect(page);
-      await note(page).fill('Initial round');
+      await coverNote(page, 'Initial round');
       const initial = await submit(page);
       if (finish) {
         await button(page, 'Finish review').press('Enter');
@@ -780,7 +782,7 @@ for (const finish of [false, true]) {
         await queueReply(page, id, 'How is ownership transferred?');
         await queue(page, page.locator('#document strong'), 'What if it fills up?');
         await inspect(page);
-        await note(page).fill('Consider overload');
+        await coverNote(page, 'Consider overload');
       }
       const code = await protect(page);
       const posts = observePosts(page);

@@ -1,7 +1,7 @@
 const { expect } = require('@playwright/test');
 const { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { test, painted } = require('./open');
-const { button, card, message, edit, confirm, copyLink, change, purge } = require('./discussion');
+const { button, card, message, edit, confirm, copyLink, change, purge, expand, maintain } = require('./discussion');
 
 // Measure the painted text, not the block box. Drag in Chromium so both the
 // selection endpoints and selectionchange come from the browser itself.
@@ -92,6 +92,7 @@ test('keep the open display name across tabs until changed or cleared', async ({
   await tab.getByRole('textbox', { name: 'Reply' }).fill('First reply');
   await button(tab, 'Post reply').click();
   await expect(note).toContainText('First reply');
+  await expand(note, 'Message actions');
   await expect(button(note, 'Delete reply')).toBeVisible();
   await button(tab, 'Clear saved name').click();
   await page.reload();
@@ -114,15 +115,17 @@ test('cancel on v1, correct two authors and undo individual withdrawals in place
   const note = card(page, thread.id);
   const first = message(note, opener.id);
   const second = message(note, reply.id);
-  await button(first, 'Edit').click();
+  await expect(button(first, 'Edit')).toBeHidden();
+  await maintain(first, 'Edit');
   await expect(page.locator('#message')).toHaveValue(opener.body);
   await page.locator('#message').fill('Not ready');
   await button(page, 'Cancel').click();
   const dialog = page.getByRole('dialog');
-  await button(second, 'Delete reply').click();
+  await expect(button(second, 'Delete reply')).toBeHidden();
+  await maintain(second, 'Delete reply');
   await expect(dialog).toContainText(/retained.*recovery/i);
   await button(dialog, 'Cancel').click();
-  await button(note, 'Delete thread').click();
+  await maintain(note, 'Delete thread');
   await expect(dialog).toContainText(thread.id);
   await expect(dialog).toContainText(/all 3 messages.*retained/i);
   await button(dialog, 'Cancel').click();
@@ -211,7 +214,7 @@ test('reject stale edits and whole-thread confirmations without retrying or losi
   await page.goto(await start());
   const note = card(page, thread.id);
   const entry = message(note, reply.id);
-  await button(entry, 'Edit').click();
+  await maintain(entry, 'Edit');
   const draft = page.locator('#message');
   await draft.fill('My unsent correction');
 
@@ -241,14 +244,14 @@ test('reject stale edits and whole-thread confirmations without retrying or losi
   // withdrawn content too. Hiding the form without clearing it is not enough.
   change(session, 'undo', thread.id, reply.id);
   await expect(entry).toContainText('Other correction');
-  await button(entry, 'Edit').click();
+  await maintain(entry, 'Edit');
   await expect(draft).toHaveValue('Other correction');
   change(session, 'delete', thread.id, reply.id);
   await expect(entry).toContainText('Reply deleted');
   await expect(draft).toBeHidden();
   await expect(draft).toHaveValue('');
 
-  await button(note, 'Delete thread').click();
+  await maintain(note, 'Delete thread');
   cli('reply', file, thread.id, '--body', 'Reply after review');
   await expect(note).toContainText('Reply after review');
   const stale = page.waitForResponse('**/api/threads');
@@ -284,7 +287,7 @@ test('keep a reply edit for copying when a review disappears, returns or is repl
     await expect(button(page, 'Save changes')).toBeDisabled();
     await expect(page.locator('#composer blockquote')).toBeHidden();
   };
-  await button(entry, 'Edit').click();
+  await maintain(entry, 'Edit');
   await draft.fill('Unsent correction');
   renameSync(review, `${review}.away`);
   await expect(note).toHaveCount(0);
@@ -297,7 +300,7 @@ test('keep a reply edit for copying when a review disappears, returns or is repl
 
   // A different review can reuse every thread and message ID. Neither its
   // passage nor its reply should become the target of the previous edit.
-  await button(entry, 'Edit').click();
+  await maintain(entry, 'Edit');
   await draft.fill('Unsent correction');
   const other = test.info().outputPath('other.md');
   writeFileSync(other, source);
@@ -311,7 +314,7 @@ test('keep a reply edit for copying when a review disappears, returns or is repl
   await expectDetached();
   await button(page, 'Cancel').click();
   await expect(entry).not.toBeFocused();
-  await button(entry, 'Edit').click();
+  await maintain(entry, 'Edit');
   await expect(draft).toHaveValue('Original answer');
   await expect(button(page, 'Save changes')).toBeEnabled();
   expect(writes).toEqual([]);
@@ -360,6 +363,8 @@ test.describe('phone review', () => {
     const url = await start();
     await page.goto(`${url}/#thread-${thread.id}`);
     const note = card(page, thread.id);
+    await expect(button(note, 'Delete thread')).toBeHidden();
+    await note.getByText('Thread actions', { exact: true }).tap();
     await expect(button(note, 'Delete thread')).toBeDisabled();
     await expect(note).toContainText(/decide.*pending suggestion/i);
     const link = await copyLink(page, message(note, thread.messages[0].id));
@@ -378,6 +383,7 @@ test.describe('phone review', () => {
     await confirm(page, message(note, reply.id), 'Delete reply');
     await expect(note).toContainText('Reply deleted');
     cli('reject', file, suggestion.id);
+    await expand(note, 'Thread actions');
     await expect(button(note, 'Delete thread')).toBeEnabled();
     await button(note, 'Resolve').tap();
     await expect(button(note, 'Reopen')).toBeVisible();
@@ -549,7 +555,7 @@ test('load thread links, post and receive updates in seven tabs without closing 
   }
   const writer = tabs.at(-1);
   const note = card(writer, thread.id);
-  await note.locator('summary').click();
+  await note.getByText('Original quote', { exact: true }).click();
   // Wait for an unchanged read to finish and the next poll to start.
   await writer.waitForResponse(res => res.url() === `${url}/api/document`);
   await writer.waitForRequest(req => req.url() === `${url}/api/document`);

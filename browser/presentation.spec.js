@@ -3,8 +3,8 @@ const { randomBytes } = require('node:crypto');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join: joinPath } = require('node:path');
 const { openLive } = require('./open');
-const { test, queue, queueReply, join, inspect, preview, items, note, message, sealedBytes, submissionID, submit } = require('./present');
-const { button, card, change } = require('./discussion');
+const { test, queue, queueReply, join, inspect, preview, items, note, coverNote, message, sealedBytes, submissionID, submit } = require('./present');
+const { button, card, change, expand } = require('./discussion');
 const { test: shared, agentClient } = require('./sharing');
 
 const pending = page => page.locator('#unsent-count');
@@ -92,6 +92,7 @@ test('a private reply identifies the selected occurrence through recovery and li
   await checkOccurrence(composer, 18);
   await message(page).fill('The second one?');
   await inspect(page);
+  await expand(preview(page), 'Local recovery');
   await button(preview(page), 'Protect draft').press('Enter');
   const code = page.locator('#recovery-code');
   await expect(code).toBeVisible();
@@ -101,6 +102,7 @@ test('a private reply identifies the selected occurrence through recovery and li
   await expect(page.locator('#connection')).toHaveText('Live');
   await page.locator('#author').fill('Jo');
   await inspect(page);
+  await expand(preview(page), 'Local recovery');
   await page.locator('#recovery-input').fill(secret.trim());
   await button(preview(page), 'Restore draft').press('Enter');
   await expect(message(page)).toHaveValue('The second one?');
@@ -231,6 +233,7 @@ test('privately reconsider three passages by keyboard, then send two in preview 
   await button(editing, 'Save comment').press('Enter');
   await button(rows.first(), 'Remove').press('Enter');
   const cover = 'PRIVATE compare both /?[]jk';
+  await expand(preview(page), 'Cover note');
   await note(page).focus();
   await page.keyboard.type(cover);
   await expect(note(page)).toHaveValue(cover);
@@ -311,7 +314,7 @@ test('send UTF-8 and CRLF evidence, then review a later revision with a private 
   await message(page).fill(`Which replica? ${hostile}`);
   await button(page, 'Queue comment').click();
   await inspect(page);
-  await note(page).fill(hostile);
+  await coverNote(page, hostile);
   await expect(preview(page).locator('img')).toHaveCount(0);
   const receipt = await submit(page);
   const [batch] = cli('feedback', review_id).events;
@@ -361,7 +364,7 @@ test('send UTF-8 and CRLF evidence, then review a later revision with a private 
   await button(rows.first(), 'Save reply').press('Enter');
   await button(rows.last(), 'Remove').press('Enter');
   const cover = 'Please compare the two designs.';
-  await note(page).fill(cover);
+  await coverNote(page, cover);
   await page.keyboard.press('Escape');
   await expect(pending(page)).toContainText('2 unsent');
   await inspect(page);
@@ -417,7 +420,7 @@ test('a save in flight invalidates every selection until explicitly reviewed aga
   await queue(page, words.first(), 'Keep it?');
   await queue(page, words.last(), 'Still needed?');
   await inspect(page);
-  await note(page).fill('Two choices');
+  await coverNote(page, 'Two choices');
   // Both old offsets are still exact matches. Only the revision guard can detect this save.
   const changed = source + `\n\nAnother copy: ${example}`;
   await page.route('**/api/review', route => {
@@ -510,6 +513,73 @@ test.describe('phone-sized presentation', () => {
     });
   }
 
+  test('keep Send review in view while inspecting a long queue at 320 × 700', { tag: '@journey' }, async ({ page, presentation }) => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    const { present, cli } = presentation;
+    const ready = await present(example);
+    const { thread } = cli('comment', ready.path, '--quote', 'queue', '--body', 'Which worker?');
+    await join(page, ready);
+    const bodies = Array.from({ length: 5 }, (_, i) => `Question ${i + 1}: ${'Which worker owns the queue? '.repeat(3)}Why?`);
+    for (const body of bodies) await queueReply(page, thread.id, body);
+    await inspect(page);
+    const dialog = preview(page);
+    const send = button(dialog, 'Send review');
+    const queue = dialog.getByRole('list', { name: 'Queued feedback' });
+    const rows = items(page);
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await expect(note(page)).toBeHidden();
+    await expect(button(dialog, 'Protect draft')).toBeHidden();
+    await expect(dialog.getByText('In memory only')).toBeVisible();
+    await expect(rows.last()).not.toBeInViewport();
+    await button(rows.last(), 'Edit').press('Enter');
+    const field = rows.last().getByRole('textbox', { name: 'Edit reply' });
+    await expect(field).toBeFocused();
+    await expect(send).toBeDisabled();
+    bodies[4] = 'What if this worker stops?';
+    await field.fill(bodies[4]);
+    await button(rows.last(), 'Save reply').press('Enter');
+    expect(await queue.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+    for (const root of [dialog, page.locator('#preview-content')]) {
+      expect(await root.evaluate(el => ({
+        top: el.scrollTop, width: el.scrollWidth - el.clientWidth, height: el.scrollHeight - el.clientHeight,
+      }))).toEqual({ top: 0, width: 0, height: 0 });
+    }
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await button(rows.nth(3), 'Remove').tap();
+    bodies.splice(3, 1);
+    await expect(rows.locator('.review-body')).toHaveText(bodies);
+    const cover = 'Please check ownership.';
+    await coverNote(page, cover);
+    await dialog.locator('#review-note summary').press('Enter');
+    await expect(note(page)).toBeHidden();
+    await expect(dialog.getByText(/permanent shared history/)).toBeVisible();
+    await expand(dialog, 'Local recovery');
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await button(dialog, 'Protect draft').press('Enter');
+    await expect(page.locator('#recovery-code')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(button(page, 'Preview review')).toBeFocused();
+    await expect(button(page, 'Finish review')).toBeDisabled();
+    await inspect(page);
+    await expect(note(page)).toHaveValue(cover);
+    await expect(rows.locator('.review-body')).toHaveText(bodies);
+    await expect(send).toBeInViewport({ ratio: 1 });
+    await page.route('**/api/review', route => route.abort(), { times: 1 });
+    await send.tap();
+    const retry = button(dialog, 'Retry submission');
+    await expect(retry).toBeFocused();
+    await expect(retry).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('#review-error')).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('#review-error')).toContainText('Submission not confirmed');
+    await expect(note(page)).not.toBeEditable();
+    expect(cli('feedback', ready.review_id).events).toEqual([]);
+    await retry.press('Enter');
+    await expect(dialog).toBeHidden();
+    expect(cli('feedback', ready.review_id)).toMatchObject({ finished: false, cursor: 1, events: [
+      { note: cover, replies: bodies.map(body => ({ thread_id: thread.id, body })) },
+    ] });
+  });
+
   test('reach preview and send controls by touch, including a note without comments', { tag: '@journey' }, async ({ page, presentation }) => {
     const { present, cli } = presentation;
     const ready = await present(example, { title: `Design ${'x'.repeat(90)}` });
@@ -525,7 +595,6 @@ test.describe('phone-sized presentation', () => {
     await page.setViewportSize({ width: 320, height: 568 });
     await expect(items(page).locator('.review-body')).toHaveText(body);
     const send = button(preview(page), 'Send review');
-    await send.tap({ trial: true });
     await expect(send).toBeInViewport({ ratio: 1 });
     for (const selector of ['html', '#presentation', '#review-preview']) {
       expect(await page.locator(selector).evaluate(el => el.scrollWidth - el.clientWidth), selector).toBeLessThanOrEqual(1);
@@ -534,9 +603,9 @@ test.describe('phone-sized presentation', () => {
     await expect(preview(page)).toBeHidden();
     await button(page, 'Preview review').tap();
     await expect(send).toBeDisabled();
-    await note(page).fill('   ');
+    await coverNote(page, '   ');
     await expect(send).toBeDisabled();
-    await note(page).fill('No other issues.');
+    await coverNote(page, 'No other issues.');
     await expect(preview(page)).toContainText(/permanent/i);
     await send.tap();
     await expect(preview(page)).toBeHidden();
@@ -560,7 +629,7 @@ for (const finish of [false, true]) {
     } else {
       await queue(page, page.locator('#document strong'), 'Only once');
       await inspect(page);
-      await note(page).fill('One batch');
+      await coverNote(page, 'One batch');
     }
     const requests = [];
     page.on('request', req => {
@@ -617,7 +686,7 @@ test('protect the current form and reviewer through live updates and a peer fini
   await join(page, ready);
   await queue(page, page.locator('#document strong').first(), 'PRIVATE queued');
   await inspect(page);
-  await note(page).fill('PRIVATE note');
+  await coverNote(page, 'PRIVATE note');
   await page.keyboard.press('Escape');
   const reviewer = page.locator('#author');
   await reviewer.fill('Rae');
@@ -659,7 +728,7 @@ test('without Web Crypto the review stays editable and never falls back to plain
   await join(page, ready);
   await queue(page, page.locator('#document strong'), 'Keep this private');
   await inspect(page);
-  await note(page).fill('Not in plaintext');
+  await coverNote(page, 'Not in plaintext');
   const send = button(preview(page), 'Send review');
   await send.click();
   await expect(page.locator('#review-error')).toContainText(/encrypt/i);
@@ -675,7 +744,7 @@ test('only a checked rejection unlocks an uncertain review for editing', async (
   const ready = await presentation.present(example);
   await join(page, ready);
   await inspect(page);
-  await note(page).fill('Private note');
+  await coverNote(page, 'Private note');
   const requests = [];
   await page.route('**/api/review', route => {
     requests.push(route.request());
@@ -707,7 +776,7 @@ test('only a checked rejection unlocks an uncertain review for editing', async (
   await expect(note(page)).toHaveValue('Private note');
   const bytes = requests.map(req => sealedBytes(req, originalID, 'Private note'));
   expect(bytes).toEqual(Array(5).fill(bytes[0]));
-  await note(page).fill('Shorter');
+  await coverNote(page, 'Shorter');
   const receipt = await submit(page);
   expect(receipt.submission_id).not.toBe(originalID);
   expect(presentation.cli('feedback', ready.review_id).events).toMatchObject([
@@ -720,7 +789,7 @@ for (const retry of [false, true]) {
     const ready = await presentation.present(example);
     await join(page, ready);
     await inspect(page);
-    await note(page).fill('Keep this');
+    await coverNote(page, 'Keep this');
     const requests = [];
     await page.route('**/api/review', route => {
       requests.push(route.request());
@@ -738,7 +807,7 @@ for (const retry of [false, true]) {
     await expect(note(page)).toHaveValue('Keep this');
     renameSync(`${ready.path}.saved`, ready.path);
     await expect(action).toBeEnabled({ timeout: 15000 });
-    if (!retry) await note(page).fill('Edited');
+    if (!retry) await coverNote(page, 'Edited');
     await action.click();
     await expect(preview(page)).toBeHidden();
     const bytes = requests.map(req => sealedBytes(req, 'Keep this', 'Edited'));
@@ -765,7 +834,7 @@ test('a substituted sidecar cannot receive the batch or erase the private previe
   await join(page, ready);
   await queue(page, page.locator('#document strong'), 'For the original only');
   await inspect(page);
-  await note(page).fill('Check this carefully');
+  await coverNote(page, 'Check this carefully');
   await page.route('**/api/review', route => {
     renameSync(sidecar, `${sidecar}.saved`);
     renameSync(`${other}.doct.json`, sidecar);
@@ -792,7 +861,7 @@ async function pendingInPollingGap(page, ready, retry) {
   await join(page, ready, 'Private reviewer');
   await queue(page, page.locator('#document strong'), 'Original listener only');
   await inspect(page);
-  await note(page).fill('Private note');
+  await coverNote(page, 'Private note');
   if (!retry) return;
   const refreshed = Promise.withResolvers();
   await page.route('**/api/review', route => {
@@ -926,7 +995,7 @@ test('ordinary serving of a submitted review still posts immediately without a b
   const ready = await present(example);
   await join(page, ready);
   await inspect(page);
-  await note(page).fill('Keep discussing');
+  await coverNote(page, 'Keep discussing');
   await submit(page);
   await page.goto('about:blank');
   await stop();

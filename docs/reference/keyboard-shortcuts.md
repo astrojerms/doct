@@ -136,6 +136,7 @@ artifact. Actions also depend on your role. See
 | --- | --- |
 | `=` / `-` | Assign a handle / clear the assignment. |
 | `Q` | Request review. Enter the handle, then the question, pressing Enter after each. |
+| Ctrl-T in a review request | Inspect an abbreviated recipient without sending. Use Left/Right, Home/End, or Page Up/Down; Esc returns to the draft. |
 | `c` / `a` on a request in messages | Complete / approve with evidence. |
 | `+` | Suggest replacement text. To suggest deletion, leave the field empty, press Enter, then `y`. |
 | `p` in normal mode | Open proposals on the current thread. Use `n` / `p` to choose, `j` / `k` to scroll, or Space to page through the diff. |

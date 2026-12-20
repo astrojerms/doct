@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
@@ -109,20 +110,81 @@ func (m *model) composerPrompt(dst []string) int {
 		key("STALE")
 	}
 	action, detail := m.composerAction()
-	key(action)
+	longRecipient := d.recipientOverflow(m.width)
+	if d.Op == "request" && d.Assignee != "" && !longRecipient {
+		// Keep the complete recipient with Enter if they fit together.
+		recipient := recipientPrefix + d.Assignee
+		if len(action)+1+len(recipient) <= m.width {
+			key(action + " " + recipient)
+		} else {
+			key(action)
+			key(recipient)
+		}
+	} else {
+		key(action)
+	}
 	key("Esc cancel")
-	if m.multiline() {
+	multiline := m.multiline()
+	if multiline {
 		if m.width < len("Ctrl+J newline") {
 			key("Ctrl+J NL")
 		} else {
 			key("Ctrl+J newline")
 		}
 	}
+	if longRecipient {
+		// Show an explicit abbreviation and its inspection cue before
+		// optional movement controls. Slice only the visible ASCII prefix.
+		const hint, sep = "Ctrl+T recipient", " · "
+		room := m.width - len(hint) - 3
+		withHint := room >= len(recipientPrefix)+2
+		if !withHint {
+			room = m.width
+		}
+		if dst != nil {
+			preview := "…"
+			if room > len(recipientPrefix) {
+				preview = recipientPrefix + d.Assignee[:room-len(recipientPrefix)-1] + "…"
+			}
+			if withHint {
+				preview += sep + hint
+			}
+			dst[n] = preview
+		}
+		n++
+		used = m.width
+		if !withHint {
+			key(hint)
+		}
+	}
+	if private {
+		r := &m.batch.recovery
+		if r.store == nil {
+			key("memory only")
+			key("Ctrl+K protect")
+		} else {
+			state, problem, _ := strings.Cut(r.status(), " · ")
+			key(state)
+			if problem != "" {
+				key(problem)
+			}
+		}
+		if detail != "" {
+			key(detail)
+			detail = ""
+		}
+	}
+	if multiline && m.width >= 40 {
+		key("PgUp/PgDn draft")
+		for _, hint := range [...]string{"Tab panes", "Ctrl+L view"} {
+			if !private || used+1+len(hint) <= m.width {
+				key(hint)
+			}
+		}
+	}
 	if dst != nil && detail != "" && used+3 < m.width {
 		if d.Op == "edit" {
 			detail += " · " + Safe(d.ID)
-		} else if d.Op == "request" {
-			detail += Safe(d.Assignee)
 		}
 		dst[n-1] = shortcuts(dst[n-1]+" · "+detail, m.width)
 	}
@@ -130,6 +192,56 @@ func (m *model) composerPrompt(dst []string) int {
 		notice(m.notice)
 	}
 	return n
+}
+
+func (m *model) recipientScreen(d *draft) string {
+	// The validated handle is ASCII; byte offsets are terminal columns.
+	start := d.recipientView - 1
+	end := min(start+m.width, len(d.Assignee))
+	value := d.Assignee[start:end]
+	if m.height == 1 {
+		return value
+	}
+
+	// Reserve a row each for the value and controls before adding context.
+	rows := make([]string, m.height)
+	last := m.height - 1
+	valueRow := 0
+	title := "Request recipient"
+	if m.width < len(title) {
+		title = "Recipient"
+	}
+	if last > 1 && m.width >= len(title) {
+		rows[0] = heading(title, m.width, true, false)
+		valueRow++
+	}
+	rows[valueRow] = value
+	if valueRow+1 < last {
+		progress := fmt.Sprintf("%d-%d of %d", start+1, end, len(d.Assignee))
+		if len(progress) <= m.width {
+			rows[valueRow+1] = progress
+		}
+	}
+
+	controls := "Esc close · Left/Right · Home/End · PgUp/PgDn"
+	switch {
+	case m.width >= 22: // Both Esc close and Left/Right fit.
+	case m.width >= 20:
+		controls = "Esc close · ←/→ move"
+	case m.width >= 6:
+		controls = "Esc ←→"
+	case m.width >= 4:
+		controls = line("Esc→←", m.width)
+	case m.width == 3:
+		controls = "Esc"
+		if last > 1 {
+			rows[last-1] = keyRow("←/→", m.width)
+		}
+	default:
+		controls = line("→←", m.width)
+	}
+	rows[last] = keyRow(controls, m.width)
+	return strings.Join(rows, "\n")
 }
 
 // Keep the effect of Enter separate from optional context for wider screens.
@@ -145,7 +257,7 @@ func (m *model) composerAction() (string, string) {
 		if d.Assignee == "" {
 			return "Enter continue", ""
 		}
-		return "Enter send", "to "
+		return "Enter send", ""
 	case "suggest":
 		if d.Body != "" {
 			return "Enter suggest", "empty for deletion"
@@ -166,10 +278,7 @@ func (m *model) composerAction() (string, string) {
 			return "Enter send (asks first)", ""
 		}
 	case "private":
-		if m.batch.recovery.store == nil {
-			return "Enter queue", "memory only · Ctrl+K protect"
-		}
-		return "Enter queue", "private"
+		return "Enter queue", ""
 	case "note":
 		if d.Body == "" && m.batch.note != "" {
 			return "Enter remove", ""
@@ -180,7 +289,7 @@ func (m *model) composerAction() (string, string) {
 	case "reviewer":
 		return "Enter set", "for this run"
 	}
-	return "Enter send", "↑↓ scroll · Tab panes · Ctrl+L view"
+	return "Enter send", "↑↓ discussion"
 }
 
 const draftBadge = " Draft "
@@ -202,14 +311,14 @@ func (m *model) composerSize(prompt int) (string, int, int) {
 
 // Walk display rows as byte ranges in the draft. Soft breaks belong to the
 // following row for caret placement, real line endings to the previous one.
-func (d *draft) walkRows(offset, width int, visit func(start, end int, caret bool) bool) {
+func (d *draft) walkRows(offset, width int, visit func(start, end int, caret, soft bool) bool) {
 	start, used := offset, 0
 	at := d.caret()
 	for g := graphemes.FromString(d.Body[offset:]); g.Next(); {
 		s := g.Value()
 		pos := offset + g.Start()
 		if s[0] == '\r' || s[0] == '\n' {
-			if !visit(start, pos, start <= at && at <= pos) {
+			if !visit(start, pos, start <= at && at <= pos, false) {
 				return
 			}
 			start, used = pos+len(s), 0
@@ -217,14 +326,14 @@ func (d *draft) walkRows(offset, width int, visit func(start, end int, caret boo
 		}
 		cells := uniseg.StringWidth(Safe(s))
 		if used+cells > width && pos > start {
-			if !visit(start, pos, start <= at && at < pos) {
+			if !visit(start, pos, start <= at && at < pos, true) {
 				return
 			}
 			start, used = pos, 0
 		}
 		used += cells
 	}
-	visit(start, len(d.Body), start <= at)
+	visit(start, len(d.Body), start <= at, false)
 }
 
 func (m *model) composerExtra() int {
@@ -237,7 +346,7 @@ func (m *model) composerExtra() int {
 		return prompt - 1
 	}
 	n := 0
-	m.draft.walkRows(0, width, func(_, _ int, _ bool) bool {
+	m.draft.walkRows(0, width, func(_, _ int, _, _ bool) bool {
 		n++
 		return n < limit
 	})
@@ -245,7 +354,7 @@ func (m *model) composerExtra() int {
 }
 
 func (m *model) composerLines() []string {
-	var controls [6]string // target, context, action, cancellation, newline and notice
+	var controls [8]string // target, stale, action, cancel, newline, two recovery labels and notice
 	prompt := m.composerPrompt(controls[:])
 	label, width, limit := m.composerSize(prompt)
 	lines := m.inputLines(m.draft, label, width, limit, prompt)
@@ -263,14 +372,7 @@ func (m *model) inputLines(d *draft, label string, width, limit, prompt int) []s
 	}
 	var window [composerRows]row
 	n, focus := 0, -1
-	offset := d.caret()
-	for range limit {
-		offset = strings.LastIndexByte(d.Body[:offset], '\n')
-		if offset < 0 {
-			break
-		}
-	}
-	d.walkRows(offset+1, width, func(start, end int, caret bool) bool {
+	d.walkRows(d.previousLineStart(limit-1), width, func(start, end int, caret, _ bool) bool {
 		window[n%limit] = row{start, end, caret}
 		if caret {
 			focus = n

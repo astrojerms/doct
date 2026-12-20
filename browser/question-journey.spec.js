@@ -7,7 +7,7 @@ const http = require('node:http');
 const { dirname, join: pathTo } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { test, join, inspect, items, note, preview, queueReply, sealedBytes, submit } = require('./present');
-const { button, card, change, message, purge } = require('./discussion');
+const { button, card, change, message, purge, expand } = require('./discussion');
 const { host, launch, observe, relay, serve, task } = require('./handoff');
 
 const hash = text => 'sha256:' + createHash('sha256').update(text).digest('hex');
@@ -162,6 +162,7 @@ async function browserBatch(page, clarification) {
   await expect(form.getByRole('checkbox', { name: /load/ })).toBeChecked();
   await page.keyboard.press('Escape');
   await inspect(page);
+  await expand(preview(page), 'Cover note');
   await type(page, note(page), cover);
   await expect(items(page).first()).toContainText(reason);
   await expect(items(page).nth(1)).toContainText(comment);

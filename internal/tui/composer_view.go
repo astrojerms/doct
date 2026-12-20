@@ -109,7 +109,19 @@ func (m *model) composerPrompt(dst []string) int {
 		key("STALE")
 	}
 	action, detail := m.composerAction()
-	key(action)
+	if d.Op == "request" && d.Assignee != "" {
+		// The handle was validated as ASCII before opening the question.
+		// Keep it with Enter if it fits, or wrap it before other controls.
+		recipient := "to " + d.Assignee
+		if len(action)+1+len(recipient) <= m.width {
+			key(action + " " + recipient)
+		} else {
+			key(action)
+			key(recipient)
+		}
+	} else {
+		key(action)
+	}
 	key("Esc cancel")
 	multiline := m.multiline()
 	if multiline {
@@ -147,8 +159,6 @@ func (m *model) composerPrompt(dst []string) int {
 	if dst != nil && detail != "" && used+3 < m.width {
 		if d.Op == "edit" {
 			detail += " · " + Safe(d.ID)
-		} else if d.Op == "request" {
-			detail += Safe(d.Assignee)
 		}
 		dst[n-1] = shortcuts(dst[n-1]+" · "+detail, m.width)
 	}
@@ -171,7 +181,7 @@ func (m *model) composerAction() (string, string) {
 		if d.Assignee == "" {
 			return "Enter continue", ""
 		}
-		return "Enter send", "to "
+		return "Enter send", ""
 	case "suggest":
 		if d.Body != "" {
 			return "Enter suggest", "empty for deletion"

@@ -30,7 +30,7 @@ func TestTUI(t *testing.T) {
 		"navigate", "filters", "detached", "narrow", "reading", "structure", "settings", "formatting",
 		"recovery", "live_recovery", "initialized", "draft_scope", "unavailable", "compact_draft_quit",
 		"proposals", "proposal_frames", "comparison_draft", "comparison_view", "live_pass", "decision_races", "collaboration",
-		"reopen_approval", "filter_approval", "denied_suggestion", "denied_request",
+		"compact_request", "reopen_approval", "filter_approval", "denied_suggestion", "denied_request",
 		"reading_discovery",
 	} {
 		t.Run(scenario, func(t *testing.T) {

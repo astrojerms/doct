@@ -955,6 +955,43 @@ def collaboration():
         assert final["messages"][:-1] == saved["messages"] and final["messages"][-1]["body"] == "Wait"
 
 
+def compact_request():
+    for columns, rows, handle in (
+        (90, 24, "Mira.QA-2"),
+        (52, 16, "Mira.QA-" + "team-" * 6 + "west"),
+    ):
+        doc = Path(f"request-{columns}.md")
+        doc.write_text("Unrelated topic. Review passage.")
+        other = cli("comment", doc, "--quote", "Unrelated", "--body", "Other discussion")["thread"]
+        thread = cli("comment", doc, "--quote", "Review passage", "--body", "Review opening")["thread"]
+        reply = "```\n" + "".join(f"Context line {i:02}\n" for i in range(40)) + "Last prior reply\n```"
+        thread = cli("reply", doc, thread["id"], "--body", reply)["thread"]
+        sidecar = Path(f"{doc}.doct.json")
+        before = sidecar.read_bytes()
+        question = "Which checks passed?"
+        with terminal(doc, columns=columns, rows=rows) as (see, _):
+            see("", "Review passage.")
+            see("]", "Threads focus 2/2", "Review opening")
+            see("G", "Last prior reply")
+            see("Q", "Enter continue", "Request to:")
+            see("mira\r", "Enter send to mira", "Question:")
+            see("Do not send", "Question: Do not send▏")
+            see("\x1b", "Cancelled", "q quit")
+            see("k", "Context line 39")  # Still at the end, not the opening.
+            assert sidecar.read_bytes() == before, "cancel published a request"
+
+            see("Q", "Enter continue", "Request to:")
+            frame = see(handle + "\r" + question, "Enter send", "to " + handle, "Esc cancel", "Ctrl+J newline",
+                        "PgUp/PgDn draft", "Question: " + question + "▏")
+            rendered = CSI.sub(b"", frame).decode()
+            assert rendered.index("Enter send") < rendered.index("to " + handle) < rendered.index("PgUp/PgDn draft")
+            see("\r", "Saved request")
+        messages = cli("thread", doc, thread["id"])["thread"]["messages"]
+        assert messages[:-1] == thread["messages"]
+        assert messages[-1]["request"]["to"] == handle and messages[-1]["body"] == question
+        assert cli("thread", doc, other["id"])["thread"]["messages"] == other["messages"]
+
+
 def approval_target():
     # On a highlight both messages can be answered, including the first.
     DOC.write_text("Review this.")
@@ -2242,7 +2279,8 @@ if __name__ == "__main__":
      "comparison_view": comparison_view, "live_pass": live_pass,
      "decision_races": decision_races,
      "evidence_ranges": evidence_ranges,
-     "collaboration": collaboration, "reopen_approval": approval_target, "filter_approval": approval_target,
+     "collaboration": collaboration, "compact_request": compact_request,
+     "reopen_approval": approval_target, "filter_approval": approval_target,
      "denied_suggestion": denied_suggestion, "denied_request": denied_request,
      "workspace_split_paste": workspace_split_paste, "workspace_memory": workspace_memory,
      "workspace_reconnect": workspace_reconnect, "workspace_interrupted_edit": workspace_interrupted_edit,

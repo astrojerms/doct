@@ -737,15 +737,16 @@ func writeQuitReplySnapshot(w http.ResponseWriter, status, revision string) {
 	fmt.Fprintf(w, `{"document_id":"A","instance":"live","revision":%q,"path":"plan.md","markdown":"Offscreen private source","threads":[{"id":"t","status":%q,"location":{"state":"detached"}}]}`, revision, status)
 }
 
-func TestWorkspaceQuitChecksCurrentThenRechecksExactDrafts(t *testing.T) {
-	for _, scenario := range []string{"valid", "resolved current", "parked discarded during current read", "parked replaced after proof", "current discarded after proof"} {
+func TestWorkspaceQuitChecksCurrentAfterParkedProof(t *testing.T) {
+	for _, scenario := range []string{"valid", "resolved current", "parked discarded during current read", "parked replaced after proof", "current discarded after proof", "interrupted", "revoked after cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			started, release := make(chan struct{}), make(chan struct{}, 1)
 			var currentReads, parkedReads atomic.Int32
+			var resolved atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
-				case r.Method == http.MethodGet && r.URL.Path == "/d/B/api/document":
-					if currentReads.Add(1) == 1 {
+				case r.Method == http.MethodGet && r.URL.Path == "/d/A/api/document":
+					if parkedReads.Add(1) == 1 {
 						close(started)
 					}
 					select {
@@ -753,14 +754,22 @@ func TestWorkspaceQuitChecksCurrentThenRechecksExactDrafts(t *testing.T) {
 					case <-r.Context().Done():
 						return
 					}
+					writeQuitReplySnapshot(w, "open", "r")
+				case r.Method == http.MethodGet && r.URL.Path == "/d/B/api/document":
+					currentReads.Add(1)
+					switch scenario {
+					case "interrupted":
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					case "revoked after cancel":
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
 					status := "open"
-					if scenario == "resolved current" {
+					if resolved.Load() {
 						status = "resolved"
 					}
 					fmt.Fprintf(w, `{"document_id":"B","instance":"live","revision":"r","path":"other.md","markdown":"Passage","threads":[{"id":"t","status":%q,"location":{"state":"detached"}}]}`, status)
-				case r.Method == http.MethodGet && r.URL.Path == "/d/A/api/document":
-					parkedReads.Add(1)
-					writeQuitReplySnapshot(w, "open", "r")
 				default:
 					t.Errorf("exit read unrelated route %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
@@ -776,73 +785,81 @@ func TestWorkspaceQuitChecksCurrentThenRechecksExactDrafts(t *testing.T) {
 			other.DocumentID, other.Path = "B", "other.md"
 			m = openWorkspaceView(t, w, other)
 			deliver(t, m, runes("rCurrent reply"))
-			_, read := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
-			if read == nil {
-				t.Fatal("did not schedule the current draft check")
+			_, parked := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			if parked == nil {
+				t.Fatal("did not schedule the parked draft check")
 			}
 			result := make(chan tea.Msg, 1)
-			go func() { result <- read() }()
+			go func() { result <- parked() }()
 			select {
 			case <-started:
 			case <-result:
-				t.Fatal("did not read the current document first")
+				t.Fatal("did not read the parked document first")
 			case <-time.After(2 * time.Second):
-				t.Fatal("current check did not start")
+				t.Fatal("parked check did not start")
 			}
 			requireScreen(t, m, "Checking saved draft", "Esc Cancel")
+			// Resolve B while A is held. The watch's own GET has not
+			// delivered a notification by the time exit is decided.
+			resolved.Store(scenario == "resolved current")
+			release <- struct{}{}
+			var current tea.Cmd
+			select {
+			case msg := <-result:
+				_, current = m.Update(msg)
+			case <-time.After(2 * time.Second):
+				t.Fatal("parked read did not finish")
+			}
+			if current == nil || m.ctx.Err() != nil || currentReads.Load() != 0 {
+				t.Fatal("did not defer the current check until after parked proof")
+			}
+			requireScreen(t, m, "Checking saved draft", "Esc Cancel")
+			warning := draftQuitWarning
 			if scenario == "parked discarded during current read" {
+				warning = offscreenDraftQuitWarning
 				if err := parkedStore.Discard(parkedRecord); err != nil {
 					t.Fatal(err)
 				}
 			}
-			release <- struct{}{}
-			var parked tea.Cmd
-			select {
-			case msg := <-result:
-				_, parked = m.Update(msg)
-			case <-time.After(2 * time.Second):
-				t.Fatal("current read did not finish")
+			snapshot := current()
+			if currentReads.Load() != 1 || parkedReads.Load() != 1 {
+				t.Fatal("expected one scoped snapshot per document")
 			}
-
-			warning := draftQuitWarning
-			var quit tea.Cmd
-			if scenario == "resolved current" {
-				if parked != nil {
-					t.Fatal("checked another document despite the current reply being unrecoverable")
+			switch scenario {
+			case "parked replaced after proof":
+				warning = offscreenDraftQuitWarning
+				// Identical text, but a different checkpoint version.
+				if err := parkedStore.SaveDraft(&parkedRecord); err != nil {
+					t.Fatal(err)
 				}
-			} else {
-				if parked == nil {
-					t.Fatal("did not check the parked reply after the current draft")
+			case "current discarded after proof":
+				if err := m.store.Discard(m.draft.record); err != nil {
+					t.Fatal(err)
 				}
-				proof := parked()
-				switch scenario {
-				case "parked discarded during current read", "parked replaced after proof":
-					warning = offscreenDraftQuitWarning
-					if scenario == "parked replaced after proof" {
-						// Identical text, but a different checkpoint version.
-						if err := parkedStore.SaveDraft(&parkedRecord); err != nil {
-							t.Fatal(err)
-						}
-					}
-				case "current discarded after proof":
-					if err := m.store.Discard(m.draft.record); err != nil {
-						t.Fatal(err)
-					}
-				}
-				_, quit = m.Update(proof)
-				if parkedReads.Load() != 1 {
-					t.Fatal("did not read exactly the one parked draft's document")
-				}
+			case "revoked after cancel":
+				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+				requireScreen(t, m, "Current reply")
 			}
-			if currentReads.Load() != 1 {
-				t.Fatal("did not use exactly one current snapshot for exit")
-			}
-			if scenario == "valid" {
+			_, quit := m.Update(snapshot)
+			switch scenario {
+			case "valid":
 				requireQuit(t, quit)
 				return
-			}
-			if quit != nil || m.ctx.Err() != nil {
-				t.Fatal("quit despite a missing or invalid checkpoint")
+			case "revoked after cancel":
+				requireQuit(t, quit)
+				if m.View() != "" || m.fatal == nil || len(w.drafts) != 0 {
+					t.Fatal("cancel suppressed workspace revocation")
+				}
+				return
+			case "interrupted":
+				// The normal reconnect timer may run, but cannot settle exit.
+				if m.ctx.Err() != nil || m.next != nil {
+					t.Fatal("lost the workspace on an interrupted final read")
+				}
+			default:
+				if quit != nil || m.ctx.Err() != nil {
+					t.Fatal("quit despite a missing or invalid checkpoint")
+				}
 			}
 			requireScreen(t, m, warning, "Esc Cancel")
 			deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
@@ -860,7 +877,7 @@ func TestWorkspaceQuitChecksCurrentThenRechecksExactDrafts(t *testing.T) {
 }
 
 func TestWorkspaceQuitWaitsForCurrentInvalidation(t *testing.T) {
-	for _, scenario := range []string{"resolved", "unchanged", "parked replaced", "current discarded", "cancel"} {
+	for _, scenario := range []string{"resolved", "refresh before proof", "unchanged", "parked replaced", "current discarded", "cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			var currentReads, parkedReads atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -870,7 +887,7 @@ func TestWorkspaceQuitWaitsForCurrentInvalidation(t *testing.T) {
 					writeQuitReplySnapshot(w, "open", "r")
 				case r.Method == http.MethodGet && r.URL.Path == "/d/B/api/document":
 					status := "open"
-					if currentReads.Add(1) > 1 && scenario == "resolved" {
+					if currentReads.Add(1) > 1 && (scenario == "resolved" || scenario == "refresh before proof") {
 						status = "resolved"
 					}
 					fmt.Fprintf(w, `{"document_id":"B","instance":"live","revision":"r","path":"other.md","markdown":"Passage","threads":[{"id":"t","status":%q,"location":{"state":"detached"}}]}`, status)
@@ -887,27 +904,27 @@ func TestWorkspaceQuitWaitsForCurrentInvalidation(t *testing.T) {
 			other.DocumentID, other.Path = "B", "other.md"
 			m = openWorkspaceView(t, w, other)
 			deliver(t, m, runes("rCurrent reply"))
-			_, current := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
-			if current == nil {
-				t.Fatal("missing current check")
-			}
-			_, parked := m.Update(current())
+			_, parked := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
 			if parked == nil {
 				t.Fatal("missing offscreen check")
 			}
 
-			// Invalidate B while A is pending. Deliver A's proof before
-			// even dispatching the refresh command for B.
-			if scenario == "resolved" {
-				other.Threads = []session.Thread{other.Threads[0]}
-				other.Threads[0].Status = "resolved"
-			}
+			// Invalidate B while A is pending. The first B read predates
+			// the peer resolution, regardless of when it reaches Update.
 			_, refresh := m.Update(watchedView{view: other})
 			if refresh == nil {
 				t.Fatal("missing refresh after invalidation")
 			}
-			if _, cmd := m.Update(parked()); cmd != nil || m.ctx.Err() != nil {
+			first, second := refresh(), parked()
+			if scenario != "refresh before proof" {
+				first, second = second, first
+			}
+			if _, cmd := m.Update(first); cmd != nil || m.ctx.Err() != nil {
 				t.Fatal("finished exit using the invalidated current snapshot")
+			}
+			_, current := m.Update(second)
+			if current == nil || m.ctx.Err() != nil {
+				t.Fatal("accepted a current read that predated parked proof")
 			}
 			requireScreen(t, m, "Checking saved draft", "Esc Cancel")
 			warning := draftQuitWarning
@@ -924,7 +941,7 @@ func TestWorkspaceQuitWaitsForCurrentInvalidation(t *testing.T) {
 			case "cancel":
 				deliver(t, m, tea.KeyMsg{Type: tea.KeyEsc})
 			}
-			_, quit := m.Update(refresh())
+			_, quit := m.Update(current())
 			if currentReads.Load() != 2 || parkedReads.Load() != 1 {
 				t.Fatal("expected only the two scoped proofs and the scheduled refresh")
 			}

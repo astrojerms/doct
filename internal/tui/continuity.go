@@ -300,9 +300,9 @@ func (p draftQuitProof) matches(saved []preferences.Draft, eligible func(prefere
 }
 
 type draftQuitCheck struct {
-	draftQuitProof                       // The current review, pinned across its fresh snapshot.
+	draftQuitProof                       // Set only when a current snapshot can settle this check.
 	cancel         context.CancelFunc    // Stops the offscreen check on Escape.
-	verified       []offscreenDraftScope // Nil until offscreen checks finish.
+	verified       []offscreenDraftScope // Parked targets verified at their respective snapshots.
 }
 
 func (m *model) checkDraftQuit() tea.Cmd {
@@ -330,24 +330,39 @@ func (m *model) checkDraftQuit() tea.Cmd {
 			records = append(records, kept.record)
 		}
 	}
-	if len(records) == 0 {
-		return m.checkParkedDraftQuit(draftQuitProof{})
+	var current draftQuitProof
+	if len(records) != 0 {
+		if !m.canCheckCurrentDrafts() {
+			m.warnDraftQuit()
+			return nil
+		}
+		current = draftQuitProof{m.store, records}
 	}
-	if !m.streaming || m.refreshErr != nil || m.task != "" || m.store == nil || m.fileChanged() {
-		m.warnDraftQuit()
+	// Keep current evidence out of the snapshot consumer until all parked
+	// scopes have succeeded. A refresh during their reads cannot prove exit.
+	if cmd, missing := m.checkOffscreenDrafts(current); missing {
+		m.warnOffscreenDraftQuit()
 		return nil
+	} else if cmd != nil {
+		return cmd
 	}
-	// Even without an invalidation, a peer may have changed a target.
-	// refresh marks any in-flight read dirty, so only a later read can
-	// finish the check. While it runs, input cannot change or post drafts.
-	m.quitChecking = &draftQuitCheck{draftQuitProof: draftQuitProof{m.store, records}}
+	if current.store == nil {
+		m.closeDraftQuit()
+		return m.quit()
+	}
+	m.quitChecking = &draftQuitCheck{draftQuitProof: current}
 	return m.refresh()
+}
+
+func (m *model) canCheckCurrentDrafts() bool {
+	return m.streaming && m.refreshErr == nil && m.task == "" && m.store != nil && !m.fileChanged()
 }
 
 func (m *model) finishDraftQuit() tea.Cmd {
 	check := m.quitChecking
-	// A peer can discard or replace a checkpoint while another snapshot
-	// is pending. Recheck all captured versions at the exit decision.
+	// Each authorized snapshot proves its targets at read time, not an
+	// atomic view across documents. After the last read, recheck all exact
+	// local versions here, without another round of remote requests.
 	for _, entry := range check.verified {
 		saved, err := entry.store.Load(nil)
 		if err != nil || !entry.matches(saved, nil) {
@@ -359,15 +374,12 @@ func (m *model) finishDraftQuit() tea.Cmd {
 		m.warnDraftQuit()
 		return nil
 	}
-	if check.verified == nil {
-		return m.checkParkedDraftQuit(check.draftQuitProof)
-	}
 	m.closeDraftQuit()
 	return m.quit()
 }
 
 func (m *model) currentDraftsRecoverable(proof draftQuitProof) bool {
-	if !m.streaming || m.refreshErr != nil || m.store == nil || *proof.store != *m.store || m.fileChanged() {
+	if !m.canCheckCurrentDrafts() || *proof.store != *m.store {
 		return false
 	}
 	saved, err := proof.store.Load(nil)
@@ -377,17 +389,6 @@ func (m *model) currentDraftsRecoverable(proof draftQuitProof) bool {
 	// A stale editor must not send, but an exact checkpoint can still be
 	// restored if its target (for example, a reopened thread) is current.
 	return err == nil && proof.matches(saved, m.eligible)
-}
-
-func (m *model) checkParkedDraftQuit(current draftQuitProof) tea.Cmd {
-	if cmd, missing := m.checkOffscreenDrafts(current); missing {
-		m.warnOffscreenDraftQuit()
-		return nil
-	} else if cmd != nil {
-		return cmd
-	}
-	m.closeDraftQuit()
-	return m.quit()
 }
 
 func (m *model) finishOffscreenDraftQuit(msg offscreenDraftResult) tea.Cmd {
@@ -403,14 +404,19 @@ func (m *model) finishOffscreenDraftQuit(msg offscreenDraftResult) tea.Cmd {
 		m.warnOffscreenDraftQuit()
 		return nil
 	}
-	// A watch notification invalidates the current view as soon as refresh
-	// schedules a read, even before the command runs. Resume on the last
-	// coalesced snapshot without reading the parked documents again.
-	msg.check.draftQuitProof, msg.check.verified = msg.current, msg.parked
-	if msg.current.store != nil && m.streaming && m.loading {
+	msg.check.verified = msg.parked
+	if msg.current.store == nil {
+		return m.finishDraftQuit()
+	}
+	if !m.canCheckCurrentDrafts() {
+		m.warnDraftQuit()
 		return nil
 	}
-	return m.finishDraftQuit()
+	// A peer may have resolved a reply while the watch was still fetching
+	// its notification. Request a current snapshot now; refresh marks any
+	// earlier read dirty so only a subsequent read can finish the check.
+	msg.check.draftQuitProof = msg.current
+	return m.refresh()
 }
 
 func (m *model) clearDraftQuitCheck() {

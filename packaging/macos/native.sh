@@ -10,9 +10,9 @@ mode=$1
 arch=$2
 bundle=$(cd "$3" && pwd -P)
 version=$(<packaging/macos/version)
-previous=v0.21.0
-previous_commit=325f597c7f3329f4bcd5f5fc376ecc82bafed2da
-previous_manifest=a18c3b733ddc3e06c05758b8c71056a08934e8efce3fcf84df89235c07e6272f
+previous=v0.22.0
+previous_commit=ab9d218d92043ae9fe42932d54127819b376d558
+previous_manifest=15ad5d2903d70cd9adf1ae68440c544902d80b80bc13c183d3e848cded948175
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
     fail 'native tests require a disposable GitHub-hosted runner'
@@ -348,9 +348,15 @@ install_previous_skill() {
 }
 
 refresh_skill() {
-    skill status codex outdated false
-    skill install codex current true
-    skill status codex current false
+    # A release can leave the bundled skill unchanged.
+    if git -C "$root" show "$previous_commit:skills/doct/SKILL.md" |
+        cmp -s - "$root/skills/doct/SKILL.md"; then
+        skill status codex current false
+    else
+        skill status codex outdated false
+        skill install codex current true
+        skill status codex current false
+    fi
     skill install codex current false
     skill uninstall codex absent true
 }

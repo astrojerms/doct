@@ -10,15 +10,15 @@ mode=$1
 arch=$2
 bundle=$(cd "$3" && pwd -P)
 version=$(<packaging/macos/version)
-previous=v0.23.0
-previous_commit=e9f3b90cef2c19f05f59409dc1cdd1cbaf9a5758
-previous_manifest=23e50cd7a517752532f6bd81564f3854d5527a57007b8d8f11b76fc881a350fa
+previous=v0.24.0
+previous_commit=b252a0025841790754747a32e90e10c272717941
+previous_manifest=069c7f238c120572e57147e557b7b995950d6ad911eeabcc384b045678893e9d
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
     fail 'native tests require a disposable GitHub-hosted runner'
 [[ ${MANIFEST:-} =~ ^[0-9a-f]{64}$ ]] || fail 'missing trusted SHA256SUMS digest'
 
-# Keep every path physical: setup and private history reject symbolic links.
+# Keep every path physical: noninteractive setup and private history reject symbolic links.
 root=$(pwd -P)
 temp=$(cd "$RUNNER_TEMP" && pwd -P)
 work=$(mktemp -d "$temp/doct.XXXXXXXX")

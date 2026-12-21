@@ -120,7 +120,7 @@ The optional skill SHALL show how to author identifiable artifacts and members i
 
 ### Requirement: Manage one optional agent skill offline
 
-On Linux and macOS the CLI SHALL support `doct setup --help` and `doct setup install|status|uninstall [--host codex|claude | --skills-dir DIR] [--json]` without a checkout, network, account or server. Setup SHALL NOT discover projects or hosts, edit shell or host configuration, initialize preferences or create review sessions.
+On Linux and macOS the CLI SHALL support `doct setup --help` and `doct setup install|status|uninstall [--host codex|claude | --skills-dir DIR] [--json]` without a checkout, network, account or server. Setup SHALL NOT discover projects or hosts, edit shell or host configuration, initialize preferences or create review sessions. Only interactive installation SHALL permit following a skills path symlink, with one-time approval of the physical destination.
 
 #### Scenario: Inspect and install from an empty directory
 
@@ -159,8 +159,8 @@ On Linux and macOS the CLI SHALL support `doct setup --help` and `doct setup ins
 
 #### Scenario: Reject unsafe targets and invalid invocations
 
-- **WHEN** setup encounters a symbolic link in the path, a hard-linked file, a special file, another unsafe or ambiguous target, a package conflict during mutation or invalid arguments
-- **THEN** it refuses the operation without following links or overwriting user files, exits nonzero, diagnoses the problem on stderr and leaves stdout empty even with `--json`
+- **WHEN** setup encounters a symbolic link in the package, a hard-linked file, a special file, another unsafe or ambiguous target, a package conflict during mutation or invalid arguments
+- **THEN** it refuses the operation without following links inside the package or overwriting user files, exits nonzero, diagnoses the problem on stderr and leaves stdout empty even with `--json`
 
 #### Scenario: Remove only the verified skill
 
@@ -168,6 +168,29 @@ On Linux and macOS the CLI SHALL support `doct setup --help` and `doct setup ins
 - **WHEN** the user runs uninstall twice
 - **THEN** the first removes the package including its receipt and the second succeeds unchanged, both reporting `absent`
 - **AND** shared parent directories, other skills, executables, settings, documents, reviews, history, drafts and sessions remain intact, with `doct cleanup REVIEW_ID` a separate operation
+
+#### Scenario: Approve a symlinked skills directory
+
+- **GIVEN** a selected skills path with a symlink to an existing safe directory
+- **WHEN** a user runs `doct setup install` interactively without `--json`
+- **THEN** the CLI identifies the symlink and displays the exact physical package destination before writing
+- **AND** entering `y` installs the skill in the verified directory without changing the symlink
+- **AND** entering `n`, pressing Enter without a response, or ending input leaves both locations unchanged
+
+#### Scenario: Reject a changed destination
+
+- **WHEN** the symlink points elsewhere or the physical directory is replaced during approval
+- **THEN** the CLI refuses to install and leaves both destinations unchanged
+
+#### Scenario: Refuse symlinks without prompting
+
+- **WHEN** the skills path crosses a symlink and the command is noninteractive, uses `--json`, or is status, uninstall, or doctor
+- **THEN** the CLI identifies the symlink, directs the user to pass the physical path with `--skills-dir`, and performs no writes
+
+#### Scenario: Preserve other safety checks
+
+- **WHEN** the destination is missing, unsafe, or inside private storage, or the package contains unsafe entries
+- **THEN** setup refuses the installation without modifying the destination, even if the user would approve following the symlink
 
 ### Requirement: Diagnose the running copy and selected skill offline
 

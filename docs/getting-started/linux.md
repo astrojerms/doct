@@ -30,17 +30,17 @@ manager, an account, or `sudo`.
 
 ## Verify and install the download
 
-1. Open [v0.24.0 in astrojerms/doct](https://github.com/astrojerms/doct/releases/tag/v0.24.0)
+1. Open [v0.24.1 in astrojerms/doct](https://github.com/astrojerms/doct/releases/tag/v0.24.1)
    when available. Use only a release with a `SHA256SUMS:` line in its
    notes and these six assets. Ignore GitHub's source archives.
 
    | `uname -m` | Linux download |
    | --- | --- |
-   | `x86_64` | `doct-v0.24.0-linux-amd64.tar.gz` |
-   | `aarch64` | `doct-v0.24.0-linux-arm64.tar.gz` |
+   | `x86_64` | `doct-v0.24.1-linux-amd64.tar.gz` |
+   | `aarch64` | `doct-v0.24.1-linux-arm64.tar.gz` |
 
    The other files are `SHA256SUMS`, `doct.rb`,
-   `doct-v0.24.0-darwin-amd64.tar.gz`, and `doct-v0.24.0-darwin-arm64.tar.gz`.
+   `doct-v0.24.1-darwin-amd64.tar.gz`, and `doct-v0.24.1-darwin-arm64.tar.gz`.
    For [another release](https://github.com/astrojerms/doct/releases)
    starting with v0.18.0, use its tag in the filenames and on the first
    line of the block.
@@ -55,7 +55,7 @@ manager, an account, or `sudo`.
    before replacing your copy.
 
 ```sh
-/bin/bash -s v0.24.0 <<'SH'
+/bin/bash -s v0.24.1 <<'SH'
 set -euo pipefail
 export LC_ALL=C
 tag=$1
@@ -131,7 +131,7 @@ doct --version
 doct doctor
 ```
 
-Expect `doct v0.24.0` twice (or your chosen tag). `doctor` identifies the
+Expect `doct v0.24.1` twice (or your chosen tag). `doctor` identifies the
 running executable and checks the default Codex skill without changing it.
 `absent` is fine for local reviews. If the result surprises you, compare
 `"$HOME/.local/bin/doct" doctor` and check your editor's executable setting.

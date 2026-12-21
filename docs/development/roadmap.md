@@ -71,6 +71,13 @@ clients must refuse unsupported versions rather than discard evidence.
 | Report feedback addressed, or accept a proposal and record its applied revision | 7 |
 | Submit a design answer in a presentation | 8 |
 
+### [v0.24.1](https://github.com/astrojerms/doct/releases/tag/v0.24.1): Install the skill through a symlink
+
+When your skills directory is symlinked, `doct setup install` shows the
+physical destination and asks before writing. For scripts, pass the physical
+path with `--skills-dir`. This release doesn't change the sidecar format.
+See [#130](https://github.com/astrojerms/doct/issues/130) for release status.
+
 ### [v0.24.0](https://github.com/astrojerms/doct/releases/tag/v0.24.0): A quieter Web reader
 
 Read with a slimmer browser toolbar, a simpler discussion margin, and

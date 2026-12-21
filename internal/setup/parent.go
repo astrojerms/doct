@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 	"syscall"
 
@@ -38,6 +39,13 @@ func checkParents(dir string, create bool) error {
 			info, err = checkDirectory(base, name)
 		}
 		if err != nil {
+			if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+				component := "/" + name
+				if entry, statErr := os.Lstat(component); statErr == nil && entry.Mode()&os.ModeSymlink != 0 {
+					return linkedComponent(component)
+				}
+				return fmt.Errorf("%q: %w", component, err)
+			}
 			return err
 		}
 		if (shared || end == len(dir)) && info.Sys().(*syscall.Stat_t).Uid != 0 && boundfs.CheckOwner(info) != nil {

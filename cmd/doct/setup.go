@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/astrojerms/doct/internal/setup"
+	"github.com/charmbracelet/x/term"
 )
 
 const setupHelp = `Manage the bundled doct agent skill offline (Linux and macOS):
@@ -20,7 +22,8 @@ const setupHelp = `Manage the bundled doct agent skill offline (Linux and macOS)
 Install creates or updates doct/SKILL.md. Status writes nothing. Uninstall
 removes only the intact managed package, not settings or reviews. Inspect
 and back up modified or unmanaged copies yourself. Reload skills or restart
-your agent host after changes.
+your agent host after changes. Interactive install asks before following
+a skills directory symlink. For scripts, pass the physical --skills-dir.
 
 ` + doctorHelp
 
@@ -113,7 +116,17 @@ func setupCommand(args []string, out io.Writer) error {
 	if err := opts.parse(args); err != nil {
 		return err
 	}
-	result, err := setup.Run(action, opts.dir)
+	var result setup.Result
+	var err error
+	terminal, _ := out.(*os.File)
+	if action == "install" && !opts.asJSON && terminal != nil && term.IsTerminal(terminal.Fd()) &&
+		term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stderr.Fd()) {
+		result, err = setup.InstallInteractive(opts.dir, func(link, pkg string) (bool, error) {
+			return confirmSkillDestination(os.Stdin, os.Stderr, link, pkg)
+		})
+	} else {
+		result, err = setup.Run(action, opts.dir)
+	}
 	if err != nil {
 		return fmt.Errorf("setup %s: %w; see doct setup --help", action, err)
 	}
@@ -126,4 +139,15 @@ func setupCommand(args []string, out io.Writer) error {
 	}
 	_, err = fmt.Fprintf(out, "doct skill: %s\npath: %s\nchanged: %t\n%s\n", result.Status, printable(result.Path), result.Changed, hint)
 	return err
+}
+
+func confirmSkillDestination(in io.Reader, prompt io.Writer, link, pkg string) (bool, error) {
+	if _, err := fmt.Fprintf(prompt, "%q is a symlink.\nInstall the doct skill in %q? [y/N] ", link, pkg); err != nil {
+		return false, err
+	}
+	line, err := bufio.NewReader(in).ReadSlice('\n')
+	if errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	return err == nil && strings.EqualFold(strings.TrimSpace(string(line)), "y"), err
 }

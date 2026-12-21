@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/astrojerms/doct/skills"
@@ -179,6 +180,97 @@ func TestUnsafePaths(t *testing.T) {
 	must(t, err)
 	if len(entries) != 1 || entries[0].Name() != "link" {
 		t.Fatalf("unsafe target created files: %v", entries)
+	}
+}
+
+func TestInteractiveInstallSymlink(t *testing.T) {
+	home := temp(t)
+	t.Setenv("HOME", home)
+	link := home + "/.agents/skills"
+	skillsDir := home + "/shared-skills"
+	must(t, os.Mkdir(home+"/.agents", 0700))
+	must(t, os.Mkdir(skillsDir, 0700))
+	must(t, os.Symlink("../shared-skills", link))
+
+	if _, err := Run("install", ""); err == nil || !strings.Contains(err.Error(), "refusing to follow symlink") {
+		t.Fatalf("noninteractive install: %v", err)
+	}
+	for _, accept := range []bool{false, true} {
+		got, err := InstallInteractive("", func(path, destination string) (bool, error) {
+			if path != link || destination != skillsDir+"/doct" {
+				t.Fatalf("approval names %q and %q", path, destination)
+			}
+			expect(t, "status", skillsDir, skillsDir, "absent", false)
+			return accept, nil
+		})
+		if !accept {
+			if err == nil || !strings.Contains(err.Error(), "installation canceled") {
+				t.Fatalf("declining install: %v", err)
+			}
+			expect(t, "status", skillsDir, skillsDir, "absent", false)
+			continue
+		}
+		must(t, err)
+		if want := (Result{Path: skillsDir + "/doct/SKILL.md", Status: "current", Changed: true}); got != want {
+			t.Fatalf("approved install: got %+v, want %+v", got, want)
+		}
+	}
+	contents(t, link+"/doct/SKILL.md", skills.Doct)
+}
+
+func TestInteractiveInstallRejectsChangedDestination(t *testing.T) {
+	for _, change := range []string{"retarget symlink", "replace destination"} {
+		t.Run(change, func(t *testing.T) {
+			dir := temp(t)
+			first, second, link := dir+"/first", dir+"/second", dir+"/link"
+			must(t, os.Mkdir(first, 0700))
+			must(t, os.Symlink(first, link))
+			_, err := InstallInteractive(link, func(_, _ string) (bool, error) {
+				switch change {
+				case "retarget symlink":
+					must(t, os.Mkdir(second, 0700))
+					must(t, os.Remove(link))
+					must(t, os.Symlink(second, link))
+				case "replace destination":
+					must(t, os.Rename(first, second))
+					must(t, os.Mkdir(first, 0700))
+				}
+				return true, nil
+			})
+			if err == nil {
+				t.Fatal("installed after destination changed")
+			}
+			for _, path := range []string{first, second} {
+				expect(t, "status", path, path, "absent", false)
+			}
+		})
+	}
+}
+
+func TestInteractiveInstallRejectsUnsafeSymlinkTargets(t *testing.T) {
+	dir := temp(t)
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir+"/config")
+	// Use the platform's real config location, then give it a second spelling.
+	config, err := os.UserConfigDir()
+	must(t, err)
+	physical := dir + "/preferences"
+	must(t, os.MkdirAll(filepath.Dir(config), 0700))
+	must(t, os.Mkdir(physical, 0700))
+	must(t, os.Symlink(physical, config))
+	for _, target := range []string{dir + "/missing", physical} {
+		link := dir + "/skills"
+		must(t, os.Symlink(target, link))
+		if _, err := InstallInteractive(link, func(_, _ string) (bool, error) {
+			t.Fatal("prompted for an invalid or private destination")
+			return true, nil
+		}); err == nil {
+			t.Fatalf("installed in %q", target)
+		}
+		must(t, os.Remove(link))
+	}
+	if _, err := os.Lstat(physical + "/doct"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("changed private storage: %v", err)
 	}
 }
 

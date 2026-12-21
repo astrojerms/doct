@@ -81,11 +81,13 @@ An inspection error doesn't mean the package is missing.
 - **`current` but not available:** Activation is always `unknown` to doct.
   Reload or restart the host. [Check the skill in the host](integrations/agent-hosts.md#install-the-skill)
   and confirm that local policy allows it.
-- **Unsafe path:** Use a trusted local directory you control. Check each
-  path component for symbolic links and the package for hard-linked files
-  or special files. Use the exact physical path (on macOS, for example,
-  `/private/tmp` rather than `/tmp`). Don't follow an unexpected link,
-  elevate privileges, or delete the target to get past the error.
+- **Symlink in the skills path:** In a terminal, `doct setup install` shows
+  the physical destination before writing. Enter `y` only if you recognize
+  and trust that destination. For scripts, `--json`, or other setup and doctor
+  commands, pass the physical path with `--skills-dir`.
+- **Unsafe path:** Use a trusted local directory you control. Check the
+  package for symbolic links, hard-linked files, or special files. Don't
+  elevate privileges or delete the target to get past the error.
   Keep the managed package private to its owner. If you're in a temporary
   review, switch to your project directory before installing a project skill.
 - **Package in use:** Wait for the other writer to finish, then check

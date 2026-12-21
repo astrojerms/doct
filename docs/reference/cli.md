@@ -134,10 +134,9 @@ doct appends `doct/SKILL.md`. It doesn't search for hosts, other copies,
 or a project root. Repeat the same choice on every command. Don't combine
 or repeat selectors. The default and both host shortcuts require an
 absolute `HOME`. Use the exact spelling of a physical path without `..`
-components or symbolic links. Blank paths and
-URLs aren't valid directories. Don't install inside doct's private storage
-or use names reserved for reviews, such as `plan.md.doct.json` or
-`plan.md.doct.txn`.
+components. Blank paths and URLs aren't valid directories. Don't install
+inside doct's private storage or use names reserved for reviews, such as
+`plan.md.doct.json` or `plan.md.doct.txn`.
 
 Choose a skills directory owned by you or root. Use a project directory
 only if you trust everyone who can change it, including members of a
@@ -169,6 +168,13 @@ produce a nonzero exit, a diagnostic on stderr, and empty stdout.
 `install` creates missing directories privately and writes the bundled
 file and a receipt at `doct/.doct-install`. `status` never writes. `uninstall`
 removes only an intact managed package, not its parent.
+
+In a terminal, `install` prompts when a symlink leads to an existing skills
+directory. Read the physical destination before entering `y`. Enter `n`
+or press Enter to cancel without writing anything. Approval applies only
+to that invocation and destination. With `--json`, in a script, or for
+`status`, `uninstall`, or `doctor`, pass the physical path with `--skills-dir`
+instead. Setup never follows links inside the managed package.
 
 Human output includes the path, state, and reload instructions. With
 `--json`, success writes only one object to stdout. For example, after

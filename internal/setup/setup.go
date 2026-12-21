@@ -34,9 +34,25 @@ type Result struct {
 	Changed bool   `json:"changed"`
 }
 
+type linkedComponent string
+
+func (link linkedComponent) Error() string {
+	return fmt.Sprintf("refusing to follow symlink %q; use --skills-dir with the physical skills directory", string(link))
+}
+
 // Run installs, inspects or removes the skill. An empty skillsDir selects
 // the user's default; explicit directories do not depend on HOME.
 func Run(action, skillsDir string) (Result, error) {
+	return run(action, skillsDir, nil)
+}
+
+// InstallInteractive can install through a symlink after confirm approves
+// the exact physical package directory. Approval is only for this call.
+func InstallInteractive(skillsDir string, confirm func(link, packageDir string) (bool, error)) (Result, error) {
+	return run("install", skillsDir, confirm)
+}
+
+func run(action, skillsDir string, confirm func(string, string) (bool, error)) (Result, error) {
 	if action != "install" && action != "status" && action != "uninstall" {
 		return Result{}, fmt.Errorf("unknown setup action %q", action)
 	}
@@ -50,7 +66,7 @@ func Run(action, skillsDir string) (Result, error) {
 	if err := boundfs.OutsideStorageAllowMissingHome(result.Path); err != nil {
 		return Result{}, fmt.Errorf("%q: %w", result.Path, err)
 	}
-	if err := result.run(action, dir); err != nil {
+	if err := result.run(action, dir, confirm); err != nil {
 		return Result{}, fmt.Errorf("%q: %w", result.Path, err)
 	}
 	return result, nil
@@ -95,11 +111,26 @@ func directory(dir string) (string, error) {
 	return dir, nil
 }
 
-func (result *Result) run(action, dir string) error {
-	if err := checkParents(dir, action == "install"); err != nil {
-		if errors.Is(err, fs.ErrNotExist) && action != "install" {
+func (result *Result) run(action, dir string, confirm func(string, string) (bool, error)) error {
+	var alias string
+	var link linkedComponent
+	err := checkParents(dir, action == "install" && confirm == nil)
+	switch {
+	case err == nil:
+	case confirm != nil && errors.As(err, &link):
+		alias = dir
+		dir, err = resolveInstallDir(alias)
+		if err != nil {
+			return err
+		}
+	case errors.Is(err, fs.ErrNotExist):
+		if action != "install" {
 			return nil
 		}
+		if err := checkParents(dir, true); err != nil {
+			return err
+		}
+	default:
 		return err
 	}
 	root, err := boundfs.Open(dir)
@@ -107,6 +138,24 @@ func (result *Result) run(action, dir string) error {
 		return err
 	}
 	defer root.Close()
+	if alias != "" {
+		if err := checkParents(dir, false); err != nil {
+			return err
+		}
+		ok, err := confirm(string(link), filepath.Join(dir, pkg))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("installation canceled; no changes made")
+		}
+		if current, err := filepath.EvalSymlinks(alias); err != nil || current != dir {
+			return errors.New("skills symlink changed; run setup install again to review the destination")
+		}
+		result.Path = filepath.Join(dir, pkg, skill)
+	}
+	// Use only the bound physical root from here. Lock rechecks its identity,
+	// including any replacement of the confirmed directory during the prompt.
 	// Serialize the whole lifecycle on the shared parent. Neither an absent
 	// package nor one exchanged by an upgrade provides a stable lock.
 	unlock, err := root.Lock(".")
@@ -148,6 +197,34 @@ func (result *Result) run(action, dir string) error {
 	}
 	result.Changed = true
 	return nil
+}
+
+func resolveInstallDir(alias string) (string, error) {
+	physical, err := filepath.EvalSymlinks(alias)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve symlinked skills directory %q: %w", alias, err)
+	}
+	dir, err := directory(physical)
+	if err != nil {
+		return "", err
+	}
+	target := filepath.Join(dir, pkg, skill)
+	if err := boundfs.OutsideStorageAllowMissingHome(target); err != nil {
+		return "", err
+	}
+	// Config paths can themselves be symlinked. Compare the destination
+	// against the physical location as well as the configured spelling.
+	if config, err := os.UserConfigDir(); err == nil {
+		if config, err := filepath.EvalSymlinks(config); err == nil {
+			private := filepath.Join(config, pkg)
+			for parent := filepath.Dir(target); parent != "/"; parent = filepath.Dir(parent) {
+				if strings.EqualFold(parent, private) {
+					return "", errors.New("cannot use private doct storage; choose a separate local path")
+				}
+			}
+		}
+	}
+	return dir, nil
 }
 
 func record(data []byte) []byte {

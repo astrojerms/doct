@@ -74,6 +74,34 @@ func TestSetupUnsupportedPlatform(t *testing.T) {
 	}
 }
 
+func TestSetupSymlinkWithoutPrompt(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("setup requires Linux or macOS")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "skills")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"setup", "install"}, {"setup", "install", "--json"},
+		{"setup", "status"}, {"setup", "uninstall"}, {"doctor"},
+	} {
+		var stdout bytes.Buffer
+		err := run(append(args, "--skills-dir", link), &stdout)
+		if err == nil || !strings.Contains(err.Error(), "refusing to follow symlink") ||
+			!strings.Contains(err.Error(), link) || stdout.Len() != 0 {
+			t.Fatalf("%v: %v, stdout %q", args, err, stdout.String())
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "doct")); !os.IsNotExist(err) {
+		t.Fatalf("noninteractive setup wrote the package: %v", err)
+	}
+}
+
 func TestSetupCustomDirectory(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("setup requires Linux or macOS")

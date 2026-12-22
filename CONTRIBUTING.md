@@ -234,11 +234,14 @@ out of commands and evidence.
    independent review and their required checks. The old native jobs and
    the transition PR run don't qualify as release evidence.
 2. Use a clean checkout of the exact merged `main` commit. For v0.25.0,
-   record the cleanup PR's merge commit SHA and require `main` to point to
-   that same commit. For later releases, record the intended `main` commit
-   SHA. Set `sha` to the recorded SHA. The following commands use Bash with
-   Git, `gh`, `jq`, and Go 1.25.x on `PATH`. For later releases, use your
-   release version in place of `v0.25.0`. Find the
+   record the cleanup PR's merge commit SHA and hold `main` at that SHA:
+   pause merges and other updates to `main` until public verification is
+   complete and the release notes are published and verified. Checking
+   `main` again doesn't prevent it from moving between a check and a
+   publication command. For later releases, record the intended `main`
+   commit SHA. Set `sha` to the recorded SHA. The following commands use
+   Bash with Git, `gh`, `jq`, and Go 1.25.x on `PATH`. For later releases,
+   use your release version in place of `v0.25.0`. Find the
    [CI run](.github/workflows/ci.yml) for that commit's `main` push:
 
    ```bash
@@ -302,21 +305,22 @@ out of commands and evidence.
 
 ### Tag the verified commit
 
-Confirm again that `main` points to `sha` and the recorded run attempt still
-qualifies. Check the remote tags and releases, including drafts, to confirm
-this is a new version. Create the lightweight tag directly at the checked
-commit, then verify the remote ref:
+1. Run `check_ci_attempt` again to confirm that the recorded run attempt
+   still qualifies.
+2. Check the remote tags and releases, including drafts, to confirm this is
+   a new version.
+3. Confirm that `main` still points to `sha` immediately before creating
+   the lightweight tag at that commit. Then verify the remote ref:
 
-```bash
-[[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
-check_ci_attempt
-gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$sha"
-check_tag() {
-  gh api "repos/$repo/git/ref/tags/$tag" |
-    jq -e --arg sha "$sha" '.object.type == "commit" and .object.sha == $sha'
-}
-check_tag
-```
+   ```bash
+   [[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
+   gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$sha"
+   check_tag() {
+     gh api "repos/$repo/git/ref/tags/$tag" |
+       jq -e --arg sha "$sha" '.object.type == "commit" and .object.sha == $sha'
+   }
+   check_tag
+   ```
 
 If interrupted, inspect remote state before continuing. Resume only with the
 same verified tag and commit; never replace a tag or create a second release
@@ -378,13 +382,15 @@ the gates.
    ```
 
 3. Restore networking and check the remote tag again. After the public
-   install and offline smoke pass, publish notes from a reviewed notes file
+   install and offline smoke pass, confirm that `main` still points to
+   `sha` immediately before publishing notes from a reviewed notes file
    without attaching any files. Link to the
    [installation and migration guide](docs/getting-started/installation.md)
    in the notes. Set `notes` to the absolute path to the notes file:
 
    ```bash
    check_tag
+   [[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
    gh release create "$tag" -R "$repo" --verify-tag --title "$tag" --notes-file "$notes"
    gh release view "$tag" -R "$repo" --json tagName,isDraft,isPrerelease,assets,url |
      jq -er --arg tag "$tag" \

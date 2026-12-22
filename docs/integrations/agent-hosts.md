@@ -503,7 +503,7 @@ commenter MCP for writes. Adding `--mcp` uses MCP instead of CLI for polling
 too. Use a fresh private state file for each task and only one consumer at
 a time.
 
-Use Go 1.25 or later, Python 3.8 or later, `jq`, two Bash terminals at the
+Use Go 1.25.0 or later, Python 3.8 or later, `jq`, two Bash terminals at the
 checkout root, and a browser on the same trusted machine. The review is
 open to anyone who can reach its loopback port. In the first terminal,
 build the matching binary without replacing your installed copy:

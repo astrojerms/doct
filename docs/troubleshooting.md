@@ -21,9 +21,9 @@
 1. In the environment that runs doct, check `command -v doct` and
    `doct version`. Check inside the agent host or editor too. A new shell
    can use a different `PATH` from a running app.
-2. If the command is missing, check the installation instructions for
-   [Go](getting-started/installation.md#fix-a-missing-or-stale-go-install),
-   [Linux](getting-started/linux.md), or [macOS](getting-started/macos.md#check-the-active-copy).
+2. If the command is missing, [check the Go install directory and `PATH`](getting-started/installation.md#fix-a-missing-or-stale-go-install).
+   If you're switching from a prebuilt copy, [follow the migration
+   steps](getting-started/installation.md#switch-from-homebrew-or-a-binary-archive).
    In Bash or Zsh, `type -a doct` also shows aliases, functions, and older
    copies. Check any explicit executable path in your app's settings.
 3. Open a fresh shell and check the path and version again. For a release,
@@ -32,10 +32,11 @@
    `doctor` run using the intended executable's absolute path. Each reports
    the copy that actually ran. Restart affected apps, servers, and MCP sessions.
 
-If a [Linux](getting-started/linux.md) or [macOS](getting-started/macos.md)
-download fails verification, stop before extracting or replacing anything.
-Check the release tag, operating system, architecture, and checksum list
-against that release's notes. Keep the working copy until all checks pass.
+If `go install` can't find a tag, check whether the requested version is
+published. If Go reports a checksum mismatch, stop and keep your working
+copy. Don't disable the checksum database. For a historical
+[Linux](getting-started/linux.md) or [macOS](getting-started/macos.md)
+archive, follow the verification instructions for that release instead.
 
 If doct reports an **unsupported review version**, keep the Markdown and
 `.doct.json` file together. [Upgrade everyone sharing the review](getting-started/installation.md#upgrade-a-shared-review),

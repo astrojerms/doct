@@ -14,20 +14,27 @@ reads both in full and delegates implementation to agents. Authors, publishers,
 reviewers, fixers and mergers must read and follow the shared rules and their
 role's instructions in both before acting.
 
-Use GitHub issues for work items and decisions, PRs for changes and GitHub
-Actions for verification. In addition to repository protections, require all
-seven [CI](.github/workflows/ci.yml) jobs on the current PR head, even for docs:
-**Unit tests and static checks**, **End-to-end tests**, **Package macOS**,
-**Verify macOS (arm64)**, **Verify macOS (amd64)**, **Verify Linux (amd64)**,
-and **Verify Linux (arm64)**.
+Use GitHub issues for work items and decisions, PRs for changes, and GitHub
+Actions for verification. In addition to repository protections, require
+independent review and passing results for exactly these three
+[CI](.github/workflows/ci.yml) jobs on the current PR head, even for docs:
+**Unit tests and static checks**, **End-to-end tests**, and **Source install**.
 
-For a [release](CONTRIBUTING.md#publish-a-release), require all eight jobs:
-those seven checks and **Stage macOS release** in one attempt on the exact
-`main` push. Publish only the six verified staged files at that commit's tag.
-Require all four [public download checks](.github/workflows/verify-published.yml)
-before reporting success: **Verify published macOS (arm64)**,
-**Verify published macOS (amd64)**, **Verify published Linux (amd64)**,
-and **Verify published Linux (arm64)**. A PR rehearsal isn't release evidence.
+One-time exception for the [Go-only transition](https://github.com/astrojerms/doct/issues/135):
+require independent review and **Source install** plus all seven previous PR
+jobs on the transition-policy PR's exact head: **Unit tests and static checks**,
+**End-to-end tests**, **Package macOS**, **Verify macOS (arm64)**,
+**Verify macOS (amd64)**, **Verify Linux (amd64)**, and **Verify Linux (arm64)**.
+After that PR merges, retire the legacy packaging, staging, and public-download
+workflows in a separate reviewed PR before creating the v0.25.0 tag.
+
+For a [release](CONTRIBUTING.md#publish-a-release), require the three current
+jobs in one successful CI attempt on the exact `main` push before the
+designated publisher tags that commit. Verify the tag and public Go module
+source, a clean versioned install through the public module proxy and
+checksum database, the running version, an offline smoke test, and the
+absence of custom release assets before reporting success. A PR rehearsal
+isn't release evidence. Never move a release tag or change old assets.
 
 ## Authority and autonomous coordination
 

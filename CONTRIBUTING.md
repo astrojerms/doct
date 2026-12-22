@@ -36,7 +36,7 @@ Keep the [README](README.md) short. Put task instructions in the
 [writing guide](.agents/skills/technical-writing/SKILL.md). When you rename a
 heading, update links to it, including links from skills.
 
-From the repository root with Go 1.25 or later:
+From the repository root with Go 1.25.0 or later:
 
 ```sh
 go test -count=1 ./internal/doclinks
@@ -78,9 +78,11 @@ release commands.
 
 ## Test and submit
 
-Use Go 1.25 or later. Format changed Go files with `gofmt`. Add unit tests for
-core behavior and end-to-end cases for CLI changes. Run these commands from
-the repository root. They include both [documentation checks](#check-documentation),
+Use Go 1.25.0 or later, as required by [`go.mod`](go.mod) and its pinned
+dependencies. CI uses Go 1.25.x. Format changed Go files with `gofmt`. Add
+unit tests for core behavior and end-to-end cases for CLI changes. Run these
+commands from the repository root. They include both
+[documentation checks](#check-documentation),
 so install the prerequisites above. Have Git on `PATH` for the merge driver
 scenarios and Python 3 on Linux for terminal scenarios.
 
@@ -130,9 +132,10 @@ The harness builds `doct` and drives both editors headlessly.
 
 Push a topic branch and open a PR against `main`. Include what you ran and any
 remaining uncertainty. Get independent review and passing CI on the latest
-commit before merging. Require all [seven PR jobs](AGENTS.md#required-workflow),
-even for documentation changes. Agents start with the [doct project brief](AGENTS.md)
-for the coordination, review and merge rules.
+commit before merging. Require the [three PR jobs](AGENTS.md#required-workflow)
+even for documentation changes, subject to the one-time transition gate
+described there. Agents start with the [doct project brief](AGENTS.md) for the
+coordination, review, and merge rules.
 
 ### Compare terminal screenshots
 
@@ -213,200 +216,194 @@ any steps not run. Don't report a Safari pass from WebKit results.
 
 ## Publish a release
 
-For maintainers only. To install or upgrade, see the [Linux](docs/getting-started/linux.md)
-or [macOS](docs/getting-started/macos.md) instructions instead.
+Only the designated publisher may tag or publish, using local `gh`
+authentication for `astrojerms/doct`. CI doesn't publish. To use a release,
+see [install or upgrade doct](docs/getting-started/installation.md).
 
-Ship both platforms together. **Package macOS**, **Stage macOS release**, and
-the **Verify published macOS** workflow cover both Linux and macOS. CI can
-stage downloads but can't tag or publish. Only the designated publisher
-should proceed, using local `gh` authentication for `astrojerms/doct`. Never
-put credentials in commands or evidence. **Stop at any missing, failed, or
-mismatched check.**
+Starting with v0.25.0, distribute doct only through versioned `go install`.
+A GitHub release contains notes and GitHub's automatic source archives, not
+uploaded binaries, Homebrew formulae, or checksum manifests. Never move,
+delete, or recreate a release tag, or alter or remove assets from older
+releases. Stop at any missing, failed, or mismatched check. Keep credentials
+out of commands and evidence.
 
-### Prepare and rehearse
+### Verify the exact main commit
 
-Before each release PR, set `packaging/macos/version` to the new tag (one
-line, including `v`). In `packaging/macos/native.sh`, set `previous`,
-`previous_commit`, and `previous_manifest` to the preceding verified
-release's tag, full commit ID, and SHA-256 of `SHA256SUMS` (not the
-artifact ZIP). Update the installation examples and release links. Review
-the Go toolchain pin in `packaging/macos/go-version` and the CI runner
-and action pins.
-Don't commit generated formulae or archives.
+1. Record the full SHA of the merged `main` commit you intend to release.
+   For v0.25.0, use the merge commit SHA of the
+   [separate cleanup PR](AGENTS.md#required-workflow) after confirming that
+   both it and the transition-policy PR have merged after independent review
+   and their required checks. The old native jobs and the transition PR run
+   don't qualify as release evidence.
+2. Use a clean checkout of the selected commit and hold `main` at that SHA.
+   Pause merges and other updates to `main` through tag creation, public
+   module verification, and publication and verification of the release
+   notes. Checking `main` again doesn't prevent it from moving between a
+   check and a publication command. Set `sha` to the recorded SHA and `tag`
+   to the release version tag. The following commands use Bash with Git,
+   `gh`, `jq`, and Go 1.25.x on `PATH`. Find the
+   [CI run](.github/workflows/ci.yml) for that commit's `main` push:
 
-To rehearse packaging, use that exact Go version and a disposable clean
-checkout of the candidate with Git history. From its root:
+   ```bash
+   set -euo pipefail
+   repo=astrojerms/doct
+   [[ $(git rev-parse HEAD) == "$sha" && -z $(git status --porcelain) ]]
+   [[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
+   gh run list --repo "$repo" --workflow ci.yml --event push --branch main \
+     --commit "$sha" --json databaseId,url,status,conclusion
+   ```
 
-```bash
-set -euo pipefail
-sha=$(git rev-parse HEAD)
-bundle=$(mktemp -d)
-go run ./packaging/macos build "$sha" "$bundle"
-DOCT_BUNDLE_DIR="$bundle" go test -count=1 ./packaging/macos
-```
+3. Set `run` to the run's numeric `databaseId`. Look up its current attempt
+   number:
 
-The temporary local tag supplies Go's module version. Never push a rehearsal
-tag or publish this build. Leave native installation tests to disposable
-Ubuntu 24.04 and macOS 15 runners. They verify the same six candidate files
-before testing local archives. The Macs also install and upgrade through a
-real Homebrew tap.
+   ```bash
+   gh api "repos/$repo/actions/runs/$run" \
+     --jq '{html_url,run_attempt,status,conclusion}'
+   ```
 
-For v0.25.0, use the [verified v0.24.1 release](https://github.com/astrojerms/doct/issues/130)
-as the upgrade baseline on all four native runners. Use the public
-archives on both platforms and the public `doct.rb` on both Macs, not
-a source rebuild. Check the tag against
-`7b7eed4ef8ff25a2c669da9bc9f147733fa0452b` and `SHA256SUMS` against
-`01cfd065dfe8a25debb7f7c50b31d464e1e55e8abf76938ff1ffb6362867adc7`.
+4. Set `attempt` to the reported `run_attempt`. Check that specific attempt,
+   not just the run summary. Require **CI** to have completed successfully
+   for the exact `sha` on a `main` push. Require **Unit tests and static
+   checks**, **End-to-end tests**, and **Source install** to have completed
+   successfully for that SHA, with each job starting at or after that
+   attempt's start time. The check prints the required jobs and their links
+   only if all three qualify:
 
-1. Check the managed skill installed by v0.24.1. After upgrading to
-   v0.25.0, `doct doctor` reports `outdated`. Reinstalling updates the
-   skill, and the next check reports `current`.
-2. Resume the existing discussion. On a copy, check that marking a private
-   pass leaves the review unchanged. Reporting feedback addressed must
-   write format 7, still readable by v0.24.1.
-3. Present that copy on loopback. Discovering a question and submitting
-   an invalid answer must leave both files unchanged. The first committed
-   answer must write format 8 and preserve the discussion and Markdown.
-   Check that `doct questions` distinguishes rejection from no answer and
-   that v0.24.1 reads the saved structured answer without changing either
-   file. On a separate live copy, check that v0.24.1 can read and reply
-   after the first answer and that the upgraded client still sees the
-   original answer, marked stale after a source edit.
-4. On a copy with a synthetic future format (`999`), check that v0.25.0
-   refuses both listing threads and replying without changing either file.
+   ```bash
+   check_ci_attempt() {
+     local endpoint="repos/$repo/actions/runs/$run/attempts/$attempt" start
+     start=$(gh api "$endpoint" |
+       jq -er --arg sha "$sha" --argjson attempt "$attempt" '
+         select(.name == "CI" and .path == ".github/workflows/ci.yml"
+           and .event == "push" and .head_branch == "main" and .head_sha == $sha
+           and .run_attempt == $attempt and .status == "completed"
+           and .conclusion == "success")
+         | .run_started_at | fromdateiso8601
+       ') || return 1
+     gh api "$endpoint/jobs" --paginate |
+       jq -es --arg sha "$sha" --argjson attempt "$attempt" --argjson start "$start" '
+         [.[].jobs[]] as $jobs
+         | ["Unit tests and static checks", "End-to-end tests", "Source install"]
+         | map(. as $name | [$jobs[] | select(.name == $name)])
+         | select(all(.[]; length == 1 and (.[0]
+             | (try (.started_at | fromdateiso8601) catch null) as $started
+             | .head_sha == $sha and .run_attempt == $attempt
+               and .status == "completed" and .conclusion == "success"
+               and $started != null and $started >= $start)))
+         | map(.[0] | {name, started_at, html_url})
+       '
+   }
+   check_ci_attempt
+   ```
 
-For the format 9 compatibility check, use a separate copy of the
-[architecture review](docs/examples/architecture-review.md). Opening a
-preview, drafting, or commenting on a whole fence doesn't require format 9.
-Post or send the first comment on a technical artifact member and check
-that it writes format 9 without changing the Markdown. Check that
-v0.24.1 refuses to list threads or reply on that copy without changing
-either file.
+   A skipped or missing job or a missing or invalid timestamp doesn't count.
+   GitHub can list a job inherited from an earlier attempt with the selected
+   `run_attempt`. If a required job started before the attempt, use
+   **Re-run all jobs** (not **Re-run failed jobs**) on the CI run and verify
+   the new attempt. Don't combine PR runs, main runs, or attempts.
 
-### Identify the staged bytes
+### Tag the verified commit
 
-After independent review, required PR checks and merge, use a **fresh clean
-checkout of the exact merged `main` commit**, not the PR head. Work in a
-dedicated Bash shell with Git, Go, `gh`, `jq`, `shasum` and `unzip`. Set
-`sha` to the full merged commit ID and `run` to the numeric **CI** run ID
-for its `main` push. Keep `main` at that commit through public verification.
+1. Run `check_ci_attempt` again to confirm that the recorded run attempt
+   still qualifies.
+2. Check the remote tags and releases, including drafts, to confirm this is
+   a new version.
+3. Confirm that `main` still points to `sha` immediately before creating
+   the lightweight tag at that commit. Then verify the remote ref:
 
-```bash
-set -euo pipefail
-repo=astrojerms/doct
-tag=$(<packaging/macos/version)
-[[ $(git rev-parse HEAD) == "$sha" && -z $(git status --porcelain) ]]
-[[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
-gh run view "$run" -R "$repo" \
-  --json url,workflowName,event,headBranch,headSha,attempt,status,conclusion,jobs \
-  --jq '.jobs |= map({name,conclusion,url})'
-```
+   ```bash
+   [[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
+   gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$sha"
+   check_tag() {
+     gh api "repos/$repo/git/ref/tags/$tag" |
+       jq -e --arg sha "$sha" '.object.type == "commit" and .object.sha == $sha'
+   }
+   check_tag
+   ```
 
-Check the workflow is [CI](.github/workflows/ci.yml), event `push`, branch
-`main`, head exactly `$sha`, completed successfully. Open the run and require
-all eight jobs to pass in the same attempt: **Unit tests and static checks**,
-**End-to-end tests**, **Package macOS**, **Verify macOS (arm64)**,
-**Verify macOS (amd64)**, **Verify Linux (amd64)**, **Verify Linux (arm64)**,
-and **Stage macOS release**. Don't use skipped jobs, earlier attempts, PR
-artifacts, or mixed runs. If necessary, rerun the entire workflow and start
-verification over.
+If interrupted, inspect remote state before continuing. Resume only with the
+same verified tag and commit; never replace a tag or create a second release
+for it. If the source at the tag needs fixing, use a new version and repeat
+the gates.
 
-From **Stage macOS release** in that successful attempt, record the run URL,
-attempt, artifact name `doct-<tag>-<full main SHA>`, numeric artifact ID
-(`id`), ZIP SHA-256 (`zipsha`) and **separate** `SHA256SUMS` SHA-256
-(`digest`). Set those variables from the summary, using 64 lowercase hex
-digits without `sha256:` for each digest. Fetch by ID, not by name:
+### Verify the public module and release
 
-```bash
-work=$(mktemp -d)
-bundle=$work/bundle
-api="repos/$repo/actions/artifacts/$id"
-gh api "$api" | jq -e --arg name "doct-$tag-$sha" --arg sha "$sha" \
-  --arg hash "sha256:$zipsha" --argjson run "$run" --argjson id "$id" '
-  .id == $id and .name == $name and .expired == false and .digest == $hash
-  and .workflow_run.id == $run and .workflow_run.head_branch == "main"
-  and .workflow_run.head_sha == $sha'
-gh api "$api/zip" > "$work/stage.zip"
-printf '%s  %s\n' "$zipsha" "$work/stage.zip" | shasum -a 256 -c -
-assets=(
-  "doct-$tag-darwin-arm64.tar.gz" "doct-$tag-darwin-amd64.tar.gz"
-  "doct-$tag-linux-arm64.tar.gz" "doct-$tag-linux-amd64.tar.gz"
-  doct.rb SHA256SUMS
-)
-printf '%s\n' "${assets[@]}" | sort > "$work/expected"
-unzip -Z1 "$work/stage.zip" | sort | diff - "$work/expected"
-unzip -q "$work/stage.zip" -d "$bundle"
-go run ./packaging/macos verify "$sha" "$bundle" "$digest"
-```
+1. From a disposable directory **outside any checkout**, use a fresh Go
+   module cache, build cache, and install directory. Use only the public
+   module proxy and checksum database, with no private exceptions or direct
+   fallback. This checks what users can install, not the local source tree.
+   Run in the publisher's shell with `sha` and `tag` still set:
 
-Require exactly those six files. The pinned `SHA256SUMS` must cover the four
-archives and `doct.rb` once each. The formula must pin only the two Mac
-archives at their final versioned GitHub URLs. Verify all four platforms,
-module versions, and commit identities. Never substitute a local rebuild or
-a candidate formula with test URLs. Record the checksums before tagging.
+   ```bash
+   work=$(mktemp -d)
+   (
+     cd "$work"
+     export GOENV=off GOWORK=off GOTOOLCHAIN=local GOFLAGS= GO111MODULE=on
+     export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
+     export GOPRIVATE= GONOPROXY= GONOSUMDB=
+     export GOMODCACHE="$work/mod" GOCACHE="$work/cache" GOBIN="$work/bin"
+     mkdir "$GOBIN"
+     go install "github.com/astrojerms/doct/cmd/doct@$tag"
+     go mod download -json "github.com/astrojerms/doct@$tag" > "$work/module.json"
+     jq -e --arg tag "$tag" --arg sha "$sha" \
+       '.Version == $tag and .Origin.URL == "https://github.com/astrojerms/doct"
+        and .Origin.Ref == ("refs/tags/" + $tag) and .Origin.Hash == $sha' \
+       "$(jq -er .Info "$work/module.json")"
+   )
+   ```
 
-### Tag and attach once
+   For v0.25.0, the install command resolves to
+   `go install github.com/astrojerms/doct/cmd/doct@v0.25.0`.
+ 
+   If the public services haven't indexed the tag, allow time for
+   propagation and retry from a fresh directory. Don't switch to direct
+   access or disable verification. Require the proxy's tag and full source
+   SHA to match the verified GitHub ref.
 
-Confirm the tag matches the intended release, the same run and `main` head
-still qualify and there is no release (including drafts) or existing asset
-for this tag. Use `gh release list -R "$repo"` and check the repository's
-tags and releases. **Never move a tag, overwrite an asset or use `--clobber`.**
-For a new lightweight tag create the ref directly at the verified SHA:
+2. Disable networking in the disposable environment but keep `work` and
+   the installed binary available. Run the binary by absolute path in a
+   clean scratch directory. Check both version forms, post a comment, and
+   read it back, all without a server:
 
-```bash
-gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$sha"
-```
+   ```bash
+   (
+     export HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
+     mkdir "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$work/smoke"
+     cd "$work/smoke"
+     doct="$work/bin/doct"
+     version=$("$doct" version)
+     [[ $version == "doct $tag" && $("$doct" --version) == "$version" ]]
+     printf '%s\n' "$version"
+     printf 'Review this plan.\n' > plan.md
+     id=$("$doct" comment plan.md --quote 'this plan' --author Sam \
+       --body 'Smoke check' --json | jq -er .thread.id)
+     "$doct" thread plan.md "$id" | grep -F 'Smoke check'
+   )
+   ```
 
-If interrupted, reconcile remote state first. Reuse only an already verified
-tag at exactly that commit. Don't repeat creation or upload over a partial
-release. Prepare user-facing notes in `$work/notes` with links to both
-installation guides. Append one plain `SHA256SUMS: <digest>` line, with no
-Markdown markup:
+3. Restore networking and check the remote tag again. After the public
+   install and offline smoke pass, confirm that `main` still points to
+   `sha` immediately before publishing notes from a reviewed notes file
+   without attaching any files. Link to the
+   [installation and migration guide](docs/getting-started/installation.md)
+   in the notes. Set `notes` to the absolute path to the notes file:
 
-```bash
-check_tag() {
-  gh api "repos/$repo/git/ref/tags/$tag" |
-    jq -e --arg sha "$sha" '.object.type == "commit" and .object.sha == $sha'
-}
-check_tag
-printf '\nSHA256SUMS: %s\n' "$digest" >> "$work/notes"
-go run ./packaging/macos verify "$sha" "$bundle" "$digest"
-(
-  cd "$bundle"
-  gh release create "$tag" -R "$repo" --verify-tag --target "$sha" --draft \
-    --title "$tag" --notes-file "$work/notes" "${assets[@]}"
-)
-gh release view "$tag" -R "$repo" --json tagName,isDraft,body,assets
-```
+   ```bash
+   check_tag
+   [[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
+   gh release create "$tag" -R "$repo" --verify-tag --title "$tag" --notes-file "$notes"
+   gh release view "$tag" -R "$repo" --json tagName,isDraft,isPrerelease,assets,url |
+     jq -er --arg tag "$tag" \
+       'select(.tagName == $tag and (.isDraft | not)
+        and (.isPrerelease | not) and .assets == []).url'
+   ```
 
-Check the draft tag, notes, and exactly six uploaded asset names and
-`sha256:` digests against the staged files (`shasum -a 256 "$bundle"/*`).
-If anything differs, stop. Otherwise publish and start the separate
-[public verification](.github/workflows/verify-published.yml):
+   GitHub's automatically generated source ZIP and tarball aren't uploaded
+   assets. Don't attach anything to the new release or modify any old release
+   asset.
 
-```bash
-check_tag
-[[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
-gh release edit "$tag" -R "$repo" --verify-tag --draft=false
-gh workflow run verify-published.yml -R "$repo" --ref main \
-  -f commit="$sha" -f manifest_sha256="$digest"
-```
-
-Check the dispatched run's SHA and inputs against the recorded evidence.
-Require all four public checks to pass:
-**Verify published Linux (amd64)** and **Verify published Linux (arm64)**
-on Ubuntu 24.04, and **Verify published macOS (arm64)** and
-**Verify published macOS (amd64)** on macOS 15.
-
-Each runner verifies all six public downloads against the staged manifest
-pin before testing native installation, upgrade, and removal. Check for
-checksum rejection, the active path, skill setup and diagnosis, preserved
-discussions, first-answer upgrade, and refusal of newer formats. On Macs,
-require both direct installation and real Homebrew fetches, installs,
-and upgrades.
-
-Record the tag, SHA, release URL, CI and dispatch links, artifact ID, all
-digests, and results on the release issue
-([#135](https://github.com/astrojerms/doct/issues/135) for v0.25.0). Rehearsal
-isn't proof of publication. Report any failure without claiming verification.
-If the published bytes need fixing, use a new version and repeat the gates.
+Record the tag, full SHA, CI run and attempt, public module origin and
+checksums (`Sum` and `GoModSum` in `module.json`), offline output, and release
+URL on the release issue (for example, [#135](https://github.com/astrojerms/doct/issues/135)).
+Report a failure without claiming verification. A tag, PR rehearsal, or local
+build alone isn't proof of public availability.

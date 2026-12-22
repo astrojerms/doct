@@ -24,4 +24,4 @@ run_doct() {
     /usr/bin/env -i HOME="$home" PATH="$review_path" "$active" "$@"
 }
 
-verify_direct linux docs/getting-started/linux.md
+verify_direct linux packaging/macos/fixtures/linux-install.sh

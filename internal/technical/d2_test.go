@@ -88,6 +88,33 @@ func TestD2CaseStableEvidence(t *testing.T) {
 	}
 }
 
+func TestD2BareRedeclarationPreservesLabelAndAmbiguousEvidence(t *testing.T) {
+	const (
+		explicit = "cache: Caché chaud"
+		bare     = "CACHE"
+		edge     = "cache -> worker"
+		source   = "# Étape\r\n  " + explicit + "; " + bare + "; " + edge + " # comment\r\n"
+	)
+	p, err := Parse(D2, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Elements) != 3 || !strings.Contains(p.Markup, ">Caché chaud</text>") {
+		t.Fatalf("expected the explicitly labeled cache and its edge, got %#v", p)
+	}
+	cache := p.Elements[0]
+	if cache.Kind != D2Node || cache.Key != "cache" || cache.Reason != "ambiguous" ||
+		source[cache.Start:cache.End] != explicit || !MatchesMember(cache.Kind, cache.Key, explicit) ||
+		!MatchesMember(cache.Kind, cache.Key, bare) {
+		t.Fatalf("unexpected cache evidence: %#v", cache)
+	}
+	for _, el := range p.Elements[1:] {
+		if el.Reason != "" || source[el.Start:el.End] != edge || !MatchesMember(el.Kind, el.Key, edge) {
+			t.Errorf("redeclaration affected edge or worker evidence: %#v", el)
+		}
+	}
+}
+
 func TestD2DuplicateChoices(t *testing.T) {
 	preview, err := parseD2("a: First\nA: Renamed\nb: Renamed\na -> b: copied\nA->B: 'copied'\na -> b: separate")
 	if err != nil {
@@ -118,7 +145,10 @@ func TestD2Fallback(t *testing.T) {
 		"direction", "direction: sideways", "direction: right\ndirection: up", `direction: "left"`,
 		"a: { x: hidden }", "a.style.fill: red", "style: unsupported", "a: |md text", "a: @import", "...@import", "_ -> a", "a -> _.b",
 		"a -> b -> c", "a <- b", "a -- b", `a: "unterminated`, `a: "unknown\q"`, `a: "foo" extra`, "b\ra",
-		"valid: null", "valid:  null  # delete", "Valid: null; other: replacement",
+		"valid: null", "valid:  null  # delete", "VALID: NuLl; other: replacement", "valid -> neighbor: NuLl",
+		"valid: SuSpEnD", "valid: UnSuSpEnD", "valid -> neighbor: suspend",
+		"valid: [primary]", "valid: [primary; backup]", "valid -> neighbor: [primary]",
+		"valid: \u00a0[primary]", "valid: NuLl\u00a0",
 	} {
 		preview, err := parseD2("valid -> neighbor\n" + source)
 		if err != ErrUnsupported || preview.Markup != "" || len(preview.Elements) != 0 {
@@ -137,29 +167,43 @@ func TestD2Fallback(t *testing.T) {
 	}
 }
 
-func TestD2QuotedNullStaysLabel(t *testing.T) {
-	for _, quote := range []string{`Node: "null"`, `Node: 'null'`} {
-		p, err := Parse(D2, quote)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(p.Elements) != 1 || !strings.Contains(p.Markup, ">null</text>") {
-			t.Fatalf("%q did not render a node labeled null", quote)
-		}
-		el := p.Elements[0]
-		if el.Kind != D2Node || el.Key != "node" || quote[el.Start:el.End] != quote ||
-			!MatchesMember(el.Kind, el.Key, quote) || MatchesMember(el.Kind, el.Key, "Node: null") {
-			t.Fatalf("bad null evidence for %q: %#v", quote, el)
+func TestD2QuotedStructuralValuesStayLabels(t *testing.T) {
+	for _, tc := range []struct{ value, label string }{
+		{`"null"`, "null"},
+		{`'NuLl'`, "NuLl"},
+		{`"[primary]"`, "[primary]"},
+		{`'SuSpEnD'`, "SuSpEnD"},
+	} {
+		for _, tc2 := range []struct{ prefix, kind string }{
+			{"node: ", D2Node},
+			{"node -> peer: ", D2Edge},
+		} {
+			quote := tc2.prefix + tc.value
+			p, err := Parse(D2, quote)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(p.Markup, ">"+tc.label+"</text>") {
+				t.Fatalf("%q did not render its literal label %q", quote, tc.label)
+			}
+			el := p.Elements[len(p.Elements)-1]
+			if el.Kind != tc2.kind || quote[el.Start:el.End] != quote ||
+				!MatchesMember(el.Kind, el.Key, quote) || MatchesMember(el.Kind, el.Key, tc2.prefix+tc.label) {
+				t.Fatalf("bad label evidence for %q: %#v", quote, el)
+			}
+			if MatchesMember(D2Node, "node", tc2.prefix+tc.label) {
+				t.Errorf("unquoted structural value matched node evidence: %q", tc2.prefix+tc.label)
+			}
 		}
 	}
 }
 
 func TestD2LabelsStayText(t *testing.T) {
-	preview, err := parseD2(`a: "<em>text</em>"; b: 'Reviewer''s #; text'; c: Plain label, with apostrophe's punctuation!`)
+	preview, err := parseD2(`a: "<em>text</em>"; b: 'Reviewer''s #; text'; c: Plain label, with apostrophe's punctuation!; d: Queue [primary]`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{`&lt;em&gt;text&lt;/em&gt;`, `Reviewer&#39;s #; text`, `Plain label, with apostrophe&#39;s punctuation!`} {
+	for _, text := range []string{`&lt;em&gt;text&lt;/em&gt;`, `Reviewer&#39;s #; text`, `Plain label, with apostrophe&#39;s punctuation!`, `Queue [primary]`} {
 		if !strings.Contains(preview.Markup, text) {
 			t.Errorf("SVG is missing label text %q", text)
 		}

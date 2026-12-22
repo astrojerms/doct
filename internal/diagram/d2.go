@@ -25,7 +25,7 @@ func ParseD2(source string) (*Diagram, error) {
 	}
 	d := &Diagram{Kind: Flowchart, Direction: TB}
 	byID := make(map[string]int)
-	add := func(id d2ID, label string, span Span, declaration bool) {
+	add := func(id d2ID, span Span, declaration bool) *Node {
 		i, ok := byID[id.key]
 		if !ok {
 			i = len(d.Nodes)
@@ -33,10 +33,8 @@ func ParseD2(source string) (*Diagram, error) {
 			d.Nodes = append(d.Nodes, Node{ID: id.key, Label: id.spelling, Shape: Rectangle})
 		}
 		n := &d.Nodes[i]
-		if declaration {
-			n.Label = label
-		}
 		n.member.use(span, declaration)
+		return n
 	}
 	offset, count := 0, 0
 	hasDirection := false
@@ -69,9 +67,14 @@ func ParseD2(source string) (*Diagram, error) {
 			}
 			count++
 			span := Span{start, start + end}
-			add(record.from, record.label, span, record.to.key == "")
-			if record.to.key != "" {
-				add(record.to, "", span, false)
+			if record.to.key == "" {
+				n := add(record.from, span, true)
+				if record.hasLabel {
+					n.Label = record.label
+				}
+			} else {
+				add(record.from, span, false)
+				add(record.to, span, false)
 				d.Edges = append(d.Edges, Edge{From: record.from.key, To: record.to.key, Label: record.label, Arrow: Directed,
 					Span: span, member: member{span: span}})
 			}
@@ -114,6 +117,7 @@ type d2ID struct {
 type d2Record struct {
 	from, to  d2ID
 	label     string
+	hasLabel  bool
 	direction Direction
 }
 
@@ -154,13 +158,8 @@ func readD2Statement(text string) (d2Record, int, error) {
 				}
 			}
 		} else {
-			if record.to.key == "" && value[:size] == "null" {
-				return d2Record{}, 0, errD2Unsupported // An unquoted null deletes the node.
-			}
-			record.label = label
+			record.label, record.hasLabel = label, true
 		}
-	} else if record.to.key == "" {
-		record.label = from.spelling
 	}
 	if directive && record.direction == "" {
 		return d2Record{}, 0, errD2Unsupported
@@ -208,6 +207,8 @@ func readD2Label(text string) (label string, end int, err error) {
 		if end == 0 || strings.Contains(label, "${") {
 			return "", 0, errD2Unsupported
 		}
+	case '[', '|', '@':
+		return "", 0, errD2Unsupported // Array, block string, or import.
 	default:
 		end = strings.IndexAny(text, "#;")
 		if end < 0 {
@@ -215,8 +216,14 @@ func readD2Label(text string) (label string, end int, err error) {
 		}
 		label = strings.TrimRight(text[:end], " \t")
 		end = len(label)
-		if label == "" || strings.ContainsAny(label, "{}\"`\\") || strings.HasPrefix(label, "|") ||
-			strings.HasPrefix(label, "@") || strings.HasPrefix(label, "...@") {
+		// D2 ignores surrounding Unicode whitespace. Don't let it disguise
+		// unsupported syntax in this subset, which only skips spaces and tabs.
+		if label == "" || strings.TrimSpace(label) != label ||
+			strings.ContainsAny(label, "{}\"`\\") || strings.HasPrefix(label, "...@") {
+			return "", 0, errD2Unsupported
+		}
+		// These scalars change the graph rather than labeling its members.
+		if strings.EqualFold(label, "null") || strings.EqualFold(label, "suspend") || strings.EqualFold(label, "unsuspend") {
 			return "", 0, errD2Unsupported
 		}
 	}

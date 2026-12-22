@@ -78,6 +78,52 @@ test('zoom a D2 diagram and discuss the exact node, chart value and wireframe re
   await expect(page.locator(`figure[data-artifact-start="${api.start}"] [data-element="2"]`)).toContainText('cacheHit');
 });
 
+test('open D2 discussions with Enter and Space after Artifacts Show', async ({ page, session }) => {
+  const { file, cli } = session;
+  const source = '# Architecture\n\n```d2\ncache: Cache\nworker: Worker\ncache -> worker\n```\n';
+  writeFileSync(file, source);
+  const snapshot = cli('artifacts', file);
+  const diagram = snapshot.artifacts.find(a => a.format === 'd2');
+  const index = diagram.elements.findIndex(e => e.kind === 'd2-node' && originalQuote(source, e) === 'cache: Cache');
+  const target = JSON.stringify(diagram.elements[index].target);
+  const notes = ['Does the cache expire?', 'When is the cache warmed?'];
+  let documentID = snapshot.document_id;
+  const ids = notes.map(body => {
+    const { thread, document_id } = cli('comment', file, '--author', 'Jo', '--body', body,
+      '--target', target, '--revision', snapshot.revision, '--expected-document-id', documentID);
+    documentID = document_id;
+    return thread.id;
+  });
+  await openLive(page, await session.start());
+
+  const figure = page.locator(`figure[data-artifact-start="${diagram.start}"]`);
+  await button(figure, 'Zoom in').press('Space');
+  await expect(figure.getByRole('button', { name: /Reset zoom/ })).toHaveText('125%');
+
+  await button(card(page, ids[0]), 'Reply').press('Enter');
+  const message = page.locator('#message');
+  await message.fill('Not yet');
+  await message.press('Space');
+  await useTool(page, 'Artifacts');
+  await page.locator('#artifact-query').fill('cache');
+  const choice = page.locator('#artifact-list button[data-kind="d2-node"]:visible');
+  await expect(choice).toHaveAccessibleName(/^Show /);
+  await choice.press('Enter');
+  const mark = figure.locator(`svg.diagram g[data-element="${index}"]`);
+  await expect(mark).toBeFocused();
+  const picker = page.getByRole('dialog', { name: 'Overlapping discussions' });
+
+  await page.keyboard.press('Enter');
+  await expect(picker.getByRole('button', { name: /Does the cache expire/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(mark).toBeFocused();
+
+  await page.keyboard.press('Space');
+  await picker.getByRole('button', { name: /When is the cache warmed/ }).press('Enter');
+  await expect(card(page, ids[1])).toHaveAttribute('aria-current', 'true');
+  await expect(message).toHaveValue('Not yet ');
+});
+
 const technicalNotes = {
   chart: 'How many samples?',
   overlap: 'Did this include retries?',

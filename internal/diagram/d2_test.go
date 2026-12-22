@@ -21,6 +21,23 @@ func TestD2MixedCaseAdjacency(t *testing.T) {
 	}
 }
 
+func TestD2ExplicitLabelsSurviveBareDeclarations(t *testing.T) {
+	for _, tc := range []struct{ source, label string }{
+		{"cache: Hot Cache; CACHE; cache -> worker", "Hot Cache"},
+		{"cache; CACHE: Hot Cache; cache -> worker", "Hot Cache"},
+		{"cache: Stale; CACHE: Hot Cache; Cache", "Hot Cache"},
+		{`cache: ""; CACHE`, ""},
+	} {
+		d, err := ParseD2(tc.source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := d.Nodes[0].Label; got != tc.label {
+			t.Errorf("label for %q = %q, want %q", tc.source, got, tc.label)
+		}
+	}
+}
+
 func TestD2Directions(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

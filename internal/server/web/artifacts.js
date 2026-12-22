@@ -310,7 +310,8 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
 
   article.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-        (event.key !== 'Enter' && event.key !== ' ') || !event.target.matches('.technical-view [data-element]')) return;
+        (event.key !== 'Enter' && event.key !== ' ') ||
+        !event.target.matches('.technical-view [data-element], .document-technical .diagram-view g[data-element]')) return;
     const matches = marked.get(event.target);
     if (!matches?.length) return;
     event.preventDefault();

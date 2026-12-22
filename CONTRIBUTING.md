@@ -67,7 +67,7 @@ placement, thread status and messages. A separate example test copies the
 [migration design](docs/examples/migration.md) and runs `doct questions --json`
 to check all seven question kinds and their recommendations without creating
 a review file. No installed `doct`, account or running session is needed.
-CI runs these examples on Linux and on both Apple silicon and Intel Macs.
+CI runs these examples on Linux.
 
 Keep each `<!-- doct-example: NAME -->` on a line by itself immediately
 above its top-level Bash fence. A missing or duplicate marker fails the test.

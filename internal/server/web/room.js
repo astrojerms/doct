@@ -278,12 +278,15 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     settingsDialog.show();
   };
 
+  const skipToThreads = $('#skip-to-threads');
+
   function layout(revision) {
     if (revision !== layoutRevision) {
       readingPosition = discussionOffset = undefined;
       layoutRevision = revision;
     }
     ready = true;
+    skipToThreads.hidden = false;
     // A peer may have withdrawn one of the passages while the picker was up.
     if (overlap.open) closePicker(overlap);
     if (!ranges.has(active().thread?.id)) rail.style.removeProperty('--tail');
@@ -426,7 +429,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     if (event.button === 0) event.preventDefault();
   };
   readButton.onclick = read;
-  discussButton.onclick = () => discuss();
+  discussButton.onclick = skipToThreads.onclick = () => discuss();
   toggle.onclick = () => {
     if (rail.hidden) return discuss({restore: true});
     reviewToolFocus.visible(toggle).focus({preventScroll: true});
@@ -597,6 +600,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
 
   function clear() {
     ready = false;
+    skipToThreads.hidden = true;
     lastFocus = readingPosition = discussionOffset = layoutRevision = undefined;
     folded.clear();
     closePicker(overlap);

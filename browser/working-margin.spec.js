@@ -76,6 +76,81 @@ test('compact Document and Threads keep reading position and the reply caret', {
   await expect(reply).toHaveValue('A!n unsent reply');
 });
 
+test('compact keyboard traversal skips to Threads without losing the reading position or draft', { tag: '@journey' }, async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, `Earlier note.\n\n${'Context.\n\n'.repeat(24)}Review this passage.\n\n${'Context.\n\n'.repeat(12)}Current checkpoint.\n\n${'Context.\n\n'.repeat(24)}`);
+  cli('comment', file, '--quote', 'Earlier note', '--body', 'Another discussion');
+  const { thread } = cli('comment', file, '--quote', 'Review this passage', '--body', 'What should we change?');
+  await page.setViewportSize({ width: 320, height: 700 });
+  await openLive(page, await start());
+
+  const article = page.getByRole('article', { name: 'Document' });
+  const note = card(page, thread.id);
+  await note.getByRole('link', { name: '#2', exact: true }).click();
+  await expect(article).toBeFocused();
+  const checkpoint = article.getByText('Current checkpoint.', { exact: true });
+  await checkpoint.scrollIntoViewIfNeeded();
+  const scroll = () => page.evaluate(() => scrollY);
+  const reading = await scroll();
+  const comparison = page.getByText(/^Comparison pass ·/);
+  await expect(comparison).not.toBeInViewport();
+
+  const skip = page.getByRole('button', { name: 'Skip to Threads', exact: true });
+  const canHitSkip = () => skip.evaluate(control => {
+    const { x, y, width, height } = control.getBoundingClientRect();
+    return control.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  });
+  expect(await canHitSkip()).toBe(false);
+  await page.keyboard.press('Shift+Tab');
+  await expect(skip).toBeFocused();
+  await expect(skip).toBeInViewport({ ratio: 1 });
+  expect(await canHitSkip()).toBe(true);
+  expect(await scroll()).toBe(reading);
+  await page.keyboard.press('Tab');
+  await expect(article).toBeFocused();
+  expect(await canHitSkip()).toBe(false);
+
+  await page.keyboard.press('Shift+Tab');
+  await expect(skip).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(note).toBeFocused();
+  await expect(note).toHaveAttribute('aria-current', 'true');
+  await button(note, 'Reply').press('Enter');
+  const reply = page.getByRole('textbox', { name: 'Reply' });
+  await reply.fill('An unsent reply');
+  await reply.press('Home');
+  await reply.press('ArrowRight');
+
+  async function returnToDocument() {
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Control+k');
+    await button(page.locator('#palette'), 'Document').press('Enter');
+    await expect(article).toBeFocused();
+    await expect(checkpoint).toBeInViewport();
+    await expect.poll(async () => Math.abs(await scroll() - reading)).toBeLessThan(2);
+  }
+
+  await returnToDocument();
+  await page.keyboard.press('Shift+Tab');
+  await expect(skip).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(reply).toBeFocused();
+  await expect(note).toHaveAttribute('aria-current', 'true');
+  await page.keyboard.type('!');
+  await expect(reply).toHaveValue('A!n unsent reply');
+
+  await returnToDocument();
+  await page.keyboard.press('Shift+Tab');
+  await expect(skip).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(comparison).toBeFocused();
+  await expect(comparison).toBeInViewport();
+  expect(await canHitSkip()).toBe(false);
+
+  await page.setViewportSize({ width: 1240, height: 700 });
+  await expect(skip).toHaveCount(0);
+});
+
 test('compact Document returns to the same checkpoint after reflow while drafting', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
   const prose = 'Each checkpoint records the conditions for the next stage of review. Read the surrounding notes before continuing.';

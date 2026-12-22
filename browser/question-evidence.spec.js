@@ -420,6 +420,8 @@ test('reveal the exact generated message search hit above the compact pane dock'
   const { thread_ids: [id] } = await submit(page);
   const { messages: [opener] } = cli('thread', ready.path, id).thread;
   await page.setViewportSize({ width: 320, height: 480 });
+  // Wait for the media query to move Search before using it from Tools.
+  await expect(page.locator('#review-tools:has(#search) > summary')).toBeVisible();
 
   const entry = message(card(page, id), opener.id);
   const body = entry.locator('.message-body');

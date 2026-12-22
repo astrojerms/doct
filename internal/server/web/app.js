@@ -123,7 +123,7 @@ function setupReviewTools() {
       activatedTool = button;
       reviewTools.open = false;
       // Give the native dialog a visible opener without losing the chosen tool.
-      toolsTrigger.focus({preventScroll: true});
+      toolsTrigger.focus();
     }
   }, true);
 
@@ -145,7 +145,7 @@ function setupReviewTools() {
     }
     if (reviewTools.open) {
       reviewTools.open = false;
-      toolsTrigger.focus({preventScroll: true});
+      toolsTrigger.focus();
     }
     hideTip();
   }, true);

@@ -1,5 +1,5 @@
 const { expect } = require('@playwright/test');
-const { test } = require('./open');
+const { test, join } = require('./present');
 const { button } = require('./discussion');
 
 const source = '# Recover a stalled queue\n\nKeep the lease short.';
@@ -141,6 +141,63 @@ test('keep Tools and Threads clickable with compact Name help open', async ({ pa
   await expect(page.locator('#threads')).toBeFocused();
   await expect(help).toBeVisible();
 });
+
+for (const kind of ['review', 'presentation']) {
+  const height = kind === 'review' ? 240 : 480;
+  test(`scroll short ${kind} Tools with Name help open at 320 × ${height}`, { tag: '@journey' }, async ({ page, session, presentation }) => {
+    await page.setViewportSize({ width: 320, height });
+    const document = `${source}\n\n${'Another paragraph.\n\n'.repeat(20)}`;
+    const name = 'Reviewer with a long display name';
+    if (kind === 'presentation') {
+      await join(page, await presentation.present(document, { author: 'Presenter with a long display name' }), name);
+    } else {
+      await session.open(document);
+      await page.getByRole('textbox', { name: 'Author' }).fill(name);
+    }
+    await page.getByText('Name help', { exact: true }).click();
+    const opener = tools(page);
+    const dock = page.getByRole('navigation', { name: 'Review panes' });
+    const menu = page.locator('#review-tools .bar-popover');
+    const activity = button(menu, 'Review activity');
+    const dialog = dialogFor(page, 'Review activity');
+
+    async function pointAboveDock(control) {
+      const box = await control.boundingBox();
+      const { y: dockTop } = await dock.boundingBox();
+      if (!box || box.y < 0 || box.y + box.height > dockTop) return null;
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      const hit = await control.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), point);
+      return hit ? point : null;
+    }
+
+    await opener.press('Enter');
+    for (const control of await menu.getByRole('button').all()) {
+      await page.keyboard.press('Tab');
+      await expect(control).toBeFocused();
+      await expect.poll(() => pointAboveDock(control)).not.toBeNull();
+    }
+    await page.keyboard.press('Escape');
+    await expect(opener).toBeFocused();
+    await expect.poll(() => pointAboveDock(opener)).not.toBeNull();
+
+    await opener.click();
+    const box = await activity.boundingBox();
+    const { y: dockTop } = await dock.boundingBox();
+    const before = await page.evaluate(() => scrollY);
+    const start = await pointAboveDock(button(menu, 'Search'));
+    expect(start).not.toBeNull();
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.wheel(0, Math.max(box.y + box.height - dockTop + 8, 64));
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(before);
+    await expect.poll(() => pointAboveDock(activity)).not.toBeNull();
+    const { x, y } = await pointAboveDock(activity);
+    await page.mouse.click(x, y);
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(opener).toBeFocused();
+    await expect.poll(() => pointAboveDock(opener)).not.toBeNull();
+  });
+}
 
 test('return compact finder shortcuts and Hide threads to visible Tools', async ({ page, session }) => {
   await page.setViewportSize({ width: 320, height: 700 });

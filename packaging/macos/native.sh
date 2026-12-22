@@ -274,9 +274,9 @@ resume_review() {
     check_live_answer
 }
 
-# Run the guide's entire direct install, supplying only the release pin and
-# downloads locally. Refuse a changed example rather than silently skipping it.
-prepare_guide() {
+# The transition fixtures preserve the v0.25.0 guide blocks from 5befc486.
+# Run the entire install, supplying only the release pin and downloads locally.
+prepare_install_fixture() {
     awk -v tag="$version" '
         $0 == "/bin/bash -s " tag " <<\047SH\047" ||
         $0 == "/bin/bash -s direct " tag " <<\047SH\047" { copying = 1; starts++ }
@@ -419,7 +419,7 @@ prepare_previous() (
 
 verify_direct() {
     local archive="doct-$version-$1-$arch.tar.gz" checkpoint
-    prepare_guide "$2"
+    prepare_install_fixture "$2"
     mkdir "$work"/{empty,home,old,unpacked,direct,fresh}
     prepare_previous "$1"
 
@@ -478,10 +478,10 @@ run_doct() {
         -p '(version 1) (allow default) (deny network*)' "$active" "$@"
 }
 
-# Exercise the actual offline cleanup instructions in a separate shell.
-sed -n "/^\\/bin\\/bash <<'CLEANUP'$/,/^CLEANUP$/p" docs/getting-started/macos.md > "$work/cleanup.sh"
+# Exercise the previous guide's offline cleanup instructions in a separate shell.
+sed -n "/^\\/bin\\/bash <<'CLEANUP'$/,/^CLEANUP$/p" packaging/macos/fixtures/macos-cleanup.sh > "$work/cleanup.sh"
 
-verify_direct darwin docs/getting-started/macos.md
+verify_direct darwin packaging/macos/fixtures/macos-install.sh
 
 mkdir "$work/brew"
 cd "$work/brew"

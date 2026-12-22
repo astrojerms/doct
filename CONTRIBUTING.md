@@ -233,10 +233,12 @@ out of commands and evidence.
    [separate cleanup PR](AGENTS.md#required-workflow) have merged after
    independent review and their required checks. The old native jobs and
    the transition PR run don't qualify as release evidence.
-2. Use a clean checkout of the exact merged `main` commit. Record its full
-   SHA, the release tag, and the numeric [CI run](.github/workflows/ci.yml)
-   for that commit's `main` push. For v0.25.0, use Bash with Git, `gh`, `jq`,
-   and Go 1.25.x on `PATH`. Set `sha` and `run` to the recorded values:
+2. Use a clean checkout of the exact merged `main` commit. For v0.25.0,
+   record the cleanup PR's merge commit SHA and require `main` to point to
+   that same commit. For later releases, record the intended `main` commit
+   SHA. Set `sha` to the recorded SHA and `run` to the numeric
+   [CI run](.github/workflows/ci.yml) for that commit's `main` push.
+   For v0.25.0, use Bash with Git, `gh`, `jq`, and Go 1.25.x on `PATH`:
 
    ```bash
    set -euo pipefail

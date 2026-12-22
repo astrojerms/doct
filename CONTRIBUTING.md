@@ -251,30 +251,37 @@ Ubuntu 24.04 and macOS 15 runners. They verify the same six candidate files
 before testing local archives. The Macs also install and upgrade through a
 real Homebrew tap.
 
-For v0.24.1, use the [verified v0.24.0 release](https://github.com/astrojerms/doct/issues/126)
+For v0.25.0, use the [verified v0.24.1 release](https://github.com/astrojerms/doct/issues/130)
 as the upgrade baseline on all four native runners. Use the public
 archives on both platforms and the public `doct.rb` on both Macs, not
 a source rebuild. Check the tag against
-`b252a0025841790754747a32e90e10c272717941` and `SHA256SUMS` against
-`069c7f238c120572e57147e557b7b995950d6ad911eeabcc384b045678893e9d`.
-v0.24.1 doesn't introduce a sidecar format.
+`7b7eed4ef8ff25a2c669da9bc9f147733fa0452b` and `SHA256SUMS` against
+`01cfd065dfe8a25debb7f7c50b31d464e1e55e8abf76938ff1ffb6362867adc7`.
 
-1. Check the managed skill installed by v0.24.0. Its contents are unchanged
-   in v0.24.1, so `doct doctor` reports `current` and reinstalling doesn't
-   rewrite the skill.
+1. Check the managed skill installed by v0.24.1. After upgrading to
+   v0.25.0, `doct doctor` reports `outdated`. Reinstalling updates the
+   skill, and the next check reports `current`.
 2. Resume the existing discussion. On a copy, check that marking a private
    pass leaves the review unchanged. Reporting feedback addressed must
-   write format 7, still readable by v0.24.0.
+   write format 7, still readable by v0.24.1.
 3. Present that copy on loopback. Discovering a question and submitting
    an invalid answer must leave both files unchanged. The first committed
    answer must write format 8 and preserve the discussion and Markdown.
    Check that `doct questions` distinguishes rejection from no answer and
-   that v0.24.0 reads the saved structured answer without changing either
-   file. On a separate live copy, check that v0.24.0 can read and reply
+   that v0.24.1 reads the saved structured answer without changing either
+   file. On a separate live copy, check that v0.24.1 can read and reply
    after the first answer and that the upgraded client still sees the
    original answer, marked stale after a source edit.
-4. On a copy with a synthetic future format (`999`), check that v0.24.1
+4. On a copy with a synthetic future format (`999`), check that v0.25.0
    refuses both listing threads and replying without changing either file.
+
+For the format 9 compatibility check, use a separate copy of the
+[architecture review](docs/examples/architecture-review.md). Opening a
+preview, drafting, or commenting on a whole fence doesn't require format 9.
+Post or send the first comment on a technical artifact member and check
+that it writes format 9 without changing the Markdown. Check that
+v0.24.1 refuses to list threads or reply on that copy without changing
+either file.
 
 ### Identify the staged bytes
 
@@ -400,6 +407,6 @@ and upgrades.
 
 Record the tag, SHA, release URL, CI and dispatch links, artifact ID, all
 digests, and results on the release issue
-([#130](https://github.com/astrojerms/doct/issues/130) for v0.24.1). Rehearsal
+([#135](https://github.com/astrojerms/doct/issues/135) for v0.25.0). Rehearsal
 isn't proof of publication. Report any failure without claiming verification.
 If the published bytes need fixing, use a new version and repeat the gates.

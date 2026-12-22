@@ -10,9 +10,9 @@ mode=$1
 arch=$2
 bundle=$(cd "$3" && pwd -P)
 version=$(<packaging/macos/version)
-previous=v0.24.0
-previous_commit=b252a0025841790754747a32e90e10c272717941
-previous_manifest=069c7f238c120572e57147e557b7b995950d6ad911eeabcc384b045678893e9d
+previous=v0.24.1
+previous_commit=7b7eed4ef8ff25a2c669da9bc9f147733fa0452b
+previous_manifest=01cfd065dfe8a25debb7f7c50b31d464e1e55e8abf76938ff1ffb6362867adc7
 
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] ||
     fail 'native tests require a disposable GitHub-hosted runner'

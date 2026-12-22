@@ -38,12 +38,12 @@ checksum isn't macOS approval. If Gatekeeper or local policy blocks the
 installation, stop and ask your administrator about an approved method.
 Don't disable protections or strip quarantine attributes.
 
-1. Open [v0.24.1 in astrojerms/doct](https://github.com/astrojerms/doct/releases/tag/v0.24.1)
+1. Open [v0.25.0 in astrojerms/doct](https://github.com/astrojerms/doct/releases/tag/v0.25.0)
    when available. Use only a release with a `SHA256SUMS:` line in its notes
    and these six assets:
    - `SHA256SUMS` and `doct.rb`
-   - `doct-v0.24.1-darwin-arm64.tar.gz` and `doct-v0.24.1-darwin-amd64.tar.gz`
-   - `doct-v0.24.1-linux-arm64.tar.gz` and `doct-v0.24.1-linux-amd64.tar.gz`
+   - `doct-v0.25.0-darwin-arm64.tar.gz` and `doct-v0.25.0-darwin-amd64.tar.gz`
+   - `doct-v0.25.0-linux-arm64.tar.gz` and `doct-v0.25.0-linux-amd64.tar.gz`
 
    If any are missing, stop. Don't use GitHub's source archives. For a
    [different release](https://github.com/astrojerms/doct/releases) starting
@@ -72,7 +72,7 @@ Don't disable protections or strip quarantine attributes.
    source. If in doubt, confirm the digest independently with the publisher.
 
 ```sh
-/bin/bash -s direct v0.24.1 <<'SH'
+/bin/bash -s direct v0.25.0 <<'SH'
 set -euo pipefail
 [[ $(uname -s) == Darwin ]]
 method=$1
@@ -247,7 +247,7 @@ doct --version
 doct doctor
 ```
 
-Expect `doct v0.24.1` twice (or your chosen tag). `doctor` identifies the
+Expect `doct v0.25.0` twice (or your chosen tag). `doctor` identifies the
 running executable, which can be the target of a Homebrew link. It also
 checks the default Codex skill offline. `absent` is fine for local reviews.
 To use an agent, [choose a host and check its skill](installation.md#optional-set-up-an-agent).

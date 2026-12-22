@@ -31,7 +31,24 @@ func checkArtifactHooks(t *testing.T, source string, images asset.Set, entries [
 					t.Fatal("table lost its host")
 				}
 			case "code":
-				if node.Data != "pre" {
+				tag := "pre"
+				if entry.Format != "" {
+					tag = "figure"
+					ordinals := make(map[int]bool, len(entry.Elements))
+					for child := range node.Descendants() {
+						if ordinal := attr(child, "data-element"); ordinal != "" {
+							j, err := strconv.Atoi(ordinal)
+							if err != nil || j < 0 || j >= len(entry.Elements) || ordinals[j] {
+								t.Fatalf("preview member %q does not identify a unique inventory slot", ordinal)
+							}
+							ordinals[j] = true
+						}
+					}
+					if len(ordinals) != len(entry.Elements) {
+						t.Fatalf("preview has %d member hooks for %d choices", len(ordinals), len(entry.Elements))
+					}
+				}
+				if node.Data != tag {
 					t.Fatal("code lost its host")
 				}
 			default:
@@ -221,6 +238,113 @@ func TestArtifactImageBudgetsAndContext(t *testing.T) {
 		}
 	}
 	checkArtifactHooks(t, src, images, entries)
+}
+
+func TestTechnicalArtifactExactContainerBytes(t *testing.T) {
+	const firstMath = `x_1`
+	const secondMath = `\frac{3}{2}`
+	const firstCSV = "a,\"Café <em>north</em>\r\n> south\",-2"
+	const secondCSV = "b,North,3"
+	const mathFence = "~~~Math\toptional\r\n  " + firstMath + "\r\n  " + secondMath + "\r\n  ~~~"
+	const chartFence = "~~~chart-csv\r\n> id,label,value\r\n> " + firstCSV + "\r\n> " + secondCSV + "\r\n> ~~~"
+	const rejected = "~~~math\r\nx^2\r\n\\unsupported{x}\r\n~~~"
+	const source = "# Café\r\n\r\n- <!-- id: expressions -->\r\n  " + mathFence + "\r\n\r\n> " + chartFence + "\r\n\r\n" + rejected + "\r\n\r\nAfter"
+	input := []byte(source)
+	entries, complete := Artifacts(input, nil)
+	if !complete || len(entries) != 3 {
+		t.Fatalf("unexpected technical inventory: %+v", entries)
+	}
+	for i, want := range []struct {
+		format, name, fence string
+		members             []string
+	}{
+		{"math", "expressions", mathFence, []string{firstMath, secondMath}},
+		{"chart-csv", "", chartFence, []string{firstCSV, secondCSV}},
+		{"math", "", rejected, nil},
+	} {
+		a := entries[i]
+		if a.Kind != "code" || a.Format != want.format || a.Name != want.name || a.Reason != "" ||
+			source[a.Start:a.End] != want.fence || len(a.Elements) != len(want.members) ||
+			(a.PreviewReason != "") != (len(want.members) == 0) {
+			t.Fatalf("lost whole-code identity or admitted an incomplete preview: %+v", a)
+		}
+		for j, quote := range want.members {
+			e := a.Elements[j]
+			if got := source[e.Start:e.End]; got != quote {
+				t.Errorf("%s member %d: got %q, want exact original bytes %q", a.Format, j, got, quote)
+			}
+		}
+	}
+	checkArtifactHooks(t, source, nil, entries)
+	root := previewDOM(t, source, Rich(input, nil))
+	if len(elements(root, "em")) != 0 || len(elements(root, "math")) != 2 || len(elements(root, "details")) != 2 ||
+		!strings.Contains(contents(root), "<em>north</em>") || !strings.Contains(contents(root), "After") {
+		t.Fatal("rich preview executed a label, hid source fallback or lost neighboring content")
+	}
+	terminal := previewDOM(t, source, Terminal(input, nil).HTML)
+	blocks := elements(terminal, "pre")
+	if len(blocks) != 3 || len(elements(terminal, "math"))+len(elements(terminal, "svg")) != 0 ||
+		contents(blocks[0]) != firstMath+"\n"+secondMath+"\n" ||
+		!strings.Contains(attr(blocks[0], "data-language"), "preview supported") ||
+		!strings.Contains(attr(blocks[2], "data-language"), "Unsupported or malformed") {
+		t.Fatal("terminal preview labels or exact source access disagree with discovery")
+	}
+}
+
+func TestTechnicalD2ReusesZoomViewport(t *testing.T) {
+	const edge = "a -> b: Shared"
+	const source = "Café\r\n\r\n> ~~~d2\r\n> a: Shared\r\n> " + edge + "\r\n> ~~~\r\n"
+	entries, complete := Artifacts([]byte(source), nil)
+	if !complete || len(entries) != 1 || len(entries[0].Elements) != 3 {
+		t.Fatalf("unexpected D2 inventory: %+v", entries)
+	}
+	checkArtifactHooks(t, source, nil, entries)
+	root := previewDOM(t, source, Rich([]byte(source), nil))
+	svgs := elements(root, "svg")
+	if len(svgs) != 1 || attr(svgs[0], "class") != "diagram" || attr(svgs[0].Parent, "class") != "diagram-view" {
+		t.Fatal("D2 must provide the existing zoom viewport")
+	}
+	for _, group := range elements(svgs[0], "g") {
+		if attr(group, "data-edge") != "" {
+			ordinal, err := strconv.Atoi(attr(group, "data-element"))
+			if err != nil || ordinal < 0 || ordinal >= len(entries[0].Elements) {
+				t.Fatal("drawn edge lacks an inventory slot")
+			}
+			e := entries[0].Elements[ordinal]
+			if e.Kind != "d2-edge" || source[e.Start:e.End] != edge {
+				t.Fatalf("drawn edge resolves to the wrong statement: %+v", e)
+			}
+			return
+		}
+	}
+	t.Fatal("preview lost the edge")
+}
+
+func TestTechnicalBudgetDoesNotExposePartialChoices(t *testing.T) {
+	const valid = "~~~math\nx_1\n~~~\n\n"
+	const invalid = "~~~math\nx_1\n\\unsupported{x}\n~~~\n\n"
+	const prose = "After"
+	source := invalid + strings.Repeat(valid, MaxTechnicalPreviews) + prose
+	entries, complete := Artifacts([]byte(source), nil)
+	if !complete || len(entries) != MaxTechnicalPreviews+1 {
+		t.Fatalf("preview cap incorrectly suppressed whole code targets: %d", len(entries))
+	}
+	for i, a := range entries {
+		admitted := i != 0 && i < MaxTechnicalPreviews
+		if (len(a.Elements) != 0) != admitted || (a.PreviewReason == "") != admitted || a.Reason != "" {
+			t.Fatalf("fence %d: technical attempts should count rejected fences too: %+v", i, a)
+		}
+	}
+	checkArtifactHooks(t, source, nil, entries)
+
+	// One byte of headroom is not enough to admit even a small expression.
+	p := &preview{technicalBytes: maxTechnicalBytes - 1}
+	root := previewDOM(t, valid+prose, review.render([]byte(valid+prose), p))
+	if len(elements(root, "math"))+len(elements(root, "details")) != 0 ||
+		!strings.Contains(contents(root), technicalLimit) || !strings.Contains(contents(root), "x_1\n") ||
+		!strings.Contains(contents(root), prose) {
+		t.Fatal("technical output cap should preserve visible source and subsequent prose")
+	}
 }
 
 func TestArtifactBlockEnds(t *testing.T) {

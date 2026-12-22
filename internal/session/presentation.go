@@ -117,9 +117,16 @@ type documentGuard struct {
 
 // Ordinary single-file reviews do not have workspace size limits. Detect
 // presentations (even explicit null) before decoding any discussion records.
-type openDocument struct{ out any }
+type openDocument struct {
+	out       any
+	technical bool
+}
 
 func (r openDocument) UnmarshalJSON(data []byte) error {
+	check := checkProjectionField
+	if !r.technical {
+		check = checkLegacyProjectionField
+	}
 	var mode struct {
 		Presentation fieldPresent     `json:"presentation"`
 		Artifacts    inventoryPresent `json:"artifacts"`
@@ -136,7 +143,7 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 		}
 		// Older listeners may include additional browser fields. Artifact
 		// targets and address evidence always require strict decoding.
-		if !bool(mode.Artifacts) && !bool(mode.Questions || mode.QuestionScan) {
+		if !r.technical && !bool(mode.Artifacts) && !bool(mode.Questions || mode.QuestionScan) {
 			if err := json.Unmarshal(data, v); err != nil {
 				return err
 			}
@@ -147,7 +154,7 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 				return nil
 			}
 		}
-		return projectionSchema(false).Decode(data, v, checkProjectionField)
+		return projectionSchema(false).Decode(data, v, check)
 	}
 	var v View
 	var hostCursor bool
@@ -165,7 +172,7 @@ func (r openDocument) UnmarshalJSON(data []byte) error {
 		case "host":
 			hostCursor = keys["cursor"]
 		}
-		return checkProjectionField(field, value)
+		return check(field, value)
 	}); err != nil {
 		return err
 	}

@@ -37,7 +37,7 @@ export function targetLabel(target, compact = false) {
       element.replace(/@sha256:[0-9a-f]{64}$/, '').replace('->', ' to ');
     return `${parent} · edge ${connection}`;
   }
-  if (kind !== 'region') return `${parent} · ${kind} ${element}`;
+  if (kind !== 'region') return `${parent} · ${kind.replaceAll('-', ' ')} ${element}`;
   const bounds = dimensions.map(key => `${key}=${rect[key]}`).join(' ');
   return `${parent} · region ${bounds} · ${image.path}` + (compact ? '' : ` · SHA-256 ${image.sha256}`);
 }
@@ -68,6 +68,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
   const hosts = new Map(), hits = new Map();
   let binding, entries, mode, drag, image, overlapping;
   let marked = new Map();
+  let discussionControl, discussionHost;
 
   // A saved draft is untrusted. Accept exactly a currently available selection,
   // and return inventory values rather than copying fields from storage.
@@ -116,7 +117,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     if (!selection) return;
     if (dialog.open) close();
     if (canSelect()) choose(selection);
-    else showArtifact(hosts.get(items.get(identity(target))));
+    else showTarget(hosts.get(items.get(identity(target))));
   }
 
   function option(kind, title, description, run) {
@@ -145,7 +146,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     if (event.isComposing) return;
     if (event.key === 'Enter' && event.target === query) {
       event.preventDefault();
-      list.querySelector('button:enabled:not([hidden])')?.click();
+      if (!event.repeat) list.querySelector('button:enabled:not([hidden])')?.click();
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const choices = [query, ...list.querySelectorAll('button:enabled:not([hidden])')];
@@ -172,8 +173,9 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       const {target, description, start, end, reason} = item;
       const kind = entry === item ? 'artifact' : item.kind;
       const name = `${entry.kind} ${entry.key}`;
-      const label = kind === 'artifact' ? `whole ${name}` : `${name} · ${kind} ${item.key}`;
+      const label = kind === 'artifact' ? `whole ${name}` : `${name} · ${kind.replaceAll('-', ' ')} ${item.key}`;
       let detail = `${description} · bytes ${start}–${end}`;
+      if (entry === item && entry.preview_reason) detail += ` · Source only: ${entry.preview_reason}`;
       if (item.image) detail += ` · ${item.image.path} · SHA-256 ${item.image.sha256}`;
       else if (item.kind === 'image' && target) detail += ' · No verified image for regions';
       if (!target) return option(kind, label, `${detail} · Unavailable: ${reason}`);
@@ -187,7 +189,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       add(entry, entry);
       for (const item of entry.elements || []) add(entry, item);
     }
-    browse('Artifacts', mode ? 'Choose a target here, point to a diagram element or drag across a granted image.' :
+    browse('Artifacts', mode ? 'Choose a target here, select a preview item in the document or drag across a granted image.' :
       'Select a target to find it in the document.');
   };
 
@@ -283,7 +285,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     // focus away from the word, even when the whole block has a discussion.
     if (event.defaultPrevented || dragged || !getSelection().isCollapsed ||
         event.target.closest('button, summary, details, a[href], span[data-start]')) return;
-    const host = closestArtifact(event.target, 'g[data-element], [data-artifact-start]');
+    const host = closestArtifact(event.target, '[data-element], [data-artifact-start]');
     const item = hits.get(host);
     if (!item) return;
     const matches = [...(marked.get(host) || [])];
@@ -296,7 +298,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       }
     }
     if (!matches.length) {
-      if (!canSelect() || !(host.matches('g[data-element]') || event.target.matches('img, figcaption'))) return;
+      if (!canSelect() || !(host.hasAttribute('data-element') || event.target.matches('img, figcaption'))) return;
       if (mode === 'replace') {
         option(item.target.kind, `Use target · ${targetLabel(item.target)}`, item.description, () => select(item.target));
         browse('Change target', 'Keep your comment and use this target instead?');
@@ -304,6 +306,45 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       return;
     }
     event.preventDefault();
+    if (matches.length > 1) controlFor(host)?.focus({preventScroll: true});
+    openDiscussions(matches);
+  });
+
+  function clearDiscussionControl() {
+    discussionHost?.classList.remove('artifact-discussion-focus');
+    discussionControl?.remove();
+    discussionControl = discussionHost = null;
+  }
+
+  function controlFor(host) {
+    if (!host?.matches('.document-technical [data-element]') || !marked.get(host)?.length) return;
+    if (discussionHost === host) return discussionControl;
+    clearDiscussionControl();
+
+    // Keep the action outside the SVG image and the technical member's
+    // semantics. The member itself paints the focus cue.
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.tabIndex = -1;
+    control.className = 'artifact-discussion-control';
+    control.setAttribute('aria-label', `Open discussion for ${hits.get(host).description}`);
+    control.onfocus = () => host.classList.add('artifact-discussion-focus');
+    control.onblur = () => host.classList.remove('artifact-discussion-focus');
+    control.onclick = () => {
+      control.focus({preventScroll: true});
+      openDiscussions(marked.get(host));
+    };
+    host.closest('.diagram-view, .technical-view').prepend(control);
+    discussionHost = host;
+    discussionControl = control;
+    return control;
+  }
+
+  function showTarget(host) {
+    showArtifact(host, controlFor(host));
+  }
+
+  function openDiscussions(matches) {
     if (matches.length === 1) return visit(matches[0].id);
     overlapping = true;
     for (const {id, target, status, messages} of matches) {
@@ -315,7 +356,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       });
     }
     browse('Overlapping discussions', 'Choose a discussion to open.');
-  });
+  }
 
   function mark(threads, activeID, draftTarget) {
     if (overlapping) close();
@@ -339,14 +380,16 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       node.classList.toggle('artifact-mark', !!matches.length);
       node.classList.toggle('artifact-active', node === active);
       node.classList.toggle('artifact-draft', node === draft);
+      if (matches.length && node.matches('.document-technical [data-element]')) node.removeAttribute('tabindex');
     }
+    if (discussionHost && !marked.get(discussionHost)?.length) clearDiscussionControl();
     for (const node of previous.keys()) if (!marked.has(node)) removeArtifactMark(node);
   }
 
   function reveal(thread) {
     for (const [node, matches] of marked) {
       if (thread.id ? matches.some(match => match.id === thread.id) : node.classList.contains('artifact-draft')) {
-        showArtifact(node);
+        showTarget(node);
         return true;
       }
     }
@@ -365,6 +408,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
 
   function clear() {
     if (dialog.open) close();
+    clearDiscussionControl();
     cancelDrag();
     for (const node of marked.keys()) removeArtifactMark(node);
     marked.clear();

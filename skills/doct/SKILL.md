@@ -43,6 +43,10 @@ without creating a file or listener.
   or later**. A first committed design answer requires **v8**, even with
   no explanation. Upgrade everyone before sending one. v0.20.0 can't
   reopen that review, even after purge. Reading or drafting doesn't upgrade it.
+  Discussing a member of a D2, math, chart, or OpenAPI preview requires
+  format 9 on the first publish. Confirm that all review clients support
+  it before suggesting a typed member comment. On an older client, keep
+  the source readable and use an ordinary text or whole-fence comment.
 - Use a regular `.md` or `.markdown` file in a trusted local directory
   without links, or stdin. Source and sidecar must fit 16 MiB each;
   `document_id` must fit 256 bytes. Keep titles and names nonblank and
@@ -436,6 +440,12 @@ original file and all four `rect` values. `artifacts` supplies current
 descriptions and evidence without scraping the page. No grant means
 unverified; changed bytes can invalidate a region even when the Markdown
 revision matches. Report that uncertainty instead of inferring a match.
+
+For [technical designs](../../docs/guides/diagrams-and-images.md#review-a-technical-design),
+give each fence a stable adjacent name and use inline examples that need no
+external resources. Copy the selected member's `target` from `elements`,
+not the fence's whole-code `target`. Compare the exact original quote
+and current placement before answering about a value or example.
 
 If the next submission includes a reply on `compare`, find its
 `replies` entry and inspect the current `thread_id` again. Match the

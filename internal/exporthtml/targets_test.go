@@ -24,6 +24,61 @@ func readingCopy(t *testing.T, name string, discussions bool, grants ...string) 
 	return data
 }
 
+func TestExportFindsMovedTechnicalValueInCurrentPreview(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const path = "plan.md"
+	const fence = "<!-- id: chart -->\r\n~~~chart-csv\r\nid,label,value\r\n"
+	const chosen = "serverB,Shared label,-2"
+	const other = "serverA,Shared label,3"
+	const closeFence = "\r\n~~~\r\n"
+	write := func(source string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(fence + other + "\r\n" + chosen + closeFence)
+	view, err := session.LocalView(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := view.Artifacts[0].Elements[1].Target
+	_, err = session.LocalApply(path, session.Action{
+		Op: "comment", Author: "Jo", Body: "Check the negative value", Target: target,
+		Revision: view.Revision, ExpectedDocumentID: &view.DocumentID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const prefix = "# Moved\r\n\r\n"
+	write(prefix + fence + chosen + "\r\n" + other + closeFence)
+	page := readingCopy(t, "technical.html", true)
+	var member, card *html.Node
+	for n := range parse(t, page).Descendants() {
+		if n.Type != html.ElementNode {
+			continue
+		}
+		for _, a := range n.Attr {
+			switch {
+			case n.Data == "li" && a.Key == "data-element" && a.Val == "0":
+				member = n
+			case n.Data == "section" && a.Key == "class" && a.Val == "card":
+				card = n
+			}
+		}
+	}
+	if member == nil || !strings.Contains(text(member), "Shared label: -2") || card == nil ||
+		!strings.Contains(text(card), chosen) || strings.Contains(text(card), other) {
+		t.Fatal("export lost the selected chart value or mixed its source with a neighboring row")
+	}
+	host := len(prefix) + strings.Index(fence, "~~~chart-csv")
+	if !bytes.Contains(page, fmt.Appendf(nil, `data-kind="chart-value" data-parent="code" data-host="%d"`, host)) ||
+		!bytes.Contains(page, []byte(`data-member="0"`)) {
+		t.Fatal("export did not bind the discussion to the current preview member")
+	}
+}
+
 func TestExportMovedAndUnplacedTargets(t *testing.T) {
 	t.Chdir(t.TempDir())
 	const path = "plan.md"

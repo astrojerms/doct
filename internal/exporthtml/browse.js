@@ -30,6 +30,8 @@ function browse() {
   const marks = Array.from(document.querySelectorAll('#document mark[data-thread]'));
   const filter = $('#filter');
   const targets = new Map();
+  const discussionControls = new Map();
+  const technicalMember = '.technical-view [data-element]';
   let current, lookup, visible = cards;
 
   // Only projectable cards carry offsets. Projection split every overlap at
@@ -87,18 +89,38 @@ function browse() {
       return;
     }
     targets.set(card, mark);
-    mark.tabIndex = 0;
-    mark.setAttribute('title', 'Show discussion');
-    mark.setAttribute('aria-keyshortcuts', 'Enter Space');
-    if (kind !== 'artifact') {
-      mark.setAttribute('role', 'button');
-      mark.setAttribute('aria-label', `Show ${kind} discussion`);
-      mark.ownerSVGElement?.setAttribute('role', 'group');
+    let control = mark;
+    if (mark.matches(technicalMember)) {
+      control = discussionControls.get(mark);
+      if (!control) {
+        const memberLabel = card.querySelector('.target-member')?.textContent;
+        control = document.createElement('button');
+        control.type = 'button';
+        control.className = 'technical-discussion';
+        control.textContent = 'Show discussion';
+        if (memberLabel) control.setAttribute('aria-label', `Show discussion: ${memberLabel}`);
+        control.onclick = () => visit(mark);
+        // Keep the button out of MathML and payload text, and keep it in
+        // the list item when its neighbors are other chart values.
+        if (mark.matches('li')) mark.append(control);
+        else mark.after(control);
+        discussionControls.set(mark, control);
+      }
+    } else {
+      mark.tabIndex = 0;
+      mark.setAttribute('title', 'Show discussion');
+      mark.setAttribute('aria-keyshortcuts', 'Enter Space');
+      if (kind !== 'artifact') {
+        const memberLabel = card.querySelector('.target-member')?.textContent;
+        mark.setAttribute('role', 'button');
+        mark.setAttribute('aria-label', memberLabel ? `Show discussion: ${memberLabel}` : `Show ${kind} discussion`);
+        mark.ownerSVGElement?.setAttribute('role', 'group');
+      }
     }
     button.hidden = false;
     button.onclick = () => {
       select(card);
-      showArtifact(mark);
+      showArtifact(control);
     };
   }
 
@@ -161,11 +183,12 @@ function browse() {
     if (!mark) return;
     // A whole diagram can also contain zoom buttons, a disclosure and
     // independently marked source. Let those retain their own behavior.
-    if (mark.matches('.document-diagram') && event.target.closest('button, details')) return;
+    if (event.target.closest('button') || (mark.matches('.document-diagram') && event.target.closest('details'))) return;
     visit(mark);
   };
   $('#document').onkeydown = event => {
-    if (event.target.matches(selector) && (event.key === 'Enter' || event.key === ' ')) {
+    if ((event.key === 'Enter' || event.key === ' ') && event.target.matches(selector) &&
+        !event.target.matches(technicalMember)) {
       event.preventDefault();
       visit(event.target);
     }

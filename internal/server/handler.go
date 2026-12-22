@@ -27,6 +27,7 @@ import (
 	"github.com/astrojerms/doct/internal/revision"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/strictjson"
+	"github.com/astrojerms/doct/internal/technical"
 )
 
 //go:embed web/index.html
@@ -371,11 +372,7 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 				v.Presentation.SubmissionKey = ""
 				b.site.presentation.activity.Project(v.Presentation)
 			}
-			if supportsQuestions(r) {
-				b.respond(w, &v)
-			} else {
-				b.respond(w, legacySource(&v))
-			}
+			b.respondSource(w, r, &v)
 			return
 		}
 		// An older tab can reconnect here after an upgrade. It would show
@@ -547,10 +544,33 @@ func hasVisibleAnswer(v *session.View) bool {
 	return false
 }
 
+func (b binding) respondSource(w http.ResponseWriter, r *http.Request, v *session.View) {
+	if err := b.checkDelivery(); err != nil {
+		b.denyDocument(w, err)
+		return
+	}
+	if versions := r.Header.Values(session.TechnicalArtifactsHeader); len(versions) == 1 && versions[0] == "1" {
+		w.Header().Set(session.TechnicalArtifactsHeader, "1")
+	} else {
+		for i := range v.Threads {
+			if technical.Member(v.Threads[i].Target.Kind) {
+				fail(w, http.StatusBadRequest, "Doct-Technical-Artifacts: 1 is required to view technical artifact discussions; upgrade your client.")
+				return
+			}
+		}
+		v.Artifacts = artifact.LegacyEntries(v.Artifacts)
+	}
+	if supportsQuestions(r) {
+		writeProjection(w, v)
+	} else {
+		writeProjection(w, sourceWithoutQuestions(v))
+	}
+}
+
 // v0.20 decodes ordinary text reviews permissively unless an artifact
 // inventory is present. An explicit empty inventory makes it reject unknown
 // answer evidence instead of displaying just the editable explanation.
-func legacySource(v *session.View) any {
+func sourceWithoutQuestions(v *session.View) any {
 	v.QuestionScan, v.Questions = "", nil
 	if len(v.Artifacts) != 0 || !hasVisibleAnswer(v) {
 		return v
@@ -573,6 +593,10 @@ func (b binding) respondWithArticle(w http.ResponseWriter, value any, article st
 	if article != "" {
 		w.Header().Set("Doct-Article", article)
 	}
+	writeProjection(w, value)
+}
+
+func writeProjection(w http.ResponseWriter, value any) {
 	// These snapshots and receipts are standalone JSON, never embedded
 	// in HTML. Escaping &, < and > would multiply every copy of opaque
 	// IDs in controls, evidence links and work by up to six.

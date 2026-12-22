@@ -126,6 +126,8 @@ mark.active, mark[data-thread]:hover { background: #fac449; text-decoration: und
 .evidence p { margin-bottom: 10px; }
 .evidence bdi { font-family: ui-monospace, monospace; }
 #document .artifact-mark { cursor: pointer; }
+.technical-discussion { display: block; margin: .25em .6em .6em; }
+.technical-chart li > .technical-discussion { margin-inline: 0; }
 .status { margin-left: auto; padding: 2px 9px; border-radius: 20px; background: var(--tint); color: var(--green); font-weight: 600; }
 [data-status=resolved] .status { color: var(--muted); background: var(--soft); }
 .card blockquote { margin: 14px 0; padding-left: 11px; border-left: 3px solid #e6b742; font: 17px/1.4 var(--prose); max-height: 10em; overflow: auto; }

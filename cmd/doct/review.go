@@ -185,6 +185,13 @@ func printArtifacts(w io.Writer, r agentops.ArtifactsResult) {
 	for i := range r.Artifacts {
 		a := &r.Artifacts[i]
 		choice("", a.Kind, a.Key, a.Start, a.End, a.Description, a.Reason)
+		if a.Format != "" {
+			fmt.Fprintf(w, "  Preview: %s", printable(a.Format))
+			if a.PreviewReason != "" {
+				fmt.Fprintf(w, " (unavailable: %s)", printable(a.PreviewReason))
+			}
+			fmt.Fprintln(w)
+		}
 		if a.Image.Path != "" {
 			fmt.Fprintf(w, "  Verified image %q sha256:%s\n", a.Image.Path, printable(a.Image.SHA256))
 		}

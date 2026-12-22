@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -108,6 +109,124 @@ func TestRemoteArtifactProjectionCheckedBeforeFiltering(t *testing.T) {
 		{`"y":0,`, ``},
 	} {
 		readBad(t, strings.Replace(string(raw), edit[0], edit[1], 1))
+	}
+}
+
+func TestRemoteTechnicalArtifactNegotiation(t *testing.T) {
+	const fence = "```math\r\nx^2\r\n```"
+	const prefix = "# Proof\r\n\r\n<!-- id: proof -->\r\n"
+	path := localDocument(t, prefix+fence)
+	v, err := LocalView(path)
+	if err != nil || len(v.Artifacts) != 1 || len(v.Artifacts[0].Elements) != 1 {
+		t.Fatalf("local technical view: %+v, %v", v, err)
+	}
+	whole := artifact.Target{Kind: "artifact", Artifact: artifact.Ref{Kind: "code", Key: "id:proof"}}
+	a := Action{Op: "comment", Author: "Ada", Body: "Whole fence", Target: whole,
+		Revision: v.Revision, ExpectedDocumentID: &v.DocumentID}
+	posted := contribute(t, path, a, review.Access{})
+	modern, err := LocalView(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modern.Instance = rand.Text()
+	// Use the pre-technical wire caption and coordinates, not modern
+	// inventory projected with the same helper as the new server.
+	legacy := modern
+	legacy.Artifacts = []artifact.Entry{{
+		Kind: "code", Key: "id:proof", Description: "Code  x^2 · Proof", Start: len(prefix), End: len(prefix + fence), Target: whole,
+	}}
+	member := modern.Artifacts[0].Elements[0].Target
+	fakeLegacy := legacy
+	fakeLegacy.Artifacts = slices.Clone(legacy.Artifacts)
+	fakeLegacy.Artifacts[0].End--
+	fakeModern := modern
+	fakeModern.Artifacts = slices.Clone(modern.Artifacts)
+	fakeModern.Artifacts[0].Elements = slices.Clone(modern.Artifacts[0].Elements)
+	fakeModern.Artifacts[0].Elements[0].Start++
+	a.Target, a.Body, a.ExpectedDocumentID = member, "The equation", &modern.DocumentID
+	contribute(t, path, a, review.Access{})
+	withMember, err := LocalView(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hiddenMember := legacy
+	hiddenMember.Threads = withMember.Threads
+	for _, test := range []struct {
+		name     string
+		versions []string
+		body     View
+		alter    func(string) string
+		reject   bool
+		rich     bool
+	}{
+		{name: "legacy", body: legacy},
+		{name: "current", versions: []string{"1"}, body: modern, rich: true},
+		{name: "legacy range forged", body: fakeLegacy, reject: true},
+		{name: "legacy technical fields not negotiated", body: modern, reject: true},
+		{name: "legacy inventory cannot attest rich thread", body: hiddenMember, reject: true},
+		{name: "legacy explicit empty technical field", body: legacy, alter: func(body string) string {
+			return strings.Replace(body, `"kind":"code","key"`, `"kind":"code","format":"","key"`, 1)
+		}, reject: true},
+		{name: "legacy mislabeled as current", versions: []string{"1"}, body: legacy, reject: true},
+		{name: "duplicate response header", versions: []string{"1", "1"}, body: legacy, reject: true},
+		{name: "unknown response header", versions: []string{"2"}, body: legacy, reject: true},
+		{name: "forged current member range", versions: []string{"1"}, body: fakeModern, reject: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			wire, err := json.Marshal(test.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := string(wire)
+			if test.alter != nil {
+				body = test.alter(body)
+				if body == string(wire) {
+					t.Fatal("fixture mutation did not match the response")
+				}
+			}
+			url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if !slices.Equal(r.Header.Values(TechnicalArtifactsHeader), []string{"1"}) || r.Header.Get("Doct-View") != "source" {
+					t.Error("did not negotiate the source view")
+				}
+				for _, version := range test.versions {
+					w.Header().Add(TechnicalArtifactsHeader, version)
+				}
+				io.WriteString(w, body)
+			})
+			s, err := remoteFor(url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, idx, err := s.readSnapshot(t.Context())
+			if test.reject {
+				if err == nil || got.Markdown != "" || idx != nil {
+					t.Fatalf("accepted unverifiable projection: %+v, %v", got, err)
+				}
+				return
+			}
+			if err != nil || len(got.Artifacts) != 1 || idx == nil ||
+				(got.Artifacts[0].Format == "math") != test.rich || (len(got.Artifacts[0].Elements) == 1) != test.rich ||
+				len(got.Threads) != 1 || got.Threads[0].ID != posted.Thread.ID || got.Threads[0].Target != whole ||
+				got.Threads[0].Anchor.Quote != fence || got.Threads[0].CurrentQuote != fence ||
+				got.Threads[0].Location.State != "attached" {
+				t.Fatalf("lost whole-fence evidence: %+v, %v", got, err)
+			}
+			selection, err := idx.Select(member, got.Revision)
+			if (err == nil) != test.rich || test.rich && selection.Quote != "x^2" {
+				t.Fatalf("incorrect member admission: %+v, %v", selection, err)
+			}
+		})
+	}
+
+	// Without a thread to trigger artifact validation, negotiation still
+	// requires every artifact and member in the source.
+	modern.Threads, modern.Artifacts = []Thread{}, nil
+	url := presentedServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(TechnicalArtifactsHeader, "1")
+		json.NewEncoder(w).Encode(modern)
+	})
+	if got, err := ReadThreads(t.Context(), url, ThreadFilter{SourceOnly: true}); err == nil || got.Markdown != "" {
+		t.Fatalf("accepted missing negotiated inventory: %+v, %v", got, err)
 	}
 }
 

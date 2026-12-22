@@ -18,7 +18,7 @@ Reassess these candidates after using the review workflows on real designs.
   Find pending decisions, new replies, and work waiting on agents across
   selected projects. Search, resume, archive, promote, export, or clean up
   eligible reviews from the browser or terminal.
-- [v0.23.0: Rich technical artifacts](https://github.com/astrojerms/doct/milestone/23).
+- [Rich technical artifacts](https://github.com/astrojerms/doct/issues/95).
   Compare architectures side by side, zoom diagrams, and annotate wireframes.
   Explore D2, math, charts from CSV or JSON, and OpenAPI previews. Keep
   exact discussion targets and readable source for agents and terminals.
@@ -70,6 +70,7 @@ clients must refuse unsupported versions rather than discard evidence.
 | Send a queued reply in a presentation | 6 |
 | Report feedback addressed, or accept a proposal and record its applied revision | 7 |
 | Submit a design answer in a presentation | 8 |
+| Post or submit a discussion on a technical artifact member | 9 |
 
 ### [v0.24.1](https://github.com/astrojerms/doct/releases/tag/v0.24.1): Install the skill through a symlink
 

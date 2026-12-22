@@ -11,6 +11,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/diagram"
+	"github.com/astrojerms/doct/internal/technical"
 	"github.com/yuin/goldmark/ast"
 	extast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
@@ -34,6 +35,8 @@ const (
 // Overflow means the drawing budget precluded a uniqueness check by structure.
 type Artifact struct {
 	Kind, Name, Description, Reason string
+	Format, PreviewReason           string // preview status does not restrict whole-code selection
+	LegacyDescription               string // plain code caption for a recognized technical fence
 	Start, End                      int
 	Names                           []string
 	Signature                       string
@@ -46,6 +49,16 @@ type Artifact struct {
 // without emitting markup or reading any files. A false result means that the
 // inventory is incomplete and cannot establish uniqueness, even in its prefix.
 func Artifacts(source []byte, images asset.Set) ([]Artifact, bool) {
+	return artifacts(source, images, true)
+}
+
+// LegacyArtifacts scans the original artifact set, treating technical
+// fences as plain code without parsing any technical previews.
+func LegacyArtifacts(source []byte, images asset.Set) ([]Artifact, bool) {
+	return artifacts(source, images, false)
+}
+
+func artifacts(source []byte, images asset.Set, technicalPreviews bool) ([]Artifact, bool) {
 	pc := parser.NewContext()
 	ends := make(sourceEnds)
 	pc.Set(endsKey, ends)
@@ -96,10 +109,20 @@ func Artifacts(source []byte, images asset.Set) ([]Artifact, bool) {
 				names = p.diagramArtifact(source, n.Lines(), &a)
 			} else {
 				names = adjacentNames(source, n, a.Start)
-				a.Description = "Code " + syntaxLanguage(lang)
-				if lines := n.Lines(); lines.Len() != 0 {
+				lines := n.Lines()
+				suffix := ""
+				if lines.Len() != 0 {
 					line, _ := codeText(source, lines.At(0))
-					a.Description += " " + excerpt(line, 128)
+					suffix = " " + excerpt(line, 128)
+				}
+				a.Description = "Code " + syntaxLanguage(lang) + suffix
+				if technicalPreviews {
+					if a.Format = technical.Format(lang); a.Format != "" {
+						model, reason := p.technicalPreview(source, lines, a.Format)
+						a.PreviewReason, a.Elements = reason, model.Elements
+						a.LegacyDescription = a.Description
+						a.Description = technicalLabel(a.Format) + suffix
+					}
 				}
 			}
 		default:
@@ -116,15 +139,22 @@ func Artifacts(source []byte, images asset.Set) ([]Artifact, bool) {
 			a.Reason = "ambiguous or invalid artifact name"
 		}
 		a.Names = slices.DeleteFunc(names, func(name string) bool { return name == "" })
-		a.Description = strings.TrimSpace(a.Description)
-		if heading != "" {
-			a.Description += " · " + heading
+		a.Description = artifactDescription(a.Description, heading)
+		if a.LegacyDescription != "" {
+			a.LegacyDescription = artifactDescription(a.LegacyDescription, heading)
 		}
-		a.Description = excerpt([]byte(a.Description), 240)
 		result = append(result, a)
 		return status, nil
 	})
 	return result, complete
+}
+
+func artifactDescription(caption, heading string) string {
+	caption = strings.TrimSpace(caption)
+	if heading != "" {
+		caption += " · " + heading
+	}
+	return excerpt([]byte(caption), 240)
 }
 
 func diagramFamily(kind diagram.Kind) string {
@@ -161,7 +191,7 @@ func (p *preview) diagramArtifact(source []byte, lines *text.Segments, a *Artifa
 			a.Reason = "diagram preview limit"
 		}
 	} else {
-		mapElements(lines, a.Elements)
+		mapElements(lines, a.Elements, false)
 	}
 	if complete {
 		return diagram.Names(body)
@@ -183,7 +213,11 @@ func (p *preview) diagramArtifact(source []byte, lines *text.Segments, a *Artifa
 // Goldmark removes container prefixes and may add padding to a logical
 // line. Map the first and last actual byte independently, including all
 // intervening source bytes for statements spanning more than one line.
-func mapElements(lines *text.Segments, elements []diagram.Element) {
+// Technical members must not use synthetic padding as either endpoint.
+func mapElements(lines *text.Segments, elements []diagram.Element, exact bool) bool {
+	if len(elements) == 0 {
+		return true
+	}
 	ends := make([]int, lines.Len())
 	offset := 0
 	for i := range ends {
@@ -193,12 +227,22 @@ func mapElements(lines *text.Segments, elements []diagram.Element) {
 	}
 	position := func(pos int) int {
 		i := sort.Search(len(ends), func(i int) bool { return ends[i] > pos })
-		return lines.At(i).Stop - (ends[i] - pos)
+		line := lines.At(i)
+		at := line.Stop - (ends[i] - pos)
+		if exact && at < line.Start {
+			return -1
+		}
+		return at
 	}
 	for i := range elements {
 		e := &elements[i]
-		e.Start, e.End = position(e.Start), position(e.End-1)+1
+		start, last := position(e.Start), position(e.End-1)
+		if exact && (start < 0 || last < start) {
+			return false
+		}
+		e.Start, e.End = start, last+1
 	}
+	return true
 }
 
 // Only a standalone comment in the same container, immediately above the

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -83,6 +84,91 @@ func TestArtifactHTTPGuards(t *testing.T) {
 	otherView := getView(t, other)
 	if len(otherView.Threads) != 1 || otherView.Threads[0].Target != selection || otherView.Threads[0].Location.State != "detached" || otherView.Threads[0].Location.Start != nil || otherView.Threads[0].Location.Reason == "" || sidecar(t, s) != before {
 		t.Fatal("replacement grant changed or silently recovered the old region")
+	}
+}
+
+func TestTechnicalArtifactSourceCompatibility(t *testing.T) {
+	s := newSite(t)
+	const fence = "```math\r\nx^2\r\n```"
+	const prefix = "# Proof\r\n\r\n<!-- id: proof -->\r\n"
+	workspacePrivateFile(t, s.path, prefix+fence+"\r\n\r\n```math\r\n\\unknown{x}\r\n```\r\n")
+	read := func(status int, versions ...string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("GET", s.origin+"/api/document", nil)
+		r.Header.Set("Doct-View", "source")
+		r.Header.Set("Doct-Work", "1")
+		r.Header.Set("Doct-Questions", "1")
+		for _, version := range versions {
+			r.Header.Add(session.TechnicalArtifactsHeader, version)
+		}
+		return request(t, s, r, status)
+	}
+	modern := func() session.View {
+		t.Helper()
+		w := read(200, "1")
+		var v session.View
+		if w.Header().Get(session.TechnicalArtifactsHeader) != "1" ||
+			json.Unmarshal(w.Body.Bytes(), &v) != nil || len(v.Artifacts) != 2 ||
+			v.Artifacts[0].Format != "math" || len(v.Artifacts[0].Elements) != 1 ||
+			v.Artifacts[1].Format != "math" || v.Artifacts[1].PreviewReason == "" || len(v.Artifacts[1].Elements) != 0 {
+			t.Fatalf("incomplete technical source view: %s", w.Body)
+		}
+		return v
+	}
+	v := modern()
+	whole := v.Artifacts[0].Target
+	posted := applyAs(t, s, "", v, session.Action{Op: "comment", Author: "Lee", Body: "Whole fence", Target: whole, ExpectedDocumentID: &v.DocumentID}, 200)
+	beforeMember := sidecar(t, s)
+	for _, versions := range [][]string{nil, {"2"}, {"1", "1"}, {"1, 1"}} {
+		w := read(200, versions...)
+		var legacy session.View
+		if err := json.Unmarshal(w.Body.Bytes(), &legacy); err != nil {
+			t.Fatal(err)
+		}
+		// A legacy reader uses strict decoding for the entry records.
+		if w.Header().Get(session.TechnicalArtifactsHeader) != "" ||
+			strings.Contains(w.Body.String(), `"format"`) || strings.Contains(w.Body.String(), `"preview_reason"`) ||
+			strings.Contains(w.Body.String(), `"elements"`) || len(legacy.Artifacts) != 2 ||
+			len(legacy.Threads) != 1 || legacy.Threads[0].ID != posted.ID ||
+			legacy.Threads[0].Target != whole || legacy.Threads[0].Anchor.Quote != fence ||
+			legacy.Threads[0].CurrentQuote != fence || !reflect.DeepEqual(legacy.Threads[0].Location, posted.Location) {
+			t.Fatalf("legacy source changed with version %v: %s", versions, w.Body)
+		}
+		want := []string{"Code  x^2 · Proof", "Code  \\unknown{x} · Proof"}
+		for i, got := range legacy.Artifacts {
+			original := v.Artifacts[i]
+			if got.Description != want[i] || got.Target != original.Target || got.Key != original.Key ||
+				got.Start != original.Start || got.End != original.End || got.Reason != original.Reason {
+				t.Fatalf("legacy fence evidence changed: %+v", got)
+			}
+		}
+	}
+	if f, err := review.Load(s.path); err != nil || f.Version >= 9 || beforeMember != sidecar(t, s) {
+		t.Fatalf("preview or whole fence upgraded review: %+v, %v", f, err)
+	}
+
+	v = modern()
+	member := v.Artifacts[0].Elements[0].Target
+	rich := applyAs(t, s, "", v, session.Action{Op: "comment", Author: "Lee", Body: "This equation", Target: member, ExpectedDocumentID: &v.DocumentID}, 200)
+	before := sidecar(t, s)
+	for _, versions := range [][]string{nil, {"2"}, {"1", "1"}} {
+		w := read(400, versions...)
+		if !strings.Contains(w.Body.String(), "upgrade your client") || w.Header().Get(session.TechnicalArtifactsHeader) != "" ||
+			strings.Contains(w.Body.String(), rich.ID) {
+			t.Fatalf("legacy view did not explicitly refuse richer discussion: %s", w.Body)
+		}
+	}
+	current := modern()
+	if len(current.Threads) != 2 {
+		t.Fatalf("negotiation hid visible discussions: %+v", current.Threads)
+	}
+	byID := make(map[string]session.Thread, 2)
+	for _, thread := range current.Threads {
+		byID[thread.ID] = thread
+	}
+	if byID[rich.ID].Target != member || byID[rich.ID].CurrentQuote != "x^2" ||
+		byID[posted.ID].Target != whole || byID[posted.ID].CurrentQuote != fence || sidecar(t, s) != before {
+		t.Fatalf("negotiation changed committed evidence: %+v", current.Threads)
 	}
 }
 

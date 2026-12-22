@@ -28,16 +28,30 @@ const revision = value => string(value) && /^sha256:[0-9a-f]{64}$/.test(value);
 const only = (value, ...keys) => value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).every(key => keys.includes(key));
 
+const technicalKinds = new Set([
+  'd2-node', 'd2-edge', 'equation', 'chart-value', 'api-operation', 'api-request-example', 'api-response-example',
+]);
+
+// Match the server's technical.ValidKey envelope without requiring a live inventory.
+function technicalKey(key) {
+  return string(key) && key.length <= 512 && /\P{White_Space}/u.test(key) &&
+    !/[\p{Cc}\p{Cs}]/u.test(key) && encoder.encode(key).length <= 512;
+}
+
 function validTarget(target) {
   const {kind, artifact, image, rect, element} = target;
   if (!only(artifact, 'kind', 'key') || !nonblank(artifact.kind) || !nonblank(artifact.key)) return false;
   if (kind === 'artifact') return only(target, 'kind', 'artifact');
-  if (kind !== 'region') return only(target, 'kind', 'artifact', 'element') &&
-    ['edge', 'node', 'participant'].includes(kind) && nonblank(element);
-  return only(target, 'kind', 'artifact', 'image', 'rect') && artifact.kind === 'image' &&
+  if (kind === 'region') return only(target, 'kind', 'artifact', 'image', 'rect') && artifact.kind === 'image' &&
     only(image, 'path', 'sha256') && nonblank(image.path) && string(image.sha256) && /^[0-9a-f]{64}$/.test(image.sha256) &&
     only(rect, 'x', 'y', 'width', 'height') && index(rect.x) && index(rect.y) && index(rect.width) && index(rect.height) &&
     rect.width > 0 && rect.height > 0 && rect.x + rect.width <= 10000 && rect.y + rect.height <= 10000;
+  if (!only(target, 'kind', 'artifact', 'element')) return false;
+  if (technicalKinds.has(kind)) {
+    return artifact.kind === 'code' && /^(?:id:[A-Za-z_][A-Za-z0-9_-]{0,63}|sha256:[0-9a-f]{64})$/.test(artifact.key) &&
+      technicalKey(element);
+  }
+  return ['edge', 'node', 'participant'].includes(kind) && nonblank(element);
 }
 
 function validItem(item, composing) {

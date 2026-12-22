@@ -21,6 +21,7 @@ import (
 	"github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
+	"github.com/astrojerms/doct/internal/technical"
 )
 
 const drawing = "```mermaid\nflowchart LR\nA[Run] --> B[Run]\n```\n"
@@ -57,7 +58,27 @@ func inspectCommentSchema(t *testing.T, r reply, workspace bool) {
 		if err != nil || bytes.Contains(selection, []byte(`"region"`)) == workspace || !bytes.Contains(selection, []byte(`"element"`)) {
 			t.Fatalf("incorrect target forms: %s, %v", selection, err)
 		}
-		return
+		var advertised struct {
+			OneOf []struct {
+				Properties struct {
+					Kind     struct{ Enum []string }
+					Artifact struct {
+						Properties struct{ Kind struct{ Enum []string } }
+					}
+				}
+			} `json:"oneOf"`
+		}
+		if err := json.Unmarshal(selection, &advertised); err != nil {
+			t.Fatal(err)
+		}
+		for _, form := range advertised.OneOf {
+			if slices.Equal(form.Properties.Artifact.Properties.Kind.Enum, []string{"code"}) &&
+				slices.Equal(form.Properties.Kind.Enum, []string{technical.D2Node, technical.D2Edge, technical.Equation,
+					technical.ChartValue, technical.Operation, technical.Request, technical.Response}) {
+				return
+			}
+		}
+		t.Fatalf("technical member form missing or incompatible: %s", selection)
 	}
 	t.Fatal("commenter did not discover comment")
 }
@@ -145,6 +166,44 @@ func TestGuardedArtifactCommentAndReply(t *testing.T) {
 			i != 0 && (len(got.Messages) != 2 || got.Messages[1].Body != "answer") {
 			t.Fatalf("wrong unplaced discussion: %+v", got)
 		}
+	}
+}
+
+func TestMCPTechnicalMemberUsesOriginalEvidence(t *testing.T) {
+	path := document(t)
+	const header = "<!-- id: formula -->\r\n"
+	const source = header + "```math\r\nx^2\r\n```\r\n"
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	read := invoke(1, "artifacts", `{}`)
+	v := inventory(t, conversation(t, path, "reader", initialize, ready, read)[1])
+	e := v.Artifacts[0]
+	if e.Format != technical.Math || len(e.Elements) != 1 || e.Elements[0].Target.Kind != technical.Equation {
+		t.Fatalf("incorrect rich discovery: %+v", e)
+	}
+	m := e.Elements[0]
+	raw, err := json.Marshal(m.Target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment := invoke(2, "comment", fmt.Sprintf(`{"target":%s,"revision":%q,"expected_document_id":%q,"body":"Why squared?"}`, raw, v.Revision, v.DocumentID))
+	got := toolThread(t, conversation(t, path, "commenter", initialize, ready, comment)[1])
+	if got.Target != m.Target || got.Anchor.Quote != "x^2" || got.Anchor.Start != strings.Index(source, "x^2") ||
+		got.Anchor.Revision != v.Revision || got.Location.State != "attached" {
+		t.Fatalf("wrong original selection: %+v", got)
+	}
+	if err := os.WriteFile(path, []byte(header+"```math\r\n\\unknown{x}\r\n```\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	inspect := invoke(3, "thread", fmt.Sprintf(`{"id":%q}`, got.ID))
+	r := conversation(t, path, "reader", initialize, ready, read, inspect)
+	fallback := inventory(t, r[1]).Artifacts[0]
+	detached := toolThread(t, r[2])
+	if fallback.PreviewReason == "" || fallback.Target != e.Target || len(fallback.Elements) != 0 ||
+		detached.Anchor != got.Anchor || detached.Target != got.Target || detached.Location.State != "detached" ||
+		detached.Location.Reason != fallback.PreviewReason {
+		t.Fatalf("unsupported model lost source access or evidence: %+v, %+v", fallback, detached)
 	}
 }
 

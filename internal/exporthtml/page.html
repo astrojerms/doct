@@ -64,7 +64,7 @@
           {{end}}
         </div>
         {{with .Location.Reason}}<p class="reason">Unplaced · {{.}}</p>{{end}}
-        {{with $site}}<p>Current: <bdi>{{.Description}}</bdi>{{with .Member}} · <bdi>{{.}}</bdi>{{end}}</p>{{end}}
+        {{with $site}}<p>Current: <bdi>{{.Description}}</bdi>{{with .Member}} · <bdi class="target-member">{{.}}</bdi>{{end}}</p>{{end}}
         <small>Reviewed source</small>
         <blockquote dir="auto">{{.Anchor.Quote}}</blockquote>
         <details class="evidence">

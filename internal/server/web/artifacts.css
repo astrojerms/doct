@@ -31,18 +31,42 @@
   user-select: none;
   -webkit-user-drag: none;
 }
-#document.can-pick-artifacts g.artifact-choice, #document g.artifact-mark,
+#document.can-pick-artifacts [data-element].artifact-choice, #document [data-element].artifact-mark,
 #document .document-image.artifact-mark img, #document .document-diagram.artifact-mark figcaption { cursor: pointer; }
 #document.can-pick-artifacts g.artifact-choice:is(:hover, .artifact-hover) > :is(line, rect, polygon, circle, polyline) {
   stroke: #076851;
   stroke-width: 3px;
   vector-effect: non-scaling-stroke;
 }
+#document.can-pick-artifacts .technical-view .artifact-choice:hover:not(.artifact-mark, .artifact-draft) {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
 #document [data-artifact-start]:focus, #document .region-mark:focus {
   outline: 2px solid var(--green);
   outline-offset: 6px;
 }
-#document g[data-element]:focus { outline: 2px solid #076851; }
+#document g[data-element]:is(:focus, .artifact-discussion-focus) { outline: 2px solid #076851; }
+#document .technical-view .artifact-discussion-focus {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+
+/* The focus cue lives on the marked geometry, not on a second hit target. */
+.artifact-discussion-control {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  #document .technical-view .artifact-discussion-focus { outline-color: Highlight; }
+}
 
 @media (max-width: 480px) {
   #region-form [role=group] { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -11,24 +11,30 @@ import (
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/markdown"
+	"github.com/astrojerms/doct/internal/technical"
 )
 
 const (
 	MaxArtifacts = markdown.MaxArtifacts
-	// At most 64 drawing previews with 48 nodes and 80 edges each.
-	MaxElements = 64 * (48 + 80)
+	// At most 64 Mermaid previews with 48 nodes and 80 edges each,
+	// plus the independently bounded technical previews.
+	MaxElements = 64*(48+80) + markdown.MaxTechnicalPreviews*technical.MaxElements
 )
 
 type Entry struct {
-	Kind        string    `json:"kind"`
-	Key         string    `json:"key"`
-	Description string    `json:"description"`
-	Start       int       `json:"start"`
-	End         int       `json:"end"`
-	Target      Target    `json:"target,omitzero"`
-	Reason      string    `json:"reason,omitempty"`
-	Elements    []Element `json:"elements,omitempty"`
-	Image       Image     `json:"image,omitzero"`
+	Kind          string    `json:"kind"`
+	Key           string    `json:"key"`
+	Description   string    `json:"description"`
+	Start         int       `json:"start"`
+	End           int       `json:"end"`
+	Target        Target    `json:"target,omitzero"`
+	Reason        string    `json:"reason,omitempty"`
+	Format        string    `json:"format,omitempty"`
+	PreviewReason string    `json:"preview_reason,omitempty"`
+	Elements      []Element `json:"elements,omitempty"`
+	Image         Image     `json:"image,omitzero"`
+
+	legacyDescription string
 }
 
 type Element struct {
@@ -71,12 +77,16 @@ func anonymousKey(b *markdown.Artifact, source []byte) string {
 // Build uses the same bounded constructs as the visual preview, never a
 // grammar inferred from generated captions, HTML or selected text.
 func Build(path string, source []byte, images asset.Set) *Index {
+	return build(path, source, images, markdown.Artifacts)
+}
+
+func build(path string, source []byte, images asset.Set, scan func([]byte, asset.Set) ([]markdown.Artifact, bool)) *Index {
 	idx := &Index{source: source, entries: []Entry{}}
 	idx.revision = sync.OnceValue(document.Snapshot{Markdown: source}.Revision)
 	if !markdown.IsDocument(path) {
 		return idx
 	}
-	blocks, complete := markdown.Artifacts(source, images)
+	blocks, complete := scan(source, images)
 	idx.incomplete = !complete
 	if len(blocks) == 0 {
 		return idx
@@ -109,7 +119,8 @@ func Build(path string, source []byte, images asset.Set) *Index {
 		} else if len(b.Names) > 0 {
 			key = ""
 		}
-		*e = Entry{Kind: b.Kind, Key: key, Description: b.Description, Start: b.Start, End: b.End, Reason: b.Reason}
+		*e = Entry{Kind: b.Kind, Key: key, Description: b.Description, Start: b.Start, End: b.End,
+			Reason: b.Reason, Format: b.Format, PreviewReason: b.PreviewReason, legacyDescription: b.LegacyDescription}
 	}
 	for i := range blocks {
 		b, e := &blocks[i], &idx.entries[i]
@@ -158,11 +169,41 @@ func Build(path string, source []byte, images asset.Set) *Index {
 	return idx
 }
 
+// LegacyEntries projects verified modern entries for readers that do not
+// support technical fences. Nontechnical artifacts and whole-fence evidence
+// are unchanged. The input remains borrowed from the modern index.
+func LegacyEntries(entries []Entry) []Entry {
+	for first := range entries {
+		if entries[first].Format == "" {
+			continue
+		}
+		projected := slices.Clone(entries)
+		for i := first; i < len(projected); i++ {
+			e := &projected[i]
+			if e.Format != "" {
+				e.Description = e.legacyDescription
+				e.Format, e.PreviewReason, e.legacyDescription, e.Elements = "", "", "", nil
+			}
+		}
+		return projected
+	}
+	return entries
+}
+
 // FromEntries re-derives all choices from source. The listener alone can
 // attest to original image bytes; accept its evidence only for an exact,
 // selectable reference, with a consistent digest for each admitted path.
 func FromEntries(path string, source []byte, entries []Entry) (*Index, error) {
-	idx := Build(path, source, nil)
+	return verifyEntries(Build(path, source, nil), entries)
+}
+
+// FromLegacyEntries verifies the old inventory without admitting technical
+// members that the listener could not have supplied.
+func FromLegacyEntries(path string, source []byte, entries []Entry) (*Index, error) {
+	return verifyEntries(build(path, source, nil, markdown.LegacyArtifacts), entries)
+}
+
+func verifyEntries(idx *Index, entries []Entry) (*Index, error) {
 	mismatch := errors.New("artifact inventory does not match source")
 	if len(entries) != len(idx.entries) {
 		return nil, mismatch
@@ -170,7 +211,9 @@ func FromEntries(path string, source []byte, entries []Entry) (*Index, error) {
 	images := make(map[string]string)
 	for i := range entries {
 		got, want := &entries[i], &idx.entries[i]
-		if got.Kind != want.Kind || got.Key != want.Key || got.Description != want.Description || got.Start != want.Start || got.End != want.End || got.Target != want.Target || got.Reason != want.Reason || !slices.Equal(got.Elements, want.Elements) {
+		if got.Kind != want.Kind || got.Key != want.Key || got.Description != want.Description ||
+			got.Start != want.Start || got.End != want.End || got.Target != want.Target || got.Reason != want.Reason ||
+			got.Format != want.Format || got.PreviewReason != want.PreviewReason || !slices.Equal(got.Elements, want.Elements) {
 			return nil, mismatch
 		}
 		if img := got.Image; img != (Image{}) {
@@ -243,6 +286,12 @@ func (idx *Index) locate(t Target, verifyBytes bool) anchor.Location {
 				}
 				return attached(m.Start, m.End)
 			}
+		}
+		if technical.Member(t.Kind) {
+			if e.PreviewReason != "" {
+				return unavailable(e.PreviewReason)
+			}
+			return unavailable("missing technical member")
 		}
 		return unavailable("missing diagram element")
 	}

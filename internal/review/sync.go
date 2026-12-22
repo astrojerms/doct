@@ -202,7 +202,7 @@ func validateOffline(base, work *File) error {
 				return errSyncHistory
 			}
 			if !t.Target.IsZero() {
-				version = max(version, 5)
+				version = max(version, targetVersion(t.Target))
 			}
 		}
 		if !slices.EqualFunc(t.Suggestions, prior.Suggestions, func(a, b Suggestion) bool {

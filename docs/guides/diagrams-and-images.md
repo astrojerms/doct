@@ -140,6 +140,38 @@ Upgrade all readers to v0.19.0 or later before sending one (format 6).
 After stopping, use `doct sessions` to find the ID and
 `doct resume REVIEW_ID --asset img/queue.svg` to show the panel again.
 
+## Review a technical design
+
+Try the [architecture review](../examples/architecture-review.md). Compare
+two designs with a [standalone revision comparison](revision-history.md#try-a-design-review),
+or open a live review to comment. Zoom a D2 drawing in the browser before
+choosing a node or edge. Use **Artifacts** in the browser or `Y` in a narrow
+terminal to find the same item without relying on the drawing. To annotate
+the wireframe, grant `img/queue.svg` explicitly and [select a region](#select-a-region).
+
+| Fence | What you can review |
+| --- | --- |
+| `d2` | Flat nodes, directed connections, plain or quoted labels, and `direction: right`, `left`, `down`, or `up`. IDs are case-insensitive. Use `#` for a comment. Deletion overrides are source-only; quote `"null"` to use it as a label. |
+| `math` | One expression per nonblank line. Use groups, subscripts, superscripts, `\frac{a}{b}`, `\sqrt{x}`, and supported Greek symbols. |
+| `chart-csv`, `chart-json` | Labeled bar charts with finite, signed values. Use the CSV header `id,label,value` or a JSON array of objects with those fields. Use a different `id` for each record. |
+| `openapi` | Inline OpenAPI 3.0 or 3.1 JSON. Review methods in `paths`, and their inline request or response examples under `content`. Use `example` or named `examples` with `value`. |
+
+The OpenAPI preview shows method, path, role, status, media type, and
+example content. Other metadata, such as servers, parameters, schemas,
+and security definitions, stays in source. This isn't an OpenAPI validator.
+
+Add `<!-- id: NAME -->` immediately before each fence to let a discussion
+follow it across edits. When something moves, doct uses the original member
+identity, not the drawing position. A duplicate or missing member stays
+unplaced. If a preview is unsupported, malformed, too large, or contains
+an external reference, you can still read and discuss the source. Doct
+doesn't retrieve references or run example requests.
+
+[Upgrade everyone sharing the review](../getting-started/installation.md#upgrade-a-shared-review)
+before **posting or sending the first technical member comment**. This
+writes [format 9](../reference/storage.md#review-format-versions). Opening
+a preview, drafting, or discussing a whole fence doesn't require format 9.
+
 ## Choose a target
 
 An **artifact** is a diagram, image reference, table, or code block. You can

@@ -9,6 +9,7 @@ import (
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/technical"
 )
 
 func diagramBlock(body string) string { return "```mermaid\n" + body + "\n```\n\n" }
@@ -333,6 +334,76 @@ func TestLimitsDoNotCreateFalseUniqueness(t *testing.T) {
 	lost(t, index(chart+strings.Repeat(diagramBlock("flowchart LR\nA -->"), 63)+chart), a, "detached")
 	if len(Build("diagram.HTmL", []byte(chart), nil).Entries()) != 0 {
 		t.Fatal("HTML offered diagram choices")
+	}
+}
+
+func TestTechnicalPlacementUsesUniqueParentAndMember(t *testing.T) {
+	const name = "<!-- id: expressions -->\n"
+	const original = "```math\nx^2\ny+1\n```"
+	first := index(name + original)
+	e := first.Entries()[0]
+	x := member(t, e, technical.Equation, "")
+	if e.Format != technical.Math || e.PreviewReason != "" || x.Artifact != e.Target.Artifact || x.Artifact.Kind != "code" {
+		t.Fatalf("unexpected rich inventory: %+v", e)
+	}
+	placed(t, first, e.Target, original)
+	placed(t, first, x, "x^2")
+
+	const reordered = "```math\ny+1\nx^2\n```"
+	moved := index("# Café\n\n" + name + reordered)
+	placed(t, moved, x, "x^2")
+	placed(t, moved, e.Target, reordered)
+
+	const duplicate = "```math\nx^2\ny+1\nx^2\n```"
+	conflict := index(name + duplicate)
+	lost(t, conflict, x, "ambiguous")
+	placed(t, conflict, member(t, conflict.Entries()[0], technical.Equation, ""), "y+1")
+
+	const unsupported = "```math\n\\unknown{x}\n```"
+	fallback := index(name + unsupported)
+	f := fallback.Entries()[0]
+	lost(t, fallback, x, "detached")
+	if f.Format != technical.Math || len(f.Elements) != 0 || fallback.Locate(x).Reason != f.PreviewReason {
+		t.Fatalf("unavailable model lost its diagnostic: %+v", f)
+	}
+	placed(t, fallback, e.Target, unsupported)
+	lost(t, index(name+original+"\n\n"+name+unsupported), x, "ambiguous")
+	lost(t, index(name+"```math\ny+1\n```"), x, "detached")
+
+	for _, test := range []struct {
+		idx    *Index
+		change func(*Entry)
+	}{
+		{first, func(e *Entry) { e.Format = technical.D2 }},
+		{fallback, func(e *Entry) { e.PreviewReason = "" }},
+	} {
+		entry := test.idx.Entries()[0]
+		test.change(&entry)
+		if _, err := FromEntries("design.md", test.idx.source, []Entry{entry}); err == nil {
+			t.Fatalf("accepted substituted preview metadata: %+v", entry)
+		}
+	}
+}
+
+func TestTechnicalSelectionPreservesContainerBytes(t *testing.T) {
+	const row = "{\r\n>     \"id\": \"latency\", \"label\": \"P95\", \"value\": -2\r\n>   }"
+	const source = "> ```chart-json\r\n> [\r\n>   " + row + "\r\n> ]\r\n> ```\r\n"
+	idx := index(source)
+	target := member(t, idx.Entries()[0], technical.ChartValue, "latency")
+	placed(t, idx, target, row)
+	a, err := idx.Select(target, idx.revision())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, changed := range []Target{
+		{Kind: technical.ChartValue, Artifact: target.Artifact, Element: "other"},
+		{Kind: technical.ChartValue, Artifact: Ref{Kind: "flowchart", Key: target.Artifact.Key}, Element: target.Element},
+		{Kind: technical.ChartValue, Artifact: target.Artifact, Element: "late\nncy"},
+		{Kind: technical.ChartValue, Artifact: target.Artifact, Element: strings.Repeat("x", 513)},
+	} {
+		if changed.ValidateAnchor(a) == nil {
+			t.Fatalf("accepted substituted chart identity: %+v", changed)
+		}
 	}
 }
 

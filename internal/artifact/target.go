@@ -13,6 +13,7 @@ import (
 	"github.com/astrojerms/doct/internal/diagram"
 	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/strictjson"
+	"github.com/astrojerms/doct/internal/technical"
 )
 
 // Target is a single comparable choice. Its zero value denotes a text
@@ -110,6 +111,10 @@ func (t Target) Validate() error {
 		if diagram.ValidElement(t.Artifact.Kind, t.Kind, t.Element) {
 			return nil
 		}
+	default:
+		if t.Artifact.Kind == "code" && technical.ValidKey(t.Kind, t.Element) {
+			return nil
+		}
 	}
 	return errors.New("invalid artifact target")
 }
@@ -140,6 +145,10 @@ func (t Target) ValidateAnchor(a anchor.Anchor) error {
 		}
 		if path != "" && (t.Kind == "region" && t.Image.Path != path || t.Kind == "artifact" && !named && ref.Key != hash([]byte(path))) {
 			return errors.New("image path does not match original destination")
+		}
+	case technical.Member(t.Kind):
+		if !markdown.QuotedTechnicalMember(t.Kind, t.Element, a.Quote) {
+			return errors.New("technical member does not match original quote")
 		}
 	case t.Kind != "artifact":
 		if !markdown.QuotedMember(ref.Kind, t.Kind, t.Element, a.Quote) {

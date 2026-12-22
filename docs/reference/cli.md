@@ -251,6 +251,12 @@ without initializing a review. To verify images, repeat `--asset` for each
 approved file relative to the local document directory. Grants apply to
 one command only. Never pass `--asset` for a URL or workspace.
 
+For a [technical fence](../guides/diagrams-and-images.md#review-a-technical-design),
+the parent remains `kind: "code"`. Its `format` identifies the preview
+syntax. `preview_reason`, when present, explains why the preview is
+unavailable. The whole fence can still be selectable. Copy a member's
+`target` to discuss that member rather than the whole fence.
+
 ### Design questions
 
 ```text

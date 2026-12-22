@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/astrojerms/doct/internal/diagram"
+	"github.com/astrojerms/doct/internal/technical"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	extast "github.com/yuin/goldmark/extension/ast"
@@ -14,8 +15,8 @@ import (
 )
 
 // The selection starts inside its container, but later lines include the
-// original Markdown indentation and blockquote prefixes. Neither is part of
-// a Mermaid statement. Only the diagram parser sees these logical lines.
+// original Markdown indentation and blockquote prefixes. Only member
+// validation sees these logical lines; stored evidence stays untouched.
 func logicalQuote(quote string) string {
 	first, rest, multi := strings.Cut(quote, "\n")
 	if !multi {
@@ -89,6 +90,12 @@ func QuotedImage(quote string) (path string, ok bool) {
 // independently of the surrounding drawing and any later source changes.
 func QuotedMember(family, kind, key, quote string) bool {
 	return diagram.MatchesStatement(family, kind, key, logicalQuote(quote))
+}
+
+// QuotedTechnicalMember checks the member evidence recoverable from the
+// original Markdown quote, without needing the complete fence.
+func QuotedTechnicalMember(kind, key, quote string) bool {
+	return technical.MatchesMember(kind, key, logicalQuote(quote))
 }
 
 // QuotedFence recovers the language and, for Mermaid, the complete identity

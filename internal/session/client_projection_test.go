@@ -69,7 +69,7 @@ func TestProjectionRebuildsOnlyUnambiguousEvidence(t *testing.T) {
 	}
 	th.AddressState = map[string]string{report.ID: review.AddressStale}
 	th.AddressedBy = map[string][]string{"wrong": {report.ID}}
-	if _, err := (remoteSession{}).checkProjection(&v); err != nil {
+	if _, err := (remoteSession{}).checkProjection(&v, false); err != nil {
 		t.Fatal(err)
 	}
 	if th.AddressState[report.ID] != review.AddressCurrent || len(th.AddressedBy) != 2 ||
@@ -77,12 +77,12 @@ func TestProjectionRebuildsOnlyUnambiguousEvidence(t *testing.T) {
 		t.Fatal("trusted the listener's evidence maps instead of deriving the links")
 	}
 	th.Suggestions = append(th.Suggestions, th.Suggestions[0])
-	if _, err := (remoteSession{}).checkProjection(&v); err == nil {
+	if _, err := (remoteSession{}).checkProjection(&v, false); err == nil {
 		t.Fatal("expanded a report under duplicate proposals")
 	}
 	th.Suggestions = th.Suggestions[:1]
 	th.Messages = append(th.Messages, th.Messages[0])
-	if _, err := (remoteSession{}).checkProjection(&v); err == nil {
+	if _, err := (remoteSession{}).checkProjection(&v, false); err == nil {
 		t.Fatal("expanded a report under duplicate feedback")
 	}
 }

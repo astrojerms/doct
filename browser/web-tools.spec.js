@@ -88,6 +88,47 @@ test('use compact Tools from the keyboard and return to the visible opener', { t
   await expect(opener).toBeFocused();
 });
 
+test('reach Review activity through overflowing compact Tools by pointer and keyboard', async ({ page, session }) => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await session.open(source);
+  const opener = tools(page);
+  const menu = page.locator('#review-tools .bar-popover');
+  const dock = page.getByRole('navigation', { name: 'Review panes' });
+  const activity = button(menu, 'Review activity');
+  const dialog = dialogFor(page, 'Review activity');
+
+  async function availableActivity() {
+    const box = await activity.boundingBox();
+    expect(box.y + box.height).toBeLessThanOrEqual((await dock.boundingBox()).y);
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    expect(await activity.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), { x, y })).toBe(true);
+    return { x, y };
+  }
+
+  await opener.click();
+  await expect(button(menu, 'Presence')).toBeVisible();
+  const box = await menu.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + 24);
+  await page.mouse.wheel(0, 600);
+  await expect.poll(() => menu.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => menu.evaluate(el => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThan(1);
+  const { x, y } = await availableActivity();
+  await page.mouse.click(x, y);
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(opener).toBeFocused();
+
+  await page.keyboard.press('Enter');
+  for (const control of await menu.getByRole('button').all()) {
+    await page.keyboard.press('Tab');
+    await expect(control).toBeFocused();
+  }
+  await expect(activity).toBeFocused();
+  await availableActivity();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+});
+
 test('keep Tools and Threads clickable with compact Name help open', async ({ page, session }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   await session.open(source);

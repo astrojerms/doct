@@ -1,5 +1,6 @@
 import {targetLabel} from './artifacts.js';
 import {answerWarning} from './questions.js';
+import {readingBottom} from './room.js';
 
 const $ = selector => document.querySelector(selector);
 const article = $('#document');
@@ -284,7 +285,7 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
     // than the rail. Measure the exact hit only when the content doesn't fit.
     const rail = $('#threads');
     const top = Math.max(0, $('.rail-heading').getBoundingClientRect().bottom);
-    const bottom = Math.min(innerHeight, rail.getBoundingClientRect().bottom);
+    const bottom = Math.min(readingBottom(), rail.getBoundingClientRect().bottom);
     const box = content.getBoundingClientRect();
     const clipped = !message && content.scrollHeight > content.clientHeight;
     if (!clipped && box.top >= top && box.bottom <= bottom) return;

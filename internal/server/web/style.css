@@ -873,6 +873,7 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
   #logout, #review-tools { margin-inline-start: auto; }
   .bar-content #author { font-size: 16px; flex: 1; min-inline-size: 5rem; }
   #review-nav { margin: 0; }
+  .bar-popover { max-height: calc(100dvh - var(--header) - var(--pane-dock) - 12px); }
   /* Keep the pane controls in reach without putting off-screen controls
      between Threads and Document in the sequential focus order. */
   #pane-nav {

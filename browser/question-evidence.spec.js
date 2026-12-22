@@ -308,8 +308,10 @@ async function expectMatchVisible(element, text) {
     const box = content.getBoundingClientRect();
     const header = document.querySelector('.rail-heading').getBoundingClientRect();
     const rail = document.querySelector('#threads').getBoundingClientRect();
-    return hit.top >= Math.max(0, header.bottom, box.top) && hit.bottom <= Math.min(innerHeight, rail.bottom, box.bottom);
-  }, text)).toBe(true);
+    const dock = document.querySelector('#pane-nav');
+    const bottom = dock.getClientRects().length ? dock.getBoundingClientRect().top : innerHeight;
+    return Math.max(Math.max(0, header.bottom, box.top) - hit.top, hit.bottom - Math.min(bottom, rail.bottom, box.bottom));
+  }, text)).toBeLessThanOrEqual(0);
 }
 
 test('a quoted search hit reveals the matching option after the question leaves the document',
@@ -402,6 +404,34 @@ test('activating a generated message hit reveals only that message and follows i
     await expect(note).not.toContainText('My explanation');
     await expect(note).not.toContainText('Answer to go');
   });
+
+test('reveal the exact generated message search hit above the compact pane dock', async ({ page, presentation }) => {
+  const { cli, present } = presentation;
+  const ready = await start(present, { markdown: source.replace('kind: approve', 'kind: clarify') });
+  const terms = Array.from({ length: 132 }, (_, i) => `Point${String(i).padStart(3, '0')}`);
+  // This line is inside the viewport after centering the answer, but behind the dock.
+  const query = terms[110];
+  await join(page, ready);
+  await activate(page, 'Question · Proceed?');
+  await page.locator('#answer-value').fill(terms.join(' '));
+  await activate(page, 'Queue answer');
+  await activate(page, 'Close questions');
+  await inspect(page);
+  const { thread_ids: [id] } = await submit(page);
+  const { messages: [opener] } = cli('thread', ready.path, id).thread;
+  await page.setViewportSize({ width: 320, height: 480 });
+
+  const entry = message(card(page, id), opener.id);
+  const body = entry.locator('.message-body');
+  await expect(body).toBeHidden();
+  await useTool(page, 'Search');
+  await page.locator('#query').fill(query);
+  const result = page.locator('#results button');
+  await expect(result).toHaveAttribute('data-message-id', opener.id);
+  await result.press('Enter');
+  await expect(entry).toBeFocused();
+  await expectMatchVisible(body.locator('code').last(), query);
+});
 
 test('search matches authored text, not answer labels, and refreshes warnings on the focused result',
   async ({ page, presentation, request }) => {

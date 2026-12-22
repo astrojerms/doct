@@ -78,6 +78,160 @@ test('zoom a D2 diagram and discuss the exact node, chart value and wireframe re
   await expect(page.locator(`figure[data-artifact-start="${api.start}"] [data-element="2"]`)).toContainText('cacheHit');
 });
 
+const technicalNotes = {
+  chart: 'How many samples?',
+  overlap: 'Did this include retries?',
+  equation: 'Define the rate.',
+  api: 'When is this response cached?',
+};
+
+function markTechnicalMembers({ file, cli }) {
+  writeFileSync(file, fixture);
+  const snapshot = cli('artifacts', file);
+  const member = (format, match) => snapshot.artifacts.find(a => a.format === format).elements.find(match);
+  const chart = member('chart-csv', e => originalQuote(fixture, e).startsWith('miss,'));
+  const equation = member('math', e => originalQuote(fixture, e).startsWith('R ='));
+  const api = member('openapi', e => e.kind === 'api-response-example');
+  function comment(member, body) {
+    const { thread, document_id } = cli('comment', file, '--author', 'Jo', '--body', body,
+      '--target', JSON.stringify(member.target), '--revision', snapshot.revision,
+      '--expected-document-id', snapshot.document_id);
+    snapshot.document_id = document_id;
+    return thread.id;
+  }
+  return {
+    chart: comment(chart, technicalNotes.chart),
+    overlap: comment(chart, technicalNotes.overlap),
+    equation: comment(equation, technicalNotes.equation),
+    api: comment(api, technicalNotes.api),
+  };
+}
+
+test('activate live technical marks by keyboard and distinguish them in forced colors', async ({ page, session, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Chromium native focus and forced-colors evidence');
+  const ids = markTechnicalMembers(session);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.emulateMedia({ forcedColors: 'active' });
+  await openLive(page, await session.start());
+
+  const chart = page.locator('.technical-chart [data-element]').filter({ hasText: 'Cache miss' });
+  const equation = page.locator('math[data-element]').filter({ has: page.locator('msqrt') });
+  const api = page.locator('.technical-openapi [data-element]').filter({ hasText: 'cacheHit' });
+  async function indicator(member, style, width) {
+    await expect(member).not.toBeFocused();
+    await expect(member).toHaveCSS('outline-style', style);
+    await expect(member).toHaveCSS('outline-width', width);
+    await expect(member).toHaveCSS('box-shadow', 'none');
+    const color = await member.evaluate(el => getComputedStyle(el).outlineColor);
+    expect(color).not.toBe('rgba(0, 0, 0, 0)');
+  }
+  await indicator(chart, 'solid', '2px');
+  await button(card(page, ids.api), 'Reply').press('Enter');
+  const message = page.locator('#message');
+  await message.fill('Keep');
+  await message.press('Space');
+  await message.press('Enter');
+  await page.keyboard.insertText('this reply');
+
+  async function show(kind, term) {
+    await useTool(page, 'Artifacts');
+    await page.locator('#artifact-query').fill(term);
+    const choice = page.locator(`#artifact-list button[data-kind="${kind}"]:visible`);
+    await expect(choice).toHaveAccessibleName(/^Show /);
+    await choice.press('Enter');
+  }
+  await show('chart-value', 'Cache miss');
+  await expect(chart).toBeFocused();
+  const picker = page.getByRole('dialog', { name: 'Overlapping discussions' });
+  for (const input of ['pointer', 'Enter', 'Space']) {
+    if (input === 'pointer') await chart.click();
+    else await page.keyboard.press(input);
+    const choices = picker.locator('button[data-kind="chart-value"]');
+    await expect(choices).toHaveCount(2);
+    await expect(choices.filter({ hasText: technicalNotes.chart })).toBeVisible();
+    const retries = choices.filter({ hasText: technicalNotes.overlap });
+    if (input === 'Space') await retries.press('Enter');
+    else {
+      await expect(retries).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(chart).toBeFocused();
+    }
+  }
+  await expect(card(page, ids.overlap)).toHaveAttribute('aria-current', 'true');
+  await indicator(chart, 'double', '4px');
+
+  for (const [kind, term, host, id, key] of [
+    ['equation', 'sqrt', equation, ids.equation, 'Enter'],
+    ['api-response-example', '', api, ids.api, 'Space'],
+  ]) {
+    await show(kind, term);
+    await expect(host).toBeFocused();
+    await page.keyboard.press(key);
+    await expect(card(page, id)).toHaveAttribute('aria-current', 'true');
+  }
+  await expect(message).toHaveValue('Keep \nthis reply');
+  await button(page.locator('#composer'), 'Cancel').press('Enter');
+  await useTool(page, 'Artifacts');
+  await page.locator('#artifact-query').fill('Cache hit');
+  await page.locator('#artifact-list button[data-kind="chart-value"]:visible').press('Enter');
+  await expect(message).toBeFocused();
+  await indicator(page.locator('.technical-chart [data-element]').filter({ hasText: 'Cache hit' }), 'dashed', '3px');
+  await indicator(chart, 'solid', '2px');
+  await indicator(api, 'double', '4px');
+});
+
+test('browse offline technical discussions without replacing MathML or JSON semantics', async ({ page, binary, session, workDir, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Chromium accessibility-tree evidence');
+  markTechnicalMembers(session);
+  const output = join(workDir, 'technical.html');
+  execFileSync(binary, ['export', session.file, '--html', '-o', output, '--with-discussions'], { timeout: 10000 });
+  await page.goto(pathToFileURL(output).href);
+
+  const cdp = await page.context().newCDPSession(page);
+  const { root } = await cdp.send('DOM.getDocument');
+  async function accessibilityNodes(selector) {
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+    const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId });
+    return nodes;
+  }
+
+  const math = 'math[data-element].artifact-mark';
+  const response = '.technical-openapi [data-element].artifact-mark';
+  const [mathNode] = await accessibilityNodes(math);
+  expect(mathNode).toMatchObject({
+    ignored: false, role: { value: 'MathMLMath' }, name: { value: expect.stringMatching(/^Equation: R =/) },
+  });
+  const payload = await accessibilityNodes(`${response} pre code`);
+  expect(payload).toEqual(expect.arrayContaining([expect.objectContaining({
+    ignored: false, role: expect.objectContaining({ value: 'StaticText' }),
+    name: expect.objectContaining({ value: expect.stringContaining('"cached": true') }),
+  })]));
+  await expect(page.locator(response)).not.toHaveAttribute('role', 'button');
+
+  const notes = page.locator('#threads .card');
+  for (const [selector, body, key] of [[math, technicalNotes.equation, 'Space'], [response, technicalNotes.api, 'Enter']]) {
+    const note = notes.filter({ hasText: body });
+    const control = page.locator(`${selector} + button`).and(page.getByRole('button', { name: /^Show discussion\b/ }));
+    await expect(control).toBeVisible();
+    await button(note, 'Show target').press('Enter');
+    await expect(control).toBeFocused();
+    await page.keyboard.press(key);
+    await expect(note).toBeFocused();
+  }
+
+  const chart = page.locator('.technical-chart li.artifact-mark');
+  const control = chart.getByRole('button', { name: /^Show discussion\b/ });
+  await expect(control).toHaveCount(1);
+  await control.press('Enter');
+  const current = page.locator('#threads .card[aria-current]');
+  await expect(current).toBeFocused();
+  await expect(current).toContainText(/How many samples\?|Did this include retries\?/);
+  const first = await current.textContent();
+  await control.press('Space');
+  const other = first.includes(technicalNotes.chart) ? technicalNotes.overlap : technicalNotes.chart;
+  await expect(notes.filter({ hasText: other })).toBeFocused();
+});
+
 test('compare technical revisions offline and keep unsafe or ungranted evidence passive', async ({ page, binary, session, workDir }) => {
   const { file, cli } = session;
   const unresolved = '{"openapi":"3.1.0","paths":{},"components":{"schemas":{"X":{"$ref":"https://outside.invalid/missing.json"}}}}';

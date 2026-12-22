@@ -38,7 +38,7 @@
   stroke-width: 3px;
   vector-effect: non-scaling-stroke;
 }
-#document.can-pick-artifacts .technical-view .artifact-choice:hover {
+#document.can-pick-artifacts .technical-view .artifact-choice:hover:not(.artifact-mark, .artifact-draft) {
   outline: 2px solid var(--green);
   outline-offset: -2px;
 }

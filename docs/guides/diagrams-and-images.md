@@ -151,7 +151,7 @@ the wireframe, grant `img/queue.svg` explicitly and [select a region](#select-a-
 
 | Fence | What you can review |
 | --- | --- |
-| `d2` | Flat nodes, directed connections, plain or quoted labels, and `direction: right`, `left`, `down`, or `up`. Use `#` for a comment. |
+| `d2` | Flat nodes, directed connections, plain or quoted labels, and `direction: right`, `left`, `down`, or `up`. IDs are case-insensitive. Use `#` for a comment. Deletion overrides are source-only; quote `"null"` to use it as a label. |
 | `math` | One expression per nonblank line. Use groups, subscripts, superscripts, `\frac{a}{b}`, `\sqrt{x}`, and supported Greek symbols. |
 | `chart-csv`, `chart-json` | Labeled bar charts with finite, signed values. Use the CSV header `id,label,value` or a JSON array of objects with those fields. Use a different `id` for each record. |
 | `openapi` | Inline OpenAPI 3.0 or 3.1 JSON. Review methods in `paths`, and their inline request or response examples under `content`. Use `example` or named `examples` with `value`. |

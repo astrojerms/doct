@@ -104,13 +104,18 @@ func (d *RemoteDocument) Watch(ctx context.Context, changed func(string) error, 
 // still let millions of empty JSON objects allocate full Thread values.
 // Strict decoding also rejects conflicting duplicate identity fields.
 type workspaceResponse struct {
-	out     any
-	catalog bool
+	out          any
+	catalog      bool
+	legacySource bool
 }
 
 func (r workspaceResponse) UnmarshalJSON(data []byte) error {
 	if !r.catalog {
-		return projectionSchema(true).Decode(data, r.out, checkProjectionField)
+		check := checkProjectionField
+		if r.legacySource {
+			check = checkLegacyProjectionField
+		}
+		return projectionSchema(true).Decode(data, r.out, check)
 	}
 	// 200 inbox rows with up to three reasons each.
 	const records = 1024

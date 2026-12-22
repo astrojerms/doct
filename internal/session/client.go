@@ -86,11 +86,17 @@ func (s remoteSession) readView(ctx context.Context) (View, error) {
 	return view, err
 }
 
+type snapshotResponse struct {
+	view      View
+	technical bool
+}
+
 func (s remoteSession) readSnapshot(ctx context.Context) (View, *artifact.Index, error) {
-	var view View
-	if err := s.requestJSON(ctx, "/api/document", nil, &view); err != nil {
+	var response snapshotResponse
+	if err := s.requestJSON(ctx, "/api/document", nil, &response); err != nil {
 		return View{}, nil, err
 	}
+	view := response.view
 	if view.Presentation != nil && !s.presentationTarget() {
 		return View{}, nil, ErrAccess
 	}
@@ -106,7 +112,7 @@ func (s remoteSession) readSnapshot(ctx context.Context) (View, *artifact.Index,
 	if view.Revision == "" || view.Threads == nil {
 		return View{}, nil, errors.New("incomplete session document")
 	}
-	index, err := s.checkProjection(&view)
+	index, err := s.checkProjection(&view, response.technical)
 	if err != nil {
 		return View{}, nil, err
 	}
@@ -445,10 +451,23 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 	if snapshot {
 		reader = snapshotBody{reader}
 	}
+	var technical bool
+	if path == "/api/document" {
+		if versions := resp.Header.Values(TechnicalArtifactsHeader); len(versions) != 0 {
+			if len(versions) != 1 || versions[0] != "1" {
+				return fmt.Errorf("%w: invalid technical artifact response version", ErrAccess)
+			}
+			technical = true
+		}
+		if snapshot, ok := out.(*snapshotResponse); ok {
+			snapshot.technical = technical
+			out = &snapshot.view
+		}
+	}
 	dst := out
 	var limited io.LimitedReader
 	if path == "/api/document" {
-		dst = &openDocument{out}
+		dst = &openDocument{out: out, technical: technical}
 	} else if path == "/api/threads" {
 		dst = &actionResponse{out.(*Result)}
 	}
@@ -466,7 +485,7 @@ func (s remoteSession) requestJSON(ctx context.Context, path string, input, out 
 		}
 		limited = io.LimitedReader{R: reader, N: limit + 1}
 		reader = &limited
-		dst = &workspaceResponse{out, catalog}
+		dst = &workspaceResponse{out: out, catalog: catalog, legacySource: path == "/api/document" && !technical}
 	}
 	dec := json.NewDecoder(reader)
 	if err := dec.Decode(dst); err != nil {

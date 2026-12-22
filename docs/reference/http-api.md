@@ -29,7 +29,7 @@ running on the default port, run this in a second terminal:
 
 ```sh
 curl -sS -H 'Doct-View: source' -H 'Doct-Work: 1' -H 'Doct-Questions: 1' \
-  http://127.0.0.1:7331/api/document
+  -H 'Doct-Technical-Artifacts: 1' http://127.0.0.1:7331/api/document
 ```
 
 Replace the origin if doct printed a different one. A file without a review
@@ -79,6 +79,28 @@ Choose the view by request header:
   header, independently of `Doct-Work: 1`. Use it again on refresh and
   preflight, including for workspace documents. Neither header adds
   `headings` or `summary`.
+
+**Technical artifact compatibility.** In the source view, send exactly one
+`Doct-Technical-Artifacts: 1` header on each snapshot GET, including workspace
+reads and refreshes. A listener that supports this version returns
+`Doct-Technical-Artifacts: 1` with the snapshot. Check the response header
+before interpreting the inventory. This opt-in is independent of `Doct-Work`
+and `Doct-Questions`. The rendered view includes technical artifacts without
+this header.
+
+With this version, a technical fence's `artifacts` entry keeps its `code`
+target and can include `format` (`d2`, `math`, `chart-csv`, `chart-json`, or
+`openapi`), a `preview_reason` when the preview is unavailable, and `elements`
+with typed targets and original source ranges. A missing, unsupported, or
+repeated request header leaves technical fences as ordinary code without this
+metadata or these members. Whole-fence targets, ranges, and placement still
+apply. If a technical member discussion is visible, the source view returns
+`400` instead of omitting that discussion.
+
+An older listener can omit the response header. Verify its plain inventory
+against the source and don't infer technical member targets. With exactly one
+`Doct-Technical-Artifacts: 1` response header, verify the full technical
+inventory against the source. Reject unsupported or repeated response headers.
 
 **Answer compatibility.** If your client understands design answers, send
 exactly one `Doct-Questions: 1` header on every snapshot GET, including

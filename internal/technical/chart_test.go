@@ -104,6 +104,88 @@ func TestChartRejectsInvalidOrOverBudgetInput(t *testing.T) {
 	}
 }
 
+func TestChartJSONUnicodeEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, quote, id string
+		want            bool
+	}{
+		{"literal replacement character", `{"id":"�","label":"A","value":1}`, "�", true},
+		{"escaped replacement and surrogate pair", `{"\u0069d":"\ufffd\ud83d\ude00","label":"A","value":1}`, "�😀", true},
+		{"escaped backslash", `{"id":"�\\ud800","label":"A","value":1}`, `�\ud800`, true},
+		{"unpaired high surrogate", `{"id":"\ud800","label":"A","value":1}`, "�", false},
+		{"unpaired low surrogate", `{"id":"\udc00","label":"A","value":1}`, "�", false},
+		{"high surrogate followed by non-surrogate", `{"id":"\ud800\u0041","label":"A","value":1}`, "�A", false},
+		{"unpaired surrogate in label", `{"id":"a", "label" : "\udc00","value":1}`, "a", false},
+		{"unpaired surrogate in key", `{"id":"a","label":"A","val\udc00ue":1}`, "a", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const prefix = "[\n  "
+			p, err := Parse(ChartJSON, prefix+tc.quote+"\n]")
+			if tc.want {
+				if err != nil || len(p.Elements) != 1 {
+					t.Fatalf("Parse = %v and %d members, want one member", err, len(p.Elements))
+				}
+				if e := p.Elements[0]; e.Key != tc.id || e.Start != len(prefix) || e.End != len(prefix)+len(tc.quote) {
+					t.Errorf("incorrect identity or source span: %#v", e)
+				}
+			} else if err != ErrUnsupported || p.Markup != "" || len(p.Elements) != 0 {
+				t.Errorf("Parse = %v and %d members, want unsupported and no preview", err, len(p.Elements))
+			}
+			if got := MatchesMember(ChartValue, tc.id, tc.quote); got != tc.want {
+				t.Errorf("MatchesMember = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestChartDecimalZeroAndSubnormalEvidence(t *testing.T) {
+	for _, format := range []string{ChartCSV, ChartJSON} {
+		t.Run(format, func(t *testing.T) {
+			for _, tc := range []struct {
+				number string
+				bars   int // -1 means unsupported.
+			}{
+				{"1e-1000", -1},
+				{"-2e-324", -1},
+				{"0e+1000", 0},
+				{"-0.00E-1000", 0},
+				{"3e-324", 1},
+				{"-5e-324", 1},
+				{"+1e-1000", -1},
+				{"+0e-1000", 0},
+			} {
+				if format == ChartJSON && strings.HasPrefix(tc.number, "+") {
+					continue // An explicit leading plus is CSV-only.
+				}
+				t.Run(tc.number, func(t *testing.T) {
+					quote := "a,A," + tc.number
+					body := "id,label,value\n" + quote
+					if format == ChartJSON {
+						quote = `{"id":"a","label":"A","value":` + tc.number + `}`
+						body = "[" + quote + "]"
+					}
+					p, err := Parse(format, body)
+					if tc.bars < 0 {
+						if err != ErrUnsupported || p.Markup != "" || len(p.Elements) != 0 {
+							t.Errorf("Parse = %v and %d members, want unsupported and no preview", err, len(p.Elements))
+						}
+					} else {
+						if err != nil || len(p.Elements) != 1 {
+							t.Fatalf("Parse = %v and %d members, want one member", err, len(p.Elements))
+						}
+						if strings.Count(p.Markup, "<rect ") != tc.bars || !strings.Contains(p.Markup, ">"+tc.number+"<") {
+							t.Errorf("want %d bars and the exact number %q, got %s", tc.bars, tc.number, p.Markup)
+						}
+					}
+					if got := MatchesMember(ChartValue, "a", quote); got != (tc.bars >= 0) {
+						t.Errorf("incorrect evidence matching for %q: %t", quote, got)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestChartSignedExtremeValues(t *testing.T) {
 	p, err := Parse(ChartCSV, "id,label,value\nlo,<lower>,-1.7976931348623157e308\nzero,Zero,-0\nhi,&upper,1.7976931348623157e308")
 	if err != nil {

@@ -32,6 +32,13 @@ Technical artifact members SHALL use a unique compatible parent, typed identity,
 - **THEN** the original whole-fence target, quote and discussion ID still resolve under the existing code rules
 - **AND** a newly selected member does not replace that whole-fence target
 
+#### Scenario: Connect clients across the preview upgrade
+
+- **GIVEN** a document with technical fences and discussions compatible with an earlier client
+- **WHEN** a newer source client connects to an earlier listener, or an earlier source client connects to a newer listener
+- **THEN** they can inspect the same whole-fence code targets without silently inventing technical member choices
+- **AND** a client that cannot faithfully read a published member receives a compatibility diagnostic rather than a misleading partial review
+
 #### Scenario: Upgrade only on a committed member
 
 - **WHEN** a user reads, compares, drafts, rejects a stale write, or publishes a previously supported whole-fence target

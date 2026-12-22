@@ -145,7 +145,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     if (event.isComposing) return;
     if (event.key === 'Enter' && event.target === query) {
       event.preventDefault();
-      list.querySelector('button:enabled:not([hidden])')?.click();
+      if (!event.repeat) list.querySelector('button:enabled:not([hidden])')?.click();
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const choices = [query, ...list.querySelectorAll('button:enabled:not([hidden])')];
@@ -305,6 +305,19 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       return;
     }
     event.preventDefault();
+    openDiscussions(matches);
+  });
+
+  article.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        (event.key !== 'Enter' && event.key !== ' ') || !event.target.matches('.technical-view [data-element]')) return;
+    const matches = marked.get(event.target);
+    if (!matches?.length) return;
+    event.preventDefault();
+    if (!event.repeat) openDiscussions(matches);
+  });
+
+  function openDiscussions(matches) {
     if (matches.length === 1) return visit(matches[0].id);
     overlapping = true;
     for (const {id, target, status, messages} of matches) {
@@ -316,7 +329,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       });
     }
     browse('Overlapping discussions', 'Choose a discussion to open.');
-  });
+  }
 
   function mark(threads, activeID, draftTarget) {
     if (overlapping) close();

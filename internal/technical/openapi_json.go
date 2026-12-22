@@ -86,13 +86,19 @@ func (r openAPIJSONReader) start(separator byte) int {
 	return i
 }
 
+func (r openAPIJSONReader) validString(start int, decoded string) bool {
+	return validJSONString(r.source[start-r.prefix:int(r.dec.InputOffset())-r.prefix], decoded)
+}
+
 // encoding/json replaces unpaired surrogates with U+FFFD. Reject those
 // instead of giving two different authored strings the same identity.
-func (r openAPIJSONReader) validString(start int, decoded string) bool {
+// raw ends at the decoded string token and may include a leading separator
+// or whitespace consumed by the decoder.
+func validJSONString(raw, decoded string) bool {
 	if !strings.ContainsRune(decoded, unicode.ReplacementChar) {
 		return true
 	}
-	raw := r.source[start-r.prefix : int(r.dec.InputOffset())-r.prefix]
+	raw = strings.TrimLeft(raw, " \t\r\n,:")
 	for i := 1; i < len(raw)-1; i++ {
 		if raw[i] != '\\' {
 			continue

@@ -25,12 +25,12 @@ func ParseD2(source string) (*Diagram, error) {
 	}
 	d := &Diagram{Kind: Flowchart, Direction: TB}
 	byID := make(map[string]int)
-	add := func(id, label string, span Span, declaration bool) {
-		i, ok := byID[id]
+	add := func(id d2ID, label string, span Span, declaration bool) {
+		i, ok := byID[id.key]
 		if !ok {
 			i = len(d.Nodes)
-			byID[id] = i
-			d.Nodes = append(d.Nodes, Node{ID: id, Label: id, Shape: Rectangle})
+			byID[id.key] = i
+			d.Nodes = append(d.Nodes, Node{ID: id.key, Label: id.spelling, Shape: Rectangle})
 		}
 		n := &d.Nodes[i]
 		if declaration {
@@ -69,10 +69,10 @@ func ParseD2(source string) (*Diagram, error) {
 			}
 			count++
 			span := Span{start, start + end}
-			add(record.from, record.label, span, record.to == "")
-			if record.to != "" {
+			add(record.from, record.label, span, record.to.key == "")
+			if record.to.key != "" {
 				add(record.to, "", span, false)
-				d.Edges = append(d.Edges, Edge{From: record.from, To: record.to, Label: record.label, Arrow: Directed,
+				d.Edges = append(d.Edges, Edge{From: record.from.key, To: record.to.key, Label: record.label, Arrow: Directed,
 					Span: span, member: member{span: span}})
 			}
 			if len(d.Nodes)+len(d.Edges) > maxStatements {
@@ -99,33 +99,36 @@ func MatchesD2Statement(kind, key, quote string) bool {
 	}
 	switch kind {
 	case "node":
-		return key != "" && (key == r.from || key == r.to)
+		return key != "" && (key == r.from.key || key == r.to.key)
 	case "edge":
-		return r.to != "" && key == edgeKey(Flowchart, r.from, r.to, string(Directed), "", "", r.label)
+		return r.to.key != "" && key == edgeKey(Flowchart, r.from.key, r.to.key, string(Directed), "", "", r.label)
 	}
 	return false
 }
 
+type d2ID struct {
+	key      string // D2 identifiers are ASCII case-insensitive.
+	spelling string // The authored identifier is also the default label.
+}
+
 type d2Record struct {
-	from, to, label string
-	direction       Direction
+	from, to  d2ID
+	label     string
+	direction Direction
 }
 
 // Read one statement from a non-indented line suffix, including its label
 // but excluding any separator, trailing spaces, or inline comment.
 func readD2Statement(text string) (d2Record, int, error) {
 	from, tail := takeD2ID(text)
-	if from == "" {
-		return d2Record{}, 0, errD2Unsupported
-	}
 	record := d2Record{from: from}
-	directive := from == "direction"
-	if !directive && !d2NodeID(from) {
+	directive := from.spelling == "direction"
+	if !directive && !d2NodeID(from.key) {
 		return d2Record{}, 0, errD2Unsupported
 	}
 	if arrow, ok := strings.CutPrefix(strings.TrimLeft(tail, " \t"), "->"); ok && !directive {
 		record.to, tail = takeD2ID(strings.TrimLeft(arrow, " \t"))
-		if !d2NodeID(record.to) {
+		if !d2NodeID(record.to.key) {
 			return d2Record{}, 0, errD2Unsupported
 		}
 	}
@@ -151,10 +154,13 @@ func readD2Statement(text string) (d2Record, int, error) {
 				}
 			}
 		} else {
+			if record.to.key == "" && value[:size] == "null" {
+				return d2Record{}, 0, errD2Unsupported // An unquoted null deletes the node.
+			}
 			record.label = label
 		}
-	} else if record.to == "" {
-		record.label = record.from
+	} else if record.to.key == "" {
+		record.label = from.spelling
 	}
 	if directive && record.direction == "" {
 		return d2Record{}, 0, errD2Unsupported
@@ -165,7 +171,7 @@ func readD2Statement(text string) (d2Record, int, error) {
 	return record, end, nil
 }
 
-func takeD2ID(text string) (id, rest string) {
+func takeD2ID(text string) (d2ID, string) {
 	end := 0
 	for end < len(text) {
 		c := text[end]
@@ -176,13 +182,14 @@ func takeD2ID(text string) (id, rest string) {
 		end++
 	}
 	if end > 64 || !joinedName.MatchString(text[:end]) {
-		return "", text
+		return d2ID{}, text
 	}
-	return text[:end], text[end:]
+	spelling := text[:end]
+	return d2ID{key: strings.ToLower(spelling), spelling: spelling}, text[end:]
 }
 
-func d2NodeID(id string) bool {
-	switch strings.ToLower(id) {
+func d2NodeID(key string) bool {
+	switch key {
 	case "", "_", "direction", "label", "shape", "icon", "near", "tooltip", "link", "width", "height", "top", "left",
 		"style", "class", "classes", "constraint", "source-arrowhead", "target-arrowhead", "vars", "layers", "scenarios", "steps",
 		"grid-rows", "grid-columns", "grid-gap", "vertical-gap", "horizontal-gap":

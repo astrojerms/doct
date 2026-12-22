@@ -6,6 +6,21 @@ import (
 	"testing"
 )
 
+func TestD2MixedCaseAdjacency(t *testing.T) {
+	d, err := ParseD2("Cache\ncache -> Worker\nWORKER -> CACHE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Nodes) != 2 || d.Nodes[0].Label != "Cache" || d.Nodes[1].Label != "Worker" {
+		t.Fatalf("expected one node per ID with authored labels, got %#v", d.Nodes)
+	}
+	if len(d.Edges) != 2 ||
+		d.Edges[0].From != d.Nodes[0].ID || d.Edges[0].To != d.Nodes[1].ID ||
+		d.Edges[1].From != d.Nodes[1].ID || d.Edges[1].To != d.Nodes[0].ID {
+		t.Fatalf("mixed-case references did not connect the same nodes: %#v", d.Edges)
+	}
+}
+
 func TestD2Directions(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

@@ -11,6 +11,7 @@ import (
 	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/strictjson"
+	"github.com/astrojerms/doct/internal/technical"
 )
 
 // Keep the stored record budget separate from each derived projection.
@@ -157,6 +158,15 @@ func checkProjectionField(field string, value any) error {
 	return nil
 }
 
+func checkLegacyProjectionField(field string, value any) error {
+	if field == "artifacts" {
+		if keys, ok := value.(map[string]bool); ok && (keys["format"] || keys["preview_reason"]) {
+			return ErrAccess
+		}
+	}
+	return checkProjectionField(field, value)
+}
+
 // Keep older, text-only results readable. A response containing a target or
 // address must have exactly one interpretation, including its enclosing fields.
 type actionResponse struct{ out *Result }
@@ -214,10 +224,10 @@ func (v *View) hasTargets() bool {
 
 // Validate the complete authorized projection before filtering it. An older
 // text-only listener has no inventory; never synthesize choices on its behalf.
-func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
+func (s remoteSession) checkProjection(v *View, technicalArtifacts bool) (*artifact.Index, error) {
 	var index *artifact.Index
 	var source []byte
-	needIndex := v.Artifacts != nil || v.hasTargets()
+	needIndex := technicalArtifacts || v.Artifacts != nil || v.hasTargets()
 	if needIndex || v.Questions != nil || v.QuestionScan != "" || v.hasAddresses() {
 		source = []byte(v.Markdown)
 		// openDocument already checked the revision for presentations.
@@ -240,7 +250,11 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 			}
 		}
 		var err error
-		index, err = artifact.FromEntries(v.Path, source, v.Artifacts)
+		if technicalArtifacts {
+			index, err = artifact.FromEntries(v.Path, source, v.Artifacts)
+		} else {
+			index, err = artifact.FromLegacyEntries(v.Path, source, v.Artifacts)
+		}
 		if err != nil {
 			return nil, ErrAccess
 		}
@@ -268,7 +282,7 @@ func (s remoteSession) checkProjection(v *View) (*artifact.Index, error) {
 		if t.Target.IsZero() {
 			continue
 		}
-		if v.DocumentID == "" || !t.validTarget() {
+		if v.DocumentID == "" || !t.validTarget() || !technicalArtifacts && technical.Member(t.Target.Kind) {
 			return nil, ErrAccess
 		}
 		loc := index.Locate(t.Target)

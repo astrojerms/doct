@@ -25,13 +25,22 @@ func newChartRecord(id, label, number string, start, end int) (chartRecord, erro
 	}
 	// CSV permits signed decimal spellings that JSON does not (e.g. +.5),
 	// but ParseFloat also permits Go-specific hex floats and separators.
+	nonzero, exponent := false, false
 	for i := range len(number) {
-		if c := number[i]; (c < '0' || c > '9') && c != '.' && c != '+' && c != '-' && c != 'e' && c != 'E' {
+		switch c := number[i]; {
+		case c >= '0' && c <= '9':
+			nonzero = nonzero || !exponent && c != '0'
+		case c == 'e' || c == 'E':
+			exponent = true
+		case c == '.' || c == '+' || c == '-':
+		default:
 			return chartRecord{}, ErrUnsupported
 		}
 	}
 	value, err := strconv.ParseFloat(number, 64)
-	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+	// ParseFloat reports overflow but can round a nonzero decimal to zero
+	// without an error. Digits in the exponent don't make a zero nonzero.
+	if err != nil || value == 0 && nonzero {
 		return chartRecord{}, ErrUnsupported
 	}
 	return chartRecord{id: id, label: label, number: number, value: value, start: start, end: end}, nil
@@ -108,7 +117,7 @@ func chartJSONDecoder(body string) *json.Decoder {
 	return d
 }
 
-func readChartJSONRow(d *json.Decoder, start int) (chartRecord, error) {
+func readChartJSONRow(d *json.Decoder, body string, start int) (chartRecord, error) {
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return chartRecord{}, ErrUnsupported
 	}
@@ -120,12 +129,18 @@ func readChartJSONRow(d *json.Decoder, start int) (chartRecord, error) {
 	var id, label, number string
 	seen := 0
 	for d.More() {
-		key, err := d.Token()
+		offset := int(d.InputOffset())
+		token, err := d.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || !validJSONString(body[offset:int(d.InputOffset())], key) {
+			return chartRecord{}, ErrUnsupported
+		}
+		offset = int(d.InputOffset())
+		value, err := d.Token()
 		if err != nil {
 			return chartRecord{}, ErrUnsupported
 		}
-		value, err := d.Token()
-		if err != nil {
+		if s, ok := value.(string); ok && !validJSONString(body[offset:int(d.InputOffset())], s) {
 			return chartRecord{}, ErrUnsupported
 		}
 		switch key {
@@ -171,7 +186,7 @@ func readChartJSON(body string) ([]chartRecord, error) {
 		// InputOffset is after the previous token, not necessarily at the
 		// next object. The decoder validates all skipped separators.
 		start := len(body) - len(strings.TrimLeft(body[int(d.InputOffset()):], " \t\r\n,"))
-		record, err := readChartJSONRow(d, start)
+		record, err := readChartJSONRow(d, body, start)
 		if err != nil {
 			return nil, err
 		}
@@ -188,7 +203,7 @@ func readChartJSON(body string) ([]chartRecord, error) {
 
 func chartMember(key, quote string) bool {
 	if strings.HasPrefix(quote, "{") {
-		record, err := readChartJSONRow(chartJSONDecoder(quote), 0)
+		record, err := readChartJSONRow(chartJSONDecoder(quote), quote, 0)
 		if err == nil && record.end == len(quote) && record.id == key {
 			return true
 		}

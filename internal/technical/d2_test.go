@@ -44,8 +44,52 @@ func TestD2PreviewEvidence(t *testing.T) {
 	}
 }
 
+func TestD2CaseStableEvidence(t *testing.T) {
+	const (
+		upperNode = `CACHE: Hot Cache`
+		upperEdge = `Cache->WORKER: "Hit"`
+		lowerNode = `cache: Hot Cache`
+		lowerEdge = `cache -> worker: Hit`
+	)
+	var upperKeys map[[2]string]string
+	for _, input := range []struct{ node, edge string }{{upperNode, upperEdge}, {lowerNode, lowerEdge}} {
+		source := "  " + input.node + "\r\n  " + input.edge + " # inline comment"
+		p, err := Parse(D2, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quotes := make(map[[2]string]string)
+		if len(p.Elements) != 3 {
+			t.Fatalf("expected two nodes and an edge for %q, got %#v", source, p.Elements)
+		}
+		for _, el := range p.Elements {
+			id := [2]string{el.Kind, el.Key}
+			quote := input.edge
+			if id == [2]string{D2Node, "cache"} {
+				quote = input.node
+			}
+			if el.Reason != "" || source[el.Start:el.End] != quote || !MatchesMember(el.Kind, el.Key, quote) {
+				t.Errorf("unexpected evidence for %q: %#v, want %q", source, el, quote)
+			}
+			quotes[id] = quote
+		}
+		if upperKeys == nil {
+			upperKeys = quotes
+			continue
+		}
+		for id, upperQuote := range upperKeys {
+			if _, ok := quotes[id]; !ok || !MatchesMember(id[0], id[1], upperQuote) {
+				t.Errorf("lowercase drawing does not retain %v with stored evidence %q", id, upperQuote)
+			}
+			if id[0] == D2Edge && MatchesMember(D2Edge, id[1], "CACHE -> WORKER: hit") {
+				t.Error("folding IDs must not fold the edge label")
+			}
+		}
+	}
+}
+
 func TestD2DuplicateChoices(t *testing.T) {
-	preview, err := parseD2("a: First\na: Renamed\nb: Renamed\na -> b: copied\na->b: 'copied'\na -> b: separate")
+	preview, err := parseD2("a: First\nA: Renamed\nb: Renamed\na -> b: copied\nA->B: 'copied'\na -> b: separate")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +118,7 @@ func TestD2Fallback(t *testing.T) {
 		"direction", "direction: sideways", "direction: right\ndirection: up", `direction: "left"`,
 		"a: { x: hidden }", "a.style.fill: red", "style: unsupported", "a: |md text", "a: @import", "...@import", "_ -> a", "a -> _.b",
 		"a -> b -> c", "a <- b", "a -- b", `a: "unterminated`, `a: "unknown\q"`, `a: "foo" extra`, "b\ra",
+		"valid: null", "valid:  null  # delete", "Valid: null; other: replacement",
 	} {
 		preview, err := parseD2("valid -> neighbor\n" + source)
 		if err != ErrUnsupported || preview.Markup != "" || len(preview.Elements) != 0 {
@@ -88,6 +133,23 @@ func TestD2Fallback(t *testing.T) {
 		preview, err := parseD2(source)
 		if err != ErrLimit || preview.Markup != "" || len(preview.Elements) != 0 {
 			t.Errorf("over-limit input (%d bytes) left a preview or returned the wrong error: %v", len(source), err)
+		}
+	}
+}
+
+func TestD2QuotedNullStaysLabel(t *testing.T) {
+	for _, quote := range []string{`Node: "null"`, `Node: 'null'`} {
+		p, err := Parse(D2, quote)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Elements) != 1 || !strings.Contains(p.Markup, ">null</text>") {
+			t.Fatalf("%q did not render a node labeled null", quote)
+		}
+		el := p.Elements[0]
+		if el.Kind != D2Node || el.Key != "node" || quote[el.Start:el.End] != quote ||
+			!MatchesMember(el.Kind, el.Key, quote) || MatchesMember(el.Kind, el.Key, "Node: null") {
+			t.Fatalf("bad null evidence for %q: %#v", quote, el)
 		}
 	}
 }

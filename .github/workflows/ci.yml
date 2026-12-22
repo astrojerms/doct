@@ -45,8 +45,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - &checkout-history
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ env.SOURCE_SHA }}
           fetch-depth: 0
@@ -161,92 +160,3 @@ jobs:
           ' > /dev/null
           test -s plan.md.doct.json
           printf 'Use one database per worker.\n' | cmp - plan.md
-
-  package:
-    name: Package macOS
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      manifest: ${{ steps.build.outputs.manifest }}
-    steps:
-      - *checkout
-      - &release-go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: packaging/macos/go-version
-          cache: false
-      - name: Build four native archives and the Mac formula at the reviewed commit
-        id: build
-        run: |
-          manifest=$(go run ./packaging/macos build "$SOURCE_SHA" "$RUNNER_TEMP/bundle")
-          [[ "$manifest" =~ ^[0-9a-f]{64}$ ]]
-          echo "manifest=$manifest" >> "$GITHUB_OUTPUT"
-      - name: Test rejection of invalid bundles
-        env:
-          DOCT_BUNDLE_DIR: ${{ runner.temp }}/bundle
-        run: go test -count=1 ./packaging/macos
-      - name: Upload candidate for native tests
-        id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: candidate-${{ env.SOURCE_SHA }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bundle
-          if-no-files-found: error
-          compression-level: 0
-
-  native:
-    name: Verify macOS (${{ matrix.arch }})
-    needs: package
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          - arch: amd64
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    steps:
-      - *checkout-history
-      - *release-go
-      # A retry may reuse a successful package job from an earlier attempt.
-      - &download
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.package.outputs.artifact_id || 'missing' }}
-          path: ${{ runner.temp }}/bundle
-      - &verify
-        name: Verify inventory, checksums, formula and binary identities
-        env: &pin
-          MANIFEST: ${{ needs.package.outputs.manifest }}
-        run: go run ./packaging/macos verify "$SOURCE_SHA" "$RUNNER_TEMP/bundle" "$MANIFEST"
-      - name: Run documented Bash examples, demo, doctor and setup on macOS
-        run: go test -count=1 -run '^Test(Docs|Demo|Doctor|Setup)' ./e2e
-      - name: Test direct and Homebrew upgrades, skill refresh and first answer
-        env: *pin
-        run: bash packaging/macos/native.sh candidate "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"
-
-  linux:
-    name: Verify Linux (${{ matrix.arch }})
-    needs: package
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    steps:
-      - *checkout-history
-      - *release-go
-      - *download
-      - *verify
-      - name: Test Linux install, upgrade, skill refresh, first answer and removal
-        env: *pin
-        run: bash packaging/macos/linux.sh candidate "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"

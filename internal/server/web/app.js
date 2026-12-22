@@ -7,7 +7,7 @@ import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
 import {answerDetails, answerSummary, answerText, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
 import {createReader} from './reader.js';
-import {createRoom, firstFragment} from './room.js';
+import {createRoom, firstFragment, readingBottom} from './room.js';
 import {createRounds} from './rounds.js';
 import {createWorkspace} from './workspace.js';
 
@@ -459,7 +459,7 @@ function showTools(event) {
   if (event) {
     event.preventDefault();
     tools.style.left = `${Math.max(8, Math.min(event.clientX, innerWidth - tools.offsetWidth - 8))}px`;
-    tools.style.top = `${Math.max(8, Math.min(event.clientY, innerHeight - tools.offsetHeight - 8))}px`;
+    tools.style.top = `${Math.max(8, Math.min(event.clientY, readingBottom() - tools.offsetHeight - 8))}px`;
   } else {
     tools.style.left = tools.style.top = '';
   }
@@ -1467,7 +1467,7 @@ function passage(range, rect = firstFragment(range)) {
   if (!rect) return;
   revealLine(range, rect);
   const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
-  const bottom = searchHit && !tools.hidden ? tools.getBoundingClientRect().top : innerHeight;
+  const bottom = searchHit && !tools.hidden ? tools.getBoundingClientRect().top : readingBottom();
   if (rect.top < top || rect.bottom > bottom) {
     const space = Math.max(0, bottom - top - rect.height);
     window.scrollBy(0, rect.top - top - space / 3);

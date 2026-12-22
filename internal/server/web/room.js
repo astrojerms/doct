@@ -1,5 +1,6 @@
 const $ = selector => document.querySelector(selector);
 const article = $('#document');
+const paneNav = $('#pane-nav');
 const rail = $('#threads');
 const cards = $('#cards');
 const compact = matchMedia('(max-width: 850px)');
@@ -11,6 +12,10 @@ const query = $('#command-query');
 const commands = $('#command-list');
 const overlap = $('#overlap');
 const choices = $('#choices');
+
+export function readingBottom() {
+  return compact.matches ? paneNav.getBoundingClientRect().top : innerHeight;
+}
 
 function settings(onResolved) {
   const key = 'doct.reader';
@@ -304,7 +309,9 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     if (rail.contains(focused)) focused.scrollIntoView({block: 'nearest'});
   };
   // A heading, match or exact passage is a new reading destination.
-  article.closest('.paper').addEventListener('focusin', () => { readingPosition = undefined; });
+  article.closest('.paper').addEventListener('focusin', event => {
+    if (!paneNav.contains(event.target)) readingPosition = undefined;
+  });
   // Remember stable IDs, not DOM nodes carrying the contents of an old view.
   rail.addEventListener('focusin', event => {
     if (ready) lastFocus = event.target.closest('[id]').id;
@@ -342,7 +349,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   function readingBookmark() {
     const bounds = article.getBoundingClientRect();
     const top = readingTop();
-    const bottom = Math.min(bounds.bottom, innerHeight);
+    const bottom = Math.min(bounds.bottom, readingBottom());
     const x = bounds.left + Math.min(48, bounds.width / 2);
     // Hit-test the visible column, skipping gaps between blocks. A text
     // offset identifies a line even when its paragraph wraps differently.
@@ -408,7 +415,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
     if (returning && !restore && composer.hidden && discussionOffset !== undefined) {
       window.scrollBy(0, rail.getBoundingClientRect().top + discussionOffset);
       const top = target.getBoundingClientRect().top;
-      if (top < $('.rail-heading').getBoundingClientRect().bottom || top >= innerHeight) target = rail;
+      if (top < $('.rail-heading').getBoundingClientRect().bottom || top >= readingBottom()) target = rail;
       target.focus({preventScroll: true});
       return;
     }
@@ -420,7 +427,7 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   }
   const readButton = $('#read');
   const discussButton = $('#discuss');
-  // The sticky controls already hand off focus. Focusing them on press can
+  // The pane controls already hand off focus. Focusing them on press can
   // scroll the page before the click has a chance to record the departure.
   readButton.onmousedown = discussButton.onmousedown = event => {
     if (event.button === 0) event.preventDefault();

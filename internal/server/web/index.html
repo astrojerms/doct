@@ -40,14 +40,6 @@
         <button id="logout">Sign out</button>
       </div>
       <nav id="review-nav" aria-label="Review" hidden>
-        <button id="read" aria-label="Document" aria-controls="document">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2h8l4 4v12H4zM7 8h6m-6 4h6"/></svg>
-          <span>Document</span>
-        </button>
-        <button id="discuss" aria-controls="threads">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 3h16v11H9l-5 4v-4H2z"/></svg>
-          <span class="jump-label">Threads</span> <span id="total"></span>
-        </button>
         <div class="review-utilities">
           <button id="search" aria-label="Search" aria-haspopup="dialog">
             <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 5 5"/></svg>
@@ -205,6 +197,16 @@
         </section>
       </details>
       <div id="source-match" role="region" aria-label="Source match" tabindex="-1" hidden></div>
+      <nav id="pane-nav" aria-label="Review panes">
+        <button id="read" type="button" aria-controls="document">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 2h8l4 4v12H4zM7 8h6m-6 4h6"/></svg>
+          Document
+        </button>
+        <button id="discuss" type="button" aria-controls="threads">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 3h16v11H9l-5 4v-4H2z"/></svg>
+          <span class="jump-label">Threads</span> <span id="total"></span>
+        </button>
+      </nav>
       <div class="reading-column">
         <article id="document" aria-label="Document" tabindex="0">Loading document…</article>
         <button id="passage-marker" type="button" hidden></button>

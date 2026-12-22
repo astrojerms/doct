@@ -48,32 +48,80 @@ test('the passage marker keeps the thread number and leaves formatted selection 
   expect(cli('threads', file, '--open').threads.find(thread => thread.id !== active.id).original_quote).toBe(quote);
 });
 
-test('compact Document and Threads keep reading position and the reply caret', { tag: '@journey' }, async ({ page, session }) => {
+test('compact keyboard and pointer pane navigation keep reading position and the reply caret', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, `${'Earlier context.\n\n'.repeat(24)}Review this passage.\n\n${'Later context.\n\n'.repeat(24)}`);
   const { thread } = cli('comment', file, '--quote', 'Review this passage', '--body', 'What should we change?');
   await page.setViewportSize({ width: 320, height: 700 });
   await openLive(page, await start());
-  const article = page.getByRole('article', { name: 'Document' });
-  await article.getByText('Review this passage.').scrollIntoViewIfNeeded();
-  const scroll = () => page.evaluate(() => scrollY);
-  const reading = await scroll();
-  expect(reading).toBeGreaterThan(0);
 
+  const article = page.getByRole('article', { name: 'Document' });
+  const documentPane = button(page, 'Document');
   const threads = page.getByRole('button', { name: /^Threads\b/ });
+  const summary = page.locator('#round > summary');
+  await documentPane.focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(summary).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(button(page, 'Mark reviewed')).toBeVisible();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(documentPane).toBeFocused();
+
+  const note = card(page, thread.id);
+  await note.getByRole('link', { name: '#1', exact: true }).click();
+  await expect(article).toBeFocused();
+  const scroll = () => page.evaluate(() => scrollY);
+  const passage = await scroll();
+  await page.mouse.move(160, 380);
+  await page.mouse.wheel(0, 300);
+  await expect.poll(scroll).toBeGreaterThanOrEqual(passage + 298);
+  const reading = await scroll();
+  const atReadingPosition = () => expect.poll(async () => Math.abs(await scroll() - reading)).toBeLessThan(2);
+
+  async function reverseToThreads() {
+    await page.keyboard.press('Shift+Tab');
+    await expect(threads).toBeFocused();
+    await expect(threads).toBeInViewport({ ratio: 1 });
+    expect(await threads.evaluate(control => {
+      const { x, y, width, height } = control.getBoundingClientRect();
+      return control.matches(':focus-visible') && control.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    })).toBe(true);
+    await atReadingPosition();
+  }
+
+  await reverseToThreads();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+k');
+  await button(page.locator('#palette'), 'Document').press('Enter');
+  await expect(article).toBeFocused();
+  await atReadingPosition();
+
   await jump(threads);
-  await button(card(page, thread.id), 'Reply').click();
+  await button(note, 'Reply').click();
   const reply = page.getByRole('textbox', { name: 'Reply' });
   await reply.fill('An unsent reply');
   await reply.press('Home');
   await reply.press('ArrowRight');
-  await jump(button(page, 'Document'));
+
+  await jump(documentPane);
   await expect(article).toBeFocused();
-  await expect.poll(async () => Math.abs(await scroll() - reading)).toBeLessThan(2);
-  await jump(threads);
+  await atReadingPosition();
+  await reverseToThreads();
+  await page.keyboard.press('Tab');
+  await expect(article).toBeFocused();
+  await reverseToThreads();
+  await page.keyboard.press('Space');
   await expect(reply).toBeFocused();
   await page.keyboard.type('!');
   await expect(reply).toHaveValue('A!n unsent reply');
+
+  await jump(documentPane);
+  await atReadingPosition();
+  await jump(threads);
+  await expect(reply).toBeFocused();
+  await page.keyboard.type('?');
+  await expect(reply).toHaveValue('A!?n unsent reply');
 });
 
 test('compact Document returns to the same checkpoint after reflow while drafting', { tag: '@journey' }, async ({ page, session }) => {

@@ -30,6 +30,7 @@
   --match-mark: #dbe3fc;
   --match-mark-ink: #21325c;
   --header: 70px;
+  --pane-dock: 0px;
   --gap: clamp(20px, 2.5vw, 38px);
   --paper-gutter: clamp(44px, 6vw, 100px);
   --rail: clamp(326px, 29vw, 432px);
@@ -42,6 +43,7 @@
   color: var(--ink);
   background: var(--paper);
   scroll-padding-top: calc(var(--header) + 12px);
+  scroll-padding-bottom: var(--pane-dock);
   scrollbar-color: var(--control) var(--paper);
   accent-color: var(--green);
   caret-color: var(--green);
@@ -172,7 +174,7 @@ dialog header, #preferences label, #command-list button { display: flex; align-i
 #review-nav > .review-utilities > button > span { display: none; }
 #review-nav > .review-utilities > button { justify-content: center; }
 #review-activity { border-color: var(--control); font-weight: 650; }
-#review-nav :is(#read, #discuss) { display: none; }
+#pane-nav { display: none; }
 #toggle-threads[aria-expanded="true"] { background: var(--shell-tint); }
 kbd { font: 600 12px/1.4 ui-monospace, monospace; text-align: center; color: var(--muted); background: var(--soft); border: 1px solid var(--rule); border-radius: 4px; min-width: 1.6em; }
 #review-tools { position: relative; }
@@ -757,7 +759,7 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
   box-shadow: 0 4px 24px #1b33262b;
   font-size: 14px;
 }
-#tools { flex-wrap: wrap; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--shell); color: var(--shell-ink); }
+#tools { flex-wrap: wrap; bottom: calc(24px + var(--pane-dock)); left: 50%; transform: translateX(-50%); background: var(--shell); color: var(--shell-ink); }
 #tools.context { transform: none; bottom: auto; }
 #guidance:not(:empty) { flex: 1 1 10em; padding-inline: 10px; }
 #tools button { color: var(--shell-ink); white-space: nowrap; }
@@ -856,6 +858,7 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
 }
 @media (max-width: 850px) {
   :root { --header: 140px; }
+  :root:has(main:not([hidden])) { --pane-dock: calc(53px + env(safe-area-inset-bottom)); }
   .bar-content { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 8px; }
   .brand, #workspace-open { grid-column: 1; }
   #filename { grid-column: 2; }
@@ -870,11 +873,28 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
   #logout, #review-tools { margin-inline-start: auto; }
   .bar-content #author { font-size: 16px; flex: 1; min-inline-size: 5rem; }
   #review-nav { margin: 0; }
-  #review-nav :is(#read, #discuss) { display: flex; }
+  /* Keep the pane controls in reach without putting off-screen controls
+     between Threads and Document in the sequential focus order. */
+  #pane-nav {
+    position: fixed;
+    z-index: 2;
+    inset: auto 0 0;
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    block-size: var(--pane-dock);
+    padding-block: 4px calc(4px + env(safe-area-inset-bottom));
+    background: var(--shell);
+    border-block-start: 1px solid var(--shell-rule);
+    color: var(--shell-ink);
+    font: 13px var(--ui);
+  }
+  #pane-nav button { display: flex; align-items: center; gap: 5px; color: inherit; padding: 4px 10px; white-space: nowrap; }
+  #pane-nav button:hover { background: var(--shell-tint); }
   #permissions, #review-help { font-size: 13px; }
   #presentation { gap: 4px 6px; }
   #presentation button { padding-inline: 9px; font-size: 13px; }
-  main { display: block; }
+  main { display: block; padding-block-end: var(--pane-dock); }
   #threads { position: static; height: auto; overflow: visible; min-height: calc(100dvh - var(--header)); border: 0; border-top: 1px solid var(--rule); }
   .rail-heading { top: var(--header); padding: 10px 0; }
   .card, .message, .suggestion, #threads :is(button, a, summary, textarea), #composer, #trash, #link-warning, #drafts { scroll-margin-top: 64px; }

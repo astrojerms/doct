@@ -236,9 +236,10 @@ out of commands and evidence.
 2. Use a clean checkout of the exact merged `main` commit. For v0.25.0,
    record the cleanup PR's merge commit SHA and require `main` to point to
    that same commit. For later releases, record the intended `main` commit
-   SHA. Set `sha` to the recorded SHA and `run` to the numeric
-   [CI run](.github/workflows/ci.yml) for that commit's `main` push.
-   For v0.25.0, use Bash with Git, `gh`, `jq`, and Go 1.25.x on `PATH`:
+   SHA. Set `sha` to the recorded SHA. The following commands use Bash with
+   Git, `gh`, `jq`, and Go 1.25.x on `PATH`. For later releases, use your
+   release version in place of `v0.25.0`. Find the
+   [CI run](.github/workflows/ci.yml) for that commit's `main` push:
 
    ```bash
    set -euo pipefail
@@ -246,23 +247,58 @@ out of commands and evidence.
    tag=v0.25.0
    [[ $(git rev-parse HEAD) == "$sha" && -z $(git status --porcelain) ]]
    [[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
-   gh api "repos/$repo/actions/runs/$run" \
-     --jq '{html_url,name,event,head_branch,head_sha,run_attempt,status,conclusion}'
+   gh run list --repo "$repo" --workflow ci.yml --event push --branch main \
+     --commit "$sha" --json databaseId,url,status,conclusion
    ```
 
-3. Require workflow **CI**, event `push`, branch `main`, the exact `sha`,
-   and a completed, successful run. Set `attempt` to the attempt number
-   reported above. Inspect the jobs for that attempt, not earlier attempts:
+3. Set `run` to the run's numeric `databaseId`. Look up its current attempt
+   number:
 
    ```bash
-   gh api "repos/$repo/actions/runs/$run/attempts/$attempt/jobs" --paginate \
-     --jq '.jobs[] | [.name, .head_sha, .status, .conclusion, .html_url] | @tsv'
+   gh api "repos/$repo/actions/runs/$run" \
+     --jq '{html_url,run_attempt,status,conclusion}'
    ```
 
-   Require **Unit tests and static checks**, **End-to-end tests**, and
-   **Source install** to pass for that SHA in that one attempt. A skipped or
-   missing job doesn't count. Don't combine PR runs, main runs, or attempts.
-   If necessary, rerun the entire workflow and verify the new attempt.
+4. Set `attempt` to the reported `run_attempt`. Check that specific attempt,
+   not just the run summary. Require **CI** to have completed successfully
+   for the exact `sha` on a `main` push. Require **Unit tests and static
+   checks**, **End-to-end tests**, and **Source install** to have completed
+   successfully for that SHA, with each job starting at or after that
+   attempt's start time. The check prints the required jobs and their links
+   only if all three qualify:
+
+   ```bash
+   check_ci_attempt() {
+     local endpoint="repos/$repo/actions/runs/$run/attempts/$attempt" start
+     start=$(gh api "$endpoint" |
+       jq -er --arg sha "$sha" --argjson attempt "$attempt" '
+         select(.name == "CI" and .path == ".github/workflows/ci.yml"
+           and .event == "push" and .head_branch == "main" and .head_sha == $sha
+           and .run_attempt == $attempt and .status == "completed"
+           and .conclusion == "success")
+         | .run_started_at | fromdateiso8601
+       ') || return 1
+     gh api "$endpoint/jobs" --paginate |
+       jq -es --arg sha "$sha" --argjson attempt "$attempt" --argjson start "$start" '
+         [.[].jobs[]] as $jobs
+         | ["Unit tests and static checks", "End-to-end tests", "Source install"]
+         | map(. as $name | [$jobs[] | select(.name == $name)])
+         | select(all(.[]; length == 1 and (.[0]
+             | (try (.started_at | fromdateiso8601) catch null) as $started
+             | .head_sha == $sha and .run_attempt == $attempt
+               and .status == "completed" and .conclusion == "success"
+               and $started != null and $started >= $start)))
+         | map(.[0] | {name, started_at, html_url})
+       '
+   }
+   check_ci_attempt
+   ```
+
+   A skipped or missing job or a missing or invalid timestamp doesn't count.
+   GitHub can list a job inherited from an earlier attempt with the selected
+   `run_attempt`. If a required job started before the attempt, use
+   **Re-run all jobs** (not **Re-run failed jobs**) on the CI run and verify
+   the new attempt. Don't combine PR runs, main runs, or attempts.
 
 ### Tag the verified commit
 
@@ -273,6 +309,7 @@ commit, then verify the remote ref:
 
 ```bash
 [[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
+check_ci_attempt
 gh api -X POST "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$sha"
 check_tag() {
   gh api "repos/$repo/git/ref/tags/$tag" |

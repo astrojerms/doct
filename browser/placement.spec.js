@@ -300,12 +300,35 @@ test('a competing placement wins while the inspected choice is in flight', async
   expect(cli('thread', file, id).thread.anchor).toEqual(winner.thread.anchor);
 });
 
-test('compact manual placement keeps Skip to Threads above selection actions', { tag: '@journey' }, async ({ page, session }) => {
+test('select a rewritten passage manually when no exact copy remains', async ({ browserName, page, session }) => {
+  test.skip(browserName !== 'chromium', 'Exact pointer selection at hidden Markdown delimiters varies by browser');
   await page.setViewportSize({ width: 320, height: 640 });
   const { file, cli, start } = session;
   writeFileSync(file, 'Original text');
   const { thread: { id } } = cli('highlight', file, '--quote=Original');
   writeFileSync(file, 'Use a **worker**.');
+  await openLive(page, await start());
+  const note = card(page, id);
+  const dialog = preview(page);
+  await button(note, 'Reattach').click();
+  await expect(dialog).toContainText('No exact matches');
+  await expect(dialog).toContainText('Original');
+  expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await button(dialog, 'Select a passage').click();
+  await page.locator('#document strong').dblclick();
+  await button(page, 'Attach here').click();
+  await expect(note.locator('.placement')).toHaveText(/attached/i);
+  expect(cli('thread', file, id).thread).toMatchObject({
+    id, original_quote: 'Original', anchor: { quote: 'worker', start: 8 },
+  });
+});
+
+test('compact manual placement keeps Skip to Threads above selection actions', { tag: '@journey' }, async ({ page, session }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Original text');
+  const { thread: { id } } = cli('highlight', file, '--quote=Original');
+  writeFileSync(file, 'Use a worker.');
   await openLive(page, await start());
   const note = card(page, id);
   const dialog = preview(page);
@@ -348,11 +371,4 @@ test('compact manual placement keeps Skip to Threads above selection actions', {
   expect(hit.reachesSkip, `Selection actions overlap: ${JSON.stringify(hit)}`).toBe(true);
   await page.keyboard.press('Tab');
   await expect(article).toBeFocused();
-
-  await article.getByText('worker', { exact: true }).dblclick();
-  await button(actions, 'Attach here').click();
-  await expect(note.locator('.placement')).toHaveText(/attached/i);
-  expect(cli('thread', file, id).thread).toMatchObject({
-    id, original_quote: 'Original', anchor: { quote: 'worker', start: 8 },
-  });
 });

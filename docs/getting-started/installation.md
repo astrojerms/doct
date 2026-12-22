@@ -8,13 +8,13 @@ or `arm64`.
    unfinished work before stopping running clients. For a shared discussion,
    [plan the upgrade with other reviewers](#upgrade-a-shared-review).
 2. Choose a [published release](https://github.com/astrojerms/doct/releases).
-   For example, when v0.24.1 is available, install it with:
+   For example, when v0.25.0 is available, install it with:
 
    ```sh
-   go install github.com/astrojerms/doct/cmd/doct@v0.24.1
+   go install github.com/astrojerms/doct/cmd/doct@v0.25.0
    ```
 
-   To use the latest published version, replace `@v0.24.1` with `@latest`.
+   To use the latest published version, replace `@v0.25.0` with `@latest`.
    To build an unreleased version from a trusted checkout, run
    `go install ./cmd/doct` at the repository root instead.
 
@@ -27,7 +27,7 @@ command -v doct
 doct version
 ```
 
-Expect a path to the installed executable and a line like `doct v0.24.1`.
+Expect a path to the installed executable and a line like `doct v0.25.0`.
 Both `doct version` and `doct --version` work offline. They report the
 version Go embedded in the running copy. A checkout build can show a
 pseudo-version or a `+dirty` suffix. If version information is missing,
@@ -100,6 +100,12 @@ Keep a backup of the Markdown and the adjacent `.doct.json` discussion
 file together. Reading a discussion doesn't migrate it. Some writes raise
 the [review format version](../reference/storage.md#review-format-versions),
 after which older copies can refuse to open the file.
+
+**Before posting or sending a [technical artifact member comment](../guides/diagrams-and-images.md#review-a-technical-design),
+upgrade every reader and writer to doct v0.25.0 or later.** The first
+such comment writes format 9, which v0.24.1 can't open. Opening a
+preview, drafting a comment, or discussing a whole fence doesn't
+require format 9.
 
 **Before sending a design answer, upgrade every reader and writer to
 doct v0.21.0 or later**, including agents and offline copies. The first

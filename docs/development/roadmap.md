@@ -18,11 +18,6 @@ Reassess these candidates after using the review workflows on real designs.
   Find pending decisions, new replies, and work waiting on agents across
   selected projects. Search, resume, archive, promote, export, or clean up
   eligible reviews from the browser or terminal.
-- [Rich technical artifacts](https://github.com/astrojerms/doct/issues/95).
-  Compare architectures side by side, zoom diagrams, and annotate wireframes.
-  Explore D2, math, charts from CSV or JSON, and OpenAPI previews. Keep
-  exact discussion targets and readable source for agents and terminals.
-  [Artifact scenarios](https://github.com/astrojerms/doct/issues/95).
 - [v1.0.0: Stability and compatibility](https://github.com/astrojerms/doct/milestone/24).
   Define and test migration and recovery for stored reviews, stable CLI,
   JSON, HTTP, and MCP contracts, and security and platform support. This
@@ -71,6 +66,24 @@ clients must refuse unsupported versions rather than discard evidence.
 | Report feedback addressed, or accept a proposal and record its applied revision | 7 |
 | Submit a design answer in a presentation | 8 |
 | Post or submit a discussion on a technical artifact member | 9 |
+
+### [v0.25.0](https://github.com/astrojerms/doct/releases/tag/v0.25.0): Review technical designs inline
+
+[Compare architecture revisions and discuss individual members](../guides/diagrams-and-images.md#review-a-technical-design)
+of flat D2 diagrams, display math, CSV or JSON bar charts, and inline
+OpenAPI examples. The browser and terminal let you choose the same targets;
+CLI and MCP expose their exact source. Unsupported previews remain readable
+as source. See [#95](https://github.com/astrojerms/doct/issues/95).
+
+On compact browser layouts, press Shift+Tab from **Document** to reach
+**Skip to Threads** without scrolling away from what you're reading.
+Returning to **Document** restores that position. See
+[#119](https://github.com/astrojerms/doct/issues/119).
+
+Only posting or sending the first technical artifact member comment writes
+sidecar format 9. Previewing, drafting, and commenting on a whole fence
+don't require it. Upgrade all readers before publishing a member comment.
+See [#135](https://github.com/astrojerms/doct/issues/135) for release status.
 
 ### [v0.24.1](https://github.com/astrojerms/doct/releases/tag/v0.24.1): Install the skill through a symlink
 

@@ -229,25 +229,24 @@ out of commands and evidence.
 
 ### Verify the exact main commit
 
-1. For v0.25.0, confirm that both the transition-policy PR and the
-   [separate cleanup PR](AGENTS.md#required-workflow) have merged after
-   independent review and their required checks. The old native jobs and
-   the transition PR run don't qualify as release evidence.
-2. Use a clean checkout of the exact merged `main` commit. For v0.25.0,
-   record the cleanup PR's merge commit SHA and hold `main` at that SHA:
-   pause merges and other updates to `main` until public verification is
-   complete and the release notes are published and verified. Checking
-   `main` again doesn't prevent it from moving between a check and a
-   publication command. For later releases, record the intended `main`
-   commit SHA. Set `sha` to the recorded SHA. The following commands use
-   Bash with Git, `gh`, `jq`, and Go 1.25.x on `PATH`. For later releases,
-   use your release version in place of `v0.25.0`. Find the
+1. Record the full SHA of the merged `main` commit you intend to release.
+   For v0.25.0, use the merge commit SHA of the
+   [separate cleanup PR](AGENTS.md#required-workflow) after confirming that
+   both it and the transition-policy PR have merged after independent review
+   and their required checks. The old native jobs and the transition PR run
+   don't qualify as release evidence.
+2. Use a clean checkout of the selected commit and hold `main` at that SHA.
+   Pause merges and other updates to `main` through tag creation, public
+   module verification, and publication and verification of the release
+   notes. Checking `main` again doesn't prevent it from moving between a
+   check and a publication command. Set `sha` to the recorded SHA and `tag`
+   to the release version tag. The following commands use Bash with Git,
+   `gh`, `jq`, and Go 1.25.x on `PATH`. Find the
    [CI run](.github/workflows/ci.yml) for that commit's `main` push:
 
    ```bash
    set -euo pipefail
    repo=astrojerms/doct
-   tag=v0.25.0
    [[ $(git rev-parse HEAD) == "$sha" && -z $(git status --porcelain) ]]
    [[ $(gh api "repos/$repo/commits/main" --jq .sha) == "$sha" ]]
    gh run list --repo "$repo" --workflow ci.yml --event push --branch main \
@@ -354,11 +353,12 @@ the gates.
    ```
 
    For v0.25.0, the install command resolves to
-   `go install github.com/astrojerms/doct/cmd/doct@v0.25.0`. If the public
-   services haven't indexed the tag, allow time for propagation and retry
-   from a fresh directory. Don't switch to direct access or disable
-   verification. Require the proxy's tag and full source SHA to match the
-   verified GitHub ref.
+   `go install github.com/astrojerms/doct/cmd/doct@v0.25.0`.
+ 
+   If the public services haven't indexed the tag, allow time for
+   propagation and retry from a fresh directory. Don't switch to direct
+   access or disable verification. Require the proxy's tag and full source
+   SHA to match the verified GitHub ref.
 
 2. Disable networking in the disposable environment but keep `work` and
    the installed binary available. Run the binary by absolute path in a
@@ -404,6 +404,6 @@ the gates.
 
 Record the tag, full SHA, CI run and attempt, public module origin and
 checksums (`Sum` and `GoModSum` in `module.json`), offline output, and release
-URL on the release issue ([#135](https://github.com/astrojerms/doct/issues/135)
-for v0.25.0). Report a failure without claiming verification. A tag, PR
-rehearsal, or local build alone isn't proof of public availability.
+URL on the release issue (for example, [#135](https://github.com/astrojerms/doct/issues/135)).
+Report a failure without claiming verification. A tag, PR rehearsal, or local
+build alone isn't proof of public availability.

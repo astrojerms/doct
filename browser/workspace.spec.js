@@ -835,6 +835,7 @@ test('honor Retry during the protected workspace login check without a parallel 
   await gotoReview(page, url);
   await signIn(page, reader);
   await expect(row(page, plan)).toBeVisible();
+  await expect(button(page, 'Skip to Threads')).toHaveCount(0);
 
   const endpoint = `${url}/d/${plan.id}/api/document`;
   const reads = [];

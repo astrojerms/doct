@@ -301,6 +301,7 @@ main:has(#threads[hidden]) { display: block; }
 }
 #document { overflow-wrap: anywhere; }
 #document:focus-visible { outline-offset: 4px; }
+#skip-to-threads { display: none; }
 #passage-marker {
   position: absolute;
   inset-inline-end: max(0px, calc((var(--paper-gutter) - 44px) / 2));
@@ -871,6 +872,23 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
   .bar-content #author { font-size: 16px; flex: 1; min-inline-size: 5rem; }
   #review-nav { margin: 0; }
   #review-nav :is(#read, #discuss) { display: flex; }
+  /* Keep the skip in native tab order without reserving reading space. */
+  #skip-to-threads { display: block; }
+  #skip-to-threads:not(:focus-visible) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    clip-path: inset(50%);
+  }
+  #skip-to-threads:focus-visible {
+    position: fixed;
+    inset-inline-end: var(--gap);
+    inset-block-end: var(--gap);
+    z-index: 3;
+    min-height: 44px;
+  }
   #permissions, #review-help { font-size: 13px; }
   #presentation { gap: 4px 6px; }
   #presentation button { padding-inline: 9px; font-size: 13px; }

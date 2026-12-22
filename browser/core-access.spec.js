@@ -167,6 +167,7 @@ for (const manual of [true, false]) {
 
     const article = page.getByRole('article', { name: 'Document' });
     const retry = button(article, 'Retry');
+    const skip = button(page, 'Skip to Threads');
     const author = page.getByLabel('Author', { exact: true });
     const navigations = [];
     page.on('framenavigated', frame => {
@@ -174,6 +175,7 @@ for (const manual of [true, false]) {
     });
     await expect(article).toContainText('Could not load the document');
     await expect(retry).toBeVisible();
+    await expect(skip).toHaveCount(0);
     await expect(article).not.toContainText('Loading document');
     await expect(page.locator('body')).not.toContainText(detail);
     await expect(page.locator('#connection')).not.toHaveAttribute('title', new RegExp(detail));
@@ -188,6 +190,7 @@ for (const manual of [true, false]) {
 
     await expect(article).toHaveText(source);
     await expect(retry).toBeHidden();
+    await expect(skip).toHaveCount(1);
     await expect(page.locator('#connection')).toHaveText('Live');
     await expect(manual ? article : author).toBeFocused();
     expect(navigations).toEqual([]);

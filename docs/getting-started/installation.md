@@ -1,12 +1,15 @@
 # Install or upgrade with Go
 
-Use Go 1.25 or later. To install a verified download without Go, follow
-the [Linux](linux.md) or [macOS 15](macos.md) instructions for `amd64`
-or `arm64`.
+Starting with v0.25.0, `go install` is the only supported way to install
+a doct release. You need [Go](https://go.dev/doc/install) 1.25.0 or later
+and an internet connection to install. Local reviews don't need Go or
+internet access once doct is installed.
 
 1. Check your Go version with `go version`. If you're upgrading, save any
    unfinished work before stopping running clients. For a shared discussion,
    [plan the upgrade with other reviewers](#upgrade-a-shared-review).
+   If you installed with Homebrew or a binary archive, [follow the migration
+   steps](#switch-from-homebrew-or-a-binary-archive) before installing.
 2. Choose a [published release](https://github.com/astrojerms/doct/releases).
    For example, when v0.25.0 is available, install it with:
 
@@ -36,6 +39,44 @@ as in some builds from source ZIP files, you'll see `doct devel`.
 Restart running servers, editors, agent hosts, and Model Context Protocol
 (MCP) sessions to use the new copy. If the version matches your selection,
 [try your first review](first-review.md).
+
+## Switch from Homebrew or a binary archive
+
+You can keep running your existing native copy without installing Go.
+To upgrade to v0.25.0 or later, install with Go instead of refreshing the
+old formula or downloading another binary archive.
+
+1. Run `command -v doct` and `doct version` to record the old executable's
+   path and version. Save unfinished feedback, stop running doct clients
+   and servers, and back up the Markdown and its discussion file together.
+   For separately stored workspace reviews, back up the
+   [workspace review location](../reference/storage.md#storage-and-safety).
+2. Install your chosen published tag with `go install` as shown above.
+   If the Go install directory already contains the old executable, choose
+   a different user-owned directory: create it and set `GOBIN` to its
+   absolute path for the install command. Keep the old copy until you verify
+   the upgrade.
+3. Put the Go install directory first on [`PATH`](#fix-a-missing-or-stale-go-install)
+   and [check which copy runs](#check-which-copy-runs). If you set `GOBIN` for
+   just the install command, use that directory in your `PATH` instead.
+   Update any explicit executable paths in editors or agent hosts.
+4. With the new executable, run `doct threads plan.md` before writing,
+   substituting your Markdown file's path. If you use workspace storage,
+   [open the existing workspace review](../guides/workspaces.md) instead.
+   Your discussions should appear without a conversion. If they don't,
+   keep both files and check the review location and format.
+5. Optional: Keep the older copy off the active path, or remove it after
+   verifying your upgrade. If you installed from the dedicated Homebrew
+   tap, run `brew uninstall --formula local/doct/doct` to remove that
+   package. If you installed from an archive, remove only the old `doct`
+   executable you identified in step 1, not its directory. Don't remove
+   documents, sidecars, workspace reviews, private data, or skills to
+   change installation methods.
+
+For earlier native releases, see the historical
+[Linux archive instructions](linux.md) or
+[macOS archive and Homebrew instructions](macos.md). These releases stay
+available and don't require Go.
 
 ## Fix a missing or stale Go install
 

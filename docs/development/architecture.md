@@ -741,20 +741,17 @@ with the inspected revision and guard. A rejected or uncertain send leaves
 the draft for inspection, not automatic replay. The plugin doesn't save
 Markdown, record checkpoints, or load project configuration.
 
-## Native distribution
+## Distribution
 
-Starting in v0.18.0, one release contains six files: amd64 and arm64
-archives for [Linux](../getting-started/linux.md) and macOS, `doct.rb`,
-and `SHA256SUMS`. Release notes pin the checksum list, which covers the
-four archives and the formula. Verification depends on trusting the
-release source.
+Starting with v0.25.0, [versioned Go module installation](../getting-started/installation.md)
+is the only release distribution method. The public Go module proxy
+provides the tagged source, and Go verifies module checksums against its
+checksum database. The installed version comes from Go's embedded main
+module metadata. Local reviews can run offline without the Go toolchain.
 
 [Publication](../../CONTRIBUTING.md#publish-a-release) is separate from CI.
-Stage the exact tested bytes from the merged commit, then verify public
-downloads and upgrades on each platform and architecture. The installed
-version comes from Go's module metadata, not the archive name.
-
-### macOS distribution
-
-[Direct and Homebrew installs](../getting-started/macos.md) use the same
-native Mac archives. The formula pins only those two checksums.
+The designated publisher tags the exact `main` commit after the three
+required jobs pass in one push attempt, then verifies a clean public
+install and checks that it works offline. GitHub releases have no custom
+assets. Prior [Linux](../getting-started/linux.md) and
+[macOS](../getting-started/macos.md) downloads remain unchanged.

@@ -6,16 +6,17 @@ By default, doct saves the conversation beside your file, not in the Markdown.
 
 ## Install or upgrade
 
-With Go 1.25 or later:
+Go is the only installation method for v0.25.0 and later. To install the
+latest published version, use [Go](https://go.dev/doc/install) 1.25.0 or later:
 
 ```sh
 go install github.com/astrojerms/doct/cmd/doct@latest
 doct version
 ```
 
-Without Go, follow the download guide for [Linux](docs/getting-started/linux.md)
-or [macOS 15](docs/getting-started/macos.md). See [installation and upgrades](docs/getting-started/installation.md)
-for specific versions, `PATH` help, and shared reviews.
+See [installation and upgrades](docs/getting-started/installation.md) to pick
+a version, fix `PATH`, or upgrade a shared review. If you installed through
+Homebrew or from a binary archive, [switch to the Go installation](docs/getting-started/installation.md#switch-from-homebrew-or-a-binary-archive).
 
 ## Try a review
 

@@ -67,7 +67,12 @@ clients must refuse unsupported versions rather than discard evidence.
 | Submit a design answer in a presentation | 8 |
 | Post or submit a discussion on a technical artifact member | 9 |
 
-### [v0.25.0](https://github.com/astrojerms/doct/releases/tag/v0.25.0): Review technical designs inline
+### v0.25.0: Review technical designs inline
+
+Starting with this version, doct releases use [Go installation](../getting-started/installation.md)
+only. If you installed from an archive or through Homebrew,
+[switch to the Go installation](../getting-started/installation.md#switch-from-homebrew-or-a-binary-archive).
+Older downloads remain available.
 
 [Compare architecture revisions and discuss individual members](../guides/diagrams-and-images.md#review-a-technical-design)
 of flat D2 diagrams, display math, CSV or JSON bar charts, and inline
@@ -187,8 +192,9 @@ return to the original task and say **Check my doct review**. See the
 question from the browser or terminal without a project or agent. Check
 the saved comment, then remove only that sample.
 
-[Install on Linux without Go](../getting-started/linux.md) on amd64 or
-arm64. Use `doct doctor` to identify the running copy and check one skill.
+This release introduced [Linux binary archives](../getting-started/linux.md)
+for amd64 and arm64, which don't require Go. Use `doct doctor` to identify
+the running copy and check one skill.
 [Install or refresh the bundled skill](../integrations/agent-hosts.md#install-the-skill)
 for Codex, Claude Code, or a custom directory. Check activation in the
 host. See the [milestone](https://github.com/astrojerms/doct/milestone/18)
@@ -215,9 +221,9 @@ inspected, and return to its current passage. [Share a reference in a GitHub pul
 so a teammate with a matching review can find that conversation offline.
 Neither operation grants file access or starts a server.
 
-On Apple silicon or Intel, [install or upgrade a macOS release](../getting-started/macos.md)
-directly or through Homebrew. Verify the download and active version, then
-reopen the existing review.
+This release introduced [macOS binary archives and a Homebrew formula](../getting-started/macos.md)
+for Apple silicon and Intel. Those installation methods apply to historical
+releases, not to v0.25.0 and later.
 
 ### [v0.15.0](https://github.com/astrojerms/doct/releases/tag/v0.15.0): Offline synchronization and presence
 

@@ -117,8 +117,54 @@ jobs:
         working-directory: browser
         run: npm test -- --browser=webkit -g @journey
 
+  source-install:
+    name: Source install
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *setup-go
+      - name: Install and smoke-test the reviewed commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test -z "$(git status --porcelain)"
+          work=$(mktemp -d "$RUNNER_TEMP/doct-source.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          mkdir "$work/bin" "$work/review"
+          GOBIN="$work/bin" go install -buildvcs=true ./cmd/doct
+          doct="$work/bin/doct"
+
+          build_info=$(go version -m "$doct")
+          grep -Fx $'\tbuild\tvcs.revision='"$SOURCE_SHA" <<< "$build_info"
+          grep -Fx $'\tbuild\tvcs.modified=false' <<< "$build_info"
+          module_version=$(awk -F '\t' '$2 == "mod" && $3 == "github.com/astrojerms/doct" { print $4 }' <<< "$build_info")
+          test -n "$module_version"
+          if [[ "$module_version" == '(devel)' ]]; then module_version=devel; fi
+
+          cd "$work/review"
+          printf 'doct %s\n' "$module_version" > "$work/version.expected"
+          for option in version --version; do
+            "$doct" "$option" | diff -u "$work/version.expected" -
+          done
+          "$doct" demo --help | grep -Fx '  doct demo [--json]'
+
+          printf 'Use one database per worker.\n' > plan.md
+          id=$("$doct" comment plan.md --quote 'one database per worker' --author Sam \
+            --body 'Who coordinates writes?' --json | jq -er '.thread.id | select(length > 0)')
+          "$doct" reply plan.md "$id" --author Jo --body 'Each worker owns its writes.'
+          "$doct" threads plan.md --json | jq -e --arg id "$id" '
+            (.threads | length == 1) and
+            (.threads[0] | .id == $id and .location.state == "attached" and
+              (.messages | map([.author, .body])) ==
+                [["Sam", "Who coordinates writes?"], ["Jo", "Each worker owns its writes."]])
+          ' > /dev/null
+          test -s plan.md.doct.json
+          printf 'Use one database per worker.\n' | cmp - plan.md
+
   package:
     name: Package macOS
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -204,63 +250,3 @@ jobs:
       - name: Test Linux install, upgrade, skill refresh, first answer and removal
         env: *pin
         run: bash packaging/macos/linux.sh candidate "${{ matrix.arch }}" "$RUNNER_TEMP/bundle"
-
-  stage:
-    name: Stage macOS release
-    needs: [unit, e2e, package, native, linux]
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.repository == 'astrojerms/doct' &&
-      needs.unit.result == 'success' && needs.e2e.result == 'success' &&
-      needs.package.result == 'success' && needs.native.result == 'success' &&
-      needs.linux.result == 'success'
-    permissions:
-      contents: read
-      actions: read
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - *checkout
-      - *release-go
-      - *download
-      - *verify
-      # A partial rerun can inherit successful prerequisites from another attempt.
-      - name: Require seven passes in this attempt at the current main commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$SOURCE_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
-            jq -e '
-              [.jobs[] | select(.head_sha == env.SOURCE_SHA and
-                .run_attempt == (env.GITHUB_RUN_ATTEMPT | tonumber) and
-                .conclusion == "success") | .name] | sort == ([
-                  "Unit tests and static checks", "End-to-end tests", "Package macOS",
-                  "Verify macOS (arm64)", "Verify macOS (amd64)",
-                  "Verify Linux (amd64)", "Verify Linux (arm64)"
-                ] | sort)'
-      - name: Identify release
-        id: release
-        run: echo "name=doct-$(cat packaging/macos/version)-$SOURCE_SHA" >> "$GITHUB_OUTPUT"
-      - name: Stage tested files without rebuilding
-        id: stage
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ steps.release.outputs.name }}
-          path: ${{ runner.temp }}/bundle
-          if-no-files-found: error
-          compression-level: 0
-      - name: Record publisher evidence
-        env:
-          NAME: ${{ steps.release.outputs.name }}
-          ID: ${{ steps.stage.outputs.artifact-id }}
-          DIGEST: ${{ steps.stage.outputs.artifact-digest }}
-          MANIFEST: ${{ needs.package.outputs.manifest }}
-        run: |
-          {
-            echo "Run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"
-            echo "- Artifact: $NAME (ID $ID)"
-            echo "- Artifact SHA-256: $DIGEST"
-            echo "- SHA256SUMS: $MANIFEST"
-          } >> "$GITHUB_STEP_SUMMARY"

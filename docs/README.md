@@ -2,8 +2,8 @@
 
 ## Get started
 
-1. Install or upgrade doct [with Go](getting-started/installation.md) or
-   download a binary for [Linux](getting-started/linux.md) or [macOS 15](getting-started/macos.md).
+1. [Install or upgrade doct with Go](getting-started/installation.md).
+   If you already use a prebuilt copy, [switch to the Go installation](getting-started/installation.md#switch-from-homebrew-or-a-binary-archive).
 2. [Post your first comment](getting-started/first-review.md) with `doct demo`.
    Check the saved discussion and remove the sample when you're done.
 3. [Review an agent's answer](getting-started/working-with-agents.md) if you

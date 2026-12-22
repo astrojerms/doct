@@ -25,7 +25,7 @@ Markdown. Completing the review, approving the current text, or resolving
 the thread doesn't apply an edit.
 
 Use [an installed copy of doct](../getting-started/installation.md), Bash,
-and `jq`. Alternatively, from the checkout root with Go 1.25 or later,
+and `jq`. Alternatively, from the checkout root with Go 1.25.0 or later,
 build a temporary binary before continuing:
 
 ```bash

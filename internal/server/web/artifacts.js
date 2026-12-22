@@ -68,6 +68,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
   const hosts = new Map(), hits = new Map();
   let binding, entries, mode, drag, image, overlapping;
   let marked = new Map();
+  let discussionControl, discussionHost;
 
   // A saved draft is untrusted. Accept exactly a currently available selection,
   // and return inventory values rather than copying fields from storage.
@@ -116,7 +117,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     if (!selection) return;
     if (dialog.open) close();
     if (canSelect()) choose(selection);
-    else showArtifact(hosts.get(items.get(identity(target))));
+    else showTarget(hosts.get(items.get(identity(target))));
   }
 
   function option(kind, title, description, run) {
@@ -305,18 +306,43 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       return;
     }
     event.preventDefault();
+    if (matches.length > 1) controlFor(host)?.focus({preventScroll: true});
     openDiscussions(matches);
   });
 
-  article.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-        (event.key !== 'Enter' && event.key !== ' ') ||
-        !event.target.matches('.technical-view [data-element], .document-technical .diagram-view g[data-element]')) return;
-    const matches = marked.get(event.target);
-    if (!matches?.length) return;
-    event.preventDefault();
-    if (!event.repeat) openDiscussions(matches);
-  });
+  function clearDiscussionControl() {
+    discussionHost?.classList.remove('artifact-discussion-focus');
+    discussionControl?.remove();
+    discussionControl = discussionHost = null;
+  }
+
+  function controlFor(host) {
+    if (!host?.matches('.document-technical [data-element]') || !marked.get(host)?.length) return;
+    if (discussionHost === host) return discussionControl;
+    clearDiscussionControl();
+
+    // Keep the action outside the SVG image and the technical member's
+    // semantics. The member itself paints the focus cue.
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.tabIndex = -1;
+    control.className = 'artifact-discussion-control';
+    control.setAttribute('aria-label', `Open discussion for ${hits.get(host).description}`);
+    control.onfocus = () => host.classList.add('artifact-discussion-focus');
+    control.onblur = () => host.classList.remove('artifact-discussion-focus');
+    control.onclick = () => {
+      control.focus({preventScroll: true});
+      openDiscussions(marked.get(host));
+    };
+    host.closest('.diagram-view, .technical-view').prepend(control);
+    discussionHost = host;
+    discussionControl = control;
+    return control;
+  }
+
+  function showTarget(host) {
+    showArtifact(host, controlFor(host));
+  }
 
   function openDiscussions(matches) {
     if (matches.length === 1) return visit(matches[0].id);
@@ -354,14 +380,16 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       node.classList.toggle('artifact-mark', !!matches.length);
       node.classList.toggle('artifact-active', node === active);
       node.classList.toggle('artifact-draft', node === draft);
+      if (matches.length && node.matches('.document-technical [data-element]')) node.removeAttribute('tabindex');
     }
+    if (discussionHost && !marked.get(discussionHost)?.length) clearDiscussionControl();
     for (const node of previous.keys()) if (!marked.has(node)) removeArtifactMark(node);
   }
 
   function reveal(thread) {
     for (const [node, matches] of marked) {
       if (thread.id ? matches.some(match => match.id === thread.id) : node.classList.contains('artifact-draft')) {
-        showArtifact(node);
+        showTarget(node);
         return true;
       }
     }
@@ -380,6 +408,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
 
   function clear() {
     if (dialog.open) close();
+    clearDiscussionControl();
     cancelDrag();
     for (const node of marked.keys()) removeArtifactMark(node);
     marked.clear();

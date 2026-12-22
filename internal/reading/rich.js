@@ -95,11 +95,11 @@ function prepareArtifacts(article) {
   };
 }
 
-// Keep keyboard focus on the semantic member. For a routed connection,
+// Focus the member or its native discussion control. For a routed connection,
 // the center of its bounds can be far from any painted stroke.
-function showArtifact(host) {
-  if (!host.hasAttribute('tabindex')) host.setAttribute('tabindex', '-1');
-  host.focus({preventScroll: true});
+function showArtifact(host, control = host) {
+  if (!control.hasAttribute('tabindex')) control.setAttribute('tabindex', '-1');
+  control.focus({preventScroll: true});
   let target = host;
   if (host.matches('g[data-participant]')) {
     target = host.querySelector('rect');

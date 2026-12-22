@@ -140,6 +140,56 @@ func TestD2DuplicateChoices(t *testing.T) {
 	}
 }
 
+func TestD2BooleanLabelsAndEvidence(t *testing.T) {
+	const (
+		node       = "a: FaLsE"
+		quotedNode = `b: "FALSE"`
+		plain      = `a -> b: TRUE`
+		quoted     = `a -> b: "true"`
+		distinct   = `a -> b: "TRUE"`
+		source     = "  " + node + "; " + quotedNode + "\r\n  " + plain + " # comment\r\n  " + quoted + "; " + distinct
+	)
+	p, err := Parse(D2, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{"false", "FALSE", "true", "TRUE"} {
+		if !strings.Contains(p.Markup, ">"+label+"</text>") {
+			t.Errorf("SVG did not render label %q", label)
+		}
+	}
+	if len(p.Elements) != 5 {
+		t.Fatalf("expected two nodes and three edges, got %#v", p.Elements)
+	}
+	for i, el := range p.Elements {
+		quote := [...]string{node, quotedNode, plain, quoted, distinct}[i]
+		if source[el.Start:el.End] != quote || !MatchesMember(el.Kind, el.Key, quote) {
+			t.Errorf("element %d lost its authored evidence %q: %#v", i, quote, el)
+		}
+	}
+	first, second, third := p.Elements[2], p.Elements[3], p.Elements[4]
+	if first.Key != second.Key || first.Reason != "ambiguous" || second.Reason != "ambiguous" ||
+		third.Key == first.Key || third.Reason != "" || !MatchesMember(D2Edge, first.Key, "a -> b: TrUe") ||
+		MatchesMember(D2Edge, third.Key, plain) {
+		t.Fatalf("unexpected choices for equivalent and distinct edge labels: %#v", p.Elements[2:])
+	}
+}
+
+func TestD2ReservedIDsCannotSupplyEvidence(t *testing.T) {
+	for _, tc := range []struct{ key, quote string }{
+		{"opacity", "Opacity: 0.5"},
+		{"opacity", "Opacity -> valid"},
+		{"opacity", "valid -> Opacity"},
+		{"valid", "Opacity -> valid"},
+		{"valid", "valid -> Opacity"},
+		{"valid", "valid -> direction"},
+	} {
+		if MatchesMember(D2Node, tc.key, tc.quote) {
+			t.Errorf("unsupported statement supplied evidence for %q: %q", tc.key, tc.quote)
+		}
+	}
+}
+
 func TestD2Fallback(t *testing.T) {
 	for _, source := range []string{
 		"direction", "direction: sideways", "direction: right\ndirection: up", `direction: "left"`,
@@ -148,7 +198,11 @@ func TestD2Fallback(t *testing.T) {
 		"valid: null", "valid:  null  # delete", "VALID: NuLl; other: replacement", "valid -> neighbor: NuLl",
 		"valid: SuSpEnD", "valid: UnSuSpEnD", "valid -> neighbor: suspend",
 		"valid: [primary]", "valid: [primary; backup]", "valid -> neighbor: [primary]",
+		"valid: Queue [primary]", "valid -> neighbor: Queue [primary]", "valid: primary]",
 		"valid: \u00a0[primary]", "valid: NuLl\u00a0",
+		"valid: $price", `valid -> neighbor: "$ {price}"`,
+		"opacity: 0.5", "Opacity -> valid", "valid -> OPACITY", "valid -> direction",
+		"stroke-width: 2", "valid -> text-transform", "3d: true", "source-arrowhead: triangle", "steps: unsupported",
 	} {
 		preview, err := Parse(D2, "valid -> neighbor\n"+source)
 		if err != ErrUnsupported || preview.Markup != "" || len(preview.Elements) != 0 {
@@ -199,11 +253,11 @@ func TestD2QuotedStructuralValuesStayLabels(t *testing.T) {
 }
 
 func TestD2LabelsStayText(t *testing.T) {
-	preview, err := parseD2(`a: "<em>text</em>"; b: 'Reviewer''s #; text'; c: Plain label, with apostrophe's punctuation!; d: Queue [primary]`)
+	preview, err := parseD2(`a: "<em>text</em>"; b: 'Reviewer''s #; text'; c: Plain label, with apostrophe's punctuation!; d: "Queue [primary]"; e: '$5'; f: 01.50`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{`&lt;em&gt;text&lt;/em&gt;`, `Reviewer&#39;s #; text`, `Plain label, with apostrophe&#39;s punctuation!`, `Queue [primary]`} {
+	for _, text := range []string{`&lt;em&gt;text&lt;/em&gt;`, `Reviewer&#39;s #; text`, `Plain label, with apostrophe&#39;s punctuation!`, `Queue [primary]`, `$5`, `01.50`} {
 		if !strings.Contains(preview.Markup, text) {
 			t.Errorf("SVG is missing label text %q", text)
 		}

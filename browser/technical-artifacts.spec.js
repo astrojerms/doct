@@ -78,51 +78,95 @@ test('zoom a D2 diagram and discuss the exact node, chart value and wireframe re
   await expect(page.locator(`figure[data-artifact-start="${api.start}"] [data-element="2"]`)).toContainText('cacheHit');
 });
 
-test('open D2 discussions with Enter and Space after Artifacts Show', async ({ page, session }) => {
+test('open named D2 node and edge discussions after Artifacts Show', async ({ page, session, browserName }) => {
   const { file, cli } = session;
   const source = '# Architecture\n\n```d2\ncache: Cache\nworker: Worker\ncache -> worker\n```\n';
   writeFileSync(file, source);
   const snapshot = cli('artifacts', file);
   const diagram = snapshot.artifacts.find(a => a.format === 'd2');
-  const index = diagram.elements.findIndex(e => e.kind === 'd2-node' && originalQuote(source, e) === 'cache: Cache');
-  const target = JSON.stringify(diagram.elements[index].target);
-  const notes = ['Does the cache expire?', 'When is the cache warmed?'];
+  const member = kind => diagram.elements.findIndex(e => e.kind === kind && originalQuote(source, e).startsWith('cache'));
+  const nodeIndex = member('d2-node');
+  const edgeIndex = member('d2-edge');
   let documentID = snapshot.document_id;
-  const ids = notes.map(body => {
+  function comment(index, body) {
+    const target = JSON.stringify(diagram.elements[index].target);
     const { thread, document_id } = cli('comment', file, '--author', 'Jo', '--body', body,
       '--target', target, '--revision', snapshot.revision, '--expected-document-id', documentID);
     documentID = document_id;
     return thread.id;
-  });
+  }
+  const cache = comment(nodeIndex, 'Does the cache expire?');
+  const warmup = comment(nodeIndex, 'When is the cache warmed?');
+  const connection = comment(edgeIndex, 'Is this connection synchronous?');
   await openLive(page, await session.start());
 
   const figure = page.locator(`figure[data-artifact-start="${diagram.start}"]`);
+  const drawing = figure.getByRole('img', { name: 'Flowchart', exact: true });
+  await expect(drawing).toBeVisible();
   await button(figure, 'Zoom in').press('Space');
-  await expect(figure.getByRole('button', { name: /Reset zoom/ })).toHaveText('125%');
+  const zoom = figure.getByRole('button', { name: /Reset zoom/ });
+  await expect(zoom).toHaveText('125%');
+  const drawingSize = () => figure.locator('.diagram-view').evaluate(el => [el.scrollWidth, el.scrollHeight]);
+  const zoomedSize = await drawingSize();
 
-  await button(card(page, ids[0]), 'Reply').press('Enter');
+  await button(card(page, cache), 'Reply').press('Enter');
   const message = page.locator('#message');
   await message.fill('Not yet');
   await message.press('Space');
-  await useTool(page, 'Artifacts');
-  await page.locator('#artifact-query').fill('cache');
-  const choice = page.locator('#artifact-list button[data-kind="d2-node"]:visible');
-  await expect(choice).toHaveAccessibleName(/^Show /);
-  await choice.press('Enter');
-  const mark = figure.locator(`svg.diagram g[data-element="${index}"]`);
-  await expect(mark).toBeFocused();
-  const picker = page.getByRole('dialog', { name: 'Overlapping discussions' });
 
-  await page.keyboard.press('Enter');
-  await expect(picker.getByRole('button', { name: /Does the cache expire/ })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(mark).toBeFocused();
+  const cdp = browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
+  async function show(kind, term, index, name) {
+    await showMember(page, kind, term);
+    const control = figure.getByRole('button', { name, exact: true });
+    const mark = drawing.locator(`g[data-element="${index}"]`);
+    await expect(control).toBeFocused();
+    const shape = mark.locator(kind === 'd2-node' ? 'rect' : 'line, polyline').first();
+    expect(await shape.evaluate(el => parseFloat(getComputedStyle(el).strokeWidth)))
+      .toBeGreaterThan(Number(await shape.getAttribute('stroke-width')));
+    await expect(mark).toHaveCSS('outline-width', '2px');
+    if (cdp) {
+      const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+      expect(nodes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ ignored: false, role: expect.objectContaining({ value: 'image' }),
+          name: expect.objectContaining({ value: 'Flowchart' }) }),
+        expect.objectContaining({ ignored: false, role: expect.objectContaining({ value: 'button' }),
+          name: expect.objectContaining({ value: name }),
+          properties: expect.arrayContaining([expect.objectContaining({
+            name: 'focused', value: expect.objectContaining({ value: true }),
+          })]) }),
+      ]));
+    }
+    return control;
+  }
+
+  const control = await show('d2-node', 'cache', nodeIndex, 'Open discussion for cache: Cache');
+  const picker = page.getByRole('dialog', { name: 'Overlapping discussions' });
+  for (const activation of [() => page.keyboard.press('Enter'), () => control.evaluate(el => el.click())]) {
+    await activation();
+    await expect(picker.getByRole('button', { name: /Does the cache expire/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(control).toBeFocused();
+  }
 
   await page.keyboard.press('Space');
   await picker.getByRole('button', { name: /When is the cache warmed/ }).press('Enter');
-  await expect(card(page, ids[1])).toHaveAttribute('aria-current', 'true');
+  await expect(card(page, warmup)).toHaveAttribute('aria-current', 'true');
+
+  await show('d2-edge', 'cache -> worker', edgeIndex, 'Open discussion for cache -> worker');
+  await page.keyboard.press('Enter');
+  await expect(card(page, connection)).toHaveAttribute('aria-current', 'true');
   await expect(message).toHaveValue('Not yet ');
+  await expect(zoom).toHaveText('125%');
+  expect(await drawingSize()).toEqual(zoomedSize);
 });
+
+async function showMember(page, kind, term) {
+  await useTool(page, 'Artifacts');
+  await page.locator('#artifact-query').fill(term);
+  const choice = page.locator(`#artifact-list button[data-kind="${kind}"]:visible`);
+  await expect(choice).toHaveAccessibleName(/^Show /);
+  await choice.press('Enter');
+}
 
 const technicalNotes = {
   chart: 'How many samples?',
@@ -179,15 +223,12 @@ test('activate live technical marks by keyboard and distinguish them in forced c
   await message.press('Enter');
   await page.keyboard.insertText('this reply');
 
-  async function show(kind, term) {
-    await useTool(page, 'Artifacts');
-    await page.locator('#artifact-query').fill(term);
-    const choice = page.locator(`#artifact-list button[data-kind="${kind}"]:visible`);
-    await expect(choice).toHaveAccessibleName(/^Show /);
-    await choice.press('Enter');
-  }
-  await show('chart-value', 'Cache miss');
-  await expect(chart).toBeFocused();
+  const focusedControl = member => page.locator('.technical-view').filter({ has: member })
+    .getByRole('button', { name: /^Open discussion for / });
+  await showMember(page, 'chart-value', 'Cache miss');
+  const chartControl = focusedControl(chart);
+  await expect(chartControl).toBeFocused();
+  await expect(chart).toHaveCSS('outline-style', 'solid');
   const picker = page.getByRole('dialog', { name: 'Overlapping discussions' });
   for (const input of ['pointer', 'Enter', 'Space']) {
     if (input === 'pointer') await chart.click();
@@ -200,7 +241,7 @@ test('activate live technical marks by keyboard and distinguish them in forced c
     else {
       await expect(retries).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(chart).toBeFocused();
+      await expect(chartControl).toBeFocused();
     }
   }
   await expect(card(page, ids.overlap)).toHaveAttribute('aria-current', 'true');
@@ -210,8 +251,9 @@ test('activate live technical marks by keyboard and distinguish them in forced c
     ['equation', 'sqrt', equation, ids.equation, 'Enter'],
     ['api-response-example', '', api, ids.api, 'Space'],
   ]) {
-    await show(kind, term);
-    await expect(host).toBeFocused();
+    await showMember(page, kind, term);
+    await expect(focusedControl(host)).toBeFocused();
+    if (kind === 'api-response-example') await expectTechnicalSemantics(page);
     await page.keyboard.press(key);
     await expect(card(page, id)).toHaveAttribute('aria-current', 'true');
   }
@@ -226,13 +268,7 @@ test('activate live technical marks by keyboard and distinguish them in forced c
   await indicator(api, 'double', '4px');
 });
 
-test('browse offline technical discussions without replacing MathML or JSON semantics', async ({ page, binary, session, workDir, browserName }) => {
-  test.skip(browserName !== 'chromium', 'Chromium accessibility-tree evidence');
-  markTechnicalMembers(session);
-  const output = join(workDir, 'technical.html');
-  execFileSync(binary, ['export', session.file, '--html', '-o', output, '--with-discussions'], { timeout: 10000 });
-  await page.goto(pathToFileURL(output).href);
-
+async function expectTechnicalSemantics(page) {
   const cdp = await page.context().newCDPSession(page);
   const { root } = await cdp.send('DOM.getDocument');
   async function accessibilityNodes(selector) {
@@ -252,8 +288,19 @@ test('browse offline technical discussions without replacing MathML or JSON sema
     ignored: false, role: expect.objectContaining({ value: 'StaticText' }),
     name: expect.objectContaining({ value: expect.stringContaining('"cached": true') }),
   })]));
-  await expect(page.locator(response)).not.toHaveAttribute('role', 'button');
+  await cdp.detach();
+}
 
+test('browse offline technical discussions without replacing MathML or JSON semantics', async ({ page, binary, session, workDir, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Chromium accessibility-tree evidence');
+  markTechnicalMembers(session);
+  const output = join(workDir, 'technical.html');
+  execFileSync(binary, ['export', session.file, '--html', '-o', output, '--with-discussions'], { timeout: 10000 });
+  await page.goto(pathToFileURL(output).href);
+  await expectTechnicalSemantics(page);
+
+  const math = 'math[data-element].artifact-mark';
+  const response = '.technical-openapi [data-element].artifact-mark';
   const notes = page.locator('#threads .card');
   for (const [selector, body, key] of [[math, technicalNotes.equation, 'Space'], [response, technicalNotes.api, 'Enter']]) {
     const note = notes.filter({ hasText: body });

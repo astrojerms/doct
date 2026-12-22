@@ -188,10 +188,16 @@ func takeD2ID(text string) (d2ID, string) {
 }
 
 func d2NodeID(key string) bool {
+	// D2 v0.7.1 d2ast.ReservedKeywords includes property, style, and board keys.
+	// "_" is the parent reference; direction is handled as a directive above.
 	switch key {
-	case "", "_", "direction", "label", "shape", "icon", "near", "tooltip", "link", "width", "height", "top", "left",
-		"style", "class", "classes", "constraint", "source-arrowhead", "target-arrowhead", "vars", "layers", "scenarios", "steps",
-		"grid-rows", "grid-columns", "grid-gap", "vertical-gap", "horizontal-gap":
+	case "", "_",
+		"label", "shape", "icon", "constraint", "tooltip", "link", "near", "width", "height", "direction", "top", "left",
+		"grid-rows", "grid-columns", "grid-gap", "vertical-gap", "horizontal-gap", "class", "vars",
+		"style", "source-arrowhead", "target-arrowhead", "classes", "layers", "scenarios", "steps",
+		"opacity", "stroke", "fill", "fill-pattern", "stroke-width", "stroke-dash", "border-radius",
+		"font", "font-size", "font-color", "bold", "italic", "underline", "text-transform",
+		"shadow", "multiple", "double-border", "3d", "animated", "filled":
 		return false
 	}
 	return true
@@ -204,11 +210,11 @@ func readD2Label(text string) (label string, end int, err error) {
 	switch text[0] {
 	case '"', '\'':
 		label, end = readD2QuotedLabel(text)
-		if end == 0 || strings.Contains(label, "${") {
+		if end == 0 || strings.Contains(label, "${") || text[0] == '"' && strings.ContainsRune(label, '$') {
 			return "", 0, errD2Unsupported
 		}
-	case '[', '|', '@':
-		return "", 0, errD2Unsupported // Array, block string, or import.
+	case '|', '@':
+		return "", 0, errD2Unsupported // Block string or import.
 	default:
 		end = strings.IndexAny(text, "#;")
 		if end < 0 {
@@ -219,12 +225,16 @@ func readD2Label(text string) (label string, end int, err error) {
 		// D2 ignores surrounding Unicode whitespace. Don't let it disguise
 		// unsupported syntax in this subset, which only skips spaces and tabs.
 		if label == "" || strings.TrimSpace(label) != label ||
-			strings.ContainsAny(label, "{}\"`\\") || strings.HasPrefix(label, "...@") {
+			strings.ContainsAny(label, "{}[]$\"`\\") || strings.HasPrefix(label, "...@") {
 			return "", 0, errD2Unsupported
 		}
-		// These scalars change the graph rather than labeling its members.
-		if strings.EqualFold(label, "null") || strings.EqualFold(label, "suspend") || strings.EqualFold(label, "unsuspend") {
-			return "", 0, errD2Unsupported
+		switch {
+		case strings.EqualFold(label, "null"), strings.EqualFold(label, "suspend"), strings.EqualFold(label, "unsuspend"):
+			return "", 0, errD2Unsupported // These scalars change the graph.
+		case strings.EqualFold(label, "true"):
+			label = "true"
+		case strings.EqualFold(label, "false"):
+			label = "false"
 		}
 	}
 	if utf8.RuneCountInString(label) > maxLabel {

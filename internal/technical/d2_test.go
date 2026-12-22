@@ -150,7 +150,7 @@ func TestD2Fallback(t *testing.T) {
 		"valid: [primary]", "valid: [primary; backup]", "valid -> neighbor: [primary]",
 		"valid: \u00a0[primary]", "valid: NuLl\u00a0",
 	} {
-		preview, err := parseD2("valid -> neighbor\n" + source)
+		preview, err := Parse(D2, "valid -> neighbor\n"+source)
 		if err != ErrUnsupported || preview.Markup != "" || len(preview.Elements) != 0 {
 			t.Errorf("invalid suffix %q left a preview or returned the wrong error: %v", source, err)
 		}

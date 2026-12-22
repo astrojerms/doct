@@ -860,7 +860,7 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
 }
 @media (max-width: 850px) {
   :root { --header: 140px; }
-  :root:has(#review-nav:not([hidden])) { --pane-dock: calc(53px + env(safe-area-inset-bottom)); }
+  :root:has(#pane-nav:not([hidden])) { --pane-dock: calc(53px + env(safe-area-inset-bottom)); }
   .bar-content { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 8px; }
   .brand, #workspace-open { grid-column: 1; }
   #filename { grid-column: 2; }
@@ -878,7 +878,7 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
   .bar-popover { max-height: calc(100dvh - var(--header) - var(--pane-dock) - 12px); }
   /* Keep the pane controls in reach without putting off-screen controls
      between Threads and Document in the sequential focus order. */
-  :root:has(#review-nav:not([hidden])) #pane-nav { display: flex; }
+  #pane-nav:not([hidden]) { display: flex; }
   #pane-nav {
     position: fixed;
     z-index: 2;

@@ -151,6 +151,60 @@ for (const useHighlights of [true, false]) {
   });
 }
 
+test('recover a standalone message link with no dock until the review renders', async ({ page, session }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 10000);
+  const { file, cli, start } = session;
+  const source = 'Use a queue.\n\n' + 'Other notes.\n\n'.repeat(22);
+  writeFileSync(file, source);
+  const { thread } = cli('comment', file, '--quote', 'queue', '--body', 'How long should it wait?');
+  const id = thread.messages[0].id;
+  const link = cli('link', file, id).link;
+  const url = await start();
+  const endpoint = `${url}/api/document`;
+  const loading = Promise.withResolvers();
+  await page.route(endpoint, route => loading.resolve(route), { times: 1 });
+  await gotoReview(page, url + link);
+
+  const panes = page.getByRole('navigation', { name: 'Review panes' });
+  const bottomPadding = () => page.locator('html').evaluate(el => getComputedStyle(el).scrollPaddingBottom);
+  const navigation = page.getByRole('navigation', { name: 'Review', exact: true });
+  const first = await loading.promise;
+  await expect(navigation).toBeVisible();
+  await expect(panes).toBeHidden();
+  expect(await bottomPadding()).toBe('0px');
+  await first.fulfill({ status: 503, json: { error: 'Temporarily unavailable.' } });
+  await expect(page.getByRole('alert')).toContainText('Could not load the document');
+  await expect(panes).toBeHidden();
+  expect(await bottomPadding()).toBe('0px');
+  await page.clock.runFor(500);
+
+  const destination = page.locator(`#message-${id}`);
+  await expect(page).toHaveURL(url + link);
+  await expect(panes).toBeVisible();
+  await expect(destination).toHaveAttribute('aria-current', 'true');
+  await expect(destination).toBeFocused();
+  await expect(destination).toBeInViewport();
+  const dock = await panes.boundingBox();
+  expect(await bottomPadding()).toBe(`${dock.height}px`);
+  expect((await destination.boundingBox()).y).toBeLessThan(dock.y);
+
+  // A transient read failure after a render leaves the current document and
+  // its navigation available instead of taking away the dock and its inset.
+  await page.route(endpoint, route => route.fulfill({ status: 503, json: { error: 'Temporarily unavailable.' } }), { times: 1 });
+  cli('reply', file, thread.id, '--body', 'Five seconds.');
+  await expect(page.locator('#connection')).toHaveText('Retrying');
+  await expect(panes).toBeVisible();
+  expect(await bottomPadding()).toBe(`${dock.height}px`);
+  await expect(destination).toBeFocused();
+  await page.clock.runFor(500);
+  await expect(page.getByText('Five seconds.')).toBeVisible();
+  await expect(panes).toBeVisible();
+  await expect(destination).toBeFocused();
+});
+
 for (const manual of [true, false]) {
   test(`recover from a first document 503 ${manual ? 'on manual Retry' : 'automatically without moving focus'}`, async ({ page, session }) => {
     await page.setViewportSize({ width: 320, height: 568 });

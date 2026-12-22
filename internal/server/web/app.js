@@ -27,6 +27,7 @@ const shared = location.protocol === 'https:';
 const login = $('#login');
 const token = $('#token');
 const reviewNav = $('#review-nav');
+const paneNav = $('#pane-nav');
 const reviewTools = $('#review-tools');
 const toolsTrigger = reviewTools.querySelector('summary');
 
@@ -129,15 +130,31 @@ function setupReviewTools() {
 
   reviewNav.addEventListener('click', () => { activatedTool = null; });
 
-  function closeOutside(event) {
-    if (!reviewTools.open || reviewTools.contains(event.target) || event.target.closest('dialog[open]')) return;
-    const activeInside = panel.contains(document.activeElement);
+  let pressedFromPanel;
+  function closeOutside(target, restoreFromPress = false) {
+    if (!reviewTools.open || reviewTools.contains(target) || target.closest('dialog[open]')) return;
+    const focused = document.activeElement;
     reviewTools.open = false;
-    if (activeInside) toolsTrigger.focus({preventScroll: true});
+    if (panel.contains(focused) || (restoreFromPress && focused === document.body)) {
+      toolsTrigger.focus({preventScroll: true});
+    }
   }
-  document.addEventListener('pointerdown', closeOutside);
-  document.addEventListener('focusin', closeOutside);
+  // Nonsticky Tools is in flow. Closing it on press (or the focus caused by
+  // that press) can move the target before the browser dispatches its click.
+  document.addEventListener('pointerdown', () => {
+    pressedFromPanel = reviewTools.open ? panel.contains(document.activeElement) : undefined;
+  }, true);
+  document.addEventListener('pointercancel', () => { pressedFromPanel = undefined; });
+  document.addEventListener('click', event => {
+    const restoreFromPress = pressedFromPanel;
+    pressedFromPanel = undefined;
+    closeOutside(event.target, restoreFromPress);
+  });
+  document.addEventListener('focusin', event => {
+    if (pressedFromPanel === undefined) closeOutside(event.target);
+  });
   document.addEventListener('keydown', event => {
+    pressedFromPanel = undefined;
     if (event.key !== 'Escape' || event.isComposing || $('dialog[open]')) return;
     if (reviewTools.open || !tip.hidden) {
       event.preventDefault();
@@ -1625,6 +1642,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   // Image grants belong to the listener, not the Markdown revision.
   const redraw = changed || renamed || restarted;
   let focused = document.activeElement;
+  if (redraw || switched) paneNav.hidden = true;
   const articleFocus = redraw && article.contains(focused);
   const readFailure = initial ? article.querySelector('.read-error') : null;
   // Workspace parks focus on its back button until the destination loads.
@@ -1745,6 +1763,8 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
       notify('The discussion changed. Review it before trying again.');
     }
   }
+  // Set the dock inset before restoring focus or aligning a deep link.
+  paneNav.hidden = false;
   if (replacement) {
     const target = replacement();
     if (target?.getClientRects().length) {
@@ -2180,6 +2200,7 @@ async function save(action) {
 }
 
 function disconnect(leavePresence = false) {
+  paneNav.hidden = true;
   presence.clear(leavePresence);
   controller?.abort();
   if (updates?.clearDisabled !== undefined && author.disabled) {

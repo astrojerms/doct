@@ -142,6 +142,28 @@ test('keep Tools and Threads clickable with compact Name help open', async ({ pa
   await expect(help).toBeVisible();
 });
 
+test('click the Comparison pass summary while nonsticky Tools is open', { tag: '@journey' }, async ({ page, session }) => {
+  await page.setViewportSize({ width: 320, height: 450 });
+  await session.open(`${source}\n\n${'Another paragraph.\n\n'.repeat(20)}`);
+  const opener = tools(page);
+  const search = button(page, 'Search');
+  const comparison = page.locator('#round');
+  const summary = comparison.locator('summary').first();
+
+  await opener.click();
+  await expect(search).toBeVisible();
+  await summary.click();
+  await expect(comparison).toHaveAttribute('open', '');
+  await expect(search).toBeHidden();
+
+  await opener.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(search).toBeFocused();
+  await page.locator('.brand').click();
+  await expect(search).toBeHidden();
+  await expect(opener).toBeFocused();
+});
+
 for (const kind of ['review', 'presentation']) {
   const height = kind === 'review' ? 240 : 480;
   test(`scroll short ${kind} Tools with Name help open at 320 × ${height}`, { tag: '@journey' }, async ({ page, session, presentation }) => {

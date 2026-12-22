@@ -161,6 +161,9 @@ required for artifact `comment`, `address`, `complete`, `approve`, and
   `revision`. Use its `document_id` as `expected_document_id`, even if empty.
   Remote MCP pins the instance itself. To answer the question, use `thread`
   and `reply` by ID, not another `comment`.
+  For [technical evidence](../guides/diagrams-and-images.md#review-a-technical-design),
+  use the selected entry in `elements`. The whole-fence `target` identifies
+  the code block, not its diagram node, equation, data record, or API example.
 - **Whole-thread guard:** `address` requires `guard`. For `assign`,
   `unassign`, `request`, `complete`, `approve`, `suggest`, `accept`, and
   `reject`, you can pass

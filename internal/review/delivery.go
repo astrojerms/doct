@@ -199,8 +199,8 @@ func (f *File) replyIndex(deliveries []Delivery) map[string]replyEvidence {
 // stream preserves its own opening order and reply order on each discussion.
 // Across presentations a thread can recur, but no submitted message can.
 func (f *File) validateDeliveries(ids map[string]bool, answers int) error {
-	if (answers != 0) != (f.Version == 8) || answers != 0 && len(f.Deliveries) == 0 {
-		return fmt.Errorf("submitted answers require version 8 and delivery evidence")
+	if f.Version == 8 && answers == 0 || answers != 0 && (f.Version < 8 || len(f.Deliveries) == 0) {
+		return fmt.Errorf("submitted answers require version 8 or later and delivery evidence")
 	}
 	var replies map[string]replyEvidence
 	if f.Version >= 6 {

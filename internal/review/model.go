@@ -13,7 +13,20 @@ import (
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/question"
+	"github.com/astrojerms/doct/internal/technical"
 )
+
+const (
+	artifactVersion  = 5
+	technicalVersion = 9
+)
+
+func targetVersion(t artifact.Target) int {
+	if technical.Member(t.Kind) {
+		return technicalVersion
+	}
+	return artifactVersion
+}
 
 type File struct {
 	Version    int        `json:"version"`
@@ -123,7 +136,7 @@ func (s *Suggestion) ValidateDecision() error {
 
 // Validate checks stored data without requiring the original Markdown.
 func (f *File) Validate() error {
-	if f.Version < 1 || f.Version > 8 || f.Version == 2 && len(f.History) == 0 {
+	if f.Version < 1 || f.Version > technicalVersion || f.Version == 2 && len(f.History) == 0 {
 		return fmt.Errorf("unsupported review version %d or missing history", f.Version)
 	}
 	if f.Version == 1 && f.History != nil {
@@ -210,8 +223,8 @@ func (f *File) Validate() error {
 			return fmt.Errorf("thread %d: invalid original quote", i)
 		}
 		if !t.Target.IsZero() {
-			if f.Version < 5 {
-				return fmt.Errorf("thread %d: artifact discussion requires version 5", i)
+			if minVersion := targetVersion(t.Target); f.Version < minVersion {
+				return fmt.Errorf("thread %d: artifact discussion requires version %d", i, minVersion)
 			}
 			if err := t.ValidateTarget(); err != nil {
 				return fmt.Errorf("thread %d: %w", i, err)
@@ -332,7 +345,7 @@ func (f *File) AddTarget(a anchor.Anchor, target artifact.Target, author, body s
 		return nil, err
 	}
 	t.Target = target
-	f.Version = max(f.Version, 5)
+	f.Version = max(f.Version, targetVersion(target))
 	return t, nil
 }
 

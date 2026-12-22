@@ -24,6 +24,23 @@ func TestArtifactTUI(t *testing.T) {
 	}
 }
 
+func TestTechnicalArtifactTUI(t *testing.T) {
+	const source = "# Café Queue\r\n\r\n<!-- id: timing -->\r\n```chart-csv\r\nid,label,value\r\nhit,Hit,12\r\nmiss,Délai,28\r\n```\r\n"
+	d := newDraft(t, source)
+	if out, err := artifactTerminal(t, d, "technical").CombinedOutput(); err != nil {
+		t.Fatalf("terminal technical member: %v\n%s", err, out)
+	}
+	view := decode[artifactListing](t, d.ok(t, "artifacts", path, "--json"))
+	parent := choice(t, source, view.Artifacts, "code", "```chart-csv")
+	member := choice(t, source, parent.Elements, "chart-value", "miss,Délai,28")
+	result := decode[artifactResult](t, d.ok(t, "threads", path, "--json"))
+	if len(result.Threads) != 1 {
+		t.Fatalf("wrong technical discussion count: %+v", result.Threads)
+	}
+	thread := result.Threads[0]
+	thread.original(t, member, source, view.Revision)
+	thread.Location.check(t, "attached", member.Start, member.End)
+}
 func TestArtifactTUIRegions(t *testing.T) {
 	s := newAccess(t)
 	example := func(name string) string {

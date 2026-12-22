@@ -31,12 +31,16 @@
   user-select: none;
   -webkit-user-drag: none;
 }
-#document.can-pick-artifacts g.artifact-choice, #document g.artifact-mark,
+#document.can-pick-artifacts [data-element].artifact-choice, #document [data-element].artifact-mark,
 #document .document-image.artifact-mark img, #document .document-diagram.artifact-mark figcaption { cursor: pointer; }
 #document.can-pick-artifacts g.artifact-choice:is(:hover, .artifact-hover) > :is(line, rect, polygon, circle, polyline) {
   stroke: #076851;
   stroke-width: 3px;
   vector-effect: non-scaling-stroke;
+}
+#document.can-pick-artifacts .technical-view .artifact-choice:hover {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
 }
 #document [data-artifact-start]:focus, #document .region-mark:focus {
   outline: 2px solid var(--green);

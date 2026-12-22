@@ -10,6 +10,8 @@ import (
 
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
+	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/technical"
 )
 
 // Stored evidence must remain usable without the original image or document.
@@ -188,6 +190,126 @@ func TestInvalidArtifactEvidence(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+const richFence = "```math\r\nx^2\r\ny+1\r\n```"
+
+func technicalReviewEvidence(t *testing.T, doc document.Snapshot) (whole, member artifact.Target, a anchor.Anchor) {
+	t.Helper()
+	idx := artifact.Build(doc.Path, doc.Markdown, nil)
+	for _, e := range idx.Entries() {
+		if e.Format != technical.Math {
+			continue
+		}
+		for _, m := range e.Elements {
+			if m.Kind == technical.Equation && !m.Target.IsZero() && string(doc.Markdown[m.Start:m.End]) == "x^2" {
+				a, err := idx.Select(m.Target, doc.Revision())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return e.Target, m.Target, a
+			}
+		}
+	}
+	t.Fatal("missing equation selection")
+	return
+}
+
+func TestTechnicalSelectionUpgradesOnlyOnWriteAndSurvivesPurge(t *testing.T) {
+	doc := document.Snapshot{Path: "plan.md", Markdown: []byte(richFence)}
+	f := NewFile()
+	whole, member, a := technicalReviewEvidence(t, doc)
+	old := anchor.Anchor{Revision: doc.Revision(), Quote: richFence}
+	if _, err := f.AddTarget(old, whole, "Ada", "Whole fence"); err != nil || f.Version != 5 {
+		t.Fatalf("rich preview changed whole-code storage: version %d, %v", f.Version, err)
+	}
+	base := reloadDiscussion(t, f)
+	bad := a
+	bad.Quote = "y+1"
+	if _, err := f.AddTarget(bad, member, "Ada", "Wrong equation"); err == nil || f.Version != 5 || len(f.Threads) != 1 {
+		t.Fatalf("invalid quote changed the review: version %d, %v", f.Version, err)
+	}
+	th, err := f.AddTarget(a, member, "Ada", "Private equation feedback")
+	if err != nil || f.Version != 9 {
+		t.Fatalf("rich member storage: version %d, %v", f.Version, err)
+	}
+	id := th.ID
+	valid := reloadDiscussion(t, f)
+	if err := valid.ValidateSource(doc.Path, doc.Markdown); err != nil || valid.Threads[0].Anchor != old || valid.Threads[1].Anchor != a {
+		t.Fatalf("original whole or member anchor changed: %v", err)
+	}
+
+	checkOlder := func(f File) {
+		t.Helper()
+		data := storedDiscussion(t, f)
+		for _, version := range []string{"5", "8"} {
+			wire := bytes.Replace(data, []byte(`"version": 9`), []byte(`"version": `+version), 1)
+			if bytes.Equal(wire, data) {
+				t.Fatal("did not rewrite the version")
+			}
+			if _, err := DecodeShared(wire); err == nil || !strings.Contains(err.Error(), "version 9") {
+				t.Fatalf("version %s accepted technical evidence or failed for another reason: %v", version, err)
+			}
+		}
+	}
+	checkOlder(f)
+	valid.Threads[1].Anchor.Start++
+	if err := valid.ValidateSource(doc.Path, doc.Markdown); err == nil {
+		t.Fatal("full source accepted a forged member offset")
+	}
+
+	localChange(t, &f, "delete-thread", f.Controls(th, Access{})[0], "")
+	checkOlder(f)
+	retained := reloadDiscussion(t, f)
+	saved := retained.history(id).Saved
+	saved.Anchor.Start++
+	if err := retained.ValidateSource(doc.Path, doc.Markdown); err == nil {
+		t.Fatal("full source accepted a forged retained member offset")
+	}
+
+	trash := f.Trash(Access{})[0]
+	localChange(t, &f, "purge", trash, "")
+	purged := reloadDiscussion(t, f)
+	merged, _ := mergeBothWays(t, base, base, purged, false)
+	if purged.Version != 9 || merged.Version != 9 || !merged.Threads[1].Hidden() || len(merged.Trash(Access{})) != 0 {
+		t.Fatal("retiring or merging a technical discussion lost its version or restored its evidence")
+	}
+}
+
+func TestTechnicalBatchKeepsVersionEightAnswersValid(t *testing.T) {
+	f := NewFile()
+	doc, vote := batchVote(f.DocumentID)
+	doc.Markdown = append(doc.Markdown, "\r\n\r\n"+richFence...)
+	vote.Revision = doc.Revision()
+	answerReceipt, write, err := f.Submit(doc, vote, preambleSection)
+	if err != nil || !write || f.Version != 8 {
+		t.Fatalf("rich preview changed answer storage: version %d, %v", f.Version, err)
+	}
+	_, member, a := technicalReviewEvidence(t, doc)
+	send := vote
+	send.SubmissionID += "-math"
+	send.Comments = []DraftComment{{Start: a.Start, Quote: "y+1", Target: member, Body: "Check the exponent"}}
+	rejectBatch(t, &f, doc, send, ErrInvalidSubmission)
+	send.Comments[0].Quote = a.Quote
+	memberReceipt, write, err := f.Submit(doc, send, preambleSection)
+	if err != nil || !write || f.Version != 9 {
+		t.Fatalf("member submission did not upgrade: version %d, %v", f.Version, err)
+	}
+	f = reloadDiscussion(t, f)
+	if err := f.ValidateSource(doc.Path, doc.Markdown); err != nil {
+		t.Fatal(err)
+	}
+	th, err := f.Find(memberReceipt.ThreadIDs[0])
+	if err != nil || th.Anchor != a || th.Target != member {
+		t.Fatalf("member publication did not preserve the original evidence: %v", err)
+	}
+	for i, req := range []Submission{vote, send} {
+		got, wrote, err := f.Submit(doc, req, preambleSection)
+		want := []Receipt{answerReceipt, memberReceipt}[i]
+		if err != nil || wrote || !reflect.DeepEqual(got, want) {
+			t.Fatalf("version 9 lost an existing receipt: %+v (write: %v, err: %v)", got, wrote, err)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/technical"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -222,12 +223,14 @@ func codeBlock(w util.BufWriter, source []byte, node ast.Node, entering bool) (a
 		out.terminalCode(source, lines, fence, language)
 	} else if strings.EqualFold(language, "mermaid") {
 		out.mermaid(source, fence)
-	} else {
-		var tokens []syntaxToken
-		if out.preview != nil && language != "" {
-			tokens = out.preview.syntax(language, source, lines)
+	} else if out.preview != nil && language != "" {
+		if format := technical.Format(language); format != "" {
+			out.richTechnical(source, fence, format)
+		} else {
+			out.pre(source, lines, out.preview.syntax(language, source, lines), "", fence)
 		}
-		out.pre(source, lines, tokens, "", fence)
+	} else {
+		out.pre(source, lines, nil, "", fence)
 	}
 	return ast.WalkContinue, nil
 }

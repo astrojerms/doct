@@ -1,5 +1,5 @@
 /* Local scrolling preserves legible type, column relationships and indentation. */
-#document .table-view, #document pre[tabindex], .diagram-view {
+#document .table-view, #document pre[tabindex], .diagram-view, .technical-view {
   overflow: auto;
   scroll-padding: 12px;
 }
@@ -60,7 +60,22 @@
 }
 .diagram-zoom button:nth-child(2) { font-size: 13px; width: 5em; font-variant-numeric: tabular-nums; }
 .diagram-zoom button[aria-disabled=true] { color: var(--muted); background: none; cursor: default; }
-.document-diagram :is(.diagram-view, details, pre) { min-width: 0; width: 100%; }
+.document-diagram :is(.diagram-view, .technical-view, details, pre) { min-width: 0; width: 100%; }
+.technical-view {
+  padding: 12px 14px;
+  border-block: 1px solid var(--rule);
+  background: var(--paper);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.technical-view math { padding-block: .4em; }
+.technical-chart ul { list-style: none; margin: 0; padding: 0; }
+.technical-chart li { padding: .35em .6em; }
+.technical-chart li + li { border-block-start: 1px solid var(--rule); }
+.technical-chart svg { display: block; color: var(--green); }
+.technical-chart line { stroke: var(--muted); }
+.technical-openapi > [data-element] { margin: 0; padding: .55em .6em; }
+.technical-openapi > [data-element] + p { border-block-start: 1px solid var(--rule); }
 .diagram-view {
   max-height: 68vh;
   background: white;
@@ -72,6 +87,11 @@
 .document-diagram summary { color: var(--green); }
 .document-diagram summary:hover { text-decoration: underline; text-underline-offset: .2em; }
 #document .document-diagram pre { margin: 0; font-size: var(--reading, 1.18rem); }
+#document .technical-openapi pre {
+  font-size: .9em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 #document .document-diagram :focus-visible { outline-offset: -3px; }
 #document .diagram-view:focus-visible { outline-color: #0c6049; }
 #document .diagram-zoom :focus-visible { outline-offset: 0; }
@@ -133,6 +153,13 @@
 }
 [data-artifact-start]:is(.artifact-mark, .artifact-draft) {
   box-shadow: 0 0 0 var(--target-weight) var(--target-stroke), 0 0 0 calc(var(--target-weight) + 1px) white;
+}
+.technical-view [data-element]:is(.artifact-mark, .artifact-draft) {
+  box-shadow: inset 0 0 0 var(--target-weight) var(--target-stroke);
+}
+.technical-view [data-element]:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
 }
 g[data-element]:is(.artifact-mark, .artifact-draft) > :is(rect, polygon, circle, line, polyline) {
   stroke: var(--target-stroke);

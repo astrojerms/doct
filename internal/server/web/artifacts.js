@@ -37,7 +37,7 @@ export function targetLabel(target, compact = false) {
       element.replace(/@sha256:[0-9a-f]{64}$/, '').replace('->', ' to ');
     return `${parent} · edge ${connection}`;
   }
-  if (kind !== 'region') return `${parent} · ${kind} ${element}`;
+  if (kind !== 'region') return `${parent} · ${kind.replaceAll('-', ' ')} ${element}`;
   const bounds = dimensions.map(key => `${key}=${rect[key]}`).join(' ');
   return `${parent} · region ${bounds} · ${image.path}` + (compact ? '' : ` · SHA-256 ${image.sha256}`);
 }
@@ -172,8 +172,9 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       const {target, description, start, end, reason} = item;
       const kind = entry === item ? 'artifact' : item.kind;
       const name = `${entry.kind} ${entry.key}`;
-      const label = kind === 'artifact' ? `whole ${name}` : `${name} · ${kind} ${item.key}`;
+      const label = kind === 'artifact' ? `whole ${name}` : `${name} · ${kind.replaceAll('-', ' ')} ${item.key}`;
       let detail = `${description} · bytes ${start}–${end}`;
+      if (entry === item && entry.preview_reason) detail += ` · Source only: ${entry.preview_reason}`;
       if (item.image) detail += ` · ${item.image.path} · SHA-256 ${item.image.sha256}`;
       else if (item.kind === 'image' && target) detail += ' · No verified image for regions';
       if (!target) return option(kind, label, `${detail} · Unavailable: ${reason}`);
@@ -187,7 +188,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       add(entry, entry);
       for (const item of entry.elements || []) add(entry, item);
     }
-    browse('Artifacts', mode ? 'Choose a target here, point to a diagram element or drag across a granted image.' :
+    browse('Artifacts', mode ? 'Choose a target here, select a preview item in the document or drag across a granted image.' :
       'Select a target to find it in the document.');
   };
 
@@ -283,7 +284,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
     // focus away from the word, even when the whole block has a discussion.
     if (event.defaultPrevented || dragged || !getSelection().isCollapsed ||
         event.target.closest('button, summary, details, a[href], span[data-start]')) return;
-    const host = closestArtifact(event.target, 'g[data-element], [data-artifact-start]');
+    const host = closestArtifact(event.target, '[data-element], [data-artifact-start]');
     const item = hits.get(host);
     if (!item) return;
     const matches = [...(marked.get(host) || [])];
@@ -296,7 +297,7 @@ export function createArtifacts({room, canSelect, choose, visit, notify}) {
       }
     }
     if (!matches.length) {
-      if (!canSelect() || !(host.matches('g[data-element]') || event.target.matches('img, figcaption'))) return;
+      if (!canSelect() || !(host.hasAttribute('data-element') || event.target.matches('img, figcaption'))) return;
       if (mode === 'replace') {
         option(item.target.kind, `Use target · ${targetLabel(item.target)}`, item.description, () => select(item.target));
         browse('Change target', 'Keep your comment and use this target instead?');

@@ -11,24 +11,28 @@ import (
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/markdown"
+	"github.com/astrojerms/doct/internal/technical"
 )
 
 const (
 	MaxArtifacts = markdown.MaxArtifacts
-	// At most 64 drawing previews with 48 nodes and 80 edges each.
-	MaxElements = 64 * (48 + 80)
+	// At most 64 Mermaid previews with 48 nodes and 80 edges each,
+	// plus the independently bounded technical previews.
+	MaxElements = 64*(48+80) + markdown.MaxTechnicalPreviews*technical.MaxElements
 )
 
 type Entry struct {
-	Kind        string    `json:"kind"`
-	Key         string    `json:"key"`
-	Description string    `json:"description"`
-	Start       int       `json:"start"`
-	End         int       `json:"end"`
-	Target      Target    `json:"target,omitzero"`
-	Reason      string    `json:"reason,omitempty"`
-	Elements    []Element `json:"elements,omitempty"`
-	Image       Image     `json:"image,omitzero"`
+	Kind          string    `json:"kind"`
+	Key           string    `json:"key"`
+	Description   string    `json:"description"`
+	Start         int       `json:"start"`
+	End           int       `json:"end"`
+	Target        Target    `json:"target,omitzero"`
+	Reason        string    `json:"reason,omitempty"`
+	Format        string    `json:"format,omitempty"`
+	PreviewReason string    `json:"preview_reason,omitempty"`
+	Elements      []Element `json:"elements,omitempty"`
+	Image         Image     `json:"image,omitzero"`
 }
 
 type Element struct {
@@ -109,7 +113,8 @@ func Build(path string, source []byte, images asset.Set) *Index {
 		} else if len(b.Names) > 0 {
 			key = ""
 		}
-		*e = Entry{Kind: b.Kind, Key: key, Description: b.Description, Start: b.Start, End: b.End, Reason: b.Reason}
+		*e = Entry{Kind: b.Kind, Key: key, Description: b.Description, Start: b.Start, End: b.End,
+			Reason: b.Reason, Format: b.Format, PreviewReason: b.PreviewReason}
 	}
 	for i := range blocks {
 		b, e := &blocks[i], &idx.entries[i]
@@ -170,7 +175,9 @@ func FromEntries(path string, source []byte, entries []Entry) (*Index, error) {
 	images := make(map[string]string)
 	for i := range entries {
 		got, want := &entries[i], &idx.entries[i]
-		if got.Kind != want.Kind || got.Key != want.Key || got.Description != want.Description || got.Start != want.Start || got.End != want.End || got.Target != want.Target || got.Reason != want.Reason || !slices.Equal(got.Elements, want.Elements) {
+		if got.Kind != want.Kind || got.Key != want.Key || got.Description != want.Description ||
+			got.Start != want.Start || got.End != want.End || got.Target != want.Target || got.Reason != want.Reason ||
+			got.Format != want.Format || got.PreviewReason != want.PreviewReason || !slices.Equal(got.Elements, want.Elements) {
 			return nil, mismatch
 		}
 		if img := got.Image; img != (Image{}) {
@@ -243,6 +250,12 @@ func (idx *Index) locate(t Target, verifyBytes bool) anchor.Location {
 				}
 				return attached(m.Start, m.End)
 			}
+		}
+		if technical.Member(t.Kind) {
+			if e.PreviewReason != "" {
+				return unavailable(e.PreviewReason)
+			}
+			return unavailable("missing technical member")
 		}
 		return unavailable("missing diagram element")
 	}

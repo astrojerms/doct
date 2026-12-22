@@ -43,8 +43,8 @@ func targetSites(view session.View) map[int]*targetSite {
 		if entry == nil {
 			continue
 		}
-		// A verified region uses its unique reference as the host. Diagram
-		// members need their own ordinal within the placed drawing.
+		// A verified region uses its unique reference as the host. Preview
+		// members need their own ordinal within the placed artifact.
 		site := targetSite{Start: entry.Start, Description: entry.Description}
 		if t.Target.Element != "" {
 			for j := range entry.Elements {

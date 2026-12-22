@@ -99,9 +99,9 @@ answers. A stale answer still shows the original choice. Inspect its thread
 by ID. Answer in a browser or terminal presentation with Send review.
 Approval is feedback, not permission to act or a review request response.
 
-Use doct artifacts PATH --json to discover diagrams, members, fenced code,
-tables and local image references. Copy a target object from artifacts or
-elements instead of --quote and --start. Supply the same snapshot's
+Use doct artifacts PATH --json to discover diagrams, technical previews,
+members, fenced code, tables and local image references. Copy a target from
+artifacts or elements instead of --quote and --start. Supply the snapshot's
 --revision and --expected-document-id ('' before initialization). A URL also
 requires its --instance. Reply by thread ID, even if the target is unplaced.
 Only text threads support reattach, request and suggest.
@@ -138,7 +138,8 @@ version 2. Review requests, responses and agent contributions require version
 artifact discussion requires version 5. Sending a queued reply requires
 version 6. The first address evidence, or an acceptance that records its
 applied revision, requires version 7. Sending a design answer requires
-version 8. Upgrade all clients before writing these formats.
+version 8. Posting a technical artifact member requires version 9. Upgrade
+all clients before writing these formats.
 
 `
 

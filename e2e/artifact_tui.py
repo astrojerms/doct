@@ -211,6 +211,18 @@ def answer(url, tid, opener, body):
         reply(see, body)
 
 
+def technical():
+    with terminal(DOC, columns=42, rows=16) as (see, _):
+        see("", "local", "Café Queue")
+        see("Y", "Targets 1/3")
+        see("n", "Targets 2/3", "chart-value")
+        see("n", "Targets 3/3", "chart-value")
+        see("\r", "Comment:")
+        see("Check this value\r", "Saved comment")
+        see("", "miss,Délai,28", resize=(32, 110))
+        see("t", "raw", "miss,Délai,28")
+
+
 if __name__ == "__main__":
     {"discussion": discussion, "offline": offline, "commenter": commenter, "reader": reader,
-     "answer": answer}[SCENARIO](*sys.argv[4:])
+     "answer": answer, "technical": technical}[SCENARIO](*sys.argv[4:])

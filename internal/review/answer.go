@@ -162,7 +162,7 @@ type submittedQuestions struct {
 // Called after checking the ordinary opener identity and message history.
 func (q *submittedQuestions) observe(f *File, t *Thread, d *Delivery, i int) bool {
 	item := &d.Items[i]
-	if f.Version != 8 || item.TargetDigest != "" || !validDigest(item.AnswerDigest) ||
+	if f.Version < 8 || item.TargetDigest != "" || !validDigest(item.AnswerDigest) ||
 		!isAnswerID(item.ThreadID, item.MessageID) || q.starts[item.Start] {
 		return false
 	}

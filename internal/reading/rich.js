@@ -81,10 +81,11 @@ function prepareArtifacts(article) {
     // header cell. Both objects then begin at the exact same byte.
     hosts.set(block.matches('.document-image') ? `image:${start}` : start, block);
     if (!block.matches('.document-diagram')) continue;
-    const svg = block.querySelector('svg.diagram');
-    if (!svg) continue;
-    prepareHits(svg);
-    for (const member of svg.querySelectorAll('g[data-element]')) {
+    const svg = block.querySelector('.diagram-view > svg.diagram');
+    const preview = svg || block.querySelector('.technical-view');
+    if (!preview) continue;
+    if (svg) prepareHits(svg);
+    for (const member of preview.querySelectorAll('[data-element]')) {
       hosts.set(`${start}:${member.dataset.element}`, member);
     }
   }
@@ -94,8 +95,8 @@ function prepareArtifacts(article) {
   };
 }
 
-// Keep keyboard focus on the semantic member, but scroll to its drawing.
-// The center of a routed connection's bounds can be far from any stroke.
+// Keep keyboard focus on the semantic member. For a routed connection,
+// the center of its bounds can be far from any painted stroke.
 function showArtifact(host) {
   if (!host.hasAttribute('tabindex')) host.setAttribute('tabindex', '-1');
   host.focus({preventScroll: true});
@@ -161,8 +162,8 @@ function removeArtifactMark(mark) {
   }
 }
 
-// Projecting marks must not open every disclosure. Only reveal the source
-// on navigation or recovery, before focusing or measuring the passage.
+// Projecting marks must not open every preview's source disclosure. Only
+// reveal source on navigation or recovery, before measuring the passage.
 function openDiagramSources(root, covered) {
   for (const source of root.querySelectorAll('.document-diagram details:not([open])')) {
     if (covered(source)) source.open = true;

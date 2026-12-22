@@ -1,10 +1,13 @@
 package markdown
 
 import (
+	"errors"
+	"html"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/diagram"
+	"github.com/astrojerms/doct/internal/technical"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
@@ -13,15 +16,20 @@ import (
 // Bound both the number of layout attempts (including rejected diagrams)
 // and the extra output. These limits never apply to mapped source text.
 const (
-	maxDiagrams      = 64
-	maxSVGBytes      = 4 << 20
-	maxColoredTokens = 32768
+	maxDiagrams       = 64
+	maxSVGBytes       = 4 << 20
+	maxColoredTokens  = 32768
+	maxTechnicalBytes = 1 << 20
+
+	// MaxTechnicalPreviews bounds attempts, including rejected fences.
+	MaxTechnicalPreviews = 32
 )
 
 type preview struct {
 	images                                     asset.Set
 	references, placements, imageBytes, pixels int
 	diagrams, svgBytes, coloredTokens          int
+	technicalAttempts, technicalBytes          int
 	runs                                       func(RichRun)
 	output                                     *strings.Builder
 	figure                                     int
@@ -40,7 +48,7 @@ func Rich(source []byte, images asset.Set) string {
 type RichRun struct {
 	Start, End  int
 	At, Stop    int
-	Figure      int // enclosing diagram's HTML start, or -1
+	Figure      int // enclosing preview figure's HTML start, or -1
 	Transformed bool
 }
 
@@ -91,10 +99,14 @@ func table(w util.BufWriter, _ []byte, node ast.Node, entering bool) (ast.WalkSt
 // Follow Goldmark's line segments, not the raw bytes between the fences:
 // list indentation and blockquote markers are not diagram statements.
 func diagramBody(source []byte, lines *text.Segments) (string, bool) {
+	return logicalFenceBody(source, lines, diagram.MaxSource)
+}
+
+func logicalFenceBody(source []byte, lines *text.Segments, limit int) (string, bool) {
 	var body strings.Builder
 	for i := range lines.Len() {
 		s := lines.At(i)
-		if s.Len() > diagram.MaxSource-body.Len() {
+		if s.Len() > limit-body.Len() {
 			return body.String(), false
 		}
 		for range s.Padding {
@@ -103,6 +115,82 @@ func diagramBody(source []byte, lines *text.Segments) (string, bool) {
 		body.Write(source[s.Start:s.Stop])
 	}
 	return body.String(), true
+}
+
+const technicalLimit = "Preview limit reached"
+
+func technicalLabel(format string) string {
+	switch format {
+	case technical.D2:
+		return "D2 diagram"
+	case technical.Math:
+		return "Math"
+	case technical.ChartCSV:
+		return "CSV chart"
+	case technical.ChartJSON:
+		return "JSON chart"
+	case technical.OpenAPI:
+		return "OpenAPI"
+	}
+	return ""
+}
+
+// technicalPreview is the admission path for every projection. Its element
+// indices are render-local; their spans address the original Markdown.
+func (p *preview) technicalPreview(source []byte, lines *text.Segments, format string) (technical.Preview, string) {
+	if p.technicalAttempts == MaxTechnicalPreviews || p.technicalBytes == maxTechnicalBytes {
+		return technical.Preview{}, technicalLimit
+	}
+	p.technicalAttempts++
+	body, complete := logicalFenceBody(source, lines, technical.MaxSource)
+	if !complete {
+		return technical.Preview{}, technicalLimit
+	}
+	model, err := technical.Parse(format, body)
+	if errors.Is(err, technical.ErrLimit) || len(model.Markup) > maxTechnicalBytes-p.technicalBytes {
+		return technical.Preview{}, technicalLimit
+	}
+	if err != nil || !mapElements(lines, model.Elements, true) {
+		return technical.Preview{}, "Unsupported or malformed content"
+	}
+	p.technicalBytes += len(model.Markup)
+	return model, ""
+}
+
+func (w *documentWriter) richTechnical(source []byte, fence *ast.FencedCodeBlock, format string) {
+	lines := fence.Lines()
+	model, reason := w.preview.technicalPreview(source, lines, format)
+	label := html.EscapeString(technicalLabel(format))
+	if reason != "" {
+		w.WriteString(`<figure class="document-diagram document-technical unavailable"`)
+		w.hook(fence.Pos())
+		w.WriteString(`><figcaption>`)
+		w.WriteString(label)
+		w.WriteString(` · Source only: `)
+		w.WriteString(html.EscapeString(reason))
+		w.WriteString(`</figcaption>`)
+		w.pre(source, lines, nil, "", nil)
+	} else {
+		w.preview.figure = w.offset()
+		w.WriteString(`<figure class="document-diagram document-technical"`)
+		w.hook(fence.Pos())
+		w.WriteString(`><figcaption>`)
+		w.WriteString(label)
+		if format == technical.D2 {
+			w.WriteString(`</figcaption><div class="diagram-view" tabindex="0" role="region" aria-label="`)
+		} else {
+			w.WriteString(`</figcaption><div class="technical-view" tabindex="0" role="region" aria-label="`)
+		}
+		w.WriteString(label)
+		w.WriteString(`">`)
+		// The parser emits passive markup and escapes all authored strings.
+		w.WriteString(model.Markup)
+		w.WriteString(`</div><details><summary>Show source</summary>`)
+		w.pre(source, lines, nil, "", nil)
+		w.WriteString(`</details>`)
+		w.preview.figure = -1
+	}
+	w.WriteString("</figure>\n")
 }
 
 // Count rejected attempts too. Terminal layout needs the whole model, not

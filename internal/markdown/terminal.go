@@ -3,11 +3,13 @@ package markdown
 import (
 	"bufio"
 	"bytes"
+	"html"
 	"strconv"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/diagram"
+	"github.com/astrojerms/doct/internal/technical"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
@@ -90,9 +92,21 @@ func (w *documentWriter) codeOrigin(start int) {
 func (w *documentWriter) terminalCode(source []byte, lines *text.Segments, fence *ast.FencedCodeBlock, language string) {
 	w.WriteString(`<pre`)
 	var tokens []syntaxToken
-	if languageLabel(language) {
+	label := language
+	if format := technical.Format(language); format != "" {
+		_, reason := w.terminal.technicalPreview(source, lines, format)
+		label = technicalLabel(format)
+		if reason == "" {
+			label += " · Source (preview supported)"
+		} else {
+			label += " · Source only: " + reason
+		}
+	} else if !languageLabel(language) {
+		label = ""
+	}
+	if label != "" {
 		w.WriteString(` data-language="`)
-		w.WriteString(language)
+		w.WriteString(html.EscapeString(label))
 		w.WriteByte('"')
 	}
 	if strings.EqualFold(language, "mermaid") {

@@ -1,5 +1,7 @@
 package mcp
 
+import "github.com/astrojerms/doct/internal/technical"
+
 // A workspace supplies document_id on every document tool and never grants
 // images. Keep those differences visible to clients before they compose a call.
 func commentTool(workspace bool) tool {
@@ -35,6 +37,15 @@ func targetProperty(workspace bool) object {
 		Properties: map[string]object{
 			"kind":     {"type": "string", "enum": []string{"node", "edge", "participant"}},
 			"artifact": ref("flowchart", "sequence", "state", "er"), "element": key,
+		},
+	}, {
+		Type: "object", Required: []string{"kind", "artifact", "element"},
+		Properties: map[string]object{
+			"kind": {"type": "string", "enum": []string{
+				technical.D2Node, technical.D2Edge, technical.Equation, technical.ChartValue,
+				technical.Operation, technical.Request, technical.Response,
+			}},
+			"artifact": ref("code"), "element": key,
 		},
 	}}
 	if !workspace {

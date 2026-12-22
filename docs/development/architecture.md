@@ -73,7 +73,7 @@ image syntax. Two edges or regions can share the same bytes.
 
 | Evidence | Purpose |
 | --- | --- |
-| `target.kind` | Distinguishes `artifact`, `node`, `edge`, `participant`, and `region`. |
+| `target.kind` | Distinguishes a whole artifact, a diagram member, an image region, or a technical artifact member. |
 | `artifact: {kind, key}` | Identifies the parent. A member needs a unique, compatible parent before it can attach. |
 | `element` | Identifies a diagram member by [authored name](../guides/diagrams-and-images.md#keep-selections-distinct) or unique structural evidence, never occurrence, screen position, or caption. |
 | `image: {path, sha256}` | Binds a region to the original admitted bytes. The Markdown revision doesn't cover the image. A whole-reference discussion doesn't require verified bytes. |
@@ -135,6 +135,7 @@ artifacts, starting a presentation, and drafting don't upgrade a review.
 | 6 | A queued reply committed in a presentation |
 | 7 | [Address evidence](#address-evidence-and-remaining-work) or an acceptance that records `applied_revision` |
 | 8 | A submitted [design answer](#design-questions-and-answers) |
+| 9 | A published [technical artifact member](../guides/diagrams-and-images.md#review-a-technical-design) |
 
 The writer never downgrades, even after purge. Clients must reject versions
 they don't understand, including v0.20.0 clients reading format 8. Dropping

@@ -1,0 +1,253 @@
+package diagram
+
+import (
+	"errors"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const maxD2Source = 64 << 10
+
+// ErrD2Limit means the source or model exceeds the D2 preview bounds.
+var ErrD2Limit = errors.New("D2 diagram limit exceeded")
+
+var errD2Unsupported = errors.New("unsupported or malformed D2 diagram")
+
+// ParseD2 reads flat D2 directly into the flow renderer. The model's byte
+// spans belong to the authored D2, not a synthesized Mermaid diagram.
+func ParseD2(source string) (*Diagram, error) {
+	if len(source) > maxD2Source {
+		return nil, ErrD2Limit
+	}
+	if !utf8.ValidString(source) || strings.IndexByte(source, 0) >= 0 {
+		return nil, errD2Unsupported
+	}
+	d := &Diagram{Kind: Flowchart, Direction: TB}
+	byID := make(map[string]int)
+	add := func(id, label string, span Span, declaration bool) {
+		i, ok := byID[id]
+		if !ok {
+			i = len(d.Nodes)
+			byID[id] = i
+			d.Nodes = append(d.Nodes, Node{ID: id, Label: id, Shape: Rectangle})
+		}
+		n := &d.Nodes[i]
+		if declaration {
+			n.Label = label
+		}
+		n.member.use(span, declaration)
+	}
+	offset, count := 0, 0
+	hasDirection := false
+	for raw := range strings.SplitAfterSeq(source, "\n") {
+		base := offset
+		offset += len(raw)
+		line, newline := strings.CutSuffix(raw, "\n")
+		if newline {
+			line = strings.TrimSuffix(line, "\r")
+		}
+		if strings.IndexByte(line, '\r') >= 0 {
+			return nil, errD2Unsupported
+		}
+		for text := strings.TrimLeft(line, " \t;"); text != "" && text[0] != '#'; {
+			record, end, err := readD2Statement(text)
+			if err != nil {
+				return nil, err
+			}
+			start := base + len(line) - len(text)
+			text = strings.TrimLeft(text[end:], " \t;")
+			if record.direction != "" {
+				if hasDirection {
+					return nil, errD2Unsupported
+				}
+				d.Direction, hasDirection = record.direction, true
+				continue
+			}
+			if count == maxStatements {
+				return nil, ErrD2Limit
+			}
+			count++
+			span := Span{start, start + end}
+			add(record.from, record.label, span, record.to == "")
+			if record.to != "" {
+				add(record.to, "", span, false)
+				d.Edges = append(d.Edges, Edge{From: record.from, To: record.to, Label: record.label, Arrow: Directed,
+					Span: span, member: member{span: span}})
+			}
+			if len(d.Nodes)+len(d.Edges) > maxStatements {
+				return nil, ErrD2Limit
+			}
+		}
+	}
+	if len(d.Nodes) == 0 {
+		return nil, errD2Unsupported
+	}
+	d.indexMembers()
+	return d, nil
+}
+
+// MatchesD2Statement validates a whole authored member statement. An edge
+// also supplies evidence for each of its possibly implicit endpoints.
+func MatchesD2Statement(kind, key, quote string) bool {
+	if len(quote) > maxD2Source || !utf8.ValidString(quote) || strings.ContainsAny(quote, "\r\n") {
+		return false
+	}
+	r, end, err := readD2Statement(quote)
+	if err != nil || end != len(quote) || r.direction != "" {
+		return false
+	}
+	switch kind {
+	case "node":
+		return key != "" && (key == r.from || key == r.to)
+	case "edge":
+		return r.to != "" && key == edgeKey(Flowchart, r.from, r.to, string(Directed), "", "", r.label)
+	}
+	return false
+}
+
+type d2Record struct {
+	from, to, label string
+	direction       Direction
+}
+
+// Read one statement from a non-indented line suffix, including its label
+// but excluding any separator, trailing spaces, or inline comment.
+func readD2Statement(text string) (d2Record, int, error) {
+	from, tail := takeD2ID(text)
+	if from == "" {
+		return d2Record{}, 0, errD2Unsupported
+	}
+	record := d2Record{from: from}
+	directive := from == "direction"
+	if !directive && !d2NodeID(from) {
+		return d2Record{}, 0, errD2Unsupported
+	}
+	if arrow, ok := strings.CutPrefix(strings.TrimLeft(tail, " \t"), "->"); ok && !directive {
+		record.to, tail = takeD2ID(strings.TrimLeft(arrow, " \t"))
+		if !d2NodeID(record.to) {
+			return d2Record{}, 0, errD2Unsupported
+		}
+	}
+	end := len(text) - len(tail)
+	if value, ok := strings.CutPrefix(strings.TrimLeft(tail, " \t"), ":"); ok {
+		value = strings.TrimLeft(value, " \t")
+		label, size, err := readD2Label(value)
+		if err != nil {
+			return d2Record{}, 0, err
+		}
+		end = len(text) - len(value) + size
+		if directive {
+			if label == value[:size] { // Direction takes an unquoted literal.
+				switch label {
+				case "right":
+					record.direction = LR
+				case "left":
+					record.direction = RL
+				case "down":
+					record.direction = TB
+				case "up":
+					record.direction = BT
+				}
+			}
+		} else {
+			record.label = label
+		}
+	} else if record.to == "" {
+		record.label = record.from
+	}
+	if directive && record.direction == "" {
+		return d2Record{}, 0, errD2Unsupported
+	}
+	if rest := strings.TrimLeft(text[end:], " \t"); rest != "" && rest[0] != ';' && rest[0] != '#' {
+		return d2Record{}, 0, errD2Unsupported
+	}
+	return record, end, nil
+}
+
+func takeD2ID(text string) (id, rest string) {
+	end := 0
+	for end < len(text) {
+		c := text[end]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' ||
+			c == '-' && (end+1 == len(text) || text[end+1] != '>')) {
+			break
+		}
+		end++
+	}
+	if end > 64 || !joinedName.MatchString(text[:end]) {
+		return "", text
+	}
+	return text[:end], text[end:]
+}
+
+func d2NodeID(id string) bool {
+	switch strings.ToLower(id) {
+	case "", "_", "direction", "label", "shape", "icon", "near", "tooltip", "link", "width", "height", "top", "left",
+		"style", "class", "classes", "constraint", "source-arrowhead", "target-arrowhead", "vars", "layers", "scenarios", "steps",
+		"grid-rows", "grid-columns", "grid-gap", "vertical-gap", "horizontal-gap":
+		return false
+	}
+	return true
+}
+
+func readD2Label(text string) (label string, end int, err error) {
+	if text == "" {
+		return "", 0, errD2Unsupported
+	}
+	switch text[0] {
+	case '"', '\'':
+		label, end = readD2QuotedLabel(text)
+		if end == 0 || strings.Contains(label, "${") {
+			return "", 0, errD2Unsupported
+		}
+	default:
+		end = strings.IndexAny(text, "#;")
+		if end < 0 {
+			end = len(text)
+		}
+		label = strings.TrimRight(text[:end], " \t")
+		end = len(label)
+		if label == "" || strings.ContainsAny(label, "{}\"`\\") || strings.HasPrefix(label, "|") ||
+			strings.HasPrefix(label, "@") || strings.HasPrefix(label, "...@") {
+			return "", 0, errD2Unsupported
+		}
+	}
+	if utf8.RuneCountInString(label) > maxLabel {
+		return "", 0, ErrD2Limit
+	}
+	for _, r := range label {
+		if r == '\ufffe' || r == '\uffff' || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return "", 0, errD2Unsupported
+		}
+	}
+	return label, end, nil
+}
+
+// Double quotes escape a quote or a backslash; single quotes double a quote.
+// Without escapes, the label can point straight into the original source.
+func readD2QuotedLabel(text string) (string, int) {
+	q := text[0]
+	var decoded strings.Builder
+	start := 1
+	for i := 1; i < len(text); i++ {
+		c := text[i]
+		escaped := q == '"' && c == '\\' || q == '\'' && c == q && i+1 < len(text) && text[i+1] == q
+		if escaped {
+			if i+1 == len(text) || text[i+1] != q && text[i+1] != '\\' {
+				return "", 0
+			}
+			decoded.WriteString(text[start:i])
+			decoded.WriteByte(text[i+1])
+			i++
+			start = i + 1
+		} else if c == q {
+			if start == 1 {
+				return text[1:i], i + 1
+			}
+			decoded.WriteString(text[start:i])
+			return decoded.String(), i + 1
+		}
+	}
+	return "", 0
+}

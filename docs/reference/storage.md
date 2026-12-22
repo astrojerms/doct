@@ -94,6 +94,7 @@ to the `.doct.json` format, not the doct release.
 | 6 | Send a queued reply in a presentation, alone or in a batch (requires doct v0.19.0 or later) | v0.18.0 |
 | 7 | Report feedback addressed, or accept a proposal so that the review records its applied revision (requires doct v0.20.0 or later) | v0.19.0 |
 | 8 | Send a [design answer](../guides/questions.md), alone or with other feedback (requires doct v0.21.0 or later) | v0.20.0 |
+| 9 | Post or send a comment on a [technical artifact member](../guides/diagrams-and-images.md#review-a-technical-design) | v0.24.1 |
 
 Reading, listing targets, following references, presenting and drafting don't
 upgrade a review. Ordinary local assignments and proposals don't require an

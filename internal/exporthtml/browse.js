@@ -91,8 +91,9 @@ function browse() {
     mark.setAttribute('title', 'Show discussion');
     mark.setAttribute('aria-keyshortcuts', 'Enter Space');
     if (kind !== 'artifact') {
+      const memberLabel = card.querySelector('.target-member')?.textContent;
       mark.setAttribute('role', 'button');
-      mark.setAttribute('aria-label', `Show ${kind} discussion`);
+      mark.setAttribute('aria-label', memberLabel ? `Show discussion: ${memberLabel}` : `Show ${kind} discussion`);
       mark.ownerSVGElement?.setAttribute('role', 'group');
     }
     button.hidden = false;

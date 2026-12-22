@@ -886,7 +886,8 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
     position: fixed;
     inset-inline-end: var(--gap);
     inset-block-end: var(--gap);
-    z-index: 3;
+    /* Above the selection bar; modal dialogs still use the top layer. */
+    z-index: 4;
     min-height: 44px;
   }
   #permissions, #review-help { font-size: 13px; }

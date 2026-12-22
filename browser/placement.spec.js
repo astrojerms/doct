@@ -300,7 +300,7 @@ test('a competing placement wins while the inspected choice is in flight', async
   expect(cli('thread', file, id).thread.anchor).toEqual(winner.thread.anchor);
 });
 
-test('select a rewritten passage manually when no exact copy remains', async ({ page, session }) => {
+test('compact manual placement keeps Skip to Threads above selection actions', { tag: '@journey' }, async ({ page, session }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   const { file, cli, start } = session;
   writeFileSync(file, 'Original text');
@@ -309,13 +309,48 @@ test('select a rewritten passage manually when no exact copy remains', async ({ 
   await openLive(page, await start());
   const note = card(page, id);
   const dialog = preview(page);
-  await button(note, 'Reattach').click();
+  await button(note, 'Reattach').press('Enter');
   await expect(dialog).toContainText('No exact matches');
   await expect(dialog).toContainText('Original');
   expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-  await button(dialog, 'Select a passage').click();
-  await page.locator('#document strong').dblclick();
-  await button(page, 'Attach here').click();
+  await expect(button(dialog, 'Cancel')).toBeFocused();
+  for (const control of [
+    dialog.getByRole('region', { name: 'Placement evidence' }),
+    dialog.getByText('Source details', { exact: true }),
+    button(dialog, 'Select a passage'),
+  ]) {
+    await page.keyboard.press('Tab');
+    await expect(control).toBeFocused();
+  }
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  const article = page.getByRole('article', { name: 'Document' });
+  await expect(article).toBeFocused();
+  const actions = page.getByRole('group', { name: 'Selection actions' });
+  await expect(actions).toContainText('Select a new passage');
+
+  const skip = button(page, 'Skip to Threads');
+  await page.keyboard.press('Shift+Tab');
+  await expect(skip).toBeFocused();
+  await expect(skip).toBeInViewport({ ratio: 1 });
+  // In the overlap, check which control is on top, not merely which has focus.
+  const bar = await actions.boundingBox();
+  const hit = await skip.evaluate((control, bar) => {
+    const { left, right, top, bottom } = control.getBoundingClientRect();
+    const x1 = Math.max(left, bar.x), x2 = Math.min(right, bar.x + bar.width);
+    const y1 = Math.max(top, bar.y), y2 = Math.min(bottom, bar.y + bar.height);
+    const x = (x1 + x2) / 2, y = (y1 + y2) / 2;
+    const target = document.elementFromPoint(x, y);
+    return { width: x2 - x1, height: y2 - y1, x, y, target: target?.id, reachesSkip: control.contains(target) };
+  }, bar);
+  expect(hit.width).toBeGreaterThan(0);
+  expect(hit.height).toBeGreaterThan(0);
+  expect(hit.reachesSkip, `Selection actions overlap: ${JSON.stringify(hit)}`).toBe(true);
+  await page.keyboard.press('Tab');
+  await expect(article).toBeFocused();
+
+  await article.getByText('worker', { exact: true }).dblclick();
+  await button(actions, 'Attach here').click();
   await expect(note.locator('.placement')).toHaveText(/attached/i);
   expect(cli('thread', file, id).thread).toMatchObject({
     id, original_quote: 'Original', anchor: { quote: 'worker', start: 8 },

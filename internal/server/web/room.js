@@ -14,7 +14,11 @@ const overlap = $('#overlap');
 const choices = $('#choices');
 
 export function readingBottom() {
-  return compact.matches ? paneNav.getBoundingClientRect().top : innerHeight;
+  if (compact.matches) {
+    const dock = paneNav.getBoundingClientRect();
+    if (dock.height) return dock.top;
+  }
+  return innerHeight;
 }
 
 function settings(onResolved) {

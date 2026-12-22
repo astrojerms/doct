@@ -3,6 +3,7 @@ import {outcome as proposalOutcome, recordLabel, reportedRangeDetails, reviewDet
 import {targetLabel} from './artifacts.js';
 import {protectPass, unlockPass} from './recovery.js';
 import {answerWarning} from './questions.js';
+import {readingBottom} from './room.js';
 
 // A live review pass is one reviewer's deliberate observation of this open
 // client: the inspected Markdown, revision, heading offsets and fingerprints
@@ -200,7 +201,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const {top, bottom} = focused.getBoundingClientRect();
     const box = scroller.getBoundingClientRect();
     const edge = Math.max(0, $('.bar').getBoundingClientRect().bottom);
-    const visible = Math.min(bottom, box.bottom, innerHeight) > Math.max(top, box.top, edge);
+    const visible = Math.min(bottom, box.bottom, readingBottom()) > Math.max(top, box.top, edge);
     change();
     if (box.bottom <= edge) {
       // Hiding the index can also shrink the panel above the passage.
@@ -612,11 +613,12 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   // Keep the reading position across views: the first visible exact run.
   function anchor(leavingComparison) {
     const top = Math.max(0, $('.bar').getBoundingClientRect().bottom);
+    const bottom = readingBottom();
     const bounds = article.getBoundingClientRect();
-    if (bounds.bottom <= top || bounds.top >= innerHeight) return;
+    if (bounds.bottom <= top || bounds.top >= bottom) return;
     for (const {span, start} of getRuns() ?? []) {
       const rect = span.getBoundingClientRect();
-      if (rect.top >= innerHeight) break;
+      if (rect.top >= bottom) break;
       if (rect.height && rect.bottom > top) return {span, start, top: rect.top};
     }
     // A long deletion or replacement can fill the screen with old text.
@@ -625,7 +627,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
       for (const node of decoration.ghosts) {
         if (node.dataset.ghost === 'added') continue;
         const rect = node.getBoundingClientRect();
-        if (rect.height && rect.bottom > top && rect.top < innerHeight) {
+        if (rect.height && rect.bottom > top && rect.top < bottom) {
           return {change: comparison.items[node.dataset.change]};
         }
       }
@@ -696,7 +698,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const focused = document.activeElement;
     const {top, bottom} = focused.getBoundingClientRect();
     const edge = focused.closest('.bar') ? 0 : Math.max(0, $('.bar').getBoundingClientRect().bottom);
-    if (focused === document.body || focused.disabled || bottom <= edge || top >= innerHeight) {
+    if (focused === document.body || focused.disabled || bottom <= edge || top >= readingBottom()) {
       (position ? article : reviewToolFocus.visible($('#commands'))).focus({preventScroll: true});
     }
   }

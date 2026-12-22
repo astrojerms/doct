@@ -1563,7 +1563,7 @@ function showAccount({name, role, source_write}) {
 function visibleMarginTop(target) {
   const {top, bottom} = target.getBoundingClientRect();
   if (bottom > Math.max(0, $('.rail-heading').getBoundingClientRect().bottom) &&
-      top < Math.min(innerHeight, $('#threads').getBoundingClientRect().bottom)) return top;
+      top < Math.min(readingBottom(), $('#threads').getBoundingClientRect().bottom)) return top;
 }
 
 function keepMarginTop(target, top) {

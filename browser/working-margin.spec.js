@@ -124,6 +124,37 @@ test('compact keyboard and pointer pane navigation keep reading position and the
   await expect(reply).toHaveValue('A!?n unsent reply');
 });
 
+test('a peer reply does not scroll to a focused control behind the compact dock', async ({ page, session }) => {
+  const { file, cli, start } = session;
+  writeFileSync(file, 'Earlier note.\n\nLater note.\n\nFinal note.');
+  const earlier = cli('comment', file, '--quote', 'Earlier note', '--body', 'Earlier discussion. '.repeat(30)).thread;
+  const later = cli('comment', file, '--quote', 'Later note', '--body', 'Later discussion.').thread;
+  cli('comment', file, '--quote', 'Final note', '--body', 'Final discussion.');
+  await page.setViewportSize({ width: 320, height: 568 });
+  await openLive(page, await start());
+
+  const reply = button(card(page, later.id), 'Reply');
+  await reply.focus();
+  const dock = page.getByRole('navigation', { name: 'Review panes' });
+  const dockTop = (await dock.boundingBox()).y;
+  const scroll = () => page.evaluate(() => scrollY);
+  // Scroll away from focus until the control is still inside the window, but
+  // is entirely behind the dock. The reader is looking at an earlier note.
+  const before = await reply.evaluate((control, dockTop) => {
+    window.scrollBy(0, control.getBoundingClientRect().top - dockTop - 2);
+    return scrollY;
+  }, dockTop);
+  await expect(reply).toBeFocused();
+  const { y, height } = await reply.boundingBox();
+  expect(y).toBeGreaterThanOrEqual(dockTop);
+  expect(y + height).toBeLessThan(568);
+
+  cli('reply', file, earlier.id, '--author', 'Peer', '--body', 'Fresh feedback. '.repeat(30));
+  await expect(card(page, earlier.id)).toContainText('Fresh feedback.');
+  await expect(reply).toBeFocused();
+  expect(Math.abs(await scroll() - before)).toBeLessThan(2);
+});
+
 test('compact Document returns to the same checkpoint after reflow while drafting', { tag: '@journey' }, async ({ page, session }) => {
   const { file, cli, start } = session;
   const prose = 'Each checkpoint records the conditions for the next stage of review. Read the surrounding notes before continuing.';

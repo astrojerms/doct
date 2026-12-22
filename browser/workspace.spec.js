@@ -795,13 +795,23 @@ for (const [kind, moveFocus] of [['thread', false], ['message', false], ['messag
       const url = await start();
       const messageID = thread.messages[0].id;
       const link = plan.doc('link', ...(kind === 'thread' ? ['--thread', thread.id] : [messageID])).link;
-      await page.route(`${url}/d/${plan.id}/api/document`,
-        route => route.fulfill({ status: 503, json: { error: 'Temporarily unavailable.' } }), { times: 1 });
+      const loading = Promise.withResolvers();
+      await page.route(`${url}/d/${plan.id}/api/document`, route => loading.resolve(route), { times: 1 });
       await gotoReview(page, url + link);
 
       const home = button(page, 'Workspace');
       const author = page.getByRole('textbox', { name: 'Author' });
+      const panes = page.getByRole('navigation', { name: 'Review panes' });
+      const navigation = page.getByRole('navigation', { name: 'Review', exact: true });
+      const firstRead = await loading.promise;
+      await expect(home).toBeFocused();
+      await expect(navigation).toBeHidden();
+      await expect(panes).toBeHidden();
+      await firstRead.fulfill({ status: 503, json: { error: 'Temporarily unavailable.' } });
+
       await expect(page.getByRole('alert')).toContainText('Could not load the document');
+      await expect(navigation).toBeHidden();
+      await expect(panes).toBeHidden();
       await expect(home).toBeFocused();
       if (moveFocus) {
         await page.keyboard.press('Tab');
@@ -811,6 +821,8 @@ for (const [kind, moveFocus] of [['thread', false], ['message', false], ['messag
 
       await active(page, plan);
       await expect(page).toHaveURL(url + link);
+      await expect(navigation).toBeVisible();
+      await expect(panes).toBeVisible();
       const note = card(page, thread.id);
       const destination = kind === 'message' ? message(note, messageID) : note;
       await expect(destination).toHaveAttribute('aria-current', 'true');
@@ -821,6 +833,11 @@ for (const [kind, moveFocus] of [['thread', false], ['message', false], ['messag
         await expect(destination).toBeFocused();
         await expect(destination).toBeInViewport();
       }
+
+      await home.press('Enter');
+      await expect(row(page, plan)).toBeVisible();
+      await expect(navigation).toBeHidden();
+      await expect(panes).toBeHidden();
     });
 }
 

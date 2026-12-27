@@ -324,11 +324,16 @@ func (q *operation) run(ctx context.Context) (any, error) {
 		if q.doc != nil {
 			return insight.ChangesBound(ctx, q.doc, q.Since)
 		}
-		v, err := q.view(ctx, session.ThreadFilter{})
+		v, err := q.snapshot(ctx, session.ThreadFilter{})
 		if err != nil {
 			return nil, err
 		}
-		return insight.Changes(v, q.Since)
+		delta, err := insight.Changes(v, q.Since)
+		if err != nil {
+			return nil, err
+		}
+		delta.Path = q.path
+		return delta, nil
 	case "inbox", "notifications", "summary":
 		return q.activity(ctx)
 	case "purge":

@@ -15,6 +15,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/agentops"
 	docfile "github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -283,7 +284,8 @@ func TestPresentationMCPHTMLReplyUsesReviewedThread(t *testing.T) {
 	defer l.Close()
 	id := batch.ThreadIDs[0]
 	r := presentationConversation(t, l.Record, "commenter", workspaceInput(initialize, ready,
-		invoke(2, "outline", `{}`), invoke(3, "feedback", `{}`), invoke(4, "thread", fmt.Sprintf(`{"id":%q}`, id))))
+		invoke(2, "outline", `{}`), invoke(3, "feedback", `{}`), invoke(4, "thread", fmt.Sprintf(`{"id":%q}`, id)),
+		invoke(5, "changes", `{}`)))
 	var outline agentops.Outline
 	if err := json.Unmarshal(r[1].content(t, false), &outline); err != nil || outline.Revision != batch.Revision || len(outline.Sections) != 0 {
 		t.Fatalf("HTML acquired a Markdown outline: %+v, %v", outline, err)
@@ -296,13 +298,30 @@ func TestPresentationMCPHTMLReplyUsesReviewedThread(t *testing.T) {
 	if c.ThreadID != id || c.Start != start || c.End != start+len(quote) || c.Quote != quote || c.Heading != "" || c.Stale {
 		t.Fatalf("wrong feedback occurrence: %+v", c)
 	}
+	var before insight.Delta
+	if err := json.Unmarshal(r[4].content(t, false), &before); err != nil || before.Revision != batch.Revision ||
+		len(before.Sections) != 1 || len(before.Threads) != 1 || before.Threads[0].ID != id {
+		t.Fatalf("wrong HTML snapshot: %+v, %v", before, err)
+	}
+	region := before.Sections[0]
+	if region.Heading != "" || region.Level != 0 || region.Start != 0 || region.End != len(source) || region.Markdown != source {
+		t.Fatalf("HTML did not remain exact unheaded source: %+v", region)
+	}
 	thread := toolThread(t, r[3])
 	guarded := fmt.Sprintf(`{"id":%q,"body":"That was intentional.","guard":%q,"revision":%q}`, id, thread.Controls[0].Guard, batch.Revision)
-	r = presentationConversation(t, l.Record, "commenter", workspaceInput(initialize, ready, invoke(2, "reply", guarded)))
+	r = presentationConversation(t, l.Record, "commenter", workspaceInput(initialize, ready, invoke(2, "reply", guarded),
+		invoke(3, "changes", fmt.Sprintf(`{"since":%q}`, before.Cursor))))
 	thread = toolThread(t, r[1])
 	if thread.ID != id || thread.Anchor.Start != start || thread.Anchor.Revision != batch.Revision ||
 		len(thread.Messages) != 2 || thread.Messages[1].Author != "bot" || thread.Messages[1].Body != "That was intentional." {
 		t.Fatalf("wrong guarded reply: %+v", thread)
+	}
+	var after insight.Delta
+	if err := json.Unmarshal(r[2].content(t, false), &after); err != nil || after.Revision != before.Revision || after.Cursor == before.Cursor ||
+		len(after.Sections)+len(after.RemovedSections)+len(after.RemovedThreads) != 0 ||
+		len(after.Threads) != 1 || after.Threads[0].ID != id || len(after.Threads[0].Messages) != 2 ||
+		after.Threads[0].Messages[1].ID != thread.Messages[1].ID || after.Threads[0].Messages[1].Body != "That was intentional." {
+		t.Fatalf("wrong HTML discussion delta: %+v, %v", after, err)
 	}
 }
 

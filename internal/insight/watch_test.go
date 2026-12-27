@@ -19,6 +19,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/astrojerms/doct/internal/agentops"
 	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -231,6 +232,60 @@ func TestWatchLocalReportsFailedPoll(t *testing.T) {
 			t.Fatalf("expected a read error after the initial snapshot, got %d events and %v", calls, err)
 		}
 	})
+}
+
+func TestWatchRemoteHTMLSourceChange(t *testing.T) {
+	const before = "# Literal heading\r\n<p>Café</p>"
+	const after = "# Other literal heading\r\n<p>Café</p>"
+	var edited atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/events":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: connected\n\n")
+		case "/api/document":
+			source := before
+			if edited.Load() {
+				source = after
+			}
+			v := view(source)
+			v.Path = "plan.HTM"
+			json.NewEncoder(w).Encode(v)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	check := func(d insight.Delta, source string) {
+		t.Helper()
+		if d.Path != server.URL || d.Revision != view(source).Revision || len(d.Sections) != 1 || len(d.RemovedSections) != 0 {
+			t.Fatalf("wrong source delta: %+v", d)
+		}
+		s := d.Sections[0]
+		if s.Heading != "" || s.Level != 0 || s.Start != 0 || s.End != len(source) || s.Markdown != source {
+			t.Fatalf("wrong HTML region: %+v", s)
+		}
+	}
+	result, err := agentops.Execute(ctx, server.URL, agentops.Request{Op: "changes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := result.(insight.Delta)
+	check(initial, before)
+	edited.Store(true)
+	stop := errors.New("done")
+	err = insight.Watch(ctx, server.URL, initial.Cursor, func(d insight.Delta) error {
+		check(d, after)
+		if d.Cursor == initial.Cursor || d.Sections[0].ID != initial.Sections[0].ID {
+			t.Fatalf("HTML edit did not advance the same region: %+v", d)
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatalf("watch did not resume after HTML edit: %v", err)
+	}
 }
 
 func TestWatchReconnectSkipsUnchangedNotifications(t *testing.T) {

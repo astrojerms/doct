@@ -455,8 +455,8 @@ to either command to resume.
 
 | Change field | Meaning |
 | --- | --- |
-| `path`, `revision`, `document_id`, `cursor` | Current file, Markdown digest, review ID (empty without a review) and new comparison point |
-| `sections` | New or changed source records with outline fields plus exact `markdown`. Each stops at the **next heading of any level** to avoid repeating child text. A nonempty preamble has ID `preamble` and level 0. |
+| `path`, `revision`, `document_id`, `cursor` | Current file or URL, source digest, document ID (empty without a review), and new comparison point |
+| `sections` | New or changed source records with outline fields plus exact source in `markdown`. A Markdown section stops at the **next heading of any level**. A nonempty Markdown preamble or a whole nonempty HTML document has ID `preamble` and level 0. HTML headings aren't indexed. |
 | `threads` | New or changed visible discussions, including edits, withdrawals, mark changes, restored threads, placement, replies, assignments, suggestions and status, even for resolved threads |
 | `removed_sections`, `removed_threads` | IDs no longer present in the current view, including deleted threads |
 | `section_order`, `thread_order` | Ordering information when surviving IDs change relative order |

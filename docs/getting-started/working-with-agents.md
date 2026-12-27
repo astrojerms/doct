@@ -1,4 +1,4 @@
-# Present a Markdown answer
+# Present an answer for live review
 
 The app that runs your agent (the **host**) needs [doct](installation.md)
 on its own `PATH` and permission to keep a local process running. To review
@@ -45,6 +45,37 @@ expose or forward the port. Even temporary reviews stay on disk.
 If the host can't keep the review running where you can reach it, ask for
 Markdown instead and [review it locally](../guides/terminal.md). Local comments
 won't send a round of feedback to the agent.
+
+### Review an interview report in HTML
+
+Ask the agent to present a passive HTML report instead of Markdown. For
+example, after an interview about a project, try:
+
+> Use the interview answers to write `report.html`. Put a short summary
+> first, then group questions and answers by topic. Omit private notes and
+> personal details. Present it in doct and reply to my comments in their
+> threads. Don't edit the report without asking.
+
+Use a build that supports HTML presentations. The agent writes a new UTF-8
+file in the approved location and starts `doct present report.html --wait --json`.
+Open the actual `url` or run the `tui` command it shares from `review.ready`.
+HTML is file input only. Piped input and `doct demo` remain Markdown.
+
+The browser shows a passive preview: use headings, paragraphs, lists, and
+emphasis, not scripts, widgets, or authored CSS. HTML presentations don't
+take assets or support design questions or structured targets. **Live
+reviewers can see the entire HTML source**, even parts omitted from the
+preview. Don't authorize presenting or copying sensitive material that
+reviewers shouldn't see.
+
+[Queue and send a passage comment](#send-a-review) as you would for
+Markdown. If the same phrase appears twice, select the intended occurrence
+and inspect **Selection details** before sending. Feedback preserves the
+source quote, including any markup between the endpoints, the reviewed
+revision, the UTF-8 byte range, and the thread ID. The agent uses that ID
+to inspect the exact passage and reply in the same discussion. It should
+report an ambiguous or detached selection rather than guess or change
+the source.
 
 ### Ask the agent to include decisions
 
@@ -256,10 +287,12 @@ can start a second discussion. With the owner's approval,
 [move the review back beside its file](../guides/workspaces.md#move-review-storage)
 or use an explicitly authorized independent copy.
 
-- `doct present plan.md` uses the `.md` or `.markdown` file in place and
-  opens or creates its adjacent discussion without rewriting the source.
-- `doct present plan.md --temporary` copies just the Markdown, without the
-  original discussion.
+- `doct present plan.md` and `doct present report.html` use the file in
+  place and open or create its adjacent discussion without rewriting the
+  source. The supported extensions are `.md`, `.markdown`, `.html`, and
+  `.htm`, case-insensitively.
+- For either format, `--temporary` copies just the source, without the
+  original discussion. Only in-place Markdown supports `--asset`.
 
 The default title is the filename or `Markdown review` for piped text.
 The default presenter is `Presenter`. To handle feedback yourself, see

@@ -91,20 +91,40 @@ func TestPresentationGrantsFailBeforeInitialization(t *testing.T) {
 	if err := os.WriteFile("notes.md", []byte("# Notes"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir("html", 0700); err != nil {
+		t.Fatal(err)
+	}
+	const html = "html/notes.HTmL"
+	if err := os.WriteFile(html, []byte("<p>Café <em>review</em></p>\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writePresentationSVG(t, "html/private.svg")
 	for _, args := range [][]string{
 		{"present", "--asset", "private.svg"},
 		{"present", "--persistent", "--asset=private.svg", "-"},
 		{"present", "-", "--asset", "private.svg", "--temporary"},
 		{"present", "notes.md", "--temporary", "--asset=private.svg"},
 		{"present", "--asset", "private.svg", "notes.md", "--persistent", "--json"},
+		{"present", html, "--asset=private.svg", "--json"},
+		{"present", html, "--temporary", "--asset=private.svg", "--json"},
 	} {
 		rejectPresentationGrant(t, args...)
 	}
-	if records, err := presentation.List(); err != nil || len(records) != 0 {
-		t.Fatalf("failed grants registered a presentation: %+v, %v", records, err)
+	if _, err := os.Stat(os.Getenv("XDG_CONFIG_HOME")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed grants wrote presentation storage: %v", err)
 	}
-	if _, err := os.Stat("notes.md.doct.json"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed grant initialized review: %v", err)
+	for _, name := range []string{"notes.md", html} {
+		if _, err := os.Stat(name + ".doct.json"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed grant initialized review for %s: %v", name, err)
+		}
+	}
+}
+
+func writePresentationSVG(t *testing.T, name string) {
+	t.Helper()
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="10" height="10"/></svg>`
+	if err := os.WriteFile(name, []byte(svg), 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -116,11 +136,16 @@ func TestResumeGrantsLeaveArchivedPresentationInactive(t *testing.T) {
 		{"temporary stdin", "", true},
 		{"persistent stdin", "", false},
 		{"in-place file with missing image", "notes.md", false},
+		{"in-place HTML with usable image", "notes.HTM", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolatePresentation(t)
 			if tc.path != "" {
-				if err := os.WriteFile(tc.path, []byte("# Notes"), 0600); err != nil {
+				source := "# Notes"
+				if tc.path == "notes.HTM" {
+					source = "<h1>Notes</h1>"
+				}
+				if err := os.WriteFile(tc.path, []byte(source), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -135,15 +160,18 @@ func TestResumeGrantsLeaveArchivedPresentationInactive(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.path == "" {
-				// A real, otherwise usable file beside a managed copy is
-				// not an invitation to share part of private storage.
-				svg := `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="10" height="10"/></svg>`
-				if err := os.WriteFile(filepath.Join(filepath.Dir(l.Path), "private.svg"), []byte(svg), 0600); err != nil {
-					t.Fatal(err)
-				}
+			if tc.path != "notes.md" {
+				// An otherwise usable file is not a grant for stdin or HTML.
+				writePresentationSVG(t, filepath.Join(filepath.Dir(l.Path), "private.svg"))
 			}
 			rejectPresentationGrant(t, "resume", "--asset=private.svg", before.ReviewID, "--json")
+			if tc.path == "notes.HTM" {
+				var out bytes.Buffer
+				err := feedback([]string{"feedback", before.ReviewID, "--asset=private.svg", "--json"}, &out)
+				if err == nil || !strings.Contains(err.Error(), "asset") || strings.Contains(err.Error(), "private.svg") || out.Len() != 0 {
+					t.Fatalf("feedback accepted an HTML asset grant: %v, %q", err, out.String())
+				}
+			}
 			if records, err := presentation.List(); err != nil || len(records) != 1 || records[0] != before {
 				t.Fatalf("failed grant changed the registration: %+v, %v", records, err)
 			}
@@ -225,24 +253,27 @@ func TestPresentationFailedPipeDoesNotPresentPrefix(t *testing.T) {
 }
 
 func TestPresentationInputsAndFailedHandoff(t *testing.T) {
-	const source = "# A\r\n\r\nCafé: worker and worker."
-	const file = "design notes.md"
+	const md = "# A\r\n\r\nCafé: worker and worker."
+	const html = "\ufeff<h1>A</h1>\r\n\r\n<p>Café: <em>worker</em> and worker.</p>"
+	const mdFile, htmlFile = "design notes.md", "design notes.HTM"
 	for _, tc := range []struct {
-		name             string
-		args             []string
-		stdin, temporary bool
+		name, file, source, basename string
+		args                         []string
+		temporary                    bool
 	}{
-		{"stdin", nil, true, true},
-		{"explicit-stdin", []string{"-", "--persistent"}, true, false},
-		{"file", []string{file}, false, false},
-		{"copy", []string{file, "--temporary"}, false, true},
+		{"stdin", "", md, "review.md", nil, true},
+		{"explicit-stdin", "", md, "review.md", []string{"-", "--persistent"}, false},
+		{"file", mdFile, md, mdFile, []string{mdFile}, false},
+		{"copy", mdFile, md, "review.md", []string{mdFile, "--temporary"}, true},
+		{"HTML in place", htmlFile, html, htmlFile, []string{htmlFile}, false},
+		{"HTML copy", htmlFile, html, "review.html", []string{htmlFile, "--temporary"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolatePresentation(t)
 			input := iotest.ErrReader(io.ErrUnexpectedEOF)
-			if tc.stdin {
-				input = strings.NewReader(source)
-			} else if err := os.WriteFile(file, []byte(source), 0600); err != nil {
+			if tc.file == "" {
+				input = strings.NewReader(tc.source)
+			} else if err := os.WriteFile(tc.file, []byte(tc.source), 0600); err != nil {
 				t.Fatal(err)
 			}
 			// Capture the handoff, but fail the write so --wait must stop
@@ -260,15 +291,16 @@ func TestPresentationInputsAndFailedHandoff(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &ready); err != nil {
 				t.Fatal(err)
 			}
-			if ready.Event != "review.ready" || ready.Title != "--Study" || ready.Author != "Ada" || ready.Temporary != tc.temporary || !filepath.IsAbs(ready.Path) {
+			if ready.Event != "review.ready" || ready.Title != "--Study" || ready.Author != "Ada" || ready.Temporary != tc.temporary ||
+				!filepath.IsAbs(ready.Path) || filepath.Base(ready.Path) != tc.basename {
 				t.Fatalf("wrong handoff: %+v", ready)
 			}
 			doc, err := document.Read(ready.Path)
-			if err != nil || string(doc.Markdown) != source || ready.Revision != doc.Revision() {
+			if err != nil || string(doc.Markdown) != tc.source || ready.Revision != doc.Revision() {
 				t.Fatalf("handoff changed the input: %v, %q, %s", err, doc.Markdown, ready.Revision)
 			}
-			if !tc.stdin {
-				original, err := filepath.Abs(file)
+			if tc.file != "" {
+				original, err := filepath.Abs(tc.file)
 				if err != nil || (ready.Path == original) == tc.temporary {
 					t.Fatalf("wrong binding: %s, original %s (%v)", ready.Path, original, err)
 				}

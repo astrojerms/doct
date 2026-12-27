@@ -40,6 +40,19 @@ func lifecycleReview(t *testing.T, temporary bool) Record {
 	return r
 }
 
+func lifecycleHTML(t *testing.T, home string) Record {
+	t.Helper()
+	input := filepath.Join(home, "design.HTM")
+	lifecycleOK(t, os.WriteFile(input, []byte("\ufeff<p>Café: <em>worker</em> and worker.</p>\r\n"), 0600))
+	l, err := Create(input, nil, "Plan", "Jo", true)
+	lifecycleOK(t, err)
+	lifecycleOK(t, l.Close())
+	if filepath.Base(l.Path) != "review.html" || !bytes.Equal(lifecycleBytes(t, l.Path), lifecycleBytes(t, input)) {
+		t.Fatalf("HTML copy changed format or bytes: %q", l.Path)
+	}
+	return l.Record
+}
+
 func lifecycleBytes(t *testing.T, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(name)
@@ -97,12 +110,110 @@ func TestPresentationPromoteExactPair(t *testing.T) {
 	checkLifecycleRecord(t, expected)
 }
 
+func TestPresentationHTMLLifecycle(t *testing.T) {
+	home := lifecycleHome(t)
+	r := lifecycleHTML(t, home)
+	input := filepath.Join(home, "design.HTM")
+	src := lifecycleBytes(t, input)
+	_, err := session.Apply(t.Context(), r.Path, session.Action{Op: "comment", Quote: "Café", Body: "Keep this wording", Author: "Sam"})
+	lifecycleOK(t, err)
+	sidecar := r.Path + ".doct.json"
+	history := append(lifecycleBytes(t, sidecar), '\r', '\n', ' ')
+	lifecycleOK(t, os.WriteFile(sidecar, history, 0600))
+
+	archived, err := Archive(r.ReviewID)
+	lifecycleOK(t, err)
+	r.Archived = true
+	if archived != r {
+		t.Fatalf("archive changed the HTML binding: %+v", archived)
+	}
+	resumed, err := Resume(r.ReviewID)
+	lifecycleOK(t, err)
+	doc, file, err := resumed.Store.Read(nil)
+	lifecycleOK(t, err)
+	r.Archived = false
+	if resumed.Record != r || !resumed.MatchPath(r.Path) || resumed.MatchPath(input) ||
+		!bytes.Equal(doc.Markdown, src) || file.DocumentID != r.DocumentID || len(file.Threads) != 1 {
+		t.Fatal("resume changed the HTML binding, source, or discussion")
+	}
+	target := filepath.Join(home, "saved")
+	if _, err := Archive(r.ReviewID); err == nil {
+		t.Fatal("archived an active HTML review")
+	}
+	if _, err := Promote(r.ReviewID, target); err == nil {
+		t.Fatal("promoted an active HTML review")
+	}
+	if err := Cleanup(r.ReviewID); err == nil {
+		t.Fatal("cleaned an active HTML review")
+	}
+	lifecycleOK(t, resumed.Close())
+
+	// Promotion only retires the bound pair, not files with the other
+	// format's fixed names in the old directory.
+	unrelated := filepath.Join(filepath.Dir(r.Path), "review.md")
+	lifecycleOK(t, os.WriteFile(unrelated, []byte("other"), 0600))
+	saved, err := Promote(r.ReviewID, target)
+	lifecycleOK(t, err)
+	want := r
+	want.Path, want.Temporary = filepath.Join(target, "review.html"), false
+	if want != saved || !bytes.Equal(lifecycleBytes(t, saved.Path), src) ||
+		!bytes.Equal(lifecycleBytes(t, saved.Path+".doct.json"), history) {
+		t.Fatal("promotion changed the HTML binding, source, or discussion")
+	}
+	for _, name := range []string{r.Path, sidecar, input + ".doct.json"} {
+		if _, err := os.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected file at %q: %v", name, err)
+		}
+	}
+	if err := Cleanup(saved.ReviewID); err == nil || string(lifecycleBytes(t, unrelated)) != "other" ||
+		!bytes.Equal(lifecycleBytes(t, input), src) {
+		t.Fatal("cleanup or promotion touched an unrelated file")
+	}
+	checkLifecycleRecord(t, want)
+}
+
+func TestPresentationHTMLCleanupKeepsForeignFiles(t *testing.T) {
+	home := lifecycleHome(t)
+	r := lifecycleHTML(t, home)
+	input := filepath.Join(home, "design.HTM")
+	src := lifecycleBytes(t, input)
+	r, err := Archive(r.ReviewID)
+	lifecycleOK(t, err)
+	foreign := filepath.Join(filepath.Dir(r.Path), "review.md.doct.json")
+	lifecycleOK(t, os.WriteFile(foreign, []byte("foreign"), 0600))
+	if err := Cleanup(r.ReviewID); err == nil || string(lifecycleBytes(t, foreign)) != "foreign" {
+		t.Fatal("HTML cleanup accepted an unrelated Markdown sidecar")
+	}
+	checkLifecycleRecord(t, r)
+	lifecycleOK(t, os.Remove(foreign))
+	lifecycleOK(t, Cleanup(r.ReviewID))
+	if _, err := os.Lstat(filepath.Dir(r.Path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("HTML cleanup left the managed directory: %v", err)
+	}
+	if !bytes.Equal(lifecycleBytes(t, input), src) {
+		t.Fatal("cleanup changed the input HTML")
+	}
+}
+
 func TestPresentationInterruptedPromotion(t *testing.T) {
+	t.Run("Markdown", func(t *testing.T) {
+		testPresentationInterruptedPromotion(t, func(t *testing.T, _ string) Record {
+			return lifecycleReview(t, true)
+		})
+	})
+	t.Run("HTML", func(t *testing.T) {
+		testPresentationInterruptedPromotion(t, lifecycleHTML)
+	})
+}
+
+func testPresentationInterruptedPromotion(t *testing.T, create func(*testing.T, string) Record) {
+	t.Helper()
 	for _, phase := range []string{"after publish", "editor save", "destination replaced"} {
 		t.Run(phase, func(t *testing.T) {
 			home := lifecycleHome(t)
-			r := lifecycleReview(t, true)
+			r := create(t, home)
 			target := filepath.Join(home, "saved")
+			savedPath := filepath.Join(target, filepath.Base(r.Path))
 			before := lifecycleBytes(t, r.Path)
 			want := before
 			history := lifecycleBytes(t, r.Path+".doct.json")
@@ -122,7 +233,7 @@ func TestPresentationInterruptedPromotion(t *testing.T) {
 				defer stage.Discard()
 				lifecycleOK(t, stage.Publish(p.check))
 				next := r
-				next.Path, next.Temporary = filepath.Join(target, sourceName), false
+				next.Path, next.Temporary = savedPath, false
 				switch phase {
 				case "after publish":
 					return
@@ -141,10 +252,10 @@ func TestPresentationInterruptedPromotion(t *testing.T) {
 				t.Fatal("retry overwrote the published directory")
 			}
 			checkLifecycleRecord(t, r)
-			if !bytes.Equal(lifecycleBytes(t, r.Path), want) || !bytes.Equal(lifecycleBytes(t, target+"/review.md"), before) {
+			if !bytes.Equal(lifecycleBytes(t, r.Path), want) || !bytes.Equal(lifecycleBytes(t, savedPath), before) {
 				t.Fatal("lost an edit or rewrote a published copy")
 			}
-			for _, path := range []string{r.Path, target + "/review.md"} {
+			for _, path := range []string{r.Path, savedPath} {
 				if !bytes.Equal(lifecycleBytes(t, path+".doct.json"), history) {
 					t.Fatal("interruption lost history")
 				}
@@ -176,9 +287,8 @@ func TestPresentationMoveActive(t *testing.T) {
 
 // Stop after a durable cleanup boundary and release all descriptors as a
 // process exit would. The restart must work without either lease or pair.
-func interruptCleanup(t *testing.T, removed int) (Record, string) {
+func interruptCleanup(t *testing.T, r Record, removed int) (Record, string) {
 	t.Helper()
-	r := lifecycleReview(t, true)
 	r, err := Archive(r.ReviewID)
 	lifecycleOK(t, err)
 	l, release, err := lockInactive(r.ReviewID)
@@ -196,25 +306,35 @@ func interruptCleanup(t *testing.T, removed int) (Record, string) {
 }
 
 func TestPresentationInterruptedCleanup(t *testing.T) {
-	lifecycleHome(t)
+	home := lifecycleHome(t)
 	other := lifecycleReview(t, true)
-	for removed, phase := range []string{"intent", "source", "sidecar", "registration", "lock", "directory"} {
-		t.Run(phase, func(t *testing.T) {
-			r, marker := interruptCleanup(t, removed)
-			if active, err := Resume(r.ReviewID); err == nil {
-				active.Close()
-				t.Fatal("resumed a session pending cleanup")
-			}
-			lifecycleOK(t, Cleanup(r.ReviewID))
-			for _, path := range []string{filepath.Dir(r.Path), marker} {
-				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("temporary state survived cleanup at %q: %v", path, err)
-				}
-			}
-			list, err := List()
-			lifecycleOK(t, err)
-			if len(list) != 1 || list[0] != other {
-				t.Fatalf("wrong remaining sessions: %v", list)
+	for _, format := range []string{"Markdown", "HTML"} {
+		t.Run(format, func(t *testing.T) {
+			for removed, phase := range []string{"intent", "source", "sidecar", "registration", "lock", "directory"} {
+				t.Run(phase, func(t *testing.T) {
+					var r Record
+					if format == "HTML" {
+						r = lifecycleHTML(t, home)
+					} else {
+						r = lifecycleReview(t, true)
+					}
+					r, marker := interruptCleanup(t, r, removed)
+					if active, err := Resume(r.ReviewID); err == nil {
+						active.Close()
+						t.Fatal("resumed a session pending cleanup")
+					}
+					lifecycleOK(t, Cleanup(r.ReviewID))
+					for _, path := range []string{filepath.Dir(r.Path), marker} {
+						if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+							t.Fatalf("temporary state survived cleanup at %q: %v", path, err)
+						}
+					}
+					list, err := List()
+					lifecycleOK(t, err)
+					if len(list) != 1 || list[0] != other {
+						t.Fatalf("wrong remaining sessions: %v", list)
+					}
+				})
 			}
 		})
 	}
@@ -276,7 +396,7 @@ func TestPresentationCleanupExcludesOrdinaryWriters(t *testing.T) {
 
 func TestPresentationCleanupBlocksInitializationThroughAlias(t *testing.T) {
 	home := lifecycleHome(t)
-	r, _ := interruptCleanup(t, 1)
+	r, _ := interruptCleanup(t, lifecycleReview(t, true), 1)
 	alias := filepath.Join(home, "redirect")
 	lifecycleOK(t, os.Symlink(filepath.Dir(r.Path), alias))
 	// The source is gone, but the discussion still exists. Treating it as
@@ -305,7 +425,7 @@ func TestPresentationCleanupRetryRefusesSubstitution(t *testing.T) {
 	for _, change := range []string{"sidecar", "source", "registration", "lock", "directory", "foreign", "link", "changed bytes", "wrong intent"} {
 		t.Run(change, func(t *testing.T) {
 			home := lifecycleHome(t)
-			r, marker := interruptCleanup(t, 1)
+			r, marker := interruptCleanup(t, lifecycleReview(t, true), 1)
 			dir := filepath.Dir(r.Path)
 			sidecar := r.Path + ".doct.json"
 			target := sidecar
@@ -337,7 +457,7 @@ func TestPresentationCleanupRetryRefusesSubstitution(t *testing.T) {
 			case "changed bytes":
 				lifecycleOK(t, os.WriteFile(sidecar, append(lifecycleBytes(t, sidecar), '\n'), 0600))
 			case "wrong intent":
-				_, unrelated := interruptCleanup(t, 1)
+				_, unrelated := interruptCleanup(t, lifecycleReview(t, true), 1)
 				lifecycleOK(t, os.WriteFile(marker, lifecycleBytes(t, unrelated), 0600))
 			}
 			want, discussion := lifecycleBytes(t, target), lifecycleBytes(t, sidecar)

@@ -73,7 +73,7 @@ func (rows Rows) Range(r1, c1, r2, c2 int) (start, end int, err error) {
 	}
 	first, last := rows[r1].Cells[c1], rows[r2].Cells[c2]
 	if first.Start < 0 || last.Start < 0 {
-		return 0, 0, errors.New("selection endpoint has no exact Markdown position")
+		return 0, 0, errors.New("selection endpoint has no exact source position")
 	}
 	return first.Start, last.End, nil
 }
@@ -96,10 +96,10 @@ func Safe(s string) string {
 // Layout wraps the source without extra block spacing. Even an empty or
 // entirely hidden document has a row for the cursor.
 func Layout(source string, width int, raw bool) Rows {
-	return layoutPage(source, width, raw, true, nil)
+	return layoutPage("", source, width, raw, true, nil)
 }
 
-func layoutPage(source string, width int, raw, compact bool, previews *pagePreviews) Rows {
+func layoutPage(path, source string, width int, raw, compact bool, previews *pagePreviews) Rows {
 	width = max(1, width)
 	var rows Rows
 	if raw {
@@ -114,7 +114,7 @@ func layoutPage(source string, width int, raw, compact bool, previews *pagePrevi
 			return Rows{{origin: 0}}
 		}
 	} else {
-		rows = renderedRows(source, width, compact, previews)
+		rows = renderedRows(path, source, width, compact, previews)
 	}
 	if len(rows) == 0 {
 		return Rows{{origin: -1}}
@@ -123,7 +123,7 @@ func layoutPage(source string, width int, raw, compact bool, previews *pagePrevi
 }
 
 // A run starts at byte 'at' of a visible line and extends to the next run.
-// Only a mapped run is byte-for-byte identical to Markdown at 'source'.
+// Only a mapped run is byte-for-byte identical to the document at 'source'.
 type layoutRun struct {
 	at, source   int
 	style        string

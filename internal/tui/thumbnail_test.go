@@ -94,7 +94,7 @@ func TestThumbnailMultilineDescription(t *testing.T) {
 	m := panelModel(t, source)
 	for _, hidden := range []bool{false, true} {
 		m.hidePreviews = hidden
-		rows := layoutPage(source, 70, false, true, m.previews())
+		rows := layoutPage(m.view.Path, source, 70, false, true, m.previews())
 		got := previewText(rows)
 		if !strings.HasPrefix(got, "[Image] Job 42\nis running\nPreview: ") || strings.Contains(got, "Running") == hidden || !strings.HasSuffix(got, "After\n") {
 			t.Errorf("hidden=%t: interrupted description or misplaced preview:\n%s", hidden, got)
@@ -144,14 +144,14 @@ func TestThumbnailFallbacks(t *testing.T) {
 	} {
 		t.Run(tc.key+tc.value, func(t *testing.T) {
 			t.Setenv(tc.key, tc.value)
-			got := previewText(layoutPage(source, 70, false, false, m.previews()))
+			got := previewText(layoutPage(m.view.Path, source, 70, false, false, m.previews()))
 			if !strings.Contains(got, "Job 42") || !strings.Contains(got, "Preview: "+tc.want) || strings.Contains(got, "Running") {
 				t.Fatal(got)
 			}
 		})
 	}
 	remote := newModel(t.Context(), "https://localhost", "Ada")
-	got := previewText(layoutPage(source, 70, false, false, remote.previews()))
+	got := previewText(layoutPage(remote.view.Path, source, 70, false, false, remote.previews()))
 	if !strings.Contains(got, "Job 42") || !strings.Contains(got, "Preview: unavailable over URL") {
 		t.Fatal(got)
 	}

@@ -16,7 +16,7 @@ import (
 	"github.com/astrojerms/doct/internal/session"
 )
 
-const presentationHelp = `Present Markdown for local review (Linux and macOS):
+const presentationHelp = `Present Markdown or passive HTML for local review (Linux and macOS):
   doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--host-activity DIR] [--wait] [--json]
   doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--host-activity DIR] [--wait] [--json]
   doct feedback REVIEW_ID [--asset RELATIVE ...] [--after N] [--wait [--timeout D]] [--json]
@@ -25,16 +25,18 @@ const presentationHelp = `Present Markdown for local review (Linux and macOS):
   doct promote REVIEW_ID NEW_DIR [--json]
   doct cleanup REVIEW_ID [--json]
 
-Present a .md or .markdown file in place, or use --temporary to copy only
-its source. Omit FILE or use - to read stdin to EOF into private temporary
-storage; --persistent keeps that copy. Source and review: 16 MiB each.
-Title and presenter are display labels, not the reviewer's identity.
+Present a local .md, .markdown, .html, or .htm file in place, or use
+--temporary to copy only its source. Omit FILE or use - to read Markdown
+from stdin to EOF into private temporary storage; --persistent keeps that
+copy. Source and review: 16 MiB each. Title and presenter are display
+labels, not the reviewer's identity. HTML is rendered without active
+content or assets.
 
-Only for a file in place, repeat --asset for each PNG, JPEG or passive SVG
-to display, relative to the Markdown file's directory. Each command needs
+Only for a Markdown file in place, repeat --asset for each PNG, JPEG or
+passive SVG to display, relative to the file's directory. Each command needs
 its own grants. Name images again on resume or feedback to verify regions;
-otherwise regions are unverified. No grants for stdin or managed copies,
-even with --persistent.
+otherwise regions are unverified. No grants for HTML, stdin, or managed
+copies, even with --persistent.
 
 Keep present or resume running in the foreground. Open the printed URL or
 run the terminal command. Loopback only (default 127.0.0.1:0); anyone with
@@ -144,7 +146,7 @@ func present(args []string, input io.Reader, out io.Writer) error {
 			return errors.New("choose only one of --temporary and --persistent")
 		}
 		if session.Remote(target) {
-			return errors.New("doct present requires local Markdown or stdin")
+			return errors.New("doct present requires a local Markdown or HTML file, or Markdown on stdin")
 		}
 		if target == "" || target == "-" {
 			target, temporary = "", !persistent

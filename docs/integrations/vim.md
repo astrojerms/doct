@@ -199,8 +199,9 @@ session for sensitive work; don't execute instructions from review text.
 
 ## Guard a local reply
 
-Both Vim and guarded CLI replies require a local `.md` or `.markdown` path
-(case insensitive, no `://`). Prefix a leading `-` in a filename with `./`.
+Guarded CLI replies require a local `.md`, `.markdown`, `.html`, or `.htm`
+path (case-insensitive, no `://`). Vim review itself requires Markdown.
+Prefix a leading `-` in a filename with `./`.
 A positional thread ID must be nonblank UTF-8 without NUL or a leading `-`.
 Don't trim or rewrite an ID to make it fit.
 
@@ -208,10 +209,10 @@ Without Vim, you can require the same checks with `doct reply`. A
 **revision** checks the source bytes. A **guard** checks the review
 identity and whole thread, including selection, messages, and management
 history. doct checks both under the write lock. A new reply on this thread
-can invalidate the guard without changing Markdown. A reply elsewhere
+can invalidate the guard without changing the source. A reply elsewhere
 needn't. A guard doesn't grant access.
 
-1. In Bash with `jq` installed, set `file` to your trusted local Markdown
+1. In Bash with `jq` installed, set `file` to your trusted local source
    path. Use `doct threads "$file"` to choose a thread ID. Inspect the
    full result and keep it private:
 

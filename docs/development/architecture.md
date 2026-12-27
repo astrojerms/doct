@@ -397,13 +397,14 @@ aren't portable review data.
 ### Lifecycle
 
 - **Present.** Each `present` creates a new `review_id`, even for the same
-  `document_id`. A file normally keeps its adjacent review. Stdin and explicit
-  temporary copies get a managed source and sidecar. [`demo`](../reference/cli.md#demo)
-  uses the same temporary storage and listener with a built-in sample and
-  fresh review and document IDs. A per-presentation lock excludes a competing
-  server or lifecycle change.
+  `document_id`. A Markdown or HTML file normally keeps its adjacent review.
+  Stdin (Markdown only) and explicit temporary copies get a managed source
+  and sidecar in the input format without rewriting the bytes.
+  [`demo`](../reference/cli.md#demo) uses the same temporary storage and
+  listener with a built-in Markdown sample and fresh review and document
+  IDs. A per-presentation lock excludes a competing server or lifecycle change.
 - **Resume.** Check the directory, regular files, and document identity, not
-  the previous revision. A normal editor save can replace the Markdown. Resume
+  the previous revision. A normal editor save can replace the source. Resume
   retains the presentation ID but issues a new live `instance`.
 - **Retain or remove.** Archive changes local metadata only. Promotion publishes
   the inactive temporary pair together in a new directory without overwriting

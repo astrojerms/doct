@@ -9,6 +9,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/portable"
 	"github.com/astrojerms/doct/internal/review"
 )
@@ -23,6 +24,7 @@ type Lease struct {
 
 	registry     *registry
 	home, homeID string
+	managedName  string // fixed source name for a verified session-directory binding
 	dir, root    *boundfs.Root
 	lock, meta   boundfs.File
 	binding      registration // original, verified registration of a reopened lease
@@ -144,7 +146,8 @@ func (l *Lease) load() error {
 	l.binding = reg
 	l.Record = reg.Record
 	kind := string(l.lock.Data)
-	if l.Path == filepath.Join(l.home, sourceName) {
+	l.managedName = managedSource(l.home, l.Path)
+	if l.managedName != "" {
 		if l.Temporary && kind != scratch || !l.Temporary && kind != kept {
 			return errors.New("invalid managed storage class")
 		}
@@ -199,7 +202,7 @@ func (l *Lease) BindImages(assets ...string) error {
 	}
 	// Persistent stdin is managed too. A promoted file now has its own
 	// verified directory outside the registry.
-	if l.root == l.dir {
+	if l.managedName != "" || !markdown.IsDocument(l.Path) {
 		return errManagedAssets
 	}
 	images, err := portable.BoundImages(l.root, l.Path, assets)

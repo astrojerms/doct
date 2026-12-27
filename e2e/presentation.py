@@ -347,6 +347,16 @@ def reconsider(see, before):
         assert all(t["status"] == "open" for t in cli("threads", DOC)["threads"])
 
 
+def from_html(see, before):
+    see(SECOND, "Selection")
+    body = "Which worker owns the queue?"
+    queue(see, body)
+    private(before, body)
+    send(see)
+    first, = events("submitted")
+    check_worker(first, "Jo", (DOC.read_bytes().rindex(b"worker"), body))
+
+
 def from_pipe(see, before):
     see("A", "Reviewer:")
     see("\x15Mira\r", "Reviewer Mira")
@@ -802,7 +812,7 @@ if __name__ == "__main__":
     DOC, REVIEW = Path(path), Path(path + ".doct.json")
     source = DOC.read_bytes()
     image = "\r\n\r\n![View](panel.png)" if SCENARIO == "region" else ""
-    if SCENARIO != "answer_reply":
+    if SCENARIO not in ("answer_reply", "html"):
         article = source.split(b"\r\n\r\n", 1)[1] if SCENARIO == "status" else source
         assert article == ("# A\r\n\r\nCafé: worker and worker." + image).encode()
     recovery = {"edit": interrupted_edit, "guard": interrupted_guard, "region": interrupted_region,
@@ -811,7 +821,7 @@ if __name__ == "__main__":
     if SCENARIO in recovery:
         recovery[SCENARIO]()
     else:
-        scenario = {"file": reconsider, "stdin": from_pipe, "answer_reply": answer_reply, "stale": stale, "finish": finish_elsewhere,
+        scenario = {"file": reconsider, "html": from_html, "stdin": from_pipe, "answer_reply": answer_reply, "stale": stale, "finish": finish_elsewhere,
                     "restart": restart, "binding": binding_loss, "denied": interrupted, "lost_send": interrupted,
                     "lost_finish": interrupted, "status": activity}[SCENARIO]
         with session(quit_keys=b"y" if SCENARIO in ("finish", "restart", "binding") else b"q") as see:

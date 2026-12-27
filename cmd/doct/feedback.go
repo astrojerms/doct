@@ -126,11 +126,15 @@ func writeFeedbackEvent(out io.Writer, event presentation.Event) error {
 		} else {
 			fmt.Fprintf(w, "  Thread %q, message %q: %q\n", c.ThreadID, c.MessageID, c.Body)
 		}
-		fmt.Fprintf(w, "    Section %q at byte %d", c.SectionID, c.SectionStart)
-		if c.Heading != "" {
-			fmt.Fprintf(w, " (%q)", c.Heading)
+		fmt.Fprint(w, "    ")
+		if c.SectionID != "" {
+			fmt.Fprintf(w, "Section %q at byte %d", c.SectionID, c.SectionStart)
+			if c.Heading != "" {
+				fmt.Fprintf(w, " (%q)", c.Heading)
+			}
+			fmt.Fprint(w, ", ")
 		}
-		fmt.Fprintf(w, ", bytes [%d, %d): %q", c.Start, c.End, c.Quote)
+		fmt.Fprintf(w, "bytes [%d, %d): %q", c.Start, c.End, c.Quote)
 		if c.Stale {
 			fmt.Fprint(w, " (stale; inspect the current thread)")
 		}

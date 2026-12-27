@@ -140,8 +140,8 @@ var helpTopics = map[string]helpTopic{
 		"doct thread plan.md \"$thread_id\" --json",
 	},
 	"reply": {
-		documentTarget + "ID is an open thread's ID. The reply posts immediately. For local Markdown\n" +
-			"only, a guarded reply needs --guard and --revision from the same thread\n" +
+		documentTarget + "ID is an open thread's ID. The reply posts immediately. On local Markdown\n" +
+			"or HTML files, a guarded reply needs --guard and --revision from the same thread\n" +
 			"inspection and exactly one body input. --body-stdin reads through EOF.\n" +
 			"A plain --body reply can also check the source with --revision REV alone.",
 		threadOutput,
@@ -398,9 +398,10 @@ var helpTopics = map[string]helpTopic{
 		"doct demo --json",
 	},
 	"present": {
-		"Present a local .md or .markdown file in the foreground (Linux or macOS).\n" +
-			"Omit FILE or use - to read stdin to EOF. --asset is only for a file served\n" +
-			"in place. Anyone who can reach the loopback port can participate; don't forward it.\n" +
+		"Present a local .md, .markdown, .html, or .htm file in the foreground (Linux or macOS).\n" +
+			"Omit FILE or use - to read Markdown from stdin to EOF. HTML is passive and\n" +
+			"does not support assets. --asset is only for Markdown served in place.\n" +
+			"Anyone who can reach the loopback port can participate; don't forward it.\n" +
 			"With a file, --temporary saves a private copy of the source, not the original\n" +
 			"discussion. The copy and its new discussion stay on disk after finish or exit.\n" +
 			"Temporary reviews don't expire. To permanently delete one, stop serving it,\n" +
@@ -412,7 +413,7 @@ var helpTopics = map[string]helpTopic{
 	},
 	"resume": {
 		presentationID + "Resume foreground loopback serving on Linux or macOS. Only in-place\n" +
-			"reviews support --asset; repeat existing grants to verify image regions.",
+			"Markdown reviews support --asset; repeat grants to verify image regions.",
 		"Prints readiness before exit. With --json, the first line is a review.ready\n" +
 			"object. --wait also streams feedback and exits after finish, using one\n" +
 			"object per line with --json.",
@@ -420,7 +421,8 @@ var helpTopics = map[string]helpTopic{
 	},
 	"feedback": {
 		presentationID + "Read submitted feedback after the given cursor (initially 0). Poll once by\n" +
-			"default or use --wait; --timeout applies only to a wait.",
+			"default or use --wait; --timeout applies only to a wait. Only in-place\n" +
+			"Markdown reviews support --asset.",
 		"Prints feedback and a cursor, or one JSON object with --json. Timeout and\n" +
 			"cancellation exit 124 and 130 respectively; neither means finish.",
 		"doct feedback \"$review_id\" --after 0 --json",

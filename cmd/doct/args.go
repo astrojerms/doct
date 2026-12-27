@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/agentops"
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -25,6 +27,18 @@ type command struct {
 
 func newCommand(op string) command {
 	return command{Request: agentops.Request{Op: op}}
+}
+
+func localReviewPath(path string) bool {
+	if strings.HasPrefix(path, "-") || strings.Contains(path, "://") {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".md", ".markdown":
+		return true
+	default:
+		return !markdown.IsDocument(path)
+	}
 }
 
 func validArgs(args []string) error {
@@ -192,8 +206,8 @@ func (c *command) parse(args []string) error {
 		}
 	}
 	if c.Op == "reply" && (c.Guard != "" || c.bodyStdin) {
-		if c.DocumentID != "" || !localMarkdown(c.path) {
-			return errors.New("reply with --guard or --body-stdin requires a local Markdown file (.md or .markdown), not a session URL or workspace")
+		if c.DocumentID != "" || !localReviewPath(c.path) {
+			return errors.New("reply with --guard or --body-stdin requires a local Markdown or HTML file, not a session URL or workspace")
 		}
 		if c.Guard == "" || c.Revision == "" {
 			return errors.New("guarded reply requires both --guard and --revision from the inspected thread")

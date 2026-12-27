@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/astrojerms/doct/internal/insight"
+	"github.com/astrojerms/doct/internal/markdown"
 	registry "github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -167,11 +168,17 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 	var checked, replay bool
 	store := b.store.WithBindingLoss(b.site.presence.lose)
 	err := store.UpdateWithAssets(check, b.site.images, func(doc *review.Source, f *review.File) (bool, error) {
-		// Only a new opener needs the outline.
+		// The persisted preamble marker carries no heading evidence. Only a
+		// new Markdown opener needs an outline.
+		markdownSource := markdown.IsDocument(doc.Path)
 		var sections []insight.Section
+		var scanned bool
 		section := func(start int) (string, int) {
-			if sections == nil {
-				sections = insight.Outline(string(doc.Markdown))
+			if !markdownSource {
+				return "preamble", 0
+			}
+			if !scanned {
+				sections, scanned = insight.Outline(string(doc.Markdown)), true
 			}
 			i := sort.Search(len(sections), func(i int) bool { return sections[i].Start > start })
 			if i == 0 {

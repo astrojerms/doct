@@ -464,6 +464,20 @@ existing discussion or initializes `design notes.md.doct.json`:
 doct present 'design notes.md' --title 'Worker storage' --author Ada --json
 ```
 
+For a [passive HTML report](../getting-started/working-with-agents.md#review-an-interview-report-in-html),
+write the UTF-8 source to a file in the approved directory, then run:
+
+```sh
+doct present report.html --wait --json
+```
+
+Reviewers can read the entire source. Don't make a separate copy of
+sensitive HTML or write to an existing file without permission. Don't
+supply assets. After readiness, process feedback events from the same
+stream, or use the existing [feedback command](#continue-the-task)
+from the saved cursor. Reply by verified thread ID; don't infer a
+Markdown section for HTML.
+
 1. Read the first complete stdout line **without waiting for process exit**.
    Require [`review.ready`](../reference/presentations.md#feedback-format)
    from the live process. Keep diagnostics on stderr separate from JSON.

@@ -437,6 +437,64 @@ func TestPresentationRefusesUnsafePathsAndLocks(t *testing.T) {
 	indexMust(t, l.Close())
 }
 
+func TestPresentationHTMLInputGuards(t *testing.T) {
+	base := indexEnv(t)
+	safe := filepath.Join(base, "safe.HTmL")
+	indexMust(t, os.WriteFile(safe, []byte("<p>safe</p>"), 0600))
+	size := filepath.Join(base, "large.htm")
+	indexMust(t, os.WriteFile(size, nil, 0600))
+	indexMust(t, os.Truncate(size, review.MaxSharedBytes+1))
+	invalid := filepath.Join(base, "invalid.html")
+	indexMust(t, os.WriteFile(invalid, []byte("<p>\xff</p>"), 0600))
+	link := filepath.Join(base, "link.HTM")
+	indexMust(t, os.Symlink(safe, link))
+	alias := filepath.Join(base, "alias")
+	indexMust(t, os.Symlink(base, alias))
+	indexMust(t, os.Symlink("missing", safe+".doct.json"))
+	for _, temporary := range []bool{false, true} {
+		for _, name := range []string{size, invalid, link, alias + "/../" + filepath.Base(base) + "/safe.HTmL"} {
+			if l, err := Create(name, nil, "", "", temporary); err == nil {
+				l.Close()
+				t.Errorf("accepted guarded HTML source %q (temporary=%t)", name, temporary)
+			}
+		}
+	}
+	if l, err := Create(safe, nil, "", "", false); err == nil {
+		l.Close()
+		t.Fatal("replaced a dangling HTML sidecar")
+	}
+	if target, err := os.Readlink(safe + ".doct.json"); err != nil || target != "missing" {
+		t.Fatalf("changed guarded sidecar: %q, %v", target, err)
+	}
+	if records, err := List(); err != nil || len(records) != 0 {
+		t.Fatalf("failed HTML input left a registration: %v, %v", records, err)
+	}
+}
+
+func TestPresentationManagedHTMLBinding(t *testing.T) {
+	base := indexEnv(t)
+	r := lifecycleHTML(t, base)
+	meta := filepath.Join(filepath.Dir(r.Path), metaName)
+	original := indexRead(t, meta)
+	alias := filepath.Join(filepath.Dir(r.Path), "other.htm")
+	indexMust(t, os.Rename(r.Path, alias))
+	indexMust(t, os.Rename(r.Path+".doct.json", alias+".doct.json"))
+	indexMust(t, os.WriteFile(meta, bytes.Replace(original, []byte("review.html"), []byte("other.htm"), 1), 0600))
+	if l, err := Open(r.ReviewID); err == nil {
+		l.Close()
+		t.Fatal("accepted a different filename as a managed HTML pair")
+	}
+
+	indexMust(t, os.Rename(alias, r.Path))
+	indexMust(t, os.Rename(alias+".doct.json", r.Path+".doct.json"))
+	indexMust(t, os.WriteFile(meta, original, 0600))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "other-config"))
+	if l, err := Create(r.Path, nil, "", "", false); err == nil {
+		l.Close()
+		t.Fatal("second catalog claimed a managed HTML pair")
+	}
+}
+
 func TestPresentationConfigParentPermissions(t *testing.T) {
 	indexEnv(t)
 	sessions, err := registryPath()

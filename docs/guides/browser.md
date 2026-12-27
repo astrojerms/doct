@@ -330,10 +330,13 @@ images, [grant each file explicitly](diagrams-and-images.md#choose-the-images-re
 with `--asset RELATIVE`.
 
 To [discuss existing HTML](sharing.md#discuss-existing-html), run
-`doct serve plan.html`. **Live readers can see the entire source**, even
-content hidden in the preview. The preview shows passive formatting, not a
-working website. doct records comments about the original HTML in
-`plan.html.doct.json`.
+`doct serve plan.html`. For a review with queued rounds, use
+[`doct present plan.html`](../reference/presentations.md#command-guide)
+instead. **Live readers can see the entire source**, even content hidden
+in the preview. The preview shows passive formatting, not a working
+website. A selection across inline formatting can quote the intervening
+tags. If doct can't map a selection to exact bytes, choose different
+endpoints. In-place reviews record comments in `plan.html.doct.json`.
 
 ## Protect a shared review
 

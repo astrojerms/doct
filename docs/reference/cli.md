@@ -98,7 +98,7 @@ Use `--json` for one object with these fields:
 | --- | --- |
 | `path` | The path exactly as supplied |
 | `revision` | `sha256:` followed by the lowercase hexadecimal SHA-256 digest of the file bytes |
-| `markdown` | The original text |
+| `markdown` | The original text, even for HTML |
 
 Compare revisions to check whether the content changed. Identical files have
 the same revision, so don't use it as a document ID.
@@ -375,8 +375,9 @@ You can't undo a purge.
 
 ### Share a reference or guard a local reply
 
-These commands require a local `.md` or `.markdown` path (case-insensitive,
-no `://`) and its initialized adjacent review.
+These commands require a local file with its initialized adjacent review,
+not a URL or workspace. `reference` and `follow` accept `.md` and `.markdown`.
+Guarded `reply` also accepts `.html` and `.htm`. Extensions are case-insensitive.
 
 ```text
 doct reference PATH THREAD_ID

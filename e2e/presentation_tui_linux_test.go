@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,7 +18,7 @@ import (
 
 func TestPresentationTUI(t *testing.T) {
 	for _, scenario := range []string{
-		"file", "stdin", "stale", "finish", "restart", "binding", "denied", "lost_send", "lost_finish",
+		"file", "html", "stdin", "stale", "finish", "restart", "binding", "denied", "lost_send", "lost_finish",
 		"edit", "guard", "answer_reply", "region", "conflict", "recover_send", "recover_finish", "other_finish", "status",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -26,6 +27,8 @@ func TestPresentationTUI(t *testing.T) {
 			d := draft{dir: t.TempDir()}
 			args := []string{"present"}
 			switch scenario {
+			case "html":
+				source = "<h1>A</h1>\r\n<p>Café: worker and <strong>worker</strong>.</p>"
 			case "answer_reply":
 				source += "\r\n\r\n" + hostCutover
 			case "region":
@@ -41,9 +44,14 @@ func TestPresentationTUI(t *testing.T) {
 				args = append(args, "--host-activity", dir)
 			}
 			var stdin string
-			if scenario == "stdin" {
+			switch scenario {
+			case "stdin":
 				stdin = source
-			} else {
+			case "html":
+				const name = "plan.HTM"
+				d.writeFixture(t, name, source)
+				args = append(args, name, "--wait")
+			default:
 				d.edit(t, source)
 				args = append(args, path)
 			}
@@ -65,6 +73,14 @@ func TestPresentationTUI(t *testing.T) {
 			default:
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("terminal session: %v\n%s", err, out)
+				}
+			}
+			if scenario == "html" {
+				var streamed params
+				p.next(t, &streamed)
+				poll := decode[struct{ Events []params }](t, d.ok(t, "feedback", p.ReviewID, "--json"))
+				if len(poll.Events) != 1 || !reflect.DeepEqual(streamed, poll.Events[0]) {
+					t.Fatalf("HTML stream disagrees with persisted feedback: %v / %v", streamed, poll.Events)
 				}
 			}
 		})

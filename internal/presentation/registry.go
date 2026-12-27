@@ -15,10 +15,11 @@ import (
 )
 
 const (
-	sourceName = "review.md"
-	metaName   = "session.json"
-	lockName   = "active.lock"
-	maxRecord  = 128 << 10
+	sourceName     = "review.md"
+	htmlSourceName = "review.html"
+	metaName       = "session.json"
+	lockName       = "active.lock"
+	maxRecord      = 128 << 10
 )
 
 // Record is the host-visible part of a session. The directory and lock
@@ -59,6 +60,15 @@ func registryPath() (string, error) {
 	return filepath.Join(config, "doct", "sessions"), nil
 }
 
+// managedSource returns a fixed managed filename only at its exact binding.
+func managedSource(home, path string) string {
+	name := filepath.Base(path)
+	if (name == sourceName || name == htmlSourceName) && path == filepath.Join(home, name) {
+		return name
+	}
+	return ""
+}
+
 func outsideRegistry(path string) error {
 	base, err := registryPath()
 	if err != nil {
@@ -67,7 +77,7 @@ func outsideRegistry(path string) error {
 	// Changing XDG_CONFIG_HOME must not let a second catalog claim the
 	// first one's managed review as an independent persistent document.
 	parent := filepath.Dir(path)
-	managed := filepath.Base(path) == sourceName && boundfs.ManagedSessionDir(parent)
+	managed := managedSource(parent, path) != "" && boundfs.ManagedSessionDir(parent)
 	if managed || path == base || strings.HasPrefix(path, base+"/") {
 		return errors.New("cannot save a persistent presentation inside the session registry")
 	}
@@ -187,7 +197,7 @@ func readRegistration(dir *boundfs.Root, home, id string) (registration, boundfs
 	})
 	if err != nil || !private(file) || reg.Home != home || reg.Parent == "" || reg.Lock == "" ||
 		reg.ReviewID != id || reg.DocumentID == id || len(reg.DocumentID) > 256 || strings.TrimSpace(reg.DocumentID) == "" ||
-		!label(reg.Title) || !label(reg.Author) || !filepath.IsAbs(reg.Path) || filepath.Clean(reg.Path) != reg.Path || !markdown(reg.Path) {
+		!label(reg.Title) || !label(reg.Author) || !filepath.IsAbs(reg.Path) || filepath.Clean(reg.Path) != reg.Path || !supportedSource(reg.Path) {
 		return registration{}, boundfs.File{}, errors.New("invalid or replaced presentation record")
 	}
 	return reg, file, nil

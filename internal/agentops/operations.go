@@ -14,6 +14,7 @@ import (
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/finder"
 	"github.com/astrojerms/doct/internal/insight"
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/workspace"
@@ -153,38 +154,45 @@ type operation struct {
 	store *review.Store // fixed local presentation; path is for display only
 }
 
+func (q *operation) view(ctx context.Context, filter session.ThreadFilter) (session.View, error) {
+	v, err := q.snapshot(ctx, filter)
+	if q.doc == nil {
+		v.Path = q.path
+	}
+	return v, err
+}
+
 // Apply cheap filters before locating discussions on disk. For a session the
 // filter runs on the authorized snapshot, never on a caller-specified file.
-func (q *operation) view(ctx context.Context, filter session.ThreadFilter) (session.View, error) {
-	var v session.View
-	var err error
+func (q *operation) snapshot(ctx context.Context, filter session.ThreadFilter) (session.View, error) {
 	switch {
 	case q.doc != nil:
 		return q.doc.ReadThreads(ctx, filter)
 	case q.store != nil:
-		v, err = session.BoundThreadsWithAssets(q.store, filter, q.Access, q.Images)
+		return session.BoundThreadsWithAssets(q.store, filter, q.Access, q.Images)
 	case q.Session != nil:
 		q.Session.FilterThreads(filter)
-		v = *q.Session
+		return *q.Session, nil
 	case session.Remote(q.path):
-		v, err = session.ReadThreads(ctx, q.path, filter)
+		return session.ReadThreads(ctx, q.path, filter)
 	default:
-		v, err = session.LocalThreadsWithAssets(q.path, filter, q.Access, q.Images)
+		return session.LocalThreadsWithAssets(q.path, filter, q.Access, q.Images)
 	}
-	v.Path = q.path
-	return v, err
 }
 
 func (q *operation) source(ctx context.Context) (any, error) {
-	path := q.path
+	path, sourcePath := q.path, q.path
 	var source, revision string
 	bound := q.doc != nil || q.store != nil
 	if bound || session.Remote(path) {
-		v, err := q.view(ctx, session.ThreadFilter{SourceOnly: bound})
+		v, err := q.snapshot(ctx, session.ThreadFilter{SourceOnly: bound})
 		if err != nil {
 			return nil, err
 		}
-		path, source, revision = v.Path, v.Markdown, v.Revision
+		sourcePath, source, revision = v.Path, v.Markdown, v.Revision
+		if q.doc != nil {
+			path = v.Path
+		}
 	} else {
 		// Source-only queries work independently of the discussion sidecar.
 		doc, err := document.Read(path)
@@ -195,8 +203,15 @@ func (q *operation) source(ctx context.Context) (any, error) {
 	}
 	switch q.Op {
 	case "outline":
-		return Outline{Path: path, Revision: revision, DocumentID: q.DocumentID, Sections: insight.Outline(source)}, nil
+		sections := []insight.Section{}
+		if markdown.IsDocument(sourcePath) {
+			sections = insight.Outline(source)
+		}
+		return Outline{Path: path, Revision: revision, DocumentID: q.DocumentID, Sections: sections}, nil
 	case "section":
+		if !markdown.IsDocument(sourcePath) {
+			return nil, fmt.Errorf("%w: sections are available only for Markdown documents", session.ErrInvalid)
+		}
 		section, err := insight.ReadSection(source, q.ID)
 		if err != nil {
 			return nil, err
@@ -309,11 +324,16 @@ func (q *operation) run(ctx context.Context) (any, error) {
 		if q.doc != nil {
 			return insight.ChangesBound(ctx, q.doc, q.Since)
 		}
-		v, err := q.view(ctx, session.ThreadFilter{})
+		v, err := q.snapshot(ctx, session.ThreadFilter{})
 		if err != nil {
 			return nil, err
 		}
-		return insight.Changes(v, q.Since)
+		delta, err := insight.Changes(v, q.Since)
+		if err != nil {
+			return nil, err
+		}
+		delta.Path = q.path
+		return delta, nil
 	case "inbox", "notifications", "summary":
 		return q.activity(ctx)
 	case "purge":

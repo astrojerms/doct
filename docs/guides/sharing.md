@@ -277,6 +277,11 @@ resources aren't trusted.
 
 Only mapped text can be used as a selection boundary. Decoded entities such as `&amp;` and normalized line endings can make a boundary unusable. Change the selection or use `doct comment PATH --quote TEXT --body TEXT` with the exact raw source and, for repeated text, its [UTF-8 byte start](../reference/cli.md#selecting-and-finding-a-passage). Selections across tags or entities include their original bytes.
 
+For private queues and submitted rounds with an agent, use
+[`doct present plan.htm`](../reference/presentations.md#command-guide)
+instead of `serve`. The same source visibility and selection rules apply.
+An HTML presentation doesn't take `--asset` grants.
+
 ## Merge sidecars with Git
 
 **Committing the raw sidecar can expose withdrawn and deleted text in Git

@@ -98,7 +98,7 @@ type mediaBlock struct {
 // and images, ordinary code blocks are unbounded and need no retained index.
 func (m *model) layout(offset int) int {
 	m.pageWidth, m.pageCompact = m.textWidth(), m.compact()
-	m.rows = layoutPage(m.view.Markdown, m.pageWidth, m.raw, m.pageCompact, m.previews())
+	m.rows = layoutPage(m.view.Path, m.view.Markdown, m.pageWidth, m.raw, m.pageCompact, m.previews())
 	h := &m.highlights
 	h.media = h.media[:0]
 	if m.raw {

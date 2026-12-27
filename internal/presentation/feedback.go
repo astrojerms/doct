@@ -11,6 +11,7 @@ import (
 	"github.com/astrojerms/doct/internal/anchor"
 	"github.com/astrojerms/doct/internal/artifact"
 	"github.com/astrojerms/doct/internal/insight"
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/question"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -209,11 +210,16 @@ func indexReplies(doc *review.Source, threads []review.Thread, deliveries []revi
 
 func (p *Page) project(doc *review.Source, file *review.File, after int) {
 	threads := file.Threads
+	markdownSource := markdown.IsDocument(doc.Path)
 	var replies map[string]replyContent
 	var outline []insight.Section
+	var scanned bool
 	heading := func(start int, original *review.DeliveryItem) string {
-		if outline == nil {
-			outline = insight.Outline(string(doc.Markdown))
+		if !markdownSource {
+			return ""
+		}
+		if !scanned {
+			outline, scanned = insight.Outline(string(doc.Markdown)), true
 		}
 		return feedbackHeading(outline, start, original)
 	}
@@ -262,11 +268,14 @@ func (p *Page) project(doc *review.Source, file *review.File, after int) {
 			comment := FeedbackComment{
 				ThreadID: t.ID, MessageID: item.MessageID, Body: t.Messages[0].Body,
 				Start: item.Start, End: item.Start + len(t.OriginalQuote), Quote: t.OriginalQuote,
-				SectionID: item.SectionID, SectionStart: item.SectionStart, Stale: true,
+				Stale: true,
 			}
 			revision := doc.Revision()
-			if revision == d.Revision && item.SectionID != "preamble" {
-				comment.Heading = heading(item.Start, &item)
+			if markdownSource {
+				comment.SectionID, comment.SectionStart = item.SectionID, item.SectionStart
+				if revision == d.Revision && item.SectionID != "preamble" {
+					comment.Heading = heading(item.Start, &item)
+				}
 			}
 			if answer := t.Messages[0].Answer; answer != nil {
 				comment.Answer, comment.CurrentRevision = answer, revision

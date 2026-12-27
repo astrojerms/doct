@@ -283,7 +283,7 @@ losing your draft. Ctrl-J starts another line without sending.
 
 ### [v0.10.0](https://github.com/astrojerms/doct/releases/tag/v0.10.0): Conversational reviews
 
-[Review an agent's answer in place](../getting-started/working-with-agents.md#present-a-markdown-answer)
+[Review an agent's answer in place](../getting-started/working-with-agents.md)
 on Linux or macOS. The first send or finish requires sidecar version 4.
 
 For example, instead of printing a storage design in chat, a host can present

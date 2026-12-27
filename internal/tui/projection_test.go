@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -69,6 +71,36 @@ func TestLayoutBoundsLazyContinuationMarkers(t *testing.T) {
 				start += len(want) + 1
 			}
 		}
+	}
+}
+
+func TestPassiveHTMLProjectionKeepsInlineSourceRanges(t *testing.T) {
+	const quote = "Café <em>plan</em>."
+	const source = "<div># Literal **stars**</div><p>" + quote + "</p><p>" + quote + "</p>" +
+		"<table><tr><td>Outer<table><tr><td>Inner</td></tr></table></td></tr></table>"
+	path := filepath.Join(t.TempDir(), "plan.HTM")
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel(t.Context(), path, "Ada")
+	deliver(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	deliver(t, m, connectionMsg{true})
+	text := previewText(m.rows)
+	if m.raw || !strings.Contains(text, "# Literal **stars**\n") || strings.Count(text, "Café plan.\n") != 2 ||
+		!strings.Contains(text, "Outer\nInner\n") || strings.Contains(text, "<em>") {
+		t.Fatalf("not a passive HTML layout: %q", text)
+	}
+
+	start := strings.LastIndex(source, quote)
+	p, pok := m.atByte(start)
+	q, qok := m.atByte(start + len(quote) - 1)
+	a, b, err := m.rows.Range(p.row, p.col, q.row, q.col)
+	if !pok || !qok || err != nil || a != start || b != start+len(quote) {
+		t.Fatalf("second rendered occurrence mapped to [%d,%d): %v", a, b, err)
+	}
+	m.showRange(a, b)
+	if !m.raw || cell(m.rows, m.cursor).Start != start || !m.visibleSource(m.cursor, a, b) {
+		t.Fatalf("exact range did not fall back to raw HTML at its reviewed occurrence: %q", m.View())
 	}
 }
 

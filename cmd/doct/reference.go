@@ -6,20 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 
 	"github.com/astrojerms/doct/internal/agentops"
 	"github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
 )
 
 // Keep the original path for both reads, including any symlink/.. components.
 func localMarkdown(path string) bool {
-	ext := filepath.Ext(path)
-	return !strings.HasPrefix(path, "-") && !strings.Contains(path, "://") &&
-		(strings.EqualFold(ext, ".md") || strings.EqualFold(ext, ".markdown"))
+	return localReviewPath(path) && markdown.IsDocument(path)
 }
 
 func referenceCommand(args []string, out io.Writer) error {

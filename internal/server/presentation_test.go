@@ -28,12 +28,17 @@ const presentedSource = "Intro\r\n# Plan\r\nCafé: worker\r\n# Plan\r\nCafé: wo
 
 func presentationSite(t *testing.T, validate func() error) *site {
 	t.Helper()
+	return presentationSiteSource(t, validate, "two plans.md", presentedSource)
+}
+
+func presentationSiteSource(t *testing.T, validate func() error, name, source string) *site {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := newHandler(filepath.Join(dir, "two plans.md"), "127.0.0.1:7331")
-	if err := os.WriteFile(s.path, []byte(presentedSource), 0600); err != nil {
+	s := newHandler(filepath.Join(dir, name), "127.0.0.1:7331")
+	if err := os.WriteFile(s.path, []byte(source), 0600); err != nil {
 		t.Fatal(err)
 	}
 	init, err := session.LocalApply(s.path, session.Action{Op: "init"})
@@ -138,6 +143,51 @@ func expectPresentationChange(t *testing.T, frames <-chan string) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("missing change notification")
+	}
+}
+
+func TestPresentationHTMLSubmitsExactRangeWithoutOutline(t *testing.T) {
+	const quote = "Café <em>worker</em> again"
+	const source = "<h1>Real title</h1>\r\n\r\n# Not a Markdown heading\r\n\r\n" +
+		"```doct-question\r\nversion: 1\r\nid: choice\r\nkind: approve\r\nprompt: Ready?\r\n```\r\n\r\n" +
+		"```mermaid\r\nflowchart LR\r\nA --> B\r\n```\r\n\r\n" +
+		"<p>" + quote + "</p>\r\n<p>" + quote + "</p>\r\n"
+	s := presentationSiteSource(t, nil, "two plans.HTM", source)
+	r := httptest.NewRequest("GET", s.origin+"/api/document", nil)
+	r.Header.Set("Doct-Questions", "1")
+	w := request(t, s, r, 200)
+	var v struct {
+		session.View
+		Headings json.RawMessage `json:"headings"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Markdown != source || v.Presentation == nil || v.HTML == "" || v.Headings != nil ||
+		v.QuestionScan != "unsupported" || len(v.Questions) != 0 || len(v.Artifacts) != 0 {
+		t.Fatalf("HTML snapshot was not projected as passive source: %s", w.Body)
+	}
+	start := strings.LastIndex(source, quote)
+	req := batchFor(v.View)
+	req.Comments = []review.DraftComment{{Start: start, Quote: quote, Body: "The second occurrence"}}
+	receipt := submitBatch(t, s, req, 200)
+	v.View = getView(t, s)
+	if len(v.Threads) != 1 {
+		t.Fatalf("wrong discussions: %+v", v.Threads)
+	}
+	thread := v.Threads[0]
+	if thread.ID != receipt.ThreadIDs[0] || thread.Anchor.Revision != receipt.Revision ||
+		thread.Anchor.Quote != quote || thread.Location.State != "attached" ||
+		*thread.Location.Start != start || *thread.Location.End != start+len(quote) {
+		t.Fatalf("wrong submitted range: %+v", thread)
+	}
+	f, err := review.Load(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := f.Deliveries[0].Items[0]
+	if item.SectionID != "preamble" || item.SectionStart != 0 {
+		t.Fatalf("HTML acquired Markdown section evidence: %+v", item)
 	}
 }
 

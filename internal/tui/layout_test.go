@@ -209,7 +209,7 @@ func TestLayoutRepeatedWrappedSelection(t *testing.T) {
 	const source = "Café one database per worker; one database per worker."
 	for _, compact := range []bool{true, false} {
 		for _, width := range []int{9, 17, 38, 80} {
-			rows := layoutPage(source, width, false, compact, nil)
+			rows := layoutPage("", source, width, false, compact, nil)
 			checkLayout(t, rows, source, width)
 			var stops [][2]int
 			var joined strings.Builder
@@ -272,7 +272,7 @@ func TestLayoutWordsAcrossStyles(t *testing.T) {
 func TestLayoutSectionSpacingAndNesting(t *testing.T) {
 	const source = "# A\n## B\n### C\n#### D\n##### E\n###### F\n\nFirst\nline\n\nSecond\n\n> - parent\n>   - nested words continue"
 	for _, compact := range []bool{true, false} {
-		rows := layoutPage(source, 17, false, compact, nil)
+		rows := layoutPage("", source, 17, false, compact, nil)
 		checkLayout(t, rows, source, 17)
 		index := 0
 		for i, style := range []string{"h1", "h2", "h3", "h4", "h5", "h6"} {
@@ -465,7 +465,7 @@ func TestLayoutLiteralCodeAndRaw(t *testing.T) {
 	const source = "```\r\n  a bcdefghij\r\n\r\n\tz\r\n```\r\n"
 	for _, raw := range []bool{true, false} {
 		for _, compact := range []bool{true, false} {
-			rows := layoutPage(source, 7, raw, compact, nil)
+			rows := layoutPage("", source, 7, raw, compact, nil)
 			checkLayout(t, rows, source, 7)
 			want := []string{"╭─ Code", "│   a b", "│ cdefg", "│ hij", "│ ", "│     z"}
 			if raw {
@@ -539,7 +539,7 @@ func TestLayoutIllustratedDesign(t *testing.T) {
 		"| View | State |\n| --- | --- |\n| ![\u009b2J\u202eAccount](local.svg) | Ready |"
 	for _, width := range []int{1, 8, 19, 76} {
 		for _, compact := range []bool{false, true} {
-			checkLayout(t, layoutPage(source, width, false, compact, nil), source, width)
+			checkLayout(t, layoutPage("", source, width, false, compact, nil), source, width)
 		}
 		checkLayout(t, Layout(source, width, true), source, width)
 	}
@@ -567,7 +567,7 @@ func TestLayoutIllustratedDesign(t *testing.T) {
 func TestLayoutAlignedAndStackedTable(t *testing.T) {
 	const source = "| Name | Quantity | Note |\r\n|---|---|---|\r\n| 界 |  | e\u0301 |\r\n| A | longer | X |\r\n| A | longer | X |"
 	for _, width := range []int{22, 18, 8, 2} {
-		rows := layoutPage(source, width, false, false, nil)
+		rows := layoutPage("", source, width, false, false, nil)
 		checkLayout(t, rows, source, width)
 		var lines []string
 		var a, last [2]int
@@ -621,7 +621,7 @@ func TestLayoutLargeColumnAndHostileContent(t *testing.T) {
 	const controls = "\x1b]52;c;abc\a\u009b2J\u202e"
 	body := "## " + controls + "title\n\n|A|B|\n|---|---|\n|" + controls + "|**ok**|\n\n<script>inert</script>"
 	for _, w := range []int{1, 8, 72} {
-		checkLayout(t, layoutPage(body, w, false, false, nil), body, w)
+		checkLayout(t, layoutPage("", body, w, false, false, nil), body, w)
 		reply := layoutHTML(markdown.Comment([]byte(body)), w, controls)
 		checkLayout(t, reply, "", w) // comment text and attribution must stay unmapped
 	}

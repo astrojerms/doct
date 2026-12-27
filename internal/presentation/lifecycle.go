@@ -59,17 +59,18 @@ type scratchPair struct {
 // Only the selected session's own fixed names can ever be removed. Read the
 // raw sidecar rather than encoding a new copy of its decoded discussion.
 func (l *Lease) scratch() (scratchPair, error) {
-	if !l.Temporary || l.Path != filepath.Join(l.home, sourceName) {
+	name := l.managedName
+	if !l.Temporary || name == "" {
 		return scratchPair{}, errors.New("requires a temporary presentation")
 	}
-	source, err := l.root.Read(sourceName, review.MaxSharedBytes)
+	source, err := l.root.Read(name, review.MaxSharedBytes)
 	if err != nil {
 		return scratchPair{}, err
 	}
 	if !utf8.Valid(source.Data) {
 		return scratchPair{}, errors.New("invalid UTF-8 in temporary source")
 	}
-	sidecar, err := l.root.Read(review.ReviewPath(sourceName, l.DocumentID, false), review.MaxSharedBytes)
+	sidecar, err := l.root.Read(review.ReviewPath(name, l.DocumentID, false), review.MaxSharedBytes)
 	if err != nil {
 		return scratchPair{}, err
 	}
@@ -77,7 +78,7 @@ func (l *Lease) scratch() (scratchPair, error) {
 		return scratchPair{}, errors.New("temporary review files must belong to the current user")
 	}
 	file, err := review.DecodeShared(sidecar.Data)
-	if err != nil || file.DocumentID != l.DocumentID || file.ValidateSource(sourceName, source.Data) != nil {
+	if err != nil || file.DocumentID != l.DocumentID || file.ValidateSource(name, source.Data) != nil {
 		return scratchPair{}, errors.New("temporary review does not match the presentation")
 	}
 	p := scratchPair{l, source, sidecar}
@@ -93,9 +94,9 @@ func (p scratchPair) check() error {
 	}
 	l := p.lease
 	for _, name := range []string{
-		review.JournalPath(sourceName, l.DocumentID, false),
-		review.JournalPath(sourceName, l.DocumentID, true),
-		review.ReviewPath(sourceName, l.DocumentID, true),
+		review.JournalPath(l.managedName, l.DocumentID, false),
+		review.JournalPath(l.managedName, l.DocumentID, true),
+		review.ReviewPath(l.managedName, l.DocumentID, true),
 	} {
 		if err := l.root.Absent(name); err != nil {
 			return errors.New("resolve interrupted acceptance or conflicting review storage first")
@@ -144,7 +145,7 @@ func Promote(id, dir string) (Record, error) {
 		return Record{}, errors.New("cannot obtain an absolute UTF-8 destination path")
 	}
 	next := l.Record
-	next.Path = filepath.Join(absolute, sourceName)
+	next.Path = filepath.Join(absolute, l.managedName)
 	next.Temporary = false
 	if err := outsideRegistry(next.Path); err != nil {
 		return Record{}, err
@@ -192,8 +193,8 @@ type cleanupIntent struct {
 }
 
 // Unlink in this order. Only an exact suffix can survive an interruption.
-func cleanupNames() []string {
-	return []string{sourceName, review.ReviewPath(sourceName, "", false), metaName, lockName}
+func cleanupNames(source string) []string {
+	return []string{source, review.ReviewPath(source, "", false), metaName, lockName}
 }
 
 func (r *registry) cleanupPath(id string) string {
@@ -208,7 +209,7 @@ func (l *Lease) beginCleanup() (boundfs.File, []boundfs.File, error) {
 	if err != nil {
 		return boundfs.File{}, nil, err
 	}
-	if err := l.dir.CheckEntries(".", cleanupNames()...); err != nil {
+	if err := l.dir.CheckEntries(".", cleanupNames(l.managedName)...); err != nil {
 		return boundfs.File{}, nil, fmt.Errorf("unexpected entries in temporary storage; keeping the session: %w", err)
 	}
 	files := []boundfs.File{pair.source, pair.sidecar, l.meta, l.lock}
@@ -262,12 +263,12 @@ func Cleanup(id string) error {
 		return err
 	}
 	defer held.Close()
-	return l.registry.finishCleanup(id, marker, l.dir, files)
+	return l.registry.finishCleanup(id, marker, l.dir, cleanupNames(l.managedName), files)
 }
 
 func (r *registry) retryCleanup(id string, marker boundfs.File) error {
 	var intent cleanupIntent
-	names := cleanupNames()
+	names := cleanupNames(sourceName)
 	if !private(marker) || strictjson.Decode(marker.Data, &intent, nil) != nil ||
 		intent.ReviewID != id || intent.Home == "" || len(intent.Files) != len(names) {
 		return errors.New("invalid cleanup record")
@@ -321,7 +322,23 @@ func (r *registry) retryCleanup(id string, marker boundfs.File) error {
 	}
 	defer unlock()
 
+	// The checked registration selects the fixed pair. If it is already
+	// gone, only a format-independent suffix (the lock or nothing) may remain.
 	first := 0
+	reg, meta, err := readRegistration(dir, home, id)
+	if err == nil {
+		name := managedSource(filepath.Join(r.path, id), reg.Path)
+		if name == "" || !reg.Archived || !reg.Temporary || reg.Parent != home ||
+			lock.Info == nil || reg.Lock != lockIdentity(lock) {
+			return errors.New("temporary presentation registration changed")
+		}
+		names = cleanupNames(name)
+	} else if errors.Is(err, os.ErrNotExist) {
+		first = len(names) - 1
+	} else {
+		return errors.New("temporary presentation registration changed")
+	}
+
 	for first < len(names) && dir.Absent(names[first]) == nil {
 		first++
 	}
@@ -338,11 +355,6 @@ func (r *registry) retryCleanup(id string, marker boundfs.File) error {
 		case lockName:
 			file = lock
 		case metaName:
-			reg, meta, err := readRegistration(dir, home, id)
-			if err != nil || !reg.Archived || !reg.Temporary || reg.Parent != home ||
-				reg.Lock != lockIdentity(lock) || reg.Path != filepath.Join(r.path, id, sourceName) {
-				return errors.New("temporary presentation registration changed")
-			}
 			file = meta
 		default:
 			file, err = dir.Read(names[i], review.MaxSharedBytes)
@@ -355,11 +367,10 @@ func (r *registry) retryCleanup(id string, marker boundfs.File) error {
 		}
 		files[i] = file
 	}
-	return r.finishCleanup(id, marker, dir, files[first:])
+	return r.finishCleanup(id, marker, dir, names, files[first:])
 }
 
-func (r *registry) finishCleanup(id string, marker boundfs.File, dir *boundfs.Root, files []boundfs.File) error {
-	names := cleanupNames()
+func (r *registry) finishCleanup(id string, marker boundfs.File, dir *boundfs.Root, names []string, files []boundfs.File) error {
 	for {
 		if err := r.validate(false); err != nil {
 			return err

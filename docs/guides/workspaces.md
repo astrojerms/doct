@@ -479,8 +479,8 @@ at the original location. Record the directory and preserve wanted versions.
 Workspace commands don't expose checkpoints. Editing or inspecting source
 history requires the real Markdown path and an adjacent review.
 
-[Conversational reviews](../integrations/agent-hosts.md) require v0.10.0
-or later and one local Markdown file. `doct present FILE` can initialize a
+[Conversational reviews](../integrations/agent-hosts.md) can use one
+local Markdown or HTML file. `doct present FILE` can initialize a
 competing adjacent review. Move the review back first or use `--temporary`
 to review an independent source copy without its discussion. Workspace
 comments post immediately. Workspace MCP doesn't offer `feedback`, and

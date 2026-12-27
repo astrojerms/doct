@@ -6,12 +6,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/astrojerms/doct/internal/markdown"
+	"github.com/astrojerms/doct/internal/markup"
 	"golang.org/x/net/html"
 )
 
 // Consume only the local renderer's inert HTML, never markup supplied by a
 // session. Its data-start spans are the sole authority for source positions.
-func renderedRows(source string, width int, compact bool, previews *pagePreviews) Rows {
+func renderedRows(path, source string, width int, compact bool, previews *pagePreviews) Rows {
+	if !markdown.IsDocument(path) {
+		p := pageLayout{width: width, compact: compact, passiveHTML: true}
+		return p.renderFragment(markup.Render(path, []byte(source)))
+	}
 	doc := markdown.Terminal([]byte(source), previews.assets())
 	p := pageLayout{width: width, compact: compact, doc: &doc, previews: previews}
 	return p.renderFragment(doc.HTML)
@@ -69,7 +74,8 @@ type pageLayout struct {
 	author            string
 	pre, compact, gap bool
 	table             *pageTable
-	doc               *markdown.TerminalDocument // nil for passive discussion markup
+	passiveHTML       bool
+	doc               *markdown.TerminalDocument // nil for passive HTML and discussion markup
 	previews          *pagePreviews
 	pictures          []picture
 	imageOpen         bool
@@ -105,6 +111,18 @@ func numericAttr(tag html.Token, key string, fallback int) int {
 }
 
 func (p *pageLayout) open(tag html.Token) {
+	if p.passiveHTML {
+		switch tag.Data {
+		case "br", "p", "div", "blockquote", "pre", "ul", "ol", "dl", "dt", "dd",
+			"h1", "h2", "h3", "h4", "h5", "h6", "hr":
+			p.flush()
+		case "table", "tr", "caption", "td", "th":
+			// Show each cell in source order. Unlike Markdown tables,
+			// passive HTML may nest tables or put blocks inside cells.
+			p.flush()
+			return
+		}
+	}
 	if style := tagStyle[tag.Data]; style != "" {
 		p.styles = append(p.styles, style)
 	}
@@ -168,6 +186,15 @@ func (p *pageLayout) open(tag html.Token) {
 }
 
 func (p *pageLayout) close(tag string) {
+	if p.passiveHTML {
+		switch tag {
+		case "p", "div", "blockquote", "ul", "ol", "dl", "dt", "dd":
+			p.flush()
+		case "table", "tr", "caption", "td", "th":
+			p.flush()
+			return
+		}
+	}
 	if tagStyle[tag] != "" {
 		p.styles = p.styles[:len(p.styles)-1]
 	}

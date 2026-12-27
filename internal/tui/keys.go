@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/preferences"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
@@ -809,9 +810,13 @@ func (m *model) edit() tea.Cmd {
 	}
 	line, ok := m.editorLine()
 	if !ok {
-		m.notice = "No source line; try t for raw Markdown"
-		if m.threads {
+		switch {
+		case m.threads:
 			m.notice = "No attached passage; Tab to document"
+		case markdown.IsDocument(m.view.Path):
+			m.notice = "No source line; try t for raw Markdown"
+		default:
+			m.notice = "No source line; try t for raw HTML"
 		}
 		return nil
 	}

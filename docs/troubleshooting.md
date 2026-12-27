@@ -300,7 +300,7 @@ or forward the port.
 - **Already running:** Use that process's current URL. To restart, preserve
   unsent work and stop the original process first. Use the new URL printed
   by `resume`. Don't remove locks or start a competing review.
-- **Unavailable files:** Verify that the original Markdown and adjacent
+- **Unavailable files:** Verify that the registered source and adjacent
   discussion still exist at the registered paths. Check for renamed
   directories, links, or a replacement review. Don't initialize a new
   sidecar or substitute another document with the same text.

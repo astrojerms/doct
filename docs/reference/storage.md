@@ -54,11 +54,11 @@ sharing a large review:
 
 Presentations require Linux or macOS. For an in-place presentation, use
 regular files without hard links or symlinks anywhere in the path. The
-`.md` and `.markdown` extensions are case-insensitive.
+`.md`, `.markdown`, `.html`, and `.htm` extensions are case-insensitive.
 
 | Item | Limit |
 | --- | --- |
-| UTF-8 Markdown and review sidecar | 16 MiB **each**, including after writes |
+| UTF-8 source and review sidecar | 16 MiB **each**, including after writes |
 | Sidecar array entries | 32,768 **total** across all arrays, including array-valued answers in current or retained messages, history, deliveries, and references to openers and replies |
 | `document_id` | 256 bytes |
 | Title, presenter, and reviewer | Nonblank UTF-8, at most 4,096 bytes each |

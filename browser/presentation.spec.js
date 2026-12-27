@@ -1,5 +1,5 @@
 const { expect, mergeTests } = require('@playwright/test');
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { join: joinPath } = require('node:path');
 const { openLive } = require('./open');
@@ -284,6 +284,92 @@ test('privately reconsider three passages by keyboard, then send two in preview 
   await expect(note(page)).toHaveValue('');
   expect(readFileSync(file, 'utf8')).toBe(source);
 });
+
+test('send a comment on the second rendered HTML passage and see the agent reply live', { tag: '@journey' },
+  async ({ page, presentation, workDir }) => {
+    const { present, cli } = presentation;
+    const file = joinPath(workDir, 'queue-plan.html');
+    const quote = 'café <em>queue</em> today';
+    const phrase = 'café queue today';
+    const prefix = 'Try ', suffix = ', please.';
+    const passage = `<p>${prefix}${quote}${suffix}</p>`;
+    const guide = 'https://example.invalid/guide';
+    const source = Buffer.from(`<!doctype html>
+<html lang="en">
+<head><title>Queue plan</title><style>h1 { display: none }</style></head>
+<body>
+<h1>Queue plan</h1>
+${passage}
+${passage}
+<p><a href="${guide}">Queue guide</a></p>
+<img src="https://example.invalid/illustration.png" alt="Queue diagram">
+</body>
+</html>
+`);
+    const ready = await present(source, { file });
+    const { review_id, document_id } = ready;
+    const origin = new URL(ready.url).origin;
+    const external = [];
+    page.on('request', request => {
+      if (new URL(request.url()).origin !== origin) external.push(request.url());
+    });
+    await join(page, ready);
+    const document = page.getByRole('article', { name: 'Document' });
+    await expect(document.getByRole('heading', { name: 'Queue plan' })).toBeVisible();
+    await expect(document.getByText('Queue guide', { exact: true })).toBeVisible();
+    await expect(document.locator('a[href], img')).toHaveCount(0);
+    const paragraphs = document.locator('p').filter({ hasText: phrase });
+    await expect(paragraphs).toHaveCount(2);
+    const target = paragraphs.nth(1);
+    await expect(target.locator('em')).toHaveText('queue');
+
+    // Measure the rendered endpoints, then drag across the emphasis with the mouse.
+    await target.scrollIntoViewIfNeeded();
+    const { left, right, y } = await target.evaluate((paragraph, { prefix, suffix }) => {
+      const runs = paragraph.querySelectorAll('span[data-start]');
+      const first = runs[0].firstChild, last = runs[runs.length - 1].firstChild;
+      const range = new Range();
+      range.setStart(first, prefix.length);
+      range.setEnd(last, last.length - suffix.length);
+      const rect = range.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2 };
+    }, { prefix, suffix });
+    await page.mouse.move(left + 1, y);
+    await page.mouse.down();
+    await page.mouse.move(right - 1, y, { steps: 8 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => getSelection().toString())).toBe(phrase);
+
+    const body = 'Who owns this queue?';
+    await button(page, 'Comment').click();
+    await message(page).fill(body);
+    await button(page, 'Queue comment').click();
+    await inspect(page);
+    await expect(items(page).locator('blockquote')).toHaveText([quote]);
+    expect(cli('feedback', review_id).events).toEqual([]);
+    const receipt = await submit(page);
+    const start = source.lastIndexOf(quote);
+    const revision = 'sha256:' + createHash('sha256').update(source).digest('hex');
+    const feedback = cli('feedback', review_id);
+    expect(feedback).toMatchObject({ review_id, document_id, cursor: 1, events: [
+      { review_id, document_id, revision, author: 'Jo', submission_id: receipt.submission_id, comments: [
+        { thread_id: receipt.thread_ids[0], quote, start, end: start + Buffer.byteLength(quote), body, stale: false },
+      ] },
+    ] });
+    const [{ thread_id, heading }] = feedback.events[0].comments;
+    expect(thread_id).toBeTruthy();
+    expect(heading || '').toBe('');
+
+    const reply = 'The scheduling team owns it.';
+    const inspected = cli('thread', ready.path, thread_id);
+    cli('reply', ready.path, thread_id, '--revision', inspected.revision, '--guard',
+      inspected.thread.controls[0].guard, '--author', 'Ada', '--body', reply);
+    const thread = card(page, thread_id);
+    await expect(thread).toBeVisible();
+    await expect(thread.locator('.message-body')).toHaveText([body, reply]);
+    expect(readFileSync(file)).toEqual(source);
+    expect(external).toEqual([]);
+  });
 
 test('send UTF-8 and CRLF evidence, then review a later revision with a private follow-up', { tag: '@journey' }, async ({ page, context, presentation }) => {
   const { present, cli } = presentation;

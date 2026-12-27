@@ -416,14 +416,19 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 				}
 			}
 		}
+		var headings *[]insight.Heading
+		if markdown.IsDocument(v.Path) {
+			index := revision.HeadingIndex(v.Markdown)
+			headings = &index
+		}
 		doc := struct {
 			session.View
-			Headings      []insight.Heading             `json:"headings"`
+			Headings      *[]insight.Heading            `json:"headings,omitempty"`
 			CommentHTML   map[string]string             `json:"comment_html"`
 			Summary       []session.ReviewSummary       `json:"summary"`
 			Notifications []session.ThreadNotifications `json:"notifications"`
 			Inbox         []string                      `json:"inbox"`
-		}{v, revision.HeadingIndex(v.Markdown), comments, session.Summary(v), session.Notifications(v, name), ids}
+		}{v, headings, comments, session.Summary(v), session.Notifications(v, name), ids}
 		if v.Presentation != nil {
 			b.site.presentation.activity.Project(v.Presentation)
 		}

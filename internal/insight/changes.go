@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 
+	md "github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/session"
 	"github.com/astrojerms/doct/internal/workspace"
 )
@@ -120,7 +121,14 @@ func ChangesBound(ctx context.Context, doc *workspace.Document, since string) (D
 }
 
 func (previous cursor) compare(v session.View) (Delta, cursor, error) {
-	parts := split(v.Markdown)
+	var parts []Section
+	if md.IsDocument(v.Path) {
+		parts = split(v.Markdown)
+	} else if v.Markdown != "" {
+		// HTML has no Markdown sections. Keep exact source changes in the
+		// existing unheaded region without deriving a heading from the text.
+		parts = []Section{{ID: "preamble", End: len(v.Markdown)}}
+	}
 	current := cursor{
 		DocumentID: v.DocumentID,
 		Sections:   make([]record, len(parts)),

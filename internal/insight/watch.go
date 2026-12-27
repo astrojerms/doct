@@ -12,11 +12,11 @@ import (
 // per distinct snapshot. Session invalidations may coalesce; a reconnect or
 // heartbeat triggers a fresh read but never replays an unchanged snapshot.
 func Watch(ctx context.Context, target, since string, send func(Delta) error) error {
-	return watch(ctx, "", since, send, func(ctx context.Context, changed func(session.View, error)) error {
-		return session.WatchViews(ctx, target, func(v session.View, err error) {
-			v.Path = target
-			changed(v, err)
-		})
+	return watch(ctx, "", since, func(d Delta) error {
+		d.Path = target
+		return send(d)
+	}, func(ctx context.Context, changed func(session.View, error)) error {
+		return session.WatchViews(ctx, target, changed)
 	})
 }
 

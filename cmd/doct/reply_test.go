@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -68,7 +69,7 @@ func TestGuardedReplyRejectsArgumentsBeforeStdin(t *testing.T) {
 		reject(append([]string{"reply", path, id}, flags...)...)
 	}
 	reject("reply", path, "--guard", guard, rev, stdin)
-	reject("reply", "notes.html", id, guard, rev, stdin)
+	reject("reply", "notes.txt", id, guard, rev, stdin)
 	reject("reply", "HtTpS://", id, guard, rev, stdin)
 	reject("reply", "file:///notes.md", id, guard, rev, stdin)
 	reject("workspace", "project.md", "doc", "A", "reply", id, guard, rev, stdin)
@@ -84,6 +85,34 @@ func TestGuardedReplyRejectsArgumentsBeforeStdin(t *testing.T) {
 	}
 	if offset, err := input.Seek(0, io.SeekCurrent); err != nil || offset != 0 {
 		t.Fatalf("draft consumed: offset %d, error %v", offset, err)
+	}
+}
+
+func TestGuardedReplyHTML(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("DOCT_AUTHOR", "Ada")
+	const path = "notes.HtM"
+	const quote = "Café <em>plan</em>."
+	const source = "<p>" + quote + "</p><p>" + quote + "</p>"
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := strings.LastIndex(source, quote)
+	first := discussionResult(t, "comment", path, "--quote", quote, "--start", strconv.Itoa(start), "--body=Which one?")
+	id := first.Thread.ID
+	const body = "The second one.\r\nλ\n"
+	replyStdin(t, body)
+	args := []string{"reply", path, id, "--guard", first.Thread.Controls[0].Guard, "--revision", first.Revision, "--body-stdin"}
+	sent := discussionResult(t, args...)
+	if sent.Thread.ID != id || sent.Thread.Anchor.Quote != quote ||
+		sent.Thread.Anchor.Start != start || len(sent.Thread.Messages) != 2 ||
+		sent.Thread.Messages[1].Author != "Ada" || sent.Thread.Messages[1].Body != body {
+		t.Fatalf("wrong guarded HTML reply: %+v", sent.Thread)
+	}
+	replyStdin(t, "stale reply")
+	var out bytes.Buffer
+	if err := run(args, &out); err == nil || out.Len() != 0 {
+		t.Fatalf("stale guard accepted: %v, stdout %q", err, out.String())
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/agentops"
 	docfile "github.com/astrojerms/doct/internal/document"
+	"github.com/astrojerms/doct/internal/insight"
 	"github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/review"
 	"github.com/astrojerms/doct/internal/session"
@@ -24,13 +25,26 @@ const presentationText = "é word and word\r\n"
 
 func publishedReview(t *testing.T) (*presentation.Lease, review.Receipt) {
 	t.Helper()
+	return publishedReviewSource(t, "", presentationText, "word")
+}
+
+func publishedReviewSource(t *testing.T, name, source, quote string) (*presentation.Lease, review.Receipt) {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
-	l, err := presentation.Create("", strings.NewReader(presentationText), "Plan", "Presenter", true)
+	var path string
+	var input io.Reader = strings.NewReader(source)
+	if name != "" {
+		path, input = filepath.Join(dir, name), nil
+		if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, err := presentation.Create(path, input, "Plan", "Presenter", path == "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +53,7 @@ func publishedReview(t *testing.T) (*presentation.Lease, review.Receipt) {
 		req := review.Submission{
 			ReviewID: l.ReviewID, DocumentID: l.DocumentID, Instance: "live", Revision: doc.Revision(),
 			SubmissionID: "question-ABCDEFG", Author: "Jo", Note: "cover note",
-			Comments: []review.DraftComment{{Start: strings.LastIndex(presentationText, "word"), Quote: "word", Body: "Which word?"}},
+			Comments: []review.DraftComment{{Start: strings.LastIndex(source, quote), Quote: quote, Body: "Which word?"}},
 		}
 		var write bool
 		receipt, write, err = f.Submit(doc, req, func(int) (string, int) { return "preamble", 0 })
@@ -260,6 +274,54 @@ func TestPresentationMCPThreadEvidence(t *testing.T) {
 	data := hidden[1].content(t, true)
 	if bytes.Contains(data, []byte(lookalike)) || bytes.Contains(data, []byte(`"reattached"`)) || bytes.Contains(data, []byte("First word")) {
 		t.Fatalf("hidden discussion disclosed: %s", data)
+	}
+}
+
+func TestPresentationMCPHTMLReplyUsesReviewedThread(t *testing.T) {
+	const quote = "Café <em>word</em>."
+	const source = "# Literal heading\r\n\r\n<p>" + quote + "</p>\r\n<p>" + quote + "</p>"
+	l, batch := publishedReviewSource(t, "plan.HTML", source, quote)
+	defer l.Close()
+	id := batch.ThreadIDs[0]
+	r := presentationConversation(t, l.Record, "commenter", workspaceInput(initialize, ready,
+		invoke(2, "outline", `{}`), invoke(3, "feedback", `{}`), invoke(4, "thread", fmt.Sprintf(`{"id":%q}`, id)),
+		invoke(5, "changes", `{}`)))
+	var outline agentops.Outline
+	if err := json.Unmarshal(r[1].content(t, false), &outline); err != nil || outline.Revision != batch.Revision || len(outline.Sections) != 0 {
+		t.Fatalf("HTML acquired a Markdown outline: %+v, %v", outline, err)
+	}
+	var page presentation.Page
+	if err := json.Unmarshal(r[2].content(t, false), &page); err != nil || len(page.Events) != 1 || len(page.Events[0].Comments) != 1 {
+		t.Fatalf("missing feedback: %+v, %v", page, err)
+	}
+	start, c := strings.LastIndex(source, quote), page.Events[0].Comments[0]
+	if c.ThreadID != id || c.Start != start || c.End != start+len(quote) || c.Quote != quote || c.Heading != "" || c.Stale {
+		t.Fatalf("wrong feedback occurrence: %+v", c)
+	}
+	var before insight.Delta
+	if err := json.Unmarshal(r[4].content(t, false), &before); err != nil || before.Revision != batch.Revision ||
+		len(before.Sections) != 1 || len(before.Threads) != 1 || before.Threads[0].ID != id {
+		t.Fatalf("wrong HTML snapshot: %+v, %v", before, err)
+	}
+	region := before.Sections[0]
+	if region.Heading != "" || region.Level != 0 || region.Start != 0 || region.End != len(source) || region.Markdown != source {
+		t.Fatalf("HTML did not remain exact unheaded source: %+v", region)
+	}
+	thread := toolThread(t, r[3])
+	guarded := fmt.Sprintf(`{"id":%q,"body":"That was intentional.","guard":%q,"revision":%q}`, id, thread.Controls[0].Guard, batch.Revision)
+	r = presentationConversation(t, l.Record, "commenter", workspaceInput(initialize, ready, invoke(2, "reply", guarded),
+		invoke(3, "changes", fmt.Sprintf(`{"since":%q}`, before.Cursor))))
+	thread = toolThread(t, r[1])
+	if thread.ID != id || thread.Anchor.Start != start || thread.Anchor.Revision != batch.Revision ||
+		len(thread.Messages) != 2 || thread.Messages[1].Author != "bot" || thread.Messages[1].Body != "That was intentional." {
+		t.Fatalf("wrong guarded reply: %+v", thread)
+	}
+	var after insight.Delta
+	if err := json.Unmarshal(r[2].content(t, false), &after); err != nil || after.Revision != before.Revision || after.Cursor == before.Cursor ||
+		len(after.Sections)+len(after.RemovedSections)+len(after.RemovedThreads) != 0 ||
+		len(after.Threads) != 1 || after.Threads[0].ID != id || len(after.Threads[0].Messages) != 2 ||
+		after.Threads[0].Messages[1].ID != thread.Messages[1].ID || after.Threads[0].Messages[1].Body != "That was intentional." {
+		t.Fatalf("wrong HTML discussion delta: %+v, %v", after, err)
 	}
 }
 

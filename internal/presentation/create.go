@@ -11,21 +11,22 @@ import (
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/boundfs"
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/portable"
 	"github.com/astrojerms/doct/internal/review"
 )
 
-func markdown(name string) bool {
+func supportedSource(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".md", ".markdown":
+	case ".md", ".markdown", ".html", ".htm":
 		return true
 	}
 	return false
 }
 
 func sourcePath(name string) (string, *boundfs.Root, error) {
-	if !utf8.ValidString(name) || !markdown(name) {
-		return "", nil, errors.New("expected a UTF-8 Markdown path (.md or .markdown)")
+	if !utf8.ValidString(name) || !supportedSource(name) {
+		return "", nil, errors.New("expected a UTF-8 Markdown (.md or .markdown) or HTML (.html or .htm) path")
 	}
 	// Preserve every component until boundfs has checked it, including a
 	// possible symlink immediately before /.. in an owner-supplied path.
@@ -83,7 +84,7 @@ var errManagedAssets = errors.New("--asset requires a Markdown file presented in
 // a failed listen cannot expose an unfinished presentation in the catalog.
 // Admit all grants under the same pinned root before initializing a review.
 func Prepare(path string, input io.Reader, title, author string, temporary bool, assets ...string) (*Lease, error) {
-	if len(assets) != 0 && (path == "" || temporary) {
+	if len(assets) != 0 && (path == "" || temporary || !markdown.IsDocument(path)) {
 		return nil, errManagedAssets
 	}
 	if strings.TrimSpace(title) == "" {
@@ -153,8 +154,12 @@ func Prepare(path string, input io.Reader, title, author string, temporary bool,
 	if kind == inPlace {
 		l.Path, l.root, l.Images = path, original, images
 	} else {
-		l.Path, l.root = filepath.Join(l.home, sourceName), l.dir
-		source, err := publish(l.dir, sourceName, data)
+		l.managedName = sourceName
+		if !markdown.IsDocument(path) {
+			l.managedName = htmlSourceName
+		}
+		l.Path, l.root = filepath.Join(l.home, l.managedName), l.dir
+		source, err := publish(l.dir, l.managedName, data)
 		if source.Info != nil {
 			l.unpublished = append(l.unpublished, source)
 		}

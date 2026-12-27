@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/astrojerms/doct/internal/insight"
+	"github.com/astrojerms/doct/internal/markdown"
 	"github.com/astrojerms/doct/internal/revision"
 	"github.com/astrojerms/doct/internal/session"
 	tea "github.com/charmbracelet/bubbletea"
@@ -185,7 +186,9 @@ func (m *model) connectedComparison() {
 		c.baseline = revision.Baseline{State: "available", Revision: p.revision}
 		c.before = p.markdown
 		_, c.edits = revision.Changes([]byte(p.markdown), []byte(m.view.Markdown))
-		c.touched = revision.TouchedSections([]byte(p.markdown), []byte(m.view.Markdown), c.edits)
+		if markdown.IsDocument(m.view.Path) {
+			c.touched = revision.TouchedSections([]byte(p.markdown), []byte(m.view.Markdown), c.edits)
+		}
 		c.origin = m.live.labels()
 	case m.live.failed:
 		c.baseline = revision.Baseline{State: "unavailable", Reason: "restore failed · check code, reviewer and review"}
@@ -372,12 +375,12 @@ func (m *model) layoutCompare() {
 	switch {
 	case c.baseline.State == "available" && !c.full && len(c.edits) == 0:
 		body.lines = []string{"No source changes since the pass"}
-	case c.baseline.State == "available" && !c.full && c.raw:
+	case c.baseline.State == "available" && !c.full && (c.raw || !markdown.IsDocument(m.view.Path)):
 		body = rawComparison(c.before, c.after, c.edits, m.width)
 	case c.baseline.State == "available" && !c.full:
 		body = renderComparison(c.before, c.after, c.edits, m.width)
 	default:
-		for _, row := range Layout(c.after, m.width, c.raw) {
+		for _, row := range layoutPage(m.view.Path, c.after, m.width, c.raw, true, nil) {
 			body.lines = append(body.lines, paintCells(row.Cells, cellStyle))
 		}
 	}

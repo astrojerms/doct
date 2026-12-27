@@ -119,6 +119,46 @@ func TestFeedbackReviewedCoordinates(t *testing.T) {
 	}
 }
 
+func TestHTMLFeedbackKeepsReviewedOccurrenceAfterEdits(t *testing.T) {
+	home := indexEnv(t)
+	const quote = "Café <em>one</em> again"
+	const source = "# Literal marker\r\n\r\n<p>" + quote + "</p>\r\n<p>" + quote + "</p>\r\n"
+	path := filepath.Join(home, "review.HTM")
+	indexMust(t, os.WriteFile(path, []byte(source), 0600))
+	l, err := Create(path, nil, "Plan", "Presenter", false)
+	indexMust(t, err)
+	t.Cleanup(func() { l.Close() })
+
+	start := strings.LastIndex(source, quote)
+	r := sendFeedback(t, l, review.Submission{Comments: []review.DraftComment{
+		{Start: start, Quote: quote, Body: "The second occurrence"},
+	}})
+	event := pollFeedback(t, l, 0).Events[0]
+	original := event.Comments[0]
+	if event.Revision != r.Revision || original.ThreadID != r.ThreadIDs[0] ||
+		original.Start != start || original.End != start+len(quote) || original.Quote != quote ||
+		original.Stale || original.SectionID != "" || original.SectionStart != 0 || original.Heading != "" {
+		t.Fatalf("wrong reviewed evidence: %+v", event)
+	}
+	original.Stale = true
+	for _, tc := range []struct{ source, state string }{
+		{"<p>Lead</p>\r\n" + source, "ambiguous"},
+		{"<p>No matching text</p>", "detached"},
+	} {
+		indexMust(t, os.WriteFile(path, []byte(tc.source), 0600))
+		next := pollFeedback(t, l, 0).Events[0]
+		if next.Revision != event.Revision || !reflect.DeepEqual(next.Comments, []FeedbackComment{original}) {
+			t.Fatalf("changed source rewrote reviewed evidence: %+v", next)
+		}
+		view, err := session.LocalView(path)
+		indexMust(t, err)
+		loc := view.Threads[0].Location
+		if loc.State != tc.state || loc.Start != nil || loc.End != nil {
+			t.Fatalf("expected unplaced %s discussion: %+v", tc.state, loc)
+		}
+	}
+}
+
 func TestFeedbackReplyPlacement(t *testing.T) {
 	const source = "one and one"
 	l := newFeedbackReview(t, source)

@@ -1842,7 +1842,9 @@ async function request(path, signal, data, reviewer) {
     if (!signal?.aborted && updates?.paused && reviewerID && compareLogin(issued, updates.login) !== 0) {
       sessionChanged();
     } else if (!signal?.aborted && denied && (reviewerID || expected)) {
-      if (!pauseDraft(issued)) {
+      // Presence may discover source loss first. Its login can justify
+      // hiding a draft, never restoring it or advancing a login baseline.
+      if (!pauseDraft(participation ? browserLogin(response.headers) : issued)) {
         signInRequired('This review is unavailable. Sign out or sign in again when the review is available.', {mayBeSignedIn: true});
       }
     } else if (status === 401 && !participation && (protectedReview() || updates?.paused || unconfirmed)) {

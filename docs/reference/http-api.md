@@ -388,13 +388,16 @@ human's name; a different `author` can't override it.
 The protected rendered browser view includes `view.actor` and
 `view.presentation.can_finish`. Its opaque `view.presentation.reviewer_id`
 binds draft recovery to the same review, credential, and HTTPS authority.
-It isn't a credential. A successful protected browser login and an
-authenticated browser document response return the same identifier in
-`Doct-Reviewer-ID`, even if that authenticated read can't load the document.
-Those responses also include `Doct-Listener`, an opaque identifier that
-changes on restart, and `Doct-Login-Order`, a positive decimal number that
-increases with each successful browser login on that listener. A document
-response reports the order of the login that authorized the read.
+It isn't a credential. A successful protected browser login, a document
+read authenticated by cookie, and a matching browser presence `join` or
+`refresh` return the same identifier in `Doct-Reviewer-ID`, even when
+the document is unavailable. Those responses also include `Doct-Listener`,
+an opaque identifier that changes on restart, and `Doct-Login-Order`,
+a positive decimal number that increases with each successful browser
+login on that listener. Reads and presence report the order of the login
+that authorized the request. If presence detects an unavailable document,
+the browser hides editable work until a full document read confirms the
+same login and presentation.
 
 The browser discards an unconfirmed send if another tab reports a different
 reviewer who signed in after the login that prepared the send. Compare login

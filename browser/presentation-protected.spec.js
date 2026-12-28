@@ -91,6 +91,37 @@ async function queueWorker(page, body) {
   await expect(message(page)).toBeHidden();
 }
 
+async function joinPresence(page) {
+  await useTool(page, 'Presence', 'touch');
+  const presence = page.getByRole('dialog', { name: 'Presence', exact: true });
+  await button(presence, 'Join presence').tap();
+  await expect(presence.getByRole('status')).toContainText(/Joined/);
+  await page.keyboard.press('Escape');
+}
+
+async function protectDraft(page) {
+  await expand(preview(page), 'Local recovery');
+  await button(preview(page), 'Protect draft').tap();
+  const code = page.locator('#recovery-code');
+  await expect(code).toBeVisible();
+  return (await code.textContent()).trim();
+}
+
+async function unlockDraft(page, code) {
+  await button(page, 'Preview review').tap();
+  await expand(preview(page), 'Local recovery');
+  await page.locator('#recovery-input').fill(code);
+  await button(preview(page), 'Restore draft').tap();
+}
+
+async function pausePolling(page) {
+  // Use the polling fallback so only the timers we advance can start reads.
+  await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 10000);
+}
+
 // Use an independent HTTPS request: route.fetch would apply Set-Cookie to
 // the browser context before the held response reaches the sign-in form.
 async function deliver(req, ca, context) {
@@ -122,13 +153,7 @@ test(`send from a phone, reconcile after ${loss}, and see the agent reply @journ
   await queueWorker(page, body);
   const presenceFirst = loss === 'presence-first expiry';
   const refusal = loss === 'temporary document refusal';
-  if (presenceFirst) {
-    await useTool(page, 'Presence', 'touch');
-    const presence = page.getByRole('dialog', { name: 'Presence', exact: true });
-    await button(presence, 'Join presence').tap();
-    await expect(presence.getByRole('status')).toContainText(/Joined/);
-    await page.keyboard.press('Escape');
-  }
+  if (presenceFirst) await joinPresence(page);
   await button(page, 'Preview review').tap();
   await expect(items(page).locator('.review-body')).toHaveText(body);
   expect(cli('feedback', ready.review_id).events).toEqual([]);
@@ -245,11 +270,7 @@ test(`hide unsent work while the document is unavailable: ${transition} @journey
   await queueWorker(page, body);
   await button(page, 'Preview review').tap();
   await coverNote(page, cover);
-  if (transition === 'protected draft') {
-    await expand(preview(page), 'Local recovery');
-    await button(preview(page), 'Protect draft').tap();
-    await expect(page.locator('#recovery-code')).toBeVisible();
-  }
+  if (transition === 'protected draft') await protectDraft(page);
   await page.keyboard.press('Escape');
   await composeWorker(page, composition);
   let sends = 0;
@@ -305,37 +326,153 @@ test(`hide unsent work while the document is unavailable: ${transition} @journey
   expect(cli('feedback', ready.review_id).events).toEqual([]);
 });
 
-test('an authenticated refusal before posting leaves the draft editable, never pending @journey', async ({ page, protectedReview }) => {
+test('a presence renewal hides an editable draft before the document refusal arrives @journey', async ({ page, protectedReview }) => {
   const { start, path, cli } = protectedReview;
   const jo = user('Jo', 'commenter');
   const ready = await start([jo], { wait: false });
+  await pausePolling(page);
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  await joinPresence(page);
+  await button(page, 'Preview review').tap();
+  await coverNote(page, 'Still writing when the lease renewed');
+  let sends = 0;
+  page.on('request', req => { if (req.url().endsWith('/api/review')) sends++; });
+
+  // Hold delivery, not the HTTPS read. Presence must handle the real
+  // refusal while the tab is still waiting for a document response.
+  await page.evaluate(() => {
+    const request = window.fetch;
+    const held = new Promise(resolve => { window.releaseDocuments = resolve; });
+    window.fetch = async (...args) => {
+      const response = await request(...args);
+      if (response.url.endsWith('/api/document')) await held;
+      return response;
+    };
+  });
+  const missing = page.waitForResponse(res => res.url().endsWith('/api/document') && res.status() === 404);
+  renameSync(path, `${path}.saved`);
+  await page.clock.fastForward(2000);
+  await missing;
+  await expect(preview(page)).toBeVisible();
+  const renewal = page.waitForResponse(res => res.url().endsWith('/api/presence') && res.request().postDataJSON().op === 'refresh');
+  await page.clock.fastForward(3500);
+  expect((await renewal).status()).toBe(404);
+  await expect(button(page, 'Retry')).toBeVisible();
+  await expect(preview(page)).toBeHidden();
+  await expect(note(page)).toHaveValue('');
+  await expect(page.locator('#document')).not.toContainText('Queue report');
+  renameSync(`${path}.saved`, path);
+  await page.evaluate(() => window.releaseDocuments());
+  await page.clock.resume();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await button(page, 'Preview review').tap();
+  await expect(note(page)).toHaveValue('Still writing when the lease renewed');
+  await expect(note(page)).toBeEditable();
+  expect(sends).toBe(0);
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+});
+
+for (const recovery of ['in memory', 'with Protect draft'])
+test(`an authenticated refusal before posting leaves the draft editable, never pending: ${recovery} @journey`, async ({ page, context, protectedReview }) => {
+  const { start, path, cli } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const ready = await start([jo], { wait: false });
+  await pausePolling(page);
   await gotoReview(page, ready.url);
   await signIn(page, jo);
   await button(page, 'Preview review').tap();
+  const code = recovery === 'with Protect draft' && await protectDraft(page);
+  // With the autosave timer paused, Send must flush this latest edit.
   await coverNote(page, 'Check this revision');
   let sends = 0;
-  page.on('request', req => { if (req.url().endsWith('/api/review')) sends++; });
-  let missing = false;
-  await page.route('**/api/document', async route => {
-    if (await page.locator('#review-status').textContent() === 'Sending…' && !missing) {
-      missing = true;
-      renameSync(path, `${path}.saved`);
-    }
-    await route.continue();
-  });
+  context.on('request', req => { if (req.url().endsWith('/api/review')) sends++; });
+  const reread = Promise.withResolvers();
+  await page.route('**/api/document', route => reread.resolve(route));
+  await page.route('**/api/document', route => {
+    renameSync(path, `${path}.saved`);
+    return route.continue();
+  }, { times: 1 });
   await button(preview(page), 'Send review').tap();
   await expect(button(page, 'Retry')).toBeVisible();
-  // The refusal can abort another document request already intercepted here.
-  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await expect(note(page)).toHaveValue('');
+  const held = await reread.promise;
   renameSync(`${path}.saved`, path);
+  if (code) {
+    // Inspect the actual checkpoint before the original tab can resave it.
+    const other = await context.newPage();
+    await gotoReview(other, ready.url);
+    await expect(other.locator('#connection')).toHaveText('Live');
+    await unlockDraft(other, code);
+    await expect(note(other)).toHaveValue('Check this revision');
+    await expect(note(other)).toBeEditable();
+    await expect(button(preview(other), 'Retry submission')).toBeHidden();
+    await other.close();
+  }
+  await held.continue();
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await page.clock.resume();
   await expect(page.locator('#connection')).toHaveText('Live');
   await button(page, 'Preview review').tap();
   await expect(note(page)).toHaveValue('Check this revision');
   await expect(note(page)).toBeEditable();
   await expect(button(preview(page), 'Send review')).toBeEnabled();
   await expect(button(preview(page), 'Retry submission')).toBeHidden();
+  if (code) {
+    await coverNote(page, 'Keep editing after reconnecting');
+    await expect(page.locator('#recovery-status')).toHaveText('Saved locally');
+  }
   expect(sends).toBe(0);
   expect(cli('feedback', ready.review_id).events).toEqual([]);
+});
+
+test('a restored encrypted send stays frozen when its retry preflight loses the source @journey', async ({ page, context, protectedReview }) => {
+  const { start, path, cli, ca } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const ready = await start([jo], { wait: false });
+  await pausePolling(page);
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  await button(page, 'Preview review').tap();
+  await coverNote(page, 'Already delivered');
+  const code = await protectDraft(page);
+  let sends = 0;
+  page.on('request', req => { if (req.url().endsWith('/api/review')) sends++; });
+  const posted = Promise.withResolvers();
+  await page.route('**/api/review', route => posted.resolve(route), { times: 1 });
+  await button(preview(page), 'Send review').tap();
+  const route = await posted.promise;
+  const receipt = JSON.parse((await deliver(route.request(), ca, context)).body);
+  await route.abort();
+  await expect(button(preview(page), 'Retry submission')).toBeEnabled();
+
+  page.once('dialog', dialog => dialog.accept());
+  await page.reload();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await unlockDraft(page, code);
+  const retry = button(preview(page), 'Retry submission');
+  await expect(retry).toBeEnabled();
+  await page.route('**/api/document', route => {
+    renameSync(path, `${path}.saved`);
+    return route.continue();
+  }, { times: 1 });
+  await retry.tap();
+  await expectReviewCleared(page);
+  renameSync(`${path}.saved`, path);
+  await signIn(page, jo);
+  await unlockDraft(page, code);
+  await button(preview(page), 'Use this session').tap();
+  await expect(retry).toBeEnabled();
+  await expect(note(page)).not.toBeEditable();
+  expect(await submissionID(page)).toBe(receipt.submission_id);
+  expect(sends).toBe(1);
+  const result = page.waitForResponse('**/api/review');
+  await retry.tap();
+  const recovered = await (await result).json();
+  expect(recovered).toEqual({ ...receipt, instance: recovered.instance });
+  await expect(preview(page)).toBeHidden();
+  expect(sends).toBe(2);
+  expect(cli('feedback', ready.review_id).events).toMatchObject([{ submission_id: receipt.submission_id }]);
 });
 
 for (const action of ['sign out', 'same reviewer', 'different reviewer', 'different reviewer in another tab'])
@@ -1037,11 +1174,7 @@ test('offer explicit draft restore only to the same authenticated account and fi
   const body = 'Unpublished phone draft';
   await queueWorker(page, body);
   await button(page, 'Preview review').tap();
-  await expand(preview(page), 'Local recovery');
-  await button(preview(page), 'Protect draft').tap();
-  const code = page.locator('#recovery-code');
-  await expect(code).toBeVisible();
-  const secret = (await code.textContent()).trim();
+  const secret = await protectDraft(page);
   await page.keyboard.press('Escape');
   await button(page, 'Sign out').tap();
   await expect(tokenField(page)).toBeVisible();
@@ -1052,10 +1185,7 @@ test('offer explicit draft restore only to the same authenticated account and fi
   await expect(page.locator('body')).not.toContainText(body);
   await button(page, 'Sign out').tap();
   await signIn(page, jo);
-  await button(page, 'Preview review').tap();
-  await expand(preview(page), 'Local recovery');
-  await page.locator('#recovery-input').fill(secret);
-  await button(preview(page), 'Restore draft').tap();
+  await unlockDraft(page, secret);
   const rebind = button(preview(page), 'Use this session');
   await expect(rebind).toBeVisible();
   await rebind.tap();

@@ -138,8 +138,15 @@ func TestProtectedPresentationBrowserIdentity(t *testing.T) {
 	ordinaryLogin := request(t, ordinary, browserPost(ordinary, "/api/login", loginBody(users.reader), nil), http.StatusOK)
 	noIdentity(ordinaryLogin)
 	read := httptest.NewRequest(http.MethodGet, ordinary.origin+"/api/document", nil)
-	read.AddCookie(ordinaryLogin.Result().Cookies()[0])
-	noIdentity(request(t, ordinary, read, http.StatusOK))
+	ordinaryCookie := ordinaryLogin.Result().Cookies()[0]
+	read.AddCookie(ordinaryCookie)
+	ordinaryDoc := request(t, ordinary, read, http.StatusOK)
+	noIdentity(ordinaryDoc)
+	var ordinaryView session.View
+	if err := json.Unmarshal(ordinaryDoc.Body.Bytes(), &ordinaryView); err != nil {
+		t.Fatal(err)
+	}
+	noIdentity(request(t, ordinary, browserPost(ordinary, "/api/presence", roomBody(t, ordinaryView, "", ""), ordinaryCookie), http.StatusOK))
 
 	base := presentationSite(t, nil)
 	var previous, listener string
@@ -188,12 +195,23 @@ func TestProtectedPresentationBrowserIdentity(t *testing.T) {
 		for _, r := range []*http.Request{source, bearer(doc(), token)} {
 			noIdentity(request(t, s, r, http.StatusOK))
 		}
+		join := func() *http.Request {
+			return browserPost(s, "/api/presence", roomBody(t, view, "", ""), cookie)
+		}
+		checkLogin(request(t, s, join(), http.StatusOK), "1")
+		bearerView := protectedPresentationView(t, s, nil, token, false)
+		noIdentity(request(t, s, bearer(browserPost(s, "/api/presence", roomBody(t, bearerView, "", ""), nil), token), http.StatusOK))
 		if err := os.Rename(s.path, s.path+".saved"); err != nil {
 			t.Fatal(err)
 		}
 		checkLogin(request(t, s, browser(), http.StatusNotFound), "1")
+		checkLogin(request(t, s, join(), http.StatusNotFound), "1")
+		sourceJoin := join()
+		sourceJoin.Header.Set("Doct-View", "source")
+		noIdentity(request(t, s, sourceJoin, http.StatusNotFound))
 		noIdentity(request(t, s, browserPost(s, "/api/logout", `{}`, cookie), http.StatusOK))
 		noIdentity(request(t, s, browser(), http.StatusUnauthorized))
+		noIdentity(request(t, s, join(), http.StatusUnauthorized))
 		if err := os.Rename(s.path+".saved", s.path); err != nil {
 			t.Fatal(err)
 		}

@@ -418,7 +418,7 @@ export function createPresentation({signal, login, request, room, notify, refres
     return altered;
   }
 
-  function snapshot(includePending = true) {
+  function snapshot(includePending = false) {
     const draft = getDraft();
     return {
       instance, submission_key, revision, note: note.value, noteStale,
@@ -456,7 +456,7 @@ export function createPresentation({signal, login, request, room, notify, refres
 
   // The vault serializes generations. Ignore an older completion even if it
   // succeeded: a newer edit can still be unsaved or have failed to save.
-  async function saveCheckpoint() {
+  async function saveCheckpoint(includePending = false) {
     clearTimeout(saveTimer);
     const generation = ++change;
     const active = vault;
@@ -464,7 +464,7 @@ export function createPresentation({signal, login, request, room, notify, refres
     storageStatus();
     let problem = '';
     try {
-      await active.save(snapshot());
+      await active.save(snapshot(includePending));
     } catch (err) {
       problem = err.message;
     }
@@ -557,6 +557,7 @@ export function createPresentation({signal, login, request, room, notify, refres
     if (state.answerEdit) questions.restore(state.answerEdit);
     if (state.editing) editItem(items[state.editing.index], state.editing.body);
     if (state.pending) {
+      posted = true;
       intent = {...state.pending.intent, instance};
       after = state.pending.after;
       // A changed binding needs a new seal on explicit retry. All other
@@ -585,7 +586,6 @@ export function createPresentation({signal, login, request, room, notify, refres
     const saved = suspended;
     suspended = null;
     adopt(saved);
-    posted = true;
   });
 
   restore.onclick = () => {
@@ -824,14 +824,9 @@ export function createPresentation({signal, login, request, room, notify, refres
     const replay = !!intent;
     if ((replay ? retry : finishing ? confirm : send).disabled) return;
     stopInspecting();
-    clearTimeout(saveTimer);
-    if (vault) {
-      change++;
-      saveState = 'Saving…';
-    }
     sending = true;
     failure = '';
-    let attempted = false, saved = false;
+    let attempted = false;
     try {
       if (!replay) {
         intent = submission();
@@ -839,6 +834,9 @@ export function createPresentation({signal, login, request, room, notify, refres
         after = cursor;
       }
       update();
+      // Flush recent edits before the probe, but don't freeze a new
+      // operation in recovery until the presentation has authorized it.
+      if (vault && !replay && saveState !== 'Saved locally' && !await saveCheckpoint()) return;
       if (!payload) {
         const text = JSON.stringify(intent);
         const bytes = text.length <= 1048576 && encoder.encode(text);
@@ -849,10 +847,6 @@ export function createPresentation({signal, login, request, room, notify, refres
         const sealed = await seal(submission_key, bytes);
         if (!current()) return;
         payload = sealed;
-      }
-      if (vault) {
-        saved = await saveCheckpoint();
-        if (!saved) return;
       }
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
       const probe = await request('/api/document', deadline);
@@ -895,12 +889,10 @@ export function createPresentation({signal, login, request, room, notify, refres
         if (changed && finishing) finishRevision = null;
         if (changed || items.some(item => item.stale)) return;
       }
-      // Another tab could have recovered, reconciled and even discarded
-      // the pending operation while we awaited the probe. Claim the next
-      // generation with the same sealed bytes before starting the POST.
+      // Claim the next generation with the exact sealed bytes just before
+      // dispatch. A competing save or discard during preflight must win.
       if (vault) {
-        saved = await saveCheckpoint();
-        if (!saved || !synced()) return;
+        if (!await saveCheckpoint(true) || !synced()) return;
         if (!replay && (finished || revision !== intent.revision || noteStale || items.some(item => item.stale))) return;
       }
       // A restore or retry never re-dates the original send. Keep its
@@ -939,7 +931,7 @@ export function createPresentation({signal, login, request, room, notify, refres
       if (current()) {
         if (!attempted && !replay) intent = payload = null;
         sending = false;
-        if (vault && !intent && (saved || saveState === 'Saving…')) checkpoint();
+        if (vault && !intent && saveState !== 'Unsaved changes') checkpoint();
         update();
         if (dialog.open) {
           (storageError.textContent ? storageError : error).scrollIntoView({block: 'nearest'});
@@ -977,9 +969,9 @@ export function createPresentation({signal, login, request, room, notify, refres
     // A preflight that never posted leaves editable work. A frozen
     // submission instead follows the existing receipt or vault path.
     pauseDraft() {
-      if (actor?.role !== 'commenter' || suspended || (intent && (posted || vault)) || (discarding && operation) ||
+      if (actor?.role !== 'commenter' || suspended || (intent && posted) || (discarding && operation) ||
           !(items.length || note.value || getDraft() || questions.edit || vault)) return;
-      const saved = {matches, snapshot: snapshot(false), vault, unsaved: saveState !== 'Saved locally', warnBeforeLeaving};
+      const saved = {matches, snapshot: snapshot(), vault, unsaved: saveState !== 'Saved locally', warnBeforeLeaving};
       vault = null;
       return saved;
     },

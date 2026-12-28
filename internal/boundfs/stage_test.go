@@ -276,6 +276,52 @@ func TestGuardedPublicationDoesNotOverwriteLateArrivals(t *testing.T) {
 	}
 }
 
+func TestStageCredentialLossBeforePublication(t *testing.T) {
+	for _, target := range []string{"unchanged stage", "replaced file", "replaced directory"} {
+		t.Run(target, func(t *testing.T) {
+			dir := temp(t)
+			credential := dir + "/access"
+			write(t, credential, "original")
+			write(t, dir+"/review", "before")
+			r := bind(t, dir, credential)
+			old, err := r.Read("review", 100)
+			must(t, err)
+			s, err := r.Stage("review", []byte("private update"), 0600)
+			must(t, err)
+			defer s.Discard()
+			stage := dir + "/" + s.dir
+			data := stage + "/" + stagedName
+			result, err := s.PublishChecked(&old, func() error {
+				return os.Remove(credential)
+			})
+			if err == nil || result.Info != nil {
+				t.Fatal("published despite credential loss during final checks")
+			}
+			switch target {
+			case "replaced file":
+				write(t, dir+"/replacement", "unrelated")
+				must(t, os.Rename(dir+"/replacement", data))
+			case "replaced directory":
+				must(t, os.Rename(stage, stage+".old"))
+				must(t, os.Mkdir(stage, 0700))
+				write(t, data, "unrelated")
+			}
+			s.Discard()
+			expect(t, dir+"/review", "before")
+			if old.Check() == nil || old.Remove() == nil {
+				t.Fatal("discard restored access to a revoked root")
+			}
+			if target == "unchanged stage" {
+				if _, err := os.Lstat(stage); !os.IsNotExist(err) {
+					t.Fatalf("discard left private staged data after revocation: %v", err)
+				}
+			} else {
+				expect(t, data, "unrelated")
+			}
+		})
+	}
+}
+
 func TestStagingPathSubstitutions(t *testing.T) {
 	for _, target := range []string{"directory", "file", "contents"} {
 		t.Run(target, func(t *testing.T) {

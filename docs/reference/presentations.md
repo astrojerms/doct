@@ -105,6 +105,8 @@ complete protected options again. Always verify fresh readiness.
 - `present` and `resume` normally serve until stopped, even after finish.
   With `--wait`, they stream all deliveries through finish, allow its
   acknowledgement to complete and exit. Resume replays **from zero**.
+  If a protected finish might already have committed, resume on the same
+  origin without `--wait` to [recover the receipt](../guides/phone-review.md#recover-after-an-interrupted-send).
 - `feedback` is a one-shot read. `--after N` excludes cursor `N`, defaults
   to `0` and rejects negative, malformed or ahead-of-history values. `--wait`
   returns once at least one delivery is available or immediately at a

@@ -98,7 +98,8 @@ If the listener stops, use `doct resume REVIEW_ID` in place of
 `doct present report.html` with the same protected options. The access
 and TLS settings aren't inherited. Verify fresh readiness before sending
 the link again. Stopping isn't finishing, and a finished review stays
-finished after resume.
+finished after resume. If a finish request might have succeeded, omit
+`--wait` when you resume: `--wait` replays the finish event and exits.
 
 ## Send feedback and read the reply
 
@@ -142,6 +143,16 @@ Choose **Retry submission** to reconcile the existing pending operation.
 Don't retype the batch and press **Send review** again to replace an
 uncertain send. A newer cursor or a finished review isn't proof that your
 particular request succeeded.
+
+If the listener stopped before you received a finish receipt:
+
+1. On the host, check `doct feedback REVIEW_ID --json` and resume the same
+   review **without `--wait`**. Use the original DNS name and port and the
+   complete protected options. Verify that the new `review.ready` URL
+   matches the original HTTPS origin before telling the reviewer to retry.
+2. On the phone, keep the original tab open. Sign in with the original
+   credential if prompted, restore the pending finish, and choose
+   **Retry submission**. Check the receipt rather than issuing a new finish.
 
 If access changed, the binding doesn't match, or you no longer have the
 pending operation, don't guess whether it committed. Ask the host to check

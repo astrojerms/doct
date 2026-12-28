@@ -421,7 +421,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     return altered;
   }
 
-  function snapshot(includeSeal = true) {
+  function snapshot() {
     const draft = getDraft();
     return {
       instance, submission_key, revision, note: note.value, noteStale,
@@ -429,7 +429,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       ...(questions.edit && {answerEdit: structuredClone(questions.edit)}),
       composition: draft?.private ? contribution(draft, $('#message').value) : null,
       editing: editing ? {index: items.indexOf(editing), body: editing.row.querySelector('textarea').value} : null,
-      pending: intent ? {intent, after, payload: includeSeal ? base64(payload) : null} : null
+      pending: intent ? {intent, after, payload: base64(payload)} : null
     };
   }
 
@@ -971,10 +971,16 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     get accepting() { return accepting(); },
     get reselectingText() { return !!selecting && !selecting.target; },
     get reselectingTarget() { return !!selecting?.target; },
-    // A non-persisted uncertain operation may survive expiry in this tab.
-    // Nothing is displayed or retried until the same account restores it.
+    // Keep only a non-persisted POST that may have committed, not an
+    // unfinished draft. A verified binding still needs an explicit restore.
     suspend() {
-      return suspended || (posted && intent && !vault ? {scope: scope(), snapshot: snapshot(false)} : null);
+      if (suspended) return suspended;
+      if (!actor || !posted || !intent || vault) return null;
+      return {scope: scope(), snapshot: {
+        instance, submission_key, revision: intent.revision, note: intent.note ?? '', noteStale: false,
+        items: items.map(({row, ...item}) => item),
+        pending: {intent, after}
+      }};
     },
     allowRename() {
       if (actor) return false;

@@ -175,7 +175,7 @@ func (s *Stage) Discard() {
 	if s.file != nil {
 		defer s.file.Close()
 	}
-	parent, err := s.root.parent(s.name)
+	parent, err := s.root.pinnedParent(s.name)
 	if err == nil {
 		defer unix.Close(parent)
 		// A mode change can itself be why handoff failed. Still discard
@@ -183,7 +183,7 @@ func (s *Stage) Discard() {
 		var st unix.Stat_t
 		if s.owned(parent, &st) {
 			if !s.published && s.file != nil {
-				entry, err := regular(s.fd, stagedName)
+				entry, err := s.root.entry(s.fd, stagedName)
 				opened, openErr := descriptor(int(s.file.Fd()))
 				if err == nil && openErr == nil && entry == opened {
 					unix.Unlinkat(s.fd, stagedName, 0)

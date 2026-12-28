@@ -66,6 +66,10 @@ func endpoint(addr string, shared bool) (string, *net.TCPAddr, error) {
 // Presentation addresses are independent: never resolve the public name to
 // decide what interface to listen on.
 func (c PresentationConfig) endpoint() (string, *net.TCPAddr, error) {
+	return c.endpointOn(net.Interfaces, (*net.Interface).Addrs)
+}
+
+func (c PresentationConfig) endpointOn(interfaces func() ([]net.Interface, error), addresses func(*net.Interface) ([]net.Addr, error)) (string, *net.TCPAddr, error) {
 	if !c.Protected() {
 		addr := c.Addr
 		if addr == "" {
@@ -92,7 +96,28 @@ func (c PresentationConfig) endpoint() (string, *net.TCPAddr, error) {
 	if !session.ValidDNSName(host) || prefixed && strings.Trim(hex, "0123456789abcdef") == "" {
 		return "", nil, errors.New("--public-host requires a DNS name without a scheme or port")
 	}
-	return host, net.TCPAddrFromAddrPort(ap), nil
+	// A successful bind is not proof of assignment: the kernel may allow
+	// nonlocal binds. A matching subnet or a down interface isn't enough.
+	bind := net.TCPAddrFromAddrPort(ap)
+	ifaces, err := interfaces()
+	if err != nil {
+		return "", nil, errors.New("cannot check local interfaces for --addr")
+	}
+	for i := range ifaces {
+		if ifaces[i].Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, err := addresses(&ifaces[i])
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			if network, ok := addr.(*net.IPNet); ok && bind.IP.Equal(network.IP) {
+				return host, bind, nil
+			}
+		}
+	}
+	return "", nil, errors.New("--addr must be assigned to a local interface that is up")
 }
 
 // A single-file server checks the source up front. Workspace servers instead

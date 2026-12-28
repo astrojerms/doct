@@ -362,15 +362,8 @@ func (l *Lease) discard() error {
 }
 
 func (l *Lease) abort() error {
-	for _, file := range l.unpublished {
-		if err := file.Check(); err != nil {
-			return err
-		}
-	}
-	for i := len(l.unpublished) - 1; i >= 0; i-- {
-		if err := l.unpublished[i].Remove(); err != nil {
-			return err
-		}
+	if err := l.dir.DiscardUnpublished(l.unpublished); err != nil {
+		return err
 	}
 	return l.discard()
 }

@@ -36,14 +36,34 @@ func protectedPresentationConfig(t *testing.T) PresentationConfig {
 
 func TestProtectedPresentationEndpoint(t *testing.T) {
 	base := PresentationConfig{Config: Config{Addr: "100.64.0.1:8443", Access: "access", Cert: "cert", Key: "key"}, PublicHost: "Review.Example.org"}
+	interfaces := func() ([]net.Interface, error) {
+		return []net.Interface{{Index: 1}, {Index: 2, Flags: net.FlagUp}}, nil
+	}
+	addresses := func(iface *net.Interface) ([]net.Addr, error) {
+		if iface.Index == 1 {
+			return []net.Addr{&net.IPNet{IP: net.ParseIP("100.64.0.2"), Mask: net.CIDRMask(24, 32)}}, nil
+		}
+		return []net.Addr{
+			&net.IPNet{IP: net.ParseIP("100.64.0.1"), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.ParseIP("fd7a:115c:a1e0::1"), Mask: net.CIDRMask(64, 128)},
+		}, nil
+	}
 	for _, literal := range []string{base.Addr, "[fd7a:115c:a1e0::1]:0"} {
 		c := base
 		c.Addr = literal
-		host, bind, err := c.endpoint()
+		host, bind, err := c.endpointOn(interfaces, addresses)
 		if err != nil || host != "review.example.org" || bind.String() != literal {
 			t.Fatalf("launch changed a bind literal or public DNS name: %q, %v, %v", host, bind, err)
 		}
 	}
+	for _, literal := range []string{"100.64.0.2:8443", "100.64.0.3:8443", "[fd7a:115c:a1e0::2]:0"} {
+		c := base
+		c.Addr = literal
+		if _, _, err := c.endpointOn(interfaces, addresses); err == nil {
+			t.Errorf("accepted address not assigned to an up interface: %q", literal)
+		}
+	}
+	base.Addr = "127.0.0.1:8443"
 	for _, addr := range []string{"", "127.0.0.1:22", "localhost:8443", "0.0.0.0:0", "[::]:0", "[::1%lo0]:0", "[::ffff:127.0.0.1]:0", "224.0.0.1:0", "[ff02::1]:0", "255.255.255.255:0"} {
 		c := base
 		c.Addr = addr
@@ -175,6 +195,75 @@ func TestProtectedPresentationStartupFailureDoesNotActivate(t *testing.T) {
 			}
 			if records, err := registry.List(); err != nil || len(records) != 0 {
 				t.Fatalf("failed launch registered a review: %v, %v", records, err)
+			}
+		})
+	}
+}
+
+func TestProtectedPresentationCredentialReplacementBeforeActivation(t *testing.T) {
+	for _, target := range []string{"unchanged pair", "replaced source", "replaced sidecar"} {
+		t.Run(target, func(t *testing.T) {
+			config := protectedPresentationConfig(t)
+			lease, err := config.LaunchOptions().Prepare("", strings.NewReader("# Private review"), "", "", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Replace the credential with identical bytes: the prepared
+			// lease must neither adopt it nor lose its cleanup authority.
+			replace := func(path string) os.FileInfo {
+				t.Helper()
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path+".new", data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(path+".new", path); err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info
+			}
+			credential := replace(config.Access)
+			if _, err := lease.Activate(t.Context()); err == nil {
+				t.Error("registered a review after its credential changed")
+			}
+			sidecar := review.ReviewPath(lease.Path, "", false)
+			var replacement os.FileInfo
+			switch target {
+			case "replaced source":
+				replacement = replace(lease.Path)
+			case "replaced sidecar":
+				replacement = replace(sidecar)
+			}
+			err = lease.Close()
+			if info, statErr := os.Stat(config.Access); statErr != nil || !os.SameFile(info, credential) {
+				t.Fatal("cleanup changed the replacement credential")
+			}
+			if replacement == nil {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Lstat(filepath.Dir(lease.Path)); !os.IsNotExist(err) {
+					t.Fatalf("failed launch left a managed copy: %v", err)
+				}
+			} else {
+				if err == nil {
+					t.Fatal("cleanup accepted a substituted managed file")
+				}
+				for _, path := range []string{lease.Path, sidecar} {
+					info, err := os.Stat(path)
+					if err != nil || info.Name() == replacement.Name() && !os.SameFile(info, replacement) {
+						t.Fatalf("cleanup changed the substituted pair: %s: %v", path, err)
+					}
+				}
+			}
+			if records, err := registry.List(); err != nil || len(records) != 0 {
+				t.Fatalf("failed activation registered a review: %v, %v", records, err)
 			}
 		})
 	}

@@ -7,7 +7,7 @@ const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { button, card, expand, useTool } = require('./discussion');
 const { items, message, preview, submit } = require('./present');
-const { test: base, user, signIn, tokenField } = require('./sharing');
+const { test: base, user, signIn, tokenField, expectReviewCleared } = require('./sharing');
 
 const test = base.extend({
   protectedReview: async ({ tools, workDir }, use) => {
@@ -92,7 +92,8 @@ function deliver(req, ca) {
   });
 }
 
-for (const expired of [false, true]) test(`send from a phone, reconcile after ${expired ? 'expired login' : 'a lost receipt'}, and see the agent reply @journey`, async ({ page, protectedReview }) => {
+for (const loss of ['lost receipt', 'expired login', 'presence-first expiry', 'temporary document refusal'])
+test(`send from a phone, reconcile after ${loss}, and see the agent reply @journey`, async ({ page, protectedReview }) => {
   const { start, next, cli, path, source, ca } = protectedReview;
   const jo = user('Jo', 'commenter');
   const ready = await start([jo]);
@@ -104,6 +105,15 @@ for (const expired of [false, true]) test(`send from a phone, reconcile after ${
   await expect(page.getByRole('heading', { name: 'Queue report' })).toBeVisible();
   const body = 'Which worker owns the retry?';
   await queueWorker(page, body);
+  const presenceFirst = loss === 'presence-first expiry';
+  const refusal = loss === 'temporary document refusal';
+  if (presenceFirst) {
+    await useTool(page, 'Presence', 'touch');
+    const presence = page.getByRole('dialog', { name: 'Presence', exact: true });
+    await button(presence, 'Join presence').tap();
+    await expect(presence.getByRole('status')).toContainText(/Joined/);
+    await page.keyboard.press('Escape');
+  }
   await button(page, 'Preview review').tap();
   await expect(items(page).locator('.review-body')).toHaveText(body);
   expect(cli('feedback', ready.review_id).events).toEqual([]);
@@ -111,38 +121,68 @@ for (const expired of [false, true]) test(`send from a phone, reconcile after ${
   const send = button(preview(page), 'Send review');
   await page.setViewportSize({ width: 320, height: 568 });
   await expect(send).toBeInViewport({ ratio: 1 });
+  const documentEndpoint = '**/api/document';
+  let posting = false, refuseDocument = false, sends = 0;
+  page.on('request', req => {
+    if (req.url().endsWith('/api/review')) sends++;
+  });
+  if (presenceFirst || refusal) {
+    await page.route(documentEndpoint, route => {
+      if (!posting) return route.continue(); // The real preflight must pass.
+      if (refuseDocument) return route.fulfill({ status: 404 });
+      return route.abort(); // Only presence can see the expired cookie.
+    });
+  }
   const delivered = Promise.withResolvers();
   await page.route('**/api/review', async route => {
+    posting = true;
     try {
       delivered.resolve(await deliver(route.request(), ca));
     } catch (error) {
       delivered.reject(error);
     } finally {
-      if (expired) {
-        // The accepted batch survives the browser losing its login before
-        // it receives a receipt. Let the real server handle reauthentication.
+      if (loss === 'expired login') {
         await page.context().clearCookies();
-        await route.fulfill({ status: 401, json: { error: 'sign in required' } });
-      } else await route.abort();
+        await route.fulfill({ status: 401 });
+      } else {
+        await route.abort();
+      }
     }
   }, { times: 1 });
   await send.tap();
   const receipt = await delivered.promise;
-  if (expired) {
-    await expect(tokenField(page)).toBeVisible();
-    await expect(page.locator('body')).not.toContainText(body);
-    await signIn(page, jo);
-    await button(page, 'Preview review').tap();
-    await button(preview(page), 'Restore unconfirmed submission').tap();
-  } else {
+  if (loss !== 'expired login') {
     await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
   }
+  if (presenceFirst) {
+    const expired = page.waitForResponse(res => res.url().endsWith('/api/presence') &&
+      res.request().postDataJSON().op === 'refresh' && res.status() === 401);
+    await page.context().clearCookies();
+    await expired;
+  }
+  if (refusal) {
+    const refused = page.waitForResponse(res => res.url().endsWith('/api/document') && res.status() === 404);
+    refuseDocument = true;
+    await refused;
+  }
+  if (loss !== 'lost receipt') {
+    await expectReviewCleared(page);
+    await expect(preview(page)).toBeHidden();
+    await expect(page.locator('body')).not.toContainText(body);
+    if (presenceFirst || refusal) await page.unroute(documentEndpoint);
+    await signIn(page, jo);
+    await button(page, 'Preview review').tap();
+    await expect(items(page).locator('.review-body')).toHaveCount(0);
+    await expect(button(preview(page), 'Retry submission')).toBeHidden();
+    await button(preview(page), 'Restore unconfirmed submission').tap();
+  }
+  expect(sends).toBe(1);
   await expect(items(page).locator('.review-body')).toHaveText(body);
   const retryResponse = page.waitForResponse('**/api/review');
   await button(preview(page), 'Retry submission').tap();
   const recovered = await (await retryResponse).json();
   expect(recovered).toMatchObject({ ...receipt, instance: recovered.instance });
-  if (expired) expect(recovered.instance).not.toBe(receipt.instance);
+  if (loss !== 'lost receipt') expect(recovered.instance).not.toBe(receipt.instance);
   else expect(recovered.instance).toBe(receipt.instance);
   await expect(preview(page)).toBeHidden();
 

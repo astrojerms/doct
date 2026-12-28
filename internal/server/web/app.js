@@ -1825,11 +1825,13 @@ async function request(path, signal, data, reviewer) {
   // A missing presentation can also be discovered by the submission itself.
   const {status} = response;
   const refused = path === '/api/document' && (status === 401 || status === 403 || status === 404);
-  if (!signal?.aborted && protectedReview() && (refused || (path === '/api/review' && status === 401))) {
-    if (status === 401) expired();
-    else signInRequired('This review is unavailable. Check your access and sign in again.');
+  const missing = path === '/api/review' && status === 404;
+  if (!signal?.aborted && (protectedReview() || unconfirmed) &&
+      (refused || missing || (path === '/api/review' && status === 401))) {
+    signInRequired(status === 401 ? 'Your session ended. Sign in again to continue.' :
+      'This review is unavailable. Check your access and sign in again.');
   }
-  if (!signal?.aborted && view && (refused || (presentation && path === '/api/review' && status === 404))) {
+  if (!signal?.aborted && view && (refused || (presentation && missing))) {
     rounds.accessLost();
     collaboration.setOrigin();
     reader.clearMatch();
@@ -2261,15 +2263,16 @@ function clearReview(endSession = false) {
   notify('');
 }
 
-function expired() {
-  unconfirmed = presentation?.suspend();
-  signInRequired('Your session ended. Sign in again to continue.');
-}
-
-function signInRequired(note, signingOut = false) {
-  if (protectedReview() && view.actor.role === 'commenter') {
-    note += unconfirmed ? ' To recover the unconfirmed submission, sign in with the same account and open Preview review.' :
-      ' To recover a protected draft, sign in with the same account and use your recovery code in Preview review.';
+function signInRequired(note, {signingOut = false, switched = false} = {}) {
+  const protectedCommenter = protectedReview() && view.actor.role === 'commenter';
+  // Do this before disconnect releases the vault and clears the active UI.
+  // Repeated refusals while signing in must not erase the quarantined send.
+  if (signingOut || switched) unconfirmed = null;
+  else if (protectedCommenter) unconfirmed = presentation.suspend();
+  if (unconfirmed) {
+    note += ' To recover the unconfirmed submission, sign in with the same account and open Preview review.';
+  } else if (protectedCommenter && !signingOut && !switched) {
+    note += ' To recover a protected draft, sign in with the same account and use your recovery code in Preview review.';
   }
   disconnect(signingOut);
   if (workspace ? workspace.instance : view && (location.hash.startsWith('#thread-') || location.hash.startsWith('#message?'))) {
@@ -2288,7 +2291,7 @@ function signInRequired(note, signingOut = false) {
 }
 
 function sessionChanged() {
-  signInRequired('The active session changed. Reload to use it, sign out or sign in again.');
+  signInRequired('The active session changed. Reload to use it, sign out or sign in again.', {switched: true});
   $('#account').hidden = false;
 }
 
@@ -2314,7 +2317,10 @@ login.onsubmit = async event => {
     const response = await pending;
     authChanges?.postMessage(null);
     const actor = await response.json();
-    if (!signal.aborted) start(actor);
+    if (!signal.aborted) {
+      if (unconfirmed && (actor.name !== unconfirmed.scope.author || actor.role !== 'commenter')) unconfirmed = null;
+      start(actor);
+    }
   } catch (error) {
     if (signal.aborted) return;
     signInRequired('');
@@ -2329,8 +2335,7 @@ login.onsubmit = async event => {
 };
 
 async function signOut(instance) {
-  unconfirmed = null;
-  signInRequired('Signing out…', true);
+  signInRequired('Signing out…', {signingOut: true});
   controller = new AbortController();
   const {signal} = controller;
   try {
@@ -2357,7 +2362,7 @@ function start(actor) {
   if (!authChanges && shared && typeof BroadcastChannel === 'function') {
     authChanges = new BroadcastChannel('doct:auth-changed');
     authChanges.onmessage = () => {
-      if (protectedReview()) sessionChanged();
+      if (protectedReview() || unconfirmed) sessionChanged();
       else if (!view && !workspace && updates) {
         // Don't display an initial response sent under the previous cookie.
         updates.refused = true;

@@ -635,9 +635,11 @@ test('order overlapping form sign-ins through a delayed login response and cooki
     submission_id: id, comments: [{ body: comment }] });
 });
 
-test('signing out during a dispatched login revokes its cookie without showing the late actor @journey', async ({ page, context, protectedReview }) => {
+for (const locks of ['with', 'without'])
+test(`signing out during a dispatched login revokes its cookie without showing the late actor ${locks} Web Locks @journey`, async ({ page, context, protectedReview }) => {
   const sam = user('Sam', 'commenter');
   const ready = await protectedReview.start([sam]);
+  if (locks === 'without') await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
   const observer = await context.newPage();
   await observeLogins(observer);
   await gotoReview(observer, ready.url);
@@ -658,11 +660,22 @@ test('signing out during a dispatched login revokes its cookie without showing t
   expect(await context.cookies(ready.url)).toHaveLength(0);
 });
 
-test('signing out while waiting for another tab cancels the queued sign-in @journey', async ({ page, context, protectedReview }) => {
+for (const [scenario, fromQueue, success, missed] of [
+  ['cancel a queued sign-in when the dispatched login fails', true, false, false],
+  ['revoke a delayed successful login from the queued tab', true, true, false],
+  ['cancel another tab’s earlier queued sign-in', false, true, false],
+  ['cancel another tab’s earlier queued sign-in even if it missed logout events', false, true, true],
+])
+test(`signing out across tabs: ${scenario} @journey`, async ({ page, context, protectedReview }) => {
   const sam = user('Sam', 'commenter');
-  const jo = user('Jo', 'commenter');
-  const ready = await protectedReview.start([sam, jo]);
+  const ready = await protectedReview.start([sam]);
   const other = await context.newPage();
+  if (missed) {
+    await page.addInitScript(() => {
+      window.BroadcastChannel = undefined;
+      window.addEventListener('storage', event => event.stopImmediatePropagation(), true);
+    });
+  }
   await gotoReview(other, ready.url);
   await gotoReview(page, ready.url);
   await expectSignedOut(other);
@@ -672,17 +685,61 @@ test('signing out while waiting for another tab cancels the queued sign-in @jour
   await tokenField(other).fill(sam.token);
   await button(other, 'Sign in').tap();
   const held = await first.promise;
+  const reply = success && await deliver(held.request(), protectedReview.ca, context);
   let attempts = 0;
   page.on('request', req => { if (req.url().endsWith('/api/login')) attempts++; });
-  await tokenField(page).fill(jo.token);
+  await tokenField(page).fill(sam.token);
   await button(page, 'Sign in').tap();
   await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending.length)).toBe(1);
+
+  const initiator = fromQueue ? page : other;
+  const revoked = initiator.waitForResponse('**/api/logout');
+  await button(initiator, 'Sign out').tap();
+  await expect(initiator.locator('#session-note')).toHaveText('Signing out…');
+  if (!fromQueue && !missed) await expect(page.locator('#session-note')).toContainText('sign-out in another tab');
+  expect(await context.cookies(ready.url)).toHaveLength(0);
+  if (success) {
+    await held.fulfill({ headers: { ...reply.headers, 'set-cookie': reply.headers['set-cookie'][0] }, body: reply.body });
+  } else {
+    await held.abort();
+  }
+  // No cookie existed before the held response. Only its installation can
+  // turn the real logout into a 200 instead of an already-ended session.
+  expect((await revoked).status()).toBe(success ? 200 : 401);
+  await expectSignedOut(initiator);
+  await expect(tokenField(fromQueue ? other : page)).toBeEnabled();
+  expect(attempts).toBe(0);
+  expect(await context.cookies(ready.url)).toHaveLength(0);
+  expect(await page.evaluate(async () => (await fetch('/api/document')).status)).toBe(401);
+  if (missed) await signIn(page, sam);
+});
+
+test('a guarded sign-out does not claim success or revoke a replacement login @journey', async ({ page, context, protectedReview }) => {
+  const sam = user('Sam', 'commenter');
+  const jo = user('Jo', 'commenter');
+  const ready = await protectedReview.start([sam, jo]);
+  const other = await context.newPage();
+  await gotoReview(other, ready.url);
+  await expectSignedOut(other);
+  await gotoReview(page, ready.url);
+  await signIn(page, sam);
+  const first = Promise.withResolvers();
+  await other.route('**/api/login', route => first.resolve(route));
+  await tokenField(other).fill(jo.token);
+  await button(other, 'Sign in').tap();
+  const held = await first.promise;
+  const guarded = page.waitForResponse('**/api/logout');
+  await button(page, 'Sign out').tap();
+  await expect(page.locator('#document')).toBeEmpty();
+  await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending.length)).toBe(1);
+  await held.continue();
+  expect((await guarded).status()).toBe(409);
+  await expectReviewCleared(page);
+  await expect(page.locator('#session-note')).toContainText('active session changed');
+  expect(await page.evaluate(async () => (await (await fetch('/api/document')).json()).actor.name)).toBe(jo.name);
   await button(page, 'Sign out').tap();
   await expectSignedOut(page);
-  await held.abort();
-  await expect(tokenField(other)).toBeEnabled();
-  await expectSignedOut(page);
-  expect(attempts).toBe(0);
+  expect(await page.evaluate(async () => (await fetch('/api/document')).status)).toBe(401);
 });
 
 for (const change of ['same reviewer via notification', 'same reviewer via stale snapshot', 'different reviewer', 'logout then immediate reauthentication'])

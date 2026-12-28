@@ -139,10 +139,12 @@ replacement token with the same display name.
   recovery**, and enter the code. Confirm **Use this session** only after
   checking the live presentation and signed-in account.
 
-Use one account per browser profile. Sign out before handing the device
-to someone else. Tabs share a session cookie and can miss an account
-switch, especially if sign-ins overlap in a browser without Web Locks
-or a tab misses a [sign-in notice](../reference/http-api.md#presentation-api).
+Use one account per browser profile. Before handing the device to someone
+else, wait for sign-out confirmation. If the session changed, check the
+current account and sign out again. Tabs share a session cookie. Avoid
+overlapping sign-ins and sign-outs, especially if the browser blocks
+shared storage or lacks Web Locks. A tab can miss an account switch if
+it misses a [sign-in notice](../reference/http-api.md#presentation-api).
 
 Choose **Retry submission** to reconcile the existing pending operation.
 Don't retype the batch and press **Send review** again to replace an

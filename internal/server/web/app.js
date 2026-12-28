@@ -2231,7 +2231,7 @@ async function save(action) {
 function disconnect(leavePresence = false) {
   presence.clear(leavePresence);
   controller?.abort();
-  awaitingActor = null;
+  loginAttempt = null;
   if (updates?.clearDisabled !== undefined && author.disabled) {
     author.disabled = false;
     $('#clear-name').disabled = updates.clearDisabled;
@@ -2339,7 +2339,7 @@ function sessionChanged(snapshot, discard = false) {
 // Only the opaque logout marker is persisted. Unlike a notification, it
 // is still observable if a tab next sees the cookie after another login.
 const logoutKey = 'doct:logout';
-let authChanges, seenLogout, settlingLogin, awaitingActor;
+let authChanges, seenLogout, settlingLogin, loginAttempt;
 
 function reviewerBinding(value) {
   return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : null;
@@ -2419,9 +2419,11 @@ function logoutEpoch() {
 
 function checkLogout() {
   const epoch = logoutEpoch();
-  if (epoch === seenLogout) return false;
+  // A queued form has its own baseline, even on a blank sign-in screen.
+  // A storage event or refresh can advance seenLogout while it waits.
+  if (epoch === (loginAttempt ? loginAttempt.epoch : seenLogout)) return false;
   seenLogout = epoch;
-  if (protectedReview() || unconfirmed || awaitingActor) {
+  if (protectedReview() || unconfirmed || loginAttempt) {
     forgetOtherTabLogin();
     return true;
   }
@@ -2447,16 +2449,30 @@ if (shared) window.addEventListener('storage', event => {
   }
 });
 
-// Server issuance order dates a send only if the browser also installs the
-// cookies in that order. Queue form logins across tabs, not document reads.
-async function signInRequest(credentials, signal) {
-  const waiting = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
-  let dispatched = false;
-  async function submit() {
+// Queue both kinds of cookie change through response headers. Document
+// reads and parsing the actor body don't need to hold the origin lock.
+async function changeCookie(waiting, submit) {
+  let started = false;
+  function run() {
     waiting.throwIfAborted();
-    dispatched = true;
+    started = true;
+    return submit();
+  }
+  try {
+    if (navigator.locks) return await navigator.locks.request('doct:login', {signal: waiting}, run);
+  } catch (error) {
+    // Storage policy may deny the lock. Never replay a dispatched POST.
+    if (started || error.name !== 'SecurityError') throw error;
+  }
+  return run();
+}
+
+function signInRequest(credentials, signal) {
+  const waiting = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+  return changeCookie(waiting, async () => {
+    if (checkLogout()) return;
     // Once sent, UI teardown can't undo Set-Cookie. Finish the bounded
-    // request and publish its notice before releasing the next sign-in.
+    // request and publish its notice before releasing the next change.
     const channel = authChanges;
     try {
       settlingLogin = request('/api/login', AbortSignal.timeout(15000), credentials);
@@ -2464,7 +2480,7 @@ async function signInRequest(credentials, signal) {
       const issued = browserLogin(response.headers);
       channel?.postMessage(issued ? {type: 'login', ...issued} : 'login');
       if (!signal.aborted && issued) {
-        awaitingActor = issued;
+        loginAttempt.issued = issued;
         observeLogin(issued, unconfirmed?.scope.reviewer_id, true);
       } else if (issued && channel === authChanges) {
         const pending = pendingLogins();
@@ -2475,19 +2491,16 @@ async function signInRequest(credentials, signal) {
       if (channel !== authChanges) channel?.close();
       settlingLogin = null;
     }
-  }
-  try {
-    if (navigator.locks) return await navigator.locks.request('doct:login', {signal: waiting}, submit);
-  } catch (error) {
-    // Storage policy may deny the lock. Never replay a dispatched POST.
-    if (dispatched || error.name !== 'SecurityError') throw error;
-  }
-  return submit();
+  });
 }
 
 login.onsubmit = async event => {
   event.preventDefault();
   if (!shared || token.disabled) return;
+  const credentials = {token: token.value};
+  // Discard work predating a missed logout, not this new explicit sign-in.
+  checkLogout();
+  loginAttempt = {epoch: seenLogout};
   $('#login-error').textContent = '';
   $('#session-note').textContent = 'Signing in…';
   token.disabled = $('#signin').disabled = true;
@@ -2497,18 +2510,18 @@ login.onsubmit = async event => {
   $('#account').hidden = false;
   controller = new AbortController();
   const {signal} = controller;
-  const pending = signInRequest({token: token.value}, signal);
+  const pending = signInRequest(credentials, signal);
   token.value = '';
   try {
-    const {response, issued} = await pending;
-    if (signal.aborted) return;
-    const actor = await response.json();
+    const result = await pending;
     if (signal.aborted || checkLogout()) return;
-    awaitingActor = null;
+    const actor = await result.response.json();
+    if (signal.aborted || checkLogout()) return;
+    loginAttempt = null;
     if (unconfirmed && !samePendingActor(actor)) unconfirmed = null;
-    start(actor, issued);
+    start(actor, result.issued);
   } catch (error) {
-    if (signal.aborted) return;
+    if (signal.aborted || checkLogout()) return;
     signInRequired('');
     if (error.status === 401 && !previousSession) {
       $('#login-error').textContent = 'That access token was not accepted. Check it and try again.';
@@ -2531,12 +2544,15 @@ async function signOut(instance) {
   controller = new AbortController();
   const {signal} = controller;
   try {
-    // Sign out can also cancel this tab's sign-in. If it already left
-    // the queue, revoke the resulting cookie, not the one it replaced.
-    if (settlingLogin) await Promise.allSettled([settlingLogin]);
-    // Leaving the page must not cancel revocation. Only ignore the result
-    // if this page is no longer responsible for the sign-out UI.
-    await request('/api/logout', AbortSignal.timeout(15000), {instance});
+    // Queue now, before any subsequent sign-in. Allow a dispatched login
+    // its full 15 s to settle. Page teardown cancels only the UI, never
+    // the keepalive POST, and a queue timeout must not bypass the lock.
+    await changeCookie(AbortSignal.timeout(30000), async () => {
+      // Without Web Locks this tab can still have a POST in flight.
+      // Only a dispatched request sets settlingLogin, never a lock waiter.
+      if (settlingLogin) await Promise.allSettled([settlingLogin]);
+      await request('/api/logout', AbortSignal.timeout(15000), {instance});
+    });
     authChanges?.postMessage('logout');
     if (!signal.aborted) signInRequired('You signed out.');
   } catch (error) {
@@ -2558,7 +2574,7 @@ function start(actor, issued) {
     authChanges = new BroadcastChannel('doct:auth-changed');
     authChanges.onmessage = ({data}) => {
       if (checkLogout()) return;
-      if (protectedReview() || unconfirmed || awaitingActor) {
+      if (protectedReview() || unconfirmed || loginAttempt) {
         if (data === 'logout-without-storage') {
           forgetOtherTabLogin();
         } else if (data === 'login' || data?.type === 'login') {
@@ -2567,7 +2583,7 @@ function start(actor, issued) {
           const pending = pendingLogins();
           const discard = switchAfterSend(data, pending);
           if (!discard) {
-            const difference = compareLogin(data, updates?.login ?? awaitingActor ?? pending?.latest);
+            const difference = compareLogin(data, updates?.login ?? loginAttempt?.issued ?? pending?.latest);
             if (difference === null) return refresh();
             if (difference <= 0) return;
           }

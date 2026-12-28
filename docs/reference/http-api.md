@@ -406,9 +406,12 @@ the next one, it clears the memory-only copy rather than forgetting a
 verified listener. It also keeps up to eight unverified listener IDs as
 hints until an authenticated response identifies one.
 
-With Web Locks, same-origin sign-in forms take turns installing the session
-cookie and notifying other tabs. Without Web Locks, overlapping responses
-can install cookies out of order. A tab can miss an intervening account
+With Web Locks, same-origin sign-ins and sign-outs take turns changing the
+session cookie. Signing out waits for a sign-in already sent and cancels
+earlier queued sign-ins that observe the logout marker in shared storage.
+A changed `instance` still prevents signing out a replacement login.
+Without Web Locks, overlapping responses can install cookies out of order.
+A tab can miss an intervening account
 change if a notice is lost, the listener was never verified, or a sign-in
 bypasses this coordination. Neither notices nor these headers grant access.
 Restoring a send still requires a matching authorized snapshot. Source-only

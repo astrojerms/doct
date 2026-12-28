@@ -7,7 +7,8 @@ connected to:
 | Process | Snapshot | Immediate write | Other operations |
 | --- | --- | --- | --- |
 | `doct serve PATH` | `GET /api/document` | `POST /api/threads` | [Events](#events), [presence](#live-presence), and [protected login](#access-boundary) |
-| `doct demo`, `doct present`, or `doct resume` | `GET /api/document` | `POST /api/threads` with `instance`, no `init` | Events, presence, and [batch submission or finish](#presentation-api) |
+| `doct demo`, open `doct present` or `doct resume` | `GET /api/document` | `POST /api/threads` with `instance`, no `init` | Events, presence, and [batch submission or finish](#presentation-api) |
+| Protected `doct present` or `doct resume` | `GET /api/document` | None | Events, presence, human login, and [authorized batch submission or finish](#presentation-api) |
 | `doct workspace ROOT serve` | `GET /d/ID/api/document` | `POST /d/ID/api/threads` with `instance` and `document_id`, no `init` | Per-document events and presence, protected login, and [workspace queries](#workspace-http-api) |
 
 ## Live review
@@ -303,6 +304,9 @@ also apply on open HTTP. They don't protect an open port from local programs.
   out a replacement login; the field is optional. Success returns `{}`.
   A temporarily unavailable source doesn't prevent human login or logout.
 
+The following actions apply to ordinary protected reviews. A [protected
+presentation](#presentation-api) has separate, narrower permissions.
+
 | Identity | Allowed actions within the selected review |
 | --- | --- |
 | Human reader | Read, follow events, and opt into presence. |
@@ -358,18 +362,66 @@ the document, move focus, or advance unread state.
 
 ## Presentation API
 
-Only `demo`, `present`, and `resume` expose `POST /api/review`. These listeners
-use open loopback HTTP only. There is no authenticated attribution, source write,
-session administration, or feedback polling through this API.
+Only `demo`, `present`, and `resume` expose `POST /api/review`. By default
+they use open loopback without authenticated attribution. `present` and
+`resume` can instead [serve a protected presentation](../guides/phone-review.md).
+Neither mode exposes source writes, session administration, or feedback
+polling through HTTP.
 
-`GET /api/document` adds `presentation` with `review_id`, `title`, presenter
-`author`, `finished`, and `cursor` (zero before the first delivery).
-With `--host-activity DIR`, all views include [the current `host` object](presentations.md#live-client-wire):
-`phase` and, unless disconnected, `cursor`. There's no HTTP setter. Only
-the rendered browser view includes `submission_key`. The absolute path stays in
-local readiness output. **Every `POST /api/threads` requires `instance`, and
-`init` is forbidden.** Those operations take effect immediately, independently
-of batches and finish.
+The rendered snapshot adds `presentation` with `review_id`, `title`,
+presenter `author`, `finished`, and `cursor` (zero before the first delivery).
+With `--host-activity DIR`, snapshots that include `presentation` also
+include [the current `host` object](presentations.md#live-client-wire).
+There's no HTTP setter. Only the rendered browser view includes
+`submission_key`. The absolute path stays in local readiness output.
+In open presentations, every `POST /api/threads` requires `instance`;
+`init` is forbidden. Those operations take effect independently of batches
+and finish. Protected presentations don't permit immediate thread changes.
+
+Protected presentations admit human credentials only, using the browser
+session cookie or an HTTPS bearer header. Protected POSTs require the exact
+configured browser origin even with a bearer header. Readers can view the
+original source and published discussion. Commenters can also send batches,
+and those with `review_finish` can finish. The server uses the signed-in
+human's name; a different `author` can't override it.
+
+The protected rendered browser view includes `view.actor` and
+`view.presentation.can_finish`. Its opaque `view.presentation.reviewer_id`
+binds draft recovery to the same review, credential, and HTTPS authority.
+It isn't a credential. A successful protected browser login, a document
+read authenticated by cookie, and a matching browser presence `join` or
+`refresh` return the same identifier in `Doct-Reviewer-ID`, even when
+the document is unavailable. Those responses also include `Doct-Listener`,
+an opaque identifier that changes on restart, and `Doct-Login-Order`,
+a positive decimal number that increases with each successful browser
+login on that listener. Reads and presence report the order of the login
+that authorized the request. If presence detects an unavailable document,
+the browser hides editable work until a full document read confirms the
+same login and presentation.
+
+The browser discards an unconfirmed send if another tab reports a different
+reviewer who signed in after the login that prepared the send. Compare login
+orders only within the original listener. Each authenticated response can
+identify a resumed listener. A different reviewer on any such listener
+invalidates the send, even if the notice arrives after another restart or
+restore. The original tab tracks up to 16 verified resumes per send. On
+the next one, it clears the memory-only copy rather than forgetting a
+verified listener. It also keeps up to eight unverified listener IDs as
+hints until an authenticated response identifies one.
+
+With Web Locks, same-origin sign-ins and sign-outs take turns changing the
+session cookie. Signing out waits for a sign-in already sent and cancels
+earlier queued sign-ins that observe the logout marker in shared storage.
+A sign-in notice doesn't cancel another tab's queued sign-in. A logout
+marker signals a request, not proof that the server revoked the session.
+A changed `instance` still prevents signing out a replacement login.
+Without Web Locks, overlapping responses can install cookies out of order.
+A tab can miss an intervening account
+change if a notice is lost, the listener was never verified, or a sign-in
+bypasses this coordination. Neither notices nor these headers grant access.
+Restoring a send still requires a matching authorized snapshot. Source-only
+and bearer responses omit all three headers. The protected source-only
+projection also omits `presentation`.
 
 For the complete [JSON request and receipt fields](presentations.md#live-client-wire):
 
@@ -383,11 +435,14 @@ For the complete [JSON request and receipt fields](presentations.md#live-client-
    ordered `thread_ids` for comments and `reply_ids` only for replies.
    Keep an uncertain intent frozen. Don't follow redirects or retry automatically.
 3. An authorized identical retry returns the original delivery result.
-   After a deliberate rebind to a trusted `resume` of that presentation,
-   change only `instance` in the request. The receipt must name that new
-   instance. This guarantee doesn't extend to `POST /api/threads`.
+   After a deliberate rebind to a trusted `resume` of that presentation
+   or explicit reauthentication as the same principal, use the new live
+   `instance` with the same intent and ID. The receipt must name that new
+   instance. Protected reconciliation requires the same credential and
+   HTTPS authority and current permission for the original operation.
+   This guarantee doesn't extend to `POST /api/threads`.
 
-The terminal preflights and posts JSON on **one connection per attempt**.
+The open terminal preflights and posts JSON on **one connection per attempt**.
 The browser can't pin a connection. It pins `presentation.submission_key`
 from the first trusted rendered snapshot and seals the same JSON with Web
 Crypto. It sends `application/octet-stream` (at most 1 MiB plus 93 bytes)

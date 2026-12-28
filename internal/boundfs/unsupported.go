@@ -18,6 +18,7 @@ type File struct {
 type Stage struct{ Info os.FileInfo }
 
 func Open(string, ...string) (*Root, error)        { return nil, errors.ErrUnsupported }
+func (*Root) ProtectFrom(*Root)                    {}
 func (*Root) Close() error                         { return errors.ErrUnsupported }
 func (*Root) OpenPrivate(string) (*os.File, error) { return nil, errors.ErrUnsupported }
 func (*Root) Dir(string, bool) error               { return errors.ErrUnsupported }

@@ -15,12 +15,15 @@ import (
 // Presentation identifies the live conversation. Author is the presenter,
 // not an authenticated identity or the reviewer composing a submission.
 type Presentation struct {
-	ReviewID      string        `json:"review_id"`
-	Title         string        `json:"title"`
-	Author        string        `json:"author"`
-	Finished      bool          `json:"finished"`
-	Cursor        int           `json:"cursor"`
-	SubmissionKey string        `json:"submission_key,omitempty"` // Rendered browser snapshots only.
+	ReviewID string `json:"review_id"`
+	Title    string `json:"title"`
+	Author   string `json:"author"`
+	Finished bool   `json:"finished"`
+	Cursor   int    `json:"cursor"`
+	// Browser snapshots only; the last two identify a protected reviewer.
+	SubmissionKey string        `json:"submission_key,omitempty"`
+	ReviewerID    string        `json:"reviewer_id,omitempty"`
+	CanFinish     *bool         `json:"can_finish,omitempty"`
 	Host          *HostActivity `json:"host,omitempty"`
 }
 
@@ -72,7 +75,16 @@ func PresentedView(store *review.Store, access review.Access, meta Presentation)
 
 // PresentedViewWithAssets uses this listener's grants, never a registration's.
 func PresentedViewWithAssets(store *review.Store, access review.Access, meta Presentation, images asset.Set) (View, error) {
-	if access.Agent || access.Role != "" && access.Role != "open" {
+	switch access.Role {
+	case "", "open":
+	case "reader", "commenter":
+		if access.DocumentID == "" {
+			return View{}, ErrAccess
+		}
+	default:
+		return View{}, ErrAccess
+	}
+	if access.Agent || access.SourceWrite {
 		return View{}, ErrAccess
 	}
 	s, err := readBoundSnapshot(store, access, images)

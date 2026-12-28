@@ -223,7 +223,9 @@ function transact(db, space, id, signal, previous, next) {
     };
     tx.onabort = tx.oncomplete = event => {
       signal.removeEventListener('abort', cancel);
-      if (signal.aborted || event.type === 'abort') reject(conflict ? new Conflict() : tx.error);
+      // A late cancellation cannot undo a commit. The live vault needs
+      // that exact generation to replace an unposted attempt by CAS.
+      if (event.type === 'abort') reject(conflict ? new Conflict() : tx.error);
       else resolve(result);
     };
     if (previous === null) store.add(next, id);
@@ -255,14 +257,19 @@ function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
-function draftKind({review_id, document_id, author}) {
+function draftKind({review_id, document_id, author, reviewer_id}) {
   const subject = {review_id, document_id, author};
-  if (!nonblank(review_id) || !nonblank(document_id) || !nonblank(author) || encoder.encode(author).length > 4096) {
+  if (!nonblank(review_id) || !nonblank(document_id) || !nonblank(author) || encoder.encode(author).length > 4096 ||
+      (reviewer_id !== undefined && (!string(reviewer_id) || !nonblank(reviewer_id)))) {
     throw new Error('Invalid reviewer or review');
   }
   const verified = new WeakMap();
+  const bind = [review_id, document_id, author];
+  // HTTPS drafts require the authenticated reviewer, not just a matching
+  // display name. Keep the local checkpoint format unchanged.
+  if (reviewer_id !== undefined) bind.push(reviewer_id);
   return {
-    space: drafts, bind: [review_id, document_id, author], check: snapshot => check(snapshot, subject, verified),
+    space: drafts, bind, check: snapshot => check(snapshot, subject, verified),
     saveError, removeError, invalid: 'Invalid local draft'
   };
 }
@@ -356,19 +363,22 @@ async function open(kind, raw, parent, initial) {
   }
 
   // Serialize this handle's saves only. Other tabs race in the transaction.
-  function change(data, verify) {
+  function change(data, verify, writing = signal) {
     async function commit() {
-      signal.throwIfAborted();
+      writing.throwIfAborted();
       let next = null;
       if (data !== null) {
-        if (verify) await verify();
+        if (verify) {
+          await verify();
+          writing.throwIfAborted();
+        }
         const generation = (previous?.generation ?? 0) + 1;
         if (!Number.isSafeInteger(generation)) throw new Conflict();
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const ciphertext = await crypto.subtle.encrypt(params({generation, iv}), key, encoder.encode(data));
         next = {generation, iv, ciphertext};
       }
-      await transact(db, space, id, signal, previous, next);
+      await transact(db, space, id, writing, previous, next);
       signal.throwIfAborted();
       previous = next;
       if (!next) controller.abort();
@@ -378,12 +388,15 @@ async function open(kind, raw, parent, initial) {
   }
 
   const vault = {
-    async save(snapshot) {
+    async save(snapshot, attempt) {
+      // Retiring a view cancels its pending write, not the editable
+      // vault transferred to a verified pause.
+      const writing = attempt ? AbortSignal.any([signal, attempt]) : signal;
       try {
-        signal.throwIfAborted();
+        writing.throwIfAborted();
         const verify = check(snapshot);
-        await change(JSON.stringify(snapshot), verify);
-      } catch (error) { fail(signal, error, kind.saveError); }
+        await change(JSON.stringify(snapshot), verify, writing);
+      } catch (error) { fail(writing, error, kind.saveError); }
     },
     async discard() {
       try { await change(null); } catch (error) { fail(signal, error, kind.removeError); }
@@ -396,6 +409,7 @@ async function open(kind, raw, parent, initial) {
       return {vault};
     }
     previous = await transact(db, space, id, signal);
+    signal.throwIfAborted();
     if (!validRecord(previous)) throw new Error(kind.invalid);
     const data = await crypto.subtle.decrypt(params(previous), key, previous.ciphertext);
     signal.throwIfAborted();

@@ -288,7 +288,7 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 			unauthorized(w)
 			return
 		}
-		if r.Method == http.MethodPost && p.revoked != nil && r.Header.Get("Origin") != s.origin {
+		if r.Method == http.MethodPost && (s.access.presentation || p.revoked != nil) && r.Header.Get("Origin") != s.origin {
 			fail(w, http.StatusForbidden, "expected same-origin request")
 			return
 		}
@@ -313,7 +313,11 @@ func (s *site) api(w http.ResponseWriter, r *http.Request, route, id string) {
 		}
 	} else if s.presentation != nil {
 		b.store = s.presentation.store
-		p.documentID = b.store.DocumentID()
+		b.user = p.forDocument(b.store.DocumentID())
+		if b.user == nil {
+			s.unavailable(w, p, session.ErrAccess)
+			return
+		}
 		if r.Method == http.MethodPost {
 			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 			defer cancel()
@@ -338,6 +342,11 @@ func supportsQuestions(r *http.Request) bool {
 func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	switch route {
 	case "/api/document":
+		// A tab can learn that its browser cookie changed even when the
+		// presentation source is missing. Never project this on source reads.
+		if r.Header.Get("Doct-View") != "source" {
+			b.site.browserIdentity(w, b.user)
+		}
 		started := time.Now()
 		var v session.View
 		var err error
@@ -369,8 +378,15 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 				v.Work = session.Work(v)
 			}
 			if v.Presentation != nil {
-				v.Presentation.SubmissionKey = ""
-				b.site.presentation.activity.Project(v.Presentation)
+				if b.user.reviewerID != "" {
+					// Standard authorized source reads, without exposing a
+					// protected presentation as a terminal batch endpoint.
+					v.Presentation = nil
+					w = snapshotWriter{w, r.Context(), b}
+				} else {
+					v.Presentation.SubmissionKey = ""
+					b.site.presentation.activity.Project(v.Presentation)
+				}
 			}
 			b.respondSource(w, r, &v)
 			return
@@ -430,6 +446,10 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 			Inbox         []string                      `json:"inbox"`
 		}{v, headings, comments, session.Summary(v), session.Notifications(v, name), ids}
 		if v.Presentation != nil {
+			if b.user.reviewerID != "" {
+				v.Presentation.ReviewerID = b.user.reviewerID
+				v.Presentation.CanFinish = &b.user.reviewFinish
+			}
 			b.site.presentation.activity.Project(v.Presentation)
 		}
 		b.respondWithArticle(snapshotWriter{w, r.Context(), b}, doc, article)
@@ -617,6 +637,10 @@ func writeProjection(w http.ResponseWriter, value any) {
 func (b binding) denyDocument(w http.ResponseWriter, err error) {
 	p := b.user
 	if b.site.presentation != nil && (errors.Is(err, review.ErrDenied) || errors.Is(err, os.ErrPermission)) {
+		if !p.authorized() {
+			unauthorized(w)
+			return
+		}
 		fail(w, http.StatusForbidden, "not permitted to access this review")
 		return
 	}
@@ -676,6 +700,10 @@ func decodeJSON(w http.ResponseWriter, data []byte, dst any, check func(string, 
 
 func (b binding) apply(w http.ResponseWriter, r *http.Request) {
 	p := b.user
+	if b.site.presentation != nil && b.site.access != nil {
+		fail(w, http.StatusForbidden, "protected presentation feedback must be submitted as a review")
+		return
+	}
 	if p.actor != nil && p.actor.Role == "reader" {
 		fail(w, http.StatusForbidden, "reader cannot change the review")
 		return

@@ -99,8 +99,8 @@
         <span id="review-status"></span>
       </div>
       <span id="unsent-count" role="status"></span>
-      <button id="preview-review" class="primary" aria-haspopup="dialog">Preview review</button>
-      <button id="finish-review" aria-haspopup="dialog" aria-describedby="review-status">Finish review</button>
+      <button id="preview-review" class="primary" aria-haspopup="dialog" hidden>Preview review</button>
+      <button id="finish-review" aria-haspopup="dialog" aria-describedby="review-status" hidden>Finish review</button>
       <div class="review-turn">
         <span id="host-status" role="status"></span>
         <span class="reply-updates">
@@ -518,10 +518,11 @@
     <div id="preview-content">
       <p>Reviewer: <strong><bdi id="review-author"></bdi></strong></p>
       <p id="preview-alert" role="status"></p>
+      <button id="resume-submission" hidden>Restore unconfirmed submission</button>
       <details id="review-details">
         <summary>Review details</summary>
         <p><bdi id="preview-document-title"></bdi> · Presented by <bdi id="preview-presenter"></bdi></p>
-        <p>Display names are not authenticated. Anyone with access to this local port can participate.</p>
+        <p id="preview-identity"></p>
         <p>Review <code id="review-id"></code></p>
         <p>Document <code id="review-document"></code></p>
         <p>Instance <code id="review-instance"></code></p>
@@ -539,7 +540,7 @@
         </details>
         <p id="note-disclosure">A sent note is permanent shared history. You can’t withdraw it.</p>
       </div>
-      <p id="finish-explanation" hidden>End submissions for everyone? This does not approve changes, resolve threads or delete history. The discussion can continue.</p>
+      <p id="finish-explanation" hidden></p>
       <section id="review-recovery" aria-label="Local recovery">
         <strong id="recovery-status" role="status"></strong>
         <details id="recovery-options">
@@ -557,7 +558,7 @@
           <code id="recovery-code" tabindex="0"></code>
         </div>
         <div id="recovery-binding" hidden>
-          <p>The listener changed. Use this session only if you opened the trusted address from the resumed review.</p>
+          <p id="recovery-binding-note"></p>
           <p>Saved instance: <code id="saved-instance"></code></p>
           <p>Current instance: <code id="current-instance"></code></p>
           <button id="rebind-review">Use this session</button>
@@ -573,7 +574,7 @@
     </div>
     <p id="review-error" role="alert"></p>
     <footer>
-      <button class="primary" id="send-review">Send review</button>
+      <button class="primary" id="send-review" hidden>Send review</button>
       <button class="primary" id="confirm-finish" hidden>Confirm finish</button>
       <button class="primary" id="retry-review" hidden>Retry submission</button>
     </footer>

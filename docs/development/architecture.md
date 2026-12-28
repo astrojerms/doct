@@ -616,6 +616,12 @@ limit exposure to other websites, not to programs that can reach the port.
 on every operation, including idle subscriptions. An authenticated name is
 not by itself proof of message ownership.
 
+A protected presentation reuses human HTTPS authentication but accepts
+only reader or commenter accounts for its bound review. Browser writes
+are batches and, with explicit permission, finish. Exact retries require
+the same credential and HTTPS authority, not just the same name. The
+agent still reads local deliveries and replies through its local binding.
+
 For protected human messages the server records a private ownership tag
 keyed to the credential, account, and HTTPS authority and bound to the document
 and message. A commenter needs matching proof to change an ordinary message.

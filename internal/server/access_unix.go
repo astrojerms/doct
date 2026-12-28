@@ -6,15 +6,13 @@ import (
 	"errors"
 	"os"
 	"syscall"
-
-	"github.com/astrojerms/doct/internal/project"
 )
 
-func openPrivate(path string, workspace *project.Project) (*os.File, os.FileInfo, error) {
+func openPrivate(path string, open privateOpener) (*os.File, os.FileInfo, error) {
 	var f *os.File
 	var err error
-	if workspace != nil {
-		f, err = workspace.OpenPrivate(path)
+	if open != nil {
+		f, err = open(path)
 	} else {
 		f, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	}

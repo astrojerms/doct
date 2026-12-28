@@ -161,6 +161,14 @@ func (req Submission) digest() string {
 	return stateDigest(req)
 }
 
+func (req Submission) digestFor(reviewerID string) string {
+	digest := req.digest()
+	if reviewerID == "" {
+		return digest
+	}
+	return stateDigest([3]string{"doct-protected-presentation-intent-v1", reviewerID, digest})
+}
+
 // The digest identifies a replay. Check the delivery and the messages it
 // references against that intent before returning their IDs. File validation
 // guarantees the new threads occur in order, even across merges.
@@ -237,6 +245,13 @@ func (f *File) SubmitWithAssets(doc document.Snapshot, req Submission, section f
 // grants can verify image regions. Disclose the receipt only if the entire
 // checked update succeeds, even for a replay.
 func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start int) (id string, offset int)) (Receipt, bool, error) {
+	return f.SubmitAsWithSource(doc, req, section, "")
+}
+
+// SubmitAsWithSource binds durable intent to the authenticated reviewer, not
+// the login instance. The listener must check role, binding and attribution
+// under the store lock before calling. An empty reviewerID means open access.
+func (f *File) SubmitAsWithSource(doc *Source, req Submission, section func(start int) (id string, offset int), reviewerID string) (Receipt, bool, error) {
 	if err := req.Validate(); err != nil {
 		return Receipt{}, false, err
 	}
@@ -253,7 +268,7 @@ func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start 
 			continue
 		}
 		if d.SubmissionID == req.SubmissionID {
-			if d.Digest != req.digest() {
+			if d.Digest != req.digestFor(reviewerID) {
 				return Receipt{}, false, fmt.Errorf("%w: submission ID already used for different feedback", ErrSubmissionConflict)
 			}
 			if !f.matchesDelivery(d, &req) {
@@ -299,7 +314,7 @@ func (f *File) SubmitWithSource(doc *Source, req Submission, section func(start 
 	}
 	d := Delivery{
 		ReviewID: req.ReviewID, SubmissionID: req.SubmissionID, Cursor: cursor,
-		Author: req.Author, Revision: req.Revision, Note: req.Note, Finish: req.Finish, Digest: req.digest(),
+		Author: req.Author, Revision: req.Revision, Note: req.Note, Finish: req.Finish, Digest: req.digestFor(reviewerID),
 	}
 	targets, err := f.stageReplies(doc, req.Replies, &d)
 	if err != nil {

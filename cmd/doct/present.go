@@ -16,9 +16,15 @@ import (
 	"github.com/astrojerms/doct/internal/session"
 )
 
-const presentationHelp = `Present Markdown or passive HTML for local review (Linux and macOS):
-  doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr HOST:PORT] [--host-activity DIR] [--wait] [--json]
-  doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--host-activity DIR] [--wait] [--json]
+const protectedPresentationHelp = `For direct HTTPS, use --addr IP:PORT with --public-host DNS, --access FILE,
+--cert CERT, and --key KEY together. Bind the host's literal Tailscale IP and
+use its certificate-covered DNS name. Configure your tailnet ACLs before
+launch. Protected review requires a browser and sign-in. Use a fixed port
+to recover a private browser draft: resume with the same public host and port.`
+
+const presentationHelp = `Present Markdown or passive HTML for review (Linux and macOS):
+  doct present [FILE] [--asset RELATIVE ...] [--title TITLE] [--author PRESENTER] [--temporary|--persistent] [--addr IP:PORT] [--host-activity DIR] [--wait] [--json]
+  doct resume REVIEW_ID [--asset RELATIVE ...] [--addr IP:PORT] [--host-activity DIR] [--wait] [--json]
   doct feedback REVIEW_ID [--asset RELATIVE ...] [--after N] [--wait [--timeout D]] [--json]
   doct sessions [--json]
   doct archive REVIEW_ID [--json]
@@ -39,11 +45,15 @@ otherwise regions are unverified. No grants for HTML, stdin, or managed
 copies, even with --persistent.
 
 Keep present or resume running in the foreground. Open the printed URL or
-run the terminal command. Loopback only (default 127.0.0.1:0); anyone with
-port access can participate but cannot write source through the session.
+run the terminal command. By default, only loopback is allowed (127.0.0.1:0);
+anyone with port access can participate but cannot write source through the
+session. Don't forward an open loopback port.
+
+` + protectedPresentationHelp + `
+
 Use Send review to submit queued answers, comments, replies, or a permanent
-shared note. Finish review closes submissions, not discussions. Stop serving with
-Ctrl-C. To recover a protected browser draft, resume on the same --addr.
+shared note. Finish review closes submissions, not discussions. Stop serving
+with Ctrl-C.
 
 To show a worker's activity, pass --host-activity DIR on each launch.
 Use an existing private directory you own (mode 0700, no links). With
@@ -51,7 +61,8 @@ Use an existing private directory you own (mode 0700, no links). With
 This option doesn't start a worker.
 
 With --json, read the review.ready line before waiting for process exit.
-By default serving continues after finish. Add --wait to stream submissions
+Protected readiness omits the terminal command. By default serving continues
+after finish. Add --wait to stream submissions
 from the beginning and exit after finish, one JSON object per line with
 --json. Separately, feedback polls once, or waits once with --wait (e.g.
 --timeout 30s). Pass the last processed cursor to --after, starting at 0.
@@ -115,17 +126,23 @@ func present(args []string, input io.Reader, out io.Writer) error {
 		return err
 	}
 	output := presentationOutput{out: out}
-	var title, author, addr, activityDir string
+	var title, author, activityDir string
+	var config server.PresentationConfig
 	var temporary, persistent bool
-	values := map[string]*string{"--addr": &addr, "--host-activity": &activityDir}
+	values := map[string]*string{
+		"--addr": &config.Addr, "--public-host": &config.PublicHost, "--access": &config.Access,
+		"--cert": &config.Cert, "--key": &config.Key, "--host-activity": &activityDir,
+	}
 	flags := map[string]*bool{"--json": &output.asJSON, "--wait": &output.wait}
 	if args[0] == "present" {
 		values["--title"], values["--author"] = &title, &author
 		flags["--temporary"], flags["--persistent"] = &temporary, &persistent
 	}
-	var assets []string
-	target, err := presentationOptions(args, values, flags, &assets)
+	target, err := presentationOptions(args, values, flags, &config.Assets)
 	if err != nil {
+		return err
+	}
+	if err := config.Validate(); err != nil {
 		return err
 	}
 	if activityDir != "" {
@@ -136,11 +153,12 @@ func present(args []string, input io.Reader, out io.Writer) error {
 		defer output.activity.Close()
 	}
 	var lease *presentation.Lease
+	launch := config.LaunchOptions()
 	if args[0] == "resume" {
 		if target == "" {
 			return errors.New("doct resume requires a review ID")
 		}
-		lease, err = presentation.PrepareResume(target, assets...)
+		lease, err = launch.PrepareResume(target)
 	} else {
 		if temporary && persistent {
 			return errors.New("choose only one of --temporary and --persistent")
@@ -151,12 +169,12 @@ func present(args []string, input io.Reader, out io.Writer) error {
 		if target == "" || target == "-" {
 			target, temporary = "", !persistent
 		}
-		lease, err = presentation.Prepare(target, input, title, author, temporary, assets...)
+		lease, err = launch.Prepare(target, input, title, author, temporary)
 	}
 	if err != nil {
 		return err
 	}
-	return output.foreground(lease, addr)
+	return output.foreground(lease, config)
 }
 
 type presentationOutput struct {
@@ -165,7 +183,7 @@ type presentationOutput struct {
 	asJSON, wait, demo bool
 }
 
-func (p presentationOutput) foreground(lease *presentation.Lease, addr string) (err error) {
+func (p presentationOutput) foreground(lease *presentation.Lease, config server.PresentationConfig) (err error) {
 	defer func() {
 		if closeErr := lease.Close(); err == nil {
 			err = closeErr
@@ -175,7 +193,7 @@ func (p presentationOutput) foreground(lease *presentation.Lease, addr string) (
 	// Don't trap interrupts while the caller is still piping input to EOF.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return p.serve(ctx, lease, addr)
+	return p.serve(ctx, lease, config)
 }
 
 type presentationReady struct {
@@ -183,20 +201,22 @@ type presentationReady struct {
 	presentation.Record
 	Revision string `json:"revision"`
 	URL      string `json:"url"`
-	TUI      string `json:"tui"`
+	TUI      string `json:"tui,omitempty"`
 	Instance string `json:"instance,omitempty"`
 }
 
-func (p presentationOutput) serve(ctx context.Context, lease *presentation.Lease, addr string) error {
+func (p presentationOutput) serve(ctx context.Context, lease *presentation.Lease, config server.PresentationConfig) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var stream chan error
-	err := server.ServePresentation(ctx, lease, addr, p.activity, func(url, revision, instance string) error {
-		command := "doct tui " + url
-		if strings.Contains(url, "[") { // IPv6 brackets are shell glob syntax.
-			command = "doct tui '" + url + "'"
+	err := server.ServePresentation(ctx, lease, config, p.activity, func(url, revision, instance string) error {
+		ready := presentationReady{Event: "review.ready", Record: lease.Record, Revision: revision, URL: url}
+		if !config.Protected() {
+			ready.TUI = "doct tui " + url
+			if strings.Contains(url, "[") { // IPv6 brackets are shell glob syntax.
+				ready.TUI = "doct tui '" + url + "'"
+			}
 		}
-		ready := presentationReady{Event: "review.ready", Record: lease.Record, Revision: revision, URL: url, TUI: command}
 		if p.activity != nil {
 			ready.Instance = instance
 		}
@@ -269,7 +289,11 @@ func (r presentationReady) print(out io.Writer, wait bool) error {
 	if wait {
 		lifetime = "Streaming feedback until finish. Press Ctrl-C to cancel."
 	}
-	_, err := fmt.Fprintf(out, "Review: %s\nTitle: %q\nPresenter: %q\nSource (%s): %q\nBrowser: %s\nTerminal: %s\n%s Files are kept.\n",
-		r.ReviewID, r.Title, r.Author, storage, r.Path, r.URL, r.TUI, lifetime)
+	terminal := ""
+	if r.TUI != "" {
+		terminal = "\nTerminal: "
+	}
+	_, err := fmt.Fprintf(out, "Review: %s\nTitle: %q\nPresenter: %q\nSource (%s): %q\nBrowser: %s%s%s\n%s Files are kept.\n",
+		r.ReviewID, r.Title, r.Author, storage, r.Path, r.URL, terminal, r.TUI, lifetime)
 	return err
 }

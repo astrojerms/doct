@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/session"
 )
 
@@ -64,6 +63,63 @@ func endpoint(addr string, shared bool) (string, *net.TCPAddr, error) {
 	return host, bind, nil
 }
 
+// Presentation addresses are independent: never resolve the public name to
+// decide what interface to listen on.
+func (c PresentationConfig) endpoint() (string, *net.TCPAddr, error) {
+	return c.endpointOn(net.Interfaces, (*net.Interface).Addrs)
+}
+
+func (c PresentationConfig) endpointOn(interfaces func() ([]net.Interface, error), addresses func(*net.Interface) ([]net.Addr, error)) (string, *net.TCPAddr, error) {
+	if !c.Protected() {
+		addr := c.Addr
+		if addr == "" {
+			addr = "127.0.0.1:0"
+		}
+		host, bind, err := endpoint(addr, false)
+		if err != nil {
+			return "", nil, errors.New("expected a loopback address and port; protected presentations require --addr, --public-host, --access, --cert and --key together")
+		}
+		return host, bind, nil
+	}
+	if c.Addr == "" || c.PublicHost == "" || c.Access == "" || c.Cert == "" || c.Key == "" {
+		return "", nil, errors.New("protected presentations require --addr, --public-host, --access, --cert and --key together")
+	}
+	ap, err := netip.ParseAddrPort(c.Addr)
+	if err != nil || !validIP(ap.Addr()) || ap.Addr().Is4In6() {
+		return "", nil, errors.New("--addr requires a literal unicast IP and port, e.g. 100.64.0.1:8443")
+	}
+	host := strings.ToLower(c.PublicHost)
+	// Browsers recognize hexadecimal final labels as numbers when parsing
+	// IPv4 hosts. Do not advertise a name that a browser will reinterpret.
+	label := host[strings.LastIndexByte(host, '.')+1:]
+	hex, prefixed := strings.CutPrefix(label, "0x")
+	if !session.ValidDNSName(host) || prefixed && strings.Trim(hex, "0123456789abcdef") == "" {
+		return "", nil, errors.New("--public-host requires a DNS name without a scheme or port")
+	}
+	// A successful bind is not proof of assignment: the kernel may allow
+	// nonlocal binds. A matching subnet or a down interface isn't enough.
+	bind := net.TCPAddrFromAddrPort(ap)
+	ifaces, err := interfaces()
+	if err != nil {
+		return "", nil, errors.New("cannot check local interfaces for --addr")
+	}
+	for i := range ifaces {
+		if ifaces[i].Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, err := addresses(&ifaces[i])
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			if network, ok := addr.(*net.IPNet); ok && bind.IP.Equal(network.IP) {
+				return host, bind, nil
+			}
+		}
+	}
+	return "", nil, errors.New("--addr must be assigned to a local interface that is up")
+}
+
 // A single-file server checks the source up front. Workspace servers instead
 // register the credential paths and identities with the project before use.
 func (c Config) checkDocument(path string, auth *access) error {
@@ -87,13 +143,10 @@ func (c Config) checkDocument(path string, auth *access) error {
 	return nil
 }
 
-func (c Config) keyPair(workspace *project.Project) (tls.Certificate, error) {
-	if workspace == nil {
-		return tls.LoadX509KeyPair(c.Cert, c.Key)
-	}
-	// Don't reopen a registered credential by an unchecked filesystem path.
+// Don't reopen registered credentials by unchecked filesystem paths.
+func (c Config) privateKeyPair(open func(string) (*os.File, error)) (tls.Certificate, error) {
 	read := func(path string) ([]byte, error) {
-		f, err := workspace.OpenPrivate(path)
+		f, err := open(path)
 		if err != nil {
 			return nil, err
 		}
@@ -127,7 +180,17 @@ func (c Config) certificate(host, path string, auth *access) (*tls.Config, error
 			return nil, err
 		}
 	}
-	pair, err := c.keyPair(auth.project)
+	var pair tls.Certificate
+	var err error
+	if auth.project != nil {
+		pair, err = c.privateKeyPair(auth.project.OpenPrivate)
+	} else {
+		pair, err = tls.LoadX509KeyPair(c.Cert, c.Key)
+	}
+	return tlsForHost(host, pair, err)
+}
+
+func tlsForHost(host string, pair tls.Certificate, err error) (*tls.Config, error) {
 	if err != nil {
 		return nil, errors.New("cannot load matching TLS certificate and private key")
 	}

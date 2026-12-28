@@ -55,6 +55,33 @@ func (r *Root) OpenDir(name string) (*os.File, string, error) {
 	return os.NewFile(uintptr(fd), name), key, nil
 }
 
+// DiscardUnpublished uses the independently pinned session directory for
+// teardown, not the serving root's live credentials. Keep the original
+// snapshots and check the whole pair before removing either file.
+func (r *Root) DiscardUnpublished(files []File) error {
+	for _, f := range files {
+		if f.root.name != r.name || path.Base(f.name) != f.name {
+			return errChanged
+		}
+		// Check the original private-file exclusions and stamp before open.
+		if err := f.matches(r.fd); err != nil {
+			return err
+		}
+		f.root = r
+		if err := f.Check(); err != nil {
+			return err
+		}
+	}
+	for i := len(files) - 1; i >= 0; i-- {
+		f := files[i]
+		f.root = r
+		if err := f.Remove(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // TryLock holds a nonblocking exclusive flock on this exact file until the
 // returned descriptor closes. The caller must still recheck the binding at use.
 func (f File) TryLock() (*os.File, error) {

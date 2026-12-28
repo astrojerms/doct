@@ -131,7 +131,27 @@ func (l *Lease) bind() error {
 	return nil
 }
 
-func (l *Lease) load() error {
+func (l *Lease) bindManagedRoot(private *boundfs.Root) error {
+	l.root = l.dir
+	if private == nil {
+		return nil
+	}
+	// Keep the registry root independent of credential changes, including
+	// when a failed launch must discard an unpublished managed copy.
+	root, err := boundfs.Open(l.home)
+	if err != nil {
+		return err
+	}
+	root.ProtectFrom(private)
+	if id, err := directoryID(root, ".", 0077); err != nil || id != l.homeID {
+		root.Close()
+		return errors.New("presentation directory changed")
+	}
+	l.root = root
+	return nil
+}
+
+func (l *Lease) load(privateRoot *boundfs.Root) error {
 	if err := l.checkCleanup(); err != nil {
 		return err
 	}
@@ -151,7 +171,9 @@ func (l *Lease) load() error {
 		if l.Temporary && kind != scratch || !l.Temporary && kind != kept {
 			return errors.New("invalid managed storage class")
 		}
-		l.root = l.dir
+		if err := l.bindManagedRoot(privateRoot); err != nil {
+			return err
+		}
 	} else {
 		if l.Temporary || kind != inPlace && kind != scratch {
 			return errors.New("invalid persistent storage class")
@@ -163,6 +185,9 @@ func (l *Lease) load() error {
 		if err != nil {
 			return err
 		}
+		if privateRoot != nil {
+			l.root.ProtectFrom(privateRoot)
+		}
 	}
 	parent, err := directoryID(l.root, ".", 0)
 	if err != nil || parent != reg.Parent {
@@ -171,12 +196,12 @@ func (l *Lease) load() error {
 	return l.bind()
 }
 
-func reopen(id string, exclusive bool) (*Lease, error) {
+func reopen(id string, exclusive bool, private *boundfs.Root) (*Lease, error) {
 	l, err := lease(id, "", exclusive)
 	if err != nil {
 		return nil, fmt.Errorf("open local presentation: %w", err)
 	}
-	if err := l.load(); err != nil {
+	if err := l.load(private); err != nil {
 		l.Close()
 		return nil, fmt.Errorf("presentation unavailable: %w", err)
 	}
@@ -184,9 +209,15 @@ func reopen(id string, exclusive bool) (*Lease, error) {
 }
 
 // Open checks the registered pair without activating or unarchiving it.
-func Open(id string) (*Lease, error) { return reopen(id, false) }
+func Open(id string) (*Lease, error) { return reopen(id, false, nil) }
 
-func acquire(id string) (*Lease, error) { return reopen(id, true) }
+func acquire(id string) (*Lease, error) { return reopen(id, true, nil) }
+
+// OpenPrivate opens a registered credential without exposing it to the
+// source, review, or image operations on this lease.
+func (l *Lease) OpenPrivate(path string) (*os.File, error) {
+	return l.root.OpenPrivate(path)
+}
 
 // Ordinary reads permit inspecting interrupted operations for recovery.
 // A serving lease must also be able to accept submissions and finish.
@@ -219,12 +250,23 @@ func (l *Lease) BindImages(assets ...string) error {
 // PrepareResume excludes another host but leaves the archived state untouched
 // on disk until the listener succeeds and the caller invokes Activate.
 func PrepareResume(id string, assets ...string) (*Lease, error) {
-	l, err := acquire(id)
+	return (LaunchOptions{Assets: assets}).PrepareResume(id)
+}
+
+func (o LaunchOptions) PrepareResume(id string) (*Lease, error) {
+	private, err := o.privateRoot()
+	if err != nil {
+		return nil, err
+	}
+	if private != nil {
+		defer private.Close()
+	}
+	l, err := reopen(id, true, private)
 	if err != nil {
 		return nil, err
 	}
 	if err = l.checkJournal(); err == nil {
-		err = l.BindImages(assets...)
+		err = l.BindImages(o.Assets...)
 	}
 	if err != nil {
 		l.Close()
@@ -320,15 +362,8 @@ func (l *Lease) discard() error {
 }
 
 func (l *Lease) abort() error {
-	for _, file := range l.unpublished {
-		if err := file.Check(); err != nil {
-			return err
-		}
-	}
-	for i := len(l.unpublished) - 1; i >= 0; i-- {
-		if err := l.unpublished[i].Remove(); err != nil {
-			return err
-		}
+	if err := l.dir.DiscardUnpublished(l.unpublished); err != nil {
+		return err
 	}
 	return l.discard()
 }

@@ -287,16 +287,23 @@ A matching filename alone isn't enough. See [diagram and image targets](guides/d
 
 ## A presentation won't start or resume
 
-Use a trusted local machine. Presentation URLs have no login. Don't expose
-or forward the port.
+Open loopback presentations have no login. Don't expose or forward that
+port. For phone review, use a [protected presentation](guides/phone-review.md).
 
 - **Missing session:** Run `doct sessions` under the original host account
   and configuration directory. Use the exact review ID with
   `doct resume REVIEW_ID`, not a document ID, title, or URL. `present`
   starts a new presentation. A resumed finished review stays finished.
-  For browser draft recovery, supply `--addr HOST:PORT` with the original
-  address. For the local Python agent, [resume from its task state](integrations/agent-hosts.md#restart-the-agent-or-listener)
+  For browser draft recovery on loopback, supply `--addr IP:PORT` with the
+  original address. For a protected resume, renew the complete
+  [protected launch options](reference/presentations.md#command-guide).
+  For the local Python agent, [resume from its task state](integrations/agent-hosts.md#restart-the-agent-or-listener)
   instead of running a separate listener.
+- **Protected destination doesn't open:** Check the phone's tailnet
+  connection and access rules for the host IP and port. Verify that the
+  dedicated DNS name resolves to that IP and that the phone trusts the
+  certificate for that name. Don't bypass a certificate warning or expose
+  the open listener instead.
 - **Already running:** Use that process's current URL. To restart, preserve
   unsent work and stop the original process first. Use the new URL printed
   by `resume`. Don't remove locks or start a competing review.
@@ -319,6 +326,10 @@ printed address. Protect session listings: they include private paths.
 - **Open localhost:** Enter a nonblank display name to post. Open HTTP
   never grants source writes. Ask an authorized local editor to inspect the
   exact proposal instead of trying to accept it over that connection.
+- **Protected phone review loses sign-in:** Keep the tab open and sign in
+  again with the same authorized credential. If a send was pending,
+  [reconcile the existing operation](guides/phone-review.md#recover-after-an-interrupted-send)
+  rather than sending a new batch.
 - **HTTPS sign-in fails (401):** Check the exact trusted URL, including the
   port. If the access file changed, the operator must restart the server.
   A new login can lose unsent work. Preserve any text still available to

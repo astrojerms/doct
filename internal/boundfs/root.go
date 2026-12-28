@@ -75,6 +75,13 @@ func Open(name string, private ...string) (*Root, error) {
 	return r, nil
 }
 
+// ProtectFrom applies an already registered set of private files to this
+// root before any content access. Call only during setup, before sharing the
+// root. The other root can be closed immediately after the call.
+func (r *Root) ProtectFrom(other *Root) {
+	r.private = other.private
+}
+
 func (r *Root) Close() error {
 	var err error
 	if r.fd >= 0 {
@@ -133,6 +140,9 @@ func (r *Root) credential(name string) (credential, error) {
 }
 
 func (r *Root) checkPrivate() error {
+	if r.fd < 0 {
+		return fs.ErrClosed
+	}
 	for _, c := range r.private {
 		fd, err := r.absoluteDir(c.dir)
 		if err != nil {
@@ -158,14 +168,18 @@ func (r *Root) Dir(name string, create bool) error {
 }
 
 func (r *Root) directory(name string, create bool) (int, error) {
+	if err := r.checkPrivate(); err != nil {
+		return -1, err
+	}
+	return r.pinnedDirectory(name, create)
+}
+
+func (r *Root) pinnedDirectory(name string, create bool) (int, error) {
 	if !valid(name) {
 		return -1, fs.ErrInvalid
 	}
 	if r.fd < 0 {
 		return -1, fs.ErrClosed
-	}
-	if err := r.checkPrivate(); err != nil {
-		return -1, err
 	}
 	// Rewalk the original path as well as anchoring the operation to the
 	// open root. An open descriptor alone would silently follow a move.
@@ -278,10 +292,19 @@ func openDir(parent int, base string) (int, unix.Stat_t, error) {
 // parent excludes private names even when a caller is testing absence or
 // about to publish. Existing files are also rejected by inode in entry.
 func (r *Root) parent(name string) (int, error) {
+	if err := r.checkPrivate(); err != nil {
+		return -1, err
+	}
+	return r.pinnedParent(name)
+}
+
+// Only teardown may use this directly. Keep path pins and private-name
+// exclusion even if a credential has disappeared since staging.
+func (r *Root) pinnedParent(name string) (int, error) {
 	if !valid(name) || name == "." {
 		return -1, fs.ErrInvalid
 	}
-	fd, err := r.directory(path.Dir(name), false)
+	fd, err := r.pinnedDirectory(path.Dir(name), false)
 	if err != nil {
 		return -1, err
 	}

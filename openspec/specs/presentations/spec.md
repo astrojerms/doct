@@ -49,19 +49,25 @@ Present Markdown or passive HTML files, or Markdown from stdin or a built-in sam
 
 ### Requirement: Announce a usable foreground review before waiting
 
-`present` and `doct resume REVIEW_ID [--asset RELATIVE ...] [--addr HOST:PORT] [--host-activity DIR] [--json] [--wait]` SHALL run in the foreground. Once the binding is recorded and the listener is ready, immediately flush the review identity, title, presenter, storage kind and location, browser URL and runnable terminal command to stdout. Keep diagnostics on stderr. Do not require a reviewer, feedback or another read from stdin before announcing readiness.
+`present` and `doct resume REVIEW_ID` SHALL run in the foreground. Once the binding is recorded and the listener is ready, immediately flush the review identity, title, presenter, storage kind and location, and browser URL to stdout. Include the runnable terminal command only for open loopback. Keep diagnostics on stderr. Do not require a reviewer, feedback or another read from stdin before announcing readiness.
 
 #### Scenario: Connect two clients from the first line of structured output
 
-- **WHEN** a host starts `doct present --wait --json` with a title and author and supplies the input
+- **WHEN** a host starts an open `doct present --wait --json` with a title and author and supplies the input
 - **THEN** before any feedback, the host can read one complete newline-terminated JSON object with `event: "review.ready"`, `review_id`, `document_id`, `revision`, `title`, `author`, boolean `temporary`, `archived: false`, `path`, `url` and `tui`
 - **AND** `path` is the absolute local source usable by existing file commands, `url` includes the actual listening port and `tui` is a runnable `doct tui URL` command containing no user-supplied labels or paths
 - **AND** opening either destination immediately shows the same presentation, document and revision without setup; a published discussion change in one appears in the other
 
+#### Scenario: Announce a protected browser destination
+
+- **WHEN** a host starts or resumes a protected presentation with `--json`
+- **THEN** `review.ready` retains the same local binding fields but omits `tui`, and `url` is the direct HTTPS sign-in destination using `--public-host` and the actual port
+- **AND** readiness and the browser URL don't contain credentials, and the local feedback stream and bound MCP work with the same IDs as on loopback
+
 #### Scenario: Identify this listener to an opted-in host
 
 - **WHEN** a host supplies `--host-activity DIR --json` to `present` and again to `resume` on the same review
-- **THEN** each `review.ready` object additionally identifies that launch's live `instance`, matching the document snapshot and changing even on reuse of the address
+- **THEN** each `review.ready` object additionally identifies that launch's live `instance`, changing even on reuse of the address and matching the document snapshot on open loopback
 - **AND** neither readiness nor the registration includes the activity directory or task state; omitting the option on a later launch preserves the ordinary ready format without `instance` and does not inherit activity monitoring
 
 #### Scenario: Keep serving without waiting for a particular event
@@ -84,24 +90,24 @@ Present Markdown or passive HTML files, or Markdown from stdin or a built-in sam
 
 ### Requirement: Keep launch and administration local
 
-Presentations SHALL use open loopback HTTP only, defaulting to `127.0.0.1:0`, with the live review host, origin, request and passive rendering protections. A local program able to reach the port can participate. Presenter and reviewer names SHALL be display attribution, not credentials. The listener SHALL NOT grant source writes, run instructions or expose session administration.
+By default, `present`, `resume`, and `demo` SHALL use open numeric loopback HTTP, defaulting to `127.0.0.1:0`, with the live review host, origin, request and passive rendering protections. A local program able to reach the open port can participate. Names in an open session are display attribution, not credentials. A host can explicitly opt into protected HTTPS for `present` and `resume`. Neither listener mode SHALL grant source writes, run instructions or expose session administration.
 
 #### Scenario: Decline a wider scope
 
-- **WHEN** a caller supplies a wildcard or non-loopback address to `present` or `resume`
+- **WHEN** a caller supplies a wildcard or non-loopback address to open `present` or `resume`
 - **THEN** startup fails without advertising a URL or falling back to a different listener
-- **AND** ordinary `doct serve`, protected HTTPS, workspace and local file review retain their existing launch, initialization and permission rules
+- **AND** ordinary `doct serve`, workspace and local file review retain their existing launch, initialization and permission rules
 
 #### Scenario: Treat supplied content as data
 
 - **GIVEN** Markdown, title or presenter text containing markup, commands or terminal controls
-- **WHEN** a reviewer opens the presentation and comments as Sam on a document presented by Ada
+- **WHEN** a reviewer opens an open presentation and comments as Sam on a document presented by Ada
 - **THEN** neither the host output nor either client executes the text, fetches linked resources automatically or lets the text forge a command or ready record
 - **AND** both clients distinguish the presenter from the reviewer; the contribution is attributed to Sam, not automatically to Ada
 
 #### Scenario: Recognize a presentation without disclosing the local binding
 
-- **WHEN** a client reads `GET /api/document` at the announced URL
+- **WHEN** an authorized client reads the rendered `GET /api/document` snapshot at the announced URL
 - **THEN** alongside `document_id`, `revision` and `instance` the snapshot includes `presentation` with `review_id`, `title`, presenter `author`, `finished` and the latest `cursor` (zero before any submission or finish), never the absolute local path
 - **AND** ordinary file and workspace servers omit `presentation` and do not enable presentation submission
 
@@ -332,13 +338,13 @@ A live `present` or `resume` listener SHALL offer the same voluntary presence as
 
 ### Requirement: Choose encrypted recovery for one private review draft
 
-The browser and live terminal SHALL offer keyboard-accessible controls to enable local recovery for one presentation draft, unlock it or deliberately discard it. Start each new draft in memory only. Explain the choice before saving: use a trusted page and profile, keep the random recovery code separately, and expect no recovery after losing the code or the local data. A display name, review link or session command SHALL NOT unlock a draft.
+The browser and open live terminal SHALL offer keyboard-accessible controls to enable local recovery for one presentation draft, unlock it or deliberately discard it. Start each new draft in memory only. A display name, review link or session command SHALL NOT unlock a draft. Protected browser restoration also requires the same authenticated credential and HTTPS authority.
 
 #### Scenario: Enable recovery while composing
 
 - **WHEN** a reviewer enables recovery partway through writing a reply or before preparing feedback or finish
-- **THEN** the client gives that reviewer a fresh cryptographically random code to keep out of band and identifies where recovery will work
-- **AND** it saves the current work and subsequent changes with authenticated encryption, a fresh nonce per save and authenticated binding to a random draft identity, exact reviewer name, `review_id` and `document_id`
+- **THEN** before saving, the client advises using a trusted page and profile, gives that reviewer a fresh cryptographically random code to keep separately, and explains the need for both the code and local data
+- **AND** it saves the current work and subsequent changes with authenticated encryption, a fresh nonce per save and authenticated binding to a random draft identity, the reviewer's identity, `review_id` and `document_id`; open reviews use exact reviewer name, and protected reviews use the authenticated reviewer binding
 - **AND** sending and confirming that round does not enable recovery for the next one
 
 #### Scenario: Inspect local storage without the code
@@ -352,7 +358,7 @@ The browser and live terminal SHALL offer keyboard-accessible controls to enable
 
 - **WHEN** the reviewer enables recovery in the browser
 - **THEN** the encrypted draft is confined to that browser profile and origin in IndexedDB; the client explains that eviction, clearing storage or changing scheme, host or port can prevent recovery
-- **AND** the terminal instead uses private storage in the current user's profile outside the project and session registry, with owner-only directories (`0700`) and files (`0600`), rejecting unsafe ownership, permissions, links, substituted paths and special files without following or modifying them
+- **AND** the open live terminal instead uses private storage in the current user's profile outside the project and session registry, with owner-only directories (`0700`) and files (`0600`), rejecting unsafe ownership, permissions, links, substituted paths and special files without following or modifying them
 
 #### Scenario: Unlock or discard one of two drafts
 
@@ -360,7 +366,7 @@ The browser and live terminal SHALL offer keyboard-accessible controls to enable
 - **WHEN** the reviewer returns to the matching review and deliberately supplies one code
 - **THEN** the client authenticates and checks the complete record before exposing that draft, without replacing unrelated in-progress work or sending anything
 - **AND** explicitly confirming discard of that unsent draft removes only its matching local copy and active work, not the other draft or any shared discussion; reopening cannot recover the discarded copy
-- **AND** a wrong code, different author even by case, different review or document, corrupt record or swapped ciphertext cannot reveal, clear or overwrite the saved work
+- **AND** a wrong code, different display name in an open review, different credential in a protected review, different review or document, corrupt record or swapped ciphertext cannot reveal, clear or overwrite the saved work
 
 ### Requirement: Save the complete draft before claiming recovery
 
@@ -467,15 +473,15 @@ The `present --wait` and `resume --wait` streams, `doct feedback` and local `--r
 
 ### Requirement: Review passive HTML with exact passage feedback
 
-HTML presentations SHALL use the passive preview and expose exact source to authorized live readers. Do not run authored code or widgets, apply authored CSS, load authored resources, admit structured HTML targets, or permit HTTP source writes. Retain private queue, explicit send, discussion and finish in both review clients. CLI and bound MCP SHALL preserve the exact range, quote, revision and thread ID without inferring Markdown sections or guessing ambiguous placement.
+HTML presentations SHALL use the passive preview and expose exact source to authorized live readers. Do not run authored code or widgets, apply authored CSS, load authored resources, admit structured HTML targets, or permit HTTP source writes. Retain private queue, explicit send, discussion and finish in both open review clients; protected browser actions follow the signed-in role. CLI and bound MCP SHALL preserve the exact range, quote, revision and thread ID without guessing placement.
 
 #### Scenario: Discuss the second occurrence across inline formatting
 
 - **GIVEN** two rendered occurrences of the same passage in an HTML report, the second with inline markup, and a preceding multibyte character
-- **WHEN** a browser reviewer selects the second passage across the markup and queues a comment
-- **THEN** the terminal, CLI, and bound MCP do not see the comment until the reviewer explicitly sends it
+- **WHEN** an authorized browser reviewer selects the second passage across the markup and queues a comment
+- **THEN** no other browser, terminal, CLI, or bound MCP reader sees the comment until the reviewer explicitly sends it
 - **AND** the waiting host and later feedback reads identify the same submission, exact original HTML quote including the intervening markup, UTF-8 byte range of the second occurrence, reviewed revision, and thread ID, without treating HTML source as Markdown headings
-- **AND** a guarded bound MCP reply to that thread appears in both review clients without changing the source or generating another delivery
+- **AND** a guarded bound MCP reply to that thread appears in the review client without changing the source or generating another delivery
 
 #### Scenario: Inspect an uncertain passage after a source edit
 
@@ -486,5 +492,55 @@ HTML presentations SHALL use the passive preview and expose exact source to auth
 #### Scenario: Open a passive report without borrowing resources
 
 - **GIVEN** HTML containing passive text, source-only material, authored styling, and references to other resources
-- **WHEN** a reviewer views the report
+- **WHEN** an authorized reviewer views the report
 - **THEN** the preview shows passive content without applying authored styles or requesting those resources, and the unmodified HTML is available as source without exposing neighboring files or local binding paths
+
+### Requirement: Bind protected presentations to an explicit interface and HTTPS authority
+
+Protected `present` and `resume` SHALL require `--addr` with a literal local unicast IP and port, an independent DNS `--public-host`, and `--access`, `--cert`, and `--key`. Serve direct HTTPS on the one specified address using the supplied certificate for that name. Do not trust proxy headers or infer scope from a peer or IP. Do not provision certificates, DNS, or network access. Do not persist or inherit access or TLS options on resume.
+
+#### Scenario: Reject unsafe or incomplete protected launch options
+
+- **WHEN** a protected launch omits a required option, selects an unspecified, wildcard, multicast, or nonlocal address, or supplies invalid access or TLS material or a certificate that doesn't match the name
+- **THEN** startup fails before readiness without falling back to open HTTP or a different address
+
+### Requirement: Authorize protected presentation actions for human reviewers
+
+Protected presentations SHALL bind human access to one presentation. A `reader` can read its source and shared discussion. A `commenter` can also queue and send a batch of comments and replies. Only a `commenter` with explicit `review_finish` can finish. The server SHALL check the bound review and current authenticated credential and permission, and SHALL NOT admit immediate remote discussion mutations, remote agents, source writers, or registry administrators.
+
+#### Scenario: Separate read, send, and finish
+
+- **WHEN** an unauthenticated client reads, a reader attempts to send or finish, or a commenter without finish permission attempts to finish
+- **THEN** the server denies the operation without disclosing protected content, changing the discussion, or advancing any feedback cursor
+- **AND** a permitted send is attributed to the signed-in human, not HTML, the presenter, network peers, or a caller-supplied name; attempts to mutate an existing thread immediately are denied
+- **AND** a designated commenter can finish, which emits the existing finish event
+
+#### Scenario: Advertise authenticated browser actions
+
+- **WHEN** a human opens a protected presentation
+- **THEN** rendered `view.actor` identifies the signed-in human, and `view.presentation.can_finish` is a boolean for that human's finish permission
+- **AND** `view.presentation.reviewer_id` is opaque and stable for the same presentation, credential, and HTTPS authority across explicit sign-in, independent of the per-login live `instance`; the protected source-only projection omits `presentation`
+- **AND** open loopback presentation views omit `can_finish` and retain their existing controls
+
+### Requirement: Reconcile an unacknowledged protected submission under current authority
+
+The protected browser SHALL keep an unacknowledged operation frozen and offer explicit retry only against the same approved presentation and principal, reauthenticating if needed. The server SHALL require current authority and exact operation and credential identity to reconcile a stored receipt. Retrying an exact already committed request SHALL return the existing authorized receipt without reattributing the original feedback or delivering it again.
+
+#### Scenario: Recover a lost receipt after sign-in expires
+
+- **GIVEN** a commenter sent a batch but didn't receive its receipt and leaves the original tab open
+- **WHEN** the login expires and the commenter signs in again with the same credential, explicitly restores the pending operation, and retries the exact request on that presentation
+- **THEN** the host records only one delivery and the browser can confirm it without authoring a replacement send
+- **AND** an unsent draft without encrypted recovery does not survive login expiry, and the unconfirmed in-memory operation is removed on reload, explicit sign-out, or switching accounts
+
+#### Scenario: Deny reconciliation to a different or revoked principal
+
+- **WHEN** a different principal, a different token with the same display name, or a principal whose access was revoked requests reconciliation of a previously stored operation
+- **THEN** no receipt or original pending text is disclosed and no additional feedback or finish is delivered
+
+#### Scenario: Restore a draft only for the same authenticated reviewer
+
+- **GIVEN** a protected browser reviewer enabled encrypted local recovery before the browser closed
+- **WHEN** the reviewer returns to the same HTTPS origin, signs in with the same credential, opens the same presentation, and unlocks that draft with its recovery code
+- **THEN** the browser can recover the draft and any frozen unacknowledged operation, but doesn't send automatically
+- **AND** a different credential, including a replacement token for the same display name, can't restore that draft

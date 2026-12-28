@@ -84,6 +84,29 @@ var errManagedAssets = errors.New("--asset requires a Markdown file presented in
 // a failed listen cannot expose an unfinished presentation in the catalog.
 // Admit all grants under the same pinned root before initializing a review.
 func Prepare(path string, input io.Reader, title, author string, temporary bool, assets ...string) (*Lease, error) {
+	return (LaunchOptions{Assets: assets}).Prepare(path, input, title, author, temporary)
+}
+
+// LaunchOptions restricts the source, review, and image reads of a serving
+// lease. Private files are registered by identity before those reads begin.
+type LaunchOptions struct {
+	Assets       []string
+	PrivateFiles []string
+}
+
+func (o LaunchOptions) privateRoot() (*boundfs.Root, error) {
+	if len(o.PrivateFiles) == 0 {
+		return nil, nil
+	}
+	root, err := boundfs.Open("/", o.PrivateFiles...)
+	if err != nil {
+		return nil, errors.New("cannot bind private presentation files")
+	}
+	return root, nil
+}
+
+func (o LaunchOptions) Prepare(path string, input io.Reader, title, author string, temporary bool) (*Lease, error) {
+	assets := o.Assets
 	if len(assets) != 0 && (path == "" || temporary || !markdown.IsDocument(path)) {
 		return nil, errManagedAssets
 	}
@@ -99,10 +122,16 @@ func Prepare(path string, input io.Reader, title, author string, temporary bool,
 	if !label(title) || !label(author) {
 		return nil, errors.New("presentation title and author must be UTF-8 and at most 4096 bytes each")
 	}
+	private, err := o.privateRoot()
+	if err != nil {
+		return nil, err
+	}
+	if private != nil {
+		defer private.Close()
+	}
 	var data []byte
 	var images asset.Set
 	var original *boundfs.Root
-	var err error
 	kind := scratch
 	if path == "" {
 		data, err = readInput(input)
@@ -116,6 +145,9 @@ func Prepare(path string, input io.Reader, title, author string, temporary bool,
 		path, original, err = sourcePath(path)
 		if err != nil {
 			return nil, err
+		}
+		if private != nil {
+			original.ProtectFrom(private)
 		}
 		if temporary {
 			if err := boundfs.OutsideHistory(path); err != nil {
@@ -158,8 +190,11 @@ func Prepare(path string, input io.Reader, title, author string, temporary bool,
 		if !markdown.IsDocument(path) {
 			l.managedName = htmlSourceName
 		}
-		l.Path, l.root = filepath.Join(l.home, l.managedName), l.dir
-		source, err := publish(l.dir, l.managedName, data)
+		l.Path = filepath.Join(l.home, l.managedName)
+		if err := l.bindManagedRoot(private); err != nil {
+			return nil, errors.Join(err, l.Close())
+		}
+		source, err := publish(l.root, l.managedName, data)
 		if source.Info != nil {
 			l.unpublished = append(l.unpublished, source)
 		}

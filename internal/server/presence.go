@@ -229,6 +229,11 @@ func (b binding) presence(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A renewal can discover a missing presentation before a document read.
+	// Identify the validated browser login even if the binding check fails.
+	if q.Op != "leave" && r.Header.Get("Doct-View") != "source" {
+		b.site.browserIdentity(w, p)
+	}
 	// Single-file identity can change during the listener's lifetime. Keep
 	// the observation and roster update together, never a slow request body.
 	if b.store == nil {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/astrojerms/doct/internal/presentation"
+	"github.com/astrojerms/doct/internal/server"
 )
 
 const demoHelp = `Try an inline comment on a built-in sample (Linux and macOS):
@@ -52,7 +53,7 @@ func demo(args []string, out io.Writer) error {
 		return err
 	}
 	output := presentationOutput{out: out, asJSON: len(args) == 1, demo: true}
-	return output.foreground(lease, "")
+	return output.foreground(lease, server.PresentationConfig{})
 }
 
 func (r presentationReady) printDemo(out io.Writer) error {

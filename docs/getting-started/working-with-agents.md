@@ -22,11 +22,15 @@ Installing the skill doesn't start a worker or schedule another turn.
 
 ## Ask for a review
 
-Use a trusted Linux or macOS machine where you and the agent can reach
-the same localhost address. **The review has no login.** Anyone who can reach
-the port can read the whole document, change discussions, send feedback,
-or finish under any name. The listener doesn't allow source edits. Don't
-expose or forward the port. Even temporary reviews stay on disk.
+For the default local workflow, use a trusted Linux or macOS machine where
+you and the agent can reach the same loopback address. **The open review has
+no login.** Anyone who can reach the port can read the whole document, change
+discussions, send feedback, or finish under any name. The listener doesn't
+allow source edits. Don't expose or forward the port. Even temporary reviews
+stay on disk.
+
+To review from a phone instead, ask the host to [start a protected
+presentation over your configured tailnet](../guides/phone-review.md).
 
 1. Give the agent a prompt like this:
 
@@ -58,8 +62,10 @@ example, after an interview about a project, try:
 
 Use a build that supports HTML presentations. The agent writes a new UTF-8
 file in the approved location and starts `doct present report.html --wait --json`.
-Open the actual `url` or run the `tui` command it shares from `review.ready`.
-HTML is file input only. Piped input and `doct demo` remain Markdown.
+Open the actual `url` from `review.ready`. For an open local review, you
+can also run the `tui` command the host shares. Protected presentations
+use the browser only. HTML is file input only. Piped input and `doct demo`
+remain Markdown.
 
 The browser shows a passive preview: use headings, paragraphs, lists, and
 emphasis, not scripts, widgets, or authored CSS. HTML presentations don't
@@ -103,9 +109,11 @@ including servers, agents, and Git merge drivers. A queued reply requires
 v0.19.0 or later (format 6). **A design answer requires v0.21.0 or later
 (format 8)**, even without an explanation. Older clients can't reopen it.
 
-Highlights and other independent discussion actions still take effect
-immediately. So do comments and replies in ordinary `doct serve`,
-`doct tui FILE`, workspaces, and the CLI. They don't submit feedback.
+In an open presentation, highlights and other independent discussion
+actions still take effect immediately. So do comments and replies in
+ordinary `doct serve`, `doct tui FILE`, workspaces, and the CLI. They
+don't submit feedback. A [protected presentation](../guides/phone-review.md#send-feedback-and-read-the-reply)
+doesn't allow immediate remote discussion changes.
 
 ### In the browser
 
@@ -247,8 +255,10 @@ then finish separately, even if you have no feedback:
 - **Terminal:** Press `V`, then `f`. Press `y` to confirm or Esc to cancel.
 
 Finish doesn't mean the agent has answered everything. After finish, new
-replies post immediately. If someone finishes while you're drafting, you
-can inspect or discard that work. It won't turn into an immediate post.
+replies in open presentations post immediately. A protected reviewer can
+still read published replies but can't post directly, and only a designated
+commenter can finish. If someone finishes while you're drafting, your work
+isn't sent or converted into an immediate post.
 
 Closing the page or stopping the server doesn't record a finish. Ask the
 host to resume the original review. On the host, `doct sessions` lists the

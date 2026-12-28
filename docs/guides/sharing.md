@@ -378,7 +378,11 @@ To host a live review beyond loopback:
    origin and deliver only their own token through a separate private channel.
    Anyone with a token can act as its owner.
 
-[Presentations](../integrations/agent-hosts.md) are local only. `doct serve` over HTTPS can share the same document and current discussion but doesn't offer a private batch queue, send, finish or agent feedback polling. Never forward a presentation to work around that distinction.
+Use the instructions below for ordinary `doct serve`, which offers live
+discussion but not private batches or feedback delivery to a host. To
+send private batches to the local agent over HTTPS, [start a protected
+presentation for a phone](phone-review.md) instead. Never forward an open
+listener.
 
 ### Set up access
 

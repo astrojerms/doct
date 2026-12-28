@@ -398,15 +398,22 @@ response reports the order of the login that authorized the read.
 
 The browser discards an unconfirmed send if another tab reports a different
 reviewer who signed in after the login that prepared the send. Compare login
-orders only within the original listener. After a restart, the browser waits
-for an authenticated response to identify the resumed listener before acting
-on a notice from it. Restoring the send doesn't reset its original login.
+orders only within the original listener. Each authenticated response can
+identify a resumed listener. A different reviewer on any such listener
+invalidates the send, even if the notice arrives after another restart or
+restore. The original tab tracks up to 16 verified resumes per send. On
+the next one, it clears the memory-only copy rather than forgetting a
+verified listener. It also keeps up to eight unverified listener IDs as
+hints until an authenticated response identifies one.
 
-Notices can be delayed or missed. The browser keeps only a bounded set of
-unverified listener IDs in the tab, not a history of account changes. Neither
-notices nor these headers grant access. Restoring a send still requires a
-matching authorized snapshot. Source-only and bearer responses omit all three
-headers. The protected source-only projection also omits `presentation`.
+With Web Locks, same-origin sign-in forms take turns installing the session
+cookie and notifying other tabs. Without Web Locks, overlapping responses
+can install cookies out of order. A tab can miss an intervening account
+change if a notice is lost, the listener was never verified, or a sign-in
+bypasses this coordination. Neither notices nor these headers grant access.
+Restoring a send still requires a matching authorized snapshot. Source-only
+and bearer responses omit all three headers. The protected source-only
+projection also omits `presentation`.
 
 For the complete [JSON request and receipt fields](presentations.md#live-client-wire):
 

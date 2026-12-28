@@ -1834,9 +1834,8 @@ async function request(path, signal, data, reviewer) {
     const issued = path === '/api/document' && browserLogin(response.headers);
     const reviewerID = issued?.reviewerID;
     const expected = view?.presentation?.reviewer_id ?? updates?.login?.reviewerID ?? unconfirmed?.scope.reviewer_id;
-    if (reviewerID && ((expected && reviewerID !== expected) || switchedOnResume(issued))) {
-      sessionChanged(undefined, true);
-    } else if (denied && (reviewerID || expected)) {
+    if (reviewerID) observeLogin(issued, expected);
+    if (!signal?.aborted && denied && (reviewerID || expected)) {
       signInRequired('This review is unavailable. Sign out or sign in again when the review is available.', {mayBeSignedIn: true});
     } else if (status === 401 && !participation && (protectedReview() || unconfirmed)) {
       signInRequired('Your session ended. Sign in again to continue.');
@@ -2232,6 +2231,7 @@ async function save(action) {
 function disconnect(leavePresence = false) {
   presence.clear(leavePresence);
   controller?.abort();
+  awaitingActor = null;
   if (updates?.clearDisabled !== undefined && author.disabled) {
     author.disabled = false;
     $('#clear-name').disabled = updates.clearDisabled;
@@ -2339,7 +2339,7 @@ function sessionChanged(snapshot, discard = false) {
 // Only the opaque logout marker is persisted. Unlike a notification, it
 // is still observable if a tab next sees the cookie after another login.
 const logoutKey = 'doct:logout';
-let authChanges, seenLogout;
+let authChanges, seenLogout, settlingLogin, awaitingActor;
 
 function reviewerBinding(value) {
   return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : null;
@@ -2369,13 +2369,28 @@ function pendingLogins() {
 
 // Only authenticated login and document responses establish a new baseline,
 // including a read that identified the reviewer but couldn't load the file.
-function switchedOnResume(issued) {
+function observeLogin(issued, expected, signingIn = false) {
   const pending = pendingLogins();
-  if (!pending || !orderedLogin(issued)) return false;
-  if (pending.mismatches?.has(issued.listener)) return true;
-  const difference = compareLogin(issued, pending.latest);
-  if (difference === null || difference > 0) pending.latest = issued;
-  return false;
+  if ((expected && issued.reviewerID !== expected) || pending?.mismatches?.has(issued.listener)) {
+    if (signingIn) unconfirmed = null;
+    else sessionChanged(undefined, true);
+    return;
+  }
+  if (!pending || !orderedLogin(issued)) return;
+  // Keep the evidence with this send, including across restores. Don't let
+  // an older response move the current baseline back to a prior listener.
+  if (issued.listener === pending.prepared.listener || pending.resumed?.has(issued.listener)) {
+    if (compareLogin(issued, pending.latest) > 0) pending.latest = issued;
+    return;
+  }
+  const resumed = pending.resumed ??= new Set();
+  if (resumed.size >= 16) {
+    signInRequired('Too many restarts to recover this submission. Ask the host to check feedback before sending again. Reload to continue or sign out.',
+      {discard: true, mayBeSignedIn: true});
+    return;
+  }
+  resumed.add(issued.listener);
+  pending.latest = issued;
 }
 
 function switchAfterSend(notice, pending) {
@@ -2383,7 +2398,7 @@ function switchAfterSend(notice, pending) {
   if (!pending || !reviewerID || reviewerID === pending.prepared.reviewerID || !orderedLogin(notice)) return false;
   if (notice.listener === pending.prepared.listener) return compareLogin(notice, pending.prepared) > 0;
   // Even the first login on a verified resume is newer than the send.
-  if (notice.listener === pending.latest.listener) return true;
+  if (pending.resumed?.has(notice.listener)) return true;
   // A quarantined tab may have no active reads. Keep only bounded, discard-only
   // hints for this send: a delayed notice from a previous listener is harmless
   // unless an authenticated response identifies that listener after the send.
@@ -2406,7 +2421,7 @@ function checkLogout() {
   const epoch = logoutEpoch();
   if (epoch === seenLogout) return false;
   seenLogout = epoch;
-  if (protectedReview() || unconfirmed) {
+  if (protectedReview() || unconfirmed || awaitingActor) {
     forgetOtherTabLogin();
     return true;
   }
@@ -2432,6 +2447,44 @@ if (shared) window.addEventListener('storage', event => {
   }
 });
 
+// Server issuance order dates a send only if the browser also installs the
+// cookies in that order. Queue form logins across tabs, not document reads.
+async function signInRequest(credentials, signal) {
+  const waiting = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+  let dispatched = false;
+  async function submit() {
+    waiting.throwIfAborted();
+    dispatched = true;
+    // Once sent, UI teardown can't undo Set-Cookie. Finish the bounded
+    // request and publish its notice before releasing the next sign-in.
+    const channel = authChanges;
+    try {
+      settlingLogin = request('/api/login', AbortSignal.timeout(15000), credentials);
+      const response = await settlingLogin;
+      const issued = browserLogin(response.headers);
+      channel?.postMessage(issued ? {type: 'login', ...issued} : 'login');
+      if (!signal.aborted && issued) {
+        awaitingActor = issued;
+        observeLogin(issued, unconfirmed?.scope.reviewer_id, true);
+      } else if (issued && channel === authChanges) {
+        const pending = pendingLogins();
+        if (pending) observeLogin(issued, pending.prepared.reviewerID);
+      }
+      return {response, issued};
+    } finally {
+      if (channel !== authChanges) channel?.close();
+      settlingLogin = null;
+    }
+  }
+  try {
+    if (navigator.locks) return await navigator.locks.request('doct:login', {signal: waiting}, submit);
+  } catch (error) {
+    // Storage policy may deny the lock. Never replay a dispatched POST.
+    if (dispatched || error.name !== 'SecurityError') throw error;
+  }
+  return submit();
+}
+
 login.onsubmit = async event => {
   event.preventDefault();
   if (!shared || token.disabled) return;
@@ -2444,18 +2497,14 @@ login.onsubmit = async event => {
   $('#account').hidden = false;
   controller = new AbortController();
   const {signal} = controller;
-  const pending = request('/api/login', AbortSignal.any([signal, AbortSignal.timeout(15000)]), {token: token.value});
+  const pending = signInRequest({token: token.value}, signal);
   token.value = '';
   try {
-    const response = await pending;
-    // A successful login proves a switch before a document can be read.
-    // A matching ID alone never grants access to the frozen operation.
-    const issued = browserLogin(response.headers);
-    if (!signal.aborted && unconfirmed && issued &&
-        (issued.reviewerID !== unconfirmed.scope.reviewer_id || switchedOnResume(issued))) unconfirmed = null;
-    authChanges?.postMessage(issued ? {type: 'login', ...issued} : 'login');
+    const {response, issued} = await pending;
+    if (signal.aborted) return;
     const actor = await response.json();
     if (signal.aborted || checkLogout()) return;
+    awaitingActor = null;
     if (unconfirmed && !samePendingActor(actor)) unconfirmed = null;
     start(actor, issued);
   } catch (error) {
@@ -2482,6 +2531,9 @@ async function signOut(instance) {
   controller = new AbortController();
   const {signal} = controller;
   try {
+    // Sign out can also cancel this tab's sign-in. If it already left
+    // the queue, revoke the resulting cookie, not the one it replaced.
+    if (settlingLogin) await Promise.allSettled([settlingLogin]);
     // Leaving the page must not cancel revocation. Only ignore the result
     // if this page is no longer responsible for the sign-out UI.
     await request('/api/logout', AbortSignal.timeout(15000), {instance});
@@ -2506,7 +2558,7 @@ function start(actor, issued) {
     authChanges = new BroadcastChannel('doct:auth-changed');
     authChanges.onmessage = ({data}) => {
       if (checkLogout()) return;
-      if (protectedReview() || unconfirmed) {
+      if (protectedReview() || unconfirmed || awaitingActor) {
         if (data === 'logout-without-storage') {
           forgetOtherTabLogin();
         } else if (data === 'login' || data?.type === 'login') {
@@ -2515,7 +2567,7 @@ function start(actor, issued) {
           const pending = pendingLogins();
           const discard = switchAfterSend(data, pending);
           if (!discard) {
-            const difference = compareLogin(data, updates?.login ?? pending?.latest);
+            const difference = compareLogin(data, updates?.login ?? awaitingActor ?? pending?.latest);
             if (difference === null) return refresh();
             if (difference <= 0) return;
           }
@@ -2551,7 +2603,9 @@ window.onpageshow = () => {
   start();
 };
 window.onpagehide = () => {
-  authChanges?.close();
+  // A dispatched sign-in still owns its outgoing notice until settlement.
+  if (authChanges && settlingLogin) authChanges.onmessage = null;
+  else authChanges?.close();
   authChanges = unconfirmed = null;
   disconnect(true);
   // The back/forward cache must not restore another user's document.

@@ -87,24 +87,20 @@ async function queueWorker(page, body) {
   await expect(message(page)).toBeHidden();
 }
 
+// Use an independent HTTPS request: route.fetch would apply Set-Cookie to
+// the browser context before the held response reaches the sign-in form.
 async function deliver(req, ca, context) {
   // WebKit may omit the HttpOnly cookie from intercepted request headers.
   const cookies = await context.cookies(req.url());
   const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
-  return new Promise((resolve, reject) => {
-    const post = request(req.url(), { method: 'POST', headers: { ...req.headers(), cookie }, ca }, async response => {
-      try {
-        expect(response.statusCode).toBe(200);
-        const chunks = [];
-        for await (const chunk of response) chunks.push(chunk);
-        resolve(JSON.parse(Buffer.concat(chunks)));
-      } catch (error) {
-        reject(error);
-      }
-    });
-    post.on('error', reject);
-    post.end(req.postDataBuffer());
-  });
+  const post = request(req.url(), { method: 'POST', headers: { ...req.headers(), cookie }, ca });
+  const received = once(post, 'response');
+  post.end(req.postDataBuffer());
+  const [response] = await received;
+  expect(response.statusCode).toBe(200);
+  const chunks = [];
+  for await (const chunk of response) chunks.push(chunk);
+  return { headers: response.headers, body: Buffer.concat(chunks) };
 }
 
 for (const loss of ['lost receipt', 'expired login', 'presence-first expiry', 'temporary document refusal'])
@@ -152,7 +148,7 @@ test(`send from a phone, reconcile after ${loss}, and see the agent reply @journ
   await page.route('**/api/review', async route => {
     posting = true;
     try {
-      delivered.resolve(await deliver(route.request(), ca, page.context()));
+      delivered.resolve(JSON.parse((await deliver(route.request(), ca, page.context())).body));
     } catch (error) {
       delivered.reject(error);
     } finally {
@@ -462,7 +458,8 @@ test(`discard a quarantined send on account switch after resume ${restored ? 'af
   expect(cli('feedback', ready.review_id).events).toEqual([]);
 });
 
-for (const state of ['new send', 'awaiting restore', 'restored send', 'new send after resume', 'restored send after resume'])
+for (const state of ['new send', 'awaiting restore', 'restored send', 'new send after resume', 'restored send after resume',
+  'new send after two resumes', 'restored send after two resumes'])
 test(`keep only work prepared after a delayed account switch: ${state} @journey`, async ({ page, context, protectedReview }) => {
   const { start, next, cli } = protectedReview;
   const jo = user('Jo', 'commenter');
@@ -470,7 +467,8 @@ test(`keep only work prepared after a delayed account switch: ${state} @journey`
   const ready = await start([jo, sam]);
   const body = 'Keep only the submission prepared after the switch';
   const older = !state.startsWith('new send');
-  const restart = state.endsWith('after resume');
+  const restart = state.includes('resume');
+  const twice = state.endsWith('two resumes');
   await observeLogins(page, true);
   await gotoReview(page, ready.url);
   await expect(tokenField(page)).toBeVisible();
@@ -491,13 +489,28 @@ test(`keep only work prepared after a delayed account switch: ${state} @journey`
     await expectReviewCleared(page);
     await expect(page.locator('#session-note')).toContainText('unconfirmed submission');
   }
-  if (restart && older) await protectedReview.resume(ready);
+  if (restart && (older || twice)) await protectedReview.resume(ready);
   const other = await context.newPage();
   await gotoReview(other, ready.url);
   await signIn(other, sam);
   await expect.poll(() => page.evaluate(() => !!window.deliverLogin)).toBe(true);
-  if (restart && !older) {
+  if (restart && (!older || twice)) {
     await other.close();
+    if (older) {
+      // Verify this listener for the original send, restore it and lose the
+      // login again. Sam's real notice won't arrive until the next resume.
+      await signIn(page, jo);
+      await button(page, 'Preview review').tap();
+      await button(preview(page), 'Restore unconfirmed submission').tap();
+      await expect(items(page).locator('.review-body')).toHaveText(body);
+      await page.route('**/api/review', async route => {
+        await context.clearCookies();
+        await route.abort();
+      }, { times: 1 });
+      await button(preview(page), 'Retry submission').tap();
+      await expectReviewCleared(page);
+      await expect(page.locator('#session-note')).toContainText('unconfirmed submission');
+    }
     await protectedReview.resume(ready);
   }
   await signIn(page, jo);
@@ -529,6 +542,147 @@ test(`keep only work prepared after a delayed account switch: ${state} @journey`
   await expect(preview(page)).toBeHidden();
   expect(await next()).toMatchObject({ event: 'review.submitted', author: jo.name, cursor: 1,
     submission_id: id, comments: [{ body }] });
+});
+
+test('clear a pending send at the verified resume limit even without Web Locks @journey', async ({ page, context, protectedReview }) => {
+  const jo = user('Jo', 'commenter');
+  const ready = await protectedReview.start([jo]);
+  await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const body = 'Never recover without the full verified history';
+  await queueWorker(page, body);
+  await button(page, 'Preview review').tap();
+  await page.route('**/api/review', async route => {
+    await context.clearCookies();
+    await route.abort();
+  }, { times: 1 });
+  await button(preview(page), 'Send review').tap();
+  await expectReviewCleared(page);
+
+  // Real sign-ins identify each listener, even when no document is available.
+  await page.route('**/api/document', route => route.fulfill({ status: 403 }));
+  for (let restart = 0; restart < 16; restart++) {
+    await protectedReview.resume(ready);
+    await signInUnavailable(page, jo, 403);
+    await expect(page.locator('#session-note')).toContainText('unconfirmed submission');
+  }
+  await page.unroute('**/api/document');
+  await protectedReview.resume(ready);
+  await tokenField(page).fill(jo.token);
+  await button(page, 'Sign in').tap();
+  await expect(page.locator('#session-note')).toContainText('Ask the host to check feedback');
+  await expectReviewCleared(page);
+  await signIn(page, jo);
+  await button(page, 'Preview review').tap();
+  await expectEmptyPreview(page, jo);
+  await expect(page.locator('body')).not.toContainText(body);
+  expect(protectedReview.cli('feedback', ready.review_id).events).toEqual([]);
+});
+
+test('order overlapping form sign-ins through a delayed login response and cookie change @journey', async ({ page, context, protectedReview }) => {
+  const { start, ca, next } = protectedReview;
+  const sam = user('Sam', 'commenter');
+  const jo = user('Jo', 'commenter');
+  const ready = await start([sam, jo]);
+  const other = await context.newPage();
+  await observeLogins(page, true);
+  await gotoReview(other, ready.url);
+  await gotoReview(page, ready.url);
+  await expectSignedOut(other);
+  await expectSignedOut(page);
+
+  const first = Promise.withResolvers();
+  const second = Promise.withResolvers();
+  await other.route('**/api/login', route => first.resolve(route));
+  await page.route('**/api/login', route => second.resolve(route));
+  await tokenField(other).fill(sam.token);
+  await button(other, 'Sign in').tap();
+  const delayed = await first.promise;
+  const { headers, body } = await deliver(delayed.request(), ca, context);
+  expect(headers['doct-login-order']).toBe('1');
+  await tokenField(page).fill(jo.token);
+  await button(page, 'Sign in').tap();
+  // Wait for actual contention, not an arbitrary pause after the second tap.
+  await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending.length)).toBe(1);
+  expect(await context.cookies(ready.url)).toHaveLength(0);
+  await delayed.fulfill({ headers: { ...headers, 'set-cookie': headers['set-cookie'][0] }, body });
+
+  const queued = await second.promise;
+  const current = () => page.evaluate(async () => {
+    const response = await fetch('/api/document');
+    return { order: response.headers.get('Doct-Login-Order'), name: (await response.json()).actor.name };
+  });
+  await expect.poll(() => page.evaluate(() => !!window.deliverLogin)).toBe(true);
+  expect(await current()).toEqual({ order: '1', name: sam.name });
+  await queued.continue();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  expect(await current()).toEqual({ order: '2', name: jo.name });
+
+  // The delayed notice really does predate Jo's send. It must not erase it.
+  const comment = 'Prepared only after the second cookie took effect';
+  await queueWorker(page, comment);
+  await button(page, 'Preview review').tap();
+  await page.route('**/api/review', route => route.abort(), { times: 1 });
+  await button(preview(page), 'Send review').tap();
+  await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
+  const id = await submissionID(page);
+  await page.evaluate(() => window.deliverLogin());
+  await expect(items(page).locator('.review-body')).toHaveText(comment);
+  await button(preview(page), 'Retry submission').tap();
+  await expect(preview(page)).toBeHidden();
+  expect(await next()).toMatchObject({ event: 'review.submitted', author: jo.name, cursor: 1,
+    submission_id: id, comments: [{ body: comment }] });
+});
+
+test('signing out during a dispatched login revokes its cookie without showing the late actor @journey', async ({ page, context, protectedReview }) => {
+  const sam = user('Sam', 'commenter');
+  const ready = await protectedReview.start([sam]);
+  const observer = await context.newPage();
+  await observeLogins(observer);
+  await gotoReview(observer, ready.url);
+  await gotoReview(page, ready.url);
+  await expectSignedOut(observer);
+  await expectSignedOut(page);
+  const posted = Promise.withResolvers();
+  await page.route('**/api/login', route => posted.resolve(route));
+  await tokenField(page).fill(sam.token);
+  await button(page, 'Sign in').tap();
+  const login = await posted.promise;
+  const revoked = page.waitForResponse('**/api/logout');
+  await button(page, 'Sign out').tap();
+  await login.continue();
+  expect((await revoked).status()).toBe(200);
+  await expect.poll(() => observer.evaluate(() => window.handledLogins)).toBe(1);
+  await expectSignedOut(page);
+  expect(await context.cookies(ready.url)).toHaveLength(0);
+});
+
+test('signing out while waiting for another tab cancels the queued sign-in @journey', async ({ page, context, protectedReview }) => {
+  const sam = user('Sam', 'commenter');
+  const jo = user('Jo', 'commenter');
+  const ready = await protectedReview.start([sam, jo]);
+  const other = await context.newPage();
+  await gotoReview(other, ready.url);
+  await gotoReview(page, ready.url);
+  await expectSignedOut(other);
+  await expectSignedOut(page);
+  const first = Promise.withResolvers();
+  await other.route('**/api/login', route => first.resolve(route));
+  await tokenField(other).fill(sam.token);
+  await button(other, 'Sign in').tap();
+  const held = await first.promise;
+  let attempts = 0;
+  page.on('request', req => { if (req.url().endsWith('/api/login')) attempts++; });
+  await tokenField(page).fill(jo.token);
+  await button(page, 'Sign in').tap();
+  await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending.length)).toBe(1);
+  await button(page, 'Sign out').tap();
+  await expectSignedOut(page);
+  await held.abort();
+  await expect(tokenField(other)).toBeEnabled();
+  await expectSignedOut(page);
+  expect(attempts).toBe(0);
 });
 
 for (const change of ['same reviewer via notification', 'same reviewer via stale snapshot', 'different reviewer', 'logout then immediate reauthentication'])

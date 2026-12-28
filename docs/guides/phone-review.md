@@ -132,12 +132,17 @@ replacement token with the same display name.
 
 - If you tried to send without enabling recovery, choose **Restore
   unconfirmed submission** in **Preview review** after signing in again.
-  Reloading, signing out, or signing in with another account removes this
-  memory-only copy. Unsent work without recovery is lost when the login
-  expires.
+  Reloading, signing out, a detected account switch, or more than 16
+  verified restarts removes this memory-only copy. Unsent work without
+  recovery is lost when the login expires.
 - If you saved an encrypted copy, choose **Restore draft** under **Local
   recovery**, and enter the code. Confirm **Use this session** only after
   checking the live presentation and signed-in account.
+
+Use one account per browser profile. Sign out before handing the device
+to someone else. Tabs share a session cookie and can miss an account
+switch, especially if sign-ins overlap in a browser without Web Locks
+or a tab misses a [sign-in notice](../reference/http-api.md#presentation-api).
 
 Choose **Retry submission** to reconcile the existing pending operation.
 Don't retype the batch and press **Send review** again to replace an

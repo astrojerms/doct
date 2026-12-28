@@ -391,9 +391,17 @@ binds draft recovery to the same review, credential, and HTTPS authority.
 It isn't a credential. A successful protected browser login and an
 authenticated browser document response return the same identifier in
 `Doct-Reviewer-ID`, even if that authenticated read can't load the document.
-Clients can discard an unconfirmed send on account change without reading
-the source. They still need a matching authorized snapshot to restore it.
-The protected source-only projection omits `presentation` and the header.
+Those responses also include `Doct-Listener`, an opaque identifier that
+changes on restart, and `Doct-Login-Order`, a positive decimal number that
+increases with each successful browser login on that listener. A document
+response reports the order of the login that authorized the read.
+
+To discard an unconfirmed send based on another tab's account change,
+check that the notice identifies a different reviewer and a later login on
+the same listener than the login that prepared the send. These headers
+don't grant access. Restoring a send still requires a matching authorized
+snapshot. Source-only and bearer responses omit all three headers. The
+protected source-only projection also omits `presentation`.
 
 For the complete [JSON request and receipt fields](presentations.md#live-client-wire):
 

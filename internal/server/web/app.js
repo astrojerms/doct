@@ -1713,7 +1713,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   artifacts.render(view);
   if (initial && view.presentation) {
     presentation = createPresentation({
-      signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, unconfirmed,
+      signal: updates.signal, login: updates.login, request, room, notify, refresh, clearSelection, encoder, unconfirmed,
       presentationChanged: shared ? sessionChanged : presentationChanged,
       getView: () => view, getDraft: () => draft, synced: () => synced, position, syncTargets: () => artifacts.sync(),
       restoreTarget, restoreComposition, closeComposer, updateComposer, questions,
@@ -1832,7 +1832,7 @@ async function request(path, signal, data, reviewer) {
   if (!signal?.aborted && shared && (path === '/api/document' || path === '/api/review' ||
       (participation && data.op !== 'leave' && data.instance === view?.instance))) {
     const reviewerID = path === '/api/document' && reviewerBinding(response.headers.get('Doct-Reviewer-ID'));
-    const expected = view?.presentation?.reviewer_id ?? updates?.reviewerID ?? unconfirmed?.scope.reviewer_id;
+    const expected = view?.presentation?.reviewer_id ?? updates?.login?.reviewerID ?? unconfirmed?.scope.reviewer_id;
     if (reviewerID && expected && reviewerID !== expected) {
       sessionChanged(undefined, true);
     } else if (denied && (reviewerID || expected)) {
@@ -1989,7 +1989,7 @@ async function readUpdates(current) {
   while (current.pending && connected()) {
     current.pending = false;
     current.refused = false;
-    let snapshot, text, articleKey;
+    let snapshot, text, articleKey, login;
     const reviewer = collaboration.requestedHandle();
     const read = workspace ? new AbortController() : null;
     if (read) current.read = read;
@@ -2007,6 +2007,7 @@ async function readUpdates(current) {
       if (text !== current.displayed || reviewer !== current.displayedReviewer) {
         snapshot = JSON.parse(text);
         articleKey = response.headers.get('Doct-Article');
+        if (shared && !view && snapshot.presentation) login = browserLogin(response.headers);
       }
     } catch (error) {
       if (read?.signal.aborted) continue;
@@ -2088,6 +2089,9 @@ async function readUpdates(current) {
       if (read?.signal.aborted || current.refused) continue;
       if (shared && !workspace && !view) {
         if (unconfirmed && !samePendingScope(snapshot)) unconfirmed = null;
+        // Another tab can replace the cookie between login and this read.
+        // Only the login that supplied the accepted view dates new work.
+        current.login = login?.reviewerID === snapshot.presentation?.reviewer_id ? login : undefined;
         showAccount(snapshot.actor, snapshot.presentation);
       }
       render(snapshot, reviewer, bytes);
@@ -2340,6 +2344,21 @@ function reviewerBinding(value) {
   return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : null;
 }
 
+function browserLogin(headers) {
+  const reviewerID = reviewerBinding(headers.get('Doct-Reviewer-ID'));
+  if (!reviewerID) return;
+  return {reviewerID, listener: headers.get('Doct-Listener'), order: Number(headers.get('Doct-Login-Order'))};
+}
+
+// Orders are comparable only within one listener. A notice is never a
+// credential or evidence that the current cookie belongs to its sender.
+function compareLogin(notice, login) {
+  if (!login?.listener || notice.listener !== login.listener ||
+      !Number.isSafeInteger(login.order) || login.order <= 0 ||
+      !Number.isSafeInteger(notice.order) || notice.order <= 0) return null;
+  return notice.order - login.order;
+}
+
 function logoutEpoch() {
   if (!shared) return;
   try {
@@ -2397,13 +2416,13 @@ login.onsubmit = async event => {
     const response = await pending;
     // A successful login proves a switch before a document can be read.
     // A matching ID alone never grants access to the frozen operation.
-    const reviewerID = reviewerBinding(response.headers.get('Doct-Reviewer-ID'));
-    if (!signal.aborted && unconfirmed && reviewerID && reviewerID !== unconfirmed.scope.reviewer_id) unconfirmed = null;
-    authChanges?.postMessage(reviewerID ? {type: 'login', reviewerID} : 'login');
+    const issued = browserLogin(response.headers);
+    if (!signal.aborted && unconfirmed && issued && issued.reviewerID !== unconfirmed.scope.reviewer_id) unconfirmed = null;
+    authChanges?.postMessage(issued ? {type: 'login', ...issued} : 'login');
     const actor = await response.json();
     if (signal.aborted || checkLogout()) return;
     if (unconfirmed && !samePendingActor(actor)) unconfirmed = null;
-    start(actor, reviewerID);
+    start(actor, issued);
   } catch (error) {
     if (signal.aborted) return;
     signInRequired('');
@@ -2447,7 +2466,7 @@ async function signOut(instance) {
 // Before that, logout revokes the browser's current cookie.
 $('#logout').onclick = () => signOut(view?.instance ?? workspace?.instance);
 
-function start(actor, reviewerID) {
+function start(actor, issued) {
   if (!authChanges && shared && typeof BroadcastChannel === 'function') {
     authChanges = new BroadcastChannel('doct:auth-changed');
     authChanges.onmessage = ({data}) => {
@@ -2456,11 +2475,17 @@ function start(actor, reviewerID) {
         if (data === 'logout-without-storage') {
           forgetOtherTabLogin();
         } else if (data === 'login' || data?.type === 'login') {
-          // A later login can supersede our GET before we see this cookie.
-          // Use the notification only to discard, never to authorize restore.
+          // A switch can outlive its cookie but arrive after a newer view.
+          // Date the frozen send separately, even after an explicit restore.
+          const pending = unconfirmed?.login ?? presentation?.pendingLogin;
           const reviewerID = reviewerBinding(data.reviewerID);
-          const expected = view?.presentation?.reviewer_id ?? unconfirmed?.scope.reviewer_id;
-          sessionChanged(undefined, !!reviewerID && reviewerID !== expected);
+          const discard = pending && reviewerID && reviewerID !== pending.reviewerID && compareLogin(data, pending) > 0;
+          if (!discard) {
+            const difference = compareLogin(data, updates?.login ?? pending);
+            if (difference === null) return refresh();
+            if (difference <= 0) return;
+          }
+          sessionChanged(undefined, !!discard);
           start();
         }
       } else {
@@ -2481,7 +2506,7 @@ function start(actor, reviewerID) {
   if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');
   setConnection('Connecting');
   controller = new AbortController();
-  updates = {signal: controller.signal, actor, reviewerID};
+  updates = {signal: controller.signal, actor, login: issued};
   // Don't open a stream until the shared session has been authenticated.
   if (shared) refresh();
   else subscribe(updates);

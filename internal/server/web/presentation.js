@@ -67,7 +67,7 @@ function eligible(thread) {
 
 // The queue belongs to one live binding. Local recovery is deliberately
 // separate from ordinary immediate drafts, even when a thread ID matches.
-export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, getDraft, synced, unconfirmed,
+export function createPresentation({signal, login, request, room, notify, refresh, clearSelection, encoder, getView, getDraft, synced, unconfirmed,
   presentationChanged, position, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, questions, sourceText, navigate}) {
   const {document_id, instance, path, presentation, actor} = getView();
   const {review_id, title, author: presenter, submission_key, reviewer_id, can_finish} = presentation;
@@ -84,7 +84,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   let vault, candidate, operation, discarding = false, saveTimer, change = 0, saveState = '';
   let checkedView, threads;
   const scope = () => ({review_id, document_id, author: reviewer, reviewer_id});
-  let suspended = unconfirmed;
+  let suspended = unconfirmed, preparedLogin = unconfirmed?.login;
   const dirty = () => items.length || note.value || getDraft() || questions.edit || intent || suspended;
   const accepting = () => canSubmit && !finished && !signal.aborted && !intent && !operation && !candidate && !suspended;
   const current = () => !signal.aborted && (actor ? matches(getView()) : reviewer === author.value);
@@ -833,6 +833,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     try {
       if (!replay) {
         intent = submission();
+        preparedLogin = login;
         posted = false;
         after = cursor;
       }
@@ -970,10 +971,13 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     get reselectingTarget() { return !!selecting?.target; },
     // Keep only a non-persisted POST that may have committed, not an
     // unfinished draft. A verified binding still needs an explicit restore.
+    get pendingLogin() {
+      return suspended || (posted && intent && !vault) ? preparedLogin : null;
+    },
     suspend() {
       if (suspended) return suspended;
       if (!actor || !posted || !intent || vault) return null;
-      return {origin: location.origin, scope: scope(), snapshot: {
+      return {origin: location.origin, login: preparedLogin, scope: scope(), snapshot: {
         instance, submission_key, revision: intent.revision, note: intent.note ?? '', noteStale: false,
         items: items.map(({row, ...item}) => item),
         pending: {intent, after}

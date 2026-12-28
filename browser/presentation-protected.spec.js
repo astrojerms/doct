@@ -7,7 +7,7 @@ const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { button, card, expand, useTool } = require('./discussion');
 const { gotoReview } = require('./open');
-const { items, message, preview, submit } = require('./present');
+const { items, message, preview, submissionID, submit } = require('./present');
 const { test: base, user, signIn, tokenField, expectReviewCleared, expectSignedOut } = require('./sharing');
 
 const test = base.extend({
@@ -297,12 +297,43 @@ test(`handle an unavailable review after a pending send: ${action} @journey`, as
   expect(cli('feedback', ready.review_id).events).toEqual([]);
 });
 
+// Observe the receiving tab's actual channel, not a second subscriber that
+// could run before the app. Hold only delivery, not the login or cookie.
+async function observeLogins(page, hold = false) {
+  await page.addInitScript(hold => {
+    window.handledLogins = 0;
+    window.BroadcastChannel = class extends BroadcastChannel {
+      set onmessage(handle) {
+        super.onmessage = event => {
+          if (this.name !== 'doct:auth-changed' || event.data?.type !== 'login') return handle(event);
+          const deliver = () => {
+            handle(event);
+            window.handledLogins++;
+          };
+          if (hold) window.deliverLogin = deliver;
+          else deliver();
+        };
+      }
+    };
+  }, hold);
+}
+
+async function expectEmptyPreview(page, reviewer) {
+  await expect(preview(page)).toBeVisible();
+  await expect(preview(page).locator('#review-author')).toHaveText(reviewer.name);
+  await expect(items(page).locator('.review-body')).toHaveCount(0);
+  await expect(button(preview(page), 'Restore unconfirmed submission')).toBeHidden();
+  await expect(button(preview(page), 'Retry submission')).toBeHidden();
+  await expect(preview(page)).toBeVisible();
+}
+
 for (const state of ['in Preview', 'already quarantined'])
 test(`discard a pending send ${state} when another tab switches accounts and back before a probe completes @journey`, async ({ page, context, protectedReview }) => {
   const { start, path, cli } = protectedReview;
   const jo = user('Jo', 'commenter');
   const sam = user('Sam', 'commenter');
   const ready = await start([jo, sam], { wait: false });
+  await observeLogins(page);
   await gotoReview(page, ready.url);
   await signIn(page, jo);
   const body = 'Do not restore after an intervening login';
@@ -337,10 +368,14 @@ test(`discard a pending send ${state} when another tab switches accounts and bac
   await expectReviewCleared(login);
   if (state === 'in Preview') await expect(preview(page)).toBeVisible();
   const switched = await signInUnavailable(login, sam, 404);
+  await expect.poll(() => page.evaluate(() => window.handledLogins)).toBe(1);
   await blocked.promise;
   await expect(preview(page)).toBeHidden();
   // The original tab cannot see Sam's cookie, even on an authenticated 404.
   const returned = await signInUnavailable(login, jo, 404);
+  await expect.poll(() => page.evaluate(() => window.handledLogins)).toBe(2);
+  expect(await switched.headerValue('Doct-Login-Order')).toBe('2');
+  expect(await returned.headerValue('Doct-Login-Order')).toBe('3');
   // Reauthentication aborts the held browser requests before the test releases them.
   await page.unrouteAll({ behavior: 'ignoreErrors' });
   release.resolve();
@@ -349,9 +384,7 @@ test(`discard a pending send ${state} when another tab switches accounts and bac
   renameSync(`${path}.saved`, path);
   await signIn(page, jo);
   await button(page, 'Preview review').tap();
-  await expect(items(page).locator('.review-body')).toHaveCount(0);
-  await expect(button(preview(page), 'Restore unconfirmed submission')).toBeHidden();
-  await expect(button(preview(page), 'Retry submission')).toBeHidden();
+  await expectEmptyPreview(page, jo);
   await expect(page.locator('body')).not.toContainText(body);
   const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
   for (const response of [switched, returned]) {
@@ -360,6 +393,69 @@ test(`discard a pending send ${state} when another tab switches accounts and bac
     expect(stored).not.toContain(id);
   }
   expect(cli('feedback', ready.review_id).events).toEqual([]);
+});
+
+for (const state of ['new send', 'awaiting restore', 'restored send'])
+test(`keep only work prepared after a delayed account switch: ${state} @journey`, async ({ page, context, protectedReview }) => {
+  const { start, next, cli } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const sam = user('Sam', 'commenter');
+  const ready = await start([jo, sam]);
+  const body = 'Keep only the submission prepared after the switch';
+  const older = state !== 'new send';
+  await observeLogins(page, true);
+  await gotoReview(page, ready.url);
+  await expect(tokenField(page)).toBeVisible();
+
+  async function prepare() {
+    await queueWorker(page, body);
+    await button(page, 'Preview review').tap();
+    await page.route('**/api/review', async route => {
+      if (older) await context.clearCookies(); // The real refresh quarantines this send on 401.
+      await route.abort();
+    }, { times: 1 });
+    await button(preview(page), 'Send review').tap();
+  }
+
+  if (older) {
+    await signIn(page, jo);
+    await prepare();
+    await expectReviewCleared(page);
+    await expect(page.locator('#session-note')).toContainText('unconfirmed submission');
+  }
+  const other = await context.newPage();
+  await gotoReview(other, ready.url);
+  await signIn(other, sam);
+  await expect.poll(() => page.evaluate(() => !!window.deliverLogin)).toBe(true);
+  await signIn(page, jo);
+  if (older) {
+    await button(page, 'Preview review').tap();
+    const restore = button(preview(page), 'Restore unconfirmed submission');
+    await expect(restore).toBeVisible();
+    if (state === 'restored send') {
+      await restore.tap();
+      await expect(items(page).locator('.review-body')).toHaveText(body);
+    }
+    await page.evaluate(() => window.deliverLogin());
+    await expect(page.locator('#connection')).toHaveText('Live');
+    if (!await preview(page).isVisible()) await button(page, 'Preview review').tap();
+    await expectEmptyPreview(page, jo);
+    expect(cli('feedback', ready.review_id).events).toEqual([]);
+    return;
+  }
+
+  await prepare();
+  await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
+  const id = await submissionID(page);
+  await page.evaluate(() => window.deliverLogin());
+  await expect(preview(page)).toBeVisible();
+  await expect(items(page).locator('.review-body')).toHaveText(body);
+  expect(await submissionID(page)).toBe(id);
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+  await button(preview(page), 'Retry submission').tap();
+  await expect(preview(page)).toBeHidden();
+  expect(await next()).toMatchObject({ event: 'review.submitted', author: jo.name, cursor: 1,
+    submission_id: id, comments: [{ body }] });
 });
 
 for (const change of ['same reviewer via notification', 'same reviewer via stale snapshot', 'different reviewer', 'logout then immediate reauthentication'])

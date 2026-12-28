@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,8 @@ import (
 const (
 	cookieName       = "__Host-doct"
 	reviewerIDHeader = "Doct-Reviewer-ID"
+	listenerHeader   = "Doct-Listener"
+	loginOrderHeader = "Doct-Login-Order"
 	loginLifetime    = 12 * time.Hour
 	maxLoginsPerUser = 32
 )
@@ -33,6 +36,7 @@ type principal struct {
 	grants       map[string]string // immutable document ID -> role before selection
 	instance     string
 	reviewerID   string // protected presentation account, stable across logins
+	loginOrder   string // only on issued protected presentation cookies
 	reviewFinish bool
 	expires      time.Time
 	revoked      chan struct{}
@@ -90,9 +94,10 @@ type access struct {
 	policy       policyFile
 	presence     *presenceRoster
 
-	mu      sync.Mutex
-	logins  map[string]*principal
-	revoked bool
+	mu         sync.Mutex
+	logins     map[string]*principal
+	loginOrder uint64
+	revoked    bool
 }
 
 // Invalidation is permanent. In particular, replacing a changed policy with
@@ -251,12 +256,27 @@ func (a *access) issue(previous, token string) (string, *principal) {
 	}
 	a.revokeLocked(previous)
 	id := rand.Text()
-	a.logins[id] = &principal{
+	login := &principal{
 		access: a, actor: user.actor, key: user.key, grants: user.grants, instance: rand.Text(),
 		reviewerID: user.reviewerID, reviewFinish: user.reviewFinish,
 		expires: time.Now().Add(loginLifetime), revoked: make(chan struct{}),
 	}
-	return id, user
+	if a.presentation {
+		a.loginOrder++
+		login.loginOrder = strconv.FormatUint(a.loginOrder, 10)
+	}
+	a.logins[id] = login
+	return id, login
+}
+
+func (s *site) browserIdentity(w http.ResponseWriter, login *principal) {
+	if login.loginOrder == "" {
+		return
+	}
+	h := w.Header()
+	h.Set(reviewerIDHeader, login.reviewerID)
+	h.Set(listenerHeader, s.instance)
+	h.Set(loginOrderHeader, login.loginOrder)
 }
 
 func setLogin(w http.ResponseWriter, id string) {
@@ -295,9 +315,7 @@ func (s *site) login(w http.ResponseWriter, r *http.Request) {
 	setLogin(w, id)
 	// The cookie can take effect even if the actor body or first document
 	// never arrives. This is the same public binding as in the rendered view.
-	if login.reviewerID != "" {
-		w.Header().Set(reviewerIDHeader, login.reviewerID)
-	}
+	s.browserIdentity(w, login)
 	writeJSON(w, http.StatusOK, login.actor)
 }
 
@@ -327,6 +345,8 @@ func (s *site) logout(w http.ResponseWriter, r *http.Request, p *principal) {
 func unauthorized(w http.ResponseWriter) {
 	// The session may have expired during a document read.
 	w.Header().Del(reviewerIDHeader)
+	w.Header().Del(listenerHeader)
+	w.Header().Del(loginOrderHeader)
 	w.Header().Set("WWW-Authenticate", `Bearer realm="doct"`)
 	fail(w, http.StatusUnauthorized, "authentication required")
 }

@@ -125,14 +125,30 @@ func protectedSubmission(t *testing.T, s *site, req review.Submission, c *http.C
 }
 
 func TestProtectedPresentationBrowserIdentity(t *testing.T) {
+	noIdentity := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		for _, header := range []string{"Doct-Reviewer-ID", "Doct-Listener", "Doct-Login-Order"} {
+			if len(w.Header().Values(header)) != 0 {
+				t.Fatalf("unexpected %s on response", header)
+			}
+		}
+	}
+	ordinary, users := sharedSite(t)
+	loginBody := func(token string) string { return fmt.Sprintf(`{"token":%q}`, token) }
+	ordinaryLogin := request(t, ordinary, browserPost(ordinary, "/api/login", loginBody(users.reader), nil), http.StatusOK)
+	noIdentity(ordinaryLogin)
+	read := httptest.NewRequest(http.MethodGet, ordinary.origin+"/api/document", nil)
+	read.AddCookie(ordinaryLogin.Result().Cookies()[0])
+	noIdentity(request(t, ordinary, read, http.StatusOK))
+
 	base := presentationSite(t, nil)
-	var previous string
+	var previous, listener string
 	for range 2 {
 		// Rotate only the credential, keeping the name, role, review and origin.
 		token := rand.Text() + rand.Text()
 		policy := fmt.Sprintf(`{"users":[{"name":"Jo","role":"commenter","token":%q}]}`, token)
 		s, _ := protectedPresentationSite(t, base, policy)
-		w := request(t, s, browserPost(s, "/api/login", fmt.Sprintf(`{"token":%q}`, token), nil), http.StatusOK)
+		w := request(t, s, browserPost(s, "/api/login", loginBody(token), nil), http.StatusOK)
 		cookie := w.Result().Cookies()[0]
 		id := w.Header().Get("Doct-Reviewer-ID")
 		view := protectedPresentationView(t, s, cookie, "", false)
@@ -140,29 +156,44 @@ func TestProtectedPresentationBrowserIdentity(t *testing.T) {
 			t.Fatal("login did not identify the credential for this presentation")
 		}
 		previous = id
+		if marker := w.Header().Get("Doct-Listener"); marker == "" || marker == listener || marker == view.Instance {
+			t.Fatal("listener marker missing, reused after restart or tied to the browser login")
+		} else {
+			listener = marker
+		}
+		checkLogin := func(w *httptest.ResponseRecorder, order string) {
+			t.Helper()
+			h := w.Header()
+			if h.Get("Doct-Reviewer-ID") != id || h.Get("Doct-Listener") != listener || h.Get("Doct-Login-Order") != order {
+				t.Fatalf("response did not identify login %s on this listener", order)
+			}
+		}
+		checkLogin(w, "1")
+		noIdentity(request(t, s, browserPost(s, "/api/login", loginBody(rand.Text()+rand.Text()), nil), http.StatusUnauthorized))
+		second := request(t, s, browserPost(s, "/api/login", loginBody(token), nil), http.StatusOK)
+		checkLogin(second, "2")
 		doc := func() *http.Request { return httptest.NewRequest(http.MethodGet, s.origin+"/api/document", nil) }
 		browser := func() *http.Request {
 			r := doc()
 			r.AddCookie(cookie)
 			return r
 		}
+		// Two concurrent logins for one credential retain their own order.
+		newer := doc()
+		newer.AddCookie(second.Result().Cookies()[0])
+		checkLogin(request(t, s, newer, http.StatusOK), "2")
+		checkLogin(request(t, s, browser(), http.StatusOK), "1")
 		source := browser()
 		source.Header.Set("Doct-View", "source")
 		for _, r := range []*http.Request{source, bearer(doc(), token)} {
-			if request(t, s, r, http.StatusOK).Header().Get("Doct-Reviewer-ID") != "" {
-				t.Fatal("browser identity header on source or bearer response")
-			}
+			noIdentity(request(t, s, r, http.StatusOK))
 		}
 		if err := os.Rename(s.path, s.path+".saved"); err != nil {
 			t.Fatal(err)
 		}
-		if request(t, s, browser(), http.StatusNotFound).Header().Get("Doct-Reviewer-ID") != id {
-			t.Fatal("missing source prevented identification of the browser login")
-		}
-		request(t, s, browserPost(s, "/api/logout", `{}`, cookie), http.StatusOK)
-		if request(t, s, browser(), http.StatusUnauthorized).Header().Get("Doct-Reviewer-ID") != "" {
-			t.Fatal("revoked cookie disclosed browser identity")
-		}
+		checkLogin(request(t, s, browser(), http.StatusNotFound), "1")
+		noIdentity(request(t, s, browserPost(s, "/api/logout", `{}`, cookie), http.StatusOK))
+		noIdentity(request(t, s, browser(), http.StatusUnauthorized))
 		if err := os.Rename(s.path+".saved", s.path); err != nil {
 			t.Fatal(err)
 		}

@@ -344,8 +344,8 @@ func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	case "/api/document":
 		// A tab can learn that its browser cookie changed even when the
 		// presentation source is missing. Never project this on source reads.
-		if b.user.revoked != nil && b.user.reviewerID != "" && r.Header.Get("Doct-View") != "source" {
-			w.Header().Set(reviewerIDHeader, b.user.reviewerID)
+		if r.Header.Get("Doct-View") != "source" {
+			b.site.browserIdentity(w, b.user)
 		}
 		started := time.Now()
 		var v session.View

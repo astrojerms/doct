@@ -388,8 +388,12 @@ human's name; a different `author` can't override it.
 The protected rendered browser view includes `view.actor` and
 `view.presentation.can_finish`. Its opaque `view.presentation.reviewer_id`
 binds draft recovery to the same review, credential, and HTTPS authority.
-It isn't a credential. The protected source-only projection omits
-`presentation`.
+It isn't a credential. A successful protected browser login and an
+authenticated browser document response return the same identifier in
+`Doct-Reviewer-ID`, even if that authenticated read can't load the document.
+Clients can discard an unconfirmed send on account change without reading
+the source. They still need a matching authorized snapshot to restore it.
+The protected source-only projection omits `presentation` and the header.
 
 For the complete [JSON request and receipt fields](presentations.md#live-client-wire):
 

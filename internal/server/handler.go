@@ -342,6 +342,11 @@ func supportsQuestions(r *http.Request) bool {
 func (b binding) serve(w http.ResponseWriter, r *http.Request, route string) {
 	switch route {
 	case "/api/document":
+		// A tab can learn that its browser cookie changed even when the
+		// presentation source is missing. Never project this on source reads.
+		if b.user.revoked != nil && b.user.reviewerID != "" && r.Header.Get("Doct-View") != "source" {
+			w.Header().Set(reviewerIDHeader, b.user.reviewerID)
+		}
 		started := time.Now()
 		var v session.View
 		var err error
@@ -632,6 +637,10 @@ func writeProjection(w http.ResponseWriter, value any) {
 func (b binding) denyDocument(w http.ResponseWriter, err error) {
 	p := b.user
 	if b.site.presentation != nil && (errors.Is(err, review.ErrDenied) || errors.Is(err, os.ErrPermission)) {
+		if !p.authorized() {
+			unauthorized(w)
+			return
+		}
 		fail(w, http.StatusForbidden, "not permitted to access this review")
 		return
 	}

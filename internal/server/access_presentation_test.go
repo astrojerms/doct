@@ -124,6 +124,51 @@ func protectedSubmission(t *testing.T, s *site, req review.Submission, c *http.C
 	return receipt
 }
 
+func TestProtectedPresentationBrowserIdentity(t *testing.T) {
+	base := presentationSite(t, nil)
+	var previous string
+	for range 2 {
+		// Rotate only the credential, keeping the name, role, review and origin.
+		token := rand.Text() + rand.Text()
+		policy := fmt.Sprintf(`{"users":[{"name":"Jo","role":"commenter","token":%q}]}`, token)
+		s, _ := protectedPresentationSite(t, base, policy)
+		w := request(t, s, browserPost(s, "/api/login", fmt.Sprintf(`{"token":%q}`, token), nil), http.StatusOK)
+		cookie := w.Result().Cookies()[0]
+		id := w.Header().Get("Doct-Reviewer-ID")
+		view := protectedPresentationView(t, s, cookie, "", false)
+		if id != view.Presentation.ReviewerID || id == previous {
+			t.Fatal("login did not identify the credential for this presentation")
+		}
+		previous = id
+		doc := func() *http.Request { return httptest.NewRequest(http.MethodGet, s.origin+"/api/document", nil) }
+		browser := func() *http.Request {
+			r := doc()
+			r.AddCookie(cookie)
+			return r
+		}
+		source := browser()
+		source.Header.Set("Doct-View", "source")
+		for _, r := range []*http.Request{source, bearer(doc(), token)} {
+			if request(t, s, r, http.StatusOK).Header().Get("Doct-Reviewer-ID") != "" {
+				t.Fatal("browser identity header on source or bearer response")
+			}
+		}
+		if err := os.Rename(s.path, s.path+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		if request(t, s, browser(), http.StatusNotFound).Header().Get("Doct-Reviewer-ID") != id {
+			t.Fatal("missing source prevented identification of the browser login")
+		}
+		request(t, s, browserPost(s, "/api/logout", `{}`, cookie), http.StatusOK)
+		if request(t, s, browser(), http.StatusUnauthorized).Header().Get("Doct-Reviewer-ID") != "" {
+			t.Fatal("revoked cookie disclosed browser identity")
+		}
+		if err := os.Rename(s.path+".saved", s.path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestProtectedPresentationAuthority(t *testing.T) {
 	readerToken, commenterToken, finisherToken := rand.Text()+rand.Text(), rand.Text()+rand.Text(), rand.Text()+rand.Text()
 	policy := func(commenter, finish string) string {

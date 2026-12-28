@@ -1,14 +1,14 @@
 const { expect } = require('@playwright/test');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { readFileSync, writeFileSync } = require('node:fs');
+const { readFileSync, renameSync, writeFileSync } = require('node:fs');
 const { request } = require('node:https');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { button, card, expand, useTool } = require('./discussion');
 const { gotoReview } = require('./open');
 const { items, message, preview, submit } = require('./present');
-const { test: base, user, signIn, tokenField, expectReviewCleared } = require('./sharing');
+const { test: base, user, signIn, tokenField, expectReviewCleared, expectSignedOut } = require('./sharing');
 
 const test = base.extend({
   protectedReview: async ({ tools, workDir }, use) => {
@@ -21,9 +21,9 @@ const test = base.extend({
     const source = '<h1>Queue report</h1>\n<p>One worker waits. Café: <strong>worker</strong> owns its writes.</p>\n';
     writeFileSync(path, source);
     let server, lines;
-    async function start(users) {
+    async function start(users, { wait = true } = {}) {
       writeFileSync(access, JSON.stringify({ users }), { mode: 0o600 });
-      server = spawn(tools.binary, ['present', path, '--wait', '--json', '--addr', '127.0.0.1:0',
+      server = spawn(tools.binary, ['present', path, ...(wait ? ['--wait'] : []), '--json', '--addr', '127.0.0.1:0',
         '--public-host', 'localhost', '--access', access, '--cert', tools.cert, '--key', tools.key],
       { env, stdio: ['ignore', 'pipe', 'inherit'] });
       lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
@@ -76,9 +76,12 @@ async function queueWorker(page, body) {
   await expect(message(page)).toBeHidden();
 }
 
-function deliver(req, ca) {
+async function deliver(req, ca, context) {
+  // WebKit may omit the HttpOnly cookie from intercepted request headers.
+  const cookies = await context.cookies(req.url());
+  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
   return new Promise((resolve, reject) => {
-    const post = request(req.url(), { method: 'POST', headers: req.headers(), ca }, async response => {
+    const post = request(req.url(), { method: 'POST', headers: { ...req.headers(), cookie }, ca }, async response => {
       try {
         expect(response.statusCode).toBe(200);
         const chunks = [];
@@ -138,7 +141,7 @@ test(`send from a phone, reconcile after ${loss}, and see the agent reply @journ
   await page.route('**/api/review', async route => {
     posting = true;
     try {
-      delivered.resolve(await deliver(route.request(), ca));
+      delivered.resolve(await deliver(route.request(), ca, page.context()));
     } catch (error) {
       delivered.reject(error);
     } finally {
@@ -200,6 +203,92 @@ test(`send from a phone, reconcile after ${loss}, and see the agent reply @journ
     '--author', 'Agent', '--body', reply);
   await expect(card(page, id).locator('.message-body')).toHaveText([body, reply]);
   expect(readFileSync(path, 'utf8')).toBe(source);
+});
+
+for (const action of ['sign out', 'same reviewer', 'different reviewer', 'different reviewer in another tab'])
+test(`handle an unavailable review after a pending send: ${action} @journey`, async ({ page, context, protectedReview }) => {
+  const { start, path, cli } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const sam = user('Sam', 'commenter');
+  // The browser listener stays active while the source is unavailable.
+  // The independent --wait feedback reader instead exits on a missing source.
+  const ready = await start([jo, sam], { wait: false });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const body = 'Private until the source returns';
+  await queueWorker(page, body);
+  await button(page, 'Preview review').tap();
+  const missing = page.waitForResponse(res => res.url().endsWith('/api/document') && res.status() === 404);
+  await page.route('**/api/review', route => {
+    // Let the preflight succeed and freeze the operation before losing the source.
+    renameSync(path, `${path}.saved`);
+    return route.abort();
+  }, { times: 1 });
+  await button(preview(page), 'Send review').tap();
+  await missing;
+  await expectReviewCleared(page);
+  await expect(preview(page)).toBeHidden();
+  await expect(page.locator('body')).not.toContainText(body);
+  await expect(page.locator('#session-note')).toContainText('unconfirmed submission');
+  await expect(button(page, 'Sign out')).toBeVisible();
+
+  const crossTab = action.endsWith('another tab');
+  const login = crossTab ? await context.newPage() : page;
+  if (crossTab) {
+    await gotoReview(login, ready.url);
+    await expectReviewCleared(login);
+  }
+  const actor = action.startsWith('different') ? sam : jo;
+  const signOut = action === 'sign out';
+  const status = action === 'same reviewer' ? 403 : 404;
+  if (!crossTab && !signOut) {
+    // The real login alone must decide a mismatch, even if its first
+    // document response supplies no identity or snapshot.
+    await login.route('**/api/document', route => route.fulfill({ status }), { times: 1 });
+  }
+  const changed = crossTab && page.waitForResponse('**/api/document');
+  const signedIn = login.waitForResponse('**/api/login');
+  const refused = login.waitForResponse('**/api/document');
+  await tokenField(login).fill(actor.token);
+  await button(login, 'Sign in').tap();
+  expect((await signedIn).status()).toBe(200);
+  expect((await refused).status()).toBe(status);
+  if (crossTab) expect((await changed).status()).toBe(404);
+  await expectReviewCleared(login);
+  await expect(button(login, 'Sign out')).toBeVisible();
+  await expectReviewCleared(page);
+  await expect(page.locator('body')).not.toContainText(body);
+
+  if (signOut) {
+    const cookies = await context.cookies(ready.url);
+    expect(cookies).toHaveLength(1);
+    const revoked = page.waitForResponse('**/api/logout');
+    await button(page, 'Sign out').tap();
+    expect((await revoked).status()).toBe(200);
+    await expectSignedOut(page);
+    expect(await context.cookies(ready.url)).toHaveLength(0);
+    // Prove revocation at the server, not just deletion in the browser.
+    await context.addCookies(cookies);
+  }
+  renameSync(`${path}.saved`, path);
+  if (signOut) {
+    const rejected = page.waitForResponse('**/api/document');
+    await page.reload();
+    expect((await rejected).status()).toBe(401);
+    await expectSignedOut(page);
+  }
+  await signIn(page, jo);
+  await button(page, 'Preview review').tap();
+  const restore = button(preview(page), 'Restore unconfirmed submission');
+  await expect(items(page).locator('.review-body')).toHaveCount(0);
+  await expect(button(preview(page), 'Retry submission')).toBeHidden();
+  if (action === 'same reviewer') {
+    await restore.tap();
+    await expect(items(page).locator('.review-body')).toHaveText(body);
+  } else {
+    await expect(restore).toBeHidden();
+  }
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
 });
 
 for (const change of ['same reviewer via notification', 'same reviewer via stale snapshot', 'different reviewer', 'logout then immediate reauthentication'])

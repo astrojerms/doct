@@ -1826,12 +1826,20 @@ async function request(path, signal, data, reviewer) {
   // A missing presentation can also be discovered by the submission itself.
   const {status} = response;
   if (path === '/api/document' && !signal?.aborted) checkLogout();
-  const refused = path === '/api/document' && (status === 401 || status === 403 || status === 404);
+  const denied = status === 403 || status === 404;
+  const refused = path === '/api/document' && (status === 401 || denied);
   const missing = path === '/api/review' && status === 404;
-  if (!signal?.aborted && (protectedReview() || unconfirmed) &&
-      (refused || missing || (path === '/api/review' && status === 401))) {
-    signInRequired(status === 401 ? 'Your session ended. Sign in again to continue.' :
-      'This review is unavailable. Check your access and sign in again.');
+  if (!signal?.aborted && shared && (path === '/api/document' || path === '/api/review' ||
+      (participation && data.op !== 'leave' && data.instance === view?.instance))) {
+    const reviewerID = path === '/api/document' && response.headers.get('Doct-Reviewer-ID');
+    const expected = view?.presentation?.reviewer_id ?? updates?.reviewerID ?? unconfirmed?.scope.reviewer_id;
+    if (reviewerID && expected && reviewerID !== expected) {
+      sessionChanged(undefined, true);
+    } else if (denied && (reviewerID || expected)) {
+      signInRequired('This review is unavailable. Sign out or sign in again when the review is available.', {mayBeSignedIn: true});
+    } else if (status === 401 && !participation && (protectedReview() || unconfirmed)) {
+      signInRequired('Your session ended. Sign in again to continue.');
+    }
   }
   if (!signal?.aborted && view && (refused || (presentation && missing))) {
     rounds.accessLost();
@@ -2270,16 +2278,19 @@ function clearReview(endSession = false) {
   notify('');
 }
 
+function samePendingActor(actor) {
+  return actor?.role === 'commenter' && !actor.agent && !actor.source_write && actor.name === unconfirmed.scope.author;
+}
+
 function samePendingScope(snapshot) {
   const {origin, scope, snapshot: saved} = unconfirmed;
   const metadata = snapshot.presentation;
-  return origin === location.origin && snapshot.actor?.role === 'commenter' &&
-    !snapshot.actor.agent && !snapshot.actor.source_write && snapshot.actor.name === scope.author &&
+  return origin === location.origin && samePendingActor(snapshot.actor) &&
     metadata?.reviewer_id === scope.reviewer_id && metadata.review_id === scope.review_id &&
     snapshot.document_id === scope.document_id && (!saved.pending.intent.finish || metadata.can_finish === true);
 }
 
-function signInRequired(note, {signingOut = false, discard = false, changed = false, snapshot} = {}) {
+function signInRequired(note, {signingOut = false, discard = false, changed = false, mayBeSignedIn = changed, snapshot} = {}) {
   const protectedCommenter = protectedReview() && view.actor.role === 'commenter';
   const epoch = logoutEpoch();
   // Do this before disconnect releases the vault and clears the active UI.
@@ -2289,8 +2300,7 @@ function signInRequired(note, {signingOut = false, discard = false, changed = fa
   if (discard) unconfirmed = null;
   else {
     if (protectedCommenter) unconfirmed = presentation.suspend();
-    // An authenticated snapshot can prove a mismatch. A refusal or a
-    // notification alone cannot identify the incoming reviewer.
+    // A snapshot can also prove a document or capability mismatch.
     if (unconfirmed && snapshot?.actor && !samePendingScope(snapshot)) unconfirmed = null;
   }
   if (unconfirmed) {
@@ -2304,6 +2314,9 @@ function signInRequired(note, {signingOut = false, discard = false, changed = fa
   }
   workspace?.stop();
   clearReview(true);
+  // A refused read doesn't revoke the cookie. No stale account label or
+  // instance survives clearReview; sign-out targets the current cookie.
+  $('#account').hidden = !mayBeSignedIn;
   $('#connection').hidden = true;
   $('#session-note').textContent = note;
   $('#login-error').textContent = '';
@@ -2314,9 +2327,8 @@ function signInRequired(note, {signingOut = false, discard = false, changed = fa
   if (!signingOut) token.focus();
 }
 
-function sessionChanged(snapshot) {
-  signInRequired('The active session changed. Reload to use it, sign out or sign in again.', {changed: true, snapshot});
-  $('#account').hidden = false;
+function sessionChanged(snapshot, discard = false) {
+  signInRequired('The active session changed. Reload to use it, sign out or sign in again.', {changed: true, snapshot, discard});
 }
 
 // Only an opaque logout marker is shared across tabs. Unlike a notification,
@@ -2346,7 +2358,7 @@ function checkLogout() {
 }
 
 function forgetOtherTabLogin() {
-  signInRequired('A sign-out in another tab ended this review session.', {discard: true});
+  signInRequired('A sign-out in another tab ended this review session.', {discard: true, mayBeSignedIn: true});
 }
 
 function invalidateFirstRead() {
@@ -2379,9 +2391,15 @@ login.onsubmit = async event => {
   token.value = '';
   try {
     const response = await pending;
+    // A successful login proves a switch before a document can be read.
+    // A matching ID alone never grants access to the frozen operation.
+    const reviewerID = response.headers.get('Doct-Reviewer-ID');
+    if (!signal.aborted && unconfirmed && reviewerID !== unconfirmed.scope.reviewer_id) unconfirmed = null;
     authChanges?.postMessage('login');
     const actor = await response.json();
-    if (!signal.aborted && !checkLogout()) start(actor);
+    if (signal.aborted || checkLogout()) return;
+    if (unconfirmed && !samePendingActor(actor)) unconfirmed = null;
+    start(actor, reviewerID);
   } catch (error) {
     if (signal.aborted) return;
     signInRequired('');
@@ -2425,7 +2443,7 @@ async function signOut(instance) {
 // Before that, logout revokes the browser's current cookie.
 $('#logout').onclick = () => signOut(view?.instance ?? workspace?.instance);
 
-function start(actor) {
+function start(actor, reviewerID) {
   if (!authChanges && shared && typeof BroadcastChannel === 'function') {
     authChanges = new BroadcastChannel('doct:auth-changed');
     authChanges.onmessage = ({data}) => {
@@ -2457,7 +2475,7 @@ function start(actor) {
   if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');
   setConnection('Connecting');
   controller = new AbortController();
-  updates = {signal: controller.signal, actor};
+  updates = {signal: controller.signal, actor, reviewerID};
   // Don't open a stream until the shared session has been authenticated.
   if (shared) refresh();
   else subscribe(updates);

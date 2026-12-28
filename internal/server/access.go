@@ -18,6 +18,7 @@ import (
 
 const (
 	cookieName       = "__Host-doct"
+	reviewerIDHeader = "Doct-Reviewer-ID"
 	loginLifetime    = 12 * time.Hour
 	maxLoginsPerUser = 32
 )
@@ -224,7 +225,7 @@ func (a *access) revokeLocked(id string) {
 	}
 }
 
-func (a *access) issue(previous, token string) (string, *session.Actor) {
+func (a *access) issue(previous, token string) (string, *principal) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.policyActiveLocked() {
@@ -245,7 +246,7 @@ func (a *access) issue(previous, token string) (string, *session.Actor) {
 			}
 		}
 		if active >= maxLoginsPerUser {
-			return "", user.actor
+			return "", user
 		}
 	}
 	a.revokeLocked(previous)
@@ -255,7 +256,7 @@ func (a *access) issue(previous, token string) (string, *session.Actor) {
 		reviewerID: user.reviewerID, reviewFinish: user.reviewFinish,
 		expires: time.Now().Add(loginLifetime), revoked: make(chan struct{}),
 	}
-	return id, user.actor
+	return id, user
 }
 
 func setLogin(w http.ResponseWriter, id string) {
@@ -282,8 +283,8 @@ func (s *site) login(w http.ResponseWriter, r *http.Request) {
 	if len(cookies) == 1 {
 		previous = cookies[0].Value
 	}
-	id, actor := s.access.issue(previous, credentials.Token)
-	if actor == nil {
+	id, login := s.access.issue(previous, credentials.Token)
+	if login == nil {
 		unauthorized(w)
 		return
 	}
@@ -292,7 +293,12 @@ func (s *site) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setLogin(w, id)
-	writeJSON(w, http.StatusOK, actor)
+	// The cookie can take effect even if the actor body or first document
+	// never arrives. This is the same public binding as in the rendered view.
+	if login.reviewerID != "" {
+		w.Header().Set(reviewerIDHeader, login.reviewerID)
+	}
+	writeJSON(w, http.StatusOK, login.actor)
 }
 
 func (s *site) logout(w http.ResponseWriter, r *http.Request, p *principal) {
@@ -319,6 +325,8 @@ func (s *site) logout(w http.ResponseWriter, r *http.Request, p *principal) {
 }
 
 func unauthorized(w http.ResponseWriter) {
+	// The session may have expired during a document read.
+	w.Header().Del(reviewerIDHeader)
 	w.Header().Set("WWW-Authenticate", `Bearer realm="doct"`)
 	fail(w, http.StatusUnauthorized, "authentication required")
 }

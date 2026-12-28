@@ -7,7 +7,7 @@ const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { button, card, expand, useTool } = require('./discussion');
 const { gotoReview } = require('./open');
-const { items, message, preview, submissionID, submit } = require('./present');
+const { coverNote, items, message, note, preview, submissionID, submit } = require('./present');
 const { test: base, user, signIn, tokenField, expectReviewCleared, expectSignedOut } = require('./sharing');
 
 const test = base.extend({
@@ -75,7 +75,7 @@ const test = base.extend({
 
 test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
 
-async function queueWorker(page, body) {
+async function composeWorker(page, body) {
   await useTool(page, 'Search', 'touch');
   await page.locator('#query').fill('worker');
   const matches = page.locator('#results button[data-start]');
@@ -83,6 +83,10 @@ async function queueWorker(page, body) {
   await matches.last().tap();
   await button(page, 'Comment on match').tap();
   await message(page).fill(body);
+}
+
+async function queueWorker(page, body) {
+  await composeWorker(page, body);
   await button(page, 'Queue comment').tap();
   await expect(message(page)).toBeHidden();
 }
@@ -224,6 +228,115 @@ async function signInUnavailable(page, actor, status) {
   await expect(button(page, 'Sign out')).toBeVisible();
   return response;
 }
+
+for (const transition of ['same session', 'protected draft', 'expired login', 'replacement login', 'different account', 'unverified refusal'])
+test(`hide unsent work while the document is unavailable: ${transition} @journey`, async ({ page, context, protectedReview }) => {
+  const { start, path, cli } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const sam = user('Sam', 'commenter');
+  const ready = await start([jo, sam], { wait: false });
+  // Require the authenticated read itself to catch a changed cookie.
+  await page.addInitScript(() => { window.BroadcastChannel = undefined; });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const body = 'Queued before the file disappeared';
+  const composition = 'Still typing this question';
+  const cover = 'Private introduction';
+  await queueWorker(page, body);
+  await button(page, 'Preview review').tap();
+  await coverNote(page, cover);
+  if (transition === 'protected draft') {
+    await expand(preview(page), 'Local recovery');
+    await button(preview(page), 'Protect draft').tap();
+    await expect(page.locator('#recovery-code')).toBeVisible();
+  }
+  await page.keyboard.press('Escape');
+  await composeWorker(page, composition);
+  let sends = 0;
+  page.on('request', req => { if (req.url().endsWith('/api/review')) sends++; });
+  const refusal = page.waitForResponse(res => res.url().endsWith('/api/document') && res.status() === 404);
+  renameSync(path, `${path}.saved`);
+  expect(await (await refusal).headerValue('Doct-Reviewer-ID')).toBeTruthy();
+  const retry = button(page, 'Retry');
+  await expect(retry).toBeVisible();
+  await expect(button(page, 'Sign out')).toBeVisible();
+  await expect(page.locator('#document')).not.toContainText('Queue report');
+  await expect(page.locator('#name')).toBeEmpty();
+  await expect(preview(page)).toBeHidden();
+  await expect(items(page)).toHaveCount(0);
+  await expect(message(page)).toHaveValue('');
+  await expect(note(page)).toHaveValue('');
+  const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  for (const text of [body, composition, cover]) expect(stored).not.toContain(text);
+
+  if (transition === 'same session' || transition === 'protected draft') {
+    renameSync(`${path}.saved`, path);
+    await expect(page.locator('#connection')).toHaveText('Live');
+    await expect(message(page)).toHaveValue(composition);
+    await expect(button(page, 'Queue comment')).toBeEnabled();
+    await button(page, 'Preview review').tap();
+    await expect(items(page).locator('.review-body')).toHaveText(body);
+    await expect(note(page)).toHaveValue(cover);
+    await expect(button(preview(page), 'Send review')).toBeDisabled();
+    if (transition === 'protected draft') {
+      await coverNote(page, 'A change after reconnecting');
+      await expect(page.locator('#recovery-status')).toHaveText('Saved locally');
+    }
+  } else {
+    if (transition === 'expired login') {
+      await context.clearCookies();
+    } else if (transition === 'unverified refusal') {
+      await page.route('**/api/document', route => route.fulfill({ status: 403 }), { times: 1 });
+    } else {
+      const other = await context.newPage();
+      await gotoReview(other, ready.url);
+      await expectReviewCleared(other);
+      await signInUnavailable(other, transition === 'different account' ? sam : jo, 404);
+    }
+    await expectReviewCleared(page);
+    renameSync(`${path}.saved`, path);
+    await signIn(page, jo);
+    await expect(message(page)).toHaveValue('');
+    await button(page, 'Preview review').tap();
+    await expectEmptyPreview(page, jo);
+    await expect(note(page)).toHaveValue('');
+  }
+  expect(sends).toBe(0);
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+});
+
+test('an authenticated refusal before posting leaves the draft editable, never pending @journey', async ({ page, protectedReview }) => {
+  const { start, path, cli } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const ready = await start([jo], { wait: false });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  await button(page, 'Preview review').tap();
+  await coverNote(page, 'Check this revision');
+  let sends = 0;
+  page.on('request', req => { if (req.url().endsWith('/api/review')) sends++; });
+  let missing = false;
+  await page.route('**/api/document', async route => {
+    if (await page.locator('#review-status').textContent() === 'Sending…' && !missing) {
+      missing = true;
+      renameSync(path, `${path}.saved`);
+    }
+    await route.continue();
+  });
+  await button(preview(page), 'Send review').tap();
+  await expect(button(page, 'Retry')).toBeVisible();
+  // The refusal can abort another document request already intercepted here.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  renameSync(`${path}.saved`, path);
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await button(page, 'Preview review').tap();
+  await expect(note(page)).toHaveValue('Check this revision');
+  await expect(note(page)).toBeEditable();
+  await expect(button(preview(page), 'Send review')).toBeEnabled();
+  await expect(button(preview(page), 'Retry submission')).toBeHidden();
+  expect(sends).toBe(0);
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+});
 
 for (const action of ['sign out', 'same reviewer', 'different reviewer', 'different reviewer in another tab'])
 test(`handle an unavailable review after a pending send: ${action} @journey`, async ({ page, context, protectedReview }) => {
@@ -580,6 +693,57 @@ test('clear a pending send at the verified resume limit even without Web Locks @
   expect(protectedReview.cli('feedback', ready.review_id).events).toEqual([]);
 });
 
+for (const stage of ['queued', 'dispatched'])
+test(`a peer login discards an older send but not a ${stage} sign-in @journey`, async ({ page, context, protectedReview }) => {
+  const jo = user('Jo', 'commenter');
+  const sam = user('Sam', 'commenter');
+  const ready = await protectedReview.start([jo, sam]);
+  await observeLogins(page, true);
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  await queueWorker(page, 'Do not recover this send after a switch');
+  await button(page, 'Preview review').tap();
+  await page.route('**/api/review', async route => {
+    await context.clearCookies();
+    await route.abort();
+  }, { times: 1 });
+  await button(preview(page), 'Send review').tap();
+  await expectReviewCleared(page);
+  await expect(page.locator('#session-note')).toContainText('unconfirmed submission');
+
+  const other = await context.newPage();
+  await gotoReview(other, ready.url);
+  await signIn(other, sam);
+  await page.waitForFunction(() => !!window.deliverLogin);
+  if (stage === 'queued') {
+    await other.evaluate(() => new Promise(held => {
+      navigator.locks.request('doct:login', () => new Promise(release => {
+        window.releaseLogin = release;
+        held();
+      }));
+    }));
+  }
+  const posted = Promise.withResolvers();
+  await page.route('**/api/login', route => posted.resolve(route));
+  await tokenField(page).fill(jo.token);
+  await button(page, 'Sign in').tap();
+  if (stage === 'queued') {
+    await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending.length)).toBe(1);
+  } else await posted.promise;
+  await page.evaluate(() => window.deliverLogin());
+  await expect(page.locator('#session-note')).toHaveText('Signing in…');
+  await expect(page.locator('#name')).toBeEmpty();
+  await expect(page.locator('#document')).toBeEmpty();
+  if (stage === 'queued') await other.evaluate(() => window.releaseLogin());
+  const signedIn = page.waitForResponse('**/api/login');
+  await (await posted.promise).continue();
+  expect(await (await signedIn).headerValue('Doct-Login-Order')).toBe('3');
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await button(page, 'Preview review').tap();
+  await expectEmptyPreview(page, jo);
+  expect(protectedReview.cli('feedback', ready.review_id).events).toEqual([]);
+});
+
 test('order overlapping form sign-ins through a delayed login response and cookie change @journey', async ({ page, context, protectedReview }) => {
   const { start, ca, next } = protectedReview;
   const sam = user('Sam', 'commenter');
@@ -714,6 +878,36 @@ test(`signing out across tabs: ${scenario} @journey`, async ({ page, context, pr
   if (missed) await signIn(page, sam);
 });
 
+async function expectSignOutRequest(page) {
+  await expectReviewCleared(page);
+  await expect(page.locator('#session-note')).toContainText('Check that tab for confirmation');
+  await expect(button(page, 'Sign out')).toBeVisible();
+}
+
+test('a peer clears private work without claiming a failed sign-out succeeded @journey', async ({ page, context, protectedReview }) => {
+  const jo = user('Jo', 'commenter');
+  const ready = await protectedReview.start([jo]);
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const peer = await context.newPage();
+  await gotoReview(peer, ready.url);
+  await expect(peer.locator('#connection')).toHaveText('Live');
+  await queueWorker(peer, 'Remove this work on request');
+  const held = Promise.withResolvers();
+  await page.route('**/api/logout', route => held.resolve(route));
+  await button(page, 'Sign out').tap();
+  const logout = await held.promise;
+  await expectSignOutRequest(peer);
+  await expect(items(peer)).toHaveCount(0);
+  await logout.abort();
+  await expect(button(page, 'Retry sign out')).toBeVisible();
+  await expectSignOutRequest(peer);
+  expect(await peer.evaluate(async () => (await fetch('/api/document')).status)).toBe(200);
+  await button(peer, 'Sign out').tap();
+  await expectSignedOut(peer);
+  expect(await peer.evaluate(async () => (await fetch('/api/document')).status)).toBe(401);
+});
+
 test('a guarded sign-out does not claim success or revoke a replacement login @journey', async ({ page, context, protectedReview }) => {
   const sam = user('Sam', 'commenter');
   const jo = user('Jo', 'commenter');
@@ -736,6 +930,7 @@ test('a guarded sign-out does not claim success or revoke a replacement login @j
   expect((await guarded).status()).toBe(409);
   await expectReviewCleared(page);
   await expect(page.locator('#session-note')).toContainText('active session changed');
+  await expectSignOutRequest(other);
   expect(await page.evaluate(async () => (await (await fetch('/api/document')).json()).actor.name)).toBe(jo.name);
   await button(page, 'Sign out').tap();
   await expectSignedOut(page);

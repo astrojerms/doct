@@ -409,6 +409,8 @@ hints until an authenticated response identifies one.
 With Web Locks, same-origin sign-ins and sign-outs take turns changing the
 session cookie. Signing out waits for a sign-in already sent and cancels
 earlier queued sign-ins that observe the logout marker in shared storage.
+A sign-in notice doesn't cancel another tab's queued sign-in. A logout
+marker signals a request, not proof that the server revoked the session.
 A changed `instance` still prevents signing out a replacement login.
 Without Web Locks, overlapping responses can install cookies out of order.
 A tab can miss an intervening account

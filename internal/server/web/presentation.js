@@ -418,7 +418,7 @@ export function createPresentation({signal, login, request, room, notify, refres
     return altered;
   }
 
-  function snapshot() {
+  function snapshot(includePending = true) {
     const draft = getDraft();
     return {
       instance, submission_key, revision, note: note.value, noteStale,
@@ -426,7 +426,7 @@ export function createPresentation({signal, login, request, room, notify, refres
       ...(questions.edit && {answerEdit: structuredClone(questions.edit)}),
       composition: draft?.private ? contribution(draft, $('#message').value) : null,
       editing: editing ? {index: items.indexOf(editing), body: editing.row.querySelector('textarea').value} : null,
-      pending: intent ? {intent, after, payload: base64(payload)} : null
+      pending: includePending && intent ? {intent, after, payload: base64(payload)} : null
     };
   }
 
@@ -510,7 +510,9 @@ export function createPresentation({signal, login, request, room, notify, refres
     stopInspecting();
     update();
     try {
-      await run(AbortSignal.any([signal, active.controller.signal]));
+      // A completed vault can move with a paused draft. Only an action
+      // still in progress is cancelled with the current view.
+      await run(active.controller.signal);
     } catch (err) {
       if (current() && operation === active) storageError.textContent = err.message;
     } finally {
@@ -573,7 +575,7 @@ export function createPresentation({signal, login, request, room, notify, refres
     }
     vault = saved.vault;
     saveState = vault ? 'Saved locally' : '';
-    if (altered || rebound) checkpoint();
+    if (altered || rebound || saved.unsaved) checkpoint();
     content.scrollTop = list.scrollTop = 0;
   }
 
@@ -949,6 +951,7 @@ export function createPresentation({signal, login, request, room, notify, refres
   }
   send.onclick = confirm.onclick = retry.onclick = submit;
   signal.addEventListener('abort', () => {
+    operation?.controller.abort();
     release();
     operation = null;
     stopInspecting();
@@ -971,6 +974,16 @@ export function createPresentation({signal, login, request, room, notify, refres
     get accepting() { return accepting(); },
     get reselectingText() { return !!selecting && !selecting.target; },
     get reselectingTarget() { return !!selecting?.target; },
+    // A preflight that never posted leaves editable work. A frozen
+    // submission instead follows the existing receipt or vault path.
+    pauseDraft() {
+      if (actor?.role !== 'commenter' || suspended || (intent && (posted || vault)) || (discarding && operation) ||
+          !(items.length || note.value || getDraft() || questions.edit || vault)) return;
+      const saved = {matches, snapshot: snapshot(false), vault, unsaved: saveState !== 'Saved locally', warnBeforeLeaving};
+      vault = null;
+      return saved;
+    },
+    resumeDraft: adopt,
     // Keep only a non-persisted POST that may have committed, not an
     // unfinished draft. A verified binding still needs an explicit restore.
     get pendingLogins() {
@@ -1002,7 +1015,7 @@ export function createPresentation({signal, login, request, room, notify, refres
       modal.close();
       release();
       items.length = 0;
-      editing = selecting = intent = payload = suspended = null;
+      editing = selecting = intent = payload = suspended = checkedView = threads = null;
       list.replaceChildren();
       note.value = storageError.textContent = '';
       noteDetails.open = recoveryOptions.open = $('#review-details').open = false;

@@ -1729,6 +1729,10 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   // Recheck private work against the verified inventory before showing
   // queued answers beside the current prompts.
   questions.verify(redraw);
+  if (updates.paused) {
+    presentation.resumeDraft(updates.paused);
+    updates.paused = null;
+  }
   updateComposer();
   questions.render(redraw);
   if (presentation && !presentation.accepting && (searchHit || selected)) clearSelection();
@@ -1835,9 +1839,13 @@ async function request(path, signal, data, reviewer) {
     const reviewerID = issued?.reviewerID;
     const expected = view?.presentation?.reviewer_id ?? updates?.login?.reviewerID ?? unconfirmed?.scope.reviewer_id;
     if (reviewerID) observeLogin(issued, expected);
-    if (!signal?.aborted && denied && (reviewerID || expected)) {
-      signInRequired('This review is unavailable. Sign out or sign in again when the review is available.', {mayBeSignedIn: true});
-    } else if (status === 401 && !participation && (protectedReview() || unconfirmed)) {
+    if (!signal?.aborted && updates?.paused && reviewerID && compareLogin(issued, updates.login) !== 0) {
+      sessionChanged();
+    } else if (!signal?.aborted && denied && (reviewerID || expected)) {
+      if (!pauseDraft(issued)) {
+        signInRequired('This review is unavailable. Sign out or sign in again when the review is available.', {mayBeSignedIn: true});
+      }
+    } else if (status === 401 && !participation && (protectedReview() || updates?.paused || unconfirmed)) {
       signInRequired('Your session ended. Sign in again to continue.');
     }
   }
@@ -1946,6 +1954,25 @@ async function refresh() {
   return current.refreshing;
 }
 
+// An authenticated refusal can suspend editable work, not authorize its
+// display. Retire the old stream, probes and conditional article together.
+function pauseDraft(issued) {
+  if (compareLogin(issued, updates?.login) !== 0 || issued.reviewerID !== updates.login.reviewerID) return false;
+  if (updates.paused) return true;
+  const paused = presentation?.pauseDraft();
+  if (!paused) return false;
+  disconnect();
+  clearReview(true);
+  controller = new AbortController();
+  updates = {signal: controller.signal, login: issued, paused};
+  window.addEventListener('beforeunload', paused.warnBeforeLeaving);
+  $('#account').hidden = false;
+  setConnection('Retrying', 'Review unavailable.');
+  showFirstReadError();
+  refresh();
+  return true;
+}
+
 function showFirstReadError() {
   const existing = article.querySelector('.read-error');
   if (existing) {
@@ -1953,6 +1980,10 @@ function showFirstReadError() {
     return;
   }
   const error = $('#read-error-template').content.cloneNode(true);
+  if (updates.paused) {
+    error.querySelector('[role="alert"] p').textContent =
+      'Keep this tab open. Retry now or wait for the document to return. Your private draft can reopen only in this session.';
+  }
   const retry = error.querySelector('button');
   const status = error.querySelector('[role="status"]');
   retry.onclick = () => {
@@ -1995,7 +2026,7 @@ async function readUpdates(current) {
     if (read) current.read = read;
     try {
       const deadline = read ? AbortSignal.any([signal, read.signal, AbortSignal.timeout(15000)]) :
-        presentation ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : signal;
+        presentation || current.paused ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : signal;
       const response = await request(`${current.prefix || ''}/api/document`, deadline, undefined, reviewer);
       text = await documentText(response);
       if (!connected()) break;
@@ -2062,6 +2093,10 @@ async function readUpdates(current) {
         // A cookie belongs to the browser, not the tab. Never transfer a
         // selection or draft to a replacement login, even for the same name.
         const actor = view?.actor || current.actor;
+        if (!view && orderedLogin(current.login) && (compareLogin(login, current.login) !== 0 ||
+            login.reviewerID !== current.login.reviewerID)) return sessionChanged(snapshot);
+        if (current.paused && (!current.paused.matches(snapshot) || typeof snapshot.markdown !== 'string' ||
+            !Array.isArray(snapshot.threads))) return sessionChanged(snapshot);
         if (!snapshot.actor || snapshot.actor.agent || (view && (view.instance !== snapshot.instance ||
             view.actor.source_write !== snapshot.actor.source_write)) ||
             (actor && (actor.name !== snapshot.actor.name || actor.role !== snapshot.actor.role))) {
@@ -2229,6 +2264,11 @@ async function save(action) {
 }
 
 function disconnect(leavePresence = false) {
+  if (updates?.paused) {
+    window.removeEventListener('beforeunload', updates.paused.warnBeforeLeaving);
+    updates.paused.vault?.close();
+    updates.paused = null;
+  }
   presence.clear(leavePresence);
   controller?.abort();
   loginAttempt = null;
@@ -2423,7 +2463,7 @@ function checkLogout() {
   // A storage event or refresh can advance seenLogout while it waits.
   if (epoch === (loginAttempt ? loginAttempt.epoch : seenLogout)) return false;
   seenLogout = epoch;
-  if (protectedReview() || unconfirmed || loginAttempt) {
+  if (protectedReview() || updates?.paused || unconfirmed || loginAttempt) {
     forgetOtherTabLogin();
     return true;
   }
@@ -2432,7 +2472,8 @@ function checkLogout() {
 }
 
 function forgetOtherTabLogin() {
-  signInRequired('A sign-out in another tab ended this review session.', {discard: true, mayBeSignedIn: true});
+  signInRequired('Someone requested a sign-out in another tab. Check that tab for confirmation or choose Sign out here.',
+    {discard: true, mayBeSignedIn: true});
 }
 
 function invalidateFirstRead() {
@@ -2480,7 +2521,6 @@ function signInRequest(credentials, signal) {
       const issued = browserLogin(response.headers);
       channel?.postMessage(issued ? {type: 'login', ...issued} : 'login');
       if (!signal.aborted && issued) {
-        loginAttempt.issued = issued;
         observeLogin(issued, unconfirmed?.scope.reviewer_id, true);
       } else if (issued && channel === authChanges) {
         const pending = pendingLogins();
@@ -2500,7 +2540,7 @@ login.onsubmit = async event => {
   const credentials = {token: token.value};
   // Discard work predating a missed logout, not this new explicit sign-in.
   checkLogout();
-  loginAttempt = {epoch: seenLogout};
+  const attempt = loginAttempt = {epoch: seenLogout};
   $('#login-error').textContent = '';
   $('#session-note').textContent = 'Signing in…';
   token.disabled = $('#signin').disabled = true;
@@ -2523,7 +2563,7 @@ login.onsubmit = async event => {
   } catch (error) {
     if (signal.aborted || checkLogout()) return;
     signInRequired('');
-    if (error.status === 401 && !previousSession) {
+    if (error.status === 401 && !previousSession && !attempt.peerLogin) {
       $('#login-error').textContent = 'That access token was not accepted. Check it and try again.';
       return;
     }
@@ -2567,14 +2607,14 @@ async function signOut(instance) {
 }
 // Guard against a changed login whenever a snapshot supplied an instance.
 // Before that, logout revokes the browser's current cookie.
-$('#logout').onclick = () => signOut(view?.instance ?? workspace?.instance);
+$('#logout').onclick = () => signOut(view?.instance ?? updates?.paused?.snapshot.instance ?? workspace?.instance);
 
 function start(actor, issued) {
   if (!authChanges && shared && typeof BroadcastChannel === 'function') {
     authChanges = new BroadcastChannel('doct:auth-changed');
     authChanges.onmessage = ({data}) => {
       if (checkLogout()) return;
-      if (protectedReview() || unconfirmed || loginAttempt) {
+      if (protectedReview() || updates?.paused || unconfirmed || loginAttempt) {
         if (data === 'logout-without-storage') {
           forgetOtherTabLogin();
         } else if (data === 'login' || data?.type === 'login') {
@@ -2582,8 +2622,15 @@ function start(actor, issued) {
           // Date the frozen send separately, even after an explicit restore.
           const pending = pendingLogins();
           const discard = switchAfterSend(data, pending);
+          // A peer can invalidate an older send, but it doesn't cancel
+          // this form or select an account for the person signing in.
+          if (loginAttempt) {
+            if (discard) unconfirmed = null;
+            loginAttempt.peerLogin = true;
+            return;
+          }
           if (!discard) {
-            const difference = compareLogin(data, updates?.login ?? loginAttempt?.issued ?? pending?.latest);
+            const difference = compareLogin(data, updates?.login ?? pending?.latest);
             if (difference === null) return refresh();
             if (difference <= 0) return;
           }
@@ -2602,7 +2649,7 @@ function start(actor, issued) {
   // A fresh tab may already have an HttpOnly cookie. Keep sign-out
   // available even if the first snapshot stalls or never arrives.
   $('#account').hidden = !shared;
-  if (actor) showAccount(actor);
+  if (actor && !issued) showAccount(actor);
   if (workspace) return workspace.start(actor);
   if (!shared) $('#filename').hidden = reviewNav.hidden = $('main').hidden = false;
   if (!CSS.highlights) notify('This browser cannot display passage highlights. Use a browser with CSS Highlight support.');

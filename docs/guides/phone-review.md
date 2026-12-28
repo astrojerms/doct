@@ -125,6 +125,13 @@ and choose **Protect draft**. Keep the recovery code separately. This
 keeps an encrypted copy in the same browser profile and HTTPS origin,
 bound to this presentation and your authenticated account.
 
+If the host's file becomes unavailable while you're drafting, keep the
+tab open. When doct can verify the same login, it hides the document and
+your work. Choose **Retry** or wait for the document to return. The draft
+reopens only in the same live session. Nothing sends automatically.
+Without encrypted recovery, reloading, signing out, or replacing that
+login loses unsent work, even if you sign in with the same token.
+
 If the connection drops or the sign-in expires, keep the original tab
 open. If the page asks you to sign in again, verify the trusted HTTPS
 destination and use the same credential, not another account or a
@@ -140,11 +147,13 @@ replacement token with the same display name.
   checking the live presentation and signed-in account.
 
 Use one account per browser profile. Before handing the device to someone
-else, wait for sign-out confirmation. If the session changed, check the
-current account and sign out again. Tabs share a session cookie. Avoid
-overlapping sign-ins and sign-outs, especially if the browser blocks
-shared storage or lacks Web Locks. A tab can miss an account switch if
-it misses a [sign-in notice](../reference/http-api.md#presentation-api).
+else, wait for confirmation in the tab where you chose **Sign out**.
+A sign-out request in another tab isn't confirmation. If the session
+changed, check the current account and sign out again. Tabs share a
+session cookie. Avoid overlapping sign-ins and sign-outs, especially if
+the browser blocks shared storage or lacks Web Locks. A tab can miss an
+account switch if it misses a
+[sign-in notice](../reference/http-api.md#presentation-api).
 
 Choose **Retry submission** to reconcile the existing pending operation.
 Don't retype the batch and press **Send review** again to replace an

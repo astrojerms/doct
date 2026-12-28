@@ -155,10 +155,15 @@ the browser blocks shared storage or lacks Web Locks. A tab can miss an
 account switch if it misses a
 [sign-in notice](../reference/http-api.md#presentation-api).
 
-Choose **Retry submission** to reconcile the existing pending operation.
-Don't retype the batch and press **Send review** again to replace an
-uncertain send. A newer cursor or a finished review isn't proof that your
-particular request succeeded.
+Use only one tab to recover a draft. The browser saves the exact submission
+just before sending it. If the tab crashes at that point, or another tab
+opens the saved copy while the send is interrupted, the copy can show a
+pending submission even if the server never received it.
+
+Choose **Retry submission** to send that exact request or confirm it if
+the server already received it. Don't retype the batch and press **Send
+review** again to replace an uncertain send. A newer cursor or a finished
+review isn't proof that your particular request succeeded.
 
 If the listener stopped before you received a finish receipt:
 

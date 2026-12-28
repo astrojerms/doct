@@ -426,6 +426,129 @@ test(`an authenticated refusal before posting leaves the draft editable, never p
   expect(cli('feedback', ready.review_id).events).toEqual([]);
 });
 
+for (const stage of ['during encryption', 'after commit', 'after another tab claims the retry'])
+test(`a presence refusal interrupts the pending checkpoint ${stage} @journey`, async ({ page, context, protectedReview }) => {
+  const { start, path, cli } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const ready = await start([jo], { wait: false });
+  await pausePolling(page);
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  await joinPresence(page);
+  await button(page, 'Preview review').tap();
+  const body = 'Editable until the request starts';
+  await coverNote(page, body);
+  const code = await protectDraft(page);
+  const sends = [];
+  context.on('request', req => { if (req.url().endsWith('/api/review')) sends.push(req); });
+
+  // Hold only the next vault write, not the request seal. In the second
+  // case the real transaction is already durable when cancellation arrives.
+  await page.evaluate(beforeCommit => {
+    const held = new Promise(resolve => { window.releaseCheckpoint = resolve; });
+    window.checkpointHeld = new Promise(resolve => {
+      if (beforeCommit) {
+        const encrypt = crypto.subtle.encrypt;
+        crypto.subtle.encrypt = async function(params, ...args) {
+          const result = await encrypt.call(this, params, ...args);
+          if (params.additionalData) {
+            crypto.subtle.encrypt = encrypt;
+            resolve();
+            await held;
+          }
+          return result;
+        };
+      } else {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function(...args) {
+          if (this.name === 'drafts') {
+            IDBObjectStore.prototype.put = put;
+            const tx = this.transaction;
+            const complete = tx.oncomplete;
+            tx.oncomplete = async event => {
+              resolve();
+              await held;
+              complete.call(tx, event);
+            };
+          }
+          return put.apply(this, args);
+        };
+      }
+    });
+  }, stage === 'during encryption');
+  await button(preview(page), 'Send review').tap();
+  await page.evaluate(() => window.checkpointHeld);
+  const id = await submissionID(page);
+
+  // Hold the ordinary poll so the real presence refusal arrives first.
+  // Keep the next authorized read parked until a separate tab has read
+  // the checkpoint, with no opportunity for a resumed autosave to fix it.
+  const poll = Promise.withResolvers();
+  await page.route('**/api/document', route => poll.resolve(route), { times: 1 });
+  await page.clock.fastForward(2000);
+  const polling = await poll.promise;
+  const reread = Promise.withResolvers();
+  await page.route('**/api/document', route => reread.resolve(route));
+  renameSync(path, `${path}.saved`);
+  const renewal = page.waitForResponse(res => res.url().endsWith('/api/presence') && res.request().postDataJSON().op === 'refresh');
+  await page.clock.fastForward(3500);
+  const refusal = await renewal;
+  expect(refusal.status()).toBe(404);
+  expect(await refusal.headerValue('Doct-Reviewer-ID')).toBeTruthy();
+  await expect(button(page, 'Retry')).toBeVisible();
+  await expect(note(page)).toHaveValue('');
+  await polling.abort();
+  renameSync(`${path}.saved`, path);
+  const competing = stage === 'after another tab claims the retry';
+  async function restore() {
+    const other = await context.newPage();
+    await gotoReview(other, ready.url);
+    await expect(other.locator('#connection')).toHaveText('Live');
+    await unlockDraft(other, code);
+    await expect(note(other)).toHaveValue(body);
+    return other;
+  }
+  if (competing) {
+    const claimant = await restore();
+    const retry = button(preview(claimant), 'Retry submission');
+    await expect(retry).toBeEnabled();
+    const attempted = claimant.waitForRequest('**/api/review');
+    await claimant.route('**/api/review', route => route.abort());
+    await retry.tap();
+    await attempted;
+    await expect(retry).toBeEnabled();
+    await claimant.close();
+  }
+  await page.evaluate(() => window.releaseCheckpoint());
+  const held = await reread.promise;
+  const other = await restore();
+  if (competing) {
+    await expect(note(other)).not.toBeEditable();
+    await expect(button(preview(other), 'Retry submission')).toBeEnabled();
+    expect(await submissionID(other)).toBe(id);
+  } else {
+    await expect(note(other)).toBeEditable();
+    await expect(button(preview(other), 'Retry submission')).toBeHidden();
+  }
+  await other.close();
+  await held.continue();
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await page.clock.resume();
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await button(page, 'Preview review').tap();
+  await expect(note(page)).toHaveValue(body);
+  await expect(note(page)).toBeEditable();
+  if (competing) {
+    await expect(page.locator('#recovery-error')).toContainText(/conflict/i);
+    await expect(page.locator('#recovery-status')).toHaveText('Unsaved changes');
+  } else {
+    await coverNote(page, 'An edit with the same recovery code');
+    await expect(page.locator('#recovery-status')).toHaveText('Saved locally');
+  }
+  expect(sends).toHaveLength(competing ? 1 : 0);
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+});
+
 test('a restored encrypted send stays frozen when its retry preflight loses the source @journey', async ({ page, context, protectedReview }) => {
   const { start, path, cli, ca } = protectedReview;
   const jo = user('Jo', 'commenter');

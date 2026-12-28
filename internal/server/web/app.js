@@ -2020,6 +2020,13 @@ async function readUpdates(current) {
   const connected = () => !signal.aborted && (!view || workspace || shared || presentation || streaming());
   let delay = 500;
   while (current.pending && connected()) {
+    // Verify the login and document *after* settling a paused send.
+    // A sign-out or session change meanwhile retires this read as usual.
+    if (current.paused?.settled) {
+      await current.paused.settled;
+      if (!connected()) break;
+      current.paused.settled = null;
+    }
     current.pending = false;
     current.refused = false;
     let snapshot, text, articleKey, login;

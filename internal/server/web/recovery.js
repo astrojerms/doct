@@ -223,7 +223,9 @@ function transact(db, space, id, signal, previous, next) {
     };
     tx.onabort = tx.oncomplete = event => {
       signal.removeEventListener('abort', cancel);
-      if (signal.aborted || event.type === 'abort') reject(conflict ? new Conflict() : tx.error);
+      // A late cancellation cannot undo a commit. The live vault needs
+      // that exact generation to replace an unposted attempt by CAS.
+      if (event.type === 'abort') reject(conflict ? new Conflict() : tx.error);
       else resolve(result);
     };
     if (previous === null) store.add(next, id);
@@ -361,19 +363,22 @@ async function open(kind, raw, parent, initial) {
   }
 
   // Serialize this handle's saves only. Other tabs race in the transaction.
-  function change(data, verify) {
+  function change(data, verify, writing = signal) {
     async function commit() {
-      signal.throwIfAborted();
+      writing.throwIfAborted();
       let next = null;
       if (data !== null) {
-        if (verify) await verify();
+        if (verify) {
+          await verify();
+          writing.throwIfAborted();
+        }
         const generation = (previous?.generation ?? 0) + 1;
         if (!Number.isSafeInteger(generation)) throw new Conflict();
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const ciphertext = await crypto.subtle.encrypt(params({generation, iv}), key, encoder.encode(data));
         next = {generation, iv, ciphertext};
       }
-      await transact(db, space, id, signal, previous, next);
+      await transact(db, space, id, writing, previous, next);
       signal.throwIfAborted();
       previous = next;
       if (!next) controller.abort();
@@ -383,12 +388,15 @@ async function open(kind, raw, parent, initial) {
   }
 
   const vault = {
-    async save(snapshot) {
+    async save(snapshot, attempt) {
+      // Retiring a view cancels its pending write, not the editable
+      // vault transferred to a verified pause.
+      const writing = attempt ? AbortSignal.any([signal, attempt]) : signal;
       try {
-        signal.throwIfAborted();
+        writing.throwIfAborted();
         const verify = check(snapshot);
-        await change(JSON.stringify(snapshot), verify);
-      } catch (error) { fail(signal, error, kind.saveError); }
+        await change(JSON.stringify(snapshot), verify, writing);
+      } catch (error) { fail(writing, error, kind.saveError); }
     },
     async discard() {
       try { await change(null); } catch (error) { fail(signal, error, kind.removeError); }
@@ -401,6 +409,7 @@ async function open(kind, raw, parent, initial) {
       return {vault};
     }
     previous = await transact(db, space, id, signal);
+    signal.throwIfAborted();
     if (!validRecord(previous)) throw new Error(kind.invalid);
     const data = await crypto.subtle.decrypt(params(previous), key, previous.ciphertext);
     signal.throwIfAborted();

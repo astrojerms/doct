@@ -81,7 +81,7 @@ export function createPresentation({signal, login, request, room, notify, refres
   let revision = getView().revision, noteStale = false;
   let editing, selecting, inspection, intent, payload, after, finishRevision;
   let finishing = false, sending = false, posted = false, failure = '', result = '', unavailable = '';
-  let vault, candidate, operation, discarding = false, saveTimer, change = 0, saveState = '';
+  let vault, candidate, operation, pendingWrite, discarding = false, saveTimer, change = 0, saveState = '';
   let checkedView, threads;
   const scope = () => ({review_id, document_id, author: reviewer, reviewer_id});
   let suspended = unconfirmed, logins = unconfirmed?.logins;
@@ -464,7 +464,10 @@ export function createPresentation({signal, login, request, room, notify, refres
     storageStatus();
     let problem = '';
     try {
-      await active.save(snapshot(includePending));
+      const preparing = includePending && !posted;
+      const writing = active.save(snapshot(includePending), preparing ? signal : undefined);
+      if (preparing) pendingWrite = writing;
+      await writing;
     } catch (err) {
       problem = err.message;
     }
@@ -473,6 +476,20 @@ export function createPresentation({signal, login, request, room, notify, refres
     storageError.textContent = problem;
     storageStatus();
     return !problem;
+  }
+
+  // Only a fresh send can be known not to have posted. If abort lost
+  // the race with commit, replace that exact generation before resuming.
+  // A retry in another tab must first claim its own generation, so it
+  // either defeats this save or cannot dispatch from its obsolete copy.
+  async function reconcilePause(saved, writing) {
+    try {
+      await writing;
+      await saved.vault.save(saved.snapshot);
+      saved.unsaved = false;
+    } catch (err) {
+      if (err.name !== 'AbortError') saved.problem = err.message;
+    }
   }
 
   function hideCode() {
@@ -576,7 +593,10 @@ export function createPresentation({signal, login, request, room, notify, refres
     }
     vault = saved.vault;
     saveState = vault ? 'Saved locally' : '';
-    if (altered || rebound || saved.unsaved) checkpoint();
+    if (saved.problem) {
+      saveState = 'Unsaved changes';
+      storageError.textContent = saved.problem;
+    } else if (altered || rebound || saved.unsaved) checkpoint();
     content.scrollTop = list.scrollTop = 0;
   }
 
@@ -892,12 +912,13 @@ export function createPresentation({signal, login, request, room, notify, refres
       // Claim the next generation with the exact sealed bytes just before
       // dispatch. A competing save or discard during preflight must win.
       if (vault) {
-        if (!await saveCheckpoint(true) || !synced()) return;
+        if (!await saveCheckpoint(true) || !synced() || deadline.aborted) return;
         if (!replay && (finished || revision !== intent.revision || noteStale || items.some(item => item.stale))) return;
       }
       // A restore or retry never re-dates the original send. Keep its
       // in-memory login history out of the request and the recovery vault.
       if (!replay && login && !vault) logins = {prepared: login, latest: login};
+      pendingWrite = null;
       attempted = posted = true;
       const response = await request('/api/review', deadline, payload);
       if (!current()) return;
@@ -931,7 +952,11 @@ export function createPresentation({signal, login, request, room, notify, refres
       if (current()) {
         if (!attempted && !replay) intent = payload = null;
         sending = false;
-        if (vault && !intent && saveState !== 'Unsaved changes') checkpoint();
+        if (vault && !intent && saveState !== 'Unsaved changes') {
+          // The view stayed open but the last dispatch check failed.
+          if (pendingWrite) saveCheckpoint();
+          else checkpoint();
+        }
         update();
         if (dialog.open) {
           (storageError.textContent ? storageError : error).scrollIntoView({block: 'nearest'});
@@ -939,6 +964,7 @@ export function createPresentation({signal, login, request, room, notify, refres
         }
         refresh();
       }
+      pendingWrite = null;
     }
   }
   send.onclick = confirm.onclick = retry.onclick = submit;
@@ -972,6 +998,7 @@ export function createPresentation({signal, login, request, room, notify, refres
       if (actor?.role !== 'commenter' || suspended || (intent && posted) || (discarding && operation) ||
           !(items.length || note.value || getDraft() || questions.edit || vault)) return;
       const saved = {matches, snapshot: snapshot(), vault, unsaved: saveState !== 'Saved locally', warnBeforeLeaving};
+      if (pendingWrite) saved.settled = reconcilePause(saved, pendingWrite);
       vault = null;
       return saved;
     },

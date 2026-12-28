@@ -401,22 +401,24 @@ var helpTopics = map[string]helpTopic{
 		"Present a local .md, .markdown, .html, or .htm file in the foreground (Linux or macOS).\n" +
 			"Omit FILE or use - to read Markdown from stdin to EOF. HTML is passive and\n" +
 			"does not support assets. --asset is only for Markdown served in place.\n" +
-			"Anyone who can reach the loopback port can participate; don't forward it.\n" +
+			"Anyone who can reach the default loopback port can participate; don't forward it.\n" +
+			protectedPresentationHelp + "\n" +
 			"With a file, --temporary saves a private copy of the source, not the original\n" +
 			"discussion. The copy and its new discussion stay on disk after finish or exit.\n" +
 			"Temporary reviews don't expire. To permanently delete one, stop serving it,\n" +
 			"run `doct archive REVIEW_ID`, check `doct sessions`, then run `doct cleanup REVIEW_ID`.",
 		"Prints readiness before exit. With --json, the first line is a review.ready\n" +
 			"object. --wait also streams feedback and exits after finish, using one\n" +
-			"object per line with --json.",
+			"object per line with --json. Protected readiness omits the terminal command.",
 		"doct present plan.md --temporary --json",
 	},
 	"resume": {
-		presentationID + "Resume foreground loopback serving on Linux or macOS. Only in-place\n" +
-			"Markdown reviews support --asset; repeat grants to verify image regions.",
+		presentationID + "Resume foreground serving on Linux or macOS. Only in-place Markdown\n" +
+			"reviews support --asset; repeat grants to verify image regions.\n" +
+			protectedPresentationHelp,
 		"Prints readiness before exit. With --json, the first line is a review.ready\n" +
 			"object. --wait also streams feedback and exits after finish, using one\n" +
-			"object per line with --json.",
+			"object per line with --json. Protected readiness omits the terminal command.",
 		"doct resume \"$review_id\" --json",
 	},
 	"feedback": {

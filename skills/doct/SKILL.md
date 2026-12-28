@@ -1,6 +1,6 @@
 ---
 name: doct
-description: Present a substantial Markdown or passive HTML answer for local review with doct and continue the same task from submitted feedback. Use only when the user opts into review, not for brief or chat-only answers.
+description: Present a substantial Markdown or passive HTML answer with doct and continue the same task from submitted feedback. Use only when the user opts into review, not for brief or chat-only answers.
 ---
 
 # Present the answer in doct
@@ -28,13 +28,16 @@ without creating a file or listener.
   executable, not that the host activated it. Don't install, replace, or
   remove a skill without permission. Use `doct present` for the answer;
   `doct demo` starts an unrelated practice review.
-  The host must be allowed to store the review, supervise a foreground
-  process and keep it running where the reviewer can reach its loopback port.
-- Explain the boundary first: **open, unauthenticated loopback**. Other
-  programs and users with port access can read and change discussion, send
+  The host must be allowed to store the review and supervise a foreground
+  process.
+- Explain the boundary first: the default is **open, unauthenticated loopback**.
+  Other programs and users with port access can read and change discussion, send
   or finish. Names are display labels. Do not forward or expose the port.
-  Temporary reviews stay on disk until explicitly cleaned up. The first send
-  **or finish** requires at least a v4 sidecar. An artifact comment needs
+  For an explicit request to review from a phone, use a
+  [protected presentation](#present-to-a-phone) only with the user's
+  configured network and HTTPS inputs. Temporary reviews stay on disk
+  until explicitly cleaned up. The first send **or finish** requires at
+  least a v4 sidecar. An artifact comment needs
   v5 (doct v0.13.0 or later). The first committed **queued reply** writes
   v6, which v0.18.0 can't reopen, even after purge. Upgrade all readers,
   writers, servers, MCP processes, and Git merge drivers first. Discovery,
@@ -110,10 +113,10 @@ doct present report.html --wait --json
 ```
 
 Follow the readiness and handoff steps under [Present once](#present-once).
-Show the actual browser URL and terminal command as soon as `review.ready`
-arrives; don't wait for feedback or paste the report into chat. Ask the
-reviewer to select a passage, queue a comment, preview, and send. Handle
-`review.submitted` lines in cursor order, or continue from the last
+Show the actual browser URL and, on open loopback, the terminal command as
+soon as `review.ready` arrives; don't wait for feedback or paste the report
+into chat. Ask the reviewer to select a passage, queue a comment, preview,
+and send. Handle `review.submitted` lines in cursor order, or continue from the last
 processed cursor with `doct feedback REVIEW_ID --after N --json`. Use
 one feedback consumer. If the listener stops, resume the same review.
 
@@ -315,8 +318,9 @@ After `doct unpack plan.doct -o copy`, the recipient can choose
    `document_id`, absolute `path`, `revision`, and processed cursor `0`.
    Use `review_id` for delivery, not `document_id`. Each `present` starts
    another conversation even on the same file.
-3. Keep serving. Share the actual `url` and `tui` fields, not a guessed
-   port or local path. Substitute both destinations in this handoff:
+3. Keep serving. Share the actual `url` and, on open loopback, the `tui`
+   command. Don't guess a port or reveal a local path. For open loopback,
+   substitute both destinations in this handoff:
 
    > Review the design: **[browser URL]** or `[doct tui URL]`. Choose your
    > reviewer name. Queue answers, comments, and replies privately, preview, then
@@ -326,7 +330,56 @@ After `doct unpack plan.doct -o copy`, the recipient can choose
    Only for a manual or disconnected host, add: “After sending or
    finishing, return to this task and say **Check my doct review**.”
 
-### Help the reviewer continue
+## Present to a phone
+
+Use a doct build that supports protected presentations. Do this only when
+the user authorizes remote access to this source and discussion. **Readers
+can see the entire original source**, not just the passive preview.
+
+- Use the user's configured tailnet. Get the exact local Tailscale IP and
+  allowed port, the dedicated DNS name that resolves to that IP on the
+  phone, and an existing certificate chain and matching key the phone
+  trusts. The user configures network access rules (ACLs or grants).
+  Do not infer privacy from an address, automate provisioning, use a
+  wildcard, forward an open port, or use proxies, Serve, or Funnel.
+- Use the user's private access file with distinct credentials for human
+  readers or commenters only. Give a commenter `review_finish: true` only
+  when approved to finish for everyone. No remote agent, editor, or source
+  write grants. The signed-in account determines the author; peer names,
+  labels, and HTML don't grant authority. Have the user deliver each token
+  separately from the link, through a private channel. Don't read tokens
+  into chat, put them in URLs or commands, or share the access file or key.
+- Start a single foreground `doct present FILE --wait --json` with
+  `--addr IP:PORT --public-host DNS_NAME --access FILE --cert FILE --key FILE`
+  using the approved inputs. `--addr` is a literal unicast bind, not the DNS
+  name. `--public-host` is a DNS name only, separate from the bind address.
+  Share the actual HTTPS `url` from `review.ready`; no `tui` is expected.
+  Keep local readiness, path, and task state private.
+- Ask commenters to sign in on the phone, select a passage, queue a comment,
+  preview, and send. They can read and follow up on the reply in the same
+  discussion. Only the designated commenter can finish, and remote
+  feedback doesn't authorize edits. Keep `--wait` or local feedback and
+  bound MCP as your continuation path. To restart the listener, use the
+  same review ID with `doct resume` and supply the complete protected
+  options again. Check fresh readiness.
+- If a send is uncertain, have the reviewer keep the tab open, verify the
+  HTTPS destination and sign in again with the same credential if needed.
+  In the original tab after expired sign-in, use **Preview review** →
+  **Restore unconfirmed submission** for a pending operation without
+  a saved draft. To reopen a draft they previously protected, use
+  **Preview review** → **Local recovery** → **Restore draft** on the
+  same browser origin and credential. Use **Retry submission** for the
+  pending operation, not a replacement batch. Never ask for the recovery
+  code. A replacement token or matching name doesn't prove the original
+  account binding. If the pending operation is gone, check local feedback before
+  suggesting another send. Don't claim a receipt arrived or bypass
+  trust warnings.
+
+## Help the reviewer continue
+
+The terminal commands, display-name recovery, and direct replies after finish
+below are for open loopback. For a protected review, use the browser and the
+[authenticated recovery steps](#present-to-a-phone).
 
 - Select a prompt in **Questions** or beside its code block. Choose a
   value, optionally explain it, and choose **Queue answer**. The browser

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -44,14 +45,11 @@ func checkBrowserPort(port int) error {
 // ServePresentation borrows a foreground lease and optional activity monitor.
 // Activate only after binding succeeds, and announce that exact snapshot
 // before admitting any requests.
-func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, activity *registry.Activity, ready func(url, revision, instance string) error) error {
+func ServePresentation(ctx context.Context, lease *registry.Lease, config PresentationConfig, activity *registry.Activity, ready func(url, revision, instance string) error) error {
 	if !review.ValidReviewID(lease.ReviewID) {
 		return errors.New("invalid presentation ID")
 	}
-	if addr == "" {
-		addr = "127.0.0.1:0"
-	}
-	host, bind, err := endpoint(addr, false)
+	host, bind, err := config.endpoint()
 	if err != nil {
 		return err
 	}
@@ -59,6 +57,21 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 		if err := checkBrowserPort(bind.Port); err != nil {
 			return err
 		}
+	}
+	var auth *access
+	var secure *tls.Config
+	scheme := "http://"
+	if config.Protected() {
+		auth, err = readPresentationAccess(config.Access, lease.OpenPrivate, host, lease.Title, lease.Author, lease.Path, lease.DocumentID, lease.ReviewID)
+		if err != nil {
+			return err
+		}
+		pair, err := config.privateKeyPair(lease.OpenPrivate)
+		secure, err = tlsForHost(host, pair, err)
+		if err != nil {
+			return err
+		}
+		scheme = "https://"
 	}
 	ln, err := net.ListenTCP("tcp", bind)
 	if err != nil {
@@ -82,6 +95,14 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 		}
 		s.presentation.activity = activity
 	}
+	if auth != nil {
+		if err := s.protect(auth, lease.DocumentID); err != nil {
+			return err
+		}
+		if !auth.policy.unchanged() {
+			return errors.New("access file changed during startup")
+		}
+	}
 	revision, err := lease.Activate(ctx)
 	if err != nil {
 		return err
@@ -89,9 +110,9 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Advertise the explicit port even for :80. Browsers still use the
-	// canonical origin without the default port for same-origin requests.
-	if err := ready("http://"+s.host, revision, s.instance); err != nil {
+	// Advertise the explicit port even for the scheme's default. Browsers
+	// still use the canonical origin without it for same-origin requests.
+	if err := ready(scheme+s.host, revision, s.instance); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {
@@ -110,7 +131,7 @@ func ServePresentation(ctx context.Context, lease *registry.Lease, addr string, 
 			panic(http.ErrAbortHandler)
 		}
 		s.ServeHTTP(w, r)
-	}), nil)
+	}), secure)
 	var watcher sync.WaitGroup
 	if activity != nil {
 		watcher.Go(func() {
@@ -142,16 +163,36 @@ func (p *presentation) readSubmission(w http.ResponseWriter, r *http.Request, re
 	return decodeJSON(w, data, req, review.CheckSubmissionField)
 }
 
+func (p *principal) permitsSubmission(finish bool) bool {
+	return p.actor == nil || !p.actor.Agent && p.actor.Role == "commenter" && (!finish || p.reviewFinish)
+}
+
 func (b binding) submit(w http.ResponseWriter, r *http.Request) {
+	p := b.user
+	if !p.permitsSubmission(false) {
+		fail(w, http.StatusForbidden, "not permitted to submit a review")
+		return
+	}
 	var req review.Submission
 	if !b.site.presentation.readSubmission(w, r, &req) {
 		return
+	}
+	if !p.permitsSubmission(req.Finish) {
+		fail(w, http.StatusForbidden, "not permitted to finish this review")
+		return
+	}
+	if p.actor != nil {
+		if req.Author != "" && req.Author != p.actor.Name {
+			fail(w, http.StatusForbidden, "review author must match the signed-in reviewer")
+			return
+		}
+		req.Author = p.actor.Name
 	}
 	if req.Instance == "" || req.ReviewID == "" || req.DocumentID == "" || req.Revision == "" {
 		fail(w, http.StatusBadRequest, "review_id, document_id, instance and revision are required")
 		return
 	}
-	if req.Instance != b.user.instance || req.ReviewID != b.site.presentation.meta.ReviewID || req.DocumentID != b.store.DocumentID() {
+	if req.Instance != p.instance || req.ReviewID != b.site.presentation.meta.ReviewID || req.DocumentID != b.store.DocumentID() {
 		fail(w, http.StatusConflict, "session changed: reload the document")
 		return
 	}
@@ -159,7 +200,7 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 	// The live instance and review ID above are immutable. Recheck the actual
 	// sidecar and authority under lock, even for a replay of a prior receipt.
 	check := func(id string) error {
-		if !b.user.active() || id != b.user.documentID {
+		if !p.active() || !p.permitsSubmission(req.Finish) || id != p.documentID {
 			return review.ErrDenied
 		}
 		return r.Context().Err()
@@ -188,7 +229,7 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 		}
 		var publish bool
 		var err error
-		receipt, publish, err = f.SubmitWithSource(doc, req, section)
+		receipt, publish, err = f.SubmitAsWithSource(doc, req, section, p.reviewerID)
 		// Shape validation precedes reconciliation. Only a valid request
 		// under this binding can rule out an earlier identical operation.
 		checked = !errors.Is(err, review.ErrInvalidSubmission) || req.Validate() == nil
@@ -196,11 +237,16 @@ func (b binding) submit(w http.ResponseWriter, r *http.Request) {
 		return publish, err
 	})
 	switch {
+	case !p.authorized():
+		unauthorized(w)
+		return
 	case err == nil:
 		// Don't turn failure to confirm a committed write into a definitive
 		// rejection. A retry must keep the original request and submission ID.
 		if err := b.check(); err != nil {
-			if errors.Is(err, review.ErrBusy) {
+			if !p.authorized() {
+				unauthorized(w)
+			} else if errors.Is(err, review.ErrBusy) {
 				fail(w, http.StatusServiceUnavailable, "document busy")
 			} else {
 				fail(w, http.StatusInternalServerError, "cannot confirm submission")

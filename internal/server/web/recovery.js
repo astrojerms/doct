@@ -255,14 +255,19 @@ function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
-function draftKind({review_id, document_id, author}) {
+function draftKind({review_id, document_id, author, reviewer_id}) {
   const subject = {review_id, document_id, author};
-  if (!nonblank(review_id) || !nonblank(document_id) || !nonblank(author) || encoder.encode(author).length > 4096) {
+  if (!nonblank(review_id) || !nonblank(document_id) || !nonblank(author) || encoder.encode(author).length > 4096 ||
+      (reviewer_id !== undefined && (!string(reviewer_id) || !nonblank(reviewer_id)))) {
     throw new Error('Invalid reviewer or review');
   }
   const verified = new WeakMap();
+  const bind = [review_id, document_id, author];
+  // HTTPS drafts require the authenticated reviewer, not just a matching
+  // display name. Keep the local checkpoint format unchanged.
+  if (reviewer_id !== undefined) bind.push(reviewer_id);
   return {
-    space: drafts, bind: [review_id, document_id, author], check: snapshot => check(snapshot, subject, verified),
+    space: drafts, bind, check: snapshot => check(snapshot, subject, verified),
     saveError, removeError, invalid: 'Invalid local draft'
   };
 }

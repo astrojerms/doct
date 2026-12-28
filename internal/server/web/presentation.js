@@ -20,6 +20,7 @@ const recoveryOptions = $('#recovery-options');
 const content = $('#preview-content');
 const latest = $('#review-latest');
 const resumeAnswer = $('#resume-answer');
+const resumeSubmission = $('#resume-submission');
 const error = $('#review-error');
 const protectButton = $('#protect-review');
 const restore = $('#restore-review');
@@ -66,29 +67,44 @@ function eligible(thread) {
 
 // The queue belongs to one live binding. Local recovery is deliberately
 // separate from ordinary immediate drafts, even when a thread ID matches.
-export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, getDraft, synced,
+export function createPresentation({signal, request, room, notify, refresh, clearSelection, encoder, getView, getDraft, synced, unconfirmed,
   presentationChanged, position, syncTargets, restoreTarget, restoreComposition, closeComposer, updateComposer, questions, sourceText, navigate}) {
-  const {document_id, instance, path, presentation} = getView();
-  const {review_id, title, author: presenter, submission_key} = presentation;
+  const {document_id, instance, path, presentation, actor} = getView();
+  const {review_id, title, author: presenter, submission_key, reviewer_id, can_finish} = presentation;
+  const canSubmit = !actor || actor.role === 'commenter';
+  const canFinish = !actor || (canSubmit && can_finish);
   const modal = room.modal(dialog);
   const alerts = replyAlerts({getView, navigate, synced, signal, refresh});
   const items = [];
-  let reviewer = author.value;
+  let reviewer = actor?.name ?? author.value;
   let cursor = presentation.cursor, finished = presentation.finished;
   let revision = getView().revision, noteStale = false;
   let editing, selecting, inspection, intent, payload, after, finishRevision;
-  let finishing = false, sending = false, failure = '', result = '', unavailable = '';
+  let finishing = false, sending = false, posted = false, failure = '', result = '', unavailable = '';
   let vault, candidate, operation, discarding = false, saveTimer, change = 0, saveState = '';
   let checkedView, threads;
-  const dirty = () => items.length || note.value || getDraft() || questions.edit || intent;
-  const accepting = () => !finished && !signal.aborted && !intent && !operation && !candidate;
-  const scope = () => ({review_id, document_id, author: reviewer});
-  const current = () => !signal.aborted && reviewer === author.value;
+  const scope = () => ({review_id, document_id, author: reviewer, reviewer_id});
+  const savedScope = unconfirmed?.scope;
+  let suspended = actor && canSubmit && savedScope && savedScope.reviewer_id === reviewer_id && savedScope.author === reviewer &&
+    savedScope.review_id === review_id && savedScope.document_id === document_id &&
+    (!unconfirmed.snapshot.pending.intent.finish || canFinish) ? unconfirmed : null;
+  const dirty = () => items.length || note.value || getDraft() || questions.edit || intent || suspended;
+  const accepting = () => canSubmit && !finished && !signal.aborted && !intent && !operation && !candidate && !suspended;
+  const current = () => !signal.aborted && (actor ? matches(getView()) : reviewer === author.value);
   const answerFor = id => items.find(item => item.answer?.question_id === id);
   const full = () => items.length >= 100;
   const canAnswer = () => accepting() && current() && !unavailable && !editing && !selecting && !discarding &&
     nonblank(reviewer) && encoder.encode(reviewer).length <= 4096;
 
+  preview.hidden = $('#unsent-count').hidden = !canSubmit;
+  finish.hidden = !canFinish;
+  $('#preview-identity').textContent = actor ? 'Your review will use your signed-in name.' :
+    'Display names are not authenticated. Anyone with access to this local port can participate.';
+  $('#recovery-binding-note').textContent = actor ?
+    'You signed in to a new session for this review. Choose Use this session to restore this draft. Nothing will be sent automatically.' :
+    'The listener changed. Use this session only if you opened the trusted address from the resumed review.';
+  $('#finish-explanation').textContent = 'End submissions for everyone? This does not approve changes, resolve threads or delete history.' +
+    (actor ? '' : ' The discussion can continue.');
   $('#presentation').hidden = $('#review-help').hidden = false;
   $('.identity label').textContent = 'Reviewer';
   $('#highlight').textContent = 'Highlight now';
@@ -99,9 +115,12 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   $('#review-instance').textContent = instance;
 
   function matches(snapshot) {
-    return !snapshot?.actor && !!snapshot?.revision && snapshot.presentation?.review_id === review_id &&
+    return !!snapshot?.revision && snapshot.presentation?.review_id === review_id &&
       snapshot.presentation.submission_key === submission_key && snapshot.document_id === document_id &&
-      snapshot.instance === instance && snapshot.path === path;
+      snapshot.instance === instance && snapshot.path === path &&
+      (actor ? snapshot.actor?.name === actor.name && snapshot.actor.role === actor.role &&
+        !snapshot.actor.agent && !snapshot.actor.source_write &&
+        snapshot.presentation.reviewer_id === reviewer_id && snapshot.presentation.can_finish === can_finish : !snapshot.actor);
   }
 
   function byID(view) {
@@ -402,7 +421,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     return altered;
   }
 
-  function snapshot() {
+  function snapshot(includeSeal = true) {
     const draft = getDraft();
     return {
       instance, submission_key, revision, note: note.value, noteStale,
@@ -410,7 +429,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       ...(questions.edit && {answerEdit: structuredClone(questions.edit)}),
       composition: draft?.private ? contribution(draft, $('#message').value) : null,
       editing: editing ? {index: items.indexOf(editing), body: editing.row.querySelector('textarea').value} : null,
-      pending: intent ? {intent, after, payload: base64(payload)} : null
+      pending: intent ? {intent, after, payload: includeSeal ? base64(payload) : null} : null
     };
   }
 
@@ -543,7 +562,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       after = state.pending.after;
       // A changed binding needs a new seal on explicit retry. All other
       // request fields and the original cursor floor stay frozen.
-      payload = rebound ? null : Uint8Array.from(atob(state.pending.payload), char => char.charCodeAt(0));
+      payload = rebound || !state.pending.payload ? null : Uint8Array.from(atob(state.pending.payload), char => char.charCodeAt(0));
     }
     finishing = !!intent?.finish;
     let altered = checkEvidence(getView(), true);
@@ -556,10 +575,19 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       restoreComposition(state.composition);
     }
     vault = saved.vault;
-    saveState = 'Saved locally';
+    saveState = vault ? 'Saved locally' : '';
     if (altered || rebound) checkpoint();
     content.scrollTop = list.scrollTop = 0;
   }
+
+  resumeSubmission.onclick = () => localAction('Restoring…', async active => {
+    await refresh();
+    if (active.aborted || !current() || !synced() || !suspended) return;
+    const saved = suspended;
+    suspended = null;
+    adopt(saved);
+    posted = true;
+  });
 
   restore.onclick = () => {
     if (dirty() || vault || !synced()) return;
@@ -570,6 +598,10 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       if (active.aborted || !current()) return saved.vault.close();
       await refresh();
       if (active.aborted || !current() || !synced() || dirty()) return saved.vault.close();
+      if (saved.snapshot.pending?.intent.finish && !canFinish) {
+        saved.vault.close();
+        throw new Error('This draft contains a finish request. Only a reviewer allowed to finish can restore it.');
+      }
       if (saved.snapshot.instance === instance && saved.snapshot.submission_key === submission_key) return adopt(saved);
       candidate = saved;
       $('#saved-instance').textContent = saved.snapshot.instance;
@@ -608,6 +640,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   function problem(stale) {
     if (signal.aborted) return 'Review session changed. Copy any private work before reloading.';
     if (sending) return finishing ? 'Finishing review…' : 'Sending review…';
+    if (suspended) return 'A submission from your previous sign-in was not confirmed. Restore it before sending another review.';
     if (intent) return `${failure} Submission not confirmed. Inspect the review before retrying this exact submission.`.trim();
     if (finished) return 'Review finished. No new submissions are possible. Copy any private work before leaving.';
     if (questions.edit) return (questions.edit.stale ? 'Stale answer. ' : '') +
@@ -637,12 +670,12 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     // A new snapshot renders the whole question list after this update.
     if (!newSnapshot) questions.sync();
     const stale = items.some(item => item.stale);
-    const locked = !!intent || !current() || !!operation || !!candidate || discarding;
+    const locked = !!intent || !!suspended || !current() || !!operation || !!candidate || discarding;
     const pending = !!dirty();
     const host = hostStatus(view.presentation.host, cursor, finished, synced());
     if ($('#host-status').textContent !== host) $('#host-status').textContent = host;
     $('#review-state').textContent = finished ? 'Review finished' : 'Review open';
-    $('#review-status').textContent = signal.aborted ? 'Session changed' : sending ? 'Sending…' : intent ? 'Not confirmed' :
+    $('#review-status').textContent = signal.aborted ? 'Session changed' : sending ? 'Sending…' : (intent || suspended) ? 'Not confirmed' :
       unavailable || (selecting ? (selecting.target ? 'Reselect artifact target' : 'Reselect passage') :
       stale || noteStale || questions.edit?.stale ? 'Review stale targets' :
       questions.edit ? 'Answer in progress' : getDraft() ? 'Draft in progress' :
@@ -650,25 +683,30 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     const count = $('#unsent-count');
     count.textContent = `${items.length} unsent`;
     count.classList.toggle('pending', pending);
-    finish.disabled = finished || pending || !synced() || locked;
-    $('#review-help').textContent = (selecting ? `Replacing comment ${items.indexOf(selecting) + 1}. ` +
-      (selecting.target ? 'Choose a new target in Artifacts or on the drawing.' :
-        'Select text and choose Use selection, or search and choose Use match.') + ' Preview review cancels reselection.' :
-      finished ? 'No more submissions. Copy any unsent work before leaving. New replies are shared immediately.' :
+    finish.disabled = !canFinish || finished || pending || !synced() || locked;
+    $('#review-help').textContent = (!canSubmit ? 'You can read this presentation and its discussion.' :
+      selecting ? `Replacing comment ${items.indexOf(selecting) + 1}. ` +
+        (selecting.target ? 'Choose a new target in Artifacts or on the drawing.' :
+          'Select text and choose Use selection, or search and choose Use match.') + ' Preview review cancels reselection.' :
+      finished ? 'No more submissions. Copy any unsent work before leaving.' + (actor ? '' : ' New replies are shared immediately.') :
       'Queue comments and replies privately. ' + (vault ? 'Check local recovery in Preview review.' :
-        'Reloading or closing loses this draft unless you protect it in Preview review.')) +
-      ' Highlights and other thread changes are shared immediately.';
+        actor ? 'Protect your draft in Preview review to recover it after signing in again or reloading.' :
+          'Reloading or closing loses this draft unless you protect it in Preview review.')) +
+      (actor ? '' : ' Highlights and other thread changes are shared immediately.');
+    $('#hint').hidden = !canSubmit || (!!actor && finished);
     $('#hint').textContent = finished ? 'Select text to highlight a passage.' : 'Queue comments privately, then open Preview review to send them together.';
     storageStatus();
     if (!dialog.open && !opening) return;
     $('#preview-title').textContent = finishing ? 'Finish review?' : 'Preview review';
     close.textContent = finishing && !intent ? 'Cancel' : 'Close';
     close.disabled = !!operation && operation.label !== 'Restoring…';
-    $('#review-batch').hidden = finishing;
+    $('#review-batch').hidden = finishing || !!suspended;
     $('#finish-explanation').hidden = !finishing;
     $('#review-author').textContent = reviewer;
     $('#review-revision').textContent = intent?.revision ?? (finishing ? finishRevision : revision);
     $('#submission-id').textContent = intent ? `Submission ${intent.submission_id}` : '';
+    resumeSubmission.hidden = !suspended;
+    resumeSubmission.disabled = !current() || !synced() || !!operation;
     $('#queue-help').hidden = !!items.length || finished || locked || !!questions.edit;
     resumeAnswer.hidden = !questions.edit || locked;
     // A comment or reply can fill the last slot while the answer editor is
@@ -691,15 +729,15 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     latest.hidden = locked || !noteStale || finished;
     $('#note-state').textContent = noteStale ? '· Stale' : note.value ? '· Included' : '(optional)';
     noteDetails.classList.toggle('included', !!note.value);
-    send.hidden = finishing || !!intent;
-    confirm.hidden = !finishing || !!intent;
-    retry.hidden = !intent;
+    send.hidden = !canSubmit || finishing || !!intent;
+    confirm.hidden = !canFinish || !finishing || !!intent;
+    retry.hidden = !canSubmit || !intent || (intent.finish && !canFinish);
     const blocked = !synced() || locked || finished || !!getDraft() || !!questions.edit;
-    send.disabled = blocked || stale || noteStale || !!editing || (note.value ? !nonblank(note.value) : !items.length);
-    confirm.disabled = blocked || finishRevision !== revision;
-    retry.disabled = sending || !current() || !synced() || !!operation;
+    send.disabled = !canSubmit || blocked || stale || noteStale || !!editing || (note.value ? !nonblank(note.value) : !items.length);
+    confirm.disabled = !canFinish || blocked || finishRevision !== revision;
+    retry.disabled = retry.hidden || sending || !current() || !synced() || !!operation;
     error.textContent = problem(stale);
-    recoveryOptions.hidden = !!vault || !!candidate || !!intent || signal.aborted;
+    recoveryOptions.hidden = !!vault || !!candidate || !!intent || !!suspended || signal.aborted;
     $('#unlock-review').hidden = pending || finishing;
     protectButton.disabled = locked || (finished && !pending) || (!!getDraft() && !getDraft().private);
     restore.disabled = input.disabled = locked || !synced();
@@ -711,6 +749,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   }
 
   function open(end) {
+    if (!canSubmit || (end && !canFinish) || (actor && !current())) return;
     if (!nonblank(reviewer) || encoder.encode(reviewer).length > 4096) {
       notify('Enter a reviewer name of at most 4,096 bytes.');
       return author.focus();
@@ -782,7 +821,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   // SSE, a later cursor or a finished snapshot cannot reconcile a lost
   // acknowledgement. Only an explicit retry uses the frozen operation.
   async function submit() {
-    if (!dialog.open || sending || !current() || !synced()) return;
+    if (!canSubmit || (finishing && !canFinish) || !dialog.open || sending || !current() || !synced()) return;
     const replay = !!intent;
     if ((replay ? retry : finishing ? confirm : send).disabled) return;
     stopInspecting();
@@ -797,6 +836,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     try {
       if (!replay) {
         intent = submission();
+        posted = false;
         after = cursor;
       }
       update();
@@ -864,7 +904,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
         if (!saved || !synced()) return;
         if (!replay && (finished || revision !== intent.revision || noteStale || items.some(item => item.stale))) return;
       }
-      attempted = true;
+      attempted = posted = true;
       const response = await request('/api/review', deadline, payload);
       if (!current()) return;
       const status = response.status;
@@ -931,7 +971,13 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     get accepting() { return accepting(); },
     get reselectingText() { return !!selecting && !selecting.target; },
     get reselectingTarget() { return !!selecting?.target; },
+    // A non-persisted uncertain operation may survive expiry in this tab.
+    // Nothing is displayed or retried until the same account restores it.
+    suspend() {
+      return suspended || (posted && intent && !vault ? {scope: scope(), snapshot: snapshot(false)} : null);
+    },
     allowRename() {
+      if (actor) return false;
       if (dirty() || vault || operation || candidate || signal.aborted) {
         author.value = reviewer;
         notify('Send or discard unsent work and close your draft before changing reviewer.');
@@ -947,17 +993,26 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       modal.close();
       release();
       items.length = 0;
-      editing = selecting = intent = payload = null;
+      editing = selecting = intent = payload = suspended = null;
       list.replaceChildren();
       note.value = storageError.textContent = '';
       noteDetails.open = recoveryOptions.open = $('#review-details').open = false;
       for (const field of dialog.querySelectorAll('bdi, code, #submission-id')) field.textContent = '';
-      $('#post-mode').textContent = '';
+      for (const id of ['post-mode', 'review-error', 'review-help', 'review-status', 'unsent-count',
+        'preview-alert', 'reply-alert', 'host-status', 'review-title', 'presenter']) {
+        const element = $(`#${id}`);
+        element.textContent = '';
+        element.removeAttribute('title');
+      }
+      $('#jump-reply').hidden = true;
+      $('#jump-reply').onclick = null;
+      preview.hidden = finish.hidden = send.hidden = confirm.hidden = retry.hidden = true;
       $('#presentation').hidden = $('#review-help').hidden = true;
       $('.identity label').textContent = 'Author';
       $('#highlight').textContent = 'Highlight';
       $('#hint').textContent = 'Select text in the document to leave a comment or highlight a passage.';
-      for (const item of [preview, finish, close, latest, send, confirm, retry, protectButton, restore, rebind, discard, remove, keep, resumeAnswer]) item.onclick = null;
+      for (const item of [preview, finish, close, latest, send, confirm, retry, protectButton, restore, rebind,
+        discard, remove, keep, resumeAnswer, resumeSubmission]) item.onclick = null;
       dialog.oncancel = note.oninput = null;
     }
   };

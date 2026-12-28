@@ -15,6 +15,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/asset"
 	"github.com/astrojerms/doct/internal/portable"
+	registry "github.com/astrojerms/doct/internal/presentation"
 	"github.com/astrojerms/doct/internal/project"
 	"github.com/astrojerms/doct/internal/session"
 )
@@ -24,6 +25,31 @@ import (
 type Config struct {
 	Addr, Access, Cert, Key string
 	Assets                  []string // explicit document-relative image grants for one file
+}
+
+// PresentationConfig keeps the protected presentation's bind address and
+// certificate-covered public DNS name independent. An address on its own
+// retains the open loopback behavior.
+type PresentationConfig struct {
+	Config
+	PublicHost string
+}
+
+func (c PresentationConfig) Protected() bool { return c.PublicHost != "" || c.shared() }
+
+// LaunchOptions shields credentials from the source, review and asset reads
+// of the lease to be passed to ServePresentation.
+func (c PresentationConfig) LaunchOptions() registry.LaunchOptions {
+	return registry.LaunchOptions{Assets: c.Assets, PrivateFiles: c.privateFiles()}
+}
+
+// Validate checks launch options before a caller reads input or opens a lease.
+func (c PresentationConfig) Validate() error {
+	_, bind, err := c.endpoint()
+	if err == nil && bind.Port != 0 {
+		err = checkBrowserPort(bind.Port)
+	}
+	return err
 }
 
 // Serve calls ready with the session URL after binding and returns nil on
@@ -96,7 +122,7 @@ func serve(ctx context.Context, path string, workspace *project.Project, config 
 	} else if workspace.Check() != nil {
 		return errors.New("workspace changed during startup")
 	}
-	if auth != nil && !auth.policy.unchanged(workspace) {
+	if auth != nil && !auth.policy.unchanged() {
 		return errors.New("access file changed during startup")
 	}
 	ln, err := net.ListenTCP("tcp", addr)

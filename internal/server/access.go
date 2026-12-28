@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
@@ -24,14 +25,16 @@ const (
 // The instance is a public stale-write guard, never a credential. Each user
 // and each browser login has a different one, including after a restart.
 type principal struct {
-	access     *access
-	actor      *session.Actor
-	key        []byte
-	documentID string
-	grants     map[string]string // immutable document ID -> role before selection
-	instance   string
-	expires    time.Time
-	revoked    chan struct{}
+	access       *access
+	actor        *session.Actor
+	key          []byte
+	documentID   string
+	grants       map[string]string // immutable document ID -> role before selection
+	instance     string
+	reviewerID   string // protected presentation account, stable across logins
+	reviewFinish bool
+	expires      time.Time
+	revoked      chan struct{}
 }
 
 // Data operations, including the final check under a write lock, require
@@ -40,7 +43,7 @@ func (p *principal) active() bool {
 	if !p.authorized() {
 		return false
 	}
-	return p.actor == nil || p.access.project != nil || p.access.documentAvailable()
+	return p.actor == nil || p.access.project != nil || p.access.presentation || p.access.documentAvailable()
 }
 
 // Even a quiet event stream can detect loss between presence renewals.
@@ -79,11 +82,12 @@ func (p *principal) live() bool {
 }
 
 type access struct {
-	principals map[[sha256.Size]byte]*principal
-	project    *project.Project
-	document   servedDocument
-	policy     policyFile
-	presence   *presenceRoster
+	principals   map[[sha256.Size]byte]*principal
+	project      *project.Project
+	presentation bool
+	document     servedDocument
+	policy       policyFile
+	presence     *presenceRoster
 
 	mu      sync.Mutex
 	logins  map[string]*principal
@@ -96,7 +100,7 @@ func (a *access) policyActiveLocked() bool {
 	if a.revoked {
 		return false
 	}
-	if a.project != nil && a.project.Check() != nil || !a.policy.unchanged(a.project) {
+	if a.project != nil && a.project.Check() != nil || !a.policy.unchanged() {
 		a.revoked = true
 		if a.presence != nil {
 			a.presence.invalidate()
@@ -113,10 +117,12 @@ func (a *access) policyActiveLocked() bool {
 // A browser login shares its account's ownership key, never its instance.
 // Neither the public actor nor anything supplied in a write contains a key.
 func (s *site) protect(a *access, documentID string) error {
-	if a.project != s.project {
+	if a.project != s.project || a.presentation != (s.presentation != nil) {
 		return errors.New("access policy belongs to a different review scope")
 	}
-	if s.project == nil {
+	// Workspace and presentation stores already pin the source and reject
+	// access to registered credentials at the filesystem boundary.
+	if s.project == nil && !a.presentation {
 		if err := a.document.bind(s.path); err != nil {
 			return err
 		}
@@ -141,6 +147,12 @@ func (s *site) protect(a *access, documentID string) error {
 		mac := hmac.New(sha256.New, credential[:])
 		mac.Write([]byte("doct:ownership:v1\x00" + s.origin + "\x00" + user.actor.Name))
 		user.key = mac.Sum(nil)
+		if a.presentation {
+			user.grants = map[string]string{documentID: user.actor.Role}
+			reviewer := hmac.New(sha256.New, user.key)
+			reviewer.Write([]byte("doct:presentation-reviewer:v1\x00" + s.presentation.meta.ReviewID))
+			user.reviewerID = hex.EncodeToString(reviewer.Sum(nil))
+		}
 	}
 	return nil
 }
@@ -240,6 +252,7 @@ func (a *access) issue(previous, token string) (string, *session.Actor) {
 	id := rand.Text()
 	a.logins[id] = &principal{
 		access: a, actor: user.actor, key: user.key, grants: user.grants, instance: rand.Text(),
+		reviewerID: user.reviewerID, reviewFinish: user.reviewFinish,
 		expires: time.Now().Add(loginLifetime), revoked: make(chan struct{}),
 	}
 	return id, user.actor

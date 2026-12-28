@@ -195,8 +195,11 @@ command, chat, or shared file. doct doesn't save or transmit the code.
 | Browser | IndexedDB in the same browser profile and origin (scheme, host, and port) | Browser quotas, eviction, and clearing site data can prevent saving or recovery. |
 | Terminal on Linux or macOS | The same private `doct/recovery` directory under your [user configuration directory](#terminal-and-server-settings) | 8 MiB per serialized checkpoint before encryption. Use an owner-only directory (`0700`) and files (`0600`), with the same [parent directory restrictions](storage.md#presentation-files-and-sessions) as the session registry. |
 
-The code unlocks one draft only for the exact reviewer name, presentation,
-and document. No readable draft list is stored. Each save uses AES-256-GCM
+The code unlocks one draft only for the presentation and document and, on
+open loopback, the exact reviewer name. In a protected browser review,
+sign in with the same authorized credential at the same HTTPS origin.
+A different token with the same display name can't unlock it. No readable
+draft list is stored. Each save uses AES-256-GCM
 with a fresh random nonce. Encryption at rest doesn't authenticate an open
 listener or protect an unlocked session. There's no transfer between
 clients, profiles, or browser origins.
@@ -211,18 +214,24 @@ draft or pending operation. A comment on a fence stays a comment.
 
 ### Save or unlock a presentation draft
 
-1. **Enable recovery.** In the browser, choose **Preview review** and
-   **Protect draft**. In the terminal, press `V` then `K`, or Ctrl-K while
+1. **Enable recovery.** In the browser, choose **Preview review**, then
+   **Protect draft** under **Local recovery** for a protected presentation.
+   On open loopback, choose **Protect draft** in the review preview. In the
+   live terminal, press `V` then `K`, or Ctrl-K while
    composing. Keep the code and complete the prompt. Wait for confirmation
    that changes are saved locally before closing.
-2. **Reopen.** Use the trusted destination for the same presentation and
-   set the exact reviewer name, including case. If the listener stopped,
-   use `doct resume REVIEW_ID --addr HOST:PORT` with the saved address for
-   browser recovery. Check the new readiness before entering the code.
+2. **Reopen.** Use the trusted destination for the same presentation. For an
+   open review, set the exact reviewer name, including case. For a protected
+   review, sign in with the same credential. If the listener stopped, use
+   `doct resume REVIEW_ID` with the saved address and any required
+   [protected options](presentations.md#command-guide). Check the new
+   readiness before entering the code.
 3. **Unlock.** In **Preview review**, enter the recovery code and choose
-   **Restore draft**. In the terminal, press `V` then `u`, enter the code,
-   and press Enter. For a new listener, confirm **Use this session** or
-   press `y` only after verifying the new binding. Unlocking doesn't send.
+   **Restore draft** (under **Local recovery** in a protected review). In the
+   terminal, press `V` then `u`, enter the code, and press Enter. For a new
+   listener or login, confirm **Use this session** when prompted only after
+   verifying the new binding. In the terminal, press `y` to confirm the new
+   listener. Unlocking doesn't send.
 4. **Inspect.** Check the restored composition, unfinished edits, preview
    order, targets, and note. For an interrupted answer, use **Resume answer**
    in the browser or continue in the terminal editor. Canceling restores

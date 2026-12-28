@@ -44,7 +44,9 @@ func TestFocusedHelpImportantForms(t *testing.T) {
 		{"watch", []string{"[--since CURSOR] --json", "newline-delimited JSON", "an initial snapshot unless\nyou pass --since",
 			"deltas between observed snapshots", "Multiple saves can\nappear in one delta"}},
 		{"present", []string{"doct present [FILE]", "review.ready", "Prints readiness before exit", "--temporary saves a private copy",
-			"stay on disk after finish or exit", "Temporary reviews don't expire", "`doct archive REVIEW_ID`", "`doct cleanup REVIEW_ID`"}},
+			"stay on disk after finish or exit", "Temporary reviews don't expire", "`doct archive REVIEW_ID`", "`doct cleanup REVIEW_ID`",
+			"--addr IP:PORT", "--public-host DNS", "--access FILE", "--cert CERT", "--key KEY", "tailnet ACLs"}},
+		{"resume", []string{"--public-host DNS", "same public host and port", "Protected readiness omits the terminal command"}},
 		{"address", []string{"--guard TOKEN\n      (--body EVIDENCE | --body-stdin)", "visible comment, ordinary reply, or review request on an open thread"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

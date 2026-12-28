@@ -101,6 +101,23 @@ test('bind ciphertext to the exact reviewer, presentation, document, draft and g
     unmodified: true, edit: 'Who coordinates?' });
 });
 
+test('a recovery code does not unlock protected work for a different account with the same name', async ({ page, draft }) => {
+  const result = await page.evaluate(async ({ subject, snapshot }) => {
+    const { protect, unlock } = await import('/recovery.js');
+    const { signal } = new AbortController();
+    const account = { ...subject, reviewer_id: 'original-principal' };
+    const { code, vault } = await protect(account, snapshot, signal);
+    vault.close();
+    const denied = async scope => unlock(scope, code, signal).then(
+      ({ vault }) => { vault.close(); return false; }, () => true);
+    const restored = await unlock(account, code, signal);
+    restored.vault.close();
+    return [await denied({ ...account, reviewer_id: 'replacement-principal' }), await denied(subject),
+      restored.snapshot.editing.body];
+  }, draft);
+  expect(result).toEqual([true, true, 'Who coordinates?']);
+});
+
 test('aborted writes and late callbacks leave the last complete checkpoint recoverable', async ({ page, draft }) => {
   const result = await page.evaluate(async ({ subject, snapshot }) => {
     const { protect, unlock } = await import('/recovery.js');

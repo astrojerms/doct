@@ -1,0 +1,207 @@
+const { expect } = require('@playwright/test');
+const { execFileSync, spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { readFileSync, writeFileSync } = require('node:fs');
+const { request } = require('node:https');
+const { join } = require('node:path');
+const { createInterface } = require('node:readline');
+const { button, card, expand, useTool } = require('./discussion');
+const { items, message, preview, submit } = require('./present');
+const { test: base, user, signIn, tokenField } = require('./sharing');
+
+const test = base.extend({
+  protectedReview: async ({ tools, workDir }, use) => {
+    const home = join(workDir, 'profile');
+    const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home,
+      DOCT_AUTHOR: undefined, DOCT_TOKEN: undefined, DOCT_ORIGIN: undefined };
+    const cli = (...args) => JSON.parse(execFileSync(tools.binary, [...args, '--json'], { env, timeout: 10000 }));
+    const path = join(workDir, 'phone-report.html');
+    const access = join(tools.dir, `${workDir.split('/').at(-1)}.json`);
+    const source = '<h1>Queue report</h1>\n<p>One worker waits. Café: <strong>worker</strong> owns its writes.</p>\n';
+    writeFileSync(path, source);
+    let server, lines;
+    async function start(users) {
+      writeFileSync(access, JSON.stringify({ users }), { mode: 0o600 });
+      server = spawn(tools.binary, ['present', path, '--wait', '--json', '--addr', '127.0.0.1:0',
+        '--public-host', 'localhost', '--access', access, '--cert', tools.cert, '--key', tools.key],
+      { env, stdio: ['ignore', 'pipe', 'inherit'] });
+      lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+      const ready = await next();
+      expect(ready.event).toBe('review.ready');
+      expect(ready.url).toMatch(/^https:\/\/localhost:\d+$/);
+      expect(ready.tui).toBeUndefined();
+      return ready;
+    }
+    async function next() {
+      const timer = setTimeout(() => server.kill('SIGKILL'), 10000);
+      try {
+        const line = await lines.next();
+        expect(line.done).toBe(false);
+        return JSON.parse(line.value);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    try {
+      await use({ start, next, cli, path, source, ca: readFileSync(tools.cert) });
+    } finally {
+      if (server && server.exitCode === null && server.signalCode === null) {
+        const exited = once(server, 'exit');
+        const timer = setTimeout(() => server.kill('SIGKILL'), 5000);
+        try {
+          server.kill('SIGINT');
+          const [code, signal] = await exited;
+          // --wait exits normally after finish, or 130 when interrupted.
+          expect([0, 130], `presentation stopped by ${signal}`).toContain(code);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    }
+  },
+});
+
+test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
+
+async function queueWorker(page, body) {
+  await useTool(page, 'Search', 'touch');
+  await page.locator('#query').fill('worker');
+  const matches = page.locator('#results button[data-start]');
+  await expect(matches).toHaveCount(2);
+  await matches.last().tap();
+  await button(page, 'Comment on match').tap();
+  await message(page).fill(body);
+  await button(page, 'Queue comment').tap();
+  await expect(message(page)).toBeHidden();
+}
+
+function deliver(req, ca) {
+  return new Promise((resolve, reject) => {
+    const post = request(req.url(), { method: 'POST', headers: req.headers(), ca }, async response => {
+      try {
+        expect(response.statusCode).toBe(200);
+        const chunks = [];
+        for await (const chunk of response) chunks.push(chunk);
+        resolve(JSON.parse(Buffer.concat(chunks)));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    post.on('error', reject);
+    post.end(req.postDataBuffer());
+  });
+}
+
+for (const expired of [false, true]) test(`send from a phone, reconcile after ${expired ? 'expired login' : 'a lost receipt'}, and see the agent reply @journey`, async ({ page, protectedReview }) => {
+  const { start, next, cli, path, source, ca } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const ready = await start([jo]);
+  await page.goto(ready.url);
+  await expect(tokenField(page)).toBeVisible();
+  await expect(page.locator('#document')).not.toContainText('Queue report');
+  await signIn(page, jo);
+  await expect(button(page, 'Finish review')).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Queue report' })).toBeVisible();
+  const body = 'Which worker owns the retry?';
+  await queueWorker(page, body);
+  await button(page, 'Preview review').tap();
+  await expect(items(page).locator('.review-body')).toHaveText(body);
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+
+  const send = button(preview(page), 'Send review');
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(send).toBeInViewport({ ratio: 1 });
+  const delivered = Promise.withResolvers();
+  await page.route('**/api/review', async route => {
+    try {
+      delivered.resolve(await deliver(route.request(), ca));
+    } catch (error) {
+      delivered.reject(error);
+    } finally {
+      if (expired) {
+        // The accepted batch survives the browser losing its login before
+        // it receives a receipt. Let the real server handle reauthentication.
+        await page.context().clearCookies();
+        await route.fulfill({ status: 401, json: { error: 'sign in required' } });
+      } else await route.abort();
+    }
+  }, { times: 1 });
+  await send.tap();
+  const receipt = await delivered.promise;
+  if (expired) {
+    await expect(tokenField(page)).toBeVisible();
+    await expect(page.locator('body')).not.toContainText(body);
+    await signIn(page, jo);
+    await button(page, 'Preview review').tap();
+    await button(preview(page), 'Restore unconfirmed submission').tap();
+  } else {
+    await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
+  }
+  await expect(items(page).locator('.review-body')).toHaveText(body);
+  const retryResponse = page.waitForResponse('**/api/review');
+  await button(preview(page), 'Retry submission').tap();
+  const recovered = await (await retryResponse).json();
+  expect(recovered).toMatchObject({ ...receipt, instance: recovered.instance });
+  if (expired) expect(recovered.instance).not.toBe(receipt.instance);
+  else expect(recovered.instance).toBe(receipt.instance);
+  await expect(preview(page)).toBeHidden();
+
+  const event = await next();
+  const startByte = Buffer.from(source).lastIndexOf('worker');
+  const id = receipt.thread_ids[0];
+  expect(event).toMatchObject({ event: 'review.submitted', cursor: 1, author: jo.name,
+    review_id: ready.review_id, revision: ready.revision, submission_id: receipt.submission_id,
+    comments: [{ start: startByte, end: startByte + 6, quote: 'worker', body, thread_id: id }] });
+  expect(cli('feedback', ready.review_id)).toMatchObject({ cursor: 1, events: [event] });
+  const inspected = cli('thread', path, id);
+  const reply = 'The worker holding the lease.';
+  cli('reply', path, id, '--revision', inspected.revision, '--guard', inspected.thread.controls[0].guard,
+    '--author', 'Agent', '--body', reply);
+  await expect(card(page, id).locator('.message-body')).toHaveText([body, reply]);
+  expect(readFileSync(path, 'utf8')).toBe(source);
+});
+
+test('offer explicit draft restore only to the same authenticated account and finish only to the designated reviewer @journey', async ({ page, protectedReview }) => {
+  const { start, next, cli } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const reader = user('Sam', 'reader');
+  const finisher = { ...user('Ada', 'commenter'), review_finish: true };
+  const ready = await start([jo, reader, finisher]);
+  await page.goto(ready.url);
+  await signIn(page, jo);
+  const body = 'Unpublished phone draft';
+  await queueWorker(page, body);
+  await button(page, 'Preview review').tap();
+  await expand(preview(page), 'Local recovery');
+  await button(preview(page), 'Protect draft').tap();
+  const code = page.locator('#recovery-code');
+  await expect(code).toBeVisible();
+  const secret = (await code.textContent()).trim();
+  await page.keyboard.press('Escape');
+  await button(page, 'Sign out').tap();
+  await expect(tokenField(page)).toBeVisible();
+
+  await signIn(page, reader);
+  await expect(button(page, 'Preview review')).toBeHidden();
+  await expect(button(page, 'Finish review')).toBeHidden();
+  await expect(page.locator('body')).not.toContainText(body);
+  await button(page, 'Sign out').tap();
+  await signIn(page, jo);
+  await button(page, 'Preview review').tap();
+  await expand(preview(page), 'Local recovery');
+  await page.locator('#recovery-input').fill(secret);
+  await button(preview(page), 'Restore draft').tap();
+  const rebind = button(preview(page), 'Use this session');
+  await expect(rebind).toBeVisible();
+  await rebind.tap();
+  await expect(items(page).locator('.review-body')).toHaveText(body);
+  await submit(page);
+  expect(await next()).toMatchObject({ event: 'review.submitted', author: jo.name, cursor: 1 });
+  await button(page, 'Sign out').tap();
+
+  await signIn(page, finisher);
+  await button(page, 'Finish review').tap();
+  await submit(page, true);
+  expect(await next()).toMatchObject({ event: 'review.finished', author: finisher.name, cursor: 2 });
+  expect(cli('feedback', ready.review_id)).toMatchObject({ finished: true, cursor: 2 });
+});

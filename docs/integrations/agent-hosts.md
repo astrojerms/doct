@@ -485,8 +485,8 @@ Markdown section for HTML.
    `path`, `revision`, processed cursor `0`, and pending-action state in
    private, durable storage. Each `present` starts a new `review_id`, even
    for the same file and discussion.
-3. Share the actual `url` and `tui` values. Keep the host process running.
-   For example, if doct assigned port 51342:
+3. Share the actual `url` and, for open loopback, the `tui` value. Keep the
+   host process running. For example, if doct assigned port 51342 locally:
 
    > Review the design: http://127.0.0.1:51342 or `doct tui http://127.0.0.1:51342`.
    > Choose your reviewer name, queue comments or replies, and **Send review**.
@@ -495,9 +495,12 @@ Markdown section for HTML.
 
 Use the last sentence only for a manual or disconnected host.
 Don't echo the entire answer, publish a private path or guess the port. If
-startup fails, the host cannot keep the process alive or the reviewer is
-outside its loopback environment, explain why there is no usable live
-review. Don't forward the port, bind more widely or promise a wakeup.
+startup fails or the host can't keep the process alive, explain why there's
+no usable live review. Don't forward the open port, bind more widely, or
+promise a wakeup. If the user requests phone review and has configured
+access, use the [protected presentation workflow](../guides/phone-review.md).
+Its `review.ready` has no `tui`; your saved binding, feedback cursor, and
+local MCP continuation stay the same.
 
 With v0.15.0 or later, reviewers can [join presence](../guides/offline-sync.md#see-whos-here)
 in the browser or live terminal. Neither the presenter nor authors appear

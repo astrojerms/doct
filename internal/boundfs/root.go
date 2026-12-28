@@ -75,6 +75,13 @@ func Open(name string, private ...string) (*Root, error) {
 	return r, nil
 }
 
+// ProtectFrom applies an already registered set of private files to this
+// root before any content access. Call only during setup, before sharing the
+// root. The other root can be closed immediately after the call.
+func (r *Root) ProtectFrom(other *Root) {
+	r.private = other.private
+}
+
 func (r *Root) Close() error {
 	var err error
 	if r.fd >= 0 {

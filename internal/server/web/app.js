@@ -23,6 +23,7 @@ const dialog = $('#action');
 const linkField = $('#message-link');
 const trash = $('#trash');
 const compact = matchMedia('(max-width: 850px)');
+const touchOnly = matchMedia('(hover: none)');
 const shared = location.protocol === 'https:';
 const login = $('#login');
 const token = $('#token');
@@ -208,10 +209,13 @@ const permissions = {
   commenter: 'You can highlight, comment, reply, manage your own ordinary messages, suggest edits and answer requests addressed to you.',
   editor: 'You can post, moderate discussions, assign reviewers, request and answer reviews, suggest edits and reject proposals.'
 };
-const canEdit = () => !shared || view?.actor.role === 'editor';
-const canComment = () => canEdit() || view?.actor.role === 'commenter';
+const protectedReview = () => shared && !!view?.presentation;
+const canEdit = () => !shared || (!protectedReview() && view?.actor.role === 'editor');
+const canComment = () => canEdit() || (!protectedReview() && view?.actor.role === 'commenter');
+const canCompose = () => canComment() || (protectedReview() && view.actor.role === 'commenter' && presentation?.accepting);
 
 let view, selected, moving, draft, presentation, searchHit, draftMatch;
+let unconfirmed;
 let saving = false, synced = false, submitted = false;
 
 function notify(text) {
@@ -434,14 +438,14 @@ function mark(name, ranges) {
 }
 
 function showTools(event) {
-  if (!view || (!workspace && !canComment())) return;
+  if (!view || (!workspace && !canCompose())) return;
   const native = getSelection();
   const range = native.rangeCount && native.getRangeAt(0);
   const inDocument = range && !native.isCollapsed && range.intersectsNode(article);
   selected = inDocument && native.rangeCount === 1 && selection(range);
   if (inDocument || moving) searchHit = null;
   const replacing = (draft?.op === 'comment' && !draft.target) || presentation?.reselectingText;
-  const comment = canComment() && !moving && !draft?.target && !presentation?.reselectingTarget &&
+  const comment = canCompose() && !moving && !draft?.target && !presentation?.reselectingTarget &&
     (!draft || replacing) && (!presentation || presentation.accepting);
   const match = searchHit && comment;
   tools.hidden = !inDocument && !moving && !match;
@@ -474,9 +478,18 @@ function clearSelection() {
 }
 
 document.onselectionchange = () => showTools();
-article.oncontextmenu = showTools;
+article.oncontextmenu = event => {
+  if (protectedReview() && (event.pointerType === 'touch' || (!event.pointerType && touchOnly.matches))) {
+    // A long press belongs to the browser's native selection handles.
+    return;
+  }
+  showTools(event);
+};
 // Keep the browser selection alive through the click, including reattachment.
 tools.onmousedown = event => event.preventDefault();
+tools.onpointerdown = event => {
+  if (protectedReview() && event.pointerType === 'touch' && event.target.closest('button')) event.preventDefault();
+};
 $('#dismiss').onclick = () => dismissSelection(true);
 document.onkeydown = event => {
   if (event.key === 'Escape' && !event.defaultPrevented && !tools.hidden && !$('dialog[open]')) {
@@ -540,7 +553,7 @@ function reattach(thread, opener) {
 }
 
 function targetAction() {
-  if (!view || !canComment() || moving || saving || (presentation && !presentation.accepting) ||
+  if (!view || !canCompose() || moving || saving || (presentation && !presentation.accepting) ||
       presentation?.reselectingText || (draft && !draft.target)) return false;
   return draft || presentation?.reselectingTarget ? 'replace' : 'comment';
 }
@@ -565,7 +578,7 @@ function restoreTarget(target, start, end, quote) {
 
 // A draft owns its revision and quote independently of incoming snapshots.
 function compose(action, {replace, restored, match} = {}) {
-  if (saving || !canComment()) return;
+  if (saving || !canCompose()) return;
   if (!shared && oversizedAuthor(author.value)) return;
   if (!shared && action.op !== 'edit' && !nonblank(author.value)) {
     notify('Enter an author name.');
@@ -758,7 +771,7 @@ $('#cancel').onclick = () => {
 };
 composer.onsubmit = event => {
   event.preventDefault();
-  if ($('#post').disabled) return;
+  if (!draft || $('#post').disabled) return;
   if (!nonblank(message.value)) return notify(presentation ? 'Enter a nonblank message.' : 'Enter a message before posting.');
   if (draft.private) {
     if (presentation.queue(draft, message.value)) {
@@ -818,7 +831,7 @@ const messageFor = id => document.getElementById(`message-${id}`);
 const messageFragment = (thread, id) => `#message?${new URLSearchParams({document: view.document_id, id, thread})}`;
 
 const room = createRoom({
-  ranges, navigate: visit, active, notify, canEdit, canComment, reviewToolFocus, nextChange: delta => rounds.step(delta),
+  ranges, navigate: visit, active, notify, canEdit, canComment: canCompose, reviewToolFocus, nextChange: delta => rounds.step(delta),
   sourceOffset: byteOffset, sourceCaret: byte => project({start: byte, end: byte}),
   showPassage(range) {
     revealSource(range);
@@ -857,7 +870,7 @@ const reader = createReader({
   shared, room, navigate: visit, active, cardFor, inspectTarget, project, mark, passage, notify,
   onMatch(target, range, focus, passage) {
     if (searchHit) clearSelection();
-    if (!target || !canComment() || moving ||
+    if (!target || !canCompose() || moving ||
         (presentation && (!presentation.accepting || presentation.reselectingTarget)) ||
         (draft && (draft.op !== 'comment' || draft.target))) return;
     clearSelection();
@@ -1124,7 +1137,7 @@ function appendMessage(container, record, parent, control, kind, warning) {
     if (workspace && !warning && record.body.includes('#') && (!record.answer || record.body !== answerSummary(record.answer))) {
       workspace.references(actions, record.body);
     }
-    if (control.manage && !record.request && !record.response) {
+    if (!protectedReview() && control.manage && !record.request && !record.response) {
       const manage = maintenance(actions, 'Message actions', `maintenance:${id}`);
       button(manage, 'Edit', () => compose({...guarded('edit', control), parent, kind}));
       const label = `Delete ${kind}`;
@@ -1132,7 +1145,7 @@ function appendMessage(container, record, parent, control, kind, warning) {
         `Only this ${kind} will be hidden. Its text is retained in the review for recovery. Other messages stay in place.`)).className = 'danger';
     }
   }
-  if (control.undo) {
+  if (!protectedReview() && control.undo) {
     button(actions, deleted ? 'Undo deletion' : 'Undo edit', () => save(guarded('undo', control)));
   }
   if (actions.childElementCount) row.append(actions);
@@ -1327,7 +1340,8 @@ function threadCard(thread, i, previous, scrolls) {
       }
     }
   }
-  find('.reply').hidden = !canComment() || status === 'resolved';
+  find('.reply').hidden = !(protectedReview() ? view.actor.role === 'commenter' && !view.presentation.finished : canComment()) ||
+    status === 'resolved';
   find('.resolve').hidden = !canEdit();
   find('.reattach').hidden = !canEdit() || !!thread.target;
   find('.reattach').disabled = !synced;
@@ -1362,8 +1376,8 @@ function threadCard(thread, i, previous, scrolls) {
   const control = thread.controls[0];
   const links = find('.thread-actions');
   workspace?.actions(links, threadTarget(id));
-  if (control.undo) button(links, 'Undo removal', () => save(guarded('undo', control)));
-  if (control.manage) {
+  if (!protectedReview() && control.undo) button(links, 'Undo removal', () => save(guarded('undo', control)));
+  if (!protectedReview() && control.manage) {
     const manage = maintenance(card, 'Thread actions', 'maintenance');
     const actions = document.createElement('div');
     actions.className = 'thread-actions';
@@ -1549,11 +1563,13 @@ window.onhashchange = () => {
   focusThread('card');
 };
 
-function showAccount({name, role, source_write}) {
+function showAccount({name, role, source_write}, metadata) {
   $('#name').textContent = $('#name').title = name;
   $('#role').textContent = role;
   const authority = source_write ? ' You can also accept proposals and change the source.' : ' Document text is read-only.';
-  $('#permissions').textContent = permissions[role] + (role === 'editor' ? authority : '');
+  $('#permissions').textContent = metadata && role === 'commenter' ?
+    'You can send a review with comments and replies. Document text is read-only.' :
+    permissions[role] + (role === 'editor' ? authority : '');
   $('#permissions').hidden = false;
   $('#hint').hidden = role === 'reader';
 }
@@ -1697,7 +1713,8 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   artifacts.render(view);
   if (initial && view.presentation) {
     presentation = createPresentation({
-      signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, presentationChanged,
+      signal: updates.signal, request, room, notify, refresh, clearSelection, encoder, unconfirmed,
+      presentationChanged: shared ? sessionChanged : presentationChanged,
       getView: () => view, getDraft: () => draft, synced: () => synced, position, syncTargets: () => artifacts.sync(),
       restoreTarget, restoreComposition, closeComposer, updateComposer, questions,
       sourceText: (start, end) => decoder.decode(source.subarray(start, end)),
@@ -1707,6 +1724,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
       }
     });
   }
+  if (initial) unconfirmed = null;
   linkedReview ||= view.document_id;
   // Recheck private work against the verified inventory before showing
   // queued answers beside the current prompts.
@@ -1807,6 +1825,10 @@ async function request(path, signal, data, reviewer) {
   // A missing presentation can also be discovered by the submission itself.
   const {status} = response;
   const refused = path === '/api/document' && (status === 401 || status === 403 || status === 404);
+  if (!signal?.aborted && protectedReview() && (refused || (path === '/api/review' && status === 401))) {
+    if (status === 401) expired();
+    else signInRequired('This review is unavailable. Check your access and sign in again.');
+  }
   if (!signal?.aborted && view && (refused || (presentation && path === '/api/review' && status === 404))) {
     rounds.accessLost();
     collaboration.setOrigin();
@@ -2026,21 +2048,27 @@ async function readUpdates(current) {
         // A cookie belongs to the browser, not the tab. Never transfer a
         // selection or draft to a replacement login, even for the same name.
         const actor = view?.actor || current.actor;
-        if (snapshot.actor.agent || (view && (view.instance !== snapshot.instance ||
+        if (!snapshot.actor || snapshot.actor.agent || (view && (view.instance !== snapshot.instance ||
             view.actor.source_write !== snapshot.actor.source_write)) ||
             (actor && (actor.name !== snapshot.actor.name || actor.role !== snapshot.actor.role))) {
           return sessionChanged();
         }
-        if (!view) showAccount(snapshot.actor);
       }
       // A presentation queue belongs to this tab's original binding. Stop
       // here rather than displaying its private work alongside a new review.
-      if ((presentation || Object.hasOwn(snapshot, 'presentation')) &&
-          (shared || workspace || snapshot.actor || !snapshot.presentation?.review_id ||
-           !snapshot.instance || !snapshot.document_id || !snapshot.revision ||
-           (view && !presentation?.matches(snapshot)))) {
-        return presentationChanged();
+      if (presentation || Object.hasOwn(snapshot, 'presentation')) {
+        const metadata = snapshot.presentation;
+        const validAccount = shared ? (
+          ['reader', 'commenter'].includes(snapshot.actor?.role) && !snapshot.actor.source_write &&
+          typeof metadata?.reviewer_id === 'string' && !!metadata.reviewer_id &&
+          typeof metadata.can_finish === 'boolean' && (!metadata.can_finish || snapshot.actor.role === 'commenter')
+        ) : !snapshot.actor;
+        if (!validAccount || workspace || !metadata?.review_id ||
+            !snapshot.instance || !snapshot.document_id || !snapshot.revision || (view && !presentation?.matches(snapshot))) {
+          return shared ? sessionChanged() : presentationChanged();
+        }
       }
+      if (shared && !workspace && !view) showAccount(snapshot.actor, snapshot.presentation);
       if (snapshot.question_scan === 'complete' && snapshot.questions?.length) bytes ??= encoder.encode(snapshot.markdown);
       await checkQuestions(snapshot, bytes, text);
       if (!connected()) break;
@@ -2081,7 +2109,7 @@ function oversizedAuthor(name) {
 }
 
 async function save(action) {
-  if (saving || !view) return;
+  if (saving || !view || protectedReview()) return;
   if (!synced) return notify('Wait for the review to reconnect before saving.');
   const posting = action.op === 'comment' || action.op === 'reply' || action.op === 'edit';
   if (!shared && (action.op === 'comment' || action.op === 'reply' || action.op === 'highlight')) {
@@ -2233,7 +2261,16 @@ function clearReview(endSession = false) {
   notify('');
 }
 
+function expired() {
+  unconfirmed = presentation?.suspend();
+  signInRequired('Your session ended. Sign in again to continue.');
+}
+
 function signInRequired(note, signingOut = false) {
+  if (protectedReview() && view.actor.role === 'commenter') {
+    note += unconfirmed ? ' To recover the unconfirmed submission, sign in with the same account and open Preview review.' :
+      ' To recover a protected draft, sign in with the same account and use your recovery code in Preview review.';
+  }
   disconnect(signingOut);
   if (workspace ? workspace.instance : view && (location.hash.startsWith('#thread-') || location.hash.startsWith('#message?'))) {
     history.replaceState(null, '', location.pathname + location.search);
@@ -2255,6 +2292,10 @@ function sessionChanged() {
   $('#account').hidden = false;
 }
 
+// A sign-in or sign-out changes the cookie in every tab. Don't wait for an
+// event stream or a poll to remove a protected preview in another tab.
+let authChanges;
+
 login.onsubmit = async event => {
   event.preventDefault();
   if (!shared || token.disabled) return;
@@ -2270,7 +2311,9 @@ login.onsubmit = async event => {
   const pending = request('/api/login', AbortSignal.any([signal, AbortSignal.timeout(15000)]), {token: token.value});
   token.value = '';
   try {
-    const actor = await (await pending).json();
+    const response = await pending;
+    authChanges?.postMessage(null);
+    const actor = await response.json();
     if (!signal.aborted) start(actor);
   } catch (error) {
     if (signal.aborted) return;
@@ -2286,6 +2329,7 @@ login.onsubmit = async event => {
 };
 
 async function signOut(instance) {
+  unconfirmed = null;
   signInRequired('Signing out…', true);
   controller = new AbortController();
   const {signal} = controller;
@@ -2293,6 +2337,7 @@ async function signOut(instance) {
     // Leaving the page must not cancel revocation. Only ignore the result
     // if this page is no longer responsible for the sign-out UI.
     await request('/api/logout', AbortSignal.timeout(15000), {instance});
+    authChanges?.postMessage(null);
     if (!signal.aborted) signInRequired('You signed out.');
   } catch (error) {
     if (signal.aborted) return;
@@ -2309,6 +2354,17 @@ async function signOut(instance) {
 $('#logout').onclick = () => signOut(view?.instance ?? workspace?.instance);
 
 function start(actor) {
+  if (!authChanges && shared && typeof BroadcastChannel === 'function') {
+    authChanges = new BroadcastChannel('doct:auth-changed');
+    authChanges.onmessage = () => {
+      if (protectedReview()) sessionChanged();
+      else if (!view && !workspace && updates) {
+        // Don't display an initial response sent under the previous cookie.
+        updates.refused = true;
+        refresh();
+      }
+    };
+  }
   login.hidden = true;
   $('#connection').hidden = false;
   $('.identity').hidden = shared;
@@ -2329,6 +2385,8 @@ function start(actor) {
 
 window.onpageshow = () => start();
 window.onpagehide = () => {
+  authChanges?.close();
+  authChanges = unconfirmed = null;
   disconnect(true);
   // The back/forward cache must not restore another user's document.
   workspace?.stop();
@@ -2371,7 +2429,7 @@ async function subscribe(current) {
             setConnection('Reconnecting');
             if (events.readyState === EventSource.CLOSED) release(true);
             if (workspace) recheck();
-            else if ((shared || presentation) && events.readyState !== EventSource.CLOSED) refresh();
+            else if (protectedReview() || ((shared || presentation) && events.readyState !== EventSource.CLOSED)) refresh();
           };
         });
       });

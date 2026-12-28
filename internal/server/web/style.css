@@ -892,7 +892,10 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
   }
   #permissions, #review-help { font-size: 13px; }
   #presentation { gap: 4px 6px; }
-  #presentation button { padding-inline: 9px; font-size: 13px; }
+  #presentation button { min-height: 44px; padding-inline: 9px; font-size: 13px; }
+  #tools button { min-height: 44px; }
+  #tools #dismiss { min-width: 44px; }
+  #review-preview :is(#close-review, #resume-submission) { min-height: 44px; }
   main { display: block; }
   #threads { position: static; height: auto; overflow: visible; min-height: calc(100dvh - var(--header)); border: 0; border-top: 1px solid var(--rule); }
   .rail-heading { top: var(--header); padding: 10px 0; }

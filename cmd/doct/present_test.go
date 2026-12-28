@@ -4,9 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +24,7 @@ import (
 
 	"github.com/astrojerms/doct/internal/document"
 	"github.com/astrojerms/doct/internal/presentation"
+	"github.com/astrojerms/doct/internal/server"
 )
 
 func TestPresentationRejectsArgumentsBeforeInput(t *testing.T) {
@@ -31,6 +38,11 @@ func TestPresentationRejectsArgumentsBeforeInput(t *testing.T) {
 		{"present", "--host-activity=one", "--host-activity=two"},
 		{"present", "--wait=false"}, {"present", "--json", "--json"}, {"present", "--wait", "--wait"},
 		{"present", "--access", "secret"}, {"present", "https://example.org/a.md"},
+		{"present", "--public-host", "review.example.org"}, {"resume", "id", "--cert=cert.pem", "--key=key.pem"},
+		{"present", "--access=a", "--cert=c", "--key=k", "--public-host=review.example.org"},
+		{"present", "--access=a", "--cert=c", "--key=k", "--public-host=review.example.org", "--addr=0.0.0.0:8443"},
+		{"present", "--access=a", "--cert=c", "--key=k", "--public-host=127.0.0.1", "--addr=127.0.0.1:8443"},
+		{"present", "--access=a", "--cert=c", "--key=k", "--public-host=review.example.org", "--addr=review.example.org:8443"},
 		{"present", "--asset"}, {"present", "--asset="}, {"present", "--asset", "--json"},
 		{"present", "--asset", "-"}, {"present", "--asset=\xff"},
 		{"present", "file.md", "--asset", "a.png", "-"}, {"present", "--asset=a.png", "one.md", "two.md"},
@@ -309,6 +321,70 @@ func TestPresentationInputsAndFailedHandoff(t *testing.T) {
 	}
 }
 
+func TestProtectedPresentAndResumeReadiness(t *testing.T) {
+	isolatePresentation(t)
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		DNSNames: []string{"localhost"}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := rand.Text() + rand.Text()
+	for name, data := range map[string][]byte{
+		"cert.pem":    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		"key.pem":     pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}),
+		"access.json": []byte(fmt.Sprintf(`{"users":[{"name":"Reader","role":"reader","token":%q}]}`, token)),
+	} {
+		if err := os.WriteFile(name, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launch := func(input io.Reader, args ...string) presentationReady {
+		t.Helper()
+		args = append(args, "--json", "--addr=127.0.0.1:0", "--public-host=localhost", "--access=access.json", "--cert=cert.pem", "--key=key.pem")
+		r, w := io.Pipe()
+		r.Close()
+		defer w.Close()
+		var out bytes.Buffer
+		if err := present(args, input, io.MultiWriter(&out, w)); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatalf("expected failure writing ready event, got %v", err)
+		}
+		var ready presentationReady
+		if err := json.Unmarshal(out.Bytes(), &ready); err != nil {
+			t.Fatal(err)
+		}
+		if ready.Event != "review.ready" || !strings.HasPrefix(ready.URL, "https://localhost:") {
+			t.Fatalf("invalid protected readiness: %q", out.String())
+		}
+		for _, forbidden := range []string{`"tui"`, token, "access.json", "cert.pem", "key.pem"} {
+			if strings.Contains(out.String(), forbidden) {
+				t.Fatalf("protected readiness contains %q", forbidden)
+			}
+		}
+		var human bytes.Buffer
+		if err := ready.print(&human, false); err != nil || strings.Contains(human.String(), "Terminal:") {
+			t.Fatalf("human protected readiness advertised the terminal: %s (%v)", &human, err)
+		}
+		return ready
+	}
+	first := launch(strings.NewReader("# Notes"), "present")
+	resumed := launch(iotest.ErrReader(io.ErrUnexpectedEOF), "resume", first.ReviewID)
+	if resumed.ReviewID != first.ReviewID || resumed.Revision != first.Revision {
+		t.Fatalf("resumed wrong review: %v", resumed)
+	}
+}
+
 func TestPresentationFlushAndCancelStalledOutput(t *testing.T) {
 	isolatePresentation(t)
 	lease, err := presentation.Prepare("", strings.NewReader("Text"), "Title", "Ada", true)
@@ -323,7 +399,7 @@ func TestPresentationFlushAndCancelStalledOutput(t *testing.T) {
 	output := presentationOutput{out: bufio.NewWriterSize(writer, 64<<10), wait: true, asJSON: true}
 	done := make(chan error, 1)
 	go func() {
-		err := output.serve(ctx, lease, "")
+		err := output.serve(ctx, lease, server.PresentationConfig{})
 		writer.CloseWithError(err)
 		done <- err
 	}()

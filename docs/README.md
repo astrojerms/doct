@@ -28,6 +28,7 @@ find your feedback, recover a draft, or save a change.
 ## Edit and collaborate
 
 - [Choose a review workflow](guides/workflows.md).
+- [Review a presentation from a phone over a configured tailnet](guides/phone-review.md).
 - [Edit Markdown, compare versions, and restore a revision](guides/revision-history.md).
 - [Review multiple documents in a workspace](guides/workspaces.md).
 - [Share a copy, merge discussions with Git, or invite reviewers over HTTPS](guides/sharing.md).

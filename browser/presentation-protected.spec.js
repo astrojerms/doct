@@ -101,7 +101,7 @@ test(`send from a phone, reconcile after ${loss}, and see the agent reply @journ
   const { start, next, cli, path, source, ca } = protectedReview;
   const jo = user('Jo', 'commenter');
   const ready = await start([jo]);
-  await page.goto(ready.url);
+  await gotoReview(page, ready.url);
   await expect(tokenField(page)).toBeVisible();
   await expect(page.locator('#document')).not.toContainText('Queue report');
   await signIn(page, jo);
@@ -205,6 +205,19 @@ test(`send from a phone, reconcile after ${loss}, and see the agent reply @journ
   expect(readFileSync(path, 'utf8')).toBe(source);
 });
 
+async function signInUnavailable(page, actor, status) {
+  const signedIn = page.waitForResponse('**/api/login');
+  const refused = page.waitForResponse('**/api/document');
+  await tokenField(page).fill(actor.token);
+  await button(page, 'Sign in').tap();
+  const response = await signedIn;
+  expect(response.status()).toBe(200);
+  expect((await refused).status()).toBe(status);
+  await expectReviewCleared(page);
+  await expect(button(page, 'Sign out')).toBeVisible();
+  return response;
+}
+
 for (const action of ['sign out', 'same reviewer', 'different reviewer', 'different reviewer in another tab'])
 test(`handle an unavailable review after a pending send: ${action} @journey`, async ({ page, context, protectedReview }) => {
   const { start, path, cli } = protectedReview;
@@ -247,15 +260,8 @@ test(`handle an unavailable review after a pending send: ${action} @journey`, as
     await login.route('**/api/document', route => route.fulfill({ status }), { times: 1 });
   }
   const changed = crossTab && page.waitForResponse('**/api/document');
-  const signedIn = login.waitForResponse('**/api/login');
-  const refused = login.waitForResponse('**/api/document');
-  await tokenField(login).fill(actor.token);
-  await button(login, 'Sign in').tap();
-  expect((await signedIn).status()).toBe(200);
-  expect((await refused).status()).toBe(status);
+  await signInUnavailable(login, actor, status);
   if (crossTab) expect((await changed).status()).toBe(404);
-  await expectReviewCleared(login);
-  await expect(button(login, 'Sign out')).toBeVisible();
   await expectReviewCleared(page);
   await expect(page.locator('body')).not.toContainText(body);
 
@@ -287,6 +293,71 @@ test(`handle an unavailable review after a pending send: ${action} @journey`, as
     await expect(items(page).locator('.review-body')).toHaveText(body);
   } else {
     await expect(restore).toBeHidden();
+  }
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+});
+
+for (const state of ['in Preview', 'already quarantined'])
+test(`discard a pending send ${state} when another tab switches accounts and back before a probe completes @journey`, async ({ page, context, protectedReview }) => {
+  const { start, path, cli } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const sam = user('Sam', 'commenter');
+  const ready = await start([jo, sam], { wait: false });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const body = 'Do not restore after an intervening login';
+  await queueWorker(page, body);
+  await button(page, 'Preview review').tap();
+
+  const documentEndpoint = '**/api/document';
+  const blocked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const holdProbe = async route => {
+    blocked.resolve();
+    await release.promise;
+    await route.abort();
+  };
+  await page.route('**/api/review', async route => {
+    // Control the immediate post-send refresh, not just later stream updates.
+    if (state === 'in Preview') await page.route(documentEndpoint, holdProbe);
+    renameSync(path, `${path}.saved`);
+    await route.abort();
+  }, { times: 1 });
+  await button(preview(page), 'Send review').tap();
+  if (state === 'in Preview') {
+    await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
+  } else {
+    await expectReviewCleared(page);
+    await expect(page.locator('#session-note')).toContainText('unconfirmed submission');
+    await page.route(documentEndpoint, holdProbe);
+  }
+
+  const login = await context.newPage();
+  await gotoReview(login, ready.url);
+  await expectReviewCleared(login);
+  if (state === 'in Preview') await expect(preview(page)).toBeVisible();
+  const switched = await signInUnavailable(login, sam, 404);
+  await blocked.promise;
+  await expect(preview(page)).toBeHidden();
+  // The original tab cannot see Sam's cookie, even on an authenticated 404.
+  const returned = await signInUnavailable(login, jo, 404);
+  // Reauthentication aborts the held browser requests before the test releases them.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  release.resolve();
+  await expectReviewCleared(page);
+
+  renameSync(`${path}.saved`, path);
+  await signIn(page, jo);
+  await button(page, 'Preview review').tap();
+  await expect(items(page).locator('.review-body')).toHaveCount(0);
+  await expect(button(preview(page), 'Restore unconfirmed submission')).toBeHidden();
+  await expect(button(preview(page), 'Retry submission')).toBeHidden();
+  await expect(page.locator('body')).not.toContainText(body);
+  const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  for (const response of [switched, returned]) {
+    const id = await response.headerValue('Doct-Reviewer-ID');
+    expect(id).toBeTruthy();
+    expect(stored).not.toContain(id);
   }
   expect(cli('feedback', ready.review_id).events).toEqual([]);
 });
@@ -386,7 +457,7 @@ test('offer explicit draft restore only to the same authenticated account and fi
   const reader = user('Sam', 'reader');
   const finisher = { ...user('Ada', 'commenter'), review_finish: true };
   const ready = await start([jo, reader, finisher]);
-  await page.goto(ready.url);
+  await gotoReview(page, ready.url);
   await signIn(page, jo);
   const body = 'Unpublished phone draft';
   await queueWorker(page, body);

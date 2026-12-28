@@ -1831,7 +1831,7 @@ async function request(path, signal, data, reviewer) {
   const missing = path === '/api/review' && status === 404;
   if (!signal?.aborted && shared && (path === '/api/document' || path === '/api/review' ||
       (participation && data.op !== 'leave' && data.instance === view?.instance))) {
-    const reviewerID = path === '/api/document' && response.headers.get('Doct-Reviewer-ID');
+    const reviewerID = path === '/api/document' && reviewerBinding(response.headers.get('Doct-Reviewer-ID'));
     const expected = view?.presentation?.reviewer_id ?? updates?.reviewerID ?? unconfirmed?.scope.reviewer_id;
     if (reviewerID && expected && reviewerID !== expected) {
       sessionChanged(undefined, true);
@@ -2331,10 +2331,14 @@ function sessionChanged(snapshot, discard = false) {
   signInRequired('The active session changed. Reload to use it, sign out or sign in again.', {changed: true, snapshot, discard});
 }
 
-// Only an opaque logout marker is shared across tabs. Unlike a notification,
-// it is still observable if a tab next sees the cookie after another login.
+// Only the opaque logout marker is persisted. Unlike a notification, it
+// is still observable if a tab next sees the cookie after another login.
 const logoutKey = 'doct:logout';
 let authChanges, seenLogout;
+
+function reviewerBinding(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value) ? value : null;
+}
 
 function logoutEpoch() {
   if (!shared) return;
@@ -2393,9 +2397,9 @@ login.onsubmit = async event => {
     const response = await pending;
     // A successful login proves a switch before a document can be read.
     // A matching ID alone never grants access to the frozen operation.
-    const reviewerID = response.headers.get('Doct-Reviewer-ID');
-    if (!signal.aborted && unconfirmed && reviewerID !== unconfirmed.scope.reviewer_id) unconfirmed = null;
-    authChanges?.postMessage('login');
+    const reviewerID = reviewerBinding(response.headers.get('Doct-Reviewer-ID'));
+    if (!signal.aborted && unconfirmed && reviewerID && reviewerID !== unconfirmed.scope.reviewer_id) unconfirmed = null;
+    authChanges?.postMessage(reviewerID ? {type: 'login', reviewerID} : 'login');
     const actor = await response.json();
     if (signal.aborted || checkLogout()) return;
     if (unconfirmed && !samePendingActor(actor)) unconfirmed = null;
@@ -2451,10 +2455,12 @@ function start(actor, reviewerID) {
       if (protectedReview() || unconfirmed) {
         if (data === 'logout-without-storage') {
           forgetOtherTabLogin();
-        } else if (data === 'login') {
-          sessionChanged();
-          // Verify the new cookie before allowing any quarantined work to
-          // be restored. This GET cannot retry a submission.
+        } else if (data === 'login' || data?.type === 'login') {
+          // A later login can supersede our GET before we see this cookie.
+          // Use the notification only to discard, never to authorize restore.
+          const reviewerID = reviewerBinding(data.reviewerID);
+          const expected = view?.presentation?.reviewer_id ?? unconfirmed?.scope.reviewer_id;
+          sessionChanged(undefined, !!reviewerID && reviewerID !== expected);
           start();
         }
       } else {

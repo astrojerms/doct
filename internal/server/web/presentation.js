@@ -84,10 +84,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
   let vault, candidate, operation, discarding = false, saveTimer, change = 0, saveState = '';
   let checkedView, threads;
   const scope = () => ({review_id, document_id, author: reviewer, reviewer_id});
-  const savedScope = unconfirmed?.scope;
-  let suspended = actor && canSubmit && savedScope && savedScope.reviewer_id === reviewer_id && savedScope.author === reviewer &&
-    savedScope.review_id === review_id && savedScope.document_id === document_id &&
-    (!unconfirmed.snapshot.pending.intent.finish || canFinish) ? unconfirmed : null;
+  let suspended = unconfirmed;
   const dirty = () => items.length || note.value || getDraft() || questions.edit || intent || suspended;
   const accepting = () => canSubmit && !finished && !signal.aborted && !intent && !operation && !candidate && !suspended;
   const current = () => !signal.aborted && (actor ? matches(getView()) : reviewer === author.value);
@@ -862,7 +859,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
       if (!current()) return;
       if (!matches(snapshot)) {
         if (!replay) intent = payload = null;
-        return presentationChanged();
+        return presentationChanged(snapshot);
       }
       if (!synced()) return;
       // An older sidecar can match both identities but publish at a cursor
@@ -976,7 +973,7 @@ export function createPresentation({signal, request, room, notify, refresh, clea
     suspend() {
       if (suspended) return suspended;
       if (!actor || !posted || !intent || vault) return null;
-      return {scope: scope(), snapshot: {
+      return {origin: location.origin, scope: scope(), snapshot: {
         instance, submission_key, revision: intent.revision, note: intent.note ?? '', noteStale: false,
         items: items.map(({row, ...item}) => item),
         pending: {intent, after}

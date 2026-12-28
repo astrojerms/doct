@@ -1799,6 +1799,7 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
 }
 
 async function request(path, signal, data, reviewer) {
+  if (path === '/api/review') checkLogout();
   const options = {signal, mode: 'same-origin', redirect: 'error', cache: 'no-store'};
   const participation = path.endsWith('/api/presence');
   if (reviewer) options.headers = {'Doct-Reviewer': reviewer};
@@ -1824,6 +1825,7 @@ async function request(path, signal, data, reviewer) {
   // Both refresh and a presentation's pre-send probe read this binding.
   // A missing presentation can also be discovered by the submission itself.
   const {status} = response;
+  if (path === '/api/document' && !signal?.aborted) checkLogout();
   const refused = path === '/api/document' && (status === 401 || status === 403 || status === 404);
   const missing = path === '/api/review' && status === 404;
   if (!signal?.aborted && (protectedReview() || unconfirmed) &&
@@ -1927,6 +1929,7 @@ function recheck() {
 }
 
 async function refresh() {
+  checkLogout();
   const current = updates;
   if (!current) return;
   clearTimeout(current.poll);
@@ -2053,7 +2056,7 @@ async function readUpdates(current) {
         if (!snapshot.actor || snapshot.actor.agent || (view && (view.instance !== snapshot.instance ||
             view.actor.source_write !== snapshot.actor.source_write)) ||
             (actor && (actor.name !== snapshot.actor.name || actor.role !== snapshot.actor.role))) {
-          return sessionChanged();
+          return sessionChanged(snapshot);
         }
       }
       // A presentation queue belongs to this tab's original binding. Stop
@@ -2067,14 +2070,18 @@ async function readUpdates(current) {
         ) : !snapshot.actor;
         if (!validAccount || workspace || !metadata?.review_id ||
             !snapshot.instance || !snapshot.document_id || !snapshot.revision || (view && !presentation?.matches(snapshot))) {
-          return shared ? sessionChanged() : presentationChanged();
+          return shared ? sessionChanged(snapshot) : presentationChanged();
         }
       }
-      if (shared && !workspace && !view) showAccount(snapshot.actor, snapshot.presentation);
       if (snapshot.question_scan === 'complete' && snapshot.questions?.length) bytes ??= encoder.encode(snapshot.markdown);
       await checkQuestions(snapshot, bytes, text);
+      checkLogout();
       if (!connected()) break;
       if (read?.signal.aborted || current.refused) continue;
+      if (shared && !workspace && !view) {
+        if (unconfirmed && !samePendingScope(snapshot)) unconfirmed = null;
+        showAccount(snapshot.actor, snapshot.presentation);
+      }
       render(snapshot, reviewer, bytes);
       // Only a rendered article can satisfy a later conditional read. A
       // submission probe, superseded GET or previous login cannot supply it.
@@ -2263,15 +2270,32 @@ function clearReview(endSession = false) {
   notify('');
 }
 
-function signInRequired(note, {signingOut = false, switched = false} = {}) {
+function samePendingScope(snapshot) {
+  const {origin, scope, snapshot: saved} = unconfirmed;
+  const metadata = snapshot.presentation;
+  return origin === location.origin && snapshot.actor?.role === 'commenter' &&
+    !snapshot.actor.agent && !snapshot.actor.source_write && snapshot.actor.name === scope.author &&
+    metadata?.reviewer_id === scope.reviewer_id && metadata.review_id === scope.review_id &&
+    snapshot.document_id === scope.document_id && (!saved.pending.intent.finish || metadata.can_finish === true);
+}
+
+function signInRequired(note, {signingOut = false, discard = false, changed = false, snapshot} = {}) {
   const protectedCommenter = protectedReview() && view.actor.role === 'commenter';
+  const epoch = logoutEpoch();
   // Do this before disconnect releases the vault and clears the active UI.
-  // Repeated refusals while signing in must not erase the quarantined send.
-  if (signingOut || switched) unconfirmed = null;
-  else if (protectedCommenter) unconfirmed = presentation.suspend();
+  // A new login can supersede the cookie without undoing an explicit logout.
+  discard ||= signingOut || epoch !== seenLogout;
+  seenLogout = epoch;
+  if (discard) unconfirmed = null;
+  else {
+    if (protectedCommenter) unconfirmed = presentation.suspend();
+    // An authenticated snapshot can prove a mismatch. A refusal or a
+    // notification alone cannot identify the incoming reviewer.
+    if (unconfirmed && snapshot?.actor && !samePendingScope(snapshot)) unconfirmed = null;
+  }
   if (unconfirmed) {
     note += ' To recover the unconfirmed submission, sign in with the same account and open Preview review.';
-  } else if (protectedCommenter && !signingOut && !switched) {
+  } else if (protectedCommenter && !discard && !changed) {
     note += ' To recover a protected draft, sign in with the same account and use your recovery code in Preview review.';
   }
   disconnect(signingOut);
@@ -2290,14 +2314,54 @@ function signInRequired(note, {signingOut = false, switched = false} = {}) {
   if (!signingOut) token.focus();
 }
 
-function sessionChanged() {
-  signInRequired('The active session changed. Reload to use it, sign out or sign in again.', {switched: true});
+function sessionChanged(snapshot) {
+  signInRequired('The active session changed. Reload to use it, sign out or sign in again.', {changed: true, snapshot});
   $('#account').hidden = false;
 }
 
-// A sign-in or sign-out changes the cookie in every tab. Don't wait for an
-// event stream or a poll to remove a protected preview in another tab.
-let authChanges;
+// Only an opaque logout marker is shared across tabs. Unlike a notification,
+// it is still observable if a tab next sees the cookie after another login.
+const logoutKey = 'doct:logout';
+let authChanges, seenLogout;
+
+function logoutEpoch() {
+  if (!shared) return;
+  try {
+    return localStorage.getItem(logoutKey);
+  } catch (error) {
+    if (error.name !== 'SecurityError') throw error;
+  }
+}
+
+function checkLogout() {
+  const epoch = logoutEpoch();
+  if (epoch === seenLogout) return false;
+  seenLogout = epoch;
+  if (protectedReview() || unconfirmed) {
+    forgetOtherTabLogin();
+    return true;
+  }
+  invalidateFirstRead();
+  return false;
+}
+
+function forgetOtherTabLogin() {
+  signInRequired('A sign-out in another tab ended this review session.', {discard: true});
+}
+
+function invalidateFirstRead() {
+  if (!view && !workspace && updates) {
+    // Don't display an initial response sent under the previous cookie.
+    updates.refused = updates.pending = true;
+  }
+}
+
+if (shared) window.addEventListener('storage', event => {
+  if (event.key === logoutKey || event.key === null) {
+    checkLogout();
+    if (updates?.pending) refresh();
+  }
+});
 
 login.onsubmit = async event => {
   event.preventDefault();
@@ -2315,12 +2379,9 @@ login.onsubmit = async event => {
   token.value = '';
   try {
     const response = await pending;
-    authChanges?.postMessage(null);
+    authChanges?.postMessage('login');
     const actor = await response.json();
-    if (!signal.aborted) {
-      if (unconfirmed && (actor.name !== unconfirmed.scope.author || actor.role !== 'commenter')) unconfirmed = null;
-      start(actor);
-    }
+    if (!signal.aborted && !checkLogout()) start(actor);
   } catch (error) {
     if (signal.aborted) return;
     signInRequired('');
@@ -2335,6 +2396,12 @@ login.onsubmit = async event => {
 };
 
 async function signOut(instance) {
+  try {
+    localStorage.setItem(logoutKey, crypto.randomUUID());
+  } catch (error) {
+    if (error.name !== 'SecurityError' && error.name !== 'QuotaExceededError') throw error;
+    authChanges?.postMessage('logout-without-storage');
+  }
   signInRequired('Signing out…', {signingOut: true});
   controller = new AbortController();
   const {signal} = controller;
@@ -2342,7 +2409,7 @@ async function signOut(instance) {
     // Leaving the page must not cancel revocation. Only ignore the result
     // if this page is no longer responsible for the sign-out UI.
     await request('/api/logout', AbortSignal.timeout(15000), {instance});
-    authChanges?.postMessage(null);
+    authChanges?.postMessage('logout');
     if (!signal.aborted) signInRequired('You signed out.');
   } catch (error) {
     if (signal.aborted) return;
@@ -2361,12 +2428,20 @@ $('#logout').onclick = () => signOut(view?.instance ?? workspace?.instance);
 function start(actor) {
   if (!authChanges && shared && typeof BroadcastChannel === 'function') {
     authChanges = new BroadcastChannel('doct:auth-changed');
-    authChanges.onmessage = () => {
-      if (protectedReview() || unconfirmed) sessionChanged();
-      else if (!view && !workspace && updates) {
-        // Don't display an initial response sent under the previous cookie.
-        updates.refused = true;
-        refresh();
+    authChanges.onmessage = ({data}) => {
+      if (checkLogout()) return;
+      if (protectedReview() || unconfirmed) {
+        if (data === 'logout-without-storage') {
+          forgetOtherTabLogin();
+        } else if (data === 'login') {
+          sessionChanged();
+          // Verify the new cookie before allowing any quarantined work to
+          // be restored. This GET cannot retry a submission.
+          start();
+        }
+      } else {
+        invalidateFirstRead();
+        if (updates?.pending) refresh();
       }
     };
   }
@@ -2388,7 +2463,10 @@ function start(actor) {
   else subscribe(updates);
 }
 
-window.onpageshow = () => start();
+window.onpageshow = () => {
+  seenLogout = logoutEpoch();
+  start();
+};
 window.onpagehide = () => {
   authChanges?.close();
   authChanges = unconfirmed = null;

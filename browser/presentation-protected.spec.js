@@ -6,6 +6,7 @@ const { request } = require('node:https');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { button, card, expand, useTool } = require('./discussion');
+const { gotoReview } = require('./open');
 const { items, message, preview, submit } = require('./present');
 const { test: base, user, signIn, tokenField, expectReviewCleared } = require('./sharing');
 
@@ -199,6 +200,95 @@ test(`send from a phone, reconcile after ${loss}, and see the agent reply @journ
     '--author', 'Agent', '--body', reply);
   await expect(card(page, id).locator('.message-body')).toHaveText([body, reply]);
   expect(readFileSync(path, 'utf8')).toBe(source);
+});
+
+for (const change of ['same reviewer via notification', 'same reviewer via stale snapshot', 'different reviewer', 'logout then immediate reauthentication'])
+test(`handle a pending send across tabs after ${change} @journey`, async ({ page, context, protectedReview }) => {
+  const { start, next, cli } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const sam = user('Sam', 'commenter');
+  const ready = await start([jo, sam]);
+  const notification = change.endsWith('via notification');
+  const switched = change === 'different reviewer';
+  const loggedOut = change.startsWith('logout');
+  const recover = !switched && !loggedOut;
+  if (!notification) {
+    await page.addInitScript(() => {
+      // Exercise the snapshot path even if the tab missed all auth events.
+      window.BroadcastChannel = undefined;
+      window.addEventListener('storage', event => event.stopImmediatePropagation(), true);
+    });
+  }
+  const other = await context.newPage();
+  if (!loggedOut) {
+    await gotoReview(other, ready.url);
+    await expect(tokenField(other)).toBeVisible();
+  }
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  if (loggedOut) {
+    await gotoReview(other, ready.url);
+    await expect(other.locator('#connection')).toHaveText('Live');
+  }
+  const body = 'Private pending content across tabs';
+  await queueWorker(page, body);
+  await button(page, 'Preview review').tap();
+  let sends = 0;
+  page.on('request', req => {
+    if (req.url().endsWith('/api/review')) sends++;
+  });
+  await page.route('**/api/review', route => route.abort(), { times: 1 });
+  await button(preview(page), 'Send review').tap();
+  await expect(page.locator('#review-error')).toContainText(/not confirmed/i);
+  const submission = (await page.locator('#submission-id').textContent()).trim();
+  expect(submission).toMatch(/^Submission \S+$/);
+
+  // No stale document response can invalidate the view before the login
+  // notification, and no intermediate 401 can be observed during logout.
+  const documentEndpoint = '**/api/document';
+  await page.route(documentEndpoint, route => route.abort());
+  if (loggedOut) {
+    await button(other, 'Sign out').tap();
+    await expect(tokenField(other)).toBeEnabled();
+  }
+  await signIn(other, switched ? sam : jo);
+  if (notification) await expect(preview(page)).toBeHidden();
+  await page.unroute(documentEndpoint);
+
+  if (notification) {
+    await expect(page.locator('#connection')).toHaveText('Live');
+  } else {
+    await expectReviewCleared(page);
+    await expect(page.locator('#session-note')).toContainText(loggedOut ? 'sign-out in another tab' : 'active session changed');
+    // Going back to the original account must not resurrect discarded work.
+    await signIn(page, jo);
+  }
+
+  await expect(preview(page)).toBeHidden();
+  await expect(page.locator('body')).not.toContainText(body);
+  await button(page, 'Preview review').tap();
+  const restore = button(preview(page), 'Restore unconfirmed submission');
+  const retry = button(preview(page), 'Retry submission');
+  await expect(items(page).locator('.review-body')).toHaveCount(0);
+  await expect(retry).toBeHidden();
+  const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  for (const value of [body, jo.token, sam.token, submission.split(' ').at(-1)]) expect(stored).not.toContain(value);
+  expect(sends).toBe(1);
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+
+  if (!recover) {
+    await expect(restore).toBeHidden();
+    return;
+  }
+  await restore.tap();
+  await expect(items(page).locator('.review-body')).toHaveText(body);
+  await expect(page.locator('#submission-id')).toHaveText(submission);
+  expect(sends).toBe(1);
+  await retry.tap();
+  await expect(preview(page)).toBeHidden();
+  expect(sends).toBe(2);
+  expect(await next()).toMatchObject({ event: 'review.submitted', author: jo.name, cursor: 1,
+    submission_id: submission.split(' ').at(-1), comments: [{ body }] });
 });
 
 test('offer explicit draft restore only to the same authenticated account and finish only to the designated reviewer @journey', async ({ page, protectedReview }) => {

@@ -21,9 +21,17 @@ const test = base.extend({
     const source = '<h1>Queue report</h1>\n<p>One worker waits. Café: <strong>worker</strong> owns its writes.</p>\n';
     writeFileSync(path, source);
     let server, lines;
-    async function start(users, { wait = true } = {}) {
+    function start(users, { wait = true } = {}) {
       writeFileSync(access, JSON.stringify({ users }), { mode: 0o600 });
-      server = spawn(tools.binary, ['present', path, ...(wait ? ['--wait'] : []), '--json', '--addr', '127.0.0.1:0',
+      return launch(['present', path], '127.0.0.1:0', wait);
+    }
+    async function resume(ready) {
+      await stop();
+      const reopened = await launch(['resume', ready.review_id], `127.0.0.1:${new URL(ready.url).port}`, true);
+      expect(reopened).toMatchObject({ url: ready.url, review_id: ready.review_id });
+    }
+    async function launch(command, addr, wait) {
+      server = spawn(tools.binary, [...command, ...(wait ? ['--wait'] : []), '--json', '--addr', addr,
         '--public-host', 'localhost', '--access', access, '--cert', tools.cert, '--key', tools.key],
       { env, stdio: ['ignore', 'pipe', 'inherit'] });
       lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
@@ -43,9 +51,7 @@ const test = base.extend({
         clearTimeout(timer);
       }
     }
-    try {
-      await use({ start, next, cli, path, source, ca: readFileSync(tools.cert) });
-    } finally {
+    async function stop() {
       if (server && server.exitCode === null && server.signalCode === null) {
         const exited = once(server, 'exit');
         const timer = setTimeout(() => server.kill('SIGKILL'), 5000);
@@ -58,6 +64,11 @@ const test = base.extend({
           clearTimeout(timer);
         }
       }
+    }
+    try {
+      await use({ start, resume, next, cli, path, source, ca: readFileSync(tools.cert) });
+    } finally {
+      await stop();
     }
   },
 });
@@ -395,14 +406,71 @@ test(`discard a pending send ${state} when another tab switches accounts and bac
   expect(cli('feedback', ready.review_id).events).toEqual([]);
 });
 
-for (const state of ['new send', 'awaiting restore', 'restored send'])
+for (const restored of [false, true])
+test(`discard a quarantined send on account switch after resume ${restored ? 'after another expiry' : 'before recovery'} @journey`, async ({ page, context, protectedReview }) => {
+  const { start, resume, cli } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const sam = user('Sam', 'commenter');
+  const ready = await start([jo, sam]);
+  await observeLogins(page);
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const body = 'This send belongs to the original login';
+  await queueWorker(page, body);
+  await button(page, 'Preview review').tap();
+
+  const attempts = [];
+  await page.route('**/api/review', async route => {
+    attempts.push(await submissionID(page));
+    await context.clearCookies();
+    await route.abort(); // The resulting real 401 leaves this tab without a poller.
+  });
+  async function expire(action) {
+    await button(preview(page), action).tap();
+    await expectReviewCleared(page);
+    await expect(page.locator('#session-note')).toContainText('unconfirmed submission');
+    await expect(page.locator('body')).not.toContainText(body);
+  }
+  await expire('Send review');
+  await resume(ready);
+  if (restored) {
+    await signIn(page, jo);
+    await button(page, 'Preview review').tap();
+    await expect(items(page).locator('.review-body')).toHaveCount(0);
+    await button(preview(page), 'Restore unconfirmed submission').tap();
+    await expect(items(page).locator('.review-body')).toHaveText(body);
+    expect(await submissionID(page)).toBe(attempts[0]);
+    await expire('Retry submission');
+    // The already verified listener must suffice even if the next probe
+    // reveals nothing about the login that triggered it.
+    await page.route('**/api/document', route => route.fulfill({ status: 401 }), { times: 1 });
+  }
+
+  const other = await context.newPage();
+  await gotoReview(other, ready.url);
+  await signIn(other, sam);
+  await expect.poll(() => page.evaluate(() => window.handledLogins)).toBe(1);
+  await expectReviewCleared(page);
+  if (restored) await expect(page.locator('#session-note')).not.toContainText('unconfirmed submission');
+  await expect(other.locator('body')).not.toContainText(body);
+
+  await signIn(page, jo);
+  await button(page, 'Preview review').tap();
+  await expectEmptyPreview(page, jo);
+  await expect(page.locator('body')).not.toContainText(body);
+  expect(attempts).toHaveLength(restored ? 2 : 1);
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+});
+
+for (const state of ['new send', 'awaiting restore', 'restored send', 'new send after resume', 'restored send after resume'])
 test(`keep only work prepared after a delayed account switch: ${state} @journey`, async ({ page, context, protectedReview }) => {
   const { start, next, cli } = protectedReview;
   const jo = user('Jo', 'commenter');
   const sam = user('Sam', 'commenter');
   const ready = await start([jo, sam]);
   const body = 'Keep only the submission prepared after the switch';
-  const older = state !== 'new send';
+  const older = !state.startsWith('new send');
+  const restart = state.endsWith('after resume');
   await observeLogins(page, true);
   await gotoReview(page, ready.url);
   await expect(tokenField(page)).toBeVisible();
@@ -423,16 +491,21 @@ test(`keep only work prepared after a delayed account switch: ${state} @journey`
     await expectReviewCleared(page);
     await expect(page.locator('#session-note')).toContainText('unconfirmed submission');
   }
+  if (restart && older) await protectedReview.resume(ready);
   const other = await context.newPage();
   await gotoReview(other, ready.url);
   await signIn(other, sam);
   await expect.poll(() => page.evaluate(() => !!window.deliverLogin)).toBe(true);
+  if (restart && !older) {
+    await other.close();
+    await protectedReview.resume(ready);
+  }
   await signIn(page, jo);
   if (older) {
     await button(page, 'Preview review').tap();
     const restore = button(preview(page), 'Restore unconfirmed submission');
     await expect(restore).toBeVisible();
-    if (state === 'restored send') {
+    if (state.startsWith('restored send')) {
       await restore.tap();
       await expect(items(page).locator('.review-body')).toHaveText(body);
     }

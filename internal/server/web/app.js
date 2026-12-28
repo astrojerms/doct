@@ -1831,9 +1831,10 @@ async function request(path, signal, data, reviewer) {
   const missing = path === '/api/review' && status === 404;
   if (!signal?.aborted && shared && (path === '/api/document' || path === '/api/review' ||
       (participation && data.op !== 'leave' && data.instance === view?.instance))) {
-    const reviewerID = path === '/api/document' && reviewerBinding(response.headers.get('Doct-Reviewer-ID'));
+    const issued = path === '/api/document' && browserLogin(response.headers);
+    const reviewerID = issued?.reviewerID;
     const expected = view?.presentation?.reviewer_id ?? updates?.login?.reviewerID ?? unconfirmed?.scope.reviewer_id;
-    if (reviewerID && expected && reviewerID !== expected) {
+    if (reviewerID && ((expected && reviewerID !== expected) || switchedOnResume(issued))) {
       sessionChanged(undefined, true);
     } else if (denied && (reviewerID || expected)) {
       signInRequired('This review is unavailable. Sign out or sign in again when the review is available.', {mayBeSignedIn: true});
@@ -2350,13 +2351,46 @@ function browserLogin(headers) {
   return {reviewerID, listener: headers.get('Doct-Listener'), order: Number(headers.get('Doct-Login-Order'))};
 }
 
+function orderedLogin(login) {
+  return typeof login?.listener === 'string' && login.listener.length > 0 && login.listener.length <= 128 &&
+    Number.isSafeInteger(login.order) && login.order > 0;
+}
+
 // Orders are comparable only within one listener. A notice is never a
 // credential or evidence that the current cookie belongs to its sender.
 function compareLogin(notice, login) {
-  if (!login?.listener || notice.listener !== login.listener ||
-      !Number.isSafeInteger(login.order) || login.order <= 0 ||
-      !Number.isSafeInteger(notice.order) || notice.order <= 0) return null;
+  if (!orderedLogin(login) || !orderedLogin(notice) || notice.listener !== login.listener) return null;
   return notice.order - login.order;
+}
+
+function pendingLogins() {
+  return unconfirmed?.logins ?? presentation?.pendingLogins;
+}
+
+// Only authenticated login and document responses establish a new baseline,
+// including a read that identified the reviewer but couldn't load the file.
+function switchedOnResume(issued) {
+  const pending = pendingLogins();
+  if (!pending || !orderedLogin(issued)) return false;
+  if (pending.mismatches?.has(issued.listener)) return true;
+  const difference = compareLogin(issued, pending.latest);
+  if (difference === null || difference > 0) pending.latest = issued;
+  return false;
+}
+
+function switchAfterSend(notice, pending) {
+  const reviewerID = reviewerBinding(notice.reviewerID);
+  if (!pending || !reviewerID || reviewerID === pending.prepared.reviewerID || !orderedLogin(notice)) return false;
+  if (notice.listener === pending.prepared.listener) return compareLogin(notice, pending.prepared) > 0;
+  // Even the first login on a verified resume is newer than the send.
+  if (notice.listener === pending.latest.listener) return true;
+  // A quarantined tab may have no active reads. Keep only bounded, discard-only
+  // hints for this send: a delayed notice from a previous listener is harmless
+  // unless an authenticated response identifies that listener after the send.
+  const hints = pending.mismatches ??= new Set();
+  hints.add(notice.listener);
+  if (hints.size > 8) hints.delete(hints.values().next().value);
+  return false;
 }
 
 function logoutEpoch() {
@@ -2417,7 +2451,8 @@ login.onsubmit = async event => {
     // A successful login proves a switch before a document can be read.
     // A matching ID alone never grants access to the frozen operation.
     const issued = browserLogin(response.headers);
-    if (!signal.aborted && unconfirmed && issued && issued.reviewerID !== unconfirmed.scope.reviewer_id) unconfirmed = null;
+    if (!signal.aborted && unconfirmed && issued &&
+        (issued.reviewerID !== unconfirmed.scope.reviewer_id || switchedOnResume(issued))) unconfirmed = null;
     authChanges?.postMessage(issued ? {type: 'login', ...issued} : 'login');
     const actor = await response.json();
     if (signal.aborted || checkLogout()) return;
@@ -2477,15 +2512,14 @@ function start(actor, issued) {
         } else if (data === 'login' || data?.type === 'login') {
           // A switch can outlive its cookie but arrive after a newer view.
           // Date the frozen send separately, even after an explicit restore.
-          const pending = unconfirmed?.login ?? presentation?.pendingLogin;
-          const reviewerID = reviewerBinding(data.reviewerID);
-          const discard = pending && reviewerID && reviewerID !== pending.reviewerID && compareLogin(data, pending) > 0;
+          const pending = pendingLogins();
+          const discard = switchAfterSend(data, pending);
           if (!discard) {
-            const difference = compareLogin(data, updates?.login ?? pending);
+            const difference = compareLogin(data, updates?.login ?? pending?.latest);
             if (difference === null) return refresh();
             if (difference <= 0) return;
           }
-          sessionChanged(undefined, !!discard);
+          sessionChanged(undefined, discard);
           start();
         }
       } else {

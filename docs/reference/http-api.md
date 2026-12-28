@@ -396,12 +396,17 @@ changes on restart, and `Doct-Login-Order`, a positive decimal number that
 increases with each successful browser login on that listener. A document
 response reports the order of the login that authorized the read.
 
-To discard an unconfirmed send based on another tab's account change,
-check that the notice identifies a different reviewer and a later login on
-the same listener than the login that prepared the send. These headers
-don't grant access. Restoring a send still requires a matching authorized
-snapshot. Source-only and bearer responses omit all three headers. The
-protected source-only projection also omits `presentation`.
+The browser discards an unconfirmed send if another tab reports a different
+reviewer who signed in after the login that prepared the send. Compare login
+orders only within the original listener. After a restart, the browser waits
+for an authenticated response to identify the resumed listener before acting
+on a notice from it. Restoring the send doesn't reset its original login.
+
+Notices can be delayed or missed. The browser keeps only a bounded set of
+unverified listener IDs in the tab, not a history of account changes. Neither
+notices nor these headers grant access. Restoring a send still requires a
+matching authorized snapshot. Source-only and bearer responses omit all three
+headers. The protected source-only projection also omits `presentation`.
 
 For the complete [JSON request and receipt fields](presentations.md#live-client-wire):
 

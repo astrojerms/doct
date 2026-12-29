@@ -687,9 +687,10 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     const item = mode === 'compare' && comparison.items[active];
     // Commands toggle the view where the reader is, even after scrolling
     // away from a selected change. The panel buttons return to the selection.
-    const position = !fromCommand && show === full && item?.placement ?
-      {change: item} : anchor(fromCommand && show === full);
+    const visit = !fromCommand && show === full && item?.placement;
+    const position = visit ? null : anchor(fromCommand && show === full);
     preserveFocus(show);
+    if (visit) return revealCurrent(item, true);
     if (!fromCommand && show === compare && active >= 0) return focusChange(active);
     restorePosition(position);
     if (!fromCommand) return;
@@ -701,17 +702,18 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     }
   }
 
-  function revealCurrent({edit, placement}) {
+  function revealCurrent({edit, placement}, visit = false) {
+    // An appended ghost was outside every source block. Its destination is
+    // the end of the article, not a caret in the last surviving mapped run.
+    if (placement.append) return article.scrollIntoView({block: 'end'});
+
     // Rejoining the split runs collapses their live DOM ranges. Project
     // the selected bytes again, not the paragraph containing the old range.
-    let target = edit.after;
-    if (edit.kind === 'removed') {
-      const point = placement.append ? getRuns().at(-1)?.end : placement.point;
-      if (point === undefined) return; // No current text remains.
-      target = {start: point, end: point};
-    }
+    const target = edit.kind === 'removed' ? {start: placement.point, end: placement.point} : edit.after;
     const range = project(target);
-    if (range) passage(range);
+    if (!range) return;
+    if (visit) revealHTMLAncestors(range.startContainer.parentElement);
+    passage(range);
   }
 
   function focusChange(index) {
@@ -728,6 +730,7 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
     // The index is the only destination for an unmapped edit. Keep its
     // source action reachable by Tab for mapped changes too.
     panel.open = true;
+    if (target && target !== button) revealHTMLAncestors(target);
     target?.scrollIntoView({block: 'center'});
     button?.focus({preventScroll: true});
   }

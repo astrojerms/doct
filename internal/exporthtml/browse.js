@@ -19,7 +19,11 @@ for (const [index, heading] of headings.entries()) {
 }
 outline.hidden = outline.length === 1;
 outline.onchange = () => {
-  if (outline.selectedIndex > 0) jump(headings[outline.value]);
+  if (outline.selectedIndex > 0) {
+    const heading = headings[outline.value];
+    revealHTMLAncestors(heading);
+    jump(heading);
+  }
   outline.selectedIndex = 0;
 };
 
@@ -32,6 +36,7 @@ function browse() {
   const targets = new Map();
   const discussionControls = new Map();
   const technicalMember = '.technical-view [data-element]';
+  const nativeSummary = 'details[data-doct-disclosure] > summary:first-of-type';
   let current, lookup, visible = cards;
 
   // Only projectable cards carry offsets. Projection split every overlap at
@@ -145,7 +150,10 @@ function browse() {
     button.hidden = false;
     button.onclick = () => {
       const last = select(card);
-      first.focus({preventScroll: true});
+      for (let i = lo; i < marks.length && covers(card, marks[i]); i++) {
+        revealHTMLAncestors(marks[i]);
+      }
+      (first.closest(nativeSummary) || first).focus({preventScroll: true});
       const rect = first.getClientRects()[0];
       if (!rect) return;
       const range = new Range();
@@ -160,6 +168,9 @@ function browse() {
   }
 
   for (const mark of marks) {
+    // Inside a native summary, keep the highlight but leave activation to
+    // the disclosure. The discussion is still available in Threads.
+    if (mark.closest(nativeSummary)) continue;
     mark.tabIndex = 0;
     mark.setAttribute('role', 'button');
     mark.title = 'Show discussion';
@@ -177,7 +188,7 @@ function browse() {
     select(matches[(matches.indexOf(current) + 1) % matches.length]);
     jump(current);
   }
-  const selector = 'mark[data-thread], .artifact-mark';
+  const selector = 'mark[data-thread][role="button"], .artifact-mark';
   $('#document').onclick = event => {
     const mark = closestArtifact(event.target, selector);
     if (!mark) return;

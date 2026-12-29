@@ -103,6 +103,9 @@ finished after resume. If a finish request might have succeeded, omit
 
 ## Send feedback and read the reply
 
+To navigate a long HTML report on a compact screen, open **Tools** and
+choose **Outline**. See [how HTML outlines and disclosures work](sharing.md#what-the-browser-preserves).
+
 1. On the phone, open the exact HTTPS URL, including its port, while
    connected to the tailnet. If the browser warns about trust or the name,
    stop and ask the host to fix DNS or certificate trust. Don't click through

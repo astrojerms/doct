@@ -260,22 +260,78 @@ either kind of copy.
 **Live readers can inspect the entire original source**, including hidden
 content. Don't serve HTML containing secrets. The default server is
 [unauthenticated loopback](browser.md#live-browser-review). Don't forward
-its port. In an empty directory, try this sample:
+its port. To try a reviewer outline and a collapsible example, save this
+sample as `plan.htm` in an empty directory:
 
-```sh
-printf '<p>Use <strong>one database</strong> per worker.</p>\n' > plan.htm
-doct serve plan.htm
+```html
+<nav data-doct-outline>
+  <ul><li><a href="#schedule">Watering plan</a></li></ul>
+</nav>
+<section id="schedule">
+  <h2>Schedule</h2>
+  <details>
+    <summary>Example</summary>
+    <p>Water the <strong>herbs</strong> on Tuesday.</p>
+  </details>
+</section>
 ```
 
-Open the printed URL, enter an **Author** and select the bold words to comment. The review is in `plan.htm.doct.json`, not the page. Select the whole sentence instead to include the intervening `<strong>` and `</strong>` tags in the quote. From another terminal, `doct threads plan.htm --json` shows the exact selection. `doct read --json` still calls the original text `markdown` even for HTML.
+Run `doct serve plan.htm` and open the printed URL. Choose **Outline** and
+select **Watering plan** to move focus to the section. Open **Example**,
+enter an **Author**, and comment on the whole sentence. The quote includes
+the intervening `<strong>` and `</strong>` tags. Close **Example**, then
+choose **Show passage** from the published thread to reopen it and return
+to the selection. From another terminal, `doct threads plan.htm --json`
+shows the exact selection. The review is in `plan.htm.doct.json`, not the
+page. `doct read --json` still calls the original text `markdown` even for
+HTML. Stop the server with Ctrl-C.
 
-Stop the server with Ctrl-C. The browser preview and export recognize
-`.htm` and `.html` regardless of case. They show a passive subset such as
-headings, paragraphs, emphasis, lists, code, and tables, not a working copy
-of a website. Source attributes, active content, link destinations, and
-resources aren't trusted.
+### What the browser preserves
 
-Only mapped text can be used as a selection boundary. Decoded entities such as `&amp;` and normalized line endings can make a boundary unusable. Change the selection or use `doct comment PATH --quote TEXT --body TEXT` with the exact raw source and, for repeated text, its [UTF-8 byte start](../reference/cli.md#selecting-and-finding-a-passage). Selections across tags or entities include their original bytes.
+The browser preview and export recognize `.htm` and `.html` regardless
+of case. A live browser review can display headings, paragraphs, emphasis,
+lists, code, tables with `<caption>`, and passive structures such as
+`<section>`, `<aside>`, `<figure>` with `<figcaption>`, and `<details>`
+with `<summary>`.
+
+An optional `<nav data-doct-outline>` supplies labels and order for doct's
+**Outline** instead of appearing as a second menu. Mark only one `<nav>`.
+Give each entry a text label and a fragment-only link such as
+`href="#schedule"`. The fragment must match a unique `id` on a rendered
+element exactly, including case. IDs must be nonempty and contain no spaces
+or control characters. Nest `<ol>` or `<ul>` lists to show hierarchy.
+
+Doct skips entries with empty labels, off-document links, or invalid,
+missing, or duplicate target IDs. **Outline** uses rendered headings if
+there is no marked menu, more than one marked menu, or no qualifying entry.
+Ordinary links outside the marked menu remain passive text.
+
+A disclosure starts closed unless you add the boolean `open` attribute to
+`<details>`. Explicit jumps from search results or attached threads open
+any disclosures that contain the destination. When the live review
+updates without a source revision change, disclosures keep their state
+in the current tab.
+
+This is a passive preview, not a working website. Doct doesn't run authored
+scripts, apply authored CSS, render inline SVG, or load authored resources.
+It uses the outline marker, fragment links, and target IDs only to build
+local navigation. It doesn't copy arbitrary source attributes or turn
+source URLs into active links.
+
+### What a comment records
+
+A comment still records the reviewed revision, the exact quote, and its
+UTF-8 byte range in the original HTML. The outline, author IDs, and the
+open or closed state don't affect the range or where doct can attach a
+comment. If an edit makes placement ambiguous, doct leaves the comment
+unplaced rather than jumping to an outline entry or another occurrence.
+
+Only mapped text can be used as a selection boundary. Decoded entities such
+as `&amp;` and normalized line endings can make a boundary unusable.
+Selections across tags or entities include their original bytes. Change the
+selection or use `doct comment PATH --quote TEXT --body TEXT` with the exact
+raw source and, for repeated text, its
+[UTF-8 byte start](../reference/cli.md#selecting-and-finding-a-passage).
 
 For private queues and submitted rounds with an agent, use
 [`doct present plan.htm`](../reference/presentations.md#command-guide)

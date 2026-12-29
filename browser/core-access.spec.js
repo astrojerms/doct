@@ -1,6 +1,7 @@
 const { expect } = require('@playwright/test');
 const { writeFileSync } = require('node:fs');
-const { test, gotoReview, painted } = require('./open');
+const { join } = require('node:path');
+const { test, gotoReview, openLive, painted } = require('./open');
 const { button, useTool } = require('./discussion');
 
 async function findSourceMatch(page, text) {
@@ -62,6 +63,81 @@ test('cancel and post on the second exact match in an ordinary review by keyboar
   expect(session.cli('threads', url).threads).toMatchObject([{
     original_quote: 'queue', location: { state: 'attached', start, end: start + 5 }, messages: [{ body }],
   }]);
+});
+
+test('reveal an exact HTML Search match after collapsed leading whitespace', async ({ page, session, workDir }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const file = join(workDir, 'recovery.html');
+  const spacer = '<p>Recovery checkpoint.</p>'.repeat(30);
+  const quote = '  <p>Check the <strong>worker</strong> lease before retrying.';
+  writeFileSync(file, `<h1>Recovery report</h1>${spacer}<details><summary>Retry policy</summary>` +
+    `<p>Read the policy first.</p>${quote}</p></details>${spacer}`);
+  await openLive(page, await session.start(undefined, file));
+
+  const article = page.getByRole('article', { name: 'Document' });
+  const disclosure = article.locator('details');
+  const worker = disclosure.locator('strong');
+  await expect(disclosure).toHaveJSProperty('open', false);
+  await expect(worker).not.toBeInViewport();
+
+  await useTool(page, 'Search');
+  const query = page.locator('#query');
+  await query.fill(quote);
+  await query.press('Enter');
+
+  await expect(disclosure).toHaveJSProperty('open', true);
+  await expect(article).toBeFocused();
+  await expect(worker).toBeInViewport({ ratio: 1 });
+  await expect(disclosure.getByText('lease before retrying.', { exact: true })).toBeInViewport({ ratio: 1 });
+});
+
+test('reveal current HTML Search text instead of a comparison annotation', async ({ page, session, workDir }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const file = join(workDir, 'comparison.html');
+  const spacer = '<p>Review checkpoint.</p>'.repeat(30);
+  const opening = '  <!-- Retry policy --><p>';
+  const source = text => `<h1>Queue report</h1>${spacer}${opening}${text}</p>${spacer}`;
+  writeFileSync(file, source(`${'RETIRED '.repeat(120)}END!`));
+  await openLive(page, await session.start(undefined, file));
+
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('available');
+  const current = 'Current worker lease.';
+  writeFileSync(file, source(current));
+  const article = page.getByRole('article', { name: 'Document' });
+  const text = article.getByText(current, { exact: true });
+  await expect(text).toBeAttached();
+
+  await button(page, 'Compare').press('Enter');
+  const ghost = article.locator('[data-ghost="changed"]');
+  await expect(ghost.locator('del')).toContainText('RETIRED');
+  await expect(text).not.toBeInViewport();
+
+  await useTool(page, 'Search');
+  const query = page.locator('#query');
+  await query.fill(opening + current);
+  await query.press('Enter');
+
+  await expect(text).toBeInViewport({ ratio: 1 });
+  await expect(ghost.locator('.ghost-label')).not.toBeInViewport();
+});
+
+test('focus exact source for an HTML Search match with no visible text', async ({ page, session, workDir }) => {
+  const file = join(workDir, 'spacing.html');
+  const quote = '     </p><p>     ';
+  writeFileSync(file, `<h1>Spacing report</h1><p>Before the spacing.${quote}After the spacing.</p>`);
+  await openLive(page, await session.start(undefined, file));
+
+  await useTool(page, 'Search');
+  const query = page.locator('#query');
+  await query.fill(quote);
+  await query.press('Enter');
+
+  const evidence = page.getByRole('region', { name: 'Source match' });
+  await expect(evidence).toBeFocused();
+  await expect(evidence.locator('mark')).toHaveJSProperty('textContent', quote);
+  await expect(evidence.locator('mark')).toBeInViewport();
 });
 
 test('restore a saved passage while a different exact match is active', async ({ page, session }) => {

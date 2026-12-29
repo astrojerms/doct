@@ -20,6 +20,11 @@ type run struct {
 // text outside its parent or change the order of otherwise valid mappings.
 func inspect(t *testing.T, source, fragment string) (string, []string, []run) {
 	t.Helper()
+	return inspectProjection(t, source, fragment, nil)
+}
+
+func inspectProjection(t *testing.T, source, fragment string, check func(*html.Node)) (string, []string, []run) {
+	t.Helper()
 	doc, err := html.Parse(strings.NewReader(`<!doctype html><body><article>` + fragment + `</article><aside>review</aside></body>`))
 	if err != nil {
 		t.Fatal(err)
@@ -38,11 +43,15 @@ func inspect(t *testing.T, source, fragment string) (string, []string, []run) {
 		case html.TextNode:
 			visible.WriteString(node.Data)
 		case html.ElementNode:
-			if node.Data != "span" {
-				if len(node.Attr) != 0 {
+			if node.Data != "span" || node.FirstChild == nil {
+				if check != nil {
+					check(node)
+				} else if node.Data == "span" || len(node.Attr) != 0 {
 					t.Fatalf("unexpected attributes on %s: %v", node.Data, node.Attr)
 				}
-				tags = append(tags, node.Data)
+				if node.Data != "span" {
+					tags = append(tags, node.Data)
+				}
 				continue
 			}
 			if len(node.Attr) != 1 || node.Attr[0].Key != "data-start" {
@@ -192,7 +201,7 @@ func TestImplicitEndsAtDepthLimit(t *testing.T) {
 		source, tags string
 	}{
 		{127, "<p>A<p>B<h3>C</h3><div><em>D</em></div>", "p p h3 div"},
-		{127, "<p>A<section><em>B</em><p>C</section><strong>D</strong>", "p em p strong"},
+		{127, "<p>A<section><em>B</em><p>C</section><strong>D</strong>", "p section strong"},
 		{126, "<ul><li>A<li>B</ul><dl><dt>C<dd>D</dl>", "ul li li dl dt dd"},
 		{125, "<p>A<table><tr><th>B<th>C<tr><td>D<td>E</table>", "p table tbody tr th th tr td td"},
 	} {

@@ -68,6 +68,44 @@ export function firstFragment(range) {
   return range.getClientRects()[0];
 }
 
+function nonemptyTextRect(range) {
+  for (const rect of range.getClientRects()) {
+    if (rect.width > 0 && rect.height > 0) return rect;
+  }
+}
+
+// Exact HTML ranges start and end in mapped text. Measure one current run at
+// a time so generated labels and intervening element boxes cannot win. Keep
+// the rest of the passage for horizontal reveal, without changing the highlight.
+export function firstVisibleFragment(range) {
+  if (range.collapsed) return;
+  const {startContainer, startOffset, endContainer, endOffset} = range;
+  let fragment = range;
+  let walker;
+  for (let node = startContainer; node; node = walker.nextNode()) {
+    const span = node.parentElement;
+    if (span.matches('span[data-start]') &&
+        !span.closest('[data-ghost], .question-link, details[data-doct-disclosure]:not([open]) > :not(summary)')) {
+      if (startContainer !== endContainer) {
+        if (fragment === range) fragment = range.cloneRange();
+        fragment.setStart(node, node === startContainer ? startOffset : 0);
+        fragment.setEnd(node, node === endContainer ? endOffset : node.length);
+      }
+      const rect = nonemptyTextRect(fragment);
+      if (rect) {
+        if (node === startContainer) return {range, rect};
+        fragment.setEnd(endContainer, endOffset);
+        return {range: fragment, rect};
+      }
+    }
+    if (node === endContainer) break;
+    if (!walker) {
+      walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+      walker.currentNode = startContainer;
+    }
+  }
+}
+
 // Leave the rail independently scrollable. Spend only spare space in the
 // visible column on alignment; a distant mark must not leave an empty rail.
 // Read all geometry before writing gaps so cards never need absolute positions.
@@ -443,9 +481,10 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   }
 
   article.onclick = event => {
-    // A range spanning multiple blocks can also enclose generated controls
-    // and graphics. Only mapped text is a passage hit.
-    if (event.defaultPrevented || !getSelection().isCollapsed || !event.target.closest('span[data-start]')) return;
+    // A summary owns its native activation even when its text has feedback.
+    // Otherwise only mapped text, not controls or graphics, is a passage hit.
+    if (event.defaultPrevented || event.target.closest('details[data-doct-disclosure] > summary:first-of-type') ||
+        !getSelection().isCollapsed || !event.target.closest('span[data-start]')) return;
     const ids = [];
     for (const [id, range] of ranges) {
       for (const rect of range.getClientRects()) {

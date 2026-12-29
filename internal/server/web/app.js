@@ -6,8 +6,8 @@ import {createPlacement} from './placement.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
 import {answerDetails, answerSummary, answerText, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
-import {createReader} from './reader.js';
-import {createRoom, firstFragment} from './room.js';
+import {createReader, isHTML, revealPassage} from './reader.js';
+import {createRoom, firstFragment, firstVisibleFragment} from './room.js';
 import {createRounds} from './rounds.js';
 import {createWorkspace} from './workspace.js';
 
@@ -384,6 +384,14 @@ function project({start, end}, complete = false) {
   return mappedRange(first, last, Math.max(start, first.start), Math.min(end, last.end));
 }
 
+// Inline HTML may leave gaps in the source mapping. Both visible endpoints
+// must still equal the byte boundaries of the exact quoted span.
+function projectHTMLPassage(span) {
+  const range = project(span);
+  if (range && byteOffset(range.startContainer, range.startOffset) === span.start &&
+      byteOffset(range.endContainer, range.endOffset) === span.end) return range;
+}
+
 // Validate saved bytes against the original renderer runs, never a drag
 // through the decorated DOM. Endpoints may include a syntax gap, but the
 // selection must also contain current text. Its live projection can change.
@@ -498,27 +506,33 @@ document.onkeydown = event => {
 };
 $('#highlight').onclick = () => save({op: 'highlight', ...selected});
 function dismissSelection(restoreFocus) {
-  const match = searchHit;
-  clearSelection();
-  if (restoreFocus) focusMatch(match);
+  if (!restoreFocus || !focusMatch(searchHit, true)) clearSelection();
 }
 
-function focusMatch(match) {
+function focusMatch(match, dismiss = false) {
   if (!match || match.target.revision !== view.revision) return false;
+  if (isHTML(view.path)) {
+    const {span, target} = match;
+    if (decoder.decode(source.subarray(span.start, span.end)) !== target.quote) return false;
+    clearSelection();
+    reader.restoreMatch(match);
+    return true;
+  }
+  if (dismiss) clearSelection();
   let {focus, passage: location} = match;
   let rect = !(location instanceof Range) && location.isConnected && firstFragment(location);
   if (!rect) {
     // A view change can remove the excerpt or replace the mapped runs.
-    const {start, quote} = match.target;
-    location = project({start, end: start + encoder.encode(quote).length}, true);
+    location = project(match.span, true);
     if (!location) return false;
-    focus = revealSource(location) || article;
+    focus = revealPassage(location) || article;
     rect = firstFragment(location);
     if (!rect) return false;
   }
   if (!focus.getClientRects().length) return false;
+  const cleared = collaboration.clearExactSource(match.target);
   focus.focus({preventScroll: true});
-  passage(location, rect);
+  passage(location, cleared ? undefined : rect);
   return true;
 }
 
@@ -798,7 +812,7 @@ let markedPassage, markerFrame = 0;
 
 function positionMarker() {
   const {range} = markedPassage ?? {};
-  const rect = range && firstFragment(range);
+  const rect = range && (isHTML(view.path) ? firstVisibleFragment(range)?.rect : firstFragment(range));
   if (!rect) {
     if (document.activeElement === passageMarker) article.focus({preventScroll: true});
     passageMarker.hidden = true;
@@ -834,8 +848,9 @@ const room = createRoom({
   ranges, navigate: visit, active, notify, canEdit, canComment: canCompose, reviewToolFocus, nextChange: delta => rounds.step(delta),
   sourceOffset: byteOffset, sourceCaret: byte => project({start: byte, end: byte}),
   showPassage(range) {
-    revealSource(range);
-    passage(range);
+    revealPassage(range);
+    if (isHTML(view.path)) htmlPassage(range);
+    else passage(range);
   },
   onResolved: () => reader.filtersChanged(),
   search: () => reader.search(), outline: () => reader.outline(),
@@ -867,18 +882,20 @@ function markTargets() {
 }
 
 const reader = createReader({
-  shared, room, navigate: visit, active, cardFor, inspectTarget, project, mark, passage, notify,
-  onMatch(target, range, focus, passage) {
+  shared, room, navigate: visit, active, cardFor, inspectTarget, project, projectHTMLPassage, mark, passage, notify,
+  onMatch(match) {
     if (searchHit) clearSelection();
-    if (!target || !canCompose() || moving ||
+    if (!match || !canCompose() || moving ||
         (presentation && (!presentation.accepting || presentation.reselectingTarget)) ||
         (draft && (draft.op !== 'comment' || draft.target))) return;
     clearSelection();
-    searchHit = {target, range, focus, passage};
+    searchHit = match;
     showTools();
     $('#comment-match').focus({preventScroll: true});
   },
   onFilter: filterMarks,
+  onExactSource: range => collaboration.setExactSource(range),
+  onClearMatch: () => collaboration.clearExactSource(),
   onVisits: () => collaboration.visitsChanged()
 });
 
@@ -936,7 +953,7 @@ const questions = createQuestions({
     clearSelection();
     const range = project({start, end});
     if (!range) return showSourceRange(start, end);
-    const block = revealSource(range) || range.startContainer.parentElement.closest('pre') || article;
+    const block = revealPassage(range) || range.startContainer.parentElement.closest('pre') || article;
     if (!block.hasAttribute('tabindex')) block.tabIndex = -1;
     mark('match', [range]);
     block.focus({preventScroll: true});
@@ -948,18 +965,31 @@ const collaboration = createCollaboration({
   ready: instance => synced && !saving && !!instance && instance === view.instance,
   navigate: navigateRecord, unread: reader.unread,
   showPassage: (id, origin) => visit(id, 'passage', null, origin),
-  showRange(start, end, origin) {
+  showRange(evidence, origin) {
     if (!synced) return notify('Wait for the review to reconnect before following evidence.');
-    collaboration.setOrigin(origin);
+    const {start, end, revision} = evidence;
+    if (revision !== view.revision) return;
     reader.clearMatch();
-    const range = start < end && CSS.highlights && project({start, end}, true);
-    if (!range) return showSourceRange(start, end);
-    const sourceBlock = revealSource(range);
-    const rect = firstFragment(range);
-    if (!rect?.width) return showSourceRange(start, end);
+    const html = isHTML(view.path);
+    const range = start < end && (html ?
+      projectHTMLPassage(evidence) : CSS.highlights && project(evidence, true));
+    const sourceBlock = range && revealPassage(range);
+    const rect = range && (html ? firstVisibleFragment(range)?.rect : firstFragment(range));
+    if (!rect?.width) {
+      collaboration.setOrigin(origin);
+      return showSourceRange(start, end);
+    }
+    const needsSource = html && (!CSS.highlights || !project(evidence, true));
+    collaboration.setOrigin(origin, needsSource ? evidence : null);
     mark('match', [range]);
     (sourceBlock || article).focus({preventScroll: true});
-    passage(range, rect);
+    // The contextual actions can change the layout before the jump.
+    if (html) htmlPassage(range);
+    else passage(range, rect);
+  },
+  showExactSource({start, end, revision}) {
+    if (!synced) return notify('Wait for the review to reconnect before following evidence.');
+    if (revision === view.revision) showSourceRange(start, end);
   }
 });
 const rounds = createRounds({
@@ -1459,12 +1489,17 @@ function focusThread(destination, suggestion) {
   const target = proposal && card.contains(proposal) ? proposal : id ? messageFor(id) : card;
   if (target !== card) target.setAttribute('aria-current', 'true');
   if (!destination || card.hidden) return;
-  const sourceBlock = range && revealSource(range);
+  const visitPassage = !compact.matches || destination === 'passage';
+  const html = isHTML(view.path);
+  // A card-only visit or following a write must not reopen a collapsed HTML passage.
+  const sourceBlock = range && (!html || visitPassage) &&
+    (destination === 'follow' ? revealSource(range) : revealPassage(range));
   room.reveal(thread.id);
   // The rail's card gaps depend on where the passage lands in the viewport.
-  if (!compact.matches || destination === 'passage') {
+  if (visitPassage) {
     if (range) {
-      passage(range);
+      if (html) htmlPassage(range);
+      else passage(range);
       if (compact.matches) {
         (sourceBlock || article).focus({preventScroll: true});
         return;
@@ -1475,6 +1510,11 @@ function focusThread(destination, suggestion) {
   }
   target.focus({preventScroll: true});
   room.align(card, target);
+}
+
+function htmlPassage(range) {
+  const fragment = firstVisibleFragment(range);
+  if (fragment) passage(fragment.range, fragment.rect);
 }
 
 function passage(range, rect = firstFragment(range)) {
@@ -1526,7 +1566,7 @@ function showPassage(target, focus) {
   context.hidden = false;
   const range = restoreSelection(start, end, quote)?.range;
   if (range) {
-    revealSource(range);
+    revealPassage(range);
     mark('match', [range]);
   }
   if (focus) {
@@ -1638,8 +1678,10 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   const restarted = !initial && snapshot.instance !== view.instance;
   const switched = replaced || restarted;
   const changed = snapshot.revision !== view?.revision;
-  // Image grants belong to the listener, not the Markdown revision.
-  const redraw = changed || renamed || restarted;
+  // Keep native disclosure choices and outline focus in the live DOM for
+  // discussion-only refreshes, but never carry them into a different review.
+  // Image grants also belong to the listener, not the Markdown revision.
+  const redraw = changed || renamed || restarted || (replaced && isHTML(snapshot.path));
   let focused = document.activeElement;
   const articleFocus = redraw && article.contains(focused);
   const readFailure = initial ? article.querySelector('.read-error') : null;
@@ -2155,7 +2197,7 @@ async function readUpdates(current) {
       if (follow.review === view.document_id && follow.hash === location.hash &&
           (!follow.posting || parked) && cardFor(follow.thread)) {
         selectTarget(follow.thread, follow.message);
-        focusThread('card', follow.suggestion);
+        focusThread('follow', follow.suggestion);
       }
       follow = null;
     }

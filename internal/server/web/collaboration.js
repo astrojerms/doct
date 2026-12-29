@@ -22,6 +22,7 @@ const kinds = {
   placement_check: 'Placement check', pending_decision: 'Pending decision'
 };
 const back = $('#evidence-return');
+const exactSource = $('#evidence-source');
 const names = {
   assign: 'Assign', unassign: 'Unassign', request: 'Request review', suggest: 'Suggest edit',
   complete: 'Complete', approve: 'Approve', accept: 'Accept', reject: 'Reject'
@@ -638,11 +639,11 @@ function activityList({shared, room, getView, position, identity, refresh, navig
   };
 }
 
-export function createCollaboration({shared, room, button, getView, getSource, position, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, notify, unread}) {
+export function createCollaboration({shared, room, button, getView, getSource, position, canEdit, canComment, ready, save, refresh, navigate, showPassage, showRange, showExactSource, notify, unread}) {
   const identity = () => shared ? getView().actor.name : author.value;
   const lists = activityList({shared, room, getView, position, identity, refresh, navigate, unread});
   const modal = room.modal(dialog);
-  let intent, decidedOn, origin;
+  let intent, decidedOn, origin, exactRange;
 
   // The stream may show the decision before its receipt, or refresh only
   // unrelated discussions. Lock decisions while the submitted proposal is
@@ -657,14 +658,29 @@ export function createCollaboration({shared, room, button, getView, getSource, p
     for (const item of document.querySelectorAll('.suggestion-actions button[aria-haspopup]')) item.disabled = true;
   }
 
-  // Keep only stable IDs across card redraws. An unrelated visit or
-  // returning to the origin consumes the previous return destination.
-  function setOrigin(from) {
+  // Keep the origin by ID across card redraws. Search can replace the
+  // exact source destination without changing the feedback return.
+  function setOrigin(from, range) {
     origin = from;
     back.hidden = !from;
+    setExactSource(range);
+  }
+  function setExactSource(range) {
+    exactRange = range;
+    exactSource.hidden = !range;
+  }
+  function clearExactSource(destination) {
+    if (!exactRange || (destination?.revision === exactRange.revision &&
+        destination.start === exactRange.start &&
+        destination.start + encoder.encode(destination.quote).length === exactRange.end)) return false;
+    setExactSource();
+    return true;
   }
   back.onclick = () => {
     if (origin) navigate(origin.thread, origin.message, origin.suggestion);
+  };
+  exactSource.onclick = () => {
+    if (exactRange) showExactSource(exactRange);
   };
   function close() {
     modal.close();
@@ -813,7 +829,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
           row.append(element('p', 'The recorded replacement does not match the current source at this position, so it is not shown.', 'handoff'));
         } else {
           if (start === end) row.append(element('p', 'Applied as a deletion in the current revision.', 'handoff'));
-          button(actions, 'Show applied change', () => showRange(start, end, from));
+          button(actions, 'Show applied change', () => showRange({start, end, revision: suggestion.applied_revision}, from));
         }
       }
     }
@@ -884,7 +900,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
         if (oldRange) {
           info.append(element('p', 'The reported range is not on the current revision, so it is not shown.', 'handoff'));
         } else if (report.start !== undefined) {
-          button(tools, 'Show reported range', () => showRange(report.start, report.end, from));
+          button(tools, 'Show reported range', () => showRange(report, from));
         }
       }
       addressedBy(row, tools, thread, message.id, from);
@@ -954,7 +970,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
   }
 
   return {
-    discussion, setOrigin, requestedHandle: lists.requestedHandle, visitsChanged: lists.visitsChanged,
+    discussion, setOrigin, setExactSource, clearExactSource, requestedHandle: lists.requestedHandle, visitsChanged: lists.visitsChanged,
     unsent() {
       return dialog.open ? [contribution.value, reviewer.value].filter(Boolean) : [];
     },

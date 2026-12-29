@@ -325,6 +325,129 @@ test('an external save outdates the comparison until the reviewer continues', as
   await expect(page.locator('#source-after ins')).toHaveText('six');
 });
 
+test('visit a mapped HTML change inside closed disclosures without opening unrelated details', async ({ page, session, workDir }) => {
+  const file = join(workDir, 'comparison.html');
+  const spacer = '<p>Review the recovery checkpoints.</p>\n'.repeat(30);
+  const html = (word, style) => `<h1>Recovery report</h1>
+<details><summary>Recovery notes</summary>
+<details><summary>Retry policy</summary>
+${spacer}<p>Use the ${word} queue.</p>
+</details>
+<details><summary>Backups</summary>
+${spacer}<p class="${style}">Restore a backup.</p>
+</details>
+</details>
+${spacer}`;
+  writeFileSync(file, html('amber', 'draft'));
+  await openLive(page, await session.start(undefined, file));
+  await mark(page);
+
+  writeFileSync(file, html('violet', 'final'));
+  const article = page.getByRole('article', { name: 'Document' });
+  const outer = article.locator(':scope > details');
+  const retry = outer.locator(':scope > details').first();
+  const backups = outer.locator(':scope > details').last();
+  const target = retry.locator('p').last();
+  await expect(target).toHaveText('Use the violet queue.');
+  await button(panel(page), 'Compare').click();
+  const items = changes(page).locator('.change-item');
+  await expect(items).toHaveText([/^Change 1: Changed/, /^Change 2: Source only/]);
+
+  async function expectClosed() {
+    await expect(outer).toHaveJSProperty('open', false);
+    await expect(retry).toHaveJSProperty('open', false);
+    await expect(backups).toHaveJSProperty('open', false);
+    await expect(target).toBeHidden();
+  }
+  async function expectRevealed() {
+    await expect(outer).toHaveJSProperty('open', true);
+    await expect(retry).toHaveJSProperty('open', true);
+    await expect(backups).toHaveJSProperty('open', false);
+    await expect(target).toBeInViewport();
+  }
+  async function closeTarget() {
+    await retry.locator(':scope > summary').click();
+    await outer.locator(':scope > summary').click();
+    await expectClosed();
+  }
+
+  await expectClosed();
+  await button(panel(page), 'Next change').click();
+  await expectRevealed();
+  await expect(items.first()).toBeFocused();
+  await closeTarget();
+
+  await button(panel(page), 'Next change').click();
+  await expect(items.last()).toBeFocused();
+  await expectClosed();
+  await button(panel(page), 'Previous change').click();
+  await expectRevealed();
+  await closeTarget();
+
+  await button(changes(page), 'Source of change 1').click();
+  const source = page.getByRole('dialog', { name: 'Source of change 1' });
+  await expect(source.locator('#source-after ins')).toHaveText('violet');
+  await expectClosed();
+  await button(source, 'Back to change').click();
+  await expectRevealed();
+  await expect(items.first()).toBeFocused();
+  await closeTarget();
+
+  await button(panel(page), 'Full view').click();
+  await expectRevealed();
+  await expect(target).toHaveText('Use the violet queue.');
+  await expect(changes(page)).toBeHidden();
+});
+
+test('return to the document end after a trailing HTML removal without opening the last disclosure', async ({ page, session, workDir }) => {
+  const file = join(workDir, 'trailing-removal.html');
+  const html = word => `<h1>Recovery report</h1>\n<p>Use the ${word} queue.</p>\n` +
+    '<p>Review the recovery checkpoints.</p>\n'.repeat(30) +
+    '<details><summary>Archived notes</summary><p>Previous procedures.</p></details>';
+  // With no trailing whitespace in the current source, the last mapped
+  // run is in the closed disclosure, not at the append location.
+  const deleted = 'Retired recovery procedure.';
+  writeFileSync(file, `${html('amber')}\n${deleted}`);
+  await openLive(page, await session.start(undefined, file));
+  await mark(page);
+  writeFileSync(file, html('violet'));
+
+  const article = page.getByRole('article', { name: 'Document' });
+  const details = article.locator('details');
+  const summary = details.locator('summary');
+  await expect(article).not.toContainText(deleted);
+  await button(panel(page), 'Compare').click();
+  const items = changes(page).locator('.change-item');
+  const removed = article.locator(':scope > [data-ghost="removed"]:last-child');
+  await expect(items).toHaveText([/^Change 1: Changed/, /^Change 2: Removed/]);
+  await expect(removed.locator('del')).toHaveText(deleted);
+
+  const next = button(panel(page), 'Next change');
+  await next.press('Enter');
+  await expect(items.first()).toBeFocused();
+  await next.press('Enter');
+  await expect(items.last()).toBeFocused();
+  await expect(removed).toBeInViewport();
+  await expect(details).toHaveJSProperty('open', false);
+
+  await button(changes(page), 'Source of change 2').click();
+  const source = page.getByRole('dialog', { name: 'Source of change 2' });
+  expect(await source.locator('#source-before del').textContent()).toBe(`\n${deleted}`);
+  await expect(source.locator('#source-after-meta')).toContainText(
+    `bytes ${Buffer.byteLength(html('violet'))}–${Buffer.byteLength(html('violet'))} (end exclusive) · insertion point`
+  );
+  await button(source, 'Back to change').press('Enter');
+  await expect(items.last()).toBeFocused();
+  await expect(removed).toBeInViewport();
+
+  await button(panel(page), 'Full view').click();
+  await expect(changes(page)).toBeHidden();
+  await expect(article.locator('[data-ghost]')).toHaveCount(0);
+  await expect(summary).toBeInViewport({ ratio: 1 });
+  await expect(details).toHaveJSProperty('open', false);
+  await expect(details.locator('p')).toBeHidden();
+});
+
 test('keep multiline code deletions at their exact line and prose deletions out of the next heading', async ({ page, session }) => {
   await session.open('A old\n\n# Next\n\n```\nfirst\nsecond\nthird\nfourth\n```\n');
   await mark(page);

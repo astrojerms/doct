@@ -1489,13 +1489,16 @@ function focusThread(destination, suggestion) {
   const target = proposal && card.contains(proposal) ? proposal : id ? messageFor(id) : card;
   if (target !== card) target.setAttribute('aria-current', 'true');
   if (!destination || card.hidden) return;
-  // Following a write isn't a request to reopen a collapsed report.
-  const sourceBlock = range && (destination === 'follow' ? revealSource(range) : revealPassage(range));
+  const visitPassage = !compact.matches || destination === 'passage';
+  const html = isHTML(view.path);
+  // A card-only visit or following a write must not reopen a collapsed HTML passage.
+  const sourceBlock = range && (!html || visitPassage) &&
+    (destination === 'follow' ? revealSource(range) : revealPassage(range));
   room.reveal(thread.id);
   // The rail's card gaps depend on where the passage lands in the viewport.
-  if (!compact.matches || destination === 'passage') {
+  if (visitPassage) {
     if (range) {
-      if (isHTML(view.path)) htmlPassage(range);
+      if (html) htmlPassage(range);
       else passage(range);
       if (compact.matches) {
         (sourceBlock || article).focus({preventScroll: true});

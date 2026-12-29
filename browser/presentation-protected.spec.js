@@ -407,9 +407,10 @@ test('reveal the first rendered text in a wide HTML table from Search and report
   const jo = user('Jo', 'commenter');
   const quote = `  <table><tbody><tr>${'<td></td>'.repeat(64)}<td>Decision`;
   const spacer = '<p>Recovery checkpoint.</p>'.repeat(30);
-  const source = `<h1>Field guide</h1>${spacer}<p>Read the results.</p>${quote}</td></tr></tbody></table>${spacer}`;
+  const source = `<h1>Field guide</h1><details><summary>Discussion context</summary><p>Review the result.</p></details>` +
+    `${spacer}<details open><summary>Reported results</summary><p>Read the results.</p>${quote}</td></tr></tbody></table></details>${spacer}`;
   const ready = await start([jo], { wait: false, content: source });
-  const { thread, revision } = cli('comment', path, '--quote', 'Field guide', '--body', 'Check the reported decision.', '--author', 'Agent');
+  const { thread, revision } = cli('comment', path, '--quote', 'Review the result.', '--body', 'Check the reported decision.', '--author', 'Agent');
   const from = Buffer.from(source).indexOf(quote);
   const addressed = cli('address', path, thread.id, '--message', thread.messages[0].id, '--revision', revision,
     '--guard', thread.controls[0].guard, '--start', String(from), '--end', String(from + Buffer.byteLength(quote)),
@@ -447,10 +448,18 @@ test('reveal the first rendered text in a wide HTML table from Search and report
   await page.locator('#close-finder').tap();
   await table.evaluate(el => { el.scrollLeft = 0; });
   expect(await position()).toMatchObject({ clippedRight: true, scrolled: false });
-  const feedback = card(page, thread.id).locator(`[data-message-id="${addressed.thread.messages.at(-1).id}"]`);
+  const threadCard = card(page, thread.id);
+  const feedback = threadCard.locator(`[data-message-id="${addressed.thread.messages.at(-1).id}"]`);
+  const parentPassage = report.locator('details').first();
+  await expect(parentPassage).toHaveJSProperty('open', false);
   await button(feedback, 'Show reported range').tap();
   await expect.poll(position).toEqual({ clippedRight: false, inside: true, scrolled: true });
   await expect(button(page, 'Show exact source')).toBeInViewport({ ratio: 1 });
+  await button(page, 'Return to feedback').tap();
+  await expect(feedback).toBeFocused();
+  await expect(parentPassage).toHaveJSProperty('open', false);
+  await threadCard.getByRole('link', { name: '#1', exact: true }).tap();
+  await expect(parentPassage).toHaveJSProperty('open', true);
 });
 
 test('reopen the exact repeated HTML passage and place its marker on rendered text @journey', async ({ page, protectedReview }) => {

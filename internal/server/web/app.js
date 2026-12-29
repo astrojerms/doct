@@ -7,7 +7,7 @@ import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
 import {answerDetails, answerSummary, answerText, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
 import {createReader, isHTML, revealPassage} from './reader.js';
-import {createRoom, firstFragment} from './room.js';
+import {createRoom, firstFragment, firstVisibleFragment} from './room.js';
 import {createRounds} from './rounds.js';
 import {createWorkspace} from './workspace.js';
 
@@ -893,6 +893,7 @@ const reader = createReader({
     $('#comment-match').focus({preventScroll: true});
   },
   onFilter: filterMarks,
+  onExactSource: range => collaboration.setExactSource(range),
   onClearMatch: () => collaboration.clearExactSource(),
   onVisits: () => collaboration.visitsChanged()
 });
@@ -972,7 +973,7 @@ const collaboration = createCollaboration({
     const range = start < end && (html ?
       projectHTMLPassage(evidence) : CSS.highlights && project(evidence, true));
     const sourceBlock = range && revealPassage(range);
-    const rect = range && firstFragment(range);
+    const rect = range && (html ? firstVisibleFragment(range) : firstFragment(range));
     if (!rect?.width) {
       collaboration.setOrigin(origin);
       return showSourceRange(start, end);
@@ -981,7 +982,9 @@ const collaboration = createCollaboration({
     collaboration.setOrigin(origin, needsSource ? evidence : null);
     mark('match', [range]);
     (sourceBlock || article).focus({preventScroll: true});
-    passage(range, needsSource ? undefined : rect);
+    // The contextual row changes the layout. Do not fall back to the
+    // first Markdown fragment when measuring a revealed HTML destination.
+    passage(range, needsSource ? firstVisibleFragment(range) ?? null : rect);
   },
   showExactSource({start, end, revision}) {
     if (!synced) return notify('Wait for the review to reconnect before following evidence.');

@@ -584,7 +584,8 @@ test.describe('reported HTML ranges on a phone', () => {
       await button(page, 'Cancel').tap();
       await expect(document).toBeFocused();
       await expect(heading).toBeInViewport({ ratio: 1 });
-      await expect(showSource).toBeHidden();
+      if (highlights) await expect(showSource).toBeHidden();
+      else await expect(showSource).toBeInViewport({ ratio: 1 });
       await expect(back).toBeVisible();
       await back.press('Enter');
       await expect(exact).toBeFocused();

@@ -1,6 +1,7 @@
 const { expect } = require('@playwright/test');
 const { writeFileSync } = require('node:fs');
-const { test, gotoReview, painted } = require('./open');
+const { join } = require('node:path');
+const { test, gotoReview, openLive, painted } = require('./open');
 const { button, useTool } = require('./discussion');
 
 async function findSourceMatch(page, text) {
@@ -62,6 +63,49 @@ test('cancel and post on the second exact match in an ordinary review by keyboar
   expect(session.cli('threads', url).threads).toMatchObject([{
     original_quote: 'queue', location: { state: 'attached', start, end: start + 5 }, messages: [{ body }],
   }]);
+});
+
+test('reveal an exact HTML Search match after collapsed leading whitespace', async ({ page, session, workDir }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const file = join(workDir, 'recovery.html');
+  const spacer = '<p>Recovery checkpoint.</p>'.repeat(30);
+  const quote = '  <p>Check the <strong>worker</strong> lease before retrying.';
+  writeFileSync(file, `<h1>Recovery report</h1>${spacer}<details><summary>Retry policy</summary>` +
+    `<p>Read the policy first.</p>${quote}</p></details>${spacer}`);
+  await openLive(page, await session.start(undefined, file));
+
+  const article = page.getByRole('article', { name: 'Document' });
+  const disclosure = article.locator('details');
+  const worker = disclosure.locator('strong');
+  await expect(disclosure).toHaveJSProperty('open', false);
+  await expect(worker).not.toBeInViewport();
+
+  await useTool(page, 'Search');
+  const query = page.locator('#query');
+  await query.fill(quote);
+  await query.press('Enter');
+
+  await expect(disclosure).toHaveJSProperty('open', true);
+  await expect(article).toBeFocused();
+  await expect(worker).toBeInViewport({ ratio: 1 });
+  await expect(disclosure.getByText('lease before retrying.', { exact: true })).toBeInViewport({ ratio: 1 });
+});
+
+test('focus exact source for an HTML Search match with no visible text', async ({ page, session, workDir }) => {
+  const file = join(workDir, 'spacing.html');
+  const quote = '     </p><p>     ';
+  writeFileSync(file, `<h1>Spacing report</h1><p>Before the spacing.${quote}After the spacing.</p>`);
+  await openLive(page, await session.start(undefined, file));
+
+  await useTool(page, 'Search');
+  const query = page.locator('#query');
+  await query.fill(quote);
+  await query.press('Enter');
+
+  const evidence = page.getByRole('region', { name: 'Source match' });
+  await expect(evidence).toBeFocused();
+  await expect(evidence.locator('mark')).toHaveJSProperty('textContent', quote);
+  await expect(evidence.locator('mark')).toBeInViewport();
 });
 
 test('restore a saved passage while a different exact match is active', async ({ page, session }) => {

@@ -68,6 +68,32 @@ export function firstFragment(range) {
   return range.getClientRects()[0];
 }
 
+function nonemptyTextRect(range) {
+  for (const rect of range.getClientRects()) {
+    if (rect.width > 0 && rect.height > 0) return rect;
+  }
+}
+
+// Exact HTML ranges start and end in text. Try the first node alone, then
+// walk only the remaining text so intervening element boxes cannot win.
+export function firstVisibleFragment(range) {
+  const {startContainer, endContainer, endOffset} = range;
+  if (startContainer === endContainer) return nonemptyTextRect(range);
+  const fragment = range.cloneRange();
+  fragment.setEnd(startContainer, startContainer.length);
+  const first = nonemptyTextRect(fragment);
+  if (first) return first;
+
+  const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+  walker.currentNode = startContainer;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    fragment.setStart(node, 0);
+    fragment.setEnd(node, node === endContainer ? endOffset : node.length);
+    const rect = nonemptyTextRect(fragment);
+    if (rect || node === endContainer) return rect;
+  }
+}
+
 // Leave the rail independently scrollable. Spend only spare space in the
 // visible column on alignment; a distant mark must not leave an empty rail.
 // Read all geometry before writing gaps so cards never need absolute positions.

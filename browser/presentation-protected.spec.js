@@ -139,7 +139,9 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
     await expect(nested.locator('summary')).not.toBeInViewport();
     const query = page.locator('#query');
     const matches = page.locator('#results button[data-start]');
-    const excerpt = page.getByRole('region', { name: 'Source match' }).locator('mark');
+    const evidence = page.getByRole('region', { name: 'Source match' });
+    const excerpt = evidence.locator('mark');
+    const exact = button(page, 'Show exact source');
     const comment = button(page, 'Comment on match');
     const partial = `<p>When the ${quote}`;
     await useTool(page, 'Search', input);
@@ -148,6 +150,7 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
     await matches.last().tap();
     await expect(excerpt).toHaveText(partial);
     await expect(excerpt).toBeInViewport();
+    await expect(exact).toBeHidden();
     await expect(nested).toHaveJSProperty('open', false);
     await expect(comment).toBeFocused();
     await comment.press('Escape');
@@ -171,6 +174,7 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
     await expect(comment).toBeFocused();
     await expect(target).toBeInViewport();
     await expect(excerpt).not.toBeInViewport();
+    await expect(exact).toBeInViewport({ ratio: 1 });
     if (!withoutHighlights) {
       await expect.poll(() => target.evaluate(paragraph => {
         const [range] = CSS.highlights.get('match') || [];
@@ -194,6 +198,24 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
     await expect(report).toBeFocused();
     await expect(target).toBeInViewport();
     await expect(excerpt).not.toBeInViewport();
+    await expect(exact).toBeInViewport({ ratio: 1 });
+    if (withoutHighlights) {
+      const { x, y } = await exact.evaluate(el => {
+        const { left, top, width, height } = el.getBoundingClientRect();
+        return { x: left + width / 2, y: top + height / 2 };
+      });
+      await page.touchscreen.tap(x, y);
+      const start = Buffer.from(source).lastIndexOf(quote);
+      await expect(evidence).toBeFocused();
+      await expect(evidence).toContainText(`UTF-8 bytes ${start}–${start + Buffer.byteLength(quote)}`);
+      await expect(excerpt).toHaveText(quote);
+      await expect(excerpt).toBeInViewport();
+      // Opening source should not move the Search cursor off this hit.
+      await page.keyboard.press('Control+k');
+      await button(page.getByRole('dialog'), 'Previous result').tap();
+      const first = Buffer.from(source).indexOf(quote);
+      await expect(evidence).toContainText(`Source bytes ${first}–${first + Buffer.byteLength(quote)}`);
+    }
 
     await searchExact();
     await comment.tap();
@@ -301,15 +323,15 @@ test('cancel restores the original source-only HTML match without a competing ma
   const bytes = Buffer.from(source);
   const first = bytes.indexOf(quote), second = bytes.lastIndexOf(quote);
   const label = start => `Source bytes ${start}–${start + Buffer.byteLength(quote)}`;
-  async function choose(start) {
+  async function choose(start, query) {
     await useTool(page, 'Search', 'touch');
-    await page.locator('#query').fill(quote);
+    await page.locator('#query').fill(query);
     await page.locator(`#results button[data-start="${start}"]`).tap();
     await expect(evidence).toContainText(label(start));
   }
-  await choose(first);
+  await choose(first, quote);
   await button(page, 'Comment on match').tap();
-  await choose(second);
+  await choose(second, quote.toUpperCase());
   await expect(button(page, 'Use match')).toBeFocused();
   await page.locator('#cancel').tap();
   await expect(evidence).toBeFocused();
@@ -317,6 +339,9 @@ test('cancel restores the original source-only HTML match without a competing ma
   await expect(evidence.locator('mark')).toHaveText(quote);
   await expect(button(page, 'Comment on match')).toBeHidden();
   await expect(button(page, 'Use match')).toBeHidden();
+  await page.keyboard.press('Control+k');
+  await button(page.getByRole('dialog'), 'Next result').tap();
+  await expect(evidence).toContainText(label(second));
 });
 
 for (const rendered of [false, true])
@@ -358,18 +383,23 @@ test(`restore ${rendered ? 'rendered' : 'source-only'} HTML search after inspect
   await expect(evidence.locator('mark')).toHaveText(reported);
 
   await page.locator('#cancel').tap();
-  await expect(exact).toBeHidden();
   await expect(evidence.locator('mark')).toHaveText(quote);
   if (rendered) {
     await expect(report).toBeFocused();
     await expect(report.locator('p').filter({ hasText: original })).toBeInViewport();
+    await expect(exact).toBeInViewport({ ratio: 1 });
+    await exact.tap();
+    await expect(evidence).toContainText('UTF-8 bytes');
+    await expect(evidence.locator('mark')).toHaveText(quote);
   } else {
+    await expect(exact).toBeHidden();
     await expect(evidence).toBeFocused();
     await expect(evidence.locator('mark')).toBeInViewport();
   }
   await expect.poll(painted).toEqual(rendered ? [original] : []);
   await button(page, 'Return to feedback').tap();
   await expect(feedback).toBeFocused();
+  await expect(exact).toBeHidden();
 });
 
 test('fall back to rendered HTML headings when no authored target qualifies', async ({ page, protectedReview }) => {

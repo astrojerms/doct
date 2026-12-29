@@ -658,11 +658,14 @@ export function createCollaboration({shared, room, button, getView, getSource, p
     for (const item of document.querySelectorAll('.suggestion-actions button[aria-haspopup]')) item.disabled = true;
   }
 
-  // Keep the origin by ID across card redraws. Exact source offsets belong
-  // to the mapped jump, not to other visits that also offer a return.
+  // Keep the origin by ID across card redraws. Search can replace the
+  // exact source destination without changing the feedback return.
   function setOrigin(from, range) {
     origin = from;
     back.hidden = !from;
+    setExactSource(range);
+  }
+  function setExactSource(range) {
     exactRange = range;
     exactSource.hidden = !range;
   }
@@ -670,8 +673,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
     if (!exactRange || (destination?.revision === exactRange.revision &&
         destination.start === exactRange.start &&
         destination.start + encoder.encode(destination.quote).length === exactRange.end)) return false;
-    exactRange = null;
-    exactSource.hidden = true;
+    setExactSource();
     return true;
   }
   back.onclick = () => {
@@ -968,7 +970,7 @@ export function createCollaboration({shared, room, button, getView, getSource, p
   }
 
   return {
-    discussion, setOrigin, clearExactSource, requestedHandle: lists.requestedHandle, visitsChanged: lists.visitsChanged,
+    discussion, setOrigin, setExactSource, clearExactSource, requestedHandle: lists.requestedHandle, visitsChanged: lists.visitsChanged,
     unsent() {
       return dialog.open ? [contribution.value, reviewer.value].filter(Boolean) : [];
     },

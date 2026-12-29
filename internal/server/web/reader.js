@@ -1,5 +1,6 @@
 import {targetLabel} from './artifacts.js';
 import {answerWarning} from './questions.js';
+import {firstVisibleFragment} from './room.js';
 
 const $ = selector => document.querySelector(selector);
 const article = $('#document');
@@ -202,7 +203,7 @@ function visits(shared, notify, changed) {
 
 export function createReader({
   shared, room, navigate, active, cardFor, inspectTarget, project, projectHTMLPassage,
-  mark, passage, notify, onFilter, onMatch, onClearMatch, onVisits
+  mark, passage, notify, onFilter, onMatch, onExactSource, onClearMatch, onVisits
 }) {
   const read = visits(shared, notify, () => {
     filter();
@@ -383,22 +384,26 @@ export function createReader({
   function showMatch(span, quote, html, offerAction) {
     const range = html ? projectHTMLPassage(span) : project(span);
     const mapped = range && currentText(range.commonAncestorContainer, range) === quote;
+    const sourceBlock = range && revealPassage(range);
+    const rect = html && range && firstVisibleFragment(range);
+    const rendered = range && (!html || rect);
     let focus = article;
-    if (range) {
-      focus = revealPassage(range) || article;
+    if (rendered) {
+      focus = sourceBlock || article;
       mark('match', [range]);
       focus.focus({preventScroll: true});
     }
-    // Retain the exact source for syntax hits even when both HTML
-    // endpoints also identify a rendered passage.
+    const needsSource = !mapped || !CSS.highlights;
     let destination = range;
-    if (!mapped || !CSS.highlights) {
+    if (needsSource || !rendered) {
       const excerpt = document.createElement('mark');
       excerpt.textContent = quote;
       context.append(`Source bytes ${span.start}–${span.end}: `, text.slice(Math.max(0, span.from - 52), span.from),
         excerpt, text.slice(span.to, span.to + 52));
       context.hidden = false;
-      if (!html || !range) {
+      if (html && rendered) {
+        onExactSource({start: span.start, end: span.end, revision: view.revision});
+      } else {
         destination = excerpt;
         focus = context;
         focus.focus();
@@ -408,14 +413,15 @@ export function createReader({
     if (offerAction && (mapped || view.presentation)) {
       onMatch({target: {start: span.start, quote, revision: view.revision}, span, range, focus, passage: destination});
     }
-    // Measure the visible passage only after the match actions have opened.
-    passage(destination);
+    // The exact-source controls change layout without changing the range.
+    if (html && rendered) passage(range, needsSource ? firstVisibleFragment(range) ?? null : rect);
+    else passage(destination);
   }
 
   function restoreMatch({span, target}) {
     clearMatch();
-    // Keep stepping from this occurrence if it is still in the results.
-    current = sources.indexOf(span);
+    // A changed query can rebuild the same occurrence as a new object.
+    current = sources.findIndex(({start, end}) => start === span.start && end === span.end);
     showMatch(span, target.quote, true, false);
   }
 

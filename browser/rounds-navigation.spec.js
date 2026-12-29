@@ -468,8 +468,10 @@ test('range jumps from Remaining work return to the exact report or proposal, no
 test.describe('reported HTML ranges on a phone', () => {
   test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
 
-  for (const highlights of [true, false]) {
-    test(`reach rendered evidence and its exact source ${highlights ? 'with' : 'without'} CSS Highlights`, async ({ page, session }, info) => {
+  for (const [highlights, landscape] of [[true, false], [false, false], [false, true]]) {
+    const orientation = landscape ? ' in landscape' : '';
+    test(`reach rendered evidence and its exact source ${highlights ? 'with' : 'without'} CSS Highlights${orientation}`, async ({ page, session }, info) => {
+      if (landscape) await page.setViewportSize({ width: 740, height: 360 });
       if (!highlights) await page.addInitScript(() => Object.defineProperty(CSS, 'highlights', { value: undefined }));
       const { cli, start } = session;
       const file = info.outputPath('report.html');
@@ -524,6 +526,7 @@ test.describe('reported HTML ranges on a phone', () => {
       await expect(evidence).toBeHidden();
       await expect(showSource).toBeInViewport({ ratio: 1 });
       await expect(occurrences.first()).not.toBeInViewport();
+      if (landscape) await expect(page.locator('.bar-content')).not.toBeInViewport();
       if (highlights) expect(await painted(page, 'match')).toEqual(['café worker retries']);
       await expect.poll(() => target.evaluate((paragraph, { prefix, suffix }) => {
         const runs = paragraph.querySelectorAll('span[data-start]');
@@ -538,10 +541,14 @@ test.describe('reported HTML ranges on a phone', () => {
             bottom > top && bottom <= innerHeight,
         };
       }, { prefix, suffix })).toEqual({ text: 'café worker retries', inView: true });
-      // Tap without letting the driver scroll the document to find the action.
+      // Hit-test and tap without letting the driver scroll to find the action.
       const { x, y, width, height } = await showSource.boundingBox();
+      expect(width).toBeGreaterThanOrEqual(44);
       expect(height).toBeGreaterThanOrEqual(44);
-      await page.touchscreen.tap(x + width / 2, y + height / 2);
+      const center = { x: x + width / 2, y: y + height / 2 };
+      expect(await showSource.evaluate((control, { x, y }) =>
+        control.contains(window.document.elementFromPoint(x, y)), center)).toBe(true);
+      await page.touchscreen.tap(center.x, center.y);
       await expect(evidence).toBeFocused();
       await expect(evidence).toContainText(`UTF-8 bytes ${from}–${to} (end exclusive)`);
       await expect(evidence.locator('mark')).toHaveJSProperty('textContent', quote);
@@ -559,6 +566,13 @@ test.describe('reported HTML ranges on a phone', () => {
         await expect(showSource).toBeHidden();
       } else {
         await expect(showSource).toBeInViewport({ ratio: 1 });
+      }
+      if (landscape) {
+        await back.press('Enter');
+        await expect(complete).toBeFocused();
+        await expect(complete).toBeInViewport();
+        await expect(showSource).toBeHidden();
+        return;
       }
 
       const heading = document.getByRole('heading', { name: 'Recovery report' });

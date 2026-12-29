@@ -380,6 +380,45 @@ export function createReader({
     }
   }
 
+  function showMatch(span, quote, html, offerAction) {
+    const range = html ? projectHTMLPassage(span) : project(span);
+    const mapped = range && currentText(range.commonAncestorContainer, range) === quote;
+    let focus = article;
+    if (range) {
+      focus = revealPassage(range) || article;
+      mark('match', [range]);
+      focus.focus({preventScroll: true});
+    }
+    // Retain the exact source for syntax hits even when both HTML
+    // endpoints also identify a rendered passage.
+    let destination = range;
+    if (!mapped || !CSS.highlights) {
+      const excerpt = document.createElement('mark');
+      excerpt.textContent = quote;
+      context.append(`Source bytes ${span.start}–${span.end}: `, text.slice(Math.max(0, span.from - 52), span.from),
+        excerpt, text.slice(span.to, span.to + 52));
+      context.hidden = false;
+      if (!html || !range) {
+        destination = excerpt;
+        focus = context;
+        focus.focus();
+        context.scrollIntoView({block: 'center'});
+      }
+    }
+    if (offerAction && (mapped || view.presentation)) {
+      onMatch({target: {start: span.start, quote, revision: view.revision}, span, range, focus, passage: destination});
+    }
+    // Measure the visible passage only after the match actions have opened.
+    passage(destination);
+  }
+
+  function restoreMatch({span, target}) {
+    clearMatch();
+    // Keep stepping from this occurrence if it is still in the results.
+    current = sources.indexOf(span);
+    showMatch(span, target.quote, true, false);
+  }
+
   function jump(index) {
     const heading = finder.open && headings?.[index];
     finder.close();
@@ -398,35 +437,7 @@ export function createReader({
     } else if (index < sources.length) {
       current = index;
       const span = sources[index];
-      const quote = text.slice(span.from, span.to);
-      const html = isHTML(view.path);
-      const range = html ? projectHTMLPassage(span) : project(span);
-      const mapped = range && currentText(range.commonAncestorContainer, range) === quote;
-      let focus = article;
-      if (range) {
-        focus = revealPassage(range) || article;
-        mark('match', [range]);
-        focus.focus({preventScroll: true});
-      }
-      // Retain the exact source for syntax hits even when both HTML
-      // endpoints also identify a rendered passage.
-      let destination = range;
-      if (!mapped || !CSS.highlights) {
-        const excerpt = document.createElement('mark');
-        excerpt.textContent = quote;
-        context.append(`Source bytes ${span.start}–${span.end}: `, text.slice(Math.max(0, span.from - 52), span.from),
-          excerpt, text.slice(span.to, span.to + 52));
-        context.hidden = false;
-        if (!html || !range) {
-          destination = excerpt;
-          focus = context;
-          focus.focus();
-          context.scrollIntoView({block: 'center'});
-        }
-      }
-      if (mapped || view.presentation) onMatch({start: span.start, quote, revision: view.revision}, range, focus, destination);
-      // Measure the visible passage only after the match actions have opened.
-      passage(destination);
+      showMatch(span, text.slice(span.from, span.to), isHTML(view.path), true);
     } else {
       const hit = discussions[index - sources.length];
       navigate(hit.thread.id, 'card', hit.message?.id);
@@ -604,7 +615,7 @@ export function createReader({
   };
 
   return {
-    search, outline, nextUnread, nextMatch, step, filtersChanged, select, clearMatch, revealWorkspaceHit, unread: read.unread,
+    search, outline, nextUnread, nextMatch, step, filtersChanged, select, clearMatch, restoreMatch, revealWorkspaceHit, unread: read.unread,
     update(snapshot, markdown) {
       if (view?.revision !== snapshot.revision) {
         // Preserve the query and discussion identity. A source position or

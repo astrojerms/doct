@@ -506,27 +506,25 @@ document.onkeydown = event => {
 };
 $('#highlight').onclick = () => save({op: 'highlight', ...selected});
 function dismissSelection(restoreFocus) {
-  const match = searchHit;
-  clearSelection();
-  if (restoreFocus) focusMatch(match);
+  if (!restoreFocus || !focusMatch(searchHit, true)) clearSelection();
 }
 
-function focusMatch(match) {
+function focusMatch(match, dismiss = false) {
   if (!match || match.target.revision !== view.revision) return false;
+  if (isHTML(view.path)) {
+    const {span, target} = match;
+    if (decoder.decode(source.subarray(span.start, span.end)) !== target.quote) return false;
+    clearSelection();
+    reader.restoreMatch(match);
+    return true;
+  }
+  if (dismiss) clearSelection();
   let {focus, passage: location} = match;
   let rect = !(location instanceof Range) && location.isConnected && firstFragment(location);
   if (!rect) {
     // A view change can remove the excerpt or replace the mapped runs.
-    const {start, quote} = match.target;
-    const span = {start, end: start + encoder.encode(quote).length};
-    const html = isHTML(view.path);
-    location = html ? projectHTMLPassage(span) : project(span, true);
-    if (!location) {
-      if (!html || decoder.decode(source.subarray(span.start, span.end)) !== quote) return false;
-      collaboration.clearExactSource(match.target);
-      showSourceRange(span.start, span.end);
-      return true;
-    }
+    location = project(match.span, true);
+    if (!location) return false;
     focus = revealPassage(location) || article;
     rect = firstFragment(location);
     if (!rect) return false;
@@ -884,13 +882,13 @@ function markTargets() {
 
 const reader = createReader({
   shared, room, navigate: visit, active, cardFor, inspectTarget, project, projectHTMLPassage, mark, passage, notify,
-  onMatch(target, range, focus, passage) {
+  onMatch(match) {
     if (searchHit) clearSelection();
-    if (!target || !canCompose() || moving ||
+    if (!match || !canCompose() || moving ||
         (presentation && (!presentation.accepting || presentation.reselectingTarget)) ||
         (draft && (draft.op !== 'comment' || draft.target))) return;
     clearSelection();
-    searchHit = {target, range, focus, passage};
+    searchHit = match;
     showTools();
     $('#comment-match').focus({preventScroll: true});
   },

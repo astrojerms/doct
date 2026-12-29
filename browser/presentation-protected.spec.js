@@ -290,18 +290,49 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
   await expect(summaryThread.locator('.message-body')).toHaveText(summaryBody);
 });
 
-test('restore source-only HTML search after inspecting a different reported passage', async ({ page, protectedReview }) => {
-  const { start, cli, path } = protectedReview;
+test('cancel restores the original source-only HTML match without a competing match action @journey', async ({ page, protectedReview }) => {
   const jo = user('Jo', 'commenter');
   const quote = '<p>When the scheduler retries';
+  const source = `<h1>Café recovery</h1>${quote}, check the lease.</p>${quote}, write the receipt.</p>`;
+  const ready = await protectedReview.start([jo], { wait: false, content: source });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const evidence = page.getByRole('region', { name: 'Source match' });
+  const bytes = Buffer.from(source);
+  const first = bytes.indexOf(quote), second = bytes.lastIndexOf(quote);
+  const label = start => `Source bytes ${start}–${start + Buffer.byteLength(quote)}`;
+  async function choose(start) {
+    await useTool(page, 'Search', 'touch');
+    await page.locator('#query').fill(quote);
+    await page.locator(`#results button[data-start="${start}"]`).tap();
+    await expect(evidence).toContainText(label(start));
+  }
+  await choose(first);
+  await button(page, 'Comment on match').tap();
+  await choose(second);
+  await expect(button(page, 'Use match')).toBeFocused();
+  await page.locator('#cancel').tap();
+  await expect(evidence).toBeFocused();
+  await expect(evidence).toContainText(label(first));
+  await expect(evidence.locator('mark')).toHaveText(quote);
+  await expect(button(page, 'Comment on match')).toBeHidden();
+  await expect(button(page, 'Use match')).toBeHidden();
+});
+
+for (const rendered of [false, true])
+test(`restore ${rendered ? 'rendered' : 'source-only'} HTML search after inspecting a different reported passage @journey`, async ({ page, protectedReview }) => {
+  const { start, cli, path } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const quote = rendered ? 'When the <strong>scheduler</strong> retries' : '<p>When the scheduler retries';
+  const original = 'When the scheduler retries';
   const reported = 'Check the <em>worker</em> lease';
   const spacer = '<p>Recovery checkpoint.</p>\n'.repeat(30);
-  const source = `<h1>Field guide</h1>${quote}.</p>${spacer}` +
+  const source = `<h1>Field guide</h1>${rendered ? '<p>' : ''}${quote}.</p>${spacer}` +
     `<details><summary>Recovery</summary><p>${reported}.</p></details>`;
   const ready = await start([jo], { wait: false, content: source });
   const { thread, revision } = cli('comment', path, '--quote', 'Field guide', '--body', quote, '--author', 'Agent');
-  const from = Buffer.byteLength(source.slice(0, source.indexOf(reported)));
-  cli('address', path, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+  const from = Buffer.from(source).indexOf(reported);
+  const addressed = cli('address', path, thread.id, '--message', thread.messages[0].id, '--revision', revision,
     '--guard', thread.controls[0].guard, '--start', String(from), '--end', String(from + Buffer.byteLength(reported)),
     '--body', 'Inspect the review evidence.', '--author', 'Agent');
 
@@ -313,19 +344,32 @@ test('restore source-only HTML search after inspecting a different reported pass
   const evidence = page.getByRole('region', { name: 'Source match' });
   const report = page.getByRole('article', { name: 'Document' });
   const exact = button(page, 'Show exact source');
+  const feedback = card(page, thread.id).locator(`[data-message-id="${addressed.thread.messages.at(-1).id}"]`);
+  const painted = () => page.evaluate(() => [...(CSS.highlights.get('match') ?? [])].map(range => range.toString()));
   await expect(evidence.locator('mark')).toHaveText(quote);
   await button(page, 'Comment on match').tap();
 
-  await button(card(page, thread.id), 'Show reported range').tap();
+  await button(feedback, 'Show reported range').tap();
   await expect(report.locator('details')).toHaveJSProperty('open', true);
   await expect(exact).toBeInViewport({ ratio: 1 });
   await expect(evidence).toBeHidden();
+  await expect.poll(painted).toEqual(['Check the worker lease']);
+  await exact.tap();
+  await expect(evidence.locator('mark')).toHaveText(reported);
+
   await page.locator('#cancel').tap();
   await expect(exact).toBeHidden();
-  await expect(evidence).toBeFocused();
-  await expect(evidence.locator('mark')).toHaveJSProperty('textContent', quote);
-  await expect(evidence.locator('mark')).toBeInViewport();
-  await expect(button(page, 'Return to feedback')).toBeVisible();
+  await expect(evidence.locator('mark')).toHaveText(quote);
+  if (rendered) {
+    await expect(report).toBeFocused();
+    await expect(report.locator('p').filter({ hasText: original })).toBeInViewport();
+  } else {
+    await expect(evidence).toBeFocused();
+    await expect(evidence.locator('mark')).toBeInViewport();
+  }
+  await expect.poll(painted).toEqual(rendered ? [original] : []);
+  await button(page, 'Return to feedback').tap();
+  await expect(feedback).toBeFocused();
 });
 
 test('fall back to rendered HTML headings when no authored target qualifies', async ({ page, protectedReview }) => {

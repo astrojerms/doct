@@ -116,7 +116,7 @@ textarea { display: block; width: 100%; resize: vertical; min-height: 80px; marg
 ::selection { color: var(--ink); background: var(--active-mark); }
 
 /* The bar stays in reach even when the margin is closed. */
-.bar { position: sticky; top: 0; z-index: 2; background: var(--shell); border-bottom: 1px solid var(--shell-rule); }
+.bar { position: var(--bar-position, sticky); top: 0; z-index: 2; background: var(--shell); border-bottom: 1px solid var(--shell-rule); }
 .bar-content, .brand, .identity, #account, #connection, #review-nav, #review-nav button,
 .review-utilities, .review-secondary, footer, #tools, #notice,
 dialog header, #preferences label, #command-list button { display: flex; align-items: center; }
@@ -137,16 +137,18 @@ dialog header, #preferences label, #command-list button { display: flex; align-i
 .bar-content button { color: inherit; padding: 4px 6px; white-space: nowrap; }
 .bar-content button:disabled { color: var(--shell-muted); opacity: .75; }
 .bar-content :is(button:not(:disabled), summary):hover, #evidence-source:hover { background: var(--shell-tint); }
-:root:has(#evidence-source:not([hidden])) { --evidence-row: calc(var(--evidence-target) + 4px); }
+:root:has(#evidence-source:not([hidden])) {
+  --evidence-row: calc(var(--evidence-target) + 4px + var(--evidence-top-padding, 0px));
+}
 .bar-evidence {
   max-width: 1540px;
   margin-inline: auto;
-  padding: 0 var(--gap) 4px;
+  padding: var(--evidence-top-padding, 0px) var(--gap) 4px;
   color: var(--shell-ink);
   font-size: 13px;
 }
 .bar-evidence:has(> button[hidden]) { display: none; }
-#evidence-source { min-block-size: var(--evidence-target); padding-inline: 10px; }
+#evidence-source { display: block; min-block-size: var(--evidence-target); padding-inline: 10px; }
 .brand { flex: none; gap: 6px; font-size: 15px; font-weight: 750; }
 .brand svg { flex: none; width: 17px; color: var(--green); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 #filename, #name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
@@ -801,7 +803,7 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #tools button:hover { background: var(--shell-tint); }
 #highlight::before { content: ''; display: inline-block; background: #f6ca61; width: 12px; height: 9px; margin-right: 7px; transform: skew(-12deg); }
 #dismiss, #notice button { font: 22px/1 system-ui, sans-serif; padding: 6px 10px; flex: none; }
-#notice { top: calc(var(--header) + 8px); left: 50%; transform: translateX(-50%); padding-left: 16px; overflow-wrap: anywhere; }
+#notice { top: calc(var(--short-reading-edge, var(--header)) + 8px); left: 50%; transform: translateX(-50%); padding-left: 16px; overflow-wrap: anywhere; }
 
 /* Navigation replaces the review rather than making either pane narrower. */
 #workspace {
@@ -965,14 +967,33 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
   .card header { gap: 4px 6px; }
 }
 @media (max-height: 560px) {
-  :root:has(#presentation:not([hidden])) { scroll-padding-top: 8px; }
-  body:has(#presentation:not([hidden])) :is(.bar, .rail-heading) { position: static; }
-  body:has(#presentation:not([hidden])) #notice { top: 8px; }
+  :root:has(#evidence-source:not([hidden])) { --short-evidence-edge: calc(var(--evidence-row) + 1px); }
+  :root:has(#presentation:not([hidden])) {
+    --bar-position: static;
+    --evidence-top-padding: 4px;
+    --short-reading-edge: var(--short-evidence-edge, 0px);
+    scroll-padding-top: calc(var(--short-reading-edge) + 8px);
+  }
+  body:has(#presentation:not([hidden])) .rail-heading { position: static; }
+
+  /* Let the full header scroll away; only its last, contextual row sticks.
+     Keeping the same header box gives passage jumps its real on-screen edge. */
+  .bar:has(#evidence-source:not([hidden])) {
+    display: grid;
+    position: sticky;
+    top: calc(var(--short-reading-edge, var(--header)) - var(--header));
+  }
+  .bar:has(#evidence-source:not([hidden])) :is(.bar-content, .bar-evidence) { width: 100%; }
+  .bar-evidence { order: 1; }
 }
 @media (max-width: 850px) and (max-height: 450px) {
-  :root { scroll-padding-top: 8px; }
-  .bar, .rail-heading { position: static; }
-  #notice { top: 8px; }
+  :root {
+    --bar-position: static;
+    --evidence-top-padding: 4px;
+    --short-reading-edge: var(--short-evidence-edge, 0px);
+    scroll-padding-top: calc(var(--short-reading-edge) + 8px);
+  }
+  .rail-heading { position: static; }
 }
 
 /* Review pass and live comparison. Removed text is inert and labelled. */

@@ -337,6 +337,21 @@ main:has(#threads[hidden]) { display: block; }
 #document :is(h4,h5,h6) { font-size: 1em; }
 #document > :first-child { margin-top: 0; }
 #document :is(p,ul,ol,pre,table,blockquote) { margin-block: 0 1.05em; }
+#document figure:not(.document-diagram) { margin: 1.25em 0; }
+#document figure:not(.document-diagram) > figcaption { color: var(--muted); font-size: .9em; }
+#document aside { margin-block: 1.25em; padding: .85em 1em; background: var(--soft); }
+#document aside > :first-child { margin-block-start: 0; }
+#document aside > :last-child { margin-block-end: 0; }
+#document details[data-doct-disclosure] { margin-block-end: .75em; }
+#document details[data-doct-disclosure] > summary {
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--green);
+  margin: 0;
+  padding-block: .55em;
+  min-height: 44px;
+}
+#document details[data-doct-disclosure] > summary:hover { text-decoration: underline; text-underline-offset: .16em; }
 #document .read-error h2 { margin: 0 0 8px; font-size: clamp(1.5rem, 3vw, 2rem); }
 #document .read-error p { font: 1rem/1.5 system-ui, sans-serif; color: var(--muted); }
 #document .read-error button { min-height: 44px; }
@@ -743,6 +758,14 @@ dialog :is(input,select) { font: 400 16px/1.5 system-ui, sans-serif; }
 #results button { display: block; }
 #results button[aria-current="true"] { background: var(--tint); box-shadow: inset 3px 0 var(--green); }
 #results button span { display: block; color: var(--muted); font-weight: 400; }
+#results button[data-depth] {
+  padding-inline-start: calc(10px + var(--indent) * min(4vw, 1.2rem));
+  min-height: 44px;
+  color: var(--ink);
+  font-size: 1rem;
+  line-height: 1.4;
+}
+#results button[data-depth]:not([data-depth="1"]) { font-weight: 400; }
 #more-results { width: 100%; background: var(--tint); }
 
 #tools, #notice {

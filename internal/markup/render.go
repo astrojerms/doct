@@ -3,6 +3,7 @@ package markup
 
 import (
 	"bytes"
+	"iter"
 	"regexp"
 	"slices"
 	"strconv"
@@ -35,62 +36,143 @@ func Rich(path string, source []byte, images asset.Set) string {
 
 func renderHTML(source []byte) string {
 	var f fragment
-	body := bytes.TrimPrefix(source, []byte("\ufeff"))
-	pos := len(source) - len(body)
-	z := html.NewTokenizer(bytes.NewReader(body))
-	skipped := make([]atom.Atom, 0, 8)
-	for {
-		kind := z.Next()
-		// Raw tokens partition the original bytes. Text() would normalize
-		// newlines and decode references, losing their source lengths.
-		raw := z.Raw()
-		start := pos
-		pos += len(raw)
-		switch kind {
-		case html.ErrorToken: // EOF, including a truncated tag
-			f.closeTo(0)
-			return f.out.String()
-		case html.TextToken:
-			if len(skipped) == 0 && !f.tableFrame() {
-				f.text(start, raw)
-			}
-		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
-			name, attr := z.TagName()
-			a := atom.Lookup(name)
-			if len(skipped) != 0 || a == atom.Svg || a == atom.Math {
-				skipped = skipTag(z, skipped, kind, a, attr)
-				z.AllowCDATA(len(skipped) != 0 && foreign(skipped[len(skipped)-1]))
-				continue
-			}
-			tag := a.String()
-			// Even blocks we unwrap can end a paragraph, both before the
-			// block and at the end of its contents.
-			switch tag {
-			case "address", "article", "aside", "details", "dialog", "fieldset",
-				"figcaption", "figure", "footer", "form", "header", "hgroup", "main",
-				"menu", "nav", "search", "section":
+	outline := readOutline(source)
+	for t := range htmlTokens(source, nil) {
+		if len(outline.menus) > 0 && t.start >= outline.menus[0].start {
+			if t.start == outline.menus[0].end {
+				outline.menus = outline.menus[1:]
 				f.end("p")
-				continue
 			}
-			if kind == html.EndTagToken {
-				f.end(tag)
-				continue
+			continue
+		}
+		if t.text != nil {
+			if !f.tableFrame() {
+				f.text(t.start, t.text)
 			}
-			switch tag {
-			case "script", "style", "title", "iframe", "noembed", "noframes", "noscript",
-				"textarea", "plaintext", "xmp", "template", "object", "applet",
-				"audio", "video", "canvas", "button", "select":
-				skipped = append(skipped, a)
+			continue
+		}
+		// Even blocks we unwrap can end a paragraph, both before the
+		// block and at the end of its contents.
+		switch t.tag {
+		case "address", "article", "dialog", "fieldset", "footer", "form",
+			"header", "hgroup", "main", "menu", "nav", "search":
+			f.end("p")
+			continue
+		}
+		if t.end {
+			f.end(t.tag)
+		} else {
+			f.start(t, &outline)
+		}
+	}
+	f.closeTo(0)
+	outline.write(&f.out)
+	return f.out.String()
+}
+
+type htmlToken struct {
+	start int
+	text  []byte // raw, valid only until the next token
+	tag   string
+	end   bool
+	open  bool
+	menu  bool
+	href  string
+}
+
+// Use the same token boundaries and exclusions for navigation and rendering.
+// When collecting IDs, even unsupported elements can make a claim ambiguous.
+func htmlTokens(source []byte, ids map[string]int) iter.Seq[htmlToken] {
+	return func(yield func(htmlToken) bool) {
+		body := bytes.TrimPrefix(source, []byte("\ufeff"))
+		pos := len(source) - len(body)
+		z := html.NewTokenizer(bytes.NewReader(body))
+		skipped := make([]atom.Atom, 0, 8)
+		for {
+			kind := z.Next()
+			// Raw tokens partition the original bytes. Text() would normalize
+			// newlines and decode references, losing their source lengths.
+			raw := z.Raw()
+			t := htmlToken{start: pos}
+			pos += len(raw)
+			switch kind {
+			case html.ErrorToken: // EOF, including a truncated tag
+				return
+			case html.TextToken:
+				if len(skipped) != 0 {
+					continue
+				}
+				t.text = raw
+			case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
+				name, attr := z.TagName()
+				a := atom.Lookup(name)
+				t.tag = a.String()
+				t.end = kind == html.EndTagToken
+				var annotationHTML bool
+				if attr && !t.end && (ids != nil || a == atom.Details || a == atom.AnnotationXml) {
+					annotationHTML = t.attributes(z, ids)
+				}
+				if len(skipped) != 0 || a == atom.Svg || a == atom.Math {
+					skipped = skipTag(z, skipped, kind, a, annotationHTML)
+					z.AllowCDATA(len(skipped) != 0 && foreign(skipped[len(skipped)-1]))
+					continue
+				}
+				if !t.end {
+					switch t.tag {
+					case "script", "style", "title", "iframe", "noembed", "noframes", "noscript",
+						"textarea", "plaintext", "xmp", "template", "object", "applet",
+						"audio", "video", "canvas", "button", "select":
+						skipped = append(skipped, a)
+						continue
+					}
+				}
 			default:
-				f.start(tag)
+				continue
+			}
+			if !yield(t) {
+				return
 			}
 		}
 	}
 }
 
+// Read only the authored facts we need. The tokenizer keeps the first
+// attribute of each name, as browsers do. Nothing is copied to the output.
+func (t *htmlToken) attributes(z *html.Tokenizer, ids map[string]int) (annotationHTML bool) {
+	for more := true; more; {
+		var key, value []byte
+		key, value, more = z.TagAttr()
+		switch string(key) {
+		case "encoding":
+			if t.tag == "annotation-xml" {
+				annotationHTML = bytes.EqualFold(value, []byte("text/html")) || bytes.EqualFold(value, []byte("application/xhtml+xml"))
+			}
+		case "open":
+			t.open = true
+		case "data-doct-outline":
+			t.menu = t.tag == "nav"
+		case "href":
+			if ids != nil && t.tag == "a" {
+				t.href = string(value)
+			}
+		case "id":
+			if ids == nil {
+				continue
+			}
+			id := string(value)
+			if _, exists := ids[id]; exists {
+				ids[id] = -1
+			} else {
+				ids[id] = t.start
+			}
+		}
+	}
+	return annotationHTML
+}
+
 // Track only the boundaries that affect skipping: another copy of the
 // enclosing tag, a foreign tree, or a return to HTML inside that tree.
-func skipTag(z *html.Tokenizer, stack []atom.Atom, kind html.TokenType, tag atom.Atom, attr bool) []atom.Atom {
+func skipTag(z *html.Tokenizer, stack []atom.Atom, kind html.TokenType, tag atom.Atom, annotationHTML bool) []atom.Atom {
 	var top atom.Atom
 	if len(stack) != 0 {
 		top = stack[len(stack)-1]
@@ -109,7 +191,7 @@ func skipTag(z *html.Tokenizer, stack []atom.Atom, kind html.TokenType, tag atom
 		if kind == html.SelfClosingTagToken {
 			return stack
 		}
-		if htmlIntegrationPoint(z, top, tag, attr) {
+		if htmlIntegrationPoint(top, tag, annotationHTML) {
 			return append(stack, tag)
 		}
 	}
@@ -137,20 +219,11 @@ func mathText(tag atom.Atom) bool {
 }
 
 // Children of these SVG and MathML elements use HTML tokenization again.
-func htmlIntegrationPoint(z *html.Tokenizer, parent, tag atom.Atom, attr bool) bool {
+func htmlIntegrationPoint(parent, tag atom.Atom, annotationHTML bool) bool {
 	if parent == atom.Svg {
 		return tag == atom.Foreignobject || tag == atom.Desc || tag == atom.Title
 	}
-	if tag == atom.AnnotationXml {
-		for attr {
-			key, value, more := z.TagAttr()
-			if string(key) == "encoding" {
-				return bytes.EqualFold(value, []byte("text/html")) || bytes.EqualFold(value, []byte("application/xhtml+xml"))
-			}
-			attr = more
-		}
-	}
-	return mathText(tag)
+	return annotationHTML || mathText(tag)
 }
 
 // Rebuild just the supported structure, never copying an author attribute or
@@ -206,7 +279,9 @@ func (f *fragment) tableFrame() bool {
 	return false
 }
 
-func (f *fragment) start(tag string) {
+func (f *fragment) start(t htmlToken, outline *htmlOutline) {
+	tag := t.tag
+	structural := true
 	switch tag {
 	case "caption", "thead", "tbody", "tfoot":
 		if !f.parent("table") {
@@ -229,16 +304,22 @@ func (f *fragment) start(tag string) {
 			return
 		}
 	case "h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "blockquote", "pre",
-		"ul", "ol", "dl", "table", "hr":
+		"ul", "ol", "dl", "table", "hr", "section", "aside", "figure", "figcaption",
+		"details", "summary":
 		// A new block ends the preceding paragraph. Count only actual
 		// ancestors against the depth limit, not siblings missing </p>.
 		f.end("p")
-		fallthrough
+		if f.tableFrame() {
+			return
+		}
+		structural = tag != "hr"
 	case "br", "a", "em", "i", "strong", "b", "u",
 		"s", "small", "sub", "sup", "del", "ins", "code", "kbd", "samp", "var", "mark":
 		if f.tableFrame() {
 			return
 		}
+		// HTML error recovery can clone inline formatting elements.
+		structural = false
 	default:
 		return // unwrap unknown elements, including author-supplied spans
 	}
@@ -248,6 +329,17 @@ func (f *fragment) start(tag string) {
 	}
 	f.out.WriteByte('<')
 	f.out.WriteString(tag)
+	if structural {
+		outline.writeTarget(&f.out, t.start)
+	}
+	if tag == "details" {
+		f.out.WriteString(` data-doct-disclosure="`)
+		f.out.WriteString(strconv.Itoa(t.start))
+		f.out.WriteByte('"')
+		if t.open {
+			f.out.WriteString(" open")
+		}
+	}
 	f.out.WriteByte('>')
 	if tag != "br" && tag != "hr" {
 		f.open = append(f.open, tag)

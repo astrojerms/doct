@@ -123,7 +123,8 @@ to return to an active draft. For navigation and reply keys, see
   visit a result. Press `[` or `]` to step through matches. The finder shows
   50 rows at a time. Choose **More results** or continue with Down to reach
   further matches. Clear filters to include all results.
-- **Jump to a heading:** Press `o` for the Markdown outline.
+- **Jump within the document:** Press `o` for **Outline**. In HTML, it uses
+  [the author's outline if available, or the rendered headings](sharing.md#what-the-browser-preserves).
 - **Catch up:** Press `u` for **Next unread**. This focuses the latest
   visible message when available. Opening or refreshing the page doesn't
   mark everything read. An edit or other thread change can make a thread
@@ -334,9 +335,11 @@ To [discuss existing HTML](sharing.md#discuss-existing-html), run
 [`doct present plan.html`](../reference/presentations.md#command-guide)
 instead. **Live readers can see the entire source**, even content hidden
 in the preview. The preview shows passive formatting, not a working
-website. A selection across inline formatting can quote the intervening
-tags. If doct can't map a selection to exact bytes, choose different
-endpoints. In-place reviews record comments in `plan.html.doct.json`.
+website. If you jump to a search result or choose **Show passage** on an
+attached thread, doct opens any disclosures containing the destination.
+A selection across inline formatting can quote the intervening tags.
+If doct can't map a selection to exact bytes, choose different endpoints.
+In-place reviews record comments in `plan.html.doct.json`.
 
 ## Protect a shared review
 

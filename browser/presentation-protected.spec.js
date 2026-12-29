@@ -19,10 +19,11 @@ const test = base.extend({
     const path = join(workDir, 'phone-report.html');
     const access = join(tools.dir, `${workDir.split('/').at(-1)}.json`);
     const source = '<h1>Queue report</h1>\n<p>One worker waits. Café: <strong>worker</strong> owns its writes.</p>\n';
-    writeFileSync(path, source);
-    let server, lines;
-    function start(users, { wait = true } = {}) {
-      writeFileSync(access, JSON.stringify({ users }), { mode: 0o600 });
+    let server, lines, protectedMode;
+    function start(users, { wait = true, content = source } = {}) {
+      protectedMode = Boolean(users);
+      writeFileSync(path, content);
+      if (protectedMode) writeFileSync(access, JSON.stringify({ users }), { mode: 0o600 });
       return launch(['present', path], '127.0.0.1:0', wait);
     }
     async function resume(ready) {
@@ -31,14 +32,14 @@ const test = base.extend({
       expect(reopened).toMatchObject({ url: ready.url, review_id: ready.review_id });
     }
     async function launch(command, addr, wait) {
-      server = spawn(tools.binary, [...command, ...(wait ? ['--wait'] : []), '--json', '--addr', addr,
-        '--public-host', 'localhost', '--access', access, '--cert', tools.cert, '--key', tools.key],
-      { env, stdio: ['ignore', 'pipe', 'inherit'] });
+      const tls = protectedMode ? ['--public-host', 'localhost', '--access', access, '--cert', tools.cert, '--key', tools.key] : [];
+      server = spawn(tools.binary, [...command, ...(wait ? ['--wait'] : []), '--json', '--addr', addr, ...tls],
+        { env, stdio: ['ignore', 'pipe', 'inherit'] });
       lines = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
       const ready = await next();
       expect(ready.event).toBe('review.ready');
-      expect(ready.url).toMatch(/^https:\/\/localhost:\d+$/);
-      expect(ready.tui).toBeUndefined();
+      expect(ready.url).toMatch(protectedMode ? /^https:\/\/localhost:\d+$/ : /^http:\/\/127\.0\.0\.1:\d+$/);
+      if (protectedMode) expect(ready.tui).toBeUndefined();
       return ready;
     }
     async function next() {
@@ -74,6 +75,142 @@ const test = base.extend({
 });
 
 test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
+
+for (const https of [false, true]) test(`navigate a passive HTML outline and re-open exact feedback over ${https ? 'protected HTTPS' : 'loopback'} @journey`, async ({ page, protectedReview }) => {
+  const { start, next, cli, path } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const quote = 'café <code>worker</code> retries';
+  const phrase = 'café worker retries';
+  const example = `<p>When the ${quote}, verify ownership.</p>`;
+  const source = `<!doctype html><html><head><title>Recovery field guide</title><style>details { display: none }</style></head><body>
+<h1>Recovery field guide</h1>
+<nav data-doct-outline><ol>
+<li><a href="#failures">Interrupted work</a></li>
+<li><a href="#overview">The model</a></li>
+<li><a href="#missing">Missing target</a></li>
+<li><a href="#duplicate">Duplicate target</a></li>
+<li><a href="https://example.invalid/">External target</a></li>
+</ol></nav>
+<section id="overview"><h2>Overview</h2><aside><strong>Check what exists.</strong></aside>${example}
+<figure><figcaption>Read after a timeout</figcaption><p>Look for your earlier write.</p></figure></section>
+<section id="failures"><h2>Failure paths</h2>
+<details open><summary>Retrying after an interruption</summary>
+<details><summary>Response was lost</summary>${example}</details>
+</details></section>
+<h3 id="duplicate">First use</h3><h3 id="duplicate">Second use</h3>
+</body></html>`;
+  const activate = control => https ? control.tap() : control.press('Enter');
+  const input = https ? 'touch' : 'keyboard';
+  if (!https) await page.setViewportSize({ width: 1120, height: 800 });
+  const ready = await start(https ? [jo] : null, { content: source });
+  await gotoReview(page, ready.url);
+  if (https) await signIn(page, jo);
+  else {
+    await expect(page.locator('#connection')).toHaveText('Live');
+    await page.getByRole('textbox', { name: 'Reviewer', exact: true }).fill(jo.name);
+  }
+  const report = page.getByRole('article', { name: 'Document' });
+  const primary = report.locator('details').first();
+  const nested = report.locator('details').last();
+  const target = nested.getByText(phrase, { exact: false });
+  await expect(report.locator('aside')).toContainText('Check what exists.');
+  await expect(report.locator('figcaption')).toHaveText('Read after a timeout');
+  await expect(report.getByText('Interrupted work', { exact: true })).toBeHidden();
+  await expect(primary).toHaveJSProperty('open', true);
+  await expect(nested).toHaveJSProperty('open', false);
+
+  await useTool(page, 'Outline', input);
+  const entries = page.locator('#results').getByRole('button');
+  await expect(entries).toHaveCount(2);
+  await expect(entries.first()).toContainText('Interrupted work');
+  await expect(entries.last()).toContainText('The model');
+  await activate(entries.first());
+  await expect(report.getByRole('heading', { name: 'Failure paths' })).toBeInViewport();
+  if (https) {
+    // Search is the single-tap alternative to native selection handles.
+    // Match the exact source across code and open the hidden occurrence.
+    await useTool(page, 'Search', input);
+    await page.locator('#query').fill(quote);
+    const matches = page.locator('#results button[data-start]');
+    await expect(matches).toHaveCount(2);
+    await matches.last().tap();
+    await expect(nested).toHaveJSProperty('open', true);
+    await button(page, 'Comment on match').tap();
+  } else {
+    await nested.locator('summary').press('Enter');
+    const { left, right, y } = await target.evaluate(paragraph => {
+      const runs = paragraph.querySelectorAll('span[data-start]');
+      const range = new Range();
+      range.setStart(runs[0].firstChild, 'When the '.length);
+      range.setEnd(runs[runs.length - 1].firstChild, ' retries'.length);
+      const rect = range.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, y: rect.top + rect.height / 2 };
+    });
+    await page.mouse.move(left + 1, y);
+    await page.mouse.down();
+    await page.mouse.move(right - 1, y, { steps: 8 });
+    await page.mouse.up();
+    expect(await page.evaluate(() => getSelection().toString())).toBe(phrase);
+    await button(page, 'Comment').click();
+  }
+  const body = 'How does the retry identify its previous write?';
+  await message(page).fill(body);
+  await activate(button(page, 'Queue comment'));
+  await activate(button(page, 'Preview review'));
+  await expect(items(page).locator('blockquote')).toHaveText(quote);
+  expect(cli('feedback', ready.review_id).events).toEqual([]);
+  const acknowledgment = page.waitForResponse('**/api/review');
+  await activate(button(preview(page), 'Send review'));
+  const response = await acknowledgment;
+  expect(response.ok()).toBe(true);
+  await expect(preview(page)).toBeHidden();
+  const { thread_ids: [id] } = await response.json();
+  const startByte = Buffer.from(source).lastIndexOf(quote);
+  expect(await next()).toMatchObject({
+    event: 'review.submitted', revision: ready.revision, author: jo.name,
+    comments: [{ thread_id: id, start: startByte, end: startByte + Buffer.byteLength(quote), quote, body }],
+  });
+
+  // Keep the authored open/closed defaults distinct from the reviewer's
+  // current choices when a local reply refreshes the live snapshot.
+  if (!await nested.evaluate(el => el.open)) await activate(nested.locator('summary'));
+  if (await primary.evaluate(el => el.open)) await activate(primary.locator(':scope > summary'));
+  const inspected = cli('thread', path, id);
+  const reply = 'Look up the stable child ID before attempting the write.';
+  cli('reply', path, id, '--revision', inspected.revision, '--guard', inspected.thread.controls[0].guard,
+    '--author', 'Agent', '--body', reply);
+  const thread = card(page, id);
+  await expect(thread.locator('.message-body')).toHaveText([body, reply]);
+  await expect(primary).toHaveJSProperty('open', false);
+  await expect(nested).toHaveJSProperty('open', true);
+  await activate(thread.getByRole('link', { name: '#1', exact: true }));
+  await expect(primary).toHaveJSProperty('open', true);
+  await expect(nested).toHaveJSProperty('open', true);
+  await expect(target).toBeInViewport();
+  expect(readFileSync(path, 'utf8')).toBe(source);
+
+  writeFileSync(path, source.replace('Interrupted work', 'Failure walkthrough'));
+  await expect(thread.locator('.placement')).toHaveText('ambiguous');
+  await expect(nested).toHaveJSProperty('open', false);
+  await activate(thread.getByRole('link', { name: '#1', exact: true }));
+  await expect(nested).toHaveJSProperty('open', false);
+  await expect(thread.locator('.message-body')).toHaveText([body, reply]);
+});
+
+test('fall back to rendered HTML headings when no authored target qualifies', async ({ page, protectedReview }) => {
+  const content = '<h1>Field guide</h1><nav data-doct-outline><a href="#unknown">Broken</a></nav>' +
+    '<section><h2>Failure paths</h2><p>Read after a timeout.</p></section>';
+  const ready = await protectedReview.start(null, { wait: false, content });
+  await gotoReview(page, ready.url);
+  await expect(page.locator('#connection')).toHaveText('Live');
+  await useTool(page, 'Outline', 'touch');
+  const entries = page.locator('#results').getByRole('button');
+  await expect(entries).toHaveCount(2);
+  await expect(entries.first()).toContainText('Field guide');
+  await expect(entries.last()).toContainText('Failure paths');
+  await entries.last().tap();
+  await expect(page.getByRole('heading', { name: 'Failure paths' })).toBeFocused();
+});
 
 async function composeWorker(page, body) {
   await useTool(page, 'Search', 'touch');

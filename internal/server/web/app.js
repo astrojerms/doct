@@ -6,7 +6,7 @@ import {createPlacement} from './placement.js';
 import {createPresence} from './presence.js';
 import {createPresentation} from './presentation.js';
 import {answerDetails, answerSummary, answerText, answerWarning, checkQuestions, createQuestions, documentText, sameAnswerEvidence} from './questions.js';
-import {createReader} from './reader.js';
+import {createReader, isHTML, revealPassage} from './reader.js';
 import {createRoom, firstFragment} from './room.js';
 import {createRounds} from './rounds.js';
 import {createWorkspace} from './workspace.js';
@@ -512,7 +512,7 @@ function focusMatch(match) {
     const {start, quote} = match.target;
     location = project({start, end: start + encoder.encode(quote).length}, true);
     if (!location) return false;
-    focus = revealSource(location) || article;
+    focus = revealPassage(location) || article;
     rect = firstFragment(location);
     if (!rect) return false;
   }
@@ -834,7 +834,7 @@ const room = createRoom({
   ranges, navigate: visit, active, notify, canEdit, canComment: canCompose, reviewToolFocus, nextChange: delta => rounds.step(delta),
   sourceOffset: byteOffset, sourceCaret: byte => project({start: byte, end: byte}),
   showPassage(range) {
-    revealSource(range);
+    revealPassage(range);
     passage(range);
   },
   onResolved: () => reader.filtersChanged(),
@@ -936,7 +936,7 @@ const questions = createQuestions({
     clearSelection();
     const range = project({start, end});
     if (!range) return showSourceRange(start, end);
-    const block = revealSource(range) || range.startContainer.parentElement.closest('pre') || article;
+    const block = revealPassage(range) || range.startContainer.parentElement.closest('pre') || article;
     if (!block.hasAttribute('tabindex')) block.tabIndex = -1;
     mark('match', [range]);
     block.focus({preventScroll: true});
@@ -954,7 +954,7 @@ const collaboration = createCollaboration({
     reader.clearMatch();
     const range = start < end && CSS.highlights && project({start, end}, true);
     if (!range) return showSourceRange(start, end);
-    const sourceBlock = revealSource(range);
+    const sourceBlock = revealPassage(range);
     const rect = firstFragment(range);
     if (!rect?.width) return showSourceRange(start, end);
     mark('match', [range]);
@@ -1459,7 +1459,8 @@ function focusThread(destination, suggestion) {
   const target = proposal && card.contains(proposal) ? proposal : id ? messageFor(id) : card;
   if (target !== card) target.setAttribute('aria-current', 'true');
   if (!destination || card.hidden) return;
-  const sourceBlock = range && revealSource(range);
+  // Following a write isn't a request to reopen a collapsed report.
+  const sourceBlock = range && (destination === 'follow' ? revealSource(range) : revealPassage(range));
   room.reveal(thread.id);
   // The rail's card gaps depend on where the passage lands in the viewport.
   if (!compact.matches || destination === 'passage') {
@@ -1526,7 +1527,7 @@ function showPassage(target, focus) {
   context.hidden = false;
   const range = restoreSelection(start, end, quote)?.range;
   if (range) {
-    revealSource(range);
+    revealPassage(range);
     mark('match', [range]);
   }
   if (focus) {
@@ -1638,8 +1639,10 @@ function render({markdown, html, ...snapshot}, reviewer, bytes) {
   const restarted = !initial && snapshot.instance !== view.instance;
   const switched = replaced || restarted;
   const changed = snapshot.revision !== view?.revision;
-  // Image grants belong to the listener, not the Markdown revision.
-  const redraw = changed || renamed || restarted;
+  // Keep native disclosure choices and outline focus in the live DOM for
+  // discussion-only refreshes, but never carry them into a different review.
+  // Image grants also belong to the listener, not the Markdown revision.
+  const redraw = changed || renamed || restarted || (replaced && isHTML(snapshot.path));
   let focused = document.activeElement;
   const articleFocus = redraw && article.contains(focused);
   const readFailure = initial ? article.querySelector('.read-error') : null;
@@ -2155,7 +2158,7 @@ async function readUpdates(current) {
       if (follow.review === view.document_id && follow.hash === location.hash &&
           (!follow.posting || parked) && cardFor(follow.thread)) {
         selectTarget(follow.thread, follow.message);
-        focusThread('card', follow.suggestion);
+        focusThread('follow', follow.suggestion);
       }
       follow = null;
     }

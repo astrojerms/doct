@@ -93,12 +93,30 @@ or an approved image, prepare the Markdown source and grants first.
 
 Use a doct build that supports HTML presentations. When the user asks for
 an interview-style report in HTML, write a new UTF-8 `report.html` in an
-approved private directory. Give it a descriptive title,
-then organize the takeaways and the interview questions and answers with
-headings, paragraphs, lists, and inline emphasis. Don't embed scripts or
-widgets or rely on authored CSS. The review uses doct's passive preview,
-not a website, and supports ordinary passage comments, not structured
-HTML targets, design answers, or image grants.
+approved private directory. Give it a descriptive title, then organize the
+takeaways and the interview questions and answers with headings, paragraphs,
+lists, and inline emphasis. Use `<section>` for sections, `<aside>` for
+callouts, and `<figure>` with `<figcaption>` for captioned examples. Use
+`<details>` with `<summary>` for optional material. Add the boolean `open`
+attribute only if it should start expanded. Explicit jumps from search or
+attached threads reveal passages inside closed disclosures. Live updates
+keep the open or closed state in the current tab if the source revision
+hasn't changed.
+
+For a custom browser **Outline**, mark one `<nav data-doct-outline>` with
+fragment-only links such as `<a href="#takeaways">Key points</a>` and
+matching targets such as `<section id="takeaways">`. Give links nonempty
+text labels. Match target IDs exactly, including case, and don't repeat
+them or use spaces or control characters. Nest lists to show hierarchy.
+The marked menu provides labels and order, not a second set of controls.
+**Outline** uses rendered headings if there is no marked menu, more than
+one marked menu, or no qualifying entry. Ordinary links outside the
+marked menu are passive.
+
+Doct previews a passive document, not a website. Don't include scripts,
+authored CSS, inline SVG, or resources that the preview would need to
+load. HTML supports ordinary passage comments, not structured targets,
+design answers, or image grants.
 
 **Live reviewers can read the entire original source**, including content
 not shown in the preview. Don't include private interview notes, identifying
@@ -124,9 +142,12 @@ Use the submitted `thread_id` to inspect and reply on that same thread,
 preferably through bound local MCP as described in
 [Handle each event safely](#handle-each-event-safely). Verify the exact
 HTML source `quote`, UTF-8 byte range, reviewed `revision`, and current
-placement. Inline tags can be part of the quote. HTML has no inferred
-Markdown headings; section fields can be absent. Never guess a repeated,
-detached, or ambiguous selection. Posting a reply doesn't change the report.
+placement. These offsets refer to the original HTML bytes, not rendered
+text; inline tags can be part of the quote. Outline entries, author IDs,
+and disclosure state never determine placement or grant access. HTML has
+no inferred Markdown headings in feedback; section fields can be absent
+even when the browser has an outline. Never guess a repeated, detached,
+or ambiguous selection. Posting a reply doesn't change the report.
 
 ## Ask for a design decision
 

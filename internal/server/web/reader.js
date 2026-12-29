@@ -14,6 +14,71 @@ const more = $('#more-results');
 const context = $('#source-match');
 const pageSize = 50;
 const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const headingSelector = 'h1,h2,h3,h4,h5,h6';
+const closedDisclosure = 'details[data-doct-disclosure]:not([open])';
+export const isHTML = path => /\.html?$/i.test(path);
+
+function revealAncestors(node) {
+  for (let details = node.closest(closedDisclosure); details; details = details.parentElement.closest(closedDisclosure)) {
+    details.open = true;
+  }
+}
+
+// Only deliberate visits expand the report. A selection can span several
+// disclosures as well as start and end inside the same nested one.
+export function revealPassage(range) {
+  const root = range.commonAncestorContainer;
+  revealAncestors(root.nodeType === Node.TEXT_NODE ? root.parentElement : root);
+  if (root.nodeType === Node.ELEMENT_NODE) {
+    for (const details of root.querySelectorAll(closedDisclosure)) {
+      if (range.intersectsNode(details)) details.open = true;
+    }
+  }
+  return revealSource(range);
+}
+
+// Resolve only renderer-owned IDs inside the article. Neither author strings
+// nor the current URL participate in lookups or in comment placement.
+function curatedSections() {
+  const markers = article.querySelectorAll('span[hidden][data-doct-outline]');
+  if (markers.length !== 1 || markers[0].hasChildNodes()) return [];
+  let entries;
+  try {
+    entries = JSON.parse(markers[0].dataset.doctOutline);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return [];
+  }
+  if (!Array.isArray(entries)) return [];
+  const targets = new Map();
+  for (const node of article.querySelectorAll('[id^="doct-html-"]')) {
+    targets.set(node.id, targets.has(node.id) ? null : node);
+  }
+  const sections = [];
+  for (const entry of entries) {
+    const {label, target, depth = 1} = entry ?? {};
+    if (typeof label !== 'string' || !label.trim() || !Number.isSafeInteger(depth) || depth < 1 ||
+        typeof target !== 'string' || !/^doct-html-(0|[1-9]\d*)$/.test(target)) continue;
+    const node = targets.get(target);
+    if (node) sections.push({node, label, depth});
+  }
+  return sections;
+}
+
+function htmlSections() {
+  const sections = curatedSections();
+  if (sections.length) return sections;
+  // A skipped heading level doesn't create an empty parent. Repeated labels
+  // remain separate destinations in document order, even in closed details.
+  const levels = [];
+  for (const node of article.querySelectorAll(headingSelector)) {
+    const level = Number(node.tagName[1]);
+    while (levels.at(-1) >= level) levels.pop();
+    levels.push(level);
+    sections.push({node, depth: levels.length});
+  }
+  return sections;
+}
 
 function quoteHit(thread, re, i) {
   const {anchor, original_quote} = thread;
@@ -318,9 +383,13 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
     finder.close();
     clearMatch();
     if (heading) {
-      heading.tabIndex = -1;
-      heading.focus({preventScroll: true});
-      heading.scrollIntoView({block: 'center'});
+      const html = isHTML(view.path);
+      const node = html ? heading.node : heading;
+      if (html) revealAncestors(node);
+      if (!node.matches('summary')) node.tabIndex = -1;
+      node.focus({preventScroll: true});
+      // A whole section can be much taller than the viewport.
+      node.scrollIntoView({block: html ? 'start' : 'center'});
     } else if (index < sources.length) {
       current = index;
       const span = sources[index];
@@ -329,7 +398,7 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
       const mapped = range && currentText(range.commonAncestorContainer, range) === quote;
       let focus = article;
       if (range) {
-        focus = revealSource(range) || article;
+        focus = revealPassage(range) || article;
         mark('match', [range]);
         focus.focus({preventScroll: true});
       }
@@ -358,11 +427,22 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
 
   function result(index) {
     const item = document.createElement('button');
+    item.onclick = () => jump(index);
+    if (headings) item.dataset.heading = index + 1;
+    if (headings && isHTML(view.path)) {
+      const {node, label, depth} = headings[index];
+      item.dataset.depth = depth;
+      item.setAttribute('aria-description', `Level ${depth}`);
+      item.style.setProperty('--indent', Math.min(depth - 1, 5));
+      const name = document.createElement('bdi');
+      name.textContent = label ?? (currentText(node).trim() || 'Untitled');
+      item.append(name);
+      return item;
+    }
     const title = document.createElement('strong');
     const detail = document.createElement('span');
     if (headings) {
       const heading = headings[index];
-      item.dataset.heading = index + 1;
       title.textContent = `${index + 1} · ${heading.tagName}`;
       detail.textContent = currentText(heading) || 'Untitled';
     } else if (index < sources.length) {
@@ -385,7 +465,6 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
       if (thread.target) detail.prepend(`${targetLabel(thread.target)} · `);
     }
     item.append(title, detail);
-    item.onclick = () => jump(index);
     return item;
   }
 
@@ -401,8 +480,13 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
     results.replaceChildren();
     appendPage();
     const summary = $('#find-count');
-    summary.textContent = headings ? (headings.length ? `${headings.length} headings` : 'No Markdown headings') :
-      count() ? `${sources.length} source matches · ${threads.size} threads` : 'No matches';
+    if (headings && isHTML(view.path)) {
+      summary.textContent = headings.length ? `${headings.length} section${headings.length === 1 ? '' : 's'}` : 'No sections in this document';
+    } else if (headings) {
+      summary.textContent = headings.length ? `${headings.length} headings` : 'No Markdown headings';
+    } else {
+      summary.textContent = count() ? `${sources.length} source matches · ${threads.size} threads` : 'No matches';
+    }
     if (!old) return;
     const same = [...results.children].find(({dataset: d}) => old.threadId ? d.threadId === old.threadId &&
       d.messageId === old.messageId : old.start ? d.start === old.start && d.end === old.end : d.heading === old.heading);
@@ -412,7 +496,7 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
 
   function open(outline) {
     if (!view) return;
-    headings = outline ? (/\.html?$/i.test(view.path) ? [] : article.querySelectorAll('h1,h2,h3,h4,h5,h6')) : null;
+    headings = outline ? (isHTML(view.path) ? htmlSections() : article.querySelectorAll(headingSelector)) : null;
     $('#finder-title').textContent = outline ? 'Outline' : 'Search';
     $('#filters').hidden = outline;
     limit = pageSize;
@@ -518,7 +602,7 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
         // heading number alone cannot identify a result on another revision.
         if (finder.open && headings) {
           dismiss();
-          notify('Document changed. Choose a heading again.');
+          notify(isHTML(snapshot.path) ? 'Document changed. Choose a section again.' : 'Document changed. Choose a heading again.');
         } else if (current >= 0 || (finder.open && document.activeElement.dataset.start !== undefined)) {
           if (finder.open) query.focus();
           notify('Document changed. Choose a result again.');

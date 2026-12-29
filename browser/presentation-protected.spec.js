@@ -82,6 +82,7 @@ for (const https of [false, true]) test(`navigate a passive HTML outline and re-
   const quote = 'café <code>worker</code> retries';
   const phrase = 'café worker retries';
   const example = `<p>When the ${quote}, verify ownership.</p>`;
+  const spacer = https ? '<p>Record the recovery checkpoints.</p>\n'.repeat(24) : '';
   const source = `<!doctype html><html><head><title>Recovery field guide</title><style>details { display: none }</style></head><body>
 <h1>Recovery field guide</h1>
 <nav data-doct-outline><ol>
@@ -94,7 +95,7 @@ for (const https of [false, true]) test(`navigate a passive HTML outline and re-
 <section id="overview"><h2>Overview</h2><aside><strong>Check what exists.</strong></aside>${example}
 <figure><figcaption>Read after a timeout</figcaption><p>Look for your earlier write.</p></figure></section>
 <section id="failures"><h2>Failure paths</h2>
-<details open><summary>Retrying after an interruption</summary>
+${spacer}<details open><summary>Retrying after an interruption</summary>
 <details><summary>Response was lost</summary>${example}</details>
 </details></section>
 <h3 id="duplicate">First use</h3><h3 id="duplicate">Second use</h3>
@@ -127,15 +128,33 @@ for (const https of [false, true]) test(`navigate a passive HTML outline and re-
   await activate(entries.first());
   await expect(report.getByRole('heading', { name: 'Failure paths' })).toBeInViewport();
   if (https) {
-    // Search is the single-tap alternative to native selection handles.
-    // Match the exact source across code and open the hidden occurrence.
-    await useTool(page, 'Search', input);
-    await page.locator('#query').fill(quote);
+    await expect(nested.locator('summary')).not.toBeInViewport();
+    const query = page.locator('#query');
     const matches = page.locator('#results button[data-start]');
+    const excerpt = page.getByRole('region', { name: 'Source match' }).locator('mark');
+    const comment = button(page, 'Comment on match');
+    const partial = `<p>When the ${quote}`;
+    await useTool(page, 'Search', input);
+    await query.fill(partial);
+    await expect(matches).toHaveCount(2);
+    await matches.last().tap();
+    await expect(excerpt).toHaveText(partial);
+    await expect(excerpt).toBeInViewport();
+    await expect(nested).toHaveJSProperty('open', false);
+    await expect(comment).toBeFocused();
+
+    // Search is the single-tap alternative to native selection handles.
+    // Match the exact source across code and reveal the second rendered occurrence.
+    await useTool(page, 'Search', input);
+    await query.fill(quote);
     await expect(matches).toHaveCount(2);
     await matches.last().tap();
     await expect(nested).toHaveJSProperty('open', true);
-    await button(page, 'Comment on match').tap();
+    await expect(target).toBeInViewport({ ratio: 0.75 });
+    await expect(excerpt).toHaveText(quote);
+    await expect(excerpt).toBeVisible();
+    await expect(comment).toBeFocused();
+    await comment.tap();
   } else {
     await nested.locator('summary').press('Enter');
     const { left, right, y } = await target.evaluate(paragraph => {
@@ -157,7 +176,7 @@ for (const https of [false, true]) test(`navigate a passive HTML outline and re-
   await message(page).fill(body);
   await activate(button(page, 'Queue comment'));
   await activate(button(page, 'Preview review'));
-  await expect(items(page).locator('blockquote')).toHaveText(quote);
+  await expect(items(page).locator('blockquote')).toHaveText([quote]);
   expect(cli('feedback', ready.review_id).events).toEqual([]);
   const acknowledgment = page.waitForResponse('**/api/review');
   await activate(button(preview(page), 'Send review'));

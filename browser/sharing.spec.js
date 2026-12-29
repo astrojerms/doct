@@ -527,6 +527,66 @@ test('review and navigate HTML after a skipped button containing an SVG title', 
   await expect(heading).toBeFocused();
 });
 
+test('reveal nested export headings and exact discussion marks only on a jump', async ({ page, context, session }, info) => {
+  const { file, cli, run } = session;
+  const quote = 'check <strong>the queue</strong> now';
+  const body = 'Does this include paused work?';
+  const background = '<p>Background notes.</p>'.repeat(24);
+  writeFileSync(file, `${background}
+<details><summary>Recovery options</summary>
+  <details><summary>Queue recovery</summary>
+    <h1>Recover queued work</h1><p>To resume, ${quote} before restarting.</p>
+  </details>
+  <details><summary>Other recovery steps</summary><p>Restore a backup.</p></details>
+</details>
+<details open><summary>Operator notes</summary><p>Keep this visible.</p></details>
+${background}`);
+  cli('comment', file, '--quote', quote, '--body', body);
+  const reviewed = info.outputPath('reviewed.html');
+  run('export', file, '--html', '-o', reviewed, '--with-discussions');
+
+  await context.setOffline(true);
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.goto(pathToFileURL(reviewed).href);
+  const doc = page.locator('#document');
+  const outer = doc.locator(':scope > details').first();
+  const inner = outer.locator('details').first();
+  const unrelated = outer.locator('details').last();
+  const openNotes = doc.locator(':scope > details').last();
+  const heading = inner.locator('h1');
+  const marks = inner.locator('mark');
+  const card = page.locator('#threads .card').filter({ hasText: body });
+  async function expectDisclosures(revealed) {
+    await expect(outer).toHaveJSProperty('open', revealed);
+    await expect(inner).toHaveJSProperty('open', revealed);
+    await expect(unrelated).toHaveJSProperty('open', false);
+    await expect(openNotes).toHaveJSProperty('open', true);
+  }
+
+  await expectDisclosures(false);
+  const outline = page.getByLabel('Jump to heading');
+  await outline.selectOption({ label: 'Recover queued work' });
+  await expectDisclosures(true);
+  await expect(heading).toBeFocused();
+  await expect(heading).toBeInViewport();
+  await expect(outline.locator('option:checked')).toHaveText('Contents');
+
+  await inner.getByText('Queue recovery', { exact: true }).click();
+  await outer.getByText('Recovery options', { exact: true }).click();
+  await expect(card.locator('.placement')).toHaveText('attached');
+  await button(page, 'Next thread').click();
+  await expect(card).toBeFocused();
+  await expectDisclosures(false);
+
+  await button(card, 'Show passage').click();
+  await expectDisclosures(true);
+  await expect(marks.first()).toBeFocused();
+  await expect(marks.first()).toBeInViewport();
+  const active = doc.locator('mark.active');
+  await expect(active).toHaveText(['check', 'the queue', 'now']);
+  expect((await active.allTextContents()).join('')).toBe('check the queue now');
+});
+
 test('export no review by default and navigate an explicitly included review offline', async ({ page, context, session }, info) => {
   const { file, run, cli } = session;
   const deleted = 'Retired access plan';

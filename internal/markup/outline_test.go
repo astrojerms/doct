@@ -101,6 +101,17 @@ func TestOutlineOnlyTargetsUniqueRenderedBlocks(t *testing.T) {
 	}
 }
 
+func TestHTMLOutlineIgnoresIDsInTemplateContents(t *testing.T) {
+	source := `<nav data-doct-outline><a href="#schedule">Reading order</a></nav>` +
+		`<template><section id="schedule">Separate template fragment</section></template>` +
+		`<h2 id="schedule">Schedule</h2>`
+	id := "doct-html-" + strconv.Itoa(strings.Index(source, "<h2"))
+	visible, _, _ := inspectOutline(t, source, []outlineEntry{{"Reading order", id, 1}}, `<h2 id="`+id+`">`)
+	if visible != "Schedule" {
+		t.Fatalf("displayed the wrong target: %q", visible)
+	}
+}
+
 func TestHTMLOutlineFallback(t *testing.T) {
 	const menu = `<nav data-doct-outline><a href="#here">Entry</a></nav>`
 	for _, tc := range []struct{ name, before, visible string }{

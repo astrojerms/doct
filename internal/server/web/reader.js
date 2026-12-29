@@ -18,17 +18,13 @@ const headingSelector = 'h1,h2,h3,h4,h5,h6';
 const closedDisclosure = 'details[data-doct-disclosure]:not([open])';
 export const isHTML = path => /\.html?$/i.test(path);
 
-function revealAncestors(node) {
-  for (let details = node.closest(closedDisclosure); details; details = details.parentElement.closest(closedDisclosure)) {
-    details.open = true;
-  }
-}
-
 // Only deliberate visits expand the report. A selection can span several
 // disclosures as well as start and end inside the same nested one.
 export function revealPassage(range) {
   const root = range.commonAncestorContainer;
-  revealAncestors(root.nodeType === Node.TEXT_NODE ? root.parentElement : root);
+  const element = root.nodeType === Node.TEXT_NODE ? root.parentElement : root;
+  revealHTMLAncestors(element);
+  if (element.matches(closedDisclosure)) element.open = true;
   if (root.nodeType === Node.ELEMENT_NODE) {
     for (const details of root.querySelectorAll(closedDisclosure)) {
       if (range.intersectsNode(details)) details.open = true;
@@ -92,6 +88,8 @@ function quoteHit(thread, re, i) {
   }
 }
 
+const utf8Width = point => point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4;
+
 // Count bytes once, in source order, even for many matches in a long run.
 // Unicode simple folding can match a different number of bytes than the query.
 function sourceMatches(text, pattern) {
@@ -101,7 +99,7 @@ function sourceMatches(text, pattern) {
     while (units < to) {
       const point = text.codePointAt(units++);
       if (point > 0xffff) units++;
-      bytes += point < 128 ? 1 : point < 2048 ? 2 : point < 65536 ? 3 : 4;
+      bytes += utf8Width(point);
     }
     return bytes;
   }
@@ -110,6 +108,15 @@ function sourceMatches(text, pattern) {
     spans.push({from, to, start: advance(from), end: advance(to)});
   }
   return spans;
+}
+
+// Tags may separate mapped runs. Require complete mapping of each endpoint
+// character, not contiguity through the markup or a clipped nearby passage.
+function mappedEndpoints(project, {start, end}, quote) {
+  const last = quote.charCodeAt(quote.length - 1);
+  const width = last >= 0xdc00 && last <= 0xdfff ? 4 : utf8Width(last);
+  return project({start, end: start + utf8Width(quote.codePointAt(0))}, true) &&
+    project({start: end - width, end}, true);
 }
 
 // Comparison labels and deleted words aren't part of the current heading
@@ -385,7 +392,10 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
     if (heading) {
       const html = isHTML(view.path);
       const node = html ? heading.node : heading;
-      if (html) revealAncestors(node);
+      if (html) {
+        revealHTMLAncestors(node);
+        if (node.matches(closedDisclosure)) node.open = true;
+      }
       if (!node.matches('summary')) node.tabIndex = -1;
       node.focus({preventScroll: true});
       // A whole section can be much taller than the viewport.
@@ -394,16 +404,18 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
       current = index;
       const span = sources[index];
       const quote = text.slice(span.from, span.to);
-      const range = project(span);
+      let range = project(span);
       const mapped = range && currentText(range.commonAncestorContainer, range) === quote;
+      const htmlSource = !mapped && isHTML(view.path);
+      if (htmlSource && range && !mappedEndpoints(project, span, quote)) range = null;
       let focus = article;
       if (range) {
         focus = revealPassage(range) || article;
         mark('match', [range]);
         focus.focus({preventScroll: true});
       }
-      // Syntax and partially mapped hits need the real source, not a nearby
-      // occurrence of the rendered text. Keep this outside selection runs.
+      // Retain the exact source for syntax hits even when both HTML
+      // endpoints also identify a rendered passage.
       let matched = range;
       if (!mapped || !CSS.highlights) {
         matched = document.createElement('mark');
@@ -412,12 +424,14 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
           matched, text.slice(span.to, span.to + 52));
         context.hidden = false;
         focus = context;
-        focus.focus();
-        context.scrollIntoView({block: 'center'});
+        if (!htmlSource || !range) {
+          focus.focus();
+          context.scrollIntoView({block: 'center'});
+        }
       }
       if (mapped || view.presentation) onMatch({start: span.start, quote, revision: view.revision}, range, focus, matched);
       // Measure the visible passage only after the match actions have opened.
-      passage(matched);
+      passage(htmlSource && range ? range : matched);
     } else {
       const hit = discussions[index - sources.length];
       navigate(hit.thread.id, 'card', hit.message?.id);

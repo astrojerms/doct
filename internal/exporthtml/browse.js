@@ -19,7 +19,11 @@ for (const [index, heading] of headings.entries()) {
 }
 outline.hidden = outline.length === 1;
 outline.onchange = () => {
-  if (outline.selectedIndex > 0) jump(headings[outline.value]);
+  if (outline.selectedIndex > 0) {
+    const heading = headings[outline.value];
+    revealHTMLAncestors(heading);
+    jump(heading);
+  }
   outline.selectedIndex = 0;
 };
 
@@ -145,6 +149,9 @@ function browse() {
     button.hidden = false;
     button.onclick = () => {
       const last = select(card);
+      for (let i = lo; i < marks.length && covers(card, marks[i]); i++) {
+        revealHTMLAncestors(marks[i]);
+      }
       first.focus({preventScroll: true});
       const rect = first.getClientRects()[0];
       if (!rect) return;

@@ -162,6 +162,13 @@ function removeArtifactMark(mark) {
   }
 }
 
+function revealHTMLAncestors(node) {
+  const closed = 'details[data-doct-disclosure]:not([open])';
+  for (let details = node.parentElement?.closest(closed); details; details = details.parentElement.closest(closed)) {
+    details.open = true;
+  }
+}
+
 // Projecting marks must not open every preview's source disclosure. Only
 // reveal source on navigation or recovery, before measuring the passage.
 function openDiagramSources(root, covered) {

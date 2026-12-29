@@ -110,7 +110,12 @@ func htmlTokens(source []byte, ids map[string]int) iter.Seq[htmlToken] {
 				t.end = kind == html.EndTagToken
 				var annotationHTML bool
 				if attr && !t.end && (ids != nil || a == atom.Details || a == atom.AnnotationXml) {
-					annotationHTML = t.attributes(z, ids)
+					claims := ids
+					// Template contents live in a separate document fragment.
+					if claims != nil && slices.Contains(skipped, atom.Template) {
+						claims = nil
+					}
+					annotationHTML = t.attributes(z, claims)
 				}
 				if len(skipped) != 0 || a == atom.Svg || a == atom.Math {
 					skipped = skipTag(z, skipped, kind, a, annotationHTML)

@@ -398,10 +398,9 @@ export function createReader({
       current = index;
       const span = sources[index];
       const quote = text.slice(span.from, span.to);
-      let range = project(span);
+      const html = isHTML(view.path);
+      const range = html ? projectHTMLPassage(span) : project(span);
       const mapped = range && currentText(range.commonAncestorContainer, range) === quote;
-      const htmlSource = !mapped && isHTML(view.path);
-      if (htmlSource && range) range = projectHTMLPassage(span, range);
       let focus = article;
       if (range) {
         focus = revealPassage(range) || article;
@@ -417,7 +416,7 @@ export function createReader({
         context.append(`Source bytes ${span.start}–${span.end}: `, text.slice(Math.max(0, span.from - 52), span.from),
           excerpt, text.slice(span.to, span.to + 52));
         context.hidden = false;
-        if (!htmlSource || !range) {
+        if (!html || !range) {
           destination = excerpt;
           focus = context;
           focus.focus();

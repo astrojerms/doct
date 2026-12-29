@@ -76,12 +76,17 @@ const test = base.extend({
 
 test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
 
-for (const https of [false, true]) test(`navigate a passive HTML outline and re-open exact feedback over ${https ? 'protected HTTPS' : 'loopback'} @journey`, async ({ page, protectedReview }) => {
+for (const mode of ['loopback', 'protected HTTPS', 'protected HTTPS without CSS Highlights']) test(`navigate a passive HTML outline and re-open exact feedback over ${mode} @journey`, async ({ page, protectedReview }) => {
+  const https = mode !== 'loopback';
+  const withoutHighlights = mode.endsWith('without CSS Highlights');
+  if (withoutHighlights) {
+    await page.addInitScript(() => Object.defineProperty(CSS, 'highlights', { value: undefined }));
+  }
   const { start, next, cli, path } = protectedReview;
   const jo = user('Jo', 'commenter');
   const before = https ? 'e\u0301chec' : 'café';
   const after = https ? ' retries 👩‍💻' : ' retries';
-  const quote = `${before} <code>worker</code>${after}`;
+  const quote = `${before} ${withoutHighlights ? 'worker' : '<code>worker</code>'}${after}`;
   const phrase = `${before} worker${after}`;
   const example = `<p>When the ${quote}, verify ownership.</p>`;
   const spacer = https ? '<p>Record the recovery checkpoints.</p>\n'.repeat(24) : '';
@@ -163,15 +168,19 @@ ${spacer}<details open><summary>Retrying after an interruption</summary>
     await expect(excerpt).toHaveText(quote);
     await expect(excerpt).toBeVisible();
     await expect(comment).toBeFocused();
-    await expect.poll(() => target.evaluate(paragraph => {
-      const [range] = CSS.highlights.get('match') || [];
-      if (!range || !paragraph.contains(range.startContainer) || !paragraph.contains(range.endContainer)) return;
-      const { top, bottom } = range.getBoundingClientRect();
-      const banner = document.querySelector('.bar').getBoundingClientRect().bottom;
-      const tools = document.querySelector('#tools').getBoundingClientRect().top;
-      return { text: range.toString(), inView: top >= Math.max(0, banner) &&
-        bottom > top && bottom <= Math.min(innerHeight, tools) };
-    })).toEqual({ text: phrase, inView: true });
+    await expect(target).toBeInViewport();
+    await expect(excerpt).not.toBeInViewport();
+    if (!withoutHighlights) {
+      await expect.poll(() => target.evaluate(paragraph => {
+        const [range] = CSS.highlights.get('match') || [];
+        if (!range || !paragraph.contains(range.startContainer) || !paragraph.contains(range.endContainer)) return;
+        const { top, bottom } = range.getBoundingClientRect();
+        const banner = document.querySelector('.bar').getBoundingClientRect().bottom;
+        const tools = document.querySelector('#tools').getBoundingClientRect().top;
+        return { text: range.toString(), inView: top >= Math.max(0, banner) &&
+          bottom > top && bottom <= Math.min(innerHeight, tools) };
+      })).toEqual({ text: phrase, inView: true });
+    }
 
     await comment.press('Escape');
     await expect(report).toBeFocused();

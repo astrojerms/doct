@@ -386,7 +386,8 @@ function project({start, end}, complete = false) {
 
 // Inline HTML may leave gaps in the source mapping. Both visible endpoints
 // must still equal the byte boundaries of the exact quoted span.
-function projectHTMLPassage(span, range = project(span)) {
+function projectHTMLPassage(span) {
+  const range = project(span);
   if (range && byteOffset(range.startContainer, range.startOffset) === span.start &&
       byteOffset(range.endContainer, range.endOffset) === span.end) return range;
 }

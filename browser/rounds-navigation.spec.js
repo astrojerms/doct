@@ -465,7 +465,7 @@ test('range jumps from Remaining work return to the exact report or proposal, no
   }
 });
 
-test('reported HTML ranges reveal the exact disclosure without CSS Highlights', async ({ page, session }, info) => {
+test('reported HTML ranges reveal the exact disclosure and offer source without CSS Highlights', async ({ page, session }, info) => {
   await page.addInitScript(() => Object.defineProperty(CSS, 'highlights', { value: undefined }));
   const { cli, start } = session;
   const file = info.outputPath('report.html');
@@ -499,9 +499,12 @@ test('reported HTML ranges reveal the exact disclosure without CSS Highlights', 
   const target = occurrences.last();
   const evidence = page.getByRole('region', { name: 'Source match' });
   const back = button(page, 'Return to feedback');
+  const showSource = button(page, 'Show exact source');
   await expect(occurrences).toHaveCount(2);
+  await expect(showSource).toBeHidden();
   await button(partial, 'Show reported range').click();
   await expect(evidence).toBeFocused();
+  await expect(showSource).toBeHidden();
   await expect(evidence.locator('mark')).toHaveText(`<p>${prefix}${quote}`);
   await expect(outer).toHaveJSProperty('open', false);
   await expect(inner).toHaveJSProperty('open', false);
@@ -513,6 +516,7 @@ test('reported HTML ranges reveal the exact disclosure without CSS Highlights', 
   await expect(inner).toHaveJSProperty('open', true);
   await expect(document).toBeFocused();
   await expect(evidence).toBeHidden();
+  await expect(showSource).toBeVisible();
   await expect(occurrences.first()).not.toBeInViewport();
   await expect.poll(() => target.evaluate((paragraph, { prefix, suffix }) => {
     const runs = paragraph.querySelectorAll('span[data-start]');
@@ -527,9 +531,30 @@ test('reported HTML ranges reveal the exact disclosure without CSS Highlights', 
         bottom > top && bottom <= innerHeight,
     };
   }, { prefix, suffix })).toEqual({ text: 'café worker retries', inView: true });
+  await showSource.press('Enter');
+  await expect(evidence).toBeFocused();
+  await expect(evidence).toContainText(`UTF-8 bytes ${from}–${to} (end exclusive)`);
+  await expect(evidence.locator('mark')).toHaveJSProperty('textContent', quote);
   await back.press('Enter');
   await expect(exact).toBeFocused();
   await expect(back).toBeHidden();
+  await expect(showSource).toBeHidden();
+  await expect(evidence).toBeHidden();
+
+  await button(exact, 'Show reported range').press('Enter');
+  await expect(showSource).toBeVisible();
+  await button(page, 'Outline').click();
+  await page.locator('#results [data-heading]').first().press('Enter');
+  await expect(document.getByRole('heading', { name: 'Recovery report' })).toBeFocused();
+  await expect(showSource).toBeHidden();
+  await expect(back).toBeVisible();
+
+  await button(exact, 'Show reported range').press('Enter');
+  await expect(showSource).toBeVisible();
+  writeFileSync(file, html.replace(`<h1>Recovery report</h1>`, `<h1>Revised recovery report</h1>`));
+  await expect(button(exact, 'Show reported range')).toHaveCount(0);
+  await expect(showSource).toBeHidden();
+  await expect(evidence).toBeHidden();
 });
 
 test('hidden, partially rendered and empty evidence shows the exact current source', async ({ page, session }) => {

@@ -888,6 +888,7 @@ const reader = createReader({
     $('#comment-match').focus({preventScroll: true});
   },
   onFilter: filterMarks,
+  onClearMatch: () => collaboration.clearExactSource(),
   onVisits: () => collaboration.visitsChanged()
 });
 
@@ -957,19 +958,27 @@ const collaboration = createCollaboration({
   ready: instance => synced && !saving && !!instance && instance === view.instance,
   navigate: navigateRecord, unread: reader.unread,
   showPassage: (id, origin) => visit(id, 'passage', null, origin),
-  showRange(start, end, origin) {
+  showRange(evidence, origin) {
     if (!synced) return notify('Wait for the review to reconnect before following evidence.');
-    collaboration.setOrigin(origin);
+    const {start, end, revision} = evidence;
+    if (revision !== view.revision) return;
     reader.clearMatch();
-    if (start >= end) return showSourceRange(start, end);
-    const range = isHTML(view.path) ? projectHTMLPassage({start, end}) : CSS.highlights && project({start, end}, true);
-    if (!range) return showSourceRange(start, end);
-    const sourceBlock = revealPassage(range);
-    const rect = firstFragment(range);
-    if (!rect?.width) return showSourceRange(start, end);
+    const range = start < end && (isHTML(view.path) ?
+      projectHTMLPassage(evidence) : CSS.highlights && project(evidence, true));
+    const sourceBlock = range && revealPassage(range);
+    const rect = range && firstFragment(range);
+    if (!rect?.width) {
+      collaboration.setOrigin(origin);
+      return showSourceRange(start, end);
+    }
+    collaboration.setOrigin(origin, CSS.highlights ? null : evidence);
     mark('match', [range]);
     (sourceBlock || article).focus({preventScroll: true});
     passage(range, rect);
+  },
+  showExactSource({start, end, revision}) {
+    if (!synced) return notify('Wait for the review to reconnect before following evidence.');
+    if (revision === view.revision) showSourceRange(start, end);
   }
 });
 const rounds = createRounds({

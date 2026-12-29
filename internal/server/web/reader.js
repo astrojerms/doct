@@ -202,7 +202,7 @@ function visits(shared, notify, changed) {
 
 export function createReader({
   shared, room, navigate, active, cardFor, inspectTarget, project, projectHTMLPassage,
-  mark, passage, notify, onFilter, onMatch, onVisits
+  mark, passage, notify, onFilter, onMatch, onClearMatch, onVisits
 }) {
   const read = visits(shared, notify, () => {
     filter();
@@ -221,6 +221,7 @@ export function createReader({
     CSS.highlights?.delete('match');
     context.replaceChildren();
     context.hidden = true;
+    onClearMatch();
   }
 
   function resetInputs() {

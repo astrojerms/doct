@@ -29,7 +29,9 @@
   --draft-mark-ink: #153e34;
   --match-mark: #dbe3fc;
   --match-mark-ink: #21325c;
-  --header: 70px;
+  --bar-base: 70px;
+  --evidence-target: 44px;
+  --header: calc(var(--bar-base) + var(--evidence-row, 0px));
   --gap: clamp(20px, 2.5vw, 38px);
   --paper-gutter: clamp(44px, 6vw, 100px);
   --rail: clamp(326px, 29vw, 432px);
@@ -134,7 +136,17 @@ dialog header, #preferences label, #command-list button { display: flex; align-i
 }
 .bar-content button { color: inherit; padding: 4px 6px; white-space: nowrap; }
 .bar-content button:disabled { color: var(--shell-muted); opacity: .75; }
-.bar-content :is(button:not(:disabled), summary):hover { background: var(--shell-tint); }
+.bar-content :is(button:not(:disabled), summary):hover, #evidence-source:hover { background: var(--shell-tint); }
+:root:has(#evidence-source:not([hidden])) { --evidence-row: calc(var(--evidence-target) + 4px); }
+.bar-evidence {
+  max-width: 1540px;
+  margin-inline: auto;
+  padding: 0 var(--gap) 4px;
+  color: var(--shell-ink);
+  font-size: 13px;
+}
+.bar-evidence:has(> button[hidden]) { display: none; }
+#evidence-source { min-block-size: var(--evidence-target); padding-inline: 10px; }
 .brand { flex: none; gap: 6px; font-size: 15px; font-weight: 750; }
 .brand svg { flex: none; width: 17px; color: var(--green); fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 #filename, #name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
@@ -872,14 +884,15 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
   #workspace-results ul ul { margin-left: 4px; }
 }
 @media (851px <= width <= 960px) {
-  .bar-content { gap: 6px; padding-inline: 12px; }
+  .bar-content, .bar-evidence { padding-inline: 12px; }
+  .bar-content { gap: 6px; }
 }
 @media (max-width: 850px), (hover: none), (any-pointer: coarse) {
   .bar-content { --bar-target: 44px; }
   .bar-content :is(button, summary) { min-inline-size: var(--bar-target); }
 }
 @media (max-width: 850px) {
-  :root { --header: 140px; }
+  :root { --bar-base: 140px; }
   .bar-content { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 8px; }
   .brand, #workspace-open { grid-column: 1; }
   #filename { grid-column: 2; }

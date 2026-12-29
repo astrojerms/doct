@@ -526,8 +526,9 @@ function focusMatch(match) {
     if (!rect) return false;
   }
   if (!focus.getClientRects().length) return false;
+  const cleared = collaboration.clearExactSource(match.target);
   focus.focus({preventScroll: true});
-  passage(location, rect);
+  passage(location, cleared ? undefined : rect);
   return true;
 }
 
@@ -963,7 +964,8 @@ const collaboration = createCollaboration({
     const {start, end, revision} = evidence;
     if (revision !== view.revision) return;
     reader.clearMatch();
-    const range = start < end && (isHTML(view.path) ?
+    const html = isHTML(view.path);
+    const range = start < end && (html ?
       projectHTMLPassage(evidence) : CSS.highlights && project(evidence, true));
     const sourceBlock = range && revealPassage(range);
     const rect = range && firstFragment(range);
@@ -971,10 +973,11 @@ const collaboration = createCollaboration({
       collaboration.setOrigin(origin);
       return showSourceRange(start, end);
     }
-    collaboration.setOrigin(origin, CSS.highlights ? null : evidence);
+    const needsSource = html && (!CSS.highlights || !project(evidence, true));
+    collaboration.setOrigin(origin, needsSource ? evidence : null);
     mark('match', [range]);
     (sourceBlock || article).focus({preventScroll: true});
-    passage(range, rect);
+    passage(range, needsSource ? undefined : rect);
   },
   showExactSource({start, end, revision}) {
     if (!synced) return notify('Wait for the review to reconnect before following evidence.');

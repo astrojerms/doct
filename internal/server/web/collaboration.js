@@ -665,13 +665,14 @@ export function createCollaboration({shared, room, button, getView, getSource, p
     back.hidden = !from;
     exactRange = range;
     exactSource.hidden = !range;
-    // Reveal the controls in the scrollable rail without scrolling the document.
-    if (range) exactSource.closest('#threads').scrollTop = 0;
   }
-  function clearExactSource() {
-    if (!exactRange) return;
+  function clearExactSource(destination) {
+    if (!exactRange || (destination?.revision === exactRange.revision &&
+        destination.start === exactRange.start &&
+        destination.start + encoder.encode(destination.quote).length === exactRange.end)) return false;
     exactRange = null;
     exactSource.hidden = true;
+    return true;
   }
   back.onclick = () => {
     if (origin) navigate(origin.thread, origin.message, origin.suggestion);

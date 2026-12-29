@@ -399,6 +399,55 @@ ${spacer}`;
   await expect(changes(page)).toBeHidden();
 });
 
+test('return to the document end after a trailing HTML removal without opening the last disclosure', async ({ page, session, workDir }) => {
+  const file = join(workDir, 'trailing-removal.html');
+  const html = word => `<h1>Recovery report</h1>\n<p>Use the ${word} queue.</p>\n` +
+    '<p>Review the recovery checkpoints.</p>\n'.repeat(30) +
+    '<details><summary>Archived notes</summary><p>Previous procedures.</p></details>';
+  // With no trailing whitespace in the current source, the last mapped
+  // run is in the closed disclosure, not at the append location.
+  const deleted = 'Retired recovery procedure.';
+  writeFileSync(file, `${html('amber')}\n${deleted}`);
+  await openLive(page, await session.start(undefined, file));
+  await mark(page);
+  writeFileSync(file, html('violet'));
+
+  const article = page.getByRole('article', { name: 'Document' });
+  const details = article.locator('details');
+  const summary = details.locator('summary');
+  await expect(article).not.toContainText(deleted);
+  await button(panel(page), 'Compare').click();
+  const items = changes(page).locator('.change-item');
+  const removed = article.locator(':scope > [data-ghost="removed"]:last-child');
+  await expect(items).toHaveText([/^Change 1: Changed/, /^Change 2: Removed/]);
+  await expect(removed.locator('del')).toHaveText(deleted);
+
+  const next = button(panel(page), 'Next change');
+  await next.press('Enter');
+  await expect(items.first()).toBeFocused();
+  await next.press('Enter');
+  await expect(items.last()).toBeFocused();
+  await expect(removed).toBeInViewport();
+  await expect(details).toHaveJSProperty('open', false);
+
+  await button(changes(page), 'Source of change 2').click();
+  const source = page.getByRole('dialog', { name: 'Source of change 2' });
+  expect(await source.locator('#source-before del').textContent()).toBe(`\n${deleted}`);
+  await expect(source.locator('#source-after-meta')).toContainText(
+    `bytes ${Buffer.byteLength(html('violet'))}–${Buffer.byteLength(html('violet'))} (end exclusive) · insertion point`
+  );
+  await button(source, 'Back to change').press('Enter');
+  await expect(items.last()).toBeFocused();
+  await expect(removed).toBeInViewport();
+
+  await button(panel(page), 'Full view').click();
+  await expect(changes(page)).toBeHidden();
+  await expect(article.locator('[data-ghost]')).toHaveCount(0);
+  await expect(summary).toBeInViewport({ ratio: 1 });
+  await expect(details).toHaveJSProperty('open', false);
+  await expect(details.locator('p')).toBeHidden();
+});
+
 test('keep multiline code deletions at their exact line and prose deletions out of the next heading', async ({ page, session }) => {
   await session.open('A old\n\n# Next\n\n```\nfirst\nsecond\nthird\nfourth\n```\n');
   await mark(page);

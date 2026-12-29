@@ -703,14 +703,13 @@ export function createRounds({shared, workspace, room, notify, getView, getSourc
   }
 
   function revealCurrent({edit, placement}, visit = false) {
+    // An appended ghost was outside every source block. Its destination is
+    // the end of the article, not a caret in the last surviving mapped run.
+    if (placement.append) return article.scrollIntoView({block: 'end'});
+
     // Rejoining the split runs collapses their live DOM ranges. Project
     // the selected bytes again, not the paragraph containing the old range.
-    let target = edit.after;
-    if (edit.kind === 'removed') {
-      const point = placement.append ? getRuns().at(-1)?.end : placement.point;
-      if (point === undefined) return; // No current text remains.
-      target = {start: point, end: point};
-    }
+    const target = edit.kind === 'removed' ? {start: placement.point, end: placement.point} : edit.after;
     const range = project(target);
     if (!range) return;
     if (visit) revealHTMLAncestors(range.startContainer.parentElement);

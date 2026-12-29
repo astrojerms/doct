@@ -91,6 +91,38 @@ test('reveal an exact HTML Search match after collapsed leading whitespace', asy
   await expect(disclosure.getByText('lease before retrying.', { exact: true })).toBeInViewport({ ratio: 1 });
 });
 
+test('reveal current HTML Search text instead of a comparison annotation', async ({ page, session, workDir }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const file = join(workDir, 'comparison.html');
+  const spacer = '<p>Review checkpoint.</p>'.repeat(30);
+  const opening = '  <!-- Retry policy --><p>';
+  const source = text => `<h1>Queue report</h1>${spacer}${opening}${text}</p>${spacer}`;
+  writeFileSync(file, source(`${'RETIRED '.repeat(120)}END!`));
+  await openLive(page, await session.start(undefined, file));
+
+  await page.locator('#round > summary').press('Enter');
+  await button(page, 'Mark reviewed').press('Enter');
+  await expect(page.locator('#round-baseline')).toContainText('available');
+  const current = 'Current worker lease.';
+  writeFileSync(file, source(current));
+  const article = page.getByRole('article', { name: 'Document' });
+  const text = article.getByText(current, { exact: true });
+  await expect(text).toBeAttached();
+
+  await button(page, 'Compare').press('Enter');
+  const ghost = article.locator('[data-ghost="changed"]');
+  await expect(ghost.locator('del')).toContainText('RETIRED');
+  await expect(text).not.toBeInViewport();
+
+  await useTool(page, 'Search');
+  const query = page.locator('#query');
+  await query.fill(opening + current);
+  await query.press('Enter');
+
+  await expect(text).toBeInViewport({ ratio: 1 });
+  await expect(ghost.locator('.ghost-label')).not.toBeInViewport();
+});
+
 test('focus exact source for an HTML Search match with no visible text', async ({ page, session, workDir }) => {
   const file = join(workDir, 'spacing.html');
   const quote = '     </p><p>     ';

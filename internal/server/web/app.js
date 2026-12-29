@@ -812,7 +812,7 @@ let markedPassage, markerFrame = 0;
 
 function positionMarker() {
   const {range} = markedPassage ?? {};
-  const rect = range && firstFragment(range);
+  const rect = range && (isHTML(view.path) ? firstVisibleFragment(range)?.rect : firstFragment(range));
   if (!rect) {
     if (document.activeElement === passageMarker) article.focus({preventScroll: true});
     passageMarker.hidden = true;
@@ -849,7 +849,8 @@ const room = createRoom({
   sourceOffset: byteOffset, sourceCaret: byte => project({start: byte, end: byte}),
   showPassage(range) {
     revealPassage(range);
-    passage(range);
+    if (isHTML(view.path)) htmlPassage(range);
+    else passage(range);
   },
   onResolved: () => reader.filtersChanged(),
   search: () => reader.search(), outline: () => reader.outline(),
@@ -973,7 +974,7 @@ const collaboration = createCollaboration({
     const range = start < end && (html ?
       projectHTMLPassage(evidence) : CSS.highlights && project(evidence, true));
     const sourceBlock = range && revealPassage(range);
-    const rect = range && (html ? firstVisibleFragment(range) : firstFragment(range));
+    const rect = range && (html ? firstVisibleFragment(range)?.rect : firstFragment(range));
     if (!rect?.width) {
       collaboration.setOrigin(origin);
       return showSourceRange(start, end);
@@ -982,9 +983,9 @@ const collaboration = createCollaboration({
     collaboration.setOrigin(origin, needsSource ? evidence : null);
     mark('match', [range]);
     (sourceBlock || article).focus({preventScroll: true});
-    // The contextual row changes the layout. Do not fall back to the
-    // first Markdown fragment when measuring a revealed HTML destination.
-    passage(range, needsSource ? firstVisibleFragment(range) ?? null : rect);
+    // The contextual actions can change the layout before the jump.
+    if (html) htmlPassage(range);
+    else passage(range, rect);
   },
   showExactSource({start, end, revision}) {
     if (!synced) return notify('Wait for the review to reconnect before following evidence.');
@@ -1494,7 +1495,8 @@ function focusThread(destination, suggestion) {
   // The rail's card gaps depend on where the passage lands in the viewport.
   if (!compact.matches || destination === 'passage') {
     if (range) {
-      passage(range);
+      if (isHTML(view.path)) htmlPassage(range);
+      else passage(range);
       if (compact.matches) {
         (sourceBlock || article).focus({preventScroll: true});
         return;
@@ -1505,6 +1507,11 @@ function focusThread(destination, suggestion) {
   }
   target.focus({preventScroll: true});
   room.align(card, target);
+}
+
+function htmlPassage(range) {
+  const fragment = firstVisibleFragment(range);
+  if (fragment) passage(fragment.range, fragment.rect);
 }
 
 function passage(range, rect = firstFragment(range)) {

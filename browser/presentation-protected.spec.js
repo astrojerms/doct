@@ -402,6 +402,132 @@ test(`restore ${rendered ? 'rendered' : 'source-only'} HTML search after inspect
   await expect(exact).toBeHidden();
 });
 
+test('reveal the first rendered text in a wide HTML table from Search and reported evidence @journey', async ({ page, protectedReview }) => {
+  const { start, cli, path } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const quote = `  <table><tbody><tr>${'<td></td>'.repeat(64)}<td>Decision`;
+  const spacer = '<p>Recovery checkpoint.</p>'.repeat(30);
+  const source = `<h1>Field guide</h1>${spacer}<p>Read the results.</p>${quote}</td></tr></tbody></table>${spacer}`;
+  const ready = await start([jo], { wait: false, content: source });
+  const { thread, revision } = cli('comment', path, '--quote', 'Field guide', '--body', 'Check the reported decision.', '--author', 'Agent');
+  const from = Buffer.from(source).indexOf(quote);
+  const addressed = cli('address', path, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+    '--guard', thread.controls[0].guard, '--start', String(from), '--end', String(from + Buffer.byteLength(quote)),
+    '--body', 'The decision is in the last cell.', '--author', 'Agent');
+
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const report = page.getByRole('article', { name: 'Document' });
+  const table = report.locator('table');
+  const decision = table.getByText('Decision', { exact: true });
+  // The first text is beyond the table's horizontal clip, not just
+  // below the fold. Do not use scrolling actions on the cell itself.
+  const position = () => decision.evaluate(span => {
+    const scroller = span.closest('table');
+    const { left, right, top, bottom } = span.getClientRects()[0];
+    const edge = scroller.getBoundingClientRect().left + scroller.clientLeft;
+    const bar = document.querySelector('.bar').getBoundingClientRect().bottom;
+    const tools = document.querySelector('#tools');
+    return {
+      clippedRight: left >= edge + scroller.clientWidth,
+      inside: left >= Math.max(0, edge) && right <= Math.min(innerWidth, edge + scroller.clientWidth) &&
+        top >= Math.max(0, bar) && bottom <= (tools.hidden ? innerHeight : tools.getBoundingClientRect().top),
+      scrolled: scroller.scrollLeft > 0
+    };
+  });
+  expect(await position()).toMatchObject({ clippedRight: true, scrolled: false });
+  await useTool(page, 'Search', 'touch');
+  await page.locator('#query').fill(quote);
+  await page.locator('#results button[data-start]').tap();
+  await expect.poll(position).toEqual({ clippedRight: false, inside: true, scrolled: true });
+  await expect(button(page, 'Show exact source')).toBeInViewport({ ratio: 1 });
+
+  await useTool(page, 'Search', 'touch');
+  await page.locator('#clear-filters').tap();
+  await page.locator('#close-finder').tap();
+  await table.evaluate(el => { el.scrollLeft = 0; });
+  expect(await position()).toMatchObject({ clippedRight: true, scrolled: false });
+  const feedback = card(page, thread.id).locator(`[data-message-id="${addressed.thread.messages.at(-1).id}"]`);
+  await button(feedback, 'Show reported range').tap();
+  await expect.poll(position).toEqual({ clippedRight: false, inside: true, scrolled: true });
+  await expect(button(page, 'Show exact source')).toBeInViewport({ ratio: 1 });
+});
+
+test('reopen the exact repeated HTML passage and place its marker on rendered text @journey', async ({ page, protectedReview }) => {
+  const { start, next, cli, path } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const quote = '  <p>Check the <strong>worker</strong> lease before retrying.';
+  const spacer = '<p>Recovery checkpoint.</p>'.repeat(24);
+  const example = label => `<details><summary>${label}</summary><p>Read the policy first.</p>${spacer}${quote}</p></details>`;
+  const source = `<h1>Field guide</h1>${example('First policy')}${spacer}${example('Second policy')}${spacer}`;
+  const ready = await start([jo], { content: source });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  const report = page.getByRole('article', { name: 'Document' });
+  const first = report.locator('details').first(), second = report.locator('details').last();
+  const target = second.locator('p').filter({ hasText: 'Check the worker lease before retrying.' });
+
+  await useTool(page, 'Search', 'touch');
+  await page.locator('#query').fill(quote);
+  const matches = page.locator('#results button[data-start]');
+  await expect(matches).toHaveCount(2);
+  await matches.last().tap();
+  await button(page, 'Comment on match').tap();
+  const body = 'When is it safe to retry?';
+  await message(page).fill(body);
+  await button(page, 'Queue comment').tap();
+  await button(page, 'Preview review').tap();
+  await expect(items(page).locator('blockquote')).toHaveJSProperty('textContent', quote);
+  const acknowledgment = page.waitForResponse('**/api/review');
+  await button(preview(page), 'Send review').tap();
+  const response = await acknowledgment;
+  expect(response.ok()).toBe(true);
+  const { thread_ids: [id] } = await response.json();
+  const startByte = Buffer.from(source).lastIndexOf(quote);
+  expect(await next()).toMatchObject({
+    event: 'review.submitted', revision: ready.revision,
+    comments: [{ thread_id: id, start: startByte, end: startByte + Buffer.byteLength(quote), quote, body }]
+  });
+
+  const thread = card(page, id);
+  const jump = thread.getByRole('link', { name: '#1', exact: true });
+  await expect(thread.locator('.placement')).toHaveText('attached');
+  await jump.tap();
+  await expect(second).toHaveJSProperty('open', true);
+  await second.locator('summary').tap();
+  await expect(second).toHaveJSProperty('open', false);
+  const marker = button(page, 'Open thread #1');
+  await expect(marker).toBeHidden();
+
+  const inspected = cli('thread', path, id);
+  const reply = 'Retry only after confirming the lease.';
+  cli('reply', path, id, '--revision', inspected.revision, '--guard', inspected.thread.controls[0].guard,
+    '--author', 'Agent', '--body', reply);
+  await expect(thread.locator('.message-body')).toHaveText([body, reply]);
+  await expect(second).toHaveJSProperty('open', false);
+  await expect(marker).toBeHidden();
+
+  await jump.tap();
+  await expect(first).toHaveJSProperty('open', false);
+  await expect(second).toHaveJSProperty('open', true);
+  await expect(report).toBeFocused();
+  await expect(marker).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => target.evaluate(paragraph => {
+    const [highlight] = CSS.highlights.get('active') ?? [];
+    const text = paragraph.querySelector('span[data-start]').getClientRects()[0];
+    const marker = document.querySelector('#passage-marker').getBoundingClientRect();
+    const bar = document.querySelector('.bar').getBoundingClientRect().bottom;
+    return {
+      exact: highlight?.startContainer.data.slice(highlight.startOffset).startsWith('  ') &&
+        paragraph.contains(highlight.endContainer),
+      aligned: Math.abs(marker.top + marker.height / 2 - text.top - text.height / 2) <= 1,
+      inView: text.top >= Math.max(0, bar) && text.bottom <= innerHeight
+    };
+  })).toEqual({ exact: true, aligned: true, inView: true });
+  await marker.tap();
+  await expect(thread).toBeFocused();
+});
+
 test('fall back to rendered HTML headings when no authored target qualifies', async ({ page, protectedReview }) => {
   const content = '<h1>Field guide</h1><nav data-doct-outline><a href="#unknown">Broken</a></nav>' +
     '<section><h2>Failure paths</h2><p>Read after a timeout.</p></section>';

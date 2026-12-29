@@ -74,23 +74,35 @@ function nonemptyTextRect(range) {
   }
 }
 
-// Exact HTML ranges start and end in text. Try the first node alone, then
-// walk only the remaining text so intervening element boxes cannot win.
+// Exact HTML ranges start and end in mapped text. Measure one current run at
+// a time so generated labels and intervening element boxes cannot win. Keep
+// the rest of the passage for horizontal reveal, without changing the highlight.
 export function firstVisibleFragment(range) {
-  const {startContainer, endContainer, endOffset} = range;
-  if (startContainer === endContainer) return nonemptyTextRect(range);
-  const fragment = range.cloneRange();
-  fragment.setEnd(startContainer, startContainer.length);
-  const first = nonemptyTextRect(fragment);
-  if (first) return first;
-
-  const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
-  walker.currentNode = startContainer;
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    fragment.setStart(node, 0);
-    fragment.setEnd(node, node === endContainer ? endOffset : node.length);
-    const rect = nonemptyTextRect(fragment);
-    if (rect || node === endContainer) return rect;
+  if (range.collapsed) return;
+  const {startContainer, startOffset, endContainer, endOffset} = range;
+  let fragment = range;
+  let walker;
+  for (let node = startContainer; node; node = walker.nextNode()) {
+    const span = node.parentElement;
+    if (span.matches('span[data-start]') &&
+        !span.closest('[data-ghost], .question-link, details[data-doct-disclosure]:not([open]) > :not(summary)')) {
+      if (startContainer !== endContainer) {
+        if (fragment === range) fragment = range.cloneRange();
+        fragment.setStart(node, node === startContainer ? startOffset : 0);
+        fragment.setEnd(node, node === endContainer ? endOffset : node.length);
+      }
+      const rect = nonemptyTextRect(fragment);
+      if (rect) {
+        if (node === startContainer) return {range, rect};
+        fragment.setEnd(endContainer, endOffset);
+        return {range: fragment, rect};
+      }
+    }
+    if (node === endContainer) break;
+    if (!walker) {
+      walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+      walker.currentNode = startContainer;
+    }
   }
 }
 

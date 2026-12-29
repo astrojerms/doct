@@ -385,8 +385,8 @@ export function createReader({
     const range = html ? projectHTMLPassage(span) : project(span);
     const mapped = range && currentText(range.commonAncestorContainer, range) === quote;
     const sourceBlock = range && revealPassage(range);
-    const rect = html && range && firstVisibleFragment(range);
-    const rendered = range && (!html || rect);
+    let fragment = html && range && firstVisibleFragment(range);
+    const rendered = html ? fragment : range;
     let focus = article;
     if (rendered) {
       focus = sourceBlock || article;
@@ -413,9 +413,11 @@ export function createReader({
     if (offerAction && (mapped || view.presentation)) {
       onMatch({target: {start: span.start, quote, revision: view.revision}, span, range, focus, passage: destination});
     }
-    // The exact-source controls change layout without changing the range.
-    if (html && rendered) passage(range, needsSource ? firstVisibleFragment(range) ?? null : rect);
-    else passage(destination);
+    if (html && rendered) {
+      // The exact-source controls change layout without changing the range.
+      if (needsSource) fragment = firstVisibleFragment(range);
+      if (fragment) passage(fragment.range, fragment.rect);
+    } else passage(destination);
   }
 
   function restoreMatch({span, target}) {

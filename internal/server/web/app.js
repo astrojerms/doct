@@ -384,6 +384,13 @@ function project({start, end}, complete = false) {
   return mappedRange(first, last, Math.max(start, first.start), Math.min(end, last.end));
 }
 
+// Inline HTML may leave gaps in the source mapping. Both visible endpoints
+// must still equal the byte boundaries of the exact quoted span.
+function projectHTMLPassage(span, range = project(span)) {
+  if (range && byteOffset(range.startContainer, range.startOffset) === span.start &&
+      byteOffset(range.endContainer, range.endOffset) === span.end) return range;
+}
+
 // Validate saved bytes against the original renderer runs, never a drag
 // through the decorated DOM. Endpoints may include a syntax gap, but the
 // selection must also contain current text. Its live projection can change.
@@ -510,7 +517,8 @@ function focusMatch(match) {
   if (!rect) {
     // A view change can remove the excerpt or replace the mapped runs.
     const {start, quote} = match.target;
-    location = project({start, end: start + encoder.encode(quote).length}, true);
+    const span = {start, end: start + encoder.encode(quote).length};
+    location = isHTML(view.path) ? projectHTMLPassage(span) : project(span, true);
     if (!location) return false;
     focus = revealPassage(location) || article;
     rect = firstFragment(location);
@@ -867,7 +875,7 @@ function markTargets() {
 }
 
 const reader = createReader({
-  shared, room, navigate: visit, active, cardFor, inspectTarget, project, byteOffset, mark, passage, notify,
+  shared, room, navigate: visit, active, cardFor, inspectTarget, project, projectHTMLPassage, mark, passage, notify,
   onMatch(target, range, focus, passage) {
     if (searchHit) clearSelection();
     if (!target || !canCompose() || moving ||

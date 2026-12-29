@@ -200,7 +200,10 @@ function visits(shared, notify, changed) {
   };
 }
 
-export function createReader({shared, room, navigate, active, cardFor, inspectTarget, project, byteOffset, mark, passage, notify, onFilter, onMatch, onVisits}) {
+export function createReader({
+  shared, room, navigate, active, cardFor, inspectTarget, project, projectHTMLPassage,
+  mark, passage, notify, onFilter, onMatch, onVisits
+}) {
   const read = visits(shared, notify, () => {
     filter();
     onVisits();
@@ -398,11 +401,7 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
       let range = project(span);
       const mapped = range && currentText(range.commonAncestorContainer, range) === quote;
       const htmlSource = !mapped && isHTML(view.path);
-      // Inline tags can separate the runs. Only the actual endpoints need to
-      // match; a range clipped to nearby text must stay a source-only hit.
-      if (htmlSource && range &&
-          (byteOffset(range.startContainer, range.startOffset) !== span.start ||
-           byteOffset(range.endContainer, range.endOffset) !== span.end)) range = null;
+      if (htmlSource && range) range = projectHTMLPassage(span, range);
       let focus = article;
       if (range) {
         focus = revealPassage(range) || article;
@@ -411,22 +410,23 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
       }
       // Retain the exact source for syntax hits even when both HTML
       // endpoints also identify a rendered passage.
-      let matched = range;
+      let destination = range;
       if (!mapped || !CSS.highlights) {
-        matched = document.createElement('mark');
-        matched.textContent = quote;
+        const excerpt = document.createElement('mark');
+        excerpt.textContent = quote;
         context.append(`Source bytes ${span.start}–${span.end}: `, text.slice(Math.max(0, span.from - 52), span.from),
-          matched, text.slice(span.to, span.to + 52));
+          excerpt, text.slice(span.to, span.to + 52));
         context.hidden = false;
-        focus = context;
         if (!htmlSource || !range) {
+          destination = excerpt;
+          focus = context;
           focus.focus();
           context.scrollIntoView({block: 'center'});
         }
       }
-      if (mapped || view.presentation) onMatch({start: span.start, quote, revision: view.revision}, range, focus, matched);
+      if (mapped || view.presentation) onMatch({start: span.start, quote, revision: view.revision}, range, focus, destination);
       // Measure the visible passage only after the match actions have opened.
-      passage(htmlSource && range ? range : matched);
+      passage(destination);
     } else {
       const hit = discussions[index - sources.length];
       navigate(hit.thread.id, 'card', hit.message?.id);

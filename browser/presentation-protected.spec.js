@@ -144,13 +144,21 @@ ${spacer}<details open><summary>Retrying after an interruption</summary>
     await expect(excerpt).toBeInViewport();
     await expect(nested).toHaveJSProperty('open', false);
     await expect(comment).toBeFocused();
+    await comment.press('Escape');
+    await expect(page.locator('#source-match')).toBeFocused();
+    await expect(excerpt).toBeInViewport();
+    await expect(nested).toHaveJSProperty('open', false);
+
+    async function searchExact() {
+      await useTool(page, 'Search', input);
+      await query.fill(quote);
+      await expect(matches).toHaveCount(2);
+      await matches.last().tap();
+    }
 
     // Both exact endpoints are inside text runs, at the edges of multi-codepoint
     // graphemes. Search across code must reveal the second rendered occurrence.
-    await useTool(page, 'Search', input);
-    await query.fill(quote);
-    await expect(matches).toHaveCount(2);
-    await matches.last().tap();
+    await searchExact();
     await expect(nested).toHaveJSProperty('open', true);
     await expect(excerpt).toHaveText(quote);
     await expect(excerpt).toBeVisible();
@@ -164,6 +172,20 @@ ${spacer}<details open><summary>Retrying after an interruption</summary>
       return { text: range.toString(), inView: top >= Math.max(0, banner) &&
         bottom > top && bottom <= Math.min(innerHeight, tools) };
     })).toEqual({ text: phrase, inView: true });
+
+    await comment.press('Escape');
+    await expect(report).toBeFocused();
+    await expect(target).toBeInViewport();
+    await expect(excerpt).not.toBeInViewport();
+
+    await searchExact();
+    await comment.tap();
+    await page.locator('#cancel').tap();
+    await expect(report).toBeFocused();
+    await expect(target).toBeInViewport();
+    await expect(excerpt).not.toBeInViewport();
+
+    await searchExact();
     await comment.tap();
   } else {
     await nested.locator('summary').press('Enter');

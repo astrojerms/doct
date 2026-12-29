@@ -110,15 +110,6 @@ function sourceMatches(text, pattern) {
   return spans;
 }
 
-// Tags may separate mapped runs. Require complete mapping of each endpoint
-// character, not contiguity through the markup or a clipped nearby passage.
-function mappedEndpoints(project, {start, end}, quote) {
-  const last = quote.charCodeAt(quote.length - 1);
-  const width = last >= 0xdc00 && last <= 0xdfff ? 4 : utf8Width(last);
-  return project({start, end: start + utf8Width(quote.codePointAt(0))}, true) &&
-    project({start: end - width, end}, true);
-}
-
 // Comparison labels and deleted words aren't part of the current heading
 // or a search hit. Projected hits always start and end in mapped text nodes.
 function currentText(root, range) {
@@ -209,7 +200,7 @@ function visits(shared, notify, changed) {
   };
 }
 
-export function createReader({shared, room, navigate, active, cardFor, inspectTarget, project, mark, passage, notify, onFilter, onMatch, onVisits}) {
+export function createReader({shared, room, navigate, active, cardFor, inspectTarget, project, byteOffset, mark, passage, notify, onFilter, onMatch, onVisits}) {
   const read = visits(shared, notify, () => {
     filter();
     onVisits();
@@ -407,7 +398,11 @@ export function createReader({shared, room, navigate, active, cardFor, inspectTa
       let range = project(span);
       const mapped = range && currentText(range.commonAncestorContainer, range) === quote;
       const htmlSource = !mapped && isHTML(view.path);
-      if (htmlSource && range && !mappedEndpoints(project, span, quote)) range = null;
+      // Inline tags can separate the runs. Only the actual endpoints need to
+      // match; a range clipped to nearby text must stay a source-only hit.
+      if (htmlSource && range &&
+          (byteOffset(range.startContainer, range.startOffset) !== span.start ||
+           byteOffset(range.endContainer, range.endOffset) !== span.end)) range = null;
       let focus = article;
       if (range) {
         focus = revealPassage(range) || article;

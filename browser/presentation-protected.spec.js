@@ -79,8 +79,10 @@ test.use({ viewport: { width: 360, height: 720 }, hasTouch: true });
 for (const https of [false, true]) test(`navigate a passive HTML outline and re-open exact feedback over ${https ? 'protected HTTPS' : 'loopback'} @journey`, async ({ page, protectedReview }) => {
   const { start, next, cli, path } = protectedReview;
   const jo = user('Jo', 'commenter');
-  const quote = 'café <code>worker</code> retries';
-  const phrase = 'café worker retries';
+  const before = https ? 'e\u0301chec' : 'café';
+  const after = https ? ' retries 👩‍💻' : ' retries';
+  const quote = `${before} <code>worker</code>${after}`;
+  const phrase = `${before} worker${after}`;
   const example = `<p>When the ${quote}, verify ownership.</p>`;
   const spacer = https ? '<p>Record the recovery checkpoints.</p>\n'.repeat(24) : '';
   const source = `<!doctype html><html><head><title>Recovery field guide</title><style>details { display: none }</style></head><body>
@@ -143,17 +145,25 @@ ${spacer}<details open><summary>Retrying after an interruption</summary>
     await expect(nested).toHaveJSProperty('open', false);
     await expect(comment).toBeFocused();
 
-    // Search is the single-tap alternative to native selection handles.
-    // Match the exact source across code and reveal the second rendered occurrence.
+    // Both exact endpoints are inside text runs, at the edges of multi-codepoint
+    // graphemes. Search across code must reveal the second rendered occurrence.
     await useTool(page, 'Search', input);
     await query.fill(quote);
     await expect(matches).toHaveCount(2);
     await matches.last().tap();
     await expect(nested).toHaveJSProperty('open', true);
-    await expect(target).toBeInViewport({ ratio: 0.75 });
     await expect(excerpt).toHaveText(quote);
     await expect(excerpt).toBeVisible();
     await expect(comment).toBeFocused();
+    await expect.poll(() => target.evaluate(paragraph => {
+      const [range] = CSS.highlights.get('match') || [];
+      if (!range || !paragraph.contains(range.startContainer) || !paragraph.contains(range.endContainer)) return;
+      const { top, bottom } = range.getBoundingClientRect();
+      const banner = document.querySelector('.bar').getBoundingClientRect().bottom;
+      const tools = document.querySelector('#tools').getBoundingClientRect().top;
+      return { text: range.toString(), inView: top >= Math.max(0, banner) &&
+        bottom > top && bottom <= Math.min(innerHeight, tools) };
+    })).toEqual({ text: phrase, inView: true });
     await comment.tap();
   } else {
     await nested.locator('summary').press('Enter');

@@ -112,6 +112,33 @@ func TestHTMLOutlineIgnoresIDsInTemplateContents(t *testing.T) {
 	}
 }
 
+func TestHTMLOutlineTracksTemplatesInSkippedContent(t *testing.T) {
+	for _, tc := range []struct{ name, start, end string }{
+		{"button", `<button>`, `</button>`},
+		{"canvas", `<canvas>`, `</canvas>`},
+		{"SVG integration point", `<svg><foreignObject>`, `</foreignObject></svg>`},
+		{"MathML integration point", `<math><annotation-xml encoding="text/html">`, `</annotation-xml></math>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := `<nav data-doct-outline><a href="#heading">Reading order</a>` +
+				`<a href="#before">Before fragment</a><a href="#owner">Template element</a>` +
+				`<a href="#after">After fragment</a><a href="#foreign">Foreign duplicate</a></nav>` +
+				tc.start + `<span id=before>Skipped</span><template id=owner>` +
+				`<span id=heading>Before nesting</span>` + strings.Repeat(`<template id=heading>`, 3) +
+				`<span id=heading>Deepest fragment</span>` + strings.Repeat(`</template>`, 3) +
+				`<span id=heading>After nesting</span></template><span id=after>Skipped</span>` + tc.end +
+				`<svg><template><g id=foreign></g></template></svg>` +
+				`<h2 id=heading>Heading</h2><p id=before>Before</p><p id=owner>Owner</p>` +
+				`<p id=after>After</p><p id=foreign>Foreign</p>`
+			id := "doct-html-" + strconv.Itoa(strings.Index(source, "<h2"))
+			visible, _, _ := inspectOutline(t, source, []outlineEntry{{"Reading order", id, 1}}, `<h2 id="`+id+`">`)
+			if visible != "HeadingBeforeOwnerAfterForeign" {
+				t.Fatalf("displayed the wrong targets or skipped content: %q", visible)
+			}
+		})
+	}
+}
+
 func TestHTMLOutlineFallback(t *testing.T) {
 	const menu = `<nav data-doct-outline><a href="#here">Entry</a></nav>`
 	for _, tc := range []struct{ name, before, visible string }{

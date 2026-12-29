@@ -867,7 +867,7 @@ function markTargets() {
 }
 
 const reader = createReader({
-  shared, room, navigate: visit, active, cardFor, inspectTarget, project, mark, passage, notify,
+  shared, room, navigate: visit, active, cardFor, inspectTarget, project, byteOffset, mark, passage, notify,
   onMatch(target, range, focus, passage) {
     if (searchHit) clearSelection();
     if (!target || !canCompose() || moving ||

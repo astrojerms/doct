@@ -87,7 +87,7 @@ func htmlTokens(source []byte, ids map[string]int) iter.Seq[htmlToken] {
 		body := bytes.TrimPrefix(source, []byte("\ufeff"))
 		pos := len(source) - len(body)
 		z := html.NewTokenizer(bytes.NewReader(body))
-		skipped := make([]atom.Atom, 0, 8)
+		skipped := htmlSkip{stack: make([]atom.Atom, 0, 8)}
 		for {
 			kind := z.Next()
 			// Raw tokens partition the original bytes. Text() would normalize
@@ -99,7 +99,7 @@ func htmlTokens(source []byte, ids map[string]int) iter.Seq[htmlToken] {
 			case html.ErrorToken: // EOF, including a truncated tag
 				return
 			case html.TextToken:
-				if len(skipped) != 0 {
+				if len(skipped.stack) != 0 {
 					continue
 				}
 				t.text = raw
@@ -112,22 +112,22 @@ func htmlTokens(source []byte, ids map[string]int) iter.Seq[htmlToken] {
 				if attr && !t.end && (ids != nil || a == atom.Details || a == atom.AnnotationXml) {
 					claims := ids
 					// Template contents live in a separate document fragment.
-					if claims != nil && slices.Contains(skipped, atom.Template) {
+					if skipped.templateDepth != 0 {
 						claims = nil
 					}
 					annotationHTML = t.attributes(z, claims)
 				}
-				if len(skipped) != 0 || a == atom.Svg || a == atom.Math {
-					skipped = skipTag(z, skipped, kind, a, annotationHTML)
-					z.AllowCDATA(len(skipped) != 0 && foreign(skipped[len(skipped)-1]))
+				if len(skipped.stack) != 0 || a == atom.Svg || a == atom.Math || (a == atom.Template && !t.end) {
+					skipped.skipTag(z, kind, a, annotationHTML)
+					z.AllowCDATA(foreign(skipped.top()))
 					continue
 				}
 				if !t.end {
 					switch t.tag {
 					case "script", "style", "title", "iframe", "noembed", "noframes", "noscript",
-						"textarea", "plaintext", "xmp", "template", "object", "applet",
+						"textarea", "plaintext", "xmp", "object", "applet",
 						"audio", "video", "canvas", "button", "select":
-						skipped = append(skipped, a)
+						skipped.stack = append(skipped.stack, a)
 						continue
 					}
 				}
@@ -175,40 +175,58 @@ func (t *htmlToken) attributes(z *html.Tokenizer, ids map[string]int) (annotatio
 	return annotationHTML
 }
 
-// Track only the boundaries that affect skipping: another copy of the
-// enclosing tag, a foreign tree, or a return to HTML inside that tree.
-func skipTag(z *html.Tokenizer, stack []atom.Atom, kind html.TokenType, tag atom.Atom, annotationHTML bool) []atom.Atom {
-	var top atom.Atom
-	if len(stack) != 0 {
-		top = stack[len(stack)-1]
+// Track only the boundaries that affect skipping or ID collection: repeated
+// enclosing tags, foreign trees, HTML integration points, and HTML templates.
+type htmlSkip struct {
+	stack         []atom.Atom
+	templateDepth int // depth of the outermost HTML template, or zero
+}
+
+func (s *htmlSkip) top() atom.Atom {
+	if len(s.stack) != 0 {
+		return s.stack[len(s.stack)-1]
 	}
+	return 0
+}
+
+func (s *htmlSkip) skipTag(z *html.Tokenizer, kind html.TokenType, tag atom.Atom, annotationHTML bool) {
+	top := s.top()
 	if kind == html.EndTagToken {
 		if tag == top {
-			stack = stack[:len(stack)-1]
+			if s.templateDepth == len(s.stack) {
+				s.templateDepth = 0
+			}
+			s.stack = s.stack[:len(s.stack)-1]
 		}
-		return stack
+		return
 	}
 
 	// Only foreign tags honor the slash on non-void elements. An HTML
 	// <script/> must still hide everything through its actual end tag.
-	if foreign(top) {
+	inForeign := foreign(top)
+	if inForeign {
 		z.NextIsNotRawText()
 		if kind == html.SelfClosingTagToken {
-			return stack
+			return
 		}
 		if htmlIntegrationPoint(top, tag, annotationHTML) {
-			return append(stack, tag)
+			s.stack = append(s.stack, tag)
+			return
 		}
 	}
 	if tag == atom.Svg || tag == atom.Math ||
 		((tag == atom.Mglyph || tag == atom.Malignmark) && mathText(top)) {
 		if kind != html.SelfClosingTagToken {
-			stack = append(stack, tag)
+			s.stack = append(s.stack, tag)
+		}
+	} else if tag == atom.Template && !inForeign {
+		s.stack = append(s.stack, tag)
+		if s.templateDepth == 0 {
+			s.templateDepth = len(s.stack)
 		}
 	} else if tag == top {
-		stack = append(stack, tag)
+		s.stack = append(s.stack, tag)
 	}
-	return stack
 }
 
 func foreign(tag atom.Atom) bool {

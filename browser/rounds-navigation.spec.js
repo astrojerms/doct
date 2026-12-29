@@ -465,6 +465,73 @@ test('range jumps from Remaining work return to the exact report or proposal, no
   }
 });
 
+test('reported HTML ranges reveal the exact disclosure without CSS Highlights', async ({ page, session }, info) => {
+  await page.addInitScript(() => Object.defineProperty(CSS, 'highlights', { value: undefined }));
+  const { cli, start } = session;
+  const file = info.outputPath('report.html');
+  const prefix = 'When the ', suffix = ', verify ownership.';
+  const quote = 'café <em>worker</em> retries';
+  const paragraph = `<p>${prefix}${quote}${suffix}</p>`;
+  const spacer = '<p>Record the recovery checkpoints.</p>\n'.repeat(30);
+  const html = `<h1>Recovery report</h1>${paragraph}${spacer}
+<details><summary>Interrupted work</summary>
+<details><summary>Response was lost</summary>${spacer}${paragraph}</details>
+</details>`;
+  writeFileSync(file, html);
+  const { thread } = cli('comment', file, '--quote', 'Recovery report', '--body', 'Where is the recovery step?');
+  const paragraphStart = Buffer.byteLength(html.slice(0, html.lastIndexOf(paragraph)));
+  const from = paragraphStart + Buffer.byteLength(`<p>${prefix}`);
+  const to = from + Buffer.byteLength(quote);
+  function report(start, body) {
+    const { thread: current, revision } = cli('thread', file, thread.id);
+    const result = cli('address', file, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+      '--guard', current.controls[0].guard, '--body', body, '--start', `${start}`, '--end', `${to}`);
+    return message(page, result.thread.messages.at(-1).id);
+  }
+  const partial = report(paragraphStart, 'See the original HTML.');
+  const exact = report(from, 'See the second recovery step.');
+  await openLive(page, await start(undefined, file));
+
+  const document = page.getByRole('article', { name: 'Document' });
+  const outer = document.locator('details').first();
+  const inner = outer.locator('details');
+  const occurrences = document.locator('p').filter({ hasText: 'café worker retries' });
+  const target = occurrences.last();
+  const evidence = page.getByRole('region', { name: 'Source match' });
+  const back = button(page, 'Return to feedback');
+  await expect(occurrences).toHaveCount(2);
+  await button(partial, 'Show reported range').click();
+  await expect(evidence).toBeFocused();
+  await expect(evidence.locator('mark')).toHaveText(`<p>${prefix}${quote}`);
+  await expect(outer).toHaveJSProperty('open', false);
+  await expect(inner).toHaveJSProperty('open', false);
+  await back.press('Enter');
+  await expect(partial).toBeFocused();
+
+  await button(exact, 'Show reported range').click();
+  await expect(outer).toHaveJSProperty('open', true);
+  await expect(inner).toHaveJSProperty('open', true);
+  await expect(document).toBeFocused();
+  await expect(evidence).toBeHidden();
+  await expect(occurrences.first()).not.toBeInViewport();
+  await expect.poll(() => target.evaluate((paragraph, { prefix, suffix }) => {
+    const runs = paragraph.querySelectorAll('span[data-start]');
+    const first = runs[0].firstChild, last = runs[runs.length - 1].firstChild;
+    const range = new Range();
+    range.setStart(first, prefix.length);
+    range.setEnd(last, last.length - suffix.length);
+    const { top, bottom } = range.getBoundingClientRect();
+    return {
+      text: range.toString(),
+      inView: top >= Math.max(0, window.document.querySelector('.bar').getBoundingClientRect().bottom) &&
+        bottom > top && bottom <= innerHeight,
+    };
+  }, { prefix, suffix })).toEqual({ text: 'café worker retries', inView: true });
+  await back.press('Enter');
+  await expect(exact).toBeFocused();
+  await expect(back).toBeHidden();
+});
+
 test('hidden, partially rendered and empty evidence shows the exact current source', async ({ page, session }) => {
   const { file, cli, start } = session;
   writeFileSync(file, '[Read](oldnew). Café <img src="never">');

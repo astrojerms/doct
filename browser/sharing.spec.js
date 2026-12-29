@@ -531,9 +531,11 @@ test('reveal nested export headings and exact discussion marks only on a jump', 
   const { file, cli, run } = session;
   const quote = 'check <strong>the queue</strong> now';
   const body = 'Does this include paused work?';
+  const summaryQuote = 'Recovery options';
+  const summaryBody = 'When should operators use recovery?';
   const background = '<p>Background notes.</p>'.repeat(24);
   writeFileSync(file, `${background}
-<details><summary>Recovery options</summary>
+<details><summary>${summaryQuote}</summary>
   <details><summary>Queue recovery</summary>
     <h1>Recover queued work</h1><p>To resume, ${quote} before restarting.</p>
   </details>
@@ -542,6 +544,7 @@ test('reveal nested export headings and exact discussion marks only on a jump', 
 <details open><summary>Operator notes</summary><p>Keep this visible.</p></details>
 ${background}`);
   cli('comment', file, '--quote', quote, '--body', body);
+  cli('comment', file, '--quote', summaryQuote, '--body', summaryBody);
   const reviewed = info.outputPath('reviewed.html');
   run('export', file, '--html', '-o', reviewed, '--with-discussions');
 
@@ -556,6 +559,9 @@ ${background}`);
   const heading = inner.locator('h1');
   const marks = inner.locator('mark');
   const card = page.locator('#threads .card').filter({ hasText: body });
+  const summary = outer.locator(':scope > summary');
+  const summaryMark = summary.locator('mark');
+  const summaryCard = page.locator('#threads .card').filter({ hasText: summaryBody });
   async function expectDisclosures(revealed) {
     await expect(outer).toHaveJSProperty('open', revealed);
     await expect(inner).toHaveJSProperty('open', revealed);
@@ -571,8 +577,28 @@ ${background}`);
   await expect(heading).toBeInViewport();
   await expect(outline.locator('option:checked')).toHaveText('Contents');
 
-  await inner.getByText('Queue recovery', { exact: true }).click();
-  await outer.getByText('Recovery options', { exact: true }).click();
+  const innerSummary = inner.locator(':scope > summary');
+  await innerSummary.click();
+  await expect(summaryMark).toHaveText(summaryQuote);
+  await summaryMark.click();
+  await expectDisclosures(false);
+  await expect(page.locator('#threads .card[aria-current]')).toHaveCount(0);
+
+  await doc.focus();
+  await page.keyboard.press('Tab');
+  await expect(summary).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(outer).toHaveJSProperty('open', true);
+  await page.keyboard.press('Tab');
+  await expect(innerSummary).toBeFocused();
+
+  await page.getByRole('link', { name: 'Threads (2)', exact: true }).click();
+  await expect(summaryCard.locator('.placement')).toHaveText('attached');
+  await button(summaryCard, 'Show passage').press('Enter');
+  await expect(summary).toBeFocused();
+  await expect(summaryMark).toHaveClass('active');
+  await expect(summaryMark).toBeInViewport();
+  await page.keyboard.press('Enter');
   await expect(card.locator('.placement')).toHaveText('attached');
   await button(page, 'Next thread').click();
   await expect(card).toBeFocused();

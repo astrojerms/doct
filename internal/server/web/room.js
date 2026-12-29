@@ -443,9 +443,10 @@ export function createRoom({ranges, navigate, active, showPassage, sourceOffset,
   }
 
   article.onclick = event => {
-    // A range spanning multiple blocks can also enclose generated controls
-    // and graphics. Only mapped text is a passage hit.
-    if (event.defaultPrevented || !getSelection().isCollapsed || !event.target.closest('span[data-start]')) return;
+    // A summary owns its native activation even when its text has feedback.
+    // Otherwise only mapped text, not controls or graphics, is a passage hit.
+    if (event.defaultPrevented || event.target.closest('details[data-doct-disclosure] > summary:first-of-type') ||
+        !getSelection().isCollapsed || !event.target.closest('span[data-start]')) return;
     const ids = [];
     for (const [id, range] of ranges) {
       for (const rect of range.getClientRects()) {

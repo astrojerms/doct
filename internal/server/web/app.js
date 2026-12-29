@@ -961,7 +961,8 @@ const collaboration = createCollaboration({
     if (!synced) return notify('Wait for the review to reconnect before following evidence.');
     collaboration.setOrigin(origin);
     reader.clearMatch();
-    const range = start < end && CSS.highlights && project({start, end}, true);
+    if (start >= end) return showSourceRange(start, end);
+    const range = isHTML(view.path) ? projectHTMLPassage({start, end}) : CSS.highlights && project({start, end}, true);
     if (!range) return showSourceRange(start, end);
     const sourceBlock = revealPassage(range);
     const rect = firstFragment(range);

@@ -89,6 +89,7 @@ for (const mode of ['loopback', 'protected HTTPS', 'protected HTTPS without CSS 
   const quote = `${before} ${withoutHighlights ? 'worker' : '<code>worker</code>'}${after}`;
   const phrase = `${before} worker${after}`;
   const example = `<p>When the ${quote}, verify ownership.</p>`;
+  const summaryLabel = 'Retrying after an interruption';
   const spacer = https ? '<p>Record the recovery checkpoints.</p>\n'.repeat(24) : '';
   const source = `<!doctype html><html><head><title>Recovery field guide</title><style>details { display: none }</style></head><body>
 <h1>Recovery field guide</h1>
@@ -102,7 +103,7 @@ for (const mode of ['loopback', 'protected HTTPS', 'protected HTTPS without CSS 
 <section id="overview"><h2>Overview</h2><aside><strong>Check what exists.</strong></aside>${example}
 <figure><figcaption>Read after a timeout</figcaption><p>Look for your earlier write.</p></figure></section>
 <section id="failures"><h2>Failure paths</h2>
-${spacer}<details open><summary>Retrying after an interruption</summary>
+${spacer}<details open><summary>${summaryLabel}</summary>
 <details><summary>Response was lost</summary>${example}</details>
 </details></section>
 <h3 id="duplicate">First use</h3><h3 id="duplicate">Second use</h3>
@@ -255,6 +256,38 @@ ${spacer}<details open><summary>Retrying after an interruption</summary>
   await activate(thread.getByRole('link', { name: '#1', exact: true }));
   await expect(nested).toHaveJSProperty('open', false);
   await expect(thread.locator('.message-body')).toHaveText([body, reply]);
+
+  if (https) {
+    await useTool(page, 'Search', input);
+    await activate(page.locator('#clear-filters'));
+    await activate(page.locator('#close-finder'));
+  }
+  const summaryBody = 'Say when to stop retrying.';
+  const { thread: summaryFeedback } = cli('comment', path, '--quote', summaryLabel,
+    '--author', 'Agent', '--body', summaryBody);
+  const summaryThread = card(page, summaryFeedback.id);
+  await expect(summaryThread.locator('.placement')).toHaveText('attached');
+  const summary = primary.locator(':scope > summary');
+  const label = summary.locator('span[data-start]');
+  await expect(label).toHaveText(summaryLabel);
+  await expect(primary).toHaveJSProperty('open', true);
+  if (https) await label.tap();
+  else await label.click();
+  await expect(primary).toHaveJSProperty('open', false);
+  await expect(thread).toHaveAttribute('aria-current', 'true');
+
+  await report.focus();
+  await page.keyboard.press('Tab');
+  await expect(summary).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(primary).toHaveJSProperty('open', true);
+
+  await activate(summaryThread.getByRole('link', { name: '#2', exact: true }));
+  const marker = button(page, 'Open thread #2');
+  await expect(marker).toBeInViewport();
+  await activate(marker);
+  await expect(summaryThread).toBeFocused();
+  await expect(summaryThread.locator('.message-body')).toHaveText(summaryBody);
 });
 
 test('fall back to rendered HTML headings when no authored target qualifies', async ({ page, protectedReview }) => {

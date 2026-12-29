@@ -519,8 +519,14 @@ function focusMatch(match) {
     // A view change can remove the excerpt or replace the mapped runs.
     const {start, quote} = match.target;
     const span = {start, end: start + encoder.encode(quote).length};
-    location = isHTML(view.path) ? projectHTMLPassage(span) : project(span, true);
-    if (!location) return false;
+    const html = isHTML(view.path);
+    location = html ? projectHTMLPassage(span) : project(span, true);
+    if (!location) {
+      if (!html || decoder.decode(source.subarray(span.start, span.end)) !== quote) return false;
+      collaboration.clearExactSource(match.target);
+      showSourceRange(span.start, span.end);
+      return true;
+    }
     focus = revealPassage(location) || article;
     rect = firstFragment(location);
     if (!rect) return false;

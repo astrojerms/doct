@@ -290,6 +290,44 @@ ${spacer}<details open><summary>${summaryLabel}</summary>
   await expect(summaryThread.locator('.message-body')).toHaveText(summaryBody);
 });
 
+test('restore source-only HTML search after inspecting a different reported passage', async ({ page, protectedReview }) => {
+  const { start, cli, path } = protectedReview;
+  const jo = user('Jo', 'commenter');
+  const quote = '<p>When the scheduler retries';
+  const reported = 'Check the <em>worker</em> lease';
+  const spacer = '<p>Recovery checkpoint.</p>\n'.repeat(30);
+  const source = `<h1>Field guide</h1>${quote}.</p>${spacer}` +
+    `<details><summary>Recovery</summary><p>${reported}.</p></details>`;
+  const ready = await start([jo], { wait: false, content: source });
+  const { thread, revision } = cli('comment', path, '--quote', 'Field guide', '--body', quote, '--author', 'Agent');
+  const from = Buffer.byteLength(source.slice(0, source.indexOf(reported)));
+  cli('address', path, thread.id, '--message', thread.messages[0].id, '--revision', revision,
+    '--guard', thread.controls[0].guard, '--start', String(from), '--end', String(from + Buffer.byteLength(reported)),
+    '--body', 'Inspect the review evidence.', '--author', 'Agent');
+
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+  await useTool(page, 'Search', 'touch');
+  await page.locator('#query').fill(quote);
+  await page.locator('#results button[data-start]').tap();
+  const evidence = page.getByRole('region', { name: 'Source match' });
+  const report = page.getByRole('article', { name: 'Document' });
+  const exact = button(page, 'Show exact source');
+  await expect(evidence.locator('mark')).toHaveText(quote);
+  await button(page, 'Comment on match').tap();
+
+  await button(card(page, thread.id), 'Show reported range').tap();
+  await expect(report.locator('details')).toHaveJSProperty('open', true);
+  await expect(exact).toBeInViewport({ ratio: 1 });
+  await expect(evidence).toBeHidden();
+  await page.locator('#cancel').tap();
+  await expect(exact).toBeHidden();
+  await expect(evidence).toBeFocused();
+  await expect(evidence.locator('mark')).toHaveJSProperty('textContent', quote);
+  await expect(evidence.locator('mark')).toBeInViewport();
+  await expect(button(page, 'Return to feedback')).toBeVisible();
+});
+
 test('fall back to rendered HTML headings when no authored target qualifies', async ({ page, protectedReview }) => {
   const content = '<h1>Field guide</h1><nav data-doct-outline><a href="#unknown">Broken</a></nav>' +
     '<section><h2>Failure paths</h2><p>Read after a timeout.</p></section>';

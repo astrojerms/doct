@@ -975,7 +975,8 @@ html[data-workspace] .bar-content:has(#workspace-open:not([hidden])) .brand { di
     --short-reading-edge: var(--short-evidence-edge, 0px);
     scroll-padding-top: calc(var(--short-reading-edge) + 8px);
   }
-  body:has(#presentation:not([hidden])) .rail-heading { position: static; }
+  /* The HTML bottom sheet keeps its own sticky heading. */
+  body:where(:has(#presentation:not([hidden]))) .rail-heading { position: static; }
 
   /* Let the full header scroll away; only its last, contextual row sticks.
      Keeping the same header box gives passage jumps its real on-screen edge. */

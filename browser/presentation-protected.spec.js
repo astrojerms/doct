@@ -178,6 +178,53 @@ test('a protected HTML reader opens on the document without enabled comment acti
   await expect(page.locator('#threads')).toBeHidden();
 });
 
+test('close a long protected HTML discussion from a short touch viewport @journey', async ({ page, protectedReview }) => {
+  const { start, cli, path } = protectedReview;
+  const jo = user('Jo', 'reader');
+  const quote = 'Confirm the lease.';
+  const spacer = '<p>Record the recovery checkpoint before retrying.</p>'.repeat(22);
+  const ready = await start([jo], { wait: false, content:
+    `<h1>Recovery field guide</h1>${spacer}<p>${quote}</p>${spacer}` });
+  const body = 'Check who owns the retry before starting another write.\n\n'.repeat(20).trim();
+  const { thread } = cli('comment', path, '--quote', quote, '--author', 'Agent', '--body', body);
+
+  await page.setViewportSize({ width: 360, height: 400 });
+  await gotoReview(page, ready.url);
+  await signIn(page, jo);
+
+  const passage = page.getByRole('article', { name: 'Document' }).getByText(quote, { exact: true });
+  await passage.scrollIntoViewIfNeeded();
+  const reading = await page.evaluate(() => scrollY);
+  expect(reading).toBeGreaterThan(400);
+  await passage.tap();
+
+  const rail = page.locator('#threads');
+  await expect(rail).toBeVisible();
+  await expect(card(page, thread.id).locator('.message-body')).toContainText('Check who owns the retry');
+  // Move the document as well, so closing must restore rather than merely preserve its offset.
+  await page.evaluate(() => window.scrollBy(0, 300));
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(reading);
+
+  const offset = await rail.evaluate(el => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(offset).toBeGreaterThan(400);
+
+  // Locator taps can scroll Close comments into view, hiding this regression.
+  const { x, y, hit } = await button(rail, 'Close comments').evaluate(el => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    const x = Math.round(left + width / 2);
+    const y = Math.round(top + height / 2);
+    return { x, y, hit: el.contains(document.elementFromPoint(x, y)) };
+  });
+  expect(hit).toBe(true);
+  await page.touchscreen.tap(x, y);
+  await expect(rail).toBeHidden();
+  await expect.poll(() => page.evaluate(start => Math.abs(scrollY - start), reading)).toBeLessThanOrEqual(1);
+  await expect(passage).toBeInViewport();
+});
+
 for (const mode of ['loopback', 'protected HTTPS', 'protected HTTPS without CSS Highlights']) test(`navigate a passive HTML outline and re-open exact feedback over ${mode} @journey`, async ({ page, protectedReview }, info) => {
   const https = mode !== 'loopback';
   const withoutHighlights = mode.endsWith('without CSS Highlights');

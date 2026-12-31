@@ -103,30 +103,37 @@ finished after resume. If a finish request might have succeeded, omit
 
 ## Send feedback and read the reply
 
-To navigate a long HTML report on a compact screen, open **Tools** and
-choose **Outline**. See [how HTML outlines and disclosures work](sharing.md#what-the-browser-preserves).
+These steps use the controls for an HTML presentation. For Markdown, use
+**Preview review** in place of **Review & send**.
 
 1. On the phone, open the exact HTTPS URL, including its port, while
    connected to the tailnet. If the browser warns about trust or the name,
    stop and ask the host to fix DNS or certificate trust. Don't click through
    the warning or replace the name with an IP address.
-2. Sign in with your token. A commenter can select text with the phone's
-   selection handles, choose **Comment**, and queue a comment. Check the
-   selection details if the same wording appears more than once.
-3. Open **Preview review**, check the passage and any queued replies, then
-   choose **Send review**. Other reviewers and the local agent don't see
-   your queue before you send it. Check the receipt, then open the published
-   thread to see the local agent's reply. You can queue a follow-up there.
-4. If the host designated you to finish, send any remaining feedback first,
-   then use **Finish review**. Finishing closes submissions for everyone;
-   it doesn't send unsent work, edit the document, or delete discussion.
+2. Sign in with your token. To jump to a section of an HTML report, tap
+   **Outline** above the report and choose a section. See
+   [how HTML outlines and disclosures work](sharing.md#what-the-browser-preserves).
+3. If you have commenter access, select text with the phone's selection
+   handles, choose **Comment**, and queue a comment. Check the selection
+   details if the same wording appears more than once.
+4. Tap **Review & send** above the report. If you don't have a draft or
+   pending submission, find it under **More** instead. Check the passage
+   and any queued replies, then choose **Send review**. Other reviewers and
+   the local agent don't see your queue before you send it.
+5. Check the receipt. In an HTML report, tap **Comments** and open the
+   published thread to see the local agent's reply or queue a follow-up.
+   Tap **Close comments** to return to your reading position.
+6. If the host designated you to finish, send any remaining feedback first,
+   then choose **Finish review** (under **More** in HTML). Finishing closes
+   submissions for everyone; it doesn't send unsent work, edit the document,
+   or delete discussion.
 
 ### Recover after an interrupted send
 
-Before you send, you can select **Local recovery** under **Preview review**
-and choose **Protect draft**. Keep the recovery code separately. This
-keeps an encrypted copy in the same browser profile and HTTPS origin,
-bound to this presentation and your authenticated account.
+Before you send, open **Review & send**, expand **Local recovery**, and
+choose **Protect draft**. Keep the recovery code separately. The browser
+keeps an encrypted copy in the same profile and HTTPS origin, bound to
+this presentation and your authenticated account.
 
 If the host's file becomes unavailable while you're drafting, keep the
 tab open. When doct can verify the same login, it hides the document and
@@ -140,17 +147,19 @@ open. If the page asks you to sign in again, verify the trusted HTTPS
 destination and use the same credential, not another account or a
 replacement token with the same display name.
 
-- If you tried to send without enabling recovery, choose **Restore
-  unconfirmed submission** in **Preview review** after signing in again.
+- If you tried to send without enabling recovery, open **Review & send**
+  after signing in again and choose **Restore unconfirmed submission**.
   Reloading, signing out, a detected account switch, or more than 16
   verified restarts removes this memory-only copy. Unsent work without
   recovery is lost when the login expires.
-- If you saved an encrypted copy, choose **Restore draft** under **Local
-  recovery**, and enter the code. Confirm **Use this session** only after
-  checking the live presentation and signed-in account.
+- If you saved an encrypted copy, open **Review & send** (under **More**
+  when the report shows no pending work). Expand **Local recovery**, choose
+  **Restore draft**, and enter the code. Confirm **Use this session** only
+  after checking the live presentation and signed-in account.
 
 Use one account per browser profile. Before handing the device to someone
-else, wait for confirmation in the tab where you chose **Sign out**.
+else, wait for confirmation in the tab where you chose **Sign out** (under
+**More** in HTML).
 A sign-out request in another tab isn't confirmation. If the session
 changed, check the current account and sign out again. Tabs share a
 session cookie. Avoid overlapping sign-ins and sign-outs, especially if
@@ -175,8 +184,9 @@ If the listener stopped before you received a finish receipt:
    complete protected options. Verify that the new `review.ready` URL
    matches the original HTTPS origin before telling the reviewer to retry.
 2. On the phone, keep the original tab open. Sign in with the original
-   credential if prompted, restore the pending finish, and choose
-   **Retry submission**. Check the receipt rather than issuing a new finish.
+   credential if prompted, open **Review & send**, and restore the pending
+   finish as described above. Choose **Retry submission** and check the
+   receipt rather than issuing a new finish.
 
 If access changed, the binding doesn't match, or you no longer have the
 pending operation, don't guess whether it committed. Ask the host to check

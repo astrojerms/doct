@@ -17,6 +17,7 @@ const pageSize = 50;
 const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const headingSelector = 'h1,h2,h3,h4,h5,h6';
 const closedDisclosure = 'details[data-doct-disclosure]:not([open])';
+const annotation = '[data-ghost], .question-link';
 export const isHTML = path => /\.html?$/i.test(path);
 
 // Only deliberate visits expand the report. A selection can span several
@@ -83,11 +84,11 @@ function htmlSections() {
 function htmlPassages() {
   const passages = [];
   for (const node of article.querySelectorAll(`p,${headingSelector}`)) {
-    if (node.querySelector(`details,p,${headingSelector}`)) continue;
+    if (node.closest(annotation) || node.querySelector(`details,p,${headingSelector}`)) continue;
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     let first, last;
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-      if (!/[^\t\n\f\r ]/.test(text.data)) continue;
+      if (!/[^\t\n\f\r ]/.test(text.data) || text.parentElement.closest(annotation)) continue;
       first ??= text;
       last = text;
     }
@@ -135,14 +136,14 @@ function sourceMatches(text, pattern) {
 // Comparison labels and deleted words aren't part of the current heading
 // or a search hit. Projected hits always start and end in mapped text nodes.
 function currentText(root, range) {
-  if (root.nodeType === Node.TEXT_NODE || !root.querySelector('[data-ghost], .question-link')) {
+  if (root.nodeType === Node.TEXT_NODE || !root.querySelector(annotation)) {
     return range ? range.toString() : root.textContent;
   }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   if (range) walker.currentNode = range.startContainer;
   let text = '';
   for (let node = range?.startContainer ?? walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.parentElement.closest('[data-ghost], .question-link')) continue;
+    if (node.parentElement.closest(annotation)) continue;
     if (node === range?.endContainer) return text + node.data.slice(0, range.endOffset);
     text += node === range?.startContainer ? node.data.slice(range.startOffset) : node.data;
   }

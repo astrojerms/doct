@@ -353,9 +353,13 @@ function byteOffset(node, offset) {
 function selection(range) {
   // A drag across old words is ambiguous. An Added label is not.
   if (rounds.removedIn(range)) return;
+  return mappedSelection(range);
+}
+
+function mappedSelection(range) {
   const start = byteOffset(range.startContainer, range.startOffset);
   const end = byteOffset(range.endContainer, range.endOffset);
-  if (start < end && runs[runAfter(start)]?.start < end) {
+  if (0 <= start && start < end && end <= source.length && runs[runAfter(start)]?.start < end) {
     const quote = decoder.decode(source.subarray(start, end));
     return {start, quote, revision: view.revision};
   }
@@ -906,7 +910,9 @@ const reader = createReader({
   shared, room, navigate: visit, active, cardFor, inspectTarget, project, projectHTMLPassage, mark, passage, notify,
   onPassage(node, range) {
     if (!canChoosePassage()) return notify('Cannot start a new comment. Check the current review and any unfinished draft.');
-    const target = selection(range);
+    // The picker deliberately chooses current text. A ghost between its
+    // verified endpoints never contributes bytes to the quote.
+    const target = mappedSelection(range);
     if (!target) return notify('Cannot use this passage. Select text with mapped endpoints instead.');
     revealPassage(range);
     node.tabIndex = -1;

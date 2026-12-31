@@ -178,7 +178,7 @@ test('a protected HTML reader opens on the document without enabled comment acti
   await expect(page.locator('#threads')).toBeHidden();
 });
 
-test('close a long protected HTML discussion from a short touch viewport @journey', async ({ page, protectedReview }) => {
+for (const [width, height] of [[360, 400], [1024, 500]]) test(`close a long protected HTML discussion from a short touch viewport at ${width}×${height} @journey`, async ({ page, protectedReview }) => {
   const { start, cli, path } = protectedReview;
   const jo = user('Jo', 'reader');
   const quote = 'Confirm the lease.';
@@ -188,7 +188,7 @@ test('close a long protected HTML discussion from a short touch viewport @journe
   const body = 'Check who owns the retry before starting another write.\n\n'.repeat(20).trim();
   const { thread } = cli('comment', path, '--quote', quote, '--author', 'Agent', '--body', body);
 
-  await page.setViewportSize({ width: 360, height: 400 });
+  await page.setViewportSize({ width, height });
   await gotoReview(page, ready.url);
   await signIn(page, jo);
 
